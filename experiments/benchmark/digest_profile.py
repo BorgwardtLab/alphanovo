@@ -10,9 +10,7 @@ species directly from the ground-truth ``SEQ=`` annotations of its MGF:
 - the C-terminal residue distribution, which fingerprints the protease without
   needing an enzyme name recorded anywhere in the data.
 
-The output CSV carries source paths and configuration in a provenance sidecar.
-Scientific schema checks match the spectral-quality artifact; refresh explicitly
-after replacing source data.
+The output CSV contains per-species modification and terminal-residue frequencies.
 """
 
 import random
@@ -27,7 +25,6 @@ from experiments.benchmark.registry import CFG, load_datasets
 from experiments.benchmark.spectral_quality import (
     iter_spectra,
     parse_residues,
-    write_quality_metadata,
 )
 
 # Named modifications by monoisotopic mass delta (Da). Any non-zero delta that
@@ -161,7 +158,7 @@ def analyse_digest_profile(path: Path, sample: int, seed: int, max_read: int) ->
 
 def main(
     cell: str = "five_deleaked",
-    out: Path = Path("docs/digest_profile_five_deleaked.csv"),
+    out: Path = Path("outputs/digest_profile_five_deleaked.csv"),
     sample: int = 5000,
     seed: int = 0,
     max_read: int = 100000,
@@ -173,11 +170,11 @@ def main(
     cell : str
         Benchmark cell whose configured MGF directory is profiled.
     out : Path
-        Destination CSV; a ``.metadata.json`` provenance sidecar is written beside it.
+        Destination CSV.
     sample : int
         Maximum peptides reservoir-sampled per species.
     seed : int
-        Reservoir-sampling seed recorded in the sidecar.
+        Reservoir-sampling seed.
     max_read : int
         Maximum spectra streamed per species before stopping.
     """
@@ -199,10 +196,7 @@ def main(
     frame = pd.DataFrame(rows, columns=list(DIGEST_PROFILE_COLUMNS))
     out.parent.mkdir(parents=True, exist_ok=True)
     frame.to_csv(out, index=False)
-    metadata_path = write_quality_metadata(
-        out, mgf_dir, cell=cell, sample=sample, tol=0.0, seed=seed, max_read=max_read
-    )
-    typer.echo(f"wrote {out} ({len(frame)} rows) and {metadata_path}")
+    typer.echo(f"wrote {out} ({len(frame)} species/category summaries)")
 
 
 if __name__ == "__main__":

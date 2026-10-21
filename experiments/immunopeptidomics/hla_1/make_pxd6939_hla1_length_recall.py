@@ -44,7 +44,6 @@ from experiments.immunopeptidomics.shared.deleak import (
     shared_rawbases,
     variant,
 )
-from experiments.immunopeptidomics.shared.input_evidence import load_input_spectra
 from experiments.immunopeptidomics.shared.logo import (
     draw_mirror_logo,
     set_mirror_population_title,
@@ -172,7 +171,7 @@ def _save_length_panels(frames: dict[str, pd.DataFrame], counts: pd.Series, name
 def _save_top_locus_mirror(gt: str, name: str, suffix: str) -> Path:
     benchmark = BENCHMARKS["hla1_pxd6939"]
     runs = shared_rawbases(benchmark)
-    inputs = load_input_spectra(benchmark.pred_dirs["alphanovo"], gt, benchmark.cohort_path)
+    inputs = benchmark.input_spectra("alphanovo", gt)
     lab, predictions, binders, genotypes = hla1_motifs.load_inputs(gt, cohort_rawbases=runs)
     available = sorted(set(binders["allele"]))
     populations = {}

@@ -1,7 +1,6 @@
 """Benchmark evidence loading and publication figure catalog."""
 
 import multiprocessing
-import os
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
@@ -56,11 +55,6 @@ from experiments.benchmark.publication_figures import (
 )
 from experiments.benchmark.registry import CFG, ModelSpec, load_datasets, load_models
 from experiments.benchmark.score import HEADLINE_METRICS as METRICS
-from experiments.benchmark.spectral_quality import (
-    quality_metadata_path,
-    validate_quality_metadata,
-    validate_sequence_coverage_artifact,
-)
 from experiments.benchmark.staging import normalize_species
 
 _PR_CURVE_SETTINGS = PrCurveSettings(n_points=400, bootstrap=PrBootstrapConfig())
@@ -442,95 +436,42 @@ def build_table(root: Path) -> pd.DataFrame:
     return merge_expected_results(grid, real)
 
 
-def load_quality(
-    root: Path,
-    cell: str,
-    expected_mgf_dir: Path | None = None,
-) -> pd.DataFrame | None:
-    """Read a provenance-validated spectral-quality CSV for one cell.
-
-    Parameters
-    ----------
-    root : Path
-        Benchmark root that may contain the quality CSV.
-    cell : str
-        Benchmark cell represented by the quality analysis.
-    expected_mgf_dir : Path, optional
-        Configured source MGF directory. When omitted, it is loaded from the
-        benchmark dataset registry.
-
-    Returns
-    -------
-    pd.DataFrame | None
-        Normalized quality data with source metadata in ``attrs``, or ``None``
-        when no candidate has a matching provenance sidecar.
-    """
-
-    if expected_mgf_dir is None:
-        cells = load_datasets(CFG / "datasets.yaml")
-        expected_mgf_dir = cells[cell].mgf_dir
-
-    # The nine-species quality CSVs are keyed by species-set (nine_balanced),
-    # while the cell key carries the suite version (nine_species); accept both.
-    alias = cell.replace("nine_v2", "nine")
-    names = dict.fromkeys([f"spectral_quality_{cell}.csv", f"spectral_quality_{alias}.csv"])
-    for name in names:
-        for candidate in (root / name, Path("docs") / name):
-            if not candidate.exists():
-                continue
-            metadata_path = quality_metadata_path(candidate)
-            if not metadata_path.exists():
-                logger.warning(f"{candidate}: provenance sidecar is missing; omitting spectral-quality figure")
-                continue
-            try:
-                metadata = validate_quality_metadata(metadata_path, expected_mgf_dir, cell, fragment_matching=True)
-            except (KeyError, OSError, TypeError, ValueError) as error:
-                logger.warning(f"{candidate}: provenance validation failed ({error}); omitting spectral-quality figure")
-                continue
-            frame = pd.read_csv(candidate)
-            frame["species"] = frame["species"].map(normalize_species)
-            if "frac_tryptic" in frame.columns:
-                frame["digest_class"] = frame.apply(
-                    lambda r: digest_class(r["frac_tryptic"], r["frac_phospho"]), axis=1
-                )
-            frame.attrs["source_path"] = candidate
-            frame.attrs["metadata"] = metadata
-            return frame
-    return None
+def load_quality(root: Path, cell: str, *, path: Path | None = None) -> pd.DataFrame | None:
+    """Read the selected per-species quality table."""
+    selected = Path(path) if path is not None else root / f"spectral_quality_{cell}.csv"
+    if not selected.is_file():
+        if path is not None:
+            raise FileNotFoundError(selected)
+        return None
+    frame = pd.read_csv(selected)
+    frame["species"] = frame["species"].map(normalize_species)
+    if {"frac_tryptic", "frac_phospho"} <= set(frame):
+        frame["digest_class"] = frame.apply(lambda row: digest_class(row["frac_tryptic"], row["frac_phospho"]), axis=1)
+    frame.attrs["source_path"] = selected
+    return frame
 
 
-def load_sequence_coverage(
-    root: Path,
-    cell: str,
-    expected_mgf_dir: Path | None = None,
-) -> pd.DataFrame | None:
-    """Read a provenance-validated full sequence-coverage distribution."""
-
-    if expected_mgf_dir is None:
-        expected_mgf_dir = load_datasets(CFG / "datasets.yaml")[cell].mgf_dir
-    name = f"sequence_coverage_{cell}.csv"
-    for candidate in (root / name, Path("docs") / name):
-        if not candidate.exists():
-            continue
-        try:
-            metadata = validate_sequence_coverage_artifact(
-                candidate,
-                expected_mgf_dir,
-                cell=cell,
-                tol=0.05,
-            )
-            frame = pd.read_csv(candidate)
-        except (KeyError, OSError, TypeError, ValueError) as error:
-            logger.warning(
-                f"{candidate}: full sequence-coverage provenance validation failed ({error}); "
-                "omitting the violin figure"
-            )
-            continue
-        frame["species"] = frame["species"].map(normalize_species)
-        frame.attrs["source_path"] = candidate
-        frame.attrs["metadata"] = metadata
-        return frame
-    return None
+def load_sequence_coverage(root: Path, cell: str, *, path: Path | None = None) -> pd.DataFrame | None:
+    """Read the selected per-spectrum sequence-coverage distribution."""
+    selected = Path(path) if path is not None else root / f"sequence_coverage_{cell}.csv"
+    if not selected.is_file():
+        if path is not None:
+            raise FileNotFoundError(selected)
+        return None
+    frame = pd.read_csv(selected)
+    required = {"species", "spectrum_index", "sequence_coverage", "is_tryptic", "is_phospho"}
+    if not required <= set(frame):
+        raise ValueError(f"sequence coverage missing columns: {sorted(required - set(frame))}")
+    frame["species"] = frame["species"].map(normalize_species)
+    coverage = pd.to_numeric(frame["sequence_coverage"], errors="raise")
+    if (
+        not np.isfinite(coverage).all()
+        or not coverage.between(0, 1).all()
+        or frame.duplicated(["species", "spectrum_index"]).any()
+    ):
+        raise ValueError("sequence coverage requires unique spectra and coverage values in [0, 1]")
+    frame.attrs["source_path"] = selected
+    return frame
 
 
 def digest_class(frac_tryptic: float, frac_phospho: float) -> str:
@@ -546,43 +487,17 @@ def digest_class(frac_tryptic: float, frac_phospho: float) -> str:
     return "tryptic"
 
 
-def load_digest_profile(
-    root: Path,
-    cell: str,
-    expected_mgf_dir: Path | None = None,
-) -> pd.DataFrame | None:
-    """Read a provenance-validated per-species PTM and C-terminal digest profile."""
-
-    if expected_mgf_dir is None:
-        expected_mgf_dir = load_datasets(CFG / "datasets.yaml")[cell].mgf_dir
-    name = f"digest_profile_{cell}.csv"
-    for candidate in (root / name, Path("docs") / name):
-        if not candidate.exists():
-            continue
-        metadata_path = quality_metadata_path(candidate)
-        if not metadata_path.exists():
-            logger.warning(f"{candidate}: provenance sidecar is missing; omitting the digest-profile figure")
-            continue
-        if os.environ.get("ALPHANOVO_TRUST_LOCAL_ARTIFACTS"):
-            # The sidecar pins resolved cluster paths and nanosecond mtimes of the MGF
-            # tree, so a copied checkout can never satisfy it. Opting out trusts the
-            # local CSV as-is; unset -- the default -- validation runs exactly as before.
-            logger.warning(f"{candidate}: trusting local digest profile without provenance validation")
-            metadata = {}
-        else:
-            try:
-                metadata = validate_quality_metadata(metadata_path, expected_mgf_dir, cell, fragment_matching=False)
-            except (KeyError, OSError, TypeError, ValueError) as error:
-                logger.warning(
-                    f"{candidate}: provenance validation failed ({error}); omitting the digest-profile figure"
-                )
-                continue
-        frame = pd.read_csv(candidate)
-        frame["species"] = frame["species"].map(normalize_species)
-        frame.attrs["source_path"] = candidate
-        frame.attrs["metadata"] = metadata
-        return frame
-    return None
+def load_digest_profile(root: Path, cell: str, *, path: Path | None = None) -> pd.DataFrame | None:
+    """Read the selected per-species digest profile."""
+    selected = Path(path) if path is not None else root / f"digest_profile_{cell}.csv"
+    if not selected.is_file():
+        if path is not None:
+            raise FileNotFoundError(selected)
+        return None
+    frame = pd.read_csv(selected)
+    frame["species"] = frame["species"].map(normalize_species)
+    frame.attrs["source_path"] = selected
+    return frame
 
 
 def species_lead_takeaway(
@@ -1343,15 +1258,11 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
         )
     )
 
-    five_deleaked_mgf = load_datasets(CFG / "datasets.yaml")["five_deleaked"].mgf_dir
-    coverage = load_sequence_coverage(root, "five_deleaked", expected_mgf_dir=five_deleaked_mgf)
+    coverage = load_sequence_coverage(root, "five_deleaked")
     if coverage is not None:
-        metadata = coverage.attrs["metadata"]
-        totals = metadata["counts"]
         per_species = "; ".join(
-            f"{_display_name(Path(item['name']).stem)}: {item['counts']['scorable']:,} scorable, "
-            f"{item['counts']['skipped']:,} excluded"
-            for item in metadata["files"]
+            f"{_display_name(species)}: {count:,} scorable spectra"
+            for species, count in coverage.groupby("species").size().items()
         )
         catalog_tasks.append(
             (
@@ -1366,12 +1277,9 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
                     "takeaway": species_lead_takeaway(table, "five_deleaked", "pep_recall"),
                     "interpretation": "Model-colored recall marks align with neutral per-spectrum sequence-coverage violins. "
                     "Each violin shows the full distribution, with a thick interquartile interval and median mark.",
-                    "caveat": f"{CLEAVAGE_COVERAGE_DEFINITION} The validated artifact contains "
-                    f"{totals['scorable']:,} scorable spectra from {totals['total']:,} total; "
-                    f"{totals['skipped']:,} unparseable or unscorable annotations were excluded, never set to zero. "
-                    f"Per species — {per_species}. Source: {coverage.attrs['source_path']} from the configured "
-                    f"five_deleaked MGF directory; tolerance={metadata['tolerance_da']} Da; the per-file SHA-256 "
-                    "manifest and artifact schema were validated.",
+                    "caveat": f"{CLEAVAGE_COVERAGE_DEFINITION} The configured distribution contains "
+                    f"{len(coverage):,} scorable spectra. Unparseable or unscorable annotations are excluded, "
+                    f"never set to zero. Per species — {per_species}. Source: {coverage.attrs['source_path']}.",
                     "alt": "Aligned panels compare model peptide recall across four test organisms with neutral horizontal "
                     "distributions of per-spectrum sequence coverage, interquartile intervals, and medians.",
                     "section": "main",
@@ -1388,10 +1296,8 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
             "without falling back to sampled means"
         )
 
-    quality = load_quality(root, "five_deleaked", expected_mgf_dir=five_deleaked_mgf)
+    quality = load_quality(root, "five_deleaked")
     if quality is not None and not quality.empty:
-        quality_metadata = quality.attrs["metadata"]
-        quality_parameters = quality_metadata["parameters"]
         quality_source = quality.attrs["source_path"]
         catalog_tasks.append(
             (
@@ -1408,9 +1314,7 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
                     "the main figure uses the validated full per-spectrum distributions.",
                     "caveat": f"{CLEAVAGE_COVERAGE_DEFINITION} Species "
                     "with small or selectively retained subsets should be interpreted with their QC context. "
-                    f"Source: {quality_source} from the configured five_deleaked MGF set; "
-                    f"sample={quality_parameters['sample']}, tolerance={quality_parameters['tol']} Da, "
-                    f"seed={quality_parameters['seed']}; the SHA-256 source manifest was validated.",
+                    f"Source: {quality_source} from the configured five_deleaked MGF set.",
                     "alt": "Aligned panels compare model peptide recall across four test organisms with sequence coverage "
                     "and tryptic, non-tryptic, or phospho-rich labels.",
                     "section": "supplement",
@@ -1424,7 +1328,7 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
     else:
         logger.warning("five_deleaked sampled spectral quality is unavailable; omitting the supplementary mean figure")
 
-    digest = load_digest_profile(root, "five_deleaked", expected_mgf_dir=five_deleaked_mgf)
+    digest = load_digest_profile(root, "five_deleaked")
     test_species = dataset_species.get("five_deleaked") if dataset_species is not None else None
     if digest is not None and bootstrap_evidence is not None and test_species:
         if pooled_evidence is None:

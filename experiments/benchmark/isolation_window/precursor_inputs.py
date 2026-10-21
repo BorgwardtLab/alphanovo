@@ -2,11 +2,10 @@
 
 Adapted from AlphaNovo's ``precursor_inputs`` exporter at
 https://github.com/MannLabs/alphanovo/blob/35a2c0d2a8d2265bfd7471daebb98f4388bdb3dc/experiments/ablations/isolation_window/precursor_inputs.py.
-The local adaptation adds data provenance and a directory-based export CLI.
+The local adaptation adds explicit input paths and a directory-based export CLI.
 """
 
 import csv
-import hashlib
 import json
 import math
 import shutil
@@ -22,6 +21,7 @@ from loguru import logger
 from pyarrow import ipc
 
 from alphanovo.utils.logging import configure_logging
+from experiments.benchmark.isolation_window.inference_inputs import load_datasets, validate_output_root
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -89,12 +89,11 @@ def _validate_row(row: dict, path: Path) -> None:
         raise ValueError(f"isolation-window lower edge must be positive: {path}")
 
 
-def _write_source(writer: csv.DictWriter, dataset: dict, identity: dict, identifiers: set[int]) -> dict:
+def _write_source(writer: csv.DictWriter, dataset: dict, path: str, identifiers: set[int]) -> dict:
     readers = {".arrow": _arrow_rows, ".hdf": _hdf_rows}
-    path = Path(identity["path"])
+    path = Path(path)
     if path.suffix not in readers:
         raise ValueError(f"Unsupported precursor metadata source: {path}")
-    before = path.stat()
     count = 0
     for row in readers[path.suffix](path):
         if any(value is None for value in row.values()):
@@ -106,21 +105,10 @@ def _write_source(writer: csv.DictWriter, dataset: dict, identity: dict, identif
         identifiers.add(identifier)
         writer.writerow({"dataset": dataset["name"], "regime": dataset["regime"], **row})
         count += 1
-    after = path.stat()
-    assert (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) == (
-        after.st_dev,
-        after.st_ino,
-        after.st_size,
-        after.st_mtime_ns,
-        after.st_ctime_ns,
-    ), f"Precursor metadata source changed during export: {path}"
     return {
         "dataset": dataset["name"],
         "regime": dataset["regime"],
         "path": str(path.resolve()),
-        "declared_identity": identity,
-        "size_bytes": before.st_size,
-        "mtime_ns": before.st_mtime_ns,
         "spectrum_metadata_entries": count,
     }
 
@@ -132,9 +120,9 @@ def _write_sources(writer: csv.DictWriter, datasets: list[dict]) -> list[dict]:
             raise ValueError("Every source dataset requires a name and regime.")
         identifiers = set()
         dataset_sources = [
-            _write_source(writer, dataset, identity, identifiers)
-            for identity in dataset["files"]
-            if Path(identity["path"]).suffix != ".json"
+            _write_source(writer, dataset, path, identifiers)
+            for path in dataset["files"]
+            if Path(path).suffix != ".json"
         ]
         if not sum(source["spectrum_metadata_entries"] for source in dataset_sources):
             raise ValueError(f"Dataset {dataset['name']} contains no spectrum metadata entries.")
@@ -143,10 +131,11 @@ def _write_sources(writer: csv.DictWriter, datasets: list[dict]) -> list[dict]:
 
 
 def _export_inputs(manifest: Path, output: Path) -> tuple[int, list[dict]]:
-    datasets = json.loads(manifest.read_text())["datasets"]
+    datasets = load_datasets(manifest)["datasets"]
     names = [dataset["name"] for dataset in datasets]
     if not names or len(set(names)) != len(names):
         raise ValueError("Manifest datasets must be nonempty and have unique names.")
+    validate_output_root(output.parent, datasets)
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("x", newline="", encoding="utf-8") as handle:
         try:
@@ -167,7 +156,7 @@ def export_inputs(manifest: Path, output: Path) -> int:
     Parameters
     ----------
     manifest : pathlib.Path
-        Native inference manifest declaring read-only HDF or Arrow source files.
+        Input configuration declaring read-only HDF or Arrow source files.
     output : pathlib.Path
         Explicit CSV destination. Existing files are never overwritten, and a
         partially written CSV is removed if metadata extraction fails.
@@ -183,38 +172,30 @@ def export_inputs(manifest: Path, output: Path) -> int:
 
 
 def export_metadata(manifest: Path, output_root: Path) -> dict:
-    """Export precursor metadata and its provenance into a fresh directory.
+    """Export precursor metadata and input paths into a fresh directory.
 
     Parameters
     ----------
     manifest : pathlib.Path
-        Original native inference manifest selecting the source metadata.
+        Input configuration selecting the source metadata.
     output_root : pathlib.Path
         Explicit directory that must not already exist.
 
     Returns
     -------
     dict
-        Provenance for ``precursors.csv``, including the complete manifest,
-        source identities and exported spectrum metadata entry counts.
+        Source paths and exported spectrum metadata entry counts.
     """
-    manifest_bytes = manifest.read_bytes()
+    validate_output_root(output_root, load_datasets(manifest)["datasets"])
     output_root.mkdir(parents=True, exist_ok=False)
     configure_logging(output_root / "precursor_inputs.log")
     try:
         output = output_root / "precursors.csv"
         count, sources = _export_inputs(manifest, output)
-        assert manifest.read_bytes() == manifest_bytes, "Inference manifest changed during precursor export."
-        with output.open("rb") as handle:
-            digest = hashlib.file_digest(handle, "sha256").hexdigest()
         report = {
-            "manifest": {
-                "path": str(manifest.resolve()),
-                "sha256": hashlib.sha256(manifest_bytes).hexdigest(),
-                "contents": json.loads(manifest_bytes),
-            },
+            "manifest": str(manifest.resolve()),
             "sources": sources,
-            "output": {"path": output.name, "sha256": digest},
+            "output": output.name,
             "spectrum_metadata_entries": count,
             "ordering": "manifest dataset order, then declared file order, then source spectrum order",
             "population": "every source spectrum metadata entry, including repeated acquisitions",
@@ -230,8 +211,8 @@ def export_metadata(manifest: Path, output_root: Path) -> dict:
 
 @app.command()
 def run(
-    manifest: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
-    output_root: Annotated[Path, typer.Option(help="Fresh directory for precursor metadata and provenance.")],
+    manifest: Annotated[Path, typer.Option("--config", exists=True, dir_okay=False)],
+    output_root: Annotated[Path, typer.Option(help="Fresh directory for precursor metadata and source paths.")],
 ) -> None:
     """Export declared label, model-input and recorded-window metadata."""
     export_metadata(manifest, output_root)

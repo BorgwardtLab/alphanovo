@@ -57,17 +57,11 @@ def _tokens(alphabet: Alphabet, sequence: str, mods: str = "", mod_sites: str = 
     return alphabet.encode(sequence, mods, mod_sites)
 
 
-def test_token_derived_psm_generation_requires_reexport(tmp_path, observed_psm):
+def test_existing_psm_table_needs_no_authenticity_sidecar(tmp_path, observed_psm):
     model, cell = _model(), _cell(tmp_path)
-    export_psm.write_psm_frame(model, cell, tmp_path, observed_psm, {})
-    path = export_psm.psm_status_path(tmp_path, model.name, cell.key)
-    status = json.loads(path.read_text())
-    status["schema_version"] = 3
-    path.write_text(json.dumps(status))
-
-    valid, reason = export_psm.psm_artifact_status(tmp_path, model, cell, tmp_path / "predictions")
-    assert not valid
-    assert "invalid provenance schema" in reason
+    export_psm.write_psm_frame(model, cell, tmp_path, observed_psm)
+    export_psm.psm_status_path(tmp_path, model.name, cell.key).unlink()
+    assert export_psm.psm_artifact_status(tmp_path, model, cell) == (True, "observed")
 
 
 def _write_hdf(
@@ -206,16 +200,6 @@ def test_export_alphanovo_uses_hdf_references_and_hdf_row_order(tmp_path):
     assert exported["score"].tolist() == pytest.approx([0.9, 0.2])
 
 
-def test_alphanovo_psm_export_requires_saved_alphabet_contract(tmp_path):
-    model = ModelSpec("AlphaNovo", "alphanovo", 1, "alphanovo", None, None, "/model.ckpt")
-    cell = DatasetCell("cell", "set", tmp_path / "hdf", tmp_path / "mgf")
-    pred_dir = tmp_path / "predictions"
-    pred_dir.mkdir()
-
-    with pytest.raises(ValueError, match="saved alphabet contract"):
-        export_psm.psm_inputs(model, cell, pred_dir)
-
-
 def test_main_writes_unsweepable_status_when_competitor_has_no_confidence(monkeypatch, tmp_path, observed_psm):
     _patch_main_inputs(monkeypatch, tmp_path)
     monkeypatch.setattr(export_psm, "export_competitor", lambda *_args: "unsweepable")
@@ -230,11 +214,8 @@ def test_main_writes_unsweepable_status_when_competitor_has_no_confidence(monkey
 
     status = json.loads(status_path.read_text())
     assert status["status"] == "unsweepable"
-    assert status["model"] == "Model"
-    assert status["cell"] == "cell"
     assert status["detail"] == "no peptide-level confidence"
-    assert status["artifact"] is None
-    assert export_psm.psm_artifact_status(tmp_path, _model(), _cell(tmp_path), tmp_path / "predictions")[0]
+    assert export_psm.psm_artifact_status(tmp_path, _model(), _cell(tmp_path))[0]
     assert not list(status_path.parent.glob("*.tmp"))
     assert not stale_csv.exists()
 
@@ -254,10 +235,8 @@ def test_main_writes_observed_status_after_successful_export(monkeypatch, tmp_pa
 
     status = json.loads(status_path.read_text())
     assert status["status"] == "observed"
-    assert status["model"] == "Model"
-    assert status["cell"] == "cell"
     assert status["detail"] == "per-PSM confidence export written"
-    assert export_psm.psm_artifact_status(tmp_path, _model(), _cell(tmp_path), tmp_path / "predictions")[0]
+    assert export_psm.psm_artifact_status(tmp_path, _model(), _cell(tmp_path))[0]
     assert not list(status_path.parent.glob("*.tmp"))
 
 
@@ -294,25 +273,14 @@ def test_main_writes_correctness_only_table_when_competitor_has_no_confidence(mo
     assert status["status"] == "correctness_only"
     assert list(pd.read_csv(out_csv).columns) == export_psm.PSM_CORRECTNESS_COLS
     # Correctness-only results remain usable for denominator-aware intervals.
-    assert export_psm.psm_artifact_status(tmp_path, _model(), _cell(tmp_path), tmp_path / "predictions")[0]
+    assert export_psm.psm_artifact_status(tmp_path, _model(), _cell(tmp_path))[0]
 
 
-def test_unsweepable_status_still_forbids_an_artifact(monkeypatch, tmp_path):
-    """``unsweepable`` still forbids an output artifact; the correctness-only status allows one."""
-    _patch_main_inputs(monkeypatch, tmp_path)
-    monkeypatch.setattr(export_psm, "export_competitor", lambda *_args: "unsweepable")
-    export_psm.main("Model", "cell")
-
+def test_actual_psm_columns_determine_status_despite_stale_note(tmp_path, observed_psm):
     model, cell = _model(), _cell(tmp_path)
-    inputs = export_psm.psm_inputs(model, cell, tmp_path / "predictions")
-    out_csv = export_psm.psm_path(tmp_path, "Model", "cell")
-    out_csv.parent.mkdir(parents=True, exist_ok=True)
-    out_csv.write_text("species,is_correct,emitted\nspecies_a,True,True\n")
-    export_psm._write_status(tmp_path, model, cell, "unsweepable", "no peptide-level confidence", inputs, None)
-
-    valid, reason = export_psm.psm_artifact_status(tmp_path, model, cell, tmp_path / "predictions")
-    assert not valid
-    assert "unsweepable status has a PSM artifact" in reason
+    export_psm._write_psm(observed_psm, export_psm.psm_path(tmp_path, model.name, cell.key))
+    export_psm._write_status(tmp_path, model, cell, "unsweepable", "old note")
+    assert export_psm.psm_artifact_status(tmp_path, model, cell) == (True, "observed")
 
 
 def test_failed_rerun_removes_observed_status(monkeypatch, tmp_path, observed_psm):

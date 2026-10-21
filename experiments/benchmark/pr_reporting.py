@@ -7,7 +7,6 @@ import time
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
-from functools import cache
 from pathlib import Path
 from typing import Literal
 
@@ -15,9 +14,8 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 
-from experiments.benchmark.export_psm import PSM_STATUSES, psm_artifact_status
-from experiments.benchmark.registry import CFG, DatasetCell, ModelSpec, load_datasets, load_models
-from experiments.benchmark.staging import count_mgf_spectra, normalize_species, prediction_dir
+from experiments.benchmark.export_psm import PSM_STATUSES
+from experiments.benchmark.staging import count_mgf_spectra, normalize_species
 
 AvailabilityStatus = Literal[
     "observed",
@@ -296,20 +294,6 @@ def precision_coverage_curve(
     return coverage, precision, thresholds
 
 
-@cache
-def _psm_registry() -> tuple[dict[str, ModelSpec], dict[str, DatasetCell]]:
-    """Load the registries used to validate publication PSM provenance."""
-    return load_models(CFG / "models.yaml"), load_datasets(CFG / "datasets.yaml")
-
-
-def _configured_psm_pair(model: str, cell: str) -> tuple[ModelSpec, DatasetCell] | None:
-    """Return the configured model/cell pair when publication provenance applies."""
-    models, cells = _psm_registry()
-    if model not in models or cell not in cells:
-        return None
-    return models[model], cells[cell]
-
-
 def _status_sidecar(root: Path, model: str, cell: str) -> Path:
     return root / "psm" / f"{model}_{cell}.status.json"
 
@@ -323,28 +307,20 @@ class _PsmExportStatus:
 
 
 def _read_export_status(root: Path, model: str, cell: str) -> _PsmExportStatus | None:
+    """Read availability from the actual table; descriptive notes are optional."""
+    csv = root / "psm" / f"{model}_{cell}.csv"
+    if csv.is_file():
+        columns = set(pd.read_csv(csv, nrows=0).columns)
+        status = "observed" if "score" in columns else "correctness_only"
+        return _PsmExportStatus(status, "")
     path = _status_sidecar(root, model, cell)
-    if not path.exists():
+    if not path.is_file():
         return None
     payload = json.loads(path.read_text())
-    if not isinstance(payload, dict):
-        raise TypeError(f"{path} has an invalid non-object export status")
-    status = payload.get("status")
-    detail = payload.get("detail", "")
+    status = payload["status"]
     if status not in PSM_STATUSES:
         raise ValueError(f"{path} has invalid export status: {status!r}")
-    configured = _configured_psm_pair(model, cell)
-    if configured is not None:
-        model_spec, cell_spec = configured
-        valid, reason = psm_artifact_status(
-            root,
-            model_spec,
-            cell_spec,
-            prediction_dir(root, model, cell),
-        )
-        if not valid:
-            raise ValueError(f"{model}/{cell}: unusable PSM record: {reason}")
-    return _PsmExportStatus(str(status), str(detail))
+    return _PsmExportStatus(status, str(payload.get("detail", "")))
 
 
 def _read_psm(
@@ -785,13 +761,9 @@ def _read_species_model_frame(
         if export_status is not None and export_status.status == "unsweepable":
             return None, "unsweepable", export_status.detail
         return None, "missing_export", "per-PSM export is absent"
-    # A correctness-only export exists on purpose and still cannot be curved: it has no
-    # confidence to rank by. It is skipped here exactly as an absent one is, rather than
-    # failing the provenance gate that only sweepable exports can satisfy.
+    # Correctness-only exports support resampling but have no confidence to rank by.
     if export_status is not None and export_status.status == "correctness_only":
         return None, "unsweepable", export_status.detail
-    if _configured_psm_pair(model, cell) is not None and (export_status is None or export_status.status != "observed"):
-        raise ValueError(f"{model}/{cell}: PSM export lacks current observed provenance")
     return _read_psm(csv_path, require_species=True), None, ""
 
 
@@ -885,15 +857,14 @@ def load_species_pr_curves(
 ) -> PrCurveCatalog:
     """Load one curve and availability state for every expected tuple.
 
-    Existing valid CSV exports do not require a status sidecar in permissive
-    mode. A partial CSV contributes curves for species it contains while absent
+    CSV columns determine export availability. A partial CSV contributes curves
+    for species it contains while absent
     expected species receive ``missing_species`` rows. Configured model/dataset
     pairs absent from ``requirements.evaluated_pairs`` are reported as
     ``not_evaluated`` rather than as missing exports.
 
-    Strict mode requires observed status sidecars and uses the exact per-species
-    spectrum counts as curve denominators. It fails rather than drawing a
-    partial or stale comparison.
+    Strict mode requires confidence scores and exact per-species spectrum counts
+    as curve denominators. It fails on partial comparisons.
 
     Parameters
     ----------
@@ -1027,10 +998,9 @@ def _read_cell_psm(
     spec: _CellPrSpec,
 ) -> pd.DataFrame | None:
     model, path = model_path
-    configured = _configured_psm_pair(model, cell)
     if spec.require_complete and not path.exists():
         raise ValueError(f"{model}/{cell}: missing PSM export: {path}")
-    if path.exists() and (spec.require_complete or configured is not None):
+    if path.exists() and spec.require_complete:
         status = _read_export_status(root, model, cell)
         if status is None or status.status != "observed":
             raise ValueError(f"{model}/{cell}: expected an observed export status, found {status}")
@@ -1236,8 +1206,6 @@ def load_regime_pr_curves(
         if status is not None and status.status == "correctness_only":
             logger.warning(f"{model}/{dataset}: correctness-only export has no confidence to rank; omitting")
             continue
-        if _configured_psm_pair(model, dataset) is not None and (status is None or status.status != "observed"):
-            raise ValueError(f"{model}/{dataset}: PSM export lacks current observed provenance")
         frame = _read_psm(csv_path, require_species=True)
         for label, group_species in regime_groups:
             wanted = {normalize_species(value) for value in group_species}

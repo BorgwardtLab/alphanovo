@@ -15,7 +15,7 @@ import typer
 from loguru import logger
 
 from experiments.immunopeptidomics.shared.atomic_io import write_text_atomic
-from experiments.immunopeptidomics.shared.input_evidence import load_cohort
+from experiments.immunopeptidomics.shared.input_evidence import load_cohort, load_input_spectra_paths
 
 ALPHANOVO = "/fs/pool/pool-mann-borgwardt/alphanovo"
 IMMUNO = f"{ALPHANOVO}/immunopeptidomics"
@@ -56,6 +56,7 @@ class Benchmark:
     cohort_path: str = ""
     alphabet_contracts: dict[str, str] = field(default_factory=dict)
     unavailable_models: dict[str, str] = field(default_factory=dict)
+    inference_inputs: dict[str, list[str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Validate the source-managed heldout contract."""
@@ -92,6 +93,10 @@ class Benchmark:
         if model in self.alphabet_contracts:
             raise ValueError(f"{model}: only native AlphaNovo predictions accept an alphabet contract")
         return None
+
+    def input_spectra(self, model: str, gt: str, cohort_path: str | None = None) -> pd.DataFrame:
+        """Read one model's explicitly configured inference spectrum population."""
+        return load_input_spectra_paths(self.inference_inputs[model], gt, cohort_path or self.cohort_path)
 
     @property
     def gt_deleaked(self) -> str:
@@ -162,7 +167,7 @@ def _configured_benchmarks() -> dict[str, Benchmark]:
     result = {}
     for key, entry in config.items():
         original = BENCHMARKS[key]
-        required = {"gt", "eval_dir", "pred_dirs", "cohort_path"}
+        required = {"gt", "eval_dir", "pred_dirs", "cohort_path", "inference_inputs"}
         unavailable = entry.get("unavailable_models", {})
         if (
             not required <= entry.keys()
@@ -173,7 +178,7 @@ def _configured_benchmarks() -> dict[str, Benchmark]:
             or set(entry["pred_dirs"]) | set(unavailable) != set(original.pred_dirs)
         ):
             raise ValueError(
-                f"{key}: configure GT, eval_dir, cohort_path and every registered model exactly once "
+                f"{key}: configure GT, eval_dir, cohort_path, inference_inputs and every registered model exactly once "
                 "as a prediction directory or an explicit nonempty unavailable reason"
             )
         result[key] = Benchmark(
@@ -186,6 +191,7 @@ def _configured_benchmarks() -> dict[str, Benchmark]:
             entry["cohort_path"],
             alphabet_contracts=entry.get("alphabet_contracts", {}),
             unavailable_models=unavailable,
+            inference_inputs=entry["inference_inputs"],
         )
     return result
 

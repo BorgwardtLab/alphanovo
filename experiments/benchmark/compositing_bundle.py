@@ -11,7 +11,6 @@ drawing the same panels after the worktree moves on.
 
 import os
 import shutil
-import subprocess
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -57,52 +56,11 @@ BUILDER_OWNED_ENTRIES = ("README.md", "figures", "data", "scripts", "fonts")
 
 
 @dataclass(frozen=True)
-class BundleProvenance:
-    """Repository state that produced a bundle."""
+class BundleSource:
+    """Source directory and build timestamp recorded for a bundle."""
 
-    commit: str
-    branch: str
-    tracked_clean: bool
+    root: Path
     built_at: str
-
-
-def repository_provenance(repo_root: Path = REPO_ROOT) -> BundleProvenance:
-    """Record the commit a bundle was built from, and whether it was clean.
-
-    Parameters
-    ----------
-    repo_root : Path
-        Repository or worktree to describe.
-
-    Returns
-    -------
-    BundleProvenance
-        Commit, branch, tracked-tree cleanliness and build timestamp.
-
-    Raises
-    ------
-    RuntimeError
-        If no ``git`` executable is on PATH, leaving the bundle unattributable.
-    """
-    executable = shutil.which("git")
-    if executable is None:
-        raise RuntimeError("no git on PATH: a bundle must record the commit that drew its panels")
-
-    def git(*args: str) -> str:
-        return subprocess.run(  # noqa: S603 - absolute executable, literal arguments
-            [executable, "-C", str(repo_root), *args],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-
-    status = git("status", "--porcelain", "--untracked-files=no")
-    return BundleProvenance(
-        commit=git("rev-parse", "HEAD"),
-        branch=git("branch", "--show-current"),
-        tracked_clean=not status,
-        built_at=datetime.now(UTC).astimezone().isoformat(timespec="seconds"),
-    )
 
 
 def _link(source: Path, destination: Path) -> None:
@@ -131,11 +89,11 @@ def _write_readme(
     bundle: Path,
     figure_dir: Path,
     root: Path,
-    provenance: BundleProvenance,
+    source: BundleSource,
     *,
     frozen: bool,
 ) -> None:
-    """Describe the bundle, its provenance, and how to redraw a panel."""
+    """Describe the bundle, its configured source, and how to redraw a panel."""
     counts = _panel_counts(bundle / "figures")
     rows = "\n".join(f"| `{prefix}` | {count} |" for prefix, count in counts.items())
     extras = "".join(
@@ -155,8 +113,7 @@ Panels, the numbers behind them, and the code that drew them. Entries are
 symlinks unless noted: the suite root is large and the scripts must track the
 repository rather than a stale copy.
 
-Built {provenance.built_at} from `{provenance.branch}` at `{provenance.commit}`,
-tracked tree {"clean" if provenance.tracked_clean else "DIRTY"}.
+Built {source.built_at} using source `{source.root}`.
 
 ## Layout
 
@@ -194,8 +151,8 @@ Source: `{figure_dir}`
 | ---- | -------- |
 | `data/master_table.csv` | point estimates: model, dataset, species, metric, value |
 | `data/bootstrap_summary.csv` | percentile intervals with replicate counts and seed |
-| `data/bootstrap_results/` | per-group bundles: summary CSV, replicate NPZ, provenance JSON |
-| `data/metrics/` | per-model scored metrics with provenance sidecars |
+| `data/bootstrap_results/` | per-group bundles: summary CSV, replicate NPZ, settings JSON |
+| `data/metrics/` | per-model scored metrics |
 | `data/psm/` | per-PSM tables backing the precision-recall curves |
 | `data/coverage.csv` | complete, partial and not-applicable model-cell pairs |
 
@@ -206,7 +163,7 @@ There is no per-panel source-data CSV. A number is traceable by joining
 ## Redrawing
 
 Render the catalog and the per-species precision curves concurrently. The two pipelines write to
-separate directories and share a content-keyed bootstrap-band cache:
+separate directories and share a bootstrap-band cache:
 
 ```bash
 cd scripts/repo
@@ -294,8 +251,8 @@ def build_bundle(
             _link(source, scripts / name)
     _link(REPO_ROOT, scripts / "repo")
 
-    provenance = repository_provenance()
-    _write_readme(bundle, figure_dir, root, provenance, frozen=freeze)
+    source = BundleSource(REPO_ROOT, datetime.now(UTC).astimezone().isoformat(timespec="seconds"))
+    _write_readme(bundle, figure_dir, root, source, frozen=freeze)
 
     dangling = [path for path in bundle.rglob("*") if path.is_symlink() and not path.exists()]
     if dangling:

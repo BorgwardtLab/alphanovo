@@ -1,11 +1,10 @@
-"""Evaluate native/adapted HLA predictions on a frozen spectrum cohort.
+"""Evaluate native/adapted HLA predictions on a configured spectrum cohort.
 
 Use three positional paths and required --cohort-path; --rawbase-file is optional.
-Missing inputs fail before publication. Missing predictions on supplied spectra are recall misses.
+Every declared run needs a prediction file. Missing spectrum predictions are recall misses.
 Sequencing correctness uses PTM-aware, same-spectrum Novor mass matching.
 """
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,13 +12,10 @@ import numpy as np
 import pandas as pd
 import typer
 
-from experiments.benchmark.artifacts import file_identity, source_identity
 from experiments.immunopeptidomics.shared import input_evidence as ie
 from experiments.immunopeptidomics.shared import novor
-from experiments.immunopeptidomics.shared.atomic_io import write_csv_atomic, write_text_atomic
-from external_model_evals.alphanovo import load_alphabet_contract
+from experiments.immunopeptidomics.shared.atomic_io import write_csv_atomic
 
-GENERATION_SCHEMA_VERSION = 3
 EVAL_OUTPUT_SUFFIXES = ("overall", "per_allele", "per_length", "curve", "per_allele_curve")
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -31,7 +27,6 @@ class _OutputPayload:
     per_length: pd.DataFrame
     scored: pd.DataFrame
     shared_runs: list[str]
-    evidence: dict
 
 
 def _threshold_curve(frame: pd.DataFrame) -> pd.DataFrame:
@@ -57,54 +52,16 @@ def _threshold_curve(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def summarize(df: pd.DataFrame) -> dict:
-    """Summarize PTM-aware accuracy after input opportunity has been verified."""
-    return {**novor.summarize(df), "n_supplied": len(df), "n_no_input": 0}
+    """Summarize PTM-aware accuracy over the configured labelled spectra."""
+    return novor.summarize(df)
 
 
 def eval_output_paths(out_prefix: str | Path) -> dict[str, Path]:
     return {suffix: Path(f"{out_prefix}_{suffix}.csv") for suffix in EVAL_OUTPUT_SUFFIXES}
 
 
-def generation_marker_path(out_prefix: str | Path) -> Path:
-    return Path(f"{out_prefix}_generation.json")
-
-
-def generation_evidence(
-    pred_dir: str,
-    gt_parquet: str,
-    cohort_path: str,
-    *,
-    model: str | None = None,
-    alphabet_contract: str | Path | None = None,
-) -> dict:
-    evidence = ie.verify_input_receipt(
-        pred_dir, gt_parquet, cohort_path, model=model, alphabet_contract=alphabet_contract
-    )
-    if evidence["alphabet_contract"] is not None:
-        load_alphabet_contract(Path(evidence["alphabet_contract"]["path"]))
-    labels = ie.cohort_labels(gt_parquet, cohort_path)
-    keys = ie.spectrum_keys(labels)
-    return {
-        **evidence,
-        "evaluated_spectra": {"n": len(keys), "sha256": ie.keys_sha256(keys)},
-        "reference_chemistry": [file_identity(path) for path in novor.chemistry_paths(gt_parquet, cohort_path)],
-        "metric_endpoint": novor.METRIC_ENDPOINT,
-        "producer": source_identity(Path(__file__).resolve().parents[3]),
-    }
-
-
-def _write_generation_marker(out_prefix: str | Path, shared_runs: list[str], evidence: dict) -> None:
-    marker = {
-        "schema_version": GENERATION_SCHEMA_VERSION,
-        "outputs": {suffix: {"path": path.name} for suffix, path in eval_output_paths(out_prefix).items()},
-        "shared_runs": shared_runs,
-        "evidence": evidence,
-    }
-    write_text_atomic(json.dumps(marker, indent=2, sort_keys=True) + "\n", generation_marker_path(out_prefix))
-
-
 def _write_outputs(out_prefix: str | Path, payload: _OutputPayload) -> None:
-    assert payload.overall["n_supplied"] == len(payload.scored), "summary and scored spectrum counts differ"
+    assert payload.overall["n_labeled"] == len(payload.scored), "summary and scored spectrum counts differ"
     assert set(payload.scored["rawbase"]) <= set(payload.shared_runs), "scored spectra include undeclared runs"
     paths = eval_output_paths(out_prefix)
     write_csv_atomic(pd.DataFrame([payload.overall]), paths["overall"], sep=",")
@@ -112,7 +69,6 @@ def _write_outputs(out_prefix: str | Path, payload: _OutputPayload) -> None:
     write_csv_atomic(payload.per_length, paths["per_length"], sep=",")
     _dump_curve(payload.scored, paths["curve"])
     _dump_per_allele_curve(payload.scored, paths["per_allele_curve"])
-    _write_generation_marker(out_prefix, payload.shared_runs, payload.evidence)
 
 
 def evaluate_model(  # noqa: PLR0913 - explicit prediction, cohort, and saved vocabulary inputs
@@ -123,26 +79,20 @@ def evaluate_model(  # noqa: PLR0913 - explicit prediction, cohort, and saved vo
     cohort_path: str | None = None,
     alphabet_contract: str | Path | None = None,
 ) -> pd.DataFrame:
-    generation_marker_path(out_prefix).unlink(missing_ok=True)
     if cohort_path is None:
         if rawbase_file is None:
-            raise ValueError(
-                "a frozen cohort manifest is required; prediction presence does not define the denominator"
-            )
+            raise ValueError("a cohort configuration is required; prediction presence does not define the denominator")
         cohort_path = str(Path(rawbase_file).with_name("input_cohort.json"))
     cohort = ie.load_cohort(cohort_path)
     keep = set(cohort["runs"])
     if rawbase_file and set(Path(rawbase_file).read_text().split()) != keep:
-        raise ValueError("declared run list differs from the frozen input cohort")
-    evidence = generation_evidence(pred_dir, gt_parquet, cohort_path, alphabet_contract=alphabet_contract)
-    bound_contract = evidence["alphabet_contract"]
+        raise ValueError("declared run list differs from the configured cohort")
     m = novor.score_predictions(
         pred_dir,
         gt_parquet,
         cohort_path,
-        alphabet_contract=bound_contract["path"] if bound_contract is not None else None,
+        alphabet_contract=alphabet_contract,
     )
-    m["input_supplied"] = True
     gt_peptides = set(m["pep_gt"])
     correctly_assigned = set(m.loc[m["novor_match"], "pep_gt"])
     overall = summarize(m)
@@ -160,7 +110,7 @@ def evaluate_model(  # noqa: PLR0913 - explicit prediction, cohort, and saved vo
     per_length = (
         m.groupby("len_bin", observed=True).apply(lambda d: pd.Series(summarize(d)), include_groups=False).reset_index()
     )
-    _write_outputs(out_prefix, _OutputPayload(overall, per_allele, per_length, m, sorted(keep), evidence))
+    _write_outputs(out_prefix, _OutputPayload(overall, per_allele, per_length, m, sorted(keep)))
     print("OVERALL:", overall)
     return m
 

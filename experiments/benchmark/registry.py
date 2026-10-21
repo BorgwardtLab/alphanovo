@@ -95,8 +95,6 @@ class ModelSpec:
         for every cell not listed here.
     source_root_overrides : tuple[tuple[str, str], ...], optional
         Cell-specific AlphaNovo source roots used to load selected checkpoints.
-    source_revision_overrides : tuple[tuple[str, str], ...], optional
-        Exact Git revisions paired with cell-specific AlphaNovo source roots.
     alphabet_contract_overrides : tuple[tuple[str, str], ...], optional
         Cell-specific ordered alphabets used to score saved AlphaNovo token IDs.
     multi_objective_cells : tuple[str, ...], optional
@@ -124,7 +122,7 @@ class ModelSpec:
         Accepted AlphaNovo validation batch size.
     prediction_dirs : tuple[tuple[str, str], ...] | None, optional
         Explicit per-cell native or derived prediction directories for an
-        authenticated product selection. Missing cells are not inferred.
+        configured product selection. Missing cells are not inferred.
     """
 
     name: str
@@ -145,7 +143,6 @@ class ModelSpec:
     batch_size: int | None = None
     checkpoint_overrides: tuple[tuple[str, str], ...] = ()
     source_root_overrides: tuple[tuple[str, str], ...] = ()
-    source_revision_overrides: tuple[tuple[str, str], ...] = ()
     alphabet_contract_overrides: tuple[tuple[str, str], ...] = ()
     multi_objective_cells: tuple[str, ...] = ()
     auxiliary_checkpoints: tuple[tuple[str, str], ...] = ()
@@ -159,13 +156,6 @@ class ModelSpec:
             raise ValueError(f"model {self.name!r} has duplicate or reserved auxiliary checkpoint names")
         if any(not isinstance(path, str) or not path for _, path in self.auxiliary_checkpoints):
             raise ValueError(f"model {self.name!r} auxiliary checkpoints require nonempty paths")
-        source_cells = {cell for cell, _ in self.source_root_overrides}
-        revision_cells = {cell for cell, _ in self.source_revision_overrides}
-        if source_cells != revision_cells:
-            raise ValueError(
-                f"model {self.name!r} source roots and revisions must cover the same cells: "
-                f"{sorted(source_cells)} != {sorted(revision_cells)}"
-            )
 
     def applies_to(self, cell_key: str) -> bool:
         """Return whether this checkpoint is valid for a benchmark cell.
@@ -220,13 +210,6 @@ class ModelSpec:
         for override_cell, source_root in self.source_root_overrides:
             if override_cell == cell_key:
                 return source_root
-        return None
-
-    def source_revision_for(self, cell_key: str) -> str | None:
-        """Return the exact AlphaNovo source revision configured for one cell."""
-        for override_cell, revision in self.source_revision_overrides:
-            if override_cell == cell_key:
-                return revision
         return None
 
     def alphabet_contract_for(self, cell_key: str) -> str | None:
@@ -374,7 +357,6 @@ def load_models(path: Path) -> dict[str, ModelSpec]:
             auxiliary_checkpoints=tuple(sorted(m.get("auxiliary_checkpoints", {}).items())),
             checkpoint_overrides=_load_alphanovo_path_overrides(name, m, "checkpoint_overrides"),
             source_root_overrides=_load_alphanovo_path_overrides(name, m, "source_root_overrides"),
-            source_revision_overrides=_load_alphanovo_path_overrides(name, m, "source_revision_overrides"),
             alphabet_contract_overrides=_load_alphanovo_path_overrides(name, m, "alphabet_contract_overrides"),
             multi_objective_cells=_load_multi_objective_cells(name, m),
             prediction_column=m.get("prediction_column"),

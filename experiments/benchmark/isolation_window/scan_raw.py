@@ -1,7 +1,6 @@
 """Extract one Thermo precursor and its instrument-associated MS1 spectrum."""
 
 import csv
-import hashlib
 import importlib.metadata
 import json
 import os
@@ -12,28 +11,6 @@ import numpy as np
 import typer
 from alpharaw.raw_access import pythermorawfilereader
 from alpharaw.raw_access.pythermorawfilereader import RawFileReader
-
-
-def sha256(path: Path) -> str:
-    """Return a bounded-memory content digest for a file."""
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def file_state(path: Path) -> dict:
-    """Return the complete physical state used for same-host source guards."""
-    stat = path.stat()
-    return {
-        "device": stat.st_dev,
-        "inode": stat.st_ino,
-        "size": stat.st_size,
-        "mtime_ns": stat.st_mtime_ns,
-        "ctime_ns": stat.st_ctime_ns,
-        "atime_ns": stat.st_atime_ns,
-    }
 
 
 def _export_native_survey(
@@ -112,8 +89,6 @@ def main(
     output.mkdir(parents=True, exist_ok=False, mode=0o700)
     os.chmod(output, 0o700)
 
-    before = file_state(source)
-    source_sha_before = sha256(source)
     reader = RawFileReader(str(source))
     try:
         assert reader.FirstSpectrumNumber <= native_scan <= reader.LastSpectrumNumber
@@ -140,8 +115,6 @@ def main(
         )
         result = {
             "source": str(source),
-            "source_before": before,
-            "source_sha256_before": source_sha_before,
             "ms2_native_scan": native_scan,
             "ms2_source_spec_idx": native_scan - 1,
             "ms2_retention_time_min": float(reader.RTFromScanNum(native_scan)),
@@ -157,25 +130,12 @@ def main(
             **survey,
             "precursor_method": "Direct Monoisotopic M/Z trailer; GetPrecursorMassForScanNum and GetIsolationWidthForScanNum for acquisition window",
             "producer": str(Path(__file__).resolve()),
-            "producer_sha256": sha256(Path(__file__).resolve()),
             "alpharaw_version": importlib.metadata.version("alpharaw"),
             "reader_module": str(Path(pythermorawfilereader.__file__).resolve()),
-            "reader_module_sha256": sha256(Path(pythermorawfilereader.__file__)),
             "python": sys.executable,
         }
     finally:
         reader.Close()
-    source_sha_after = sha256(source)
-    after = file_state(source)
-    assert all(before[key] == after[key] for key in before if key != "atime_ns"), (
-        "Source physical state changed during extraction"
-    )
-    assert source_sha_before == source_sha_after, "Source content changed"
-    result["source_after"] = after
-    result["source_sha256_after"] = source_sha_after
-    result["source_unchanged"] = True
-    result["source_access_time_changed"] = before["atime_ns"] != after["atime_ns"]
-    result["ms1_spectrum_sha256"] = sha256(output / "ms1_spectrum.csv")
     (output / "scan_metadata.json").write_text(json.dumps(result, indent=2) + "\n")
     typer.echo(str(output / "scan_metadata.json"))
 

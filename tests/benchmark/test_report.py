@@ -19,11 +19,6 @@ from experiments.benchmark.report import (
     merge_expected_results,
     reconcile_direct_intervals,
 )
-from experiments.benchmark.spectral_quality import (
-    materialize_sequence_coverage,
-    quality_metadata_path,
-    write_quality_metadata,
-)
 
 
 def _grid() -> pd.DataFrame:
@@ -227,7 +222,7 @@ def test_expected_grid_reconciles_reachable_partial_mgf_directory(tmp_path):
     assert set(grid["species"]) == {"species_a", "species_b"}
 
 
-def test_load_quality_requires_matching_source_metadata(tmp_path):
+def test_load_quality_reads_configured_csv_without_metadata(tmp_path):
     mgf_dir = tmp_path / "mgf"
     mgf_dir.mkdir()
     (mgf_dir / "Species_A.mgf").write_text("BEGIN IONS\nEND IONS\n", encoding="utf-8")
@@ -242,42 +237,45 @@ def test_load_quality_requires_matching_source_metadata(tmp_path):
             }
         ]
     ).to_csv(quality_path, index=False)
-    write_quality_metadata(
-        quality_path,
-        mgf_dir,
-        cell="five_deleaked",
-        sample=10,
-        tol=0.05,
-        seed=0,
-        max_read=100,
-    )
-
-    quality = load_quality(tmp_path, "five_deleaked", expected_mgf_dir=mgf_dir)
-
+    quality = load_quality(tmp_path, "five_deleaked")
     assert quality is not None
     assert quality.attrs["source_path"] == quality_path
-    quality_metadata_path(quality_path).unlink()
-    assert load_quality(tmp_path, "five_deleaked", expected_mgf_dir=mgf_dir) is None
+    assert quality["species"].tolist() == ["species_a"]
+    assert quality["digest_class"].tolist() == ["tryptic"]
 
 
-def test_load_sequence_coverage_requires_validated_full_distribution(tmp_path):
-    mgf_dir = tmp_path / "mgf"
-    mgf_dir.mkdir()
-    (mgf_dir / "Species_A.mgf").write_text(
-        "BEGIN IONS\nCHARGE=2+\nSEQ=PEPTIDER\n10.0 1.0\nEND IONS\n",
-        encoding="utf-8",
-    )
-    artifact = tmp_path / "sequence_coverage_five_deleaked.csv"
-    materialize_sequence_coverage(mgf_dir, artifact, cell="five_deleaked", tol=0.05)
-
-    coverage = load_sequence_coverage(tmp_path, "five_deleaked", expected_mgf_dir=mgf_dir)
-
+def test_load_sequence_coverage_checks_actual_spectrum_distribution(tmp_path):
+    artifact = tmp_path / "coverage.csv"
+    pd.DataFrame(
+        [
+            {
+                "species": "Species_A",
+                "spectrum_index": 1,
+                "sequence_coverage": 0.8,
+                "is_tryptic": True,
+                "is_phospho": False,
+            }
+        ]
+    ).to_csv(artifact, index=False)
+    coverage = load_sequence_coverage(tmp_path, "five_deleaked", path=artifact)
     assert coverage is not None
     assert coverage.attrs["source_path"] == artifact
-    assert coverage.attrs["metadata"]["counts"] == {"total": 1, "scorable": 1, "skipped": 0}
-
-    artifact.write_text(artifact.read_text(encoding="utf-8") + "corrupt,row\n", encoding="utf-8")
-    assert load_sequence_coverage(tmp_path, "five_deleaked", expected_mgf_dir=mgf_dir) is None
+    assert coverage["sequence_coverage"].tolist() == [0.8]
+    pd.DataFrame(
+        [
+            {
+                "species": "Species_A",
+                "spectrum_index": 1,
+                "sequence_coverage": 1.2,
+                "is_tryptic": True,
+                "is_phospho": False,
+            }
+        ]
+    ).to_csv(artifact, index=False)
+    with pytest.raises(ValueError, match="coverage"):
+        load_sequence_coverage(tmp_path, "five_deleaked", path=artifact)
+    with pytest.raises(FileNotFoundError):
+        load_sequence_coverage(tmp_path, "five_deleaked", path=tmp_path / "missing.csv")
 
 
 def test_figure_catalog_keeps_violin_main_and_mean_supplement_without_fallback(tmp_path, monkeypatch):

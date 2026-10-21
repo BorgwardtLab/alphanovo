@@ -1,11 +1,10 @@
 """Export full labelled spectrum cohorts without leaking peptide labels into MGF.
 
-Existing outputs are reused only for the same input paths and spectrum selection. Request
-``refresh=True`` after replacing a source file; reuse does not authenticate its bytes.
+Reused outputs must contain the requested spectrum selection. Request
+``refresh=True`` after replacing a source file.
 """
 
 import importlib
-import json
 import os
 import sys
 import tempfile
@@ -14,8 +13,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from alphabase.spectral_library.flat import SpecLibFlat
-
-from experiments.benchmark.artifacts import file_identity, source_identity
 
 _evidence = importlib.import_module(f"{__package__}.input_evidence" if __package__ else "input_evidence")
 _atomic = importlib.import_module(f"{__package__}.atomic_io" if __package__ else "atomic_io")
@@ -40,7 +37,7 @@ def _validate_observed_precursors(precursors: pd.DataFrame, source: str) -> None
         raise ValueError(f"{source} contains invalid observed precursor m/z values")
 
 
-def export(  # noqa: PLR0913, PLR0915 - explicit spectrum selection, reference and refresh controls
+def export(  # noqa: PLR0913 - explicit spectrum selection, reference and refresh controls
     hdf: str,
     out_mgf: str,
     keep: set[int] | None = None,
@@ -51,41 +48,11 @@ def export(  # noqa: PLR0913, PLR0915 - explicit spectrum selection, reference a
 ) -> int:
     """Export exact HDF spectrum IDs, refusing missing requested spectra or mismatched selections."""
     target = Path(out_mgf)
-    marker = target.with_suffix(target.suffix + ".conversion.json")
-    identity = {
-        "schema_version": 2,
-        "precursor_mz_column": "precursor_mz_observed",
-        "charge_column": "charge_observed",
-        "source": file_identity(hdf),
-        "reference": _evidence.reference_identity(gt_parquet) if gt_parquet else None,
-        "keep": sorted(keep) if keep is not None else None,
-        "exclude": sorted(exclude) if exclude is not None else None,
-        "producer": source_identity(Path(__file__).resolve().parents[3]),
-    }
-    if (target.exists() or marker.exists()) and not refresh:
-        if target.is_file() and marker.is_file():
-            recorded = json.loads(marker.read_text())
-            previous = recorded.get("identity", {})
-            reference = identity["reference"]
-            old_reference = previous.get("reference")
-            same_reference = (reference is None and old_reference is None) or (
-                isinstance(reference, dict)
-                and isinstance(old_reference, dict)
-                and reference["path"] == old_reference.get("path")
-            )
-            if (
-                previous.get("source", {}).get("path") == identity["source"]["path"]
-                and previous.get("precursor_mz_column") == identity["precursor_mz_column"]
-                and previous.get("charge_column") == identity["charge_column"]
-                and same_reference
-                and previous.get("keep") == identity["keep"]
-                and previous.get("exclude") == identity["exclude"]
-            ):
-                scans = _evidence.mgf_scans(target)
-                expected = set(keep) - (exclude or set()) if keep is not None else set(scans)
-                if scans == recorded.get("scans") and set(scans) == expected:
-                    return len(scans)
-        raise ValueError(f"incomplete or mismatched conversion {target}; refresh it or use a fresh output path")
+    if target.is_file() and not refresh:
+        scans = _evidence.mgf_scans(target)
+        if keep is not None and set(scans) != keep - (exclude or set()):
+            raise ValueError(f"existing conversion has different requested spectrum IDs: {target}")
+        return len(scans)
     library = SpecLibFlat()
     library.load_hdf(str(hdf))
     precursors = library.precursor_df
@@ -119,10 +86,7 @@ def export(  # noqa: PLR0913, PLR0915 - explicit spectrum selection, reference a
                 start, stop = int(row.flat_frag_start_idx), int(row.flat_frag_stop_idx)
                 output.write("".join(f"{mz[j]} {intensity[j]}\n" for j in range(start, stop)))
                 output.write("END IONS\n\n")
-        marker.unlink(missing_ok=True)
         os.replace(temporary, target)
-        receipt = {"identity": identity, "output": file_identity(target), "scans": scans}
-        _atomic.write_text_atomic(json.dumps(receipt, sort_keys=True) + "\n", marker)
     finally:
         Path(temporary).unlink(missing_ok=True)
     return len(scans)

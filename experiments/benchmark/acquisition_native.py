@@ -24,11 +24,6 @@ def main() -> None:
     """Read acquisition metadata in the prepared AlphaRaw environment."""
 
 
-def _physical_state(path: Path) -> tuple[int, int, int, int, int]:
-    stat = path.stat()
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
-
-
 def _validate_paths(source: Path, destination: Path, selection: Path | None) -> None:
     if not source.is_file():
         raise ValueError(f"acquisition must be a regular file: {source}")
@@ -73,20 +68,13 @@ def extract_metadata(source: Path, destination: Path, *, selection: Path | None 
     source = source.resolve(strict=True)
     selection = selection.resolve(strict=True) if selection is not None else None
     _validate_paths(source, destination, selection)
-    inputs = (source,) if selection is None else (source, selection)
-    before = {path: _physical_state(path) for path in inputs}
-    try:
-        indices = _selected_indices(selection) if selection is not None else None
-        read_metadata = read_thermo_metadata if source.suffix.lower() == ".raw" else read_mzml_metadata
-        table = read_metadata(source, indices)
-        if indices is not None:
-            assert np.array_equal(table.column("spec_idx").to_numpy(zero_copy_only=False), indices), (
-                "metadata extraction must preserve the requested acquisition indices"
-            )
-    finally:
-        for path, state in before.items():
-            if _physical_state(path) != state:
-                raise RuntimeError(f"acquisition input changed while being read: {path}")
+    indices = _selected_indices(selection) if selection is not None else None
+    read_metadata = read_thermo_metadata if source.suffix.lower() == ".raw" else read_mzml_metadata
+    table = read_metadata(source, indices)
+    if indices is not None:
+        assert np.array_equal(table.column("spec_idx").to_numpy(zero_copy_only=False), indices), (
+            "metadata extraction must preserve the requested acquisition indices"
+        )
     destination.parent.mkdir(parents=True, exist_ok=True)
     with destination.open("xb") as handle:
         pq.write_table(table, handle)

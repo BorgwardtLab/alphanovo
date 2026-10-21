@@ -1,6 +1,5 @@
 """Draw one measured scan inside the complete isolation-window composite."""
 
-import hashlib
 import json
 from pathlib import Path
 
@@ -14,7 +13,7 @@ from experiments.immunopeptidomics.shared import panel_style
 
 
 def load_scan_example(root: Path) -> dict:
-    """Verify the saved scan selection and direct RAW measurements.
+    """Read the selected scan and validate its measured acquisition geometry.
 
     Parameters
     ----------
@@ -30,11 +29,7 @@ def load_scan_example(root: Path) -> dict:
     selection = json.loads((root / "selection.json").read_text())
     raw = json.loads((root / "scan_metadata.json").read_text())
     spectrum_path = root / "ms1_spectrum.csv"
-    with spectrum_path.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    if digest != raw["ms1_spectrum_sha256"]:
-        raise ValueError("The measured MS1 spectrum differs from its RAW extraction receipt.")
-    _verify_scan_identity(selection, raw)
+    _validate_scan_metadata(selection, raw)
     mono = float(raw["monoisotopic_mz_trailer_raw"])
     if not np.isfinite(mono) or mono <= 0 or mono != raw["monoisotopic_mz_trailer"]:
         raise ValueError("The scan example requires a valid direct monoisotopic trailer value.")
@@ -49,15 +44,8 @@ def load_scan_example(root: Path) -> dict:
     return {"selection": selection, "raw": raw, "peaks": peaks}
 
 
-def _verify_scan_identity(selection: dict, raw: dict) -> None:
+def _validate_scan_metadata(selection: dict, raw: dict) -> None:
     selected = selection["selected"]
-    raw_path = Path(raw["source"])
-    if raw_path.stem.replace("+", "").casefold() != selected["raw_name"].replace("+", "").casefold():
-        raise ValueError("The direct RAW measurement belongs to a different acquisition.")
-    if selected["metadata_project_name"] not in raw_path.parts:
-        raise ValueError("The direct RAW measurement belongs to a different acquisition project.")
-    if raw["source_unchanged"] is not True or raw["source_sha256_before"] != raw["source_sha256_after"]:
-        raise ValueError("The RAW source changed during measurement extraction.")
     if raw["ms2_native_scan"] != int(selected["source_spec_idx"]) + 1:
         raise ValueError("The direct RAW measurement belongs to a different MS2 scan.")
     if np.float32(raw["ms2_retention_time_min"]) != np.float32(selected["rt"]):

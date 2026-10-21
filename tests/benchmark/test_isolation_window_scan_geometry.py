@@ -1,6 +1,5 @@
 """Real-scan geometry selection retains the declared acquisition population."""
 
-import hashlib
 import json
 
 import h5py
@@ -57,9 +56,6 @@ def measured_scan(tmp_path, scan_metadata):
     spectrum.write_text("mz,intensity\n599.9,10\n600.0001,100\n600.1,25\n")
     raw = {
         "source": "/reference/project/run.raw",
-        "source_unchanged": True,
-        "source_sha256_before": "a" * 64,
-        "source_sha256_after": "a" * 64,
         "ms2_native_scan": 4,
         "ms2_retention_time_min": 3.0,
         "isolation_centre_mz": 600.0,
@@ -69,7 +65,6 @@ def measured_scan(tmp_path, scan_metadata):
         "ms1_native_scan": 1,
         "ms2_trailer": {"Master Scan Number:": "1"},
         "ms1_exported_points": 3,
-        "ms1_spectrum_sha256": hashlib.sha256(spectrum.read_bytes()).hexdigest(),
     }
     (root / "scan_metadata.json").write_text(json.dumps(raw))
     return root
@@ -86,7 +81,8 @@ def test_scan_example_preserves_independent_measured_precursor(measured_scan):
 @pytest.mark.parametrize(
     ("field", "value", "error"),
     [
-        ("source", "/reference/project/different.raw", "different acquisition"),
+        ("ms2_retention_time_min", 4.0, "retention times disagree"),
+        ("isolation_centre_mz", 650.0, "isolation centres disagree"),
         ("ms2_native_scan", 8, "different MS2"),
         ("isolation_width_th", 2.0, "isolation widths disagree"),
         ("ms1_native_scan", 2, "instrument-associated master"),
@@ -103,12 +99,19 @@ def test_measured_scan_cannot_be_replaced_by_other_acquisition_or_source_field(m
         load_scan_example(measured_scan)
 
 
-def test_changed_measured_ms1_spectrum_is_rejected(measured_scan):
+def test_measured_ms1_spectrum_is_read_directly_without_authentication(measured_scan):
     spectrum = measured_scan / "ms1_spectrum.csv"
     spectrum.write_text(spectrum.read_text().replace("600.0001,100", "600.0001,1"))
 
-    with pytest.raises(ValueError, match="differs from its RAW extraction receipt"):
-        load_scan_example(measured_scan)
+    assert load_scan_example(measured_scan)["peaks"].intensity.tolist() == [10, 1, 25]
+
+
+def test_scan_source_location_does_not_define_acquisition_metadata(measured_scan):
+    path = measured_scan / "scan_metadata.json"
+    metadata = json.loads(path.read_text())
+    metadata["source"] = "/relocated/renamed.raw"
+    path.write_text(json.dumps(metadata))
+    assert load_scan_example(measured_scan)["raw"]["ms2_native_scan"] == 4
 
 
 def test_selection_uses_real_scan_at_both_full_cohort_medians(scan_metadata):
@@ -180,9 +183,9 @@ def test_invalid_spectrum_identity_or_geometry_fails_without_population_filterin
         select_typical_scan(spectra)
 
 
-def test_export_binds_original_metadata_and_preserves_sources(tmp_path, geometry_sources):
+def test_export_records_original_metadata_and_preserves_sources(tmp_path, geometry_sources):
     hdf_dir, hdf_path, datasets_csv = geometry_sources
-    before = hashlib.sha256(hdf_path.read_bytes()).hexdigest()
+    before = hdf_path.read_bytes()
     output = tmp_path / "geometry/scan.json"
 
     report = export_geometry(hdf_dir, datasets_csv, output)
@@ -191,24 +194,19 @@ def test_export_binds_original_metadata_and_preserves_sources(tmp_path, geometry
     assert report["selected"]["source_spec_idx"] == 3
     assert report["dataset_spectrum_counts"] == {"first": 5}
     assert report["sources"][0]["path"] == str(hdf_path.resolve())
-    assert report["sources"][0]["physical_identity"]["inode"] == hdf_path.stat().st_ino
-    assert report["datasets"]["sha256"] == hashlib.sha256(datasets_csv.read_bytes()).hexdigest()
+    assert report["sources"][0]["n_spectra"] == 5
+    assert report["datasets"]["path"] == str(datasets_csv.resolve())
     assert report["semantics"]["observed_ms1"].startswith("not supplied")
-    assert hashlib.sha256(hdf_path.read_bytes()).hexdigest() == before
+    assert hdf_path.read_bytes() == before
 
 
-def test_metadata_digest_tracks_precursor_changes_without_hashing_peak_arrays(tmp_path, geometry_sources):
+def test_selection_reads_configured_scalar_metadata_without_peak_arrays(tmp_path, geometry_sources):
     hdf_dir, hdf_path, datasets_csv = geometry_sources
     first = export_geometry(hdf_dir, datasets_csv, tmp_path / "first.json")
     with h5py.File(hdf_path, "r+") as handle:
         handle["library/fragment_df/mz"][:] = [300.0, 400.0]
     changed_peaks = export_geometry(hdf_dir, datasets_csv, tmp_path / "changed_peaks.json")
-    with h5py.File(hdf_path, "r+") as handle:
-        handle["library/precursor_df/rt"][0] = 1.1
-    changed_metadata = export_geometry(hdf_dir, datasets_csv, tmp_path / "changed_metadata.json")
-
-    assert first["sources"][0]["metadata_sha256"] == changed_peaks["sources"][0]["metadata_sha256"]
-    assert first["sources"][0]["metadata_sha256"] != changed_metadata["sources"][0]["metadata_sha256"]
+    assert first == changed_peaks
 
 
 def test_export_rejects_wrong_acquisition_project(tmp_path, geometry_sources):

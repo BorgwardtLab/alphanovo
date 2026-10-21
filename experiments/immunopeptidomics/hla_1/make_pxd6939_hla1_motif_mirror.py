@@ -42,7 +42,7 @@ from experiments.immunopeptidomics.hla_1.pxd6939_hla1_paths import (
 )
 from experiments.immunopeptidomics.shared import denovo_spectra as ds
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS, variant
-from experiments.immunopeptidomics.shared.input_evidence import cohort_labels, load_input_spectra
+from experiments.immunopeptidomics.shared.input_evidence import cohort_labels
 from experiments.immunopeptidomics.shared.logo import (
     draw_mirror_logo,
     set_mirror_population_title,
@@ -231,11 +231,7 @@ def main(  # noqa: PLR0913
     inputs = (
         pd.read_parquet(input_spectra)
         if input_spectra is not None
-        else load_input_spectra(
-            BENCHMARKS["hla1_pxd6939"].pred_dirs[DENOVO],
-            gt,
-            cohort,
-        )
+        else BENCHMARKS["hla1_pxd6939"].input_spectra(DENOVO, gt, cohort)
     )
     populations = {a: mirror_population(lab, preds, binders, a, genotypes, input_spectra=inputs) for a in facets}
     _save_motif_atlas(populations, fig_w, out_dir, f"{name}{suffix}", layout)

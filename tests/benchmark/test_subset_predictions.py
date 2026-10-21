@@ -628,7 +628,7 @@ def test_preflight_rejects_destination_alias_to_source(tmp_path: Path, link_kind
     else:
         alias.hardlink_to(prediction)
 
-    with pytest.raises(ValueError, match="aliases source"):
+    with pytest.raises(ValueError, match="clean destination"):
         subset_prediction_cell(_model("Casanovo", "mztab"), source, destination, _manifest())
 
 

@@ -6,7 +6,6 @@ https://github.com/MannLabs/alphanovo/blob/35a2c0d2a8d2265bfd7471daebb98f4388bdb
 This module exports data and definitions for composite figures without drawing.
 """
 
-import hashlib
 import json
 import shutil
 from enum import StrEnum
@@ -191,12 +190,6 @@ def histogram_counts(
     return pd.concat(frames, ignore_index=True), edges
 
 
-def _identity(path: Path) -> dict:
-    with path.open("rb") as handle:
-        digest = hashlib.file_digest(handle, "sha256").hexdigest()
-    return {"path": str(path.resolve()), "sha256": digest}
-
-
 def export_histograms(  # noqa: PLR0913
     offsets: Path,
     datasets: Path,
@@ -230,16 +223,23 @@ def export_histograms(  # noqa: PLR0913
         Saved definitions, including exact edges and spectrum denominators.
     """
     unit = HistogramUnit(unit)
-    sources = {"offsets": _identity(offsets), "datasets": _identity(datasets)}
+    sources = {"offsets": str(offsets.resolve()), "datasets": str(datasets.resolve())}
+    metadata = pd.read_csv(offsets, float_precision="round_trip")
     counts, edges = histogram_counts(
-        pd.read_csv(offsets, float_precision="round_trip"),
+        metadata,
         pd.read_csv(datasets),
         precursor_mass_tol=precursor_mass_tol,
         unit=unit,
         bin_width=bin_width,
     )
-    assert sources == {"offsets": _identity(offsets), "datasets": _identity(datasets)}, (
-        "Histogram source metadata changed during extraction."
+    midpoint = (
+        metadata.isolation_window_target_mz
+        + (metadata.isolation_window_upper_offset - metadata.isolation_window_lower_offset) / 2
+    )
+    midpoint_difference = (
+        metadata.assign(difference=np.abs(metadata.precursor_mz_observed - midpoint))
+        .groupby("dataset")
+        .difference.max()
     )
     report = {
         "precursor_mass_tol": precursor_mass_tol,
@@ -249,6 +249,8 @@ def export_histograms(  # noqa: PLR0913
         "population": "every source spectrum metadata entry, including repeated acquisitions; no filtering or pooling",
         "denominator": "source spectrum metadata entries in the corresponding dataset, separately for each distribution",
         "reference": "precursor_mz - precursor_mz_observed",
+        "coordinate": "historical model-input m/z",
+        "maximum_input_to_window_midpoint_th": midpoint_difference.to_dict(),
         "window_lower_edge": "isolation_window_target_mz - isolation_window_lower_offset - precursor_mz_observed",
         "window_upper_edge": "isolation_window_target_mz + isolation_window_upper_offset - precursor_mz_observed",
         "ppm_edges": "±precursor_mz_observed * precursor_mass_tol * 1e-6",
@@ -264,8 +266,8 @@ def export_histograms(  # noqa: PLR0913
         output = output_root / "reference_histogram_bins.csv"
         counts.to_csv(output, index=False)
         (output_root / "reference_histogram_definitions.json").write_text(json.dumps(report, indent=2) + "\n")
-        provenance = {"sources": sources, "output": _identity(output)}
-        (output_root / "source.json").write_text(json.dumps(provenance, indent=2) + "\n")
+        description = {"sources": sources, "output": str(output.resolve())}
+        (output_root / "source.json").write_text(json.dumps(description, indent=2) + "\n")
     except Exception:
         shutil.rmtree(output_root)
         raise

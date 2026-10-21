@@ -50,7 +50,6 @@ def test_model_cell_references_are_registered() -> None:
         for overrides in (
             model.checkpoint_overrides,
             model.source_root_overrides,
-            model.source_revision_overrides,
             model.alphabet_contract_overrides,
         ):
             referenced.update(cell for cell, _value in overrides)
@@ -71,7 +70,6 @@ def test_models_present_with_alphanovo_first():
     for cell in ("five_deleaked", "five_leaked", "ptm_holdout"):
         assert alphanovo.checkpoint_for(cell) == alphanovo.checkpoint, cell
         assert alphanovo.source_root_for(cell) == joint_source, cell
-        assert alphanovo.source_revision_for(cell) == "3b9fc6a4f74029ac7d977501adab72b60872c66a", cell
         assert alphanovo.alphabet_contract_for(cell).endswith("curated/five_v083_deleaked/alphabet.json"), cell
         # The 135-token vocabulary and the auxiliary heads travel with the checkpoint, not the cell.
         assert alphanovo.uses_multi_objective_for(cell), cell
@@ -95,7 +93,6 @@ def test_nine_species_alphanovo_uses_executed_figure2_artifacts(benchmark):
 
     assert model.checkpoint_for(benchmark) == f"{campaign}/models/alphanovo/joint_bidirectional_epoch08.ckpt"
     assert model.source_root_for(benchmark) == f"{campaign}/src/alphanovo_jbd_3b9fc6a4f"
-    assert model.source_revision_for(benchmark) == "3b9fc6a4f74029ac7d977501adab72b60872c66a"
     assert model.alphabet_contract_for(benchmark) == f"{campaign}/models/alphanovo/alphabet.json"
     assert model.uses_multi_objective_for(benchmark)
     assert {name for name, _path in model.checkpoint_overrides} == {"nine_species", "nine_species_deleaked"}

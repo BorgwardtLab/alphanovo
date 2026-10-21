@@ -8,7 +8,6 @@ Constant or incompletely supported empirical distributions have NaN bounds;
 notably, seven successes out of seven do not imply a certain population rate.
 """
 
-import json
 import os
 from pathlib import Path
 
@@ -19,12 +18,9 @@ from loguru import logger
 from numpy.typing import ArrayLike
 
 from experiments.benchmark.bootstrap_metrics import _cluster_layout, _interval
-from experiments.benchmark.export_psm import psm_artifact_status
-from experiments.benchmark.registry import CFG, load_datasets, load_models
-from experiments.benchmark.staging import bench_root, prediction_dir, temporary_sibling
+from experiments.benchmark.staging import bench_root, temporary_sibling
 
 app = typer.Typer(add_completion=False, help=__doc__)
-SCHEMA_VERSION = 4
 METRICS = ("pep_recall", "pep_precision")
 type _GroupArrays = tuple[np.ndarray, np.ndarray, np.ndarray]
 type _Groups = dict[tuple[str, str], _GroupArrays]
@@ -188,93 +184,44 @@ def bootstrap_cell(
     return result
 
 
-def _publication_sources(psm_dir: Path, cell: str) -> list[dict[str, str]]:
-    """Record registered PSM paths after checking their publication state."""
-
-    models, cells = load_models(CFG / "models.yaml"), load_datasets(CFG / "datasets.yaml")
-    if cell not in cells:
-        raise ValueError(f"unregistered PTM cell: {cell}")
-    _, paths = _load_groups(psm_dir, cell)
-    records = []
-    for path in paths:
-        model = path.name.removesuffix(f"_{cell}.csv")
-        if model not in models:
-            raise ValueError(f"unregistered PTM model: {model}")
-        valid, reason = psm_artifact_status(
-            psm_dir.parent, models[model], cells[cell], prediction_dir(psm_dir.parent, model, cell)
-        )
-        if not valid:
-            raise ValueError(f"{model}/{cell}: unusable PSM provenance: {reason}")
-        status = path.with_suffix(".status.json")
-        records.append(
-            {
-                "path": str(path.resolve()),
-                "status_path": str(status.resolve()),
-            }
-        )
-    return records
-
-
-def write_bootstrap_cell(  # noqa: PLR0913 - output identity and sampling controls stay explicit
+def write_bootstrap_cell(  # noqa: PLR0913 - explicit population and sampling controls
     destination: Path, psm_dir: Path, cell: str, replicates: int, seed: int, *, resampling_unit: str = "backbone"
 ) -> pd.DataFrame:
-    """Atomically write a parquet plus source and sampling records."""
-    sources = _publication_sources(psm_dir, cell)
+    """Write bootstrap points and intervals from configured PSM inputs."""
     frame = bootstrap_cell(psm_dir, cell, replicates, seed, resampling_unit=resampling_unit)
     temporary = temporary_sibling(destination)
-    sidecar = destination.with_suffix(".json")
-    temporary_json = temporary_sibling(sidecar)
     try:
         frame.to_parquet(temporary, index=False)
-        metadata = {
-            "schema_version": SCHEMA_VERSION,
-            "cell": cell,
-            "sources": sources,
-            "psm_dir": str(psm_dir.resolve()),
-            "num_replicates": replicates,
-            "seed": seed,
-            "resampling_unit": resampling_unit,
-        }
-        temporary_json.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
         os.replace(temporary, destination)
-        os.replace(temporary_json, sidecar)
     finally:
         temporary.unlink(missing_ok=True)
-        temporary_json.unlink(missing_ok=True)
     return validate_bootstrap_cell(destination)
 
 
-def validate_bootstrap_cell(path: Path) -> pd.DataFrame:  # noqa: C901 - check the complete atomic generation
-    """Reconcile schema, cohort, and primary/balanced points with source PSMs."""
-    path = Path(path)
-    metadata = json.loads(path.with_suffix(".json").read_text())
-    if metadata.get("schema_version") != SCHEMA_VERSION:
-        raise ValueError("PTM bootstrap artifact schema is invalid")
-    psm_dir, cell = Path(metadata["psm_dir"]), metadata["cell"]
-    if _publication_sources(psm_dir, cell) != metadata["sources"]:
-        raise ValueError("PTM bootstrap source paths do not match its cohort record")
-    groups, _ = _load_groups(psm_dir, cell)
+def validate_bootstrap_cell(path: Path) -> pd.DataFrame:  # noqa: C901 - check independent statistical table invariants
+    """Read saved points and check their statistical table schema."""
     frame = pd.read_parquet(path)
-    if frame.duplicated(["model", "stratum"]).any() or set(zip(frame["model"], frame["stratum"], strict=True)) != set(
-        groups
-    ):
-        raise ValueError("PTM bootstrap model/stratum cohort does not match sources")
+    required = {"model", "stratum", "num_replicates", "seed", "resampling_unit"}
+    for metric in METRICS:
+        required.update({metric, f"{metric}_lo", f"{metric}_hi", f"{metric}_interval_status"})
+    if not required <= set(frame):
+        raise ValueError(f"PTM bootstrap missing columns: {sorted(required - set(frame))}")
+    if frame.empty or frame.duplicated(["model", "stratum"]).any():
+        raise ValueError("PTM bootstrap requires one estimate per model and stratum")
     for name in ("num_replicates", "seed", "resampling_unit"):
-        if not frame[name].eq(metadata[name]).all():
-            raise ValueError(f"PTM bootstrap {name} differs from provenance")
+        if not frame[name].eq(frame[name].iloc[0]).all():
+            raise ValueError(f"PTM bootstrap has inconsistent {name}")
+    if not frame["num_replicates"].gt(0).all() or not frame["resampling_unit"].isin(["backbone", "spectrum"]).all():
+        raise ValueError("PTM bootstrap has invalid resampling settings")
     for row in frame.to_dict("records"):
-        points = _points(*groups[(row["model"], row["stratum"])])
-        for name, expected in points.items():
-            actual = row[name]
-            if (isinstance(expected, str) and actual != expected) or (
-                not isinstance(expected, str) and not np.isclose(actual, expected, rtol=1e-10, atol=1e-12)
-            ):
-                raise ValueError(f"PTM bootstrap {name} does not reconcile with sources")
         for metric in METRICS:
+            point = float(row[metric])
+            if np.isinf(point) or (np.isfinite(point) and not 0 <= point <= 1):
+                raise ValueError("PTM bootstrap point is outside [0, 1]")
             bounds = np.asarray([row[f"{metric}_lo"], row[f"{metric}_hi"]], dtype=float)
             status = row[f"{metric}_interval_status"]
             if status == "estimable":
-                if not np.isfinite(bounds).all() or bounds[0] > bounds[1]:
+                if not np.isfinite(bounds).all() or bounds[0] > bounds[1] or bounds[0] < 0 or bounds[1] > 1:
                     raise ValueError("estimable PTM interval has invalid bounds")
             elif (
                 status not in {"insufficient_units", "degenerate", "incomplete_support", "undefined_point"}

@@ -1,6 +1,5 @@
 """Paired correctness counts retain score gates and reference denominators."""
 
-import hashlib
 import json
 
 import pandas as pd
@@ -64,11 +63,6 @@ def completed_analysis(tmp_path, spectra):
             for metric in ("precision", "recall")
         ]
     ).to_csv(root / "differences.csv", index=False)
-    artifacts = {
-        name: hashlib.sha256((root / name).read_bytes()).hexdigest()
-        for name in ("paired_spectra.csv", "differences.csv")
-    }
-    (root / "pairing_audit.json").write_text(json.dumps({"artifacts": artifacts}))
     return root
 
 
@@ -96,27 +90,23 @@ def test_invalid_source_pairing_or_prediction_flags_fail(spectra, invalid):
         correctness_transitions(spectra)
 
 
-def test_export_binds_counts_to_original_analysis(completed_analysis, tmp_path):
+def test_export_reads_configured_analysis_tables(completed_analysis, tmp_path):
     output = tmp_path / "paired_effects"
     exported = export_transitions(completed_analysis, output)
 
     pd.testing.assert_frame_equal(pd.read_csv(output / "correctness_transitions.csv"), exported)
     receipt = json.loads((output / "source.json").read_text())
-    assert (
-        receipt["artifacts"]["paired_spectra.csv"]["sha256"]
-        == hashlib.sha256((completed_analysis / "paired_spectra.csv").read_bytes()).hexdigest()
-    )
+    assert receipt["inputs"]["paired_spectra.csv"] == str((completed_analysis / "paired_spectra.csv").resolve())
     assert not list(output.glob("*.png"))
 
 
-def test_changed_source_fails_before_creating_outputs(completed_analysis, tmp_path):
+def test_editing_configured_source_in_place_does_not_require_new_receipts(completed_analysis, tmp_path):
     path = completed_analysis / "paired_spectra.csv"
     path.write_text(path.read_text() + "\n")
     output = tmp_path / "paired_effects"
 
-    with pytest.raises(ValueError, match="Completed analysis changed"):
-        export_transitions(completed_analysis, output)
-    assert not output.exists()
+    result = export_transitions(completed_analysis, output)
+    assert len(result) == len(COHORTS) * 2
 
 
 def test_saved_recall_difference_must_equal_net_correctness_gain(completed_analysis, spectra):

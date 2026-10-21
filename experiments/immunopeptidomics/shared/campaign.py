@@ -5,21 +5,17 @@ Use ``campaign run --help`` or ``campaign freeze-cohort --help`` for explicit ca
 """
 
 import glob
-import json
 import subprocess
 import sys
 from pathlib import Path
 
 import typer
 
-from experiments.benchmark.artifacts import file_identity
-from experiments.immunopeptidomics.shared.atomic_io import write_text_atomic
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
 from experiments.immunopeptidomics.shared.input_evidence import (
     freeze_cohort,
     input_inventory,
     load_cohort,
-    prediction_identity,
     require_reference_inputs,
 )
 from experiments.immunopeptidomics.shared.panel_style import MODEL_ORDER
@@ -73,14 +69,14 @@ def run_campaign(  # noqa: PLR0913 - explicit input inventory and output compone
 ) -> None:
     """Run COMMAND after -- with a declared spectrum inventory and fresh prediction outputs.
 
-    COMMAND must consume {input_dir} or {input_manifest} and write {pred_dir}. Its adapter must emit
+    COMMAND must consume {input_dir} and write {pred_dir}. Its adapter must emit
     a schema-valid CSV for every declared run, including runs on which the model fully abstains.
     """
     command = list(ctx.args)
     if command[:1] == ["--"]:
         command = command[1:]
-    if not command or not any("{input_dir}" in part or "{input_manifest}" in part for part in command):
-        raise typer.BadParameter("command must consume {input_dir} or {input_manifest}")
+    if not command or not any("{input_dir}" in part for part in command):
+        raise typer.BadParameter("command must consume {input_dir}")
     if not any("{pred_dir}" in part for part in command):
         raise typer.BadParameter("command must write predictions to {pred_dir}")
     native = model in {"alphanovo", "AlphaNovo"}
@@ -96,26 +92,12 @@ def run_campaign(  # noqa: PLR0913 - explicit input inventory and output compone
     inputs = input_inventory(input_dir, input_format)
     require_reference_inputs(declared["reference"]["path"], inputs, cohort)
     pred_dir.mkdir(parents=True, exist_ok=True)
-    manifest_path = pred_dir / "input_manifest.json"
-    manifest = {
-        "schema_version": 1,
-        "model": model.lower(),
-        "cohort": file_identity(cohort),
-        "reference": declared["reference"],
-        "inputs": inputs,
-    }
-    if alphabet_contract is not None:
-        manifest["alphabet_contract"] = file_identity(alphabet_contract)
-    write_text_atomic(json.dumps(manifest, sort_keys=True) + "\n", manifest_path)
     command = [
-        part.replace("{input_dir}", str(input_dir.resolve()))
-        .replace("{pred_dir}", str(pred_dir))
-        .replace("{input_manifest}", str(manifest_path))
-        for part in command
+        part.replace("{input_dir}", str(input_dir.resolve())).replace("{pred_dir}", str(pred_dir)) for part in command
     ]
     outputs = [pred_dir / f"{run}_predictions.csv" for run in declared["runs"]]
     subprocess.run(command, check=True)  # noqa: S603 - user-requested argv, no shell
-    actual = {entry["path"] for entry in prediction_identity(pred_dir)}
+    actual = {str(path) for path in pred_dir.glob("*_predictions.csv")}
     if actual != {str(path) for path in outputs}:
         raise ValueError("prediction file set differs from predeclared cohort outputs")
 

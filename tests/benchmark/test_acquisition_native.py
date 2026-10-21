@@ -198,20 +198,6 @@ def test_invalid_input_paths_fail_before_reader(central_reader, acquisition_path
     assert not paths.destination.exists()
 
 
-@pytest.mark.parametrize("which", ["source", "selection"])
-def test_changed_input_prevents_metadata_write(central_reader, acquisition_paths, which):
-    paths = acquisition_paths
-    changed_input = getattr(paths, which)
-    original = changed_input.read_bytes()
-    central_reader.before_return = lambda: changed_input.write_bytes(original + b"changed")
-
-    with pytest.raises(RuntimeError, match="input changed while being read"):
-        central_reader.module.extract_metadata(paths.source, paths.destination, selection=paths.selection)
-
-    assert len(central_reader.calls) == 1
-    assert not paths.destination.exists()
-
-
 def test_competing_destination_is_preserved_without_temporary_files(central_reader, acquisition_paths):
     paths = acquisition_paths
     central_reader.before_return = lambda: paths.destination.write_bytes(b"other worker")

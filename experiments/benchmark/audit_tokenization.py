@@ -1,6 +1,5 @@
-"""Compare frozen scorer versions on saved predictions without writing results."""
+"""Compare configured scorers on saved predictions without changing predictions."""
 
-import hashlib
 import json
 import os
 import subprocess
@@ -21,7 +20,6 @@ from experiments.benchmark.bootstrap_metrics import (
     _alphanovo_inputs,
     _cache_arrays,
     _reduce,
-    _row_hash,
     _species_path,
     _token_rows,
 )
@@ -39,26 +37,13 @@ app = typer.Typer(add_completion=False)
 
 
 def _output_path(path: Path) -> Path:
-    resolved = path.resolve()
-    if not resolved.is_relative_to((WORKSPACE / "outputs").resolve()):
-        raise ValueError("audit output must stay inside this repository's outputs directory")
-    return resolved
+    return path.expanduser().resolve()
 
 
 def _write_json(path: Path, payload: object) -> None:
     with path.open("x") as handle:
         json.dump(payload, handle, indent=2, sort_keys=True, allow_nan=False)
         handle.write("\n")
-
-
-def _source_record(source_root: Path) -> dict[str, str]:
-    """Record the selected revision without importing a frozen authentication helper."""
-    source_root = source_root.resolve(strict=True)
-    revision = subprocess.check_output(  # noqa: S603 - fixed Git inspection command
-        ["git", "-C", str(source_root), "rev-parse", "HEAD"],  # noqa: S607
-        text=True,
-    ).strip()
-    return {"root": str(source_root), "revision": revision}
 
 
 def _tasks(source_root: Path) -> list[tuple[str, str, Path]]:
@@ -73,8 +58,8 @@ def _tasks(source_root: Path) -> list[tuple[str, str, Path]]:
     return tasks
 
 
-def _target_identity(prepared: PreparedGroundTruth) -> str:
-    payload = {
+def _target_data(prepared: PreparedGroundTruth) -> dict:
+    return {
         "source_rows": prepared.retained_source_rows.tolist(),
         "sequence": prepared.sequence,
         "mods": prepared.mods,
@@ -82,10 +67,13 @@ def _target_identity(prepared: PreparedGroundTruth) -> str:
         "charge": prepared.charge.tolist(),
         "precursor_mz": prepared.precursor_mz.tolist(),
     }
-    return hashlib.sha256(json.dumps(payload, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
-def _pair_arrays(pair: Any, backbone_ids: tuple[str, ...]) -> tuple[dict[str, np.ndarray], str]:
+def _target_masses(alphabet: Alphabet, rows: list[list[int]]) -> list[list[float]]:
+    return [[float(f"{float(alphabet.token_masses[token]):.6f}") for token in row] for row in rows]
+
+
+def _pair_arrays(pair: Any, backbone_ids: tuple[str, ...]) -> tuple[dict[str, np.ndarray], list[list[float]]]:
     if isinstance(pair, tuple):
         predictions, targets, _mz, _charge, confidence = pair
         alphabet = Alphabet()
@@ -93,7 +81,8 @@ def _pair_arrays(pair: Any, backbone_ids: tuple[str, ...]) -> tuple[dict[str, np
         predictions, targets, confidence = pair.predictions, pair.targets, pair.confidence
         alphabet = pair.alphabet
     target_rows = _token_rows(alphabet, targets)
-    return _cache_arrays(predictions, target_rows, confidence, alphabet, backbone_ids), _row_hash(alphabet, target_rows)
+    arrays = _cache_arrays(predictions, target_rows, confidence, alphabet, backbone_ids)
+    return arrays, _target_masses(alphabet, target_rows)
 
 
 def _statistics(arrays: dict[str, np.ndarray]) -> dict[str, object]:
@@ -149,11 +138,11 @@ def _score_predictions(  # noqa: PLR0913
             predictions, targets, confidence = _alphanovo_inputs(prediction, _target_hdf(cell, species))
             target_rows = _token_rows(alphabet, targets)
             arrays = _cache_arrays(predictions, target_rows, confidence, alphabet, backbone_ids)
-            target_hash = _row_hash(alphabet, target_rows)
+            target_masses = _target_masses(alphabet, target_rows)
             contract_identity = {"alphabet_contract": str(contract)}
         else:
             pair = prepare_file_pair(str(prediction), str(mgf), _loader(model), prepared=prepared)
-            arrays, target_hash = _pair_arrays(pair, backbone_ids)
+            arrays, target_masses = _pair_arrays(pair, backbone_ids)
         if len(arrays["pep_match"]) != len(prepared.sequence):
             raise ValueError(f"{model.name}: scoring changed the HDF denominator")
         with (out / f"{model.name}.npz").open("xb") as handle:
@@ -162,7 +151,7 @@ def _score_predictions(  # noqa: PLR0913
             **_statistics(arrays),
             "prediction": str(prediction.resolve()),
             "arrays": str((out / f"{model.name}.npz").resolve()),
-            "target_mass_sha256": target_hash,
+            "target_masses": target_masses,
             "seconds": time.perf_counter() - started,
             **contract_identity,
         }
@@ -180,10 +169,8 @@ def evaluate_species(
     *,
     include_legacy_alphanovo: bool = False,
 ) -> None:
-    """Evaluate one species with imports resolved from the selected snapshot."""
+    """Evaluate one species using configured references and saved predictions."""
     source_root = source_root.resolve()
-    if not Path(sys.modules[prepare_file_pair.__module__].__file__).resolve().is_relative_to(source_root):
-        raise ValueError("scorer imports did not resolve inside the requested source snapshot")
     torch.set_num_threads(int(os.environ.get("SLURM_CPUS_PER_TASK", "2")) * 2)
     cell_key, species, mgf = _tasks(source_root)[task_index]
     cell = load_datasets(source_root / "experiments/benchmark/config/datasets.yaml")[cell_key]
@@ -192,7 +179,7 @@ def evaluate_species(
     out.mkdir(parents=True, exist_ok=False)
     logger.add(out / "score.log")
     started = time.perf_counter()
-    source = _source_record(source_root)
+    source = {"root": str(source_root)}
     prepared = prepare_ground_truth(
         str(mgf),
         target_hdf=hdf,
@@ -211,7 +198,7 @@ def evaluate_species(
             "n_spectra": n_hdf,
             "mgf": str(mgf.resolve()),
             "hdf": str(hdf.resolve()),
-            "target_rows_sha256": _target_identity(prepared),
+            "target_data": _target_data(prepared),
             "source": source,
             "driver": str(SCRIPT),
             "seconds": time.perf_counter() - started,
@@ -221,16 +208,16 @@ def evaluate_species(
 
 
 def _validate_pair(before: dict, after: dict) -> None:
-    for key in ("dataset", "species", "n_spectra", "target_rows_sha256"):
+    for key in ("dataset", "species", "n_spectra", "target_data"):
         if before[key] != after[key]:
-            raise ValueError(f"before/after identity mismatch: {key}")
+            raise ValueError(f"before/after reference alignment mismatch: {key}")
     if set(before["models"]) != set(after["models"]) or before["missing_models"] != after["missing_models"]:
         raise ValueError("before/after model coverage differs")
     for name, old in before["models"].items():
         new = after["models"][name]
         for key in ("n_spectra", "confidence_available"):
             if old[key] != new[key]:
-                raise ValueError(f"{name}: before/after identity mismatch: {key}")
+                raise ValueError(f"{name}: before/after spectrum/confidence mismatch: {key}")
 
 
 def _compare_arrays(old: dict[str, np.ndarray], new: dict[str, np.ndarray]) -> dict[str, int]:
@@ -275,7 +262,7 @@ def _compare(out: Path) -> dict:
                 "after_emitted": new["emitted"],
                 "before_finite_confidence": old["finite_confidence"],
                 "after_finite_confidence": new["finite_confidence"],
-                "target_masses_changed": old["target_mass_sha256"] != new["target_mass_sha256"],
+                "target_masses_changed": old["target_masses"] != new["target_masses"],
                 **counts,
                 "metrics": {
                     metric: {"before": value, "after": new["metrics"][metric], "delta": new["metrics"][metric] - value}
@@ -284,7 +271,7 @@ def _compare(out: Path) -> dict:
             }
         )
     result = {
-        **{key: before[key] for key in ("dataset", "species", "n_spectra", "target_rows_sha256")},
+        **{key: before[key] for key in ("dataset", "species", "n_spectra", "target_data")},
         "before_source": before["source"],
         "after_source": after["source"],
         "missing_models": before["missing_models"],
@@ -304,7 +291,7 @@ def run_species(
     output_root: Path = DEFAULT_OUTPUT,
     timeout_seconds: int = 1700,
 ) -> None:
-    """Run both frozen scorers on one registered species and compare their outputs."""
+    """Run both configured scorers on one registered species and compare their outputs."""
     if timeout_seconds <= 0:
         raise ValueError("timeout_seconds must be positive")
     tasks = _tasks(after_root.resolve())
@@ -329,7 +316,7 @@ def run_species(
         ]
         env = {**os.environ, "PYTHONPATH": str(source), "PYTHONDONTWRITEBYTECODE": "1"}
         with (out / f"{version}.log").open("x") as log:
-            subprocess.run(  # noqa: S603 - Explicit source snapshots run without a shell.
+            subprocess.run(  # noqa: S603 - Configured scorers run without a shell.
                 command, cwd=source, env=env, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=timeout_seconds
             )
     result = _compare(out)

@@ -6,8 +6,6 @@ https://github.com/MannLabs/alphanovo/blob/35a2c0d2a8d2265bfd7471daebb98f4388bdb
 """
 
 import csv
-import hashlib
-import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,7 +19,7 @@ from alphanovo.dataset.dataset import BaseSpectraDataset
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data_tensors import coerce_token_sequences
 from alphanovo.utils.metrics import mass_peptide_match
-from experiments.benchmark.isolation_window.inference_evidence import completed_job, verify_input_identity
+from experiments.benchmark.isolation_window.inference_inputs import inference_config, load_inputs
 
 MODES = ("ppm", "window")
 OPERATING_POINTS = ("score_ge_zero", "all_emitted")
@@ -42,7 +40,7 @@ class PairedDataset:
     scores, emitted, correct : numpy.ndarray
         Spectrum-by-mode matrices in ``MODES`` order. Correctness has no gate.
     metadata : dict
-        Verified source, checkpoint, configuration and output identities.
+        Configured source paths, inference settings and spectrum counts.
     """
 
     name: str
@@ -53,23 +51,6 @@ class PairedDataset:
     emitted: np.ndarray
     correct: np.ndarray
     metadata: dict
-
-
-def sha256(path: Path) -> str:
-    """Return a streaming SHA-256 identity for an existing artifact.
-
-    Parameters
-    ----------
-    path : pathlib.Path
-        Existing artifact to read.
-
-    Returns
-    -------
-    str
-        Hexadecimal SHA-256 digest of the complete file.
-    """
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def _reference_rows(path: Path) -> list[dict]:
@@ -89,7 +70,7 @@ def source_references(dataset: dict, alphabet: Alphabet) -> tuple[dict, dict]:
     Parameters
     ----------
     dataset : dict
-        Manifested HDF/Arrow dataset with file identities already verified.
+        Configured HDF/Arrow dataset and its explicit source paths.
     alphabet : Alphabet
         Alphabet instantiated by this checkout's inference controller.
 
@@ -99,8 +80,8 @@ def source_references(dataset: dict, alphabet: Alphabet) -> tuple[dict, dict]:
         Spectrum IDs mapped to backbones and full CLS/sequence/EOS tokens.
     """
     backbones, references = {}, {}
-    for identity in dataset["files"]:
-        for row in _reference_rows(Path(identity["path"])):
+    for path in dataset["files"]:
+        for row in _reference_rows(Path(path)):
             identifier = int(row["spec_idx"])
             sequence, mods, sites = (BaseSpectraDataset._normalize_value(row[key]) for key in REFERENCE_FIELDS[1:])
             if identifier in backbones or not re.fullmatch(r"[ACDEFGHIKLMNPQRSTVWY]+", sequence):
@@ -177,17 +158,15 @@ def _scientific_settings(config: dict, mode: str) -> dict:
 
 
 def _prediction_rows(job: dict) -> tuple[list[dict], dict]:
-    files = list((Path(job["destination"]) / "results").glob("*_predictions.csv"))
-    if len(files) != 1:
-        raise ValueError(f"Expected one prediction file: {job['destination']}")
-    with files[0].open(newline="") as handle:
+    path = Path(job["predictions"])
+    with path.open(newline="") as handle:
         rows = list(csv.DictReader(handle))
     if not rows or any(int(row["beam_rank"]) != 0 for row in rows):
         raise ValueError("Require nonempty best-beam prediction rows.")
     identifiers = [int(row["spec_idx"]) for row in rows]
     if len(set(identifiers)) != len(identifiers):
         raise ValueError("Prediction spectrum IDs must be unique.")
-    return rows, {"path": str(files[0]), "sha256": sha256(files[0])}
+    return rows, {"path": str(path)}
 
 
 def _dataset_pair(record: dict, dataset: dict, jobs: dict, alphabet: Alphabet) -> PairedDataset:
@@ -197,7 +176,7 @@ def _dataset_pair(record: dict, dataset: dict, jobs: dict, alphabet: Alphabet) -
     measurement = None
     for mode in MODES:
         job = jobs[(dataset["name"], mode)]
-        config = completed_job(record, job)
+        config = inference_config(record, job)
         current = _scientific_settings(config, mode)
         if measurement is not None and current != measurement:
             raise ValueError(f"Paired settings differ beyond precursor_match_mode: {dataset['name']}")
@@ -211,8 +190,7 @@ def _dataset_pair(record: dict, dataset: dict, jobs: dict, alphabet: Alphabet) -
         emitted.append(emissions)
         correct.append(matches)
         settings[mode] = {
-            "destination": job["destination"],
-            "config_sha256": job["config_sha256"],
+            "config": job["config"],
             "predictions": prediction_identity,
             "correct_negative_score": int(np.sum(matches & (native < 0))),
             "nonfinite_empty_scores": int(np.sum(~emissions & ~np.isfinite(native))),
@@ -227,7 +205,7 @@ def _dataset_pair(record: dict, dataset: dict, jobs: dict, alphabet: Alphabet) -
         np.column_stack(correct),
         {
             "dataset": dataset,
-            "checkpoint": record["checkpoints"]["baseline"],
+            "checkpoint": record["checkpoint"],
             "settings": measurement,
             "modes": settings,
             "exact_spectrum_pairing": True,
@@ -237,54 +215,34 @@ def _dataset_pair(record: dict, dataset: dict, jobs: dict, alphabet: Alphabet) -
 
 
 def load_pairs(manifest: Path) -> tuple[list[PairedDataset], dict]:
-    """Load completed paired baseline profiles with unchanged manifested inputs.
+    """Load paired predictions from explicitly configured files.
 
     Parameters
     ----------
     manifest : pathlib.Path
-        Existing metadata inference manifest.
+        Dataset, checkpoint, inference YAML and prediction CSV configuration.
 
     Returns
     -------
     tuple
-        Aligned species datasets and the inference alphabet audit.
+        Aligned species datasets and the inference alphabet description.
     """
-    record = json.loads(manifest.read_text())
+    record = load_inputs(manifest)
     jobs = {}
     for job in record["jobs"]:
-        if job["variant"] == "baseline" and job["profile"] in {f"metadata_{mode}" for mode in MODES}:
-            key = (job["dataset"], job["profile"].removeprefix("metadata_"))
-            if key in jobs:
-                raise ValueError(f"Duplicate paired inference job: {key}")
-            verify_input_identity(record, job)
-            jobs[key] = job
+        key = (job["dataset"], job["mode"])
+        if key in jobs:
+            raise ValueError(f"Duplicate paired inference job: {key}")
+        jobs[key] = job
     expected = {(dataset["name"], mode) for dataset in record["datasets"] for mode in MODES}
     if set(jobs) != expected or not expected:
         raise ValueError("Require both baseline metadata profiles for every manifested dataset.")
     alphabet = Alphabet()
-    vocabulary = {
-        "tok_to_idx": alphabet.tok_to_idx,
-        "idx_to_mass": alphabet.idx_to_mass,
-        "special_indices": sorted(alphabet.special_indices),
-    }
-    root = Path(__file__).resolve().parents[3]
-    producers = [
-        "alphanovo/runtime/controller.py",
-        "alphanovo/runtime/mixins.py",
-        "alphanovo/constants/__init__.py",
-        "alphanovo/constants/constants.py",
-        "alphanovo/constants/vocabulary.yaml",
-        "alphanovo/tokenizers/tokenizers.py",
-        "alphanovo/utils/metrics.py",
-    ]
-    audit = {
+    description = {
         "constructor": "alphanovo.runtime.controller.ModelController: Alphabet()",
-        "vocabulary": vocabulary,
-        "vocabulary_sha256": hashlib.sha256(json.dumps(vocabulary, sort_keys=True).encode()).hexdigest(),
-        "producer_sha256": {name: sha256(root / name) for name in producers},
+        "correctness": "NOVOR on historical non-special token masses; no native-score gate",
     }
-    audit["correctness"] = "NOVOR on historical non-special token masses; no native-score gate"
-    return [_dataset_pair(record, dataset, jobs, alphabet) for dataset in record["datasets"]], audit
+    return [_dataset_pair(record, dataset, jobs, alphabet) for dataset in record["datasets"]], description
 
 
 def _validate_pair(pair: PairedDataset) -> None:

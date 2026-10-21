@@ -24,7 +24,6 @@ class _InlineExecutor:
 
 def test_execute_parallel_assigns_disjoint_deterministic_records(tmp_path: Path, monkeypatch) -> None:
     _InlineExecutor.created_with = []
-    (tmp_path / "0000.command.json").touch()
     observed = []
 
     def execute(command, directory, *, record_name=None):
@@ -38,9 +37,9 @@ def test_execute_parallel_assigns_disjoint_deterministic_records(tmp_path: Path,
 
     assert _InlineExecutor.created_with == [2]
     assert observed == [
-        (["first"], tmp_path, "0001"),
-        (["second"], tmp_path, "0002"),
-        (["third"], tmp_path, "0003"),
+        (["first"], tmp_path, "0000"),
+        (["second"], tmp_path, "0001"),
+        (["third"], tmp_path, "0002"),
     ]
 
 

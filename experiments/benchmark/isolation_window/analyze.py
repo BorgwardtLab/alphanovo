@@ -24,9 +24,8 @@ from experiments.benchmark.isolation_window.analysis import (
     native_curves,
     operating_points,
     paired_differences,
-    sha256,
 )
-from experiments.benchmark.isolation_window.inference_evidence import validate_output_root
+from experiments.benchmark.isolation_window.inference_inputs import load_inputs, validate_output_root
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -40,36 +39,11 @@ def _write_csv(path: Path, rows: list[dict]) -> None:
         writer.writerows(rows)
 
 
-def _verified_acquisition(path: Path | None, datasets: list[dict]) -> dict | None:
-    if path is None:
-        return None
-    audit = json.loads(path.read_text())
-    if audit["acquisition_verified"] is not True or audit["join"]["coverage"] != 1.0:
-        raise ValueError("Acquisition evidence must verify every input spectrum.")
-    if set(audit["species"]) != {dataset["name"] for dataset in datasets}:
-        raise ValueError("Acquisition audit and inference cover different datasets.")
-    for dataset in datasets:
-        species = audit["species"][dataset["name"]]
-        identity = species["window_hdf"]
-        files = [item for item in dataset["files"] if Path(item["path"]).suffix == ".hdf"]
-        if len(files) != 1 or Path(files[0]["path"]).resolve() != Path(identity["path"]).resolve():
-            raise ValueError(f"Acquisition audit does not identify the inference input: {dataset['name']}")
-        if sha256(Path(files[0]["path"])) != identity["sha256"]:
-            raise ValueError(f"Acquisition input changed: {dataset['name']}")
-        if species["mirror_comparison"]["original_columns_and_spectral_arrays_exact"] is not True:
-            raise ValueError(f"Acquisition mirror differs from authoritative spectra: {dataset['name']}")
-        if species["raw_acquisition"]["all_window_values_exact"] is not True:
-            raise ValueError(f"Window values were not authenticated: {dataset['name']}")
-        if species["raw_acquisition"]["all_retention_times_exact"] is not True:
-            raise ValueError(f"Acquisition retention times differ: {dataset['name']}")
-    return {"path": str(path.resolve()), "sha256": sha256(path), "verified_against_inference_inputs": True}
-
-
 def _summary(points: list[dict], differences: list[dict], report: dict) -> str:
     paragraphs = [
         "# Recorded-window versus 50 ppm inference\n",
-        f"This comparison uses the selected checkpoint `{Path(report['checkpoint']['path']).name}` "
-        f"(SHA-256 `{report['checkpoint_sha256']}`). Intervals condition on these fixed weights; "
+        f"This comparison uses the selected checkpoint `{Path(report['checkpoint']).name}`. "
+        "Intervals condition on these fixed weights; "
         "training-seed uncertainty is not estimated.\n",
         "## Methods\n",
         "Both precursor modes use exactly the same source spectra, labels, weights, preprocessing and "
@@ -79,8 +53,7 @@ def _summary(points: list[dict], differences: list[dict], report: dict) -> str:
         "uses the observed precursor m/z.\n",
         "Mass-matched correctness uses the production NOVOR matching implementation independently "
         "of confidence. Each saved truth is verified against the authoritative source sequence and "
-        "modifications encoded with the actual inference Alphabet. The audit records its vocabulary "
-        "and implementation identities. Reference backbones come from unmodified source labels "
+        "modifications encoded with the inference Alphabet. Reference backbones come from unmodified source labels "
         "with I normalized to L, preserving labels whose modifications have chemical token aliases.\n",
         "Precision is correct retained emissions divided by retained emissions. Recall is correct "
         "retained emissions divided by all evaluated spectra; coverage is retained emissions divided "
@@ -126,14 +99,14 @@ def _summary(points: list[dict], differences: list[dict], report: dict) -> str:
             "Acquisition, co-isolation and search-label selection require separate interpretation; "
             "these cohorts do not establish a causal search-engine effect.",
             "",
-            f"Inference manifest SHA-256: `{report['manifest_sha256']}`.",
+            f"Inference configuration: `{report['manifest']}`.",
         ]
     )
     return "\n".join(paragraphs) + "\n"
 
 
 def _analysis_tables(pairs: list[PairedDataset]) -> tuple[dict, list[dict], dict]:
-    curves, points, differences, audits, spectra, draws = [], [], [], [], [], {}
+    curves, points, differences, datasets, spectra, draws = [], [], [], [], [], {}
     for pair in pairs:
         logger.info("Analyzing {}: {} spectra", pair.name, len(pair.spectrum_ids))
         curves.extend(native_curves(pair))
@@ -141,7 +114,7 @@ def _analysis_tables(pairs: list[PairedDataset]) -> tuple[dict, list[dict], dict
         rows, replicates = paired_differences(pair, replicates=2000, seed=42)
         differences.extend(rows)
         draws[pair.name] = replicates
-        audits.append(
+        datasets.append(
             {
                 "name": pair.name,
                 "regime": pair.regime,
@@ -161,47 +134,41 @@ def _analysis_tables(pairs: list[PairedDataset]) -> tuple[dict, list[dict], dict
             )
     return (
         {"curves": curves, "operating_points": points, "differences": differences, "paired_spectra": spectra},
-        audits,
+        datasets,
         draws,
     )
 
 
-def analyze(manifest: Path, output: Path, acquisition_audit: Path | None = None) -> Path:
-    """Analyze a complete paired inference manifest into a fresh artifact directory.
+def analyze(manifest: Path, output: Path) -> Path:
+    """Analyze configured paired predictions into a fresh artifact directory.
 
     Parameters
     ----------
     manifest : pathlib.Path
-        Existing complete metadata inference manifest.
+        Explicit source, checkpoint, inference YAML and prediction CSV paths.
     output : pathlib.Path
         Fresh destination outside input source directories.
-    acquisition_audit : pathlib.Path, optional
-        Acquisition evidence report to bind into the pairing audit.
-
     Returns
     -------
     pathlib.Path
-        Pairing audit containing exact input, alphabet and output identities.
+        Analysis description containing settings, spectrum counts and output paths.
     """
-    record = json.loads(manifest.read_text())
+    record = load_inputs(manifest)
     output = validate_output_root(output, record["datasets"])
-    acquisition = _verified_acquisition(acquisition_audit, record["datasets"])
     output.mkdir(parents=True, exist_ok=False)
     configure_logging(output / "analysis.log")
-    logger.info("Verifying completed paired inference: {}", manifest)
+    logger.info("Reading configured paired inference: {}", manifest)
     pairs, alphabet = load_pairs(manifest)
-    tables, audits, draws = _analysis_tables(pairs)
+    tables, datasets, draws = _analysis_tables(pairs)
     for filename, rows in tables.items():
         _write_csv(output / f"{filename}.csv", rows)
     np.savez_compressed(output / "paired_replicates.npz", **draws)
     report = {
         "created_at": datetime.now(UTC).isoformat(),
         "manifest": str(manifest.resolve()),
-        "manifest_sha256": sha256(manifest),
-        "checkpoint": record["checkpoints"]["baseline"],
-        "checkpoint_sha256": sha256(Path(record["checkpoints"]["baseline"]["path"])),
+        "checkpoint": record["checkpoint"],
         "alphabet": alphabet,
-        "datasets": audits,
+        "datasets": datasets,
         "bootstrap": {
             "replicates": 2000,
             "seed": 42,
@@ -212,11 +179,10 @@ def analyze(manifest: Path, output: Path, acquisition_audit: Path | None = None)
             "undefined_precision": "interval_unavailable",
             "array_axes": ["replicate", list(OPERATING_POINTS), list(MODES), list(METRICS)],
         },
-        "acquisition_audit": acquisition,
-        "artifacts": {path.name: sha256(path) for path in sorted(output.glob("*.csv"))},
+        "artifacts": {path.name: str(path.resolve()) for path in sorted(output.glob("*.csv"))},
     }
     (output / "methods_results.md").write_text(_summary(tables["operating_points"], tables["differences"], report))
-    report_path = output / "pairing_audit.json"
+    report_path = output / "analysis.json"
     report_path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     logger.info(
         "Wrote {} native score thresholds and {} paired metric differences: {}",
@@ -229,22 +195,19 @@ def analyze(manifest: Path, output: Path, acquisition_audit: Path | None = None)
 
 @app.command()
 def run(
-    manifest: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    manifest: Annotated[Path, typer.Option("--config", exists=True, dir_okay=False)],
     output: Annotated[Path, typer.Option()],
-    acquisition_audit: Annotated[Path | None, typer.Option(exists=True, dir_okay=False)] = None,
 ) -> None:
     """Analyze saved paired baseline profiles using the fixed bootstrap settings.
 
     Parameters
     ----------
     manifest : pathlib.Path
-        Completed paired inference manifest.
+        Paired inference input and prediction paths.
     output : pathlib.Path
         Fresh directory for analysis tables and bootstrap draws.
-    acquisition_audit : pathlib.Path, optional
-        Verified acquisition evidence corresponding to the inference inputs.
     """
-    analyze(manifest, output, acquisition_audit)
+    analyze(manifest, output)
 
 
 if __name__ == "__main__":

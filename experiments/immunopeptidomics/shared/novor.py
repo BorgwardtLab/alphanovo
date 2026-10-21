@@ -201,22 +201,11 @@ def _external_predictions(values: pd.Series) -> tuple[list[list[float]], list[bo
 def _prediction_frame(
     pred_dir: str, contract: str | Path | None, runs: set[str], reference_keys: pd.MultiIndex
 ) -> pd.DataFrame:
-    files = sorted(
-        str(path)
-        for path in Path(pred_dir).glob("*_predictions.csv")
-        if path.name.removesuffix("_predictions.csv") in runs
-    )
-    if not files:
-        return pd.DataFrame(
-            {
-                "rawbase": pd.Series(dtype=str),
-                "scan": pd.Series(dtype="int64"),
-                "_masses_pred": pd.Series(dtype=object),
-                "emitted": pd.Series(dtype=bool),
-                "valid": pd.Series(dtype=bool),
-                "pep_pred": pd.Series(dtype=str),
-                "score": pd.Series(dtype=float),
-            }
+    files = sorted(str(path) for path in Path(pred_dir).glob("*_predictions.csv"))
+    observed = {Path(path).name.removesuffix("_predictions.csv") for path in files}
+    if observed != runs:
+        raise ValueError(
+            f"prediction run set differs from configured cohort: missing={sorted(runs - observed)}, extra={sorted(observed - runs)}"
         )
     predictions = ds._read_prediction_csvs(files).rename(columns={"spec_idx": "scan"})
     if "beam_rank" in predictions:

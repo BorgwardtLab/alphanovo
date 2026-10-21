@@ -1,8 +1,7 @@
 """Tests for the spectral-quality / digest analysis."""
 
-import json
-
 import numpy as np
+import pandas as pd
 import pytest
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
@@ -12,16 +11,12 @@ from alphanovo.utils.mass_equivalent import AA_MASS
 from experiments.benchmark.spectral_quality import (
     analyse_sequence_coverage,
     analyse_species,
-    build_quality_metadata,
     is_phospho,
     is_tryptic,
     materialize_sequence_coverage,
     parse_residues,
-    sequence_coverage_metadata_path,
     spectrum_quality,
     theoretical_by_ions,
-    validate_quality_metadata,
-    validate_sequence_coverage_artifact,
 )
 
 
@@ -128,19 +123,6 @@ def test_named_and_numeric_references_have_equal_spectral_quality_and_coverage(t
     assert coverages[0].equals(coverages[1])
 
 
-def test_quality_rejects_metadata_from_the_numeric_only_parser(tmp_path):
-    mgf = tmp_path / "named.mgf"
-    mgf.write_text("BEGIN IONS\nCHARGE=2+\nSEQ=S[Phospho@S]PEPR\n100.0 1.0\nEND IONS\n")
-    metadata = build_quality_metadata(tmp_path, cell="five_deleaked", sample=10, tol=0.0, seed=0, max_read=100)
-    assert metadata["schema_version"] == 2
-    metadata["schema_version"] = 1
-    path = tmp_path / "quality.metadata.json"
-    path.write_text(json.dumps(metadata))
-
-    with pytest.raises(ValueError, match="unsupported quality schema"):
-        validate_quality_metadata(path, tmp_path, "five_deleaked", fragment_matching=False)
-
-
 def test_spectrum_quality_zero_when_no_fragments_match():
     masses = [AA_MASS[b] for b in "PEPTIDER"]
     mz = np.array([10.0, 20.0, 30.0])
@@ -215,7 +197,7 @@ def test_sequence_coverage_scores_every_scorable_spectrum_and_excludes_invalid_a
     assert counts == {"species": "Species_A", "total": 4, "scorable": 2, "skipped": 2}
 
 
-def test_sequence_coverage_artifact_records_and_validates_scientific_counts(tmp_path):
+def test_sequence_coverage_artifact_writes_spectra_without_sidecar(tmp_path):
     mgf_dir = tmp_path / "mgf"
     mgf_dir.mkdir()
     (mgf_dir / "Species_A.mgf").write_text(
@@ -224,19 +206,15 @@ def test_sequence_coverage_artifact_records_and_validates_scientific_counts(tmp_
     )
     artifact = tmp_path / "sequence_coverage_five_deleaked.csv"
 
-    metadata = materialize_sequence_coverage(
+    counts = materialize_sequence_coverage(
         mgf_dir,
         artifact,
-        cell="five_deleaked",
         tol=0.05,
     )
 
-    assert metadata["cell"] == "five_deleaked"
-    assert metadata["mgf_dir"] == str(mgf_dir.resolve())
-    assert metadata["tolerance_da"] == 0.05
-    assert metadata["sequence_coverage_schema_version"] == 2
-    assert metadata["counts"] == {"total": 1, "scorable": 1, "skipped": 0}
-    assert metadata["files"][0]["counts"] == {"total": 1, "scorable": 1, "skipped": 0}
-    assert sequence_coverage_metadata_path(artifact).exists()
-    validated = validate_sequence_coverage_artifact(artifact, mgf_dir, cell="five_deleaked")
-    assert validated == metadata
+    assert counts == {"total": 1, "scorable": 1, "skipped": 0}
+    saved = pd.read_csv(artifact)
+    assert saved["species"].tolist() == ["Species_A"]
+    assert saved["spectrum_index"].tolist() == [1]
+    assert saved["sequence_coverage"].tolist() == [0.0]
+    assert not artifact.with_suffix(".metadata.json").exists()

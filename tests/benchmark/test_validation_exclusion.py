@@ -2,11 +2,8 @@ import json
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 
-import pandas as pd
 import pytest
 
-from experiments.benchmark import repair_products
-from experiments.benchmark.registry import DatasetCell
 from experiments.benchmark.validation_exclusion import (
     filename_belongs_to_excluded_species,
     materialize_validation_input_view,
@@ -166,92 +163,3 @@ def test_rejects_empty_included_mgf_set_even_when_an_hdf_is_included(tmp_path: P
             tmp_path / "destination",
             ("Monodelphis_domestica",),
         )
-
-
-def _validation_boundary_case(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    pooled_members: list[str],
-) -> tuple[dict, dict[str, DatasetCell], Path]:
-    product_root = tmp_path / "product"
-    root = product_root / "benchmark"
-    manifest = product_root / "config/validation_exclusions.json"
-    manifest.parent.mkdir(parents=True)
-    manifest.write_text(
-        json.dumps(
-            {
-                "policy": "validation_only_excluded_from_all_test_results",
-                "species": ["monodelphis_domestica"],
-                "cells": {"five_deleaked": {}},
-            }
-        )
-    )
-    mgf_dir = product_root / "inputs/five_deleaked/mgf"
-    mgf_dir.mkdir(parents=True)
-    species = ("chromera_velia", "n_crassa", "oryzias_latipes", "phaeodactylum_tricornutum")
-    for name in species:
-        (mgf_dir / f"{name}.mgf").touch()
-    cells = {
-        "five_deleaked": DatasetCell(
-            key="five_deleaked",
-            species_set="four_test",
-            hdf_dir=None,
-            mgf_dir=mgf_dir,
-        )
-    }
-    (root / "predictions").mkdir(parents=True)
-    pd.DataFrame({"species": species}).to_csv(root / "master_table.csv", index=False)
-    pooled_path = root / "bootstrap/results/regime/five_deleaked/non_tryptic/bootstrap.json"
-    pooled_path.parent.mkdir(parents=True)
-    pooled_path.write_text(
-        json.dumps(
-            {
-                "species": "non_tryptic",
-                "species_order": pooled_members,
-                "n_spectra": 38_706,
-            }
-        )
-    )
-    digest = pd.DataFrame(
-        [
-            {"species": "chromera_velia", "kind": "cterm", "label": "A", "fraction": 1.0},
-            {"species": "oryzias_latipes", "kind": "cterm", "label": "A", "fraction": 1.0},
-            {"species": "n_crassa", "kind": "ptm", "label": "Phospho", "fraction": 1.0},
-            {"species": "phaeodactylum_tricornutum", "kind": "cterm", "label": "K", "fraction": 1.0},
-        ]
-    )
-    monkeypatch.setattr(repair_products.report, "load_digest_profile", lambda *_args, **_kwargs: digest)
-    settings = {
-        "product_root": str(product_root),
-        "validation_species": ["monodelphis_domestica"],
-    }
-    return settings, cells, root
-
-
-def test_validation_boundary_accepts_exact_four_species_and_two_species_pool(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    members = ["chromera_velia", "oryzias_latipes"]
-    settings, cells, root = _validation_boundary_case(tmp_path, monkeypatch, members)
-
-    audit = repair_products._validate_validation_boundary(settings, cells, root)
-
-    assert audit["test_species"]["five_deleaked"] == [
-        "chromera_velia",
-        "n_crassa",
-        "oryzias_latipes",
-        "phaeodactylum_tricornutum",
-    ]
-    assert audit["pooled_non_tryptic"]["members"] == members
-    assert audit["pooled_non_tryptic"]["n_spectra"] == 38_706
-
-
-def test_validation_boundary_rejects_stale_three_species_pool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    settings, cells, root = _validation_boundary_case(
-        tmp_path,
-        monkeypatch,
-        ["chromera_velia", "monodelphis_domestica", "oryzias_latipes"],
-    )
-
-    with pytest.raises(ValueError, match="pooled non-tryptic membership differs"):
-        repair_products._validate_validation_boundary(settings, cells, root)

@@ -14,12 +14,12 @@ composite remain active. Shared datasets and reported results remain available.
 1. `shared/PXD006939/build_gt.py` reads the existing Chong-2018 reproduction and its released
    construction-time holdout, preserving reference modifications and sites.
 2. `shared/campaign.py`, `shared/input_evidence.py`, `shared/convert_slice.py` and `shared/hdf_to_mgf.py`
-   freeze the declared runs and require every reference-labelled spectrum as input to each model.
+   select the declared runs and require every reference-labelled spectrum as input to each model.
 3. Native model runners in the
    [shared baseline runtime](../benchmark/README.md#baseline-execution-source)
    and `shared/external_to_predictions.py` preserve spectrum identity, saved token
    semantics and unresolved emissions. That runtime orchestrates baseline campaigns;
-   local `../benchmark/repair_products.py` builds scored products.
+   local scientific entry points score the configured predictions and references.
 4. `shared/eval_model.py` and `shared/novor.py` produce PTM-aware same-spectrum metrics.
    `shared/search_recovery.py` reports unique reference-backbone recovery from matching PSMs.
 5. `hla_1/` and `hla_2/` produce length and motif panels. The species/HLA benchmark
@@ -33,11 +33,10 @@ Run named workflows from the selected checkout on the cluster login node:
 ```bash
 uv run python -m alphanovo.cli.submit hla/eval --dry-run
 uv run python -m alphanovo.cli.submit hla/eval
-uv run python -m alphanovo.cli.submit hla/audit --dependency EVALUATION_ARRAY_ID
 uv run python -m alphanovo.cli.submit hla/render --dependency AUDIT_JOB_ID
 ```
 
-Dependencies default to `afterok`; an evaluation or denominator-audit failure blocks its downstream
+Dependencies default to `afterok`; an evaluation failure blocks its downstream
 render. Use the parent array ID reported by Submitit for array dependencies. `hla/eval` derives every
 task from the campaign registry. Arguments after `--` select explicit matrix indices for partial
 reruns, for example `hla/eval -- 2 14`; they are remapped to a new contiguous array.

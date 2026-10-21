@@ -221,7 +221,6 @@ def _run_alphanovo_dispatch(
             "num_return_sequences, and batch_size in models.yaml (no silent decoding defaults)"
         )
     source_root = model.source_root_for(cell.key)
-    source_revision = model.source_revision_for(cell.key)
     multi_objective = model.uses_multi_objective_for(cell.key)
     if species is not None:
         run_alphanovo_species(
@@ -234,7 +233,6 @@ def _run_alphanovo_dispatch(
             num_return_sequences=model.num_return_sequences,
             batch_size=model.batch_size,
             source_root=source_root,
-            source_revision=source_revision,
             multi_objective=multi_objective,
         )
         return
@@ -248,7 +246,6 @@ def _run_alphanovo_dispatch(
         num_return_sequences=model.num_return_sequences,
         batch_size=model.batch_size,
         source_root=source_root,
-        source_revision=source_revision,
         multi_objective=multi_objective,
     )
 

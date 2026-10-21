@@ -1,6 +1,4 @@
 import csv
-import hashlib
-import json
 
 import h5py
 import numpy as np
@@ -10,10 +8,6 @@ from alphanovo.utils.converters.modification_parser import ModificationParser
 from alphanovo.utils.converters.speclib_to_mgf import format_sequence_with_mods
 from experiments.benchmark import prepare_nine_species_references as projection
 from experiments.benchmark.deleak import build_keep_manifest
-
-
-def digest(path):
-    return hashlib.file_digest(path.open("rb"), "sha256").hexdigest()
 
 
 @pytest.fixture
@@ -61,28 +55,11 @@ def native_inputs(tmp_path):
         fragments.create_dataset("annotation", data=np.arange(6, dtype=np.int16)).attrs["kind"] = "raw metadata"
         for name in ("protein_df", "fragment_mz_df", "fragment_intensity_df"):
             library.create_group(name)
-    receipt = hdf.with_suffix(".hdf.receipt.json")
-
-    def refresh():
-        receipt.write_text(
-            json.dumps(
-                {
-                    "state": "complete_acquisition_only_native_input",
-                    "species": "fixture",
-                    "source_spectra": 3,
-                    "hdf_spectra": 3,
-                    "native_hdf_sha256": digest(hdf),
-                    "source_reference_mgf_sha256": digest(mgf),
-                }
-            )
-        )
-
-    refresh()
-    return hdf, mgf, refresh
+    return hdf, mgf
 
 
 def test_projection_retains_all_spectra_and_every_measurement(native_inputs, tmp_path):
-    hdf, mgf, _refresh = native_inputs
+    hdf, mgf = native_inputs
     before = {path: path.read_bytes() for path in (hdf, mgf)}
     output = tmp_path / "references"
 
@@ -100,7 +77,7 @@ def test_projection_retains_all_spectra_and_every_measurement(native_inputs, tmp
     assert [line for line in written_mgf.splitlines(keepends=True) if not line.startswith(b"SEQ=")] == [
         line for line in before[mgf].splitlines(keepends=True) if not line.startswith(b"SEQ=")
     ]
-    with (output / "audit/fixture.csv").open() as handle:
+    with (output / "labels/fixture.csv").open() as handle:
         audit = list(csv.DictReader(handle))
     assert [int(record["spec_idx"]) for record in audit] == [0, 1, 2]
     assert audit[1]["original_sequence"] == "-17.027INIQ+0.984LSDVLQK"
@@ -120,12 +97,15 @@ def test_projection_retains_all_spectra_and_every_measurement(native_inputs, tmp
             )
         assert dict(copied.attrs) == dict(original.attrs)
         assert copied["library/calibration"][()] == original["library/calibration"][()]
-    for name, info in report["outputs"].items():
-        assert digest(output / ("audit/fixture.csv" if name == "audit" else f"{name}/fixture.{name}")) == info["sha256"]
+    assert set(report["outputs"].values()) == {
+        str(output / "hdf/fixture.hdf"),
+        str(output / "mgf/fixture.mgf"),
+        str(output / "labels/fixture.csv"),
+    }
 
 
 def test_projected_references_feed_strict_full_population_manifest(native_inputs, tmp_path):
-    hdf, mgf, _refresh = native_inputs
+    hdf, mgf = native_inputs
     output = tmp_path / "references"
     projection.project_species("fixture", hdf, mgf, output)
 
@@ -207,12 +187,11 @@ def test_literal_projection_rejects_changed_delta_or_site(monkeypatch, changed):
 
 
 def test_unknown_charge_stays_in_the_full_reference_population(native_inputs, tmp_path):
-    hdf, mgf, refresh = native_inputs
+    hdf, mgf = native_inputs
     with h5py.File(hdf, "r+") as handle:
         handle["library/precursor_df/charge"][1] = 0
         handle["library/precursor_df/charge_observed"][1] = 0
     mgf.write_bytes(mgf.read_bytes().replace(b"CHARGE=2+\r\nRTINSECONDS=61", b"CHARGE=0+\r\nRTINSECONDS=61"))
-    refresh()
     output = tmp_path / "references"
 
     report = projection.project_species("fixture", hdf, mgf, output)
@@ -223,23 +202,9 @@ def test_unknown_charge_stays_in_the_full_reference_population(native_inputs, tm
         assert handle["library/precursor_df/sequence"].asstr()[1] == "INIQLSDVLQK"
 
 
-@pytest.mark.parametrize("changed_path", ["mgf", "hdf"])
-def test_changed_native_inputs_fail_before_output(native_inputs, tmp_path, changed_path):
-    hdf, mgf, _refresh = native_inputs
-    path = mgf if changed_path == "mgf" else hdf
-    with path.open("ab") as handle:
-        handle.write(b"changed")
-    output = tmp_path / "references"
-
-    with pytest.raises(ValueError, match="immutable construction receipt"):
-        projection.project_species("fixture", hdf, mgf, output)
-
-    assert not output.exists()
-
-
 @pytest.mark.parametrize("column", ["library/fragment_df/intensity", "library/precursor_df/isolation_window_target_mz"])
 def test_copy_cannot_change_peaks_or_acquired_windows(native_inputs, tmp_path, monkeypatch, column):
-    hdf, mgf, _refresh = native_inputs
+    hdf, mgf = native_inputs
     copy = projection.shutil.copyfile
 
     def corrupt_copy(source, destination):
@@ -255,7 +220,7 @@ def test_copy_cannot_change_peaks_or_acquired_windows(native_inputs, tmp_path, m
 
 
 def test_existing_completed_reference_is_never_overwritten(native_inputs, tmp_path):
-    hdf, mgf, _refresh = native_inputs
+    hdf, mgf = native_inputs
     output = tmp_path / "references"
     projection.project_species("fixture", hdf, mgf, output)
     before = (output / "hdf/fixture.hdf").read_bytes()
@@ -267,12 +232,22 @@ def test_existing_completed_reference_is_never_overwritten(native_inputs, tmp_pa
 
 
 def test_missing_reference_label_cannot_shrink_the_native_population(native_inputs, tmp_path):
-    hdf, mgf, refresh = native_inputs
+    hdf, mgf = native_inputs
     mgf.write_bytes(b"BEGIN IONS".join(mgf.read_bytes().split(b"BEGIN IONS")[:3]))
-    refresh()
     output = tmp_path / "references"
 
     with pytest.raises(ValueError, match="omits native source spectra"):
         projection.project_species("fixture", hdf, mgf, output)
 
     assert not list(output.rglob("fixture.*"))
+
+
+@pytest.mark.parametrize(
+    ("before", "after"), [(b"PEPMASS=500.123456789", b"PEPMASS=501.123456789"), (b"CHARGE=2+", b"CHARGE=4+")]
+)
+def test_projection_requires_matching_measured_precursors(native_inputs, tmp_path, before, after):
+    hdf, mgf = native_inputs
+    mgf.write_bytes(mgf.read_bytes().replace(before, after, 1))
+
+    with pytest.raises(ValueError, match="precursor or charge differs"):
+        projection.project_species("fixture", hdf, mgf, tmp_path / "references")

@@ -48,7 +48,6 @@ def _build_alphanovo_cmd(  # noqa: PLR0913 # decoding config is explicit, not bu
     num_return_sequences: int,
     batch_size: int,
     source_root: str | None,
-    source_revision: str | None,
     multi_objective: bool,
 ) -> list[str]:
     """Build the subprocess command list for an AlphaNovo benchmark run.
@@ -73,8 +72,6 @@ def _build_alphanovo_cmd(  # noqa: PLR0913 # decoding config is explicit, not bu
         Accepted validation batch size passed as ``loaders.val_batch_size``.
     source_root : str | None
         Repository root whose code and environment must load the checkpoint.
-    source_revision : str | None
-        Exact Git revision required at ``source_root``.
     multi_objective : bool
         Whether the checkpoint contains auxiliary prediction heads.
 
@@ -97,8 +94,6 @@ def _build_alphanovo_cmd(  # noqa: PLR0913 # decoding config is explicit, not bu
         raise ValueError(f"num_return_sequences must be between 1 and n_beams ({n_beams}), got {num_return_sequences}")
     if batch_size < 1:
         raise ValueError(f"batch_size must be positive, got {batch_size}")
-    if (source_root is None) != (source_revision is None):
-        raise ValueError("source_root and source_revision must be configured together")
     return [
         str(ALPHANOVO_RUNNER),
         str(cell.hdf_dir),
@@ -111,7 +106,6 @@ def _build_alphanovo_cmd(  # noqa: PLR0913 # decoding config is explicit, not bu
         str(batch_size),
         str(multi_objective).lower(),
         source_root or "-",
-        source_revision or "-",
         cell.precursor_match_mode,
     ]
 
@@ -127,12 +121,11 @@ def run_alphanovo_cell(  # noqa: PLR0913 # decoding config is explicit, not bund
     num_return_sequences: int,
     batch_size: int,
     source_root: str | None,
-    source_revision: str | None,
     multi_objective: bool,
 ) -> Path:
     """Run AlphaNovo inference+scoring for every species in the cell.
 
-    Invokes the canonical AlphaNovo shell runner with the tracked source root,
+    Invokes the canonical AlphaNovo shell runner with the configured source root,
     checkpoint, and decoding profile. Returns the aggregated per-cell metrics
     CSV path.
 
@@ -156,8 +149,6 @@ def run_alphanovo_cell(  # noqa: PLR0913 # decoding config is explicit, not bund
         Accepted validation batch size.
     source_root : str | None
         Repository root whose code and environment must load the checkpoint.
-    source_revision : str | None
-        Exact Git revision required at ``source_root``.
     multi_objective : bool
         Whether the checkpoint contains auxiliary prediction heads.
 
@@ -186,7 +177,6 @@ def run_alphanovo_cell(  # noqa: PLR0913 # decoding config is explicit, not bund
         num_return_sequences=num_return_sequences,
         batch_size=batch_size,
         source_root=source_root,
-        source_revision=source_revision,
         multi_objective=multi_objective,
     )
     if submit:
@@ -220,7 +210,6 @@ def run_alphanovo_species(  # noqa: PLR0913 # decoding config is explicit, not b
     num_return_sequences: int,
     batch_size: int,
     source_root: str | None,
-    source_revision: str | None,
     multi_objective: bool,
 ) -> Path:
     """Run one exact AlphaNovo species through the canonical cell runner.
@@ -245,8 +234,6 @@ def run_alphanovo_species(  # noqa: PLR0913 # decoding config is explicit, not b
         Accepted validation batch size.
     source_root : str | None
         Repository root whose code and environment load the checkpoint.
-    source_revision : str | None
-        Exact Git revision required at ``source_root``.
     multi_objective : bool
         Whether the checkpoint contains auxiliary prediction heads.
 
@@ -274,7 +261,6 @@ def run_alphanovo_species(  # noqa: PLR0913 # decoding config is explicit, not b
         num_return_sequences=num_return_sequences,
         batch_size=batch_size,
         source_root=source_root,
-        source_revision=source_revision,
         multi_objective=multi_objective,
     )
     _run_native(species_cell, out_dir, cmd)

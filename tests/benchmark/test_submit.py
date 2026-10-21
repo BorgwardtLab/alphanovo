@@ -161,7 +161,6 @@ def _model(
     *,
     checkpoint_overrides: tuple[tuple[str, str], ...] = (),
     source_root_overrides: tuple[tuple[str, str], ...] = (),
-    source_revision_overrides: tuple[tuple[str, str], ...] = (),
     multi_objective_cells: tuple[str, ...] = (),
 ) -> ModelSpec:
     return ModelSpec(
@@ -178,7 +177,6 @@ def _model(
         batch_size=32 if kind == "alphanovo" else None,
         checkpoint_overrides=checkpoint_overrides,
         source_root_overrides=source_root_overrides,
-        source_revision_overrides=source_revision_overrides,
         multi_objective_cells=multi_objective_cells,
     )
 
@@ -280,7 +278,6 @@ def test_dispatch_forwards_tracked_alphanovo_settings(tmp_path):
         "alphanovo",
         checkpoint_overrides=(("cell", "/cell.ckpt"),),
         source_root_overrides=(("cell", "/source"),),
-        source_revision_overrides=(("cell", "a" * 40),),
         multi_objective_cells=("cell",),
     )
     with (
@@ -302,7 +299,6 @@ def test_dispatch_forwards_tracked_alphanovo_settings(tmp_path):
         num_return_sequences=1,
         batch_size=32,
         source_root="/source",
-        source_revision="a" * 40,
         multi_objective=True,
     )
 
@@ -317,7 +313,6 @@ def test_dispatch_forwards_tracked_alphanovo_settings_to_exact_species(tmp_path)
         "alphanovo",
         checkpoint_overrides=(("cell", "/cell.ckpt"),),
         source_root_overrides=(("cell", "/source"),),
-        source_revision_overrides=(("cell", "a" * 40),),
         multi_objective_cells=("cell",),
     )
     with (
@@ -339,6 +334,5 @@ def test_dispatch_forwards_tracked_alphanovo_settings_to_exact_species(tmp_path)
         num_return_sequences=1,
         batch_size=32,
         source_root="/source",
-        source_revision="a" * 40,
         multi_objective=True,
     )

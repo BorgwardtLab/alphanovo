@@ -85,7 +85,6 @@ def test_run_alphanovo_cell_command_uses_canonical_runner(tmp_path, cell_key, ex
         num_return_sequences=model.num_return_sequences,
         batch_size=model.batch_size,
         source_root=None,
-        source_revision=None,
         multi_objective=False,
     )
 
@@ -100,7 +99,6 @@ def test_run_alphanovo_cell_command_uses_canonical_runner(tmp_path, cell_key, ex
         "constrained",
         "32",
         "false",
-        "-",
         "-",
         expected_mode,
     ]
@@ -121,9 +119,7 @@ def _fake_uv(tmp_path: Path) -> tuple[Path, Path]:
     )
     fake_uv.chmod(0o755)
     fake_git = bin_dir / "git"
-    fake_git.write_text(
-        '#!/usr/bin/env bash\nif [[ "$3" == "rev-parse" ]]; then printf \'%s\\n\' "$SOURCE_REVISION"; fi\n'
-    )
+    fake_git.write_text("#!/usr/bin/env bash\necho 'Git must not be required for inference' >&2\nexit 99\n")
     fake_git.chmod(0o755)
     return bin_dir, tmp_path / "args.txt"
 
@@ -175,7 +171,6 @@ def test_alphanovo_runner_forwards_legacy_hydra_overrides(tmp_path):
             "constrained",
             "32",
             "false",
-            "-",
             "-",
             "ppm",
         ],
@@ -235,7 +230,6 @@ def test_alphanovo_runner_places_legacy_hydra_metadata_beside_prediction_cell(tm
             "32",
             "false",
             "-",
-            "-",
             "ppm",
         ],
         env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "ARGS_LOG": str(args_log)},
@@ -270,14 +264,12 @@ def test_alphanovo_runner_places_source_hydra_metadata_beside_prediction_cell(tm
             "32",
             "true",
             str(source_root),
-            "a" * 40,
             "window",
         ],
         env={
             **os.environ,
             "PATH": f"{bin_dir}:{os.environ['PATH']}",
             "ARGS_LOG": str(args_log),
-            "SOURCE_REVISION": "a" * 40,
         },
         check=True,
     )
@@ -305,7 +297,6 @@ def test_build_alphanovo_cmd_uses_passed_decoding(tmp_path):
         num_return_sequences=1,
         batch_size=32,
         source_root=None,
-        source_revision=None,
         multi_objective=False,
     )
     assert cmd[5:8] == ["1", "1", "greedy"]
@@ -326,7 +317,6 @@ def test_build_alphanovo_cmd_rejects_unknown_prediction_method(tmp_path):
             num_return_sequences=1,
             batch_size=32,
             source_root=None,
-            source_revision=None,
             multi_objective=False,
         )
 
@@ -361,7 +351,6 @@ def test_run_alphanovo_cell_raises_on_species_mismatch(tmp_path):
             num_return_sequences=1,
             batch_size=32,
             source_root=None,
-            source_revision=None,
             multi_objective=False,
         )
 
@@ -383,7 +372,6 @@ def test_run_alphanovo_cell_no_raise_on_matching_species(tmp_path):
         num_return_sequences=1,
         batch_size=32,
         source_root=None,
-        source_revision=None,
         multi_objective=False,
     )
     assert result == tmp_path / "out" / "c_alphanovo.csv"
@@ -411,7 +399,6 @@ def test_run_alphanovo_cell_requires_native_success_and_predictions(tmp_path, mo
         "num_return_sequences": 1,
         "batch_size": 32,
         "source_root": None,
-        "source_revision": None,
         "multi_objective": False,
     }
 
@@ -455,7 +442,6 @@ def test_existing_alphanovo_predictions_cannot_satisfy_new_completion(tmp_path, 
             num_return_sequences=1,
             batch_size=32,
             source_root=None,
-            source_revision=None,
             multi_objective=False,
         )
 
@@ -484,7 +470,6 @@ def test_window_inference_refuses_missing_metadata_before_running_native_code(tm
             num_return_sequences=1,
             batch_size=32,
             source_root=None,
-            source_revision=None,
             multi_objective=False,
         )
 
@@ -499,7 +484,7 @@ def test_direct_alphanovo_shell_refuses_historical_output_before_staging(tmp_pat
     runner = Path("experiments/benchmark/model_runners/alphanovo/run.sh").resolve()
 
     result = subprocess.run(  # noqa: S603 - fixed repository runner with temporary test inputs
-        [str(runner), str(hdf), str(output), "cell", "/model.ckpt", "1", "1", "greedy", "32", "false", "-", "-", "ppm"],
+        [str(runner), str(hdf), str(output), "cell", "/model.ckpt", "1", "1", "greedy", "32", "false", "-", "ppm"],
         env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "ARGS_LOG": str(args_log)},
         capture_output=True,
         text=True,

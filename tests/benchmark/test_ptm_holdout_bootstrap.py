@@ -2,7 +2,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from experiments.benchmark.ptm_holdout_bootstrap import bootstrap_cell, bootstrap_stratum
+from experiments.benchmark.ptm_holdout_bootstrap import (
+    bootstrap_cell,
+    bootstrap_stratum,
+    validate_bootstrap_cell,
+    write_bootstrap_cell,
+)
 
 
 def _table(path, correct, emitted, backbones, *, scores=None, strata=None):
@@ -134,3 +139,23 @@ def test_zero_prediction_precision_has_no_estimable_interval():
     assert result["pep_precision_interval_status"] == "undefined_point"
     assert np.isnan(result["pep_precision_lo"])
     assert np.isnan(result["pep_precision_hi"])
+
+
+def test_saved_bootstrap_uses_points_without_producer_sidecars(tmp_path):
+    _table(tmp_path / "Model_cell.csv", [True, False, True], [True] * 3, ["A", "C", "D"])
+    saved = tmp_path / "intervals.parquet"
+    frame = write_bootstrap_cell(saved, tmp_path, "cell", 32, 7)
+    assert frame.loc[0, "pep_recall"] == pytest.approx(2 / 3)
+    assert not saved.with_suffix(".json").exists()
+    pd.testing.assert_frame_equal(validate_bootstrap_cell(saved), frame)
+
+
+@pytest.mark.parametrize(("field", "value"), [("pep_recall", np.inf), ("pep_recall", 1.2), ("pep_recall_hi", -1.0)])
+def test_saved_bootstrap_rejects_invalid_statistical_values(tmp_path, field, value):
+    _table(tmp_path / "Model_cell.csv", [True, False, True], [True] * 3, ["A", "C", "D"])
+    saved = tmp_path / "intervals.parquet"
+    frame = write_bootstrap_cell(saved, tmp_path, "cell", 32, 7)
+    frame.loc[0, field] = value
+    frame.to_parquet(saved, index=False)
+    with pytest.raises(ValueError, match="outside|bounds"):
+        validate_bootstrap_cell(saved)

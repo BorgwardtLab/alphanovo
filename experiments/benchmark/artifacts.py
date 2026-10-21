@@ -2,7 +2,6 @@
 
 import json
 import os
-import subprocess
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -50,13 +49,3 @@ def _write_json(path: Path, payload: dict, *, replace: bool = False) -> Path:
     finally:
         temporary.unlink(missing_ok=True)
     return path
-
-
-def source_identity(root: Path) -> dict:
-    """Record the source location and revision without inventorying its files."""
-    root = Path(root).resolve(strict=True)
-    revision = subprocess.check_output(  # noqa: S603 - fixed Git inspection command
-        ["git", "-C", str(root), "rev-parse", "HEAD"],  # noqa: S607
-        text=True,
-    ).strip()
-    return {"root": str(root), "revision": revision}

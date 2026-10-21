@@ -1,7 +1,7 @@
 """Export paired correctness transitions without rendering individual panels.
 
 Adapted from AlphaNovo ``effect_plot.correctness_transitions`` and
-``validate_effects``; the local export writes data and provenance only:
+``validate_effects``; the local export writes data and input paths only:
 https://github.com/MannLabs/alphanovo/blob/35a2c0d2a8d2265bfd7471daebb98f4388bdb3dc/experiments/ablations/isolation_window/effect_plot.py
 """
 
@@ -15,7 +15,6 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.logging import configure_logging
-from experiments.benchmark.isolation_window.analysis import sha256
 
 COHORTS = (
     "Monodelphis_domestica",
@@ -125,14 +124,14 @@ def validate_effects(differences: pd.DataFrame, transitions: pd.DataFrame) -> pd
 
 
 def export_transitions(analysis_root: Path, output_root: Path) -> pd.DataFrame:
-    """Verify completed analysis inputs and export correctness transitions.
+    """Read configured analysis tables and export correctness transitions.
 
     Parameters
     ----------
     analysis_root : pathlib.Path
-        Completed paired analysis containing its audit and source CSV files.
+        Paired analysis containing differences.csv and paired_spectra.csv.
     output_root : pathlib.Path
-        Fresh destination for the transition CSV and input identity receipt.
+        Fresh destination for the transition CSV and input path description.
 
     Returns
     -------
@@ -141,26 +140,14 @@ def export_transitions(analysis_root: Path, output_root: Path) -> pd.DataFrame:
     """
     if output_root.exists():
         raise FileExistsError(f"Choose a fresh transition output directory: {output_root}")
-    audit_path = analysis_root / "pairing_audit.json"
-    audit = json.loads(audit_path.read_text())
-    identities = {}
-    for filename in ("differences.csv", "paired_spectra.csv"):
-        path = analysis_root / filename
-        digest = sha256(path)
-        if digest != audit["artifacts"][filename]:
-            raise ValueError(f"Completed analysis changed: {filename}")
-        identities[filename] = {"path": str(path.resolve()), "sha256": digest}
     spectra = pd.read_csv(analysis_root / "paired_spectra.csv")
     result = correctness_transitions(spectra)
     validate_effects(pd.read_csv(analysis_root / "differences.csv"), result)
     output_root.mkdir(parents=True, exist_ok=False)
     configure_logging(output_root / "transitions.log")
     result.to_csv(output_root / "correctness_transitions.csv", index=False)
-    receipt = {
-        "pairing_audit": {"path": str(audit_path.resolve()), "sha256": sha256(audit_path)},
-        "artifacts": identities,
-    }
-    (output_root / "source.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    inputs = {name: str((analysis_root / name).resolve()) for name in ("differences.csv", "paired_spectra.csv")}
+    (output_root / "source.json").write_text(json.dumps({"inputs": inputs}, indent=2) + "\n")
     logger.info("Exported paired correctness counts for {} cohorts", result.dataset.nunique())
     assert result[list(STATES)].sum(axis=1).eq(result.n_spectra).all()
     return result

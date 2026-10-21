@@ -1,13 +1,10 @@
-"""Score competitor predictions with provenance and reshape metrics to long format."""
+"""Score configured competitor predictions and reshape metrics to long format."""
 
 import ast
-import json
 import os
 import re
 import subprocess
 import sys
-import tempfile
-from dataclasses import asdict
 from pathlib import Path
 
 import pandas as pd
@@ -15,8 +12,6 @@ from loguru import logger
 
 from experiments.benchmark.registry import DatasetCell, ModelSpec
 from experiments.benchmark.staging import temporary_sibling
-from external_model_evals._common import REPORTED_METRIC_NAMES
-from external_model_evals.eval_rnova_predictions import CONFIDENCE_POLICY as RNOVA_CONFIDENCE_POLICY
 from external_model_evals.reference_evidence import reference_repair_dependencies
 
 LONG_COLS = ["model", "dataset", "species", "metric", "value"]
@@ -32,253 +27,48 @@ HEADLINE_METRICS = {
 
 
 SEQ_KEY = "library/precursor_df/sequence"
-METRICS_PROVENANCE_SCHEMA_VERSION = 5
-SCORING_SCHEMA_VERSION = "benchmark-metrics-v6"
-
-
-def metrics_provenance_path(metrics_csv: Path) -> Path:
-    """Return the provenance-sidecar path for a scored metrics CSV.
-
-    Parameters
-    ----------
-    metrics_csv : pathlib.Path
-        Scored metrics artifact.
-
-    Returns
-    -------
-    pathlib.Path
-        Sidecar path ending in ``.provenance.json``.
-    """
-    return Path(f"{metrics_csv}.provenance.json")
-
-
-def _file_manifest(paths: list[Path], root: Path) -> list[dict[str, object]]:
-    return [
-        {
-            "path": path.relative_to(root).as_posix(),
-            "size": path.stat().st_size,
-        }
-        for path in sorted(paths)
-    ]
 
 
 def reference_repair_inputs(manifest: Path | None) -> list[dict[str, object]]:
-    """Record paths for the explicit repair and its original source evidence."""
+    """Return the configured repair input paths."""
     if manifest is None:
         return []
     return [{"path": str(path.resolve())} for path in reference_repair_dependencies(manifest)]
 
 
 def _visible_artifacts(directory: Path, pattern: str) -> list[Path]:
-    """List regular, non-hidden artifacts matching one directory-local pattern."""
     return [path for path in directory.glob(pattern) if path.is_file() and not path.name.startswith(".")]
 
 
 def _prediction_files(model: ModelSpec, pred_dir: Path) -> list[Path]:
-    if not pred_dir.is_dir():
-        return []
     if model.kind == "alphanovo":
-        return [
-            path
-            for path in pred_dir.glob("*/*.csv")
-            if path.is_file()
-            and path.name.endswith(("_metrics.csv", "_predictions.csv"))
-            and not any(part.startswith(".") for part in path.relative_to(pred_dir).parts)
-        ]
+        return [path for path in pred_dir.glob("*/*_predictions.csv") if path.is_file()]
     extension = {"mztab": "mztab", "csv": "csv", "tsv": "tsv"}[model.output_format]
     return _visible_artifacts(pred_dir, f"*.{extension}")
 
 
-def _json_safe(value: object) -> object:
-    if isinstance(value, Path):
-        return str(value.resolve())
-    if isinstance(value, tuple):
-        return [_json_safe(item) for item in value]
-    if isinstance(value, dict):
-        return {str(key): _json_safe(item) for key, item in value.items()}
-    return value
-
-
-def _model_provenance(model: ModelSpec, cell: DatasetCell) -> object:
-    payload = asdict(model)
-    payload.pop("checkpoint_overrides")
-    payload.pop("source_root_overrides")
-    payload.pop("source_revision_overrides")
-    payload.pop("alphabet_contract_overrides")
-    payload.pop("multi_objective_cells")
-    payload["checkpoint"] = model.checkpoint_for(cell.key)
-    if model.kind == "alphanovo":
-        payload["source_root"] = model.source_root_for(cell.key)
-        payload["source_revision"] = model.source_revision_for(cell.key)
-        contract = model.alphabet_contract_for(cell.key)
-        if contract is None:
-            raise ValueError(f"{model.name}/{cell.key} requires a saved alphabet contract")
-        payload["alphabet_contract"] = contract
-        payload["multi_objective"] = model.uses_multi_objective_for(cell.key)
-    return _json_safe(payload)
-
-
-def _scoring_model_matches(recorded: object, model: ModelSpec, cell: DatasetCell) -> bool:
-    if not isinstance(recorded, dict) or (recorded.get("name"), recorded.get("kind")) != (model.name, model.kind):
-        return False
-    if model.kind == "alphanovo":
-        contract = model.alphabet_contract_for(cell.key)
-        if contract is None:
-            raise ValueError(f"{model.name}/{cell.key} requires a saved alphabet contract")
-        return recorded.get("alphabet_contract") == contract
-    return recorded.get("score_sub") == model.score_sub and (
-        model.score_sub != "instanovo" or recorded.get("prediction_column") == model.prediction_column
-    )
-
-
-def metrics_inputs(
-    model: ModelSpec,
-    cell: DatasetCell,
-    pred_dir: Path,
-) -> dict[str, object]:
-    """Record the inputs and configuration for one scored metrics artifact.
-
-    Parameters
-    ----------
-    model : ModelSpec
-        Current model and scoring configuration.
-    cell : DatasetCell
-        Current dataset-cell configuration.
-    pred_dir : pathlib.Path
-        Prediction artifact directory.
-
-    Returns
-    -------
-    dict[str, object]
-        JSON-compatible scoring provenance.
-    """
-    mgf_dir = Path(cell.mgf_dir)
-    prediction_root = Path(pred_dir)
-    mgfs = _visible_artifacts(mgf_dir, "*.mgf")
-    hdf_dir = Path(cell.hdf_dir) if cell.hdf_dir is not None else None
-    hdfs = _visible_artifacts(hdf_dir, "*.hdf") if hdf_dir is not None else []
-    return {
-        "schema_version": METRICS_PROVENANCE_SCHEMA_VERSION,
-        "scoring_schema_version": SCORING_SCHEMA_VERSION,
-        "scoring_metric_names": sorted(REPORTED_METRIC_NAMES),
-        "model": _model_provenance(model, cell),
-        "model_metadata_role": "current_scoring_configuration_not_inference_attestation",
-        "cell": _json_safe(asdict(cell)),
-        "scoring": {
-            "subcommand": model.score_sub,
-            "prediction_column": model.prediction_column,
-            "confidence_policy": RNOVA_CONFIDENCE_POLICY if model.score_sub == "rnova" else None,
-        },
-        "prediction_root": str(prediction_root.resolve()),
-        "prediction_files": _file_manifest(_prediction_files(model, prediction_root), prediction_root),
-        "target_mgf_root": str(mgf_dir.resolve()),
-        "target_mgfs": _file_manifest(mgfs, mgf_dir),
-        "target_hdf_root": str(hdf_dir.resolve()) if hdf_dir is not None else None,
-        "target_hdfs": _file_manifest(hdfs, hdf_dir) if hdf_dir is not None else [],
-        "reference_repair_inputs": reference_repair_inputs(cell.reference_repair),
-    }
-
-
-def _metrics_identity(metrics_csv: Path, *, byte_source: Path | None = None) -> dict[str, object]:
-    source = metrics_csv if byte_source is None else byte_source
-    return {
-        "path": str(metrics_csv.resolve()),
-        "size": source.stat().st_size,
-    }
-
-
-def metrics_artifact_status(
-    metrics_csv: Path,
-    model: ModelSpec,
-    cell: DatasetCell,
-    pred_dir: Path,
-    *,
-    inputs: dict[str, object] | None = None,
-) -> tuple[bool, str]:
-    """Check metrics schema, scoring configuration, and model/cell association.
-
-    Parameters
-    ----------
-    metrics_csv : pathlib.Path
-        Scored metrics artifact.
-    model : ModelSpec
-        Current model scoring configuration.
-    cell : DatasetCell
-        Current dataset-cell scoring configuration.
-    pred_dir : pathlib.Path
-        Current prediction directory.
-    inputs : dict[str, object], optional
-        Input record already collected by the caller.
-
-    Returns
-    -------
-    tuple[bool, str]
-        Whether the CSV and sidecar match, plus a concise diagnostic.
-    """
-    sidecar = metrics_provenance_path(metrics_csv)
-    reason = None
+def metrics_artifact_status(metrics_csv: Path) -> tuple[bool, str]:
+    """Check that configured metrics contain per-species values."""
     if not metrics_csv.is_file():
-        reason = f"missing metrics CSV: {metrics_csv}"
-    elif not sidecar.is_file():
-        reason = f"missing provenance sidecar: {sidecar}"
-    else:
-        try:
-            recorded = json.loads(sidecar.read_text())
-        except (json.JSONDecodeError, OSError, UnicodeError) as error:
-            reason = f"invalid provenance sidecar {sidecar}: {error}"
-        else:
-            if not isinstance(recorded, dict):
-                reason = f"invalid provenance sidecar {sidecar}: expected a JSON object"
-            elif recorded.get("schema_version") != METRICS_PROVENANCE_SCHEMA_VERSION:
-                reason = f"invalid metrics record schema: {sidecar}"
-            elif recorded.get("scoring_metric_names") != sorted(REPORTED_METRIC_NAMES) or not _scoring_model_matches(
-                recorded.get("model"), model, cell
-            ):
-                reason = f"metrics scoring configuration mismatch: {sidecar}"
-            elif recorded.get("cell") != _json_safe(asdict(cell)):
-                reason = f"metrics cell configuration mismatch: {sidecar}"
-    if reason is not None:
-        return False, reason
-    return True, f"recorded metrics: {sidecar}"
+        return False, f"missing metrics CSV: {metrics_csv}"
+    try:
+        frame = pd.read_csv(metrics_csv)
+    except (OSError, ValueError) as error:
+        return False, f"invalid metrics CSV {metrics_csv}: {error}"
+    if frame.empty or len(frame.columns) < 2:
+        return False, f"metrics CSV has no per-species values: {metrics_csv}"
+    species = frame["name"] if "name" in frame else frame.iloc[:, 0]
+    if species.isna().any() or species.duplicated().any():
+        return False, f"metrics CSV has missing or duplicate species: {metrics_csv}"
+    return True, f"metrics: {metrics_csv}"
 
 
-def write_metrics_artifact(
-    temporary_csv: Path,
-    metrics_csv: Path,
-    inputs: dict[str, object],
-) -> None:
-    """Atomically write one metrics CSV and its provenance sidecar.
-
-    Parameters
-    ----------
-    temporary_csv : pathlib.Path
-        Complete staged CSV whose bytes will become the final artifact.
-    metrics_csv : pathlib.Path
-        Final CSV destination.
-    inputs : dict[str, object]
-        Previously validated scoring provenance.
-    """
-    assert temporary_csv.resolve() != metrics_csv.resolve(), "staging must not alias the existing metrics artifact"
+def write_metrics_artifact(temporary_csv: Path, metrics_csv: Path) -> None:
+    """Atomically install a complete metrics CSV."""
+    assert temporary_csv.resolve() != metrics_csv.resolve(), "staging must not alias the metrics output"
     with temporary_csv.open("rb") as handle:
         os.fsync(handle.fileno())
-    sidecar = metrics_provenance_path(metrics_csv)
-    payload = {
-        **inputs,
-        "metrics_csv": _metrics_identity(metrics_csv, byte_source=temporary_csv),
-    }
-    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{sidecar.name}.", suffix=".tmp", dir=sidecar.parent)
-    temporary_sidecar = Path(temporary_name)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2, sort_keys=True)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary_csv, metrics_csv)
-        os.replace(temporary_sidecar, sidecar)
-    finally:
-        temporary_csv.unlink(missing_ok=True)
-        temporary_sidecar.unlink(missing_ok=True)
+    os.replace(temporary_csv, metrics_csv)
 
 
 _SCALAR_WRAPPER = re.compile(r"(?:tensor|np\.(?:float|int)(?:16|32|64))\(\s*([-+]?(?:[0-9.eE+-]+|inf|nan))\s*\)")
@@ -369,10 +159,10 @@ def score_competitor(
     *,
     force: bool = False,
 ) -> None:
-    """Score competitor predictions and write metrics with an input record.
+    """Score configured competitor predictions and write per-species metrics.
 
-    Existing schema-compatible results are reused unless explicitly forced.
-    Rebuild after changing inputs; records do not authenticate file contents.
+    Existing results are reused unless explicitly forced.
+    Rebuild after changing inputs.
 
     Parameters
     ----------
@@ -400,19 +190,8 @@ def score_competitor(
     if model.score_sub is None:
         raise ValueError(f"{model.name} has no score_sub")
     out_csv.parent.mkdir(parents=True, exist_ok=True)
-    inputs = metrics_inputs(
-        model,
-        cell,
-        pred_dir,
-    )
     if not force:
-        reusable, reason = metrics_artifact_status(
-            out_csv,
-            model,
-            cell,
-            pred_dir,
-            inputs=inputs,
-        )
+        reusable, reason = metrics_artifact_status(out_csv)
         if reusable:
             logger.info("Reusing {} ({})", out_csv, reason)
             return
@@ -442,10 +221,10 @@ def score_competitor(
         subprocess.run(cmd, check=True)  # noqa: S603
         if not temporary_csv.is_file():
             raise RuntimeError(f"scorer did not produce metrics CSV: {temporary_csv}")
-        write_metrics_artifact(temporary_csv, out_csv, inputs)
+        write_metrics_artifact(temporary_csv, out_csv)
     finally:
         temporary_csv.unlink(missing_ok=True)
-    logger.info("Saved {} and {}", out_csv, metrics_provenance_path(out_csv))
+    logger.info("Saved {}", out_csv)
 
 
 def to_long(metrics_csv: Path, model: ModelSpec, cell: DatasetCell) -> pd.DataFrame:

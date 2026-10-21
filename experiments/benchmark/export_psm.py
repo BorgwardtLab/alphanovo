@@ -11,9 +11,8 @@ table — ``external_model_evals`` for competitors, and the identical
 ``Alphabet`` mass-equivalent decode for AlphaNovo — so the curves cannot drift
 away from the bars they sit next to.
 
-Explicit invocations always rebuild via sibling temporary files. Completion
-sidecars record prediction paths, scoring configuration, and the effective
-AlphaNovo alphabet without authenticating file contents.
+Explicit invocations rebuild via sibling temporary files. Optional status
+notes describe exports that lack confidence scores or emission information.
 """
 
 import json
@@ -21,7 +20,6 @@ import os
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
@@ -30,7 +28,6 @@ from loguru import logger
 
 from alphanovo.tokenizers.tokenizers import Alphabet
 from experiments.benchmark.registry import CFG, DatasetCell, ModelSpec, load_datasets, load_models
-from experiments.benchmark.score import metrics_inputs
 from experiments.benchmark.score_alphanovo_subset import prepare_alphanovo_pair
 from experiments.benchmark.staging import bench_root, normalize_species, prediction_dir
 from external_model_evals.alphanovo import load_alphabet_contract
@@ -45,18 +42,8 @@ PSM_CORRECTNESS_COLS = ["species", "is_correct", "emitted", "backbone_id", "spec
 #: ``unsweepable`` has no artifact at all and predates the correctness export.
 PSM_STATUSES = frozenset({"observed", "correctness_only", "unsweepable"})
 PSM_STATUSES_WITH_ARTIFACT = frozenset({"observed", "correctness_only"})
-PSM_PROVENANCE_SCHEMA_VERSION = 4
 
 _EXT = {"mztab": ".mztab", "csv": ".csv", "tsv": ".tsv"}
-
-
-@dataclass(frozen=True)
-class _PsmStatusContext:
-    sidecar: Path
-    out_csv: Path
-    model: ModelSpec
-    cell: DatasetCell
-    pred_dir: Path
 
 
 def psm_path(root: Path, model: str, cell: str) -> Path:
@@ -69,165 +56,35 @@ def psm_status_path(root: Path, model: str, cell: str) -> Path:
     return root / "psm" / f"{model}_{cell}.status.json"
 
 
-def _file_identity(path: Path, *, byte_source: Path | None = None) -> dict[str, object]:
-    """Record a file's resolved path and size without reading its contents."""
-    source = path if byte_source is None else byte_source
-    return {
-        "path": str(path.resolve()),
-        "size": source.stat().st_size,
-    }
-
-
-def _alphabet_identity(model: ModelSpec, cell: DatasetCell) -> dict[str, object] | None:
-    """Record the exact AlphaNovo alphabet used to decode token IDs."""
-    if model.kind != "alphanovo":
-        return None
-    contract = model.alphabet_contract_for(cell.key)
-    if contract is None:
-        raise ValueError(f"{model.name}/{cell.key} requires a saved alphabet contract")
-    contract_path = Path(contract)
-    alphabet = load_alphabet_contract(contract_path)
-    effective_contract = {
-        "tokens": alphabet.tokens,
-        "tok_to_idx": alphabet.tok_to_idx,
-        "idx_to_mass": {str(index): float(mass) for index, mass in sorted(alphabet.idx_to_mass.items())},
-    }
-    return {
-        "contract_file": _file_identity(contract_path),
-        "effective": effective_contract,
-    }
-
-
-def psm_inputs(model: ModelSpec, cell: DatasetCell, pred_dir: Path) -> dict[str, object]:
-    """Record the inputs that determine a per-PSM export.
-
-    Parameters
-    ----------
-    model : ModelSpec
-        Model and scoring configuration.
-    cell : DatasetCell
-        Dataset cell and target MGF configuration.
-    pred_dir : Path
-        Directory containing the prediction artifacts.
-
-    Returns
-    -------
-    dict[str, object]
-        JSON-compatible input paths and alphabet configuration.
-    """
-    return {
-        "scoring_inputs": metrics_inputs(model, cell, pred_dir),
-        "alphabet": _alphabet_identity(model, cell),
-    }
-
-
-def _write_status(  # noqa: PLR0913 - Persist the export status and its input/artifact identities.
-    root: Path,
-    model: ModelSpec,
-    cell: DatasetCell,
-    status: str,
-    detail: str,
-    inputs: dict[str, object],
-    out_csv: Path | None,
-) -> None:
+def _write_status(root: Path, model: ModelSpec, cell: DatasetCell, status: str, detail: str) -> None:
+    """Write descriptive confidence availability for an export."""
+    assert status in PSM_STATUSES
     path = psm_status_path(root, model.name, cell.key)
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "schema_version": PSM_PROVENANCE_SCHEMA_VERSION,
-        "status": status,
-        "model": model.name,
-        "cell": cell.key,
-        "detail": detail,
-        "inputs": inputs,
-        "artifact": None if out_csv is None else _file_identity(out_csv),
-    }
-    temporary: Path | None = None
+    temporary = path.with_name(f".{path.name}.tmp")
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            temporary = Path(handle.name)
-            json.dump(payload, handle, indent=2, sort_keys=True)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        temporary.replace(path)
+        temporary.write_text(json.dumps({"status": status, "detail": detail}, indent=2) + "\n")
+        os.replace(temporary, path)
     finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+        temporary.unlink(missing_ok=True)
 
 
-def _status_metadata_error(payload: dict[str, object], context: _PsmStatusContext) -> str | None:
-    sidecar = context.sidecar
-    status = payload.get("status")
-    if payload.get("schema_version") != PSM_PROVENANCE_SCHEMA_VERSION:
-        return f"invalid provenance schema: {sidecar}"
-    if payload.get("model") != context.model.name or payload.get("cell") != context.cell.key:
-        return f"provenance model/cell mismatch: {sidecar}"
-    if status not in PSM_STATUSES:
-        return f"invalid export status {status!r}: {sidecar}"
-    return None
-
-
-def _status_artifact_error(payload: dict[str, object], context: _PsmStatusContext) -> str | None:
-    status = payload.get("status")
-    if status in PSM_STATUSES_WITH_ARTIFACT and not context.out_csv.is_file():
-        return f"missing PSM export: {context.out_csv}"
-    if status == "unsweepable" and (context.out_csv.exists() or payload.get("artifact") is not None):
-        return f"unsweepable status has a PSM artifact: {context.sidecar}"
-    return None
-
-
-def psm_artifact_status(
-    root: Path,
-    model: ModelSpec,
-    cell: DatasetCell,
-    pred_dir: Path,
-) -> tuple[bool, str]:
-    """Check a PSM export's record schema, association, and lifecycle state.
-
-    Parameters
-    ----------
-    root : Path
-        Benchmark suite root.
-    model : ModelSpec
-        Current model configuration.
-    cell : DatasetCell
-        Current dataset-cell configuration.
-    pred_dir : Path
-        Current prediction directory.
-
-    Returns
-    -------
-    tuple[bool, str]
-        Whether the CSV and sidecar have a usable export state, plus a diagnostic.
-    """
-    context = _PsmStatusContext(
-        sidecar=psm_status_path(root, model.name, cell.key),
-        out_csv=psm_path(root, model.name, cell.key),
-        model=model,
-        cell=cell,
-        pred_dir=pred_dir,
-    )
-    if not context.sidecar.is_file():
-        return False, f"missing provenance sidecar: {context.sidecar}"
+def psm_artifact_status(root: Path, model: ModelSpec, cell: DatasetCell) -> tuple[bool, str]:
+    """Check the configured PSM table, without requiring an input certificate."""
+    path = psm_path(root, model.name, cell.key)
+    if not path.is_file():
+        status = psm_status_path(root, model.name, cell.key)
+        if status.is_file() and json.loads(status.read_text())["status"] == "unsweepable":
+            return True, "unsweepable: no confidence or emission mask"
+        return False, f"missing PSM export: {path}"
     try:
-        payload = json.loads(context.sidecar.read_text())
-        if not isinstance(payload, dict):
-            return False, f"invalid provenance sidecar object: {context.sidecar}"
-        error = _status_metadata_error(payload, context)
-        if error is None:
-            error = _status_artifact_error(payload, context)
-    except (json.JSONDecodeError, KeyError, OSError, TypeError, ValueError) as caught:
-        return False, f"invalid provenance sidecar {context.sidecar}: {caught}"
-    if error is not None:
-        return False, error
-    return True, f"{payload.get('status')}: {payload.get('detail', '')}"
+        columns = set(pd.read_csv(path, nrows=0).columns)
+    except (OSError, ValueError) as error:
+        return False, f"invalid PSM export {path}: {error}"
+    required = set(PSM_CORRECTNESS_COLS)
+    if not required <= columns:
+        return False, f"PSM export missing columns: {sorted(required - columns)}"
+    return True, "observed" if "score" in columns else "correctness_only"
 
 
 def _write_psm(frame: pd.DataFrame, path: Path, columns: list[str] | None = None) -> None:
@@ -258,9 +115,8 @@ def write_psm_frame(
     cell: DatasetCell,
     root: Path,
     frame: pd.DataFrame,
-    inputs: dict[str, object],
 ) -> Path | None:
-    """Write one prepared per-PSM table with its status sidecar.
+    """Write one prepared per-PSM table and an optional descriptive status note.
 
     Shared by the per-model exporter and the one-pass cell scorer so both write
     the same artifact through the same atomic path.
@@ -273,8 +129,6 @@ def write_psm_frame(
         Suite root receiving ``psm/<Model>_<cell>.csv``.
     frame : pandas.DataFrame
         Per-PSM rows carrying at least ``species`` and ``is_correct``.
-    inputs : dict
-        Provenance recorded on the sidecar, from :func:`psm_inputs`.
 
     Returns
     -------
@@ -296,7 +150,7 @@ def write_psm_frame(
                 f"curve nor an interval is possible. Skipping rather than inventing an aggregation."
             )
             out_csv.unlink(missing_ok=True)
-            _write_status(root, model, cell, "unsweepable", "no peptide-level confidence", inputs, None)
+            _write_status(root, model, cell, "unsweepable", "no peptide-level confidence")
             return None
         # No PR curve: a sweep needs a confidence to rank by, and inventing one from
         # per-token scores would be an aggregation the scorer deliberately refuses. The
@@ -313,13 +167,11 @@ def write_psm_frame(
             cell,
             "correctness_only",
             "no peptide-level confidence; per-spectrum correctness exported for interval estimation",
-            inputs,
-            out_csv,
         )
         return out_csv
 
     _write_psm(output_frame, out_csv)
-    _write_status(root, model, cell, "observed", "per-PSM confidence export written", inputs, out_csv)
+    _write_status(root, model, cell, "observed", "per-PSM confidence export written")
     return out_csv
 
 
@@ -497,7 +349,6 @@ def main(model_name: str, cell_key: str, runtag: str = "20260628") -> None:
     pred_dir = prediction_dir(root, model.name, cell.key)
     if not pred_dir.exists():
         raise FileNotFoundError(f"no predictions for {model.name} x {cell.key}: {pred_dir}")
-    inputs = psm_inputs(model, cell, pred_dir)
 
     status = "observed"
     if model.kind == "alphanovo":
@@ -514,7 +365,7 @@ def main(model_name: str, cell_key: str, runtag: str = "20260628") -> None:
     if status == "unsweepable":
         detail = "no peptide-level confidence"
         out_csv.unlink(missing_ok=True)
-        _write_status(root, model, cell, "unsweepable", detail, inputs, None)
+        _write_status(root, model, cell, "unsweepable", detail)
         typer.echo(f"skipped {model.name} x {cell.key}: {detail}")
         return
 
@@ -524,7 +375,7 @@ def main(model_name: str, cell_key: str, runtag: str = "20260628") -> None:
         if status == "observed"
         else "no peptide-level confidence; per-spectrum correctness exported for interval estimation"
     )
-    _write_status(root, model, cell, status, detail, inputs, out_csv)
+    _write_status(root, model, cell, status, detail)
     typer.echo(f"{out_csv}: {len(frame)} PSMs, {frame['is_correct'].mean():.4f} correct ({status})")
 
 

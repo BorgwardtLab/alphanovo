@@ -168,10 +168,9 @@ def main(
     digest = load_digest_profile(
         source_root,
         "five_deleaked",
-        expected_mgf_dir=datasets["five_deleaked"].mgf_dir,
     )
     if digest is None:
-        raise ValueError("a provenance-validated five_deleaked digest profile is required")
+        raise ValueError("a configured five_deleaked digest profile is required")
     # The test-species list is identical across the leaked and deleaked cells, so
     # read it from whichever is in scope; ALPHANOVO_PR_CELLS may exclude one.
     five_cells = tuple(cell for cell in ("five_leaked", "five_deleaked") if cell in counts)

@@ -17,7 +17,6 @@ from experiments.benchmark.crosscheck_novobench import (
     load_scope_from_metrics,
     normalize_metric_names,
 )
-from experiments.benchmark.score import SCORING_SCHEMA_VERSION
 
 METRIC = "test/mass_precision_recall_batched_pep_recall"
 
@@ -108,9 +107,6 @@ def test_loader_reads_every_numeric_repr(tmp_path):
         "0.7738694805877192,"
         "\"{'pep_recall': np.float64(0.6085), 'aa_prec': np.float32(0.7140)}\"\n"
     )
-    (metrics / "Casanovo_nine_v1_leaked.csv.provenance.json").write_text(
-        json.dumps({"scoring_schema_version": SCORING_SCHEMA_VERSION})
-    )
 
     long = load_scope_from_metrics(metrics, "nine_v1_leaked")
     values = dict(zip(long["metric"], long["value"], strict=True))
@@ -122,7 +118,7 @@ def test_loader_reads_every_numeric_repr(tmp_path):
     assert long["model"].unique().tolist() == ["Casanovo"]
 
 
-def test_loader_rejects_stale_scoring_schema(tmp_path):
+def test_loader_reads_metrics_without_requiring_schema_sidecars(tmp_path):
     metrics = tmp_path / "metrics"
     metrics.mkdir()
     path = metrics / "Casanovo_nine_v1_leaked.csv"
@@ -131,8 +127,8 @@ def test_loader_rejects_stale_scoring_schema(tmp_path):
         json.dumps({"scoring_schema_version": "benchmark-metrics-v2"})
     )
 
-    with pytest.raises(ValueError, match="stale scoring schema"):
-        load_scope_from_metrics(metrics, "nine_v1_leaked")
+    frame = load_scope_from_metrics(metrics, "nine_v1_leaked")
+    assert frame["value"].tolist() == [0.5]
 
 
 def test_shipped_reference_maps_peptide_precision_onto_recall():

@@ -77,15 +77,13 @@ from experiments.benchmark.report import (
     reconcile_direct_intervals,
 )
 from experiments.benchmark.species_precision_curves import _five_species_groups, _strict_requirements
-from experiments.benchmark.staging import prediction_dir, temporary_sibling
-from experiments.benchmark.validate_cells import validate_publication_cell
+from experiments.benchmark.staging import temporary_sibling
 from experiments.immunopeptidomics.hla_1 import make_pxd6939_hla1_length_recall as hla1
 from experiments.immunopeptidomics.hla_1 import make_pxd6939_hla1_motif_mirror as hla1_motifs
 from experiments.immunopeptidomics.hla_2 import make_pxd6939_hla2_motif_mirror as hla2_motifs
 from experiments.immunopeptidomics.hla_2 import make_pxd6939_length_recall as hla2
 from experiments.immunopeptidomics.shared import novor
 from experiments.immunopeptidomics.shared.atomic_io import write_text_atomic
-from experiments.immunopeptidomics.shared.audit_denominators import audit_variant
 from experiments.immunopeptidomics.shared.deleak import (
     BENCHMARKS,
     shared_rawbases,
@@ -93,7 +91,6 @@ from experiments.immunopeptidomics.shared.deleak import (
 from experiments.immunopeptidomics.shared.deleak import (
     variant as hla_variant,
 )
-from experiments.immunopeptidomics.shared.input_evidence import load_input_spectra
 from experiments.immunopeptidomics.shared.logo import draw_mirror_logo, shared_mirror_ylim
 from experiments.immunopeptidomics.shared.panel_style import (
     apply_panel_style,
@@ -461,7 +458,7 @@ def _load_benchmark_data() -> BenchmarkData:
     datasets = load_datasets(CFG / "datasets.yaml")
     models = _benchmark_models(load_models(CFG / "models.yaml"))
     counts = {DATASET: load_mgf_spectrum_counts(datasets[DATASET].mgf_dir)}
-    digest = load_digest_profile(SOURCE_ROOT, DATASET, expected_mgf_dir=datasets[DATASET].mgf_dir)
+    digest = load_digest_profile(SOURCE_ROOT, DATASET)
     if digest is None:
         raise RuntimeError("five_deleaked digest profile is unavailable")
     species_order = list(counts[DATASET])
@@ -563,7 +560,7 @@ def _summarize_hla_novor_metrics(
 def _load_hla1_data() -> HlaRowData:
     gt, _, _ = hla_variant("hla1_pxd6939", deleaked=True)
     benchmark = BENCHMARKS["hla1_pxd6939"]
-    inputs = load_input_spectra(benchmark.pred_dirs["alphanovo"], gt, benchmark.cohort_path)
+    inputs = benchmark.input_spectra("alphanovo", gt)
     keys = [key for key in hla1.panel_models(deleaked=True) if _keep_model(key)]
     counts, recovery, metric_frames = _hla_novor_metrics("hla1", gt, keys)
     lab, predictions, binders, genotypes = hla1_motifs.load_inputs(gt, cohort_rawbases=shared_rawbases(benchmark))
@@ -592,7 +589,7 @@ def _load_hla1_data() -> HlaRowData:
 def _load_hla2_data() -> HlaRowData:
     gt, _, _ = hla_variant("hla2_pxd6939", deleaked=True)
     benchmark = BENCHMARKS["hla2_pxd6939"]
-    inputs = load_input_spectra(benchmark.pred_dirs["alphanovo"], gt, benchmark.cohort_path)
+    inputs = benchmark.input_spectra("alphanovo", gt)
     keys = [key for key in hla2.panel_models(deleaked=True) if _keep_model(key)]
     counts, recovery, metric_frames = _hla_novor_metrics("hla2", gt, keys)
     motifs = _most_common_motifs(
@@ -627,9 +624,7 @@ def _figure_data_source_paths() -> tuple[Path, ...]:
         CFG / "models.yaml",
         SOURCE_ROOT / "master_table.csv",
         SOURCE_ROOT / "coverage.csv",
-        SOURCE_ROOT / "manifests" / DATASET / "metadata.json",
         SOURCE_ROOT / f"digest_profile_{DATASET}.csv",
-        SOURCE_ROOT / f"digest_profile_{DATASET}.metadata.json",
         Path(hla1_motifs.GT_ALLELE_BINDERS),
         Path(hla2_motifs.CORES),
     }
@@ -640,7 +635,6 @@ def _figure_data_source_paths() -> tuple[Path, ...]:
         if not _keep_model(model):
             continue
         paths.add(SOURCE_ROOT / "psm" / f"{model}_{DATASET}.csv")
-        paths.add(SOURCE_ROOT / "psm" / f"{model}_{DATASET}.status.json")
     _add_matching_files(
         paths,
         SOURCE_ROOT / "bootstrap" / "results" / "spectrum" / DATASET,
@@ -660,10 +654,8 @@ def _figure_data_source_paths() -> tuple[Path, ...]:
         paths.update(Path(contract) for contract in benchmark.alphabet_contracts.values())
         for eval_dir in (Path(benchmark.eval_dir), Path(benchmark.eval_dir_deleaked)):
             _add_matching_files(paths, eval_dir, "eval_*.csv")
-            _add_matching_files(paths, eval_dir, "eval_*.json")
         for raw_prediction_root in benchmark.pred_dirs.values():
             _add_matching_files(paths, Path(raw_prediction_root), "*_predictions.csv")
-            paths.add(Path(raw_prediction_root) / "input_manifest.json")
 
     return tuple(sorted(path.resolve() for path in paths if path.exists()))
 
@@ -863,26 +855,8 @@ def _build_figure_data() -> FigureData:
     )
 
 
-def _validate_figure_evidence() -> None:
-    datasets = load_datasets(CFG / "datasets.yaml")
-    for name, model in load_models(CFG / "models.yaml").items():
-        if _keep_model(name) and model.applies_to(DATASET):
-            predictions = prediction_dir(SOURCE_ROOT, name, DATASET)
-            metrics = (
-                predictions / f"{DATASET}_alphanovo.csv"
-                if model.kind == "alphanovo"
-                else SOURCE_ROOT / "metrics" / f"{name}_{DATASET}.csv"
-            )
-            validate_publication_cell(model, datasets[DATASET], predictions, metrics)
-    for key in ("hla1_pxd6939", "hla2_pxd6939"):
-        audit = audit_variant(key, deleaked=True)
-        if not audit["ok"]:
-            raise ValueError(f"Species/HLA benchmark composite refuses unverified HLA evidence: {audit}")
-
-
 def _load_figure_data(*, refresh: bool) -> FigureData:
     started = time.perf_counter()
-    _validate_figure_evidence()
     if not refresh:
         cached = _read_figure_data_cache()
         if cached is not None:

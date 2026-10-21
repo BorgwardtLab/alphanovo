@@ -1,7 +1,5 @@
 """Select a real acquisition near the complete cohort's median geometry."""
 
-import hashlib
-import io
 import json
 from pathlib import Path
 from typing import Annotated
@@ -118,30 +116,7 @@ def select_typical_scan(frame: pd.DataFrame) -> dict:
     return result
 
 
-def _physical_identity(path: Path) -> dict:
-    stat = path.stat()
-    return {
-        "device": stat.st_dev,
-        "inode": stat.st_ino,
-        "size_bytes": stat.st_size,
-        "mtime_ns": stat.st_mtime_ns,
-        "ctime_ns": stat.st_ctime_ns,
-    }
-
-
-def _metadata_hash(columns: dict) -> str:
-    digest = hashlib.sha256()
-    for name, values in columns.items():
-        encoded = json.dumps(
-            {"name": name, "values": values}, ensure_ascii=False, allow_nan=False, separators=(",", ":")
-        )
-        digest.update(encoded.encode("utf-8"))
-        digest.update(b"\n")
-    return digest.hexdigest()
-
-
 def _read_source(path: Path, dataset: str, project: str) -> tuple[pd.DataFrame, dict]:
-    before = _physical_identity(path)
     names = (*SOURCE_COLUMNS, *ACQUISITION_IDENTITY_COLUMNS)
     with h5py.File(path, "r") as handle:
         group = handle["library/precursor_df"]
@@ -149,8 +124,6 @@ def _read_source(path: Path, dataset: str, project: str) -> tuple[pd.DataFrame, 
         if missing:
             raise ValueError(f"{path} lacks required metadata: {sorted(missing)}")
         arrays = {name: group[name][:] for name in names}
-    if _physical_identity(path) != before:
-        raise RuntimeError(f"Source HDF changed during metadata extraction: {path}")
     if any(values.ndim != 1 for values in arrays.values()):
         raise ValueError(f"Source spectrum metadata must be one-dimensional: {path}")
     columns = {
@@ -164,20 +137,17 @@ def _read_source(path: Path, dataset: str, project: str) -> tuple[pd.DataFrame, 
     for name in ACQUISITION_IDENTITY_COLUMNS:
         if not frame[name].map(lambda value: isinstance(value, str) and bool(value.strip())).all():
             raise ValueError(f"{dataset}: every spectrum requires an explicit {name} identity.")
-    identity = {
+    source = {
         "dataset": dataset,
         "path": str(path.resolve()),
-        "physical_identity": before,
         "n_spectra": len(frame),
         "metadata_columns": list(names),
-        "metadata_sha256": _metadata_hash(columns),
-        "hash_scope": "named precursor metadata columns in original spectrum order; no peak arrays",
     }
-    return frame, identity
+    return frame, source
 
 
 def export_geometry(hdf_dir: Path, datasets_csv: Path, output_path: Path) -> dict:
-    """Save one real scan's geometry and metadata provenance without drawing.
+    """Save one real scan's geometry and source paths without drawing.
 
     Parameters
     ----------
@@ -194,22 +164,19 @@ def export_geometry(hdf_dir: Path, datasets_csv: Path, output_path: Path) -> dic
     Returns
     -------
     dict
-        Selection receipt with source physical identities and SHA256 hashes of
-        relevant precursor metadata. Independent MS1 measurements are absent and
+        Selected scan, source paths and spectrum counts. Independent MS1 measurements are absent and
         must be recovered separately from the chosen acquisition.
     """
     hdf_dir = hdf_dir.resolve(strict=True)
     datasets_csv = datasets_csv.resolve(strict=True)
     if output_path.is_symlink():
-        raise FileExistsError(f"Geometry receipt destination is a symlink: {output_path}")
+        raise FileExistsError(f"Geometry destination is a symlink: {output_path}")
     output_path = output_path.resolve()
     if output_path.is_relative_to(hdf_dir) or output_path == datasets_csv:
         raise ValueError("Geometry output must be outside the read-only source inputs.")
     if output_path.exists():
-        raise FileExistsError(f"Geometry receipt already exists: {output_path}")
-    declaration_state = _physical_identity(datasets_csv)
-    declaration_bytes = datasets_csv.read_bytes()
-    declarations = pd.read_csv(io.BytesIO(declaration_bytes), dtype=str, keep_default_na=False)
+        raise FileExistsError(f"Geometry output already exists: {output_path}")
+    declarations = pd.read_csv(datasets_csv, dtype=str, keep_default_na=False)
     if not {"dataset", "acquisition_project"}.issubset(declarations.columns):
         raise ValueError("Dataset declarations require dataset and acquisition_project columns.")
     if declarations.empty or declarations["dataset"].duplicated().any():
@@ -219,18 +186,15 @@ def export_geometry(hdf_dir: Path, datasets_csv: Path, output_path: Path) -> dic
         dataset, project = definition["dataset"], definition["acquisition_project"]
         if not dataset.strip() or Path(dataset).name != dataset or dataset in {".", ".."} or not project.strip():
             raise ValueError("Every dataset requires a literal filename identity and acquisition project.")
-        frame, identity = _read_source(hdf_dir / f"{dataset}.hdf", dataset, project)
+        frame, source = _read_source(hdf_dir / f"{dataset}.hdf", dataset, project)
         frames.append(frame)
-        sources.append(identity)
-    if _physical_identity(datasets_csv) != declaration_state or datasets_csv.read_bytes() != declaration_bytes:
-        raise RuntimeError("Dataset declarations changed during geometry preparation.")
+        sources.append(source)
     report = select_typical_scan(pd.concat(frames, ignore_index=True))
     report.update(
         {
             "sources": sources,
             "datasets": {
                 "path": str(datasets_csv),
-                "sha256": hashlib.sha256(declaration_bytes).hexdigest(),
                 "definitions": declarations.to_dict(orient="records"),
             },
             "semantics": {
@@ -255,7 +219,7 @@ def export_geometry(hdf_dir: Path, datasets_csv: Path, output_path: Path) -> dic
 def run(
     hdf_dir: Annotated[Path, typer.Option(exists=True, file_okay=False)],
     datasets: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
-    output: Annotated[Path, typer.Option(help="Fresh JSON receipt for the selected real scan.")],
+    output: Annotated[Path, typer.Option(help="Fresh JSON destination for the selected real scan.")],
 ) -> None:
     """Export a median-near real scan and its original acquisition geometry."""
     export_geometry(hdf_dir, datasets, output)

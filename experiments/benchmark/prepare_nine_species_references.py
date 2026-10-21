@@ -1,7 +1,6 @@
-"""Project complete Nine Species labels onto immutable acquisition-only HDFs."""
+"""Project complete Nine Species labels onto acquisition-only HDFs."""
 
 import csv
-import hashlib
 import json
 import os
 import re
@@ -28,11 +27,6 @@ _BRACKETED = r"\[(?:[^\[\]]|\[[^\[\]]*\])*\]"
 _MODIFICATION = re.compile(rf"{_BRACKETED}|\([^)]*\)|[+-]?(?:\d+(?:\.\d*)?|\.\d+)")
 _RESIDUES = re.compile(r"[ACDEFGHIKLMNPQRSTVWY]+")
 _CHUNK = 65_536
-
-
-def _digest(path: Path) -> str:
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def _blocks(path: Path) -> Iterator[list[str]]:  # noqa: C901 - preserve source delimiters and whitespace while rejecting incomplete spectra
@@ -147,12 +141,15 @@ def _verify_copy(source: h5py.File, target: h5py.File) -> None:
                 raise ValueError(f"reference projection changes an acquisition, peak or metadata value: {name}")
 
 
-def _project_mgf(source_mgf: Path, mgf: Path, audit: Path, count: int) -> tuple[dict, int, int]:
+def _project_mgf(
+    source_mgf: Path, mgf: Path, labels_path: Path, precursor_mz: np.ndarray, charge: np.ndarray
+) -> tuple[dict, int, int]:
+    count = len(precursor_mz)
     labels = {name: [] for name in ("sequence", "mods", "mod_sites", "nAA")}
     strict, literal, written = 0, 0, 0
-    with mgf.open("w", newline="") as output, audit.open("w", newline="") as audit_handle:
+    with mgf.open("w", newline="") as output, labels_path.open("w", newline="") as labels_handle:
         writer = csv.DictWriter(
-            audit_handle,
+            labels_handle,
             fieldnames=[
                 "spec_idx",
                 "original_sequence",
@@ -169,6 +166,13 @@ def _project_mgf(source_mgf: Path, mgf: Path, audit: Path, count: int) -> tuple[
             positions = [offset for offset, line in enumerate(block) if line.upper().startswith("SEQ=")]
             if len(positions) != 1 or index >= count:
                 raise ValueError("source MGF must supply exactly one label for every native spectrum")
+            headers = [line.strip().partition("=") for line in block if "=" in line]
+            masses = [float(value.split()[0]) for key, _, value in headers if key.upper() == "PEPMASS"]
+            charges = [int(value.rstrip("+")) for key, _, value in headers if key.upper() == "CHARGE"]
+            if len(masses) != 1 or len(charges) != 1:
+                raise ValueError("source MGF requires one measured precursor and charge per spectrum")
+            if not np.isclose(masses[0], precursor_mz[index], rtol=0, atol=1e-5) or charges[0] != charge[index]:
+                raise ValueError(f"source MGF precursor or charge differs from native HDF at spectrum {index}")
             position = positions[0]
             original_label = block[position].partition("=")[2].rstrip("\r\n")
             scoring, sequence, mods, sites, n_aa, policy = project_label(original_label)
@@ -199,54 +203,47 @@ def _project_mgf(source_mgf: Path, mgf: Path, audit: Path, count: int) -> tuple[
     return labels, strict, literal
 
 
-def project_species(species: str, native_hdf: Path, source_mgf: Path, output_dir: Path) -> dict:  # noqa: C901 - retain ordered input, copy, validation and installation guards in one transaction
+def project_species(species: str, native_hdf: Path, source_mgf: Path, output_dir: Path) -> dict:
     """Write fresh aligned scoring references without changing native measurements.
 
     Parameters
     ----------
     species : str
-        Species identifier used by the complete native input receipt.
+        Species identifier for the configured native input.
     native_hdf : pathlib.Path
-        Complete label-free HDF with its adjacent native construction receipt.
+        Complete label-free acquisition HDF.
     source_mgf : pathlib.Path
-        Exact labelled MGF used to construct that HDF.
+        Labelled MGF in the same spectrum order as the HDF.
     output_dir : pathlib.Path
-        Projection root containing flat ``mgf``, ``hdf``, ``audit`` and
-        ``receipts`` directories. Existing species outputs are rejected.
+        Projection root containing flat ``mgf``, ``hdf``, ``labels`` and
+        ``summaries`` directories. Existing species outputs are rejected.
 
     Returns
     -------
     dict
-        Complete source hashes, spectrum counts and label-projection counts.
+        Configured source paths, spectrum counts and label-projection counts.
     """
     native_hdf = native_hdf.resolve(strict=True)
     source_mgf = source_mgf.resolve(strict=True)
-    receipt_path = native_hdf.with_suffix(native_hdf.suffix + ".receipt.json")
-    native = json.loads(receipt_path.read_text())
-    receipt_hash = _digest(receipt_path)
-    native_hash, source_hash = _digest(native_hdf), _digest(source_mgf)
-    if native["state"] != "complete_acquisition_only_native_input" or native["species"] != species:
-        raise ValueError("source native HDF lacks the required complete acquisition receipt")
-    if native_hash != native["native_hdf_sha256"] or source_hash != native["source_reference_mgf_sha256"]:
-        raise ValueError("native HDF or original MGF differs from its immutable construction receipt")
-    count = native["source_spectra"]
-    if count != native["hdf_spectra"] or count <= 0:
-        raise ValueError("native source spectrum population is incomplete")
+    with h5py.File(native_hdf, "r") as handle:
+        count = len(handle["library/precursor_df/spec_idx"])
+    if count <= 0:
+        raise ValueError("native source spectrum population is empty")
     validate_reference_hdf(native_hdf, precursor_match_mode="window")
     paths = {
         "mgf": output_dir / "mgf" / (species + ".mgf"),
         "hdf": output_dir / "hdf" / (species + ".hdf"),
-        "audit": output_dir / "audit" / (species + ".csv"),
-        "receipt": output_dir / "receipts" / (species + ".json"),
+        "labels": output_dir / "labels" / (species + ".csv"),
+        "summary": output_dir / "summaries" / (species + ".json"),
     }
     if any(path.exists() or path.is_symlink() for path in paths.values()):
         raise FileExistsError("reference projection requires fresh species output paths")
-    if any(path.resolve() in {native_hdf, source_mgf, receipt_path} for path in paths.values()):
+    if any(path.resolve() in {native_hdf, source_mgf} for path in paths.values()):
         raise ValueError("reference projection must not replace a source artifact")
     output_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="." + species + ".", dir=output_dir) as directory:
         staging = Path(directory)
-        hdf, mgf, audit = staging / "reference.hdf", staging / "reference.mgf", staging / "audit.csv"
+        hdf, mgf, labels_path = staging / "reference.hdf", staging / "reference.mgf", staging / "labels.csv"
         shutil.copyfile(native_hdf, hdf)
         with h5py.File(native_hdf, "r") as original:
             precursors = original["library/precursor_df"]
@@ -256,7 +253,10 @@ def project_species(species: str, native_hdf: Path, source_mgf: Path, output_dir
                 precursors["nAA"][:] != 0
             ):
                 raise ValueError("reference projection requires a label-free native source")
-        labels, strict, literal = _project_mgf(source_mgf, mgf, audit, count)
+        with h5py.File(native_hdf, "r") as original:
+            precursor_mz = original["library/precursor_df/precursor_mz_observed"][:]
+            charge = original["library/precursor_df/charge_observed"][:]
+        labels, strict, literal = _project_mgf(source_mgf, mgf, labels_path, precursor_mz, charge)
         with h5py.File(hdf, "r+") as target:
             for name, values in labels.items():
                 target["library/precursor_df/" + name][:] = values
@@ -267,12 +267,6 @@ def project_species(species: str, native_hdf: Path, source_mgf: Path, output_dir
                 observed = dataset[:] if name == "nAA" else dataset.asstr()[:]
                 if not np.array_equal(observed, np.asarray(values)):
                     raise ValueError(f"projected reference label did not survive HDF serialization: {name}")
-        if (
-            _digest(native_hdf) != native_hash
-            or _digest(source_mgf) != source_hash
-            or _digest(receipt_path) != receipt_hash
-        ):
-            raise ValueError("immutable reference inputs changed during projection")
         assert strict + literal == count
         report = {
             "state": "complete",
@@ -283,20 +277,14 @@ def project_species(species: str, native_hdf: Path, source_mgf: Path, output_dir
             "strict_original_spectra": strict,
             "explicit_literal_delta_spectra": literal,
             "native_hdf": str(native_hdf),
-            "native_hdf_sha256": native_hash,
             "source_mgf": str(source_mgf),
-            "source_mgf_sha256": source_hash,
-            "native_receipt_sha256": receipt_hash,
             "modified_hdf_columns": sorted(_LABELS),
             "all_other_hdf_values_and_attributes_verified_exact": True,
-            "original_labels": str(paths["audit"]),
-            "outputs": {
-                name: {"path": str(paths[name]), "sha256": _digest(path)}
-                for name, path in (("hdf", hdf), ("mgf", mgf), ("audit", audit))
-            },
+            "original_labels": str(paths["labels"]),
+            "outputs": {name: str(paths[name]) for name, path in (("hdf", hdf), ("mgf", mgf), ("labels", labels_path))},
         }
-        (staging / "receipt.json").write_text(json.dumps(report, indent=2) + "\n")
-        for name, path in (("hdf", hdf), ("mgf", mgf), ("audit", audit), ("receipt", staging / "receipt.json")):
+        (staging / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
+        for name, path in (("hdf", hdf), ("mgf", mgf), ("labels", labels_path), ("summary", staging / "summary.json")):
             paths[name].parent.mkdir(parents=True, exist_ok=True)
             os.link(path, paths[name])
     logger.info(

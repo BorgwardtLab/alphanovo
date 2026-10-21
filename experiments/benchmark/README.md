@@ -230,11 +230,11 @@ uv run python -m experiments.benchmark.prepare_nine_species_references \
   outputs/nine_species_references
 ```
 
-The command writes `hdf/`, `mgf/`, `audit/` and `receipts/` beneath the output root.
+The command writes `hdf/`, `mgf/`, `labels/` and `summaries/` beneath the output root.
 It preserves strict-accepted source annotations. Rejected numeric annotations
 are represented as explicit literal mass shifts only when their backbone and
 annotated masses survive a strict-parser round trip. Original labels remain in
-the spectrum audit. Only reference chemistry and residue counts change in the
+the per-spectrum label table. Only reference chemistry and residue counts change in the
 HDF; every acquisition field, fragment peak and attribute is verified unchanged.
 All non-`SEQ` MGF content is retained. These references require the complete
 source population, including spectra omitted by the historical conversion.
@@ -373,7 +373,7 @@ in this repository; `submit` selects AlphaNovo only.
 
 Execution requirements:
 
-- Run AlphaNovo's registered joint-decoder checkpoint in its pinned source
+- Run AlphaNovo's registered joint-decoder checkpoint in its configured source
   checkout. Persist the ordered alphabet, export best-beam predictions without
   native reference metrics, and score them with the shared scorer.
 - Use Casanovo 5.2.1 or later within the pinned range and the declared beam-10
@@ -536,13 +536,11 @@ Changes to inputs, parsing, scoring, or producer semantics require rescoring and
 rebuilding of bootstrap and plot caches. Same-path changes are not automatically
 detected.
 
-Source-backbone identities require bootstrap-cache schema 10, bootstrap-output
-schema 5, PSM-provenance schema 4, and PTM-bootstrap schema 4. Older products must
-be rebuilt from saved native predictions and original aligned reference annotations;
-target token IDs cannot recover source N/Q after deamidation aliases. Re-export
-PSMs, rebuild every model cache and paired/macro/pooled bootstrap, then refresh
-composite data with `--refresh-data`. Rescore AlphaNovo amino-acid metrics to
-retain each unknown or masked residue in the predicted-residue denominator.
+After changing reference chemistry, source backbones or scoring semantics,
+re-export PSMs and rebuild the affected bootstrap caches and figures. Source
+backbones come from the original unmodified annotations, before mass-equivalent
+token canonicalization. Metrics and PSM tables do not require authenticity
+sidecars. Existing caches are reused until an explicit rebuild or refresh.
 
 ## What the results support
 
@@ -624,11 +622,11 @@ declared cohorts.
 | Stage | Entry points and required inputs |
 | --- | --- |
 | Prepare inputs | [build_species_benchmark.py](build_species_benchmark.py), [cohort profiles](config/cohorts/), [build_ptm_holdout_cell.py](build_ptm_holdout_cell.py), and [HLA reference preparation](../immunopeptidomics/shared/PXD006939/README.md). Preserve original spectrum identities, chemistry, cohorts, and test exclusions. |
-| Freeze, stage, infer | [shared repair_campaign.py](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_runtime/20261016T115324Z/source/experiments/benchmark/repair_campaign.py): `freeze-source`, `stage`, `plan`, `submit`, `status`. Supply declared HLA run lists/references, prepared runtimes, and one session ledger; plan and validate smoke tasks before full runs. |
-| Select native outputs | [repair_products.py](repair_products.py): `declare-native`. Select replacements before execution and preserve previous predictions. Missing selected outputs stop processing. |
-| Score and build products | `repair_products plan` and `run`, using an explicit native selection, HLA reference subsets, and a fresh product root. Supply a PTM cell root when PTM is selected. Only selected cells enter scoring and panels. Record native-method limitations; infrastructure failures and partial outputs block publication. |
-| Quantify uncertainty | [bootstrap_metrics.py](bootstrap_metrics.py), [ptm_holdout_bootstrap.py](ptm_holdout_bootstrap.py), and the grouped bootstrap launchers. Retain population, estimand, seed, resampling unit, and model availability with the intervals. |
-| Render and export | `repair_products run` executes dependency-ordered phases, ending with `export`. Keep producer commands, configuration, input paths, and companions with every output bundle at the selected shared destination. |
+| Native inference | The private [baseline workflow](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition/rnova) runs discovery and decoding from its configured source, input and output paths. |
+| Select saved predictions | Set each model's `prediction_dirs` in the model registry, and each RNoVA population's `raw` path in the baseline configuration. |
+| Score | [score_cell.py](score_cell.py), [score_alphanovo_subset.py](score_alphanovo_subset.py), and [HLA evaluation](../immunopeptidomics/shared/eval_model.py) read configured predictions and references. Missing spectra remain misses; malformed or incomplete data fail. |
+| Quantify uncertainty | [bootstrap_metrics.py](bootstrap_metrics.py) and [ptm_holdout_bootstrap.py](ptm_holdout_bootstrap.py) retain the configured population, estimand, seed, resampling unit and paired model set. |
+| Rebuild figures | [repair_products.py](repair_products.py) executes the ordered module commands in [config/rebuild.yaml](config/rebuild.yaml), using its input, configuration and output paths. |
 
 The command interfaces are available without submitting work:
 
@@ -653,14 +651,30 @@ IDs, and `--hold`. `submit run --dry-run` prints the parameters and argv.
 The frozen source's `.venv/bin/python` and import path are used on compute nodes.
 Submitit writes its scripts, serialized calls, and logs under the run's log directory.
 
-Repair submissions remain held until their plan selection and local-to-canonical
-task mapping are recorded in the campaign ledger. Singleton jobs use local index
-zero and retain their original selected task ID. Timeouts and preemptions require
-a retry through a new plan, preserving the failed attempt. Before changing
-hardware placement, check the native runner's device requirements, resource
-availability, and memory use on representative inputs.
+The code trusts configured paths. No file-hash inventory, source seal, historical
+receipt chain or producer-authentication pass is required. Scientific checks on
+spectrum identity, cohort membership, chemistry, completeness and statistical
+arrays remain in the producers. Existing pool deployments and historical results
+are retained independently of the current Git code.
 
-### Render from a selected product generation
+### Rebuild from configured paths
+
+Edit [config/rebuild.yaml](config/rebuild.yaml) to select the current scientific
+registries, benchmark data, HLA inputs and output directory. Relative paths are
+resolved against the configuration file. Each phase contains independent Python
+module commands; phases execute in their declared dependency order. The same
+command can be rerun in place:
+
+```bash
+uv run --no-sync python -m experiments.benchmark.repair_products \
+  --config experiments/benchmark/config/rebuild.yaml
+```
+
+Use `--phase composite` or `--phase panels` to rebuild only that phase. Command
+logs live under the configured output directory. Other scientific entry points
+can be added as phase commands with their existing CLI arguments.
+
+### Render directly from selected data
 
 Use the selected generation's configuration and inputs. The following renders the
 species/HLA benchmark composite locally. `PRODUCT_ROOT` must identify a completed
@@ -679,20 +693,19 @@ export ALPHANOVO_BENCHMARK_OUTPUT_DIR=outputs/benchmark_composite
 uv run --no-sync python -m experiments.benchmark.compositing.render_benchmark --refresh-data
 ```
 
-Both cached and refreshed renders run the scientific evidence audit.
 Layout-only iteration may omit `--refresh-data`; changed upstream data or scoring
 requires it. Refresh HLA normalization separately with
 `uv run --no-sync python -m experiments.immunopeptidomics.shared.warm_prediction_cache --refresh`
 when those inputs or adapters change. `ALPHANOVO_BENCHMARK_OUTPUT_DIR` controls
-renderer and repair-publication destinations, backups, and records. New renders emit
+the composite output directory. New renders emit
 `benchmark_composite.pdf` and `benchmark_composite.png`, with one centered model
 legend inside the composite. RF stacks above CT, and MD stacks above RN.
 There is no separate model-legend export. Manuscript numbering is
-assigned in LaTeX. Renamed data caches rebuild on the first render. Relative paths
-resolve from the repository root in repair workers.
+assigned in LaTeX. Renamed data caches rebuild on the first render. Direct renderer paths resolve from the repository root; the configured rebuild
+runner resolves its paths before launching child processes.
 
 PTM plots additionally require the built stratum manifest, current master table,
-and backbone-bootstrap parquet with its metadata sidecar. With the same selected
+and backbone-bootstrap parquet. With the same selected
 benchmark environment and `PTM_CELL_ROOT` pointing to the original built PTM cell:
 
 ```bash
@@ -720,11 +733,10 @@ PTM row and composite producers also export their model/status key separately
 for assembly, while retaining the legend band in assembled pages. Standalone
 panels and assembled pages are unlettered.
 
-`repair_products reproduce --bundle PATH/producer_map.json --out-dir outputs/reproduction`
-reruns catalog/motif producers using the bundle's saved inference outputs. It
-requires the recorded source, selected configs, inputs, and licensed runtimes at
-their recorded paths. The species/HLA benchmark composite has its own command and
-environment in the producer map.
+Reproduction uses the same configured paths and producer commands. Pass
+`--refresh-data` after changing upstream scoring or plot inputs; omit it for
+layout work that reuses existing plot data. Upstream Git pins document the model
+source choice without imposing per-file authenticity checks.
 
 ## Exported outputs and checks
 
@@ -744,7 +756,7 @@ Selected metrics, peptide-spectrum matches, bootstrap results and plot data live
 under `results/`; figures under `figures/`; current configuration and references
 under `config/` and `inputs/`; native execution and rendering records under
 `runs/`. Closed campaigns live in `runs/history/`. Original execution receipts
-retain their original bytes and paths; relocation attestations bind their current
+remain historical artifacts; current configuration selects their associated
 locations. Current path-dependent manifests are explicitly reissued.
 
 The species/HLA composite includes ten applicable variants. PTM-only checkpoints

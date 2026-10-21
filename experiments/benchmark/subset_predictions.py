@@ -113,23 +113,13 @@ def _reject_directory_overlap(source_dir: Path, destination_dir: Path) -> None:
         raise ValueError(f"source and destination directories overlap: source={source}, destination={destination}")
 
 
-def _require_clean_destination(source_dir: Path, destination_dir: Path) -> None:
+def _require_clean_destination(destination_dir: Path) -> None:
     if not destination_dir.exists() and not destination_dir.is_symlink():
         return
     if not destination_dir.is_dir() or destination_dir.is_symlink():
         raise ValueError(f"prediction subsetting requires a clean destination directory: {destination_dir}")
 
-    source_inodes = {
-        (source.stat().st_dev, source.stat().st_ino) for source in source_dir.rglob("*") if source.is_file()
-    }
     artifacts = [path for path in destination_dir.rglob("*") if path.is_file() or path.is_symlink()]
-    for artifact in artifacts:
-        try:
-            inode = (artifact.stat().st_dev, artifact.stat().st_ino)
-        except OSError:
-            continue
-        if inode in source_inodes:
-            raise ValueError(f"destination artifact aliases source file: {artifact}")
     if artifacts:
         raise ValueError(
             f"prediction subsetting requires a clean destination directory; found existing artifact: {artifacts[0]}"
@@ -660,7 +650,7 @@ def subset_prediction_cell(
     if model.name == "RNoVA":
         _reject_rnova_backup_path(source_dir)
     sources = _index_sources(model.name, source_dir)
-    _require_clean_destination(source_dir, destination_dir)
+    _require_clean_destination(destination_dir)
     rows: list[dict] = []
     for key, (species, species_manifest) in manifests.items():
         native_manifest = native_manifests[key]

@@ -1,15 +1,15 @@
 """Native-score endpoints preserve source labels, pairing and bootstrap weights."""
 
 import csv
-import hashlib
 import json
-from pathlib import Path
 
 import h5py
 import numpy as np
 import pytest
 from omegaconf import OmegaConf
+from typer.testing import CliRunner
 
+from experiments.benchmark.isolation_window.__main__ import app
 from experiments.benchmark.isolation_window.analysis import (
     PairedDataset,
     load_pairs,
@@ -19,7 +19,7 @@ from experiments.benchmark.isolation_window.analysis import (
     score_rows,
 )
 from experiments.benchmark.isolation_window.analyze import analyze
-from experiments.benchmark.isolation_window.inference_evidence import file_provenance, validate_output_root
+from experiments.benchmark.isolation_window.inference_inputs import validate_output_root
 
 
 @pytest.fixture
@@ -49,14 +49,11 @@ def paired_manifest(tmp_path, alphabet):
         "name": "species",
         "regime": "tryptic",
         "path": str(source),
-        "dataset_type": "in_memory",
-        "is_preprocessed": False,
-        "files": [file_provenance(source)],
+        "files": [str(source.relative_to(tmp_path))],
     }
     checkpoint = tmp_path / "checkpoint/final.ckpt"
     checkpoint.parent.mkdir()
     checkpoint.write_bytes(b"same explicitly selected inference checkpoint")
-    checkpoint_identity = file_provenance(checkpoint)
     jobs = []
     for mode in ("ppm", "window"):
         directory = tmp_path / mode
@@ -83,20 +80,13 @@ def paired_manifest(tmp_path, alphabet):
         }
         text = OmegaConf.to_yaml(OmegaConf.create(config), resolve=True)
         (directory / "config.yaml").write_text(text)
-        digest = hashlib.sha256(text.encode()).hexdigest()
         jobs.append(
             {
-                "variant": "baseline",
-                "profile": profile,
+                "mode": mode,
                 "dataset": "species",
-                "destination": str(directory),
-                "config_sha256": digest,
+                "config": str((directory / "config.yaml").relative_to(tmp_path)),
+                "predictions": str((directory / "results/species_predictions.csv").relative_to(tmp_path)),
             }
-        )
-        (directory / "execution.json").write_text(
-            json.dumps(
-                {"returncode": 0, "checkpoint": checkpoint_identity, "dataset": dataset, "config_sha256": digest}
-            )
         )
         rows = []
         for index, (sequence, mod, site) in enumerate(zip(sequences, mods, sites, strict=True)):
@@ -118,7 +108,7 @@ def paired_manifest(tmp_path, alphabet):
             writer.writerows(rows)
     manifest = tmp_path / "manifest.json"
     manifest.write_text(
-        json.dumps({"jobs": jobs, "datasets": [dataset], "checkpoints": {"baseline": checkpoint_identity}})
+        json.dumps({"jobs": jobs, "datasets": [dataset], "checkpoint": str(checkpoint.relative_to(tmp_path))})
     )
     return manifest
 
@@ -198,7 +188,9 @@ def test_operating_points_keep_full_spectrum_denominator(pair):
 
 def test_data_analysis_writes_pairing_tables_and_draws_without_figures(paired_manifest, tmp_path):
     output = tmp_path / "derived"
-    report_path = analyze(paired_manifest, output)
+    result = CliRunner().invoke(app, ["analyze", "--config", str(paired_manifest), "--output", str(output)])
+    assert result.exit_code == 0, result.output
+    report_path = output / "analysis.json"
     report = json.loads(report_path.read_text())
     assert report["bootstrap"]["unit"] == "unmodified_I_to_L_backbone"
     assert report["bootstrap"]["replicates"] == 2000
@@ -219,17 +211,31 @@ def test_data_analysis_writes_pairing_tables_and_draws_without_figures(paired_ma
         analyze(paired_manifest, output)
 
 
-def test_pairing_rejects_mutated_checkpoint_and_source_inputs(paired_manifest):
+def test_configured_paths_work_from_other_directory_without_checkpoint_or_execution_receipts(
+    paired_manifest, monkeypatch
+):
     record = json.loads(paired_manifest.read_text())
-    checkpoint = Path(record["checkpoints"]["baseline"]["path"])
-    checkpoint.write_bytes(b"a different checkpoint")
-    with pytest.raises(ValueError, match="Paired input changed"):
-        load_pairs(paired_manifest)
+    (paired_manifest.parent / record["checkpoint"]).unlink()
+    monkeypatch.chdir(paired_manifest.parent / "source")
+    pairs, _description = load_pairs(paired_manifest)
+    assert pairs[0].spectrum_ids.tolist() == [10, 11, 12]
+
+
+def test_inference_yaml_paths_resolve_from_the_yaml_directory(paired_manifest):
+    record = json.loads(paired_manifest.read_text())
+    for job in record["jobs"]:
+        path = paired_manifest.parent / job["config"]
+        config = OmegaConf.load(path)
+        config.inference.model.checkpoint = "../checkpoint/final.ckpt"
+        config.inference.peak_path = "../source/species.hdf"
+        OmegaConf.save(config, path)
+    pairs, _description = load_pairs(paired_manifest)
+    assert pairs[0].correct.tolist() == [[True, True], [True, True], [False, False]]
 
 
 def test_pairing_rejects_incomplete_spectrum_coverage(paired_manifest):
     record = json.loads(paired_manifest.read_text())
-    predictions = Path(record["jobs"][1]["destination"]) / "results/species_predictions.csv"
+    predictions = paired_manifest.parent / record["jobs"][1]["predictions"]
     with predictions.open(newline="") as handle:
         spectra = list(csv.DictReader(handle))
     with predictions.open("w", newline="") as handle:
@@ -243,16 +249,11 @@ def test_pairing_rejects_incomplete_spectrum_coverage(paired_manifest):
 def test_pairing_rejects_changed_scientific_settings(paired_manifest):
     record = json.loads(paired_manifest.read_text())
     job = record["jobs"][1]
-    directory = Path(job["destination"])
-    config = OmegaConf.load(directory / "config.yaml")
+    path = paired_manifest.parent / job["config"]
+    config = OmegaConf.load(path)
     config.inference.precursor_mass_tol = 25
     text = OmegaConf.to_yaml(config, resolve=True)
-    (directory / "config.yaml").write_text(text)
-    job["config_sha256"] = hashlib.sha256(text.encode()).hexdigest()
-    execution = json.loads((directory / "execution.json").read_text())
-    execution["config_sha256"] = job["config_sha256"]
-    (directory / "execution.json").write_text(json.dumps(execution))
-    paired_manifest.write_text(json.dumps(record))
+    path.write_text(text)
     with pytest.raises(ValueError, match="Paired settings differ beyond precursor_match_mode"):
         load_pairs(paired_manifest)
 

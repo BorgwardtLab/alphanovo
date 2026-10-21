@@ -23,7 +23,6 @@ Run
 ``uv run python -m experiments.benchmark.spectral_quality --help``
 """
 
-import json
 import random
 import re
 from collections.abc import Iterator
@@ -54,8 +53,6 @@ _NAMED_DELTAS = {mod.name: mod.mass_shift for mod in ModificationConfig.ALLOWED_
 # Monoisotopic mass of a phosphorylation (HPO3). Present inline as ``S+79.966``.
 PHOSPHO_DELTA = 79.96633
 PHOSPHO_TOL = 0.05
-QUALITY_METADATA_SCHEMA_VERSION = 2
-SEQUENCE_COVERAGE_SCHEMA_VERSION = 2
 SEQUENCE_COVERAGE_COLUMNS = (
     "species",
     "spectrum_index",
@@ -63,185 +60,6 @@ SEQUENCE_COVERAGE_COLUMNS = (
     "is_tryptic",
     "is_phospho",
 )
-
-
-def quality_metadata_path(quality_path: Path) -> Path:
-    """Return the provenance-sidecar path for a spectral-quality CSV.
-
-    Parameters
-    ----------
-    quality_path : Path
-        Spectral-quality CSV path.
-
-    Returns
-    -------
-    Path
-        Adjacent ``.metadata.json`` path.
-    """
-    return quality_path.with_suffix(".metadata.json")
-
-
-def sequence_coverage_metadata_path(artifact_path: Path) -> Path:
-    """Return the provenance sidecar path for a sequence-coverage artifact."""
-    return artifact_path.with_suffix(".metadata.json")
-
-
-def build_quality_metadata(  # noqa: PLR0913
-    mgf_dir: Path,
-    *,
-    cell: str,
-    sample: int,
-    tol: float,
-    seed: int,
-    max_read: int,
-) -> dict[str, object]:
-    """Build reproducible provenance for a spectral-quality analysis.
-
-    Parameters
-    ----------
-    mgf_dir : Path
-        Configured directory containing the source MGF files.
-    cell : str
-        Benchmark cell represented by the analysis.
-    sample : int
-        Maximum spectra sampled per species.
-    tol : float
-        Fragment matching tolerance in Da.
-    seed : int
-        Reservoir-sampling seed.
-    max_read : int
-        Maximum spectra read per species.
-
-    Returns
-    -------
-    dict[str, object]
-        Cell, parameters, resolved source path, and input file records.
-
-    Raises
-    ------
-    ValueError
-        If the cell is empty or the source directory has no MGF files.
-    """
-    if not cell:
-        raise ValueError("cell is required for spectral-quality provenance")
-    paths = sorted(mgf_dir.glob("*.mgf"))
-    if not paths:
-        raise ValueError(f"no MGF files found in {mgf_dir}")
-    files = []
-    for path in paths:
-        stat = path.stat()
-        files.append(
-            {
-                "name": path.name,
-                "size": stat.st_size,
-            }
-        )
-    return {
-        "schema_version": QUALITY_METADATA_SCHEMA_VERSION,
-        "cell": cell,
-        "mgf_dir": str(mgf_dir.resolve()),
-        "parameters": {
-            "sample": sample,
-            "tol": tol,
-            "seed": seed,
-            "max_read": max_read,
-        },
-        "files": files,
-    }
-
-
-def write_quality_metadata(  # noqa: PLR0913
-    quality_path: Path,
-    mgf_dir: Path,
-    *,
-    cell: str,
-    sample: int,
-    tol: float,
-    seed: int,
-    max_read: int,
-) -> Path:
-    """Write the source manifest beside a spectral-quality CSV.
-
-    Parameters
-    ----------
-    quality_path : Path
-        Spectral-quality CSV receiving the sidecar.
-    mgf_dir : Path
-        Directory containing source MGF files.
-    cell : str
-        Benchmark cell represented by the CSV.
-    sample : int
-        Maximum spectra sampled per species.
-    tol : float
-        Fragment matching tolerance in Da.
-    seed : int
-        Reservoir-sampling seed.
-    max_read : int
-        Maximum spectra read per species.
-
-    Returns
-    -------
-    Path
-        Written metadata path.
-    """
-    metadata = build_quality_metadata(
-        mgf_dir,
-        cell=cell,
-        sample=sample,
-        tol=tol,
-        seed=seed,
-        max_read=max_read,
-    )
-    path = quality_metadata_path(quality_path)
-    path.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    return path
-
-
-def validate_quality_metadata(
-    metadata_path: Path, mgf_dir: Path, cell: str, *, fragment_matching: bool
-) -> dict[str, object]:
-    """Check a quality sidecar's schema and configured scientific parameters.
-
-    Parameters
-    ----------
-    metadata_path : Path
-        JSON sidecar written by :func:`write_quality_metadata`.
-    mgf_dir : Path
-        Configured MGF directory expected for the benchmark cell.
-    cell : str
-        Expected benchmark cell key.
-    fragment_matching : bool
-        Whether the analysis matches fragment masses. Spectral analyses require
-        positive tolerance; sequence-only digest profiles record zero.
-
-    Returns
-    -------
-    dict[str, object]
-        Validated metadata.
-
-    Raises
-    ------
-    ValueError
-        If the schema, cell, path, or analysis parameters are invalid.
-    """
-    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-    if metadata.get("cell") != cell:
-        raise ValueError(f"{metadata_path}: expected cell {cell!r}, found {metadata.get('cell')!r}")
-    if Path(str(metadata.get("mgf_dir"))).resolve() != mgf_dir.resolve():
-        raise ValueError(f"{metadata_path}: MGF directory does not match configured source {mgf_dir}")
-    parameters = metadata.get("parameters")
-    if not isinstance(parameters, dict):
-        raise TypeError(f"{metadata_path}: missing analysis parameters")
-    if metadata.get("schema_version") != QUALITY_METADATA_SCHEMA_VERSION:
-        raise ValueError(f"{metadata_path}: unsupported quality schema")
-    tolerance = float(parameters["tol"])
-    valid_tolerance = tolerance > 0 if fragment_matching else tolerance == 0
-    if int(parameters["sample"]) <= 0 or not valid_tolerance or int(parameters["max_read"]) <= 0:
-        raise ValueError(f"{metadata_path}: invalid analysis parameters")
-    int(parameters["seed"])
-    if not isinstance(metadata.get("files"), list) or not metadata["files"]:
-        raise ValueError(f"{metadata_path}: missing source MGF records")
-    return metadata
 
 
 @dataclass(frozen=True)
@@ -514,125 +332,32 @@ def analyse_sequence_coverage(path: Path, tol: float) -> tuple[pd.DataFrame, dic
     return frame, counts
 
 
-def _sequence_coverage_schema() -> list[dict[str, str]]:
-    return [
-        {"name": "species", "dtype": "string"},
-        {"name": "spectrum_index", "dtype": "integer"},
-        {"name": "sequence_coverage", "dtype": "float"},
-        {"name": "is_tryptic", "dtype": "boolean"},
-        {"name": "is_phospho", "dtype": "boolean"},
-    ]
-
-
 def materialize_sequence_coverage(
     mgf_dir: Path,
     out: Path,
     *,
-    cell: str,
     tol: float = 0.05,
-) -> dict[str, object]:
-    """Materialize all per-spectrum sequence coverages and provenance."""
+) -> dict[str, int]:
+    """Write per-spectrum coverage and return total, scorable, and skipped counts."""
+    if not np.isfinite(tol) or tol <= 0:
+        raise ValueError("fragment tolerance must be positive and finite")
     paths = sorted(mgf_dir.glob("*.mgf"))
-    if not cell:
-        raise ValueError("cell is required for sequence-coverage provenance")
     if not paths:
         raise ValueError(f"no MGF files found in {mgf_dir}")
-
     frames = []
-    file_metadata = []
+    totals = dict.fromkeys(("total", "scorable", "skipped"), 0)
     for path in paths:
-        logger.info(f"scoring all sequence coverages for {path.stem}")
+        logger.info("Scoring sequence coverage for {}", path.stem)
         frame, counts = analyse_sequence_coverage(path, tol)
         frames.append(frame)
-        file_metadata.append(
-            {
-                "name": path.name,
-                "size": path.stat().st_size,
-                "counts": {key: int(counts[key]) for key in ("total", "scorable", "skipped")},
-            }
-        )
+        for key in totals:
+            totals[key] += int(counts[key])
     distribution = pd.concat(frames, ignore_index=True)
+    assert len(distribution) == totals["scorable"]
+    assert totals["total"] == totals["scorable"] + totals["skipped"]
     out.parent.mkdir(parents=True, exist_ok=True)
     distribution.to_csv(out, index=False, float_format="%.17g")
-    totals = {key: sum(item["counts"][key] for item in file_metadata) for key in ("total", "scorable", "skipped")}
-    metadata: dict[str, object] = {
-        "sequence_coverage_schema_version": SEQUENCE_COVERAGE_SCHEMA_VERSION,
-        "schema": _sequence_coverage_schema(),
-        "cell": cell,
-        "mgf_dir": str(mgf_dir.resolve()),
-        "tolerance_da": tol,
-        "files": file_metadata,
-        "counts": totals,
-        "artifact": {
-            "name": out.name,
-            "rows": len(distribution),
-        },
-    }
-    sequence_coverage_metadata_path(out).write_text(
-        json.dumps(metadata, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    return metadata
-
-
-def validate_sequence_coverage_artifact(  # noqa: C901, PLR0912
-    artifact_path: Path,
-    mgf_dir: Path,
-    *,
-    cell: str,
-    tol: float = 0.05,
-) -> dict[str, object]:
-    """Validate a full sequence-coverage artifact and its source manifest."""
-    metadata_path = sequence_coverage_metadata_path(artifact_path)
-    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-    if metadata.get("sequence_coverage_schema_version") != SEQUENCE_COVERAGE_SCHEMA_VERSION:
-        raise ValueError(f"{metadata_path}: unsupported sequence-coverage schema")
-    if metadata.get("schema") != _sequence_coverage_schema():
-        raise ValueError(f"{metadata_path}: sequence-coverage schema does not match")
-    if metadata.get("cell") != cell:
-        raise ValueError(f"{metadata_path}: expected cell {cell!r}")
-    if Path(str(metadata.get("mgf_dir"))).resolve() != mgf_dir.resolve():
-        raise ValueError(f"{metadata_path}: MGF directory does not match configured source {mgf_dir}")
-    if float(metadata.get("tolerance_da", -1)) != tol:
-        raise ValueError(f"{metadata_path}: expected fragment tolerance {tol} Da")
-
-    recorded_files = metadata.get("files")
-    if not isinstance(recorded_files, list):
-        raise TypeError(f"{metadata_path}: missing source MGF manifest")
-    names = [item["name"] for item in recorded_files]
-    if not names or len(names) != len(set(names)) or any(Path(name).name != name for name in names):
-        raise ValueError(f"{metadata_path}: invalid source MGF records")
-
-    artifact = metadata.get("artifact")
-    if not isinstance(artifact, dict) or artifact.get("name") != artifact_path.name:
-        raise ValueError(f"{metadata_path}: artifact identity does not match")
-    frame = pd.read_csv(artifact_path)
-    if tuple(frame.columns) != SEQUENCE_COVERAGE_COLUMNS:
-        raise ValueError(f"{artifact_path}: sequence-coverage columns do not match schema")
-    values = pd.to_numeric(frame["sequence_coverage"], errors="coerce")
-    if values.isna().any() or not values.between(0, 1).all():
-        raise ValueError(f"{artifact_path}: sequence coverage must be finite and within [0, 1]")
-    if int(artifact.get("rows", -1)) != len(frame):
-        raise ValueError(f"{artifact_path}: row count does not match metadata")
-
-    counts = metadata.get("counts")
-    if not isinstance(counts, dict) or int(counts.get("scorable", -1)) != len(frame):
-        raise ValueError(f"{artifact_path}: scorable count does not match rows")
-    for item in recorded_files:
-        file_counts = item.get("counts")
-        if not isinstance(file_counts, dict):
-            raise TypeError(f"{metadata_path}: missing per-file spectrum counts")
-        observed = int(frame["species"].eq(Path(item["name"]).stem).sum())
-        if observed != int(file_counts.get("scorable", -1)):
-            raise ValueError(f"{artifact_path}: per-species scorable count does not match metadata")
-        if int(file_counts["total"]) != int(file_counts["scorable"]) + int(file_counts["skipped"]):
-            raise ValueError(f"{metadata_path}: invalid per-species spectrum counts")
-    expected_totals = {
-        key: sum(int(item["counts"][key]) for item in recorded_files) for key in ("total", "scorable", "skipped")
-    }
-    if {key: int(counts.get(key, -1)) for key in expected_totals} != expected_totals:
-        raise ValueError(f"{metadata_path}: aggregate spectrum counts do not match per-species counts")
-    return metadata
+    return totals
 
 
 def analyse_species(path: Path, sample: int, tol: float, seed: int, max_read: int) -> QualityStats:
@@ -691,15 +416,12 @@ def analyse_species(path: Path, sample: int, tol: float, seed: int, max_read: in
 
 
 def main(  # noqa: PLR0913
-    mgf_dir: Path = Path(
-        "/fs/pool/pool-mann-borgwardt/alphanovo/casanovo/ninespecies/ninespecies_filtered_metaptcm_massive_mgf"
-    ),
-    out: Path = Path("docs/spectral_quality.csv"),
+    mgf_dir: Path,
+    out: Path = Path("outputs/spectral_quality.csv"),
     sample: int = 2000,
     tol: float = 0.05,
     seed: int = 0,
     max_read: int = 50000,
-    cell: str = "",
 ) -> None:
     """Score every ``*.mgf`` in ``mgf_dir`` and write a per-species quality CSV.
 
@@ -718,11 +440,9 @@ def main(  # noqa: PLR0913
     max_read : int
         Max spectra streamed per species before stopping (bounds cost on the
         multi-GB reference MGFs).
-    cell : str
-        Benchmark cell key recorded in the provenance sidecar.
     """
-    if not cell:
-        raise typer.BadParameter("--cell is required for reproducible source provenance")
+    if sample <= 0 or max_read <= 0 or not np.isfinite(tol) or tol <= 0:
+        raise typer.BadParameter("sample, maximum reads, and fragment tolerance must be positive")
 
     rows = []
     for path in sorted(mgf_dir.glob("*.mgf")):
@@ -737,17 +457,8 @@ def main(  # noqa: PLR0913
     frame = pd.DataFrame(rows).sort_values("cleavage_coverage").reset_index(drop=True)
     out.parent.mkdir(parents=True, exist_ok=True)
     frame.to_csv(out, index=False)
-    metadata_path = write_quality_metadata(
-        out,
-        mgf_dir,
-        cell=cell,
-        sample=sample,
-        tol=tol,
-        seed=seed,
-        max_read=max_read,
-    )
     typer.echo(frame.to_string(index=False))
-    typer.echo(f"\nwrote {out} and {metadata_path}")
+    typer.echo(f"\nwrote {out}")
 
 
 if __name__ == "__main__":

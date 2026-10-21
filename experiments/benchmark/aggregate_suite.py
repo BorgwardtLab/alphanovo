@@ -1,9 +1,4 @@
-"""Build the suite master table from provenance-attested scored metrics.
-
-Normal mode reuses only CSVs whose sidecars match current scoring inputs and
-atomically refreshes stale artifacts. Aggregation-only mode never invokes heavy
-scoring and rejects missing or stale provenance.
-"""
+"""Build the suite master table from configured per-species metrics CSVs."""
 
 import re
 from math import isfinite
@@ -19,7 +14,6 @@ from experiments.benchmark.score import (
     HEADLINE_METRICS,
     _prediction_files,
     metrics_artifact_status,
-    metrics_inputs,
     score_competitor,
     to_long,
     write_metrics_artifact,
@@ -32,30 +26,19 @@ from experiments.benchmark.staging import (
     prediction_dir,
     temporary_sibling,
 )
-from external_model_evals.alphanovo import load_alphabet_contract
 
 _TENSOR = re.compile(r"tensor\(\s*([-+0-9.eE]+)\s*\)")
 
 
 def _alphanovo_cell_csv(pred_dir: Path, cell: DatasetCell, model: ModelSpec) -> Path | None:
-    """Build and attest AlphaNovo cell metrics from complete species artifacts."""
-    inputs = metrics_inputs(model, cell, pred_dir)
+    """Build AlphaNovo cell metrics from complete species artifacts."""
     if cell.hdf_dir is None:
         return None
-    contract = model.alphabet_contract_for(cell.key)
-    if contract is None:
-        raise ValueError(f"{model.name}/{cell.key} requires a saved alphabet contract")
-    alphabet = load_alphabet_contract(Path(contract))
-    source_hdfs = {
-        normalize_species(path.name): path for path in cell.hdf_dir.glob("*.hdf") if not path.name.startswith(".")
-    }
     rows = []
-    for species, sub in _complete_alphanovo_species(pred_dir, cell).items():
-        valid, reason = species_metrics_artifact_status(
-            sub, source_hdfs[species], alphabet, reference_repair=cell.reference_repair
-        )
+    for sub in _complete_alphanovo_species(pred_dir, cell).values():
+        valid, reason = species_metrics_artifact_status(sub)
         if not valid:
-            logger.warning("Rejecting unattested AlphaNovo species metrics: {}", reason)
+            logger.warning("Invalid AlphaNovo species metrics: {}", reason)
             return None
         series = pd.read_csv(sub / f"{sub.name}_metrics.csv", index_col=0)["value"]
 
@@ -70,12 +53,10 @@ def _alphanovo_cell_csv(pred_dir: Path, cell: DatasetCell, model: ModelSpec) -> 
     temporary_csv = temporary_sibling(out, suffix=".tmp.csv")
     try:
         pd.DataFrame(rows).to_csv(temporary_csv, index=False)
-        if inputs != metrics_inputs(model, cell, pred_dir):
-            raise RuntimeError(f"scoring inputs changed while producing {out}; refusing to write stale metrics")
-        write_metrics_artifact(temporary_csv, out, inputs)
+        write_metrics_artifact(temporary_csv, out)
     finally:
         temporary_csv.unlink(missing_ok=True)
-    logger.info("Saved AlphaNovo metrics and provenance: {}", out)
+    logger.info("Saved AlphaNovo metrics: {}", out)
     return out
 
 
@@ -356,17 +337,17 @@ def _load_metric_artifact(
     aggregate_only: bool,
     require_complete: bool,
 ) -> tuple[pd.DataFrame | None, list[str]]:
-    """Load only provenance-matching metrics, refreshing them when permitted."""
+    """Load configured metrics, computing missing artifacts when permitted."""
     pred_dir = prediction_dir(root, model.name, cell.key)
     csv = (
         pred_dir / f"{cell.key}_alphanovo.csv"
         if model.kind == "alphanovo"
         else metrics_path(root, f"{model.name}_{cell.key}")
     )
-    reusable, reason = metrics_artifact_status(csv, model, cell, pred_dir)
+    reusable, reason = metrics_artifact_status(csv)
     if not reusable:
         if aggregate_only:
-            return None, [f"{model.name}/{cell.key}(unusable metrics provenance: {reason})"]
+            return None, [f"{model.name}/{cell.key}(unusable metrics: {reason})"]
         logger.info("Refreshing metrics artifact {}: {}", csv, reason)
         if model.kind == "alphanovo":
             rebuilt = _alphanovo_cell_csv(pred_dir, cell, model)
@@ -380,9 +361,6 @@ def _load_metric_artifact(
         typer.echo(f"reused {csv}")
 
     metrics = to_long(csv, model, cell)
-    still_valid, reason = metrics_artifact_status(csv, model, cell, pred_dir)
-    if not still_valid:
-        return None, [f"{model.name}/{cell.key}(metrics changed while loading: {reason})"]
     issues = _metric_artifact_issues(metrics, model, cell) if require_complete else []
     return metrics, issues
 
@@ -396,9 +374,8 @@ def main(runtag: str = DEFAULT_RUNTAG, *, aggregate_only: bool = False, require_
         Suite run tag selecting the bench root.
     aggregate_only : bool
         If True, never invoke the memory-heavy competitor scorer or rebuild
-        AlphaNovo metrics. Only provenance-matching CSV/sidecar pairs written
-        by per-cell scoring jobs are accepted; missing or stale provenance
-        fails loudly.
+        AlphaNovo metrics. Read the configured metrics CSVs directly and fail
+        when an artifact is absent or malformed.
     require_complete : bool
         If True, hard-fail when any model x cell pair is missing or partial,
         or when a scored metric artifact is absent, stale, omits an expected

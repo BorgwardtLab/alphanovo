@@ -1,7 +1,6 @@
 """Precursor exports preserve source metadata, repeated acquisitions and order."""
 
 import csv
-import hashlib
 import json
 import shutil
 
@@ -31,7 +30,9 @@ def precursor_source(tmp_path, request):
         }
         if values is not None:
             columns = values(columns)
-        source = tmp_path / f"precursors.{request.param}"
+        directory = tmp_path / "source"
+        directory.mkdir(exist_ok=True)
+        source = directory / f"precursors.{request.param}"
         if request.param == "arrow":
             table = pa.table({name: columns[name] for name in sorted(columns)} | {"mzs": [[100.0], [200.0], [300.0]]})
             with pa.OSFile(str(source), "wb") as handle, ipc.new_stream(handle, table.schema) as writer:
@@ -41,7 +42,7 @@ def precursor_source(tmp_path, request):
                 for name, data in columns.items():
                     handle.create_dataset(f"library/precursor_df/{name}", data=data)
                 handle.create_dataset("library/fragment_df/mz", data=[100.0, 200.0, 300.0])
-        sidecar = tmp_path / "dataset_info.json"
+        sidecar = directory / "dataset_info.json"
         sidecar.write_text("{}")
         manifest = tmp_path / "manifest.json"
         manifest.write_text(
@@ -51,7 +52,8 @@ def precursor_source(tmp_path, request):
                         {
                             "name": name,
                             "regime": regime,
-                            "files": [{"path": str(source)}, {"path": str(sidecar)}],
+                            "path": str(directory.relative_to(tmp_path)),
+                            "files": [str(source.relative_to(tmp_path)), str(sidecar.relative_to(tmp_path))],
                         }
                         for name, regime in (("first", "phospho"), ("second", "tryptic"))
                     ]
@@ -65,7 +67,7 @@ def precursor_source(tmp_path, request):
 
 def test_metadata_and_row_order_survive_export_without_source_changes(tmp_path, precursor_source):
     source, manifest, columns = precursor_source()
-    before = hashlib.sha256(source.read_bytes()).hexdigest()
+    before = source.read_bytes()
     output = tmp_path / "publication/precursors.csv"
 
     assert export_inputs(manifest, output) == 6
@@ -81,7 +83,7 @@ def test_metadata_and_row_order_survive_export_without_source_changes(tmp_path, 
             assert {name: row[name] for name in columns} == {
                 name: str(values[index]) for name, values in columns.items()
             }
-    assert hashlib.sha256(source.read_bytes()).hexdigest() == before
+    assert source.read_bytes() == before
 
 
 def test_missing_windows_are_rejected_without_synthesizing_metadata(tmp_path, precursor_source):
@@ -98,7 +100,7 @@ def test_missing_windows_are_rejected_without_synthesizing_metadata(tmp_path, pr
 
 def test_manifest_file_order_and_duplicate_acquisitions_remain_explicit(tmp_path, precursor_source):
     source, manifest, _columns = precursor_source()
-    second_source = tmp_path / f"second{source.suffix}"
+    second_source = source.with_name(f"second{source.suffix}")
     shutil.copyfile(source, second_source)
     if source.suffix == ".hdf":
         with h5py.File(second_source, "r+") as handle:
@@ -111,7 +113,7 @@ def test_manifest_file_order_and_duplicate_acquisitions_remain_explicit(tmp_path
             writer.write_table(table)
     declaration = json.loads(manifest.read_text())
     declaration["datasets"] = declaration["datasets"][:1]
-    declaration["datasets"][0]["files"] = [{"path": str(source)}, {"path": str(second_source)}]
+    declaration["datasets"][0]["files"] = [str(source), str(second_source)]
     manifest.write_text(json.dumps(declaration))
     output_root = tmp_path / "metadata"
 
@@ -123,15 +125,15 @@ def test_manifest_file_order_and_duplicate_acquisitions_remain_explicit(tmp_path
     assert [spectrum["source_spec_idx"] for spectrum in spectra] == ["7", "7", "1", "7", "7", "1"]
     assert report["spectrum_metadata_entries"] == 6
     assert [source["spectrum_metadata_entries"] for source in report["sources"]] == [3, 3]
-    assert report["manifest"]["contents"] == declaration
-    assert report["output"]["sha256"] == hashlib.sha256((output_root / "precursors.csv").read_bytes()).hexdigest()
+    assert report["manifest"] == str(manifest.resolve())
+    assert report["output"] == "precursors.csv"
     assert json.loads((output_root / "source.json").read_text()) == report
 
 
 def test_duplicate_spectrum_identifiers_across_source_files_fail(tmp_path, precursor_source):
     source, manifest, _columns = precursor_source()
     declaration = json.loads(manifest.read_text())
-    declaration["datasets"][0]["files"] = [{"path": str(source)}, {"path": str(source)}]
+    declaration["datasets"][0]["files"] = [str(source), str(source)]
     manifest.write_text(json.dumps(declaration))
     output = tmp_path / "precursors.csv"
 
@@ -172,7 +174,7 @@ def test_precursor_cli_writes_data_and_provenance(tmp_path, precursor_source):
     _source, manifest, _columns = precursor_source()
     output_root = tmp_path / "metadata"
 
-    result = CliRunner().invoke(app, ["--manifest", str(manifest), "--output-root", str(output_root)])
+    result = CliRunner().invoke(app, ["--config", str(manifest), "--output-root", str(output_root)])
 
     assert result.exit_code == 0, result.output
     assert "6 spectrum metadata entries" in result.output

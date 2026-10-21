@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 
 import numpy as np
@@ -73,8 +72,6 @@ def psm_exports(tmp_path: Path, benchmark_inputs, models, monkeypatch: pytest.Mo
                     for index in range(count)
                 ]
             ).to_csv(psm_root / f"{model}_{benchmark}.csv", index=False)
-            (psm_root / f"{model}_{benchmark}.status.json").write_text(json.dumps({"status": "observed"}))
-    monkeypatch.setattr(pr_reporting, "_psm_registry", lambda: (models, benchmark_inputs))
     monkeypatch.setattr(
         nine_species_composite,
         "PrBootstrapConfig",
@@ -124,34 +121,8 @@ def test_curve_models_follow_each_benchmark_applicability(models):
     assert {"InstaNovo", "PiHelixNovo"}.isdisjoint(set().union(*map(set, selected.values())))
 
 
-@pytest.mark.parametrize("valid", [True, False])
-def test_curve_catalog_requires_standard_configured_provenance(
-    tmp_path: Path, psm_exports, benchmark_inputs, models, monkeypatch: pytest.MonkeyPatch, valid
-):
-    checked = []
-
-    def artifact_status(root, model, benchmark, predictions):
-        checked.append((model.name, benchmark.key))
-        assert root == tmp_path
-        assert benchmark == benchmark_inputs[benchmark.key]
-        assert predictions == root / "predictions" / model.name / benchmark.key
-        return valid, "changed scoring inputs"
-
-    monkeypatch.setattr(pr_reporting, "psm_artifact_status", artifact_status)
-    if not valid:
-        with pytest.raises(ValueError, match="unusable PSM record: changed scoring inputs"):
-            nine_species_composite._load_curve_catalog(tmp_path, psm_exports, models, n_points=4, workers=1)
-        assert checked == [("SharedModel", DELEAKED)]
-        return
-
+def test_curve_catalog_reads_configured_psms_without_status_sidecars(tmp_path: Path, psm_exports, models):
     catalog = nine_species_composite._load_curve_catalog(tmp_path, psm_exports, models, n_points=4, workers=1)
-
-    assert set(checked) == {
-        ("SharedModel", SOURCE),
-        ("SourceModel", SOURCE),
-        ("SharedModel", DELEAKED),
-        ("DeleakedModel", DELEAKED),
-    }
     assert catalog.availability["status"].eq("observed").all()
     for benchmark, species_counts in psm_exports.items():
         for species, count in species_counts.items():

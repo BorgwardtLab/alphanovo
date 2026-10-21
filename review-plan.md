@@ -28,7 +28,7 @@ recommended resuming at **04**.
 | 07 | Prediction normalization and shared model semantics |
 | 08 | Model adapters and confidence |
 | 09 | Native execution and SLURM submission |
-| 10 | Scoring, validation and audits |
+| 10 | Scoring and result contracts |
 | 11 | Bootstrap uncertainty and precision-recall reporting |
 | 12 | Aggregation and report data |
 | 13 | HLA reference preparation and staging |

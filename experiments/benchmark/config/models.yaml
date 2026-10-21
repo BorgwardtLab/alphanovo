@@ -12,34 +12,14 @@ models:
     checkpoint_overrides:
       nine_species: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/models/alphanovo/joint_bidirectional_epoch08.ckpt
       nine_species_deleaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/models/alphanovo/joint_bidirectional_epoch08.ckpt
-    #
-    # The 135-wide decoders, the auxiliary fragment-annotation and composition heads, and the joint
-    # decoding protocol itself only exist in the training checkout; reconstructing them elsewhere is
-    # not equivalent, so every cell runs that checkout at its exact revision and the persisted
-    # alphabet scores the saved token IDs.
-    #
-    # The checkout lives beside the suite's other run inputs rather than in the repo's worktrees/
-    # directory. 3b9fc6a4f was the tip of feat/joint-bidirectional-decoding, and merging that branch
-    # (PR #292) deleted it, which took its worktree with it mid-run and failed every task with
-    # run.sh exit 64. The commit survives as an ancestor of main, so the pin is still exact; a
-    # checkout that outlives its branch is what makes it reproducible.
-    #
-    # There is no decode direction to choose. The checkpoint carries both decoders
-    # (`alphanovo_decoder_directions = ('n_to_c', 'c_to_n')`) and decoding fuses them; the
-    # `decode_direction` hyperparameter only selects which directional loss is logged as
-    # val/valid_greedy_loss, so it is not an inference setting.
+    # These checkpoints require the joint decoder and auxiliary heads in the
+    # configured training source, together with their ordered scoring alphabet.
     source_root_overrides:
       five_deleaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/src/alphanovo_jbd_3b9fc6a4f
       five_leaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/src/alphanovo_jbd_3b9fc6a4f
       nine_species: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/src/alphanovo_jbd_3b9fc6a4f
       nine_species_deleaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/src/alphanovo_jbd_3b9fc6a4f
       ptm_holdout: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/src/alphanovo_jbd_3b9fc6a4f
-    source_revision_overrides:
-      five_deleaked: 3b9fc6a4f74029ac7d977501adab72b60872c66a
-      five_leaked: 3b9fc6a4f74029ac7d977501adab72b60872c66a
-      nine_species: 3b9fc6a4f74029ac7d977501adab72b60872c66a
-      nine_species_deleaked: 3b9fc6a4f74029ac7d977501adab72b60872c66a
-      ptm_holdout: 3b9fc6a4f74029ac7d977501adab72b60872c66a
     alphabet_contract_overrides:
       five_deleaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/curated/five_v083_deleaked/alphabet.json
       five_leaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/curated/five_v083_deleaked/alphabet.json

@@ -12,9 +12,8 @@ metrics row and PSM rows from the same tokens. Species are independent, so they
 run in a process pool. Parse work drops from 24x to 1x per cell and the remaining
 work spreads across cores.
 
-Per-model metrics CSVs and PSM tables are written through the same atomic,
-provenance-attested writers the per-model path uses, so artifacts are
-byte-comparable with the ones it produced.
+Per-model metrics CSVs and PSM tables use the same atomic writers as the
+per-model scoring path.
 """
 
 import os
@@ -28,13 +27,9 @@ import typer
 from loguru import logger
 
 from experiments.benchmark.bootstrap_metrics import _competitor_loader
-from experiments.benchmark.export_psm import psm_inputs, write_psm_frame
+from experiments.benchmark.export_psm import write_psm_frame
 from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
-from experiments.benchmark.score import (
-    _prediction_files,
-    metrics_inputs,
-    write_metrics_artifact,
-)
+from experiments.benchmark.score import _prediction_files, write_metrics_artifact
 from experiments.benchmark.staging import bench_root, metrics_path, prediction_dir, temporary_sibling
 from external_model_evals._common import REPORTED_METRIC_NAMES
 from external_model_evals.external_model_helpers import (
@@ -175,9 +170,8 @@ def _write_metrics(
     cell: DatasetCell,
     root: Path,
     rows: list[dict],
-    inputs: dict[str, object],
 ) -> Path:
-    """Write one model's per-species metrics CSV with its provenance sidecar."""
+    """Write one model's per-species metrics CSV."""
     assert rows, f"{model.name}/{cell.key}: no metrics rows to write"
     frame = pd.DataFrame(rows)
     assert not frame["species"].duplicated().any(), "each species must contribute one metrics record"
@@ -189,7 +183,7 @@ def _write_metrics(
     staged.unlink(missing_ok=True)
     try:
         frame.to_csv(staged, index=False)
-        write_metrics_artifact(staged, out_csv, inputs)
+        write_metrics_artifact(staged, out_csv)
     finally:
         staged.unlink(missing_ok=True)
     return out_csv
@@ -200,32 +194,11 @@ def _write_psm(
     cell: DatasetCell,
     root: Path,
     shards: list[Path],
-    inputs: dict[str, object],
 ) -> Path | None:
     """Concatenate a model's per-species PSM shards into its output table."""
     assert shards, f"{model.name}/{cell.key}: no PSM shards to write"
     frame = pd.concat([pd.read_csv(shard) for shard in sorted(shards)], ignore_index=True)
-    return write_psm_frame(model, cell, root, frame, inputs)
-
-
-def _input_snapshots(
-    models: list[ModelSpec],
-    cell: DatasetCell,
-    root: Path,
-) -> dict[str, tuple[dict[str, object], dict[str, object]]]:
-    """Capture metrics and PSM provenance before or after scoring."""
-    snapshots = {}
-    for model in models:
-        pred_dir = prediction_dir(root, model.name, cell.key)
-        snapshots[model.name] = (
-            metrics_inputs(
-                model,
-                cell,
-                pred_dir,
-            ),
-            psm_inputs(model, cell, pred_dir),
-        )
-    return snapshots
+    return write_psm_frame(model, cell, root, frame)
 
 
 def score_cell(cell_key: str, runtag: str = DEFAULT_RUNTAG, workers: int | None = None) -> None:
@@ -252,11 +225,6 @@ def score_cell(cell_key: str, runtag: str = DEFAULT_RUNTAG, workers: int | None 
     assert mgfs, f"{cell_key}: no MGF files under {cell.mgf_dir}"
     species = {extract_species_name(path.name): path for path in mgfs}
     assert len(species) == len(mgfs), f"{cell_key}: duplicate species keys among {len(mgfs)} MGF files"
-    input_snapshots = _input_snapshots(
-        models,
-        cell,
-        root,
-    )
 
     allocated = int(os.environ.get("SLURM_CPUS_PER_TASK", os.cpu_count() or 1))
     pool_size = min(workers or allocated, WORKERS_MAX, len(species))
@@ -282,14 +250,6 @@ def score_cell(cell_key: str, runtag: str = DEFAULT_RUNTAG, workers: int | None 
         for name, future in futures.items():
             per_species[name] = future.result()
             logger.info(f"{cell_key}/{name}: scored {len(per_species[name])} models")
-    current_inputs = _input_snapshots(
-        models,
-        cell,
-        root,
-    )
-    if current_inputs != input_snapshots:
-        raise RuntimeError(f"{cell_key}: scoring inputs changed while workers were running")
-
     for model in models:
         rows = [
             {"species": name, **per_species[name][model.name]} for name in species if model.name in per_species[name]
@@ -299,9 +259,8 @@ def score_cell(cell_key: str, runtag: str = DEFAULT_RUNTAG, workers: int | None 
             continue
         shards = [shard_dir / f"{model.name}.{name}.psm.csv" for name in species if model.name in per_species[name]]
         assert len(shards) == len(rows)
-        metric_inputs, psm_input = input_snapshots[model.name]
-        typer.echo(f"{_write_metrics(model, cell, root, rows, metric_inputs)} ({len(rows)}/{len(species)} species)")
-        typer.echo(f"{_write_psm(model, cell, root, shards, psm_input)}")
+        typer.echo(f"{_write_metrics(model, cell, root, rows)} ({len(rows)}/{len(species)} species)")
+        typer.echo(f"{_write_psm(model, cell, root, shards)}")
 
     for shard in shard_dir.glob("*.psm.csv"):
         shard.unlink()

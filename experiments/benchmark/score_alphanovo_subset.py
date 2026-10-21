@@ -11,8 +11,6 @@ Spectra with unknown acquisition charge remain in the scoring denominator with
 empty predictions.
 """
 
-import json
-import os
 from collections.abc import Collection
 from pathlib import Path
 
@@ -26,8 +24,7 @@ from torch.nn.utils.rnn import pad_sequence
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import Results
 from alphanovo.utils.data_tensors import coerce_token_sequences
-from experiments.benchmark.score import SCORING_SCHEMA_VERSION, reference_repair_inputs
-from experiments.benchmark.staging import normalize_species, temporary_sibling
+from experiments.benchmark.staging import normalize_species
 from external_model_evals import alphanovo
 from external_model_evals._common import REPORTED_METRIC_NAMES
 from external_model_evals.external_model_helpers import (
@@ -64,86 +61,22 @@ def _flatten_metrics(metrics: dict[str, object]) -> dict[str, float]:
     return flattened
 
 
-def _file_identity(path: Path) -> dict[str, object]:
-    return {"path": str(path.resolve()), "size": path.stat().st_size}
-
-
-def _prediction_alphabet_record(alphabet: Alphabet) -> dict[str, object]:
-    return {
-        "tokens": list(alphabet.tokens),
-        "tok_to_idx": alphabet.tok_to_idx,
-        "idx_to_mass": {str(index): float(mass) for index, mass in sorted(alphabet.idx_to_mass.items())},
-    }
-
-
 def _species_metrics_path(species_dir: Path) -> Path:
     return species_dir / f"{species_dir.name}_metrics.csv"
 
 
-def _species_provenance_path(species_dir: Path) -> Path:
-    return Path(f"{_species_metrics_path(species_dir)}.provenance.json")
-
-
-def _species_metrics_inputs(
-    species_dir: Path,
-    target_hdf: Path,
-    alphabet: Alphabet,
-    reference_repair: Path | None = None,
-) -> dict[str, object]:
-    prediction_path = species_dir / f"{species_dir.name}_predictions.csv"
-    return {
-        "prediction": _file_identity(prediction_path),
-        "target_hdf": _file_identity(Path(target_hdf)),
-        "prediction_alphabet": _prediction_alphabet_record(alphabet),
-        "scoring_metric_names": list(REPORTED_METRIC_NAMES),
-        "scoring_schema_version": SCORING_SCHEMA_VERSION,
-        "reference_repair_inputs": reference_repair_inputs(reference_repair),
-    }
-
-
-def species_metrics_artifact_status(  # noqa: PLR0911 - report each independent stale artifact contract
-    species_dir: Path,
-    target_hdf: Path,
-    alphabet: Alphabet,
-    *,
-    reference_repair: Path | None = None,
-) -> tuple[bool, str]:
-    """Check the species metrics record and prediction alphabet semantics."""
-    species_dir = Path(species_dir)
-    metrics_path = _species_metrics_path(species_dir)
-    provenance_path = _species_provenance_path(species_dir)
-    for label, path in (("metrics", metrics_path), ("metrics provenance", provenance_path)):
-        if not path.is_file():
-            return False, f"missing species {label}: {path}"
+def species_metrics_artifact_status(species_dir: Path) -> tuple[bool, str]:
+    """Check the configured species metrics table's numerical schema."""
+    path = _species_metrics_path(Path(species_dir))
+    if not path.is_file():
+        return False, f"missing species metrics: {path}"
     try:
-        recorded = json.loads(provenance_path.read_text())
-        if not isinstance(recorded, dict):
-            return False, f"invalid species metrics record object: {provenance_path}"
-        if recorded.get("scoring_schema_version") != SCORING_SCHEMA_VERSION:
-            return False, f"invalid species metrics scoring schema: {provenance_path}"
-        if recorded.get("scoring_metric_names") != list(REPORTED_METRIC_NAMES):
-            return False, f"invalid species metrics record metric selection: {provenance_path}"
-        if recorded.get("prediction_alphabet") != _prediction_alphabet_record(alphabet):
-            return False, f"species metrics alphabet mismatch: {provenance_path}"
-    except (ValueError, OSError, UnicodeError) as error:
-        return False, f"invalid species metrics provenance {provenance_path}: {error}"
-    return True, f"recorded species metrics: {provenance_path}"
-
-
-def _write_species_provenance(
-    species_dir: Path,
-    inputs: dict[str, object],
-) -> None:
-    metrics_path = _species_metrics_path(species_dir)
-    path = _species_provenance_path(species_dir)
-    temporary = temporary_sibling(path)
-    try:
-        temporary.write_text(
-            json.dumps({**inputs, "metrics": _file_identity(metrics_path)}, indent=2, sort_keys=True) + "\n"
-        )
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+        frame = pd.read_csv(path, index_col=0)
+    except (OSError, ValueError) as error:
+        return False, f"invalid species metrics {path}: {error}"
+    if "value" not in frame or frame.empty or frame.index.duplicated().any():
+        return False, f"invalid species metrics table: {path}"
+    return True, f"species metrics: {path}"
 
 
 def _hdf_spec_indices(target_hdf: Path) -> np.ndarray:
@@ -440,13 +373,9 @@ def score_prediction_species(
     prediction_path = species_dir / f"{species_dir.name}_predictions.csv"
     if not prediction_path.is_file():
         raise FileNotFoundError(f"missing AlphaNovo prediction file: {prediction_path}")
-    provenance_path = _species_provenance_path(species_dir)
-    provenance_path.unlink(missing_ok=True)
-    inputs = _species_metrics_inputs(species_dir, target_hdf, alphabet, reference_repair)
     pair = prepare_alphanovo_pair(prediction_path, target_hdf, alphabet)
     metrics = compute_prediction_metrics(pair)
     Results(metrics=metrics, name=species_dir.name).save_metrics(species_dir)
-    _write_species_provenance(species_dir, inputs)
     return len(pair.targets)
 
 

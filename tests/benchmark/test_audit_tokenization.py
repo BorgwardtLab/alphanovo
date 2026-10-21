@@ -1,15 +1,18 @@
+import json
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from experiments.benchmark import audit_tokenization
 from experiments.benchmark.audit_tokenization import (
     _compare_arrays,
     _macro_summary,
     _output_path,
     _statistics,
+    _target_data,
+    _target_masses,
     _validate_pair,
     _write_json,
 )
@@ -74,7 +77,7 @@ def summary():
         "dataset": "cell",
         "species": "species",
         "n_spectra": 3,
-        "target_rows_sha256": "rows",
+        "target_data": {"source_rows": [0, 1, 2], "sequence": ["AA", "AC", "AD"]},
         "models": {
             "model": {
                 "n_spectra": 3,
@@ -86,12 +89,40 @@ def summary():
     }
 
 
-@pytest.mark.parametrize("key", ["target_rows_sha256", "n_spectra"])
+@pytest.mark.parametrize("key", ["target_data", "n_spectra"])
 def test_pair_validation_rejects_changed_reference_alignment(summary, key):
     changed = deepcopy(summary)
     changed[key] = "different"
     with pytest.raises(ValueError, match=key):
         _validate_pair(summary, changed)
+
+
+def test_target_data_retains_order_annotations_and_measured_precursors():
+    prepared = SimpleNamespace(
+        retained_source_rows=np.array([7, 2]),
+        sequence=["AC", "DE"],
+        mods=["", "Oxidation@D"],
+        mod_sites=["", "1"],
+        charge=np.array([2, 3]),
+        precursor_mz=np.array([500.2, 600.3]),
+    )
+    targets = _target_data(prepared)
+
+    assert json.loads(json.dumps(targets)) == {
+        "source_rows": [7, 2],
+        "sequence": ["AC", "DE"],
+        "mods": ["", "Oxidation@D"],
+        "mod_sites": ["", "1"],
+        "charge": [2, 3],
+        "precursor_mz": [500.2, 600.3],
+    }
+
+
+def test_mass_comparison_uses_residue_masses_and_retains_spectrum_boundaries():
+    alphabet = SimpleNamespace(token_masses=[71.0371138, 103.009184])
+
+    assert _target_masses(alphabet, [[0, 1], [], [1]]) == [[71.037114, 103.009184], [], [103.009184]]
+    assert _target_masses(alphabet, [[0, 1]]) != _target_masses(alphabet, [[1, 0]])
 
 
 def test_macro_summary_weights_species_equally_and_sums_flip_counts():
@@ -125,13 +156,8 @@ def test_macro_summary_weights_species_equally_and_sums_flip_counts():
         _macro_summary([results[0], results[0]])
 
 
-def test_outputs_cannot_escape_repository_or_overwrite_existing_file(tmp_path: Path, monkeypatch):
-    workspace = tmp_path / "repository"
-    monkeypatch.setattr(audit_tokenization, "WORKSPACE", workspace)
-    output = workspace / "outputs" / "new"
-    assert _output_path(output) == output
-    with pytest.raises(ValueError, match="inside this repository"):
-        _output_path(tmp_path / "outside")
+def test_outputs_use_configured_directory_and_do_not_overwrite_existing_file(tmp_path: Path):
+    assert _output_path(tmp_path / "outside") == tmp_path / "outside"
     path = tmp_path / "existing.json"
     _write_json(path, {"original": True})
     with pytest.raises(FileExistsError):

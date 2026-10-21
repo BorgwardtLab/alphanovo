@@ -1,0 +1,34 @@
+paths:
+  campaign: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition
+  config: ${paths.campaign}/config/figures/species_hla
+  benchmark: ${paths.campaign}/results/species/figure_data
+  hla_config: ${paths.config}/hla_config.json
+  output: ../../../outputs/benchmark_rebuild
+workers: 4
+environment:
+  BENCHMARK_CONFIG_ROOT: ${paths.config}
+  BENCHMARK_SUITE_ROOT: ${paths.benchmark}
+  HLA_CAMPAIGN_CONFIG: ${paths.hla_config}
+  ALPHANOVO_BENCHMARK_OUTPUT_DIR: ${paths.output}
+  MPLBACKEND: Agg
+  OMP_NUM_THREADS: '1'
+  MKL_NUM_THREADS: '1'
+  OPENBLAS_NUM_THREADS: '1'
+phases:
+  panels:
+    - module: experiments.benchmark.figures
+      arguments:
+        - catalog
+        - --figure-dir
+        - ${paths.output}/panels
+        - --supplementary-dir
+        - ${paths.output}/supplementary
+        - --bootstrap-root
+        - ${paths.benchmark}/bootstrap/results/spectrum
+        - --pooled-regime-root
+        - ${paths.benchmark}/bootstrap/results/regime
+        - --workers
+        - ${workers}
+  composite:
+    - module: experiments.benchmark.compositing.render_benchmark
+      arguments: [--refresh-data]

@@ -1,9 +1,0 @@
-extends: hla/_cpu
-resources:
-  cpus_per_task: 4
-  mem_gb: 32
-  timeout_min: 30
-command:
-- python
-- -m
-- experiments.immunopeptidomics.shared.audit_denominators

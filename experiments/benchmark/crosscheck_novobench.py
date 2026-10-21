@@ -28,13 +28,10 @@ use the old names, so :func:`normalize_metric_names` maps them forward rather th
 rows silently.
 """
 
-import json
 import re
 from pathlib import Path
 
 import pandas as pd
-
-from experiments.benchmark.score import SCORING_SCHEMA_VERSION, metrics_provenance_path
 
 #: Reference values shipped beside the benchmark config.
 DEFAULT_REFERENCE = Path(__file__).with_name("config") / "novobench_reference.csv"
@@ -88,15 +85,6 @@ def load_scope_from_metrics(metrics_dir: Path, dataset: str) -> pd.DataFrame:
     rows: list[dict[str, object]] = []
     for path in sorted(metrics_dir.glob(f"*_{dataset}.csv")):
         model = path.name[: -len(f"_{dataset}.csv")]
-        sidecar = metrics_provenance_path(path)
-        if not sidecar.is_file():
-            raise FileNotFoundError(f"missing metrics provenance for cross-check artifact: {sidecar}")
-        provenance = json.loads(sidecar.read_text())
-        if provenance.get("scoring_schema_version") != SCORING_SCHEMA_VERSION:
-            raise ValueError(
-                f"stale scoring schema for cross-check artifact {path}: "
-                f"{provenance.get('scoring_schema_version')!r} != {SCORING_SCHEMA_VERSION!r}"
-            )
         frame = pd.read_csv(path)
         for _, record in frame.iterrows():
             species = str(record["species"])

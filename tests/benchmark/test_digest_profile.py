@@ -5,7 +5,6 @@ import pytest
 
 from experiments.benchmark.digest_profile import analyse_digest_profile, classify_delta
 from experiments.benchmark.report import load_digest_profile
-from experiments.benchmark.spectral_quality import validate_quality_metadata, write_quality_metadata
 
 
 def _write_mgf(path: Path, peptides: list[str]) -> None:
@@ -66,11 +65,9 @@ def test_digest_profile_accepts_no_fragment_matching_without_weakening_spectral_
     _write_mgf(mgf, ["PEPK", "PEPR"])
     artifact = tmp_path / "digest_profile_five_deleaked.csv"
     pd.DataFrame(analyse_digest_profile(mgf, sample=10, seed=0, max_read=100)).to_csv(artifact, index=False)
-    metadata = write_quality_metadata(artifact, mgf_dir, cell="five_deleaked", sample=10, tol=0.0, seed=0, max_read=100)
 
-    frame = load_digest_profile(tmp_path, "five_deleaked", expected_mgf_dir=mgf_dir)
+    frame = load_digest_profile(tmp_path, "five_deleaked")
 
     assert frame is not None
     assert frame.loc[frame["kind"] == "cterm"].set_index("label")["fraction"].to_dict() == {"K": 0.5, "R": 0.5}
-    with pytest.raises(ValueError, match="invalid analysis parameters"):
-        validate_quality_metadata(metadata, mgf_dir, "five_deleaked", fragment_matching=True)
+    assert not artifact.with_suffix(".metadata.json").exists()

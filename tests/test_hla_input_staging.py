@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -51,7 +50,7 @@ def test_conversion_reuse_requires_matching_spectrum_selection(
     else:
         output.write_text(output.read_text().replace("SCANS=2", "SCANS=3"))
     before = output.read_bytes()
-    with pytest.raises(ValueError, match="incomplete or mismatched conversion"):
+    with pytest.raises(ValueError, match="different requested spectrum IDs"):
         hdf_to_mgf.export(str(source), str(output), keep, gt_parquet=str(gt))
     assert output.read_bytes() == before
     assert hdf_to_mgf.export(str(source), str(output), keep, gt_parquet=str(gt), refresh=True) == len(keep)
@@ -72,7 +71,7 @@ def test_incomplete_existing_mgf_is_not_reused(hdf_source: tuple[Path, Path], tm
     source, gt = hdf_source
     output = tmp_path / "old.mgf"
     output.write_text("BEGIN IONS\nSCANS=1\nEND IONS\n")
-    with pytest.raises(ValueError, match="incomplete or mismatched conversion"):
+    with pytest.raises(ValueError, match="different requested spectrum IDs"):
         hdf_to_mgf.export(str(source), str(output), {1, 2}, gt_parquet=str(gt))
 
 
@@ -95,13 +94,11 @@ def test_hla_export_uses_observed_masses_without_reference_labels(
     assert content.count("BEGIN IONS") == 2
 
 
-def test_hla_export_refuses_legacy_mass_conversion(hdf_source: tuple[Path, Path], tmp_path: Path) -> None:
+def test_hla_export_reuses_matching_spectra_without_conversion_sidecar(hdf_source, tmp_path):
     source, gt = hdf_source
     output = tmp_path / "input.mgf"
-    hdf_to_mgf.export(str(source), str(output), {1, 2}, gt_parquet=str(gt))
-    marker = output.with_suffix(".mgf.conversion.json")
-    record = json.loads(marker.read_text())
-    del record["identity"]["precursor_mz_column"]
-    marker.write_text(json.dumps(record))
-    with pytest.raises(ValueError, match="refresh"):
-        hdf_to_mgf.export(str(source), str(output), {1, 2}, gt_parquet=str(gt))
+    assert hdf_to_mgf.export(str(source), str(output), {1, 2}, gt_parquet=str(gt)) == 2
+    assert not output.with_suffix(".mgf.conversion.json").exists()
+    before = output.read_bytes()
+    assert hdf_to_mgf.export(str(source), str(output), {1, 2}, gt_parquet=str(gt)) == 2
+    assert output.read_bytes() == before

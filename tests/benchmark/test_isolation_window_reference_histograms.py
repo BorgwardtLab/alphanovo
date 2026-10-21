@@ -1,6 +1,5 @@
 """Histogram data retain full source populations and per-spectrum boundaries."""
 
-import hashlib
 import json
 
 import numpy as np
@@ -109,7 +108,11 @@ def test_each_dataset_requires_one_declared_search_workflow(precursor_metadata, 
         )
 
 
-def test_export_writes_only_counts_definitions_and_provenance(tmp_path, precursor_metadata, dataset_definitions):
+@pytest.mark.parametrize("extra_upper_offset", [0.0, 0.5])
+def test_export_keeps_input_bins_and_reports_actual_window_midpoints(
+    tmp_path, precursor_metadata, dataset_definitions, extra_upper_offset
+):
+    precursor_metadata["isolation_window_upper_offset"] += extra_upper_offset
     offsets, datasets = tmp_path / "precursors.csv", tmp_path / "datasets.csv"
     precursor_metadata.to_csv(offsets, index=False)
     dataset_definitions.to_csv(datasets, index=False)
@@ -129,8 +132,13 @@ def test_export_writes_only_counts_definitions_and_provenance(tmp_path, precurso
     )
     pd.testing.assert_frame_equal(pd.read_csv(output_root / "reference_histogram_bins.csv"), expected)
     assert json.loads((output_root / "reference_histogram_definitions.json").read_text()) == definitions
+    assert definitions["coordinate"] == "historical model-input m/z"
+    assert definitions["maximum_input_to_window_midpoint_th"] == {
+        "first": extra_upper_offset / 2,
+        "later": extra_upper_offset / 2,
+    }
     source = json.loads((output_root / "source.json").read_text())
-    assert source["sources"]["offsets"]["sha256"] == hashlib.sha256(offsets.read_bytes()).hexdigest()
+    assert source["sources"]["offsets"] == str(offsets.resolve())
     assert {path.suffix for path in output_root.iterdir()} == {".csv", ".json", ".log"}
     with pytest.raises(FileExistsError):
         export_histograms(

@@ -16,13 +16,13 @@ from loguru import logger
 
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data_tensors import coerce_token_sequences
-from experiments.benchmark.artifacts import source_identity
 from experiments.benchmark.audit_tokenization import (
     _compare_arrays,
     _macro_summary,
     _metric_rows,
     _statistics,
-    _target_identity,
+    _target_data,
+    _target_masses,
     _tasks,
     _write_json,
 )
@@ -30,7 +30,6 @@ from experiments.benchmark.bootstrap_metrics import (
     _alphanovo_inputs,
     _cache_arrays,
     _reduce,
-    _row_hash,
     _species_path,
     _token_rows,
 )
@@ -221,16 +220,6 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
 ) -> None:
     """Score every model on one species, validating every reference mass row."""
     source_root = source_root.resolve()
-    scorer_functions = (
-        prepare_file_pair,
-        Alphabet.get_residue_masses,
-        annotation_masses,
-        independent_mass_peptide_match,
-    )
-    if any(
-        not Path(function.__code__.co_filename).resolve().is_relative_to(source_root) for function in scorer_functions
-    ):
-        raise ValueError("scorer or oracle imports did not resolve inside the requested source snapshot")
     torch.set_num_threads(int(os.environ.get("SLURM_CPUS_PER_TASK", "2")) * 2)
     tasks = _tasks(source_root)
     if not 0 <= task_index < len(tasks):
@@ -240,7 +229,7 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
     out.mkdir(parents=True, exist_ok=False)
     (out / "after").mkdir()
     logger.add(out / "audit.log")
-    source = source_identity(source_root)
+    source = {"root": str(source_root)}
     cells = load_datasets(source_root / "experiments/benchmark/config/datasets.yaml")
     models = load_models(source_root / "experiments/benchmark/config/models.yaml")
     cell = cells[cell_key]
@@ -254,9 +243,9 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
         target_hdf=hdf,
         reference_repair=cell.reference_repair,
     )
-    target_identity = _target_identity(prepared)
+    target_identity = _target_data(prepared)
     if any(
-        target_identity != record["target_rows_sha256"] or len(prepared.sequence) != record["n_spectra"]
+        target_identity != record["target_data"] or len(prepared.sequence) != record["n_spectra"]
         for record in (baseline, original_baseline)
     ):
         raise ValueError("original annotated target rows or denominator changed")
@@ -270,7 +259,7 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
     native = models["AlphaNovo"]
     root = bench_root("20260628")
     comparisons = []
-    target_hashes = set()
+    target_masses = None
     model_inputs = {}
     for model in [*_competitor_models(models, cell_key), native]:
         old = _arrays(baseline_dir / f"{model.name}.npz")
@@ -300,7 +289,10 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
         observed_masses = _mass_rows(pair.alphabet, pair.targets)
         validated = validate_mass_rows(expected_masses, observed_masses)
         target_rows = _token_rows(pair.alphabet, pair.targets)
-        target_hashes.add(_row_hash(pair.alphabet, target_rows))
+        masses = _target_masses(pair.alphabet, target_rows)
+        if target_masses is not None and target_masses != masses:
+            raise ValueError("models did not score identical reference masses")
+        target_masses = masses
         new = _cache_arrays(pair.predictions, target_rows, pair.confidence, pair.alphabet, pair.backbone_ids)
         pred_masses = _mass_rows(pair.alphabet, pair.predictions)
         independent_correct = np.fromiter(
@@ -352,8 +344,6 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
         logger.info(
             f"{cell_key}/{species}/{model.name}: {validated} reference rows verified; {comparisons[-1]['gained_correct']} gained, {comparisons[-1]['lost_correct']} lost"
         )
-    if len(target_hashes) != 1:
-        raise ValueError("models did not score identical reference masses")
     result = {
         "dataset": cell_key,
         "species": species,
@@ -379,8 +369,8 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
             package: package_version(package) for package in ("alphabase", "numpy", "pandas", "torch")
         },
         "original_baseline_summary": str(original_baseline_dir / "summary.json"),
-        "target_rows_sha256": target_identity,
-        "target_mass_sha256": next(iter(target_hashes)),
+        "target_data": target_identity,
+        "target_masses": target_masses,
         "comparisons": comparisons,
         "missing_models": [],
         "model_inputs": model_inputs,

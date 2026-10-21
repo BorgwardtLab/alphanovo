@@ -8,17 +8,16 @@ and construction-time holdout.
 | Module | Role |
 |---|---|
 | `PXD006939/build_gt.py` | Read complete/heldout reproduction HDFs, preserve `sequence`, `mods`, `mod_sites`, and map `scan = spec_idx + 1`. |
-| `deleak.py` | PXD006939 registry, explicit campaign overrides, full/heldout variants and frozen run declarations. `materialize` validates existing holdout parquets without rewriting them. |
-| `campaign.py`, `input_evidence.py` | Freeze cohorts, inventory supplied spectra, and require inputs for every labelled spectrum and a saved native alphabet. |
+| `deleak.py` | PXD006939 registry, explicit campaign overrides, full/heldout variants and configured run declarations. `materialize` validates existing holdout parquets without rewriting them. |
+| `campaign.py`, `input_evidence.py` | Configure cohorts, read selected input spectra, and require inputs for every labelled spectrum and a saved native alphabet. |
 | `hdf_to_mgf.py`, `convert_slice.py` | Export selected observed spectra without peptide labels; reject missing requested spectra and stale input selections. |
 | `external_to_predictions.py`, `hla_baselines.py` | Model-native adapters that preserve spectrum identity and emission/validity status. |
 | `novor.py`, `eval_model.py` | PTM-aware same-spectrum peptide and micro-amino-acid precision/recall, tied-score curves and denominator accounting. |
-| `audit_denominators.py` | Check the declared cohort, actual supplied spectra, reference chemistry and evaluation tables before publication. |
 | `search_recovery.py` | Reference-backbone recall: a unique backbone is recovered through a matching PSM on its own labelled spectrum. |
 | `denovo_spectra.py` | Native prediction loading, saved alphabet interpretation and explicit cache rebuilding. |
 | `binder_by_allele.py`, `nmii.py`, `predictor_envs.py` | Separately installed NetMHCpan/NetMHCIIpan support for reference binder membership and motif cores. |
 | `motifs.py`, `logo.py`, `panel_style.py` | Paired motif populations, logos, model styling and publication-sized panels. |
-| `atomic_io.py` | Atomic table and metadata publication. |
+| `atomic_io.py` | Atomic table and configuration writes. |
 
 ## Native formats and scoring
 
@@ -75,18 +74,20 @@ uv run --no-sync python -m experiments.immunopeptidomics.shared.convert_slice \
 ```
 
 The final index/count select an array slice. Conversion fails if a requested labelled spectrum is
-missing from the HDF. Conversion metadata records declared inputs and selected IDs. It lacks content
-checksums, so refresh caches after replacing inputs or changing scoring semantics.
+missing from the HDF. Reused conversions must contain the requested spectrum IDs. Refresh
+conversions and caches explicitly after replacing inputs or changing scoring semantics.
 
 `HLA_CAMPAIGN_CONFIG` maps `hla1_pxd6939` and/or `hla2_pxd6939` to explicit `gt`, `eval_dir`,
-`cohort_path` and `pred_dirs` entries for every registered model. Native staging also needs `mgf_dir`
-and `native_dirs`. AlphaNovo requires `alphabet_contracts.alphanovo` pointing to its saved alphabet.
+`cohort_path`, `pred_dirs`, and `inference_inputs` entries. `inference_inputs` maps each model to
+an explicit list of MGF or HDF files; plotting reads only those paths. The cohort configuration
+contains `reference.path` and the selected `runs`. AlphaNovo requires
+`alphabet_contracts.alphanovo` pointing to its saved alphabet.
 Only configured classes participate; missing required entries raise errors.
 
-Run inference and adaptation through `campaign run` so the prediction directory records its supplied
-input inventory. The native command must consume `{input_dir}` or `{input_manifest}` and write
-`{pred_dir}`. The main benchmark repair coordinators provide the multi-model staging, native selection,
-evaluation, binding/core materialization and publication chain.
+Run inference and adaptation through `campaign run`. The native command consumes `{input_dir}`
+and writes `{pred_dir}`. The benchmark rebuild configuration lists the commands and paths for
+scoring, binding/core preparation, and figures. Configured paths are trusted; evaluation does not
+require input receipts or generated authenticity markers.
 
 ```bash
 uv run --no-sync python -m experiments.immunopeptidomics.shared.eval_model \
@@ -94,5 +95,5 @@ uv run --no-sync python -m experiments.immunopeptidomics.shared.eval_model \
 ```
 
 For AlphaNovo, also supply `--alphabet-contract "$ALPHABET"`. Every declared run needs a schema-valid
-prediction file even when all predictions abstain. Before using scoring outputs, check spectrum and
-cohort alignment, complete denominators, reference chemistry and saved alphabets.
+prediction file even when all predictions abstain. Scoring checks spectrum and cohort alignment,
+complete run coverage, reference chemistry, and saved alphabets directly.

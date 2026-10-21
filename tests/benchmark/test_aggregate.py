@@ -18,12 +18,7 @@ from experiments.benchmark.aggregate_suite import (
     write_coverage,
 )
 from experiments.benchmark.registry import DatasetCell, ModelSpec, load_models
-from experiments.benchmark.score import (
-    HEADLINE_METRICS,
-    metrics_artifact_status,
-    metrics_inputs,
-    write_metrics_artifact,
-)
+from experiments.benchmark.score import HEADLINE_METRICS, write_metrics_artifact
 from experiments.benchmark.staging import prediction_dir
 
 
@@ -130,45 +125,6 @@ def _write_alphabet_contract(path: Path) -> Path:
 
 def _cell(key: str, mgf_dir: Path) -> DatasetCell:
     return DatasetCell(key=key, species_set="five", hdf_dir=None, mgf_dir=mgf_dir)
-
-
-def test_metrics_provenance_uses_cell_checkpoint_without_serializing_overrides(tmp_path):
-    mgf_dir = tmp_path / "mgf"
-    mgf_dir.mkdir()
-    pred_dir = tmp_path / "predictions"
-    pred_dir.mkdir()
-    contract = tmp_path / "alphabet.json"
-    contract.write_text("{}")
-    model = ModelSpec(
-        name="AlphaNovo",
-        kind="alphanovo",
-        tier=1,
-        output_format="alphanovo",
-        score_sub=None,
-        env=None,
-        checkpoint="/legacy.ckpt",
-        checkpoint_overrides=(("five_deleaked", "/selected.ckpt"),),
-        source_root_overrides=(("five_deleaked", "/source"),),
-        source_revision_overrides=(("five_deleaked", "a" * 40),),
-        alphabet_contract_overrides=(("five_deleaked", str(contract)),),
-        multi_objective_cells=("five_deleaked",),
-    )
-    cell = _cell("five_deleaked", mgf_dir)
-
-    payload = metrics_inputs(model, cell, pred_dir)
-
-    assert model.checkpoint_for("five_deleaked") == "/selected.ckpt"
-    assert model.checkpoint_for("nine_species") == "/legacy.ckpt"
-    assert payload["model"]["checkpoint"] == "/selected.ckpt"
-    assert "checkpoint_overrides" not in payload["model"]
-    assert payload["model"]["source_root"] == "/source"
-    assert payload["model"]["source_revision"] == "a" * 40
-    assert payload["model"]["alphabet_contract"] == str(contract)
-    assert payload["model"]["multi_objective"] is True
-    assert "source_root_overrides" not in payload["model"]
-    assert "source_revision_overrides" not in payload["model"]
-    assert "alphabet_contract_overrides" not in payload["model"]
-    assert "multi_objective_cells" not in payload["model"]
 
 
 def _write_alphanovo_source(hdf_dir: Path, species: str, n_spectra: int = 1) -> None:
@@ -535,32 +491,20 @@ def test_strict_aggregation_rejects_torn_alphanovo_species(tmp_path, monkeypatch
         aggregate_suite.main("test", aggregate_only=True, require_complete=True)
 
 
-def test_alphanovo_cell_csv_rejects_unattested_species_metrics(tmp_path):
+def test_alphanovo_cell_csv_reads_complete_species_without_sidecars(tmp_path):
     mgf_dir = tmp_path / "mgf"
     mgf_dir.mkdir()
     (mgf_dir / "Homo.mgf").touch()
     hdf_dir = tmp_path / "hdf"
     cell = DatasetCell("cell", "five", hdf_dir, mgf_dir)
-    contract = _write_alphabet_contract(tmp_path / "alphabet.json")
-    model = replace(_alphanovo_model(), alphabet_contract_overrides=(("cell", str(contract)),))
+    model = _alphanovo_model()
     pred_dir = prediction_dir(tmp_path, model.name, cell.key)
     _write_alphanovo_source(hdf_dir, "Homo")
     _write_complete_alphanovo_result(pred_dir, "Homo")
-
-    assert aggregate_suite._alphanovo_cell_csv(pred_dir, cell, model) is None
-
-
-def test_alphanovo_cell_csv_requires_saved_alphabet_contract(tmp_path):
-    mgf_dir = tmp_path / "mgf"
-    mgf_dir.mkdir()
-    hdf_dir = tmp_path / "hdf"
-    cell = DatasetCell("cell", "five", hdf_dir, mgf_dir)
-    model = _alphanovo_model()
-    pred_dir = prediction_dir(tmp_path, model.name, cell.key)
-    pred_dir.mkdir(parents=True)
-
-    with pytest.raises(ValueError, match="saved alphabet contract"):
-        aggregate_suite._alphanovo_cell_csv(pred_dir, cell, model)
+    result = aggregate_suite._alphanovo_cell_csv(pred_dir, cell, model)
+    assert result is not None
+    assert pd.read_csv(result)["name"].tolist() == ["Homo"]
+    assert not list(pred_dir.rglob("*.provenance.json"))
 
 
 def _strict_aggregation_case(tmp_path: Path) -> tuple[ModelSpec, DatasetCell]:
@@ -591,26 +535,12 @@ def _patch_strict_aggregation_inputs(monkeypatch, tmp_path: Path, model: ModelSp
     monkeypatch.setattr(aggregate_suite, "bench_root", lambda _runtag: tmp_path)
 
 
-def _write_attested_metrics(
-    tmp_path: Path,
-    model: ModelSpec,
-    cell: DatasetCell,
-    rows: list[dict[str, object]],
-) -> Path:
+def _write_metrics(tmp_path: Path, model: ModelSpec, cell: DatasetCell, rows: list[dict[str, object]]) -> Path:
     metric_csv = aggregate_suite.metrics_path(tmp_path, f"{model.name}_{cell.key}")
     metric_csv.parent.mkdir(exist_ok=True)
     temporary_csv = metric_csv.with_name(f".{metric_csv.name}.test.tmp")
     pd.DataFrame(rows).to_csv(temporary_csv, index=False)
-    pred_dir = prediction_dir(tmp_path, model.name, cell.key)
-    write_metrics_artifact(
-        temporary_csv,
-        metric_csv,
-        metrics_inputs(
-            model,
-            cell,
-            pred_dir,
-        ),
-    )
+    write_metrics_artifact(temporary_csv, metric_csv)
     return metric_csv
 
 
@@ -620,10 +550,9 @@ def test_metrics_staging_rejects_destination_alias_without_touching_existing_art
     metrics_csv.write_bytes(original)
 
     with pytest.raises(AssertionError, match="staging must not alias"):
-        write_metrics_artifact(metrics_csv, metrics_csv, {})
+        write_metrics_artifact(metrics_csv, metrics_csv)
 
     assert metrics_csv.read_bytes() == original
-    assert not score.metrics_provenance_path(metrics_csv).exists()
 
 
 def test_strict_aggregation_rejects_missing_metric_artifact(tmp_path, monkeypatch):
@@ -637,7 +566,7 @@ def test_strict_aggregation_rejects_missing_metric_artifact(tmp_path, monkeypatc
 def test_strict_aggregation_rejects_incomplete_metric_species(tmp_path, monkeypatch):
     model, cell = _strict_aggregation_case(tmp_path)
     _patch_strict_aggregation_inputs(monkeypatch, tmp_path, model, cell)
-    _write_attested_metrics(tmp_path, model, cell, [{"name": "Homo", "precision": 0.5}])
+    _write_metrics(tmp_path, model, cell, [{"name": "Homo", "precision": 0.5}])
 
     with pytest.raises(ValueError, match="Casanovo/five_leaked.*missing species.*mus"):
         aggregate_suite.main("test", aggregate_only=True, require_complete=True)
@@ -652,7 +581,7 @@ def test_strict_aggregation_rejects_nonfinite_headline_metric(tmp_path, monkeypa
     _patch_strict_aggregation_inputs(monkeypatch, tmp_path, model, cell)
     rows = _complete_metric_rows()
     rows[1][HEADLINE_METRICS["pep_recall"]] = float("nan")
-    _write_attested_metrics(tmp_path, model, cell, rows)
+    _write_metrics(tmp_path, model, cell, rows)
 
     with pytest.raises(ValueError, match=r"Casanovo/five_leaked.*missing finite metrics: mus/pep_recall"):
         aggregate_suite.main("test", aggregate_only=True, require_complete=True)
@@ -663,35 +592,35 @@ def test_strict_aggregation_rejects_duplicate_normalized_metric_keys(tmp_path, m
     _patch_strict_aggregation_inputs(monkeypatch, tmp_path, model, cell)
     rows = _complete_metric_rows()
     rows.append({"name": "homo", **dict.fromkeys(HEADLINE_METRICS.values(), 0.9)})
-    _write_attested_metrics(tmp_path, model, cell, rows)
+    _write_metrics(tmp_path, model, cell, rows)
 
     with pytest.raises(ValueError, match=r"Casanovo/five_leaked.*duplicate metrics: homo/"):
         aggregate_suite.main("test", aggregate_only=True, require_complete=True)
 
 
-def test_aggregate_only_rejects_filename_only_metrics_without_scoring(tmp_path, monkeypatch):
+def test_aggregate_only_reads_configured_metrics_without_sidecars_or_scoring(tmp_path, monkeypatch):
     model, cell = _strict_aggregation_case(tmp_path)
     _patch_strict_aggregation_inputs(monkeypatch, tmp_path, model, cell)
-    metric_csv = aggregate_suite.metrics_path(tmp_path, f"{model.name}_{cell.key}")
-    metric_csv.parent.mkdir()
-    pd.DataFrame(_complete_metric_rows()).to_csv(metric_csv, index=False)
+    path = _write_metrics(tmp_path, model, cell, _complete_metric_rows())
     monkeypatch.setattr(
-        aggregate_suite,
-        "score_competitor",
-        lambda *_args, **_kwargs: pytest.fail("aggregate-only invoked heavy scoring"),
+        aggregate_suite, "score_competitor", lambda *_args, **_kwargs: pytest.fail("aggregation invoked scoring")
     )
+    metrics, issues = aggregate_suite._load_metric_artifact(
+        model, cell, tmp_path, aggregate_only=True, require_complete=True
+    )
+    assert metrics is not None
+    assert not issues
+    assert set(metrics["species"]) == {"Homo", "Mus"}
+    assert not Path(f"{path}.provenance.json").exists()
 
-    with pytest.raises(ValueError, match="unusable metrics provenance.*missing provenance sidecar"):
-        aggregate_suite.main("test", aggregate_only=True)
 
-
-def test_normal_aggregation_refreshes_stale_metrics_and_reuses_attested_metrics(tmp_path, monkeypatch):
+def test_normal_aggregation_builds_missing_metrics_and_reuses_selected_metrics(tmp_path, monkeypatch):
     model, cell = _strict_aggregation_case(tmp_path)
     calls = []
 
     def fake_score(_model, _cell, _pred_dir, _out_csv, *, force=False):
         calls.append(force)
-        _write_attested_metrics(tmp_path, model, cell, _complete_metric_rows())
+        _write_metrics(tmp_path, model, cell, _complete_metric_rows())
 
     monkeypatch.setattr(aggregate_suite, "score_competitor", fake_score)
     metrics, issues = aggregate_suite._load_metric_artifact(
@@ -722,75 +651,17 @@ def test_normal_aggregation_refreshes_stale_metrics_and_reuses_attested_metrics(
     pd.testing.assert_frame_equal(reused, metrics)
 
 
-def test_aggregate_only_rejects_changed_prediction_interpretation(tmp_path):
+def test_score_competitor_preserves_existing_metrics_when_child_fails(tmp_path, monkeypatch):
     model, cell = _strict_aggregation_case(tmp_path)
-    model = replace(model, score_sub="instanovo", prediction_column="prediction")
-    _write_attested_metrics(tmp_path, model, cell, _complete_metric_rows())
-
-    for changed in (
-        replace(model, score_sub="rnova"),
-        replace(model, prediction_column="diffusion_prediction"),
-    ):
-        metrics, issues = aggregate_suite._load_metric_artifact(
-            changed, cell, tmp_path, aggregate_only=True, require_complete=False
-        )
-        assert metrics is None
-        assert any("scoring configuration mismatch" in issue for issue in issues)
-
-
-@pytest.mark.parametrize("metric_names", [None, ["removed_metric"]])
-def test_aggregate_only_rejects_outdated_metric_selection(tmp_path, metric_names):
-    model, cell = _strict_aggregation_case(tmp_path)
-    metrics_csv = _write_attested_metrics(tmp_path, model, cell, _complete_metric_rows())
-    sidecar = score.metrics_provenance_path(metrics_csv)
-    recorded = json.loads(sidecar.read_text())
-    recorded["scoring_metric_names"] = metric_names
-    sidecar.write_text(json.dumps(recorded))
-
-    metrics, issues = aggregate_suite._load_metric_artifact(
-        model, cell, tmp_path, aggregate_only=True, require_complete=False
-    )
-
-    assert metrics is None
-    assert any("scoring configuration mismatch" in issue for issue in issues)
-
-
-def test_score_competitor_keeps_existing_pair_when_child_fails(tmp_path, monkeypatch):
-    model, cell = _strict_aggregation_case(tmp_path)
-    hdf_dir = tmp_path / "hdf"
-    hdf_dir.mkdir()
-    (hdf_dir / "Homo.hdf").write_bytes(b"homo")
-    (hdf_dir / "Mus.hdf").write_bytes(b"mus")
-    cell = replace(cell, hdf_dir=hdf_dir)
     pred_dir = prediction_dir(tmp_path, model.name, cell.key)
-    out_csv = aggregate_suite.metrics_path(tmp_path, f"{model.name}_{cell.key}")
+    output = _write_metrics(tmp_path, model, cell, _complete_metric_rows())
+    original = output.read_bytes()
 
-    def write_scored_csv(command, check):
-        assert check
-        assert command[command.index("--hdf-dir") + 1] == str(hdf_dir)
-        output = Path(command[command.index("--output") + 1])
-        pd.DataFrame(_complete_metric_rows()).to_csv(output, index=False)
-
-    monkeypatch.setattr(score.subprocess, "run", write_scored_csv)
-    score.score_competitor(model, cell, pred_dir, out_csv)
-    assert metrics_artifact_status(out_csv, model, cell, pred_dir)[0]
-    provenance = json.loads(score.metrics_provenance_path(out_csv).read_text())
-    assert provenance["schema_version"] == score.METRICS_PROVENANCE_SCHEMA_VERSION
-    assert provenance["scoring_schema_version"]
-    assert provenance["model"]["checkpoint"] == model.checkpoint
-    assert provenance["cell"]["key"] == cell.key
-    assert {entry["path"] for entry in provenance["prediction_files"]} == {"Homo.csv", "Mus.csv"}
-    assert {entry["path"] for entry in provenance["target_mgfs"]} == {"Homo.mgf", "Mus.mgf"}
-    assert {entry["path"] for entry in provenance["target_hdfs"]} == {"Homo.hdf", "Mus.hdf"}
-    old_csv = out_csv.read_bytes()
-    old_sidecar = score.metrics_provenance_path(out_csv).read_bytes()
-
-    def fail_after_partial_output(command, check):
-        write_scored_csv(command, check)
+    def fail(command, check):
+        Path(command[command.index("--output") + 1]).write_text("partial")
         raise RuntimeError("native scorer failed")
 
-    monkeypatch.setattr(score.subprocess, "run", fail_after_partial_output)
+    monkeypatch.setattr(score.subprocess, "run", fail)
     with pytest.raises(RuntimeError, match="native scorer failed"):
-        score.score_competitor(model, cell, pred_dir, out_csv, force=True)
-    assert out_csv.read_bytes() == old_csv
-    assert score.metrics_provenance_path(out_csv).read_bytes() == old_sidecar
+        score.score_competitor(model, cell, pred_dir, output, force=True)
+    assert output.read_bytes() == original

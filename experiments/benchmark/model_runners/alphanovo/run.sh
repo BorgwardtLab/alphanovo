@@ -2,8 +2,8 @@
 set -euo pipefail
 export UV_NO_SYNC=1
 
-if [[ $# -ne 12 ]]; then
-  echo "usage: $0 <input-hdf-dir> <output-dir> <cell> <checkpoint> <n-beams> <n-return> <method> <batch-size> <multi-objective> <source-root|-> <source-revision|-> <precursor-match-mode>" >&2
+if [[ $# -ne 11 ]]; then
+  echo "usage: $0 <input-hdf-dir> <output-dir> <cell> <checkpoint> <n-beams> <n-return> <method> <batch-size> <multi-objective> <source-root|-> <precursor-match-mode>" >&2
   exit 64
 fi
 
@@ -17,11 +17,10 @@ prediction_method=$7
 batch_size=$8
 multi_objective=$9
 source_root=${10}
-source_revision=${11}
 # How the precursor is bounded during constrained decoding. window reads the per-spectrum isolation
 # window, so it only works on a cell whose HDF carries the isolation-window columns; the cell
 # declares which it supports, because only the cell knows.
-precursor_match_mode=${12}
+precursor_match_mode=${11}
 if [[ "$precursor_match_mode" != "ppm" && "$precursor_match_mode" != "window" ]]; then
   echo "precursor match mode must be ppm or window, got: $precursor_match_mode" >&2
   exit 64
@@ -60,12 +59,8 @@ stage_inputs() {
 }
 
 if [[ "$source_root" == "-" ]]; then
-  if [[ "$source_revision" != "-" ]]; then
-    echo "source revision requires a source root" >&2
-    exit 64
-  fi
   if [[ "$multi_objective" == "true" ]]; then
-    echo "multi-objective checkpoints require their tracked source root" >&2
+    echo "multi-objective checkpoints require their configured source root" >&2
     exit 64
   fi
   stage_inputs
@@ -91,28 +86,10 @@ if [[ "$source_root" == "-" ]]; then
     "loaders.val_batch_size=$batch_size"
   exit
 fi
-if [[ "$source_revision" == "-" ]]; then
-  echo "source root requires an exact source revision" >&2
-  exit 64
-fi
-
-
 inference_script="$source_root/scripts/inference.py"
 if [[ ! -f "$inference_script" ]]; then
   echo "AlphaNovo inference script does not exist: $inference_script" >&2
   exit 66
-fi
-if ! actual_revision=$(git -C "$source_root" rev-parse HEAD); then
-  echo "cannot resolve AlphaNovo source revision under: $source_root" >&2
-  exit 66
-fi
-if [[ "$actual_revision" != "$source_revision" ]]; then
-  echo "AlphaNovo source revision mismatch: expected $source_revision, got $actual_revision" >&2
-  exit 65
-fi
-if ! git -C "$source_root" diff --quiet || ! git -C "$source_root" diff --cached --quiet; then
-  echo "AlphaNovo source contains tracked modifications: $source_root" >&2
-  exit 65
 fi
 
 stage_inputs

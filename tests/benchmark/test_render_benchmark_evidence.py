@@ -74,15 +74,6 @@ def test_figure_applicability_filter_preserves_unavailable_model_failure(benchma
         render_benchmark._validate_bootstrap_coverage(direct, pooled, table, [("Pooled", ["species_a"], False)])
 
 
-def test_figure_rejects_failed_scientific_hla_audit(monkeypatch):
-    monkeypatch.setattr(render_benchmark, "load_datasets", lambda _path: {})
-    monkeypatch.setattr(render_benchmark, "load_models", lambda _path: {})
-    monkeypatch.setattr(render_benchmark, "audit_variant", lambda _key, deleaked: {"ok": False})
-
-    with pytest.raises(ValueError, match="unverified HLA evidence"):
-        render_benchmark._validate_figure_evidence()
-
-
 def test_figure_motifs_move_population_counts_out_of_logo_axes():
     fig, ax = plt.subplots()
     try:

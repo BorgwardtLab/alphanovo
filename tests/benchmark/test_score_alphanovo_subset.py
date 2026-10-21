@@ -97,22 +97,8 @@ def test_score_prediction_species_scores_only_requested_directory(tmp_path):
     metrics = pd.read_csv(species_dir / "species_metrics.csv", index_col=0)["value"]
     assert metrics["test/mass_precision_recall_batched_pep_recall"] == pytest.approx(1.0)
     assert prediction_path.stat().st_ino == prediction_inode
-    provenance_path = species_dir / "species_metrics.csv.provenance.json"
-    assert score_alphanovo_subset.species_metrics_artifact_status(species_dir, target_hdf, alphabet)[0]
-    recorded = json.loads(provenance_path.read_text())
-    assert "schema_version" not in recorded
-    metric_names = recorded["scoring_metric_names"]
-    del recorded["scoring_metric_names"]
-    provenance_path.write_text(json.dumps(recorded))
-    reusable, reason = score_alphanovo_subset.species_metrics_artifact_status(species_dir, target_hdf, alphabet)
-    assert not reusable
-    assert "metric selection" in reason
-    recorded["scoring_metric_names"] = metric_names
-    recorded["prediction_alphabet"] = {}
-    provenance_path.write_text(json.dumps(recorded))
-    reusable, reason = score_alphanovo_subset.species_metrics_artifact_status(species_dir, target_hdf, alphabet)
-    assert not reusable
-    assert "alphabet mismatch" in reason
+    assert score_alphanovo_subset.species_metrics_artifact_status(species_dir)[0]
+    assert not list(species_dir.glob("*.provenance.json"))
 
 
 def test_score_prediction_species_uses_persisted_alphabet_contract(tmp_path):
@@ -621,23 +607,13 @@ def test_actual_terminal_annotation_remains_terminal_when_remapping():
     )
 
 
-def test_old_alphanovo_species_metrics_require_rescoring(tmp_path):
-    alphabet = Alphabet()
-    species_dir = tmp_path / "species"
-    species_dir.mkdir()
-    target_hdf = tmp_path / "species.hdf"
-    _write_hdf(target_hdf, ["A"])
-    pd.DataFrame(
-        {"peptide_prediction": [alphabet.encode("A", "", "")], "score": [0.9], "spec_idx": [0], "beam_rank": [0]}
-    ).to_csv(species_dir / "species_predictions.csv", index=False)
-    score_prediction_species(species_dir, target_hdf, alphabet)
-    provenance = species_dir / "species_metrics.csv.provenance.json"
-    payload = json.loads(provenance.read_text())
-    payload.pop("scoring_schema_version")
-    provenance.write_text(json.dumps(payload))
-    valid, reason = score_alphanovo_subset.species_metrics_artifact_status(species_dir, target_hdf, alphabet)
-    assert not valid
-    assert "scoring schema" in reason
+def test_species_metrics_are_read_without_a_source_sidecar(tmp_path):
+    directory = tmp_path / "species"
+    directory.mkdir()
+    pd.DataFrame({"value": [0.5]}, index=["test/mass_precision_recall_batched_pep_recall"]).to_csv(
+        directory / "species_metrics.csv"
+    )
+    assert score_alphanovo_subset.species_metrics_artifact_status(directory)[0]
 
 
 @pytest.mark.parametrize("trailing_tokens", [[], ["Y", "<unk>", "<mask>"]])

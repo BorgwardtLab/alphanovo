@@ -46,7 +46,7 @@ from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure, stylize
 from experiments.immunopeptidomics.shared import denovo_spectra as ds
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS, variant
-from experiments.immunopeptidomics.shared.input_evidence import cohort_labels, load_input_spectra
+from experiments.immunopeptidomics.shared.input_evidence import cohort_labels
 from experiments.immunopeptidomics.shared.logo import (
     draw_mirror_logo,
     set_mirror_population_title,
@@ -498,11 +498,7 @@ def main(  # noqa: PLR0913 - explicit CLI and one paired-population rendering pi
     inputs = (
         pd.read_parquet(input_spectra)
         if input_spectra is not None
-        else load_input_spectra(
-            PRED_DIR,
-            gt_parquet,
-            cohort,
-        )
+        else BENCHMARKS["hla2_pxd6939"].input_spectra(DENOVO, gt_parquet, cohort)
     )
     populations = {a: mirror_population(gt, preds, core_lookups, a, input_spectra=inputs) for a in facets}
     fig_w = width_in or plot_settings.preset_sizes[width_preset] / 25.4
