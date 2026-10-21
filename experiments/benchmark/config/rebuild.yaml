@@ -10,6 +10,8 @@ environment:
   BENCHMARK_SUITE_ROOT: ${paths.benchmark}
   HLA_CAMPAIGN_CONFIG: ${paths.hla_config}
   ALPHANOVO_BENCHMARK_OUTPUT_DIR: ${paths.output}
+  BENCHMARK_PR_BAND_CACHE: ${paths.output}/cache/pr_bands
+  DENOVO_SPECTRA_CACHE: ${paths.output}/cache/top_beam
   MPLBACKEND: Agg
   OMP_NUM_THREADS: '1'
   MKL_NUM_THREADS: '1'
