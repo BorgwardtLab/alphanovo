@@ -1,8 +1,8 @@
 """Evaluate a checkpoint on every speclib in a directory, one file at a time.
 
-``scripts/inference.py`` pools a whole directory into one evaluation, and the predictions frame
-carries only ``spec_idx`` — a per-run scan number — so results from pooled runs cannot be split
-back apart by source file. Per-file numbers therefore require per-file evaluation.
+``scripts/inference.py`` pools a whole directory into one evaluation and reports one metrics
+row for the pool. This script evaluates each file separately so that every input gets its own
+metrics row.
 
 The model is loaded once and reused across files; only the data module is rebuilt per file. Metrics
 come from ``_compute_dataset_metrics``, i.e. exactly the ``alphanovo.utils.metrics`` set that

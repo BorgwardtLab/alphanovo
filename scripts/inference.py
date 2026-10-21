@@ -18,8 +18,8 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
 )
 from alphanovo.utils.prediction_speclib_writer import (
-    _attach_sequence_with_bags,
-    compute_sequence_with_bags,
+    annotate_predictions,
+    attach_annotations,
     export_predictions_as_speclib,
 )
 
@@ -91,10 +91,8 @@ def main(config: DictConfig) -> None:
     test_dataset = model_controller.datamodule.test_dataset
 
     if isinstance(test_dataset, InMemoryDataset):
-        sequence_with_bags = compute_sequence_with_bags(
-            results=results, alphabet=alphabet, speclib_flat=test_dataset.speclib_flat
-        )
-        results.predictions = _attach_sequence_with_bags(results.predictions, sequence_with_bags)
+        annotations = annotate_predictions(results=results, alphabet=alphabet, speclib_flat=test_dataset.speclib_flat)
+        results.predictions = attach_annotations(results.predictions, annotations)
         if config.inference.save_speclib:
             export_predictions_as_speclib(
                 results=results,
@@ -108,8 +106,8 @@ def main(config: DictConfig) -> None:
         )
     else:
         logger.warning(
-            f"{type(test_dataset).__name__} keeps no spectrum table, so {PREDICTION_COLUMN_BAGS} is not computed; "
-            "extend_fasta --require-full-coverage cannot use this output."
+            f"{type(test_dataset).__name__} keeps no spectrum table, so {PREDICTION_COLUMN_BAGS} and the precursor "
+            "metrics are not computed; extend_fasta --require-full-coverage cannot use this output."
         )
 
     results.save(Path(config.inference.output_path))

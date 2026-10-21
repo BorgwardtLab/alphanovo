@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 import torch
@@ -9,10 +10,14 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, Results
 from alphanovo.utils.prediction_speclib_writer import (
-    _attach_sequence_with_bags,
-    compute_sequence_with_bags,
+    CHARGED_FRAG_TYPES,
+    PRECURSOR_METRICS,
+    annotate_predictions,
+    attach_annotations,
     export_predictions_as_speclib,
 )
+
+TEST_DATA = Path(__file__).resolve().parent / "test_data"
 
 
 @pytest.fixture
@@ -142,12 +147,11 @@ def test_tokens_to_mod_annotations_three_internal_mods(alphabet, encode_tokens):
 
 
 def test_export_predictions_as_speclib_preserves_beam_identity(tmp_path, alphabet, encode_tokens):
-    data_dir = Path(__file__).resolve().parent / "test_data"
-    dataset_path = data_dir / "Apis_mellifera.hdf"
-    dataset = InMemoryDataset(str(dataset_path))
+    dataset = InMemoryDataset(str(TEST_DATA / "Apis_mellifera.hdf"))
 
     precursor = dataset.speclib_flat.precursor_df.iloc[0]
     spec_idx = int(precursor["spec_idx"])
+    source_file = precursor["source_file"]
     base_sequence = precursor["sequence"]
     mods = precursor.get("mods", "")
     mod_sites = precursor.get("mod_sites", "")
@@ -160,6 +164,7 @@ def test_export_predictions_as_speclib_preserves_beam_identity(tmp_path, alphabe
 
     predictions_df = pd.DataFrame(
         {
+            "source_file": [source_file, source_file],
             "spec_idx": [spec_idx, spec_idx],
             "beam_rank": [0, 1],
             "peptide_prediction": [token_sequence, alternate_tokens],
@@ -171,10 +176,8 @@ def test_export_predictions_as_speclib_preserves_beam_identity(tmp_path, alphabe
         }
     )
     results = Results(metrics=None, predictions=predictions_df, name="test_export")
-    sequence_with_bags = compute_sequence_with_bags(
-        results=results, alphabet=alphabet, speclib_flat=dataset.speclib_flat
-    )
-    results.predictions = _attach_sequence_with_bags(results.predictions, sequence_with_bags)
+    annotations = annotate_predictions(results=results, alphabet=alphabet, speclib_flat=dataset.speclib_flat)
+    results.predictions = attach_annotations(results.predictions, annotations)
 
     output_path = tmp_path / "test_export.hdf"
     export_predictions_as_speclib(
@@ -200,39 +203,83 @@ def test_export_predictions_as_speclib_preserves_beam_identity(tmp_path, alphabe
     assert by_beam.loc[1, "sequence"] == alternate_sequence
     assert by_beam.loc[1, "mods"] == ""
     assert by_beam.loc[1, "mod_sites"] == ""
-    assert prec_df["source_spec_idx"].eq(spec_idx).all()
+    assert prec_df["source_file"].eq(source_file).all()
+    assert "source_spec_idx" not in prec_df.columns
     assert prec_df["score"].notna().all()
-    assert by_beam["sequence_with_bags"].to_dict() == (
-        results.predictions.set_index("beam_rank")[PREDICTION_COLUMN_BAGS].to_dict()
-    )
-    assert "sequence_coverage" in prec_df.columns
-    assert "sequence_gini" in prec_df.columns
+    expected = results.predictions.set_index("beam_rank")
+    assert by_beam[PREDICTION_COLUMN_BAGS].to_dict() == expected[PREDICTION_COLUMN_BAGS].to_dict()
+    for metric in PRECURSOR_METRICS:
+        assert by_beam[metric].to_dict() == pytest.approx(expected[metric].to_dict())
     assert exported.fragment_df.shape[0] > 0
     assert output_path.exists()
 
 
-def test_attach_sequence_with_bags_distinguishes_beams_for_same_spectrum():
+def test_attach_annotations_distinguishes_beams_for_same_spectrum():
     predictions = pd.DataFrame(
         {
+            "source_file": ["run.hdf", "run.hdf"],
             "spec_idx": [30771, 30771],
             "beam_rank": [0, 3],
             "peptide_prediction_detokenized_unmodified": ["AAAAPLPGP", "AAAAAPPVP"],
         }
     )
-    enriched = pd.DataFrame(
+    annotations = pd.DataFrame(
         {
+            "source_file": ["run.hdf", "run.hdf"],
             "spec_idx": [30771, 30771],
             "beam_rank": [3, 0],
             "sequence_with_bags": ["[AA]AAA[PPV]P", "[AAA]A[GLPPP]"],
         }
     )
 
-    attached = _attach_sequence_with_bags(predictions, enriched)
+    attached = attach_annotations(predictions, annotations)
 
     assert attached["sequence_with_bags"].tolist() == [
         "[AAA]A[GLPPP]",
         "[AA]AAA[PPV]P",
     ]
+
+
+def _top_candidate(dataset: InMemoryDataset, source_file: str, spec_idx: int, tokens: list[int]) -> dict:
+    precursor = dataset.speclib_flat.precursor_df
+    row = precursor[(precursor["source_file"] == source_file) & (precursor["spec_idx"] == spec_idx)].iloc[0]
+    return {
+        "source_file": source_file,
+        "spec_idx": spec_idx,
+        "beam_rank": 0,
+        "peptide_prediction": tokens,
+        "score": 0.9,
+        "prec_charge": int(row["charge"]),
+        "prec_mz": float(row["precursor_mz"]),
+    }
+
+
+def test_annotate_predictions_keeps_files_apart_when_spec_idx_repeats(alphabet, encode_tokens):
+    """Two files whose spec_idx both start at 0 are annotated against their own peaks."""
+    pooled = InMemoryDataset([str(TEST_DATA / "Apis_mellifera.hdf"), str(TEST_DATA / "Mus_musculus.hdf")])
+    assert pooled.speclib_flat.precursor_df["spec_idx"].eq(0).sum() == 2
+    tokens = [alphabet.cls_idx, *encode_tokens("PEPTIDEK"), alphabet.eos_idx]
+    candidates = [
+        _top_candidate(pooled, "Apis_mellifera.hdf", 0, tokens),
+        _top_candidate(pooled, "Mus_musculus.hdf", 0, tokens),
+    ]
+
+    together = annotate_predictions(
+        results=Results(metrics=None, predictions=pd.DataFrame(candidates)),
+        alphabet=alphabet,
+        speclib_flat=pooled.speclib_flat,
+    )
+
+    for candidate, name in zip(candidates, ("Apis_mellifera.hdf", "Mus_musculus.hdf"), strict=True):
+        alone = annotate_predictions(
+            results=Results(metrics=None, predictions=pd.DataFrame([candidate])),
+            alphabet=alphabet,
+            speclib_flat=InMemoryDataset(str(TEST_DATA / name)).speclib_flat,
+        )
+        pd.testing.assert_frame_equal(
+            together[together["source_file"] == name].reset_index(drop=True), alone, check_dtype=False
+        )
+    assert together[PREDICTION_COLUMN_BAGS].nunique() == 2
 
 
 @pytest.fixture
@@ -247,9 +294,7 @@ def peptidek_fragment_mz():
     }
 
 
-def test_compute_sequence_with_bags_marks_sites_with_positive_annotated_peaks(
-    alphabet, encode_tokens, peptidek_fragment_mz
-):
+def test_annotate_predictions_marks_sites_with_positive_annotated_peaks(alphabet, encode_tokens, peptidek_fragment_mz):
     # Spectrum 7 holds b1, b2, y2, y1 of PEPTIDEK (sites 0, 1, 5, 6), y3 with zero intensity (site 4 stays
     # unobserved), a zero-intensity repeat of b1 after the positive peak (site 0 stays observed) and one
     # unannotated peak. Spectrum 8 has no peaks.
@@ -266,6 +311,7 @@ def test_compute_sequence_with_bags_marks_sites_with_positive_annotated_peaks(
     speclib = SpecLibFlat()
     speclib._precursor_df = pd.DataFrame(
         {
+            "source_file": ["run.hdf", "run.hdf"],
             "spec_idx": [7, 8],
             "flat_frag_start_idx": [0, len(mz)],
             "flat_frag_stop_idx": [len(mz), len(mz)],
@@ -276,6 +322,7 @@ def test_compute_sequence_with_bags_marks_sites_with_positive_annotated_peaks(
     speclib._fragment_df = pd.DataFrame({"mz": mz, "intensity": intensity})
     predictions = pd.DataFrame(
         {
+            "source_file": ["run.hdf"] * 3,
             "spec_idx": [7, 7, 8],
             "beam_rank": [0, 1, 0],
             "peptide_prediction": [
@@ -290,7 +337,23 @@ def test_compute_sequence_with_bags_marks_sites_with_positive_annotated_peaks(
     )
     results = Results(metrics=None, predictions=predictions, name="bags")
 
-    bags = compute_sequence_with_bags(results=results, alphabet=alphabet, speclib_flat=speclib)
+    annotations = annotate_predictions(results=results, alphabet=alphabet, speclib_flat=speclib)
 
-    assert bags[["spec_idx", "beam_rank"]].to_numpy().tolist() == [[7, 0], [7, 1], [8, 0]]
-    assert bags[PREDICTION_COLUMN_BAGS].tolist() == ["PE[DIPT]EK", "[GGGGGGGG]", "[DEEIKPPT]"]
+    assert annotations[["spec_idx", "beam_rank"]].to_numpy().tolist() == [[7, 0], [7, 1], [8, 0]]
+    assert annotations[PREDICTION_COLUMN_BAGS].tolist() == ["PE[DIPT]EK", "[GGGGGGGG]", "[DEEIKPPT]"]
+    # PEPTIDEK on spectrum 7: 290 of 300 intensity units are annotated, 4 of 7 sites observed, four dense
+    # cells hold intensity (the zero-intensity b1 repeat does not displace the positive peak), the Gini
+    # coefficient of the 7 x n_types cells with values {50, 60, 80, 100} and zeros elsewhere, and exact
+    # m/z matches give zero ppm error. The other candidates annotate nothing.
+    n_cells = 7 * len(CHARGED_FRAG_TYPES)
+    peptidek_gini = 1 - (700 / 290 + 1) / n_cells
+    expected = pd.DataFrame(
+        {
+            "pif": [290 / 300, 0.0, 0.0],
+            "sequence_coverage": [4 / 7, 0.0, 0.0],
+            "sequence_gini": [peptidek_gini, 1.0, 1.0],
+            "normalized_count": [4 / 7, 0.0, 0.0],
+            "mass_accuracy": [0.0, np.inf, np.inf],
+        }
+    )
+    pd.testing.assert_frame_equal(annotations[list(PRECURSOR_METRICS)], expected)
