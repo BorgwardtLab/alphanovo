@@ -115,7 +115,7 @@ def _reference_gap_matches(path: Path, expected: dict[str, str]) -> list[dict]:
         if row["direction"] != "forward":
             continue
         assert row["sequence"] == expected[row["accession"]]
-        for track, source in (("constructs", "engineering construct"), ("bovine_proteome", "bovine proteome")):
+        for track, source in (("constructs", "construct / viral protein"), ("bovine_proteome", "bovine proteome")):
             if not row[track]:
                 continue
             depth, proteins = row[track].split(":", 1)

@@ -50,6 +50,13 @@ bovine/construct evidence. It exports the complete annotated delivery,
 `candidate_shortlist.csv` and `source_matches.csv`; input hashes and coverage
 counts are recorded alongside them. Original evidence tables are read-only.
 
+The construct / viral protein reference covers the complete cell-line collection.
+A matching reference protein does not establish that a construct was introduced
+into the particular stock. Interpret these matches within the cell line that
+supplied the MS evidence. Source flags come from the screened DIA-confirmed novel
+groups and their recorded alternatives; they do not constitute an independent
+source search of every sequence in the experimental assay library.
+
 `--source-matches` is required so the old selected-hit annotation is not silently
 reused. `--source-manifest` defaults to
 `/fs/pool/pool-mann-projects/Lebedev/dark/shared/beam10_window_bags_merged/merged_manifest.json`.
