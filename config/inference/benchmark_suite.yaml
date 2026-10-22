@@ -1,25 +1,9 @@
-# Canonical SLURM defaults for experiments/benchmark/submit.py. Keep the generic
-# submit driver sourced from this block rather than duplicating resource values.
-compute:
-  submitit:
-    array_parallelism: 4
-    cpus_per_task: 10
-    mem_gb: 250
-    timeout_min: 480
-    partition: "p.hpcl91,p.hpcl94g"
-    job_name: "bench_alphanovo"
-    folder: "logs/benchmark/submitit"
-    gres: "gpu:h100:1"
-
-# Overridable by run_alphanovo_cell at submit time; present here so the keys
-# exist in the Hydra struct (struct-mode overrides require the key to exist).
 model:
   checkpoint: null
 peak_path: null
 
-# Compute peptide/AA metrics from the predictions' truth column (the per-cell
-# metrics CSV the suite aggregates). No speclib output needed for benchmarking.
-compute_metrics: true
+# Curated native inputs have no reference labels; score saved predictions separately.
+compute_metrics: false
 save_speclib: false
 context_path: null
 

@@ -1,12 +1,21 @@
-extends: hla/inference-i
+extends: hla/_gpu
 resources:
   cpus_per_task: 10
   mem_gb: 40
   timeout_min: 480
 options:
-  dataset: hla2_pxd6939
+  input_hdf_dir: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/runs/history/plans/figure2_window_20261018T073853Z/inputs/hla2
+  run: ???
   checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/logs/n_peaks_exp/n_peaks_475/2025-05-25_16-36-19/checkpoints/last-v1.ckpt
   output: /fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/alphanovo
-  extra:
-  - loaders=l40s
-  - compute.n_workers=0
+command:
+- python
+- scripts/inference.py
+- inference.model.checkpoint=${options.checkpoint}
+- inference.peak_path=${options.input_hdf_dir}/${options.run}.hdf
+- inference.output_path=${options.output}
+- inference.compute_metrics=false
+- inference.precursor_match_mode=ppm
+- preprocessing.min_sequence_coverage=0
+- loaders=l40s
+- compute.n_workers=0

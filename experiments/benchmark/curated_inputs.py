@@ -60,56 +60,6 @@ def validate_hdf(path: Path, *, precursor_match_mode: str = "ppm") -> None:
             _validate_windows(group, mz.shape)
 
 
-def validate_reference_pair(reference: Path, native: Path, *, precursor_match_mode: str = "ppm") -> None:
-    """Require curated inputs to preserve the reference's available spectra in order.
-
-    Parameters
-    ----------
-    reference : Path
-        Full labelled reference library, including unavailable acquisition charges.
-    native : Path
-        Curated input containing the positive-charge reference spectra.
-    precursor_match_mode : str
-        Explicit ``window`` or ``ppm`` decoding condition.
-    """
-    validate_hdf(native, precursor_match_mode=precursor_match_mode)
-    fields = ("precursor_mz_observed", "charge_observed", "rt", "rt_norm")
-    indices = ("spec_idx", "flat_frag_start_idx", "flat_frag_stop_idx", "charge")
-    with h5py.File(reference, "r") as original, h5py.File(native, "r") as prepared:
-        source = original["library/precursor_df"]
-        target = prepared["library/precursor_df"]
-        available = _reference_availability(source, (*fields, *indices))
-        count = int(available.sum())
-        if target["spec_idx"].shape != (count,):
-            raise ValueError(f"{native}: curated spectrum count differs from available references")
-        expected = source["spec_idx"][:] if np.all(available) else np.arange(count, dtype=np.int64)
-        if not np.array_equal(target["spec_idx"][:], expected):
-            raise ValueError(f"{native}: curated spectrum identifiers differ from the reference order")
-        selected_fields = (*fields, *ISOLATION_WINDOW_COLUMNS) if precursor_match_mode == "window" else fields
-        for name in selected_fields:
-            if name not in source or source[name].shape != available.shape:
-                raise ValueError(f"{reference}: missing or inconsistent reference field {name}")
-            if not np.array_equal(target[name][:], source[name][:][available], equal_nan=True):
-                raise ValueError(f"{native}: curated {name} differs from the available reference spectra in order")
-        lengths_source = source["flat_frag_stop_idx"][:] - source["flat_frag_start_idx"][:]
-        lengths_target = target["flat_frag_stop_idx"][:] - target["flat_frag_start_idx"][:]
-        if not np.array_equal(lengths_target, lengths_source[available]):
-            raise ValueError(f"{native}: curated fragment counts differ from the available reference spectra")
-
-
-def _reference_availability(source: h5py.Group, columns: tuple[str, ...]) -> np.ndarray:
-    if missing := set(columns) - source.keys():
-        raise ValueError(f"{source.file.filename}: missing reference spectrum fields {sorted(missing)}")
-    charges = source["charge_observed"][:]
-    if charges.ndim != 1 or not charges.size or any(source[name].shape != charges.shape for name in columns):
-        raise ValueError(f"{source.file.filename}: reference precursor columns must have equal nonempty shapes")
-    if not np.all(np.isfinite(charges) & (charges >= 0) & (charges == np.floor(charges))):
-        raise ValueError(f"{source.file.filename}: invalid observed reference charge")
-    if not np.array_equal(source["charge"][:], charges):
-        raise ValueError(f"{source.file.filename}: reference charge differs from acquisition charge")
-    return charges > 0
-
-
 def _validate_spectra(group: h5py.Group) -> None:
     identifiers = group["spec_idx"][:]
     if not np.all(np.isfinite(identifiers) & (identifiers >= 0) & (identifiers == np.floor(identifiers))):

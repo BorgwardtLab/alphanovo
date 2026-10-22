@@ -1,6 +1,0 @@
-extends: benchmark/base
-resources:
-  cpus_per_task: 2
-  mem_gb: 16
-options:
-  operation: derive_subsets

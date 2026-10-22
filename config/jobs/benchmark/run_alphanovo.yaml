@@ -3,8 +3,27 @@ resources:
   cpus_per_task: 10
   mem_gb: 120
   timeout_min: 480
+options:
+  checkpoint: ???
+  input_hdf_dir: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/runs/history/plans/figure2_window_20261018T073853Z/inputs/species
+  output_dir: outputs/benchmark/alphanovo
 command:
-- python
-- -m
-- experiments.benchmark.submit
-- dispatch
+  - python
+  - -m
+  - experiments.benchmark.run_alphanovo
+  - inference=benchmark_suite
+  - inference.model.checkpoint=${options.checkpoint}
+  - inference.species_data_root=${options.input_hdf_dir}
+  - inference.results.path=${options.output_dir}
+  - inference.results.filename=alphanovo.csv
+  - model.n_beams=10
+  - model.num_return_sequences=1
+  - model.prediction_method=constrained
+  - loaders.val_batch_size=32
+  - data.dataset_type=in_memory
+  - preprocessing.min_sequence_coverage=0
+  - training.multi_objective.enabled=false
+  - training.multi_objective.fragment_annotation.enabled=false
+  - training.multi_objective.composition.enabled=false
+  - logs.wandb.enable=false
+  - logs.comet.enable=false

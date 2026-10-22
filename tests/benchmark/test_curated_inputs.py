@@ -1,12 +1,11 @@
 from pathlib import Path
-from types import SimpleNamespace
 
 import h5py
 import numpy as np
 import pytest
 from typer.testing import CliRunner
 
-from experiments.benchmark.curated_inputs import app, validate_hdf, validate_reference_pair
+from experiments.benchmark.curated_inputs import app, validate_hdf
 
 
 @pytest.fixture
@@ -81,106 +80,3 @@ def test_window_metadata_is_required_only_for_window_decoding(curated_hdf):
     validate_hdf(curated_hdf, precursor_match_mode="ppm")
     with pytest.raises(ValueError, match="missing acquisition isolation-window fields"):
         validate_hdf(curated_hdf, precursor_match_mode="window")
-
-
-@pytest.fixture
-def reference_pair(tmp_path):
-    reference = tmp_path / "reference.hdf"
-    native = tmp_path / "native.hdf"
-    with h5py.File(reference, "w") as handle:
-        group = handle.create_group("library/precursor_df")
-        for name, values in {
-            "spec_idx": [17, 21, 30],
-            "precursor_mz_observed": [500.2, 600.3, 700.4],
-            "charge_observed": [2, 0, 3],
-            "charge": [2, 0, 3],
-            "rt": [10.0, 20.0, 30.0],
-            "rt_norm": [0.1, 0.2, 0.3],
-            "flat_frag_start_idx": [0, 1, 3],
-            "flat_frag_stop_idx": [1, 3, 4],
-            "sequence": [b"PEPTIDE", b"ACDEF", b"HIKLM"],
-        }.items():
-            group[name] = values
-    with h5py.File(native, "w") as handle:
-        group = handle.create_group("library/precursor_df")
-        for name, values in {
-            "spec_idx": [0, 1],
-            "precursor_mz": [500.2, 700.4],
-            "precursor_mz_observed": [500.2, 700.4],
-            "charge": [2, 3],
-            "charge_observed": [2, 3],
-            "rt": [10.0, 30.0],
-            "rt_norm": [0.1, 0.3],
-            "flat_frag_start_idx": [0, 1],
-            "flat_frag_stop_idx": [1, 2],
-            "sequence": [b"", b""],
-            "mods": [b"", b""],
-            "mod_sites": [b"", b""],
-            "nAA": [0, 0],
-        }.items():
-            group[name] = values
-        fragments = handle.create_group("library/fragment_df")
-        fragments["mz"] = [100.0, 200.0]
-        fragments["intensity"] = [1000.0, 2000.0]
-    return SimpleNamespace(reference=reference, native=native)
-
-
-def test_filtered_native_ids_match_positive_charge_reference_order(reference_pair):
-    pair = reference_pair
-    before = {path: path.read_bytes() for path in (pair.reference, pair.native)}
-    validate_reference_pair(pair.reference, pair.native)
-    assert {path: path.read_bytes() for path in before} == before
-
-
-@pytest.mark.parametrize("availability", [[2, 2, 3], [2, 0, 0]])
-def test_native_population_must_include_every_available_reference(reference_pair, availability):
-    pair = reference_pair
-    with h5py.File(pair.reference, "r+") as handle:
-        handle["library/precursor_df/charge_observed"][:] = availability
-        handle["library/precursor_df/charge"][:] = availability
-    with pytest.raises(ValueError, match="spectrum count differs"):
-        validate_reference_pair(pair.reference, pair.native)
-
-
-def test_reference_scoring_charge_must_match_native_availability(reference_pair):
-    pair = reference_pair
-    with h5py.File(pair.reference, "r+") as handle:
-        handle["library/precursor_df/charge"][:] = [2, 2, 3]
-    with pytest.raises(ValueError, match="reference charge differs"):
-        validate_reference_pair(pair.reference, pair.native)
-
-
-def test_reordered_native_spectra_cannot_use_dense_ids_of_original_population(reference_pair):
-    pair = reference_pair
-    with h5py.File(pair.native, "r+") as handle:
-        group = handle["library/precursor_df"]
-        for name in ("precursor_mz", "precursor_mz_observed", "charge", "charge_observed", "rt", "rt_norm"):
-            group[name][:] = group[name][:][::-1]
-    with pytest.raises(ValueError, match="differs.*reference spectra in order"):
-        validate_reference_pair(pair.reference, pair.native)
-
-
-@pytest.mark.parametrize(
-    ("field", "values", "message"),
-    [
-        ("spec_idx", [17, 30], "spectrum identifiers differ"),
-        ("rt", [10.0, 31.0], "curated rt differs"),
-        ("flat_frag_stop_idx", [0, 2], "fragment counts differ"),
-    ],
-)
-def test_native_spectrum_identity_and_fragment_lengths_match_references(reference_pair, field, values, message):
-    pair = reference_pair
-    with h5py.File(pair.native, "r+") as handle:
-        handle[f"library/precursor_df/{field}"][:] = values
-    with pytest.raises(ValueError, match=message):
-        validate_reference_pair(pair.reference, pair.native)
-
-
-@pytest.mark.parametrize("identifiers", [[17], [0]])
-def test_unfiltered_native_input_preserves_original_or_legacy_identifiers(curated_hdf, tmp_path, identifiers):
-    reference = tmp_path / "reference.hdf"
-    reference.write_bytes(curated_hdf.read_bytes())
-    for path in (reference, curated_hdf):
-        with h5py.File(path, "r+") as handle:
-            handle["library/precursor_df/spec_idx"][:] = identifiers
-    validate_reference_pair(reference, curated_hdf)

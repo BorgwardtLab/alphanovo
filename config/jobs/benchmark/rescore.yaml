@@ -1,6 +1,0 @@
-extends: benchmark/base
-resources:
-  cpus_per_task: 4
-  mem_gb: 32
-options:
-  operation: rescore

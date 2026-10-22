@@ -1,15 +1,15 @@
-# Canonical model names and shared colors from the Paul Tol bright/muted palette.
+# Color assignment for de novo sequencing baselines in benchmark figures.
+# baselines.py resolves these values to RGBA so a baseline reads as the same
+# color across figures.
 AlphaNovo: "#4477AA"
 Casanovo: "#EE6677"
+CasaNovo: "#EE6677"
 InstaNovo: "#228833"
 InstaNovo+: "#CCBB44"
 PiPrimeNovo: "#66CCEE"
 AdaNovo: "#AA3377"
 PiHelixNovo: "#BBBBBB"
-PiHelixNovo2: "#EE7733"
 RefineNovo: "#44BB99"
 ContraNovo: "#AAAA00"
 ModaNovo: "#60999A"
 RNoVA: "#BB5566"
-InstaNovo-P: "#332288"
-PrimeNovo-PTM: "#882255"

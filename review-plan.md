@@ -1,82 +1,42 @@
 # Hunk review plan
 
-Each numbered changeset groups an implementation with its configuration, tests
-and fixtures. Open one changeset at a time:
-
 ```bash
-bash review.sh --list          # Show the numbered topics
-bash review.sh 01 --files      # List the files in a topic
-bash review.sh 01              # Open that topic in Hunk
-bash review.sh 04 --mode split # Open another topic in split view
+bash review.sh --list
+bash review.sh 01 --files
+bash review.sh 01
+bash review.sh 04 --mode split
 ```
 
-Append `--print` to inspect the command without opening Hunk. The script also
-works when called by its absolute path from another directory.
-
-The existing 25 thematic changesets retain their numbers. Each includes related
-tests and compares the fixed PR merge base
+Each topic compares the fixed PR base
 `b81ad98b3f01a3070243b763d47d084943f16982` with the current working tree.
-This includes current review fixes and matching untracked source files. Hunk
-reloads edits automatically. The launcher does not stage, commit or record acceptance.
+Append `--print` to inspect the command. Hunk watches edits; this launcher does
+not stage changes or record acceptance.
 
-Figure rendering, styling and layout are reviewed visually. Automated tests
-focus on benchmark data and result correctness.
+Topics are regrouped after moving the shared benchmark workflow to the private
+[baselines repository](https://github.com/BorgwardtLab/alphanovo_baselines).
+Earlier review records under the common Git directory's `hunk-review/` remain
+intact, but their topic numbers refer to the previous plan. Accepted earlier
+hunks do not imply acceptance of later changes.
 
-Earlier review evidence in the common Git directory's `hunk-review/` remains
-intact (locate it with `git rev-parse --git-common-dir`): the original core
-slice in 01 and modification-parser/MGF slice in 02 were accepted; the mzML
-converter and MGF-drop-visibility test in 02 remain unconfirmed. Changeset 03
-was accepted after its comments were addressed. Parts of 07, 08, 10 and 21 were
-reviewed. Those records apply to the earlier slices; newer hunks still need
-review. The previous plan recommended resuming at **04**.
+| Changeset | Scope |
+| --- | --- |
+| 01 | Core AlphaNovo metrics and tokenization |
+| 02 | AlphaNovo spectrum converters and chemistry |
+| 03 | AlphaNovo inference and curated inputs |
+| 04 | AlphaNovo serialization and training sequence export |
+| 05 | Submitit workflows and hardware tests |
+| 06 | MN5 training and containers |
+| 07 | Existing AlphaNovo experiments and figure utilities |
+| 08 | Legacy benchmark removal |
+| 09 | Existing test cleanup |
+| 10 | Project documentation and dependencies |
 
-Benchmark preparation now lives in the private baseline repository. Revisit
-03–05 for the curated-input boundary, 09 for direct AlphaNovo inference, 13–15
-for curated HLA references and binding artifacts, and 21 for updated workflows.
-Scoring, aggregation and figures remain in this PR.
+AlphaNovo retains its native inference, curated-data configuration, metric
+classes and reusable model/library code. Cross-model prediction adapters,
+scoring orchestration, aggregation, bootstrap intervals, reports, figures and
+their tests are reviewed in the private repository. Existing metrics are reused;
+there is no second peptide-matching implementation.
 
-| Changeset | Scope | Review focus |
-| --- | --- | --- |
-| 01 | Core scoring and evaluation | Metric definitions, peptide tokenization and distributed reductions. |
-| 02 | Peptide chemistry and AlphaNovo spectrum converters | Modification sites, library precursor fields and spectrum format round trips. |
-| 03 | Curated AlphaNovo inputs and serialization | Read-only input contracts, generic Arrow conversion and Results serialization. |
-| 04 | Curated species paths and training sequence export | Configured reference paths and generic training sequence utilities. |
-| 05 | Curated PTM reference contracts | Saved reference annotations and training-support analysis. |
-| 06 | Prediction subset derivation and merging | Spectrum alignment when selecting and combining predictions. |
-| 07 | Prediction normalization and shared model semantics | Model alphabets, peptide representations and terminal mass conventions. |
-| 08 | Saved-output adapters and confidence | Saved prediction readers, peptide normalization and confidence scores. |
-| 09 | AlphaNovo inference and benchmark submission | AlphaNovo inference, shared staging, scientific registry and benchmark task submission. |
-| 10 | Scoring and result correctness | Shared scoring, reference cross-checks and per-spectrum prediction exports. |
-| 11 | Bootstrap uncertainty and precision-recall reporting | Resampling, curve populations and confidence intervals. |
-| 12 | Aggregation and report data | Consolidated metric tables and the data consumed by figures. |
-| 13 | Curated HLA references and preparation removal | Curated references and removal of the original preparation scripts. |
-| 14 | HLA saved-output evaluation | Saved prediction normalization, scientific configuration, evaluation tasks and search recovery. |
-| 15 | HLA binding, motifs and panels | Allele binding, motif populations, shared drawing helpers and class-specific panels. |
-| 16 | Shared figure toolkit | Fonts, model styles, layout, statistical bands and figure export. |
-| 17 | Species figures and publication panels | Species figure data, precision curves and manuscript panels. |
-| 18 | PTM figures and uncertainty | PTM comparisons, bootstrap intervals and rendering tasks. |
-| 19 | Composite assembly and resumable products | Composite rendering, figure/data/script bundles and partial rebuilds. |
-| 20 | Diagnostics and existing experiment migrations | Digest and spectrum profiling, retired peak-coverage experiment removal, and migrated experiment entry points. |
-| 21 | Project configuration, documentation and fixtures | Dependencies, CI, methodology, shared test configuration and review tooling. |
-| 22 | Shared Submitit workflows, hardware access and cluster tests | Generic job submission, resource presets, hardware fallbacks and distributed test execution. |
-| 23 | MN5 training and container workflow migration | Training entry point, container setup and the retired shell launcher. |
-| 24 | Remaining test ownership and coverage cleanup | Existing test migrations and removed duplicate or obsolete coverage. |
-| 25 | Isolation-window comparison data and acquisition geometry | Spectrum populations, scan geometry, constrained inputs and reference histograms. |
-
-Moved files include both their original and destination paths, so Hunk can show
-the rename within its topic. The dataset/model inventories, Submitit helpers and
-shared test configuration appear in both topics that need them. Model-specific
-fixtures stay with their consuming tests.
-
-This plan covers this AlphaNovo PR. Benchmark data preparation, native baseline input policies, raw-format
-converters, HLA reference/binding preparation and their runtime tests now live in
-the private [baseline repository](https://github.com/BorgwardtLab/alphanovo_baselines).
-Their removed branch-only paths are excluded here; deletions of files present
-in the PR base remain included. AlphaNovo retains shared chemistry, generic
-library conversion, scientific configuration and saved-output scoring without
-private imports. The HLA native configuration is `HLA_BASELINE_CONFIG` in the
-private repository; scientific evaluation uses `HLA_CAMPAIGN_CONFIG`.
-
-The pool benchmark campaign retains deployed sources and execution artifacts.
-Generated outputs and local working documents are excluded unless they are
-already tracked in the PR.
+Deletions of files present in the PR base remain in topic 08. Branch-only
+benchmark files moved out of this repository no longer contribute to this PR.
+Frozen campaign source, data and completed results remain on the pool.

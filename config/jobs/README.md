@@ -3,7 +3,7 @@
 Run from the repository root in the prepared uv environment:
 
 ```bash
-uv run python -m alphanovo.cli.submit benchmark/run_alphanovo --dry-run
+uv run python -m alphanovo.cli.submit benchmark/run_alphanovo --dry-run --override options.checkpoint=/shared/model.ckpt
 uv run python -m alphanovo.cli.submit preprocessing/extract_capped20_sequences --dry-run
 uv run python -m alphanovo.cli.submit tests --launcher slurm_dais_h200_tests --dry-run
 ```
@@ -29,14 +29,14 @@ does not trigger a fallback. Each switch is logged to stdout and the workflow's
 Arguments after `--` are passed literally to the workflow, without shell expansion:
 
 ```bash
-uv run python -m alphanovo.cli.submit benchmark/rescore --dry-run -- /shared/rescore.tsv
-uv run python -m alphanovo.cli.submit benchmark/ptm_finalize \
-  --dependency 123 --dependency 456 --dependency-type afterany --dry-run
+uv run python -m alphanovo.cli.submit joint_eval --dry-run -- \
+  --checkpoint /shared/model.ckpt --peak-dir /shared/curated_hdf \
+  --output-csv outputs/metrics.csv --predictions-dir outputs/predictions
 ```
 
-Dependencies default to `afterok`. PTM finalization uses `afterany` when failed
-inference tasks should be reported as gaps while available strata are scored.
-Preparation and binding-predictor jobs live in the private baseline repository.
+Dependencies default to `afterok`; set `--dependency-type` explicitly when
+another condition is required. Preparation, cross-model scoring and figure
+workflows live in the private baseline repository.
 
 A recipe selects a launcher and adds workload resource overrides. It provides
 either a literal `command` argv list or a `factory` that expands an input manifest

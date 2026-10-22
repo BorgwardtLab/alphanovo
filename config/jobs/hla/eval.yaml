@@ -1,8 +1,0 @@
-extends: hla/_cpu
-resources:
-  cpus_per_task: 4
-factory: experiments.immunopeptidomics.shared.jobs.evaluation_tasks
-options:
-  dataset: null
-  variant: null
-  models: []

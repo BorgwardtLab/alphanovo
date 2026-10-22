@@ -15,6 +15,15 @@ from pyprojroot import here
 
 import alphanovo.utils.resolvers  # noqa: F401
 from alphanovo.runtime import ModelController
+from experiments.benchmark.curated_inputs import validate_hdf
+
+
+def _validate_inputs(hdf_paths: list[Path], output_dir: Path, precursor_match_mode: str) -> None:
+    for hdf_path in hdf_paths:
+        validate_hdf(hdf_path, precursor_match_mode=precursor_match_mode)
+        prediction_path = output_dir / hdf_path.stem / f"{hdf_path.stem}_predictions.csv"
+        if prediction_path.exists() or prediction_path.is_symlink():
+            raise FileExistsError(f"use a fresh AlphaNovo prediction path: {prediction_path}")
 
 
 @hydra.main(
@@ -60,6 +69,8 @@ def main(config: DictConfig) -> None:
         hdf_paths = sorted(root_path.glob("*.hdf"))
     if not hdf_paths:
         raise ValueError(f"No HDF files found in species_data_root: {species_data_root}")
+
+    _validate_inputs(hdf_paths, Path(config.inference.results.path), config.inference.precursor_match_mode)
 
     model_controller = ModelController(config)
     results_by_species = []

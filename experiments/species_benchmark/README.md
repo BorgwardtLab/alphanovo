@@ -12,4 +12,4 @@ uv run python experiments/species_benchmark/nine_species_benchmark.py \
 ```
 
 For cross-model evaluation and current results, use the
-[benchmark suite](../benchmark/README.md).
+[private benchmark workflow](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition).
