@@ -1,36 +1,15 @@
-import os
 import subprocess
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-import yaml
 from typer.testing import CliRunner
 
 from alphanovo.cli.submit import load_recipe, workflow_tasks
-from experiments.benchmark import job_steps, jobs
+from experiments.benchmark import job_steps
 from experiments.benchmark.registry import DatasetCell
 
 runner = CliRunner()
-
-
-@pytest.fixture
-def audit_sources(tmp_path):
-    roots = []
-    for version, counts in (("before", (1, 1, 1)), ("after", (2, 1, 2))):
-        root = tmp_path / version
-        config = root / "experiments/benchmark/config"
-        config.mkdir(parents=True)
-        datasets = {}
-        for benchmark, count in zip(jobs.CELLS, counts, strict=True):
-            mgfs = root / benchmark
-            mgfs.mkdir()
-            for index in range(count):
-                (mgfs / f"species_{index}.mgf").touch()
-            datasets[benchmark] = {"species_set": "test", "hdf_dir": None, "mgf_dir": str(mgfs)}
-        (config / "datasets.yaml").write_text(yaml.safe_dump({"root": str(root), "cells": datasets}))
-        roots.append(root)
-    return roots
 
 
 @pytest.mark.parametrize(
@@ -54,32 +33,6 @@ def test_manifests_preserve_task_identity_and_selected_run(tmp_path, workflow, m
         else:
             assert ("ModelA", "ModelB")[index] in task.argv
         assert task.argv[task.argv.index("--runtag") + 1] == "selected_run"
-
-
-@pytest.mark.parametrize(("workflow", "count"), [("audit_scoring", 3), ("audit_tokenization", 5)])
-def test_audit_tasks_use_worker_source_inventory(tmp_path, audit_sources, workflow, count):
-    args = [*map(str, audit_sources), str(tmp_path / "results")]
-    tasks = workflow_tasks(load_recipe(f"benchmark/{workflow}"), args, tmp_path)
-    assert [task.index for task in tasks] == list(range(count))
-    subcommand = "evaluate-species" if workflow == "audit_scoring" else "run-species"
-    assert [task.argv[task.argv.index(subcommand) + 1] for task in tasks] == list(map(str, range(count)))
-
-
-def test_scoring_audit_imports_requested_frozen_source_before_current_checkout(tmp_path, audit_sources):
-    frozen = audit_sources[0]
-    (frozen / "source_probe.py").write_text("SOURCE = 'frozen'\n")
-    (tmp_path / "source_probe.py").write_text("raise RuntimeError('current checkout must not win')\n")
-    script = tmp_path / "experiments/benchmark/audit_scoring.py"
-    script.parent.mkdir(parents=True)
-    script.write_text(
-        "from pathlib import Path\nfrom source_probe import SOURCE\nPath('received.txt').write_text(SOURCE)\n"
-    )
-    args = [*map(str, audit_sources), str(tmp_path / "output")]
-    task = workflow_tasks(load_recipe("benchmark/audit_scoring"), args, tmp_path)[0]
-    subprocess.run(  # noqa: S603 - Executes the generated command against local test fixtures.
-        task.argv, cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(tmp_path)}, check=True
-    )
-    assert (tmp_path / "received.txt").read_text() == "frozen"
 
 
 @pytest.mark.parametrize(("workflow", "fail_first"), [("build-ptm", False), ("render", False), ("render", True)])

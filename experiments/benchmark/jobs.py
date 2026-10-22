@@ -7,7 +7,6 @@ from pathlib import Path
 from omegaconf import DictConfig
 
 from alphanovo.utils.submitit import SlurmCommand
-from experiments.benchmark.audit_tokenization import CELLS, _tasks
 
 
 def _manifest(path: str, columns: int, delimiter: str | None = None) -> list[list[str]]:
@@ -17,14 +16,6 @@ def _manifest(path: str, columns: int, delimiter: str | None = None) -> list[lis
         raise ValueError(f"{path}: expected {columns} fields per task, without blank entries")
     assert all(len(record) == columns for record in records)
     return records
-
-
-def _audit_count(source: str, benchmarks: list[str]) -> int:
-    if tuple(benchmarks) != CELLS:
-        raise ValueError(f"audit benchmarks must preserve the worker inventory order: {CELLS}")
-    count = len(_tasks(Path(source)))
-    assert count > 0
-    return count
 
 
 def build_tasks(options: DictConfig, args: list[str], cwd: Path) -> list[SlurmCommand]:
@@ -51,27 +42,15 @@ def build_tasks(options: DictConfig, args: list[str], cwd: Path) -> list[SlurmCo
         ]
         if operation == "bootstrap_cache_group":
             commands = [[*command, "--runtag", options.runtag] for command in commands]
-    elif operation in {"audit_scoring", "audit_tokenization"}:
-        if len(args) != 3:
-            raise ValueError(f"{operation} requires two source/result roots and an output root after --")
-        inventory = args[1] if operation == "audit_tokenization" else args[0]
-        count = _audit_count(inventory, list(options.benchmarks))
-        commands = [_audit_command(operation, args, index, cwd) for index in range(count)]
-    elif operation in {"rescore_benchmarks", "allowlist", "stage_raw"}:
+    elif operation in {"rescore_benchmarks", "stage_raw"}:
         module, subcommand = {
             "rescore_benchmarks": ("score_cell", []),
-            "allowlist": ("audit_allowlist_impact", []),
             "stage_raw": ("stage_raw_sources", ["stage"]),
         }[operation]
         commands = [
             [*prefix, f"experiments.benchmark.{module}", *subcommand, item, *options.arguments, *args]
             for item in options["items"]
         ]
-        if operation == "allowlist":
-            commands = [
-                [*command, "--out", str(Path(options.output) / f"{item}.json")]
-                for item, command in zip(options["items"], commands, strict=True)
-            ]
     else:
         raise ValueError(f"Unknown benchmark operation: {operation}")
     assert commands, "the workflow inventory must contain tasks"
@@ -106,40 +85,3 @@ def _record_command(operation: str, record: list[str], options: DictConfig, pref
     module = "export_psm" if operation == "export_psm" else "job_steps"
     action = [] if operation == "export_psm" else ["score", "--force", "--export"]
     return [*prefix, f"experiments.benchmark.{module}", *action, *record, "--runtag", options.runtag]
-
-
-def _audit_command(operation: str, args: list[str], index: int, cwd: Path) -> list[str]:
-    source, baseline, output = args
-    assert index >= 0
-    assert all((source, baseline, output))
-    if operation == "audit_tokenization":
-        return [
-            sys.executable,
-            "-B",
-            "-m",
-            "experiments.benchmark.audit_tokenization",
-            "run-species",
-            str(index),
-            "--before-root",
-            source,
-            "--after-root",
-            baseline,
-            "--output-root",
-            output,
-        ]
-    return [
-        sys.executable,
-        "-B",
-        "-c",
-        "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); runpy.run_path(sys.argv.pop(1),run_name='__main__')",
-        source,
-        str(cwd / "experiments/benchmark/audit_scoring.py"),
-        "evaluate-species",
-        str(index),
-        "--source-root",
-        source,
-        "--baseline-root",
-        baseline,
-        "--output-root",
-        output,
-    ]
