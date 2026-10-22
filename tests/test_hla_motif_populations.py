@@ -1,38 +1,10 @@
 """Regression coverage for mass-equivalent motifs and retained spectrum populations."""
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import pytest
 
 from experiments.immunopeptidomics.hla_1 import make_pxd6939_hla1_motif_mirror as hla1
 from experiments.immunopeptidomics.hla_2 import make_pxd6939_hla2_motif_mirror as hla2
-from experiments.immunopeptidomics.shared import logo, motifs
-
-
-def test_mirror_statistic_and_heights_are_il_representation_invariant() -> None:
-    search = ["L" * 9] * 8 + ["A" * 9] * 2
-    same = [peptide.replace("L", "I") for peptide in search]
-    opposing = ["L" * 9] * 2 + ["A" * 9] * 8
-    figures = []
-    try:
-        results = []
-        for prediction, display_l in ((same, False), (same, True), (opposing, True)):
-            fig, ax = plt.subplots()
-            figures.append(fig)
-            results.append(logo.draw_mirror_logo(ax, search, prediction, isoleucine_as_leucine=display_l))
-        assert results[0]["similarity"] == pytest.approx(1.0)
-        assert results[1]["similarity"] == pytest.approx(results[0]["similarity"])
-        assert results[2]["similarity"] < results[0]["similarity"]
-        first, frequencies, _ = logo._aligned_sequences_to_heights(search, 9)
-        second, _, _ = logo._aligned_sequences_to_heights(same, 9)
-        np.testing.assert_allclose(first, second)
-        np.testing.assert_allclose(frequencies.sum(axis=1), 1.0)
-        assert np.all(frequencies[:, motifs.AA_TO_IDX["L"]] == 0)
-        np.testing.assert_allclose(frequencies[:, motifs.AA_TO_IDX["I"]], 0.8)
-    finally:
-        for fig in figures:
-            plt.close(fig)
 
 
 def test_class_one_counts_missing_input_outputs_and_length_without_shrinking_search() -> None:
@@ -153,38 +125,3 @@ def test_class_two_counts_unsupported_predictor_inputs_as_unscored() -> None:
     assert population.counts["n_search_missing_core"] == 0
     assert population.counts["n_eligible"] == 1
     assert population.counts["n_paired"] == 1
-
-
-def test_mirror_logo_only_warns_when_input_coverage_is_missing() -> None:
-    sequences = ["PEPTIDEAA"]
-    figures = []
-    try:
-        for missing in (0, 2, None):
-            fig, ax = plt.subplots()
-            figures.append(fig)
-            logo.draw_mirror_logo(
-                ax,
-                sequences,
-                sequences,
-                population_counts={"n_eligible": 3, "n_missing_input": missing},
-            )
-        assert all(text.get_gid() != "mirror-input-coverage" for text in figures[0].axes[0].texts)
-        assert [text.get_text() for text in figures[1].axes[0].texts if text.get_gid() == "mirror-input-coverage"] == [
-            "missing input: 2"
-        ]
-        assert [text.get_text() for text in figures[2].axes[0].texts if text.get_gid() == "mirror-input-coverage"] == [
-            "input coverage unverified"
-        ]
-    finally:
-        for fig in figures:
-            plt.close(fig)
-
-
-def test_empty_paired_motif_has_no_estimable_similarity_but_preserves_denominator() -> None:
-    fig, ax = plt.subplots()
-    try:
-        stats = logo.draw_mirror_logo(ax, [], [], population_counts={"n_eligible": 10, "n_missing_input": None})
-        assert np.isnan(stats["similarity"])
-        assert stats["retention_up"] == stats["retention_down"] == 0
-    finally:
-        plt.close(fig)

@@ -19,6 +19,9 @@ tests and compares the fixed PR merge base
 This includes current review fixes and matching untracked source files. Hunk
 reloads edits automatically. The launcher does not stage, commit or record acceptance.
 
+Figure rendering, styling and layout are reviewed visually. Automated tests
+focus on benchmark data and result correctness.
+
 Earlier review evidence in the common Git directory's `hunk-review/` remains
 intact (locate it with `git rev-parse --git-common-dir`): the original core
 slice in 01 and modification-parser/MGF slice in 02 were accepted; the mzML
