@@ -6,8 +6,6 @@ from pathlib import Path
 
 import pandas as pd
 
-from experiments.benchmark.helixnovo2_to_csv import convert_helixnovo2
-from experiments.benchmark.helixnovo_to_csv import convert_helixnovo
 from experiments.benchmark.registry import ModelSpec
 from experiments.benchmark.staging import normalize_species
 
@@ -37,6 +35,7 @@ CANONICAL_NINE_SPECIES = frozenset(
 )
 _INDEX = re.compile(r"index=(\d+)", re.IGNORECASE)
 _TITLE_INDEX = re.compile(r"Index=(\d+)")
+_INDEX_POSITION = re.compile(r"^index=(\d+)(?=$|[,\s])", re.IGNORECASE)
 _SCAN = re.compile(r"scan(?:=|:)\s*(\d+)", re.IGNORECASE)
 _INSTANOVO_SPECTRUM_ID = re.compile(r":(\d+)$")
 
@@ -77,13 +76,6 @@ def _candidate_paths(model_name: str, source_dir: Path) -> list[Path]:
         return sorted(path for path in source_dir.rglob("*_predictions.csv") if path.is_file())
     if model_name in {"AdaNovo", "Casanovo", "ModaNovo"}:
         return sorted(path for path in source_dir.rglob("*.mztab") if path.is_file())
-    if model_name in {"PiHelixNovo", "PiHelixNovo2"}:
-        native = sorted(path for path in source_dir.rglob("*_denovo.txt") if path.is_file())
-        native_species = {_path_species(path) for path in native}
-        converted = sorted(
-            path for path in source_dir.rglob("*.csv") if path.is_file() and _path_species(path) not in native_species
-        )
-        return [*native, *converted]
     extension = "*.tsv" if model_name == "PiPrimeNovo" else "*.csv"
     return sorted(path for path in source_dir.rglob(extension) if path.is_file())
 
@@ -425,7 +417,25 @@ def subset_instanovo(source_path: Path, output_path: Path, manifest: pd.DataFram
 
 
 def subset_mgf_order_csv(source_path: Path, output_path: Path, manifest: pd.DataFrame) -> _AdapterResult:
-    """Subset a title-bearing CSV using exact row order or an unambiguous identifier."""
+    """Subset a CSV using exact titles, dense Index positions or acquisition scans.
+
+    Dense Index identifiers must cover the complete native MGF population once.
+    Identifiers select spectrum positions independently of prediction file order.
+
+    Parameters
+    ----------
+    source_path : Path
+        CSV with one title-bearing column and saved predictions.
+    output_path : Path
+        CSV receiving retained predictions with rewritten dense identifiers.
+    manifest : pandas.DataFrame
+        Native MGF spectrum positions, original titles and retained selection.
+
+    Returns
+    -------
+    _AdapterResult
+        Source and retained prediction counts with the output path.
+    """
     frame = pd.read_csv(source_path)
     columns = [column for column in ("spectrum_id", "title", "label") if column in frame]
     if len(columns) != 1:
@@ -441,9 +451,8 @@ def subset_mgf_order_csv(source_path: Path, output_path: Path, manifest: pd.Data
         selected.to_csv(output_path, index=False)
         return _AdapterResult(len(frame), len(selected), output_path)
     _require_unique(prediction_titles, f"{column} prediction identifier")
-    _require_unique(manifest_titles, "manifest title")
     title_to_mgf = dict(zip(manifest_titles, manifest["mgf_row"].astype(int), strict=True))
-    if set(prediction_titles).issubset(title_to_mgf):
+    if manifest_titles.is_unique and set(prediction_titles).issubset(title_to_mgf):
         retained, dense_by_mgf = _dense_maps(manifest)
         retained_rows = set(retained["mgf_row"].astype(int))
         mgf_rows = prediction_titles.map(title_to_mgf)
@@ -462,6 +471,25 @@ def subset_mgf_order_csv(source_path: Path, output_path: Path, manifest: pd.Data
         output_path.parent.mkdir(parents=True, exist_ok=True)
         selected.to_csv(output_path, index=False)
         return _AdapterResult(len(frame), len(selected), output_path)
+    positions = prediction_titles.str.extract(_INDEX_POSITION, expand=False)
+    if positions.notna().any():
+        if positions.isna().any():
+            raise ValueError("Index-addressed CSV requires an Index for every native spectrum")
+        positions = positions.astype(int)
+        _require_unique(positions, "native MGF Index position")
+        positions_expected = set(range(len(manifest)))
+        if set(manifest["mgf_row"].astype(int)) != positions_expected:
+            raise ValueError("manifest native MGF positions must be dense zero-based indices")
+        if set(positions) != positions_expected:
+            raise ValueError("Index-addressed CSV must cover every native MGF position exactly once")
+        return _subset_identifier_csv(
+            source_path,
+            output_path,
+            manifest.assign(scan=manifest["mgf_row"]),
+            column=column,
+            source_ids=positions,
+        )
+    _require_unique(manifest_titles, "manifest title")
     extracted = frame[column].astype(str).str.extract(_SCAN, expand=False)
     if extracted.isna().any():
         raise ValueError(f"scan-bearing CSV contains an unparsable {column}")
@@ -508,53 +536,6 @@ def subset_file_order_csv(source_path: Path, output_path: Path, manifest: pd.Dat
     return _subset_file_order(source_path, output_path, manifest, separator=",")
 
 
-def _subset_helix_native(
-    source_path: Path,
-    output_path: Path,
-    manifest: pd.DataFrame,
-    *,
-    fields: int,
-) -> _AdapterResult:
-    lines = source_path.read_text().splitlines()
-    if len(lines) != len(manifest):
-        raise ValueError(
-            f"unsafe positional native count for {source_path.name}: {len(lines)} rows vs {len(manifest)} spectra"
-        )
-    retained, _ = _dense_maps(manifest)
-    selected_lines: list[str] = []
-    for dense, source_row in enumerate(retained["mgf_row"].astype(int)):
-        row = lines[source_row].split("\t")
-        if len(row) != fields:
-            raise ValueError(f"native row {source_row + 1}: expected {fields} tab-separated fields, got {len(row)}")
-        row[0] = _rewrite_title(row[0], dense)
-        selected_lines.append("\t".join(row))
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = output_path.with_suffix(".native.tmp")
-    temporary.write_text("".join(line + "\n" for line in selected_lines))
-    try:
-        if fields == 3:
-            convert_helixnovo(temporary, output_path)
-        else:
-            convert_helixnovo2(temporary, output_path)
-    finally:
-        temporary.unlink(missing_ok=True)
-    return _AdapterResult(len(lines), len(selected_lines), output_path)
-
-
-def subset_helixnovo_native(source_path: Path, output_path: Path, manifest: pd.DataFrame) -> _AdapterResult:
-    """Subset pi-HelixNovo from native text when retained, otherwise from CSV."""
-    if source_path.suffix == ".csv":
-        return subset_mgf_order_csv(source_path, output_path, manifest)
-    return _subset_helix_native(source_path, output_path, manifest, fields=3)
-
-
-def subset_helixnovo2_native(source_path: Path, output_path: Path, manifest: pd.DataFrame) -> _AdapterResult:
-    """Subset pi-HelixNovo2 from native text when retained, otherwise from CSV."""
-    if source_path.suffix == ".csv":
-        return subset_mgf_order_csv(source_path, output_path, manifest)
-    return _subset_helix_native(source_path, output_path, manifest, fields=11)
-
-
 def subset_rnova_if_complete(source_path: Path, output_path: Path, manifest: pd.DataFrame) -> _AdapterResult:
     """Positionally subset RNoVA only when the species source is complete."""
     return _subset_file_order(source_path, output_path, manifest, separator=",")
@@ -569,8 +550,8 @@ ADAPTERS = {
     "InstaNovo+": subset_instanovo,
     "InstaNovo-P": subset_instanovo,
     "ModaNovo": subset_modanovo,
-    "PiHelixNovo": subset_helixnovo_native,
-    "PiHelixNovo2": subset_helixnovo2_native,
+    "PiHelixNovo": subset_mgf_order_csv,
+    "PiHelixNovo2": subset_mgf_order_csv,
     "PiPrimeNovo": subset_file_order_tsv,
     "RefineNovo": subset_file_order_csv,
     "RNoVA": subset_rnova_if_complete,

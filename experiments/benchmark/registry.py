@@ -70,7 +70,7 @@ class DatasetCell:
 
 @dataclass(frozen=True)
 class ModelSpec:
-    """One model entry describing execution and scoring.
+    """One saved-output schema and optional AlphaNovo inference configuration.
 
     Parameters
     ----------
@@ -84,12 +84,8 @@ class ModelSpec:
         Native prediction format.
     score_sub : str | None
         Competitor scoring adapter.
-    env : str | None
-        Runtime environment name.
     checkpoint : str | None
         Tracked checkpoint path.
-    auxiliary_checkpoints : tuple[tuple[str, str], ...], optional
-        Additional required weights keyed by command-template placeholder.
     checkpoint_overrides : tuple[tuple[str, str], ...], optional
         Cell-specific checkpoint paths. The base checkpoint remains authoritative
         for every cell not listed here.
@@ -101,14 +97,10 @@ class ModelSpec:
         Cells whose AlphaNovo checkpoints include the auxiliary prediction heads.
     prediction_column : str | None, optional
         Prediction column for tabular outputs.
-    run_cmd : str | None, optional
-        Competitor command template.
     n_beams : int | None, optional
         Configured beam width.
     prediction_method : str | None, optional
         Configured decoding method.
-    pixi_as_is : bool, default=False
-        Whether to preserve the current pixi activation.
     applicable_cells : tuple[str, ...] | None, optional
         Exact cell allow-list.
     min_spectra : int | None, optional
@@ -130,13 +122,10 @@ class ModelSpec:
     tier: int
     output_format: str
     score_sub: str | None
-    env: str | None
     checkpoint: str | None
     prediction_column: str | None = None
-    run_cmd: str | None = None
     n_beams: int | None = None
     prediction_method: str | None = None
-    pixi_as_is: bool = False
     applicable_cells: tuple[str, ...] | None = None
     min_spectra: int | None = None
     num_return_sequences: int | None = None
@@ -145,17 +134,7 @@ class ModelSpec:
     source_root_overrides: tuple[tuple[str, str], ...] = ()
     alphabet_contract_overrides: tuple[tuple[str, str], ...] = ()
     multi_objective_cells: tuple[str, ...] = ()
-    auxiliary_checkpoints: tuple[tuple[str, str], ...] = ()
     prediction_dirs: tuple[tuple[str, str], ...] | None = None
-
-    def __post_init__(self) -> None:
-        names = [name for name, _ in self.auxiliary_checkpoints]
-        if len(set(names)) != len(names) or any(
-            not name.isidentifier() or name in {"mgf", "out", "ckpt"} for name in names
-        ):
-            raise ValueError(f"model {self.name!r} has duplicate or reserved auxiliary checkpoint names")
-        if any(not isinstance(path, str) or not path for _, path in self.auxiliary_checkpoints):
-            raise ValueError(f"model {self.name!r} auxiliary checkpoints require nonempty paths")
 
     def applies_to(self, cell_key: str) -> bool:
         """Return whether this checkpoint is valid for a benchmark cell.
@@ -352,20 +331,16 @@ def load_models(path: Path) -> dict[str, ModelSpec]:
             tier=m["tier"],
             output_format=m["output_format"],
             score_sub=m.get("score_sub"),
-            env=m.get("env"),
             checkpoint=m.get("checkpoint"),
-            auxiliary_checkpoints=tuple(sorted(m.get("auxiliary_checkpoints", {}).items())),
             checkpoint_overrides=_load_alphanovo_path_overrides(name, m, "checkpoint_overrides"),
             source_root_overrides=_load_alphanovo_path_overrides(name, m, "source_root_overrides"),
             alphabet_contract_overrides=_load_alphanovo_path_overrides(name, m, "alphabet_contract_overrides"),
             multi_objective_cells=_load_multi_objective_cells(name, m),
             prediction_column=m.get("prediction_column"),
-            run_cmd=m.get("run_cmd"),
             n_beams=m.get("n_beams"),
             prediction_method=m.get("prediction_method"),
             num_return_sequences=m.get("num_return_sequences"),
             batch_size=m.get("batch_size"),
-            pixi_as_is=m.get("pixi_as_is", False),
             applicable_cells=tuple(m["applicable_cells"]) if "applicable_cells" in m else None,
             min_spectra=_load_min_spectra(name, m),
             prediction_dirs=tuple(sorted(prediction_dirs.items())) if prediction_dirs is not None else None,

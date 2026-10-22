@@ -17,9 +17,6 @@ import yaml
 from alphanovo.constants import AMINO_ACIDS, MODIFICATIONS, SMILES_EQUIVALENCES
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.metrics import MassPrecisionRecallBatched
-from experiments.benchmark.helixnovo2_to_csv import convert_helixnovo2
-from experiments.benchmark.helixnovo_to_csv import convert_helixnovo
-from experiments.benchmark.refinenovo_to_csv import parse_laud
 from experiments.benchmark.registry import load_models
 from experiments.benchmark.score_alphanovo_subset import prepare_alphanovo_pair
 from experiments.benchmark.score_cell import _loader, _prediction_path
@@ -91,28 +88,12 @@ def _external_pair(tmp_path, model_name, predictions, references):
         pd.DataFrame({"label": titles, "prediction": predictions, "charge": 2, "score": 0.9}).to_csv(
             path, sep="\t", index=False
         )
-    elif model_name in {"PiHelixNovo", "PiHelixNovo2"}:
-        native = tmp_path / "species_denovo.txt"
-        if model_name == "PiHelixNovo":
-            native.write_text(
-                "".join(f"{title}\t{prediction}\t0.9\n" for title, prediction in zip(titles, predictions, strict=True))
-            )
-            convert_helixnovo(native, path)
-        else:
-            native.write_text(
-                "".join(
-                    f"{title}\tWRONG\t0.1\tWRONG\t0.1\tWRONG\t0.1\tWRONG\t0.1\t{prediction}\t0.9\n"
-                    for title, prediction in zip(titles, predictions, strict=True)
-                )
-            )
-            convert_helixnovo2(native, path)
+    elif model_name == "PiHelixNovo":
+        pd.DataFrame({"title": titles, "prediction": predictions, "log_probs": 0.9}).to_csv(path, index=False)
+    elif model_name == "PiHelixNovo2":
+        pd.DataFrame({"title": titles, "prediction": predictions, "score": 0.9}).to_csv(path, index=False)
     elif model_name == "RefineNovo":
-        parse_laud(
-            "\n".join(
-                f"label: {title} prediction: {prediction} charge: 2 score: 0.9"
-                for title, prediction in zip(titles, predictions, strict=True)
-            )
-        ).to_csv(path, index=False)
+        pd.DataFrame({"title": titles, "prediction": predictions, "charge": 2, "score": 0.9}).to_csv(path, index=False)
     elif model_name == "RNoVA":
         # Native SeqFiller exports one semicolon-delimited Q-score per residue.
         counts = [

@@ -23,7 +23,6 @@ def _model(name: str, output_format: str) -> ModelSpec:
         tier=1,
         output_format=output_format,
         score_sub="casanovo" if output_format == "mztab" else "instanovo",
-        env="test",
         checkpoint=None,
         prediction_column=(
             "predictions" if name in {"InstaNovo", "InstaNovo+"} else "prediction" if output_format == "csv" else None

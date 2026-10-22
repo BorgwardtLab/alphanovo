@@ -8,8 +8,8 @@ sequencing workflow.
 
 This repository contains shared input preparation, saved-output adapters,
 scoring, uncertainty estimation, figure producers and AlphaNovo inference.
-Baseline environments, setup recipes, launchers, execution helpers and their tests
-are maintained in the private [baseline source repository](https://github.com/BorgwardtLab/alphanovo_baselines).
+Baseline input policies, native-output conversion, environments, launchers and
+their runtime tests are maintained in the private [baseline source repository](https://github.com/BorgwardtLab/alphanovo_baselines).
 Its [GitHub CI](https://github.com/BorgwardtLab/alphanovo_baselines/actions/workflows/tests.yml)
 checks the integration tests, current RNoVA CPU fixtures and every upstream pin and patch.
 Installed campaign snapshots remain on shared storage as described below.
@@ -193,7 +193,7 @@ Routing follows the exact source allowlist, including within mixed-source strata
 ## Comparisons and cohorts
 
 [Datasets](config/datasets.yaml) define input cells; [models](config/models.yaml)
-define checkpoints, native settings, output adapters, and applicable cells.
+define checkpoint metadata, output adapters, applicability and AlphaNovo inference settings.
 Campaign-specific registries take precedence through `BENCHMARK_CONFIG_ROOT`.
 
 | Comparison | Population and interpretation |
@@ -336,12 +336,25 @@ runtimes remain external artifacts. RNoVA stores the pristine author source and
 helpers used by the current reported workflow. Superseded local RNoVA patch
 variants are omitted.
 
-The [RN acquisition campaign archive](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition/rnova)
-stores the code and configurations used for native decoding, recovery, scoring,
-result integration, figure rebuilding and monitoring. Its source manifest and
-scientific-source reconstruction bindings identify the exact deployed code.
-Predictions, checkpoints, installed environments and execution receipts remain
-external artifacts on the pool.
+The [RN acquisition campaign](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition/rnova)
+stores native decoding, recovery, scoring and result integration. The
+[InstaNovo-P campaign](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition/instanovo_p)
+stores its inference and comparison workflow. Predictions, checkpoints,
+installed environments and execution receipts remain on the pool.
+
+The private integration tree owns label-free MGF staging, observed-precursor
+exports, HelixNovo/RefineNovo text conversion, and ContraNovo ordering repair.
+Its model READMEs give the native preparation commands. Convert native text
+outputs there before supplying their canonical CSVs to this repository's
+subsetting and scoring commands. No private baseline package is required to
+load and evaluate those saved CSVs.
+
+AlphaNovo's `alphanovo.utils.converters.speclib_to_mgf` remains a labelled
+spectral-library converter: it writes `precursor_mz` and `charge` and preserves
+modification identities. The private
+[`experiments.benchmark.speclib_to_mgf`](https://github.com/BorgwardtLab/alphanovo_baselines/blob/main/integration/experiments/benchmark/speclib_to_mgf.py)
+requires `precursor_mz_observed` and `charge_observed`, removes reference labels,
+and records excluded unknown-charge spectra for restoration during scoring.
 
 The deployed campaign snapshot remains available in the
 [shared source release](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_runtime/20261016T115324Z/README.md):
@@ -361,15 +374,18 @@ recipes, Pixi manifest and lockfile, native compatibility patches, configuration
 and execution tests. Its `experiments/benchmark/README.md` and `envs/README.md`
 describe preparation and execution. Native source checkouts, weights and installed
 environments are stored separately.
-Run baseline commands from that source directory, with its own prepared runtime,
-without this checkout's `PYTHONPATH`. The repository does not import shared
-execution code when preparing inputs, loading saved predictions or making figures.
-Reproduce completed campaigns with their recorded frozen sources and runtimes.
+Reproduce completed campaigns from their recorded frozen sources and runtimes,
+without this checkout's `PYTHONPATH`. For new runs, use the maintained private
+checkout and each model's README. Shared CPU preparation commands run from its
+root with `PYTHONPATH=.:integration`; the HLA preparation commands are documented
+in its `campaigns/acquisition/hla/README.md`. Public saved-output evaluation and
+figures do not import private execution code.
 
-[`models.yaml`](config/models.yaml) retains scoring routes, checkpoint and decoder
-metadata. Its baseline `run_cmd` paths are relative to the shared source root.
-AlphaNovo's own [runner](model_runners/alphanovo/run.sh) and `submit` CLI remain
-in this repository; `submit` selects AlphaNovo only.
+[`models.yaml`](config/models.yaml) retains scoring routes, result paths,
+checkpoint metadata and AlphaNovo decoding settings. Baseline execution commands
+and environments belong to the private registry. AlphaNovo's own
+[runner](model_runners/alphanovo/run.sh) and `submit` CLI remain here;
+`submit` selects AlphaNovo only.
 
 Execution requirements:
 

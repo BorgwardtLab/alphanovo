@@ -712,7 +712,6 @@ def test_registered_repaired_caches_share_hdf_rows_across_model_kinds(tmp_path: 
             1,
             "alphanovo",
             None,
-            None,
             "ck",
             alphabet_contract_overrides=(("cell", str(contract)),),
         ),
@@ -722,7 +721,6 @@ def test_registered_repaired_caches_share_hdf_rows_across_model_kinds(tmp_path: 
             1,
             "csv",
             "instanovo",
-            "env",
             "ck",
             prediction_column="transformer_predictions",
         ),
@@ -744,7 +742,7 @@ def test_registered_alphanovo_cache_requires_saved_alphabet_contract(tmp_path: P
     prediction_dir = tmp_path / "predictions" / "AlphaNovo" / "cell" / "Species-A"
     prediction_dir.mkdir(parents=True)
     (prediction_dir / "Species-A_predictions.csv").touch()
-    model = ModelSpec("AlphaNovo", "alphanovo", 1, "alphanovo", None, None, "/model.ckpt")
+    model = ModelSpec("AlphaNovo", "alphanovo", 1, "alphanovo", None, "/model.ckpt")
     cell = DatasetCell("cell", "set", hdf_dir, mgf_dir)
 
     with pytest.raises(ValueError, match="saved alphabet contract"):
@@ -762,7 +760,7 @@ def test_registered_cache_group_reuses_one_ground_truth_parse(
     (mgf_dir / "Species-A.mgf").touch()
     (hdf_dir / "Species-A.hdf").touch()
     cell = DatasetCell("cell", "set", hdf_dir, mgf_dir)
-    models = [ModelSpec(name, "competitor", 1, "csv", "instanovo", "env", "ck") for name in ("A", "B")]
+    models = [ModelSpec(name, "competitor", 1, "csv", "instanovo", "ck") for name in ("A", "B")]
     prepared = object()
     parse_calls = []
     cache_calls = []

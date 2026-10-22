@@ -176,10 +176,8 @@ models:
     tier: 3
     output_format: csv
     score_sub: instanovo
-    env: rival
     checkpoint: null
     min_spectra: {value}
-    run_cmd: runner {{mgf}} {{out}}
 """
     )
     return path

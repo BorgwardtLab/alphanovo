@@ -20,7 +20,7 @@ from external_model_evals.external_model_helpers import prepare_file_pair
 
 
 def _model(name: str, output_format: str = "csv") -> ModelSpec:
-    return ModelSpec(name, "competitor", 1, output_format, None, None, None)
+    return ModelSpec(name=name, kind="competitor", tier=1, output_format=output_format, score_sub=None, checkpoint=None)
 
 
 def _manifest(species: str = "Apis-mellifera") -> pd.DataFrame:
@@ -362,17 +362,16 @@ def test_contranovo_subset_joins_the_dense_titles_from_charge_known_native_stagi
     assert audit[["retained_rows", "written_rows", "missing_rows"]].tolist() == [4, 3, 1]
 
 
-@pytest.mark.parametrize(("model_name", "fields"), [("PiHelixNovo", 3), ("PiHelixNovo2", 11)])
-def test_helix_native_subset_uses_charge_known_positions(
-    tmp_path: Path, alphanovo_charge_manifest: pd.DataFrame, model_name: str, fields: int
+@pytest.mark.parametrize("model_name", ["PiHelixNovo", "PiHelixNovo2"])
+def test_helix_converted_subset_uses_charge_known_positions(
+    tmp_path: Path, alphanovo_charge_manifest: pd.DataFrame, model_name: str
 ):
     source = tmp_path / "source"
     source.mkdir()
-    lines = [
-        "\t".join([f"Index={index}", *([""] * (fields - 3)), peptide, "0.9"]) + "\n"
-        for index, peptide in enumerate(["A", "D", "E", "G"])
-    ]
-    (source / "Apis-mellifera_denovo.txt").write_text("".join(lines))
+    score_column = "log_probs" if model_name == "PiHelixNovo" else "score"
+    pd.DataFrame(
+        {"title": [f"Index={index}" for index in range(4)], "prediction": ["A", "D", "E", "G"], score_column: 0.9}
+    ).to_csv(source / "Apis-mellifera.csv", index=False)
 
     audit = _audit(subset_prediction_cell(_model(model_name), source, tmp_path / "out", alphanovo_charge_manifest))
 
@@ -706,26 +705,7 @@ def test_file_order_adapters_select_retained_positions(tmp_path: Path, model_nam
     assert audit["status"] == "complete"
 
 
-def test_pihelix_uses_headerless_native_text_without_dropping_first_row(tmp_path: Path):
-    source = tmp_path / "source"
-    source.mkdir()
-    (source / "Apis-mellifera_denovo.txt").write_text(
-        "Index=0,SourceFile=Apis-mellifera\tFIRST\t0.9\n"
-        "Index=1,SourceFile=Apis-mellifera\tDROP\t0.8\n"
-        "Index=2,SourceFile=Apis-mellifera\tLAST\t0.7\n"
-    )
-
-    subset_prediction_cell(_model("PiHelixNovo"), source, tmp_path / "out", _manifest())
-
-    frame = pd.read_csv(tmp_path / "out" / "Apis-mellifera.csv")
-    assert frame["prediction"].tolist() == ["FIRST", "LAST"]
-    assert frame["title"].tolist() == [
-        "Index=0,SourceFile=Apis-mellifera",
-        "Index=1,SourceFile=Apis-mellifera",
-    ]
-
-
-def test_pihelix_falls_back_to_complete_converted_csv(tmp_path: Path):
+def test_pihelix_subsets_complete_converted_csv(tmp_path: Path):
     source = tmp_path / "source"
     source.mkdir()
     pd.DataFrame(
@@ -742,7 +722,73 @@ def test_pihelix_falls_back_to_complete_converted_csv(tmp_path: Path):
     assert frame["prediction"].tolist() == ["FIRST", "LAST"]
 
 
-def test_pihelix_prefers_native_per_species_without_hiding_other_converted_species(tmp_path: Path):
+@pytest.mark.parametrize(
+    ("model_name", "title_column", "score_column"),
+    [("PiHelixNovo", "title", "log_probs"), ("PiHelixNovo2", "title", "score"), ("ContraNovo", "spectrum_id", "score")],
+)
+@pytest.mark.parametrize("positions", [[0, 1, 2], [2, 0, 1]])
+@pytest.mark.parametrize("titles_manifest_unique", [True, False])
+def test_converted_csv_maps_dense_indices_instead_of_source_order(
+    tmp_path: Path,
+    model_name: str,
+    title_column: str,
+    score_column: str,
+    positions: list[int],
+    *,
+    titles_manifest_unique: bool,
+):
+    source = tmp_path / "source"
+    source.mkdir()
+    peptides = ["FIRST", "DROP", "LAST"]
+    scores = [0.9, 0.8, 0.7]
+    pd.DataFrame(
+        {
+            title_column: [f"Index={position},SourceFile=Apis-mellifera" for position in positions],
+            "prediction": [peptides[position] for position in positions],
+            score_column: [scores[position] for position in positions],
+        }
+    ).to_csv(source / "Apis-mellifera.csv", index=False)
+
+    manifest = _manifest()
+    if not titles_manifest_unique:
+        manifest.loc[2, "title"] = manifest.loc[0, "title"]
+    audit = _audit(subset_prediction_cell(_model(model_name), source, tmp_path / "out", manifest))
+
+    frame = pd.read_csv(tmp_path / "out/Apis-mellifera.csv")
+    assert frame["prediction"].tolist() == ["FIRST", "LAST"]
+    assert frame[score_column].tolist() == [0.9, 0.7]
+    assert frame[title_column].tolist() == [
+        "Index=0,SourceFile=Apis-mellifera",
+        "Index=1,SourceFile=Apis-mellifera",
+    ]
+    assert audit[["source_rows", "written_rows", "missing_rows", "status"]].tolist() == [3, 2, 0, "complete"]
+
+
+@pytest.mark.parametrize(
+    ("titles", "message"),
+    [
+        (["Index=0,SourceFile=A", "Index=0,SourceFile=B", "Index=2,SourceFile=C"], "ambiguous native MGF Index"),
+        (["Index=0", "Index=2"], "cover every native MGF position"),
+        (["Index=0", "Index=1", "Index=3"], "cover every native MGF position"),
+        (["Index=0", "other scan=102", "Index=2"], "Index for every native spectrum"),
+        (["Index=0", "Index=1.5", "Index=2"], "Index for every native spectrum"),
+        (["Index=0", "Index=1", "Index=-1"], "Index for every native spectrum"),
+    ],
+)
+def test_converted_csv_rejects_incomplete_or_ambiguous_dense_indices(tmp_path: Path, titles: list[str], message: str):
+    source = tmp_path / "source"
+    source.mkdir()
+    pd.DataFrame({"title": titles, "prediction": ["PEPTIDE"] * len(titles), "score": 0.9}).to_csv(
+        source / "Apis-mellifera.csv", index=False
+    )
+
+    with pytest.raises(ValueError, match=message):
+        subset_prediction_cell(_model("PiHelixNovo2"), source, tmp_path / "out", _manifest())
+
+    assert not (tmp_path / "out/Apis-mellifera.csv").exists()
+
+
+def test_pihelix_uses_converted_csv_when_native_artifacts_are_also_present(tmp_path: Path):
     source = tmp_path / "source"
     source.mkdir()
     (source / "Apis-mellifera_denovo.txt").write_text(
@@ -769,23 +815,11 @@ def test_pihelix_prefers_native_per_species_without_hiding_other_converted_speci
     audit = subset_prediction_cell(_model("PiHelixNovo"), source, tmp_path / "out", manifest)
 
     assert set(audit.loc[audit["status"].eq("complete"), "species"]) == {"Apis-mellifera", "Other-species"}
-    assert pd.read_csv(tmp_path / "out" / "Apis-mellifera.csv")["prediction"].tolist() == ["FIRST", "LAST"]
+    assert pd.read_csv(tmp_path / "out" / "Apis-mellifera.csv")["prediction"].tolist() == ["CSV-FIRST", "CSV-LAST"]
     assert pd.read_csv(tmp_path / "out" / "Other-species.csv")["prediction"].tolist() == [
         "OTHER-FIRST",
         "OTHER-LAST",
     ]
-
-
-def test_pihelix2_subsets_native_eleven_field_rows(tmp_path: Path):
-    source = tmp_path / "source"
-    source.mkdir()
-    rows = [f"scan={index + 10}\tF\t0.1\tR\t0.2\tF2\t0.3\tR2\t0.4\tP{index}\t0.9" for index in range(3)]
-    (source / "Apis-mellifera_denovo.txt").write_text("\n".join(rows) + "\n")
-
-    subset_prediction_cell(_model("PiHelixNovo2"), source, tmp_path / "out", _manifest())
-
-    frame = pd.read_csv(tmp_path / "out" / "Apis-mellifera.csv")
-    assert frame[["title", "prediction"]].to_numpy().tolist() == [["scan=0", "P0"], ["scan=1", "P2"]]
 
 
 def test_modanovo_missing_retained_title_marks_partial_and_writes_safe_rows(tmp_path: Path):

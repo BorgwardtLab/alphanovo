@@ -29,7 +29,6 @@ def _model(
         tier=1,
         output_format="csv",
         score_sub="instanovo" if kind == "competitor" else None,
-        env="test" if kind == "competitor" else None,
         checkpoint=None,
         applicable_cells=applicable_cells,
     )

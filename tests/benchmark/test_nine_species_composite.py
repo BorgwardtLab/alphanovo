@@ -50,7 +50,6 @@ def models():
             tier=1,
             output_format="csv",
             score_sub=None,
-            env=None,
             checkpoint=None,
             applicable_cells=benchmarks,
         )
@@ -154,9 +153,7 @@ def test_bootstrap_evidence_uses_active_paths_for_both_benchmarks(tmp_path: Path
 @pytest.fixture
 def render_inputs():
     models = {
-        name: ModelSpec(
-            name=name, kind="competitor", tier=1, output_format="csv", score_sub=None, env=None, checkpoint=None
-        )
+        name: ModelSpec(name=name, kind="competitor", tier=1, output_format="csv", score_sub=None, checkpoint=None)
         for name in ("AlphaNovo", "Casanovo")
     }
     species = [f"species_{index}" for index in range(9)]

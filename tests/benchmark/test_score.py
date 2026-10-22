@@ -15,7 +15,7 @@ FX = Path("tests/test_data/benchmark")
 
 def test_to_long_shape_from_alphanovo_metrics():
     cell = DatasetCell("nine_species", "nine", FX, FX)
-    model = ModelSpec("AlphaNovo", "alphanovo", 1, "alphanovo", None, None, "ck")
+    model = ModelSpec("AlphaNovo", "alphanovo", 1, "alphanovo", None, "ck")
     long = to_long(FX / "alphanovo_metrics.csv", model, cell)
     assert list(long.columns) == ["model", "dataset", "species", "metric", "value"]
     assert (long["model"] == "AlphaNovo").all()
@@ -97,7 +97,7 @@ def test_to_long_flattens_dict_and_tensor_cells(tmp_path):
         "Homo,tensor(0.50),\"{'pep_recall': tensor(0.43), 'aa_prec': 0.61}\"\n"
     )
     cell = DatasetCell("nine_species", "nine", None, tmp_path)
-    model = ModelSpec("Casanovo", "competitor", 1, "mztab", "casanovo", "cas", "ck")
+    model = ModelSpec("Casanovo", "competitor", 1, "mztab", "casanovo", "ck")
     long = to_long(csv, model, cell)
     by_metric = dict(zip(long["metric"], long["value"], strict=True))
     assert by_metric["test/recall"] == 0.50
@@ -108,7 +108,7 @@ def test_to_long_flattens_dict_and_tensor_cells(tmp_path):
 
 def test_score_species_treats_missing_native_target_as_unavailable(tmp_path, monkeypatch, repaired_reference_pair):
     paths = repaired_reference_pair
-    model = ModelSpec("RNoVA", "competitor", 3, "csv", "rnova", "rnova", None)
+    model = ModelSpec("RNoVA", "competitor", 3, "csv", "rnova", None)
     cell = DatasetCell(
         "ptm_holdout", "ptm_holdout", paths["hdf"].parent, paths["mgf"].parent, reference_repair=paths["manifest"]
     )

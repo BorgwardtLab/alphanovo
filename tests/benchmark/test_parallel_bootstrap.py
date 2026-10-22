@@ -24,7 +24,6 @@ def _model(name: str) -> ModelSpec:
         tier=1,
         output_format="csv",
         score_sub=None,
-        env=None,
         checkpoint=None,
     )
 

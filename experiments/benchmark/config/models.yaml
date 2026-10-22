@@ -1,11 +1,9 @@
-# Baseline run_cmd paths resolve from the shared runtime source documented in README.md.
 models:
   AlphaNovo:
     kind: alphanovo
     tier: 1
     output_format: alphanovo
     score_sub: null
-    env: null
     # The joint bidirectional decoder is the standard model. One checkpoint for every cell, so an
     # HLA number and a species number describe one decoder.
     checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/models/alphanovo/joint_bidirectional_epoch08.ckpt
@@ -36,207 +34,107 @@ models:
     tier: 1
     output_format: mztab
     score_sub: casanovo
-    env: casanovo
     prediction_column: null
     checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/models/casanovo/casanovo_orbitrap_v5-2-0.ckpt
     n_beams: 10
     batch_size: 512
-    run_cmd: bash experiments/benchmark/model_runners/casanovo/run.sh {mgf} {out} {ckpt}
   InstaNovo:
     kind: competitor
     tier: 1
     output_format: csv
     score_sub: instanovo
-    env: instanovo
     prediction_column: predictions
     checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/models/instanovo/instanovo-v1.2.0.ckpt
     applicable_cells: [five_deleaked, five_leaked, ptm_holdout]
-    run_cmd: bash experiments/benchmark/model_runners/instanovo/run.sh {mgf} {out} {ckpt}
   InstaNovo+:
     kind: competitor
     tier: 1
     output_format: csv
     score_sub: instanovo
-    env: instanovo
     prediction_column: predictions
     checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/models/instanovo/instanovoplus-v1.1.0.ckpt
-    auxiliary_checkpoints:
-      base_ckpt: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/models/instanovo/instanovo-v1.2.0.ckpt
-    run_cmd: bash experiments/benchmark/model_runners/instanovo-plus/run.sh {mgf} {out} {ckpt} {base_ckpt}
   InstaNovo-P:
     kind: competitor
     tier: 2
     output_format: csv
     score_sub: instanovo
-    env: instanovo
     prediction_column: predictions
-    # Author release 1.1.2; acquisition is explicit, never an inference-time download.
-    # .venv/bin/python -m experiments.benchmark.specialist_baselines fetch InstaNovo-P
     checkpoint: outputs/specialist_baselines/instanovo-phospho-v1.0.0.ckpt
     n_beams: 5
     applicable_cells: [ptm_holdout]
-    run_cmd: bash experiments/benchmark/model_runners/instanovo-p/run.sh {mgf} {out} {ckpt}
   PrimeNovo-PTM:
     kind: competitor
     tier: 2
     output_format: tsv
     score_sub: piprimenovo
-    env: ctc
     prediction_column: null
-    # Author LUAD-2020 phospho fine-tune; independence is NOT established.
-    # B is a mass-only +79.9663 token, not a residue-specific phosphosite call.
-    # .venv/bin/python -m experiments.benchmark.specialist_baselines fetch PrimeNovo-PTM
     checkpoint: outputs/specialist_baselines/PTM_Phosphorylation.ckpt
     n_beams: 40
     applicable_cells: [ptm_holdout]
-    run_cmd: bash experiments/benchmark/model_runners/primenovo-ptm/run.sh {mgf} {out} {ckpt}
   PiPrimeNovo:
     kind: competitor
     tier: 2
     output_format: tsv
     score_sub: piprimenovo
-    env: ctc
     prediction_column: null
     checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/models/piprimenovo/model_massive.ckpt
     n_beams: 40
-    run_cmd: bash experiments/benchmark/model_runners/piprimenovo/run.sh {mgf} {out} {ckpt}
   AdaNovo:
     kind: competitor
     tier: 2
     output_format: mztab
     score_sub: casanovo
-    env: adanovo
     prediction_column: null
     checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/models/adanovo/ckpt_1.ckpt
     n_beams: 5
     applicable_cells: [five_deleaked, five_leaked, nine_species, nine_species_deleaked, ptm_holdout]
-    run_cmd: bash experiments/benchmark/model_runners/adanovo/run.sh {mgf} {out} {ckpt}
   PiHelixNovo:
     kind: competitor
     tier: 2
     output_format: csv
     score_sub: instanovo
-    env: helixnovo
     prediction_column: prediction
     checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/models/helixnovo/pi-helixnovo_massivekb.sanitized.ckpt
     applicable_cells: [five_deleaked, five_leaked, ptm_holdout]
-    # pi-HelixNovo APPENDS to its native output, so a stale file from an interrupted run
-    # is concatenated with the fresh pass and helixnovo_to_csv copies both. It writes a
-    # RANK-SUFFIXED shard `<stem>_0_denovo.txt` while running and merges to
-    # `<stem>_denovo.txt` at the end, so a cancelled run leaves the `_0` file behind.
-    # Removing only `<stem>_denovo.txt` misses it, which is how nine_v1_deleaked yeast
-    # reached 847,302 rows for 545,222 spectra (545,222 + a 302,080-row leftover).
-    # The glob must therefore clear every `<stem>*_denovo.txt`.
-    #
-    # The ptm_holdout arm that
-    # covered only 13 of 58 strata was a SLURM PLACEMENT bug, not a model or data limit. All 45
-    # missing strata ran on sm_90 Hopper cards (hpcl9102/9103/9104 in job 5752902, hpcl9401), where
-    # this env's torch 1.13.1+cu117 has no cubin and no PTX, so masked indexing silently returns
-    # garbage; see model_runners/pihelixnovo/run.sh and reinference.sbatch:18-30. All 12 clean CSVs
-    # ran on hpcl93xx L40S (sm_89). The 13th, dileu4plex_s, ran on hpcl9403 (H100) and was
-    # 432/432 EMPTY predictions scored 0.0 -- it had to be regenerated, not trusted.
-    # This arm MUST be submitted with --partition p.hpcl93 --gres gpu:l40s:1; run.sh now aborts
-    # rather than emit empty predictions if that is ignored.
-    run_cmd: bash experiments/benchmark/model_runners/pihelixnovo/run.sh {mgf} {out} {ckpt}
   PiHelixNovo2:
     kind: competitor
     tier: 2
     output_format: csv
     score_sub: instanovo
-    env: helixnovo
     prediction_column: prediction
-    pixi_as_is: true
     checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/models/pihelixnovo2/pi-helixnovo2_massivekb.sanitized.ckpt
-    # --runtime-python must name the interpreter of the helixnovo pixi env this
-    # command is running in. $CONDA_PREFIX is that prefix directly; the older
-    # "$PIXI_PROJECT_ROOT/.pixi/envs/default/bin/python" spelling assumed one pixi
-    # project per env dir and broke when the envs were consolidated into a single
-    # workspace (the prefix is now <envs>/.pixi/envs/helixnovo).
-    #
-    # ptm_holdout is IN. The earlier exclusion here recorded the wrong cause and is corrected
-    # below rather than deleted, because the measurement it cites is real and still useful.
-    #
-    # It said: "pi-HelixNovo2 emits field 11 -- which the benchmark contract reads as a
-    # probability -- outside [0,1]: measured 904 of 4,999 rows (18%) on acetyl_any_n_term, with
-    # values such as 3.59 and -14.71, i.e. raw logits rather than normalized scores ... Relaxing
-    # the guard is not the fix; the upstream score normalization is."
-    #
-    # The numbers hold; the diagnosis does not. Field 11 is never a logit. It is the mean over
-    # decoded positions of the max softmax probability, confined to [1/vocab, 1] by construction:
-    # denovo/model.py:1065-1066 and :1073-1074 reduce self.softmax(scores), built at
-    # denovo/model.py:162 and applied at :340 (beam) and :797 (greedy). There is nothing to
-    # normalize.
-    #
-    # The real cause is the same sm_90 placement bug recorded for v1 above. Across the 58 tasks of
-    # job 5750690 (submitted with a bare --gres=gpu:1 over p.hpcl91,p.hpcl94g,p.hpcl93, so
-    # placement was luck): L40S sm_89 7/7 healthy, 0 corrupt; H100/H100-MIG sm_90 11 healthy, 29
-    # corrupt, 11 no output (Fisher one-sided p = 5.1e-4). Every corrupt file had 100% EMPTY
-    # predictions with a score column constant per 1024-spectrum predict batch -- the out-of-range
-    # values were that constant, not a mis-scaled score. Proof by re-run on p.hpcl93 gpu:l40s:1
-    # (job 5754498), same MGFs, same checkpoint, same code:
-    #   acetyl_any_n_term              H100 0/5000 preds, 904 oor, scores {0.0, 3.59}
-    #                                  L40S 5000/5000 preds, 0 oor, 0.32-1.00, 66 distinct
-    #   glc_ta_succinamide_any_n_term  H100 0/336 preds, 336 oor, score constant -0.38
-    #                                  L40S 336/336 preds, 0 oor, 0.51-1.00, 46 distinct
-    #   cysteinyl_c                    H100 0/570 preds, 0 oor (score constant 0.0)
-    #                                  L40S 570/570 preds, 0 oor, 0.40-1.00, 48 distinct
-    #   trimethyl_k                    H100 0/456 preds, 0 oor (score constant 0.0)
-    #                                  L40S 456/456 preds, 0 oor, 0.35-1.00, 63 distinct
-    #
-    # So this arm MUST be submitted with --partition p.hpcl93 --gres gpu:l40s:1, exactly like v1;
-    # model_runners/pihelixnovo2/run.sh now aborts instead of emitting empty predictions if that is
-    # ignored. The 18 archived strata that landed on L40S are already valid and reusable
-    # (57,888/139,420 spectra); the other 40 must be regenerated, never patched.
-    #
-    # The old [0,1] score guard in helixnovo2_to_csv was also the wrong invariant and has been
-    # replaced: it passed 18 of the 29 corrupt files, 6 of which had already been converted into
-    # exported CSVs holding nothing but empty predictions, which would have scored this
-    # model at ~0 recall against a correct denominator.
     applicable_cells: [five_deleaked, five_leaked, nine_species, nine_species_deleaked, ptm_holdout]
-    run_cmd: bash experiments/benchmark/model_runners/pihelixnovo2/run.sh {mgf} {out} {ckpt}
   RefineNovo:
     kind: competitor
     tier: 2
     output_format: csv
     score_sub: instanovo
-    env: ctc
     prediction_column: prediction
     checkpoint: refineNovo_massivekb.ckpt
-    run_cmd: bash experiments/benchmark/model_runners/refinenovo/run.sh {mgf} {out} {ckpt}
   ContraNovo:
     kind: competitor
     tier: 3
     output_format: csv
     score_sub: instanovo
-    env: contranovo
     prediction_column: prediction
     checkpoint: ContraNovo.ckpt
     n_beams: 5
     applicable_cells: [five_deleaked, five_leaked, nine_species, nine_species_deleaked, ptm_holdout]
-    run_cmd: bash experiments/benchmark/model_runners/contranovo/run.sh {mgf} {out} {ckpt}
   ModaNovo:
     kind: competitor
     tier: 3
     output_format: mztab
     score_sub: casanovo
-    env: modanovo
     prediction_column: null
     checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/models/modanovo/modanovo_model.ckpt
     n_beams: 1
     prediction_method: greedy
     applicable_cells: [five_deleaked, five_leaked, nine_species, nine_species_deleaked, ptm_holdout]
-    run_cmd: bash experiments/benchmark/model_runners/modanovo/run.sh {mgf} {out} {ckpt}
   RNoVA:
     kind: competitor
     tier: 3
     output_format: csv
     score_sub: rnova
-    env: rnova
     prediction_column: null
     checkpoint: null
-    # No generic spectrum-count floor: native sparse campaigns can succeed below 487.
-    # Native discovery still requires adequate filtered n-grams; failures write no predictions.
-    # Keep the native quality filters and explicit pipeline failures unchanged.
-    # Native summed token Q-scores support PR diagnostics.
     applicable_cells: [five_deleaked, five_leaked, ptm_holdout]
-    run_cmd: bash experiments/benchmark/model_runners/rnova/run.sh {mgf} {out}

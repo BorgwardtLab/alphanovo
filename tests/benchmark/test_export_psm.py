@@ -32,7 +32,6 @@ def _model() -> ModelSpec:
         tier=1,
         output_format="csv",
         score_sub="model",
-        env=None,
         checkpoint=None,
     )
 

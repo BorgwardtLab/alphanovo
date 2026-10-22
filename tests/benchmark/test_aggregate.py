@@ -103,7 +103,6 @@ def _alphanovo_model(name: str = "AlphaNovo") -> ModelSpec:
         tier=1,
         output_format="alphanovo",
         score_sub=None,
-        env=None,
         checkpoint="ck",
     )
 
@@ -325,7 +324,6 @@ def test_build_coverage_records_count_match_but_wrong_species(tmp_path: Path):
         tier=2,
         output_format="csv",
         score_sub=None,
-        env=None,
         checkpoint=None,
     )
     cell = _cell("wrong_species_cell", mgf_dir)
@@ -396,7 +394,6 @@ def test_build_coverage_records_ignores_quarantined_dotfiles(tmp_path: Path):
         tier=3,
         output_format="csv",
         score_sub="instanovo",
-        env=None,
         checkpoint=None,
     )
     cell = _cell("quarantine_cell", mgf_dir)
@@ -419,7 +416,7 @@ def test_build_coverage_records_ignores_quarantined_dotfiles(tmp_path: Path):
 
 def test_coverage_excludes_dangling_prediction_aliases(fake_bench_root):
     root, mgf_dir = fake_bench_root
-    model = ModelSpec("RNoVA", "competitor", 3, "csv", "rnova", None, None)
+    model = ModelSpec("RNoVA", "competitor", 3, "csv", "rnova", None)
     cell = _cell("cell", mgf_dir)
     predictions = prediction_dir(root, model.name, cell.key)
     predictions.mkdir(parents=True)
@@ -518,7 +515,6 @@ def _strict_aggregation_case(tmp_path: Path) -> tuple[ModelSpec, DatasetCell]:
         tier=1,
         output_format="csv",
         score_sub="casanovo",
-        env="casanovo",
         checkpoint="model.ckpt",
     )
     cell = _cell("five_leaked", mgf_dir)
@@ -640,7 +636,7 @@ def test_normal_aggregation_builds_missing_metrics_and_reuses_selected_metrics(t
         lambda *_args, **_kwargs: pytest.fail("matching artifact was rescored"),
     )
     reused, issues = aggregate_suite._load_metric_artifact(
-        replace(model, tier=2, env="renamed-runtime"),
+        replace(model, tier=2),
         cell,
         tmp_path,
         aggregate_only=False,

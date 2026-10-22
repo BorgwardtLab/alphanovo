@@ -169,7 +169,6 @@ def _model(
         tier=1,
         output_format="csv",
         score_sub=None,
-        env=None,
         checkpoint="/model.ckpt",
         n_beams=10 if kind == "alphanovo" else None,
         prediction_method="constrained" if kind == "alphanovo" else None,

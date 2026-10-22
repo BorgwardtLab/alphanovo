@@ -62,9 +62,7 @@ def test_prediction_coverage_requires_every_reference_input(run_spec, tmp_path):
         1,
         "csv",
         "instanovo",
-        "native",
         str(run_spec["checkpoints"][0]),
-        run_cmd="native {mgf} {out}",
     )
     cell = DatasetCell("cell", "species", None, tmp_path)
     result = validate_prediction_coverage(model, cell, tmp_path)
@@ -87,9 +85,7 @@ def test_prediction_coverage_distinguishes_declared_capability_from_unsupplied_i
         1,
         "csv",
         "instanovo",
-        "native",
         str(run_spec["checkpoints"][0]),
-        run_cmd="native {mgf} {out}",
         min_spectra=2,
     )
     cell = DatasetCell("cell", "species", None, tmp_path)
