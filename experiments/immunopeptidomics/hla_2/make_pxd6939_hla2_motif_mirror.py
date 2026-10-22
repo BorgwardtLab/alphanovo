@@ -7,8 +7,7 @@ declared reference population. Select alleles by reference population size.
 Motif agreement describes predictor-conditioned plausibility.
 
 ``--deleaked`` selects the MetaPTCM holdout; ``--alleles ALL`` draws an atlas.
-Supply the frozen cohort and input-spectrum manifest. Use ``DENOVO_SPECTRA_CACHE``
-for a private staging cache.
+Supply the declared cohort and normalized input-spectrum membership.
 
     uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_hla2_motif_mirror --help
 """
@@ -33,6 +32,7 @@ from experiments.immunopeptidomics.shared.logo import (
 )
 from experiments.immunopeptidomics.shared.motifs import AMINO_ACIDS, MirrorPopulation, join_mirror_predictions
 from experiments.immunopeptidomics.shared.panel_style import (
+    MODEL_ORDER,
     PANELS_DIR,
     apply_panel_style,
     compact_facet_rows,
@@ -41,8 +41,8 @@ from experiments.immunopeptidomics.shared.panel_style import (
 )
 
 CORES = BENCHMARKS["hla2_pxd6939"].binding_annotations
-PRED_DIR = BENCHMARKS["hla2_pxd6939"].pred_dirs["alphanovo"]
-GT_SET, DENOVO = "GT", "alphanovo"
+PRED_DIR = BENCHMARKS["hla2_pxd6939"].pred_dirs["AlphaNovo"]
+GT_SET, DENOVO = "GT", "AlphaNovo"
 BINDER_RANK = 5.0
 TOP_ALLELE_COUNT = 3
 BINDING_CORE_LENGTH = 9
@@ -64,8 +64,14 @@ _CoreLookups = dict[tuple[str, str], dict[str, str]]
 app = typer.Typer(add_completion=False, help=__doc__)
 
 
+def _validate_binding_sets(cores: pd.DataFrame) -> None:
+    if not cores["set"].isin({GT_SET, *MODEL_ORDER}).all():
+        raise ValueError("binding annotation sets require GT or canonical model identities")
+
+
 def _build_core_lookups(cores: pd.DataFrame, alleles: list[str]) -> _CoreLookups:
     """Index I/L-normalized cores, retaining nonbinder and missing-core evidence."""
+    _validate_binding_sets(cores)
     selected = cores.loc[cores["allele"].isin(alleles)]
     lookups: _CoreLookups = {}
     for row in selected.itertuples(index=False):
@@ -235,7 +241,9 @@ def load_inputs(
     if cohort_rawbases is not None:
         labelled = labelled.loc[labelled["rawbase"].isin(cohort_rawbases)].copy()
     predictions = ds.load_top_beam(PRED_DIR)
-    return labelled, predictions, pd.read_parquet(CORES)
+    cores = pd.read_parquet(CORES)
+    _validate_binding_sets(cores)
+    return labelled, predictions, cores
 
 
 def top_powered_alleles(
@@ -266,6 +274,7 @@ def top_powered_alleles(
     """
     if count <= 0:
         raise ValueError(f"count must be positive, got {count}")
+    _validate_binding_sets(cores)
 
     binders = (
         cores.loc[

@@ -2,9 +2,19 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from experiments.immunopeptidomics.hla_1 import make_pxd6939_hla1_motif_mirror as hla1
 from experiments.immunopeptidomics.hla_2 import make_pxd6939_hla2_motif_mirror as hla2
+
+
+@pytest.mark.parametrize("identity", ["gt", "alphanovo", "unknown"])
+def test_class_two_rejects_noncanonical_binding_sets(identity: str) -> None:
+    cores = pd.DataFrame(
+        [{"allele": "DRB1*01:01", "set": identity, "peptide": "A" * 9, "core": "A" * 9, "rank_el": 1.0}]
+    )
+    with pytest.raises(ValueError, match="canonical model identities"):
+        hla2._build_core_lookups(cores, ["DRB1*01:01"])
 
 
 def test_class_one_counts_missing_input_outputs_and_length_without_shrinking_search() -> None:
@@ -79,9 +89,9 @@ def test_class_two_counts_predictor_conditioning_and_pairs_by_spectrum() -> None
         [
             {"allele": allele, "set": "GT", "peptide": search, "core": "L" * 9, "rank_el": 1.0},
             {"allele": allele, "set": "GT", "peptide": "AAAAAAAAAAA", "core": "A" * 9, "rank_el": 20.0},
-            {"allele": allele, "set": "alphanovo", "peptide": search, "core": "L" * 9, "rank_el": 1.0},
-            {"allele": allele, "set": "alphanovo", "peptide": "CCCCCCCCC", "core": "C" * 9, "rank_el": 20.0},
-            {"allele": allele, "set": "alphanovo", "peptide": "QQAAAAAAAARR", "core": "D" * 9, "rank_el": 1.0},
+            {"allele": allele, "set": "AlphaNovo", "peptide": search, "core": "L" * 9, "rank_el": 1.0},
+            {"allele": allele, "set": "AlphaNovo", "peptide": "CCCCCCCCC", "core": "C" * 9, "rank_el": 20.0},
+            {"allele": allele, "set": "AlphaNovo", "peptide": "QQAAAAAAAARR", "core": "D" * 9, "rank_el": 1.0},
         ]
     )
     lookups = hla2._build_core_lookups(cores, [allele])
@@ -114,7 +124,7 @@ def test_class_two_counts_unsupported_predictor_inputs_as_unscored() -> None:
         [
             {"allele": allele, "set": "GT", "peptide": search, "core": "L" * 9, "rank_el": 1.0},
             {"allele": allele, "set": "GT", "peptide": unsupported, "core": pd.NA, "rank_el": np.nan},
-            {"allele": allele, "set": "alphanovo", "peptide": search, "core": "L" * 9, "rank_el": 1.0},
+            {"allele": allele, "set": "AlphaNovo", "peptide": search, "core": "L" * 9, "rank_el": 1.0},
         ]
     )
 

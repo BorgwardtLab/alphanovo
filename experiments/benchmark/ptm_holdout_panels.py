@@ -42,7 +42,6 @@ from experiments.immunopeptidomics.shared.panel_style import (
     MODEL_DISPLAY,
     MODEL_ORDER,
     apply_panel_style,
-    artifact_model_key,
     count_backdrop,
     draw_order,
     model_color,
@@ -81,26 +80,26 @@ _MODANOVO_EXTRA_SUPPORT = frozenset(
 )
 
 #: Models whose fixed decoder vocabulary contains every modification in this benchmark cell.
-_FULL_FIXED_SUPPORT_MODELS = frozenset({"alphanovo"})
+_FULL_FIXED_SUPPORT_MODELS = frozenset({"AlphaNovo"})
 
 #: Models that infer a dataset-specific PTM vocabulary instead of decoding from a fixed list.
-_OPEN_DISCOVERY_MODELS = frozenset({"rnova"})
+_OPEN_DISCOVERY_MODELS = frozenset({"RNoVA"})
 
 #: Exact support of every remaining pinned decoder. The repeated mapping is deliberate: it makes a
 #: checkpoint-family change visible at the model entry instead of hiding it behind a name heuristic.
 _FIXED_DECODER_SUPPORT: dict[str, frozenset[str]] = {
-    "instanovoplus": _COMMON_FIXED_SUPPORT | _PHOSPHO_FIXED_SUPPORT,
-    "instanovo": _COMMON_FIXED_SUPPORT | _PHOSPHO_FIXED_SUPPORT,
-    "casanovo": _COMMON_FIXED_SUPPORT,
-    "modanovo": _COMMON_FIXED_SUPPORT | _PHOSPHO_FIXED_SUPPORT | _MODANOVO_EXTRA_SUPPORT,
-    "instanovop": _COMMON_FIXED_SUPPORT | _PHOSPHO_FIXED_SUPPORT,
-    "primenovoptm": _COMMON_FIXED_SUPPORT,
-    "primenovo": _COMMON_FIXED_SUPPORT,
-    "adanovo": _COMMON_FIXED_SUPPORT,
-    "contranovo": _COMMON_FIXED_SUPPORT,
-    "refinenovo": _COMMON_FIXED_SUPPORT,
-    "helixnovo": _COMMON_FIXED_SUPPORT,
-    "helixnovo2": _COMMON_FIXED_SUPPORT,
+    "InstaNovo+": _COMMON_FIXED_SUPPORT | _PHOSPHO_FIXED_SUPPORT,
+    "InstaNovo": _COMMON_FIXED_SUPPORT | _PHOSPHO_FIXED_SUPPORT,
+    "Casanovo": _COMMON_FIXED_SUPPORT,
+    "ModaNovo": _COMMON_FIXED_SUPPORT | _PHOSPHO_FIXED_SUPPORT | _MODANOVO_EXTRA_SUPPORT,
+    "InstaNovo-P": _COMMON_FIXED_SUPPORT | _PHOSPHO_FIXED_SUPPORT,
+    "PrimeNovo-PTM": _COMMON_FIXED_SUPPORT,
+    "PiPrimeNovo": _COMMON_FIXED_SUPPORT,
+    "AdaNovo": _COMMON_FIXED_SUPPORT,
+    "ContraNovo": _COMMON_FIXED_SUPPORT,
+    "RefineNovo": _COMMON_FIXED_SUPPORT,
+    "PiHelixNovo": _COMMON_FIXED_SUPPORT,
+    "PiHelixNovo2": _COMMON_FIXED_SUPPORT,
 }
 
 #: Modifications represented by at least two fixed vocabularies: AlphaNovo and one competitor.
@@ -117,7 +116,7 @@ def decoder_capability(model_key: str, modification: str) -> DecoderCapability:
         return "fixed"
     if model_key in _OPEN_DISCOVERY_MODELS:
         return "open"
-    if model_key == "primenovoptm" and modification in _PHOSPHO_FIXED_SUPPORT:
+    if model_key == "PrimeNovo-PTM" and modification in _PHOSPHO_FIXED_SUPPORT:
         return "mass_only"
     support = _FIXED_DECODER_SUPPORT.get(model_key)
     if support is None:
@@ -278,6 +277,9 @@ def filter_main_figure_models(frame: pd.DataFrame) -> pd.DataFrame:
     """
     if "model" not in frame:
         raise ValueError("benchmark frame has no model column")
+    models_unknown = frame.loc[~frame.model.isin(MODEL_ORDER), "model"].drop_duplicates().tolist()
+    if models_unknown:
+        raise ValueError(f"benchmark models require canonical identities: {models_unknown}")
     return frame.loc[~frame.model.isin(MAIN_FIGURE_EXCLUDED_MODELS)].copy()
 
 
@@ -338,7 +340,6 @@ def load_panel_data(
         how="left",
         validate="one_to_one",
     ).merge(population, on="stratum", validate="many_to_one")
-    frame["panel_key"] = frame.model.map(artifact_model_key)
     intervals = load_intervals(runtag)
     if intervals is None:
         frame["n_spectra"] = frame.psms_emitted
@@ -347,7 +348,7 @@ def load_panel_data(
         frame["resampling_unit"] = "unknown"
     else:
         metadata_columns = [
-            "panel_key",
+            "model",
             "stratum",
             "n_spectra",
             "n_backbones",
@@ -358,9 +359,7 @@ def load_panel_data(
             "pep_recall_interval_status",
             "pep_precision_interval_status",
         ]
-        frame = frame.merge(
-            intervals[metadata_columns], on=["panel_key", "stratum"], how="left", validate="many_to_one"
-        )
+        frame = frame.merge(intervals[metadata_columns], on=["model", "stratum"], how="left", validate="many_to_one")
         population_counts = intervals.groupby("stratum")[["n_spectra", "n_backbones"]]
         if not population_counts.agg(lambda values: values.eq(values.iloc[0]).all()).all().all():
             raise ValueError("bootstrap models disagree on the reference population")
@@ -457,9 +456,7 @@ def load_intervals(runtag: str, cell: str = "ptm_holdout") -> pd.DataFrame | Non
         raise ValueError(f"bootstrap lacks population metadata: {sorted(required - set(frame))}")
     if not frame.resampling_unit.eq("backbone").all():
         raise ValueError("PTM publication intervals require backbone-cluster resampling")
-    frame = filter_main_figure_models(frame)
-    frame["panel_key"] = frame.model.map(artifact_model_key)
-    return frame
+    return filter_main_figure_models(frame)
 
 
 def _interval_bounds(
@@ -472,7 +469,7 @@ def _interval_bounds(
     """Validate point agreement and return actual percentile endpoints, never clipped arms."""
     if intervals is None:
         return None
-    subset = intervals[intervals.panel_key == key].set_index("stratum")
+    subset = intervals[intervals.model == key].set_index("stratum")
     if subset.empty:
         return None
     if subset.index.has_duplicates:
@@ -555,7 +552,7 @@ def availability_rows(
         Model keys in legend order, and each model's covered strata.
     """
     subset = frame[frame.short_metric == metric]
-    present = {key: set(group.loc[group.value.notna(), "stratum"]) for key, group in subset.groupby("panel_key")}
+    present = {key: set(group.loc[group.value.notna(), "stratum"]) for key, group in subset.groupby("model")}
     rows = [key for key in MODEL_ORDER if key in present]
     if exceptions_only:
         rows = [key for key in rows if not set(strata).issubset(present[key])]
@@ -736,7 +733,7 @@ def draw_metric(
     positions = range(len(strata))
     labels = stratum_labels(frame, strata)
     modification_names = _decoder_modification_labels(frame, strata)
-    series = {key: group.set_index("stratum").value.reindex(strata) for key, group in subset.groupby("panel_key")}
+    series = {key: group.set_index("stratum").value.reindex(strata) for key, group in subset.groupby("model")}
     for key in draw_order(series):
         values = series[key].to_numpy()
         bounds = _interval_bounds(intervals, key, metric, strata, values)
@@ -842,7 +839,7 @@ def draw_metric_horizontal(
 
     labels = stratum_labels(frame, strata)
     modification_names = _decoder_modification_labels(frame, strata)
-    series = {key: group.set_index("stratum").value.reindex(strata) for key, group in subset.groupby("panel_key")}
+    series = {key: group.set_index("stratum").value.reindex(strata) for key, group in subset.groupby("model")}
     for key in draw_order(series):
         values = series[key].to_numpy()
         bounds = _interval_bounds(intervals, key, metric, strata, values)
@@ -899,7 +896,7 @@ def coverage_labels(
         One label per key, suffixed with partial cohort and unavailable-CI counts.
     """
     measured = frame[frame.value.notna()] if "value" in frame else frame
-    covered = measured.groupby("panel_key").stratum.nunique()
+    covered = measured.groupby("model").stratum.nunique()
     labels = []
     for key in keys:
         count = int(covered.get(key, 0))
@@ -907,9 +904,7 @@ def coverage_labels(
         if count < total_strata:
             notes.append(f"{count}/{total_strata} strata")
         selected = (
-            None
-            if intervals is None
-            else intervals[(intervals.panel_key == key) & intervals.stratum.isin(frame.stratum)]
+            None if intervals is None else intervals[(intervals.model == key) & intervals.stratum.isin(frame.stratum)]
         )
         estimable = 0
         if selected is not None:
@@ -1142,12 +1137,12 @@ def write_panel_evidence(frame: pd.DataFrame, out_dir: Path) -> None:
     ]
     sensitivity["interval_status"] = "not_computed_for_balanced_estimand"
     pd.concat([frame, sensitivity], ignore_index=True).to_csv(out_dir / "ptm_estimand_sensitivity.csv", index=False)
-    capability = frame[["model", "panel_key", "stratum", "modification"]].drop_duplicates().copy()
+    capability = frame[["model", "stratum", "modification"]].drop_duplicates().copy()
     capability["decoder_support"] = [
-        decoder_capability(row.panel_key, row.modification) for row in capability.itertuples(index=False)
+        decoder_capability(row.model, row.modification) for row in capability.itertuples(index=False)
     ]
     capability["endpoint"] = np.where(
-        capability.panel_key.eq("rnova"), "discovery_and_sequencing", "supported_modification_sequencing"
+        capability.model.eq("RNoVA"), "discovery_and_sequencing", "supported_modification_sequencing"
     )
     capability.to_csv(out_dir / "ptm_checkpoint_capabilities.csv", index=False)
 

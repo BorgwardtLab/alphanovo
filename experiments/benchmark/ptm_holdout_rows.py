@@ -86,11 +86,11 @@ def rows(
         raise ValueError(f"no strata in family {family!r}")
     legend_frame = frame[frame.stratum.isin(strata)]
     legend_height_pt = measure_panel_legend_height_pt(
-        PAGE_W_PT, legend_frame, list(legend_frame.panel_key.unique()), intervals
+        PAGE_W_PT, legend_frame, list(legend_frame.model.unique()), intervals
     )
     save_panel_legend(
         legend_frame,
-        list(legend_frame.panel_key.unique()),
+        list(legend_frame.model.unique()),
         out_dir,
         f"ptm_holdout_v083_rows_{family}_legend",
         intervals,

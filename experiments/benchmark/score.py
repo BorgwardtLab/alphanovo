@@ -10,6 +10,7 @@ import typer
 import yaml
 from loguru import logger
 
+from alphanovo.utils.figures.baselines import validate_model_names
 from alphanovo.utils.metrics import mass_aa_match_count, mass_peptide_match
 from experiments.benchmark.bootstrap_metrics import COUNT_COLUMNS, _reduce, bootstrap_group
 from experiments.benchmark.scoring_inputs import align_predictions, load_references
@@ -151,6 +152,7 @@ def run(config_path: Path) -> Path:
     """
     config_path = config_path.resolve()
     config = yaml.safe_load(config_path.read_text())
+    validate_model_names(config["models"])
     reference_path = _configured_path(config["references"], config_path.parent)
     root = _configured_path(config["output_root"], config_path.parent)
     model_paths = {name: _configured_path(path, config_path.parent) for name, path in config["models"].items()}

@@ -42,7 +42,7 @@ from experiments.immunopeptidomics.shared.panel_style import (
     draw_order,
     model_color,
     model_marker,
-    models_with_eval,
+    models_for_benchmark,
     save_legend_panel,
     save_tile,
 )
@@ -55,15 +55,9 @@ app = typer.Typer(add_completion=False, help=__doc__)
 HLA1_LENGTH_RANGE = (8, 11)
 
 
-def panel_models(*, deleaked: bool) -> list[str]:
-    """Return models with scored evaluation tables for this variant in canonical order.
-
-    Parameters
-    ----------
-    deleaked : bool
-        Select the train/test-deleaked variant rather than the full search truth.
-    """
-    return models_with_eval("hla1_pxd6939", deleaked=deleaked)
+def panel_models() -> list[str]:
+    """Return configured canonical model identities in the shared HLA display order."""
+    return models_for_benchmark("hla1_pxd6939")
 
 
 def draw_length_metric(
@@ -107,7 +101,7 @@ def _load_scored_frames(
     """Load only native length metrics and reference-backbone recovery for the shared cohort."""
     benchmark = BENCHMARKS["hla1_pxd6939"]
     shared_runs = shared_rawbases(benchmark)
-    scored_by_model = novor.load_scored_frames("hla1_pxd6939", gt, panel_models(deleaked=deleaked))
+    scored_by_model = novor.load_scored_frames("hla1_pxd6939", gt, panel_models())
     if not scored_by_model:
         raise ValueError("HLA-I length panels require at least one model")
     shared_labels = next(iter(scored_by_model.values()))
@@ -154,7 +148,7 @@ def _save_length_panels(frames: dict[str, pd.DataFrame], counts: pd.Series, name
 def _save_top_locus_mirror(gt: str, name: str, suffix: str) -> Path:
     benchmark = BENCHMARKS["hla1_pxd6939"]
     runs = shared_rawbases(benchmark)
-    inputs = benchmark.input_spectra("alphanovo", gt)
+    inputs = benchmark.input_spectra("AlphaNovo", gt)
     lab, predictions, binders, genotypes = hla1_motifs.load_inputs(gt, cohort_rawbases=runs)
     available = sorted(set(binders["allele"]))
     populations = {}

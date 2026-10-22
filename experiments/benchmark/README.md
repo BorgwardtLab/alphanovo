@@ -33,6 +33,11 @@ a null mass represents an unresolved emitted residue. Confidence does not gate
 accuracy. Original reference backbones retain N/Q and normalize I to L for
 paired resampling.
 
+Use canonical model names, such as `AlphaNovo`, `InstaNovo+` and `RNoVA`, in
+every scoring and figure configuration. Unknown names fail when the
+configuration loads. Native filenames may retain their original names because
+their paths are explicit; model identities come from the configuration keys.
+
 For example, `scoring.yaml` selects:
 
 ```yaml
@@ -78,6 +83,11 @@ the [model registry](config/models.yaml) selects model identities and applicabil
 [hla.json](config/hla.json), selected with `HLA_CAMPAIGN_CONFIG`: curated full and
 held-out references, standardized predictions, inference-population membership
 and prepared binding annotations. Its paths resolve against that JSON file.
+The `pred_dirs` and `input_spectra` maps must select the same canonical model
+names. The private HLA formatter converts native model names once, including
+the `set` field in HLA-II binding annotations. Pass `--binding-annotations` to
+that formatter and use the resulting `binding_annotations.parquet` in this
+configuration; `GT` and the scientific annotation fields are preserved.
 
 Point the renderer at the scored products and normalized HLA inputs:
 
@@ -92,6 +102,8 @@ Species rendering also consumes the curated `digest_profile_five_deleaked.csv`
 beside the scored products. The composite centers its shared legend at the
 bottom, stacks RF above CT and MD above RN, and emits no separate model legend.
 HLA figures consume standardized residue masses and peptide backbones directly.
+After migrating an existing HLA configuration and binding annotations, rebuild
+the figure data with `--refresh-data`; caches with native model names are rejected.
 
 The PTM manifest is a curated input describing overlapping strata:
 

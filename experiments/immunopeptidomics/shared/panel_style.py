@@ -37,126 +37,74 @@ DPI = 300
 # only the renderer can read is useless to whoever assembles the figure.
 TILE_MODE = 0o664
 
-# Native HLA artifact keys in panel order; identities use the shared figure registry.
 MODEL_ORDER = [
-    "alphanovo",
-    "instanovoplus",
-    "instanovo",
-    "casanovo",
-    "modanovo",
-    "primenovo",
-    "rnova",
-    "adanovo",
-    "contranovo",
-    "refinenovo",
-    "helixnovo",
-    "helixnovo2",
-    "instanovop",
-    "primenovoptm",
+    "AlphaNovo",
+    "InstaNovo+",
+    "InstaNovo",
+    "Casanovo",
+    "ModaNovo",
+    "PiPrimeNovo",
+    "RNoVA",
+    "AdaNovo",
+    "ContraNovo",
+    "RefineNovo",
+    "PiHelixNovo",
+    "PiHelixNovo2",
+    "InstaNovo-P",
+    "PrimeNovo-PTM",
 ]
 MODEL_DISPLAY = {
-    "alphanovo": "AlphaNovo",
-    "instanovoplus": "InstaNovo+",
-    "instanovo": "InstaNovo",
-    "casanovo": "Casanovo",
-    "modanovo": "ModaNovo",
-    "primenovo": "π-PrimeNovo",
-    "rnova": "RNoVA",
-    "adanovo": "AdaNovo",
-    "contranovo": "ContraNovo",
-    "refinenovo": "RefineNovo",
-    "helixnovo": "π-HelixNovo",
-    "helixnovo2": "π-HelixNovo 2",
-    "instanovop": "InstaNovo-P",
-    "primenovoptm": "π-PrimeNovo-PTM",
+    "AlphaNovo": "AlphaNovo",
+    "InstaNovo+": "InstaNovo+",
+    "InstaNovo": "InstaNovo",
+    "Casanovo": "Casanovo",
+    "ModaNovo": "ModaNovo",
+    "PiPrimeNovo": "π-PrimeNovo",
+    "RNoVA": "RNoVA",
+    "AdaNovo": "AdaNovo",
+    "ContraNovo": "ContraNovo",
+    "RefineNovo": "RefineNovo",
+    "PiHelixNovo": "π-HelixNovo",
+    "PiHelixNovo2": "π-HelixNovo 2",
+    "InstaNovo-P": "InstaNovo-P",
+    "PrimeNovo-PTM": "π-PrimeNovo-PTM",
 }
-# Key into the repo's MODEL_COLORS/MODEL_MARKERS dicts, which use ASCII names (PiPrimeNovo, not π-…).
-_CONFIG_KEY = {
-    "alphanovo": "AlphaNovo",
-    "instanovoplus": "InstaNovo+",
-    "instanovo": "InstaNovo",
-    "casanovo": "Casanovo",
-    "modanovo": "ModaNovo",
-    "primenovo": "PiPrimeNovo",
-    "rnova": "RNoVA",
-    "adanovo": "AdaNovo",
-    "contranovo": "ContraNovo",
-    "refinenovo": "RefineNovo",
-    "helixnovo": "PiHelixNovo",
-    "helixnovo2": "PiHelixNovo2",
-    "instanovop": "InstaNovo-P",
-    "primenovoptm": "PrimeNovo-PTM",
-}
-_ARTIFACT_KEY = {name: key for key, name in _CONFIG_KEY.items()}
-GT_COLOR = "#333333"  # ground truth / reference is always neutral dark grey.
-BACKDROP_COLOR = "#e4e4e4"  # pale grey for count backdrops; never collides with a model colour.
+assert len(MODEL_ORDER) == len(set(MODEL_ORDER))
+assert set(MODEL_ORDER) == set(MODEL_DISPLAY) == set(MODEL_COLORS) == set(MODEL_MARKERS)
+GT_COLOR = "#333333"
+BACKDROP_COLOR = "#e4e4e4"
 
 
-def canonical_model_name(key: str) -> str:
-    """Return the registry identity for a model's native HLA artifact key.
-
-    Parameters
-    ----------
-    key : str
-        Registered HLA model key.
-
-    Returns
-    -------
-    str
-        Canonical model name used by the shared figure palette and benchmark registry.
-    """
-    return _CONFIG_KEY[key]
+def model_color(model: str) -> str:
+    """Return the canonical model color, or neutral grey for the reference."""
+    return GT_COLOR if model == "GT" else MODEL_COLORS[model]
 
 
-def artifact_model_key(name: str) -> str:
-    """Return the native HLA artifact key for a canonical model name.
-
-    Parameters
-    ----------
-    name : str
-        Exact model identity from the shared figure registry.
-
-    Returns
-    -------
-    str
-        Model key used by native HLA filenames and tables.
-    """
-    return _ARTIFACT_KEY[name]
+def model_marker(model: str) -> str:
+    """Return the registered glyph for a canonical model identity."""
+    return MODEL_MARKERS[model]
 
 
-def model_color(key: str) -> str:
-    """Repo Paul-Tol colour for a model key (or GT grey)."""
-    if key in ("GT", "gt"):
-        return GT_COLOR
-    return MODEL_COLORS[canonical_model_name(key)]
-
-
-def model_marker(key: str) -> str:
-    """Repo marker glyph for a model key."""
-    return MODEL_MARKERS[canonical_model_name(key)]
-
-
-def models_with_eval(dataset: str, *, deleaked: bool) -> list[str]:
-    """Return scored model keys for a benchmark variant in canonical panel order.
+def models_for_benchmark(dataset: str) -> list[str]:
+    """Select configured prediction inputs in the shared HLA/PTM panel order.
 
     Parameters
     ----------
     dataset : str
         Benchmark key in :data:`deleak.BENCHMARKS`.
-    deleaked : bool
-        Select the train/test-deleaked variant rather than the full search truth.
 
     Returns
     -------
     list[str]
-        Model keys in canonical panel order, restricted to those actually scored.
+        Every configured canonical model identity, ordered for plotting.
     """
-    benchmark = BENCHMARKS[dataset]
-    paths = benchmark.pred_dirs
+    paths = BENCHMARKS[dataset].pred_dirs
     for path in paths.values():
         if not Path(path).is_file():
             raise FileNotFoundError(path)
-    return [key for key in MODEL_ORDER if key in paths]
+    models = [model for model in MODEL_ORDER if model in paths]
+    assert len(models) == len(paths), "configured models must all appear in the panel order"
+    return models
 
 
 def apply_panel_style() -> None:
@@ -277,14 +225,14 @@ def height_stacks(items: Sequence[object], per_row_in: float, ncols: int, extra_
     return [list(items[i : i + per_stack]) for i in range(0, len(items), per_stack)]
 
 
-def draw_order(keys: Iterable[str], last: str = "alphanovo") -> list[str]:
+def draw_order(keys: Iterable[str], last: str = "AlphaNovo") -> list[str]:
     """Move ``last`` to the end of the model list so its lines are drawn on top.
 
     Example
     -------
     >>> from experiments.immunopeptidomics.shared.panel_style import draw_order
-    >>> draw_order(["alphanovo", "casanovo", "rnova"])
-    ['casanovo', 'rnova', 'alphanovo']
+    >>> draw_order(["AlphaNovo", "Casanovo", "RNoVA"])
+    ['Casanovo', 'RNoVA', 'AlphaNovo']
     """
     keys = list(keys)
     return [k for k in keys if k != last] + [k for k in keys if k == last]
@@ -307,7 +255,7 @@ def model_handles(
     Example
     -------
     >>> from experiments.immunopeptidomics.shared.panel_style import model_handles
-    >>> [h.get_label() for h in model_handles(["alphanovo", "casanovo"], {"casanovo": "Casa"})]
+    >>> [h.get_label() for h in model_handles(["AlphaNovo", "Casanovo"], {"Casanovo": "Casa"})]
     ['AlphaNovo', 'Casa']
     """
     display = display or {}

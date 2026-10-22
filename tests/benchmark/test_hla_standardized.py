@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from alphanovo.tokenizers import Alphabet
-from experiments.immunopeptidomics.shared import denovo_spectra, novor
+from experiments.immunopeptidomics.shared import deleak, denovo_spectra, novor, panel_style
 
 
 @pytest.fixture
@@ -85,3 +85,54 @@ def test_hla_run_without_predictions_retains_all_reference_misses(standardized_h
     summary = novor.summarize(scored)
     assert summary["peptide_recall"] == 0.2
     assert summary["peptide_precision"] == pytest.approx(1 / 3)
+
+
+@pytest.fixture
+def hla_configuration(standardized_hla, tmp_path, monkeypatch):
+    predictions, references, cohort = standardized_hla
+    entry = {
+        "hla_class": "II",
+        "gt": str(references),
+        "gt_deleaked": str(references),
+        "eval_dir": str(tmp_path / "results"),
+        "pred_dirs": {"AlphaNovo": str(predictions), "RNoVA": str(predictions)},
+        "cohort_path": str(cohort),
+        "input_spectra": {"AlphaNovo": str(predictions), "RNoVA": str(predictions)},
+        "binding_annotations": str(tmp_path / "binding_annotations.parquet"),
+    }
+    path = tmp_path / "hla.json"
+    path.write_text(json.dumps({"hla_test": entry}))
+    monkeypatch.setenv("HLA_CAMPAIGN_CONFIG", str(path))
+    return path, entry
+
+
+def test_hla_configured_canonical_models_all_reach_scoring(hla_configuration, monkeypatch):
+    benchmarks = deleak._configured_benchmarks()
+    monkeypatch.setattr(panel_style, "BENCHMARKS", benchmarks)
+    models = panel_style.models_for_benchmark("hla_test")
+    assert models == ["AlphaNovo", "RNoVA"]
+    benchmark = benchmarks["hla_test"]
+    summaries = {
+        model: novor.summarize(novor.score_predictions(benchmark.pred_dirs[model], benchmark.gt, benchmark.cohort_path))
+        for model in models
+    }
+    assert set(summaries) == set(benchmark.pred_dirs)
+    assert all(summary["peptide_recall"] == 0.25 for summary in summaries.values())
+
+
+@pytest.mark.parametrize("model", ["alphanovo", "RNovA", "UnknownModel"])
+def test_hla_configuration_rejects_model_names_instead_of_dropping_them(hla_configuration, model):
+    path, entry = hla_configuration
+    entry["pred_dirs"][model] = entry["pred_dirs"].pop("RNoVA")
+    entry["input_spectra"][model] = entry["input_spectra"].pop("RNoVA")
+    path.write_text(json.dumps({"hla_test": entry}))
+    with pytest.raises(ValueError, match="canonical model names"):
+        deleak._configured_benchmarks()
+
+
+def test_hla_configuration_requires_membership_for_each_model(hla_configuration):
+    path, entry = hla_configuration
+    del entry["input_spectra"]["RNoVA"]
+    path.write_text(json.dumps({"hla_test": entry}))
+    with pytest.raises(ValueError, match="must name the same models"):
+        deleak._configured_benchmarks()

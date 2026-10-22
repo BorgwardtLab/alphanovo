@@ -6,6 +6,8 @@ from pathlib import Path
 
 import yaml
 
+from alphanovo.utils.figures.baselines import validate_model_names
+
 CFG = Path(os.environ.get("BENCHMARK_CONFIG_ROOT", Path(__file__).parent / "config"))
 DEFAULT_RUNTAG = "benchmark"
 
@@ -68,9 +70,8 @@ def load_models(path: Path) -> dict[str, ModelSpec]:
     """Load model names and optional population selections without native adapters."""
     document = yaml.safe_load(path.read_text())
     models = {}
+    validate_model_names(document["models"])
     for name, entry in document["models"].items():
-        if not isinstance(name, str) or not name:
-            raise ValueError("model names must be nonempty strings")
         selection = entry.get("applicable_cells")
         if selection is not None and (
             not isinstance(selection, list)

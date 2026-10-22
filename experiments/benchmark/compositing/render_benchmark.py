@@ -94,7 +94,6 @@ from experiments.immunopeptidomics.shared.deleak import (
 from experiments.immunopeptidomics.shared.logo import draw_mirror_logo, shared_mirror_ylim
 from experiments.immunopeptidomics.shared.panel_style import (
     apply_panel_style,
-    canonical_model_name,
 )
 from experiments.immunopeptidomics.shared.search_recovery import draw_recovery_counts, recovery_counts
 
@@ -120,7 +119,7 @@ DEFAULT_OUTPUT = Path("outputs/benchmark/figures/benchmark_composite.pdf")
 OUTPUT = Path(os.environ.get(BENCHMARK_OUTPUT_DIR_ENV, DEFAULT_OUTPUT.parent)) / "benchmark_composite.pdf"
 FIGURE_DATA_CACHE_ROOT = OUTPUT.parent / "cache"
 FIGURE_DATA_CACHE_MANIFEST = FIGURE_DATA_CACHE_ROOT / "benchmark_composite_data.json"
-FIGURE_DATA_CACHE_SCHEMA_VERSION = 9
+FIGURE_DATA_CACHE_SCHEMA_VERSION = 10
 DATASET = "five_deleaked"
 NO_ENRICHMENT_TITLE = "Tryptic, no enrichment"
 PANEL_COLUMNS = 6
@@ -558,8 +557,8 @@ def _summarize_hla_novor_metrics(
 def _load_hla1_data() -> HlaRowData:
     gt, _, _ = hla_variant("hla1_pxd6939", deleaked=True)
     benchmark = BENCHMARKS["hla1_pxd6939"]
-    inputs = benchmark.input_spectra("alphanovo", gt)
-    keys = [key for key in hla1.panel_models(deleaked=True) if _keep_model(canonical_model_name(key))]
+    inputs = benchmark.input_spectra("AlphaNovo", gt)
+    keys = [key for key in hla1.panel_models() if _keep_model(key)]
     counts, recovery, metric_frames = _hla_novor_metrics("hla1", gt, keys)
     lab, predictions, binders, genotypes = hla1_motifs.load_inputs(gt, cohort_rawbases=shared_rawbases(benchmark))
     available = sorted(set(binders["allele"]))
@@ -587,8 +586,8 @@ def _load_hla1_data() -> HlaRowData:
 def _load_hla2_data() -> HlaRowData:
     gt, _, _ = hla_variant("hla2_pxd6939", deleaked=True)
     benchmark = BENCHMARKS["hla2_pxd6939"]
-    inputs = benchmark.input_spectra("alphanovo", gt)
-    keys = [key for key in hla2.panel_models(deleaked=True) if _keep_model(canonical_model_name(key))]
+    inputs = benchmark.input_spectra("AlphaNovo", gt)
+    keys = [key for key in hla2.panel_models() if _keep_model(key)]
     counts, recovery, metric_frames = _hla_novor_metrics("hla2", gt, keys)
     motifs = _most_common_motifs(
         tuple(
@@ -938,11 +937,6 @@ def _model_abbreviations(models: Sequence[str]) -> tuple[str, ...]:
     return abbreviations
 
 
-def _recovery_model_abbreviations(models: Sequence[str]) -> tuple[str, ...]:
-    canonical_names = tuple(canonical_model_name(model) for model in models)
-    return _model_abbreviations(canonical_names)
-
-
 def _model_legend_label(model: str) -> str:
     if model not in MODEL_ABBREVIATIONS:
         raise ValueError(f"model abbreviation is missing for {model!r}")
@@ -1227,12 +1221,12 @@ def _draw_recovery_panel(ax: Axes, data: HlaRowData) -> None:
         text.set_x(float(fraction) + 0.015)
     ax.set_yticks(
         range(len(fractions)),
-        _recovery_model_abbreviations(tuple(str(model) for model in data.recovery.index)),
+        _model_abbreviations(tuple(str(model) for model in data.recovery.index)),
         fontsize=CELL_TICK_LABEL_SIZE_PT,
     )
     ax.tick_params(axis="y", left=False, labelleft=True, pad=1.0)
     for model, label in zip(data.recovery.index, ax.get_yticklabels(), strict=True):
-        if model == "alphanovo":
+        if model == "AlphaNovo":
             label.set_fontweight("bold")
     ax.set_xlim(0, 1.25)
     ax.set_xticks([0.0, 0.5, 1.0])

@@ -38,7 +38,7 @@ from experiments.immunopeptidomics.shared.panel_style import (
     draw_order,
     model_color,
     model_marker,
-    models_with_eval,
+    models_for_benchmark,
     save_legend_panel,
     save_tile,
 )
@@ -50,20 +50,9 @@ from experiments.immunopeptidomics.shared.search_recovery import (
 LEN_ORDER = ["<=12", "13-15", "16-18", "19-21", "22-25", ">25"]
 
 
-def panel_models(*, deleaked: bool) -> list[str]:
-    """Return models with scored evaluation tables for this variant in canonical order.
-
-    Parameters
-    ----------
-    deleaked : bool
-        Whether to select the train/test-deleaked ground truth.
-
-    Returns
-    -------
-    list[str]
-        Model keys with an ``eval_{model}_overall.csv`` table for the selected variant.
-    """
-    return models_with_eval("hla2_pxd6939", deleaked=deleaked)
+def panel_models() -> list[str]:
+    """Return configured canonical model identities in the shared HLA display order."""
+    return models_for_benchmark("hla2_pxd6939")
 
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -136,7 +125,7 @@ def _save_length_panels(frames: dict[str, pd.DataFrame], counts: pd.Series, name
 def _save_top_mirrors(gt: str, name: str, suffix: str) -> Path:
     benchmark = BENCHMARKS["hla2_pxd6939"]
     runs = shared_rawbases(benchmark)
-    inputs = benchmark.input_spectra("alphanovo", gt)
+    inputs = benchmark.input_spectra("AlphaNovo", gt)
     populations = top_allele_populations(gt, input_spectra=inputs, cohort_rawbases=runs)
     stem = f"{name}_motif_mirror_top{suffix}"
     _save_motif_atlas(populations, COL_W, panel_style.PANELS_DIR, stem)
@@ -154,7 +143,7 @@ def main(
     """Render the HLA-II length, recovery, and motif panels as standalone tiles."""
     apply_panel_style()
     gt, _, suffix = variant("hla2_pxd6939", deleaked=deleaked)
-    keys = panel_models(deleaked=deleaked)
+    keys = panel_models()
     counts, recovery, metric_frames = _load_scored_frames(gt, keys)
 
     written = _save_length_panels(metric_frames, counts, name, suffix)

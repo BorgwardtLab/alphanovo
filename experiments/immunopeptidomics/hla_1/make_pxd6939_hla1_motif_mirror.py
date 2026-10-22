@@ -7,7 +7,6 @@ population. Input availability comes from the declared spectrum manifest.
 Fold I/L before computing frequencies and similarity. Select alleles by reference
 population size; motif agreement describes predictor-conditioned plausibility.
 ``--deleaked`` selects the MetaPTCM holdout; ``--alleles ALL`` draws an atlas.
-Use ``DENOVO_SPECTRA_CACHE`` for a private staging cache.
 
     uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_motif_mirror --help
 """
@@ -46,7 +45,7 @@ from experiments.immunopeptidomics.shared.panel_style import (
 )
 
 CORE_LEN = 9
-DENOVO = "alphanovo"
+DENOVO = "AlphaNovo"
 TEXT_WIDTH_IN = plot_settings.preset_sizes["double"] / 25.4
 FACET_HEIGHT_IN = 1.30
 FOOTER_IN = 0.42

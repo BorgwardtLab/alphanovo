@@ -81,7 +81,7 @@ BOTTOM_PT = 16.0
 
 #: Preserve the axis placement and shared y-label gutter across assembled pages.
 Y_LABEL_W_PT = 14.0
-CAPABILITY_COMPARISON_MODELS = frozenset({"alphanovo", "rnova"})
+CAPABILITY_COMPARISON_MODELS = frozenset({"AlphaNovo", "RNoVA"})
 LEFT_EDGE_PT = 16.0
 
 #: Clear separation between metric columns, on top of the strips each column reserves for its own
@@ -257,7 +257,7 @@ def row_specs(
 
     capability = ordered_strata(frame, "capability") if family in {"all", "capability"} else []
     chunks = [capability[index : index + per_row] for index in range(0, len(capability), per_row)]
-    available = set(frame.loc[frame.stratum.isin(capability), "panel_key"])
+    available = set(frame.loc[frame.stratum.isin(capability), "model"])
     comparison = " vs ".join(
         MODEL_DISPLAY[key] for key in MODEL_ORDER if key in available & CAPABILITY_COMPARISON_MODELS
     )
@@ -322,7 +322,7 @@ def _draw_performance_legend(
 
 def _measure_legend_height_pt(frame: pd.DataFrame, intervals: pd.DataFrame | None, *, performance_only: bool) -> float:
     """Measure the same legend artists used in the final page."""
-    keys = list(frame.panel_key.unique())
+    keys = list(frame.model.unique())
     if not performance_only:
         return measure_panel_legend_height_pt(PAGE_W_PT, frame, keys, intervals)
     probe = plt.figure(figsize=(PAGE_W_PT / POINTS_PER_INCH, 1.0))
@@ -411,8 +411,8 @@ def _draw_page(  # noqa: PLR0913 - data, rows, bands, columns, title and aliases
     else:
         draw_panel_legends(fig, legend_frame, list(plotted), intervals, bottom_pt=BOTTOM_PT - 4.0)
     endpoint_labels = {
-        "alphanovo": "supported-modification sequencing",
-        "rnova": "discovery + sequencing",
+        "AlphaNovo": "supported-modification sequencing",
+        "RNoVA": "discovery + sequencing",
     }
     fig.text(
         0.5,
@@ -488,7 +488,7 @@ def composite(  # noqa: PLR0913 - runtag, cell, metric, family, destination and 
     aliases = _alias_entries(frame, plotted_strata)
     plot_frame = _aliased_frame(frame)
     if family == "capability":
-        plot_frame = plot_frame[plot_frame.panel_key.isin(CAPABILITY_COMPARISON_MODELS)].copy()
+        plot_frame = plot_frame[plot_frame.model.isin(CAPABILITY_COMPARISON_MODELS)].copy()
     bands = [measure_tick_band_pt(stratum_labels(plot_frame, strata)) for strata, _ in rows]
     title_band_pt = measure_title_band_pt([caption for _, caption in rows])
     legend_frame = plot_frame.loc[plot_frame.stratum.isin(plotted_strata)]
@@ -498,7 +498,7 @@ def composite(  # noqa: PLR0913 - runtag, cell, metric, family, destination and 
     stem = f"ptm_holdout_v083_composite_{metric_slug}" + ("" if family == "all" else f"_{family}")
     save_panel_legend(
         legend_frame,
-        list(legend_frame.panel_key.unique()),
+        list(legend_frame.model.unique()),
         out_dir,
         f"{stem}_legend",
         intervals,
