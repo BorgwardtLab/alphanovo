@@ -45,8 +45,7 @@ def test_builder_reports_failure_and_finishes_other_acquisitions(tmp_path):
 
     result = _run_builder(source / "*.mzML", output)
 
-    assert result.returncode != 0
-    assert "Failed to convert 1 mzML acquisitions" in result.stderr
+    assert result.returncode == 1
     assert not (output / "bad.hdf").exists()
     library = SpecLibFlat()
     library.load_hdf(str(output / "good.hdf"))

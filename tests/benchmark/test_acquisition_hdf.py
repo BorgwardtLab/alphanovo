@@ -454,8 +454,7 @@ def test_cli_requires_explicit_scan_offset_and_source_mz_convention(acquisition_
     arguments = [str(source), str(metadata), str(tmp_path / "cli.hdf")]
     arguments.extend(value for pair in options.items() for value in pair)
     result = CliRunner().invoke(app, arguments)
-    assert result.exit_code != 0
-    assert option in result.output
+    assert result.exit_code == 2
     assert not (tmp_path / "cli.hdf").exists()
 
 

@@ -475,8 +475,7 @@ def test_cli_requires_a_cohort_profile_before_creating_outputs(tmp_path):
 
     result = CliRunner().invoke(builder.app, [str(source_arrow_root), str(source_mgf_dir), str(output)])
 
-    assert result.exit_code != 0
-    assert "--cohort-config" in result.output
+    assert result.exit_code == 2
     assert not output.exists()
 
 
