@@ -8,9 +8,7 @@ carry, and shuffled entrapment sequences the forms of their parent with each mod
 with its residue. Reference proteins keep the library's digestion and modification rules.
 """
 
-import hashlib
 import json
-import re
 import shutil
 import subprocess
 from collections import defaultdict
@@ -27,6 +25,7 @@ from alphanovo.cli.dia_search import (
     validate_selected_steps,
 )
 from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
+from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.build import MIN_SCORE
 from experiments.entrapment.dda import (
@@ -39,17 +38,14 @@ from experiments.entrapment.workflow import (
     DEFAULT_DATASET,
     PAIRS,
     REPOSITORY_ROOT,
-    _archive_submission_manifest,
     _compose_workflow_config,
     _submit_fdp_reports,
-    validate_panel_sets,
 )
 
 DEFAULT_PANEL_ROOT = Path("/fs/pool/pool-mann-projects/Lebedev/dark/JBMR")
 SOURCE_PREFIX = "screened"
 PANEL_PREFIX = "intact_screened"
 FORMS_NAME = "appended_forms.tsv"
-FORMS_RECEIPT_NAME = "appended_forms.json"
 COPIED_FILES = ("entrapment_sets.json", "target_extended.fasta", "extended.fasta")
 # Plasma run settings.
 DIANN_OVERRIDES = (
@@ -58,8 +54,7 @@ DIANN_OVERRIDES = (
     "diann.individual_windows=true",
     "diann.no_norm=true",
 )
-Q01 = 0.01
-# Run q-value of the search behind the FDR threshold sweep, which extends past 1%.
+# Run q-value of the search, so the FDR threshold sweep extends past 1%.
 SWEEP_QVALUE = 0.1
 # The Fig. 5 intact searches' frozen workflow, rewritten by PEPTIDE_WORKFLOW_OVERRIDES.
 FROZEN_WORKFLOW = Path(
@@ -91,59 +86,16 @@ PROTEIN_NTERM_ACETYL = "42.0106,[^,true,1"
 DIANN_KNOWN_UNIMOD = frozenset(
     {"UniMod:1", "UniMod:4", "UniMod:21", "UniMod:35", "UniMod:121", "UniMod:312", "UniMod:888"}
 )
-TOKEN = re.compile(r"\[([^\]]+)\]|([A-Z])")
+ALPHABET = Alphabet()
 
 app = typer.Typer(add_completion=False)
 
 
-def parse_modified_sequence(modified: str) -> tuple[str, tuple[tuple[int, str], ...]]:
-    """Split a detokenized AlphaNovo prediction into its sequence and modifications.
-
-    A residue-specific token stands for its residue; terminal tokens carry no residue.
-    Sites follow AlphaBase: ``0`` for the N terminus, ``-1`` for the C terminus, and the
-    one-based residue position otherwise.
-
-    Parameters
-    ----------
-    modified : str
-        Detokenized prediction such as ``[Acetyl@Any_N-term]PEP[Oxidation@M]K``.
-
-    Returns
-    -------
-    tuple[str, tuple[tuple[int, str], ...]]
-        Unmodified sequence and ``(site, modification)`` pairs sorted by site.
-
-    Example
-    -------
-    >>> from experiments.entrapment.intact import parse_modified_sequence
-    >>> parse_modified_sequence("[Acetyl@Any_N-term]PEP[Oxidation@M][Carbamidomethyl@C]K")
-    ('PEPMCK', ((0, 'Acetyl@Any_N-term'), (4, 'Oxidation@M'), (5, 'Carbamidomethyl@C')))
-    """
-    residues: list[str] = []
-    modifications: list[tuple[int, str]] = []
-    end = 0
-    for match in TOKEN.finditer(modified):
-        if match.start() != end:
-            raise ValueError(f"Unparsable prediction {modified!r}")
-        end = match.end()
-        name, residue = match.groups()
-        if residue is not None:
-            residues.append(residue)
-            continue
-        name = normalize_mod_names(name, MODIFICATION_ALIASES)
-        location = name.rsplit("@", 1)[1]
-        if len(location.split("^", 1)[0]) == 1:
-            residues.append(location[0])
-            modifications.append((len(residues), name))
-        elif "N-term" in location:
-            modifications.append((0, name))
-        elif "C-term" in location:
-            modifications.append((-1, name))
-        else:
-            raise ValueError(f"Unknown modification location in {modified!r}")
-    if end != len(modified):
-        raise ValueError(f"Unparsable prediction {modified!r}")
-    return "".join(residues), tuple(sorted(modifications))
+def _prediction_form(tokens: str) -> tuple[str, tuple[tuple[int, str], ...]]:
+    sequence, mods, sites = ALPHABET.tokens_to_mod_annotations(json.loads(tokens))
+    names = [normalize_mod_names(name, MODIFICATION_ALIASES) for name in mods.split(";") if name]
+    positions = [int(site) for site in sites.split(";") if site]
+    return sequence, tuple(sorted(zip(positions, names, strict=True)))
 
 
 def predicted_forms(prediction_csv: Path, sequences: set[str]) -> dict[str, set[tuple[tuple[int, str], ...]]]:
@@ -163,17 +115,17 @@ def predicted_forms(prediction_csv: Path, sequences: set[str]) -> dict[str, set[
     """
     frame = pd.read_csv(
         prediction_csv,
-        usecols=["peptide_prediction_detokenized", "peptide_prediction_detokenized_unmodified", "score"],
+        usecols=["peptide_prediction", "peptide_prediction_detokenized_unmodified", "score"],
     ).dropna()
     frame = frame.loc[frame["score"] >= MIN_SCORE]
     normalized = frame["peptide_prediction_detokenized_unmodified"].map(normalize_peptide_sequence)
     forms: defaultdict[str, set[tuple[tuple[int, str], ...]]] = defaultdict(set)
-    for sequence, modified in zip(normalized, frame["peptide_prediction_detokenized"], strict=True):
+    for sequence, tokens in zip(normalized, frame["peptide_prediction"], strict=True):
         if sequence not in sequences:
             continue
-        parsed_sequence, modifications = parse_modified_sequence(modified)
+        parsed_sequence, modifications = _prediction_form(tokens)
         if normalize_peptide_sequence(parsed_sequence) != sequence:
-            raise ValueError(f"Prediction {modified!r} does not spell {sequence}")
+            raise ValueError(f"Prediction {tokens} does not spell {sequence}")
         forms[sequence].add(modifications)
     missing = sequences - forms.keys()
     if missing:
@@ -369,14 +321,6 @@ def prune_panel(panel: Path, unsearchable: pd.DataFrame) -> dict:
     return receipt
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def _specs(panel_root: Path, species: list[str], prefix: str) -> list[tuple[str, str, Path]]:
     unknown = set(species) - {target for target, _ in PAIRS}
     if unknown:
@@ -388,18 +332,6 @@ def _specs(panel_root: Path, species: list[str], prefix: str) -> list[tuple[str,
     return specs
 
 
-def _modification_summary(forms: pd.DataFrame) -> dict[str, dict[str, int]]:
-    summary: dict[str, dict[str, int]] = {}
-    for side, group in forms.groupby("side"):
-        names = group["mods"].str.split(";").explode()
-        summary[str(side)] = {
-            "sequences": int(group["sequence"].nunique()),
-            "forms": len(group),
-            **{f"mod:{name}": int(count) for name, count in names[names != ""].value_counts().items()},
-        }
-    return summary
-
-
 @app.command()
 def prepare(
     species: list[str] = typer.Option(..., help="Target species to prepare, foreign and shuffled panels."),
@@ -408,29 +340,13 @@ def prepare(
     """Copy screened panels into fresh intact directories and write their predicted forms."""
     for target, entrap, output_dir in _specs(panel_root, species, PANEL_PREFIX):
         source = panel_root / target / f"{SOURCE_PREFIX}_{entrap}"
-        receipt = validate_panel_sets(target, entrap, source)
+        receipt = json.loads((source / "entrapment_sets.json").read_text(encoding="utf-8"))
         output_dir.mkdir(exist_ok=False)
-        copies = {}
         for name in COPIED_FILES:
             shutil.copy2(source / name, output_dir / name)
-            source_hash, copy_hash = _sha256(source / name), _sha256(output_dir / name)
-            if source_hash != copy_hash:
-                raise OSError(f"Copy of {source / name} differs from its source")
-            copies[name] = {"source": str(source / name), "sha256": source_hash}
         forms, unsearchable = searchable_forms(panel_forms(receipt))
         prune_panel(output_dir, unsearchable)
-        validate_panel_sets(target, entrap, output_dir)
         forms.to_csv(output_dir / FORMS_NAME, sep="\t", index=False)
-        payload = {
-            "source_panel": str(source),
-            "copied_files": copies,
-            "min_score": MIN_SCORE,
-            "shuffle_site_mapping": "k-th occurrence of a residue in the parent to its k-th occurrence in the shuffle",
-            "searchable_unimod": sorted(DIANN_KNOWN_UNIMOD),
-            "unsearchable_sequences": unsearchable.to_dict("records"),
-            "summary": _modification_summary(forms),
-        }
-        (output_dir / FORMS_RECEIPT_NAME).write_text(json.dumps(payload, indent=1) + "\n", encoding="utf-8")
         logger.info("Prepared {} with {:,} appended forms.", output_dir, len(forms))
 
 
@@ -450,7 +366,11 @@ def submit(
             output_dir,
             DEFAULT_DATASET,
             cpu_partition,
-            extra_overrides=[f"speclib.appended_forms={output_dir / FORMS_NAME}", *DIANN_OVERRIDES],
+            extra_overrides=[
+                f"speclib.appended_forms={output_dir / FORMS_NAME}",
+                *DIANN_OVERRIDES,
+                f"diann.qvalue={SWEEP_QVALUE}",
+            ],
         )
         validate_selected_steps(config, select_steps(config))
         configs.append((output_dir, config))
@@ -460,50 +380,6 @@ def submit(
         logger.info("Submitted {}: {}", output_dir, job_ids)
         analysis_jobs.append(job_ids["analysis"])
     _submit_fdp_reports(configs[0][1], tuple(analysis_jobs), panel_root, PANEL_PREFIX, SEARCHABLE_MAX_LENGTH)
-
-
-@app.command("submit-sweep")
-def submit_sweep(
-    species: list[str] = typer.Option(..., help="Target species whose searched panels are swept."),
-    panel_root: Path = typer.Option(DEFAULT_PANEL_ROOT),
-    cpu_partition: str = typer.Option("p.hpcl93"),
-) -> None:
-    """Search the existing libraries again at a run q-value of 0.1 for the FDR threshold sweep.
-
-    The q-value 0.01 search and its analysis report move under a ``q01_`` prefix, as in the
-    ``screened_*`` panels, so the sweep search takes the pipeline's default location.
-    """
-    configs = []
-    for target, _, output_dir in _specs(panel_root, species, PANEL_PREFIX):
-        (search_dir,) = output_dir.glob("search_*_diann")
-        if f"--qvalue {Q01}" not in (search_dir / "report.log.txt").read_text(encoding="utf-8"):
-            raise ValueError(f"{search_dir} is not a q-value {Q01} search")
-        q01_dir = search_dir.with_name(f"q01_{search_dir.name}")
-        if q01_dir.exists():
-            raise FileExistsError(q01_dir)
-        config = _compose_workflow_config(
-            target,
-            output_dir,
-            DEFAULT_DATASET,
-            cpu_partition,
-            extra_overrides=[
-                f"speclib.appended_forms={output_dir / FORMS_NAME}",
-                *DIANN_OVERRIDES,
-                f"diann.qvalue={SWEEP_QVALUE}",
-                "workflow.from_stage=search",
-            ],
-        )
-        validate_selected_steps(config, select_steps(config))
-        configs.append((output_dir, search_dir, q01_dir, config))
-    analysis_jobs = []
-    for output_dir, search_dir, q01_dir, config in configs:
-        search_dir.rename(q01_dir)
-        (output_dir / "dia_search_report.txt").rename(output_dir / "q01_dia_search_report.txt")
-        _archive_submission_manifest(output_dir)
-        job_ids = submit_dia_search_pipeline(config, REPOSITORY_ROOT)
-        logger.info("Submitted sweep search for {}: {}", output_dir, job_ids)
-        analysis_jobs.append(job_ids["analysis"])
-    _submit_fdp_reports(configs[0][3], tuple(analysis_jobs), panel_root, PANEL_PREFIX, SEARCHABLE_MAX_LENGTH)
 
 
 def peptide_fasta_records(library: pd.DataFrame) -> list[tuple[str, str]]:
@@ -605,7 +481,6 @@ def prepare_dda_peptides(
     Decoys are pseudo-reversed peptides, written here instead of by Philosopher.
     """
     for target, entrap, panel in _specs(panel_root, species, PANEL_PREFIX):
-        validate_panel_sets(target, entrap, panel)
         run = dda_root / target / f"dda_{PANEL_PREFIX}_{entrap}"
         run.mkdir(parents=True)
         library = pd.read_csv(

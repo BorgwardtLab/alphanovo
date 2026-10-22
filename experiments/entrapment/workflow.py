@@ -185,8 +185,8 @@ def _added_sequences(records: dict[str, str], marker: str) -> list[str]:
     return [normalize_peptide_sequence(sequence) for header, sequence in records.items() if marker in header]
 
 
-def validate_panel_sets(target: str, entrap: str, output_dir: Path) -> dict:  # noqa: C901
-    """Check that a panel's receipt and FASTA files describe the same appended sequences.
+def validate_output(target: str, entrap: str, output_dir: Path) -> dict[str, object]:  # noqa: C901, PLR0912, PLR0915
+    """Validate one entrapment receipt and its two FASTA files.
 
     Parameters
     ----------
@@ -200,7 +200,7 @@ def validate_panel_sets(target: str, entrap: str, output_dir: Path) -> dict:  # 
     Returns
     -------
     dict[str, object]
-        Parsed receipt.
+        Parsed, validated entrapment receipt.
     """
     receipt_path = output_dir / "entrapment_sets.json"
     target_fasta = output_dir / "target_extended.fasta"
@@ -224,12 +224,30 @@ def validate_panel_sets(target: str, entrap: str, output_dir: Path) -> dict:  # 
     expected_ratio = len(entrapment_peptides) / len(target_peptides)
     if not math.isclose(receipt["r"], expected_ratio, rel_tol=0.0, abs_tol=1e-15):
         raise ValueError(f"Incorrect entrapment ratio in {receipt_path}")
+
+    _assert_filter_options(receipt["target_filter"], f"{target} target")
+    _assert_universe_screen(receipt, f"{target} panel")
     if entrap == "shuffled":
+        iterations = receipt["shuffle_filter_iterations"]
+        if not iterations:
+            raise ValueError(f"Missing shuffle filter audit in {receipt_path}")
+        for iteration in iterations:
+            _assert_filter_options(iteration["filter"], f"{target} shuffle iteration")
         pairs = [
             (normalize_peptide_sequence(left), normalize_peptide_sequence(right)) for left, right in receipt["pairs"]
         ]
         if pairs != list(zip(target_peptides, entrapment_peptides, strict=True)):
             raise ValueError(f"Pair mapping differs from T_A/E_A in {receipt_path}")
+        dropped = receipt["dropped_unshufflable_targets"]
+        appended = receipt["target_filter"]["stats"]["appended"]
+        if len(target_peptides) + len(dropped) != appended:
+            raise ValueError(f"Dropped-target accounting differs in {receipt_path}")
+    else:
+        _assert_filter_options(receipt["entrap_filter"], f"{target} foreign entrapment")
+        if len(target_peptides) != receipt["target_filter"]["stats"]["appended"]:
+            raise ValueError(f"Target filter count differs in {receipt_path}")
+        if len(entrapment_peptides) > receipt["entrap_filter"]["stats"]["appended"]:
+            raise ValueError(f"Entrapment selection exceeds filtered candidates in {receipt_path}")
 
     target_records = parse_fasta(target_fasta)
     extended_records = parse_fasta(extended_fasta)
@@ -244,46 +262,6 @@ def validate_panel_sets(target: str, entrap: str, output_dir: Path) -> dict:  # 
         raise ValueError(f"Entrapment FASTA additions differ from receipt in {output_dir}")
     if _added_sequences(target_records, "|entrap_"):
         raise ValueError(f"Target-only FASTA contains entrapment records in {output_dir}")
-    return receipt
-
-
-def validate_output(target: str, entrap: str, output_dir: Path) -> dict:
-    """Validate one entrapment receipt, its filter settings and its two FASTA files.
-
-    Parameters
-    ----------
-    target : str
-        Target species label.
-    entrap : str
-        Foreign species label or ``shuffled``.
-    output_dir : pathlib.Path
-        Entrapment output directory.
-
-    Returns
-    -------
-    dict[str, object]
-        Parsed, validated entrapment receipt.
-    """
-    receipt = validate_panel_sets(target, entrap, output_dir)
-    receipt_path = output_dir / "entrapment_sets.json"
-    _assert_filter_options(receipt["target_filter"], f"{target} target")
-    _assert_universe_screen(receipt, f"{target} panel")
-    if entrap == "shuffled":
-        iterations = receipt["shuffle_filter_iterations"]
-        if not iterations:
-            raise ValueError(f"Missing shuffle filter audit in {receipt_path}")
-        for iteration in iterations:
-            _assert_filter_options(iteration["filter"], f"{target} shuffle iteration")
-        dropped = receipt["dropped_unshufflable_targets"]
-        appended = receipt["target_filter"]["stats"]["appended"]
-        if receipt["n_target"] + len(dropped) != appended:
-            raise ValueError(f"Dropped-target accounting differs in {receipt_path}")
-    else:
-        _assert_filter_options(receipt["entrap_filter"], f"{target} foreign entrapment")
-        if receipt["n_target"] != receipt["target_filter"]["stats"]["appended"]:
-            raise ValueError(f"Target filter count differs in {receipt_path}")
-        if receipt["n_entrap"] > receipt["entrap_filter"]["stats"]["appended"]:
-            raise ValueError(f"Entrapment selection exceeds filtered candidates in {receipt_path}")
     return receipt
 
 
