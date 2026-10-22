@@ -352,20 +352,24 @@ def _build_outputs(
 
 @app.command()
 def build(
-    out_i: Path = typer.Option(Path(BENCHMARKS["hla1_pxd6939"].gt), help="Class-I ground-truth parquet."),
-    out_ii: Path = typer.Option(Path(BENCHMARKS["hla2_pxd6939"].gt), help="Class-II ground-truth parquet."),
+    out_i: Path | None = typer.Option(None, help="Class-I ground-truth parquet."),
+    out_ii: Path | None = typer.Option(None, help="Class-II ground-truth parquet."),
 ) -> None:
     """Write complete PXD006939 ground truth from the 1% FDR reproduction."""
+    out_i = Path(BENCHMARKS["hla1_pxd6939"].gt) if out_i is None else out_i
+    out_ii = Path(BENCHMARKS["hla2_pxd6939"].gt) if out_ii is None else out_ii
     _build_outputs(REPRO_DIR, SAMPLES_CSV, out_i, out_ii)
 
 
 @app.command("build-deleaked")
 def build_deleaked(
     source_dir: Path = typer.Option(DELEAKED_REPRO_DIR, help="Strict heldout PXD006939 HDF directory."),
-    out_i: Path = typer.Option(Path(BENCHMARKS["hla1_pxd6939"].gt_deleaked), help="Class-I heldout parquet."),
-    out_ii: Path = typer.Option(Path(BENCHMARKS["hla2_pxd6939"].gt_deleaked), help="Class-II heldout parquet."),
+    out_i: Path | None = typer.Option(None, help="Class-I heldout parquet."),
+    out_ii: Path | None = typer.Option(None, help="Class-II heldout parquet."),
 ) -> None:
     """Write strict PXD006939 heldout ground truth for both HLA classes."""
+    out_i = Path(BENCHMARKS["hla1_pxd6939"].gt_deleaked) if out_i is None else out_i
+    out_ii = Path(BENCHMARKS["hla2_pxd6939"].gt_deleaked) if out_ii is None else out_ii
     _build_outputs(
         source_dir,
         source_dir / "samples.csv",

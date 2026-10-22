@@ -1,4 +1,5 @@
 import json
+import runpy
 import sys
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from typer.testing import CliRunner
 from alphanovo.constants import MODIFICATIONS
 from alphanovo.tokenizers import Alphabet
 from experiments.immunopeptidomics.shared import campaign, deleak, eval_model, input_evidence, novor
+from experiments.immunopeptidomics.shared.PXD006939 import build_gt
 
 
 def _benchmark(
@@ -463,3 +465,15 @@ def test_hla_inference_rejects_invalid_file_selections(tmp_path, monkeypatch, ch
         selected.append(str(tmp_path / "other.hdf"))
     with pytest.raises(ValueError, match="unique file list|homogeneous"):
         bench.input_spectra("model_a", str(gt))
+
+
+@pytest.mark.parametrize("benchmark_key", ["hla1_pxd6939", "hla2_pxd6939"])
+def test_reference_builder_import_accepts_one_configured_hla_class(monkeypatch, benchmark_key):
+    benchmark = deleak.BENCHMARKS[benchmark_key]
+    monkeypatch.setattr(deleak, "BENCHMARKS", {benchmark_key: benchmark})
+
+    namespace = runpy.run_path(build_gt.__file__, run_name="single_hla_reference_builder")
+
+    assert set(namespace["BENCHMARKS"]) == {benchmark_key}
+    assert callable(namespace["build"])
+    assert callable(namespace["build_deleaked"])
