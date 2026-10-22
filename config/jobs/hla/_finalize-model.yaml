@@ -1,5 +1,0 @@
-extends: hla/_cpu
-resources:
-  timeout_min: 360
-environment:
-  NETMHCIIPAN_HOME: /fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/netMHCIIpan-4.3

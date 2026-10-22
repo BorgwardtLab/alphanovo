@@ -10,7 +10,7 @@ from alphanovo.constants import AMINO_ACIDS, MODIFICATIONS, SMILES_EQUIVALENCES
 from alphanovo.tokenizers import Alphabet
 from experiments.immunopeptidomics.shared import denovo_spectra as ds
 from experiments.immunopeptidomics.shared import external_to_predictions as adapters
-from experiments.immunopeptidomics.shared import hla_baselines, novor, search_recovery
+from experiments.immunopeptidomics.shared import novor, search_recovery
 from experiments.immunopeptidomics.shared.deleak import Benchmark
 from experiments.immunopeptidomics.shared.input_evidence import freeze_cohort
 from experiments.immunopeptidomics.shared.PXD006939 import build_gt
@@ -238,23 +238,6 @@ def test_refreshed_native_predictions_reject_incompatible_saved_chemistry(saved_
         ds.load_top_beam(str(source), alphabet_contract=contract, refresh=True)
 
 
-def test_configured_campaign_cannot_fall_back_to_historical_model_roots(tmp_path):
-    path = tmp_path / "campaign.json"
-    config = {
-        "mgf_dir": str(tmp_path / "mgf"),
-        "pred_dirs": {model: str(tmp_path / "pred" / model) for model in hla_baselines.REGISTRY_NAME},
-        "native_dirs": {model: str(tmp_path / "raw" / model) for model in hla_baselines.REGISTRY_NAME},
-    }
-    path.write_text(json.dumps({"hla1_pxd6939": config}))
-    benches = hla_baselines._configured_benches(str(path))
-    assert set(benches) == {"hla1"}
-    assert hla_baselines.raw_output(benches["hla1"], "adanovo", "run") == tmp_path / "raw/adanovo/run.mztab"
-    del config["native_dirs"]["adanovo"]
-    path.write_text(json.dumps({"hla1_pxd6939": config}))
-    with pytest.raises(ValueError, match="all HLA baseline models"):
-        hla_baselines._configured_benches(str(path))
-
-
 def _score_hla_novor(tmp_path, monkeypatch, model, destination, contract, labels, modifications, sites):
     """Bind tiny source chemistry and the frozen cohort to the current figure scorer."""
     source = tmp_path / "source"
@@ -298,7 +281,7 @@ def _write_hla_mztab(path, peptides, scans, *, direct):
 
 
 def _adapt_hla_model(tmp_path, monkeypatch, model, peptides, scans, native_ids=None):
-    """Exercise the real per-family entrypoint, including spectrum addressing and CSV persistence."""
+    """Provide canonical predictions or exercise the public native-format adapter."""
     mgf_dir = tmp_path / "mgf"
     mgf_dir.mkdir()
     (mgf_dir / "run.mgf").write_text(
@@ -319,7 +302,13 @@ def _adapt_hla_model(tmp_path, monkeypatch, model, peptides, scans, native_ids=N
         ).iloc[::-1].to_csv(destination / "run_predictions.csv", index=False)
         return destination
 
-    if model in {"casanovo", "modanovo", "adanovo"}:
+    if model in {"adanovo", "contranovo", "refinenovo", "helixnovo", "helixnovo2"}:
+        destination.mkdir()
+        canonical = adapters.prediction_frame(pd.DataFrame({"spec_idx": scans, "score": 0.9, "pep": peptides}))
+        canonical.iloc[::-1].to_csv(destination / "run_predictions.csv", index=False)
+        return destination
+
+    if model in {"casanovo", "modanovo"}:
         source = tmp_path / "run.mztab"
         _write_hla_mztab(source, peptides, scans, direct=model == "modanovo")
         args = [model, str(source)]
@@ -355,23 +344,10 @@ def _adapt_hla_model(tmp_path, monkeypatch, model, peptides, scans, native_ids=N
         ).iloc[::-1].to_csv(source, index=False)
         args = [model, str(source), str(destination)]
     else:
-        source = tmp_path / "run.csv"
-        title_column = "spectrum_id" if model == "contranovo" else "title"
-        score_column = "log_probs" if model == "helixnovo" else "score"
-        pd.DataFrame(
-            {"prediction": peptides, title_column: [f"Index={scan}" for scan in scans], score_column: 0.9}
-        ).iloc[::-1].to_csv(source, index=False)
-        args = []
+        raise ValueError(f"No fixture format configured for {model}")
 
-    if model in hla_baselines.REGISTRY_NAME:
-        bench = hla_baselines.HlaBench(
-            mgf_dir, tmp_path, "", prediction_dirs={model: destination}, native_dirs={model: tmp_path}
-        )
-        monkeypatch.setitem(hla_baselines.BENCHES, "tiny", bench)
-        hla_baselines.adapt_one("tiny", model, "run")
-    else:
-        monkeypatch.setattr(sys, "argv", ["external_to_predictions.py", *args])
-        adapters.main()
+    monkeypatch.setattr(sys, "argv", ["external_to_predictions.py", *args])
+    adapters.main()
     return destination
 
 

@@ -57,16 +57,14 @@ uv run python -m alphanovo.cli.submit hla/merge-i --dependency ALLELE_ARRAY_ID
 - `hla/build-hdfs` builds inference HDFs from the PXD006939 mzML inputs through
   the shared class-II HDF converter.
 - `hla/inference-i` runs AlphaNovo over the declared raw-file list, staging each HDF privately.
-- `hla/finalize-i` adapts external model outputs and scores PTM-aware reference recall.
-- `hla/finalize-rnova-i` adapts all raw stage-five RNovA peptides and evaluates them without a
-  final peptide-FDR selection.
+- `hla/eval` scores configured normalized predictions against the declared reference cohort.
 - `hla/render-class-i` renders the standalone length and motif producers.
 
 Invoke these names with `uv run python -m alphanovo.cli.submit WORKFLOW`. Chain `hla/inference-i`
 after `hla/build-hdfs` with `--dependency HDF_JOB_ID`. `hla/inference` retains the historical
 PXD006939 HDF-directory inference workflow; checkpoints and input directories are explicit recipe
-options. Append `-- --cohort /path/to/input_cohort.json` to a finalizer to select a cohort explicitly;
-`COHORT_PATH` also remains supported.
+options. Baseline-native preparation and adaptation are maintained in the
+[private HLA workflow](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition/hla).
 
 SLURM paths and resource settings are cluster-specific. Campaign manifests and frozen cohorts
 define the input population. Regeneration uses the inputs declared there; archived workflows

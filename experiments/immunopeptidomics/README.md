@@ -13,13 +13,13 @@ composite remain active. Shared datasets and reported results remain available.
 
 1. `shared/PXD006939/build_gt.py` reads the existing Chong-2018 reproduction and its released
    construction-time holdout, preserving reference modifications and sites.
-2. `shared/campaign.py`, `shared/input_evidence.py`, `shared/convert_slice.py` and `shared/hdf_to_mgf.py`
-   select the declared runs and require every reference-labelled spectrum as input to each model.
-3. Native model runners in the
-   [shared baseline runtime](../benchmark/README.md#baseline-execution-source)
-   and `shared/external_to_predictions.py` preserve spectrum identity, saved token
-   semantics and unresolved emissions. That runtime orchestrates baseline campaigns;
-   local scientific entry points score the configured predictions and references.
+2. `shared/campaign.py` and `shared/input_evidence.py` select the declared runs and
+   require every reference-labelled spectrum as input to each model. Observed-MGF
+   export and baseline task preparation live in the
+   [private HLA workflow](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition/hla).
+3. Native model runners and adaptation jobs run from the private baseline repository.
+   `shared/external_to_predictions.py` normalizes saved results for scientific
+   evaluation, preserving spectrum identity, saved token semantics and unresolved emissions.
 4. `shared/eval_model.py` and `shared/novor.py` produce PTM-aware same-spectrum metrics.
    `shared/search_recovery.py` reports unique reference-backbone recovery from matching PSMs.
 5. `hla_1/` and `hla_2/` produce length and motif panels. The species/HLA benchmark

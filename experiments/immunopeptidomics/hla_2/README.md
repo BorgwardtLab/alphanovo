@@ -12,9 +12,9 @@ The reference is the Chong-2018 reproduction spectral-library HDFs (MSFragger 4.
 1% peptide/ion/PSM FDR). `shared/PXD006939/build_gt.py` preserves `sequence`, `mods`, and
 `mod_sites` and rejects missing or unresolved chemistry.
 
-`build_hdfs.py` converts mzML MS2 spectra to inference HDFs. The `hla/convert` Submitit workflow
-delegates complete-input MGF export to `shared/convert_slice.py`, requiring `HDF_DIR`, `MGF_DIR`,
-`GT`, `HLA_COHORT` and a positive `HLA_SLICES` count. It builds the array bounds from that count.
+`build_hdfs.py` converts mzML MS2 spectra to inference HDFs. Sequence-blind observed-MGF export
+and native baseline adaptation are maintained in the
+[private HLA workflow](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition/hla).
 Inference inputs must include every reference-labelled spectrum in the frozen cohort. AlphaNovo uses
 `scripts/inference.py`; native prediction decoding requires the saved alphabet contract.
 
@@ -61,17 +61,11 @@ HLA-type ligands, so the benchmark measures performance after exposure to that l
 ## Scheduled workflows
 
 ```bash
-uv run python -m alphanovo.cli.submit hla/convert --dry-run
 uv run python -m alphanovo.cli.submit hla/alleles-ii
 uv run python -m alphanovo.cli.submit hla/merge-ii --dependency ALLELE_ARRAY_ID
 ```
 
-`hla/finalize` retains Casanovo, InstaNovo, InstaNovo+ and AlphaNovo adaptation/evaluation, with
-`WORK`, `GT`, `MGF_DIR`, `ALPHANOVO_PRED` and `ALPHABET_CONTRACT` supplied explicitly through the
-environment. `hla/finalize-modanovo` and `hla/finalize-primenovo` require `WORK` and `GT`.
-`hla/finalize-rnova-ii` retains raw stage-five RNoVA adaptation and evaluation for PXD006939.
-All finalizers accept `-- --cohort PATH` or `COHORT_PATH`; otherwise they use the work directory's
-`input_cohort.json`. `hla/reeval` retains the class-II full-reference model subset; `hla/eval`
+`hla/reeval` retains the class-II full-reference model subset; `hla/eval`
 evaluates the complete registered full/heldout matrix. Resource and input overrides are described
 in the [parent workflow guide](../README.md#scheduled-commands).
 

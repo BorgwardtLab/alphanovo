@@ -10,8 +10,7 @@ and construction-time holdout.
 | `PXD006939/build_gt.py` | Read complete/heldout reproduction HDFs, preserve `sequence`, `mods`, `mod_sites`, and map `scan = spec_idx + 1`. |
 | `deleak.py` | PXD006939 registry, explicit campaign overrides, full/heldout variants and configured run declarations. `materialize` validates existing holdout parquets without rewriting them. |
 | `campaign.py`, `input_evidence.py` | Configure cohorts, read selected input spectra, and require inputs for every labelled spectrum and a saved native alphabet. |
-| `hdf_to_mgf.py`, `convert_slice.py` | Export selected observed spectra without peptide labels; reject missing requested spectra and stale input selections. |
-| `external_to_predictions.py`, `hla_baselines.py` | Model-native adapters that preserve spectrum identity and emission/validity status. |
+| `external_to_predictions.py` | Normalize prediction chemistry and preserve spectrum identity and emission/validity status for scientific evaluation. |
 | `novor.py`, `eval_model.py` | PTM-aware same-spectrum peptide and micro-amino-acid precision/recall, tied-score curves and denominator accounting. |
 | `search_recovery.py` | Reference-backbone recall: a unique backbone is recovered through a matching PSM on its own labelled spectrum. |
 | `denovo_spectra.py` | Native prediction loading, saved alphabet interpretation and explicit cache rebuilding. |
@@ -69,13 +68,12 @@ output directory:
 ```bash
 uv run --no-sync python -m experiments.immunopeptidomics.shared.campaign freeze-cohort \
   --gt "$GT" --runs "$RUNS" --output "$FRESH/input_cohort.json"
-uv run --no-sync python -m experiments.immunopeptidomics.shared.convert_slice \
-  "$HDF" "$FRESH/mgf" "$GT" 0 1 "$FRESH/input_cohort.json"
 ```
 
-The final index/count select an array slice. Conversion fails if a requested labelled spectrum is
-missing from the HDF. Reused conversions must contain the requested spectrum IDs. Refresh
-conversions and caches explicitly after replacing inputs or changing scoring semantics.
+Sequence-blind observed-MGF export, native baseline task manifests and adaptation jobs live in the
+[private HLA baseline workflow](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition/hla).
+The main repository keeps reference selection, native AlphaNovo inference and scientific evaluation.
+Refresh caches explicitly after replacing inputs or changing scoring semantics.
 
 `HLA_CAMPAIGN_CONFIG` maps `hla1_pxd6939` and/or `hla2_pxd6939` to explicit `gt`, `eval_dir`,
 `cohort_path`, `pred_dirs`, and `inference_inputs` entries. `inference_inputs` maps each model to

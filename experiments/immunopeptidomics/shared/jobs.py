@@ -1,8 +1,7 @@
-"""Build HLA task arrays and execute staged inference and model adaptation."""
+"""Build AlphaNovo HLA inference, evaluation, allele and rendering tasks."""
 
 import importlib
 import os
-import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -133,42 +132,6 @@ def inference_tasks(options: DictConfig, args: list[str], cwd: Path) -> list[Slu
     )
 
 
-def conversion_tasks(options: DictConfig, args: list[str], cwd: Path) -> list[SlurmCommand]:
-    """Build complete-input HDF-to-MGF slices with explicit slice counts.
-
-    Parameters
-    ----------
-    options : DictConfig
-        Input/output directories, full reference, cohort and slice count.
-    args : list[str]
-        Unsupported; conversion uses the configured frozen input cohort.
-    cwd : Path
-        Source root used by every task.
-
-    Returns
-    -------
-    list[SlurmCommand]
-        Deterministically indexed conversion tasks.
-    """
-    assert not args, "configure conversion inputs in the recipe"
-    assert int(options.slices) > 0, "configure a positive number of conversion slices"
-    return _commands(
-        [
-            _python(
-                f"{SHARED}.convert_slice",
-                options.hdf_dir,
-                options.output,
-                options.gt,
-                str(index),
-                str(options.slices),
-                options.cohort,
-            )
-            for index in range(int(options.slices))
-        ],
-        cwd,
-    )
-
-
 @app.command()
 def evaluate(  # noqa: PLR0913 - frozen evaluation inputs are explicit
     dataset: str,
@@ -227,90 +190,6 @@ def inference(ctx: typer.Context, hdf: Path, checkpoint: Path, output: Path) -> 
                 *overrides,
             ],
             check=True,
-        )
-
-
-@app.command()
-def finalize(  # noqa: PLR0913 - explicit adaptation and frozen-cohort inputs
-    dataset: str,
-    work: Path,
-    gt: Path,
-    models: list[str] = typer.Option(..., "--model"),
-    mgf_dir: Path | None = typer.Option(None),
-    *,
-    flat: bool = typer.Option(default=False),
-    reset: bool = typer.Option(default=False),
-    cohort: Path | None = typer.Option(None),
-    include_alphanovo: bool = typer.Option(default=False),
-    alphabet_contract: Path | None = typer.Option(None),
-    alphanovo_pred: Path | None = typer.Option(None),
-) -> None:
-    """Adapt selected native outputs, then score the frozen reference cohort.
-
-    Parameters
-    ----------
-    dataset : str
-        Registry key used for native AlphaNovo inputs.
-    work, gt : Path
-        Native output root and full reference table.
-    models : list[str]
-        External models to adapt and evaluate.
-    mgf_dir, cohort, alphabet_contract, alphanovo_pred : Path or None
-        Explicit input spectra, frozen cohort, native vocabulary and native predictions.
-    flat, reset, include_alphanovo : bool
-        Use flat prediction directories, clear prior adaptations and evaluate native predictions.
-    """
-    assert models, "select external models to adapt"
-    assert len(set(models)) == len(models), "select each external model once"
-    adapter = importlib.import_module(f"{SHARED}.external_to_predictions")
-    evaluator = importlib.import_module(f"{SHARED}.eval_model")
-    registry = importlib.import_module(f"{SHARED}.deleak")
-    cohort = cohort or Path(os.environ.get("COHORT_PATH", str(work / "input_cohort.json")))
-    for model in models:
-        output = work / f"predictions_{model}" if flat and model != "rnova" else work / "predictions" / model
-        if reset and output.exists():
-            shutil.rmtree(output)
-        output.mkdir(parents=True, exist_ok=True)
-        tool = "instanovo" if model == "instanovoplus" else model
-        pattern = {
-            "casanovo": "grp*.mztab",
-            "instanovo": "grp*.csv",
-            "modanovo": "grp*.mztab",
-            "primenovo": "*.tsv",
-            "rnova": "*_rnova_denovo_seq.csv",
-        }[tool]
-        source = work / ("mgf_rnova" if tool == "rnova" else tool)
-        for path in sorted(source.glob(pattern)):
-            if not path.stat().st_size:
-                continue
-            if tool == "casanovo":
-                assert mgf_dir is not None, "Casanovo adaptation requires its input MGF directory"
-                adapter.write_predictions(adapter.parse_casanovo(str(path)), str(mgf_dir), str(output))
-            elif tool == "instanovo":
-                assert mgf_dir is not None, "InstaNovo adaptation requires its input MGF directory"
-                peptide = "instanovoplus_predictions" if model == "instanovoplus" else "instanovo_predictions_beam_0"
-                score = f"{model}_prediction_log_probability"
-                frame = adapter.parse_instanovo(str(path), peptide, score, listcol=model == "instanovoplus")
-                adapter.write_predictions(frame, str(mgf_dir), str(output))
-            else:
-                parser = {
-                    "modanovo": adapter.parse_modanovo,
-                    "primenovo": adapter.parse_primenovo,
-                    "rnova": adapter.parse_rnova,
-                }[tool]
-                frame = parser(str(path))
-                if tool != "modanovo":
-                    frame["rawbase"] = path.stem.removesuffix("_rnova_denovo_seq")
-                adapter.write_predictions_direct(frame, str(output))
-        evaluator.evaluate_model(str(output), str(gt), str(work / f"eval_{model}"), cohort_path=str(cohort))
-    if include_alphanovo:
-        benchmark = registry.BENCHMARKS[dataset]
-        evaluator.evaluate_model(
-            str(alphanovo_pred or benchmark.pred_dirs["alphanovo"]),
-            str(gt),
-            str(work / "eval_alphanovo"),
-            cohort_path=str(cohort),
-            alphabet_contract=alphabet_contract or benchmark.alphabet_contract("alphanovo"),
         )
 
 
