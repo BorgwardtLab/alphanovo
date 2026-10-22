@@ -1,0 +1,73 @@
+models:
+  AlphaNovo:
+    applicable_cells:
+    - five_deleaked
+    - ptm_holdout
+    - nine_species
+    - nine_species_deleaked
+  Casanovo:
+    applicable_cells:
+    - five_deleaked
+    - ptm_holdout
+    - nine_species
+    - nine_species_deleaked
+  InstaNovo:
+    applicable_cells:
+    - five_deleaked
+    - ptm_holdout
+  InstaNovo+:
+    applicable_cells:
+    - five_deleaked
+    - ptm_holdout
+    - nine_species
+    - nine_species_deleaked
+  InstaNovo-P:
+    applicable_cells:
+    - ptm_holdout
+  PrimeNovo-PTM:
+    applicable_cells:
+    - ptm_holdout
+  PiPrimeNovo:
+    applicable_cells:
+    - five_deleaked
+    - ptm_holdout
+    - nine_species
+    - nine_species_deleaked
+  AdaNovo:
+    applicable_cells:
+    - five_deleaked
+    - ptm_holdout
+    - nine_species
+    - nine_species_deleaked
+  PiHelixNovo:
+    applicable_cells:
+    - five_deleaked
+    - ptm_holdout
+  PiHelixNovo2:
+    applicable_cells:
+    - five_deleaked
+    - ptm_holdout
+    - nine_species
+    - nine_species_deleaked
+  RefineNovo:
+    applicable_cells:
+    - five_deleaked
+    - ptm_holdout
+    - nine_species
+    - nine_species_deleaked
+  ContraNovo:
+    applicable_cells:
+    - five_deleaked
+    - ptm_holdout
+    - nine_species
+    - nine_species_deleaked
+  ModaNovo:
+    applicable_cells:
+    - five_deleaked
+    - ptm_holdout
+    - nine_species
+    - nine_species_deleaked
+  RNoVA:
+    applicable_cells:
+    - five_deleaked
+    - ptm_holdout
