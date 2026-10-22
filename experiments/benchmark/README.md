@@ -39,6 +39,8 @@ registry directory; `BENCHMARK_SUITE_ROOT` selects its benchmark products.
 
 Dataset preparation and training exclusions are maintained in the private
 [preparation workflow](https://github.com/BorgwardtLab/alphanovo_baselines/blob/main/campaigns/acquisition/preparation/README.md).
+Regenerate complete files through the existing converters when input fields
+change; do not patch columns into materialized HDF or Arrow datasets.
 The registry keeps paths to curated references and acquisition-only AlphaNovo
 inputs. `hdf_dir` selects labelled scoring references; `inference_hdf_dir`
 selects separately prepared, label-free spectra. Preparation writes unavailable
