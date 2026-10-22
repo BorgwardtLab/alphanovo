@@ -1,44 +1,144 @@
-# AlphaNovo benchmark inference
+# Benchmark scoring and figures
 
-This directory runs AlphaNovo on curated, label-free HDF spectra. Data
-preparation, other models, prediction adapters, cross-model scoring, aggregation
-and figures live in the private
-[benchmark workflow](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition).
-That workflow uses AlphaNovo's existing metric definitions.
+AlphaNovo scores standardized model predictions against separate curated
+references, estimates uncertainty and renders species/HLA, PTM and nine-species
+comparisons. Data preparation, baseline execution and model-specific prediction
+formatting belong to the private
+[baselines repository](https://github.com/BorgwardtLab/alphanovo_baselines).
+The scorer uses the existing metrics in `alphanovo.utils.metrics`.
 
-Configure the checkpoint, curated input directory and output directory in
+Run commands from this repository root after `uv sync --extra dev`. Figure
+rendering requires system-installed Arimo (`fonts-croscore`). Model weights and
+native baseline environments are needed for inference, not scoring or rendering.
+
+## Model inputs
+
+The private [prediction formatter](https://github.com/BorgwardtLab/alphanovo_baselines/blob/main/integration/experiments/benchmark/FORMATTING.md)
+reads existing native outputs and writes a reference table, one prediction table
+per model and a ready-to-run `scoring.yaml`. It preserves spectrum alignment,
+literal mass shifts and native confidence. It does not assign correctness.
+
+Inputs can be CSV files, Parquet files or directories of Parquet shards:
+
+| Table | Required columns |
+| --- | --- |
+| References | `dataset`, `species`, `spectrum_id`, `backbone_id`, `target_masses` |
+| Each model | `dataset`, `species`, `spectrum_id`, `pred_masses` |
+
+Each spectrum identity occurs exactly once in each model input and in the
+reference population. Model inputs may additionally contain `score` and
+`emitted`. Masses are lists in Parquet and JSON arrays in CSV. Terminal deltas
+fold into their adjacent residues. An empty prediction list is an abstention;
+a null mass represents an unresolved emitted residue. Confidence does not gate
+accuracy. Original reference backbones retain N/Q and normalize I to L for
+paired resampling.
+
+For example, `scoring.yaml` selects:
+
+```yaml
+references: references
+models:
+  AlphaNovo: predictions/AlphaNovo
+  Casanovo: predictions/Casanovo
+  RNoVA: predictions/RNoVA
+output_root: results
+bootstrap:
+  num_replicates: 5000
+  seed: 42
+  chunk_size: 128
+  resampling_unit: backbone
+```
+
+Paths resolve against the configuration file. Use a separate configuration for a
+different shared population or model selection. Run:
+
+```bash
+uv run python -m experiments.benchmark.score /path/to/scoring.yaml
+```
+
+Outputs include `master_table.csv`, per-model `psm/` tables and paired bootstrap
+products under `bootstrap/results/`. Every reference spectrum contributes to
+recall; every emitted prediction contributes to precision. See
+[methodology.md](methodology.md) for definitions.
+
+An explicit `pooled_groups` mapping selects additional spectrum-weighted
+comparisons. The current non-tryptic group is:
+
+```yaml
+pooled_groups:
+  five_deleaked:
+    non_tryptic: [chromera_velia, oryzias_latipes]
+```
+
+## Figures
+
+The [dataset registry](config/datasets.yaml) selects curated reference paths;
+the [model registry](config/models.yaml) selects model identities and applicability.
+`BENCHMARK_CONFIG_ROOT` selects another registry directory. HLA additionally uses
+[hla.json](config/hla.json), selected with `HLA_CAMPAIGN_CONFIG`: curated full and
+held-out references, standardized predictions, inference-population membership
+and prepared binding annotations. Its paths resolve against that JSON file.
+
+Point the renderer at the scored products and normalized HLA inputs:
+
+```bash
+export BENCHMARK_SUITE_ROOT=/path/to/scored/species
+export HLA_CAMPAIGN_CONFIG=/path/to/hla.json
+export ALPHANOVO_BENCHMARK_OUTPUT_DIR=outputs/benchmark/figures/species_hla
+uv run python -m experiments.benchmark.compositing.render_benchmark --refresh-data
+```
+
+Species rendering also consumes the curated `digest_profile_five_deleaked.csv`
+beside the scored products. The composite centers its shared legend at the
+bottom, stacks RF above CT and MD above RN, and emits no separate model legend.
+HLA figures consume standardized residue masses and peptide backbones directly.
+
+The PTM manifest is a curated input describing overlapping strata:
+
+```bash
+BENCHMARK_SUITE_ROOT=/path/to/scored/ptm \
+  uv run python -m experiments.benchmark.ptm_holdout_composite \
+  --cell-root /path/to/curated/ptm --family head_to_head \
+  --out-dir outputs/benchmark/figures/ptm
+```
+
+Render existing completed nine-species products without rerunning inference,
+scoring or bootstrap draws:
+
+```bash
+uv run python -m experiments.benchmark.nine_species_products \
+  outputs/benchmark/figures/nine_species --config experiments/benchmark/config/nine_species.json
+```
+
+The [current acquisition campaign](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/README.md)
+holds the selected scientific products. Existing species/HLA bootstrap bundles
+use `bootstrap/results/spectrum` and `bootstrap/results/regime`; when reusing
+them, set `BENCHMARK_BOOTSTRAP_ROOT` and `BENCHMARK_BOOTSTRAP_REGIME_ROOT` to those
+directories. Newly scored products use `bootstrap/results` and
+`bootstrap/regimes`. Paths are trusted; explicitly refresh caches after changing
+scientific inputs at the same paths.
+
+## AlphaNovo inference
+
+Configure curated label-free spectra, the checkpoint and output directory in
 [`config/jobs/benchmark/run_alphanovo.yaml`](../../config/jobs/benchmark/run_alphanovo.yaml).
-The checkpoint must be compatible with this checkout. Inspect a submission:
+Inspect a submission with:
 
 ```bash
 uv run python -m alphanovo.cli.submit benchmark/run_alphanovo --dry-run \
   --override options.checkpoint=/shared/model.ckpt
 ```
 
-Remove `--dry-run` to submit. Override `options.input_hdf_dir` and
-`options.output_dir` for another curated population. HLA per-run recipes are
-`hla/inference-i` and `hla/inference`; both require `options.run`.
-
-In an allocation already configured for AlphaNovo, run inference directly:
+Remove `--dry-run` to submit. HLA recipes are `hla/inference-i` and
+`hla/inference`, both with explicit `options.run`. Validate acquisition
+precursors, blank reference labels and required isolation windows without
+modifying the HDF:
 
 ```bash
 uv run python -m experiments.benchmark.curated_inputs "$INFERENCE_HDF" \
   --precursor-match-mode window
-uv run python -m experiments.benchmark.run_alphanovo \
-  inference=benchmark_suite \
-  inference.model.checkpoint="$CHECKPOINT" \
-  inference.species_data_root="$INFERENCE_HDF" \
-  inference.results.path=outputs/benchmark/alphanovo \
-  inference.results.filename=alphanovo.csv
 ```
 
-The input validator checks measured precursors, blank reference labels and
-required isolation windows without modifying files. Inference saves predictions
-per input HDF; model comparisons consume those saved predictions privately.
-The private workflow retains charge-unavailable spectra in scoring denominators.
-
-The shell runner under `model_runners/alphanovo/` supports an explicit compatible
-source checkout for historical checkpoints. Existing campaign deployments and
-results remain on the pool; no conversion or benchmark rerun is required by the
-repository move. When conversion is needed, regenerate whole files through the
-existing converters in the private preparation workflow.
+Keep labelled references separate from inference inputs. Regenerate whole files
+through the private preparation workflow when acquisition inputs change.
+Existing frozen sources, predictions and receipts remain on the pool.

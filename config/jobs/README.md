@@ -35,8 +35,9 @@ uv run python -m alphanovo.cli.submit joint_eval --dry-run -- \
 ```
 
 Dependencies default to `afterok`; set `--dependency-type` explicitly when
-another condition is required. Preparation, cross-model scoring and figure
-workflows live in the private baseline repository.
+another condition is required. Preparation and native prediction formatting
+live in the private baseline repository. Scoring standardized predictions and
+rendering figures are described in the [benchmark guide](../../experiments/benchmark/README.md).
 
 A recipe selects a launcher and adds workload resource overrides. It provides
 either a literal `command` argv list or a `factory` that expands an input manifest

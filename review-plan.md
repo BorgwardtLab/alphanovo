@@ -12,7 +12,8 @@ Each topic compares the fixed PR base
 Append `--print` to inspect the command. Hunk watches edits; this launcher does
 not stage changes or record acceptance.
 
-Topics are regrouped after moving the shared benchmark workflow to the private
+Topics 11 and 12 cover scoring and figures from standardized model predictions.
+Data preparation and native prediction formatting remain in the private
 [baselines repository](https://github.com/BorgwardtLab/alphanovo_baselines).
 Earlier review records under the common Git directory's `hunk-review/` remain
 intact, but their topic numbers refer to the previous plan. Accepted earlier
@@ -26,16 +27,17 @@ hunks do not imply acceptance of later changes.
 | 04 | AlphaNovo serialization and training sequence export |
 | 05 | Submitit workflows and hardware tests |
 | 06 | MN5 training and containers |
-| 07 | Existing AlphaNovo experiments and figure utilities |
+| 07 | Existing AlphaNovo experiments |
 | 08 | Legacy benchmark removal |
 | 09 | Existing test cleanup |
 | 10 | Project documentation and dependencies |
+| 11 | Scoring standardized predictions and paired uncertainty |
+| 12 | Benchmark figures and HLA scoring from standardized inputs |
 
-AlphaNovo retains its native inference, curated-data configuration, metric
-classes and reusable model/library code. Cross-model prediction adapters,
-scoring orchestration, aggregation, bootstrap intervals, reports, figures and
-their tests are reviewed in the private repository. Existing metrics are reused;
-there is no second peptide-matching implementation.
+AlphaNovo owns native inference, curated-data configuration, scoring, paired
+uncertainty and figures. Scoring uses separate reference tables and standardized
+model predictions, reusing the existing metric functions. Review model-specific
+prediction formatting and execution in the private repository.
 
 Deletions of files present in the PR base remain in topic 08. Branch-only
 benchmark files moved out of this repository no longer contribute to this PR.
