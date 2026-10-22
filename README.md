@@ -100,10 +100,13 @@ residues whose order the fragments do not resolve, and `pif`, `sequence_coverage
 `sequence_gini`, `normalized_count` and `mass_accuracy` describe how well the candidate's
 fragments explain the spectrum. `inference.save_speclib=true` additionally writes
 `<name>.hdf`, an alphabase SpecLibFlat holding the candidate spectra with dense fragment
-matrices. Matching uses alphabase's default tolerance once for both outputs. Dense
-cells retain the strongest matching peak; all observed peaks remain in the flat
-library. The export preserves available source metadata without generating acquisition
-defaults. Annotation and export retain AlphaNovo's restriction to peptides of 1–50 residues.
+matrices. Both outputs use the existing alphabase matching, dense conversion and
+precursor metrics, with its default tolerance and last matching peak per dense cell.
+Annotation runs in batches; annotated peaks are retained across batches only for
+HDF export. All observed peaks and available source metadata are preserved in the
+export. Annotation and export retain AlphaNovo's restriction to peptides of 1–50
+residues. For a single residue, alphabase returns NaN for sequence coverage and
+normalized count because there are no cleavage sites.
 
 For one metrics row per input file, use `scripts/evaluate_per_file.py`. On the DAIS
 GPU partition, `scripts/slurm_joint_eval.sh` wraps that helper and accepts the

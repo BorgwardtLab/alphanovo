@@ -303,19 +303,17 @@ def peptidek_fragment_mz():
 
 @pytest.fixture
 def annotation_inputs(alphabet, encode_tokens, peptidek_fragment_mz):
-    # Spectrum 7 holds b1, b2, y2, y1 of PEPTIDEK (sites 0, 1, 5, 6), y3 with zero intensity (site 4 stays
-    # unobserved), a zero-intensity repeat of b1 after the positive peak (site 0 stays observed) and one
-    # unannotated peak. Spectrum 8 has no peaks.
+    # Two positive peaks match b1; AlphaBase retains the last one's intensity.
+    # Spectrum 8 has no peaks.
     mz = [
         peptidek_fragment_mz[("b", 1)],
-        peptidek_fragment_mz[("b", 1)],
+        peptidek_fragment_mz[("b", 1)] * (1 + 5e-6),
         peptidek_fragment_mz[("b", 2)],
-        peptidek_fragment_mz[("y", 3)],
         peptidek_fragment_mz[("y", 2)],
         peptidek_fragment_mz[("y", 1)],
         1234.5678,
     ]
-    intensity = [100.0, 0.0, 50.0, 0.0, 80.0, 60.0, 10.0]
+    intensity = [100.0, 20.0, 50.0, 80.0, 60.0, 10.0]
     speclib = SpecLibFlat()
     speclib._precursor_df = pd.DataFrame(
         {
@@ -355,15 +353,11 @@ def test_annotate_predictions_marks_sites_with_positive_annotated_peaks(alphabet
 
     assert annotations[["spec_idx", "beam_rank"]].to_numpy().tolist() == [[7, 0], [7, 1], [8, 0]]
     assert annotations[PREDICTION_COLUMN_BAGS].tolist() == ["PE[DIPT]EK", "[GGGGGGGG]", "[DEEIKPPT]"]
-    # PEPTIDEK on spectrum 7: 290 of 300 intensity units are annotated, 4 of 7 sites observed, four dense
-    # cells hold intensity (the zero-intensity b1 repeat does not displace the positive peak), the Gini
-    # coefficient of the 7 x n_types cells with values {50, 60, 80, 100} and zeros elsewhere, and exact
-    # m/z matches give zero ppm error. The other candidates annotate nothing.
     n_cells = 7 * len(CHARGED_FRAG_TYPES)
-    peptidek_gini = 1 - (700 / 290 + 1) / n_cells
+    peptidek_gini = 1 - 650 / (210 * n_cells)
     expected = pd.DataFrame(
         {
-            "pif": [290 / 300, 0.0, 0.0],
+            "pif": [310 / 320, 0.0, 0.0],
             "sequence_coverage": [4 / 7, 0.0, 0.0],
             "sequence_gini": [peptidek_gini, 1.0, 1.0],
             "normalized_count": [4 / 7, 0.0, 0.0],
@@ -374,8 +368,9 @@ def test_annotate_predictions_marks_sites_with_positive_annotated_peaks(alphabet
 
 
 @pytest.mark.parametrize("build_speclib", [False, True])
+@pytest.mark.parametrize("batch_size", [1, 2, 1024])
 def test_annotation_matches_once_and_exports_shared_metrics(
-    tmp_path, alphabet, encode_tokens, annotation_inputs, build_speclib
+    tmp_path, alphabet, encode_tokens, annotation_inputs, build_speclib, batch_size
 ):
     results, source = annotation_inputs
     results.predictions.loc[[1], "peptide_prediction"] = pd.Series([encode_tokens("PEP")], index=[1])
@@ -383,15 +378,16 @@ def test_annotation_matches_once_and_exports_shared_metrics(
     source.precursor_df["nce"] = 27.0
     source_before = source.precursor_df.copy(deep=True)
     peaks_before = source.fragment_df.copy(deep=True)
-    with patch("alphanovo.utils.prediction_speclib_writer.annotate_spectrum", wraps=annotate_spectrum) as matcher:
+    with patch("alphabase.spectral_library.annotate.annotate_spectrum", wraps=annotate_spectrum) as matcher:
         annotations, library = annotate_predictions(
             results=results,
             alphabet=alphabet,
             speclib_flat=source,
             build_speclib=build_speclib,
+            batch_size=batch_size,
         )
         assert matcher.call_count == len(results.predictions)
-        assert all("mass_error_ppm" not in call.kwargs for call in matcher.call_args_list)
+        assert all(call.kwargs["mass_error_ppm"] == 20 for call in matcher.call_args_list)
         if build_speclib:
             results.predictions = attach_annotations(results.predictions, annotations)
             output = tmp_path / "predictions.hdf"
@@ -406,6 +402,8 @@ def test_annotation_matches_once_and_exports_shared_metrics(
             assert exported.precursor_df["beam_rank"].tolist() == [1, 0, 0]
             assert exported.precursor_df["nAA"].tolist() == [3, 8, 8]
             assert exported.precursor_df["nce"].eq(27.0).all()
+            peptidek = exported.precursor_df.query("spec_idx == 7 and beam_rank == 0").iloc[0]
+            assert exported.fragment_intensity_df.loc[peptidek.frag_start_idx, "b_z1"] == 20.0
             assert not {"activation", "rt_max", "precursor_mz_observed"}.intersection(exported.precursor_df.columns)
             apply_precursor_metrics(exported)
             recalculated = exported.precursor_df.set_index(["source_file", "spec_idx", "beam_rank"]).sort_index()
@@ -427,9 +425,11 @@ def test_export_with_all_spectra_empty(tmp_path, alphabet, encode_tokens, annota
     annotations, library = annotate_predictions(
         results=results, alphabet=alphabet, speclib_flat=source, build_speclib=True
     )
-    assert annotations["sequence_coverage"].eq(0).all()
+    if len(sequence) == 1:
+        assert annotations[["sequence_coverage", "normalized_count"]].isna().all().all()
+    else:
+        assert annotations[["sequence_coverage", "normalized_count"]].eq(0).all().all()
     assert annotations["sequence_gini"].eq(1).all()
-    assert annotations["normalized_count"].eq(0).all()
     assert np.isinf(annotations["mass_accuracy"]).all()
     results.predictions = attach_annotations(results.predictions, annotations)
     output = tmp_path / "empty_peaks.hdf"
@@ -478,7 +478,7 @@ def test_annotation_retains_length_restriction(alphabet, encode_tokens, annotati
 
 
 @pytest.mark.parametrize(
-    ("corpus_name", "alphabase_name"), [("GlyGly@K", "GG@K"), ("Gluratylation@K", "Glutarylation@K")]
+    ("corpus_name", "alphabase_name"), [("GlyGly@K", "GG@K"), ("Gluratylation@K", "Gluratylation@K")]
 )
 def test_annotation_normalizes_corpus_modifications(
     alphabet, encode_tokens, annotation_inputs, corpus_name, alphabase_name

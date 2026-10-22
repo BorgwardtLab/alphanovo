@@ -12,7 +12,7 @@ dependencies = [
     "tqdm",
     "pyyaml",
     "colorama",
-    "alphabase @ git+https://github.com/MannLabs/alphabase.git@21aaedd00dbfb01b644c6ec32a44e4e768912f89",
+    "alphabase @ git+https://github.com/MannLabs/alphabase.git@main",
     "torch>=2.10.0",
     "lightning",
     "depthcharge-ms==0.2.3",
