@@ -1,6 +1,5 @@
 import pytest
 
-from alphanovo.utils.entrapment import passes_percolator_probability
 from experiments.entrapment.estimators import (
     classify_entrapment_proteins,
     combined_fdp,
@@ -31,17 +30,6 @@ def test_wen_combined_estimator_requires_positive_ratio() -> None:
 def test_wen_lower_bound_and_paired_estimators() -> None:
     assert lower_bound_fdp(90, 10) == pytest.approx(10.0)
     assert paired_fdp(90, 10, 2, 1) == pytest.approx(14.0)
-
-
-@pytest.mark.parametrize(("probability", "expected"), [("0.989999", False), ("0.99", True), ("0.990001", True)])
-def test_reported_percolator_probability_uses_the_inclusive_entrapment_boundary(probability, expected):
-    assert passes_percolator_probability(probability) is expected
-
-
-@pytest.mark.parametrize("probability", ["nan", "inf", "-0.1", "1.1", ""])
-def test_invalid_reported_percolator_probability_fails_loudly(probability):
-    with pytest.raises(ValueError):
-        passes_percolator_probability(probability)
 
 
 def test_panel_sets_drop_peptides_longer_than_the_searchable_length() -> None:

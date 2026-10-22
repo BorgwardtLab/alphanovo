@@ -20,13 +20,10 @@ import pandas as pd
 import typer
 from alphabase.spectral_library.translate import mod_to_unimod_dict
 from loguru import logger
-from omegaconf import OmegaConf
 
-from alphanovo.cli.dda_search import submit_dda_search
 from alphanovo.cli.dia_search import (
     select_steps,
     submit_dia_search_pipeline,
-    submitit_executor,
     validate_selected_steps,
 )
 from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
@@ -36,10 +33,6 @@ from experiments.entrapment.dda import (
     CLUSTERS,
     DECOY_PREFIX,
     EXPERIMENT_NAME,
-    FDR_LEVELS,
-    FRAGPIPE_ROOT,
-    _filter_level,
-    _philosopher,
     _sbatch_script,
 )
 from experiments.entrapment.workflow import (
@@ -68,25 +61,11 @@ DIANN_OVERRIDES = (
 Q01 = 0.01
 # Run q-value of the search behind the FDR threshold sweep, which extends past 1%.
 SWEEP_QVALUE = 0.1
-DDA_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/JBMR")
-# The Fig. 5 intact searches' frozen workflow; only the reference chemistry shared with the
-# DIA library and the database shard count are changed.
+# The Fig. 5 intact searches' frozen workflow, rewritten by PEPTIDE_WORKFLOW_OVERRIDES.
 FROZEN_WORKFLOW = Path(
     "/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations_anchor_mapping/outputs/"
     "fig5_intact_searches_20260930T093128Z/inputs/pooled_augmented/search.workflow"
 )
-# ``shared`` is the reference chemistry of the DIA library; ``original`` keeps the frozen
-# workflow's digestion to separate the chemistry change from intact searching.
-WORKFLOW_OVERRIDES = {
-    "shared": {
-        "msfragger.allowed_missed_cleavage_1": "1",
-        "msfragger.digest_min_length": "7",
-        "msfragger.digest_max_length": "30",
-        "msfragger.max_variable_mods_per_peptide": "1",
-        "msfragger.misc.slice-db": "1",
-    },
-    "original": {"msfragger.misc.slice-db": "1"},
-}
 # Longest peptide the libraries and searches hold, and so the longest counted panel member.
 SEARCHABLE_MAX_LENGTH = 30
 DDA_PEPTIDE_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/JBMR_dda_peptides")
@@ -106,11 +85,6 @@ PEPTIDE_WORKFLOW_OVERRIDES = {
     "msfragger.misc.slice-db": "1",
 }
 PROTEIN_NTERM_ACETYL = "42.0106,[^,true,1"
-JAVA_HOME = Path("/fs/pool/pool-apps-rzg/system/SLE_15/packages/x86_64/jdk/17.0.10")
-DDA_CPUS = 16
-DDA_MEM_GB = 64
-DDA_HEAP_GB = 48
-DDA_TIMEOUT_MIN = 360
 # Modifications DIA-NN 2.3.2 recognises in a library without unimod.obo in its installation
 # folder, tested by loading a library carrying each accession the panels' predictions use.
 # Forms with any other modification are left out: DIA-NN cannot recompute their masses.
@@ -530,120 +504,6 @@ def submit_sweep(
         logger.info("Submitted sweep search for {}: {}", output_dir, job_ids)
         analysis_jobs.append(job_ids["analysis"])
     _submit_fdp_reports(configs[0][3], tuple(analysis_jobs), panel_root, PANEL_PREFIX, SEARCHABLE_MAX_LENGTH)
-
-
-def _dda_paths(dda_root: Path, target: str, entrap: str) -> tuple[Path, Path, Path]:
-    run = dda_root / target / f"dda_{PANEL_PREFIX}_{entrap}"
-    return run, run.with_name(run.name + "_inputs"), run.with_name(run.name + "_submitit")
-
-
-def _write_dda_workflow(destination: Path, chemistry: str) -> None:
-    overrides = WORKFLOW_OVERRIDES[chemistry]
-    lines = FROZEN_WORKFLOW.read_text(encoding="utf-8").splitlines()
-    keys = [line.split("=", 1)[0] for line in lines]
-    missing = overrides.keys() - set(keys)
-    if missing:
-        raise ValueError(f"{FROZEN_WORKFLOW} lacks {sorted(missing)}")
-    rewritten = [f"{key}={overrides[key]}" if key in overrides else line for key, line in zip(keys, lines, strict=True)]
-    destination.write_text("\n".join(rewritten) + "\n", encoding="utf-8")
-
-
-def _dda_config(run: Path, inputs: Path, submitit: Path, target_decoy: Path, cpu_partition: str) -> dict:
-    return {
-        "paths": {
-            "target_decoy_fasta": str(target_decoy),
-            "fragpipe_workflow": str(inputs / "search.workflow"),
-            "fragpipe_manifest": str(inputs / "search.fp-manifest"),
-            "output_dir": str(run),
-        },
-        "tools": {
-            "fragpipe": str(FRAGPIPE_ROOT / "bin" / "fragpipe"),
-            "tools_folder": str(FRAGPIPE_ROOT / "tools"),
-            "msfragger": str(FRAGPIPE_ROOT / "tools" / "MSFragger-4.1.jar"),
-            "java_home": str(JAVA_HOME),
-            "ram_gb": DDA_HEAP_GB,
-        },
-        "native_inventory": {"workers": 1, "heap_gb": 8, "native_threads": 1},
-        "workflow": {
-            "launcher": {
-                "_target_": "hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher",
-                "partition": cpu_partition,
-                "nodes": 1,
-                "tasks_per_node": 1,
-                "cpus_per_task": DDA_CPUS,
-                "mem_gb": DDA_MEM_GB,
-                "timeout_min": DDA_TIMEOUT_MIN,
-                "gpus_per_node": 0,
-                "gpus_per_task": 0,
-                "name": f"dda-{run.parent.name}-{run.name}",
-                "submitit_folder": str(submitit / "%j"),
-                "max_num_timeout": 0,
-                "setup": ["export SLURM_CPU_BIND=none"],
-            }
-        },
-    }
-
-
-def sweep_dda(run: Path, receipt: Path) -> None:
-    """Rerun Philosopher's filter at every FDR level on one completed intact DDA search.
-
-    Parameters
-    ----------
-    run : pathlib.Path
-        Completed ``dda_search`` output directory.
-    receipt : pathlib.Path
-        Panel ``entrapment_sets.json``, copied into the run for ``dda analyze``.
-    """
-    if not (run / "COMPLETE.json").is_file():
-        raise FileNotFoundError(f"{run} has no completed DDA search")
-    shutil.copy2(receipt, run / "entrapment_sets.json")
-    for level in FDR_LEVELS:
-        _filter_level(run, run / "database" / "target_decoy.faa", level)
-
-
-@app.command("prepare-dda")
-def prepare_dda(
-    species: list[str] = typer.Option(..., help="Target species to prepare, foreign and shuffled panels."),
-    panel_root: Path = typer.Option(DEFAULT_PANEL_ROOT),
-    dda_root: Path = typer.Option(DDA_ROOT, help="Outside pool-mann-projects, which dda_search refuses to write."),
-    cpu_partition: str = typer.Option("p.hpcl93"),
-    chemistry: str = typer.Option("shared", help=f"Reference digestion: one of {sorted(WORKFLOW_OVERRIDES)}."),
-) -> None:
-    """Write the target/decoy database, workflow, manifest and configuration of each intact DDA search."""
-    for target, entrap, panel in _specs(panel_root, species, PANEL_PREFIX):
-        run, inputs, submitit = _dda_paths(dda_root, target, entrap)
-        validate_panel_sets(target, entrap, panel)
-        inputs.mkdir(parents=True, exist_ok=False)
-        shutil.copy2(panel / "extended.fasta", inputs / "extended.fasta")
-        shutil.copy2(panel / "entrapment_sets.json", inputs / "entrapment_sets.json")
-        _philosopher(["workspace", "--init", "--nocheck"], inputs)
-        _philosopher(["database", "--custom", str(inputs / "extended.fasta"), "--prefix", DECOY_PREFIX], inputs)
-        _philosopher(["workspace", "--clean", "--nocheck"], inputs)
-        (target_decoy,) = inputs.glob("*-decoys-extended.fasta.fas")
-        (mzml,) = (panel_root / target / "mzML").glob("*_DDA.mzML")
-        (inputs / "search.fp-manifest").write_text(f"{mzml}\t{EXPERIMENT_NAME}\t\tDDA\n", encoding="utf-8")
-        _write_dda_workflow(inputs / "search.workflow", chemistry)
-        config = _dda_config(run, inputs, submitit, target_decoy, cpu_partition)
-        OmegaConf.save(OmegaConf.create(config), inputs / "dda_search.yaml")
-        logger.info("Prepared {}", inputs)
-
-
-@app.command("submit-dda")
-def submit_dda(
-    species: list[str] = typer.Option(..., help="Target species whose prepared DDA searches are submitted."),
-    dda_root: Path = typer.Option(DDA_ROOT),
-) -> None:
-    """Submit each prepared intact DDA search and its dependent Philosopher sweep."""
-    for target, entrap, _ in _specs(dda_root, species, PANEL_PREFIX):
-        run, inputs, _ = _dda_paths(dda_root, target, entrap)
-        config = OmegaConf.load(inputs / "dda_search.yaml")
-        job_id = submit_dda_search(config)
-        launcher = OmegaConf.merge(
-            config.workflow.launcher,
-            {"name": f"sweep-{target}-{entrap}", "cpus_per_task": 2, "mem_gb": 16, "timeout_min": 120},
-        )
-        sweep = submitit_executor(launcher, (job_id,)).submit(sweep_dda, run, inputs / "entrapment_sets.json")
-        logger.info("Submitted {} as {} with sweep {}", run, job_id, sweep.job_id)
 
 
 def peptide_fasta_records(library: pd.DataFrame) -> list[tuple[str, str]]:
