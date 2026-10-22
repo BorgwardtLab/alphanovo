@@ -771,6 +771,32 @@ class TestMassPeptideMatch:
 class TestMassPrecisionRecall:
     """Tests for MassPrecisionRecall metric."""
 
+    def test_unknown_emission_counts_as_error_without_changing_model_masses(self) -> None:
+        residue = alphabet.tok_to_idx["A"]
+        targets = torch.tensor([[residue, alphabet.eos_idx]] * 3)
+        predictions = torch.tensor(
+            [
+                [residue, alphabet.eos_idx],
+                [alphabet.unk_idx, alphabet.eos_idx],
+                [alphabet.eos_idx, alphabet.padding_idx],
+            ]
+        )
+        masses_before = alphabet.token_masses.clone()
+        expected = {"aa_prec": 0.5, "aa_recall": 1 / 3, "pep_recall": 1 / 3, "pep_precision": 0.5}
+
+        unbatched = MassPrecisionRecall(alphabet).compute_unbatched(predictions, targets)
+        batched = MassPrecisionRecallBatched(alphabet)
+        batched.update(predictions[:1], targets[:1])
+        batched.update(predictions[1:], targets[1:])
+        batched_result = batched.compute()
+
+        for name, value in expected.items():
+            assert unbatched[name] == pytest.approx(value)
+            assert float(batched_result[name]) == pytest.approx(value)
+        assert alphabet.idx_to_mass[alphabet.unk_idx] == 0.0
+        assert torch.equal(alphabet.token_masses, masses_before)
+        assert torch.isfinite(alphabet.token_masses).all()
+
     @pytest.mark.parametrize(
         "data_fixture",
         [
