@@ -15,6 +15,8 @@ def unencoded_database(tmp_path: Path) -> tuple[Path, bytes]:
         reference
         + b">a|alphanovo_1|alphanovo_1 samples=run\nMMPEPKR\nPEPTIDER\n"
         + b">rev_a|alphanovo_1|alphanovo_1\nMRDITPEPRKPEPMR\n"
+        + b">a|entrap_1|entrap_1\nPEPKSAMR\n"
+        + b">rev_a|entrap_1|entrap_1\nMASKPEPR\n"
     )
     return source, reference
 
@@ -30,6 +32,8 @@ def test_private_encoding_preserves_reference_bytes_and_whole_an_inputs(tmp_path
         reference
         + b">a|alphanovo_1|alphanovo_1 samples=run\nXKMMPEPKRPEPTIDER\n"
         + b">rev_a|alphanovo_1|alphanovo_1\nXKMRDITPEPRKPEPMR\n"
+        + b">a|entrap_1|entrap_1\nXKPEPKSAMR\n"
+        + b">rev_a|entrap_1|entrap_1\nXKMASKPEPR\n"
     )
     assert result == str((destination).resolve())
     assert source.read_bytes() == before

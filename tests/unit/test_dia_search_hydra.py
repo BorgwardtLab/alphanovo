@@ -256,6 +256,52 @@ def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path, mo
     assert command[command.index("--out") + 1].endswith("report.tsv")
     assert command[-4:] == ["--f", "a.raw", "--f", "b.raw"]
     assert {"--gen-spec-lib", "--reanalyse", "--use-quant", "--unimod4", "--met-excision"} <= set(command)
+    assert "--reannotate" in command
+    assert not {"--individual-mass-acc", "--individual-windows", "--no-norm"} & set(command)
+
+
+def test_build_diann_command_with_library_annotation_and_run_settings(
+    hydra_config, tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(16)), raising=False)
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=[
+            "dia_search/dataset=cross_species",
+            "cross_species.species=E_coli",
+            f"paths.output_dir={tmp_path / 'out'}",
+            "diann.reannotate=false",
+            "diann.individual_mass_acc=true",
+            "diann.individual_windows=true",
+            "diann.no_norm=true",
+            "diann.full_unimod=true",
+        ],
+    )
+
+    command = dia_search.build_diann_command(config, [Path("a.raw")])
+
+    assert not {"--reannotate", "--fasta"} & set(command)
+    assert {"--individual-mass-acc", "--individual-windows", "--no-norm", "--full-unimod"} <= set(command)
+
+
+def test_speclib_job_passes_appended_forms(hydra_config, tmp_path: Path, monkeypatch) -> None:
+    forms = tmp_path / "appended_forms.tsv"
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=[
+            "dia_search/dataset=cross_species",
+            "cross_species.species=E_coli",
+            f"paths.output_dir={tmp_path / 'out'}",
+            f"speclib.appended_forms={forms}",
+        ],
+    )
+    run = Mock()
+    monkeypatch.setattr(dia_search.subprocess, "run", run)
+
+    dia_search._run_speclib_job(config, tmp_path)
+
+    command = run.call_args.args[0]
+    assert command[command.index("--appended-forms") + 1] == str(forms)
 
 
 def test_run_search_job_refuses_existing_search_directory(

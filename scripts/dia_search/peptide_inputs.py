@@ -1,21 +1,25 @@
-"""Prepare native spectral-library inputs without digesting AlphaNovo peptides."""
+"""Prepare native spectral-library inputs without digesting appended peptides."""
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from alphabase.constants._const import CONST_FILE_FOLDER
 from alphabase.protein.fasta import SpecLibFasta, load_all_proteins
+
+APPENDED_PREFIX = "a|"
+FORM_COLUMNS = ["sequence", "mods", "mod_sites"]
 
 
 def _merge_duplicate_precursors(precursors: pd.DataFrame) -> None:
     """Merge identical peptidoform/charge rows in place, retaining all sources.
 
-    Reference digestion and intact AlphaNovo inputs can produce the same
+    Reference digestion and intact appended inputs can produce the same
     precursor. Combine their semicolon-separated protein indices only when the
     sequence, modifications, sites, charge, decoy status, and labeling channel
     agree. Terminal eligibility is the union of the contributing rows.
 
-    This runs after modification expansion: an AN-only acetylated precursor
+    This runs after modification expansion: an appended-only acetylated precursor
     must not acquire a reference source that produced only the unmodified form.
     Distinct sequences, including substring predictions, are never merged.
     """
@@ -36,14 +40,27 @@ def _merge_duplicate_precursors(precursors: pd.DataFrame) -> None:
     precursors.reset_index(drop=True, inplace=True)
 
 
+def _predicted_form_precursors(
+    speclib: SpecLibFasta, peptides: pd.DataFrame, appended_forms: pd.DataFrame
+) -> pd.DataFrame:
+    """Expand intact appended peptides into their supplied forms and charges."""
+    forms = appended_forms[FORM_COLUMNS].fillna("").astype(str).drop_duplicates()
+    precursors = peptides.drop(columns=["mods", "mod_sites"]).merge(forms, on="sequence", how="inner")
+    precursors["charge"] = [np.arange(speclib.min_precursor_charge, speclib.max_precursor_charge + 1)] * len(precursors)
+    precursors = precursors.explode("charge")
+    precursors["charge"] = precursors["charge"].astype(np.int8)
+    return precursors.reset_index(drop=True)
+
+
 def prepare_tryptic_library(
     speclib: SpecLibFasta,
     fasta: Path,
     *,
     min_len: int,
     max_len: int,
-) -> None:
-    """Populate a library with native reference digestion and intact AN peptides.
+    appended_forms: pd.DataFrame | None = None,
+) -> set[str]:
+    """Populate a library with native reference digestion and intact appended peptides.
 
     Parameters
     ----------
@@ -51,20 +68,35 @@ def prepare_tryptic_library(
         Library configured with the reference digestion, modification, charge,
         and precursor-m/z settings. Its protein and precursor tables are replaced.
     fasta : pathlib.Path
-        Extended FASTA. Headers containing case-sensitive ``alphanovo`` identify
-        AlphaNovo entries; metadata is parsed by AlphaBase.
+        Extended FASTA. Headers starting with ``a|`` identify appended entries
+        (AlphaNovo candidates and entrapment sequences written by
+        ``extend_fasta``); metadata is parsed by AlphaBase.
     min_len, max_len : int
-        Inclusive AlphaNovo candidate-length bounds. Reference digestion uses the
+        Inclusive appended-peptide length bounds. Reference digestion uses the
         existing library settings without alteration.
+    appended_forms : pandas.DataFrame, optional
+        Columns ``sequence``, ``mods`` and ``mod_sites`` in AlphaBase notation,
+        with fixed modifications written explicitly. When given, every appended
+        sequence within the length bounds enters the library only in its listed
+        forms, and the library's fixed and variable modification rules apply to
+        reference peptides alone. Appended sequences without a listed form are left
+        out of the library.
+
+    Returns
+    -------
+    set[str]
+        Appended sequences within the length bounds left out for lack of a form;
+        empty without ``appended_forms``.
 
     Notes
     -----
-    AlphaNovo entries retain the protein-terminal modification eligibility of
-    their former single-peptide-protein representation. Reference and AlphaNovo
-    rows stay separate through native modification expansion, so shared sequence
-    alone cannot confer AlphaNovo terminal modifications on reference sources.
-    Only coincident processed precursors are merged, with exact source-index union.
-    AlphaNovo ``miss_cleavage`` is blank because these entries are not digested.
+    Without ``appended_forms``, appended entries retain the protein-terminal
+    modification eligibility of their former single-peptide-protein
+    representation. Reference and appended rows stay separate through
+    modification expansion, so shared sequence alone cannot confer appended
+    modifications on reference sources. Only coincident processed precursors are
+    merged, with exact source-index union. Appended ``miss_cleavage`` is blank
+    because these entries are not digested.
 
     Reference and contaminant proteins must be present in the extended FASTA.
     ``include_contaminants`` adds AlphaBase's bundled database only; it does not
@@ -75,10 +107,10 @@ def prepare_tryptic_library(
         fasta_files.append(str(Path(CONST_FILE_FOLDER) / "contaminants.fasta"))
     proteins = load_all_proteins(fasta_files)
     reference = {}
-    alphanovo = []
+    appended = []
     for name, protein in proteins.items():
-        if "alphanovo" in protein["description"]:
-            alphanovo.append(protein)
+        if protein["description"].startswith(APPENDED_PREFIX):
+            appended.append(protein)
         else:
             reference[name] = protein
 
@@ -92,29 +124,42 @@ def prepare_tryptic_library(
             columns=["sequence", "protein_idxes", "is_prot_nterm", "is_prot_cterm", "mods", "mod_sites"]
         )
 
-    if alphanovo:
-        offset = len(speclib.protein_df)
-        an_proteins = pd.DataFrame.from_records(alphanovo)
-        speclib.protein_df = pd.concat([speclib.protein_df, an_proteins], ignore_index=True)
-        sources_by_sequence = {}
-        for protein_idx, protein in enumerate(alphanovo, start=offset):
-            sequence = protein["sequence"]
-            if min_len <= len(sequence) <= max_len:
-                sources_by_sequence.setdefault(sequence, []).append(str(protein_idx))
-        an_peptides = pd.DataFrame(
-            {
-                "sequence": list(sources_by_sequence),
-                "protein_idxes": [";".join(sources) for sources in sources_by_sequence.values()],
-                "nAA": pd.Series([len(sequence) for sequence in sources_by_sequence], dtype="int32"),
-                "is_prot_nterm": True,
-                "is_prot_cterm": True,
-                "miss_cleavage": "",
-                "mods": "",
-                "mod_sites": "",
-            }
-        )
-        speclib.precursor_df = pd.concat([speclib.precursor_df, an_peptides], ignore_index=True)
+    if not appended:
+        speclib.process_from_naked_peptide_seqs()
+        return set()
 
-    speclib.process_from_naked_peptide_seqs()
-    if alphanovo:
-        _merge_duplicate_precursors(speclib.precursor_df)
+    offset = len(speclib.protein_df)
+    speclib.protein_df = pd.concat([speclib.protein_df, pd.DataFrame.from_records(appended)], ignore_index=True)
+    sources_by_sequence = {}
+    for protein_idx, protein in enumerate(appended, start=offset):
+        sequence = protein["sequence"]
+        if min_len <= len(sequence) <= max_len:
+            sources_by_sequence.setdefault(sequence, []).append(str(protein_idx))
+    peptides = pd.DataFrame(
+        {
+            "sequence": list(sources_by_sequence),
+            "protein_idxes": [";".join(sources) for sources in sources_by_sequence.values()],
+            "nAA": pd.Series([len(sequence) for sequence in sources_by_sequence], dtype="int32"),
+            "is_prot_nterm": True,
+            "is_prot_cterm": True,
+            "miss_cleavage": "",
+            "mods": "",
+            "mod_sites": "",
+        }
+    )
+
+    unformed = set()
+    if appended_forms is None:
+        speclib.precursor_df = pd.concat([speclib.precursor_df, peptides], ignore_index=True)
+        speclib.process_from_naked_peptide_seqs()
+    else:
+        unformed = set(peptides["sequence"]) - set(appended_forms["sequence"])
+        if speclib.decoy is not None:
+            raise ValueError("appended_forms requires a library without AlphaBase decoys")
+        speclib.process_from_naked_peptide_seqs()
+        speclib.precursor_df = pd.concat(
+            [speclib.precursor_df, _predicted_form_precursors(speclib, peptides, appended_forms)], ignore_index=True
+        )
+        speclib.calc_and_clip_precursor_mz()
+    _merge_duplicate_precursors(speclib.precursor_df)
+    return unformed

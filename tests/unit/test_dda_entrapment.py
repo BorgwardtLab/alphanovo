@@ -43,7 +43,7 @@ def test_load_accepted_drops_reference_shared_and_short_rows(psm_path) -> None:
 
 
 def test_sweep_rows_counts_distinct_peptides_and_pairs(receipt, psm_path) -> None:
-    rows = sweep_rows(receipt, {0.01: load_accepted(psm_path)})
+    rows = sweep_rows(receipt, {0.01: load_accepted(psm_path)}, None)
     unfiltered, filtered = rows
     assert (unfiltered["N_T"], unfiltered["N_E"]) == (1, 2)
     assert unfiltered["r"] == 1.0

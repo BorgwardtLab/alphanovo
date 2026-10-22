@@ -6,6 +6,8 @@ from experiments.entrapment.estimators import (
     combined_fdp,
     lower_bound_fdp,
     paired_fdp,
+    panel_pairs,
+    panel_sides,
 )
 
 
@@ -40,3 +42,14 @@ def test_reported_percolator_probability_uses_the_inclusive_entrapment_boundary(
 def test_invalid_reported_percolator_probability_fails_loudly(probability):
     with pytest.raises(ValueError):
         passes_percolator_probability(probability)
+
+
+def test_panel_sets_drop_peptides_longer_than_the_searchable_length() -> None:
+    receipt = {
+        "T_A": ["AAAAAAAAAK", "L" * 31 + "K"],
+        "E_A": ["KAAAAAAAAA", "K" + "L" * 31],
+        "pairs": [["AAAAAAAAAK", "KAAAAAAAAA"], ["L" * 31 + "K", "K" + "L" * 31]],
+    }
+    assert panel_sides(receipt, 9, 30) == ({"AAAAAAAAAK"}, {"KAAAAAAAAA"})
+    assert panel_pairs(receipt, 9, 30) == [("AAAAAAAAAK", "KAAAAAAAAA")]
+    assert len(panel_sides(receipt, 9, None)[0]) == 2

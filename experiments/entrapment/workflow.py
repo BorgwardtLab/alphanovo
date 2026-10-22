@@ -185,8 +185,8 @@ def _added_sequences(records: dict[str, str], marker: str) -> list[str]:
     return [normalize_peptide_sequence(sequence) for header, sequence in records.items() if marker in header]
 
 
-def validate_output(target: str, entrap: str, output_dir: Path) -> dict[str, object]:  # noqa: C901, PLR0912, PLR0915
-    """Validate one entrapment receipt and its two FASTA files.
+def validate_panel_sets(target: str, entrap: str, output_dir: Path) -> dict:  # noqa: C901
+    """Check that a panel's receipt and FASTA files describe the same appended sequences.
 
     Parameters
     ----------
@@ -200,7 +200,7 @@ def validate_output(target: str, entrap: str, output_dir: Path) -> dict[str, obj
     Returns
     -------
     dict[str, object]
-        Parsed, validated entrapment receipt.
+        Parsed receipt.
     """
     receipt_path = output_dir / "entrapment_sets.json"
     target_fasta = output_dir / "target_extended.fasta"
@@ -224,30 +224,12 @@ def validate_output(target: str, entrap: str, output_dir: Path) -> dict[str, obj
     expected_ratio = len(entrapment_peptides) / len(target_peptides)
     if not math.isclose(receipt["r"], expected_ratio, rel_tol=0.0, abs_tol=1e-15):
         raise ValueError(f"Incorrect entrapment ratio in {receipt_path}")
-
-    _assert_filter_options(receipt["target_filter"], f"{target} target")
-    _assert_universe_screen(receipt, f"{target} panel")
     if entrap == "shuffled":
-        iterations = receipt["shuffle_filter_iterations"]
-        if not iterations:
-            raise ValueError(f"Missing shuffle filter audit in {receipt_path}")
-        for iteration in iterations:
-            _assert_filter_options(iteration["filter"], f"{target} shuffle iteration")
         pairs = [
             (normalize_peptide_sequence(left), normalize_peptide_sequence(right)) for left, right in receipt["pairs"]
         ]
         if pairs != list(zip(target_peptides, entrapment_peptides, strict=True)):
             raise ValueError(f"Pair mapping differs from T_A/E_A in {receipt_path}")
-        dropped = receipt["dropped_unshufflable_targets"]
-        appended = receipt["target_filter"]["stats"]["appended"]
-        if len(target_peptides) + len(dropped) != appended:
-            raise ValueError(f"Dropped-target accounting differs in {receipt_path}")
-    else:
-        _assert_filter_options(receipt["entrap_filter"], f"{target} foreign entrapment")
-        if len(target_peptides) != receipt["target_filter"]["stats"]["appended"]:
-            raise ValueError(f"Target filter count differs in {receipt_path}")
-        if len(entrapment_peptides) > receipt["entrap_filter"]["stats"]["appended"]:
-            raise ValueError(f"Entrapment selection exceeds filtered candidates in {receipt_path}")
 
     target_records = parse_fasta(target_fasta)
     extended_records = parse_fasta(extended_fasta)
@@ -262,6 +244,46 @@ def validate_output(target: str, entrap: str, output_dir: Path) -> dict[str, obj
         raise ValueError(f"Entrapment FASTA additions differ from receipt in {output_dir}")
     if _added_sequences(target_records, "|entrap_"):
         raise ValueError(f"Target-only FASTA contains entrapment records in {output_dir}")
+    return receipt
+
+
+def validate_output(target: str, entrap: str, output_dir: Path) -> dict:
+    """Validate one entrapment receipt, its filter settings and its two FASTA files.
+
+    Parameters
+    ----------
+    target : str
+        Target species label.
+    entrap : str
+        Foreign species label or ``shuffled``.
+    output_dir : pathlib.Path
+        Entrapment output directory.
+
+    Returns
+    -------
+    dict[str, object]
+        Parsed, validated entrapment receipt.
+    """
+    receipt = validate_panel_sets(target, entrap, output_dir)
+    receipt_path = output_dir / "entrapment_sets.json"
+    _assert_filter_options(receipt["target_filter"], f"{target} target")
+    _assert_universe_screen(receipt, f"{target} panel")
+    if entrap == "shuffled":
+        iterations = receipt["shuffle_filter_iterations"]
+        if not iterations:
+            raise ValueError(f"Missing shuffle filter audit in {receipt_path}")
+        for iteration in iterations:
+            _assert_filter_options(iteration["filter"], f"{target} shuffle iteration")
+        dropped = receipt["dropped_unshufflable_targets"]
+        appended = receipt["target_filter"]["stats"]["appended"]
+        if receipt["n_target"] + len(dropped) != appended:
+            raise ValueError(f"Dropped-target accounting differs in {receipt_path}")
+    else:
+        _assert_filter_options(receipt["entrap_filter"], f"{target} foreign entrapment")
+        if receipt["n_target"] != receipt["target_filter"]["stats"]["appended"]:
+            raise ValueError(f"Target filter count differs in {receipt_path}")
+        if receipt["n_entrap"] > receipt["entrap_filter"]["stats"]["appended"]:
+            raise ValueError(f"Entrapment selection exceeds filtered candidates in {receipt_path}")
     return receipt
 
 
@@ -303,6 +325,7 @@ def _compose_workflow_config(
     output_dir: Path,
     dataset: str,
     cpu_partition: str,
+    extra_overrides: Sequence[str] = (),
 ) -> DictConfig:
     config_dir = REPOSITORY_ROOT / "config"
     with initialize_config_dir(version_base="1.3", config_dir=str(config_dir)):
@@ -314,6 +337,7 @@ def _compose_workflow_config(
                 f"paths.output_dir={output_dir}",
                 "workflow.from_stage=speclib",
                 f"workflow.hardware.cpu_partition={cpu_partition}",
+                *extra_overrides,
             ],
         )
 
@@ -377,7 +401,7 @@ def validate_command(
     )
 
 
-def _run_fdp_reports(output_root: Path, panel_prefix: str) -> None:
+def _run_fdp_reports(output_root: Path, panel_prefix: str, max_length: int | None) -> None:
     stack_path = _result_path(output_root, panel_prefix)
     panel_glob = f"{panel_prefix}_*"
     stack(
@@ -385,6 +409,7 @@ def _run_fdp_reports(output_root: Path, panel_prefix: str) -> None:
         out_csv=stack_path,
         panel_glob=panel_glob,
         min_length=9,
+        max_length=max_length,
         q_value=0.01,
         pep=0.01,
         max_substitutions=MASS_EQUIV_MAX_SUBSTITUTIONS,
@@ -397,6 +422,7 @@ def _submit_fdp_reports(
     dependencies: tuple[str, ...],
     output_root: Path,
     panel_prefix: str,
+    max_length: int | None,
 ) -> str:
     launcher = OmegaConf.create(OmegaConf.to_container(config.workflow.stages.analysis.launcher, resolve=True))
     launcher.name = "entrapment-fdp-report"
@@ -405,7 +431,7 @@ def _submit_fdp_reports(
     launcher.cpus_per_task = 4
     launcher.mem_gb = 32
     executor = submitit_executor(launcher, dependencies)
-    job = executor.submit(_run_fdp_reports, output_root, panel_prefix)
+    job = executor.submit(_run_fdp_reports, output_root, panel_prefix, max_length)
     job_id = str(job.job_id).split("_", maxsplit=1)[0]
     logger.info("Submitted final FDP reports as SLURM job {}.", job_id)
     return job_id
@@ -431,6 +457,7 @@ def _submit_workflows_and_reports(
         tuple(analysis_job_ids),
         output_root,
         panel_prefix,
+        None,
     )
     receipt_path = output_root / f"{panel_prefix}_submissions.json"
     payload = {
@@ -612,6 +639,7 @@ def resubmit_incomplete(
         tuple(analysis_job_ids),
         output_root,
         panel_prefix,
+        None,
     )
     receipt_path = output_root / f"{panel_prefix}_resubmissions.json"
     payload = {

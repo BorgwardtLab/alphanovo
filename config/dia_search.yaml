@@ -75,6 +75,10 @@ workflow:
 inference:
   hydra_overrides: []
 
+speclib:
+  # TSV of predicted forms (sequence, mods, mod_sites) for appended entries; tryptic mode only.
+  appended_forms: null
+
 diann:
   qvalue: 0.01
   mass_acc: 0
@@ -92,6 +96,10 @@ diann:
   min_pr_charge: ${speclib.charge_min}
   max_pr_charge: ${speclib.charge_max}
   full_unimod: false
+  reannotate: true
+  individual_mass_acc: false
+  individual_windows: false
+  no_norm: false
 
 hydra:
   run:

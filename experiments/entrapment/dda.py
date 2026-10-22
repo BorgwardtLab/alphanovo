@@ -142,11 +142,20 @@ def _sbatch_script(run_dir: Path, cluster: dict[str, str]) -> str:
     )
 
 
-def _target_decoy_fasta(run_dir: Path) -> Path:
+def _philosopher_target_decoy_fasta(run_dir: Path) -> Path:
     matches = sorted(run_dir.glob("*decoys*extended*.fas"))
     if len(matches) != 1:
         raise FileNotFoundError(f"expected one target+decoy FASTA in {run_dir}, found {matches}")
     return matches[0]
+
+
+def _target_decoy_fasta(run_dir: Path) -> Path:
+    (db_path,) = [
+        line.split("=", 1)[1]
+        for line in (run_dir / "search.workflow").read_text(encoding="utf-8").splitlines()
+        if line.startswith("database.db-path=")
+    ]
+    return Path(db_path)
 
 
 def prepare_run(panel_dir: Path, run_dir: Path, mzml: Path, cluster: dict[str, str]) -> Path:
@@ -161,7 +170,7 @@ def prepare_run(panel_dir: Path, run_dir: Path, mzml: Path, cluster: dict[str, s
     _philosopher(["database", "--custom", str(run_dir / "extended.fasta"), "--prefix", DECOY_PREFIX], run_dir)
     _philosopher(["workspace", "--clean", "--nocheck"], run_dir)
     (run_dir / "search.fp-manifest").write_text(f"{run_dir / mzml.name}\t{EXPERIMENT_NAME}\t\tDDA\n", encoding="utf-8")
-    _write_workflow(_target_decoy_fasta(run_dir), run_dir / "search.workflow")
+    _write_workflow(_philosopher_target_decoy_fasta(run_dir), run_dir / "search.workflow")
     script = run_dir / "run.sbatch"
     script.write_text(_sbatch_script(run_dir, cluster), encoding="utf-8")
     return script
@@ -246,14 +255,14 @@ def load_accepted(psm_path: Path) -> pd.DataFrame:
     return flag_entrapment_hits(frame, protein_ids, frame["Peptide"], MIN_LENGTH)
 
 
-def sweep_rows(receipt: dict, accepted_by_level: dict[float, pd.DataFrame]) -> list[dict]:
+def sweep_rows(receipt: dict, accepted_by_level: dict[float, pd.DataFrame], max_length: int | None) -> list[dict]:
     """Evaluate every estimator at every FDR level and evidence filter for one panel.
 
     The paired estimator ranks by the best Percolator probability of each peptide, the
     DDA counterpart of ranking by PEP.
     """
-    target_panel, entrap_panel = panel_sides(receipt, MIN_LENGTH)
-    pairs = panel_pairs(receipt, MIN_LENGTH)
+    target_panel, entrap_panel = panel_sides(receipt, MIN_LENGTH, max_length)
+    pairs = panel_pairs(receipt, MIN_LENGTH, max_length)
     rows = []
     for level, accepted in sorted(accepted_by_level.items()):
         for evidence_filter, subset in (
@@ -277,6 +286,9 @@ def sweep_rows(receipt: dict, accepted_by_level: dict[float, pd.DataFrame]) -> l
 def analyze(
     output_root: Path = typer.Option(DEFAULT_OUTPUT_ROOT),
     panel_prefix: str = typer.Option(DEFAULT_PANEL_PREFIX),
+    max_length: int | None = typer.Option(
+        None, help="Longest counted peptide when appended entries are searched intact; omit for digested panels."
+    ),
 ) -> None:
     """Sweep every completed DDA search of one generation and write the estimator table."""
     configure_logging()
@@ -286,7 +298,9 @@ def analyze(
             logger.warning("{}: sweep incomplete, skipped", run_dir)
             continue
         receipt = json.loads((run_dir / "entrapment_sets.json").read_text(encoding="utf-8"))
-        rows.extend(sweep_rows(receipt, {level: load_accepted(_sweep_psm(run_dir, level)) for level in FDR_LEVELS}))
+        rows.extend(
+            sweep_rows(receipt, {level: load_accepted(_sweep_psm(run_dir, level)) for level in FDR_LEVELS}, max_length)
+        )
         logger.info("swept {}", run_dir)
     if not rows:
         raise RuntimeError(f"no completed DDA searches under {output_root}")

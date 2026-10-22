@@ -54,15 +54,15 @@ def _load_panel(run_dir: Path) -> tuple[dict, pd.DataFrame] | None:
     return receipt, flag_entrapment_hits(frame, frame["Protein.Ids"], frame["Stripped.Sequence"], MIN_LENGTH)
 
 
-def sweep_panel(run_dir: Path, panel_prefix: str) -> list[dict]:
+def sweep_panel(run_dir: Path, panel_prefix: str, max_length: int | None) -> list[dict]:
     """Evaluate every estimator across the q grid for one panel."""
     loaded = _load_panel(run_dir)
     if loaded is None:
         logger.warning("No searched panel in {}", run_dir)
         return []
     receipt, frame = loaded
-    target_panel, entrap_panel = panel_sides(receipt, MIN_LENGTH)
-    pairs = panel_pairs(receipt, MIN_LENGTH)
+    target_panel, entrap_panel = panel_sides(receipt, MIN_LENGTH, max_length)
+    pairs = panel_pairs(receipt, MIN_LENGTH, max_length)
     arm = "shuffled" if receipt["entrap"] == "shuffled" else "foreign"
     rows = []
     for q_cut in sorted(set(Q_GRID)):
@@ -94,10 +94,13 @@ def main(
         DEFAULT_PANEL_ROOT, help="Root holding <target>/<prefix>_<donor>/ panel directories."
     ),
     out_dir: Path = typer.Option(OUT_DIR, help="Destination of panel_bcde_calibration.csv."),
+    max_length: int | None = typer.Option(
+        None, help="Longest counted peptide when appended entries are searched intact; omit for digested panels."
+    ),
 ) -> None:
     """Sweep every searched panel of one generation and write the long-form estimator table."""
     run_dirs = sorted(panel_root.glob(f"*/{panel_prefix}_*"))
-    table = pd.DataFrame([row for run_dir in run_dirs for row in sweep_panel(run_dir, panel_prefix)])
+    table = pd.DataFrame([row for run_dir in run_dirs for row in sweep_panel(run_dir, panel_prefix, max_length)])
     out_path = out_dir / "panel_bcde_calibration.csv"
     table.to_csv(out_path, index=False)
 

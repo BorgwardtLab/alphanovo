@@ -17,7 +17,7 @@ AMINO_ACIDS = frozenset(b"ACDEFGHIKLMNPQRSTVWY")
 def _write_entry(lines: list[bytes], handle: BinaryIO) -> tuple[int, int, int]:
     header = lines[0][1:].split()[0]
     decoy = header.startswith(b"rev_")
-    alphanovo = header.removeprefix(b"rev_").startswith(b"a|alphanovo")
+    alphanovo = header.removeprefix(b"rev_").startswith(b"a|")
     if alphanovo:
         sequence = b"".join(line.strip() for line in lines[1:])
         if not sequence or not set(sequence).issubset(AMINO_ACIDS):
@@ -35,7 +35,8 @@ def prepare_database(source: Path, destination: Path) -> str:
     ----------
     source : pathlib.Path
         Unencoded target/decoy FASTA. AlphaNovo targets start with
-        ``a|alphanovo`` and their decoys with ``rev_a|alphanovo``.
+        ``a|`` (AlphaNovo candidates and entrapment sequences written by
+        ``extend_fasta``) and their decoys with ``rev_a|``.
     destination : pathlib.Path
         New private search database. Reference blocks are written byte-for-byte;
         AN targets and decoys receive the same inert boundary prefix.

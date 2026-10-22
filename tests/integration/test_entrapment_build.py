@@ -175,7 +175,7 @@ def test_score_matching_ignores_candidate_iteration_order() -> None:
 def test_fdp_sides_apply_the_minimum_length() -> None:
     receipt = {"T_A": ["PEPTIDEEK", "SHORTK"], "E_A": ["AGGGGGGGK", "AGGGK"]}
 
-    target, entrap = panel_sides(receipt, min_length=9)
+    target, entrap = panel_sides(receipt, min_length=9, max_length=None)
 
     assert target == {"PEPTIDEEK"}
     assert entrap == {"AGGGGGGGK"}
@@ -191,13 +191,14 @@ def test_final_reports_use_the_generation_and_shared_depth(tmp_path, monkeypatch
     stack = Mock()
     monkeypatch.setattr(workflow, "stack", stack)
 
-    workflow._run_fdp_reports(tmp_path, "fresh")
+    workflow._run_fdp_reports(tmp_path, "fresh", None)
 
     assert stack.call_args.kwargs == {
         "output_root": tmp_path,
         "out_csv": tmp_path / "fresh_fdp_stack.csv",
         "panel_glob": "fresh_*",
         "min_length": 9,
+        "max_length": None,
         "q_value": 0.01,
         "pep": 0.01,
         "max_substitutions": MASS_EQUIV_MAX_SUBSTITUTIONS,

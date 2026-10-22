@@ -155,7 +155,7 @@ public final class IntactPeptideMSFragger {
     }
 
     private static boolean candidate(String header) {
-        return header.startsWith("a|alphanovo") || header.startsWith("rev_a|alphanovo");
+        return header.startsWith("a|") || header.startsWith("rev_a|");
     }
 
     private static Parents parents(g database) throws Exception {

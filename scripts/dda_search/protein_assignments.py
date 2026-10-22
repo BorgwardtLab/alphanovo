@@ -45,7 +45,7 @@ PIN_OWNER_FIELDS = {"Label", "Proteins", "Peptide", "ntt", "nmc"}
 
 
 def _candidate(protein: str) -> bool:
-    return protein.removeprefix("rev_").startswith("a|alphanovo")
+    return protein.removeprefix("rev_").startswith("a|")
 
 
 def _key(sequence: str, *, acetyl: bool, oxidation: list[int]) -> str:
