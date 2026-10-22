@@ -1,27 +1,15 @@
-"""PXD006939 HLA-I allele motif mirror: search-recovered ligands (up) vs AlphaNovo de novo (down).
+"""Compare paired PXD006939 HLA-I reference and predicted nine-residue motifs.
 
-The search cohort comprises genotype-compatible NetMHCpan-4.2 binders (``%Rank_EL <= 2``).
-The rendered comparison retains only spectra with a valid nine-residue prediction on both sides.
-Its retained fraction is relative to all eligible search nine-mers, not the model's output population.
-Missing input evidence, absent predictions, abstentions, invalid predictions and wrong lengths are
-reported separately in the population sidecar. A missing prediction never proves input availability.
+Eligible references are genotype-compatible NetMHCpan-4.2 binders (%Rank_EL <= 2).
+Pair valid nine-residue predictions and report exclusions against that reference
+population. Input availability comes from the declared spectrum manifest.
 
-Both sides fold I/L into one mass-bearing class before computing frequencies and similarity; the L
-display glyph is cosmetic. Predictor-conditioned motif agreement establishes plausibility, not
-independent sequencing correctness. Alleles are selected by search cohort size, never model performance.
+Fold I/L before computing frequencies and similarity. Select alleles by reference
+population size; motif agreement describes predictor-conditioned plausibility.
+``--deleaked`` selects the MetaPTCM holdout; ``--alleles ALL`` draws an atlas.
+Use ``DENOVO_SPECTRA_CACHE`` for a private staging cache.
 
-``--deleaked`` renders the same mirror on the strict MetaPTCM v0.8.3 construction-time holdout. Output
-basenames gain a ``_deleaked`` suffix.
-
-    uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_motif_mirror \\
-        --cohort outputs/hla1_cohort.json --out-dir outputs/motif_staging
-    uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_motif_mirror --alleles ALL \\
-        --cohort outputs/hla1_cohort.json --out-dir outputs/motif_staging \\
-        --layout compact --width-in 7.2 --name pxd6939_hla1_motif_mirror_all
-
-The frozen cohort and input spectrum manifest must already exist. ``--input-spectra`` accepts an
-explicit parquet manifest for exploratory staging; it is labelled supplied evidence, not certification.
-Set ``DENOVO_SPECTRA_CACHE`` to a staging directory to avoid writing shared caches.
+    uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_motif_mirror --help
 """
 
 import json

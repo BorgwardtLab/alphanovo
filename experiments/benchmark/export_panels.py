@@ -1,14 +1,6 @@
-"""Collect finished figure panels from every tree into ONE directory to composite from.
+"""Copy finished panels into a flat directory for figure assembly.
 
-Panels are produced into three unrelated roots — the HLA per-dataset dirs, the shared HLA ``panels/``
-dir, and the species benchmark's report dir — because each is written by a different pipeline. That is
-fine for the pipelines and hostile to whoever assembles the figures, who otherwise has to remember
-three paths and which of them is current.
-
-This exports a flat, self-describing snapshot instead. It is deliberately NOT a symlink farm:
-Illustrator follows a copy reliably and a symlink into a pipeline dir silently changes underneath an
-open document. Every export writes ``MANIFEST.tsv`` recording source panel paths;
-``check`` checks the export structure, not content authenticity or source freshness.
+``MANIFEST.tsv`` records each source path. ``check`` validates export structure.
 
     uv run python -m experiments.benchmark.export_panels export
     uv run python -m experiments.benchmark.export_panels export --group pxd6939

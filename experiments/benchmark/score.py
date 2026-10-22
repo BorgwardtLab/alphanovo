@@ -108,18 +108,10 @@ def _parse_metric_dict(raw: str) -> dict[str, object]:
 
 
 def _flatten_metric(metric: str, raw: object) -> dict[str, float]:
-    """Flatten one metric cell into ``{flat_name: float}``.
+    """Flatten nested and scalar metrics to shared names and float values.
 
-    Composite metrics arrive as dict-valued cells from external_model_evals
-    (e.g. ``{'pep_recall': tensor(0.43), ...}``) but pre-flattened
-    (e.g. ``mass_precision_recall_pep_recall``) from AlphaNovo's Results.metrics.
-    Flattening both with a ``_`` join puts them on identical metric names so
-    the master table is apples-to-apples.
-
-    Non-finite scalar values are normalized before safe literal parsing.
-    When a cell looks like a dict (starts with ``{``) but cannot be parsed,
-    the cell is dropped and a WARNING is emitted via loguru identifying the
-    metric name and raw value so data loss is visible.
+    Normalize serialized tensor/NumPy scalars and nonfinite values before parsing.
+    Malformed dictionaries are omitted with a warning naming the affected metric.
 
     Parameters
     ----------

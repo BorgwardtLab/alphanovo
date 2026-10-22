@@ -1,21 +1,12 @@
-"""Prepare species benchmark reference HDFs from labelled MGF files.
+"""Convert labelled species MGFs to scoring-reference HDFs.
 
-The ``nine-species`` command converts MGFs from Wen and Noble's balanced
-nine-species re-release (2024, doi:10.1038/s41597-024-04068-4), registered in
-``experiments/benchmark/config/datasets.yaml``, into one
-``<species>.hdf`` per MGF. ``MGFParser`` copies precursor m/z, charge, retention
-time, peaks, and peptide reference annotations from the MGF into AlphaNovo's
-``library/precursor_df`` and fragment datasets. Scoring retains these reference
-HDFs; AlphaNovo inference stages separate copies without peptide labels.
-Competitor inference continues to use the source MGFs.
-Conversion does not recover missing acquisition metadata or remove peptide
-leakage. Window-mode benchmarks need separately acquired metadata; de-leaking
-subsets those prepared HDFs directly to retain their instrument windows.
+``nine-species`` reads the Wen and Noble balanced release (2024,
+doi:10.1038/s41597-024-04068-4), preserving precursor fields, peaks and references.
+Inference requires separate label-free inputs and acquisition metadata; this
+conversion neither recovers missing windows nor removes training overlap.
 
-For the MetaPTCM ``five_leaked`` cell, ``map_five_leaked_shards`` groups existing
-``<species>_<integer>.hdf`` validation shards. It neither rewrites those HDFs
-nor filters their spectra. Dataset locations and cohort choices remain in the
-benchmark registry.
+``map_five_leaked_shards`` groups existing validation HDFs without rewriting or
+filtering them. Dataset paths and cohorts come from the benchmark registry.
 """
 
 import re
@@ -116,15 +107,10 @@ def nine_species_cell(
     *,
     skip_existing: Annotated[bool, typer.Option(help="Keep existing HDFs when retrying a conversion batch.")] = False,
 ) -> None:
-    """Convert each species MGF to its AlphaNovo reference HDF.
+    """Convert balanced nine-species MGFs to scoring-reference HDFs.
 
-    Input MGFs are the labelled nine-species-v2 balanced release. Outputs use
-    the same species stems and MGFParser settings as the other benchmark cells.
-    Competitors keep using the source MGFs. AlphaNovo inference stages copies
-    without labels, while scoring retains the converted reference HDFs.
-    Conversion errors stop the command and propagate to the submitting Slurm
-    job. New outputs from failed conversions are removed so retries process
-    them again.
+    Preserve source spectra and labels. Inference needs separately staged label-free
+    inputs. Conversion failures propagate to Slurm and remove incomplete new HDFs.
 
     Parameters
     ----------

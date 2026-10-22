@@ -21,16 +21,10 @@ def _mgf_spectrum_counts(mgf_dir: Path) -> dict[str, int]:
 
 
 def check_cell(cell: DatasetCell) -> dict:
-    """Report species coverage and MGF spectrum counts for a benchmark cell.
+    """Report normalized species coverage and MGF spectrum counts.
 
-    Compares the normalized species present in ``cell.hdf_dir`` (``*.hdf``
-    stems) against those in ``cell.mgf_dir`` (``*.mgf`` stems), and counts
-    the number of spectra per species in the MGF files by scanning for
-    ``BEGIN IONS`` lines.
-
-    When ``cell.hdf_dir`` is ``None`` (preprocessing-pending cell), the HDF
-    side of the report is marked as unavailable: ``species_hdf``, ``common``,
-    ``only_hdf``, and ``only_mgf`` are all ``None``.
+    Compare HDF/MGF stems and count MGF ``BEGIN IONS`` records. If ``hdf_dir`` is
+    None, report HDF coverage and comparisons as unavailable.
 
     Parameters
     ----------

@@ -1,24 +1,12 @@
-"""Supplementary panels for the per-modification holdout: one unlettered panel per file.
+"""Export unlettered PTM panels as PDF and PNG.
 
-Deliverable is standalone PDF + PNG. The cell is deliberately not registered with
-``report.discover_supplementary_records`` or ``export_panels`` -- see KTD-11 in the plan.
+``head_to_head`` contains strata supported by multiple fixed vocabularies;
+``capability`` contains strata supported only by AlphaNovo's fixed vocabulary.
+RNoVA remains an open-discovery decoder. Markers distinguish supported PTMs from
+unsupported mass-equivalent predictions. Strata overlap, and backdrop counts
+identify labelled spectra within each stratum.
 
-Two panel families, split on a criterion fixed before the numbers were seen:
-
-``head_to_head``
-    Modifications represented by more than one fixed decoder vocabulary. The models differ within
-    this family, so marker shape states whether each plotted result came from a directly
-    representable modification or from an unsupported mass-equivalent sequence.
-
-``capability``
-    Modifications represented only by AlphaNovo among the fixed vocabularies. RNoVA remains an
-    open-discovery decoder rather than a fixed-vocabulary model.
-
-Reading the x axis: strata OVERLAP. A PSM carrying three modifications is counted in three of them,
-which is what a per-modification recall means. The backdrop bar over each stratum is its labelled
-spectrum count, so a swing on a 400-spectrum stratum is never mistaken for one on 5,000.
-
-    uv run python -m experiments.benchmark.ptm_holdout_panels --out-dir outputs/supplementary_figures/ptm_holdout_v083
+    uv run python -m experiments.benchmark.ptm_holdout_panels --help
 """
 
 from collections.abc import Sequence

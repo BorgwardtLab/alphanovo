@@ -1,149 +1,85 @@
 # Benchmark evaluation
 
-This document describes benchmark inputs, prediction parsing, mass-based metrics,
-and uncertainty estimates. The dataset and model registries define the reference
-populations and evaluated checkpoints.
+The [benchmark guide](../experiments/benchmark/README.md) gives current result
+paths and run commands. This document defines inputs, prediction alignment,
+scoring and uncertainty.
 
-## 1. Evaluation unit and populations
+## Populations
 
-The unit of evaluation is a peptide-spectrum match (PSM). A model's selected
-prediction is compared with the reference assigned to the same spectrum.
+One selected prediction is evaluated against the reference peptide-spectrum
+match (PSM) assigned to the same spectrum. The
+[dataset registry](../experiments/benchmark/config/datasets.yaml) defines cohorts.
 
-Parsers preserve the predicted sequence, modification masses, and sites across
-native formats, while the scorer applies shared reference populations, match
-rules, denominators, and uncertainty estimates. Comparisons also depend on each
-model's inputs, training exposure, decoding settings, and PTM support. Regression
-tests cover parsing and scoring; checkpoint training histories and inference
-settings require separate checks.
-
-### Evaluation populations
-
-The registry is
-[`experiments/benchmark/config/datasets.yaml`](../experiments/benchmark/config/datasets.yaml).
-
-| Dataset key | Evaluation population |
+| Dataset | Reference population |
 |---|---|
-| `five_deleaked` | Publication benchmark with four species. Monodelphis is reserved for validation. The dataset configuration defines the shared reference spectra. |
-| `five_leaked` | Less-filtered comparison population, also excluding Monodelphis from reported test results. Its reference-overlap filtering differs from `five_deleaked`. |
-| `nine_species` | Re-released, species-split version of the nine-species benchmark. |
-| `nine_species_deleaked` | Strict model-aware sequence-isolated subset of `nine_species`; native predictions are derived from the same source runs. Both variants require acquisition-backed window inputs and the four-species Figure 2 model profile. |
-| `ptm_holdout` | Per-modification strata that can overlap when a PSM has several modifications. |
-| PXD006939 HLA-I/HLA-II | Configured run cohorts with complete or source-managed held-out references, including spectra for which a model emits no prediction. |
+| `five_deleaked` | Chromera velia, Oryzias latipes, Neurospora crassa and Phaeodactylum tricornutum from the MetaPTCM v0.8.3 validation split. Monodelphis is validation-only. |
+| `five_leaked` | Less-filtered comparison population, also excluding Monodelphis from test results. |
+| `nine_species` | Re-released, species-split nine-species benchmark. |
+| `nine_species_deleaked` | Strict model-aware sequence-isolated subset; predictions derive from the same native runs. |
+| `ptm_holdout` | Overlapping modification strata. A spectrum can appear in several strata. |
+| PXD006939 HLA-I/HLA-II | Declared run cohorts and configured held-out references, including spectra with no emitted prediction. |
 
-The publication species are *Chromera velia*, *Oryzias latipes*,
-*Neurospora crassa*, and *Phaeodactylum tricornutum*. Monodelphis predictions are
-used for validation and excluded from test metrics, aggregates, bootstraps,
-figures, and companion tables.
+Keep physical spectra, spectrum–stratum appearances and unique peptide backbones
+separate when reporting sample sizes. Monodelphis is excluded from test metrics,
+aggregates, bootstraps and figures. HLA-I length panels use reference lengths
+8–11 aa; unavailable model/cohort combinations are distinct from zero scores.
 
-The repaired `five_deleaked` campaign has 73,884 scored spectra; the pooled
-non-tryptic Chromera/Oryzias population has 38,706 spectra. Scoring code derives
-population sizes from the selected inputs.
+## Acquisition inputs
 
-## 2. From native output to one aligned prediction
+All models use acquisition-derived `precursor_mz_observed` and `charge_observed`.
+Theoretical masses and search-assigned charge are excluded from decoding.
+Unknown-charge spectra remain in reference denominators and receive abstentions;
+native inference uses the same charge-known subset for every model.
 
-```text
-Declared cohort + source MGF/HDF + model/checkpoint/configuration
-                         |
-                   Native inference
-                         |
-        Native output + run record + saved alphabet
-                         |
-     Model-format loader and spectrum-identity alignment
-                         |
-   Native-token interpretation / generic peptide chemistry parser
-                         |
-        Shared reference and prediction mass representation
-                         |
-  Per-PSM correctness and counts -> aggregate metrics -> paired bootstrap
-                         |
-       Data/figure generation -> scientific and artwork checks
-```
+Baseline MGFs contain no reference annotations. AlphaNovo uses an acquisition-only
+HDF with empty reference fields and native reference metrics disabled. Independent
+labelled HDFs supply scoring truth.
 
-### Native settings and capabilities
+AlphaNovo uses acquisition isolation-window targets and offsets. The PTM
+comparison uses 50 ppm decoding for source mzMLs with prefix
+`20250115_Zeno1_Evo11_21min_TiHe_SA_H032_DDA_` and suffixes `CID_01`–`CID_03`,
+`EAD_15eV_01`–`EAD_15eV_03`, `EAD_7eV_01`–`EAD_7eV_03`,
+`EAD_7eV_CID_02` and `EAD_7eV_CID_03`, whose isolation widths remain unresolved.
+All other sources use window mode. Preserve this source-specific condition,
+including within mixed-source strata.
 
-[`models.yaml`](../experiments/benchmark/config/models.yaml) records model
-checkpoints, output formats, runner commands, applicable cells, and selected
-decoding controls. Additional settings are in the
-[shared baseline runtime](../experiments/benchmark/README.md#baseline-execution-source)'s
-model-runner scripts and pinned configurations. Baseline setup and execution code
-are maintained outside this repository. Preparation, saved-output adapters,
-scoring, figures, and AlphaNovo inference are maintained here. Each model uses its
-configured native decoder and beam width.
+## Prediction alignment
 
-All models are scored against the complete reference modifications, including
-PTMs outside their prediction vocabularies. PTM support therefore contributes to
-the measured performance. Unavailable model/dataset combinations are reported
-separately from completed runs and zero scores.
+The [model registry](../experiments/benchmark/config/models.yaml) selects
+checkpoints, saved-output formats, applicability and AlphaNovo settings. Native
+baseline execution is maintained in the private
+[baseline repository](https://github.com/BorgwardtLab/alphanovo_baselines).
+Each model retains its configured decoder, vocabulary and confidence scale.
 
-### Loader families
-
-The general benchmark registry currently contains these routes:
-
-| Model | Benchmark output route |
+| Saved format | Loader route |
 |---|---|
-| AlphaNovo | Saved integer IDs, explicit ordered alphabet contract, native prediction CSV, authoritative HDF references |
-| Casanovo | mzTab through the Casanovo-family loader |
-| AdaNovo | mzTab through the Casanovo-family loader |
-| ModaNovo | mzTab through the Casanovo-family loader; title/precursor alignment handles its output conventions |
-| InstaNovo | Configured `predictions` CSV column through the InstaNovo-family loader |
-| InstaNovo+ | Configured CSV output through the InstaNovo-family loader; serialized residue lists are normalized where the native export requires it |
-| PiHelixNovo | Native-to-CSV conversion, then configured `prediction` column through the InstaNovo-family loader |
-| PiHelixNovo2 | Native-to-CSV conversion, then configured `prediction` column through the InstaNovo-family loader |
-| RefineNovo | Converted CSV through the InstaNovo-family loader |
-| ContraNovo | CSV through the InstaNovo-family loader |
-| PiPrimeNovo | TSV through the PiPrimeNovo-family loader |
-| RNoVA | Raw stage-five SeqFiller output through its dedicated loader |
-| InstaNovo-P | PTM-specialist CSV route; cohort availability is set in the model registry |
-| PrimeNovo-PTM | PTM-specialist TSV route with a mass-only phosphate token; phosphosite identity remains unresolved |
+| AlphaNovo IDs and alphabet | Best beam (`beam_rank == 0`), aligned to labelled HDF by `spec_idx`. |
+| Casanovo-family mzTab | Casanovo, AdaNovo and ModaNovo loaders. |
+| InstaNovo-family CSV | Configured prediction columns, including converted HelixNovo/RefineNovo and ContraNovo outputs. |
+| PiPrimeNovo-family TSV | Configured TSV adapter, including the PTM checkpoint. |
+| RNoVA stage-five output | Dedicated native-token loader before final peptide-FDR selection. |
 
-Models that share a loader can have different vocabularies, checkpoints,
-confidence scales, and PTM support. HLA staging uses additional model-specific
-adapters to write its common predictions CSV. Regression tests cover those
-adapters and the peptide parser.
+Indexed outputs retain omitted predictions as abstentions. A shortened file in
+spectrum order requires an alignment key; ambiguous, duplicate or inconsistent
+assignments raise errors. Named-spectrum alignment also checks available
+precursor information. Nonempty saved AlphaNovo truth is checked diagnostically;
+the independent labelled HDF remains authoritative.
 
-### Spectrum alignment
+CSV/TSV and mzTab loaders preserve literal peptides such as `NA` and `NAN`;
+empty fields and `null` denote missing values. RNoVA uses empty fields for
+abstentions and treats literal `null` as an invalid emission. Unresolved emitted
+peptides count as errors; invalid references stop scoring.
 
-For native AlphaNovo, the selected prediction has `beam_rank == 0` and is aligned
-to the HDF by `spec_idx`. Missing, duplicated, or inconsistent assignments raise
-an error.
-Native inference uses an acquisition-only HDF with empty reference annotations,
-so the saved `truth` column may be absent or contain framing only. Any nonempty
-saved truth is checked as a diagnostic; the independent labelled HDF remains
-the scoring reference.
+Implementation: [external_model_helpers.py](../external_model_evals/external_model_helpers.py)
+and [score_alphanovo_subset.py](../experiments/benchmark/score_alphanovo_subset.py).
 
-External outputs are aligned by their scan-index or source-spectrum keys.
-Omitted predictions in indexed exports become abstentions while their references
-remain in the cohort. A shortened file in spectrum order requires an alignment
-key; otherwise scoring raises an error. Named-spectrum alignment also checks
-available precursor information. Reference parsing and repairs apply to the
-shared cohort.
+## Token interpretation
 
-The CSV/TSV and mzTab loaders preserve literal peptide sequences such as `NA`
-and `NAN`, and use empty fields and `null` for missing values. RNoVA uses empty
-fields for abstention and treats literal `null` as an invalid emission.
-Short-sequence tests check these parsing rules.
+### AlphaNovo
 
-Reference parse errors identify the affected spectra and request regeneration.
-Residue-specific pyro-Glu attaches to the first residue and preserves peptide
-length. Historical invalid mass encodings require regeneration from source
-annotations. Train/test exclusion lookups collapse I/L in both inputs; HLA-II
-binding-predictor inputs use the same convention.
-
-Implementation:
-[`prepare_file_pair`](../external_model_evals/external_model_helpers.py) and
-[`prepare_alphanovo_pair`](../experiments/benchmark/score_alphanovo_subset.py).
-
-## 3. What an alphabet token means
-
-### AlphaNovo: IDs and replacement tokens
-
-Native predictions are read from saved integer IDs using their saved alphabet.
-The alphabet contract contains ordered amino acids, modification delta masses,
-SMILES equivalences, and the ordered token list. `load_alphabet_contract`
-reconstructs the alphabet and checks the token ordering. Reordering the
-vocabulary changes how saved IDs are interpreted.
-
-An AlphaNovo modified-residue token **replaces its declared residue**. For example:
+Saved integer IDs are decoded with the saved ordered alphabet, including its
+modification masses and SMILES equivalences. Modified-residue tokens replace
+their declared residue:
 
 ```text
 Native display:   FTDTSL[Oxidation@M]Y
@@ -152,94 +88,49 @@ Generic spelling: FTDTSLM[Oxidation]Y
 Annotation:       Oxidation@M at residue 7
 ```
 
-Parsing that display as suffix notation would attach the modification to L and
-lose M. Saved IDs preserve the replacement-token meaning.
+Suffix parsing of that native display would attach oxidation to L and lose M.
+Generic terminal tokens add a mass delta without a residue; residue-specific
+terminal tokens include their residue. The first EOS ends the peptide. Framing
+and padding are removed; unknown/mask emissions retain unresolved positions.
+Invalid IDs, unsupported semantics or known-mass disagreements raise errors.
 
-The first native EOS terminates the emitted peptide. Padding, class, and
-separator tokens are removed; unknown and mask emissions retain their positions
-as unresolved residues. IDs outside the saved alphabet, unsupported token
-semantics, and known modification masses that disagree with the shared ontology
-raise errors.
-Generic terminal tokens contribute a mass delta but no extra amino acid.
-Residue-specific terminal tokens already include their residue.
+Implementation: [alphanovo.py](../external_model_evals/alphanovo.py).
 
-Implementation: [`external_model_evals/alphanovo.py`](../external_model_evals/alphanovo.py).
+### External modifications
 
-### External modification notation
+The shared parser accepts supported signed deltas, parentheses, numeric brackets,
+named modifications and UniMod IDs. `M[Oxidation]`, `M[UNIMOD:35]` and the
+supported rounded `M+15.995` spelling represent the same modified residue.
 
-The generic parser accepts supported bare signed deltas, parenthesized deltas,
-numeric brackets, named modifications, and UniMod identifiers. For example,
-`M[Oxidation]`, `M[UNIMOD:35]`, and the supported rounded `M+15.995` spelling
-represent the same modified residue. Known aliases such as GlyGly/GG share their
-canonical identity. The parser validates each modification's residue and
-terminal placement.
+- Known rounded numeric masses resolve at the precision of the parsed value;
+  other finite deltas retain their mass and site as `MassShift:` annotations.
+- Named modifications retain chemical identity and residue/terminal constraints,
+  including near-isobaric Sulfo and Phospho.
+- Stacked modifications contribute their summed site mass; zero net shifts vanish.
+- Unresolved syntax or names produce unmatchable NaN masses while retaining the
+  emitted-prediction count.
 
-Modification handling follows these rules:
+Casanovo's `[Ammonia-loss]-` resolves to pyro-Glu on N-terminal Q and a generic
+terminal mass shift elsewhere. Residue-specific pyro-Glu preserves peptide length.
+The evaluation alphabet includes reference and prediction masses beyond any one
+model's vocabulary; models are scored against all reference PTMs.
 
-- A numeric token can receive a known name when it is the known mass rounded to
-  the decimal precision retained by its parsed numeric value.
-- Other finite deltas retain their numerical mass and site as `MassShift:`
-  annotations, including modifications absent from AlphaNovo's default alphabet.
-- Named modifications retain their chemical identity, including distinct
-  near-isobaric annotations such as Sulfo and Phospho.
-- Multiple modifications at one site contribute their summed mass. Zero net
-  shifts are omitted.
-- Unrecognized syntax or unresolved names produce an unmatchable NaN-mass
-  sentinel while preserving the emitted-prediction count.
+Implementation: [peptide.py](../external_model_evals/peptide.py).
 
-Casanovo's `[Ammonia-loss]-` token represents a generic N-terminal neutral
-loss. On an N-terminal Q it resolves to pyro-Glu; on other residues, the parser
-preserves the loss as a terminal `MassShift:`. Other named modifications retain
-their residue and site constraints.
+## Mass matching and denominators
 
-The evaluation alphabet includes reference and prediction annotations. It starts
-from the common constants and appends the required masses, including
-modifications outside AlphaNovo's default vocabulary. Each model retains its
-native prediction vocabulary.
+Terminal deltas fold into the adjacent residue without changing peptide length.
+Novor-style alignment requires cumulative mass difference **<0.5 Da** and aligned
+residue-mass difference **<0.1 Da**. A peptide match requires equal nonzero residue
+counts and every residue to match.
 
-Implementation: [`external_model_evals/peptide.py`](../external_model_evals/peptide.py).
+I/L are mass-identical. K/Q differ by about 0.036385 Da and Sulfo/Phospho by about
+0.009516 Da, both within the residue tolerance. PTM relocation can change local
+and cumulative masses enough to fail, but a mass match alone does not establish
+chemical identity or experimental site localization.
 
-## 4. Mass matching
-
-`Alphabet.get_residue_masses()` converts each peptide into one mass per residue.
-Generic N/C-terminal deltas are folded into the adjacent residue, preserving the
-amino-acid count. Misplaced terminal tokens and unresolved emissions remain
-unmatchable.
-
-The shared Novor-style alignment uses:
-
-- absolute cumulative residue-mass difference **strictly below 0.5 Da**;
-- absolute aligned individual residue-mass difference **strictly below 0.1 Da**.
-
-A peptide match requires nonempty peptides with equal residue counts and a
-match at every residue. Decoder precursor constraints and this post-inference
-mass comparison are separate checks.
-
-The tolerances have these effects:
-
-- I and L are mass-indistinguishable and receive the same mass score.
-- K/Q residue masses differ by about 0.036385 Da, within the individual
-  tolerance. Regression tests cover this difference and exact I/L mass equality.
-- Relocating a PTM generally changes local and cumulative masses enough to fail
-  the match.
-- Sulfo and Phospho differ by about 0.009516 Da, within the 0.1 Da individual
-  tolerance, so they can receive the same mass score.
-- An open mass shift can satisfy the match rule while its chemical identity
-  remains unresolved.
-
-Mass matches establish agreement within these tolerances. PTM identification
-and experimental site localization require additional evidence. Changing the
-tolerances or requiring exact chemical identity would change the metric.
-
-Implementation: [`Alphabet.get_residue_masses()`](../alphanovo/tokenizers/tokenizers.py),
-[`mass_peptide_match` and
-`MassPrecisionRecallBatched`](../alphanovo/utils/metrics.py).
-
-### Metric denominators
-
-For a fixed reference cohort, let `N` be the number of labelled spectra, `E` the
-number with emitted predictions, `C` the number with matched peptides, `A` the
-number of matched residues, and `T`/`P` the reference/predicted residue counts.
+For a reference cohort, let `N` count labelled spectra, `E` emitted predictions,
+`C` matched PSMs, `A` matched residues and `T`/`P` reference/predicted residues:
 
 ```text
 Peptide recall    = C / N
@@ -248,166 +139,80 @@ AA recall         = A / T
 AA precision      = A / P
 ```
 
-An abstention lowers recall and is excluded from peptide precision's
-denominator. An invalid emission remains in that denominator as an error.
-Invalid file or ID contracts that prevent interpretation raise an error.
-Wholly unparseable external strings receive a sentinel that preserves the
-emitted-peptide count. Partial amino-acid credit depends on the residues that
-each format's loader can recover.
+Abstentions remain recall misses and contribute no emissions. Invalid emissions
+remain precision errors; recoverable residues may receive partial AA credit.
+A nonempty reference cohort with no emissions has precision 1 and recall 0;
+empty-reference HLA rates are NaN. Retain emitted counts alongside precision.
 
-The shared metric and HLA summaries use precision 1 when a nonempty reference
-cohort has no emissions; recall is zero. Empty-reference HLA rates are NaN.
-Always retain the emitted count alongside precision.
+Implementation: [Alphabet.get_residue_masses](../alphanovo/tokenizers/tokenizers.py)
+and [shared mass metrics](../alphanovo/utils/metrics.py).
 
-## 5. HLA metrics and motifs
+## HLA summaries and motifs
 
-The HLA evaluation CLI, standalone panels, and species/HLA benchmark composite
-use [`shared/novor.py`](../experiments/immunopeptidomics/shared/novor.py), which
-calls the mass-matching functions in `alphanovo/utils/metrics.py`.
-Registered PXD references reconstruct modifications and sites from source HDFs
-and check one-to-one agreement with the declared labelled cohort. Other HLA
-references require `sequence`, `mods`, and `mod_sites` columns; missing chemistry
-raises an error. Spectrum Mill lowercase modifications require a source-search
-modification map.
+[shared/novor.py](../experiments/immunopeptidomics/shared/novor.py) applies the
+same mass matcher to references with explicit `sequence`, `mods` and `mod_sites`.
+Registered PXD references reconstruct chemistry from source HDFs and check
+one-to-one cohort alignment. Spectrum Mill lowercase annotations require their
+source-search modification map.
 
-Length-bin recall uses labelled PSMs as its denominator; precision uses emitted
-PSMs. Reference-backbone recall is the fraction of distinct reference backbones
-with at least one same-spectrum mass match.
+Length-bin recall divides matching PSMs by labelled spectra; precision divides
+by emitted predictions. Reference-backbone recall counts each I/L-normalized
+backbone once when a prediction matches a reference on the same spectrum.
+AA rates sum residue counts before division. Tables identify
+`metric_endpoint=ptm_aware_novor`.
 
-The backbone-only evaluator and edit-distance AA endpoint have been removed.
-Reported scalar fields are `peptide_recall`, `peptide_precision`, `aa_recall`
-and `aa_precision`; AA rates sum matched and reference/predicted residue counts
-before division. Tables identify `metric_endpoint=ptm_aware_novor`, and
-generation schema 3 rejects legacy completion markers. Regenerate tables from
-older endpoints. The legacy precision-coverage AUC scalar has been removed.
+Saved SMILES equivalences can encode deamidated N/Q as D/E; generic annotations
+retain N/Q plus deamidation. Mass scoring treats these equivalently. Bootstrap
+identities use the original reference backbone.
 
-A saved native SMILES equivalence can represent deamidated N/Q using the same
-IDs as D/E, whereas generic annotations retain N/Q plus deamidation. The shared
-mass matcher treats these representations equivalently.
+Motifs use paired reference/prediction spectra with predictor-defined binder
+membership or usable cores. Report eligibility filters, exclusions and retained
+PSM counts. Motif agreement describes binding-predictor-conditioned patterns;
+sequencing accuracy is evaluated separately.
 
-Motif panels describe binding-predictor-conditioned patterns within specified
-allele and length populations. Record the paired search/prediction population,
-eligibility filters, and retained PSM counts with each motif. Sequencing accuracy,
-PTM localization, training independence, and biological interpretation require
-separate evidence.
+## Confidence and uncertainty
 
-## 6. Confidence and uncertainty
+Raw accuracy uses all predictions; confidence curves rank by native model scores.
+RNoVA retains its internal discovery path-quality filter, while scoring uses raw
+stage-five predictions before final peptide-FDR filtering. Discovery candidates
+come from a sequence-blind deduplicated input pool, independently of reference
+PTM labels. Reference-grouped PTM inputs limit conclusions about unselected open
+discovery. PrimeNovo-PTM's phosphate-mass token does not resolve phosphosite identity.
 
-Raw peptide/AA accuracy uses all outputs. Confidence curves rank predictions by
-each model's native score; score scales can differ between models.
+[bootstrap_metrics.py](../experiments/benchmark/bootstrap_metrics.py) caches
+per-spectrum matches, emissions, residue counts, reference-backbone identities
+and confidence. Primary points are spectrum-weighted. Paired bootstrap draws
+resample original I/L-normalized reference-backbone clusters with the same
+multiplicities for every model and overlapping PTM stratum. Original N/Q remain
+N/Q before mass/SMILES canonicalization; I/L collapse to L.
 
-RNoVA retains its internal path-quality filter for PTM discovery. Scoring uses
-raw stage-five predictions before final peptide-FDR filtering, with native
-Q-scores available for precision-recall diagnostics. If the native discovery
-null is insufficient, record that limitation. Candidate support must come from
-the native discovery procedure.
+The configured default is 5,000 replicates, seed 42 and 95% percentile intervals.
+Equal-backbone weighting and spectrum resampling are separate sensitivity
+analyses. Macro comparisons require the same declared strata and joint draws.
+Missing, nonestimable or degenerate intervals retain NaN and a reason; completed
+zero performance remains zero. Preserve percentile bounds even when they exclude
+the point estimate. PR bands are pointwise. Training-support correlations are
+descriptive because strata share spectra and backbones.
 
-For uncertainty, [`bootstrap_metrics.py`](../experiments/benchmark/bootstrap_metrics.py)
-caches per-spectrum matches, emissions, residue counts, reference-backbone IDs,
-and confidence. Models must have identical reference alignment. The primary
-bootstrap resamples reference-backbone clusters, using the **same multiplicities
-for every model**. The direct point estimate remains spectrum-weighted; a
-backbone-balanced diagnostic and equal-stratum macro are separately labelled.
-Overlapping PTM strata share backbone multiplicities to account for repeated
-PSMs. Missing, nonestimable, and degenerate intervals are marked unavailable.
-The campaign records the replicate count and seed.
+## Training history and refreshes
 
-## 7. Inputs, training history, and regeneration
+Exclusion sets establish isolation from the enumerated training/validation corpora.
+They do not establish complete checkpoint independence: that requires linked
+initialization, training, pretraining, augmentation and model-selection records.
+Those records are incomplete for the registered AlphaNovo checkpoint, including
+its PXD006939 exposure assessment. Checkpoint vocabularies also limit PTM support.
 
-### Acquisition inputs
+Reuse predictions when inference inputs and settings remain applicable. After
+reference, alphabet, parser or scoring changes, re-export PSMs and rebuild affected
+metrics, bootstraps and figures. Use the composite renderer's `--refresh-data`;
+HLA normalization changes first require
+`uv run python -m experiments.immunopeptidomics.shared.warm_prediction_cache --refresh`.
+Paths are explicitly configured and trusted; caches require an explicit refresh
+when source data changes at the same path.
 
-Species, PTM, and HLA exports require acquisition-derived
-`precursor_mz_observed` and `charge_observed`. Competitor inference inputs have
-reference annotations removed. Theoretical precursor masses and search-assigned
-charges are excluded from decoding.
-
-The primary AlphaNovo configuration uses isolation-window-constrained decoding,
-with window targets and offsets recovered from the acquisition. Ppm decoding is
-a separate condition. The PTM campaign's temporary exception of 2026-10-18 applies
-to the eleven Heymann mzMLs with prefix
-`20250115_Zeno1_Evo11_21min_TiHe_SA_H032_DDA_` and suffixes `CID_01`–`CID_03`,
-`EAD_15eV_01`–`EAD_15eV_03`, `EAD_7eV_01`–`EAD_7eV_03`,
-`EAD_7eV_CID_02`, and `EAD_7eV_CID_03`. These source files use ppm mode; other
-sources retain window mode. Record the decoding condition per source and in the
-comparison, preserving acquisition m/z, charge, and all reference spectra.
-Missing isolation widths remain unresolved until original acquisition settings
-are available.
-
-Rebuild acquisition inputs with observed m/z and charge, then rerun native
-inference before generating comparisons under these settings.
-
-### Checkpoint training history
-
-A training-independence assessment requires checkpoint-linked records of
-training, validation, pretraining, augmentation, and model selection. Reference
-overlap filtering covers the selected reference sequences. Checkpoint-history
-coverage must be assessed separately.
-
-Model vocabularies also differ. Adapters preserve emitted tokens; each model's
-trained and configured vocabulary determines which PTMs it can predict.
-
-### Regenerating derived products
-
-After input, alphabet, parser, or scoring changes, rebuild affected caches,
-metrics, bootstraps, and figures. Use the species/HLA benchmark composite
-renderer's `--refresh-data` when its prepared data needs replacement. For HLA
-prediction normalization, first run
-`uv run --no-sync python -m experiments.immunopeptidomics.shared.warm_prediction_cache --refresh`.
-Existing predictions can be reused when their inference inputs and settings
-remain applicable.
-
-### Run metadata
-
-Run records contain model/configuration metadata, command logs, input/output
-paths, and figure producer maps. The workflow checks schemas, alignment, cohorts,
-denominators, and completion. Run records store file paths without content
-checksums.
-
-## 8. Regression tests and reproduction
-
-Package-level parsing and adapter tests are in `tests/external_model_evals/`;
-benchmark scoring and workflow tests are in `tests/benchmark/`.
-
-Run the targeted tests from the repository root. For repair workspaces shared
-with running jobs, these flags reuse the installed environment and suppress
-bytecode writes:
-
-```bash
-UV_NO_SYNC=1 UV_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1 CUDA_VISIBLE_DEVICES= \
-  uv run --no-sync pytest \
-  tests/benchmark/test_model_alphabet_fairness.py \
-  tests/external_model_evals/test_alphanovo.py \
-  tests/external_model_evals/test_peptide.py \
-  tests/benchmark/test_terminal_mass_scoring.py \
-  tests/benchmark/test_score_alphanovo_subset.py \
-  tests/external_model_evals/test_external_model_helpers.py \
-  tests/test_hla_adapters.py tests/test_hla_novor.py
-```
-
-The broader CPU lane is:
-
-```bash
-UV_NO_SYNC=1 UV_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1 \
-  make test PYTEST='uv run --no-sync python -m pytest'
-```
-
-### Coverage and limits
-
-| Test file | Behavior tested |
-|---|---|
-| [`test_model_alphabet_fairness.py`](../tests/benchmark/test_model_alphabet_fairness.py) | Registered model routes, export converters/loaders, independently annotated HDF references, changed/mislocalized PTMs, I/L and tolerance-only matches, invalid emissions, and abstentions. Enumerates the local AlphaNovo ordinary/modification IDs under original and reordered saved alphabets, and the complete local Casanovo residue table. Exercises PTM-specialist tokens, open-mass boundaries, and literal `NA`/`NAN` peptides across external-model routes. |
-| [`test_hla_adapters.py`](../tests/test_hla_adapters.py) | All registered HLA model families through their native-format adapters and persisted outputs, noncontiguous/reordered spectrum keys, full cohort denominators, terminal chemistry, saved-ID authority, and current PTM-aware versus legacy backbone outcomes. Includes the deamidated N/Q versus D/E boundary. |
-| [`test_hla_novor.py`](../tests/test_hla_novor.py) | Source-managed reference chemistry, missing fields, native versus external PTM scoring, and finite deltas that can be mass-correct without being chemically resolved backbones. |
-| [`test_alphanovo.py`](../tests/external_model_evals/test_alphanovo.py) | Replacement-token semantics, saved aliases, EOS, invalid IDs, unknown/mask emissions, unknown masses, and terminal placement. |
-| [`test_peptide.py`](../tests/external_model_evals/test_peptide.py) | Numeric/name/UniMod aliases, generic ammonia loss, non-snapping of nearby chemistry, mass preservation, and rejection of invalid syntax/sites. |
-| [`test_terminal_mass_scoring.py`](../tests/benchmark/test_terminal_mass_scoring.py) | Terminal mass folding and residue-count/match semantics. |
-| [`test_score_alphanovo_subset.py`](../tests/benchmark/test_score_alphanovo_subset.py), [`test_external_model_helpers.py`](../tests/external_model_evals/test_external_model_helpers.py) | Independent HDF references, spectrum alignment, retained denominators, and saved-prediction scoring. |
-
-Tests enumerate the local AlphaNovo and Casanovo finite alphabets. Other model
-routes use representative chemistry and format cases, including boundary cases
-for RNoVA's open, discovery-dependent alphabet. Specialist HLA model availability
-follows the cohort registry.
-
-Neutral-loss regression cases check that emitted masses are preserved when
-compared with independently encoded references. The tests use small fixtures
-and local temporary files.
+Tests cover scientific calculations, alignment and data contracts in
+[`tests/external_model_evals/`](../tests/external_model_evals/),
+[`tests/benchmark/`](../tests/benchmark/),
+[`test_hla_adapters.py`](../tests/test_hla_adapters.py) and
+[`test_hla_novor.py`](../tests/test_hla_novor.py). Run `make test` for the CPU lane.
+Inspect figure rendering, styling and layout visually.

@@ -1,33 +1,14 @@
-"""Adapt saved AlphaNovo tokens to shared benchmark peptide annotations.
+"""Decode saved AlphaNovo IDs into shared peptide annotations.
 
-Why have this adapter?
-----------------------
-AlphaNovo's modification tokens explicitly name their amino acid and attachment
-site. ``[Oxidation@M]`` represents one oxidized methionine; a residue-specific
-terminal token such as ``[Gln->pyro-Glu@Q^Any_N-term]`` also declares its terminal
-restriction. Each modified residue occupies one decoder position. Generic
-terminal tokens contribute a mass shift without adding a residue.
+Modified-residue tokens replace their declared residue: ``M[Oxidation@M]Y``
+means ``MMY``, with oxidation at position two. Generic terminal tokens add a
+mass shift without a residue; residue-specific terminal tokens include one.
 
-These self-contained tokens let native readers recover the residue and validate
-its modification directly from the vocabulary. They avoid inferring attachment
-from neighboring characters or identifying named chemistry from rounded masses.
-The modified detokenized column simply joins these tokens: ``M[Oxidation@M]Y``
-therefore means ``MMY``, with oxidation on the second methionine. A generic
-suffix-modification parser would interpret a different peptide.
-
-This adapter uses the exact saved alphabet to interpret IDs and configured
-masses, preserves unknown emissions and invalid terminal placements for scoring,
-and stops at the first EOS. It maps native predictions into the shared chemistry
-representation so the benchmark can apply the same matching rules to every model.
+Use the exact saved alphabet and masses. The first EOS ends the peptide;
+unknown emissions and misplaced terminal modifications remain unresolved.
 
 Examples
 --------
-Inputs are native token names converted to IDs through the saved alphabet.
-Outputs contain the backbone, modification annotations, and their sites.
-
-A modified token replaces one residue, even when the preceding residue is
-the same amino acid:
-
 >>> from alphanovo.tokenizers import Alphabet
 >>> from external_model_evals.alphanovo import parse_alphanovo_prediction
 >>> alphabet = Alphabet()
@@ -35,43 +16,9 @@ the same amino acid:
 >>> parse_alphanovo_prediction([alphabet.tok_to_idx[token] for token in tokens], alphabet)
 ('MMY', ['Oxidation@M'], [2])
 
-Generic terminal tokens add no residue and use sites zero and minus one:
-
 >>> tokens = ["[Acetyl@Any_N-term]", "A", "[Amidated@Any_C-term]"]
 >>> parse_alphanovo_prediction([alphabet.tok_to_idx[token] for token in tokens], alphabet)
 ('A', ['Acetyl@Any_N-term', 'Amidated@Any_C-term'], [0, -1])
-
-A residue-specific terminal token supplies its residue and uses that residue's
-one-based site:
-
->>> tokens = ["[Gln->pyro-Glu@Q^Any_N-term]", "A"]
->>> parse_alphanovo_prediction([alphabet.tok_to_idx[token] for token in tokens], alphabet)
-('QA', ['Gln->pyro-Glu@Q^Any_N-term'], [1])
-
-A misplaced terminal token stays unresolved rather than moving to the boundary:
-
->>> tokens = ["A", "[Acetyl@Any_N-term]", "A"]
->>> parse_alphanovo_prediction([alphabet.tok_to_idx[token] for token in tokens], alphabet)
-('AA', ['Unresolved@Any_N-term'], [0])
-
-Unknown and mask emissions retain their backbone positions. The unresolved
-annotation is a scoring marker, not an assignment to the N-terminus:
-
->>> ids = [alphabet.tok_to_idx["M"], alphabet.unk_idx, alphabet.mask_idx, alphabet.tok_to_idx["Y"]]
->>> parse_alphanovo_prediction(ids, alphabet)
-('M??Y', ['Unresolved@Any_N-term', 'Unresolved@Any_N-term'], [2, 3])
-
-EOS stops interpretation, including validation of any trailing IDs:
-
->>> ids = [alphabet.cls_idx, alphabet.tok_to_idx["M"], alphabet.eos_idx, alphabet.vocab_size]
->>> parse_alphanovo_prediction(ids, alphabet)
-('M', [], [])
-
-An unknown named modification retains its saved mass as an explicit delta:
-
->>> custom = Alphabet(amino_acids=["M"], modifications={"[Custom@M]": 12.5}, smiles_equivalences={})
->>> parse_alphanovo_prediction([custom.tok_to_idx["[Custom@M]"]], custom)
-('M', ['MassShift:+12.500000@M'], [1])
 """
 
 import json

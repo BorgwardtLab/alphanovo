@@ -1,21 +1,8 @@
-"""Stage the five-species cell's source acquisitions into the benchmark suite.
+"""Copy source acquisitions into the benchmark suite for window metadata extraction.
 
-The released cell ships HDF/MGF/Arrow but not the acquisitions they were built from, and the
-acquisitions are what carry per-spectrum isolation windows. Anything that needs a window --
-``precursor_match_mode='window'`` scoring, or a ppm/window ablation -- has to start here.
-
-Sources are read from the read-only project pool and copied under the suite root; nothing is ever
-written back to the project pool.
-
-Two commands, because resolution and copying fail for different reasons and at different cost:
-
-``resolve``
-    Map every ``raw_name`` in each cell HDF to a file on disk and record the plan. Cheap, and the
-    place where a naming mismatch surfaces as a named missing run rather than a silent gap.
-
-``stage``
-    Copy one species' files and verify each by size. Separated so it can run per-species as an
-    array task, since the whole set is ~62 GiB.
+``resolve`` maps HDF raw names to read-only source files and writes a plan.
+``stage`` copies one species' files and checks their sizes, allowing array jobs.
+Source files remain unchanged.
 """
 
 import json

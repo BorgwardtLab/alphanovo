@@ -1,41 +1,12 @@
-"""Metrics for evaluating peptide sequence predictions.
+"""Sequence- and mass-based peptide metrics using the torchmetrics API.
 
-This module provides a comprehensive set of metrics for assessing the quality
-of de novo peptide sequencing predictions. Metrics are organized into two
-main categories:
+Novor alignment requires cumulative mass differences <0.5 Da and individual
+residue differences <0.1 Da by default. I/L are identical; K/Q fall within the
+residue tolerance. Terminal deltas fold into their adjacent residues. Mass
+agreement does not establish identical modification chemistry.
 
-1. **Sequence-based metrics**: Compare predicted and target sequences directly
-   - PeptideRecovery: Exact sequence match rate
-   - PeptideLevenshtein: Edit distance between sequences
-   - PeptideJaccard: Set-based amino acid overlap
-   - PeptideJaccardCount: Count-based amino acid overlap
-   - AminoAcidMetric: Wrapper for torchmetrics classification metrics
-
-2. **Mass-based metrics**: Account for mass spectrometry measurement principles
-   - MassER: Mass-equivalent amino acid error rate
-   - MassAUC: Area under precision-recall curve
-   - MassPrecisionRecall: Precision/recall using mass-based matching
-   - MassMatchesPrecursor: Precursor mass matching accuracy
-
-Mass-based metrics use the NOVOR matching algorithm (cumulative mass alignment).
-They compare residue and cumulative masses at the configured tolerances.
-I/L have identical masses; K/Q differ by about 0.0364 Da but fall within the
-default 0.1 Da individual tolerance. Cumulative differences must also remain
-below 0.5 Da. Generic terminal deltas fold into adjacent residues only at their
-declared terminus, so terminal and first/last-residue spellings can be
-mass-equivalent without establishing identical modification chemistry.
-
-TODO: Switch residue and cumulative mass matching from fixed Da thresholds to
-ppm-based tolerances.
-
-All metrics inherit from AbstractPeptideMetric and follow the torchmetrics API:
-    metric = MetricClass(alphabet=alphabet)
-    metric.update(preds, targets)
-    result = metric.compute()
-    metric.reset()
-
-Some metrics (MassAUC, MassPrecisionRecall) cannot be computed
-in batches; call compute_unbatched() with the full dataset instead of update()/compute().
+Metrics use ``update``, ``compute`` and ``reset``. ``MassAUC`` and
+``MassPrecisionRecall`` require the complete dataset through ``compute_unbatched``.
 """
 
 import warnings

@@ -1,71 +1,41 @@
-# PXD006939 HLA-I benchmark panels
+# PXD006939 HLA-I panels
 
-This directory produces PXD006939 HLA-I length, reference-backbone recovery and motif panels.
-The parent immunopeptidomics workflow prepares campaigns and inference inputs. The shared campaign
-registry sets reference and prediction directories; input inventories record the supplied spectra.
+Use the [shared workflow](../shared/README.md) to select cohorts, references and
+predictions. [Evaluation methods](../../../docs/benchmark_methodology.md) define
+mass matching, backbone recovery and paired motif populations.
 
-## Panel producers
-
-- `make_pxd6939_hla1_length_recall.py` computes PTM-aware peptide recall and precision for exact
-  lengths 8–11, reference-backbone recovery, and an A/B/C motif tile using the allele with the most
-  attributed reference nine-mer PSMs at each locus. Missing or invalid emissions count as recall
-  misses across the frozen labelled cohort.
-- `make_pxd6939_hla1_motif_mirror.py` compares search and de novo motifs on independently retained
-  and paired populations. The figure renderer imports this producer directly. Motif agreement
-  describes binding-predictor plausibility; sequencing correctness is scored separately. Top-locus
-  mirrors use vertical facets. Atlas columns account for rendered titles and y-axis labels, and
-  oversized atlases split into height-bounded stacks with one population receipt for every allele.
-- `make_pxd6939_hla1_allele_length_recall.py` supplies allele attribution and facet layout to the
-  motif producer. It has no separate plotting command.
-
-Run from the repository root:
+## Render panels
 
 ```bash
 uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_length_recall --deleaked
 uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_motif_mirror --deleaked
 ```
 
-Omit `--deleaked` for the full reference. The holdout is the strict MetaPTCM v0.8.3
-construction-time holdout. `make -C experiments/immunopeptidomics/hla_1 figures` renders both
-standalone producers; `VARIANT=--deleaked` selects the holdout. For the assembled figure,
-use the parent `render_benchmark` workflow.
+`--deleaked` selects the MetaPTCM v0.8.3 construction-time holdout; omit it for the
+complete reference. Length panels use 8–11 aa. Motif mirrors select alleles by
+reference population size and pair eligible reference/prediction spectra.
+`make_pxd6939_hla1_allele_length_recall.py` supplies shared attribution and layout.
 
-## Required NetMHCpan annotation
+`make -C experiments/immunopeptidomics/hla_1 figures VARIANT=--deleaked` renders
+both producers. For the assembled species/HLA figure, use
+`experiments.benchmark.compositing.render_benchmark`.
 
-`materialize_hla1_gt_allele_binders.py` persists `(allele, peptide)` reference membership for the
-motif panels. A peptide is attributed to every allele in the sample's genotype for which NetMHCpan-4.2 predicts
-`%Rank_EL <= 2`; these populations overlap. The shared `binder_by_allele` module supplies the
-licensed NetMHCpan integration. `HLA_GT_ALLELE_BINDERS` can select an explicit aggregate.
+## Reference binder annotation
 
-```bash
-uv run python -m experiments.immunopeptidomics.hla_1.materialize_hla1_gt_allele_binders build \
-    --allele 'A*02:01' --out-dir "$BENCH/gt_allele_binders"
-uv run python -m experiments.immunopeptidomics.hla_1.materialize_hla1_gt_allele_binders merge \
-    --in-dir "$BENCH/gt_allele_binders"
-```
-
-`hla/alleles-i` derives its array from `alleles_pxd6939_hla1.txt`. Submit the merge with an
-`afterok` dependency on the complete array so it cannot read incomplete allele results:
+NetMHCpan-4.2 attributes each reference peptide to every genotype-compatible
+allele with `%Rank_EL <= 2`; allele populations overlap. Install the licensed
+predictor separately. `HLA_GT_ALLELE_BINDERS` selects the aggregate annotation.
 
 ```bash
 uv run python -m alphanovo.cli.submit hla/alleles-i
 uv run python -m alphanovo.cli.submit hla/merge-i --dependency ALLELE_ARRAY_ID
 ```
 
-## Inference and adaptation support
+The array reads `alleles_pxd6939_hla1.txt`; the merge requires the complete array
+to succeed. For individual alleles, use `materialize_hla1_gt_allele_binders build`
+and `merge` with explicit input/output directories.
 
-- `hla/build-hdfs` builds inference HDFs from the PXD006939 mzML inputs through
-  the shared class-II HDF converter.
-- `hla/inference-i` runs AlphaNovo over the declared raw-file list, staging each HDF privately.
-- `hla/eval` scores configured normalized predictions against the declared reference cohort.
-- `hla/render-class-i` renders the standalone length and motif producers.
-
-Invoke these names with `uv run python -m alphanovo.cli.submit WORKFLOW`. Chain `hla/inference-i`
-after `hla/build-hdfs` with `--dependency HDF_JOB_ID`. `hla/inference` retains the historical
-PXD006939 HDF-directory inference workflow; checkpoints and input directories are explicit recipe
-options. Baseline-native preparation and adaptation are maintained in the
+`hla/build-hdfs`, `hla/inference-i`, `hla/eval` and `hla/render-class-i` cover
+HDF preparation, AlphaNovo inference, scoring and standalone rendering. Native
+baseline preparation and execution live in the
 [private HLA workflow](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition/hla).
-
-SLURM paths and resource settings are cluster-specific. Campaign manifests and frozen cohorts
-define the input population. Regeneration uses the inputs declared there; archived workflows
-and outputs are excluded.

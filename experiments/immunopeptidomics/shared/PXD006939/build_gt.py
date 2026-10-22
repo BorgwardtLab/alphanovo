@@ -1,32 +1,15 @@
-"""PXD006939 ground truth for both HLA classes, from the Chong-2018 reproduction speclib HDFs.
+"""Build PXD006939 HLA-I/HLA-II references from reproduction spectral libraries.
 
-Two source variants share this builder:
+``build`` reads the complete 1% FDR search; ``build-deleaked`` reads the released
+MetaPTCM v0.8.3 construction-time holdout. Preserve PSMs and their validated
+``sequence``, ``mods`` and ``mod_sites`` without further filtering. Add sample
+genotypes, peptide lengths and ``scan = spec_idx + 1`` for prediction alignment.
+``verify-offset`` compares this scan convention with a supplied reference.
 
-* ``build`` reads the complete 1% FDR reproduction (957,626 class-I and 478,032 class-II PSMs).
-* ``build-deleaked`` reads the 10% peptide-hash holdout built for the MetaPTCM v0.8.3 holdout training
-  split (94,523 class-I and 47,261 class-II PSMs). Those spectra are absent from training, including
-  spectra assigned a conflicting training label.
-
-Nothing is re-searched, re-scored, re-FDR'd, deduplicated or length-filtered. Both sources retain the
-reproduction's precursor rows and validated ``sequence``, ``mods``, ``mod_sites`` chemistry;
-the builder adds ``scan = spec_idx + 1``, sample genotype columns from the corresponding
-``samples.csv``, ``peptide_unmod`` and ``nAA``. Missing chemistry columns are fatal.
-
-**Spectrum index convention.** The reproduction's ``spec_idx`` is one less than the ``scan`` our
-predictions are keyed on, so this writes ``scan = spec_idx + 1``. That offset was established by joining
-against the previous ground truth on twelve runs across both classes: it reaches 98.6-99.3% peptide
-agreement while the zero and minus-one offsets reach 1.7-2.3%. The residual ~1% is genuine search-engine
-and modification-set disagreement, not misalignment. :func:`verify_offset` re-runs that check against any
-earlier ground-truth parquet.
-
-The complete reproduction covers 97 runs (54 class I + 43 class II) under one search configuration:
-MSFragger 4.3 + MSBooster + Percolator (FragPipe 23.1), unspecific digest, 6 ppm precursor / 20 ppm
-fragment, 8-25 aa, 1% peptide / ion / PSM FDR, no fixed modifications and variable carbamidomethyl.
+Source paths and search settings are documented in ``docs/pxd006939_dataset.md``.
 
     uv run python -m experiments.immunopeptidomics.shared.PXD006939.build_gt build
     uv run python -m experiments.immunopeptidomics.shared.PXD006939.build_gt build-deleaked
-    uv run python -m experiments.immunopeptidomics.shared.PXD006939.build_gt verify-offset \\
-        --previous /path/to/old_gt.parquet --hla-class I
 """
 
 import os
@@ -43,8 +26,7 @@ from loguru import logger
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
 from external_model_evals.peptide import _canonicalize_reference_row
 
-# Both source directories are inputs. The full reproduction is owned by another group; the strict
-# heldout subset is a released dataset artifact. Derived parquets always land in benchmark output dirs.
+# Both source roots are read-only; derived parquets belong in benchmark output directories.
 REPRO_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/immunopeptidomics/benchmarking")
 DELEAKED_REPRO_DIR = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/PXD006939_deleaked")
 SAMPLES_CSV = REPRO_DIR / "samples.csv"
@@ -55,17 +37,10 @@ CLASS_COLUMNS = {
 }
 type ClassBuild = tuple[pd.DataFrame, Path, str, int]
 
-# The reproduction's spec_idx is zero-based over the run's MS2 spectra; our predictions are keyed one
-# higher. Verified empirically, see the module docstring and `verify_offset`.
+# Map zero-based source MS2 indices to one-based prediction keys.
 SCAN_OFFSET = 1
 
-# No length filtering happens here. The ground truth is the reproduction's PSM table verbatim (8-25 aa as
-# searched); restricting to a class-I ligand window is an analysis choice and belongs to whichever figure
-# makes it, not to the ground truth. `MIN_LEN`/`MAX_LEN` in the per-class path modules carry that window.
-
-# Chong 2018 supplemental Table S1 is transcribed verbatim into samples.csv, quirks included: RA957 carries
-# `B*39.01` with a period where the colon belongs. Repairing it here rather than in the source table keeps
-# the provenance honest while still emitting allele names NetMHCpan will accept.
+# Chong 2018 Table S1 typing includes B*39.01; normalize its separator when reading samples.csv.
 ALLELE_RE = re.compile(r"^[A-C]\*\d{2}:\d{2}$|^DRB1\*\d{2}:\d{2}$")
 
 app = typer.Typer(add_completion=False, help=__doc__)

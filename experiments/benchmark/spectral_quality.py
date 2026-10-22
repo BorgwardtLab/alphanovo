@@ -1,26 +1,10 @@
-"""Per-species spectral-quality analysis for the benchmark MGFs.
+"""Summarize reference-annotated spectral quality by species.
 
-Motivation: some species (notably *H. sapiens*) score a low peptide recall that
-is nearly identical across every model. When every model plateaus at the same
-low value, the ceiling is set by the spectra, not the network. This module
-measures that ceiling directly from the ground-truth annotation in each MGF:
+Measure backbone-cleavage coverage from singly/doubly charged b/y ions,
+annotated intensity fraction, peak count and precursor charge. These describe
+support for the deposited peptide; they do not establish a model accuracy ceiling.
 
-- **Backbone cleavage coverage** — fraction of the ``n-1`` backbone bonds for
-  which at least one flanking singly- or doubly-charged b/y ion is observed. A
-  spectrum a de novo model cannot possibly sequence has low coverage here,
-  because the evidence for the missing residues is simply absent.
-- **Annotated-intensity fraction** — share of total peak intensity explained by
-  theoretical b/y ions. The complement is unannotated signal (chemical noise,
-  co-isolation, unexplained fragments); a low fraction means a noisy spectrum.
-- **Peak count and precursor charge** — coarse descriptors; very high charge and
-  very sparse peak lists both make de novo sequencing harder.
-
-Coverage/annotation are computed against the *deposited* peptide, so they are an
-upper bound on what any model could recover — independent of the models.
-
-Run
----
-``uv run python -m experiments.benchmark.spectral_quality --help``
+Run ``uv run python -m experiments.benchmark.spectral_quality --help``.
 """
 
 import random

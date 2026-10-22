@@ -367,17 +367,10 @@ def _manifest_spectrum_counts(root: Path, cell: str) -> dict[str, int]:
 
 
 def _cached_mgf_spectrum_counts(mgf_dir: Path) -> dict[str, int] | None:
-    """Return precomputed spectrum counts for *mgf_dir*, or ``None`` to count for real.
+    """Read configured spectrum counts, or return None to count from MGFs.
 
-    Scanning every MGF for ``BEGIN IONS`` is the only reason the multi-gigabyte MGF
-    trees have to be present, even though the result is a handful of integers. Setting
-    ``ALPHANOVO_MGF_COUNT_CACHE`` to a JSON file supplies those integers directly, so a
-    laptop can render curves from the per-PSM tables alone. Unset -- the default -- the
-    counts are read from the MGFs exactly as before.
-
-    The JSON maps a directory key to ``{species: count}``. A key matches when it equals
-    the full directory path, its parent's name (the curated-set name, e.g.
-    ``five_v083_deleaked``), or its own name.
+    ``ALPHANOVO_MGF_COUNT_CACHE`` selects JSON mapping directory keys to species/count
+    mappings. Keys match the full MGF path, its parent name or its directory name.
     """
     location = os.environ.get("ALPHANOVO_MGF_COUNT_CACHE")
     if not location:

@@ -1,37 +1,12 @@
-"""Build a per-modification benchmark from the v0.8.3 PTM holdout Arrow subset.
+"""Build overlapping modification strata from the v0.8.3 PTM holdout.
 
-The benchmark suite fans out over a "species" axis: one HDF for AlphaNovo, one MGF for every
-competitor, one metrics row and one PSM shard per name. This builder reuses that axis for
-modifications, so a per-PTM arm needs no new scoring, bootstrap or PR-curve plumbing — each
-stratum is one modification and behaves exactly like a species.
+Each stratum uses the suite's species axis for aligned HDF/MGF inputs, scoring
+and uncertainty. Slugs use ``[a-z0-9_]`` and remain unchanged by ``normalize_species``.
 
-The species builder, ``build_species_benchmark``, matches authoritative Arrow spectra
-to historical MGFs and preserves their ordering. This PTM builder instead groups
-references by modification and can retain a spectrum in multiple strata.
-
-Three properties the rest of the suite silently depends on:
-
-* **Slugs are ``[a-z0-9_]`` only.** A modification name carries ``:``, ``(``, ``)``, ``[``, ``]``,
-  ``,``, ``.``, ``>`` and ``^``, and each one breaks something concrete downstream — ``:`` the
-  colon-delimited SLURM job id, the brackets and comma the Hydra override *value* grammar, ``,`` the
-  ``TITLE=Index=N,SourceFile=X`` convention, ``.`` RNoVA's title-dot-split fallback. The slug is
-  also a fixed point of :func:`experiments.benchmark.staging.normalize_species`, which every read
-  path applies, so the on-disk name and the name in ``master_table.csv`` are the same string.
-* **Isobaric tokens share strata here, and the merge map is the alphabet's own.**
-  ``Alphabet.mass_equivalences`` groups tokens with equal masses (allowing floating-point
-  roundoff) onto one representative. ``Alphabet._decode_to_mass_equivalent`` applies the same map at scoring time,
-  so a builder that split them would emit two strata the scorer cannot tell apart —
-  ``Pro->(2S,4R)-4-fluoroproline`` and ``Pro->(2S,4S)-4fluoroproline`` are one measurement, not two.
-  The source annotation itself remains unchanged because isobaric full-residue tokens can name
-  different base residues. Deriving the grouping from that map rather than a hand-written list is
-  what keeps the builder and scorer from drifting when the alphabet changes.
-* **A token isobaric with a bare residue owns no stratum at all.** Deamidation of asparagine *is*
-  aspartate to within 1e-5 Da, so "Deamidated@N recall" would be aspartate recall — unanswerable
-  for every model, not just AlphaNovo. Those tokens stay in the MGF, because the PSM is real, but
-  they are dropped from the stratum axis and recorded in ``metadata.json``.
-* **Strata overlap.** A PSM carrying three modifications is emitted into three strata. That is what
-  "recall on phosphopeptides" means, and it is why the manifest records per-stratum counts rather
-  than a partition.
+Isobaric tokens share strata through ``Alphabet.mass_equivalences``; original
+reference annotations stay intact. Tokens equivalent to bare residues retain
+their PSMs but define no stratum and are recorded in ``metadata.json``.
+A spectrum carrying several modifications can appear in several strata.
 
 Example
 -------
@@ -72,34 +47,26 @@ MODIFICATION_TOKENS: frozenset[str] = frozenset(
     name.strip("[]") for name in _MODIFICATION_MASSES if name.startswith("[")
 )
 
-#: `Alphabet.mass_equivalences` groups equal masses, allowing floating-point roundoff, onto one
-#: representative. `Alphabet._decode_to_mass_equivalent` applies the same map at scoring time. Deriving the
-#: builder's merges from the same map is what keeps a stratum from splitting across two token
-#: strings the scorer cannot tell apart — a hand-maintained list drifts the moment the alphabet does.
+#: Share the scorer's mass-equivalence map when grouping strata.
 _EQUIVALENCES: dict[str, str] = {
     token.strip("[]"): representative.strip("[]")
     for token, representative in _ALPHABET.mass_equivalences.items()
     if token.startswith("[")
 }
 
-#: Tokens whose mass equivalent is a bare amino acid, not another modification. Deamidation of N
-#: *is* aspartate to within 0.00001 Da, so no mass spectrometer and no de novo model can distinguish
-#: them; a "Deamidated@N recall" would really be "aspartate recall". These are excluded from the
-#: stratum axis and recorded with the residue they are indistinguishable from.
+#: Bare-residue equivalents cannot define a distinct mass-scored modification stratum.
 UNMEASURABLE_TOKENS: dict[str, str] = {
     token: representative
     for token, representative in _EQUIVALENCES.items()
     if representative not in MODIFICATION_TOKENS
 }
 
-#: The subset that groups one modification with another on the stratum axis. It must never rewrite
-#: the reference annotation: equivalent full-residue masses may have different base residues and
-#: therefore different mass shifts when the MGF sequence is rendered.
+#: Group strata without rewriting reference annotations: isobaric tokens can name different residues.
 ISOBARIC_MERGES: dict[str, str] = {
     token: representative for token, representative in _EQUIVALENCES.items() if representative in MODIFICATION_TOKENS
 }
 
-#: Everything outside this set breaks a downstream consumer; see the module docstring.
+#: Punctuation interferes with job identifiers, overrides and native spectrum titles.
 SLUG_PATTERN = re.compile(r"^[a-z0-9_]+$")
 
 #: `normalize_species` strips these, so a slug ending in one would not round-trip.

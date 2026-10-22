@@ -910,17 +910,11 @@ def plot_five_species_regime_summary(  # noqa: PLR0913 - direct and pooled evide
     dataset: str,
     species_order: Sequence[str],
 ) -> list[Figure]:
-    """Plot a compact digest-regime summary with non-tryptic species pooled.
+    """Plot per-model metrics and digest profiles grouped by preparation regime.
 
-    A denser companion to :func:`plot_five_species_summary`: columns collapse the
-    species into digest regimes (all non-tryptic species pooled into one column,
-    plus one column per phospho-rich / tryptic species). Every metric row shows
-    per-model bars with two-sided 95% spectrum-bootstrap percentile intervals: a
-    single-species column uses its direct interval, and the pooled column uses a
-    spectrum-pooled bootstrap over the concatenated species, so each species
-    contributes in proportion to its spectrum count. The two lower rows compress
-    the characterisation into a single stacked C-terminal residue bar and a
-    single "% modified" bar per column.
+    Pool non-tryptic species by spectrum count; retain other species individually.
+    Metric bars use 95% spectrum-bootstrap percentile intervals. Lower panels show
+    C-terminal composition and the fraction of modified reference peptides.
 
     Parameters
     ----------

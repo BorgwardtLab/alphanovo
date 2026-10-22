@@ -113,14 +113,10 @@ def render_all(  # noqa: PLR0913 - the union of both pipelines' inputs stays exp
     exclude_bootstrap_metric: list[str] = typer.Option(None, "--exclude-bootstrap-metric"),
     workers: int = typer.Option(16, "--workers", help="Processes per pipeline; both run at once."),
 ) -> None:
-    """Render the catalog and the precision curves at the same time.
+    """Render catalog panels and precision curves concurrently.
 
-    The two pipelines share no mutable state and write to separate directories, so the wall time is
-    the slower of the pair rather than their sum. They do share the band cache, whose writes go
-    through an atomic rename, so a concurrent reader sees either the old entry or the new one.
-
-    Run cold, both pipelines bootstrap the same curves and duplicate that work; the win arrives once
-    ``BENCHMARK_PR_BAND_CACHE`` is set and warm, which is also when it matters most.
+    Outputs use separate directories. Atomic band-cache writes allow shared reads;
+    a warm ``BENCHMARK_PR_BAND_CACHE`` avoids duplicate bootstrap work.
     """
     assert workers >= 1, "worker count must be positive"
     context = multiprocessing.get_context("fork")

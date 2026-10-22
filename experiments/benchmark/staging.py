@@ -108,14 +108,9 @@ def metrics_path(root: Path, cell: str) -> Path:
 
 
 def normalize_species(filename: str) -> str:
-    """Strip extension and known suffixes to a canonical bare species key.
+    """Normalize file stems to species keys shared with external-model loaders.
 
-    Mirrors ``external_model_evals.external_model_helpers.extract_species_name``.
-
-    Suffixes are stripped first (on the original-case name), then the result is
-    lowercased and hyphens are replaced with underscores so that names like
-    ``Chromera-Velia`` and ``Chromera_Velia`` map to the same key
-    (``chromera_velia``).
+    Strip known suffixes before lowercasing and replacing hyphens with underscores.
 
     Parameters
     ----------

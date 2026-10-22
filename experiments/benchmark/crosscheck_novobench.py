@@ -1,31 +1,12 @@
-"""NovoBench cross-check comparator.
+"""Compare scoped benchmark metrics with NovoBench's reported values.
 
-Reports how far our numbers sit from NovoBench's published ones. NovoBench values never enter the
-master table; this only produces a divergence report.
+``dataset`` and ``species`` are required because NovoBench Table 2 describes one
+yeast fold. Different source populations can produce different scores; flags
+report divergence rather than a scoring failure. Reference values never enter
+the master table.
 
-Three things about this comparison are easy to get wrong, so they are enforced rather than
-documented:
-
-**The scope is required, not defaulted.** NovoBench Table 2 is one yeast fold of the *original*
-nine-species benchmark. Averaging our numbers over every cell and species and comparing that to a
-single-fold number compares two different things, so ``dataset`` and ``species`` are mandatory
-keyword arguments and the reference rows carry their own scope for cross-checking.
-
-**A flag means "differs", not "wrong".** Our closest cell, ``nine_v1_leaked``, is the raw per-run
-deposit (2,813,190 spectra); NovoBench's fold is the Casanovo-preprocessed release (~1.5M PSMs,
-27,142 test spectra). Two π-HelixNovo arms measured ~12.5pp above the authors' own published values
-on that cell, consistently across arms, which is a population difference rather than a scoring one.
-So this is a sanity band, not a tolerance check, and the default band is wide enough to say so.
-
-**NovoBench's "peptide-level precision" is our peptide recall.** It is ``N_match_p / N_all_p`` over
-all spectra, so its denominator is the spectrum count, not the prediction count. Mapping it onto our
-``pep_precision`` would compare different denominators and read low.
-
-The metric names here are the post-gating ones. The confidence gate was removed, which deleted the
-``_ungated`` duplicates; ``test/mass_precision_recall_batched_*`` now carries what
-``test/mass_precision_recall_batched_ungated_*`` used to. Older artifacts in ``$BENCH/metrics`` still
-use the old names, so :func:`normalize_metric_names` maps them forward rather than dropping those
-rows silently.
+NovoBench's peptide-level precision divides matches by all spectra and maps to
+our peptide recall. ``normalize_metric_names`` accepts saved ``_ungated`` names.
 """
 
 import re

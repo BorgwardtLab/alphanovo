@@ -1,23 +1,13 @@
-"""PXD006939 HLA-II de novo peptide recall and precision as a function of peptide length.
+"""Render PXD006939 HLA-II length metrics, backbone recovery and paired motifs.
 
-Class-II ligands are a ragged 9-25mer ladder and de novo models characteristically degrade on the long
-peptides; a single overall number hides that. Recomputes same-spectrum PTM-aware matches from
-the selected references and saved predictions, then draws recall and precision as standalone panels,
-beside same-spectrum PTM-aware search recovery counts and the three best-powered alleles' motif mirrors.
-Every panel and the shared model legend are written separately; panel letters are added during assembly.
+Recall divides same-spectrum PTM-aware matches by labelled spectra; precision
+divides by emissions, including invalid predictions. Bin both by reference
+length and retain missing predictions as recall misses. Backdrop labels give
+spectrum counts.
 
-Recall is ``PTM-aware matches / n_labeled`` (a skipped spectrum counts as a miss). Precision is
-``PTM-aware matches / n_predicted``, using the shared metric summary and counting invalid emissions.
-Both are binned on the ground-truth peptide length, so the two
-panels share an x-axis and a denominator population. Models that predict on every spectrum have
-``coverage == 1`` and therefore identical recall and precision; the panels separate only for models that
-decline to predict (Casanovo's min-peaks filter, RNoVA's FDR gate). Pale bars behind both panels are the
-labelled-spectrum population of each bin, so a swing on a thin bin cannot be mistaken for one that matters.
-
-``--deleaked`` recomputes recall, precision, search recovery, and motifs on the strict
+Export separate unlettered panels and a shared legend. ``--deleaked`` selects the
 MetaPTCM v0.8.3 construction-time holdout.
 
-    uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_length_recall
     uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_length_recall --deleaked
 """
 

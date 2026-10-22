@@ -1,16 +1,7 @@
-"""Per-species PTM and C-terminal profiles for the cross-species benchmark.
+"""Summarize modification and C-terminal frequencies from reference MGF labels.
 
-The validation-excluded benchmark mixes sample-preparation regimes: one
-phospho-enriched species (N. crassa), one fully tryptic species
-(Phaeodactylum), and the remaining non-tryptic digests. This module characterises each
-species directly from the ground-truth ``SEQ=`` annotations of its MGF:
-
-- the fraction of peptides carrying each named modification (phospho,
-  oxidation, ...), which quantifies PTM enrichment, and
-- the C-terminal residue distribution, which fingerprints the protease without
-  needing an enzyme name recorded anywhere in the data.
-
-The output CSV contains per-species modification and terminal-residue frequencies.
+Per-species CSVs describe PTM enrichment and terminal-residue distributions
+across the benchmark's sample-preparation regimes.
 """
 
 import random

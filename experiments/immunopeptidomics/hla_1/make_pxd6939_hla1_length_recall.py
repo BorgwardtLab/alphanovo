@@ -1,29 +1,12 @@
-"""PXD006939 HLA-I de novo peptide recall and precision as a function of peptide length.
+"""Render PXD006939 HLA-I length metrics, backbone recovery and paired motifs.
 
-The class-I analogue of ``hla_2/make_pxd6939_length_recall.py``. Class-I ligands occupy a narrow 8-11mer
-window, so the class-II length bins (``<=12``/``13-15``/…) collapse every peptide into a single bucket and
-the committed ``eval_{model}_per_length.csv`` tables are degenerate (one ``<=12`` row). This script
-therefore recomputes the metrics per *exact* peptide length straight from the ground truth and each
-model's predictions, rather than reading those tables.
+Recall divides same-spectrum PTM-aware matches by labelled spectra; precision
+divides by emissions. Bin both by reference lengths 8-11 aa and retain missing
+predictions as recall misses. Backdrop labels give spectrum counts.
 
-Recall is ``PTM-aware matches / n_labeled`` (a skipped spectrum counts as a miss). Precision is
-``PTM-aware matches / n_predicted``. Both are keyed on the ground-truth peptide length, so the panels share an x-axis
-and a denominator population; they separate only for models that decline to predict on some spectra. Pale
-bars behind both panels are the labelled-spectrum population of each length, so a swing on a thin bin
-cannot be mistaken for a swing that matters.
-
-A third panel counts reference backbones recovered by a PTM-aware match on their labelled spectra.
-The motif tile compares the best-powered A, B, and C alleles on the same PSMs the search recovered --
-see ``make_pxd6939_hla1_motif_mirror.py``. Every panel is written as its own file with a shared model
-legend; panel letters are added during assembly.
-
-Matching uses the shared Novor mass matcher, preserving reference and prediction PTM chemistry.
-The frozen labelled cohort retains missing and invalid emissions in the recall denominator.
-
-``--deleaked`` recomputes recall, precision, search recovery, and motifs on the strict
+Export separate unlettered panels and a shared legend. ``--deleaked`` selects the
 MetaPTCM v0.8.3 construction-time holdout.
 
-    uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_length_recall
     uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_length_recall --deleaked
 """
 

@@ -1,97 +1,48 @@
-# Shared PXD006939 benchmark code
+# Shared PXD006939 workflow
 
-Shared infrastructure for the HLA-I and HLA-II comparison, using the existing search references
-and construction-time holdout.
+[Reference construction and search settings](../../../docs/pxd006939_dataset.md)
+apply to both HLA classes. [Evaluation methods](../../../docs/benchmark_methodology.md)
+define PTM-aware scoring, backbone recovery and paired motif populations.
 
 ## Modules
 
 | Module | Role |
 |---|---|
-| `PXD006939/build_gt.py` | Read complete/heldout reproduction HDFs, preserve `sequence`, `mods`, `mod_sites`, and map `scan = spec_idx + 1`. |
-| `deleak.py` | PXD006939 registry, explicit campaign overrides, full/heldout variants and configured run declarations. `materialize` validates existing holdout parquets without rewriting them. |
-| `campaign.py`, `input_evidence.py` | Configure cohorts, read selected input spectra, and require inputs for every labelled spectrum and a saved native alphabet. |
-| `external_to_predictions.py` | Normalize prediction chemistry and preserve spectrum identity and emission/validity status for scientific evaluation. |
-| `novor.py`, `eval_model.py` | PTM-aware same-spectrum peptide and micro-amino-acid precision/recall, tied-score curves and denominator accounting. |
-| `search_recovery.py` | Reference-backbone recall: a unique backbone is recovered through a matching PSM on its own labelled spectrum. |
-| `denovo_spectra.py` | Native prediction loading, saved alphabet interpretation and explicit cache rebuilding. |
-| `binder_by_allele.py`, `nmii.py`, `predictor_envs.py` | Separately installed NetMHCpan/NetMHCIIpan support for reference binder membership and motif cores. |
-| `motifs.py`, `logo.py`, `panel_style.py` | Paired motif populations, logos, model styling and publication-sized panels. |
-| `atomic_io.py` | Atomic table and configuration writes. |
+| `PXD006939/build_gt.py`, `deleak.py` | Reference construction, full/heldout variants and dataset registry. |
+| `campaign.py`, `input_evidence.py` | Declared cohorts and input coverage. |
+| `external_to_predictions.py`, `denovo_spectra.py` | Saved-output normalization, alphabet interpretation and cache refresh. |
+| `novor.py`, `eval_model.py`, `search_recovery.py` | Same-spectrum mass metrics and unique-backbone recovery. |
+| `binder_by_allele.py`, `nmii.py`, `predictor_envs.py` | Licensed binding predictors and core annotation. |
+| `motifs.py`, `logo.py`, `panel_style.py` | Paired motif populations and figure styling. |
 
-## Native formats and scoring
+## Select inputs
 
-Decode native IDs with each model's saved inference vocabulary, including residue replacement and
-terminal semantics. AlphaNovo display strings can lose this information. Convert decoded predictions
-to canonical sequence/modification/site annotations using the shared chemistry registry, retaining
-unresolved predictions for denominator accounting.
-
-The shared PTM-aware Novor matcher uses reference modifications and sites to score mass equivalence
-at the configured tolerances. Mass-equivalent matches can differ in chemical identity or PTM
-localization. Unmodified-backbone agreement is a separate diagnostic.
-
-Reference-backbone recall divides unique correctly recovered reference backbones by unique reference
-backbones. Spectrum recall divides matching PSMs by labelled PSMs; spectrum precision divides matching
-PSMs by emitted PSMs. Missing/blank predictions are recall misses; invalid emissions are precision
-errors. Reference peptide lengths define the length bins.
-
-Motif panels use paired reference/prediction populations and record exclusions and retained
-fractions. They describe agreement with binding predictions; sequencing correctness is scored
-separately.
-
-## Reference construction
-
-The complete reproduction is read-only at
-`/fs/pool/pool-mann-projects/Lebedev/immunopeptidomics/benchmarking`.
-The existing strict MetaPTCM source holdout is at
-`/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/PXD006939_deleaked`.
+Declare runs before inference, independently of prediction availability:
 
 ```bash
-uv run python -m experiments.immunopeptidomics.shared.PXD006939.build_gt build
-uv run python -m experiments.immunopeptidomics.shared.PXD006939.build_gt build-deleaked
-uv run python -m experiments.immunopeptidomics.shared.deleak materialize
+uv run python -m experiments.immunopeptidomics.shared.campaign freeze-cohort \
+  --gt "$GT" --runs "$RUNS" --output "$OUTPUT_ROOT/input_cohort.json"
 ```
 
-The holdout removes both withheld peptide sequences and spectra that entered training under conflicting
-labels. The released dataset documents its construction. Assessing checkpoint independence also
-requires its training and model-selection records.
+`HLA_CAMPAIGN_CONFIG` selects explicit `hla1_pxd6939` and/or `hla2_pxd6939`
+entries with `gt`, `eval_dir`, `cohort_path`, `pred_dirs` and `inference_inputs`.
+The cohort contains `reference.path` and `runs`. `inference_inputs` maps each
+model to its supplied MGF/HDF files; include every reference-labelled spectrum.
+AlphaNovo also requires `alphabet_contracts.alphanovo` for its saved IDs.
 
-## Complete-input campaigns
+Observed-MGF export, native baseline task preparation and execution live in the
+[private HLA workflow](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition/hla).
+Use configured paths for current inputs and outputs.
 
-Freeze the declared run list before inference, independently of prediction availability. Use a fresh
-ignored output directory or a designated shared output directory.
-For HLA-I, the historical reference/HDF root is `$IMMUNO/pxd6939_hla1_bench`; for HLA-II it is
-`$IMMUNO/pxd6939_bench`, with the run list under `$IMMUNO/external_bench/pxd6939`.
-
-With `GT`, `RUNS`, `HDF` and `FRESH` set to the selected reference, run list, HDF directory and fresh
-output directory:
+## Evaluate saved predictions
 
 ```bash
-uv run --no-sync python -m experiments.immunopeptidomics.shared.campaign freeze-cohort \
-  --gt "$GT" --runs "$RUNS" --output "$FRESH/input_cohort.json"
-```
-
-Sequence-blind observed-MGF export, native baseline task manifests and adaptation jobs live in the
-[private HLA baseline workflow](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition/hla).
-The main repository keeps reference selection, native AlphaNovo inference and scientific evaluation.
-Refresh caches explicitly after replacing inputs or changing scoring semantics.
-
-`HLA_CAMPAIGN_CONFIG` maps `hla1_pxd6939` and/or `hla2_pxd6939` to explicit `gt`, `eval_dir`,
-`cohort_path`, `pred_dirs`, and `inference_inputs` entries. `inference_inputs` maps each model to
-an explicit list of MGF or HDF files; plotting reads only those paths. The cohort configuration
-contains `reference.path` and the selected `runs`. AlphaNovo requires
-`alphabet_contracts.alphanovo` pointing to its saved alphabet.
-Only configured classes participate; missing required entries raise errors.
-
-Run inference and adaptation through `campaign run`. The native command consumes `{input_dir}`
-and writes `{pred_dir}`. The benchmark rebuild configuration lists the commands and paths for
-scoring, binding/core preparation, and figures. Configured paths are trusted; evaluation does not
-require input receipts or generated authenticity markers.
-
-```bash
-uv run --no-sync python -m experiments.immunopeptidomics.shared.eval_model \
+uv run python -m experiments.immunopeptidomics.shared.eval_model \
   "$PREDICTIONS" "$GT" "$EVAL_PREFIX" --cohort-path "$COHORT"
 ```
 
-For AlphaNovo, also supply `--alphabet-contract "$ALPHABET"`. Every declared run needs a schema-valid
-prediction file even when all predictions abstain. Scoring checks spectrum and cohort alignment,
-complete run coverage, reference chemistry, and saved alphabets directly.
+For AlphaNovo, add `--alphabet-contract "$ALPHABET"`. Every declared run needs a
+schema-valid prediction file, including runs where every prediction abstains.
+Scoring validates reference chemistry, spectrum alignment, run coverage and
+alphabet semantics. Refresh normalized prediction caches explicitly after input
+or adapter changes.

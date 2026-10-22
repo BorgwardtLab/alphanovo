@@ -1,73 +1,46 @@
-# PXD006939 HLA class II benchmark
+# PXD006939 HLA-II panels
 
-This directory implements the PXD006939-II reference/holdout benchmark: de novo inference,
-external-output adaptation, PTM-aware scoring, reference-backbone recovery, and length and motif
-panels for the species/HLA composite. Reference ingestion and frozen cohorts are defined in
-[`../shared/PXD006939/`](../shared/PXD006939/); evaluation and input validation are in
-[`../shared/`](../shared/README.md).
+Use the [shared workflow](../shared/README.md) to select cohorts, references and
+predictions. [Evaluation methods](../../../docs/benchmark_methodology.md) define
+mass matching, backbone recovery and paired motif populations.
 
-## Reference and inference
-
-The reference is the Chong-2018 reproduction spectral-library HDFs (MSFragger 4.3 / FragPipe 23.1,
-1% peptide/ion/PSM FDR). `shared/PXD006939/build_gt.py` preserves `sequence`, `mods`, and
-`mod_sites` and rejects missing or unresolved chemistry.
-
-`build_hdfs.py` converts mzML MS2 spectra to inference HDFs. Sequence-blind observed-MGF export
-and native baseline adaptation are maintained in the
-[private HLA workflow](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition/hla).
-Inference inputs must include every reference-labelled spectrum in the frozen cohort. AlphaNovo uses
-`scripts/inference.py`; native prediction decoding requires the saved alphabet contract.
-
-Baseline setup and execution are in the
-[shared baseline runtime](../../benchmark/README.md#baseline-execution-source).
-Run its PXD006939-II launchers from that source root. The workflows
-include Casanovo/InstaNovo, PrimeNovo, ModaNovo and sharded RNoVA inference.
-AlphaNovo inference runs from this repository. Shared
-`external_to_predictions.py` normalizes saved external outputs;
-`shared.eval_model` scores PTM-aware peptide and micro-AA precision/recall using
-the frozen cohort and, for native IDs, `--alphabet-contract`.
-
-Predictions, reference tables and run outputs are stored under `$IMMUNO/pxd6939_bench` and
-`$IMMUNO/external_bench/pxd6939`, where
-`IMMUNO=/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics`.
-
-## Panel and core producers
-
-- `make_pxd6939_length_recall.py`: PTM-aware length recall/precision, reference-backbone recovery,
-  top-allele motif mirrors, and the model legend. `--deleaked` selects the strict MetaPTCM v0.8.3
-  construction-time holdout. Top-allele mirrors use vertical facets so each aligned core and its
-  observed flanks retain a full column of width.
-- `make_pxd6939_hla2_motif_mirror.py`: paired search/de novo motif mirrors using a frozen cohort and
-  independent input-spectrum manifest. The predicted nine-residue binding core retains three measured
-  flanking residues on each side. Missing predictions, nonbinders, and unusable cores remain counted.
-  Atlases that exceed the journal height limit split into numbered `_stack1`, `_stack2`, … files;
-  one `_populations.json` receipt covers every selected allele. Exports retain their authored canvas.
-- `materialize_nmii_cores.py`: per-DRB1 NetMHCIIpan %Rank_EL/core regeneration, with `build` and `merge`
-  commands; `hla/alleles-ii` uses `drb1_alleles_pxd6939.txt` for its array.
+## Render panels
 
 ```bash
 uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_length_recall --deleaked
-uv run python -m experiments.immunopeptidomics.hla_2.materialize_nmii_cores build \
-  --allele 'DRB1*11:01' --out-dir "$IMMUNO/pxd6939_bench/nmii_cores" --jobs 8
-uv run python -m experiments.immunopeptidomics.hla_2.materialize_nmii_cores merge \
-  --in-dir "$IMMUNO/pxd6939_bench/nmii_cores" --out "$IMMUNO/pxd6939_bench/nmii_cores.parquet"
+uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_hla2_motif_mirror --help
 ```
 
-NetMHCIIpan requires its separately licensed installation (`NETMHCIIPAN_HOME`). Binding support is
-DR-only because the file-to-allele mapping lacks DQA1. Motifs describe binding-predictor agreement;
-independent sequencing validation requires other evidence. MetaPTCM training includes synthetic
-HLA-type ligands, so the benchmark measures performance after exposure to that ligand class.
+`--deleaked` selects the MetaPTCM v0.8.3 construction-time holdout. Length panels
+report recall, precision and reference-backbone recovery. Motif mirrors pair
+spectra with usable NetMHCIIpan cores, retaining the nine-residue core and three
+observed residues per flank. Missing predictions, nonbinders and unusable cores
+remain counted. Oversized atlases split into height-bounded files.
 
-## Scheduled workflows
+For the assembled species/HLA figure, use
+`experiments.benchmark.compositing.render_benchmark`.
+
+## Binding cores
+
+NetMHCIIpan-4.3 requires its licensed installation (`NETMHCIIPAN_HOME`). Binding
+support is DR-only because source typing lacks DQA1. Submit per-allele annotation
+and merge with:
 
 ```bash
 uv run python -m alphanovo.cli.submit hla/alleles-ii
 uv run python -m alphanovo.cli.submit hla/merge-ii --dependency ALLELE_ARRAY_ID
 ```
 
-`hla/reeval` retains the class-II full-reference model subset; `hla/eval`
-evaluates the complete registered full/heldout matrix. Resource and input overrides are described
-in the [parent workflow guide](../README.md#scheduled-commands).
+The array reads `drb1_alleles_pxd6939.txt`; the merge requires the complete array
+to succeed. `materialize_nmii_cores build` and `merge` support explicit directories
+for individual alleles. Select the aggregate with `HLA_NMII_CORES`.
 
-Motif atlases use constrained layout to measure their title and tick bands. Rows
-retain a physical stroke-width clearance without a relative empty grid band.
+`build_hdfs.py` prepares mzML inputs; AlphaNovo inference runs here. Native
+baseline preparation and execution live in the
+[private HLA workflow](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition/hla).
+`hla/eval` scores the registered full/heldout matrix; resource overrides are
+listed in the [parent guide](../README.md#scheduled-commands).
+
+MetaPTCM training includes synthetic HLA-type ligands. Motif agreement describes
+binding-predictor plausibility; independent sequencing validation requires other
+evidence.

@@ -1,10 +1,8 @@
 # Isolation-window comparison data
 
-Generate recorded-window versus 50-ppm comparison tables from configured source
-metadata and saved predictions. Paths are trusted: the commands do not require
-source hashes, execution receipts, coordinate audits, or access to checkpoints.
-They check spectrum pairing, reference labels, precursor geometry and complete
-histogram populations directly.
+Compare recorded-window and 50-ppm decoding from configured sources and saved
+predictions. Commands validate spectrum pairing, references, precursor geometry
+and histogram populations; checkpoint weights are not needed.
 
 ## Configure paths
 
@@ -42,10 +40,8 @@ independently of the command's working directory:
 
 The selected inference YAML files must use the declared checkpoint and source
 dataset and agree on scientific settings apart from `precursor_match_mode`.
-Checkpoint paths describe the paired measurement; scoring reads saved
-predictions without reopening model weights. Reference labels are read from the
-declared HDF or Arrow files, and each prediction must match its source spectrum
-and encoded reference. Missing or duplicate spectra fail.
+Reference labels come from the declared HDF or Arrow files. Each prediction must
+match its source spectrum and encoded reference; missing or duplicate spectra fail.
 
 The `precursors` command needs only the `datasets` section. Dataset `files` retain
 their declared order, and repeated acquisitions remain separate spectrum entries.
@@ -130,6 +126,5 @@ Scan Number` trailer. Native Thermo scan numbers start at one; the source
 `source_spec_idx` is zero-based. The scan loader checks the scan number,
 retention time, isolation geometry and measured point counts; acquisition names
 and projects remain descriptive metadata rather than restrictions on file paths.
-It reads `selection.json`, `scan_metadata.json` and `ms1_spectrum.csv` directly;
-no source or output fingerprint is required. Profile points are retained without
-centroiding, synthetic peaks or a missing-monoisotope substitute.
+It reads `selection.json`, `scan_metadata.json` and `ms1_spectrum.csv` directly,
+retaining measured profile points without centroiding or synthetic peaks.

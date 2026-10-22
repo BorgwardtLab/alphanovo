@@ -1,16 +1,7 @@
-"""Row-per-modification composite: recall on the left, precision on the right.
+"""Render one modification per row, with recall and precision side by side.
 
-The stacked composite puts modifications on the x axis, which forces their names into a 45-degree
-tick stack whose height grows with the label. That is why it truncates: at 183 mm a
-`Pro->(1S,3S,5S)-2-Azabicyclo[3.1.0]hexane-3-carboxylic_acid@P` tick would eat the page.
-
-Turned on its side the problem disappears. Modification names read horizontally at their full
-length and cost WIDTH, which a 183 mm measure has to spare; the metric value takes the x axis, so
-`recall | precision` is literally left and right, and one modification is one row straight across
-both panels.
-
-Height is the constraint instead, and it is linear in the stratum count -- so the figure is emitted
-per family, and the ceiling guard raises with numbers rather than silently squashing rows.
+Horizontal labels preserve full modification names. Pages are split by family;
+layouts exceeding the height limit raise rather than compressing the rows.
 
     uv run python -m experiments.benchmark.ptm_holdout_rows --family head_to_head
 """

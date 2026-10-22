@@ -100,33 +100,12 @@ def build_coverage_records(
     cells: dict[str, DatasetCell],
     root: Path,
 ) -> list[dict]:
-    """Classify every (model, cell) pair by intended and observed coverage.
+    """Classify model/benchmark pairs by prediction coverage.
 
-    A checkpoint can declare a restricted set of valid cells. Those pairs are
-    recorded as ``"not_applicable"`` and are neither scored nor required by the
-    final completeness gate. Intended pairs are ``"complete"`` when every
-    expected species has a prediction, ``"partial"`` when at least one species
-    is absent, and ``"missing"`` when the prediction directory does not exist.
-    The ``done`` and ``expected`` columns remain count-based for display.
-
-    For the "missing" case (pred_dir does not exist), done=0 and
-    missing_species contains all expected species names derived from the MGF
-    directory (best-effort; if mgf_dir is also absent, the list will be empty).
-
-    For the "partial" case (pred_dir exists but at least one expected species
-    is absent from predictions), missing_species is the set of normalized
-    species names absent from:
-
-    - AlphaNovo: prediction subdirectory names in pred_dir, each passed through
-      ``normalize_species``
-    - Competitors: output file stems after ``normalize_species``
-
-    Both sides are canonicalized via ``normalize_species`` (lowercase,
-    hyphens→underscores) so mixed-case or hyphenated MGF stems and
-    prediction directory names compare correctly.
-
-    Dot-prefixed entries are skipped on both sides: a quarantined artifact left
-    beside its rerun is not evidence that a species was predicted.
+    Pairs outside checkpoint applicability are ``not_applicable``. Applicable pairs
+    are ``missing`` without a prediction directory, ``partial`` with absent species,
+    and ``complete`` when all expected species are present. Counts describe species.
+    Normalize MGF stems and prediction names consistently; ignore hidden entries.
 
     Parameters
     ----------

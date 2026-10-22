@@ -1,21 +1,7 @@
-"""Shared visual language for panel-ready figure tiles (single-column journal, ~89 mm).
+"""Shared Arimo typography, model colours, markers and editable PDF/PNG exports.
 
-One import to make every immunopeptidomics figure look like it belongs in the same panel: a compact,
-manuscript-scale Arial-metric style (Arimo), one canonical model palette/marker set, and tile output as editable
-vector PDF + PNG. Sizes vary with content (a 14-facet grid is wider than a scatter) but the visual
-language — font, colour, marks, spines, spacing — is identical everywhere.
-
-    from experiments.immunopeptidomics.shared.panel_style import (
-        apply_panel_style, COL_W, DBL_W, MODEL_DISPLAY, model_color, save_tile,
-    )
-    apply_panel_style()
-    fig, ax = plt.subplots(figsize=(COL_W, COL_W * 0.8))
-    ...
-    save_tile(fig, "pxd6939_hla2_length_recall")
-
-Panels carry NO letter labels. Every script emits one panel per file and lettering is applied by hand
-during Illustrator compositing, so a script that stamps its own `a`/`b` produces a figure that has to be
-taken apart before it can be assembled. There is deliberately no helper for it.
+Call ``apply_panel_style`` before creating figures, choose sizes from
+``plot_settings`` and save with ``save_tile``. Panels omit lettering for assembly.
 """
 
 import math

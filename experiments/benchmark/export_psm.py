@@ -190,15 +190,10 @@ def export_alphanovo(
     out_csv: Path,
     alphabet: Alphabet,
 ) -> None:
-    """Build the per-PSM table for AlphaNovo's own prediction CSVs.
+    """Export AlphaNovo best-beam correctness and confidence per reference spectrum.
 
-    AlphaNovo writes ``peptide_prediction`` as token-index lists plus a score.
-    The paired references come from the original HDF annotations, never the
-    lossy saved ``truth`` token IDs.
-
-    Only the best beam is kept. Inference emits one row per beam, so counting
-    every row would inflate the PSM count ``n_beams``-fold and average
-    correctness over runner-up beams that the metrics never scored.
+    Decode saved IDs and score against original HDF annotations. Retaining only the
+    best beam avoids counting runner-up predictions as additional evaluated spectra.
 
     Parameters
     ----------

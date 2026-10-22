@@ -1,36 +1,16 @@
-"""PXD006939 HLA-II relative peptide binding motif: search-recovered ligands (up) vs de novo (down).
+"""Compare paired PXD006939 HLA-II motifs aligned to NetMHCIIpan cores.
 
-The upper and lower rendered logos use the same retained spectra, conditioned on a usable predicted
-binding core on both sides. This is not the full search cohort: all filtering counts and retained
-fractions are reported. Input availability requires a separate manifest, never prediction-row inference.
+Both logos use the same spectra with usable cores. Align the nine-residue core
+and retain three observed residues per flank; gap padding contributes no residue.
+Report missing inputs, predictions, nonbinders and unusable cores against the
+declared reference population. Select alleles by reference population size.
+Motif agreement describes predictor-conditioned plausibility.
 
-Class II differs from class I in a way the plot has to state rather than hide. Its groove is open at both ends:
-ligands are ragged 9-25mers that share a 9-mer binding core, and only that core sits in the pocket. Both logos
-are aligned on the NetMHCIIpan core register and retain three observed peptide residues on either side. The
-flank stacks therefore show the measured lack of a strong motif outside the groove instead of representing
-the open ends with symbols. Peptides shorter on one side are gap-padded; each position is estimated from the
-residues observed there rather than treating a missing terminus as an amino acid.
+``--deleaked`` selects the MetaPTCM holdout; ``--alleles ALL`` draws an atlas.
+Supply the frozen cohort and input-spectrum manifest. Use ``DENOVO_SPECTRA_CACHE``
+for a private staging cache.
 
-The motif is therefore *relative*: core P1 can be the fourth residue of a 17mer, and the same allele's ligands
-place it at different offsets. Class I is the opposite case -- its 9mer register is the whole peptide -- so
-only this figure carries aligned flanks.
-
-Core positions come from ``nmii_cores.parquet``. Missing predictions, invalid sequences, nonbinders,
-missing cores and unalignable cores are counted rather than silently dropped. The paired subset is
-predictor-conditioned: motif agreement establishes plausibility, not independent sequencing correctness.
-Alleles are selected by search population size, never by observed model performance.
-
-``--deleaked`` redraws the same mirror on the strict MetaPTCM v0.8.3 construction-time holdout.
-
-    uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_hla2_motif_mirror \\
-        --cohort outputs/hla2_cohort.json --out-dir outputs/motif_staging
-    uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_hla2_motif_mirror --alleles ALL \\
-        --cohort outputs/hla2_cohort.json --out-dir outputs/motif_staging \\
-        --width-in 7.2 --name pxd6939_hla2_motif_mirror_all
-
-The frozen cohort and input spectrum manifest must already exist. ``--input-spectra`` accepts an
-explicit parquet manifest for exploratory staging; it is labelled supplied evidence, not certification.
-Set ``DENOVO_SPECTRA_CACHE`` to a staging directory to avoid writing shared caches.
+    uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_hla2_motif_mirror --help
 """
 
 import json
