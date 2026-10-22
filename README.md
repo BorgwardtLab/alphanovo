@@ -102,9 +102,9 @@ fragments explain the spectrum. `inference.save_speclib=true` additionally write
 `<name>.hdf`, an alphabase SpecLibFlat holding the candidate spectra with dense fragment
 matrices. Both outputs use the existing alphabase matching, dense conversion and
 precursor metrics, with its default tolerance and last matching peak per dense cell.
-Annotation runs in batches; annotated peaks are retained across batches only for
-HDF export. All observed peaks and available source metadata are preserved in the
-export. Annotation and export retain AlphaNovo's restriction to peptides of 1–50
+Annotation prepares one library; HDF export saves its existing dense matrices.
+All observed peaks and available source metadata are preserved in the export.
+Annotation and export retain AlphaNovo's restriction to peptides of 1–50
 residues. For a single residue, alphabase returns NaN for sequence coverage and
 normalized count because there are no cleavage sites.
 

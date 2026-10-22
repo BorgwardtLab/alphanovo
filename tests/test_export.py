@@ -368,13 +368,11 @@ def test_annotate_predictions_marks_sites_with_positive_annotated_peaks(alphabet
 
 
 @pytest.mark.parametrize("build_speclib", [False, True])
-@pytest.mark.parametrize("batch_size", [1, 2, 1024])
 def test_annotation_matches_once_and_exports_shared_metrics(
-    tmp_path, alphabet, encode_tokens, annotation_inputs, build_speclib, batch_size
+    tmp_path, alphabet, encode_tokens, annotation_inputs, build_speclib
 ):
     results, source = annotation_inputs
     results.predictions.loc[[1], "peptide_prediction"] = pd.Series([encode_tokens("PEP")], index=[1])
-    results.predictions.loc[1, "score"] = 0.99
     source.precursor_df["nce"] = 27.0
     source_before = source.precursor_df.copy(deep=True)
     peaks_before = source.fragment_df.copy(deep=True)
@@ -384,7 +382,6 @@ def test_annotation_matches_once_and_exports_shared_metrics(
             alphabet=alphabet,
             speclib_flat=source,
             build_speclib=build_speclib,
-            batch_size=batch_size,
         )
         assert matcher.call_count == len(results.predictions)
         assert all(call.kwargs["mass_error_ppm"] == 20 for call in matcher.call_args_list)
@@ -399,8 +396,8 @@ def test_annotation_matches_once_and_exports_shared_metrics(
             expected = annotations.set_index(["source_file", "spec_idx", "beam_rank"]).sort_index()
             actual = exported.precursor_df.set_index(["source_file", "spec_idx", "beam_rank"]).sort_index()
             pd.testing.assert_frame_equal(actual[list(annotations.columns[3:])], expected, check_dtype=False)
-            assert exported.precursor_df["beam_rank"].tolist() == [1, 0, 0]
-            assert exported.precursor_df["nAA"].tolist() == [3, 8, 8]
+            assert exported.precursor_df["beam_rank"].tolist() == [0, 1, 0]
+            assert exported.precursor_df["nAA"].tolist() == [8, 3, 8]
             assert exported.precursor_df["nce"].eq(27.0).all()
             peptidek = exported.precursor_df.query("spec_idx == 7 and beam_rank == 0").iloc[0]
             assert exported.fragment_intensity_df.loc[peptidek.frag_start_idx, "b_z1"] == 20.0

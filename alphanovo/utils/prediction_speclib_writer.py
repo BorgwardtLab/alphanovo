@@ -98,7 +98,6 @@ def annotate_predictions(
     alphabet: Alphabet,
     speclib_flat: SpecLibFlat,
     build_speclib: bool = False,
-    batch_size: int = 1024,
 ) -> tuple[pd.DataFrame, SpecLibFlat | None]:
     """Match each predicted peptide once and derive its bag and precursor metrics.
 
@@ -116,21 +115,15 @@ def annotate_predictions(
         Source spectra with identity, peak ranges, charge and precursor m/z.
     build_speclib : bool, optional
         Retain annotated peaks for export. The default retains only annotations.
-    batch_size : int, optional
-        Maximum candidates whose annotated peaks are materialized at once when
-        no spectral-library export is requested.
 
     Returns
     -------
     pd.DataFrame
         Candidate identity, ``sequence_with_bags`` and ``PRECURSOR_METRICS``.
     SpecLibFlat or None
-        Prepared flat library for export, or None when not requested or when
-        no candidates meet the peptide-length restriction. Dense matrices are
-        created by ``export_predictions_as_speclib``.
+        Annotated library with dense matrices, or None when not requested or when
+        no candidates meet the peptide-length restriction.
     """
-    if batch_size < 1:
-        raise ValueError("batch_size must be positive")
     predictions = _prepare_predictions_table(results, alphabet)
     if predictions.empty:
         if build_speclib:
@@ -140,47 +133,32 @@ def annotate_predictions(
         columns={"flat_frag_start_idx": "peak_start_idx", "flat_frag_stop_idx": "peak_stop_idx"}
     )
     candidates["precursor_idx"] = np.arange(len(candidates))
-    annotation_tables = []
-    precursor_tables = []
-    peak_tables = [] if build_speclib else None
-    for start in range(0, len(candidates), batch_size):
-        batch = SpecLibFlat(charged_frag_types=CHARGED_FRAG_TYPES)
-        batch.precursor_df = candidates.iloc[start : start + batch_size].copy()
-        batch.calc_fragment_mz_df()
-        batch._precursor_df, batch._fragment_df = flatten_fragments(
-            batch.precursor_df, batch.fragment_mz_df, pd.DataFrame()
-        )
-        batch = annotate_fragments_flat(batch, speclib_flat.fragment_df)
-        batch.charged_frag_types = CHARGED_FRAG_TYPES
-        # Explicit identities also support batches with no observed peaks.
-        batch._fragment_df["precursor_idx"] = np.repeat(
-            batch.precursor_df["precursor_idx"].to_numpy(),
-            batch.precursor_df["flat_frag_stop_idx"] - batch.precursor_df["flat_frag_start_idx"],
-        )
-        batch.calc_dense_fragments()
-        apply_precursor_metrics(batch)
-        coverage = batch.fragment_intensity_df.sum(axis=1).to_numpy() > 0
-        batch.precursor_df[PREDICTION_COLUMN_BAGS] = [
-            compute_anchor_bag(
-                candidate.sequence, coverage[candidate.frag_start_idx : candidate.frag_stop_idx]
-            ).to_string()
-            for candidate in batch.precursor_df.itertuples(index=False)
-        ]
-        annotation_tables.append(batch.precursor_df[[*CANDIDATE_IDENTITY, *ANNOTATION_COLUMNS]])
-        if peak_tables is not None:
-            precursor_tables.append(batch.precursor_df.drop(columns=["frag_start_idx", "frag_stop_idx"]))
-            peak_tables.append(batch.fragment_df)
-    annotations = attach_annotations(predictions[CANDIDATE_IDENTITY], pd.concat(annotation_tables, ignore_index=True))
-    library = None
-    if peak_tables is not None:
-        library = SpecLibFlat(charged_frag_types=CHARGED_FRAG_TYPES)
-        library._precursor_df = pd.concat(precursor_tables, ignore_index=True)
-        counts = library.precursor_df["flat_frag_stop_idx"] - library.precursor_df["flat_frag_start_idx"]
-        library.precursor_df["flat_frag_stop_idx"] = counts.cumsum()
-        library.precursor_df["flat_frag_start_idx"] = library.precursor_df["flat_frag_stop_idx"] - counts
-        library._fragment_df = pd.concat(peak_tables, ignore_index=True)
+    library = SpecLibFlat(charged_frag_types=CHARGED_FRAG_TYPES)
+    library.precursor_df = candidates
+    library.calc_fragment_mz_df()
+    library._precursor_df, library._fragment_df = flatten_fragments(
+        library.precursor_df, library.fragment_mz_df, pd.DataFrame()
+    )
+    library = annotate_fragments_flat(library, speclib_flat.fragment_df)
+    library.charged_frag_types = CHARGED_FRAG_TYPES
+    # Explicit identities also support spectra with no observed peaks.
+    library._fragment_df["precursor_idx"] = np.repeat(
+        library.precursor_df["precursor_idx"].to_numpy(),
+        library.precursor_df["flat_frag_stop_idx"] - library.precursor_df["flat_frag_start_idx"],
+    )
+    library.calc_dense_fragments()
+    apply_precursor_metrics(library)
+    coverage = library.fragment_intensity_df.sum(axis=1).to_numpy() > 0
+    library.precursor_df[PREDICTION_COLUMN_BAGS] = [
+        compute_anchor_bag(candidate.sequence, coverage[candidate.frag_start_idx : candidate.frag_stop_idx]).to_string()
+        for candidate in library.precursor_df.itertuples(index=False)
+    ]
+    annotations = attach_annotations(
+        predictions[CANDIDATE_IDENTITY], library.precursor_df[[*CANDIDATE_IDENTITY, *ANNOTATION_COLUMNS]]
+    )
+    if build_speclib:
         library._protein_df = speclib_flat.protein_df.copy() if hasattr(speclib_flat, "protein_df") else pd.DataFrame()
-    return annotations, library
+    return annotations, library if build_speclib else None
 
 
 def export_predictions_as_speclib(*, results: Results, library: SpecLibFlat, output_path: Path) -> None:
@@ -205,7 +183,6 @@ def export_predictions_as_speclib(*, results: Results, library: SpecLibFlat, out
         on=CANDIDATE_IDENTITY,
         validate="one_to_one",
     ).sort_values([*SPECTRUM_IDENTITY, "score"], ascending=[True, True, False], ignore_index=True)
-    library.calc_dense_fragments()
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     library.save_hdf(str(output_path))
