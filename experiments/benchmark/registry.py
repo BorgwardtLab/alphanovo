@@ -45,7 +45,10 @@ class DatasetCell:
         It is a property of the cell because only the cell knows whether those
         columns exist.
     reference_repair : Path | None, default=None
-        Explicit source-attested reference repair; never changes inference inputs.
+        Explicit reference annotation repair; never changes inference inputs.
+    inference_hdf_dir : Path | None, default=None
+        Curated acquisition-only HDF inputs, separate from labelled scoring references.
+        Required when dispatching AlphaNovo inference.
     """
 
     key: str
@@ -56,6 +59,7 @@ class DatasetCell:
     source_cell: str | None = None
     precursor_match_mode: str = "ppm"
     reference_repair: Path | None = None
+    inference_hdf_dir: Path | None = None
 
     @property
     def allows_direct_inference(self) -> bool:
@@ -230,6 +234,7 @@ def load_datasets(path: Path) -> dict[str, DatasetCell]:
             source_cell=c.get("source_cell"),
             precursor_match_mode=c.get("precursor_match_mode", "ppm"),
             reference_repair=(root / c["reference_repair"]) if c.get("reference_repair") else None,
+            inference_hdf_dir=(root / c["inference_hdf_dir"]) if c.get("inference_hdf_dir") else None,
         )
 
     for cell in cells.values():

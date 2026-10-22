@@ -22,13 +22,10 @@ The builder preserves accepted PSMs and validates `sequence`, `mods` and
 zero-based MS2 indices to prediction keys. It applies no additional FDR or length
 filter.
 
-```bash
-uv run python -m experiments.immunopeptidomics.shared.PXD006939.build_gt build
-uv run python -m experiments.immunopeptidomics.shared.PXD006939.build_gt build-deleaked
-uv run python -m experiments.immunopeptidomics.shared.deleak materialize
-```
-
-`materialize` validates existing holdout parquets without rewriting them.
+The complete reference and holdout builders live in the private
+[preparation workflow](https://github.com/BorgwardtLab/alphanovo_baselines/blob/main/campaigns/acquisition/preparation/README.md).
+This repository reads the curated chemical reference parquets and configured
+run lists directly.
 
 ## Holdout and evaluation population
 

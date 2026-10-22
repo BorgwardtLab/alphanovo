@@ -1,7 +1,7 @@
 # De novo peptide sequencing benchmark
 
-Shared input preparation, saved-output scoring, uncertainty estimation, figures
-and AlphaNovo inference live here. Native baseline code, environments, input
+Saved-output scoring, uncertainty estimation, figures and AlphaNovo inference
+live here. Benchmark data preparation, native baseline code, environments, input
 policies and launchers live in the private
 [BorgwardtLab/alphanovo_baselines](https://github.com/BorgwardtLab/alphanovo_baselines)
 repository. Public scoring does not require that repository.
@@ -37,11 +37,12 @@ registry directory; `BENCHMARK_SUITE_ROOT` selects its benchmark products.
 | PTM (`ptm_holdout`) | Overlapping modification strata; a spectrum can contribute to several strata. The primary display requires at least 200 PSMs per stratum; the complete display includes strata with at least 3. |
 | Nine species | The balanced release and its strict sequence-isolated subset, `nine_species_deleaked`, share native predictions and use the four-species AlphaNovo decoding profile. |
 
-Training exclusions are configured in [training_exclusions.yaml](config/training_exclusions.yaml).
-They use unmodified sequences with I/L collapsed. Build the source caches with
-`build_training_exclusions build`, then use `deleak build-registered
-nine_species_deleaked` for the registered subset. Rescore and bootstrap that
-subset; source-cohort metrics do not describe its filtered population.
+Dataset preparation and training exclusions are maintained in the private
+[preparation workflow](https://github.com/BorgwardtLab/alphanovo_baselines/blob/main/campaigns/acquisition/preparation/README.md).
+The registry keeps paths to curated references and acquisition-only AlphaNovo
+inputs. `hdf_dir` selects labelled scoring references; `inference_hdf_dir`
+selects separately prepared, label-free spectra. Preparation writes unavailable
+charge mappings so omitted native spectra remain in the full scoring denominator.
 
 HLA run lists are selected before inference. Every registered model needs a
 prediction directory or an `unavailable_models` reason. Missing runs are
@@ -67,64 +68,24 @@ acquisition-only HDF with empty reference fields and native reference metrics
 disabled. Score against the independent labelled HDF. Named reference
 modifications retain their residue and terminal sites.
 
-### Prepare acquisition inputs
+### Consume curated inputs
 
-Run from the repository root. Extract raw metadata in the prepared AlphaRaw Pixi
-project, then join it to the labelled source:
+Prepare acquisitions, species/PTM cohorts, training exclusions, HLA references
+and binding artifacts in the private repository. It contains the complete
+preparation steps and their tests. Configure the resulting directories in
+`config/datasets.yaml`; use `BENCHMARK_CONFIG_ROOT` for a campaign registry.
+The default `inference_hdf` paths name the destinations of private preparation;
+set them to existing curated inputs when reusing completed work.
 
-```bash
-pixi run --frozen --no-install --manifest-path "$ALPHARAW_MANIFEST" \
-  python -m experiments.benchmark.acquisition_native extract \
-  "$RAW_FILE" "$ACQUISITION_METADATA"
-
-uv run python -m experiments.benchmark.acquisition_backfill \
-  "$ARROW_SOURCE" "$ACQUISITION_MANIFEST" "$OBSERVED_ARROW" \
-  --scan-column "$SOURCE_SCAN_COLUMN" --scan-offset "$SOURCE_SCAN_OFFSET"
-```
-
-The CSV manifest maps source identities to extracted Parquet files:
-
-```csv
-metadata_project_name,metadata_partition_name,metadata_raw_name,acquisition_metadata,source_mz_kind
-project,partition,raw_name,acquisition/run.parquet,isolation-center
-```
-
-Relative metadata paths resolve against the manifest. Declare `source_mz_kind`
-as `monoisotopic`, `isolation-center` or `thermorawfileparser-2.0`; verify the scan
-offset against the source. Backfill requires unique scan matches and retention-time
-agreement at source precision. It preserves reference chemistry and spectrum order.
-`acquisition_native extract --selection SELECTION.parquet` limits extraction to
-unique zero-based acquisition `spec_idx` values. Without it, extraction includes
-all acquisition positions, including MS1.
-
-Prepare aligned species inputs and reference HDFs with:
+Validate an AlphaNovo input without modifying it:
 
 ```bash
-uv run python -m experiments.benchmark.build_species_benchmark \
-  "$SOURCE_ARROW_ROOT" "$SOURCE_MGF_DIR" "$OUTPUT_ROOT" \
-  --cohort-config experiments/benchmark/config/cohorts/five_v083.yaml
-
-uv run python -m experiments.benchmark.preprocess_cell_hdf \
-  "$MGF_DIR" "$HDF_DIR" "$LOG_DIR" \
-  --override "compute.submitit.partition=$CPU_PARTITION" --dry-run
+uv run python -m experiments.benchmark.curated_inputs "$INFERENCE_HDF" \
+  --precursor-match-mode window
 ```
 
-The species builder preserves matched source-MGF order, appends Arrow-only
-spectra and writes aligned MGF/Arrow/HDF inputs. Arrow supplies all spectra and
-reference annotations. PTM preparation uses `build_ptm_holdout_cell build` with
-the declared sampling settings; HLA preparation is documented
-[here](../immunopeptidomics/shared/PXD006939/README.md).
-
-For isolation-window backfills, use `backfill_isolation_windows RAWISO LOG_DIR
---override compute.submitit.partition=PARTITION --dry-run`. Resources are defined
-in `config/compute/isolation_backfill.yaml` and `benchmark_preprocess.yaml`.
-Remove `--dry-run` to submit.
-
-For nine-species references, run `prepare_nine_species_references SPECIES
-NATIVE_HDF SOURCE_REFERENCE_MGF OUTPUT_ROOT`. It preserves acquisition fields,
-peaks and original labels while normalizing reference chemistry. Validate with
-`precursor_inputs validate-reference HDF --precursor-match-mode window` before
-inference. Changed inference inputs require new predictions.
+Inference reads those curated spectra directly. Labelled references, unknown
+native charges and missing required acquisition metadata fail validation.
 
 ## Baseline execution source
 
@@ -179,8 +140,6 @@ The [shared Submitit runner](../../config/jobs/README.md) uses recipes under
 
 ```bash
 uv run python -m alphanovo.cli.submit benchmark/rescore --dry-run -- "$RESCORE_MANIFEST"
-uv run python -m alphanovo.cli.submit benchmark/build_ptm --dry-run -- \
-  "$OBSERVED_ARROW" "$NEW_BENCHMARK" --cap 5000
 ```
 
 Remove `--dry-run` to submit. Use `--launcher PRESET` for hardware,

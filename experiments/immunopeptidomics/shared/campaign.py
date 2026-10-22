@@ -1,7 +1,7 @@
 """Registry lookup and fresh HLA inference campaigns with explicit input records.
 
 Legacy registry queries retain ``campaign DATASET [MODEL|--gt|--out-dir]``.
-Use ``campaign run --help`` or ``campaign freeze-cohort --help`` for explicit campaigns.
+Use ``campaign run --help`` with a curated cohort and input inventory.
 """
 
 import glob
@@ -13,7 +13,6 @@ import typer
 
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
 from experiments.immunopeptidomics.shared.input_evidence import (
-    freeze_cohort,
     input_inventory,
     load_cohort,
     require_reference_inputs,
@@ -22,6 +21,11 @@ from experiments.immunopeptidomics.shared.panel_style import MODEL_ORDER
 from external_model_evals.alphanovo import load_alphabet_contract
 
 app = typer.Typer(add_completion=False, help=__doc__)
+
+
+@app.callback()
+def main() -> None:
+    """Run inference against explicitly configured curated HLA inputs."""
 
 
 def pred_dir(dataset: str, model: str) -> str:
@@ -33,26 +37,6 @@ def models_with_predictions(dataset: str) -> list[str]:
     """Registered models with predictions, in canonical plotting order (not a cohort definition)."""
     dirs = BENCHMARKS[dataset].pred_dirs
     return [m for m in MODEL_ORDER if m in dirs and glob.glob(f"{dirs[m]}/*_predictions.csv")]
-
-
-@app.command("freeze-cohort")
-def freeze(
-    gt: Path = typer.Option(...),
-    runs: Path = typer.Option(...),
-    output: Path = typer.Option(...),
-) -> None:
-    """Freeze the existing declared run list and its full reference spectrum identities.
-
-    Parameters
-    ----------
-    gt : Path
-        Reference table containing spectrum identities and peptide labels.
-    runs : Path
-        Explicitly declared run list to select from the reference.
-    output : Path
-        Fresh path for the frozen cohort manifest.
-    """
-    freeze_cohort(gt, runs, output)
 
 
 @app.command("run", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})

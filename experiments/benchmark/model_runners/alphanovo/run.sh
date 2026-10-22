@@ -49,21 +49,13 @@ if [[ "$multi_objective" != "true" && "$multi_objective" != "false" ]]; then
   exit 64
 fi
 
-stage_inputs() {
-  local staged_input="${output_dir}.inputs"
-  if [[ -f "$hdf_dir" ]]; then
-    staged_input="$staged_input/$(basename "$hdf_dir")"
-  fi
-  uv run --no-sync python -m experiments.benchmark.precursor_inputs stage "$hdf_dir" "$staged_input"
-  hdf_dir="$staged_input"
-}
+uv run --no-sync python -m experiments.benchmark.curated_inputs "$hdf_dir" --precursor-match-mode "$precursor_match_mode"
 
 if [[ "$source_root" == "-" ]]; then
   if [[ "$multi_objective" == "true" ]]; then
     echo "multi-objective checkpoints require their configured source root" >&2
     exit 64
   fi
-  stage_inputs
   uv run --no-sync python -m experiments.benchmark.run_alphanovo \
     inference=benchmark_suite \
     "hydra.run.dir=$hydra_root/$cell" \
@@ -92,7 +84,6 @@ if [[ ! -f "$inference_script" ]]; then
   exit 66
 fi
 
-stage_inputs
 if [[ -f "$hdf_dir" ]]; then
   hdf_paths=("$hdf_dir")
 else

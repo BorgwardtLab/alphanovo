@@ -35,26 +35,18 @@ def test_manifests_preserve_task_identity_and_selected_run(tmp_path, workflow, m
         assert task.argv[task.argv.index("--runtag") + 1] == "selected_run"
 
 
-@pytest.mark.parametrize(("workflow", "fail_first"), [("build-ptm", False), ("render", False), ("render", True)])
-def test_sequential_workflows_stop_on_failure_and_forward_arguments(tmp_path, monkeypatch, workflow, fail_first):
+@pytest.mark.parametrize("fail_first", [False, True])
+def test_sequential_workflows_stop_on_failure_and_forward_arguments(tmp_path, monkeypatch, fail_first):
     run = Mock(side_effect=subprocess.CalledProcessError(1, "workflow") if fail_first else None)
     monkeypatch.setattr(job_steps, "_run", run)
     monkeypatch.setattr(job_steps, "configure_logging", lambda path: None)
-    if workflow == "build-ptm":
-        arguments = [workflow, str(tmp_path / "source"), str(tmp_path / "output"), "--cap", "17", "--seed", "23"]
-    else:
-        arguments = [workflow, str(tmp_path / "suite_test"), "--workers", "4"]
-    result = runner.invoke(job_steps.app, arguments)
+    result = runner.invoke(job_steps.app, ["render", str(tmp_path / "suite_test"), "--workers", "4"])
     assert (result.exit_code == 0) is not fail_first, result.exception
     calls = run.call_args_list
     assert len(calls) == (1 if fail_first else 2)
-    if workflow == "build-ptm":
-        assert calls[0].args[-4:] == ("--cap", "17", "--seed", "23")
-        assert calls[1].args[1:] == ("verify", str(tmp_path / "output"))
-    else:
-        assert calls[0].args[0] == "experiments.benchmark.figures"
-        if not fail_first:
-            assert calls[1].args == ("experiments.benchmark.compositing_bundle", "--runtag", "test")
+    assert calls[0].args[0] == "experiments.benchmark.figures"
+    if not fail_first:
+        assert calls[1].args == ("experiments.benchmark.compositing_bundle", "--runtag", "test")
 
 
 @pytest.mark.parametrize(("kind", "fail_scoring"), [("alphanovo", False), ("competitor", True)])
@@ -88,3 +80,25 @@ def test_rescore_uses_native_scoring_policy_before_export(tmp_path, monkeypatch,
     else:
         assert args[:2] == (model, dataset)
         assert kwargs == {"force": True}
+
+
+def test_precursor_ablation_consumes_configured_curated_input(tmp_path, monkeypatch):
+    input_dir = tmp_path / "native"
+    input_dir.mkdir()
+    hdf = input_dir / "human.hdf"
+    hdf.touch()
+    checkpoint = tmp_path / "checkpoint.ckpt"
+    checkpoint.touch()
+    validate = Mock()
+    execute = Mock()
+    monkeypatch.setattr(job_steps, "validate_hdf", validate)
+    monkeypatch.setattr(job_steps.subprocess, "run", execute)
+    source = tmp_path / "source"
+
+    job_steps.ablate("window", "human", tmp_path / "suite", source, checkpoint, input_dir)
+
+    validate.assert_called_once_with(hdf, precursor_match_mode="window")
+    assert f"inference.peak_path={hdf}" in execute.call_args.args[0]
+    assert "inference.precursor_match_mode=window" in execute.call_args.args[0]
+    assert execute.call_args.kwargs["cwd"] == source
+    assert list(input_dir.iterdir()) == [hdf]

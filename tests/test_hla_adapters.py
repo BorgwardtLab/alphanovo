@@ -2,7 +2,6 @@ import json
 import math
 import sys
 
-import h5py
 import pandas as pd
 import pytest
 
@@ -12,8 +11,6 @@ from experiments.immunopeptidomics.shared import denovo_spectra as ds
 from experiments.immunopeptidomics.shared import external_to_predictions as adapters
 from experiments.immunopeptidomics.shared import novor, search_recovery
 from experiments.immunopeptidomics.shared.deleak import Benchmark
-from experiments.immunopeptidomics.shared.input_evidence import freeze_cohort
-from experiments.immunopeptidomics.shared.PXD006939 import build_gt
 
 
 @pytest.mark.parametrize(
@@ -239,23 +236,11 @@ def test_refreshed_native_predictions_reject_incompatible_saved_chemistry(saved_
 
 
 def _score_hla_novor(tmp_path, monkeypatch, model, destination, contract, labels, modifications, sites):
-    """Bind tiny source chemistry and the frozen cohort to the current figure scorer."""
-    source = tmp_path / "source"
-    source.mkdir()
-    samples = source / "samples.csv"
-    pd.DataFrame({"ms_run_name": ["run"], "hdf_file": ["run.hdf"], "hla_class": ["I"]}).to_csv(samples, index=False)
-    with h5py.File(source / "run.hdf", "w") as handle:
-        precursor = handle.create_group("library/precursor_df")
-        precursor.create_dataset("sequence", data=labels["peptide_unmod"].tolist(), dtype=h5py.string_dtype())
-        precursor.create_dataset("mods", data=modifications, dtype=h5py.string_dtype())
-        precursor.create_dataset("mod_sites", data=sites, dtype=h5py.string_dtype())
-        precursor.create_dataset("spec_idx", data=labels["scan"].to_numpy() - build_gt.SCAN_OFFSET)
+    """Bind curated chemical references and their cohort to the figure scorer."""
     reference = tmp_path / "chemistry_reference.parquet"
-    labels.to_parquet(reference)
-    runs = tmp_path / "runs.txt"
-    runs.write_text("run\n")
+    labels.assign(sequence=labels["peptide_unmod"], mods=modifications, mod_sites=sites).to_parquet(reference)
     cohort = tmp_path / "cohort.json"
-    freeze_cohort(reference, runs, cohort)
+    cohort.write_text(json.dumps({"reference": {"path": str(reference)}, "runs": ["run"]}))
     benchmark = Benchmark(
         "I",
         str(reference),
@@ -265,8 +250,6 @@ def _score_hla_novor(tmp_path, monkeypatch, model, destination, contract, labels
         alphabet_contracts={model: str(contract)} if model == "alphanovo" else {},
     )
     monkeypatch.setitem(novor.BENCHMARKS, "hla1_pxd6939", benchmark)
-    monkeypatch.setattr(build_gt, "SAMPLES_CSV", samples)
-    monkeypatch.setattr(build_gt, "REPRO_DIR", source)
     return novor.load_scored_frames("hla1_pxd6939", str(reference), [model])[model]
 
 

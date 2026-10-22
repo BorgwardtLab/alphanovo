@@ -30,6 +30,11 @@ class MirrorPopulation:
     counts: dict[str, int | str | None]
 
 
+def sample_alleles(gt: pd.DataFrame) -> dict[str, list[str]]:
+    """Read each sample's A/B/C genotype from its curated reference labels."""
+    return {sample: str(group["hla"].iloc[0]).split(";") for sample, group in gt.groupby("sample")}
+
+
 def join_mirror_predictions(
     attributed: pd.DataFrame,
     predictions: pd.DataFrame,

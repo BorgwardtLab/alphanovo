@@ -1,9 +1,4 @@
-"""PXD006939 benchmark registry and source-managed ground-truth variants.
-
-The strict MetaPTCM v0.8.3 peptide-hash holdout is an existing dataset. Build its
-reference parquets with ``PXD006939.build_gt build-deleaked``; ``materialize``
-validates those outputs without selecting a new holdout or overwriting them.
-"""
+"""Configured curated PXD006939 references, predictions and evaluation paths."""
 
 import json
 import os
@@ -12,7 +7,6 @@ from pathlib import Path
 
 import pandas as pd
 import typer
-from loguru import logger
 
 from experiments.immunopeptidomics.shared.atomic_io import write_text_atomic
 from experiments.immunopeptidomics.shared.input_evidence import load_cohort, load_input_spectra_paths
@@ -38,11 +32,6 @@ class Benchmark:
         ``deleaked/`` subdirectory under the same filenames.
     pred_dirs : dict[str, str]
         Model key to directory of ``*_predictions.csv`` files.
-    heldout_source : str or None
-        Source HDF directory for the existing construction-time holdout.
-        :func:`materialize` validates and preserves its derived parquet.
-    heldout_rows : int or None
-        Expected rows in a source-managed heldout parquet.
     unavailable_models : dict[str, str]
         Explicit reasons for registered models without prediction outputs.
     """
@@ -51,17 +40,13 @@ class Benchmark:
     gt: str
     eval_dir: str
     pred_dirs: dict[str, str]
-    heldout_source: str | None = None
-    heldout_rows: int | None = None
     cohort_path: str = ""
     alphabet_contracts: dict[str, str] = field(default_factory=dict)
     unavailable_models: dict[str, str] = field(default_factory=dict)
     inference_inputs: dict[str, list[str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        """Validate the source-managed heldout contract."""
-        if (self.heldout_source is None) != (self.heldout_rows is None):
-            raise ValueError("heldout_source and heldout_rows must either both be set or both be omitted")
+        """Select the declared cohort beside its evaluation outputs."""
         if not self.cohort_path:
             object.__setattr__(self, "cohort_path", f"{self.eval_dir}/input_cohort.json")
 
@@ -141,8 +126,6 @@ BENCHMARKS = {
             "rnova": f"{_HLA1}/predictions/rnova",
             **{model: f"{_HLA1}/predictions_{model}" for model in _ADDED_BASELINES},
         },
-        heldout_source=f"{ALPHANOVO}/figure_data/hla/PXD006939_deleaked",
-        heldout_rows=94_523,
     ),
     "hla2_pxd6939": Benchmark(
         "II",
@@ -150,8 +133,6 @@ BENCHMARKS = {
         f"{IMMUNO}/external_bench/pxd6939",
         {"alphanovo": f"{IMMUNO}/pxd6939_bench/{_ALPHANOVO_PXD}"}
         | _external("pxd6939", (*_EXTERNAL_II, *_ADDED_BASELINES)),
-        heldout_source=f"{ALPHANOVO}/figure_data/hla/PXD006939_deleaked",
-        heldout_rows=47_261,
     ),
 }
 
@@ -186,8 +167,6 @@ def _configured_benchmarks() -> dict[str, Benchmark]:
             entry["gt"],
             entry["eval_dir"],
             entry["pred_dirs"],
-            original.heldout_source,
-            original.heldout_rows,
             entry["cohort_path"],
             alphabet_contracts=entry.get("alphabet_contracts", {}),
             unavailable_models=unavailable,
@@ -228,37 +207,6 @@ def variant(dataset: str, *, deleaked: bool) -> tuple[str, str, str]:
 
 
 app = typer.Typer(add_completion=False, help=__doc__)
-
-
-def _selected(dataset: str | None) -> dict[str, Benchmark]:
-    if dataset is None:
-        return BENCHMARKS
-    if dataset not in BENCHMARKS:
-        raise ValueError(f"unknown dataset {dataset!r}; known: {sorted(BENCHMARKS)}")
-    return {dataset: BENCHMARKS[dataset]}
-
-
-@app.command()
-def materialize(dataset: str = typer.Option(None, help="Single benchmark key; omit for both classes.")) -> None:
-    """Validate the existing PXD006939 holdout parquets without rewriting them."""
-    for key, bench in _selected(dataset).items():
-        if bench.heldout_source is None:
-            raise ValueError(f"{key}: a source-managed PXD006939 holdout is required")
-
-        output = Path(bench.gt_deleaked)
-        if not Path(bench.heldout_source).is_dir():
-            raise FileNotFoundError(f"{key}: heldout source directory missing: {bench.heldout_source}")
-        if not output.is_file():
-            raise FileNotFoundError(
-                f"{key}: source-managed heldout parquet missing: {output}; run PXD006939.build_gt build-deleaked"
-            )
-        actual_rows = len(pd.read_parquet(output, columns=["scan"]))
-        if actual_rows != bench.heldout_rows:
-            raise ValueError(
-                f"{key}: source-managed heldout parquet has {actual_rows:,} rows, expected "
-                f"{bench.heldout_rows:,}; run PXD006939.build_gt build-deleaked"
-            )
-        logger.info(f"{key}: preserved {actual_rows:,}-row heldout parquet built from {bench.heldout_source}")
 
 
 def model_rawbases(pred_dir: str) -> set[str]:

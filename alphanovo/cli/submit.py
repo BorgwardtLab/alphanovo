@@ -111,7 +111,7 @@ def _validate_gpu_counts(launcher: DictConfig) -> None:
 @app.command()
 def main(  # noqa: PLR0913
     ctx: typer.Context,
-    workflow: str = typer.Argument(help="Named config/jobs workflow, such as benchmark/extract_massivekb."),
+    workflow: str = typer.Argument(help="Named config/jobs workflow, such as benchmark/run_alphanovo."),
     launcher: str | None = typer.Option(None, help="Shared config/hydra/launcher hardware preset."),
     override: list[str] | None = typer.Option(None, help="Recipe KEY=VALUE override; repeat as needed."),
     dependency: list[str] | None = typer.Option(None, help="Upstream Slurm job ID; repeat as needed."),

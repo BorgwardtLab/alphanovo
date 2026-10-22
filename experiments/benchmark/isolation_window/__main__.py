@@ -9,10 +9,8 @@ from experiments.benchmark.isolation_window import (
     scan_geometry,
     transitions,
 )
-from experiments.benchmark.isolation_window.prepare import prepare
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
-app.command("prepare")(prepare)
 app.command("analyze")(analyze.run)
 app.command("precursors")(precursor_inputs.run)
 app.command("histograms")(reference_histograms.run)

@@ -3,6 +3,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
+import pandas as pd
 import pytest
 import typer
 from omegaconf import OmegaConf
@@ -74,25 +75,27 @@ def test_nine_species_subsets_reuse_source_inference():
 
 @pytest.mark.parametrize(("model", "expected_count"), [("AlphaNovo", 1), ("AdaNovo", 1), ("RNoVA", 0)])
 def test_derived_workflow_runs_only_applicable_prediction_subsets(tmp_path, monkeypatch, model, expected_count):
-    calls = []
-    monkeypatch.setattr(job_steps, "_run", lambda *args: calls.append(args))
+    manifest_path = tmp_path / "manifests/nine_species_deleaked/manifest.csv"
+    manifest_path.parent.mkdir(parents=True)
+    manifest_path.write_text("species,retained\nhuman,true\n")
+    subset = mock.Mock(return_value=pd.DataFrame({"species": ["human"], "status": ["complete"]}))
+    monkeypatch.setattr(job_steps, "subset_prediction_cell", subset)
     command = jobs._record_command(
         "derive_subsets", [model], OmegaConf.create({"suite": str(tmp_path)}), ["python", "-m"]
     )
-
     result = runner.invoke(job_steps.app, command[3:])
-
     assert result.exit_code == 0, result.exception
-    assert len(calls) == expected_count
+    assert subset.call_count == expected_count
     if expected_count:
-        assert calls[0][:5] == (
-            "experiments.benchmark.deleak",
-            "subset-predictions",
-            model,
-            str(tmp_path / "predictions" / model / "nine_species"),
-            str(tmp_path / "predictions" / model / "nine_species_deleaked"),
+        arguments = subset.call_args.args
+        assert arguments[0].name == model
+        assert arguments[1:3] == (
+            tmp_path / "predictions" / model / "nine_species",
+            tmp_path / "predictions" / model / "nine_species_deleaked",
         )
-        assert calls[0][6] == str(tmp_path / "manifests/nine_species_deleaked/manifest.csv")
+        assert arguments[3]["species"].tolist() == ["human"]
+        coverage = pd.read_csv(manifest_path.parent / "audits" / f"{model}.csv")
+        assert coverage["status"].tolist() == ["complete"]
 
 
 def test_dry_run_reports_exact_argv_and_resource_defaults(tmp_path, monkeypatch):

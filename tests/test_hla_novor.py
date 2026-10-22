@@ -1,6 +1,5 @@
 import json
 
-import h5py
 import numpy as np
 import pandas as pd
 import pytest
@@ -11,25 +10,13 @@ from experiments.immunopeptidomics.shared import denovo_spectra as ds
 from experiments.immunopeptidomics.shared import external_to_predictions as adapters
 from experiments.immunopeptidomics.shared import novor
 from experiments.immunopeptidomics.shared.deleak import Benchmark
-from experiments.immunopeptidomics.shared.input_evidence import freeze_cohort
-from experiments.immunopeptidomics.shared.PXD006939 import build_gt
 
 
 @pytest.fixture
 def mass_campaign(tmp_path, monkeypatch):
-    source = tmp_path / "source"
-    source.mkdir()
-    samples = source / "samples.csv"
-    pd.DataFrame({"ms_run_name": ["run"], "hdf_file": ["run.hdf"], "hla_class": ["I"]}).to_csv(samples, index=False)
     sequences = ["AMPEPTLK", "AMPEPTLK", "APEPTLDK", "K" * 15, "AMPEPTLK", "AMPEPTLK", "AMPEPTLK", "PEPTLDEK"]
     mods = ["Oxidation@M", "Oxidation@M", "", "", "Oxidation@M", "Oxidation@M", "Oxidation@M", "Acetyl@Any_N-term"]
     sites = ["2", "2", "", "", "2", "2", "2", "0"]
-    with h5py.File(source / "run.hdf", "w") as handle:
-        precursor = handle.create_group("library/precursor_df")
-        precursor.create_dataset("sequence", data=sequences, dtype=h5py.string_dtype())
-        precursor.create_dataset("mods", data=mods, dtype=h5py.string_dtype())
-        precursor.create_dataset("mod_sites", data=sites, dtype=h5py.string_dtype())
-        precursor.create_dataset("spec_idx", data=np.arange(len(sequences)))
     gt = tmp_path / "reference.parquet"
     heldout = tmp_path / "reference_deleaked.parquet"
     labels = pd.DataFrame(
@@ -37,16 +24,17 @@ def mass_campaign(tmp_path, monkeypatch):
             "rawbase": "run",
             "scan": np.arange(1, len(sequences) + 1),
             "peptide_unmod": sequences,
+            "sequence": sequences,
+            "mods": mods,
+            "mod_sites": sites,
             "nAA": list(map(len, sequences)),
             "sample": "sample",
         }
     )
     labels.to_parquet(gt)
     labels.to_parquet(heldout)
-    runs = tmp_path / "runs.txt"
-    runs.write_text("run\n")
     cohort = tmp_path / "cohort.json"
-    freeze_cohort(gt, runs, cohort)
+    cohort.write_text(json.dumps({"reference": {"path": str(gt)}, "runs": ["run"]}))
     predictions = tmp_path / "external"
     predictions.mkdir()
     pd.DataFrame(
@@ -96,14 +84,11 @@ def mass_campaign(tmp_path, monkeypatch):
         str(gt),
         str(tmp_path / "eval"),
         {"external": str(predictions), "alphanovo": str(native)},
-        heldout_source=str(source),
-        heldout_rows=len(labels),
         cohort_path=str(cohort),
         alphabet_contracts={"alphanovo": str(alphabet_path)},
     )
     monkeypatch.setitem(novor.BENCHMARKS, "hla1_pxd6939", benchmark)
-    monkeypatch.setattr(build_gt, "SAMPLES_CSV", samples)
-    return str(heldout), source, labels
+    return str(heldout), tmp_path, labels
 
 
 def test_ptm_aware_novor_preserves_chemistry_and_precision_denominators(mass_campaign):
@@ -130,26 +115,9 @@ def test_native_ptm_mass_uses_saved_ids_not_display_strings(mass_campaign):
     assert frame["emitted"].sum() == 3
 
 
-def test_compound_hdf_reference_retains_modified_residues(mass_campaign):
-    gt, source, _ = mass_campaign
-    with h5py.File(source / "run.hdf", "a") as handle:
-        precursor = handle["library/precursor_df"]
-        records = np.empty(
-            len(precursor["sequence"]),
-            dtype=[("sequence", "S32"), ("mods", "S64"), ("mod_sites", "S16"), ("spec_idx", "i8")],
-        )
-        for column in records.dtype.names:
-            records[column] = precursor[column][:]
-        del handle["library/precursor_df"]
-        handle.create_dataset("library/precursor_df", data=records)
-    frame = novor.load_scored_frames("hla1_pxd6939", gt, ["external"])["external"].set_index("scan")
-    assert frame.loc[[1, 2, 8], "novor_match"].tolist() == [False, True, True]
-
-
 def test_missing_reference_modification_fields_never_become_unmodified(mass_campaign):
-    gt, source, _ = mass_campaign
-    with h5py.File(source / "run.hdf", "a") as handle:
-        del handle["library/precursor_df/mods"]
+    gt, _, _ = mass_campaign
+    pd.read_parquet(gt).drop(columns="mods").to_parquet(gt)
     with pytest.raises((KeyError, ValueError), match="mods"):
         novor.load_scored_frames("hla1_pxd6939", gt, ["external"])
 
@@ -197,10 +165,8 @@ def test_explicit_reference_chemistry_localization_and_micro_denominators(tmp_pa
             "sample": "sample",
         }
     ).to_parquet(gt)
-    runs = tmp_path / "runs.txt"
-    runs.write_text("run\n")
     cohort = tmp_path / "cohort.json"
-    freeze_cohort(gt, runs, cohort)
+    cohort.write_text(json.dumps({"reference": {"path": str(gt)}, "runs": ["run"]}))
     predictions = tmp_path / "predictions"
     predictions.mkdir()
     pd.DataFrame(

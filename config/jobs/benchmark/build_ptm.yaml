@@ -1,9 +1,0 @@
-launcher: slurm_mpib_cpu
-resources:
-  cpus_per_task: 4
-  mem_gb: 24
-command:
-- python
-- -m
-- experiments.benchmark.job_steps
-- build-ptm

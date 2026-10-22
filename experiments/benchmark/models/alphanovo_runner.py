@@ -6,7 +6,7 @@ from pathlib import Path
 
 from loguru import logger
 
-from experiments.benchmark.precursor_inputs import validate_reference_hdf
+from experiments.benchmark.curated_inputs import validate_reference_pair
 from experiments.benchmark.registry import DatasetCell
 from experiments.benchmark.validate_cells import assert_aligned
 
@@ -94,9 +94,13 @@ def _build_alphanovo_cmd(  # noqa: PLR0913 # decoding config is explicit, not bu
         raise ValueError(f"num_return_sequences must be between 1 and n_beams ({n_beams}), got {num_return_sequences}")
     if batch_size < 1:
         raise ValueError(f"batch_size must be positive, got {batch_size}")
+    if cell.inference_hdf_dir is None:
+        raise ValueError(
+            f"benchmark {cell.key!r} requires a configured inference_hdf_dir of curated label-free spectra"
+        )
     return [
         str(ALPHANOVO_RUNNER),
-        str(cell.hdf_dir),
+        str(cell.inference_hdf_dir),
         str(out_dir),
         cell.key,
         checkpoint,
@@ -196,7 +200,12 @@ def _exact_species_cell(cell: DatasetCell, species: str) -> DatasetCell:
         raise FileNotFoundError(f"no exact HDF for species {species!r} in {cell.hdf_dir}")
     if not mgf_path.is_file():
         raise FileNotFoundError(f"no exact MGF for species {species!r} in {cell.mgf_dir}")
-    return replace(cell, hdf_dir=hdf_path, mgf_dir=mgf_path)
+    if cell.inference_hdf_dir is None:
+        raise ValueError(f"benchmark {cell.key!r} requires a configured inference_hdf_dir")
+    input_hdf = cell.inference_hdf_dir / f"{species}.hdf"
+    if not input_hdf.is_file():
+        raise FileNotFoundError(f"no curated inference HDF for species {species!r}: {input_hdf}")
+    return replace(cell, hdf_dir=hdf_path, mgf_dir=mgf_path, inference_hdf_dir=input_hdf)
 
 
 def run_alphanovo_species(  # noqa: PLR0913 # decoding config is explicit, not bundled
@@ -268,16 +277,23 @@ def run_alphanovo_species(  # noqa: PLR0913 # decoding config is explicit, not b
 
 
 def _run_native(cell: DatasetCell, out_dir: Path, command: list[str]) -> None:
-    hdf_root = Path(cell.hdf_dir)
+    assert cell.inference_hdf_dir is not None, "curated inference paths must be configured"
+    hdf_root = cell.inference_hdf_dir
     hdfs = [hdf_root] if hdf_root.is_file() else sorted(hdf_root.glob("*.hdf"))
     if not hdfs:
-        raise FileNotFoundError(f"prepare acquisition-backed inference references in {hdf_root} first")
+        raise FileNotFoundError(f"prepare curated inference inputs in {hdf_root} first")
+    assert cell.hdf_dir is not None, "labelled reference paths must be configured"
+    reference_root = Path(cell.hdf_dir)
+    references = [reference_root] if reference_root.is_file() else sorted(reference_root.glob("*.hdf"))
+    reference_paths = {path.name: path for path in references}
+    if set(reference_paths) != {path.name for path in hdfs}:
+        raise ValueError(f"benchmark {cell.key!r}: curated inference and reference HDF filenames differ")
     outputs = [out_dir / path.stem / f"{path.stem}_predictions.csv" for path in hdfs]
     for output in outputs:
         if output.exists() or output.is_symlink():
             raise FileExistsError(f"use a fresh AlphaNovo prediction path; existing output: {output}")
     for hdf in hdfs:
-        validate_reference_hdf(hdf, precursor_match_mode=cell.precursor_match_mode)
+        validate_reference_pair(reference_paths[hdf.name], hdf, precursor_match_mode=cell.precursor_match_mode)
     subprocess.run(command, check=True)  # noqa: S603
     for output in outputs:
         if not output.is_file() or output.stat().st_size == 0:

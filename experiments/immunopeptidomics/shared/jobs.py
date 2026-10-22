@@ -1,17 +1,16 @@
 """Build AlphaNovo HLA inference, evaluation, allele and rendering tasks."""
 
 import importlib
-import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import typer
 from omegaconf import DictConfig
 
 from alphanovo.utils.submitit import SlurmCommand
+from experiments.benchmark.curated_inputs import validate_hdf
 
 SHARED = "experiments.immunopeptidomics.shared"
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -25,36 +24,6 @@ def _commands(commands: list[list[str]], cwd: Path) -> list[SlurmCommand]:
     if not commands:
         raise ValueError("no HLA tasks selected")
     return [SlurmCommand(command, cwd, index) for index, command in enumerate(commands)]
-
-
-def allele_tasks(options: DictConfig, args: list[str], cwd: Path) -> list[SlurmCommand]:
-    """Build one task per distinct allele in the configured inventory.
-
-    Parameters
-    ----------
-    options : DictConfig
-        Allele inventory, producer module, output directory and extra arguments.
-    args : list[str]
-        Additional producer arguments.
-    cwd : Path
-        Source root used by every task.
-
-    Returns
-    -------
-    list[SlurmCommand]
-        Zero-based array tasks with explicit allele arguments.
-    """
-    alleles = (cwd / options.alleles).read_text().splitlines()
-    assert alleles, "allele inventory must be nonempty"
-    assert all(alleles), "alleles must be nonempty"
-    assert len(set(alleles)) == len(alleles), "alleles must be unique"
-    return _commands(
-        [
-            _python(options.module, "build", "--allele", allele, "--out-dir", options.output, *options.extra, *args)
-            for allele in alleles
-        ],
-        cwd,
-    )
 
 
 def evaluation_tasks(options: DictConfig, args: list[str], cwd: Path) -> list[SlurmCommand]:
@@ -99,12 +68,12 @@ def evaluation_tasks(options: DictConfig, args: list[str], cwd: Path) -> list[Sl
 
 
 def inference_tasks(options: DictConfig, args: list[str], cwd: Path) -> list[SlurmCommand]:
-    """Build staged inference tasks from an explicit raw inventory or HDF glob.
+    """Build inference tasks for the explicitly configured curated HDF inputs.
 
     Parameters
     ----------
     options : DictConfig
-        Input inventory, HDF directory, checkpoint, output and inference overrides.
+        Dataset key, checkpoint, output and inference overrides.
     args : list[str]
         Additional Hydra inference overrides.
     cwd : Path
@@ -115,13 +84,11 @@ def inference_tasks(options: DictConfig, args: list[str], cwd: Path) -> list[Slu
     list[SlurmCommand]
         One task per declared input run.
     """
-    directory = Path(options.hdf_dir)
-    if options.raw_list:
-        names = Path(options.raw_list).read_text().splitlines()
-        assert all(names), "declared inference runs must be nonempty"
-        paths = [directory / f"{Path(name).stem}.hdf" for name in names]
-    else:
-        paths = sorted(directory.glob("*.hdf"))
+    registry = importlib.import_module(f"{SHARED}.deleak")
+    benchmark = registry.BENCHMARKS[options.dataset]
+    paths = [Path(path) for path in benchmark.inference_inputs["alphanovo"]]
+    assert paths, "AlphaNovo requires curated HDF inputs"
+    assert all(path.suffix == ".hdf" for path in paths), "AlphaNovo inputs must be HDF files"
     assert len(set(paths)) == len(paths), "inference inputs must be unique"
     return _commands(
         [
@@ -158,39 +125,36 @@ def evaluate(  # noqa: PLR0913 - frozen evaluation inputs are explicit
 
 @app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def inference(ctx: typer.Context, hdf: Path, checkpoint: Path, output: Path) -> None:
-    """Stage a private precursor-compatible HDF and run native inference.
+    """Run native inference directly on a curated label-free acquisition HDF.
 
     Parameters
     ----------
     ctx : typer.Context
         Additional Hydra overrides following ``--``.
     hdf, checkpoint, output : Path
-        Source spectra, model checkpoint and prediction destination.
+        Curated spectra, model checkpoint and prediction destination.
     """
-    if not hdf.is_file() or not hdf.stat().st_size:
-        raise FileNotFoundError(f"missing prebuilt HDF: {hdf}")
+    overrides = list(ctx.args)
+    if overrides[:1] == ["--"]:
+        overrides = overrides[1:]
+    modes = [value.split("=", 1)[1] for value in overrides if value.startswith("inference.precursor_match_mode=")]
+    mode = modes[-1] if modes else "ppm"
+    validate_hdf(hdf, precursor_match_mode=mode)
     output.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix="alphanovo-hla-", dir=os.environ.get("TMPDIR")) as temporary:
-        staged = Path(temporary) / hdf.name
-        subprocess.run(  # noqa: S603 - explicit Python argv, no shell
-            _python("experiments.benchmark.precursor_inputs", "stage", str(hdf), str(staged)), check=True
-        )
-        overrides = list(ctx.args)
-        if overrides[:1] == ["--"]:
-            overrides = overrides[1:]
-        subprocess.run(  # noqa: S603 - explicit Python argv, no shell
-            [
-                sys.executable,
-                "scripts/inference.py",
-                f"inference.model.checkpoint={checkpoint}",
-                f"inference.peak_path={staged}",
-                f"inference.output_path={output}",
-                "inference.compute_metrics=false",
-                "preprocessing.min_sequence_coverage=0",
-                *overrides,
-            ],
-            check=True,
-        )
+    subprocess.run(  # noqa: S603 - explicit Python argv, no shell
+        [
+            sys.executable,
+            "scripts/inference.py",
+            f"inference.model.checkpoint={checkpoint}",
+            f"inference.peak_path={hdf}",
+            f"inference.output_path={output}",
+            "inference.compute_metrics=false",
+            f"inference.precursor_match_mode={mode}",
+            "preprocessing.min_sequence_coverage=0",
+            *overrides,
+        ],
+        check=True,
+    )
 
 
 @app.command()

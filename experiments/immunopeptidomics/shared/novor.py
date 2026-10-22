@@ -4,16 +4,14 @@ import ast
 import math
 from pathlib import Path
 
-import h5py
 import pandas as pd
 
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.metrics import mass_aa_match_count
 from experiments.immunopeptidomics.shared import denovo_spectra as ds
 from experiments.immunopeptidomics.shared import input_evidence as ie
-from experiments.immunopeptidomics.shared.deleak import BENCHMARKS, Benchmark
+from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
 from experiments.immunopeptidomics.shared.external_to_predictions import resolved_backbone
-from experiments.immunopeptidomics.shared.PXD006939 import build_gt
 from external_model_evals.alphanovo import load_alphabet_contract, parse_alphanovo_prediction
 from external_model_evals.peptide import (
     UNRESOLVED_MODIFICATION,
@@ -24,56 +22,6 @@ from external_model_evals.peptide import (
 
 _KEYS = ["rawbase", "scan"]
 METRIC_ENDPOINT = "ptm_aware_novor"
-
-
-def _source_runs(benchmark_key: str, gt: str) -> tuple[Benchmark, list[tuple[str, Path]]]:
-    if benchmark_key not in {"hla1_pxd6939", "hla2_pxd6939"}:
-        raise ValueError(f"PTM-aware reference chemistry is not configured for {benchmark_key!r}")
-    bench = BENCHMARKS[benchmark_key]
-    if Path(gt).resolve() == Path(bench.gt_deleaked).resolve() and bench.heldout_source is not None:
-        source_dir = Path(bench.heldout_source)
-    elif Path(gt).resolve() == Path(bench.gt).resolve():
-        source_dir = build_gt.REPRO_DIR
-    else:
-        raise ValueError(f"{gt} is not a registered PXD006939 reference variant")
-    runs = set(ie.load_cohort(bench.cohort_path)["runs"])
-    samples = pd.read_csv(build_gt.SAMPLES_CSV, keep_default_na=False)
-    required = {"hla_class", "ms_run_name", "hdf_file"}
-    if not required <= set(samples):
-        raise ValueError(f"{build_gt.SAMPLES_CSV} lacks mapping columns {sorted(required - set(samples))}")
-    if samples["ms_run_name"].duplicated().any():
-        raise ValueError(f"{build_gt.SAMPLES_CSV} repeats source run names")
-    selected = samples[samples["hla_class"].eq(bench.hla_class) & samples["ms_run_name"].isin(runs)]
-    missing = runs - set(selected["ms_run_name"])
-    if missing:
-        raise ValueError(f"reference source mapping lacks class {bench.hla_class} cohort runs: {sorted(missing)}")
-    if selected["hdf_file"].eq("").any() or selected["hdf_file"].duplicated().any():
-        raise ValueError("reference source mapping has missing or duplicated HDF names")
-    sources = sorted((row.ms_run_name, source_dir / row.hdf_file) for row in selected.itertuples())
-    for _run, path in sources:
-        if not path.is_file():
-            raise FileNotFoundError(f"reference chemistry HDF missing: {path}")
-    return bench, sources
-
-
-def source_paths(benchmark_key: str, gt: str) -> tuple[Path, ...]:
-    """List the immutable chemistry inputs used for a frozen reference cohort.
-
-    Parameters
-    ----------
-    benchmark_key : str
-        Registered PXD006939 benchmark key.
-    gt : str
-        Its complete or source-managed heldout ground-truth parquet.
-
-    Returns
-    -------
-    tuple[pathlib.Path, ...]
-        The run mapping CSV followed by the selected source HDFs, in run order.
-        Prediction files, saved alphabets, GT and cohort are separate inputs.
-    """
-    _bench, sources = _source_runs(benchmark_key, gt)
-    return (build_gt.SAMPLES_CSV, *(path for _run, path in sources))
 
 
 def _unique_keys(frame: pd.DataFrame, context: str) -> None:
@@ -104,36 +52,10 @@ def _encoded_masses(fields: list[tuple[str, str, str]], *, reference: bool) -> l
     return rows
 
 
-def _reference_frame(gt: str, cohort_path: str, sources: list[tuple[str, Path]]) -> pd.DataFrame:
+def _reference_frame(gt: str, cohort_path: str) -> pd.DataFrame:
     labels = ie.cohort_labels(gt, cohort_path)
-    _unique_keys(labels, "frozen reference labels")
-    if not sources:
-        return _encode_reference(labels, Path(gt))
-    frames = []
-    for rawbase, path in sources:
-        with h5py.File(path, "r") as handle:
-            precursor = handle["library/precursor_df"]
-            required = {"sequence", "mods", "mod_sites", "spec_idx"}
-            columns = set(precursor.dtype.names or ()) if isinstance(precursor, h5py.Dataset) else set(precursor)
-            if not required <= columns:
-                raise ValueError(f"{path} lacks reference chemistry columns {sorted(required - columns)}")
-            frame = pd.DataFrame(
-                {
-                    column: _source_text(precursor[column][:].tolist(), path, column)
-                    for column in ("sequence", "mods", "mod_sites")
-                }
-            )
-            frame["scan"] = precursor["spec_idx"][:] + build_gt.SCAN_OFFSET
-        frame["rawbase"] = rawbase
-        _unique_keys(frame, str(path))
-        frames.append(frame)
-    chemistry = pd.concat(frames, ignore_index=True)
-    labels = labels.drop(columns=["sequence", "mods", "mod_sites"], errors="ignore")
-    labels = labels.merge(chemistry, on=_KEYS, how="left", validate="one_to_one", indicator=True)
-    missing = labels["_merge"].ne("both")
-    if missing.any():
-        raise ValueError(f"source HDFs lack {int(missing.sum())} labelled cohort spectra")
-    return _encode_reference(labels.drop(columns="_merge"), Path(gt))
+    _unique_keys(labels, "curated reference labels")
+    return _encode_reference(labels, Path(gt))
 
 
 def _encode_reference(labels: pd.DataFrame, path: Path) -> pd.DataFrame:
@@ -237,35 +159,6 @@ def _prediction_frame(
     return predictions[[*_KEYS, "_masses_pred", "emitted", "valid", "pep_pred", "score"]]
 
 
-def _registered_sources(gt: str, cohort_path: str) -> list[tuple[str, Path]]:
-    for key in ("hla1_pxd6939", "hla2_pxd6939"):
-        bench = BENCHMARKS.get(key)
-        if bench is not None and Path(gt).resolve() in {Path(bench.gt).resolve(), Path(bench.gt_deleaked).resolve()}:
-            if Path(cohort_path).resolve() != Path(bench.cohort_path).resolve():
-                raise ValueError("registered PXD006939 reference requires its frozen cohort")
-            return _source_runs(key, gt)[1]
-    return []
-
-
-def chemistry_paths(gt: str, cohort_path: str) -> tuple[Path, ...]:
-    """List actual reference chemistry inputs without hashing their contents.
-
-    Parameters
-    ----------
-    gt : str
-        Complete or heldout reference parquet.
-    cohort_path : str
-        Frozen spectrum-cohort manifest.
-
-    Returns
-    -------
-    tuple[pathlib.Path, ...]
-        Source mapping and HDFs for registered PXD006939, otherwise the parquet.
-    """
-    sources = _registered_sources(gt, cohort_path)
-    return (build_gt.SAMPLES_CSV, *(path for _run, path in sources)) if sources else (Path(gt),)
-
-
 def _score_frame(labels: pd.DataFrame, predictions: pd.DataFrame) -> pd.DataFrame:
     frame = labels.merge(predictions, on=_KEYS, how="left", validate="one_to_one")
     frame["emitted"] = frame["emitted"].eq(other=True)
@@ -305,8 +198,7 @@ def score_predictions(
     pred_dir : str
         Directory of native or adapted per-run prediction CSVs.
     gt : str
-        Reference parquet with sequence/mods/mod_sites. Registered PXD006939
-        references reconstruct these fields from authoritative source HDFs.
+        Curated reference parquet with sequence, mods and mod_sites.
     cohort_path : str
         Frozen cohort manifest defining the denominator independently of predictions.
     alphabet_contract : str or pathlib.Path, optional
@@ -320,7 +212,7 @@ def score_predictions(
         ``pep_pred`` describe resolved backbones; ``mass_valid`` identifies finite
         scoreable chemistry. Correctness uses PTM-aware mass matching.
     """
-    labels = _reference_frame(gt, cohort_path, _registered_sources(gt, cohort_path))
+    labels = _reference_frame(gt, cohort_path)
     predictions = _prediction_frame(
         pred_dir, alphabet_contract, set(ie.load_cohort(cohort_path)["runs"]), pd.MultiIndex.from_frame(labels[_KEYS])
     )
@@ -345,7 +237,7 @@ def load_scored_frames(benchmark_key: str, gt: str, models: list[str]) -> dict[s
         One full frozen-cohort scored frame per model.
     """
     bench = BENCHMARKS[benchmark_key]
-    labels = _reference_frame(gt, bench.cohort_path, _registered_sources(gt, bench.cohort_path))
+    labels = _reference_frame(gt, bench.cohort_path)
     runs = set(ie.load_cohort(bench.cohort_path)["runs"])
     reference_keys = pd.MultiIndex.from_frame(labels[_KEYS])
     return {

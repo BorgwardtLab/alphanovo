@@ -2,6 +2,7 @@ import os
 import shlex
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,7 +12,12 @@ import pytest
 from omegaconf import OmegaConf
 
 from alphanovo.utils.data import Results
-from experiments.benchmark.models.alphanovo_runner import _build_alphanovo_cmd, run_alphanovo_cell, species_hdf_paths
+from experiments.benchmark.models.alphanovo_runner import (
+    _build_alphanovo_cmd,
+    _run_native,
+    run_alphanovo_cell,
+    species_hdf_paths,
+)
 from experiments.benchmark.registry import DatasetCell, load_datasets, load_models
 from experiments.benchmark.run_alphanovo import main
 
@@ -52,7 +58,7 @@ def test_species_hdf_paths_lists_hdfs(tmp_path):
     d.mkdir()
     (d / "Homo_sapiens.hdf").touch()
     (d / "Mus_musculus.hdf").touch()
-    cell = DatasetCell("c", "nine", d, tmp_path / "mgf")
+    cell = DatasetCell("c", "nine", d, tmp_path / "mgf", inference_hdf_dir=d)
     paths = species_hdf_paths(cell)
     assert set(paths) == {"Homo_sapiens", "Mus_musculus"}
     assert paths["Homo_sapiens"].suffix == ".hdf"
@@ -90,7 +96,7 @@ def test_run_alphanovo_cell_command_uses_canonical_runner(tmp_path, cell_key, ex
 
     assert cmd == [
         "experiments/benchmark/model_runners/alphanovo/run.sh",
-        str(cell.hdf_dir),
+        str(cell.inference_hdf_dir),
         str(tmp_path / "out"),
         cell_key,
         "/fake/checkpoint.ckpt",
@@ -110,8 +116,8 @@ def _fake_uv(tmp_path: Path) -> tuple[Path, Path]:
     fake_uv = bin_dir / "uv"
     fake_uv.write_text(
         "#!/usr/bin/env bash\nset -euo pipefail\n"
-        'if [[ "${5:-}" == "experiments.benchmark.precursor_inputs" ]]; then\n'
-        '  printf \'%s\\n\' "$@" > "$ARGS_LOG.stage"\n'
+        'if [[ "${5:-}" == "experiments.benchmark.curated_inputs" ]]; then\n'
+        '  printf \'%s\\n\' "$@" > "$ARGS_LOG.validate"\n'
         "  shift 3\n"
         f'  exec {shlex.quote(sys.executable)} "$@"\n'
         "fi\n"
@@ -129,7 +135,7 @@ def _acquisition_hdf(path: Path) -> Path:
     with h5py.File(path, "w") as handle:
         group = handle.create_group("library/precursor_df")
         for name, values in {
-            "precursor_mz": [999.0],
+            "precursor_mz": [500.2],
             "precursor_mz_observed": [500.2],
             "charge": [2],
             "charge_observed": [2],
@@ -141,10 +147,10 @@ def _acquisition_hdf(path: Path) -> Path:
             "spec_idx": [17],
             "flat_frag_start_idx": [0],
             "flat_frag_stop_idx": [1],
-            "nAA": [100],
-            "sequence": [b"A" * 100],
-            "mods": [b"UnknownReference@A"],
-            "mod_sites": [b"1"],
+            "nAA": [0],
+            "sequence": [b""],
+            "mods": [b""],
+            "mod_sites": [b""],
         }.items():
             group[name] = values
         fragments = handle.create_group("library/fragment_df")
@@ -187,7 +193,7 @@ def test_alphanovo_runner_forwards_legacy_hydra_overrides(tmp_path):
         "inference=benchmark_suite",
         f"hydra.run.dir={output}.hydra/cell",
         "inference.model.checkpoint=/model.ckpt",
-        f"inference.species_data_root={output}.inputs",
+        f"inference.species_data_root={input_hdf.parent}",
         f"inference.results.path={output}",
         "inference.results.filename=cell_alphanovo.csv",
         "inference.precursor_match_mode=ppm",
@@ -204,11 +210,11 @@ def test_alphanovo_runner_forwards_legacy_hydra_overrides(tmp_path):
         "training.multi_objective.composition.enabled=false",
         "loaders.val_batch_size=32",
     ]
-    stage_args = Path(f"{args_log}.stage").read_text().splitlines()
-    assert stage_args[-3:] == ["stage", str(input_hdf.parent), f"{output}.inputs"]
-    with h5py.File(f"{output}.inputs/human.hdf", "r") as staged, h5py.File(input_hdf, "r") as original:
-        assert staged["library/precursor_df/sequence"].asstr()[:].tolist() == [""]
-        assert original["library/precursor_df/sequence"].asstr()[:].tolist() == ["A" * 100]
+    validation_args = Path(f"{args_log}.validate").read_text().splitlines()
+    assert validation_args[-3:] == [str(input_hdf.parent), "--precursor-match-mode", "ppm"]
+    assert not Path(f"{output}.inputs").exists()
+    with h5py.File(input_hdf, "r") as original:
+        assert original["library/precursor_df/sequence"].asstr()[:].tolist() == [""]
 
 
 def test_alphanovo_runner_places_legacy_hydra_metadata_beside_prediction_cell(tmp_path):
@@ -277,8 +283,8 @@ def test_alphanovo_runner_places_source_hydra_metadata_beside_prediction_cell(tm
     args = args_log.read_text().splitlines()
     assert f"hydra.run.dir={output_dir}.hydra/Homo_sapiens" in args
     assert not any(arg.startswith(f"hydra.run.dir={output_dir}/") for arg in args)
-    assert f"inference.peak_path={output_dir}.inputs/Homo_sapiens.hdf" in args
-    assert f"inference.peak_path={hdf_path}" not in args
+    assert f"inference.peak_path={hdf_path}" in args
+    assert not Path(f"{output_dir}.inputs").exists()
     assert "inference.compute_metrics=false" in args
     assert "preprocessing.min_sequence_coverage=0" in args
 
@@ -287,7 +293,7 @@ def test_build_alphanovo_cmd_uses_passed_decoding(tmp_path):
     """The AlphaNovo-at-default row (greedy, beam=1) is emitted verbatim (H4)."""
     d = tmp_path / "hdf"
     d.mkdir()
-    cell = DatasetCell("c", "nine", d, tmp_path / "mgf")
+    cell = DatasetCell("c", "nine", d, tmp_path / "mgf", inference_hdf_dir=d)
     cmd = _build_alphanovo_cmd(
         cell,
         "/ck.ckpt",
@@ -306,7 +312,7 @@ def test_build_alphanovo_cmd_rejects_unknown_prediction_method(tmp_path):
     """An unknown/missing decoding method fails loudly rather than silently defaulting (M1)."""
     d = tmp_path / "hdf"
     d.mkdir()
-    cell = DatasetCell("c", "nine", d, tmp_path / "mgf")
+    cell = DatasetCell("c", "nine", d, tmp_path / "mgf", inference_hdf_dir=d)
     with pytest.raises(ValueError, match="prediction_method"):
         _build_alphanovo_cmd(
             cell,
@@ -330,7 +336,7 @@ def _make_aligned_cell(tmp_path: Path, hdf_stems: list[str], mgf_stems: list[str
         _acquisition_hdf(hdf_dir / f"{stem}.hdf")
     for stem in mgf_stems:
         (mgf_dir / f"{stem}.mgf").write_text("BEGIN IONS\nEND IONS\n")
-    return DatasetCell("c", "nine", hdf_dir, mgf_dir)
+    return DatasetCell("c", "nine", hdf_dir, mgf_dir, inference_hdf_dir=hdf_dir)
 
 
 def test_run_alphanovo_cell_raises_on_species_mismatch(tmp_path):
@@ -451,7 +457,14 @@ def test_existing_alphanovo_predictions_cannot_satisfy_new_completion(tmp_path, 
 
 def test_window_inference_refuses_missing_metadata_before_running_native_code(tmp_path, monkeypatch):
     cell = _make_aligned_cell(tmp_path, hdf_stems=["human"], mgf_stems=["human"])
-    cell = DatasetCell(cell.key, cell.species_set, cell.hdf_dir, cell.mgf_dir, precursor_match_mode="window")
+    cell = DatasetCell(
+        cell.key,
+        cell.species_set,
+        cell.hdf_dir,
+        cell.mgf_dir,
+        precursor_match_mode="window",
+        inference_hdf_dir=cell.inference_hdf_dir,
+    )
     with h5py.File(cell.hdf_dir / "human.hdf", "r+") as handle:
         del handle["library/precursor_df/isolation_window_target_mz"]
     monkeypatch.setattr(
@@ -474,7 +487,7 @@ def test_window_inference_refuses_missing_metadata_before_running_native_code(tm
         )
 
 
-def test_direct_alphanovo_shell_refuses_historical_output_before_staging(tmp_path):
+def test_direct_alphanovo_shell_refuses_historical_output_before_inference(tmp_path):
     bin_dir, args_log = _fake_uv(tmp_path)
     hdf = _acquisition_hdf(tmp_path / "human.hdf")
     output = tmp_path / "out"
@@ -496,3 +509,18 @@ def test_direct_alphanovo_shell_refuses_historical_output_before_staging(tmp_pat
     assert not Path(f"{output}.inputs").exists()
     assert not args_log.exists()
     assert prediction.read_text() == "prediction\nOLD\n"
+
+
+@pytest.mark.parametrize("native_stems", [["human"], ["human", "mouse", "yeast"]])
+def test_native_input_files_cover_exact_reference_population_before_execution(tmp_path, monkeypatch, native_stems):
+    cell = _make_aligned_cell(tmp_path, hdf_stems=["human", "mouse"], mgf_stems=["human", "mouse"])
+    native_root = tmp_path / "native"
+    for stem in native_stems:
+        _acquisition_hdf(native_root / f"{stem}.hdf")
+    cell = replace(cell, inference_hdf_dir=native_root)
+    monkeypatch.setattr(
+        "experiments.benchmark.models.alphanovo_runner.subprocess.run",
+        lambda *args, **kwargs: pytest.fail("native inference ran with a different spectrum population"),
+    )
+    with pytest.raises(ValueError, match="reference HDF filenames differ"):
+        _run_native(cell, tmp_path / "predictions", ["unused"])

@@ -7,8 +7,9 @@ for current results.
 
 ## Workflow
 
-1. Build references with [shared/PXD006939](shared/PXD006939/README.md).
-2. Declare run cohorts and input paths with the [shared configuration](shared/README.md).
+1. Prepare references, acquisition inputs and binding annotations in the
+   [private preparation workflow](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition/hla).
+2. Select the curated references, cohorts and input files with the [shared configuration](shared/README.md).
 3. Run AlphaNovo here and native baselines through the
    [private HLA workflow](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition/hla).
 4. Normalize saved outputs with `shared.external_to_predictions`; score with
@@ -33,7 +34,7 @@ select matrix indices for partial reruns, for example `hla/eval -- 2 14`.
 `--override options.KEY=VALUE` select hardware, resources and workflow inputs.
 Recipes live under `config/jobs/hla/`; `hla/render -- --jobs 4` sets render workers.
 
-NetMHCpan-4.2 and NetMHCIIpan-4.3 require separate licensed installations.
+Binding annotations are curated inputs; their licensed predictor setup lives in the private repository.
 
 ## Interpretation
 

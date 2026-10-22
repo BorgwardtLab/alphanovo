@@ -42,10 +42,9 @@ def build_tasks(options: DictConfig, args: list[str], cwd: Path) -> list[SlurmCo
         ]
         if operation == "bootstrap_cache_group":
             commands = [[*command, "--runtag", options.runtag] for command in commands]
-    elif operation in {"rescore_benchmarks", "stage_raw"}:
+    elif operation == "rescore_benchmarks":
         module, subcommand = {
             "rescore_benchmarks": ("score_cell", []),
-            "stage_raw": ("stage_raw_sources", ["stage"]),
         }[operation]
         commands = [
             [*prefix, f"experiments.benchmark.{module}", *subcommand, item, *options.arguments, *args]

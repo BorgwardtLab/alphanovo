@@ -650,7 +650,7 @@ def _figure_data_source_paths() -> tuple[Path, ...]:
         benchmark = BENCHMARKS[key]
         paths.update((Path(benchmark.gt), Path(benchmark.gt_deleaked)))
         paths.add(Path(benchmark.cohort_path))
-        paths.update(novor.source_paths(key, benchmark.gt_deleaked))
+        paths.add(Path(benchmark.gt_deleaked))
         paths.update(Path(contract) for contract in benchmark.alphabet_contracts.values())
         for eval_dir in (Path(benchmark.eval_dir), Path(benchmark.eval_dir_deleaked)):
             _add_matching_files(paths, eval_dir, "eval_*.csv")

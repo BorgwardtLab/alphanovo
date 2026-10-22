@@ -30,19 +30,18 @@ was accepted after its comments were addressed. Parts of 07, 08, 10 and 21 were
 reviewed. Those records apply to the earlier slices; newer hunks still need
 review. The previous plan recommended resuming at **04**.
 
-The current ownership split changes 02 (generic library precursor fields),
-06 (dense spectrum-index alignment), 09 (scoring registry without baseline
-launch settings), 13 (HLA reference defaults), 14 (saved-output evaluation
-without native preparation), and 21 (workflow documentation). Revisit those
-new hunks even where an earlier slice was accepted.
+Benchmark preparation now lives in the private baseline repository. Revisit
+03–05 for the curated-input boundary, 09 for direct AlphaNovo inference, 13–15
+for curated HLA references and binding artifacts, and 21 for updated workflows.
+Scoring, aggregation and figures remain in this PR.
 
 | Changeset | Scope | Review focus |
 | --- | --- | --- |
 | 01 | Core scoring and evaluation | Metric definitions, peptide tokenization and distributed reductions. |
 | 02 | Peptide chemistry and AlphaNovo spectrum converters | Modification sites, library precursor fields and spectrum format round trips. |
-| 03 | Acquisition metadata and AlphaNovo inputs | Measured precursor metadata, preprocessing and Results serialization. |
-| 04 | Species references and leakage exclusions | Cohort construction, training exclusions and validation overlap. |
-| 05 | PTM reference preparation | Holdout assignments, training support and reference chemistry repairs. |
+| 03 | Curated AlphaNovo inputs and serialization | Read-only input contracts, generic Arrow conversion and Results serialization. |
+| 04 | Curated species paths and training sequence export | Configured reference paths and generic training sequence utilities. |
+| 05 | Curated PTM reference contracts | Saved reference annotations and training-support analysis. |
 | 06 | Prediction subset derivation and merging | Spectrum alignment when selecting and combining predictions. |
 | 07 | Prediction normalization and shared model semantics | Model alphabets, peptide representations and terminal mass conventions. |
 | 08 | Saved-output adapters and confidence | Saved prediction readers, peptide normalization and confidence scores. |
@@ -50,7 +49,7 @@ new hunks even where an earlier slice was accepted.
 | 10 | Scoring and result correctness | Shared scoring, reference cross-checks and per-spectrum prediction exports. |
 | 11 | Bootstrap uncertainty and precision-recall reporting | Resampling, curve populations and confidence intervals. |
 | 12 | Aggregation and report data | Consolidated metric tables and the data consumed by figures. |
-| 13 | HLA references and AlphaNovo data staging | PXD006939 source migration, ground truth, holdouts and AlphaNovo HDF construction. |
+| 13 | Curated HLA references and preparation removal | Curated references and removal of the original preparation scripts. |
 | 14 | HLA saved-output evaluation | Saved prediction normalization, scientific configuration, evaluation tasks and search recovery. |
 | 15 | HLA binding, motifs and panels | Allele binding, motif populations, shared drawing helpers and class-specific panels. |
 | 16 | Shared figure toolkit | Fonts, model styles, layout, statistical bands and figure export. |
@@ -69,8 +68,8 @@ the rename within its topic. The dataset/model inventories, Submitit helpers and
 shared test configuration appear in both topics that need them. Model-specific
 fixtures stay with their consuming tests.
 
-This plan covers this AlphaNovo PR. Native baseline input policies, raw-format
-converters, HLA preparation/finalization and their runtime tests now live in
+This plan covers this AlphaNovo PR. Benchmark data preparation, native baseline input policies, raw-format
+converters, HLA reference/binding preparation and their runtime tests now live in
 the private [baseline repository](https://github.com/BorgwardtLab/alphanovo_baselines).
 Their removed branch-only paths are excluded here; deletions of files present
 in the PR base remain included. AlphaNovo retains shared chemistry, generic

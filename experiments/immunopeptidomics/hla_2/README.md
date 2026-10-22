@@ -22,22 +22,12 @@ For the assembled species/HLA figure, use
 
 ## Binding cores
 
-NetMHCIIpan-4.3 requires its licensed installation (`NETMHCIIPAN_HOME`). Binding
-support is DR-only because source typing lacks DQA1. Submit per-allele annotation
-and merge with:
-
-```bash
-uv run python -m alphanovo.cli.submit hla/alleles-ii
-uv run python -m alphanovo.cli.submit hla/merge-ii --dependency ALLELE_ARRAY_ID
-```
-
-The array reads `drb1_alleles_pxd6939.txt`; the merge requires the complete array
-to succeed. `materialize_nmii_cores build` and `merge` support explicit directories
-for individual alleles. Select the aggregate with `HLA_NMII_CORES`.
-
-`build_hdfs.py` prepares mzML inputs; AlphaNovo inference runs here. Native
-baseline preparation and execution live in the
+NetMHCIIpan-4.3 binding annotations are prepared in the
 [private HLA workflow](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition/hla).
+Support is DR-only because source typing lacks DQA1. Select the curated
+aggregate with `HLA_NMII_CORES`. AlphaNovo inference reads the configured,
+pre-staged HDF inputs directly.
+
 `hla/eval` scores the registered full/heldout matrix; resource overrides are
 listed in the [parent guide](../README.md#scheduled-commands).
 

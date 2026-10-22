@@ -6,8 +6,6 @@ from pathlib import Path
 import pandas as pd
 from alphabase.spectral_library.flat import SpecLibFlat
 
-from experiments.immunopeptidomics.shared.atomic_io import write_text_atomic
-
 
 def spectrum_keys(frame: pd.DataFrame) -> set[tuple[str, int]]:
     if frame[["rawbase", "scan"]].isna().any().any():
@@ -16,18 +14,6 @@ def spectrum_keys(frame: pd.DataFrame) -> set[tuple[str, int]]:
     if (scans != scans.astype("int64")).any():
         raise ValueError("non-integral spectrum identity")
     return set(zip(frame["rawbase"].astype(str), scans.astype("int64"), strict=True))
-
-
-def freeze_cohort(gt_parquet: str | Path, runs_file: str | Path, output: str | Path) -> None:
-    """Write the configured reference and run selection."""
-    runs = Path(runs_file).read_text().split()
-    if not runs or len(runs) != len(set(runs)):
-        raise ValueError("declare a nonempty unique run list")
-    frame = pd.read_parquet(gt_parquet)
-    if set(runs) - set(frame["rawbase"]):
-        raise ValueError("declared runs are absent from the reference")
-    config = {"reference": {"path": str(Path(gt_parquet).resolve())}, "runs": sorted(runs)}
-    write_text_atomic(json.dumps(config, sort_keys=True) + "\n", output)
 
 
 def load_cohort(path: str | Path) -> dict:

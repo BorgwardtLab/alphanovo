@@ -48,15 +48,11 @@ their declared order, and repeated acquisitions remain separate spectrum entries
 
 ## Generate tables
 
-For the complete five-cohort comparison, also supply a CSV with one `dataset`,
-`species` and `search_workflow` declaration per cohort:
-
-```bash
-uv run --no-sync python -m experiments.benchmark.isolation_window prepare \
-  --config /path/to/comparison.json \
-  --datasets /path/to/datasets.csv \
-  --output-root outputs/isolation_window/inputs
-```
+Prepare the complete comparison tables in the private
+[preparation workflow](https://github.com/BorgwardtLab/alphanovo_baselines/blob/main/campaigns/acquisition/preparation/README.md),
+using the comparison JSON and a CSV with one `dataset`, `species` and
+`search_workflow` declaration per cohort. This repository consumes those tables
+and retains the individual scientific analysis commands.
 
 The fresh output directory contains:
 
@@ -111,15 +107,9 @@ The dataset CSV also declares `acquisition_project`. Selection uses every source
 spectrum appearance, with deterministic dataset/index tie-breaking; reference
 labels, correctness and prediction scores do not influence it.
 
-Extract the selected acquisition's direct monoisotopic trailer and measured MS1
-profile using the existing AlphaRaw Pixi environment in a CPU Slurm job:
-
-```bash
-pixi run --frozen --no-install --manifest-path "$ALPHARAW_MANIFEST" \
-  python -m experiments.benchmark.isolation_window.scan_raw \
-  --source "$RAW_FILE" --native-scan "$NATIVE_SCAN" \
-  --output outputs/isolation_window/scan/raw
-```
+The private preparation workflow extracts the selected acquisition's direct
+monoisotopic trailer and measured MS1 profile with its AlphaRaw Pixi environment.
+Configure the resulting `scan_metadata.json` and `ms1_spectrum.csv` paths here.
 
 The measured survey is the earlier MS1 identified by the instrument's `Master
 Scan Number` trailer. Native Thermo scan numbers start at one; the source

@@ -1,8 +1,9 @@
 import subprocess
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
+from omegaconf import OmegaConf
 from typer.testing import CliRunner
 
 from experiments.immunopeptidomics.shared import jobs
@@ -36,7 +37,8 @@ def test_evaluation_uses_the_frozen_cohort_and_saved_alphabet(monkeypatch):
     )
 
 
-def test_failed_inference_cleans_its_private_staging_directory(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["ppm", "window"])
+def test_inference_validates_curated_input_and_propagates_failure(tmp_path, monkeypatch, mode):
     source = tmp_path / "run.hdf"
     source.write_bytes(b"hdf")
     commands = []
@@ -47,15 +49,43 @@ def test_failed_inference_cleans_its_private_staging_directory(tmp_path, monkeyp
         if "scripts/inference.py" in argv:
             raise subprocess.CalledProcessError(1, argv)
 
+    validator = Mock()
+    monkeypatch.setattr(jobs, "validate_hdf", validator)
     monkeypatch.setattr(jobs.subprocess, "run", run)
     result = CliRunner().invoke(
         jobs.app,
-        ["inference", str(source), "model.ckpt", str(tmp_path / "predictions"), "--", "data.dataset_type=in_memory"],
+        [
+            "inference",
+            str(source),
+            "model.ckpt",
+            str(tmp_path / "predictions"),
+            "--",
+            "data.dataset_type=in_memory",
+            f"inference.precursor_match_mode={mode}",
+        ],
     )
 
     assert result.exit_code == 1
     assert isinstance(result.exception, subprocess.CalledProcessError)
-    staged = Path(commands[0][-1])
-    assert f"inference.peak_path={staged}" in commands[1]
-    assert "data.dataset_type=in_memory" in commands[1]
-    assert not staged.parent.exists()
+    validator.assert_called_once_with(source, precursor_match_mode=mode)
+    assert len(commands) == 1
+    assert f"inference.peak_path={source}" in commands[0]
+    assert "data.dataset_type=in_memory" in commands[0]
+    assert source.read_bytes() == b"hdf"
+
+
+def test_inference_tasks_use_only_configured_curated_hdfs(tmp_path, monkeypatch):
+    supplied = tmp_path / "supplied.hdf"
+    unrelated = tmp_path / "unrelated.hdf"
+    supplied.touch()
+    unrelated.touch()
+    registry = SimpleNamespace(BENCHMARKS={"hla": SimpleNamespace(inference_inputs={"alphanovo": [str(supplied)]})})
+    monkeypatch.setattr(jobs, "importlib", SimpleNamespace(import_module=lambda _: registry))
+    options = OmegaConf.create({"dataset": "hla", "checkpoint": "model.ckpt", "output": "predictions", "extra": []})
+
+    tasks = jobs.inference_tasks(options, ["inference.precursor_match_mode=window"], tmp_path)
+
+    assert len(tasks) == 1
+    assert str(supplied) in tasks[0].argv
+    assert str(unrelated) not in tasks[0].argv
+    assert tasks[0].argv[-1] == "inference.precursor_match_mode=window"

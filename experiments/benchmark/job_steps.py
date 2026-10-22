@@ -8,16 +8,18 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pandas as pd
 import typer
 from loguru import logger
 
 from alphanovo.utils.logging import configure_logging
 from experiments.benchmark import export_psm
-from experiments.benchmark.precursor_inputs import stage_hdf
+from experiments.benchmark.curated_inputs import validate_hdf
 from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, load_datasets, load_models
 from experiments.benchmark.score import score_competitor
 from experiments.benchmark.score_alphanovo_subset import score_prediction_directory
 from experiments.benchmark.staging import bench_root, metrics_path, prediction_dir
+from experiments.benchmark.subset_predictions import subset_prediction_cell
 from external_model_evals.alphanovo import load_alphabet_contract
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -64,13 +66,6 @@ def score(
         export_psm.main(model.name, dataset.key, runtag)
 
 
-@app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
-def build_ptm(source: Path, output: Path, ctx: typer.Context) -> None:
-    """Build and verify all PTM strata before releasing the allocation."""
-    _run("experiments.benchmark.build_ptm_holdout_cell", "build", str(source), str(output), *ctx.args)
-    _run("experiments.benchmark.build_ptm_holdout_cell", "verify", str(output))
-
-
 @app.command()
 def species(benchmark: str, name: str, runtag: str = DEFAULT_RUNTAG) -> None:
     """Skip complete species artifacts and run the exact remaining inference task."""
@@ -100,17 +95,16 @@ def derive_subsets(
         logger.info("No derived benchmarks apply to {}", model)
     for dataset in selected:
         assert dataset.source_cell is not None
-        _run(
-            "experiments.benchmark.deleak",
-            "subset-predictions",
-            model,
-            str(suite / "predictions" / model / dataset.source_cell),
-            str(suite / "predictions" / model / dataset.key),
-            "--manifest",
-            str(suite / "manifests" / dataset.key / "manifest.csv"),
-            "--audit",
-            str(suite / "manifests" / dataset.key / "audits" / f"{model}.csv"),
+        manifest = pd.read_csv(suite / "manifests" / dataset.key / "manifest.csv")
+        coverage = subset_prediction_cell(
+            registered_model,
+            suite / "predictions" / model / dataset.source_cell,
+            suite / "predictions" / model / dataset.key,
+            manifest,
         )
+        coverage_path = suite / "manifests" / dataset.key / "audits" / f"{model}.csv"
+        coverage_path.parent.mkdir(parents=True, exist_ok=True)
+        coverage.to_csv(coverage_path, index=False)
 
 
 @app.command()
@@ -168,38 +162,39 @@ def ptm_finalize(runtag: str = DEFAULT_RUNTAG, workers: int = 6, *, score_first:
 
 
 @app.command()
-def ablate(mode: str, species: str, suite: Path, source: Path, checkpoint: Path, dataset: Path) -> None:  # noqa: PLR0913
+def ablate(  # noqa: PLR0913 - each inference input is an explicit CLI argument
+    mode: str, species: str, suite: Path, source: Path, checkpoint: Path, input_hdf_dir: Path
+) -> None:
     """Decode an acquisition-only cohort using the chosen precursor constraint."""
     assert mode in {"ppm", "window"}
     assert Path(species).name == species
-    hdf = dataset / "hdf" / f"{species}.hdf"
+    hdf = input_hdf_dir / f"{species}.hdf"
     if not hdf.is_file() or not checkpoint.is_file():
         raise FileNotFoundError("ablation input HDF and checkpoint must exist")
     output = suite / "ablation_precursor_match_mode" / mode / species
-    with tempfile.TemporaryDirectory(prefix="alphanovo-ablation-") as directory:
-        staged = stage_hdf(hdf, Path(directory) / hdf.name)
-        argv = [
-            str(source / ".venv/bin/python"),
-            "scripts/inference.py",
-            f"hydra.run.dir={output}.hydra",
-            f"inference.model.checkpoint={checkpoint}",
-            f"inference.peak_path={staged}",
-            f"inference.output_path={output}",
-            f"inference.precursor_match_mode={mode}",
-            "inference.save_speclib=false",
-            "inference.compute_metrics=false",
-            "preprocessing.min_sequence_coverage=0",
-            "model.varlen=false",
-            "model.prediction_method=constrained",
-            "model.n_beams=10",
-            "model.num_return_sequences=1",
-            "data.dataset_type=in_memory",
-            "training.multi_objective.enabled=true",
-            "loaders.val_batch_size=32",
-            "logs.wandb.enable=false",
-            "logs.comet.enable=false",
-        ]
-        subprocess.run(argv, cwd=source, env={**os.environ, "PYTHONPATH": str(source)}, check=True)  # noqa: S603
+    validate_hdf(hdf, precursor_match_mode=mode)
+    argv = [
+        str(source / ".venv/bin/python"),
+        "scripts/inference.py",
+        f"hydra.run.dir={output}.hydra",
+        f"inference.model.checkpoint={checkpoint}",
+        f"inference.peak_path={hdf}",
+        f"inference.output_path={output}",
+        f"inference.precursor_match_mode={mode}",
+        "inference.save_speclib=false",
+        "inference.compute_metrics=false",
+        "preprocessing.min_sequence_coverage=0",
+        "model.varlen=false",
+        "model.prediction_method=constrained",
+        "model.n_beams=10",
+        "model.num_return_sequences=1",
+        "data.dataset_type=in_memory",
+        "training.multi_objective.enabled=true",
+        "loaders.val_batch_size=32",
+        "logs.wandb.enable=false",
+        "logs.comet.enable=false",
+    ]
+    subprocess.run(argv, cwd=source, env={**os.environ, "PYTHONPATH": str(source)}, check=True)  # noqa: S603
 
 
 @app.command()
