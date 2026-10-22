@@ -1,0 +1,8 @@
+{
+  "campaign_root": "/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition",
+  "registry_root": "results/nine_species/comparison/config",
+  "condition_roots": {
+    "nine_species": "results/nine_species/leaked",
+    "nine_species_deleaked": "results/nine_species/deleaked"
+  }
+}

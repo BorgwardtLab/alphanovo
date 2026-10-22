@@ -4,6 +4,8 @@ from pathlib import Path
 
 from omegaconf import OmegaConf
 
+from alphanovo.utils.figures.baselines import baseline_hex
+
 
 def load_config(path: Path) -> dict:
     """Resolve interpolation and paths relative to the configuration file.
@@ -35,3 +37,24 @@ def load_config(path: Path) -> dict:
         OmegaConf.load(directory / config["layout"]), resolve=True, throw_on_missing=True
     )
     return config
+
+
+MODEL_MARKERS = {
+    "AlphaNovo": "o",
+    "InstaNovo": "s",
+    "InstaNovo+": "^",
+    "Casanovo": "D",
+    "ModaNovo": "P",
+    "PiPrimeNovo": "X",
+    "RNoVA": "*",
+    "AdaNovo": "v",
+    "ContraNovo": "<",
+    "RefineNovo": ">",
+    "PiHelixNovo": "p",
+    "PiHelixNovo2": "h",
+    "InstaNovo-P": "d",
+    "PrimeNovo-PTM": "8",
+}
+MODEL_MARKER_COLOR = "#333333"
+
+MODEL_COLORS: dict[str, str] = {name: baseline_hex(name) for name in MODEL_MARKERS}

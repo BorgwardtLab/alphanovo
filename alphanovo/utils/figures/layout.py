@@ -722,3 +722,191 @@ def save_artwork(fig: Figure, pdf_path: Path) -> None:
     pdf_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(pdf_path, metadata={"CreationDate": None, "ModDate": None})
     fig.savefig(pdf_path.with_suffix(".png"), dpi=plot_settings.export["dpi"])
+
+
+def rect_pt(fig: Figure, x: float, y: float, width: float, height: float) -> list[float]:
+    """Convert a rectangle from points to figure fractions.
+
+    Parameters
+    ----------
+    fig : matplotlib.figure.Figure
+        Figure supplying the page size.
+    x, y : float
+        Left and bottom edge, in points from the page's bottom-left corner.
+    width, height : float
+        Rectangle size in points.
+
+    Returns
+    -------
+    list of float
+        ``[x, y, width, height]`` in figure fractions.
+
+    Example
+    -------
+    >>> import matplotlib.pyplot as plt
+    >>> from alphanovo.utils.figures.layout import rect_pt
+    >>> fig = plt.figure(figsize=(2.0, 1.0))
+    >>> rect_pt(fig, 36.0, 18.0, 72.0, 36.0)
+    [0.25, 0.25, 0.5, 0.5]
+    >>> plt.close(fig)
+    """
+    page_width_pt, page_height_pt = page_size_pt(fig)
+    return [x / page_width_pt, y / page_height_pt, width / page_width_pt, height / page_height_pt]
+
+
+def add_axes_pt(fig: Figure, x: float, y: float, width: float, height: float) -> Axes:
+    """Add axes at a position and size specified in points.
+
+    Parameters
+    ----------
+    fig : matplotlib.figure.Figure
+        Figure to add the axes to.
+    x, y : float
+        Left and bottom edge of the axes box, in points from the page's bottom-left.
+    width, height : float
+        Axes box size in points.
+
+    Returns
+    -------
+    matplotlib.axes.Axes
+        The new axes.
+
+    Example
+    -------
+    >>> import matplotlib.pyplot as plt
+    >>> from alphanovo.utils.figures.layout import add_axes_pt
+    >>> fig = plt.figure(figsize=(2.0, 1.0))
+    >>> ax = add_axes_pt(fig, 36.0, 18.0, 72.0, 36.0)
+    >>> tuple(float(bound) for bound in ax.get_position().bounds)
+    (0.25, 0.25, 0.5, 0.5)
+    >>> plt.close(fig)
+    """
+    return fig.add_axes(rect_pt(fig, x, y, width, height))
+
+
+def set_axes_rect_pt(ax: Axes, x: float, y: float, width: float, height: float) -> None:
+    """Set an existing axes position and size in points.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes to reposition in place.
+    x, y : float
+        Left and bottom edge of the axes box, in points from the page's bottom-left.
+    width, height : float
+        Axes box size in points.
+
+    Example
+    -------
+    >>> import matplotlib.pyplot as plt
+    >>> from alphanovo.utils.figures.layout import set_axes_rect_pt
+    >>> fig, ax = plt.subplots(figsize=(2.0, 1.0))
+    >>> set_axes_rect_pt(ax, 36.0, 18.0, 72.0, 36.0)
+    >>> tuple(float(bound) for bound in ax.get_position().bounds)
+    (0.25, 0.25, 0.5, 0.5)
+    >>> plt.close(fig)
+    """
+    ax.set_position(rect_pt(ax.get_figure(), x, y, width, height))
+
+
+def set_axis_xlabel_bottom(fig: Figure, ax: Axes, y: float) -> None:
+    """Center an x-axis label under its axes at a figure-relative height.
+
+    Parameters
+    ----------
+    fig : matplotlib.figure.Figure
+        Figure supplying the coordinate transform.
+    ax : matplotlib.axes.Axes
+        Axes whose x label moves.
+    y : float
+        Baseline in figure fractions; the label's bottom edge is placed there.
+
+    Example
+    -------
+    >>> import matplotlib.pyplot as plt
+    >>> from alphanovo.utils.figures.layout import set_axis_xlabel_bottom
+    >>> fig, ax = plt.subplots()
+    >>> _ = ax.set_xlabel("Peptide length")
+    >>> set_axis_xlabel_bottom(fig, ax, 0.05)
+    >>> ax.xaxis.label.get_verticalalignment()
+    'bottom'
+    >>> plt.close(fig)
+    """
+    position = ax.get_position()
+    ax.xaxis.set_label_coords(position.x0 + position.width / 2, y, transform=fig.transFigure)
+    ax.xaxis.label.set_verticalalignment("bottom")
+
+
+def set_text_bottom(fig: Figure, text: Text, y: float) -> None:
+    """Set a text label's bottom edge at a figure-relative height, preserving its x position.
+
+    Parameters
+    ----------
+    fig : matplotlib.figure.Figure
+        Figure supplying the coordinate transform.
+    text : matplotlib.text.Text
+        Text to move in place. Its transform is rebound to figure fractions.
+    y : float
+        Baseline in figure fractions.
+
+    Example
+    -------
+    >>> import matplotlib.pyplot as plt
+    >>> from alphanovo.utils.figures.layout import set_text_bottom
+    >>> fig, ax = plt.subplots()
+    >>> label = ax.text(0.5, 0.5, "HLA-I")
+    >>> set_text_bottom(fig, label, 0.05)
+    >>> label.get_position()[1]
+    0.05
+    >>> plt.close(fig)
+    """
+    anchor = text.get_transform().transform(text.get_position())
+    x = float(fig.transFigure.inverted().transform(anchor)[0])
+    text.set_transform(fig.transFigure)
+    text.set_position((x, y))
+    text.set_verticalalignment("bottom")
+
+
+def draw_panel_label(fig: Figure, label: str, x: float, y: float, *, gid: str | None = None) -> Text:
+    """Draw a panel label at a position in points using the shared label style.
+
+    Parameters
+    ----------
+    fig : matplotlib.figure.Figure
+        Figure to draw on.
+    label : str
+        Label text, typically a single letter.
+    x, y : float
+        Top-left corner of the label, in points from the page's bottom-left.
+    gid : str, optional
+        Optional artist identifier.
+
+    Returns
+    -------
+    matplotlib.text.Text
+        The label.
+
+    Example
+    -------
+    >>> import matplotlib.pyplot as plt
+    >>> from alphanovo.utils.figures.layout import draw_panel_label
+    >>> fig = plt.figure(figsize=(2.0, 1.0))
+    >>> label = draw_panel_label(fig, "a", 2.0, 70.0, gid="panel-label-a")
+    >>> label.get_fontsize(), label.get_gid()
+    (7.0, 'panel-label-a')
+    >>> plt.close(fig)
+    """
+    page_width_pt, page_height_pt = page_size_pt(fig)
+    text = fig.text(
+        x / page_width_pt,
+        y / page_height_pt,
+        label,
+        ha="left",
+        va="top",
+        fontsize=plot_settings.panel_label["size"],
+        fontweight=plot_settings.panel_label["weight"],
+        fontstyle=plot_settings.panel_label["style"],
+    )
+    if gid is not None:
+        text.set_gid(gid)
+    return text

@@ -1,0 +1,87 @@
+"""HLA scoring owns chemistry and denominators after private prediction formatting."""
+
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from alphanovo.tokenizers import Alphabet
+from experiments.immunopeptidomics.shared import denovo_spectra, novor
+
+
+@pytest.fixture
+def standardized_hla(tmp_path):
+    alphabet = Alphabet()
+    reference_masses = alphabet.get_residue_masses(alphabet.encode("AMPEPTLK", "Oxidation@M", "2"))
+    prediction_masses = alphabet.get_residue_masses(alphabet.encode("AMPEPTLK", "", ""))
+    references = pd.DataFrame(
+        {
+            "rawbase": "run",
+            "scan": [1, 2, 3, 4],
+            "sequence": "AMPEPTLK",
+            "peptide_unmod": "AMPEPTLK",
+            "sample": "sample",
+            "target_masses": [reference_masses] * 4,
+        }
+    )
+    references_path = tmp_path / "references.parquet"
+    references.to_parquet(references_path)
+    cohort = tmp_path / "cohort.json"
+    cohort.write_text(json.dumps({"runs": ["run"], "reference": {"path": str(references_path)}}))
+    predictions = pd.DataFrame(
+        {
+            "rawbase": "run",
+            "scan": [1, 2, 3],
+            "pep_pred": ["AMPEPTLK", "AMPEPTLK", ""],
+            "pred_masses": [prediction_masses, reference_masses, [np.nan]],
+            "score": [0.9, 0.8, 0.7],
+            "emitted": [True, True, True],
+            "valid": [True, True, False],
+        }
+    )
+    predictions_path = tmp_path / "predictions.parquet"
+    predictions.to_parquet(predictions_path)
+    return predictions_path, references_path, cohort
+
+
+def test_hla_standardized_masses_preserve_ptms_invalid_emissions_and_missing_predictions(standardized_hla):
+    predictions, references, cohort = standardized_hla
+    scored = novor.score_predictions(str(predictions), str(references), str(cohort)).set_index("scan")
+    assert scored.novor_match.tolist() == [False, True, False, False]
+    assert scored.emitted.tolist() == [True, True, True, False]
+    summary = novor.summarize(scored)
+    assert summary["peptide_recall"] == 0.25
+    assert summary["peptide_precision"] == pytest.approx(1 / 3)
+    assert summary["n_invalid_emitted"] == 1
+
+
+def test_hla_normalized_loader_rejects_duplicate_spectrum_identity(standardized_hla):
+    predictions, _, _ = standardized_hla
+    frame = pd.read_parquet(predictions)
+    pd.concat([frame, frame.iloc[:1]], ignore_index=True).to_parquet(predictions)
+    with pytest.raises(ValueError, match="repeat a spectrum"):
+        denovo_spectra.load_top_beam(predictions)
+
+
+def test_hla_reference_mass_arrays_must_be_resolved(standardized_hla):
+    predictions, references, cohort = standardized_hla
+    frame = pd.read_parquet(references)
+    frame["target_masses"] = [[np.nan], *frame.target_masses.iloc[1:].tolist()]
+    frame.to_parquet(references)
+    with pytest.raises(ValueError, match="finite"):
+        novor.score_predictions(str(predictions), str(references), str(cohort))
+
+
+def test_hla_run_without_predictions_retains_all_reference_misses(standardized_hla):
+    predictions, references, cohort = standardized_hla
+    labels = pd.read_parquet(references)
+    missing = labels.iloc[:1].assign(rawbase="run_without_outputs")
+    pd.concat([labels, missing], ignore_index=True).to_parquet(references)
+    cohort.write_text(json.dumps({"runs": ["run", "run_without_outputs"], "reference": {"path": str(references)}}))
+    scored = novor.score_predictions(str(predictions), str(references), str(cohort))
+    assert len(scored) == 5
+    assert not scored.loc[scored.rawbase.eq("run_without_outputs"), "emitted"].any()
+    summary = novor.summarize(scored)
+    assert summary["peptide_recall"] == 0.2
+    assert summary["peptide_precision"] == pytest.approx(1 / 3)

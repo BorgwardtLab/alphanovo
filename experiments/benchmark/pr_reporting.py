@@ -28,9 +28,6 @@ AvailabilityStatus = Literal[
 _AVAILABILITY_COLUMNS = ["dataset", "species", "model", "status", "detail"]
 
 
-_REQUIRED_COLUMNS = {"species", "is_correct", "score"}
-
-
 @dataclass(frozen=True)
 class PrCurveCatalog:
     """Species-specific PR curves and explicit availability states."""
@@ -217,6 +214,13 @@ class _CellPrSpec:
     require_species: bool
 
 
+def _ranked_scores(frame: pd.DataFrame) -> pd.Series:
+    emitted = frame["emitted"]
+    if emitted.isna().any() or not emitted.isin([True, False]).all():
+        raise ValueError("precision curves require boolean prediction emission flags")
+    return pd.to_numeric(frame["score"], errors="coerce").where(emitted.astype(bool))
+
+
 def _ranked_curve(
     frame: pd.DataFrame,
     n_points: int,
@@ -225,7 +229,7 @@ def _ranked_curve(
     if n_points < 1:
         raise ValueError("n_points must be positive")
 
-    scores = pd.to_numeric(frame["score"], errors="coerce").to_numpy(dtype=float)
+    scores = _ranked_scores(frame).to_numpy(dtype=float)
     scored = ~np.isnan(scores)
     correct = frame["is_correct"].to_numpy(dtype=bool)[scored]
     score = scores[scored]
@@ -266,9 +270,10 @@ def pr_curve(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Sweep peptide precision and recall without splitting tied scores.
 
-    ``total`` is the full spectrum denominator. Rows without a non-NaN measured
-    score remain in that denominator but do not enter the confidence sweep. If
-    the number of observed tie groups exceeds ``n_points``, operating points
+    ``total`` is the full spectrum denominator. Abstaining spectra and predictions
+    without a non-NaN measured score remain in that denominator but do not enter
+    the confidence sweep. If the number of observed tie groups exceeds
+    ``n_points``, operating points
     are sampled uniformly over those ranked groups while always retaining the
     tightest and loosest thresholds.
 
@@ -283,7 +288,7 @@ def precision_coverage_curve(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Sweep peptide precision and Casanovo-style spectrum coverage.
 
-    Coverage is the number of non-NaN-confidence predictions retained at a
+    Coverage is the number of emitted non-NaN-confidence predictions retained at a
     threshold divided by ``total``, the number of spectra in the test set.
     Consequently, a model without a scored prediction for every spectrum ends
     below 100% coverage. Tied scores always enter together.
@@ -328,7 +333,7 @@ def _read_psm(
     *,
     require_species: bool,
 ) -> pd.DataFrame:
-    required = {"is_correct", "score"} | ({"species"} if require_species else set())
+    required = {"is_correct", "score", "emitted"} | ({"species"} if require_species else set())
     frame = pd.read_csv(path, usecols=lambda column: column in required)
     missing = sorted(required.difference(frame.columns))
     if missing:
@@ -437,7 +442,7 @@ def _curve_frame(
     n_points: int,
     total: int | None = None,
 ) -> pd.DataFrame | None:
-    scores = pd.to_numeric(frame["score"], errors="coerce")
+    scores = _ranked_scores(frame)
     if scores.nunique() < 2:
         return None
     denominator = len(frame) if total is None else total
@@ -477,7 +482,7 @@ def _band_cache_key(
     digest.update(thresholds.astype("<f8").tobytes())
     for stratum, total in strata:
         digest.update(f"{total}:{len(stratum)}\0".encode())
-        digest.update(pd.to_numeric(stratum["score"], errors="coerce").to_numpy("<f8").tobytes())
+        digest.update(_ranked_scores(stratum).to_numpy("<f8").tobytes())
         digest.update(stratum["is_correct"].to_numpy(bool).tobytes())
     return digest.hexdigest()
 
@@ -525,7 +530,7 @@ def _bootstrap_ranked_counts(
         if stratum_total <= 0 or len(stratum) > stratum_total:
             raise ValueError("precision bootstrap stratum has an invalid spectrum denominator")
 
-        scores = pd.to_numeric(stratum["score"], errors="coerce").to_numpy(dtype=float)
+        scores = _ranked_scores(stratum).to_numpy(dtype=float)
         scored = ~np.isnan(scores)
         score = scores[scored]
         correct = stratum["is_correct"].to_numpy(dtype=bool)[scored]
@@ -797,7 +802,7 @@ def _species_model_curves(
                     species,
                     model,
                     "insufficient_variation",
-                    "fewer than two distinct non-NaN measured scores",
+                    "fewer than two distinct non-NaN scores among emitted predictions",
                 )
             )
             continue
@@ -817,7 +822,7 @@ def _species_model_curves(
                 species,
                 model,
                 "observed",
-                f"{curve.attrs['n_scored']} non-NaN scores from {len(species_frame)} PSMs",
+                f"{curve.attrs['n_scored']} scored predictions from {len(species_frame)} reference spectra",
             )
         )
     return curves, availability
