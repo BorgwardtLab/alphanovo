@@ -75,13 +75,6 @@ jobs:
     - name: Set up Python ${{ matrix.python-version }}
       run: uv python install ${{ matrix.python-version }}
 
-    # Figure tests require Arimo from fonts-croscore.
-    - name: Install the manuscript font
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y --no-install-recommends fonts-croscore
-        fc-cache -f
-
     - name: Install dependencies
       run: |
         uv sync --frozen --extra dev --extra figures --no-extra flash
