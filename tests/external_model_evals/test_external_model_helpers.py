@@ -337,9 +337,7 @@ def test_malformed_pyroglu_reference_requires_regeneration_from_hdf(
             "mods": [modification],
             "mod_sites": ["1"],
             "charge": [3],
-            "charge_observed": [2],
             "precursor_mz": [499.0],
-            "precursor_mz_observed": [500.25],
             "rt": [12.5],
             "spec_idx": [0],
             "flat_frag_start_idx": [0],
@@ -363,8 +361,8 @@ def test_malformed_pyroglu_reference_requires_regeneration_from_hdf(
     assert prepared.sequence == [sequence]
     assert prepared.mods == [modification]
     assert prepared.mod_sites == ["1"]
-    assert prepared.charge.tolist() == [2]
-    assert prepared.precursor_mz.tolist() == [500.25]
+    assert prepared.charge.tolist() == [3]
+    assert prepared.precursor_mz.tolist() == [499.0]
     assert prepared.source_row_excluded.tolist() == [False]
 
 
