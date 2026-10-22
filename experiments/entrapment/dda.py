@@ -36,6 +36,7 @@ import typer
 from loguru import logger
 from matplotlib.lines import Line2D
 
+from alphanovo.utils.entrapment import ACCEPT_PROBABILITY
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.logging import configure_logging
 from experiments.entrapment.build import DEFAULT_OUTPUT_ROOT, DEFAULT_PREDICTION_ROOT
@@ -65,7 +66,6 @@ EXPERIMENT_NAME = "dda"
 DEFAULT_PANEL_PREFIX = "screened"
 FDR_LEVELS = (0.001, 0.002, 0.003, 0.005, 0.0075, 0.01, 0.0125, 0.015, 0.02, 0.03, 0.05)
 MIN_LENGTH = 9
-ACCEPT_PROBABILITY = 0.99
 PSM_COLUMNS = ["Peptide", "Probability", "Protein", "Mapped Proteins"]
 DEFAULT_PANEL_DIR = REPOSITORY_ROOT / "manuscripts" / "nature_biotech" / "figures" / "fig_supp" / "entrapment_dda"
 PANEL_TILES = (
