@@ -52,6 +52,7 @@ def test_dispatch_table_has_an_explicit_adapter_for_every_model():
         "ContraNovo",
         "InstaNovo",
         "InstaNovo+",
+        "InstaNovo-P",
         "ModaNovo",
         "PiHelixNovo",
         "PiHelixNovo2",
@@ -320,7 +321,7 @@ def test_positional_subsets_use_only_native_charge_known_spectra(
     ]
 
 
-@pytest.mark.parametrize("model_name", ["InstaNovo", "InstaNovo+"])
+@pytest.mark.parametrize("model_name", ["InstaNovo", "InstaNovo+", "InstaNovo-P"])
 def test_instanovo_subset_maps_shuffled_native_charge_known_identifiers(
     tmp_path: Path, alphanovo_charge_manifest: pd.DataFrame, model_name: str
 ):

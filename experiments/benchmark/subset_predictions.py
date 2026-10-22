@@ -567,6 +567,7 @@ ADAPTERS = {
     "ContraNovo": subset_mgf_order_csv,
     "InstaNovo": subset_instanovo,
     "InstaNovo+": subset_instanovo,
+    "InstaNovo-P": subset_instanovo,
     "ModaNovo": subset_modanovo,
     "PiHelixNovo": subset_helixnovo_native,
     "PiHelixNovo2": subset_helixnovo2_native,
