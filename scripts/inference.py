@@ -80,10 +80,10 @@ def main(config: DictConfig) -> None:
     alphabet = model_controller.model.alphabet
 
     results.predictions[PREDICTION_COLUMN_PEPTIDE_MODIFIED] = results.predictions["peptide_prediction"].apply(
-        alphabet.detokenize
+        lambda tokens: alphabet.decode(tokens, remove_special_tokens=True)
     )
     results.predictions[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED] = results.predictions["peptide_prediction"].apply(
-        lambda x: alphabet.detokenize(x, remove_modifications=True)
+        lambda x: alphabet.decode(x, remove_special_tokens=True, remove_modifications=True)
     )
 
     output_path = Path(config.inference.output_path)
@@ -94,14 +94,18 @@ def main(config: DictConfig) -> None:
     test_dataset = model_controller.datamodule.test_dataset
 
     if isinstance(test_dataset, InMemoryDataset):
-        annotations = annotate_predictions(results=results, alphabet=alphabet, speclib_flat=test_dataset.speclib_flat)
+        annotations, library = annotate_predictions(
+            results=results,
+            alphabet=alphabet,
+            speclib_flat=test_dataset.speclib_flat,
+            build_speclib=config.inference.save_speclib,
+        )
         results.predictions = attach_annotations(results.predictions, annotations)
         results.save(output_path)
-        if config.inference.save_speclib:
+        if library is not None:
             export_predictions_as_speclib(
                 results=results,
-                alphabet=alphabet,
-                speclib_flat=test_dataset.speclib_flat,
+                library=library,
                 output_path=output_path / f"{results.name}.hdf",
             )
     elif config.inference.save_speclib:

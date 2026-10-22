@@ -431,13 +431,9 @@ def export_prediction_folder(
             pred_list = pred_tokenized[i].tolist()
             mgf_list = mgf_tokenized[i].tolist()
 
-            pred_processed = alphabet.remove_special_tokens(pred_tokenized[i])
-            pred_processed = alphabet._decode_to_mass_equivalent(pred_processed)
-            pred_decoded = [alphabet.idx_to_tok[int(idx.item())] for idx in pred_processed]
+            pred_decoded = alphabet.decode(pred_tokenized[i], remove_special_tokens=True, to_mass_equivalent=True)
 
-            mgf_processed = alphabet.remove_special_tokens(mgf_tokenized[i])
-            mgf_processed = alphabet._decode_to_mass_equivalent(mgf_processed)
-            mgf_decoded = [alphabet.idx_to_tok[int(idx.item())] for idx in mgf_processed]
+            mgf_decoded = alphabet.decode(mgf_tokenized[i], remove_special_tokens=True, to_mass_equivalent=True)
 
             row_data = {
                 "species": species_name,

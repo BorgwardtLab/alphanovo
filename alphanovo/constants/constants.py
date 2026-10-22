@@ -143,6 +143,7 @@ METAPTCM_MODIFICATIONS: tuple[str, ...] = (
 # GlyGly@K (both Unimod:121).
 MODIFICATION_ALIASES: dict[str, str] = {
     "GlyGly@K": "GG@K",
+    "Gluratylation@K": "Glutarylation@K",
 }
 
 # alphabase's SMILES dictionary, which decides what Kontext can predict, additionally lacks the

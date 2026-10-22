@@ -93,13 +93,17 @@ uv run python scripts/inference.py \
   data.dataset_type=in_memory
 ```
 
-The run writes `<name>_predictions.csv` with one row per candidate. `source_file` and
+The run writes `<name>_predictions.csv` with one row per predicted peptide;
+beam search yields several candidates per spectrum, ranked by `beam_rank`. `source_file` and
 `spec_idx` identify the spectrum as the converter stored them, `sequence_with_bags` marks
 residues whose order the fragments do not resolve, and `pif`, `sequence_coverage`,
 `sequence_gini`, `normalized_count` and `mass_accuracy` describe how well the candidate's
 fragments explain the spectrum. `inference.save_speclib=true` additionally writes
 `<name>.hdf`, an alphabase SpecLibFlat holding the candidate spectra with dense fragment
-matrices.
+matrices. Matching uses alphabase's default tolerance once for both outputs. Dense
+cells retain the strongest matching peak; all observed peaks remain in the flat
+library. The export preserves available source metadata without generating acquisition
+defaults. Annotation and export retain AlphaNovo's restriction to peptides of 1–50 residues.
 
 For one metrics row per input file, use `scripts/evaluate_per_file.py`. On the DAIS
 GPU partition, `scripts/slurm_joint_eval.sh` wraps that helper and accepts the

@@ -357,12 +357,12 @@ class TestAlphabetDecoding:
         assert len(result) == 7
         assert all(len(c) == 1 for c in result)
 
-    def test_detokenize_remove_modifications(self, alphabet):
+    def test_decode_remove_modifications(self, alphabet):
         encoded = alphabet.encode("PEPTMDE", "Oxidation@M", "5")
-        assert alphabet.detokenize(encoded) == "PEPT[Oxidation@M]DE"
-        assert alphabet.detokenize(encoded, remove_modifications=True) == "PEPTMDE"
+        assert alphabet.decode(encoded, remove_special_tokens=True) == "PEPT[Oxidation@M]DE"
+        assert alphabet.decode(encoded, remove_special_tokens=True, remove_modifications=True) == "PEPTMDE"
 
-    def test_detokenize_stops_at_first_eos(self, alphabet):
+    def test_decode_stops_at_first_eos(self, alphabet):
         tokens = [
             alphabet.cls_idx,
             *alphabet.encode("PEP", "", ""),
@@ -370,9 +370,9 @@ class TestAlphabetDecoding:
             *alphabet.encode("TIDE", "", ""),
             alphabet.eos_idx,
         ]
-        assert alphabet.detokenize(tokens) == "PEP"
+        assert alphabet.decode(tokens, remove_special_tokens=True) == "PEP"
 
-    def test_detokenize_drops_padding_inside_sequence(self, alphabet):
+    def test_decode_drops_padding_inside_sequence(self, alphabet):
         tokens = [
             alphabet.cls_idx,
             *alphabet.encode("PE", "", ""),
@@ -380,11 +380,11 @@ class TestAlphabetDecoding:
             *alphabet.encode("P", "", ""),
             alphabet.eos_idx,
         ]
-        assert alphabet.detokenize(tokens) == "PEP"
+        assert alphabet.decode(tokens, remove_special_tokens=True) == "PEP"
 
-    def test_detokenize_without_eos_keeps_everything(self, alphabet):
+    def test_decode_without_eos_keeps_everything(self, alphabet):
         tokens = [alphabet.cls_idx, *alphabet.encode("PEPTIDE", "", ""), alphabet.padding_idx, alphabet.padding_idx]
-        assert alphabet.detokenize(tokens) == "PEPTIDE"
+        assert alphabet.decode(tokens, remove_special_tokens=True) == "PEPTIDE"
 
     def test_decode_to_mass_equivalent(self, alphabet):
         """Test decoding to mass equivalent tokens."""
@@ -878,3 +878,49 @@ class TestDecodeDirection:
         assert to_canonical_token_order(beams, "c_to_n", alphabet).tolist() == [
             [[alphabet.cls_idx, token_a, token_c, alphabet.eos_idx]]
         ]
+
+
+@pytest.mark.parametrize(("shape", "expected"), [((0,), ""), ((0, 3), []), ((2, 0), ["", ""])])
+def test_decode_empty_tensor_shapes(alphabet, shape, expected):
+    assert alphabet.decode(torch.empty(shape, dtype=torch.long), remove_special_tokens=True) == expected
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"))],
+)
+def test_decode_combined_flags_preserves_batch_and_input(alphabet, device):
+    tokens = [
+        alphabet.cls_idx,
+        *alphabet.encode("MIL", "Oxidation@M", "1"),
+        alphabet.eos_idx,
+        *alphabet.encode("PEP", "", ""),
+    ]
+    batch = torch.tensor([tokens, tokens], device=device)
+    original = batch.clone()
+    expected = "".join(
+        alphabet.idx_to_tok[alphabet.mass_equivalences_idx.get(idx, idx)]
+        for idx in alphabet.encode("MIL", "Oxidation@M", "1")
+    )
+    assert alphabet.decode(batch, remove_special_tokens=True, to_mass_equivalent=True) == [expected, expected]
+    assert alphabet.decode(batch, remove_special_tokens=True, remove_modifications=True) == ["MIL", "MIL"]
+    for strip in (False, True):
+        alphabet.decode(batch, remove_special_tokens=strip, to_mass_equivalent=True)
+    torch.testing.assert_close(batch, original)
+    filtered = alphabet.remove_special_tokens(batch)
+    assert all(row.device == batch.device for row in filtered)
+    assert alphabet.decode(filtered, remove_modifications=True) == ["MIL", "MIL"]
+
+
+def test_decode_combines_modifications_mass_equivalence_and_single_char(alphabet):
+    tokens = alphabet.encode("MIL", "Oxidation@M", "1")
+    mapped = [alphabet.mass_equivalences_idx.get(idx, idx) for idx in tokens]
+    mapped = [alphabet.mod_to_unmod_idx.get(idx, idx) for idx in mapped]
+    expected = "".join(alphabet.idx_to_single_char[idx] for idx in mapped)
+    assert alphabet.decode(tokens, to_mass_equivalent=True, remove_modifications=True, to_single_char=True) == expected
+
+
+@pytest.mark.parametrize("shape", [(), (1, 2, 3)])
+def test_decode_rejects_unsupported_tensor_dimensions(alphabet, shape):
+    with pytest.raises(ValueError, match="Expected 1D or 2D tensor"):
+        alphabet.decode(torch.zeros(shape, dtype=torch.long))
