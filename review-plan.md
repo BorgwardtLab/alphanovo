@@ -54,7 +54,7 @@ new hunks even where an earlier slice was accepted.
 | 17 | Species figures and publication panels | Species figure data, precision curves and manuscript panels. |
 | 18 | PTM figures and uncertainty | PTM comparisons, bootstrap intervals and rendering tasks. |
 | 19 | Composite assembly and resumable products | Composite rendering, figure/data/script bundles and partial rebuilds. |
-| 20 | Diagnostics and existing experiment migrations | Digest and spectrum profiling, peak coverage, and migrated experiment entry points. |
+| 20 | Diagnostics and existing experiment migrations | Digest and spectrum profiling, retired peak-coverage experiment removal, and migrated experiment entry points. |
 | 21 | Project configuration, documentation and fixtures | Dependencies, CI, methodology, shared test configuration and review tooling. |
 | 22 | Shared Submitit workflows, hardware access and cluster tests | Generic job submission, resource presets, hardware fallbacks and distributed test execution. |
 | 23 | MN5 training and container workflow migration | Training entry point, container setup and the retired shell launcher. |

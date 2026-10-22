@@ -6,27 +6,11 @@ import pandas as pd
 import pytest
 from matplotlib.text import Text
 
-from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.defaults import plot_settings
-from experiments.experiments_n_peaks_coverage_decoder import plot_results
 from experiments.spectra_peptides_distances import ms_ms_peptide_distance
 from experiments.use_case_benchmarks.metaproteomics import fdr_control, plot_dynamic_fdr
 
 STATIC_FORMATS = ("pdf", "png")
-
-
-@pytest.fixture
-def peak_coverage_frame() -> pd.DataFrame:
-    return pd.DataFrame(
-        {
-            "species": ["Mus_musculus"] * 4,
-            "coverage": [0.0, 0.8, 0.95, 0.0],
-            "n_peaks": [150, 150, 800, 150],
-            "model": ["ours", "ours", "ours", "default_casanovo"],
-            "metric": ["pep_recall"] * 4,
-            "value": [0.6, 0.55, 0.5, 0.4],
-        }
-    )
 
 
 @pytest.fixture
@@ -50,12 +34,6 @@ def _assert_static_bundle(output_dir: Path, stem: str) -> None:
         output = output_dir / f"{stem}.{extension}"
         assert output.exists()
         assert output.stat().st_size > 0
-
-
-def test_peak_coverage_plot_exports_static_bundle(tmp_path: Path, peak_coverage_frame: pd.DataFrame) -> None:
-    plot_results.make_plot(peak_coverage_frame, output_dir=tmp_path)
-
-    _assert_static_bundle(tmp_path, "nine_species_coverage_n_peaks_pep_recall")
 
 
 def test_distance_correlation_plot_exports_static_bundle(tmp_path: Path) -> None:
@@ -151,113 +129,6 @@ def test_dynamic_fdr_plot_exports_static_bundle(tmp_path: Path, dynamic_fdr_fram
     plot_dynamic_fdr.plot_dynamic_fdr(dynamic_fdr_frame, output_dir=tmp_path)
 
     _assert_static_bundle(tmp_path, "dynamic_fdr_comparison")
-
-
-def test_peak_coverage_plot_uses_one_figure_level_legend(
-    tmp_path: Path,
-    peak_coverage_frame: pd.DataFrame,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    saved_figures = []
-    monkeypatch.setattr(plot_results, "save_figure", lambda fig, *args, **kwargs: saved_figures.append(fig))
-
-    plot_results.make_plot(peak_coverage_frame, output_dir=tmp_path)
-
-    figure = saved_figures[0]
-    assert all(saved is figure for saved in saved_figures)
-    assert len(figure.legends) == 1
-    assert all(axis.get_legend() is None for axis in figure.axes)
-    plt.close(figure)
-
-
-def test_peak_coverage_settings_use_solid_unhatched_bars_with_model_hues(
-    tmp_path: Path,
-    peak_coverage_frame: pd.DataFrame,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    saved_figures = []
-    monkeypatch.setattr(plot_results, "save_figure", lambda fig, *args, **kwargs: saved_figures.append(fig))
-
-    plot_results.make_plot(peak_coverage_frame, output_dir=tmp_path)
-
-    containers = saved_figures[0].axes[0].containers
-    alpha_patches = [container.patches[0] for container in containers[:3]]
-    casanovo_patch = containers[3].patches[0]
-    assert {patch.get_linestyle() for container in containers for patch in container.patches} <= {"solid", "-"}
-    assert len({patch.get_facecolor() for patch in alpha_patches}) == 3
-    assert all(patch.get_facecolor()[:3] == BASELINE_COLORS["AlphaNovo"][:3] for patch in alpha_patches)
-    assert casanovo_patch.get_facecolor()[:3] == BASELINE_COLORS["Casanovo"][:3]
-    assert all(patch.get_hatch() is None for container in containers for patch in container.patches)
-    plt.close(saved_figures[0])
-
-
-def test_peak_coverage_legend_concisely_describes_setting_encoding(
-    tmp_path: Path,
-    peak_coverage_frame: pd.DataFrame,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    saved_figures = []
-    monkeypatch.setattr(plot_results, "save_figure", lambda fig, *args, **kwargs: saved_figures.append(fig))
-
-    plot_results.make_plot(peak_coverage_frame, output_dir=tmp_path)
-
-    legend = saved_figures[0].legends[0]
-    assert legend.get_title().get_text() == "Model · peaks · coverage"
-    assert [text.get_text() for text in legend.texts] == [
-        "AlphaNovo · 150 · 0%",
-        "AlphaNovo · 150 · 80%",
-        "AlphaNovo · 800 · 95%",
-        "Casanovo · 150 · 0%",
-    ]
-    plt.close(saved_figures[0])
-
-
-def test_peak_coverage_layout_is_frozen_before_static_exports(
-    tmp_path: Path,
-    peak_coverage_frame: pd.DataFrame,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    snapshots = []
-    original_save = plot_results.save_figure
-
-    def capture_layout(fig, filename, *args, **kwargs):
-        snapshots.append(
-            (
-                filename,
-                fig.get_layout_engine(),
-                tuple(fig.axes[0].get_position().bounds),
-                tuple(fig.get_size_inches()),
-            )
-        )
-        original_save(fig, filename, *args, **kwargs)
-
-    monkeypatch.setattr(plot_results, "save_figure", capture_layout)
-
-    plot_results.make_plot(peak_coverage_frame, output_dir=tmp_path)
-
-    assert [Path(filename).suffix for filename, *_ in snapshots] == [".pdf", ".png"]
-    assert all(layout_engine is None for _, layout_engine, *_ in snapshots)
-    assert len({bounds for _, _, bounds, _ in snapshots}) == 1
-    assert len({size for _, _, _, size in snapshots}) == 1
-
-
-def test_peak_coverage_plot_uses_readable_labels_and_annotation_headroom(
-    tmp_path: Path,
-    peak_coverage_frame: pd.DataFrame,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    saved_figures = []
-    monkeypatch.setattr(plot_results, "save_figure", lambda fig, *args, **kwargs: saved_figures.append(fig))
-
-    plot_results.make_plot(peak_coverage_frame, output_dir=tmp_path)
-
-    axis = saved_figures[0].axes[0]
-    assert axis.get_title() == "Peptide recall by species"
-    assert axis.get_ylabel() == "Peptide recall"
-    assert [label.get_text() for label in axis.get_xticklabels()] == ["Mus musculus"]
-    assert all(label.get_fontstyle() == "italic" for label in axis.get_xticklabels())
-    assert axis.get_ylim()[1] >= peak_coverage_frame["value"].max() * 1.12
-    plt.close(saved_figures[0])
 
 
 def test_dynamic_fdr_plot_uses_one_figure_level_legend(
