@@ -293,6 +293,8 @@ class Alphabet:
         """Generate token masses from amino-acid masses and modification deltas.
 
         Includes amino acids, modifications, and zero-mass special tokens.
+        The model tensor ``token_masses`` is separately converted to float32,
+        which can round these values.
 
         Parameters
         ----------
