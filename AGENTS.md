@@ -186,11 +186,13 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 
 ## Figures
 
-The sizes and bands below come from the target journal's artwork requirements:
-https://www.nature.com/nature/for-authors/final-submission
+Before creating or editing publication figures, read the shared
+[Publication figure guidelines](/fs/pool/pool-mann-borgwardt/alphanovo/figure_guidelines/AGENTS.md).
+Use that file for journal requirements; the rules below describe project conventions.
 
-- **The artwork bands are hard limits.** All text 5–7 pt, strokes 0.25–1 pt, width ≤183 mm, height ≤170 mm,
-  300 dpi. Take every size from `plot_settings` (`font_sizes`, `axes`, `legend`, `linewidths`) rather than
+- **Use shared settings.** Follow the shared article-type widths and caption-dependent height guidance;
+  do not impose a universal 170 mm height ceiling. Keep standard text at 5–7 pt and project strokes
+  at 0.25–1 pt. Take every size from `plot_settings` (`font_sizes`, `axes`, `legend`, `linewidths`) rather than
   writing a number into a `fontsize=` argument; a magic `8.5` in one script is how a figure family drifts
   out of the band one panel at a time.
 - **Compact by default: no dead margin, no padded-up widths.** Author each panel at the *smallest*
@@ -202,8 +204,8 @@ https://www.nature.com/nature/for-authors/final-submission
   - `bbox_inches="tight"` does **not** guarantee that. It trims to the artists' extents, so padding that
     lives *inside* an artist is invisible to it — matplotlib's default `legend(borderpad=0.4)` costs a
     legend-only panel roughly 28% of its height.
-  - Verify by measurement, not by eye: threshold the emitted PNG and compare the ink bounding box with
-    the canvas.
+  - Verify by measurement, not by eye: measure the ink bounding box in a rasterized render and compare
+    it with the canvas.
 - **Reserved space is measured, not guessed, and the gap holds exactly what is in it.** The width rule
   above governs the panel; this one governs everything around it. A band or gap set to a round number is
   a number that will be wrong the first time the content changes, and on a grid whose cells are pinned
@@ -223,10 +225,10 @@ https://www.nature.com/nature/for-authors/final-submission
   whether a swing sits on 300 spectra or 300,000. Panels that share a bin population repeat the labels rather
   than dropping them.
 - State the denominator wherever a rate is plotted, in the axis label, the panel title, or a bar label.
-- **Legends belong in their own panel file.** Render the legend as a separate standalone artifact rather
-  than placing it inside a data panel, so it can be moved, resized and re-ordered independently. One shared
-  legend per figure family, not one per panel.
-  Place each legend next to a panel that uses its encoding, rather than inside an unrelated schematic.
+- **Minimal figure text.** Keep essential labels in the artwork; move explanations and brief
+  methodological context to separately maintained manuscript captions.
+- **Captions live outside code.** Do not store or generate manuscript figure captions in plotting
+  code.
 - **One style for a figure family.** Call `alphanovo.utils.figures.figure.apply_panel_style()` (Arimo, the
   Arial-metric sans) and take model colours, markers and display names from `panel_style`
   (`model_color`, `model_marker`, `MODEL_DISPLAY`, `MODEL_ORDER`). Never hard-code a per-script colour
@@ -236,9 +238,8 @@ https://www.nature.com/nature/for-authors/final-submission
   than falling back.
 - Keep reusable colours, axis formatting and legend defaults in `alphanovo/utils/figures/`.
   Experiment modules supply data, labels and layout; reuse the shared styling helpers.
-- **Keep vector text editable.** `pdf.fonttype: 42`, `ps.fonttype: 42` and `svg.fonttype: "none"` so
-  labels stay selectable text in Illustrator. Do not flatten text to paths (`svg.fonttype: "path"`)
-  unless a specific figure needs font-independent embedding, and say why in a comment when it does.
+- **Keep vector text editable.** `pdf.fonttype: 42` and `ps.fonttype: 42` so labels stay selectable
+  text in Illustrator.
 - **Panels save at their figsize.** `savefig.bbox` stays unset: `"tight"` sizes output to the ink, so
   tiles authored at one width emit at several and no longer align when placed. `save_tile` raises when
   content overflows the canvas instead of silently clipping it.

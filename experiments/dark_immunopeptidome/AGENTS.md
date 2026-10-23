@@ -36,7 +36,7 @@ RNA transcript/sample diagnostics and manuscript/LaTeX automation out of the
 figure workflow. Store fixed editable artwork with provenance instead of
 reconstructing it during every render.
 
-Use the fixed measured layout for this figure. Keep the assembled PDF/SVG/PNG,
+Use the fixed measured layout for this figure. Keep the assembled PDF,
 all scientific table calculations, RNA exclusion reasons and supplementary gating.
 DIA evidence remains in the assembled figure; standalone DIA and legend exports
 are unnecessary. Keep compact numerical tests for scientific behavior and compare
