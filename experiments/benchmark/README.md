@@ -133,7 +133,7 @@ scientific inputs at the same paths.
 ## AlphaNovo inference
 
 Configure curated label-free spectra, the checkpoint and output directory in
-[`config/jobs/benchmark/run_alphanovo.yaml`](../../config/jobs/benchmark/run_alphanovo.yaml).
+[`run_alphanovo.yaml`](run_alphanovo.yaml).
 Inspect a submission with:
 
 ```bash
@@ -141,8 +141,9 @@ uv run python -m alphanovo.cli.submit benchmark/run_alphanovo --dry-run \
   --override options.checkpoint=/shared/model.ckpt
 ```
 
-Remove `--dry-run` to submit. HLA recipes are `hla/inference-i` and
-`hla/inference`, both with explicit `options.run`. Validate acquisition
+Remove `--dry-run` to submit. HLA recipes are
+`immunopeptidomics/hla_1/inference` and `immunopeptidomics/hla_2/inference`,
+both with explicit `options.run`. Validate acquisition
 precursors, blank reference labels and required isolation windows without
 modifying the HDF:
 

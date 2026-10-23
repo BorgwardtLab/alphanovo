@@ -16,23 +16,30 @@ from alphanovo.utils.submitit import SlurmCommand, submitit_executor
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "config"
+EXPERIMENTS = ROOT / "experiments"
 app = typer.Typer(add_completion=False, context_settings={"allow_extra_args": True})
 
 
-def load_recipe(name: str, ancestors: tuple[str, ...] = ()) -> DictConfig:
-    """Load a workflow recipe and its bounded chain of shared defaults."""
-    if name in ancestors or len(ancestors) >= 8:
-        raise ValueError(f"Cyclic or excessive workflow inheritance: {(*ancestors, name)}")
-    path = (CONFIG / "jobs" / f"{name}.yaml").resolve()
-    if not path.is_relative_to((CONFIG / "jobs").resolve()):
-        raise ValueError("workflow must name a config/jobs recipe")
+def load_recipe(name: str) -> DictConfig:
+    """Load workload settings stored beside an experiment.
+
+    Parameters
+    ----------
+    name : str
+        YAML path relative to ``experiments/``, without the extension.
+
+    Returns
+    -------
+    DictConfig
+        Workflow command or task factory, shared launcher selection and
+        experiment-specific options and resource overrides.
+    """
+    path = (EXPERIMENTS / f"{name}.yaml").resolve()
+    if not path.is_relative_to(EXPERIMENTS.resolve()):
+        raise ValueError("workflow must name an experiments/ recipe")
     recipe = OmegaConf.load(path)
     if not isinstance(recipe, DictConfig):
         raise TypeError("a workflow recipe must be a mapping")
-    if "extends" in recipe:
-        parent = load_recipe(str(recipe.pop("extends")), (*ancestors, name))
-        recipe = OmegaConf.merge(parent, recipe)
-    assert isinstance(recipe, DictConfig)
     return recipe
 
 
@@ -111,7 +118,7 @@ def _validate_gpu_counts(launcher: DictConfig) -> None:
 @app.command()
 def main(  # noqa: PLR0913
     ctx: typer.Context,
-    workflow: str = typer.Argument(help="Named config/jobs workflow, such as benchmark/run_alphanovo."),
+    workflow: str = typer.Argument(help="Workflow YAML under experiments/, such as benchmark/run_alphanovo."),
     launcher: str | None = typer.Option(None, help="Shared config/hydra/launcher hardware preset."),
     override: list[str] | None = typer.Option(None, help="Recipe KEY=VALUE override; repeat as needed."),
     dependency: list[str] | None = typer.Option(None, help="Upstream Slurm job ID; repeat as needed."),

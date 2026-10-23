@@ -1,4 +1,11 @@
-# Named cluster workflows
+# Experiment workflows
+
+Keep job-specific commands, input paths and resource overrides beside their
+experiment under `experiments/`. Shared hardware presets remain in
+[`config/hydra/launcher/`](../config/hydra/launcher/).
+The submission command takes the recipe's path relative to `experiments/`,
+without `.yaml`; for example, `benchmark/run_alphanovo` loads
+[`benchmark/run_alphanovo.yaml`](benchmark/run_alphanovo.yaml).
 
 Run from the repository root in the prepared uv environment:
 
@@ -20,7 +27,7 @@ GPU counts in `gpus_per_node`, `gpus_per_task` and typed `gres` must agree; choo
 the corresponding workload preset when changing sites.
 
 Access fallbacks are defined once in
-[`config/compute/submission_fallbacks.yaml`](../compute/submission_fallbacks.yaml):
+[`config/compute/submission_fallbacks.yaml`](../config/compute/submission_fallbacks.yaml):
 Hyde CPU requests can use `p.hpcl93` when `p.hpcl94c` is inaccessible, and H100
 requests can use L40S there when the preferred request is rejected. Busy hardware
 does not trigger a fallback. Each switch is logged to stdout and the workflow's
@@ -37,12 +44,11 @@ uv run python -m alphanovo.cli.submit joint_eval --dry-run -- \
 Dependencies default to `afterok`; set `--dependency-type` explicitly when
 another condition is required. Preparation and native prediction formatting
 live in the private baseline repository. Scoring standardized predictions and
-rendering figures are described in the [benchmark guide](../../experiments/benchmark/README.md).
+rendering figures are described in the [benchmark guide](benchmark/README.md).
 
-A recipe selects a launcher and adds workload resource overrides. It provides
+Each recipe selects a shared launcher directly and adds workload resource overrides. It provides
 either a literal `command` argv list or a `factory` that expands an input manifest
 into `SlurmCommand` tasks. `python` resolves to the submitting environment's
 interpreter. Optional `environment`, `cwd` and workflow `options` are explicit.
-`extends: family/base` shares recipe defaults; inheritance is bounded and cycles
-fail before submission. Manifest indices are assigned centrally from zero, and
-each task carries its actual inputs rather than reading a SLURM index at runtime.
+Manifest indices are assigned centrally from zero, and each task carries its
+actual inputs rather than reading a SLURM index at runtime.

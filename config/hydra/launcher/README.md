@@ -12,7 +12,7 @@ multi-node variants. Read the selected YAML for its exact resources.
 
 ## Named workflows
 
-[Workflow recipes](../../jobs/README.md) select a launcher and override workload
+[Workflow recipes](../../../experiments/README.md) select a launcher and override workload
 resources. Common choices are `slurm_mpib_cpu`, `slurm_mpib_h100_single`, and the
 `slurm_{mpib,dais,raven}_*_tests` presets. MN5 presets use its container runner.
 

@@ -32,7 +32,7 @@ hunks do not imply acceptance of later changes.
 | 09 | Existing test cleanup |
 | 10 | Project documentation and dependencies |
 | 11 | Scoring standardized predictions and paired uncertainty |
-| 12 | Benchmark figures and HLA scoring from standardized inputs |
+| 12 | Benchmark figures and HLA inference and scoring |
 
 AlphaNovo owns native inference, curated-data configuration, scoring, paired
 uncertainty and figures. Scoring uses separate reference tables and standardized

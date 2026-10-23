@@ -14,9 +14,9 @@ from alphanovo.utils.submitit import SlurmCommand
 @pytest.fixture
 def workflow_config(tmp_path, monkeypatch):
     config = tmp_path / "config"
-    jobs = config / "jobs"
+    experiments = tmp_path / "experiments"
     launchers = config / "hydra/launcher"
-    jobs.mkdir(parents=True)
+    experiments.mkdir()
     launchers.mkdir(parents=True)
     (launchers / "test.yaml").write_text(
         "# @package hydra.launcher\n"
@@ -25,49 +25,82 @@ def workflow_config(tmp_path, monkeypatch):
         "max_num_timeout: 3\nadditional_parameters:\n  requeue: true\n  nice: 10000\n"
     )
     monkeypatch.setattr(submit, "CONFIG", config)
+    monkeypatch.setattr(submit, "EXPERIMENTS", experiments)
     monkeypatch.setattr(submit, "ROOT", tmp_path)
 
     def write(name, recipe):
-        path = jobs / f"{name}.yaml"
+        path = experiments / f"{name}.yaml"
         path.parent.mkdir(parents=True, exist_ok=True)
         OmegaConf.save(OmegaConf.create(recipe), path)
 
     return write
 
 
-def test_recipe_inheritance_combines_shared_settings_and_task_overrides(workflow_config):
-    workflow_config(
-        "base",
-        {
-            "launcher": "test",
-            "command": ["python", "base.py"],
-            "resources": {"mem_gb": 16},
-            "environment": {"SHARED": "yes", "SELECTED": "base"},
-        },
-    )
+def test_recipe_loads_workload_settings_from_experiment(workflow_config):
     workflow_config(
         "family/task",
         {
-            "extends": "base",
+            "launcher": "test",
             "command": ["python", "task.py"],
-            "resources": {"cpus_per_task": 6},
+            "resources": {"mem_gb": 16, "cpus_per_task": 6},
             "environment": {"SELECTED": "task"},
         },
     )
 
     recipe = submit.load_recipe("family/task")
 
+    assert recipe.launcher == "test"
     assert recipe.resources == {"mem_gb": 16, "cpus_per_task": 6}
-    assert recipe.environment == {"SHARED": "yes", "SELECTED": "task"}
+    assert recipe.environment == {"SELECTED": "task"}
     assert recipe.command == ["python", "task.py"]
 
 
-def test_recipe_inheritance_rejects_a_cycle(workflow_config):
-    workflow_config("first", {"extends": "second"})
-    workflow_config("second", {"extends": "first"})
+@pytest.mark.parametrize("name", ["../outside", "family/../../outside"])
+def test_recipe_rejects_paths_outside_experiments(workflow_config, tmp_path, name):
+    (tmp_path / "outside.yaml").write_text("launcher: test\ncommand: [python, script.py]\n")
 
-    with pytest.raises(ValueError, match="Cyclic"):
-        submit.load_recipe("first")
+    with pytest.raises(ValueError, match="experiments"):
+        submit.load_recipe(name)
+
+
+@pytest.mark.parametrize(
+    ("launcher_name", "gpu_type"),
+    [
+        ("slurm_mpib_h100_single", "h100"),
+        ("slurm_dais_h200_gpu1", "h200"),
+        ("slurm_raven_a100_gpu1", "a100"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("workflow", "cpus_task", "memory_gb", "timeout_min"),
+    [
+        ("immunopeptidomics/hla_1/inference", 8, 32, 180),
+        ("immunopeptidomics/hla_2/inference", 10, 40, 480),
+    ],
+)
+def test_hla_recipes_preserve_inference_resources(
+    monkeypatch, workflow, cpus_task, memory_gb, timeout_min, launcher_name, gpu_type
+):
+    monkeypatch.setattr(submit, "submitit_executor", lambda *args, **kwargs: pytest.fail("dry run submitted a job"))
+
+    result = CliRunner().invoke(
+        submit.app, [workflow, "--launcher", launcher_name, "--override", "options.run=acquisition", "--dry-run"]
+    )
+
+    assert result.exit_code == 0, result.exception
+    payload = json.loads(result.output)
+    launcher = payload["launcher"]
+    assert launcher["cpus_per_task"] == cpus_task
+    assert launcher["mem_gb"] == memory_gb
+    assert launcher["timeout_min"] == timeout_min
+    assert launcher["nodes"] == launcher["tasks_per_node"] == 1
+    assert launcher["gpus_per_node"] == launcher["gpus_per_task"] == 1
+    assert (launcher["gres"] or launcher["additional_parameters"]["gres"]) == f"gpu:{gpu_type}:1"
+    assert launcher["array_parallelism"] == 4
+    (task,) = payload["tasks"]
+    assert task["environment"]["TQDM_DISABLE"] == "1"
+    assert task["argv"][:2] == [sys.executable, "scripts/inference.py"]
+    assert "inference.compute_metrics=false" in task["argv"]
 
 
 def test_conflicting_gpu_requests_fail_before_submission(workflow_config, tmp_path):
