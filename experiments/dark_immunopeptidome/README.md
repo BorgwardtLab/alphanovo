@@ -37,7 +37,7 @@ MPNST tables:
 
 ```bash
 uv run --locked --extra dev --extra dark-immunopeptidome python -m experiments.dark_immunopeptidome.source_screen \
-  --analysis /fs/gpfs41/lv07/fileset03/home/b_mann/lebedev/alphanovo/analysis_results/beam10_window_bags_novel_blast \
+  --analysis /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dark_immunopeptidome \
   --output-dir results/beam10_window_bags_source_matches
 ```
 
