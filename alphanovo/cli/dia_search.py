@@ -13,12 +13,12 @@ from pathlib import Path
 from uuid import uuid4
 
 import submitit
-from hydra_plugins.hydra_submitit_launcher.config import BaseQueueConf
 from loguru import logger
 from omegaconf import DictConfig, ListConfig, OmegaConf
 
 from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta, resolve_prediction_paths
 from alphanovo.utils.dia_report import read_diann_report
+from alphanovo.utils.submitit import submitit_executor
 
 ALL_20_CUT = "K*,R*,G*,A*,V*,L*,I*,P*,F*,W*,M*,S*,T*,C*,Y*,H*,D*,E*,N*,Q*"
 DIANN_VAR_MOD_VALUES = {
@@ -85,43 +85,6 @@ def select_steps(config: DictConfig) -> tuple[DiaSearchStep, ...]:
         return (_parse_workflow_stage(configured_only_stage, "workflow.only_stage"),)
 
     return DIA_SEARCH_STEPS[DIA_SEARCH_STEPS.index(from_stage) :]
-
-
-def submitit_executor(
-    launcher: DictConfig,
-    dependencies: tuple[str, ...] = (),
-) -> submitit.AutoExecutor:
-    """Create an executor using Hydra Submitit's launcher translation.
-
-    Parameters
-    ----------
-    launcher : omegaconf.DictConfig
-        Hydra Submitit SLURM launcher configuration.
-    dependencies : tuple[str, ...]
-        Upstream SLURM job IDs that must all complete successfully.
-
-    Returns
-    -------
-    submitit.AutoExecutor
-        Configured SLURM executor.
-    """
-    raw = OmegaConf.to_container(launcher, resolve=True)
-    if not isinstance(raw, dict):
-        raise TypeError("A launcher config must be a mapping.")
-    params = {key: value for key, value in raw.items() if key != "_target_" and value is not None}
-    folder = str(params.pop("submitit_folder"))
-    max_num_timeout = int(params.pop("max_num_timeout"))
-    executor = submitit.AutoExecutor(
-        cluster="slurm",
-        folder=folder,
-        slurm_max_num_timeout=max_num_timeout,
-    )
-    base_params = set(OmegaConf.structured(BaseQueueConf).keys())
-    translated = {key if key in base_params else f"slurm_{key}": value for key, value in params.items()}
-    if dependencies:
-        translated["slurm_dependency"] = f"afterok:{':'.join(dependencies)}"
-    executor.update_parameters(**translated)
-    return executor
 
 
 def diann_environment(config: DictConfig, environ: dict[str, str] | None = None) -> dict[str, str]:
