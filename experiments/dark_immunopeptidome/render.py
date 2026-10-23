@@ -18,6 +18,7 @@ from lxml import etree
 from matplotlib import font_manager
 from pypdf import PdfReader, PdfWriter, Transformation
 
+from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from experiments.dark_immunopeptidome import data, figure6, flow, flow_display, logo, rna
 from experiments.dark_immunopeptidome import tables as table_source
@@ -75,7 +76,7 @@ def compose(output_dir: Path, schematic_svg: Path, legends: list[dict], layout: 
         writer.write(handle)
     plots.write(str(output_dir / f"{STEM}.svg"), xml_declaration=True, encoding="utf-8")
     with pymupdf.open(output_dir / f"{STEM}.pdf") as document:
-        document[0].get_pixmap(dpi=300).save(output_dir / f"{STEM}.png")
+        document[0].get_pixmap(dpi=plot_settings.export["dpi"]).save(output_dir / f"{STEM}.png")
 
 
 def frozen_ms_tables(ms_results: Path, genome_targets: Path) -> dict[str, pd.DataFrame]:
@@ -180,7 +181,7 @@ def main(  # noqa: PLR0913
     gating_dir.mkdir(exist_ok=True)
     shutil.copyfile(gating_source, gating_dir / "gating.pdf")
     with pymupdf.open(gating_source) as document:
-        document[0].get_pixmap(dpi=300).save(gating_dir / "gating.png")
+        document[0].get_pixmap(dpi=plot_settings.export["dpi"]).save(gating_dir / "gating.png")
     inputs = [
         flow_samples,
         genome_targets,

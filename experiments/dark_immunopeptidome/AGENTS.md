@@ -44,9 +44,17 @@ complete renders for appearance. Record input/code/font hashes and source links
 without repeating full source records or prose descriptions of constants. Treat
 the whole-branch line target as a goal, preserving readable reproducible behavior.
 
-Use `alphanovo.utils.figures` for common styling. Preserve the identical Figure 6
-appearance while centralizing its current settings; differences from other
-figures remain unresolved until a separate visual change is requested.
+Use `alphanovo.utils.figures.defaults.plot_settings` as the styling authority.
+The Figure 6 baseline uses Arimo at 6 pt for body text, titles, axis labels,
+ticks, annotations, fragment labels and legends; dense contour labels and the
+C-terminal residue-class key explicitly use 5 pt. Panel letters consume
+`panel_label` directly: 7 pt, bold and upright. Use shared compact legend metrics,
+outward ticks and fixed-canvas exports at the shared DPI. Chromatogram fragments
+sample the complete shared colour ramp in m/z order. Keep the measured canvas
+and panel coordinates explicit; assess caption fit separately using the shared,
+caption-dependent guidance, without a universal combined height limit. Captions
+remain outside plotting code. Other figure families can adopt this baseline
+separately.
 
 Use the recorded NetMHCpan HLA-A02:01 EL rank <0.5% subset for the response and
 replicate plots, with the experimental response cutoff unchanged. Match predictions

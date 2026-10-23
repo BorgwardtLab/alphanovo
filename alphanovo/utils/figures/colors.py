@@ -2,13 +2,15 @@
 
 import numpy as np
 from alphapepttools.pl.colors import BaseColors, BasePalettes
-from matplotlib.colors import to_hex, to_rgb
+from matplotlib.colors import to_hex, to_rgb, to_rgba
 
 __all__ = ["BaseColors", "BasePalettes"]
 
 INK = "#000000"
 MUTED = "#8A93A1"
 LIGHT_GREY = "#E8EAED"
+HIGHLIGHT_COLORS = {"high": "#9ecae1", "low": "#fdae6b", "general": "#5ec962"}
+NA_COLOR = to_rgba("lightgrey")
 BLUE = "#3682BA"
 ORANGE = "#EE6445"
 XIC_COLORS = (

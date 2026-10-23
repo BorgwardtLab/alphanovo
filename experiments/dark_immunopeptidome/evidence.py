@@ -13,8 +13,7 @@ from alphanovo.utils.figures.defaults import plot_settings
 from experiments.dark_immunopeptidome.data import EXAMPLE_PEPTIDE
 
 LW = plot_settings.linewidths
-SMALL = plot_settings.font_sizes["medium"]
-FRAGMENT_LABEL_SIZE = plot_settings.font_sizes["large"]
+FRAGMENT_LABEL_SIZE = plot_settings.annotation["font_size"]
 
 SERIES_COLORS = {"b": BLUE, "y": ORANGE}
 
@@ -126,7 +125,7 @@ def evidence_ppm(ax: plt.Axes, fragments: pd.DataFrame, xlim: tuple[float, float
     """Fragment mass errors at the chromatographic apex."""
     for label, mz, ppm in zip(fragments.fragment, fragments.library_mz, fragments.apex_ppm, strict=True):
         series, _, _ = _parse_fragment_label(label)
-        ax.plot([mz], [ppm], "o", color=SERIES_COLORS[series], markersize=2.0)
+        ax.scatter([mz], [ppm], color=SERIES_COLORS[series], s=plot_settings.marker_areas["small"])
     ax.axhline(0, color=MUTED, linewidth=LW["small"], linestyle="--")
     ax.set_xlim(*xlim)
     extent = max(5, float(fragments.apex_ppm.abs().max())) * 1.15
@@ -155,10 +154,7 @@ def evidence_xic(ax: plt.Axes, xic: pd.DataFrame, fragments: pd.DataFrame) -> No
         loc="center left",
         bbox_to_anchor=(1.02, 0.5),
         ncols=2,
-        handlelength=0.7,
-        columnspacing=0.5,
-        handletextpad=0.3,
-        labelspacing=0.3,
+        **plot_settings.legend["compact"],
     )
 
 

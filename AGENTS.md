@@ -191,8 +191,13 @@ Before creating or editing publication figures, read the shared
 Use that file for journal requirements; the rules below describe project conventions.
 
 - **Use shared settings.** Follow the shared article-type widths and caption-dependent height guidance;
-  do not impose a universal 170 mm height ceiling. Keep standard text at 5–7 pt and project strokes
-  at 0.25–1 pt. Take every size from `plot_settings` (`font_sizes`, `axes`, `legend`, `linewidths`) rather than
+  do not impose a universal height ceiling. Choose every canvas height explicitly and check caption
+  fit at assembly.
+  Use Arimo at 6 pt for standard text, with explicit 5 pt exceptions for dense panels and 7 pt bold,
+  upright panel letters from `panel_label`. Use outward major/minor ticks, compact frameless legends,
+  and line widths of 0.25–1 pt. Scatter `marker_areas` are in pt². Export at the shared DPI with a
+  fixed canvas. Take every size from `plot_settings` (`font_sizes`, `axes`, `ticks`, `annotation`,
+  `legend`, `linewidths`, `export`) rather than
   writing a number into a `fontsize=` argument; a magic `8.5` in one script is how a figure family drifts
   out of the band one panel at a time.
 - **Compact by default: no dead margin, no padded-up widths.** Author each panel at the *smallest*
@@ -220,10 +225,6 @@ Use that file for journal requirements; the rules below describe project convent
   - Size the page and place the content from **one** call. Sizing a five-row stack for a 74 pt cell and
     then pinning an 80 pt one puts 30 pt through the bottom of the page, and both numbers look right in
     isolation.
-- Any background histogram (the pale count bars behind a metric panel, `shared/panel_style.count_backdrop`) must
-  label every bar with its sample size. There is no opt-out: an unlabelled bar forces the reader to guess
-  whether a swing sits on 300 spectra or 300,000. Panels that share a bin population repeat the labels rather
-  than dropping them.
 - State the denominator wherever a rate is plotted, in the axis label, the panel title, or a bar label.
 - **Minimal figure text.** Keep essential labels in the artwork; move explanations and brief
   methodological context to separately maintained manuscript captions.
@@ -234,7 +235,7 @@ Use that file for journal requirements; the rules below describe project convent
   (`model_color`, `model_marker`, `MODEL_DISPLAY`, `MODEL_ORDER`). Never hard-code a per-script colour
   list and never patch font rcParams locally after applying a style — a model keeps one colour and one
   glyph across every panel it appears in. Arimo must be installed system-wide (not
-  vendored); `alphanovo/utils/figures/fonts.py` asserts it resolves and raises rather
+  vendored); `alphanovo/utils/figures/figure.py` asserts it resolves and raises rather
   than falling back.
 - Keep reusable colours, axis formatting and legend defaults in `alphanovo/utils/figures/`.
   Experiment modules supply data, labels and layout; reuse the shared styling helpers.

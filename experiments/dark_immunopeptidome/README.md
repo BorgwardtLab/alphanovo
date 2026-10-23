@@ -109,7 +109,23 @@ connectors without arrowheads. The response plot matches the replicate plot's
 The positive nonamer logo still uses the complete `screen_reidentified.csv`.
 Calculations and axis scales use the supplied data; canvas overflow fails.
 Typography, colours, axes and default legend spacing come from the shared
-`alphanovo/utils/figures/` toolkit.
+`alphanovo/utils/figures/defaults.py` settings. The visual baseline is Arimo at
+6 pt for body text, titles, axis labels, ticks, annotations, fragment labels and
+legends, with explicit 5 pt exceptions for the dense contour and C-terminal
+residue-class key. Panel letters are 7 pt, bold and upright. Ticks point outward
+with 2 pt major / 1 pt minor lengths, 2 pt padding and 0.25 pt strokes; spines
+are 0.33 pt, with top/right spines hidden by default and grids off. Legends use
+the shared frameless standard or compact spacing. Chromatograms interpolate
+the complete shared blue-to-coral ramp in fragment m/z order; ppm markers use
+the shared small marker area in pt².
+
+The explicit 180 × 169.914 mm canvas and measured panel coordinates remain fixed.
+Exports retain that canvas at the shared 300 dpi, with editable PDF/SVG text and
+no tight cropping. The 88 mm single-column and 180 mm double-column presets in
+the shared toolkit do not impose a universal height ceiling. Check the assembled
+figure together with its separately maintained manuscript caption against the
+shared caption-dependent artwork guidance. This migration covers the shared
+toolkit and Figure 6; other figure families can adopt the baseline separately.
 
 Outputs include `figure_6.pdf`, `figure_6.svg`, `figure_6.png`, the scientific
 tables, compensated event Parquet files under `flow/`, logo weights/frequencies/
@@ -145,7 +161,7 @@ These are fixed artwork inputs; measured contours are recalculated from events.
 uv run --locked --extra dev --extra dark-immunopeptidome python -m pytest \
   tests/unit/test_bacterial_source_annotation.py tests/unit/test_figure6.py tests/unit/test_figure6_flow.py \
   tests/unit/test_figure6_logo.py tests/unit/test_phase1_orfs.py \
-  tests/unit/test_figure6_rna.py \
+  tests/unit/test_figure6_rna.py tests/unit/test_figure_style.py \
   --basetemp=results/fig6_update/pytest_tmp
 ```
 
@@ -153,7 +169,11 @@ These tests cover all-member source exclusion, canonical precedence, prevention
 of assay re-entry through mass equivalence, exact prediction joins and
 selection, event verification and compensation, complete event accounting,
 coordinate registration, logo weighting, gene averaging, ambiguous mappings,
-overlapping groups and RNA exclusions. For code-only changes, require identical
-pixels and retained values. For requested content or layout changes, compare
-unaffected outputs with the previous render. Preserve editable PDF/SVG text,
-measure the emitted dimensions and view the final artwork at native resolution.
+overlapping groups and RNA exclusions. The shared styling tests in
+`tests/unit/test_figure_style.py` check rendered typography, ticks, spines, line widths,
+axis-manager access and physical exports. Re-render into an isolated
+`--output-dir` with the same recorded inputs. For this intentional styling
+change, require identical scientific tables and panel positions, check canvas
+overflow and editable PDF/SVG text, and review the final artwork at its physical
+size; pixel identity is not required. Subsequent code-only changes should
+preserve both pixels and retained values unless a visual change is requested.

@@ -1,6 +1,6 @@
 """Draw Figure 6 around noncanonical peptide discovery and HLA presentation.
 
-The measured layout preserves the manuscript's panel positions and typography.
+The measured layout preserves panel positions while using the shared visual settings.
 """
 
 import json
@@ -117,12 +117,7 @@ def _flow(ax: Axes, panel: str, cytometry: dict) -> None:
         xlabel="anti-β2M-APC",
         ylabel="relative cell count",
     )
-    ax.legend(
-        loc="upper left",
-        handlelength=1,
-        labelspacing=0.3,
-        borderaxespad=0.4,
-    )
+    ax.legend(loc="upper left", **plot_settings.legend["compact"])
 
 
 def _draw_contour(ax: Axes, cytometry: dict) -> None:
@@ -446,7 +441,7 @@ def legend_layers(response: pd.DataFrame) -> list[dict]:
                 fontsize=plot_settings.font_sizes["small"]
                 if name == "cterm_residue_classes"
                 else plot_settings.legend["font_size"],
-                handlelength=0.7 if name == "cterm_residue_classes" else 1.2,
+                **(plot_settings.legend["compact"] if name == "cterm_residue_classes" else {}),
             ),
         }
         for name, (size, anchor) in LEGEND_GEOMETRY.items()
@@ -467,7 +462,7 @@ def render(  # noqa: PLR0913
     totals = {name: int(matrix.population.eq(name).sum()) for name in (mpnst_dia.CANONICAL, mpnst_dia.NONCANONICAL)}
     screen = tables["screen_reidentified"]
     positive_nonamers = len(data.binder_nonamers(screen))
-    fig = plt.figure(figsize=FIGURE_INCHES, dpi=plot_settings.resolution["dpi"])
+    fig = plt.figure(figsize=FIGURE_INCHES, dpi=plot_settings.export["dpi"])
     axes = {name: fig.add_axes(box) for name, box in PLOT_BOXES.items() if name not in LEGEND_GEOMETRY}
     for ax in axes.values():
         ax.xaxis.label.set_linespacing(1.3)
@@ -495,9 +490,8 @@ def render(  # noqa: PLR0913
             x,
             y,
             letter,
-            weight=plot_settings.panel_label["weight"],
             va="bottom",
-            fontsize=plot_settings.font_sizes["large"],
+            **plot_settings.panel_label,
         )
     bounds = axes["schematic"].get_position().bounds
     width_mm, height_mm = fig.get_size_inches() * MM
@@ -511,8 +505,6 @@ def render(  # noqa: PLR0913
             for name in LEGEND_GEOMETRY
         },
     }
-    if height_mm > plot_settings.max_figure_height_mm:
-        raise ValueError("Figure exceeds the artwork height limit")
     (output_dir / f"{stem}_layout.json").write_text(json.dumps(layout, indent=2) + "\n")
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
@@ -520,8 +512,18 @@ def render(  # noqa: PLR0913
         box = ax.get_tightbbox(renderer)
         if box.x0 < 0 or box.y0 < 0 or box.x1 > fig.bbox.width or box.y1 > fig.bbox.height:
             raise ValueError(f"Plot extends outside canvas: {box.bounds}")
-    fig.savefig(output_dir / f"{stem}_plots.pdf", bbox_inches=None, metadata={"CreationDate": None, "ModDate": None})
-    fig.savefig(output_dir / f"{stem}_plots.svg", bbox_inches=None, metadata={"Date": None})
+    fig.savefig(
+        output_dir / f"{stem}_plots.pdf",
+        dpi=plot_settings.export["dpi"],
+        bbox_inches=plot_settings.export["bbox_inches"],
+        metadata={"CreationDate": None, "ModDate": None},
+    )
+    fig.savefig(
+        output_dir / f"{stem}_plots.svg",
+        dpi=plot_settings.export["dpi"],
+        bbox_inches=plot_settings.export["bbox_inches"],
+        metadata={"Date": None},
+    )
     plt.close(fig)
     logger.info(
         "{}: {} screened peptides, {} binders, {} positive nonamers",
