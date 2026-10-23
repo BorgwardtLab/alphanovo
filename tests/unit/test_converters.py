@@ -623,6 +623,8 @@ class TestBaseSpectrumConverter:
     @pytest.mark.parametrize(
         ("seq", "expected"),
         [
+            (None, {"sequence": "", "mods": "", "mod_sites": "", "nAA": 0}),
+            ("", {"sequence": "", "mods": "", "mod_sites": "", "nAA": 0}),
             (
                 "[Acetyl]-PEPTM[Oxidation]K",
                 {"sequence": "PEPTMK", "mods": "Acetyl@Any_N-term;Oxidation@M", "mod_sites": "0;5", "nAA": 6},
@@ -631,7 +633,12 @@ class TestBaseSpectrumConverter:
         ],
     )
     def test_label_columns_use_alphabase_modification_names(self, seq, expected):
-        assert BaseSpectrumConverter.label_columns(seq, mode=ConversionMode.LABELED) == expected
+        assert BaseSpectrumConverter.label_columns(seq) == expected
+
+    def test_validate_spectrum_arrays_valid(self):
+        """Test validation passes for valid arrays."""
+        mz_array = [100.0, 200.0, 300.0]
+        intensity_array = [10.0, 20.0, 30.0]
 
     @pytest.mark.parametrize(
         ("label", "mods", "sites"),
@@ -1596,6 +1603,17 @@ class TestMzMLParser:
         library = SpecLibFlat()
         library.load_hdf(str(tmp_path / "validation.hdf"))
         assert library.precursor_df["ms_level"].tolist() == [2]
+
+    def test_process_single_file_rejects_invalid_label(self, tmp_path, monkeypatch):
+        spectrum = {**_mzml_spectrum(include_peaks=True), "seq": "-145.085QPEPTIDE"}
+        monkeypatch.setattr(
+            "alphanovo.utils.converters.mzml_to_speclib.mzml.MzML",
+            lambda *args, **kwargs: nullcontext(iter([spectrum])),
+        )
+
+        with pytest.raises(ValueError, match="Unknown N-terminal modification"):
+            MzMLParser.process_single_file(tmp_path / "invalid_label.mzML", tmp_path)
+        assert not (tmp_path / "invalid_label.hdf").exists()
 
 
 class TestSpecLibToMGF:

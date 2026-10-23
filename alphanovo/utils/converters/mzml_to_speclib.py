@@ -11,8 +11,7 @@ from tqdm import tqdm
 
 from alphanovo.errors import IsolationWindowInvalid
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
-from alphanovo.utils.converters.labels import ConversionMode
-from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_values
+from alphanovo.utils.window_metadata import validate_isolation_window_values
 
 
 class MzMLParser(BaseSpectrumConverter):
@@ -217,11 +216,8 @@ class MzMLParser(BaseSpectrumConverter):
             for spectrum_index, spectrum in enumerate(tqdm(mzml_reader, desc=f"Processing {file_path.name}")):
                 if spectrum.get("ms level", None) != 2:
                     continue
-                sequence = spectrum.get("seq")
-                spectrum_id = spectrum.get("id", spectrum_index)
-                label = cls.label_columns(
-                    sequence, mode=mode, source=str(file_path), spectrum=f"{spectrum_id!r} (index {spectrum_index})"
-                )
+                # Invalid reference labels must abort conversion rather than silently drop spectra.
+                label = cls.label_columns(spectrum.get("seq"))
 
                 try:
                     precursor_data = cls.extract_precursor_info(spectrum, spectrum_index)
