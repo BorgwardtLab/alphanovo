@@ -59,3 +59,5 @@ def test_merge_fills_missing_isolation_window_columns(tmp_path: Path) -> None:
         values = merged.precursor_df[column].to_numpy()
         assert np.isfinite(values).sum() == 1
         assert np.isnan(values).sum() == 2
+    assert merged.precursor_df["spec_idx"].tolist() == [0, 0, 0]
+    assert merged.precursor_df["source_file"].tolist() == ["legacy.hdf", "partial.hdf", "window.hdf"]

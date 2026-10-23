@@ -4,12 +4,12 @@
 from pathlib import Path
 
 import hydra
-import torch
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
 import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
+from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.model.distributed import teardown_distributed
 from alphanovo.runtime import ModelController
 from alphanovo.utils.data import (
@@ -17,7 +17,11 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
 )
-from alphanovo.utils.prediction_speclib_writer import _attach_sequence_with_bags, export_predictions_as_speclib
+from alphanovo.utils.prediction_speclib_writer import (
+    annotate_predictions,
+    attach_annotations,
+    export_predictions_as_speclib,
+)
 
 
 def _validate_config(config: DictConfig) -> None:
@@ -76,27 +80,43 @@ def main(config: DictConfig) -> None:
     alphabet = model_controller.model.alphabet
 
     results.predictions[PREDICTION_COLUMN_PEPTIDE_MODIFIED] = results.predictions["peptide_prediction"].apply(
-        lambda x: alphabet.decode(torch.tensor(x), remove_special_tokens=True)
+        lambda tokens: alphabet.decode(tokens, remove_special_tokens=True)
     )
     results.predictions[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED] = results.predictions["peptide_prediction"].apply(
-        lambda x: alphabet.decode(torch.tensor(x), remove_special_tokens=True, remove_modifications=True)
+        lambda x: alphabet.decode(x, remove_special_tokens=True, remove_modifications=True)
     )
 
-    # Export speclib first (if enabled) to compute sequence_with_bags
-    if config.inference.save_speclib:
-        if model_controller.datamodule is None or model_controller.datamodule.test_dataset is None:
-            raise RuntimeError("Test dataset is not initialized; cannot export SpecLib.")
-        speclib_path = Path(config.inference.output_path) / f"{results.name}.hdf"
-        _, enriched = export_predictions_as_speclib(
+    output_path = Path(config.inference.output_path)
+    results.save(output_path)
+
+    if model_controller.datamodule is None or model_controller.datamodule.test_dataset is None:
+        raise RuntimeError("Test dataset is not initialized.")
+    test_dataset = model_controller.datamodule.test_dataset
+
+    if isinstance(test_dataset, InMemoryDataset):
+        annotations, library = annotate_predictions(
             results=results,
             alphabet=alphabet,
-            dataset=model_controller.datamodule.test_dataset,
-            output_path=speclib_path,
+            speclib_flat=test_dataset.speclib_flat,
+            build_speclib=config.inference.save_speclib,
         )
-        if enriched is not None and PREDICTION_COLUMN_BAGS in enriched.precursor_df.columns:
-            results.predictions = _attach_sequence_with_bags(results.predictions, enriched.precursor_df)
-
-    results.save(Path(config.inference.output_path))
+        results.predictions = attach_annotations(results.predictions, annotations)
+        results.save(output_path)
+        if library is not None:
+            export_predictions_as_speclib(
+                results=results,
+                library=library,
+                output_path=output_path / f"{results.name}.hdf",
+            )
+    elif config.inference.save_speclib:
+        raise TypeError(
+            f"inference.save_speclib needs the spectra in memory (HDF input); got {type(test_dataset).__name__}."
+        )
+    else:
+        logger.warning(
+            f"{type(test_dataset).__name__} keeps no spectrum table, so {PREDICTION_COLUMN_BAGS} and the precursor "
+            "metrics are not computed; extend_fasta --require-full-coverage cannot use this output."
+        )
 
 
 if __name__ == "__main__":

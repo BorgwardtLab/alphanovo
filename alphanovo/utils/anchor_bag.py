@@ -23,7 +23,6 @@ from collections import Counter
 from dataclasses import dataclass
 
 import numpy as np
-from alphabase.spectral_library.flat import SpecLibFlat
 
 
 @dataclass
@@ -83,33 +82,6 @@ class PartiallyResolvedSequence:
 
     def __repr__(self) -> str:
         return f"PartiallyResolvedSequence({self.to_string()}, resolution={self.resolution_ratio:.1%})"
-
-
-def bond_coverage_from_dense(
-    fragment_matrix: np.ndarray,
-    frag_start_idx: int,
-    frag_stop_idx: int,
-    intensity_threshold: float = 0.0,
-) -> np.ndarray:
-    """Extract cleavage site coverage from alphabase dense fragment intensity matrix.
-
-    In the dense matrix:
-    - Each row corresponds to a cleavage site (position between adjacent residues)
-    - Columns are fragment types (b_z1, b_z2, y_z1, y_z2, etc.)
-    - Non-zero intensity means that cleavage site was observed
-
-    Args:
-        fragment_matrix: Dense intensity matrix as numpy array (pre-converted from DataFrame)
-        frag_start_idx: Start index in dense matrix for this precursor
-        frag_stop_idx: Stop index in dense matrix for this precursor
-        intensity_threshold: Minimum intensity to consider as "observed"
-
-    Returns:
-        Boolean array of shape (n_sites,) where n_sites = nAA - 1
-    """
-    frag_slice = fragment_matrix[frag_start_idx:frag_stop_idx]
-    # A cleavage site is observed if ANY fragment type has intensity > threshold
-    return np.asarray((frag_slice > intensity_threshold).any(axis=1))
 
 
 def resolved_mask_from_bonds(bond_coverage: np.ndarray) -> np.ndarray:
@@ -192,86 +164,29 @@ def build_anchor_bag(
     return elements
 
 
-def compute_anchor_bag(
-    sequence: str,
-    fragment_matrix: np.ndarray,
-    frag_start_idx: int,
-    frag_stop_idx: int,
-    intensity_threshold: float = 0.0,
-) -> PartiallyResolvedSequence:
-    """Compute anchor-bag representation using dense fragment matrix.
+def compute_anchor_bag(sequence: str, bond_coverage: np.ndarray) -> PartiallyResolvedSequence:
+    """Build the anchor-bag representation of a peptide from its cleavage-site coverage.
 
-    Args:
-        sequence: Peptide sequence
-        fragment_matrix: Dense intensity matrix as numpy array (pre-converted from DataFrame)
-        frag_start_idx: Start index in dense matrix
-        frag_stop_idx: Stop index in dense matrix
-        intensity_threshold: Minimum intensity to count as observed
+    Parameters
+    ----------
+    sequence : str
+        Peptide sequence.
+    bond_coverage : np.ndarray
+        Boolean array of shape (nAA-1,), True where the cleavage site was observed.
 
-    Returns:
-        PartiallyResolvedSequence with resolved/unresolved segments
+    Returns
+    -------
+    PartiallyResolvedSequence
+        Resolved residues as anchors and unresolved stretches as bags.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from alphanovo.utils.anchor_bag import compute_anchor_bag
+    >>> bonds = np.array([True, True, False, False, True, True])
+    >>> compute_anchor_bag("PEPTIDE", bonds).to_string()
+    'PE[IPT]DE'
     """
-    n_aa = len(sequence)
-
-    if n_aa == 0:
-        return PartiallyResolvedSequence(
-            elements=[],
-            original_sequence=sequence,
-            bond_coverage=np.array([], dtype=bool),
-            resolved_mask=np.array([], dtype=bool),
-        )
-
-    if n_aa == 1:
-        return PartiallyResolvedSequence(
-            elements=[sequence],
-            original_sequence=sequence,
-            bond_coverage=np.array([], dtype=bool),
-            resolved_mask=np.array([True], dtype=bool),
-        )
-
-    bonds = bond_coverage_from_dense(fragment_matrix, frag_start_idx, frag_stop_idx, intensity_threshold)
-    resolved_mask = resolved_mask_from_bonds(bonds)
-    elements = build_anchor_bag(sequence, resolved_mask, bonds)
-
-    return PartiallyResolvedSequence(
-        elements=elements,
-        original_sequence=sequence,
-        bond_coverage=bonds,
-        resolved_mask=resolved_mask,
-    )
-
-
-def compute_anchor_bag_for_library(
-    speclib: SpecLibFlat,
-    *,
-    intensity_threshold: float = 0.0,
-) -> list[PartiallyResolvedSequence]:
-    """Compute anchor-bag for all precursors in a spectral library.
-
-    Args:
-        speclib: SpecLibFlat with dense fragment annotations (after add_dense_lib)
-        intensity_threshold: Minimum intensity threshold
-
-    Returns:
-        List of PartiallyResolvedSequence, one per precursor
-    """
-    if not hasattr(speclib, "_fragment_intensity_df") or speclib._fragment_intensity_df is None:
-        raise ValueError("Dense matrices not available. Run add_dense_lib first.")
-
-    precursor_df = speclib.precursor_df
-    fragment_matrix = speclib._fragment_intensity_df.to_numpy()
-
-    sequences = precursor_df["sequence"].tolist()
-    frag_starts = precursor_df["frag_start_idx"].to_numpy(dtype=int)
-    frag_stops = precursor_df["frag_stop_idx"].to_numpy(dtype=int)
-
-    return [
-        compute_anchor_bag(
-            sequence=seq.decode() if isinstance(seq, bytes) else seq,
-            fragment_matrix=fragment_matrix,
-            frag_start_idx=frag_starts[i],
-            frag_stop_idx=frag_stops[i],
-            intensity_threshold=intensity_threshold,
-        )
-        for i, seq in enumerate(sequences)
-    ]
+    resolved_mask = resolved_mask_from_bonds(bond_coverage)
+    elements = build_anchor_bag(sequence, resolved_mask, bond_coverage)
+    return PartiallyResolvedSequence(elements, sequence, bond_coverage, resolved_mask)
