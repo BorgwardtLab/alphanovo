@@ -8,7 +8,7 @@ bash review.sh 04 --mode split
 ```
 
 Each topic compares the fixed PR base
-`b81ad98b3f01a3070243b763d47d084943f16982` with the current working tree.
+`66e089f0424277a01a0ad0006d537fcd956a1f68` with the current working tree.
 Append `--print` to inspect the command. Hunk watches edits; this launcher does
 not stage changes or record acceptance.
 
