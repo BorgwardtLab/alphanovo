@@ -6,12 +6,10 @@ scored against. The conversion must emit a single visible count of how many
 spectra were dropped rather than dropping them silently.
 """
 
-import pytest
-
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 
 
-def test_process_single_file_warns_on_dropped_spectra(tmp_path):
+def test_process_single_file_warns_on_dropped_spectra(tmp_path, caplog):
     mgf_path = tmp_path / "two_spectra.mgf"
     mgf_path.write_text(
         "BEGIN IONS\n"
@@ -31,6 +29,6 @@ def test_process_single_file_warns_on_dropped_spectra(tmp_path):
         "SEQ=PEPTIDE\n"
         "END IONS\n"
     )
-    with pytest.warns(UserWarning, match=r"dropped 1 of 2"):
-        kept = MGFParser.process_single_file(mgf_path, tmp_path)
+    kept = MGFParser.process_single_file(mgf_path, tmp_path)
     assert kept == 1
+    assert caplog.text.count("dropped 1 of 2") == 1

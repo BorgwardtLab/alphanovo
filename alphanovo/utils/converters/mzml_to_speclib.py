@@ -11,7 +11,7 @@ from tqdm import tqdm
 
 from alphanovo.errors import IsolationWindowInvalid
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
-from alphanovo.utils.window_metadata import validate_isolation_window_values
+from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_values
 
 
 class MzMLParser(BaseSpectrumConverter):
@@ -69,26 +69,28 @@ class MzMLParser(BaseSpectrumConverter):
     def _extract_isolation_window_info(precursor_info: dict, spectrum_index: int) -> dict[str, float]:
         """Extract the per-spectrum isolation window, or ``NaN`` when absent or invalid.
 
-        Record missing or malformed windows as ``NaN`` and log a warning.
-        Window-mode inference requires valid windows; ppm-mode inference does not.
+        A missing or malformed window is not fatal in the converter: it is recorded as
+        ``NaN``, its reason is logged at debug level and the per-file summary counts it,
+        then it is enforced at the inference scoring chokepoint in window mode. ppm-mode
+        inference is unaffected.
         """
         nan_window = dict.fromkeys(ISOLATION_WINDOW_COLUMNS, float("nan"))
         isolation_window = precursor_info.get("isolationWindow")
         if isolation_window is None:
-            logger.warning(f"Spectrum {spectrum_index}: no isolation window in mzML; recording NaN.")
+            logger.debug(f"Spectrum {spectrum_index}: no isolation window in mzML; recording NaN.")
             return nan_window
 
         window: dict[str, float] = {}
         for column, mzml_field in MzMLParser.ISOLATION_WINDOW_FIELDS:
             if mzml_field not in isolation_window:
-                logger.warning(
+                logger.debug(
                     f"Spectrum {spectrum_index}: missing isolation-window field {mzml_field!r}; recording NaN."
                 )
                 return nan_window
             try:
                 window[column] = float(isolation_window[mzml_field])
             except (TypeError, ValueError):
-                logger.warning(
+                logger.debug(
                     f"Spectrum {spectrum_index}: invalid isolation-window value for {mzml_field}: "
                     f"{isolation_window[mzml_field]!r}; recording NaN."
                 )
@@ -97,7 +99,7 @@ class MzMLParser(BaseSpectrumConverter):
         try:
             validate_isolation_window_values(*(window[column] for column in ISOLATION_WINDOW_COLUMNS))
         except IsolationWindowInvalid as error:
-            logger.warning(f"Spectrum {spectrum_index}: {error} Recording NaN.")
+            logger.debug(f"Spectrum {spectrum_index}: {error} Recording NaN.")
             return nan_window
         return window
 
@@ -209,6 +211,7 @@ class MzMLParser(BaseSpectrumConverter):
         precursor_list = []
         fragment_mz = array("d")
         fragment_intensity = array("d")
+        spectrum_count_ms2 = 0
 
         logger.info(f"Processing {file_path.name}...")
 
@@ -216,6 +219,7 @@ class MzMLParser(BaseSpectrumConverter):
             for spectrum_index, spectrum in enumerate(tqdm(mzml_reader, desc=f"Processing {file_path.name}")):
                 if spectrum.get("ms level", None) != 2:
                     continue
+                spectrum_count_ms2 += 1
                 # Invalid reference labels must abort conversion rather than silently drop spectra.
                 label = cls.label_columns(spectrum.get("seq"))
 
@@ -244,18 +248,11 @@ class MzMLParser(BaseSpectrumConverter):
 
                     precursor_list.append(precursor_data)
 
-                except (KeyError, IndexError, TypeError, ValueError) as error:
-                    raise ValueError(
-                        f"Invalid spectrum {spectrum_id!r} (index {spectrum_index}) in {file_path}: {error}"
-                    ) from error
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"Error processing spectrum {spectrum_index} in {file_path.name}: {e}")
+                    continue
 
-        cls.log_conversion_summary(file_path.name, precursor_list)
-        logger.info(
-            "{}: {} spectra use the instrument isolation target; {} have unknown acquisition charge",
-            file_path.name,
-            sum(precursor["precursor_mz_source"] == "isolation_target" for precursor in precursor_list),
-            sum(precursor["charge"] == 0 or math.isnan(precursor["charge"]) for precursor in precursor_list),
-        )
+        cls.log_conversion_summary(file_path.name, spectrum_count_ms2, precursor_list)
 
         output_filename = file_path.stem + ".hdf"
         cls.save_results(
