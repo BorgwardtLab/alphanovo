@@ -1,0 +1,21 @@
+raw:
+  python: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/runtimes/rawiso/.pixi/envs/default/bin/python
+  library_dir: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/runtimes/rawiso/.pixi/envs/default/lib
+  timeout_seconds: 3600
+benchmarks:
+  - name: n_crassa
+    reference_hdf: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/runs/history/products/figure2_acquisition_20261016T193500Z/validation_excluded_inputs/five_deleaked/hdf/N_crassa.hdf
+    acquisition_manifest: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/runs/history/plans/acquisition/five_deleaked_mapped.csv
+    acquisition_keys: [metadata_project_name, metadata_partition_name, metadata_raw_name]
+    source_index_column: source_spec_idx
+    charge_reference_column: charge_reference
+    precursor_match_mode: window
+    rt_minutes_tolerance: 0.000001
+  - name: phaeodactylum
+    reference_hdf: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/runs/history/products/figure2_acquisition_20261016T193500Z/validation_excluded_inputs/five_deleaked/hdf/Phaeodactylum_tricornutum.hdf
+    acquisition_manifest: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/runs/history/plans/acquisition/five_deleaked_mapped.csv
+    acquisition_keys: [metadata_project_name, metadata_partition_name, metadata_raw_name]
+    source_index_column: source_spec_idx
+    charge_reference_column: charge_reference
+    precursor_match_mode: window
+    rt_minutes_tolerance: 0.000001
