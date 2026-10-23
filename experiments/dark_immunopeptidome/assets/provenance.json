@@ -2,7 +2,7 @@
   "producer_revision": "a87bbd209bfd6844314d3139a46a40f22a5196ed",
   "assets": {
     "fig6_schematic.svg": {
-      "sha256": "27752cbf9ec96e47af5f9763c27cf912de9674f4f782e861d0986ceef38871ac",
+      "sha256": "d123e0453b29bebac55f3664c92f5175852dff71409ace9556ff62cf3859047e",
       "source": "/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/inputs/fig6_schematic.svg",
       "source_sha256": "b999756dd372c2a9aebce51d1f5f2c3a4577dc76015c036b59268fcc523a3629"
     },
