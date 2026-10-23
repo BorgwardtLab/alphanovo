@@ -6,7 +6,7 @@ from matplotlib.colors import to_hex, to_rgb
 
 __all__ = ["BaseColors", "BasePalettes"]
 
-INK = "#1E2530"
+INK = "#000000"
 MUTED = "#8A93A1"
 LIGHT_GREY = "#E8EAED"
 BLUE = "#3682BA"
