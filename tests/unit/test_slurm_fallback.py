@@ -7,9 +7,9 @@ import pytest
 from hydra_plugins.hydra_submitit_launcher.config import SlurmQueueConf
 from omegaconf import OmegaConf
 
+from alphanovo.cli.submit import SlurmCommand
 from alphanovo.utils import slurm_fallback
 from alphanovo.utils.slurm_fallback import submission_executor
-from alphanovo.utils.submitit import SlurmCommand
 
 
 @pytest.fixture

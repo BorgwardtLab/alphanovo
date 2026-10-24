@@ -48,7 +48,7 @@ rendering figures are described in the [benchmark guide](benchmark/README.md).
 
 Each recipe selects a shared launcher directly and adds workload resource overrides. It provides
 either a literal `command` argv list or a `factory` that expands an input manifest
-into `SlurmCommand` tasks. `python` resolves to the submitting environment's
+into `alphanovo.cli.submit.SlurmCommand` tasks. `python` resolves to the submitting environment's
 interpreter. Optional `environment`, `cwd` and workflow `options` are explicit.
 Manifest indices are assigned centrally from zero, and each task carries its
 actual inputs rather than reading a SLURM index at runtime.
