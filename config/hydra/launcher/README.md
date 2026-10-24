@@ -29,6 +29,7 @@ The GPU type in a preset's name describes its default hardware.
 
 Viper uses `small` for shared CPU jobs and `general` for exclusive CPU nodes.
 `apu1` requests one MI300A; `apu` requests an exclusive node with two.
+APU requests use Viper's `constraint: apu` and GRES interface.
 Use a ROCm environment for the MI300A presets. See the
 [Viper CPU guide](https://docs.mpcdf.mpg.de/doc/computing/viper-user-guide.html)
 and [Viper GPU guide](https://docs.mpcdf.mpg.de/doc/computing/viper-gpu-user-guide.html).

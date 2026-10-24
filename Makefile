@@ -13,7 +13,7 @@ CLUSTER_SCRIPT := tests/test.sh
 SBATCH_hyde  := --partition=p.hpcl94g --gres=gpu:h100:2
 SBATCH_dais  := --partition=gpu1 --gres=gpu:h200:2
 SBATCH_raven := --partition=gpu --gres=gpu:a100:4 --cpus-per-task=8 --mem=256G
-SBATCH_viper := --partition=apu --gres=gpu:2 --cpus-per-task=48 --mem=200G
+SBATCH_viper := --partition=apu --constraint=apu --gres=gpu:2 --cpus-per-task=48 --mem=200G
 
 SITE ?=
 SBATCH_ARGS ?= $(SBATCH_$(SITE))
