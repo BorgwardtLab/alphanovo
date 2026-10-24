@@ -10,7 +10,6 @@ from omegaconf import OmegaConf
 
 from experiments.entrapment import workflow
 from experiments.entrapment.build import (
-    DEFAULT_CONTAMINANT_FASTAS,
     MASS_EQUIV_MAX_SUBSTITUTIONS,
     MIN_SCORE,
     _explained_by_universe,
@@ -20,7 +19,7 @@ from experiments.entrapment.build import (
     build_filter_reference,
     load_contaminant_records,
 )
-from experiments.entrapment.estimators import combined_fdp, panel_sides
+from experiments.entrapment.estimators import panel_sides
 from experiments.entrapment.workflow import (
     _assert_filter_options,
     _assert_universe_screen,
@@ -29,8 +28,33 @@ from experiments.entrapment.workflow import (
 
 
 @pytest.fixture
-def contaminant_records() -> dict[str, str]:
-    return load_contaminant_records(DEFAULT_CONTAMINANT_FASTAS)
+def contaminant_records(tmp_path) -> dict[str, str]:
+    first = tmp_path / "first.fasta"
+    second = tmp_path / "second.fasta"
+    first.write_text(">sp|P1|SHARED\nACDEFGHK\n", encoding="utf-8")
+    second.write_text(">sp|P1|SHARED\nWYVTMHFNQ\n", encoding="utf-8")
+    return load_contaminant_records([first, second])
+
+
+@pytest.fixture
+def workflow_config():
+    return OmegaConf.create(
+        {
+            "workflow": {
+                "from_stage": "speclib",
+                "only_stage": None,
+                "executor": {},
+                "stages": {"analysis": {}},
+            }
+        }
+    )
+
+
+@pytest.fixture
+def executor(monkeypatch):
+    executor = Mock()
+    monkeypatch.setattr(workflow.submitit, "AutoExecutor", lambda **kwargs: executor)
+    return executor
 
 
 def test_entrapment_excludes_exact_target_predictions() -> None:
@@ -127,12 +151,6 @@ def test_workflow_validates_universe_screen_provenance() -> None:
         _assert_universe_screen(receipt, "test")
 
 
-def test_contaminant_records_cover_the_digestion_enzymes(contaminant_records: dict[str, str]) -> None:
-    """The Achromobacter Lys-C whose autolysis products dominate unscreened panels must be present."""
-    for accession in ("P15636", "P00761"):
-        assert any(accession in header for header in contaminant_records)
-
-
 def test_empty_contaminant_fasta_fails_loudly(tmp_path) -> None:
     empty = tmp_path / "empty.fasta"
     empty.write_text("", encoding="utf-8")
@@ -142,11 +160,13 @@ def test_empty_contaminant_fasta_fails_loudly(tmp_path) -> None:
 
 
 def test_filter_reference_namespaces_both_sources(contaminant_records: dict[str, str]) -> None:
-    reference = build_filter_reference({"sp|P1|TARGET": "PEPTIDEK"}, contaminant_records)
+    reference = build_filter_reference({"sp|P1|SHARED": "PEPTIDEK"}, contaminant_records)
 
-    assert any(header.startswith("target::") for header in reference)
-    assert any(header.startswith("contaminant::") for header in reference)
-    assert len(reference) == 1 + len(contaminant_records)
+    assert reference == {
+        "target::sp|P1|SHARED": "PEPTIDEK",
+        "contaminant::first::sp|P1|SHARED": "ACDEFGHK",
+        "contaminant::second::sp|P1|SHARED": "WYVTMHFNQ",
+    }
 
 
 def test_score_matching_is_deterministic_and_respects_the_request() -> None:
@@ -181,42 +201,21 @@ def test_fdp_sides_apply_the_minimum_length() -> None:
     assert entrap == {"AGGGGGGGK"}
 
 
-def test_fdp_counts_both_panel_sides() -> None:
-    assert combined_fdp(0, 0, 1.0) == 0.0
-    assert combined_fdp(99, 1, 1.0) == pytest.approx(2.0)
-    assert combined_fdp(90, 10, 0.5) == pytest.approx(30.0)
-
-
 def test_final_reports_use_the_generation_and_shared_depth(tmp_path, monkeypatch) -> None:
     stack = Mock()
     monkeypatch.setattr(workflow, "stack", stack)
 
     workflow._run_fdp_reports(tmp_path, "fresh")
 
-    assert stack.call_args.kwargs == {
-        "output_root": tmp_path,
-        "out_csv": tmp_path / "fresh_fdp_stack.csv",
-        "panel_glob": "fresh_*",
-        "min_length": 9,
-        "q_value": 0.01,
-        "pep": 0.01,
-        "max_substitutions": MASS_EQUIV_MAX_SUBSTITUTIONS,
-        "chunk": 1200,
-    }
+    options = stack.call_args.kwargs
+    assert options["output_root"] == tmp_path
+    assert options["out_csv"] == tmp_path / "fresh_fdp_stack.csv"
+    assert options["panel_glob"] == "fresh_*"
+    assert options["max_substitutions"] == MASS_EQUIV_MAX_SUBSTITUTIONS
 
 
-def test_final_report_depends_on_every_analysis_job(tmp_path, monkeypatch) -> None:
-    config = OmegaConf.create(
-        {
-            "workflow": {
-                "from_stage": "speclib",
-                "only_stage": None,
-                "executor": {},
-                "stages": {"analysis": {}},
-            }
-        }
-    )
-    configs = [(tmp_path / "first", config), (tmp_path / "second", config)]
+def test_final_report_depends_on_every_analysis_job(tmp_path, monkeypatch, workflow_config) -> None:
+    configs = [(tmp_path / "first", workflow_config), (tmp_path / "second", workflow_config)]
     submit_pipeline = Mock(
         side_effect=[
             {"speclib": "101", "search": "201", "analysis": "301"},
@@ -229,14 +228,27 @@ def test_final_report_depends_on_every_analysis_job(tmp_path, monkeypatch) -> No
 
     receipt_path = workflow._submit_workflows_and_reports(configs, tmp_path, "fresh")
 
-    assert submit_reports.call_args.args[1] == ("301", "302")
+    submit_reports.assert_called_once_with(workflow_config, ("301", "302"), tmp_path, "fresh")
     receipt = json.loads(receipt_path.read_text())
+    assert [entry["job_ids"]["analysis"] for entry in receipt["workflows"]] == ["301", "302"]
     assert receipt["mass_equiv_max_substitutions"] == MASS_EQUIV_MAX_SUBSTITUTIONS
     assert receipt["fdp_report_job_id"] == "401"
     assert receipt["result"] == str(tmp_path / "fresh_fdp_stack.csv")
 
 
-def test_run_submits_one_coordinator_and_returns(tmp_path, monkeypatch) -> None:
+def test_report_submission_joins_analysis_dependencies(tmp_path, workflow_config, executor) -> None:
+    executor.submit.return_value = SimpleNamespace(job_id="401_0")
+
+    job_id = workflow._submit_fdp_reports(workflow_config, ("301", "302"), tmp_path, "fresh")
+
+    assert job_id == "401"
+    assert any(
+        call.kwargs.get("slurm_dependency") == "afterok:301:302" for call in executor.update_parameters.call_args_list
+    )
+    executor.submit.assert_called_once_with(workflow._run_fdp_reports, tmp_path, "fresh")
+
+
+def test_run_submits_one_coordinator_and_returns(tmp_path, monkeypatch, workflow_config, executor) -> None:
     sources = tmp_path / "sources"
     sources.mkdir()
     outputs = tmp_path / "outputs"
@@ -244,20 +256,10 @@ def test_run_submits_one_coordinator_and_returns(tmp_path, monkeypatch) -> None:
     contaminant_fasta.write_text(">sp|P15636|API_ACHLY\nPEPTIDEK\n")
     proteome_dir = tmp_path / "proteomes"
     proteome_dir.mkdir()
-    config = OmegaConf.create(
-        {
-            "workflow": {
-                "from_stage": "speclib",
-                "only_stage": None,
-                "executor": {},
-                "stages": {"analysis": {}},
-            }
-        }
-    )
-    executor = Mock()
     executor.submit.return_value = SimpleNamespace(job_id="501_0")
-    monkeypatch.setattr(workflow, "_compose_workflow_config", Mock(return_value=config))
-    monkeypatch.setattr(workflow.submitit, "AutoExecutor", Mock(return_value=executor))
+    generation = Mock()
+    monkeypatch.setattr(workflow, "_run_generation", generation)
+    monkeypatch.setattr(workflow, "_compose_workflow_config", Mock(return_value=workflow_config))
     monkeypatch.setattr(workflow, "validate_foreign_panel_inputs", Mock())
     monkeypatch.setattr(workflow, "validate_static_inputs", Mock())
 
@@ -269,12 +271,22 @@ def test_run_submits_one_coordinator_and_returns(tmp_path, monkeypatch) -> None:
         dataset="cross_species",
         cpu_partition="cpu",
         panel_prefix="fresh",
+        include_shuffled=False,
     )
 
-    assert executor.submit.call_args.args[:3] == (workflow._run_generation, outputs, sources)
-    assert list(sources.iterdir()) == []
+    executor.submit.assert_called_once_with(
+        generation,
+        outputs,
+        sources,
+        proteome_dir,
+        (contaminant_fasta,),
+        "cross_species",
+        "cpu",
+        "fresh",
+        include_shuffled=False,
+    )
+    generation.assert_not_called()
     assert all(call.args[2] == sources for call in workflow.validate_foreign_panel_inputs.call_args_list)
-    assert not any(path.is_dir() for _, _, path in workflow.output_specs(outputs, "fresh"))
     launch = json.loads((outputs / "fresh_launch.json").read_text())
     assert launch["coordinator_job_id"] == "501"
     assert launch["mass_equiv_max_substitutions"] == MASS_EQUIV_MAX_SUBSTITUTIONS

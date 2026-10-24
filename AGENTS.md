@@ -147,6 +147,7 @@ make test-cluster                # GPU and distributed lanes on SLURM
 
 Testing guidelines:
 
+- Keep tests minimal and focused on repository logic and scaffolding. Mock external systems such as Submitit and DIA-NN at their boundaries; do not retest their execution or algorithms, or snapshot resource defaults.
 - Make extensive use of fixtures instead of setup/teardown blocks or repeated local setup.
 - Every test should assert meaningful production behavior.
 - Remove dead test code when you encounter it:
