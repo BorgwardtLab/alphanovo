@@ -13,7 +13,7 @@ from lxml import etree
 from scipy.ndimage import gaussian_filter, gaussian_filter1d, map_coordinates
 from scipy.spatial import cKDTree
 
-NS = {
+XML_NAMESPACES = {
     "t": "http://www.isac-net.org/std/Gating-ML/v2.0/transformations",
     "d": "http://www.isac-net.org/std/Gating-ML/v2.0/datatypes",
 }
@@ -35,21 +35,27 @@ def workspace_sample(workspace: Path, sample_id: str, population: str) -> dict:
     keywords = {k.get("name"): k.get("value") for k in sample.findall("./Keywords/Keyword")}
     transform_specs = {}
     for node in sample.find("Transformations"):
-        channel = node.find("d:parameter", NS).get(f"{{{NS['d']}}}name")
+        channel = node.find("d:parameter", XML_NAMESPACES).get(f"{{{XML_NAMESPACES['d']}}}name")
         transform_specs[channel] = {
             "type": etree.QName(node).localname,
             **{etree.QName(k).localname: float(v) for k, v in node.attrib.items()},
         }
-    matrix = sample.find("t:spilloverMatrix", NS)
+    matrix = sample.find("t:spilloverMatrix", XML_NAMESPACES)
     if matrix is None:
         parts = keywords["$SPILLOVER"].split(",")
         n = int(parts[0])
         channels = parts[1 : n + 1]
         spillover = np.array(parts[n + 1 :], dtype=float).reshape(n, n)
     else:
-        channels = [p.get(f"{{{NS['d']}}}name") for p in matrix.findall("./d:parameters/d:parameter", NS)]
+        channels = [
+            p.get(f"{{{XML_NAMESPACES['d']}}}name")
+            for p in matrix.findall("./d:parameters/d:parameter", XML_NAMESPACES)
+        ]
         spillover = np.array(
-            [[float(c.get(f"{{{NS['t']}}}value")) for c in row] for row in matrix.findall("t:spillover", NS)]
+            [
+                [float(c.get(f"{{{XML_NAMESPACES['t']}}}value")) for c in row]
+                for row in matrix.findall("t:spillover", XML_NAMESPACES)
+            ]
         )
     return {
         "sample_id": sample_id,

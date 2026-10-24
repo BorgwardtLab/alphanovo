@@ -10,10 +10,7 @@ from alphanovo.utils.io import read_fasta
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.dark_immunopeptidome import mpnst_dia
-from experiments.dark_immunopeptidome.data import INPUTS_DIR
 
-ORF_FASTA = INPUTS_DIR / "gencode_Ribo-seq_ORFs.all.faa"
-MAX_SUBSTITUTIONS = 2
 TIER_ORDER = ("hla_tier1b", "hla_tier2b", "peptidein_hla", "peptidein_nonhla", "nonhla_only", "none")
 TIER_LABELS = {
     "hla_tier1b": "HLA tier 1B",
@@ -26,7 +23,7 @@ TIER_LABELS = {
 _CANONICAL = re.compile(r"^(sp|tr)\|[A-Z0-9-]+\||^NP_")
 
 
-def orf_table(path: Path = ORF_FASTA) -> pd.DataFrame:
+def orf_table(path: Path) -> pd.DataFrame:
     """The catalogue with one row per ORF: ``orf``, ``gene``, ``biotype``, ``peptide_support``,
     ``annotation_decision`` and the I/L-normalised ``sequence``."""
     rows = []
@@ -50,9 +47,9 @@ def orf_table(path: Path = ORF_FASTA) -> pd.DataFrame:
     return table
 
 
-def canonical_sequences(reference_fasta: Path = mpnst_dia.EXTENDED_FASTA_PATH) -> dict[str, str]:
+def canonical_sequences(reference_fasta: Path, contaminant_fastas: list[Path]) -> dict[str, str]:
     """Canonical proteins (sp|, tr|, NP_) and contaminants of the searched reference."""
-    contaminants = mpnst_dia.contaminant_accessions()
+    contaminants = mpnst_dia.contaminant_accessions(contaminant_fastas)
     sequences = [
         normalize_peptide_sequence(seq)
         for header, seq in read_fasta(reference_fasta)
@@ -65,9 +62,27 @@ def canonical_sequences(reference_fasta: Path = mpnst_dia.EXTENDED_FASTA_PATH) -
 
 
 def match_peptides(
-    peptides: set[str], orfs: pd.DataFrame, canonical: dict[str, str], max_substitutions: int = MAX_SUBSTITUTIONS
+    peptides: set[str], orfs: pd.DataFrame, canonical: dict[str, str], max_substitutions: int = 2
 ) -> pd.DataFrame:
-    """Match the earliest ORF spelling, rejecting exact and same-depth canonical explanations."""
+    """Select the earliest ORF match only if no canonical explanation exists at any allowed depth.
+
+    Parameters
+    ----------
+    peptides : set of str
+        I/L-normalized observed peptides.
+    orfs : pd.DataFrame
+        ORF catalogue, including normalized protein sequences.
+    canonical : dict of str to str
+        Canonical and contaminant protein sequences.
+    max_substitutions : int
+        Maximum directional substitutions from MS sequence toward source proteins.
+
+    Returns
+    -------
+    pd.DataFrame
+        All ORFs at the earliest depth and lexicographically first spelling for each
+        peptide lacking a canonical explanation through the full search depth.
+    """
     swaps = build_swap_table()
     sequences = {str(i): sequence for i, sequence in enumerate(orfs.sequence)}
     frontiers = {peptide: {peptide} for peptide in sorted(peptides)}
@@ -81,17 +96,18 @@ def match_peptides(
         _, orf_hits, _ = peptide_search(queries, sequences)
         remaining = {}
         for peptide, variants in frontiers.items():
+            if variants & canonical_hits.keys():
+                matches.pop(peptide, None)
+                continue
             found = sorted(variants & orf_hits.keys())
-            canonical_match = bool(variants & canonical_hits.keys())
-            if found or (depth == 0 and canonical_match):
-                if found and not canonical_match:
-                    spelling = found[0]
-                    matches[peptide] = [
-                        {"peptide": peptide, "orf_spelling": spelling, "substitutions": depth, **orfs.iloc[i].to_dict()}
-                        for i in sorted(int(index) for index in orf_hits[spelling])
-                    ]
-            elif depth < max_substitutions:
-                next_variants = set().union(*(generate_variants(v, swaps) for v in variants)) - seen[peptide]
+            if found and peptide not in matches:
+                spelling = found[0]
+                matches[peptide] = [
+                    {"peptide": peptide, "orf_spelling": spelling, "substitutions": depth, **orfs.iloc[i].to_dict()}
+                    for i in sorted(int(index) for index in orf_hits[spelling])
+                ]
+            if depth < max_substitutions:
+                next_variants = {v for sequence in variants for v in generate_variants(sequence, swaps)} - seen[peptide]
                 seen[peptide] |= next_variants
                 if next_variants:
                     remaining[peptide] = next_variants

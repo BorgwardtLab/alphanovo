@@ -8,19 +8,19 @@ import pandas as pd
 import typer
 from loguru import logger
 
+from alphanovo.utils.figures.config import load_config
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.dark_immunopeptidome import data, mpnst_dia, phase1_orfs, rna
-from experiments.dark_immunopeptidome.shared.provenance import record_build
 
 MAPPED = "Genome/transcriptome-mapped"
 app = typer.Typer(add_completion=False)
 
 
-def population_tables(matrix: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+def population_tables(matrix: pd.DataFrame, cell_line_wells: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Derive counts and C-terminal responses for the two disjoint peptide populations."""
     populations = {name: matrix["population"].eq(name) for name in (mpnst_dia.CANONICAL, mpnst_dia.NONCANONICAL)}
     counts = []
-    for line, wells in mpnst_dia.CELL_LINE_WELLS.items():
+    for line, wells in cell_line_wells.items():
         for condition, well in zip(("-", "+"), wells, strict=True):
             counts.append(
                 {
@@ -29,12 +29,12 @@ def population_tables(matrix: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]
                     **{name: int((matrix[well] & mask).sum()) for name, mask in populations.items()},
                 }
             )
-    return pd.DataFrame(counts), _response(matrix, by_class=False)
+    return pd.DataFrame(counts), _response(matrix, cell_line_wells, by_class=False)
 
 
-def _response(matrix: pd.DataFrame, *, by_class: bool) -> pd.DataFrame:
-    untreated = [wells[0] for wells in mpnst_dia.CELL_LINE_WELLS.values()]
-    treated = [wells[1] for wells in mpnst_dia.CELL_LINE_WELLS.values()]
+def _response(matrix: pd.DataFrame, cell_line_wells: dict, *, by_class: bool) -> pd.DataFrame:
+    untreated = [wells[0] for wells in cell_line_wells.values()]
+    treated = [wells[1] for wells in cell_line_wells.values()]
     name = "class" if by_class else "residue"
     columns = {}
     for population in (mpnst_dia.CANONICAL, mpnst_dia.NONCANONICAL):
@@ -64,9 +64,9 @@ def _response(matrix: pd.DataFrame, *, by_class: bool) -> pd.DataFrame:
     return result.dropna().reset_index()
 
 
-def class_response(matrix: pd.DataFrame) -> pd.DataFrame:
+def class_response(matrix: pd.DataFrame, cell_line_wells: dict) -> pd.DataFrame:
     """Calculate C-terminal class responses using each population's own denominator."""
-    return _response(matrix, by_class=True)
+    return _response(matrix, cell_line_wells, by_class=True)
 
 
 def annotate_phase1(matrix: pd.DataFrame, hits: pd.DataFrame) -> pd.DataFrame:
@@ -97,7 +97,9 @@ def annotate_genome(matrix: pd.DataFrame, targets: pd.DataFrame) -> pd.DataFrame
     excluded = set(matrix.loc[matrix.population.eq(mpnst_dia.SOURCE_MATCH), "peptide"])
     provided = set(targets.peptide)
     if not required <= provided or provided - required - excluded:
-        raise ValueError("Genome scan population differs from the source-unassigned DIA population")
+        raise ValueError(
+            f"Genome scan population differs: missing={sorted(required - provided)}; unexpected={sorted(provided - required - excluded)}"
+        )
     exact = set(targets.loc[targets.union_min_depth.eq(0), "peptide"])
     return matrix.assign(category=matrix.category.where(~(unknown & matrix.peptide.isin(exact)), MAPPED))
 
@@ -114,7 +116,9 @@ def category_counts(matrix: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame({"category": counts.index, "count": counts.to_numpy()})
 
 
-def screen_overlap(screen: pd.DataFrame, matrix: pd.DataFrame, source_exclusions: set[str]) -> pd.DataFrame:
+def screen_overlap(
+    screen: pd.DataFrame, matrix: pd.DataFrame, source_exclusions: set[str], max_substitutions: int = 2
+) -> pd.DataFrame:
     """Which screened peptides the re-searched noncanonical population reaches."""
     normalized = screen["peptide"].map(normalize_peptide_sequence)
     populations = {
@@ -124,7 +128,7 @@ def screen_overlap(screen: pd.DataFrame, matrix: pd.DataFrame, source_exclusions
     populations[mpnst_dia.NONCANONICAL] -= source_exclusions
     source_match = normalized.isin(source_exclusions)
     reached = {
-        name: mpnst_dia.predicted_up_to_mass_equivalence(set(normalized), peptides, mpnst_dia.MAX_SUBSTITUTIONS)
+        name: mpnst_dia.reached_reference_peptides(peptides, set(normalized), max_substitutions)
         for name, peptides in populations.items()
     }
     return screen.assign(
@@ -151,51 +155,67 @@ def reidentified_screen(overlap: pd.DataFrame) -> pd.DataFrame:
     return screen.sort_values("rank", ignore_index=True)
 
 
-def response_screen(screen: pd.DataFrame, predictions: pd.DataFrame) -> pd.DataFrame:
+def response_screen(
+    screen: pd.DataFrame, predictions: pd.DataFrame, allele: str = "HLA-A02:01", rank_max: float = 0.5
+) -> pd.DataFrame:
     """Select HLA-A02:01 EL ranks below 0.5% using the exact assay sequences."""
     if set(screen.peptide) - set(predictions.peptide):
-        raise ValueError("Predictions must cover every retained peptide with its exact assay spelling")
-    if not predictions.allele.eq("HLA-A02:01").all():
-        raise ValueError("Screen predictions must use HLA-A02:01")
+        raise ValueError(
+            f"Predictions missing exact assay spellings: {sorted(set(screen.peptide) - set(predictions.peptide))}"
+        )
+    if not predictions.allele.eq(allele).all():
+        raise ValueError(f"Screen predictions must use {allele}")
     if not predictions.rank_el_percent.between(0, 100).all():
         raise ValueError("EL percentile ranks must be finite values between 0 and 100")
     joined = screen.merge(predictions, on="peptide", validate="one_to_one")
-    selected = joined.loc[joined.rank_el_percent.lt(0.5)].sort_values("rank").copy()
+    selected = joined.loc[joined.rank_el_percent.lt(rank_max)].sort_values("rank").copy()
     selected["rank"] = np.arange(1, len(selected) + 1)
     return selected
 
 
 @app.command()
-def main(
-    binding_predictions: Path = typer.Option(..., exists=True, dir_okay=False),
-    output_dir: Path = Path("results/fig6_mpnst_tables"),
-    source_matches: Path = typer.Option(..., exists=True, dir_okay=False),
-    source_manifest: Path = typer.Option(mpnst_dia.SOURCE_MANIFEST_PATH, exists=True, dir_okay=False),
-) -> None:
-    """Rebuild MS/screen tables and the header-to-gene map from recorded upstream inputs."""
-    output_dir = rna._local_output(output_dir)
+def main(config: Path = typer.Option(Path("config/figures.yaml"), exists=True, dir_okay=False)) -> None:
+    """Rebuild MS/screen tables and the gene map from the configured recorded inputs."""
+    cfg = load_config(config)["figure6"]
+    inputs, settings = cfg["inputs"], cfg["settings"]
+    output_dir = cfg["outputs"]["tables"]
     output_dir.mkdir(parents=True, exist_ok=True)
     logger.remove()
     logger.add(sys.stdout)
     logger.add(output_dir / "tables.log")
     logger.info("Reading screen measurements and recorded DIA results")
-    source_exclusions = mpnst_dia.source_matched_sequences(source_matches, source_manifest)
-    screen = data.library_screen()
-    matrix = mpnst_dia.detection_matrix(source_exclusions=source_exclusions)
-    counts, response = population_tables(matrix)
-    class_shift = class_response(matrix)
-    orfs = phase1_orfs.orf_table()
+    source_exclusions = mpnst_dia.source_matched_sequences(inputs["source_matches"], inputs["source_manifest"])
+    screen = data.library_screen(
+        inputs["source_data"],
+        inputs["contaminant_hits"],
+        inputs["peptide_origins"],
+        inputs["source_mapping"],
+        settings["binder_log2fc_threshold"],
+    )
+    matrix = mpnst_dia.detection_matrix(
+        source_exclusions=source_exclusions,
+        report_path=inputs["report"],
+        manifest_path=inputs["manifest"],
+        fasta_path=inputs["reference_fasta"],
+        prediction_dir=inputs["predictions"],
+        contaminant_fastas=inputs["contaminant_fastas"],
+        settings=settings,
+    )
+    counts, response = population_tables(matrix, settings["cell_line_wells"])
+    class_shift = class_response(matrix, settings["cell_line_wells"])
+    orfs = phase1_orfs.orf_table(inputs["phase1_fasta"])
     logger.info("Matching accepted noncanonical peptides to the phase-1 ORF catalogue")
     hits = phase1_orfs.match_peptides(
         set(matrix.loc[matrix.population.eq(mpnst_dia.NONCANONICAL), "peptide"]),
         orfs,
-        phase1_orfs.canonical_sequences(),
+        phase1_orfs.canonical_sequences(inputs["reference_fasta"], inputs["contaminant_fastas"]),
+        settings["max_substitutions"],
     )
     recovery = phase1_orfs.recovery_by_tier(hits, orfs)
     screen = mark_phase1_orfs(screen, hits)
     matrix = annotate_phase1(matrix, hits)
-    matrix = annotate_variants(matrix, pd.read_csv(data.INPUTS_DIR / "detected_matches.csv"))
-    overlap = screen_overlap(screen, matrix, source_exclusions)
+    matrix = annotate_variants(matrix, pd.read_csv(inputs["variant_hits"]))
+    overlap = screen_overlap(screen, matrix, source_exclusions, settings["max_substitutions"])
     reidentified = reidentified_screen(overlap)
     outputs = {
         "mpnst_detections": matrix,
@@ -208,33 +228,19 @@ def main(
         "screen": screen,
         "screen_overlap": overlap,
         "screen_reidentified": reidentified,
-        "response_screen": response_screen(reidentified, pd.read_csv(binding_predictions)),
+        "response_screen": response_screen(
+            reidentified,
+            pd.read_csv(inputs["binding_predictions"]),
+            settings["binding_allele"],
+            settings["binding_rank_max"],
+        ),
     }
     for name, frame in outputs.items():
         frame.to_csv(output_dir / f"{name}.csv", index=False)
-    rna.extract_orf_gene_map(output_dir / "orf_gene_map.tsv", matrix, output_dir)
-    inputs = [
-        binding_predictions,
-        data.SOURCE_DATA_PATH,
-        *(
-            data.INPUTS_DIR / name
-            for name in (
-                "contaminant_hits.tsv",
-                "hl2ad_peptide_provenance.tsv",
-                "universe_mass_equivalent.tsv",
-                "detected_matches.csv",
-            )
-        ),
-        *(mpnst_dia.CONTAMINANT_DIR / name for name in mpnst_dia.CONTAMINANT_FASTAS),
-        mpnst_dia.REPORT_PATH,
-        mpnst_dia.MANIFEST_PATH,
-        mpnst_dia.EXTENDED_FASTA_PATH,
-        source_matches,
-        source_manifest,
-        phase1_orfs.ORF_FASTA,
-        *(path for well in mpnst_dia.WELLS for path in mpnst_dia.PREDICTION_DIR.glob(f"*_{well}_predictions.csv")),
-    ]
-    record_build(output_dir / "tables.json", inputs)
+    sources = rna.RNASources(
+        inputs["report"], inputs["reference_fasta"], inputs["manifest"], inputs["variant_hits"], inputs["phase1_fasta"]
+    )
+    rna.extract_orf_gene_map(output_dir / "orf_gene_map.tsv", matrix, output_dir, sources, settings)
     logger.info("Saved tables and ORF-to-gene map in {}", output_dir)
 
 

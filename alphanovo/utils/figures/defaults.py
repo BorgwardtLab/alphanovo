@@ -97,6 +97,7 @@ class PlotSettings:
         self.linewidths = {"small": 0.25, "medium": 0.33, "large": 0.83, "emphasis": 1.0}
         self.highlight_colors = HIGHLIGHT_COLORS.copy()
         self.export = {"dpi": 300, "bbox_inches": None, "pdf_fonttype": 42, "ps_fonttype": 42, "svg_fonttype": "none"}
+        self.resolution = {"dpi": 300}
         self.preset_sizes = {**COLUMN_WIDTHS_MM, **_FRACTIONAL_WIDTHS_MM}
         self.na_identifiers = ["nan"]
         self.na_color = NA_COLOR

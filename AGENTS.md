@@ -242,6 +242,7 @@ Use that file for journal requirements; the rules below describe project convent
   than falling back.
 - Keep reusable colours, axis formatting and legend defaults in `alphanovo/utils/figures/`.
   Experiment modules supply data, labels and layout; reuse the shared styling helpers.
+- Export editable PDFs and 300 dpi PNG previews; do not generate SVG outputs.
 - **Keep vector text editable.** `pdf.fonttype: 42` and `ps.fonttype: 42` so labels stay selectable
   text in Illustrator.
 - **Panels save at their figsize.** `savefig.bbox` stays unset: `"tight"` sizes output to the ink, so

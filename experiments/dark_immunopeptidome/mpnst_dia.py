@@ -11,39 +11,9 @@ from pathlib import Path
 
 import pandas as pd
 
+from alphanovo.utils.io import read_fasta
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.dark_immunopeptidome.data import INPUTS_DIR
-
-CONTAMINANT_DIR = INPUTS_DIR / "contaminants"
-CONTAMINANT_FASTAS = ("crap_ccp.fasta", "haogroup_universal.fasta")
-
-TRACK_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/mpnst_beam10_window_bags")
-REPORT_PATH = TRACK_DIR / "search_mpnst_dia_files_diann/report.parquet"
-MANIFEST_PATH = TRACK_DIR / "extended.extend_manifest.json"
-EXTENDED_FASTA_PATH = TRACK_DIR / "extended.fasta"
-PREDICTION_DIR = Path(
-    "/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DDA/raw/joint_bidir_eval/inf_unconstrained_window_beam10"
-)
-# Post-search source screen of the plate-wide library (bacterial, bovine and construct
-# matches of the DIA-confirmed novel groups); exclusions cover every recorded group member.
-SOURCE_MANIFEST_PATH = Path(
-    "/fs/pool/pool-mann-projects/Lebedev/dark/shared/beam10_window_bags_merged/merged_manifest.json"
-)
-
-# Plate-1 wells of the four MPNST lines, untreated then IFN-gamma treated.
-CELL_LINE_WELLS = {
-    "ST88-14": ("C11", "C12"),
-    "ST88-3": ("D1", "D2"),
-    "NF90-8": ("C7", "C8"),
-    "S462": ("C9", "C10"),
-}
-WELLS = tuple(well for pair in CELL_LINE_WELLS.values() for well in pair)
-
-MAX_PEP = 0.01
-MIN_LENGTH = 9
-MIN_SCORE = 0.9
-MAX_SUBSTITUTIONS = 2
 
 CANONICAL = "Canonical"
 NONCANONICAL = "Noncanonical"
@@ -91,7 +61,7 @@ _ALPHANOVO = re.compile(r"alphanovo_\w+")
 _NUORFDB = re.compile(r"GN=\S*\s+(.*?)\|nuORFdb_human")
 
 
-def contaminant_accessions() -> set[str]:
+def contaminant_accessions(paths: list[Path]) -> set[str]:
     """Accessions of the contaminant databases as DIA-NN writes them.
 
     Returns
@@ -100,12 +70,11 @@ def contaminant_accessions() -> set[str]:
         Bare accessions for ``sp|``/``tr|`` headers, the first header token otherwise.
     """
     accessions = set()
-    for name in CONTAMINANT_FASTAS:
-        for line in (CONTAMINANT_DIR / name).read_text().splitlines():
-            if line.startswith(">"):
-                token = line[1:].split()[0]
-                parts = token.split("|")
-                accessions.add(parts[1] if len(parts) > 2 and parts[0] in ("sp", "tr") else token)
+    for path in paths:
+        for header, _ in read_fasta(path):
+            token = header.split()[0]
+            parts = token.split("|")
+            accessions.add(parts[1] if len(parts) > 2 and parts[0] in ("sp", "tr") else token)
     return accessions
 
 
@@ -145,13 +114,7 @@ def reference_category(header: str) -> str:
 
 def read_headers(path: Path) -> dict[str, str]:
     """Map the first token of every FASTA header to the full header."""
-    headers = {}
-    with path.open() as handle:
-        for line in handle:
-            if line.startswith(">"):
-                header = line[1:].rstrip("\n")
-                headers[header.split()[0]] = header
-    return headers
+    return {header.split()[0]: header for header, _ in read_fasta(path)}
 
 
 def confident_predictions(prediction_dir: Path, wells: tuple[str, ...], min_score: float) -> set[str]:
@@ -173,17 +136,28 @@ def confident_predictions(prediction_dir: Path, wells: tuple[str, ...], min_scor
     return peptides
 
 
-def predicted_up_to_mass_equivalence(peptides: set[str], predicted: set[str], max_substitutions: int) -> set[str]:
-    """Peptides that the prediction set reaches exactly or by mass-equivalent substitution."""
+def reached_reference_peptides(observed: set[str], references: set[str], max_substitutions: int) -> set[str]:
+    """Return whole reference peptides explained by directional observed-sequence variants.
+
+    Parameters
+    ----------
+    observed : set of str
+        MS or predicted sequences, normalized for I/L equivalence.
+    references : set of str
+        Searched or assay sequences, normalized for I/L equivalence.
+    max_substitutions : int
+        Maximum number of substitutions from an observed sequence toward a reference.
+
+    Returns
+    -------
+    set of str
+        Reached reference sequences; substring matches are excluded.
+    """
     swaps = build_swap_table()
-    reached = {peptide for peptide in peptides if peptide in predicted}
-    for peptide in peptides - reached:
-        frontier = {peptide}
-        for _ in range(max_substitutions):
-            frontier = set().union(*(generate_variants(variant, swaps) for variant in frontier))
-            if frontier & predicted:
-                reached.add(peptide)
-                break
+    reached = observed & references
+    for peptide in sorted(observed):
+        if max_substitutions:
+            reached.update(generate_variants(peptide, swaps, max_substitutions) & references)
     return reached
 
 
@@ -205,10 +179,10 @@ def _other_category(identifiers: list[str], headers: dict[str, str]) -> str:
     return next((category for category in categories if category != OTHER_REFERENCE), OTHER_REFERENCE)
 
 
-def read_report(path: Path) -> pd.DataFrame:
+def read_report(path: Path, max_pep: float, min_length: int) -> pd.DataFrame:
     """Read DIA rows passing the PEP and length gates, with shared peptide normalization."""
     report = pd.read_parquet(path, columns=["Run", "Protein.Ids", "Stripped.Sequence", "PEP"])
-    report = report.loc[report.PEP.lt(MAX_PEP) & report["Stripped.Sequence"].str.len().ge(MIN_LENGTH)].copy()
+    report = report.loc[report.PEP.lt(max_pep) & report["Stripped.Sequence"].str.len().ge(min_length)].copy()
     report["well"] = report.Run.str.extract(r"HumanP1_\d_([A-H]\d+)")[0]
     report["peptide"] = report["Stripped.Sequence"].map(normalize_peptide_sequence)
     return report
@@ -244,21 +218,24 @@ def source_matched_sequences(source_matches_path: Path, source_manifest_path: Pa
     return sequences
 
 
-def detection_matrix(
+def detection_matrix(  # noqa: PLR0913
     *,
     source_exclusions: set[str],
-    report_path: Path = REPORT_PATH,
-    manifest_path: Path = MANIFEST_PATH,
-    fasta_path: Path = EXTENDED_FASTA_PATH,
-    prediction_dir: Path = PREDICTION_DIR,
+    report_path: Path,
+    manifest_path: Path,
+    fasta_path: Path,
+    prediction_dir: Path,
+    contaminant_fastas: list[Path],
+    settings: dict,
 ) -> pd.DataFrame:
-    """Peptide-by-well detection matrix with disjoint canonical and noncanonical populations."""
-    report = read_report(report_path)
-    unknown = set(report["well"]) - set(WELLS)
+    """Build disjoint peptide populations from accepted DIA rows and directional prediction matches."""
+    wells = tuple(well for pair in settings["cell_line_wells"].values() for well in pair)
+    report = read_report(report_path, settings["max_pep"], settings["min_length"])
+    unknown = set(report["well"]) - set(wells)
     if unknown:
         raise ValueError(f"runs outside the MPNST wells: {sorted(unknown)}")
 
-    contaminants = contaminant_accessions()
+    contaminants = contaminant_accessions(contaminant_fastas)
     report["identifiers"] = report["Protein.Ids"].str.split(";")
     kinds = report["identifiers"].map(lambda ids: {identifier_kind(i, contaminants) for i in ids})
     report["kind"] = [next(kind for kind in _KIND_PRIORITY if kind in k) for k in kinds]
@@ -269,8 +246,8 @@ def detection_matrix(
     report["kind"] = report["peptide"].map(peptide_kind)
 
     other = set(report.loc[report["kind"] == "other", "peptide"])
-    predicted = confident_predictions(prediction_dir, WELLS, MIN_SCORE)
-    folded = predicted_up_to_mass_equivalence(other, predicted, MAX_SUBSTITUTIONS)
+    predicted = confident_predictions(prediction_dir, wells, settings["min_score"])
+    folded = reached_reference_peptides(predicted, other, settings["max_substitutions"])
     report.loc[report["peptide"].isin(folded), "kind"] = "folded"
 
     manifest = json.loads(manifest_path.read_text())
@@ -294,7 +271,7 @@ def detection_matrix(
                     "population": population,
                     "origin": kind,
                     "category": category,
-                    **{w: w in detected for w in WELLS},
+                    **{w: w in detected for w in wells},
                 }
             )
     matrix = pd.DataFrame(rows)

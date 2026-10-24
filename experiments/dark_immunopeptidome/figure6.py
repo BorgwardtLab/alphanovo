@@ -3,7 +3,6 @@
 The measured layout preserves panel positions while using the shared visual settings.
 """
 
-import json
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -19,6 +18,7 @@ from matplotlib.transforms import Bbox
 from alphanovo.utils.figures.colors import BLUE, INK, LIGHT_GREY, MUTED, RESIDUE_CLASS_HEX
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import legend_layer
+from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH
 from experiments.dark_immunopeptidome import data, mpnst_dia, phase1_orfs
 from experiments.dark_immunopeptidome.data import EXAMPLE_PEPTIDE
 from experiments.dark_immunopeptidome.evidence import draw_evidence
@@ -28,57 +28,10 @@ from experiments.dark_immunopeptidome.tables import MAPPED
 IFNG = "IFNγ"  # noqa: RUF001
 
 
-MM = 25.4
 FLOW_LABELS = {"control": "control", "library": "+ library", "ILWPVEITL": EXAMPLE_PEPTIDE}
 
 SMALL = plot_settings.font_sizes["medium"]
 LW = plot_settings.linewidths
-
-
-# Positions measured from the approved render; data and axis scales are still calculated.
-PLOT_BOXES = {
-    "canonical": (0.4981913040123459, 0.8885458108968634, 0.21201741512345673, 0.07121234690024913),
-    "noncanonical": (0.4981913040123459, 0.812625209656102, 0.21201741512345673, 0.05826464746384019),
-    "sources": (0.13009212962962965, 0.812625209656102, 0.08979519290123456, 0.14713294814101063),
-    "cterm": (0.764994212962963, 0.812625209656102, 0.1333333333333333, 0.14713294814101063),
-    "detection_sizes": (0.7611053240740742, 0.7382138655011602, 0.14111111111111108, 0.03189057606640355),
-    "cterm_residue_classes": (0.9080666666666667, 0.8443353026394524, 0.08748888888888884, 0.08371276217430934),
-    "recovery": (0.33092127314814823, 0.812625209656102, 0.08333333333333337, 0.14713294814101063),
-    "rna": (0.05122669753086417, 0.5617848412790054, 0.17791666666666667, 0.12721461863902228),
-    "schematic": (0.2577932636287974, 0.5398512863412429, 0.7370833333333332, 0.1667544983539445),
-    "sorting": (0.8458035632542656, 0.5617848412790054, 0.1200866104868914, 0.12721461863902228),
-    "pooled": (0.0369391975308642, 0.32214430803287253, 0.17222222222222222, 0.12947699436408933),
-    "ranked": (0.26573079099398556, 0.32214430803287253, 0.1611111111111111, 0.12947699436408933),
-    "replicates": (0.5197769250553973, 0.32214430803287253, 0.1611111111111111, 0.12947699436408933),
-    "pulsing": (0.0369391975308642, 0.06267757732852781, 0.19444444444444445, 0.15890358399229149),
-    "motif": (0.7319305555555555, 0.32214430803287253, 0.15249999999999997, 0.12947699436408933),
-    "residue_classes": (0.8873703703703704, 0.33605719960908653, 0.10818518518518527, 0.10165121121166143),
-    "mirror": (0.37110648148148156, 0.10387480280801079, 0.3355000000000001, 0.1177063585128085),
-    "ppm": (0.37110648148148156, 0.06267757732852781, 0.3355000000000001, 0.035311907553842545),
-    "xic": (0.7843842592592594, 0.06267757732852781, 0.15249999999999997, 0.15890358399229149),
-}
-PANEL_LETTERS = (
-    ("k", 0.0044444444444444444, 0.25701509113298676),
-    ("l", 0.3219723765432099, 0.25701509113298676),
-    ("g", 0.0044444444444444444, 0.4870552322091294),
-    ("h", 0.2264156675371954, 0.4870552322091294),
-    ("i", 0.4804618015986072, 0.4870552322091294),
-    ("j", 0.6896168209876544, 0.4870552322091294),
-    ("e", 0.0044444444444444444, 0.7124911026208278),
-    ("f", 0.2577932636287974, 0.7124911026208278),
-    ("a", 0.0044444444444444444, 0.9813396186304361),
-    ("b", 0.22547991512345678, 0.9813396186304361),
-    ("c", 0.41984719907407425, 0.9813396186304361),
-    ("d", 0.7158013117283951, 0.9813396186304361),
-)
-FIGURE_INCHES = (7.086614173228347, 6.689541540081429)
-
-
-LEGEND_GEOMETRY = {
-    "detection_sizes": ((1.0000333333333333, 0.21336666666666668), (0.023268868075140354, 0.9781127948758007)),
-    "cterm_residue_classes": ((0.6200333333333333, 0.5600333333333333), (0.0557765711520886, 0.9838799277820768)),
-    "residue_classes": ((0.7666999999999999, 0.6800333333333333), (0.04057794588641074, 0.9931326895740406)),
-}
 
 
 def _flow(ax: Axes, panel: str, cytometry: dict) -> None:
@@ -123,7 +76,7 @@ def _flow(ax: Axes, panel: str, cytometry: dict) -> None:
 def _draw_contour(ax: Axes, cytometry: dict) -> None:
     """Place the recorded contour display inside the compact workflow."""
     display = cytometry["sorting_display"]
-    height = ax.get_position().height * ax.figure.get_figheight() * MM
+    height = ax.get_position().height * ax.figure.get_figheight() * MM_PER_INCH
     ax.spines[["top", "right"]].set_visible(True)
     ax.set_box_aspect(1)
     outliers = display["outliers"]
@@ -140,7 +93,7 @@ def _draw_contour(ax: Axes, cytometry: dict) -> None:
     ax.yaxis.label.set_size(compact_size)
     ax.set_title("GFP⁺ cells")
     label_ceiling = 1.0
-    label_gap = compact_size * MM / 72 * 1.35 / height
+    label_gap = compact_size * MM_PER_INCH / PT_PER_INCH * 1.35 / height
     for gate in display["gates"]:
         left, bottom, right, top = gate["bounds"]
         vertices = np.array([(left, top), (right, top), (right, bottom), (left, bottom), (left, top)])
@@ -166,10 +119,10 @@ def _rings(ax: Axes, x: pd.Series, y: pd.Series) -> PathCollection:
     return ax.scatter(x, y, s=8, facecolors="none", edgecolors=INK, linewidths=LW["small"], zorder=5)
 
 
-def _limits(values: np.ndarray) -> tuple[float, float]:
+def _limits(values: np.ndarray, threshold: float) -> tuple[float, float]:
     """Include every observation, zero and the binder threshold with point clearance."""
     low = min(float(values.min()), 0.0)
-    high = max(float(values.max()), data.BINDER_LOG2FC_THRESHOLD)
+    high = max(float(values.max()), threshold)
     padding = (high - low) * 0.07
     return low - padding, high + padding
 
@@ -192,7 +145,7 @@ def _draw_counts(upper: Axes, lower: Axes, counts: pd.DataFrame, totals: dict[st
         ax.set_ylabel(f"{population.lower()}\n(n={totals[population]:,})")
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
-    clearance = SMALL / 3 * fig.dpi / 72
+    clearance = SMALL / 3 * fig.dpi / PT_PER_INCH
     for ax, *_ in panels:
         required_top = max(
             bar.get_height() / (1 - (label.get_window_extent(renderer).height + 2 * clearance) / ax.bbox.height)
@@ -204,9 +157,9 @@ def _draw_counts(upper: Axes, lower: Axes, counts: pd.DataFrame, totals: dict[st
             bounds = bar.get_window_extent(renderer)
             label.set_y(ax.transData.inverted().transform((bounds.x0, bounds.y1 + clearance))[1])
     upper.set_xticks([])
-    lower.set_xticks([0.19, 1.19, 2.19, 3.19], list(mpnst_dia.CELL_LINE_WELLS))
+    lower.set_xticks([0.19, 1.19, 2.19, 3.19], counts.line.drop_duplicates().tolist())
     lower.tick_params(axis="x", pad=10.5)
-    sign_y = -0.02 - SMALL * 0.75 / 72 * fig.dpi / lower.bbox.height
+    sign_y = -0.02 - SMALL * 0.75 / PT_PER_INCH * fig.dpi / lower.bbox.height
     for pos, condition in zip(locations, counts.condition, strict=True):
         lower.text(pos, sign_y, condition, transform=lower.get_xaxis_transform(), ha="center", va="top")
     lower.text(-0.32, sign_y, IFNG, transform=lower.get_xaxis_transform(), ha="right", va="top")
@@ -214,7 +167,7 @@ def _draw_counts(upper: Axes, lower: Axes, counts: pd.DataFrame, totals: dict[st
     fig.canvas.draw()
     label_x = min(ax.yaxis.label.get_position()[0] for ax in (upper, lower))
     for ax in (upper, lower):
-        ax.yaxis.labelpad += (ax.yaxis.label.get_position()[0] - label_x) * 72 / fig.dpi
+        ax.yaxis.labelpad += (ax.yaxis.label.get_position()[0] - label_x) * PT_PER_INCH / fig.dpi
 
 
 def _display_category(category: str) -> str:
@@ -275,7 +228,7 @@ def _draw_recovery(ax: Axes, recovery: pd.DataFrame) -> None:
     ax.title.set(x=1, horizontalalignment="right")
 
 
-def _draw_ranked_screen(ax: Axes, screen: pd.DataFrame) -> pd.DataFrame:
+def _draw_ranked_screen(ax: Axes, screen: pd.DataFrame, threshold: float) -> pd.DataFrame:
     binder = screen.is_binder
     for mask, color in ((~binder, MUTED), (binder, BLUE)):
         ax.scatter(screen.loc[mask, "rank"], screen.loc[mask, "weighted_log2fc"], s=3, c=[color], linewidths=0)
@@ -303,7 +256,7 @@ def _draw_ranked_screen(ax: Axes, screen: pd.DataFrame) -> pd.DataFrame:
     ax.axvline(boundary, c=BLUE, lw=LW["small"], ls=":")
     ax.set(
         xlim=(-len(screen) * 0.02, len(screen) * 1.02),
-        ylim=_limits(screen.weighted_log2fc.to_numpy()),
+        ylim=_limits(screen.weighted_log2fc.to_numpy(), threshold),
         xticks=[1, len(screen)],
         yticks=[0, 2, 4],
         xlabel="peptide rank",
@@ -322,13 +275,13 @@ def _draw_ranked_screen(ax: Axes, screen: pd.DataFrame) -> pd.DataFrame:
     return named
 
 
-def _draw_replicate_screen(ax: Axes, screen: pd.DataFrame, named: pd.DataFrame) -> None:
+def _draw_replicate_screen(ax: Axes, screen: pd.DataFrame, named: pd.DataFrame, threshold: float) -> None:
     binder = screen.is_binder
     for mask, color in ((~binder, MUTED), (binder, BLUE)):
         ax.scatter(screen.loc[mask, "replicate_1"], screen.loc[mask, "replicate_2"], s=3, c=[color], linewidths=0)
     ax.axhline(0, c=MUTED, lw=LW["small"], ls=":")
     ax.axvline(0, c=MUTED, lw=LW["small"], ls=":")
-    limits = _limits(screen[["replicate_1", "replicate_2"]].to_numpy())
+    limits = _limits(screen[["replicate_1", "replicate_2"]].to_numpy(), threshold)
     ax.set(
         xlim=limits, ylim=limits, xticks=[-1, 0, 2, 4], yticks=[-1, 0, 2, 4], xlabel="replicate 1", ylabel="replicate 2"
     )
@@ -411,7 +364,7 @@ def _fit_bar_labels(ax: Axes) -> None:
     """Reserve label clearance using the final physical width of a horizontal bar plot."""
     ax.figure.canvas.draw()
     renderer = ax.figure.canvas.get_renderer()
-    padding = SMALL / 3 * ax.figure.dpi / 72
+    padding = SMALL / 3 * ax.figure.dpi / PT_PER_INCH
     right = max(
         bar.get_width() / (1 - (label.get_window_extent(renderer).width + 2 * padding) / ax.bbox.width)
         for bar, label in zip(ax.patches, ax.texts, strict=True)
@@ -419,7 +372,7 @@ def _fit_bar_labels(ax: Axes) -> None:
     ax.set_xlim(0, right)
 
 
-def legend_layers(response: pd.DataFrame) -> list[dict]:
+def legend_layers(response: pd.DataFrame, geometry: dict) -> list[dict]:
     """Supply residue classes and detection sizes to the shared legend renderer."""
     classes = [
         Line2D([], [], marker="s", ls="none", ms=3, color=RESIDUE_CLASS_HEX[name], label=name)
@@ -444,7 +397,7 @@ def legend_layers(response: pd.DataFrame) -> list[dict]:
                 **(plot_settings.legend["compact"] if name == "cterm_residue_classes" else {}),
             ),
         }
-        for name, (size, anchor) in LEGEND_GEOMETRY.items()
+        for name, (size, anchor) in geometry.items()
     ]
 
 
@@ -455,6 +408,8 @@ def render(  # noqa: PLR0913
     rna_values: pd.DataFrame,
     evidence: dict,
     motif: pd.DataFrame,
+    layout_settings: dict,
+    binder_threshold: float,
 ) -> dict:
     """Draw the approved arrangement and reject content extending beyond its canvas."""
     stem = "figure_6"
@@ -462,8 +417,12 @@ def render(  # noqa: PLR0913
     totals = {name: int(matrix.population.eq(name).sum()) for name in (mpnst_dia.CANONICAL, mpnst_dia.NONCANONICAL)}
     screen = tables["screen_reidentified"]
     positive_nonamers = len(data.binder_nonamers(screen))
-    fig = plt.figure(figsize=FIGURE_INCHES, dpi=plot_settings.export["dpi"])
-    axes = {name: fig.add_axes(box) for name, box in PLOT_BOXES.items() if name not in LEGEND_GEOMETRY}
+    fig = plt.figure(figsize=np.array(layout_settings["size_mm"]) / MM_PER_INCH, dpi=plot_settings.export["dpi"])
+    axes = {
+        name: fig.add_axes(box)
+        for name, box in layout_settings["plot_boxes"].items()
+        if name not in layout_settings["legend_geometry"]
+    }
     for ax in axes.values():
         ax.xaxis.label.set_linespacing(1.3)
         ax.yaxis.label.set_linespacing(1.3)
@@ -477,15 +436,15 @@ def render(  # noqa: PLR0913
     _flow(axes["pooled"], "f", cytometry)
     axes["pooled"].set_title("pooled library")
     selected = tables["response_screen"]
-    named = _draw_ranked_screen(axes["ranked"], selected)
-    _draw_replicate_screen(axes["replicates"], selected, named)
+    named = _draw_ranked_screen(axes["ranked"], selected, binder_threshold)
+    _draw_replicate_screen(axes["replicates"], selected, named, binder_threshold)
     _flow(axes["pulsing"], "i", cytometry)
     axes["pulsing"].set_title(f"{EXAMPLE_PEPTIDE} pulsing")
     _draw_motifs(axes["motif"], motif, positive_nonamers)
-    draw_evidence(axes, evidence)
+    draw_evidence(axes, evidence, layout_settings)
     for name in ("sources", "recovery"):
         _fit_bar_labels(axes[name])
-    for letter, x, y in PANEL_LETTERS:
+    for letter, x, y in layout_settings["panel_letters"]:
         fig.text(
             x,
             y,
@@ -494,18 +453,18 @@ def render(  # noqa: PLR0913
             **plot_settings.panel_label,
         )
     bounds = axes["schematic"].get_position().bounds
-    width_mm, height_mm = fig.get_size_inches() * MM
+    width_mm, height_mm = fig.get_size_inches() * MM_PER_INCH
     layout = {
         "size_mm": [width_mm, height_mm],
         "schematic_box_mm": [bounds[0] * width_mm, bounds[1] * height_mm, bounds[2] * width_mm, bounds[3] * height_mm],
         "legend_boxes_mm": {
             name: (
-                np.array(Bbox.from_bounds(*PLOT_BOXES[name]).bounds) * [width_mm, height_mm, width_mm, height_mm]
+                np.array(Bbox.from_bounds(*layout_settings["plot_boxes"][name]).bounds)
+                * [width_mm, height_mm, width_mm, height_mm]
             ).tolist()
-            for name in LEGEND_GEOMETRY
+            for name in layout_settings["legend_geometry"]
         },
     }
-    (output_dir / f"{stem}_layout.json").write_text(json.dumps(layout, indent=2) + "\n")
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
     for ax in fig.axes:
@@ -517,12 +476,6 @@ def render(  # noqa: PLR0913
         dpi=plot_settings.export["dpi"],
         bbox_inches=plot_settings.export["bbox_inches"],
         metadata={"CreationDate": None, "ModDate": None},
-    )
-    fig.savefig(
-        output_dir / f"{stem}_plots.svg",
-        dpi=plot_settings.export["dpi"],
-        bbox_inches=plot_settings.export["bbox_inches"],
-        metadata={"Date": None},
     )
     plt.close(fig)
     logger.info(

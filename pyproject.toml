@@ -67,11 +67,9 @@ dev = [
     "textual>=6.2.1",
     "xdoctest>=1.1.0",
 ]
-dark-immunopeptidome = [
+figures = [
     "openpyxl",
     "scipy",
-    "cairosvg",
-    "pypdf",
     "flowkit>=1.3,<2",
     "pymupdf>=1.26,<2",
 ]

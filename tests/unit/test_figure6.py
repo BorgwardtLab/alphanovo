@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from experiments.dark_immunopeptidome import mpnst_dia
+from experiments.dark_immunopeptidome import data, mpnst_dia
 from experiments.dark_immunopeptidome.tables import (
     annotate_genome,
     annotate_phase1,
@@ -20,7 +20,7 @@ from experiments.dark_immunopeptidome.tables import (
 
 
 @pytest.fixture
-def matrix():
+def matrix(figure_settings):
     """Provide canonical and noncanonical peptides with distinct C-terminal responses."""
     frame = pd.DataFrame(
         {
@@ -30,14 +30,14 @@ def matrix():
             "category": ["", "", mpnst_dia.NOVEL, "5' uORF"],
         }
     )
-    for line, (untreated, treated) in mpnst_dia.CELL_LINE_WELLS.items():
+    for line, (untreated, treated) in figure_settings["cell_line_wells"].items():
         frame[untreated] = [True, True, True, True] if line == "ST88-14" else False
         frame[treated] = True if line == "ST88-14" else [True, False, False, True]
     return frame
 
 
-def test_counts_split_populations_per_well(matrix):
-    counts, _ = population_tables(matrix)
+def test_counts_split_populations_per_well(matrix, figure_settings):
+    counts, _ = population_tables(matrix, figure_settings["cell_line_wells"])
     treated = counts[counts.condition.eq("+")].set_index("line")
     assert treated.loc["ST88-14", "Canonical"] == 2
     assert treated.loc["ST88-14", "Noncanonical"] == 2
@@ -47,8 +47,8 @@ def test_counts_split_populations_per_well(matrix):
     assert untreated.loc["S462", "Canonical"] == 0
 
 
-def test_residue_fractions_are_per_population(matrix):
-    _, response = population_tables(matrix)
+def test_residue_fractions_are_per_population(matrix, figure_settings):
+    _, response = population_tables(matrix, figure_settings["cell_line_wells"])
     response = response.set_index("residue")
     assert response.loc["A", "Canonical"] == pytest.approx(np.log2(0.8 / 0.5))
     assert response.loc["A", "Noncanonical"] == pytest.approx(np.log2(0.2 / 0.5))
@@ -182,7 +182,9 @@ def test_source_exclusions_reject_wrong_group_representative(source_group):
         mpnst_dia.source_matched_sequences(sources_path, manifest_path)
 
 
-def test_detections_apply_group_exclusions_before_population_counts(source_group, tmp_path, monkeypatch):
+def test_detections_apply_group_exclusions_before_population_counts(
+    source_group, tmp_path, monkeypatch, figure_settings
+):
     excluded = mpnst_dia.source_matched_sequences(*source_group) | {"VVVVVVVVV"}
     report = pd.DataFrame(
         {
@@ -202,7 +204,7 @@ def test_detections_apply_group_exclusions_before_population_counts(source_group
     manifest_path.write_text(json.dumps(manifest))
     fasta_path = tmp_path / "extended.fasta"
     fasta_path.write_text(">P12345\nVVVVVVVVV\n")
-    monkeypatch.setattr(mpnst_dia, "contaminant_accessions", set)
+    monkeypatch.setattr(mpnst_dia, "contaminant_accessions", lambda paths: set())
     monkeypatch.setattr(mpnst_dia, "confident_predictions", lambda *args: set())
     matrix = mpnst_dia.detection_matrix(
         source_exclusions=excluded,
@@ -210,13 +212,15 @@ def test_detections_apply_group_exclusions_before_population_counts(source_group
         manifest_path=manifest_path,
         fasta_path=fasta_path,
         prediction_dir=tmp_path,
+        contaminant_fastas=[],
+        settings=figure_settings,
     )
     populations = matrix.set_index("peptide").population
     assert populations["KIAEIPQGA"] == mpnst_dia.SOURCE_MATCH
     assert populations["KAIEIPQGA"] == mpnst_dia.SOURCE_MATCH
     assert populations["IIWPVEITI"] == mpnst_dia.NONCANONICAL
     assert populations["VVVVVVVVV"] == mpnst_dia.CANONICAL
-    counts, _ = population_tables(matrix)
+    counts, _ = population_tables(matrix, figure_settings["cell_line_wells"])
     assert counts.loc[counts.line.eq("ST88-14") & counts.condition.eq("-"), "Noncanonical"].item() == 1
 
 
@@ -257,3 +261,67 @@ def test_genome_targets_allow_only_documented_source_exclusions():
     assert result.loc[1, "category"] == mpnst_dia.NOVEL
     with pytest.raises(ValueError, match="population differs"):
         annotate_genome(matrix, targets.assign(peptide=["AAA", "DDD"]))
+
+
+@pytest.mark.parametrize(
+    ("observed", "reference", "matched"),
+    [
+        ("DDPEPTIDE", "NNPEPTIDE", True),
+        ("NNPEPTIDE", "DDPEPTIDE", False),
+        ("EEPEPTIDE", "QQPEPTIDE", True),
+        ("QQPEPTIDE", "EEPEPTIDE", False),
+        ("PEPTIDE", "XPEPTIDEX", False),
+    ],
+)
+def test_directional_whole_peptide_matching(observed, reference, matched):
+    assert bool(mpnst_dia.reached_reference_peptides({observed}, {reference}, 2)) is matched
+
+
+def test_epi_scan_matching_runs_from_ms_to_assay():
+    screen = pd.DataFrame({"peptide": ["NNPEPTIDE", "DDPEPTIDE"], "is_binder": [True, True]})
+    matrix = pd.DataFrame({"peptide": ["DDPEPTIDE"], "population": [mpnst_dia.NONCANONICAL]})
+    assert screen_overlap(screen, matrix, set()).in_noncanonical.tolist() == [True, True]
+    matrix["peptide"] = "NNPEPTIDE"
+    assert screen_overlap(screen, matrix, set()).in_noncanonical.tolist() == [True, False]
+
+
+@pytest.fixture
+def assay_files(tmp_path):
+    workbook = tmp_path / "screen.xlsx"
+    measurements = pd.DataFrame(
+        {
+            "Peptide": ["ILWPVEITL", "YLDPAQQNL"],
+            "Length": [9, 9],
+            "Rank": [1, 2],
+            "weighted log2FC, rep1": [0.2, 0.3],
+            "weighted log2FC, rep2": [0.6, 0.3],
+            "weighted log2FC, average": [0.4, 0.3],
+        }
+    )
+    measurements.to_excel(workbook, sheet_name="Fig. HL2a-d", index=False)
+    contaminants = tmp_path / "contaminants.tsv"
+    pd.DataFrame({"Peptide": measurements.Peptide, "explained": False}).to_csv(contaminants, sep="\t", index=False)
+    origins = tmp_path / "origins.tsv"
+    pd.DataFrame({"Peptide": measurements.Peptide, "origin": "read off MPNST spectra"}).to_csv(
+        origins, sep="\t", index=False
+    )
+    mapping = tmp_path / "mapping.tsv"
+    pd.DataFrame({"Peptide": measurements.Peptide, "mapped": "unassigned", "uniprot_depth2": False}).to_csv(
+        mapping, sep="\t", index=False
+    )
+    return workbook, contaminants, origins, mapping
+
+
+def test_assay_measurements_and_strict_binder_threshold(assay_files):
+    screen = data.library_screen(*assay_files, 0.3)
+    assert screen.peptide.tolist() == ["ILWPVEITL", "YLDPAQQNL"]
+    assert screen.replicate_1.tolist() == [0.2, 0.3]
+    assert screen.weighted_log2fc.tolist() == [0.4, 0.3]
+    assert screen.is_binder.tolist() == [True, False]
+
+
+def test_missing_assay_source_mapping_is_explicit(assay_files):
+    mapping = assay_files[-1]
+    pd.read_csv(mapping, sep="\t").iloc[:1].to_csv(mapping, sep="\t", index=False)
+    with pytest.raises(ValueError, match="YLDPAQQNL"):
+        data.library_screen(*assay_files, 0.3)

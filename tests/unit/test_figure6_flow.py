@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-pytest.importorskip("flowkit", reason="Install the dark-immunopeptidome extra to test flow transformations")
+pytest.importorskip("flowkit", reason="Install the figures extra to test flow transformations")
 
 from flowkit import transforms
 

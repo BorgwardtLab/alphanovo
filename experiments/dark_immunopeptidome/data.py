@@ -4,17 +4,10 @@ from pathlib import Path
 
 import pandas as pd
 
-FIGURE_DATA_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst")
+from alphanovo.utils.mass_equivalent import STANDARD_AMINO_ACIDS
 
-INPUTS_DIR = FIGURE_DATA_DIR / "inputs"
+AMINO_ACIDS = tuple(sorted(STANDARD_AMINO_ACIDS))
 
-SOURCE_DATA_PATH = INPUTS_DIR / "Source Data-1.xlsx"
-
-ARTIFACTS_DIR = FIGURE_DATA_DIR / "outputs"
-
-AMINO_ACIDS = tuple("ACDEFGHIKLMNPQRSTVWY")
-
-BINDER_LOG2FC_THRESHOLD = 0.3
 EXAMPLE_PEPTIDE = "ILWPVEITL"
 
 RESIDUE_CLASSES = ("acidic", "polar uncharged", "special", "nonpolar", "hydrophobic", "basic")
@@ -29,14 +22,16 @@ RESIDUE_CLASS_BY_RESIDUE = {
 }
 
 
-def library_screen(source_data: Path = SOURCE_DATA_PATH) -> pd.DataFrame:
+def library_screen(
+    source_data: Path, contaminant_hits: Path, peptide_origins: Path, source_mapping: Path, binder_threshold: float
+) -> pd.DataFrame:
     """Read the screen, retaining MPNST-sourced peptides without a canonical explanation.
 
     Exclude contaminants and canonical matches within two mass-equivalent
     substitutions, then rank the retained peptides by their mean response."""
-    hits = pd.read_csv(INPUTS_DIR / "contaminant_hits.tsv", sep="\t")
+    hits = pd.read_csv(contaminant_hits, sep="\t")
     contaminants = set(hits.loc[hits["explained"], "Peptide"])
-    provenance = pd.read_csv(INPUTS_DIR / "hl2ad_peptide_provenance.tsv", sep="\t")
+    provenance = pd.read_csv(peptide_origins, sep="\t")
     mpnst = set(provenance.loc[provenance["origin"] == "read off MPNST spectra", "Peptide"]) - contaminants
     screen = pd.read_excel(source_data, sheet_name="Fig. HL2a-d").rename(
         columns={
@@ -48,12 +43,15 @@ def library_screen(source_data: Path = SOURCE_DATA_PATH) -> pd.DataFrame:
             "weighted log2FC, average": "weighted_log2fc",
         }
     )
-    screen["is_binder"] = screen["weighted_log2fc"] > BINDER_LOG2FC_THRESHOLD
+    screen["is_binder"] = screen["weighted_log2fc"] > binder_threshold
     screen = screen[screen["peptide"].isin(mpnst)].copy()
     missing = mpnst - set(screen["peptide"])
     if missing:
         raise ValueError(f"{len(missing)} MPNST-sourced peptides are absent from the screen sheet")
-    mapping = pd.read_csv(INPUTS_DIR / "universe_mass_equivalent.tsv", sep="\t")
+    mapping = pd.read_csv(source_mapping, sep="\t")
+    missing_mapping = set(screen.peptide) - set(mapping.Peptide)
+    if missing_mapping:
+        raise ValueError(f"Source mapping missing assay sequences: {sorted(missing_mapping)}")
     retained = (mapping["mapped"] != "CCLE.canonical") & ~mapping["uniprot_depth2"]
     screen = screen[screen["peptide"].isin(set(mapping.loc[retained, "Peptide"]))].copy()
     screen["rank"] = screen["weighted_log2fc"].rank(ascending=False, method="first").astype(int)

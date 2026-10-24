@@ -104,7 +104,8 @@ def test_samples_align_without_imputation(tmp_path, cpm):
         table.loc[::-1, ["gene_id", sample]].rename(columns={sample: "CPM"}).to_csv(
             tmp_path / f"{sample}.genes.CPM.tsv", sep="\t", index=False
         )
-    combined, _, paths = rna.read_cpm(tmp_path)
+    combined, _ = rna.read_cpm(tmp_path)
+    paths = sorted(tmp_path.glob("*.genes.CPM.tsv"))
     pd.testing.assert_frame_equal(
         combined.set_index("gene_id").sort_index().loc[:, samples], table.set_index("gene_id")
     )
@@ -129,12 +130,12 @@ def test_all_identifier_aliases_and_header_candidates_survive(tmp_path, referenc
     }
 
 
-def test_accepted_sources_respect_wells_pep_and_il(tmp_path):
+def test_accepted_sources_respect_wells_pep_and_il(tmp_path, figure_settings):
     matrix = pd.DataFrame(
         {
             "peptide": ["AIIPEPTIDE"],
             "population": ["Canonical"],
-            **{well: [well == "C11"] for well in rna.mpnst_dia.WELLS},
+            **{well: [well == "C11"] for pair in figure_settings["cell_line_wells"].values() for well in pair},
         }
     )
     report = pd.DataFrame(
@@ -147,8 +148,10 @@ def test_accepted_sources_respect_wells_pep_and_il(tmp_path):
     )
     path = tmp_path / "report.parquet"
     report.to_parquet(path, index=False)
-    assert rna.mpnst_dia.read_report(path)["Protein.Ids"].tolist() == ["P12345", "P99999", "P12345"]
-    assert rna.accepted_report(matrix, path)["Protein.Ids"].tolist() == ["P12345"]
+    assert rna.mpnst_dia.read_report(path, figure_settings["max_pep"], figure_settings["min_length"])[
+        "Protein.Ids"
+    ].tolist() == ["P12345", "P99999", "P12345"]
+    assert rna.accepted_report(matrix, path, figure_settings)["Protein.Ids"].tolist() == ["P12345"]
 
 
 def test_manifest_and_cds_sources_preserve_all_genes_and_population(cpm, reference):
@@ -182,7 +185,7 @@ def test_manifest_and_cds_sources_preserve_all_genes_and_population(cpm, referen
         ],
         columns=["accession", "gene_token", "canonical_cds"],
     )
-    candidates = rna._report_candidates(report, manifest, records)
+    candidates = rna.source_gene_candidates(report, manifest, records)
     tokens = candidates.groupby("peptide").gene_token.agg(list).to_dict()
     assert tokens == {
         "QUERY": ["ENSG0001", "ENSG0002", ""],

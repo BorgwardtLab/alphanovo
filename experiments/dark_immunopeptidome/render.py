@@ -1,82 +1,52 @@
 """Rebuild Figure 6 from frozen MS results, gated flow events and recorded provenance."""
 
 import json
-import re
 import shutil
 import sys
-from io import BytesIO
 from pathlib import Path
 
-import cairosvg
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pymupdf
 import typer
 from loguru import logger
-from lxml import etree
-from matplotlib import font_manager
-from pypdf import PdfReader, PdfWriter, Transformation
 
+from alphanovo.utils.figures.config import load_config
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
+from alphanovo.utils.figures.units import PT_PER_MM
+from alphanovo.utils.io import read_fasta
 from experiments.dark_immunopeptidome import data, figure6, flow, flow_display, logo, rna
 from experiments.dark_immunopeptidome import tables as table_source
 from experiments.dark_immunopeptidome.evidence import load_evidence
-from experiments.dark_immunopeptidome.shared.provenance import record_build
 
-ASSETS = Path(__file__).parent / "assets"
 STEM = "figure_6"
-PT_PER_MM = 72 / 25.4
-SVG = "http://www.w3.org/2000/svg"
 app = typer.Typer(add_completion=False)
 
 
-def _namespace_svg(root: etree._Element, prefix: str) -> None:
-    identifiers = {node.attrib["id"]: f"{prefix}_{node.attrib['id']}" for node in root.iter() if "id" in node.attrib}
-    assert len(identifiers) == len(root.xpath(".//*[@id]")) + ("id" in root.attrib)
-    assert prefix
-    for node in root.iter():
-        if node.tag == f"{{{SVG}}}style" and node.text:
-            node.text = re.sub(r"url\(#([^)]+)\)", lambda match: f"url(#{identifiers[match[1]]})", node.text)
-        for key, value in tuple(node.attrib.items()):
-            if key == "id":
-                node.set(key, identifiers[value])
-            elif value.startswith("#") and value[1:] in identifiers:
-                node.set(key, "#" + identifiers[value[1:]])
-            elif "url(#" in value:
-                node.set(key, re.sub(r"url\(#([^)]+)\)", lambda match: f"url(#{identifiers[match[1]]})", value))
-
-
-def compose(output_dir: Path, schematic_svg: Path, legends: list[dict], layout: dict) -> None:
-    """Assemble editable workflow and independent keys without resizing their typography."""
-    schematic = {"svg": schematic_svg.read_bytes(), "pdf": BytesIO(cairosvg.svg2pdf(url=str(schematic_svg)))}
-    root = etree.fromstring(schematic["svg"])
-    size_mm = [float(root.attrib[key].removesuffix("mm")) for key in ("width", "height")]
-    if not np.allclose(size_mm, layout["schematic_box_mm"][2:]):
-        raise ValueError("Prepared schematic dimensions differ from the figure layout")
-    layers = [(schematic, layout["schematic_box_mm"])]
-    layers.extend((key, layout["legend_boxes_mm"][key["name"]]) for key in legends)
-    page = PdfReader(output_dir / f"{STEM}_plots.pdf").pages[0]
-    plots = etree.parse(str(output_dir / f"{STEM}_plots.svg"), etree.XMLParser(resolve_entities=False))
-    for index, (layer, (x, y, width, height)) in enumerate(layers):
-        page.merge_transformed_page(
-            PdfReader(layer["pdf"]).pages[0], Transformation().translate(x * PT_PER_MM, y * PT_PER_MM)
+def compose(output_dir: Path, schematic_pdf: Path, legends: list[dict], layout: dict) -> None:
+    """Place editable PDF layers at their authored dimensions and export the preview."""
+    with pymupdf.open(output_dir / f"{STEM}_plots.pdf") as document, pymupdf.open(schematic_pdf) as schematic:
+        if not np.allclose(np.array(schematic[0].rect)[2:] / PT_PER_MM, layout["schematic_box_mm"][2:]):
+            raise ValueError("Prepared schematic dimensions differ from the figure layout")
+        layers = [(schematic, layout["schematic_box_mm"])]
+        legend_documents = [pymupdf.open(stream=key["pdf"].getvalue(), filetype="pdf") for key in legends]
+        layers.extend(
+            (layer, layout["legend_boxes_mm"][key["name"]])
+            for layer, key in zip(legend_documents, legends, strict=True)
         )
-        nested = etree.fromstring(layer["svg"])
-        _namespace_svg(nested, f"layer_{index}")
-        nested.set("x", str(x * PT_PER_MM))
-        nested.set("y", str((layout["size_mm"][1] - y - height) * PT_PER_MM))
-        nested.set("width", str(width * PT_PER_MM))
-        nested.set("height", str(height * PT_PER_MM))
-        plots.getroot().append(nested)
-    writer = PdfWriter()
-    writer.add_page(page)
-    with (output_dir / f"{STEM}.pdf").open("wb") as handle:
-        writer.write(handle)
-    plots.write(str(output_dir / f"{STEM}.svg"), xml_declaration=True, encoding="utf-8")
-    with pymupdf.open(output_dir / f"{STEM}.pdf") as document:
-        document[0].get_pixmap(dpi=plot_settings.export["dpi"]).save(output_dir / f"{STEM}.png")
+        page = document[0]
+        for layer, (x, y, width, height) in layers:
+            top = layout["size_mm"][1] - y - height
+            box = pymupdf.Rect(x * PT_PER_MM, top * PT_PER_MM, (x + width) * PT_PER_MM, (top + height) * PT_PER_MM)
+            if not np.allclose([layer[0].rect.width, layer[0].rect.height], [box.width, box.height], atol=0.02):
+                raise ValueError(f"PDF layer size differs from its configured placement: {box}")
+            page.show_pdf_page(box, layer, 0)
+        document.save(output_dir / f"{STEM}.pdf", garbage=4, deflate=True)
+        page.get_pixmap(dpi=plot_settings.export["dpi"]).save(output_dir / f"{STEM}.png")
+        for layer in legend_documents:
+            layer.close()
 
 
 def frozen_ms_tables(ms_results: Path, genome_targets: Path) -> dict[str, pd.DataFrame]:
@@ -109,103 +79,76 @@ def _load_cytometry(flow_root: Path, flow_samples: Path, sorting_display: Path, 
     return cytometry
 
 
-def _prepare_logo(screen: pd.DataFrame, library_fasta: Path, output_dir: Path) -> pd.DataFrame:
-    encoded = {"".join(block.splitlines()[1:]) for block in library_fasta.read_text().split(">") if block.strip()}
+def _prepare_logo(
+    screen: pd.DataFrame, library_fasta: Path, output_dir: Path, identity_threshold: float
+) -> pd.DataFrame:
+    encoded = {sequence for _, sequence in read_fasta(library_fasta)}
     if not set(screen.peptide).issubset(encoded):
         raise ValueError("Tested sequences differ from the assay-encoded library")
     background = logo.pooled_background(screen.peptide.tolist())
     logo_dir = output_dir / "logos"
     logo_dir.mkdir(exist_ok=True)
     background.rename("frequency").to_csv(logo_dir / "pooled_background.csv", index_label="amino_acid")
-    weights, frequencies, heights = logo.logo_values(data.binder_nonamers(screen), background)
+    weights, frequencies, heights = logo.logo_values(data.binder_nonamers(screen), background, identity_threshold)
     weights.to_csv(logo_dir / "9mer_weights.csv", index=False)
     frequencies.to_csv(logo_dir / "9mer_frequencies.csv")
     heights.to_csv(logo_dir / "9mer_heights.csv")
     return heights
 
 
-def _validate_output(output_dir: Path, source_dirs: list[Path]) -> None:
-    destination = output_dir.resolve()
-    for source in [data.FIGURE_DATA_DIR.parents[2], *source_dirs]:
-        if destination.is_relative_to(source.resolve()):
-            raise ValueError(f"Figure outputs must be outside input storage: {source}")
-
-
 @app.command()
-def main(  # noqa: PLR0913
-    flow_root: Path = typer.Option(..., exists=True, file_okay=False),
-    flow_samples: Path = typer.Option(..., exists=True, dir_okay=False),
-    genome_targets: Path = typer.Option(..., exists=True, dir_okay=False),
-    rna_dir: Path = typer.Option(..., exists=True, file_okay=False),
-    gene_reference: Path = typer.Option(..., exists=True, dir_okay=False),
-    orf_gene_map: Path = typer.Option(..., exists=True, dir_okay=False),
-    sorting_display: Path = ASSETS / "sorting_display.json",
-    ms_results: Path = Path("results/fig6_mpnst_tables"),
-    schematic: Path = ASSETS / "fig6_schematic.svg",
-    evidence_dir: Path = data.INPUTS_DIR / "evidence",
-    output_dir: Path = Path("results/fig6_mpnst"),
-) -> None:
-    """Render Figure 6 with explicit flow, RNA, gene-assignment and frozen MS inputs."""
-    _validate_output(output_dir, [flow_root, rna_dir, ms_results, evidence_dir])
+def main(config: Path = typer.Option(Path("config/figures.yaml"), exists=True, dir_okay=False)) -> None:
+    """Render configured MS tables, measured flow events, RNA and the selected DIA example."""
+    cfg = load_config(config)
+    layout_settings = cfg["layout"]["figure6"]
+    inputs, settings, outputs = (cfg["figure6"][key] for key in ("inputs", "settings", "outputs"))
+    ms_results, output_dir = outputs["tables"], outputs["figure"]
     output_dir.mkdir(parents=True, exist_ok=True)
     logger.remove()
     logger.add(sys.stdout)
     logger.add(output_dir / "render.log")
     plt.switch_backend("Agg")
     apply_panel_style()
-    tables = frozen_ms_tables(ms_results, genome_targets)
+    tables = frozen_ms_tables(ms_results, inputs["genome_targets"])
     for name, table in tables.items():
-        if name in ("mpnst_detections", "orf_categories"):
-            table.to_csv(output_dir / f"{name}.csv", index=False)
-        else:
-            shutil.copyfile(ms_results / f"{name}.csv", output_dir / f"{name}.csv")
+        table.to_csv(output_dir / f"{name}.csv", index=False)
     matrix = tables["mpnst_detections"]
+    sources = rna.RNASources(
+        inputs["report"], inputs["reference_fasta"], inputs["manifest"], inputs["variant_hits"], inputs["phase1_fasta"]
+    )
     comparison = rna.prepare_rna(
-        rna_dir=rna_dir,
-        gene_reference=gene_reference,
-        orf_gene_map=orf_gene_map,
+        rna_dir=inputs["rna_directory"],
+        gene_reference=inputs["gene_reference"],
+        orf_gene_map=ms_results / "orf_gene_map.tsv",
         matrix=matrix,
         ms_results=ms_results,
         output_dir=output_dir / "rna",
+        sources=sources,
+        settings=settings,
     )
-    cytometry = _load_cytometry(flow_root, flow_samples, sorting_display, output_dir)
+    cytometry = _load_cytometry(inputs["flow_root"], inputs["flow_samples"], inputs["sorting_display"], output_dir)
     screen = tables["screen_reidentified"]
-    library_fasta = flow_root / "Logo/Figure 6j/libHL003_mpnst.fa"
-    motif = _prepare_logo(screen, library_fasta, output_dir)
-    evidence = load_evidence(evidence_dir)
-    legends = figure6.legend_layers(tables["c_terminal_class_response"].set_index("class"))
-    layout = figure6.render(output_dir, tables, cytometry, comparison.values, evidence, motif)
-    compose(output_dir, schematic, legends, layout)
-    gating_source = ASSETS / "gating.pdf"
+    motif = _prepare_logo(screen, inputs["library_fasta"], output_dir, settings["logo_identity_threshold"])
+    evidence = load_evidence(inputs["evidence_directory"])
+    legends = figure6.legend_layers(
+        tables["c_terminal_class_response"].set_index("class"), layout_settings["legend_geometry"]
+    )
+    layout = figure6.render(
+        output_dir,
+        tables,
+        cytometry,
+        comparison.values,
+        evidence,
+        motif,
+        layout_settings,
+        settings["binder_log2fc_threshold"],
+    )
+    compose(output_dir, inputs["schematic"], legends, layout)
     gating_dir = output_dir / "gating"
     gating_dir.mkdir(exist_ok=True)
-    shutil.copyfile(gating_source, gating_dir / "gating.pdf")
-    with pymupdf.open(gating_source) as document:
+    shutil.copyfile(inputs["gating"], gating_dir / "gating.pdf")
+    with pymupdf.open(inputs["gating"]) as document:
         document[0].get_pixmap(dpi=plot_settings.export["dpi"]).save(gating_dir / "gating.png")
-    inputs = [
-        flow_samples,
-        genome_targets,
-        schematic,
-        gating_source,
-        ASSETS / "provenance.json",
-        sorting_display,
-        library_fasta,
-        *ms_results.glob("*.csv"),
-        *ms_results.glob("*.json"),
-        *evidence_dir.iterdir(),
-        *comparison.input_paths,
-    ]
-    inputs.append(flow_root / cytometry["config"]["workspace"])
-    inputs.extend(flow_root / sample[key] for sample in cytometry["config"]["samples"] for key in ("csv", "fcs"))
-    fonts = tuple(
-        Path(
-            font_manager.findfont(
-                font_manager.FontProperties(family="Arimo", weight=weight, style=style), fallback_to_default=False
-            )
-        )
-        for weight, style in (("normal", "normal"), ("bold", "normal"), ("normal", "italic"))
-    )
-    record_build(output_dir / "build.json", inputs, fonts)
     logger.info("Saved {}", output_dir / f"{STEM}.pdf")
 
 

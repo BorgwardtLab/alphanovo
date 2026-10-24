@@ -392,7 +392,7 @@ def save_figure(
 def legend_layer(
     handles: list[Artist], size_inches: tuple[float, float], anchor: tuple[float, float], **kwargs
 ) -> dict[str, BytesIO | bytes]:
-    """Render an editable PDF/SVG legend at its measured physical size.
+    """Render an editable PDF legend at its measured physical size.
 
     Parameters
     ----------
@@ -408,15 +408,14 @@ def legend_layer(
     Returns
     -------
     dict
-        PDF buffer and SVG bytes for composition without rescaling text.
+        PDF buffer for composition without rescaling text.
     """
     with plt.rc_context():
         apply_panel_style()
         fig = plt.figure(figsize=size_inches, dpi=plot_settings.export["dpi"])
         fig.patch.set_alpha(0)
         fig.legend(handles=handles, loc="upper left", bbox_to_anchor=anchor, bbox_transform=fig.transFigure, **kwargs)
-        pdf, svg = BytesIO(), BytesIO()
+        pdf = BytesIO()
         fig.savefig(pdf, format="pdf", bbox_inches=plot_settings.export["bbox_inches"], transparent=True)
-        fig.savefig(svg, format="svg", bbox_inches=plot_settings.export["bbox_inches"], transparent=True)
         plt.close(fig)
-    return {"pdf": pdf, "svg": svg.getvalue()}
+    return {"pdf": pdf}

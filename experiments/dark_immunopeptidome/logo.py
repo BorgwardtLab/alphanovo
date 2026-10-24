@@ -66,13 +66,15 @@ def hobohm1_weights(peptides: list[str], threshold: float = 0.63) -> pd.DataFram
     )
 
 
-def logo_values(peptides: list[str], background: pd.Series) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+def logo_values(
+    peptides: list[str], background: pd.Series, identity_threshold: float = 0.63
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Calculate signed KL heights without pseudocounts.
 
     At each position D = sum(p * log2(p/q)); each height is D * p * sign(p-q).
     Unobserved residues contribute zero.
     """
-    weights = hobohm1_weights(peptides)
+    weights = hobohm1_weights(peptides, identity_threshold)
     letters = np.array([list(p) for p in weights.peptide])
     frequencies = np.stack([np.average(letters == aa, axis=0, weights=weights.weight) for aa in AMINO_ACIDS], axis=1)
     q = background.reindex(AMINO_ACIDS).to_numpy()

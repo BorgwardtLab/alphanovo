@@ -61,3 +61,18 @@ def test_two_substitutions_and_same_depth_canonical_precedence(catalogue):
     assert hits[["orf_spelling", "substitutions"]].values.tolist() == [["AGGGGKII", 2]]
     assert phase1_orfs.match_peptides({"ANNKII"}, orfs, {"canonical": "AGGGGKII"}).empty
     assert phase1_orfs.match_peptides({"ANNKII"}, orfs, {}, max_substitutions=1).empty
+
+
+@pytest.mark.parametrize(
+    ("orf", "canonical"), [("DDPEPTIDE", "NNPEPTIDE"), ("NDPEPTIDE", "NNPEPTIDE"), ("NNPEPTIDE", "NDPEPTIDE")]
+)
+def test_canonical_precedence_across_all_depths(catalogue, orf, canonical):
+    orfs = catalogue.iloc[[0]].assign(sequence="X" + orf + "X")
+    assert phase1_orfs.match_peptides({"DDPEPTIDE"}, orfs, {"canonical": "X" + canonical + "X"}).empty
+
+
+def test_orf_selection_keeps_earliest_depth_then_sorted_spelling(catalogue):
+    orfs = catalogue.iloc[:2].assign(sequence=["XNDPEPTIDEX", "XDNPEPTIDEX"])
+    hits = phase1_orfs.match_peptides({"DDPEPTIDE"}, orfs, {})
+    assert hits.orf_spelling.tolist() == ["DNPEPTIDE"]
+    assert hits.substitutions.tolist() == [1]
