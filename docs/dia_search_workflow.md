@@ -12,9 +12,9 @@ flowchart LR
 
 `config/dia_search.yaml` gives each fixed stage its own `hydra-submitit-launcher` configuration. The workflow uses direct Submitit orchestration because one Hydra multirun cannot assign heterogeneous resources and dependencies to its array members. Do not add `-m`; the entry point submits the chain itself.
 
-Executor construction uses the shared [Submitit helpers](../alphanovo/utils/submitit.py).
-Other workflows can reuse the launcher translation with explicit job dependencies,
-or use `SlurmCommand` to execute literal command arguments in a selected checkout.
+Executor construction uses the shared
+[`submitit_executor`](../alphanovo/utils/submitit.py) function. Other workflows can
+reuse the same launcher translation with explicit job dependencies.
 
 The workflow submits one DIA-NN search job. DIA-NN selects mass accuracy and scan windows automatically when their configured values are zero.
 

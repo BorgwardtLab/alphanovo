@@ -1,10 +1,7 @@
-"""Shared Hydra launcher translation and explicit Slurm command execution."""
+"""Construct a Submitit executor from a Hydra launcher configuration."""
 
-import os
 import re
 import shlex
-import subprocess
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import submitit
@@ -67,53 +64,3 @@ def submitit_executor(
         parameters_translated["slurm_dependency"] = f"{dependency_type}:{':'.join(dependencies)}"
     executor.update_parameters(**parameters_translated)
     return executor
-
-
-@dataclass
-class SlurmCommand:
-    """Execute literal argv from its source root without automatic resubmission.
-
-    Parameters
-    ----------
-    argv : list[str]
-        Command tokens, including an explicit interpreter when running Python.
-    cwd : Path
-        Selected source root and Python import path.
-    index : int
-        Zero-based task index exported as ``SLURM_ARRAY_TASK_ID``.
-    environment : dict[str, str]
-        Additional runtime environment values.
-    """
-
-    argv: list[str]
-    cwd: Path
-    index: int
-    environment: dict[str, str] = field(default_factory=dict)
-
-    def __call__(self) -> None:
-        """Run the command, giving singleton jobs explicit local index zero."""
-        assert self.argv
-        assert self.argv[0]
-        assert all(isinstance(token, str) for token in self.argv)
-        assert self.cwd.is_dir()
-        assert self.index >= 0
-        environment = dict(os.environ)
-        observed = environment.get("SLURM_ARRAY_TASK_ID")
-        if observed is not None and observed != str(self.index):
-            raise ValueError("submitted command index differs from its Slurm array task")
-        if "SLURM_ARRAY_JOB_ID" not in environment:
-            if self.index != 0:
-                raise ValueError("a singleton Slurm submission requires local index zero")
-            environment["SLURM_ARRAY_JOB_ID"] = environment["SLURM_JOB_ID"]
-        environment.update(
-            SLURM_ARRAY_TASK_ID=str(self.index),
-            PYTHONPATH=str(self.cwd),
-            PYTHONDONTWRITEBYTECODE="1",
-            UV_NO_SYNC="1",
-        )
-        environment.pop("UV_PROJECT_ENVIRONMENT", None)
-        environment.update(self.environment)
-        subprocess.run(self.argv, cwd=self.cwd, env=environment, check=True)  # noqa: S603 - literal argv, no shell
-
-    def checkpoint(self) -> None:
-        """Decline Submitit's timeout and early-preemption resubmission paths."""
