@@ -953,6 +953,24 @@ END IONS
 class TestErrorHandling:
     """Test error handling and edge cases."""
 
+    def test_mgf_titles_without_scan_numbers_get_their_running_index(self):
+        """Spectra whose TITLE carries no number are numbered by position, with the file recorded."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            mgf_path = Path(temp_dir) / "untitled.mgf"
+            mgf_path.write_text(
+                "BEGIN IONS\nTITLE=first\nPEPMASS=500.0\nCHARGE=2+\nRTINSECONDS=10\n100.0 1.0\nEND IONS\n"
+                "BEGIN IONS\nTITLE=second\nPEPMASS=600.0\nCHARGE=2+\nRTINSECONDS=20\n200.0 1.0\nEND IONS\n"
+            )
+            output_folder = Path(temp_dir) / "output"
+            output_folder.mkdir()
+
+            MGFParser.process_single_file(mgf_path, output_folder)
+
+            converted = SpecLibFlat()
+            converted.load_hdf(str(output_folder / "untitled.hdf"))
+            assert converted.precursor_df["spec_idx"].tolist() == [0, 1]
+            assert converted.precursor_df["source_file"].tolist() == ["untitled.mgf", "untitled.mgf"]
+
     def test_mgf_parser_malformed_spectrum(self):
         """Test MGF parser raises ValueError for malformed spectrum."""
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1177,7 +1195,10 @@ class TestReferenceFileComparison:
             assert col in converted_lib._fragment_df.columns
             assert col in reference_lib._fragment_df.columns
 
-        common_cols = set(converted_lib.precursor_df.columns) & set(reference_lib.precursor_df.columns)
+        # source_file names the converted input, so it differs between the MGF and mzML copies.
+        common_cols = (set(converted_lib.precursor_df.columns) & set(reference_lib.precursor_df.columns)) - {
+            "source_file"
+        }
         for col in common_cols:
             _assert_column_values_match(converted_lib.precursor_df[col], reference_lib.precursor_df[col], col)
 
@@ -1215,7 +1236,10 @@ class TestReferenceFileComparison:
                 err_msg=f"Fragment column {col} values don't match",
             )
 
-        common_cols = set(converted_lib.precursor_df.columns) & set(reference_lib.precursor_df.columns)
+        # source_file names the converted input, so it differs between the MGF and mzML copies.
+        common_cols = (set(converted_lib.precursor_df.columns) & set(reference_lib.precursor_df.columns)) - {
+            "source_file"
+        }
         for col in common_cols:
             if col in ISOLATION_WINDOW_COLUMNS:
                 assert converted_lib.precursor_df[col].isna().all()

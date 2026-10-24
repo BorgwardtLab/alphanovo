@@ -188,10 +188,8 @@ class MGFParser(BaseSpectrumConverter):
         total_spectra = cls.count_spectra(str(file_path))
         spectra_iterator = mgf.read(str(file_path), use_index=False)
 
-        for spectrum in tqdm(
-            spectra_iterator,
-            total=total_spectra,
-            desc=f"Processing {file_path.name}",
+        for spectrum_index, spectrum in enumerate(
+            tqdm(spectra_iterator, total=total_spectra, desc=f"Processing {file_path.name}")
         ):
             try:
                 params = spectrum.get("params", {})
@@ -201,7 +199,7 @@ class MGFParser(BaseSpectrumConverter):
                 precursor_mz = float(params["pepmass"][0])
                 rt = cls._extract_retention_time(params)
                 sequence = params.get("seq")
-                scan_id = cls._parse_scan_number(params.get("title", ""), 0)
+                scan_id = cls._parse_scan_number(params.get("title", ""), spectrum_index)
                 if sequence:
                     aa_sequence, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
                 else:
@@ -229,6 +227,7 @@ class MGFParser(BaseSpectrumConverter):
                     "flat_frag_start_idx": fragment_start_idx,
                     "flat_frag_stop_idx": fragment_stop_idx,
                     "spec_idx": scan_id,
+                    "source_file": file_path.name,
                     **isolation_window,
                 }
 

@@ -12,13 +12,13 @@ from enum import StrEnum
 from pathlib import Path
 from uuid import uuid4
 
-import pyarrow.parquet as pq
 import submitit
 from hydra_plugins.hydra_submitit_launcher.config import BaseQueueConf
 from loguru import logger
-from omegaconf import DictConfig, OmegaConf
+from omegaconf import DictConfig, ListConfig, OmegaConf
 
 from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta, resolve_prediction_paths
+from alphanovo.utils.dia_report import read_diann_report
 
 ALL_20_CUT = "K*,R*,G*,A*,V*,L*,I*,P*,F*,W*,M*,S*,T*,C*,Y*,H*,D*,E*,N*,Q*"
 DIANN_VAR_MOD_VALUES = {
@@ -141,6 +141,7 @@ def diann_environment(config: DictConfig, environ: dict[str, str] | None = None)
     """
     environment = dict(os.environ if environ is None else environ)
     environment["LC_ALL"] = "C"
+    environment["LANG"] = "C"
     temp_root = Path(environment.get("TMPDIR") or tempfile.gettempdir())
     cli_home = temp_root / f"alphanovo-dotnet-{os.getuid()}"
     try:
@@ -163,8 +164,19 @@ def diann_environment(config: DictConfig, environ: dict[str, str] | None = None)
     return environment
 
 
+def _dia_manifest_path(config: DictConfig) -> Path | None:
+    source = config.paths.dia_files
+    return None if isinstance(source, (list, ListConfig)) else Path(source)
+
+
 def _diann_search_dir(config: DictConfig) -> Path:
-    return Path(config.paths.output_dir) / f"search_{Path(config.paths.dia_files).stem}_diann"
+    name = config.paths.dia_name
+    if name is None:
+        manifest = _dia_manifest_path(config)
+        if manifest is None:
+            raise ValueError("paths.dia_name is required when paths.dia_files is a direct list.")
+        name = manifest.stem
+    return Path(config.paths.output_dir) / f"search_{name}_diann"
 
 
 def _diann_digest_args(config: DictConfig) -> list[str]:
@@ -192,33 +204,6 @@ def _diann_search_args(config: DictConfig) -> list[str]:
     if config.diann.reanalyse:
         arguments.append("--reanalyse")
     return arguments
-
-
-def diann_threads() -> int:
-    """Count the hardware threads the search may actually run on.
-
-    SLURM allocates whole cores under ``CR_CORE_MEMORY``, so a 64-core allocation on a
-    node with two threads per core exposes 128 hardware threads. The search runs under
-    ``srun``, which binds a step to one thread per core unless the launcher exports
-    ``SLURM_CPU_BIND=none`` (see the search ``setup`` in ``config/dia_search.yaml``);
-    that export is load-bearing, and without it this mask collapses to the core count.
-    Reading the mask rather than deriving from ``cpus_per_task`` keeps DIA-NN sized to
-    the real allocation on any node topology, and cannot drift when the launcher changes.
-
-    Returns
-    -------
-    int
-        DIA-NN thread count.
-
-    Example
-    -------
-    >>> # xdoctest: +REQUIRES(LINUX)
-    >>> import os
-    >>> from alphanovo.cli.dia_search import diann_threads
-    >>> diann_threads() == len(os.sched_getaffinity(0))
-    True
-    """
-    return len(os.sched_getaffinity(0))
 
 
 def build_diann_command(
@@ -249,9 +234,10 @@ def build_diann_command(
     command = [
         str(config.tools.diann_exe),
         "--qvalue",
-        "0.01",
+        str(config.diann.qvalue),
         "--threads",
-        str(diann_threads()),
+        # SLURM_CPU_BIND=none lets the affinity mask include both threads per core.
+        str(len(os.sched_getaffinity(0))),
         "--verbose",
         "1",
         "--relaxed-prot-inf",
@@ -304,14 +290,16 @@ def build_diann_command(
     return command
 
 
-def _read_diann_version(diann_exe: Path) -> str:
+def _read_diann_version(config: DictConfig) -> str:
+    diann_exe = Path(config.tools.diann_exe)
     try:
         result = subprocess.run(  # noqa: S603
             [str(diann_exe), "--version"],
             check=False,
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=120,  # seconds
+            env=diann_environment(config),
         )
     except subprocess.TimeoutExpired as error:
         raise RuntimeError(f"Timed out while reading the DIA-NN version from {diann_exe}.") from error
@@ -321,8 +309,9 @@ def _read_diann_version(diann_exe: Path) -> str:
     return match.group(1)
 
 
-def _assert_supported_diann_version(diann_exe: Path) -> None:
-    version = _read_diann_version(diann_exe)
+def _assert_supported_diann_version(config: DictConfig) -> None:
+    diann_exe = Path(config.tools.diann_exe)
+    version = _read_diann_version(config)
     if not version.startswith(EXPECTED_DIANN_VERSION_PREFIX):
         raise ValueError(f"DIA-NN 2.3.x is required, but {diann_exe} reports {version}.")
 
@@ -428,25 +417,35 @@ def inference_inputs(config: DictConfig) -> list[Path]:
 
 
 def read_dia_files(config: DictConfig) -> list[Path]:
-    """Read DIA paths from the second column of the configured CSV file.
+    """Read DIA paths from a direct list or the configured CSV file.
 
     Parameters
     ----------
     config : omegaconf.DictConfig
-        Configuration containing the DIA input file list.
+        Configuration containing direct DIA paths or a CSV input manifest.
 
     Returns
     -------
     list[pathlib.Path]
         DIA input paths in file-list order.
     """
-    with Path(config.paths.dia_files).open(newline="", encoding="utf-8") as handle:
-        rows = csv.reader(handle)
-        next(rows, None)
-        files = [Path(row[1]) for row in rows if len(row) > 1 and row[1]]
+    manifest = _dia_manifest_path(config)
+    if manifest is None:
+        files = [Path(path) for path in config.paths.dia_files if path]
+    else:
+        with manifest.open(newline="", encoding="utf-8") as handle:
+            rows = csv.reader(handle)
+            next(rows, None)
+            files = [Path(row[1]) for row in rows if len(row) > 1 and row[1]]
     if not files:
         raise ValueError(f"No DIA files found in {config.paths.dia_files}")
     return files
+
+
+def _reference_fasta_paths(config: DictConfig) -> list[Path]:
+    if not config.paths.reference_fastas:
+        raise ValueError("paths.reference_fastas must contain at least one reference FASTA.")
+    return [Path(path) for path in config.paths.reference_fastas]
 
 
 def _static_inputs(
@@ -461,7 +460,7 @@ def _static_inputs(
         hdf_files = inference_inputs(config)
         static_paths.extend(("HDF input", hdf_file) for hdf_file in hdf_files)
     if DiaSearchStep.EXTEND_FASTA in steps:
-        static_paths.append(("reference FASTA", Path(config.paths.reference_fasta)))
+        static_paths.extend(("reference FASTA", path) for path in _reference_fasta_paths(config))
     if DiaSearchStep.SPECLIB in steps and config.speclib.binding_model is not None:
         static_paths.append(("binding model", Path(config.speclib.binding_model)))
     raw_files: list[Path] = []
@@ -470,12 +469,10 @@ def _static_inputs(
             unsupported = sorted(set(map(str, config.speclib.var_mods)) - DIANN_VAR_MOD_VALUES.keys())
             if unsupported:
                 raise ValueError(f"Unsupported DIA-NN variable modifications: {', '.join(unsupported)}")
-        static_paths.extend(
-            (
-                ("DIA file list", Path(config.paths.dia_files)),
-                ("DIA-NN executable", Path(config.tools.diann_exe)),
-            )
-        )
+        manifest = _dia_manifest_path(config)
+        if manifest is not None:
+            static_paths.append(("DIA file list", manifest))
+        static_paths.append(("DIA-NN executable", Path(config.tools.diann_exe)))
         raw_files = read_dia_files(config)
         duplicates = sorted(
             name for name, count in Counter(raw_file.name for raw_file in raw_files).items() if count > 1
@@ -505,8 +502,34 @@ def _restart_inputs(config: DictConfig, first: DiaSearchStep) -> tuple[tuple[str
     return ()
 
 
+def validate_static_inputs(config: DictConfig, steps: tuple[DiaSearchStep, ...]) -> tuple[list[Path], list[Path]]:
+    """Validate inputs that are not produced by an earlier selected stage.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        Configuration for the selected DIA search stages.
+    steps : tuple[DiaSearchStep, ...]
+        Ordered stages selected for submission.
+
+    Returns
+    -------
+    tuple[list[pathlib.Path], list[pathlib.Path]]
+        HDF inputs and DIA inputs discovered during static preflight.
+    """
+    static_inputs, hdf_files, raw_files = _static_inputs(config, steps)
+    for description, path in static_inputs:
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing {description}: {path}")
+    if raw_files:
+        _assert_supported_diann_version(config)
+        validate_dotnet_runtime(config)
+
+    return hdf_files, raw_files
+
+
 def validate_selected_steps(config: DictConfig, steps: tuple[DiaSearchStep, ...]) -> tuple[list[Path], list[Path]]:
-    """Validate inputs and return files used to construct array jobs.
+    """Validate all inputs and return files used to construct array jobs.
 
     Parameters
     ----------
@@ -520,13 +543,7 @@ def validate_selected_steps(config: DictConfig, steps: tuple[DiaSearchStep, ...]
     tuple[list[pathlib.Path], list[pathlib.Path]]
         HDF inputs and DIA inputs discovered during preflight.
     """
-    static_inputs, hdf_files, raw_files = _static_inputs(config, steps)
-    for description, path in static_inputs:
-        if not path.is_file():
-            raise FileNotFoundError(f"Missing {description}: {path}")
-    if raw_files:
-        _assert_supported_diann_version(Path(config.tools.diann_exe))
-        validate_dotnet_runtime(config)
+    hdf_files, raw_files = validate_static_inputs(config, steps)
 
     restart_inputs = _restart_inputs(config, steps[0])
     if steps[0] is DiaSearchStep.EXTEND_FASTA and not restart_inputs:
@@ -565,12 +582,12 @@ def _run_extend_fasta_job(config: DictConfig, repository_root: Path) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     result = extend_fasta(
         config.paths.predictions,
-        Path(config.paths.reference_fasta),
+        _reference_fasta_paths(config),
         output_path,
-        float(config.filter.min_score),
         FilterOptions(
+            score_min=float(config.filter.min_score),
             use_anchor_bags=True,
-            mass_equiv=bool(config.filter.mass_equiv),
+            use_mass_equiv=bool(config.filter.mass_equiv),
             require_full_coverage=bool(config.filter.require_full_coverage),
         ),
     )
@@ -578,11 +595,13 @@ def _run_extend_fasta_job(config: DictConfig, repository_root: Path) -> None:
 
 
 def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
-    """Run the PEP 723 spectral-library generator."""
+    """Generate a library with reference-only digestion and intact AlphaNovo additions."""
     script = repository_root / "scripts" / "dia_search" / "generate_speclib.py"
     command = [
         "uv",
         "run",
+        "--python",
+        "3.11",
         "--script",
         str(script),
         "--fasta",
@@ -642,14 +661,7 @@ def analyze_diann_report(search_dir: Path, extended_fasta: Path, output_path: Pa
         Text report destination.
     """
     report_path = search_dir / "report.parquet"
-    if not report_path.is_file():
-        raise FileNotFoundError(f"DIA-NN report not found: {report_path}")
-    frame = pq.read_table(report_path).to_pandas()
-    fdr_column = "Q.Value" if "Q.Value" in frame.columns else "Global.Q.Value"
-    required = {fdr_column, "Stripped.Sequence", "Protein.Ids"}
-    missing = required - set(frame.columns)
-    if missing:
-        raise ValueError(f"DIA-NN report is missing required columns: {', '.join(sorted(missing))}")
+    frame, fdr_column = read_diann_report(report_path, {"Stripped.Sequence", "Protein.Ids"})
     accepted = frame[frame[fdr_column] <= 0.01]
     novel = accepted["Protein.Ids"].str.contains("alphanovo", case=False, na=False)
     fasta_lines = extended_fasta.read_text(encoding="utf-8").splitlines()

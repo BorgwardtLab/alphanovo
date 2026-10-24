@@ -115,7 +115,7 @@ class TestComputeSequenceScoresFromTokenScores:
         logits_per_step = [_onehot_logits(alphabet.vocab_size, token_id) for token_id in aa_indices]
         gen_output = {"scores": tuple(logits_per_step), "sequences": sequences}
 
-        scores = model._compute_sequence_scores_from_token_scores(
+        scores, token_probs = model._compute_sequence_scores_from_token_scores(
             gen_output=gen_output,
             predictions=predictions,
             batch_size=1,
@@ -124,6 +124,18 @@ class TestComputeSequenceScoresFromTokenScores:
         expected = _expected_mean_log_prob(logits_per_step, aa_indices)
         assert scores.shape == (1,)
         assert abs(scores[0].item() - expected) < 1e-5
+        assert token_probs.shape == sequences.shape
+        assert token_probs[0, 0] == 0.0
+        assert torch.allclose(
+            token_probs[0, 1:].log(),
+            torch.tensor(
+                [
+                    functional.log_softmax(step, dim=-1)[0, tok]
+                    for step, tok in zip(logits_per_step, aa_indices, strict=True)
+                ]
+            ),
+            atol=1e-5,
+        )
 
     def test_ignores_padding(self, greedy_alphanovo_model: AlphaNovo):
         """Padding tokens are excluded from both the sum and the token count."""
@@ -139,7 +151,7 @@ class TestComputeSequenceScoresFromTokenScores:
             _onehot_logits(alphabet.vocab_size, alphabet.padding_idx),
         ]
         gen_output = {"scores": tuple(logits_per_step), "sequences": sequences}
-        score_with_pad = model._compute_sequence_scores_from_token_scores(
+        score_with_pad, _ = model._compute_sequence_scores_from_token_scores(
             gen_output=gen_output,
             predictions=predictions,
             batch_size=1,
@@ -147,13 +159,49 @@ class TestComputeSequenceScoresFromTokenScores:
 
         sequences_no_pad = torch.tensor([[alphabet.cls_idx, aa[0], aa[1]]])
         gen_output_no_pad = {"scores": tuple(logits_per_step[:2]), "sequences": sequences_no_pad}
-        score_no_pad = model._compute_sequence_scores_from_token_scores(
+        score_no_pad, _ = model._compute_sequence_scores_from_token_scores(
             gen_output=gen_output_no_pad,
             predictions=sequences_no_pad.unsqueeze(1),
             batch_size=1,
         )
 
         assert abs(score_with_pad[0].item() - score_no_pad[0].item()) < 1e-5
+
+    def test_ignores_eos_filler_after_first_eos(self, greedy_alphanovo_model: AlphaNovo):
+        """Filler tokens beyond the first EOS do not enter the token count.
+
+        Beam search pads finished hypotheses to the batch's longest generation, and
+        that filler can be EOS tokens rather than padding. Counting it shrinks the
+        mean log-probability toward zero and inflates the exponentiated confidence.
+        """
+        model = greedy_alphanovo_model
+        alphabet = model.alphabet
+        aa = alphabet.vanilla_aa_indices[:2].tolist()
+
+        def soft_logits(token_id: int, strength: float) -> torch.Tensor:
+            logits = torch.full((1, alphabet.vocab_size), -1.0)
+            logits[:, token_id] = strength
+            return logits
+
+        real_tokens = [aa[0], aa[1], alphabet.eos_idx]
+        sequences = torch.tensor([[alphabet.cls_idx, *real_tokens, alphabet.eos_idx, alphabet.eos_idx]])
+        # Filler logits differ from the real tokens' so averaging over them is visible.
+        logits_per_step = [
+            *[soft_logits(token_id, 2.0) for token_id in real_tokens],
+            soft_logits(alphabet.eos_idx, 8.0),
+            soft_logits(alphabet.eos_idx, 8.0),
+        ]
+        gen_output = {"scores": tuple(logits_per_step), "sequences": sequences}
+
+        score_with_filler, filler_token_probs = model._compute_sequence_scores_from_token_scores(
+            gen_output=gen_output,
+            predictions=sequences.unsqueeze(1),
+            batch_size=1,
+        )
+
+        expected = _expected_mean_log_prob(logits_per_step[: len(real_tokens)], real_tokens)
+        assert abs(score_with_filler[0].item() - expected) < 1e-4
+        assert (filler_token_probs[0, -2:] == 0).all()
 
     def test_independent_per_row_scores(self, alphanovo_model: AlphaNovo):
         """Each beam's score is gathered from its own row with its own probabilities.
@@ -180,7 +228,7 @@ class TestComputeSequenceScoresFromTokenScores:
             logits_per_step.append(logits)
         gen_output = {"scores": tuple(logits_per_step), "sequences": sequences}
 
-        scores = alphanovo_model._compute_sequence_scores_from_token_scores(
+        scores, _ = alphanovo_model._compute_sequence_scores_from_token_scores(
             gen_output=gen_output,
             predictions=predictions,
             batch_size=1,
@@ -245,7 +293,7 @@ class TestComputeBeamConfidence:
         calc_mz = alphabet.calc_mass_batch_from_tokens(torch.tensor([beam_seq]), torch.tensor([charge]))
         precursors = torch.tensor([[calc_mz.item() * charge, charge, calc_mz.item()]])
 
-        conf = alphanovo_model._compute_beam_confidence(
+        conf, token_probs = alphanovo_model._compute_beam_confidence(
             gen_output=gen_output,
             batch_size=1,
             precursors=precursors,
@@ -256,6 +304,8 @@ class TestComputeBeamConfidence:
         expected = torch.tensor(_expected_mean_log_prob(logits_per_step, aa_indices)).exp().item()
         assert conf.shape == (1, num_return_sequences)
         assert abs(conf[0, 0].item() - expected) < 1e-5
+        assert token_probs.shape == predictions.shape
+        assert (token_probs[0, :, 0] == 0).all()
 
     def test_precursor_mismatch_applies_penalty(self, alphanovo_model: AlphaNovo):
         """Confidence is penalized by 1.0 when the precursor mass does not match."""
@@ -274,7 +324,7 @@ class TestComputeBeamConfidence:
         # Deliberately wrong precursor mass for every beam.
         precursors = torch.tensor([[99999.0, 1.0, 99999.0]])
 
-        conf = alphanovo_model._compute_beam_confidence(
+        conf, _ = alphanovo_model._compute_beam_confidence(
             gen_output=gen_output,
             batch_size=1,
             precursors=precursors,
@@ -294,11 +344,15 @@ class TestSortPredictionsByConfidence:
         """Predictions are sorted with the highest adjusted confidence first."""
         predictions = torch.tensor([[[1, 2, 3], [4, 5, 6]]])
         conf = torch.tensor([[-0.25, 0.10]])
+        token_scores = torch.tensor([[[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]]])
 
-        sorted_predictions, sorted_conf = alphanovo_model._sort_predictions_by_confidence(predictions, conf)
+        sorted_predictions, sorted_conf, sorted_token_scores = alphanovo_model._sort_predictions_by_confidence(
+            predictions, conf, token_scores
+        )
 
         assert torch.allclose(sorted_conf, torch.tensor([[0.10, -0.25]]))
         assert torch.equal(sorted_predictions, torch.tensor([[[4, 5, 6], [1, 2, 3]]]))
+        assert torch.allclose(sorted_token_scores, torch.tensor([[[0.4, 0.5, 0.6], [0.1, 0.2, 0.3]]]))
 
 
 class TestComputePrecursorMatchMask:

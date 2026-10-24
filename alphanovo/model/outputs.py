@@ -46,6 +46,10 @@ class InferenceOutput(ModelOutput):
         fused prediction, shaped like ``conf`` (``(batch,)`` for greedy,
         ``(batch, num_return_sequences)`` for beam search). ``None`` for
         directional (unfused) outputs.
+    token_scores : torch.Tensor | None
+        Per-token probability of each predicted token, aligned index-for-index
+        with ``prediction`` (same shape); unscored positions (padding, and the
+        leading CLS of beam outputs) hold 0.0.
     """
 
     logits: torch.Tensor | None = None
@@ -58,6 +62,7 @@ class InferenceOutput(ModelOutput):
     isolation_windows: torch.Tensor | None = None
     logits_decode_direction: DecodeDirection | None = None
     chosen_direction: torch.Tensor | None = None
+    token_scores: torch.Tensor | None = None
 
     def __post_init__(self) -> None:
         """Validate tensor coordinate-system metadata."""
@@ -84,6 +89,7 @@ class InferenceOutput(ModelOutput):
             isolation_windows=_cpu(self.isolation_windows),
             logits_decode_direction=self.logits_decode_direction,
             chosen_direction=_cpu(self.chosen_direction),
+            token_scores=_cpu(self.token_scores),
         )
 
     @classmethod
@@ -211,6 +217,7 @@ class InferenceOutput(ModelOutput):
             isolation_windows=cls._gather_attribute(outputs_cpu, "isolation_windows"),
             logits_decode_direction=logits_decode_direction,
             chosen_direction=cls._gather_attribute(outputs_cpu, "chosen_direction"),
+            token_scores=cls._gather_attribute_unequal_shape(outputs_cpu, alphabet, "token_scores"),
         )
 
     def to_df(self) -> pd.DataFrame:
@@ -246,6 +253,8 @@ class InferenceOutput(ModelOutput):
             "conf": self.conf.tolist() if self.conf is not None else None,
             "spec_idx": self.spec_idx.tolist() if self.spec_idx is not None else None,
         }
+        if self.token_scores is not None:
+            data["aa_scores"] = self.token_scores.tolist()
         if self.chosen_direction is not None:
             data["chosen_direction"] = [
                 DECODER_DIRECTIONS[row] if isinstance(row, int) else [DECODER_DIRECTIONS[i] for i in row]

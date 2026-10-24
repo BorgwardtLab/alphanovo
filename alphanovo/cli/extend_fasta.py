@@ -1,8 +1,8 @@
 """CLI to extend a FASTA file with high-confidence peptide predictions.
 
 The script aggregates peptide prediction CSV files, filters entries by a minimum
-score, collapses substrings to representative sequences, and appends novel
-peptides to an existing FASTA while logging a summary report.
+score, and appends distinct novel peptides to an existing FASTA while logging a
+summary report. Overlapping predictions remain independent peptide inputs.
 
 Pass multiple prediction files by repeating ``--predictions`` once per file, or by
 giving a single quoted glob pattern (e.g. ``--predictions "results/*/predictions.csv"``)
@@ -25,18 +25,19 @@ from alphanovo.utils.anchor_bag_matcher import (
     anchor_bag_search,
     is_searchable_pattern,
 )
-from alphanovo.utils.collapse_substring_peptides import map_substrings_to_superstrings
+from alphanovo.utils.data import (
+    PREDICTION_COLUMN_BAGS,
+    PREDICTION_COLUMN_PEPTIDE_MODIFIED,
+    PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
+    PREDICTION_COLUMN_SCORE,
+)
 from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search, validate_fasta_format
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import (
-    build_swap_table,
-    generate_modified_mass_equivalent_variants,
-    generate_variants,
+    MassEquivalentSearchOptions,
+    find_mass_equivalent_matches,
 )
 from alphanovo.utils.peptides import normalize_peptide_sequence
-
-PREDICTION_COLUMNS = ["peptide_prediction_detokenized_unmodified", "score"]
-PREDICTION_COLUMNS_WITH_BAGS = [*PREDICTION_COLUMNS, "sequence_with_bags"]
 
 WELL_POSITION_PATTERN = re.compile(r"_([A-H]\d{1,2})(?:_|$)")
 
@@ -107,55 +108,74 @@ class FilterOptions:
 
     Parameters
     ----------
+    score_min : float
+        Minimum prediction score threshold.
     use_anchor_bags : bool
         Search partial sequence anchor bags against the reference FASTA.
-    mass_equiv : bool
+    use_mass_equiv : bool
         Exclude peptides with a mass-equivalent reference sequence.
+    mass_equiv_max_substitutions : int
+        Substitutions that may be composed when generating mass-equivalent
+        variants. Two reaches reference peptides differing by two independent
+        confusions, such as doubly deamidated peptidoforms; every further level
+        multiplies the variant count by roughly an order of magnitude.
     require_full_coverage : bool
         Require predictions without unresolved anchor bags.
     remove_precursor_penalty : bool
         Remove the negative precursor-mass penalty before score filtering.
     """
 
+    score_min: float
     use_anchor_bags: bool = True
-    mass_equiv: bool = True
+    use_mass_equiv: bool = True
+    mass_equiv_max_substitutions: int = 2
     require_full_coverage: bool = False
     remove_precursor_penalty: bool = False
 
 
 def _load_filtered_peptides(
     path: Path,
-    min_score: float,
     options: FilterOptions,
 ) -> tuple[list[str], list[str], list[str], int, int, int]:
-    """Load a prediction CSV and return peptides passing the score cutoff."""
+    """Load a prediction CSV and return peptides passing the configured filters."""
+    prediction_cols = [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_SCORE]
+    prediction_cols_with_bags = [*prediction_cols, PREDICTION_COLUMN_BAGS]
+
     load_bags = options.use_anchor_bags or options.require_full_coverage
-    columns = PREDICTION_COLUMNS_WITH_BAGS if load_bags else PREDICTION_COLUMNS
+    columns = prediction_cols_with_bags if load_bags else prediction_cols
     available_columns = set(pd.read_csv(path, nrows=0).columns)
-    load_modified = options.mass_equiv and "peptide_prediction_detokenized" in available_columns
+    load_modified = options.use_mass_equiv and PREDICTION_COLUMN_PEPTIDE_MODIFIED in available_columns
     if load_modified:
-        columns = [*columns, "peptide_prediction_detokenized"]
+        columns = [*columns, PREDICTION_COLUMN_PEPTIDE_MODIFIED]
 
     df = pd.read_csv(path, usecols=columns)
-    df = df.dropna(subset=PREDICTION_COLUMNS)
+    df = df.dropna(subset=prediction_cols)
 
-    total = len(df)
+    scores = df[PREDICTION_COLUMN_SCORE]
+    rows_total = len(df)
     if options.remove_precursor_penalty:
-        df["score"] = df["score"].where(df["score"] >= 0, df["score"] + 1)
-    df = df[df["score"] >= min_score]
-    passed_score = len(df)
+        scores = scores.where(scores >= 0, scores + 1)
+    df = df[scores >= options.score_min]
+    rows_passed_score = len(df)
 
     if options.require_full_coverage:
-        df = df[~df["sequence_with_bags"].astype(str).str.contains(r"\[", regex=True, na=False)]
-    passed_coverage = len(df)
+        bags_column = df[PREDICTION_COLUMN_BAGS]
+        missing_bags = bags_column.isna() | (bags_column.astype(str).str.strip() == "")
+        if missing_bags.any():
+            logger.warning(
+                f"Dropping {int(missing_bags.sum())} predictions without {PREDICTION_COLUMN_BAGS}; "
+                "coverage cannot be established for them."
+            )
+        df = df[~missing_bags & ~bags_column.astype(str).str.contains("[", regex=False)]
+    rows_passed_coverage = len(df)
 
-    peptides = [
-        normalize_peptide_sequence(peptide) for peptide in df["peptide_prediction_detokenized_unmodified"].astype(str)
-    ]
-    bags = df["sequence_with_bags"].astype(str).str.strip().tolist() if load_bags else []
-    modified = df["peptide_prediction_detokenized"].astype(str).str.strip().tolist() if load_modified else []
+    peptides = [normalize_peptide_sequence(peptide) for peptide in df[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str)]
+    bags = df[PREDICTION_COLUMN_BAGS].astype(str).str.strip().tolist() if load_bags else []
+    modified = df[PREDICTION_COLUMN_PEPTIDE_MODIFIED].astype(str).str.strip().tolist() if load_modified else []
 
-    return peptides, bags, modified, total, passed_score, passed_coverage
+    assert rows_passed_score <= rows_total
+    assert rows_passed_coverage <= rows_passed_score
+    return peptides, bags, modified, rows_total, rows_passed_score, rows_passed_coverage
 
 
 def _format_samples(samples: set[str] | None) -> str:
@@ -166,7 +186,7 @@ def _format_samples(samples: set[str] | None) -> str:
 
 
 def _append_to_fasta(
-    input_fasta_path: Path,
+    input_fasta_paths: list[Path],
     output_fasta_path: Path,
     peptides: list[str],
     peptide_to_samples: dict[str, set[str]] | None = None,
@@ -176,9 +196,8 @@ def _append_to_fasta(
 
     Parameters
     ----------
-    input_fasta_path : pathlib.Path
-        Path to the source FASTA that will be copied as the prefix of the
-        output file.
+    input_fasta_paths : list[pathlib.Path]
+        Source FASTAs copied in order before the new peptides.
     output_fasta_path : pathlib.Path
         Destination FASTA file to (re)write.
     peptides : list[str]
@@ -189,16 +208,16 @@ def _append_to_fasta(
     prefix : str
         Prefix for the FASTA header identifiers (default: "alphanovo").
     """
-    if str(input_fasta_path).lower().endswith(".gz"):
-        with gzip.open(input_fasta_path, "rt", encoding="utf-8") as handle:
-            input_text = handle.read()
-    else:
-        input_text = input_fasta_path.read_text(encoding="utf-8")
-    if peptides and not input_text.endswith("\n"):
-        input_text += "\n"
-
     with output_fasta_path.open("w", encoding="utf-8") as handle:
-        handle.write(input_text)
+        for input_fasta_path in input_fasta_paths:
+            if str(input_fasta_path).lower().endswith(".gz"):
+                with gzip.open(input_fasta_path, "rt", encoding="utf-8") as source:
+                    input_text = source.read()
+            else:
+                input_text = input_fasta_path.read_text(encoding="utf-8")
+            handle.write(input_text)
+            if not input_text.endswith("\n"):
+                handle.write("\n")
         for idx, peptide in enumerate(peptides, start=1):
             samples = peptide_to_samples.get(peptide) if peptide_to_samples else None
             samples_str = _format_samples(samples)
@@ -209,18 +228,20 @@ def _append_to_fasta(
                 handle.write(f">a|{tag}|{tag}\n{peptide}\n")
 
 
-def build_summary_line(label: str, total: int, passed_score: int, passed_coverage: int | None = None) -> str:
+def build_summary_line(
+    label: str, rows_total: int, rows_passed_score: int, rows_passed_coverage: int | None = None
+) -> str:
     """Format a summary line describing how many predictions passed filtering.
 
     Parameters
     ----------
     label : str
         Identifier for the prediction batch, typically the filename.
-    total : int
+    rows_total : int
         Number of rows inspected in the CSV.
-    passed_score : int
+    rows_passed_score : int
         Number of rows retained after applying the score threshold.
-    passed_coverage : int | None
+    rows_passed_coverage : int | None
         Number of rows retained after coverage filter (None if not filtering).
 
     Returns
@@ -228,9 +249,12 @@ def build_summary_line(label: str, total: int, passed_score: int, passed_coverag
     str
         Human-readable summary string suitable for printing.
     """
-    if passed_coverage is not None and passed_coverage != passed_score:
-        return f"- {label}: total={total:,} | score_pass={passed_score:,} | coverage_pass={passed_coverage:,}"
-    return f"- {label}: total={total:,} | score_pass={passed_score:,}"
+    if rows_passed_coverage is not None and rows_passed_coverage != rows_passed_score:
+        return (
+            f"- {label}: rows_total={rows_total:,} | rows_passed_score={rows_passed_score:,}"
+            f" | rows_passed_coverage={rows_passed_coverage:,}"
+        )
+    return f"- {label}: rows_total={rows_total:,} | rows_passed_score={rows_passed_score:,}"
 
 
 def _perform_anchor_bag_search(
@@ -275,16 +299,15 @@ class _AggregatedData:
     peptides: list[str]
     bags: list[str]
     summary_entries: list[str]
-    total_rows: int
-    total_passed_score: int
-    total_passed_coverage: int
+    rows_total: int
+    rows_passed_score: int
+    rows_passed_coverage: int
     peptide_to_samples: dict[str, set[str]] = field(default_factory=dict)
     peptide_to_modified: dict[str, set[str]] = field(default_factory=dict)
 
 
 def _aggregate_predictions(
     prediction_paths: list[Path],
-    min_score: float,
     options: FilterOptions,
 ) -> _AggregatedData:
     """Aggregate peptides from all prediction files."""
@@ -293,39 +316,51 @@ def _aggregate_predictions(
     summary_entries: list[str] = []
     peptide_to_samples: dict[str, set[str]] = defaultdict(set)
     peptide_to_modified: dict[str, set[str]] = defaultdict(set)
-    total_rows = 0
-    total_passed_score = 0
-    total_passed_coverage = 0
+    rows_total = 0
+    rows_passed_score = 0
+    rows_passed_coverage = 0
 
     for path in prediction_paths:
         sample_id = _extract_sample_id(path)
-        file_peptides, file_bags, file_modified, rows, passed_score, passed_coverage = _load_filtered_peptides(
-            path, min_score, options
+        file_peptides, file_bags, file_modified, file_rows, file_passed_score, file_passed_coverage = (
+            _load_filtered_peptides(path, options)
         )
         for pep in file_peptides:
             if pep:
                 peptide_to_samples[pep].add(sample_id)
-        for unmodified, modified in zip(file_peptides, file_modified, strict=False):
-            if unmodified and "[Carbamidomethyl@C]" in modified:
-                peptide_to_modified[unmodified].add(modified)
+        if file_modified:
+            for unmodified, modified in zip(file_peptides, file_modified, strict=True):
+                if unmodified and "[Carbamidomethyl@C]" in modified:
+                    peptide_to_modified[unmodified].add(modified)
         peptides.extend(file_peptides)
         bags.extend(file_bags)
         summary_entries.append(
             build_summary_line(
-                path.name, rows, passed_score, passed_coverage if options.require_full_coverage else None
+                path.name,
+                file_rows,
+                file_passed_score,
+                file_passed_coverage if options.require_full_coverage else None,
             )
         )
-        total_rows += rows
-        total_passed_score += passed_score
-        total_passed_coverage += passed_coverage
+        rows_total += file_rows
+        rows_passed_score += file_passed_score
+        rows_passed_coverage += file_passed_coverage
+
+    if bags:
+        assert len(bags) == len(peptides)
+        kept = [(pep, bag) for pep, bag in zip(peptides, bags, strict=True) if pep]
+        peptides = [pep for pep, _ in kept]
+        bags = [bag for _, bag in kept]
+    else:
+        peptides = [pep for pep in peptides if pep]
 
     return _AggregatedData(
-        peptides=[pep for pep in peptides if pep],
+        peptides=peptides,
         bags=bags,
         summary_entries=summary_entries,
-        total_rows=total_rows,
-        total_passed_score=total_passed_score,
-        total_passed_coverage=total_passed_coverage,
+        rows_total=rows_total,
+        rows_passed_score=rows_passed_score,
+        rows_passed_coverage=rows_passed_coverage,
         peptide_to_samples=dict(peptide_to_samples),
         peptide_to_modified=dict(peptide_to_modified),
     )
@@ -335,16 +370,15 @@ def _aggregate_predictions(
 class FilterStats:
     """Statistics from the filtering pipeline."""
 
-    total_rows: int
-    total_passed_score: int
-    total_passed_coverage: int
-    unique_count: int
-    collapsed_count: int
-    exact_match: int
-    bag_match: int
+    rows_total: int
+    rows_passed_score: int
+    rows_passed_coverage: int
+    peptide_count_unique: int
+    match_exact: int
+    match_bag: int
     bag_patterns_searched: int
     unsearchable_skipped: int
-    mass_equiv_match: int
+    match_mass_equiv: int
     appended: int
 
 
@@ -361,91 +395,22 @@ class FilterResult:
 
 def _build_peptide_bag_map(peptides: list[str], bags: list[str]) -> dict[str, str]:
     """Build peptide -> bag mapping if bags are available."""
-    if not bags or len(bags) != len(peptides):
+    if not bags:
         return {}
-    return {pep: bag for pep, bag in zip(peptides, bags, strict=False) if bag and bag != "nan"}
-
-
-def _build_representative_to_originals(
-    unique_peptides: list[str],
-    representative_map: dict[str, str],
-) -> dict[str, set[str]]:
-    """Build mapping from representative -> set of original peptides that collapse to it."""
-    rep_to_originals: dict[str, set[str]] = defaultdict(set)
-    for peptide in unique_peptides:
-        representative = representative_map.get(peptide, peptide)
-        rep_to_originals[representative].add(peptide)
-    return dict(rep_to_originals)
-
-
-def _find_mass_equivalent_matches(
-    peptides: set[str],
-    fasta: dict[str, str],
-    peptide_to_modified: dict[str, set[str]] | None = None,
-) -> set[str]:
-    """Find peptides whose mass-equivalent variants exist in the FASTA.
-
-    Generates two kinds of variants:
-
-    1. Swap-table variants such as GV/A and deamidation equivalences.
-    2. Carbamidomethyl-to-CG/GC variants, because carbamidomethyl has the same
-       nominal mass as glycine. These are generated only when modified peptide
-       strings are available.
-
-    Parameters
-    ----------
-    peptides : set[str]
-        Original peptide sequences to check.
-    fasta : dict[str, str]
-        Parsed FASTA as ``{header: sequence}`` mapping.
-    peptide_to_modified : dict[str, set[str]] | None
-        Mapping from unmodified peptides to modified prediction strings.
-
-    Returns
-    -------
-    set[str]
-        Original peptides that are explained by a mass-equivalent FASTA hit.
-    """
-    swap_table = build_swap_table()
-
-    variant_to_peptides: dict[str, set[str]] = {}
-    for peptide in peptides:
-        for variant in generate_variants(normalize_peptide_sequence(peptide), swap_table):
-            variant_to_peptides.setdefault(variant, set()).add(peptide)
-
-    if peptide_to_modified:
-        for peptide in peptides:
-            for modified in peptide_to_modified.get(peptide, ()):
-                for variant in generate_modified_mass_equivalent_variants(modified):
-                    variant_to_peptides.setdefault(normalize_peptide_sequence(variant), set()).add(peptide)
-
-    if not variant_to_peptides:
-        return set()
-
-    all_variants = list(variant_to_peptides)
-    logger.info(f"Searching {len(all_variants):,} mass-equivalent variants against FASTA (Aho-Corasick)")
-    not_found, _, _ = peptide_search(all_variants, fasta, normalizer=normalize_peptide_sequence)
-    found_variants = set(all_variants) - not_found
-
-    removed: set[str] = set()
-    for variant in found_variants:
-        removed.update(variant_to_peptides[variant])
-    if removed:
-        logger.info(f"Mass-equivalent variant match removed: {len(removed):,}")
-    return removed
+    assert len(bags) == len(peptides)
+    return {pep: bag for pep, bag in zip(peptides, bags, strict=True) if bag and bag != "nan"}
 
 
 def filter_novel_peptides(
     prediction_paths: list[Path],
     fasta: dict[str, str],
-    min_score: float,
     options: FilterOptions,
 ) -> FilterResult:
     """Run the full peptide filtering pipeline.
 
-    Loads predictions, deduplicates, collapses substrings, then filters against
-    the reference FASTA via subsequence search, anchor-bag matching, and
-    mass-equivalent variant search.
+    Loads predictions, deduplicates identical normalized sequences, then filters
+    each peptide independently against the reference FASTA via subsequence search,
+    anchor-bag matching, and mass-equivalent variant search.
 
     Parameters
     ----------
@@ -453,33 +418,30 @@ def filter_novel_peptides(
         Resolved paths to prediction CSV files.
     fasta : dict[str, str]
         Parsed FASTA as ``{header: sequence}`` mapping.
-    min_score : float
-        Minimum prediction score threshold.
     options : FilterOptions
-        Filtering options controlling anchor-bag, mass-equivalent, coverage,
-        and precursor penalty behavior.
+        Filtering options controlling the score threshold and anchor-bag,
+        mass-equivalent, coverage, and precursor penalty behavior.
 
     Returns
     -------
     FilterResult
         Novel peptides, sample mapping, statistics, and summary entries.
     """
-    data = _aggregate_predictions(prediction_paths, min_score, options)
+    data = _aggregate_predictions(prediction_paths, options)
     peptide_to_bag = _build_peptide_bag_map(data.peptides, data.bags)
 
     if not data.peptides:
         logger.warning("No peptides passed the filters.")
         empty_stats = FilterStats(
-            total_rows=data.total_rows,
-            total_passed_score=data.total_passed_score,
-            total_passed_coverage=data.total_passed_coverage,
-            unique_count=0,
-            collapsed_count=0,
-            exact_match=0,
-            bag_match=0,
+            rows_total=data.rows_total,
+            rows_passed_score=data.rows_passed_score,
+            rows_passed_coverage=data.rows_passed_coverage,
+            peptide_count_unique=0,
+            match_exact=0,
+            match_bag=0,
             bag_patterns_searched=0,
             unsearchable_skipped=0,
-            mass_equiv_match=0,
+            match_mass_equiv=0,
             appended=0,
         )
         return FilterResult(
@@ -491,64 +453,53 @@ def filter_novel_peptides(
         )
 
     unique_peptides = [p for p in dict.fromkeys(data.peptides) if p]
-    representative_map = map_substrings_to_superstrings(unique_peptides)
-    rep_to_originals = _build_representative_to_originals(unique_peptides, representative_map)
 
     not_found_exact, _, _ = peptide_search(unique_peptides, fasta, normalizer=normalize_peptide_sequence)
     found_exact = set(unique_peptides) - not_found_exact
 
-    found_by_bags, unsearchable, bag_patterns_searched = (
+    found_bag, unsearchable, bag_patterns_searched = (
         _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
         if options.use_anchor_bags and peptide_to_bag
         else (set(), set(), 0)
     )
 
-    mass_equiv_candidates = not_found_exact - found_by_bags - unsearchable
-    found_by_mass_equiv = (
-        _find_mass_equivalent_matches(
+    mass_equiv_candidates = not_found_exact - found_bag - unsearchable
+    found_mass_equiv = (
+        find_mass_equivalent_matches(
             mass_equiv_candidates,
             fasta,
             peptide_to_modified=data.peptide_to_modified,
+            options=MassEquivalentSearchOptions(
+                max_substitutions=options.mass_equiv_max_substitutions,
+            ),
         )
-        if options.mass_equiv
+        if options.use_mass_equiv
         else set()
     )
 
-    # A representative is "covered" if ANY of its originals was found
-    all_found = found_exact | found_by_bags | found_by_mass_equiv
-    representatives = list(rep_to_originals.keys())
-    covered_representatives = {rep for rep, originals in rep_to_originals.items() if originals & all_found}
-    unsearchable_representatives = {rep for rep, originals in rep_to_originals.items() if originals & unsearchable}
+    assert found_bag <= not_found_exact
+    assert found_mass_equiv <= mass_equiv_candidates
 
     novel_peptides = [
-        rep for rep in representatives if rep not in covered_representatives and rep not in unsearchable_representatives
+        peptide for peptide in unique_peptides if peptide in mass_equiv_candidates and peptide not in found_mass_equiv
     ]
 
-    collapsed_samples: dict[str, set[str]] = {}
-    for rep in novel_peptides:
-        samples: set[str] = set()
-        for orig in rep_to_originals.get(rep, set()):
-            samples.update(data.peptide_to_samples.get(orig, set()))
-        if samples:
-            collapsed_samples[rep] = samples
-
     stats = FilterStats(
-        total_rows=data.total_rows,
-        total_passed_score=data.total_passed_score,
-        total_passed_coverage=data.total_passed_coverage,
-        unique_count=len(unique_peptides),
-        collapsed_count=len(representatives),
-        exact_match=len(found_exact),
-        bag_match=len(found_by_bags),
+        rows_total=data.rows_total,
+        rows_passed_score=data.rows_passed_score,
+        rows_passed_coverage=data.rows_passed_coverage,
+        peptide_count_unique=len(unique_peptides),
+        match_exact=len(found_exact),
+        match_bag=len(found_bag),
         bag_patterns_searched=bag_patterns_searched,
         unsearchable_skipped=len(unsearchable),
-        mass_equiv_match=len(found_by_mass_equiv),
+        match_mass_equiv=len(found_mass_equiv),
         appended=len(novel_peptides),
     )
 
     return FilterResult(
         novel_peptides=novel_peptides,
-        peptide_to_samples=collapsed_samples,
+        peptide_to_samples={peptide: data.peptide_to_samples[peptide] for peptide in novel_peptides},
         stats=stats,
         summary_entries=data.summary_entries,
         options=options,
@@ -563,45 +514,45 @@ def _log_filter_summary(result: FilterResult, output_path: Path) -> None:
 
     stats = result.stats
     if result.options.require_full_coverage:
-        filter_str = f"total={stats.total_rows:,} | score_pass={stats.total_passed_score:,} | coverage_pass={stats.total_passed_coverage:,}"
+        filter_str = (
+            f"rows_total={stats.rows_total:,} | rows_passed_score={stats.rows_passed_score:,}"
+            f" | rows_passed_coverage={stats.rows_passed_coverage:,}"
+        )
     else:
-        filter_str = f"total={stats.total_rows:,} | score_pass={stats.total_passed_score:,}"
+        filter_str = f"rows_total={stats.rows_total:,} | rows_passed_score={stats.rows_passed_score:,}"
 
     parts = [
         f"Overall: {filter_str}",
-        f"unique_after_filters={stats.unique_count:,}",
-        f"collapsed={stats.collapsed_count:,}",
-        f"exact_match={stats.exact_match:,}",
+        f"peptide_count_unique={stats.peptide_count_unique:,}",
+        f"match_exact={stats.match_exact:,}",
     ]
     if result.options.use_anchor_bags:
-        parts.append(f"bag_match={stats.bag_match:,} (of {stats.bag_patterns_searched:,} searched)")
+        parts.append(f"match_bag={stats.match_bag:,} (of {stats.bag_patterns_searched:,} searched)")
         parts.append(f"unsearchable_skipped={stats.unsearchable_skipped:,}")
-    parts.append(f"mass_equiv={stats.mass_equiv_match:,}")
+    parts.append(f"match_mass_equiv={stats.match_mass_equiv:,}")
     parts.append(f"appended={stats.appended:,}")
     logger.info(" | ".join(parts))
     logger.info(f"Wrote augmented FASTA to {output_path}")
 
 
-def extend_fasta(  # noqa: PLR0913
+def extend_fasta(
     prediction_patterns: Iterable[str],
-    input_fasta_path: Path,
+    input_fasta_paths: list[Path],
     output_fasta_path: Path,
-    min_score: float,
     options: FilterOptions,
     prefix: str = "alphanovo",
 ) -> FilterResult:
-    """Extend a reference FASTA with filtered novel peptide predictions.
+    """Combine reference FASTAs and append filtered novel peptide predictions.
 
     Parameters
     ----------
     prediction_patterns : Iterable[str]
         Prediction CSV paths or glob patterns.
-    input_fasta_path : pathlib.Path
-        Existing reference FASTA.
+    input_fasta_paths : list[pathlib.Path]
+        Reference FASTAs, including any contaminant databases, in output order.
+        Plain and gzip-compressed inputs can be mixed.
     output_fasta_path : pathlib.Path
         Destination for the augmented FASTA.
-    min_score : float
-        Minimum prediction score to retain.
     options : FilterOptions
         Controls for filtering and reference matching.
     prefix : str
@@ -615,23 +566,36 @@ def extend_fasta(  # noqa: PLR0913
     Raises
     ------
     FileNotFoundError
-        If the reference FASTA does not exist.
+        If any reference FASTA does not exist.
     ValueError
-        If no prediction files resolve or the FASTA is invalid.
+        If no prediction files resolve, no references are given, a FASTA is
+        invalid, references disagree on a protein ID's sequence, or the output
+        would overwrite an input.
     """
     prediction_paths = resolve_prediction_paths(prediction_patterns)
     if not prediction_paths:
         raise ValueError("No prediction files matched the supplied paths or glob patterns.")
-    if not input_fasta_path.is_file():
-        raise FileNotFoundError(f"Reference FASTA not found: {input_fasta_path}")
+    if not input_fasta_paths:
+        raise ValueError("At least one reference FASTA is required.")
+    reference: dict[str, str] = {}
+    for input_fasta_path in input_fasta_paths:
+        if not input_fasta_path.is_file():
+            raise FileNotFoundError(f"Reference FASTA not found: {input_fasta_path}")
+        if output_fasta_path.resolve() == input_fasta_path.resolve() or (
+            output_fasta_path.exists() and output_fasta_path.samefile(input_fasta_path)
+        ):
+            raise ValueError(f"Output FASTA must not overwrite a reference: {input_fasta_path}")
+        is_valid, validation_message = validate_fasta_format(input_fasta_path)
+        if not is_valid:
+            raise ValueError(f"Reference FASTA validation failed for {input_fasta_path}: {validation_message}")
+        for protein_id, sequence in parse_fasta(input_fasta_path).items():
+            if protein_id in reference and reference[protein_id] != sequence:
+                raise ValueError(f"Conflicting sequences for protein ID {protein_id!r} in {input_fasta_path}")
+            reference[protein_id] = sequence
 
-    is_valid, validation_message = validate_fasta_format(input_fasta_path)
-    if not is_valid:
-        raise ValueError(f"Reference FASTA validation failed: {validation_message}")
-
-    result = filter_novel_peptides(prediction_paths, parse_fasta(input_fasta_path), min_score, options)
+    result = filter_novel_peptides(prediction_paths, reference, options)
     _append_to_fasta(
-        input_fasta_path,
+        input_fasta_paths,
         output_fasta_path,
         result.novel_peptides,
         result.peptide_to_samples,
@@ -650,9 +614,12 @@ def main(  # noqa: PLR0913
         help="Paths or glob patterns to predictions.csv files. Repeat the flag for "
         "multiple files, or pass a single quoted glob pattern.",
     ),
-    fasta: Path = typer.Option(..., help="Reference FASTA file to extend."),
+    fasta: list[Path] = typer.Option(
+        ...,
+        help="Reference FASTA files to combine and extend. Repeat for multiple references or contaminant databases.",
+    ),
     output_fasta: Path = typer.Option(..., help="Destination FASTA file with appended peptides."),
-    min_score: float = typer.Option(..., help="Minimum prediction score to consider."),
+    score_min: float = typer.Option(..., help="Minimum prediction score to consider."),
     use_anchor_bags: bool = typer.Option(  # noqa: FBT001
         default=True,
         help="Use anchor-bag matching to find partial matches in FASTA. "
@@ -671,25 +638,39 @@ def main(  # noqa: PLR0913
         default=True,
         help="Remove peptides whose mass-equivalent variant is a subsequence of the reference FASTA.",
     ),
+    mass_equiv_max_substitutions: int = typer.Option(
+        2,
+        help="Substitutions composed per mass-equivalent variant. Two catches reference peptides differing "
+        "by two confusions, such as doubly deamidated peptidoforms; each further level multiplies the "
+        "variant count by roughly an order of magnitude.",
+    ),
     remove_precursor_penalty: bool = typer.Option(  # noqa: FBT001
         default=False,
         help="Add +1 to negative scores before filtering (removes the precursor-mass mismatch penalty). "
         "Spectra penalised for precursor disagreement are treated by their underlying confidence instead.",
     ),
+    log_file: Path | None = typer.Option(
+        None,
+        help="Log file destination. Defaults to <output-fasta> with an .extend_fasta.log suffix.",
+    ),
 ) -> None:
-    """Filter high-confidence peptides, collapse substrings, and append novel sequences to a FASTA."""
+    """Filter high-confidence peptides independently and append novel sequences to a FASTA."""
     output_fasta_path = output_fasta.resolve()
-    configure_logging(output_fasta_path.with_suffix(".extend_fasta.log"))
+    configure_logging(log_file or output_fasta_path.with_suffix(".extend_fasta.log"))
 
     options = FilterOptions(
+        score_min=score_min,
         use_anchor_bags=use_anchor_bags,
-        mass_equiv=mass_equiv,
+        use_mass_equiv=mass_equiv,
+        mass_equiv_max_substitutions=mass_equiv_max_substitutions,
         require_full_coverage=require_full_coverage,
         remove_precursor_penalty=remove_precursor_penalty,
     )
 
     try:
-        result = extend_fasta(predictions, fasta.resolve(), output_fasta_path, min_score, options, prefix=prefix)
+        result = extend_fasta(
+            predictions, [path.resolve() for path in fasta], output_fasta_path, options, prefix=prefix
+        )
     except (FileNotFoundError, ValueError) as error:
         logger.error(str(error))
         raise typer.Exit(code=1) from error

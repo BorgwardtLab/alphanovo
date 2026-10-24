@@ -286,6 +286,8 @@ def test_evaluate_does_not_resolve_hf_training_schedule(test_config, monkeypatch
             return ["batch"]
 
     class _DataModuleStub:
+        test_dataset = None
+
         def setup(self, stage: str | None = None) -> None:
             assert stage == "test"
 
