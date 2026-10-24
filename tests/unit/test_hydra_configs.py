@@ -6,14 +6,20 @@ from hydra import compose, initialize_config_dir
 from pyprojroot import here
 
 
-def test_v083_data_and_two_gpu_launcher_compose() -> None:
-    """The production data and two-GPU launcher presets compose together."""
+def test_v083_data_and_two_gpu_overrides_compose() -> None:
+    """Production data composes with resource overrides on a queue preset."""
     with initialize_config_dir(version_base="1.3", config_dir=str(here() / "config")):
         cfg = compose(
             config_name="train",
             overrides=[
                 "data=dais_metaptcm_v083_hf",
-                "hydra/launcher=slurm_dais_h200_gpu1_2gpu",
+                "hydra/launcher=slurm_dais_h200_gpu1",
+                "hydra.launcher.cpus_per_task=8",
+                "hydra.launcher.tasks_per_node=2",
+                "hydra.launcher.mem_gb=480",
+                "~hydra.launcher.gpus_per_node",
+                "~hydra.launcher.gpus_per_task",
+                "hydra.launcher.additional_parameters.gres=gpu:h200:2",
             ],
             return_hydra_config=True,
         )

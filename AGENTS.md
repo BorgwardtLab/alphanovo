@@ -60,6 +60,7 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 - Submit jobs in parallel unless explicitly told to run them sequentially.
 - Be conservative with resources (workers, memory) while avoiding OOM; estimate usage before submitting jobs, and start small when uncertain.
 - Prefer Hydra experiment entry points under `experiments/` with launchers from `config/hydra/launcher/` for cluster training/evaluation workflows.
+- Keep one launcher preset per cluster and partition. Use overrides for GPU types, node counts, tests, and experiment resources instead of adding launcher variants.
 - Keep generated logs, checkpoints, and run outputs out of git unless the user explicitly asks to version a small artifact.
 
 ## Git commits and pull requests

@@ -1,56 +1,28 @@
 #!/usr/bin/env python
-"""Scheduler tests: Verify training behavior is consistent across GPU/node configurations.
-
-Tests that multi-GPU and multi-node setups produce equivalent results.
-All single-node configurations maintain effective_batch_size = 1024.
+"""Run scheduler experiments with explicit queue resource overrides.
 
 Usage
 -----
-Run a single test with SLURM (DAIS B200, single node):
-    python experiments/scheduler_tests/run_scheduler_tests.py \\
-        +scheduler_test=1gpu_baseline hydra/launcher=slurm_dais_b200_gpu1 -m
+One B200 GPU on DAIS:
+    uv run python experiments/scheduler_tests/run_scheduler_tests.py \\
+        +scheduler_tests=1gpu_baseline hydra/launcher=slurm_dais_h200_gpu1 \\
+        hydra.launcher.additional_parameters.gres=gpu:b200:1 -m
 
-Run single-node scheduler tests via Hydra multirun:
-    python experiments/scheduler_tests/run_scheduler_tests.py \\
-        '+scheduler_test=1gpu_baseline,2gpu_1node,4gpu_1node,8gpu_1node' \\
-        hydra/launcher=slurm_dais_b200_gpu1 -m
+Eight B200 GPUs on one node:
+    uv run python experiments/scheduler_tests/run_scheduler_tests.py \\
+        +scheduler_tests=8gpu_1node hydra/launcher=slurm_dais_h200_gpu1 \\
+        hydra.launcher.gpus_per_node=8 hydra.launcher.gpus_per_task=8 \\
+        hydra.launcher.additional_parameters.gres=gpu:b200:8 -m
 
-Run the multi-node test separately (requires gpu partition):
-    python experiments/scheduler_tests/run_scheduler_tests.py \\
-        +scheduler_test=16gpu_2node hydra/launcher=slurm_dais_b200_gpu -m
+Sixteen B200 GPUs across two nodes:
+    uv run python experiments/scheduler_tests/run_scheduler_tests.py \\
+        +scheduler_tests=16gpu_2node hydra/launcher=slurm_dais_h200_gpu \\
+        hydra.launcher.additional_parameters.gres=gpu:b200:8 -m
 
-Different clusters (use appropriate launcher):
-    # DAIS H200, single node
-    python experiments/scheduler_tests/run_scheduler_tests.py \\
-        +scheduler_test=8gpu_1node hydra/launcher=slurm_dais_h200_gpu1 -m
+Local execution:
+    uv run python experiments/scheduler_tests/run_scheduler_tests.py +scheduler_tests=1gpu_baseline
 
-    # Raven A100, multi-node
-    python experiments/scheduler_tests/run_scheduler_tests.py \\
-        +scheduler_test=8gpu_1node hydra/launcher=slurm_raven_a100_gpu -m
-
-Local execution (no SLURM, for debugging):
-    python experiments/scheduler_tests/run_scheduler_tests.py +scheduler_test=1gpu_baseline
-
-Test configurations
--------------------
-Config             GPUs   Nodes  Batch  Accum  Effective Batch
-----------------   ----   -----  -----  -----  ---------------
-1gpu_baseline      1      1      128    8      1024
-2gpu_1node         2      1      128    4      1024
-4gpu_1node         4      1      128    2      1024
-8gpu_1node         8      1      128    1      1024
-16gpu_2node        16     2      128    1      2048
-
-Available launchers
--------------------
-- hydra/launcher=slurm_mpib_h100_hpcl94g       (MPIB H100, single node)
-- hydra/launcher=slurm_mpib_h100_hpcl94g_2node (MPIB H100, multi-node)
-- hydra/launcher=slurm_dais_b200_gpu1           (DAIS B200, single node)
-- hydra/launcher=slurm_dais_b200_gpu            (DAIS B200, multi-node)
-- hydra/launcher=slurm_dais_h200_gpu1           (DAIS H200, single node)
-- hydra/launcher=slurm_dais_h200_gpu            (DAIS H200, multi-node)
-- hydra/launcher=slurm_raven_a100_gpu1          (Raven A100, single node)
-- hydra/launcher=slurm_raven_a100_gpu           (Raven A100, multi-node)
+Queue presets and GPU-type overrides are documented in config/hydra/launcher/README.md.
 """
 
 import os
