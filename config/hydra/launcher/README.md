@@ -7,8 +7,9 @@ wall time and node counts. Select one from the repository root:
 uv run python scripts/train.py hydra/launcher=slurm_raven_a100_gpu1 --multirun
 ```
 
-Presets use `slurm_<cluster>_<gpu>_<partition>` names; `_2node` marks MPIB
-multi-node variants. Read the selected YAML for its exact resources.
+Keep one preset per cluster and partition. GPU types in preset names describe
+the default hardware. Use overrides for GPU types, node counts, tests and
+experiment resources.
 
 ## Named workflows
 
