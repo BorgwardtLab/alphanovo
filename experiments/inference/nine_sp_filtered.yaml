@@ -4,12 +4,15 @@ defaults:
 
 compute:
   launcher: slurm_mpib_h100_single
+  executor:
+    cluster: slurm
+    folder: logs/inference/submitit/%j
+    slurm_max_num_timeout: 0
   resources:
-    array_parallelism: 3
+    slurm_array_parallelism: 3
     mem_gb: 250
     timeout_min: 11_520
     name: inference
-    submitit_folder: logs/inference/submitit/%j
 
 model:
   checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/logs/n_peaks_exp/n_peaks_800/2025-05-25_16-36-29/checkpoints/last-v1.ckpt

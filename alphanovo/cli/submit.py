@@ -1,20 +1,21 @@
-"""Submit named Python workflows using shared Hydra hardware launchers."""
+"""Submit named Python workflows using native Submitit resource presets."""
 
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import submitit
 import typer
 from hydra import compose, initialize_config_dir
 from hydra.utils import get_method
-from hydra_plugins.hydra_submitit_launcher.config import SlurmQueueConf
 from omegaconf import DictConfig, OmegaConf
 
-from alphanovo.utils.slurm_fallback import fallback_preview, submission_executor
+from alphanovo.utils.slurm_fallback import apply_submission_fallback, fallback_preview
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "config"
@@ -126,37 +127,37 @@ def workflow_tasks(recipe: DictConfig, args: list[str], cwd: Path) -> list[Slurm
     return commands
 
 
-def workflow_launcher(recipe: DictConfig, name: str, cwd: Path) -> DictConfig:
+def workflow_resources(recipe: DictConfig, name: str, cwd: Path) -> DictConfig:
     """Apply workload resources to a shared hardware preset without automatic retries."""
     with initialize_config_dir(version_base="1.3", config_dir=str(CONFIG)):
-        preset = compose(overrides=[f"hydra/launcher={recipe.launcher}"], return_hydra_config=True).hydra.launcher
+        preset = compose(overrides=[f"+submitit={recipe.launcher}"]).submitit
     launcher = OmegaConf.merge(
-        OmegaConf.structured(SlurmQueueConf),
-        preset,
-        {"name": name.replace("/", "-"), "submitit_folder": str(cwd / "logs/submitit" / name / "%j")},
+        OmegaConf.to_container(preset, resolve=True),
+        {"name": name.replace("/", "-")},
         recipe.get("resources", {}),
     )
     assert isinstance(launcher, DictConfig)
-    launcher.max_num_timeout = 0
-    additional = {key: value for key, value in launcher.additional_parameters.items() if value is not None}
+    additional = {
+        key: value for key, value in launcher.get("slurm_additional_parameters", {}).items() if value is not None
+    }
     additional.pop("requeue", None)
     additional.update({"no-requeue": True, "chdir": str(cwd)})
-    launcher.additional_parameters = additional
+    launcher.slurm_additional_parameters = additional
     assert launcher.nodes > 0
     assert launcher.tasks_per_node > 0
     assert launcher.cpus_per_task > 0
-    assert launcher.array_parallelism > 0
+    assert launcher.slurm_array_parallelism > 0
     _validate_gpu_counts(launcher)
     return launcher
 
 
 def _validate_gpu_counts(launcher: DictConfig) -> None:
     counts = []
-    if launcher.gpus_per_node is not None:
+    if launcher.get("gpus_per_node") is not None:
         counts.append(launcher.gpus_per_node)
-    if launcher.gpus_per_task is not None:
-        counts.append(launcher.gpus_per_task * launcher.tasks_per_node)
-    for gres in (launcher.gres, launcher.additional_parameters.get("gres")):
+    if launcher.get("slurm_gpus_per_task") is not None:
+        counts.append(launcher.slurm_gpus_per_task * launcher.tasks_per_node)
+    for gres in (launcher.get("slurm_gres"), launcher.slurm_additional_parameters.get("gres")):
         if gres is None:
             continue
         matches = [re.fullmatch(r"gpu(?::[^:,]+)?:(\d+)", item) for item in gres.split(",")]
@@ -164,14 +165,14 @@ def _validate_gpu_counts(launcher: DictConfig) -> None:
         if gpu_counts:
             counts.append(sum(gpu_counts))
     if counts and (any(count <= 0 for count in counts) or len(set(counts)) != 1):
-        raise ValueError("conflicting GPU counts: set gpus_per_node, gpus_per_task and gres consistently")
+        raise ValueError("conflicting GPU counts: set gpus_per_node, slurm_gpus_per_task and slurm_gres consistently")
 
 
 @app.command()
 def main(  # noqa: PLR0913
     ctx: typer.Context,
     workflow: str = typer.Argument(help="Workflow YAML under experiments/, such as benchmark/run_alphanovo."),
-    launcher: str | None = typer.Option(None, help="Shared config/hydra/launcher hardware preset."),
+    launcher: str | None = typer.Option(None, help="Native config/submitit resource preset."),
     override: list[str] | None = typer.Option(None, help="Recipe KEY=VALUE override; repeat as needed."),
     dependency: list[str] | None = typer.Option(None, help="Upstream Slurm job ID; repeat as needed."),
     dependency_type: str = typer.Option("afterok", help="afterok or afterany."),
@@ -186,14 +187,25 @@ def main(  # noqa: PLR0913
         recipe.launcher = launcher
     cwd = Path(recipe.get("cwd", str(ROOT))).expanduser().resolve()
     commands = workflow_tasks(recipe, ctx.args, cwd)
-    parameters = workflow_launcher(recipe, workflow, cwd)
+    parameters = workflow_resources(recipe, workflow, cwd)
     if dependency_type not in {"afterok", "afterany"}:
         raise typer.BadParameter("dependency type must be afterok or afterany")
+    if any(re.fullmatch(r"\d+(?:_\d+)?", job_id) is None for job_id in dependency or []):
+        raise typer.BadParameter("dependencies must be Slurm job IDs")
+    options = {
+        "cluster": "slurm",
+        "folder": str(cwd / "logs/submitit" / workflow / "%j"),
+        "slurm_max_num_timeout": 0,
+        "slurm_python": shlex.quote(sys.executable),
+    }
+    if dependency:
+        parameters.slurm_dependency = f"{dependency_type}:{':'.join(dependency)}"
     if dry_run:
         typer.echo(
             json.dumps(
                 {
-                    "launcher": OmegaConf.to_container(parameters, resolve=True),
+                    "executor": options,
+                    "resources": OmegaConf.to_container(parameters, resolve=True),
                     "dependencies": dependency or [],
                     "dependency_type": dependency_type,
                     "submission_fallback": fallback_preview(parameters),
@@ -205,9 +217,9 @@ def main(  # noqa: PLR0913
             )
         )
         return
-    executor = submission_executor(
-        parameters, tuple(dependency or []), python=Path(sys.executable), dependency_type=dependency_type
-    )
+    executor = submitit.AutoExecutor(**options)
+    executor.update_parameters(**OmegaConf.to_container(parameters, resolve=True))
+    apply_submission_fallback(executor, parameters)
     with executor.batch():
         jobs = [executor.submit(command) for command in commands]
     typer.echo("Submitted " + ", ".join(job.job_id for job in jobs))

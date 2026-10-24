@@ -65,7 +65,7 @@ uv run python -m alphanovo.cli.submit mn5/train -- \
 uv run python -m alphanovo.cli.submit mn5/train -- training.max_epochs=50
 ```
 
-The launcher in `config/hydra/launcher/slurm_mn5_h100_train.yaml` owns the
+The native preset in `config/submitit/slurm_mn5_h100_train.yaml` owns the
 allocation and module setup. Submitit starts each training rank; the Python
 launcher enters Singularity directly. Set `MN5_CONTAINER` or `MN5_VENV` to select
 an existing runtime. Use `--dry-run` to inspect resources and literal arguments.

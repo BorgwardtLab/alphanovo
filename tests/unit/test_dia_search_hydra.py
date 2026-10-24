@@ -28,6 +28,11 @@ def test_cross_species_profile_composes(cross_species_config) -> None:
     assert "E_coli" in Path(config.paths.dia_files[0]).name
 
 
+@pytest.fixture(autouse=True)
+def scheduler_preflight(monkeypatch):
+    monkeypatch.setattr("alphanovo.utils.slurm_fallback._preflight", Mock(return_value=SimpleNamespace(returncode=0)))
+
+
 @pytest.fixture
 def dia_config(hydra_config, tmp_path: Path):
     return hydra_config(

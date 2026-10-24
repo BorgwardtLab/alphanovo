@@ -1,0 +1,12 @@
+defaults:
+- default
+- _self_
+timeout_min: 60
+cpus_per_task: 8
+gpus_per_node: 4
+mem_gb: 256
+slurm_partition: gpu
+slurm_gpus_per_task: 4
+slurm_additional_parameters:
+  requeue: true
+  gres: gpu:a100:4

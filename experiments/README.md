@@ -1,8 +1,10 @@
 # Experiment workflows
 
 Keep job-specific commands, input paths and resource overrides beside their
-experiment under `experiments/`. Shared hardware presets remain in
-[`config/hydra/launcher/`](../config/hydra/launcher/).
+experiment under `experiments/`. Native hardware presets live in
+[`config/submitit/`](../config/submitit/).
+These presets use native Submitit resource keys; Hydra training multiruns retain
+their separate `config/hydra/launcher/` plugin configurations.
 The submission command takes the recipe's path relative to `experiments/`,
 without `.yaml`; for example, `benchmark/run_alphanovo` loads
 [`benchmark/run_alphanovo.yaml`](benchmark/run_alphanovo.yaml).
@@ -20,10 +22,10 @@ arguments, working directory, environment and resolved resources. Logs go below
 `logs/submitit/<workflow>/`; workflows never resubmit automatically after a timeout
 or preemption.
 
-Select hardware through `--launcher <config/hydra/launcher preset>`. Change workload
+Select hardware through `--launcher <config/submitit preset>`. Change workload
 settings with repeated `--override KEY=VALUE`, for example
 `--override resources.mem_gb=96 --override resources.timeout_min=120`.
-GPU counts in `gpus_per_node`, `gpus_per_task` and typed `gres` must agree; choose
+GPU counts in `gpus_per_node`, `slurm_gpus_per_task` and typed `slurm_gres` must agree; choose
 the corresponding workload preset when changing sites.
 
 Access fallbacks are defined once in

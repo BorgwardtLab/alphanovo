@@ -1,0 +1,12 @@
+defaults:
+- default
+- _self_
+timeout_min: 240
+cpus_per_task: 4
+mem_gb: 32
+slurm_partition: p.hpcl94c
+slurm_additional_parameters:
+  qos: normal
+  nice: 10000
+  no-requeue: true
+slurm_array_parallelism: 4

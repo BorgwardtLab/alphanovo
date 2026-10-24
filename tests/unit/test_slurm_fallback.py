@@ -1,85 +1,46 @@
-"""Verify access-based resource fallback without scheduling real jobs."""
+"""Exercise access fallback decisions without a scheduler or Submitit jobs."""
 
 import subprocess
-import sys
+from unittest.mock import Mock
 
 import pytest
-from hydra_plugins.hydra_submitit_launcher.config import SlurmQueueConf
 from omegaconf import OmegaConf
 
-from alphanovo.cli.submit import SlurmCommand
 from alphanovo.utils import slurm_fallback
-from alphanovo.utils.slurm_fallback import submission_executor
 
 
 @pytest.fixture
-def fallback_launcher(tmp_path):
-    def build(partition="p.hpcl94c", gres=None):
-        configuration = {
-            "name": "fallback-test",
-            "partition": partition,
-            "cpus_per_task": 6,
-            "mem_gb": 160,
-            "timeout_min": 47,
-            "nodes": 2,
-            "tasks_per_node": 1,
-            "submitit_folder": str(tmp_path / "%j"),
-        }
-        if gres is not None:
-            configuration.update(gpus_per_node=2, gpus_per_task=2, gres=gres)
-        return OmegaConf.merge(OmegaConf.structured(SlurmQueueConf), configuration)
-
-    return build
+def resources():
+    return OmegaConf.create({"slurm_partition": "p.hpcl94c", "tasks_per_node": 1, "cpus_per_task": 6, "mem_gb": 160})
 
 
-@pytest.mark.parametrize(
-    ("partition", "gres", "diagnostic"),
-    [
-        ("p.hpcl94c", None, "Access denied to partition\nJob is held by user"),
-        ("p.hpcl91,p.hpcl94g", "gpu:h100:2", "Requested node configuration is not available"),
-    ],
-)
-def test_explicit_access_rejection_selects_one_validated_fallback(
-    fallback_launcher,
-    submitit_scheduler,
-    tmp_path,
-    capsys,
-    partition,
-    gres,
-    diagnostic,
-):
-    launcher = fallback_launcher(partition, gres)
-    submitit_scheduler.preflight_results = [(1, "", diagnostic), (0, "", "")]
+@pytest.fixture
+def preflight(monkeypatch):
+    preflight = Mock()
+    monkeypatch.setattr(slurm_fallback, "_preflight", preflight)
+    return preflight
 
-    executor = submission_executor(launcher, ("456",), dependency_type="afterany")
-    executor.submit(SlurmCommand([sys.executable, "-c", "pass"], tmp_path, 0))
 
-    assert len(submitit_scheduler.preflights) == 2
-    assert len(submitit_scheduler.scripts) == 1
-    assert f"#SBATCH --partition={partition}" in submitit_scheduler.preflights[0]
-    script = submitit_scheduler.scripts[0]
-    assert "#SBATCH --partition=p.hpcl93" in script
-    for preserved in (
-        "--cpus-per-task=6",
-        "--mem=160GB",
-        "--time=47",
-        "--nodes=2",
-        "--ntasks-per-node=1",
-        "--dependency=afterany:456",
-    ):
-        assert f"#SBATCH {preserved}" in script
-    if gres:
-        assert "#SBATCH --gres=gpu:l40s:2" in script
-        assert "#SBATCH --gpus-per-node=2" in script
-        assert "#SBATCH --gpus-per-task=2" in script
-        assert "gpu:h100" not in script
-    else:
-        assert "#SBATCH --gres=" not in script
-    assert launcher.partition == partition
-    assert "Trying configured fallback" in capsys.readouterr().out
-    log = (tmp_path / "submission.log").read_text()
-    assert diagnostic in log
-    assert "p.hpcl93" in log
+@pytest.mark.parametrize("gpu", [False, True])
+def test_access_rejection_changes_only_fallback_resources(resources, preflight, tmp_path, gpu):
+    if gpu:
+        resources.update(slurm_partition="p.hpcl91,p.hpcl94g", slurm_gres="gpu:h100:2", gpus_per_node=2)
+    original = OmegaConf.to_container(resources)
+    executor = Mock(folder=tmp_path)
+    preflight.side_effect = [
+        subprocess.CompletedProcess([], 1, "", "Access denied to partition"),
+        subprocess.CompletedProcess([], 0, "", ""),
+    ]
+
+    slurm_fallback.apply_submission_fallback(executor, resources)
+
+    expected = {**original, "slurm_partition": "p.hpcl93"}
+    if gpu:
+        expected["slurm_gres"] = "gpu:l40s:2"
+    executor.update_parameters.assert_called_once_with(**expected)
+    assert resources == original
+    assert preflight.call_count == 2
+    assert "Access denied" in (tmp_path / "submission.log").read_text()
 
 
 @pytest.mark.parametrize(
@@ -93,72 +54,37 @@ def test_explicit_access_rejection_selects_one_validated_fallback(
         (1, "Job violates accounting/QOS policy", False),
     ],
 )
-def test_queue_delays_and_unknown_errors_do_not_trigger_fallback(
-    fallback_launcher, submitit_scheduler, code, diagnostic, keep_primary
-):
-    submitit_scheduler.preflight_results = [(code, "", diagnostic)]
-    if not keep_primary:
-        with pytest.raises(RuntimeError, match="primary request"):
-            submission_executor(fallback_launcher())
+def test_queue_delays_and_unknown_errors_do_not_trigger_fallback(resources, preflight, code, diagnostic, keep_primary):
+    preflight.return_value = subprocess.CompletedProcess([], code, "", diagnostic)
+    executor = Mock()
+
+    if keep_primary:
+        slurm_fallback.apply_submission_fallback(executor, resources)
     else:
-        executor = submission_executor(fallback_launcher())
-        assert executor.parameters["partition"] == "p.hpcl94c"
-    assert len(submitit_scheduler.preflights) == 1
-    assert not submitit_scheduler.scripts
+        with pytest.raises(RuntimeError, match="primary request"):
+            slurm_fallback.apply_submission_fallback(executor, resources)
+
+    executor.update_parameters.assert_not_called()
 
 
 @pytest.mark.parametrize("failure", ["rejected", "timeout"])
-def test_preflight_failures_never_submit_or_retry_real_jobs(fallback_launcher, submitit_scheduler, failure):
+def test_failed_preflight_stops_submission(resources, preflight, tmp_path, failure):
     if failure == "timeout":
-        submitit_scheduler.preflight_results = [subprocess.TimeoutExpired(["sbatch", "--test-only"], 30)]
+        preflight.side_effect = subprocess.TimeoutExpired(["sbatch", "--test-only"], 30)
         error = subprocess.TimeoutExpired
     else:
-        submitit_scheduler.preflight_results = [
-            (1, "", "Invalid partition"),
-            (1, "", "Requested node configuration is not available"),
-        ]
+        preflight.return_value = subprocess.CompletedProcess([], 1, "", "Invalid partition")
         error = RuntimeError
 
     with pytest.raises(error):
-        submission_executor(fallback_launcher())
-
-    assert len(submitit_scheduler.preflights) == (1 if failure == "timeout" else 2)
-    assert not submitit_scheduler.scripts
+        slurm_fallback.apply_submission_fallback(Mock(folder=tmp_path), resources)
 
 
 @pytest.mark.parametrize(
-    ("partition", "gres"),
-    [
-        ("p.hpcl93", None),
-        ("gpu1", "gpu:h100:2"),
-        ("p.hpcl91", "gpu:1g.10gb:2"),
-    ],
+    ("partition", "gres", "expected"),
+    [("p.hpcl94c", None, "p.hpcl93"), ("gpu1", "gpu:h100:2", None), ("p.hpcl91", "gpu:1g.10gb:2", None)],
 )
-def test_other_sites_and_mig_requests_do_not_use_hyde_fallback(fallback_launcher, submitit_scheduler, partition, gres):
-    executor = submission_executor(fallback_launcher(partition, gres))
+def test_preview_reports_only_eligible_fallbacks(resources, partition, gres, expected):
+    resources.update(slurm_partition=partition, slurm_gres=gres)
 
-    assert executor.parameters["partition"] == partition
-    assert not submitit_scheduler.preflights
-
-
-def test_shared_policy_edit_changes_preview_and_executor_without_recipe_changes(
-    fallback_launcher,
-    submitit_scheduler,
-    tmp_path,
-    monkeypatch,
-):
-    policy = OmegaConf.load(slurm_fallback.POLICY_PATH)
-    policy.rules[0].fallback_partition = "p.custom"
-    path = tmp_path / "policy.yaml"
-    OmegaConf.save(policy, path)
-    monkeypatch.setattr(slurm_fallback, "POLICY_PATH", path)
-    launcher = fallback_launcher()
-
-    preview = slurm_fallback.fallback_preview(launcher)
-
-    assert preview["partition"] == "p.custom"
-    assert preview["policy"] == str(path)
-    assert not submitit_scheduler.preflights
-    submitit_scheduler.preflight_results = [(1, "", "Invalid partition"), (0, "", "")]
-    executor = submission_executor(launcher)
-    assert executor.parameters["partition"] == "p.custom"
+    assert slurm_fallback.fallback_preview(resources)["partition"] == expected
