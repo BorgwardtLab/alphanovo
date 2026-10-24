@@ -1,27 +1,17 @@
 """Paired backbone-cluster uncertainty for model-independent benchmark scores."""
 
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+from alphanovo.utils.bootstrap import multinomial_weights, percentile_interval
+
 RACE_METRICS = ("pep_recall", "pep_precision", "aa_recall", "aa_precision")
 OUTPUT_SCHEMA_VERSION = 5
 COUNT_COLUMNS = ("pep_match", "pred_nonempty", "aa_matches", "aa_predicted", "aa_target")
-
-
-def _weight_chunks(n_spectra: int, num_replicates: int, seed: int, chunk_size: int) -> Iterator[np.ndarray]:
-    if n_spectra <= 0 or num_replicates < 2 or chunk_size <= 0:
-        raise ValueError("units and chunk_size must be positive; num_replicates must be at least two")
-    rng = np.random.default_rng(seed)
-    probabilities = np.full(n_spectra, 1.0 / n_spectra)
-    for start in range(0, num_replicates, chunk_size):
-        size = min(chunk_size, num_replicates - start)
-        weights = rng.multinomial(n_spectra, probabilities, size=size)
-        assert np.all(weights.sum(axis=1) == n_spectra)
-        yield weights
 
 
 def _reduce(arrays: dict[str, np.ndarray], weights: np.ndarray) -> dict[str, float]:
@@ -41,19 +31,10 @@ def _reduce(arrays: dict[str, np.ndarray], weights: np.ndarray) -> dict[str, flo
 
 def _interval(samples: np.ndarray, point: float, n_units: int) -> tuple[float, float, str]:
     if not np.isfinite(point):
-        status = "undefined_point"
-    elif n_units < 2:
-        status = "insufficient_units"
-    elif not np.isfinite(samples).all():
-        status = "incomplete_support"
-    elif np.ptp(samples) == 0:
-        status = "degenerate"
-    else:
-        low, high = np.quantile(samples, [0.025, 0.975])
-        if low < high:
-            return float(low), float(high), "estimable"
-        status = "degenerate"
-    return float("nan"), float("nan"), status
+        return float("nan"), float("nan"), "undefined_point"
+    if n_units < 2:
+        return float("nan"), float("nan"), "insufficient_units"
+    return percentile_interval(samples, n_units)
 
 
 def _cluster_layout(backbones: np.ndarray, resampling_unit: str) -> tuple[np.ndarray, np.ndarray, int]:
@@ -348,7 +329,8 @@ def _draw_replicates(  # noqa: PLR0913 - explicit sampling controls
         memberships = [inverse]
     draws = {f"{model}__{metric}": np.empty(num_replicates) for model in parts for metric in RACE_METRICS}
     index = 0
-    for chunk in _weight_chunks(units, num_replicates, seed, chunk_size):
+    rng = np.random.default_rng(seed)
+    for chunk in multinomial_weights(units, num_replicates, rng, chunk_size=chunk_size):
         for weights in chunk:
             for model, sources in parts.items():
                 reductions = []

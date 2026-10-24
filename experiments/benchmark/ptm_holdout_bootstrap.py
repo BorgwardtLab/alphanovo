@@ -17,6 +17,7 @@ import typer
 from loguru import logger
 from numpy.typing import ArrayLike
 
+from alphanovo.utils.bootstrap import multinomial_weights
 from experiments.benchmark.bootstrap_metrics import _cluster_layout, _interval
 from experiments.benchmark.registry import DEFAULT_RUNTAG
 from experiments.benchmark.staging import bench_root, temporary_sibling
@@ -91,10 +92,9 @@ def _bootstrap_groups(groups: _Groups, replicates: int, rng: np.random.Generator
             np.bincount(local, weights=predicted),
         )
     samples = {key: np.empty((replicates, 2)) for key in groups}
-    probabilities = np.full(n_units, 1.0 / n_units)
-    for start in range(0, replicates, 32):
-        stop = min(start + 32, replicates)
-        weights = rng.multinomial(n_units, probabilities, size=stop - start)
+    start = 0
+    for weights in multinomial_weights(n_units, replicates, rng, chunk_size=32):
+        stop = start + len(weights)
         for key, (present, sizes, hits, emitted) in reduced.items():
             local_weights = weights[:, present]
             total, matched, answered = local_weights @ sizes, local_weights @ hits, local_weights @ emitted
@@ -103,6 +103,8 @@ def _bootstrap_groups(groups: _Groups, replicates: int, rng: np.random.Generator
             # historical display convention for its direct point is zero.
             precision = np.divide(matched, answered, out=np.full(stop - start, np.nan), where=answered > 0)
             samples[key][start:stop] = np.column_stack((recalls, precision))
+        start = stop
+    assert start == replicates
     records = []
     for (model, stratum), (correct, predicted, backbones) in groups.items():
         stats = _points(correct, predicted, backbones)

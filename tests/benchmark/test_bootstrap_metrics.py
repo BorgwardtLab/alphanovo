@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from experiments.benchmark.bootstrap_metrics import _weight_chunks, bootstrap_group, validate_outputs
+from experiments.benchmark.bootstrap_metrics import bootstrap_group, validate_outputs
 from experiments.benchmark.score import score_predictions
 
 
@@ -21,13 +21,6 @@ def paired_scores() -> dict[str, pd.DataFrame]:
         }
     )
     return {model: score_predictions(aligned, model) for model in ("AlphaNovo", "Casanovo")}
-
-
-def test_draw_stream_is_independent_of_chunk_size():
-    small = np.concatenate(list(_weight_chunks(7, 15, 42, 2)))
-    large = np.concatenate(list(_weight_chunks(7, 15, 42, 11)))
-    assert np.array_equal(small, large)
-    assert np.all(small.sum(axis=1) == 7)
 
 
 def test_macro_draws_share_repeated_backbones_between_strata(paired_scores, tmp_path: Path):
