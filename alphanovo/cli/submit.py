@@ -11,8 +11,8 @@ from hydra.utils import get_method
 from hydra_plugins.hydra_submitit_launcher.config import SlurmQueueConf
 from omegaconf import DictConfig, OmegaConf
 
-from alphanovo.utils.slurm_fallback import fallback_preview
-from alphanovo.utils.submitit import SlurmCommand, submitit_executor
+from alphanovo.utils.slurm_fallback import fallback_preview, submission_executor
+from alphanovo.utils.submitit import SlurmCommand
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "config"
@@ -153,7 +153,7 @@ def main(  # noqa: PLR0913
             )
         )
         return
-    executor = submitit_executor(
+    executor = submission_executor(
         parameters, tuple(dependency or []), python=Path(sys.executable), dependency_type=dependency_type
     )
     with executor.batch():

@@ -8,7 +8,8 @@ from hydra_plugins.hydra_submitit_launcher.config import SlurmQueueConf
 from omegaconf import OmegaConf
 
 from alphanovo.utils import slurm_fallback
-from alphanovo.utils.submitit import SlurmCommand, submitit_executor
+from alphanovo.utils.slurm_fallback import submission_executor
+from alphanovo.utils.submitit import SlurmCommand
 
 
 @pytest.fixture
@@ -50,7 +51,7 @@ def test_explicit_access_rejection_selects_one_validated_fallback(
     launcher = fallback_launcher(partition, gres)
     submitit_scheduler.preflight_results = [(1, "", diagnostic), (0, "", "")]
 
-    executor = submitit_executor(launcher, ("456",), dependency_type="afterany")
+    executor = submission_executor(launcher, ("456",), dependency_type="afterany")
     executor.submit(SlurmCommand([sys.executable, "-c", "pass"], tmp_path, 0))
 
     assert len(submitit_scheduler.preflights) == 2
@@ -98,9 +99,9 @@ def test_queue_delays_and_unknown_errors_do_not_trigger_fallback(
     submitit_scheduler.preflight_results = [(code, "", diagnostic)]
     if not keep_primary:
         with pytest.raises(RuntimeError, match="primary request"):
-            submitit_executor(fallback_launcher())
+            submission_executor(fallback_launcher())
     else:
-        executor = submitit_executor(fallback_launcher())
+        executor = submission_executor(fallback_launcher())
         assert executor.parameters["partition"] == "p.hpcl94c"
     assert len(submitit_scheduler.preflights) == 1
     assert not submitit_scheduler.scripts
@@ -119,7 +120,7 @@ def test_preflight_failures_never_submit_or_retry_real_jobs(fallback_launcher, s
         error = RuntimeError
 
     with pytest.raises(error):
-        submitit_executor(fallback_launcher())
+        submission_executor(fallback_launcher())
 
     assert len(submitit_scheduler.preflights) == (1 if failure == "timeout" else 2)
     assert not submitit_scheduler.scripts
@@ -134,7 +135,7 @@ def test_preflight_failures_never_submit_or_retry_real_jobs(fallback_launcher, s
     ],
 )
 def test_other_sites_and_mig_requests_do_not_use_hyde_fallback(fallback_launcher, submitit_scheduler, partition, gres):
-    executor = submitit_executor(fallback_launcher(partition, gres))
+    executor = submission_executor(fallback_launcher(partition, gres))
 
     assert executor.parameters["partition"] == partition
     assert not submitit_scheduler.preflights
@@ -159,5 +160,5 @@ def test_shared_policy_edit_changes_preview_and_executor_without_recipe_changes(
     assert preview["policy"] == str(path)
     assert not submitit_scheduler.preflights
     submitit_scheduler.preflight_results = [(1, "", "Invalid partition"), (0, "", "")]
-    executor = submitit_executor(launcher)
+    executor = submission_executor(launcher)
     assert executor.parameters["partition"] == "p.custom"

@@ -11,7 +11,42 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from submitit.core.utils import JobPaths
 
+from alphanovo.utils.submitit import submitit_executor
+
 POLICY_PATH = Path(__file__).resolve().parents[2] / "config/compute/submission_fallbacks.yaml"
+
+
+def submission_executor(
+    launcher: DictConfig,
+    dependencies: tuple[str, ...] = (),
+    *,
+    python: Path | None = None,
+    dependency_type: str = "afterok",
+) -> submitit.AutoExecutor:
+    """Construct a shared executor and apply the configured access-fallback policy.
+
+    Parameters
+    ----------
+    launcher : DictConfig
+        Primary Hydra Submitit launcher configuration.
+    dependencies : tuple[str, ...]
+        Upstream jobs governed by ``dependency_type``.
+    python : Path or None
+        Explicit runtime interpreter.
+    dependency_type : str
+        Upstream completion condition, either ``afterok`` or ``afterany``.
+
+    Returns
+    -------
+    submitit.AutoExecutor
+        Primary executor or a validated configured fallback.
+    """
+    executor = submitit_executor(launcher, dependencies, python=python, dependency_type=dependency_type)
+    return select_submission_executor(
+        executor,
+        launcher,
+        lambda candidate: submitit_executor(candidate, dependencies, python=python, dependency_type=dependency_type),
+    )
 
 
 def _gpu_request(launcher: DictConfig) -> tuple[str | None, int]:

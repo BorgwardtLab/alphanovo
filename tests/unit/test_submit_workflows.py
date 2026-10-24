@@ -81,7 +81,7 @@ def test_recipe_rejects_paths_outside_experiments(workflow_config, tmp_path, nam
 def test_hla_recipes_preserve_inference_resources(
     monkeypatch, workflow, cpus_task, memory_gb, timeout_min, launcher_name, gpu_type
 ):
-    monkeypatch.setattr(submit, "submitit_executor", lambda *args, **kwargs: pytest.fail("dry run submitted a job"))
+    monkeypatch.setattr(submit, "submission_executor", lambda *args, **kwargs: pytest.fail("dry run submitted a job"))
 
     result = CliRunner().invoke(
         submit.app, [workflow, "--launcher", launcher_name, "--override", "options.run=acquisition", "--dry-run"]
@@ -169,7 +169,7 @@ def test_submitit_singletons_and_arrays(workflow_config, tmp_path, monkeypatch, 
 
 def test_cli_dry_run_does_not_construct_an_executor(workflow_config, monkeypatch):
     workflow_config("job", {"launcher": "test", "command": ["python", "script.py"]})
-    monkeypatch.setattr(submit, "submitit_executor", lambda *args, **kwargs: pytest.fail("dry run submitted a job"))
+    monkeypatch.setattr(submit, "submission_executor", lambda *args, **kwargs: pytest.fail("dry run submitted a job"))
 
     result = CliRunner().invoke(submit.app, ["job", "--override", "resources.mem_gb=32", "--dry-run"])
 

@@ -11,8 +11,6 @@ import submitit
 from hydra_plugins.hydra_submitit_launcher.config import BaseQueueConf
 from omegaconf import DictConfig, OmegaConf
 
-from alphanovo.utils.slurm_fallback import select_submission_executor
-
 
 def submitit_executor(
     launcher: DictConfig,
@@ -28,7 +26,7 @@ def submitit_executor(
     launcher : DictConfig
         Hydra Submitit launcher configuration.
     dependencies : tuple[str, ...]
-        Slurm jobs which must complete successfully first.
+        Upstream Slurm jobs governed by ``dependency_type``.
     python : Path or None
         Explicit runtime interpreter, preserving its virtual environment path.
     dependency_type : str
@@ -50,34 +48,24 @@ def submitit_executor(
         raise ValueError("dependency_type must be afterok or afterany")
     if any(re.fullmatch(r"\d+(?:_\d+)?", job_id) is None for job_id in dependencies):
         raise ValueError("dependencies must be Slurm job IDs")
-    executor = _configured_executor(launcher, dependencies, python, dependency_type)
-    return select_submission_executor(
-        executor, launcher, lambda candidate: _configured_executor(candidate, dependencies, python, dependency_type)
-    )
-
-
-def _configured_executor(
-    launcher: DictConfig,
-    dependencies: tuple[str, ...],
-    python: Path | None,
-    dependency_type: str,
-) -> submitit.AutoExecutor:
-    raw = OmegaConf.to_container(launcher, resolve=True)
-    if not isinstance(raw, dict):
+    configuration = OmegaConf.to_container(launcher, resolve=True)
+    if not isinstance(configuration, dict):
         raise TypeError("A launcher config must be a mapping.")
-    params = {key: value for key, value in raw.items() if key != "_target_" and value is not None}
-    options = {"slurm_python": shlex.quote(str(python))} if python is not None else {}
+    parameters = {key: value for key, value in configuration.items() if key != "_target_" and value is not None}
+    executor_options = {"slurm_python": shlex.quote(str(python))} if python is not None else {}
     executor = submitit.AutoExecutor(
         cluster="slurm",
-        folder=str(params.pop("submitit_folder")),
-        slurm_max_num_timeout=int(params.pop("max_num_timeout")),
-        **options,
+        folder=str(parameters.pop("submitit_folder")),
+        slurm_max_num_timeout=int(parameters.pop("max_num_timeout")),
+        **executor_options,
     )
-    base_params = set(OmegaConf.structured(BaseQueueConf).keys())
-    translated = {key if key in base_params else f"slurm_{key}": value for key, value in params.items()}
+    parameters_base = set(OmegaConf.structured(BaseQueueConf).keys())
+    parameters_translated = {
+        key if key in parameters_base else f"slurm_{key}": value for key, value in parameters.items()
+    }
     if dependencies:
-        translated["slurm_dependency"] = f"{dependency_type}:{':'.join(dependencies)}"
-    executor.update_parameters(**translated)
+        parameters_translated["slurm_dependency"] = f"{dependency_type}:{':'.join(dependencies)}"
+    executor.update_parameters(**parameters_translated)
     return executor
 
 
@@ -92,7 +80,7 @@ class SlurmCommand:
     cwd : Path
         Selected source root and Python import path.
     index : int
-        Local array index, mapped by the existing dispatch ledger.
+        Zero-based task index exported as ``SLURM_ARRAY_TASK_ID``.
     environment : dict[str, str]
         Additional runtime environment values.
     """
