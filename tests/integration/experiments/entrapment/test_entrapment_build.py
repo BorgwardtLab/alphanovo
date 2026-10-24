@@ -29,7 +29,7 @@ def workflow_config():
             "workflow": {
                 "from_stage": "speclib",
                 "only_stage": None,
-                "executor": {},
+                "executor": {"cluster": "slurm", "slurm_max_num_timeout": 0},
                 "stages": {"analysis": {}},
             }
         }
