@@ -1,13 +1,17 @@
-launcher: slurm_mpib_h100_single
+launcher: slurm_mpib_h100_hpcl91
 resources:
-  nodes: 1
-  tasks_per_node: 1
-  gpus_per_node: 1
-  slurm_gpus_per_task: 1
-  cpus_per_task: 10
-  mem_gb: 40
-  timeout_min: 480
   slurm_array_parallelism: 4
+  timeout_min: 480
+  cpus_per_task: 10
+  gpus_per_node: 1
+  mem_gb: 40
+  slurm_partition: p.hpcl91,p.hpcl94g
+  slurm_gres: gpu:h100:1
+  slurm_gpus_per_task: 1
+  slurm_additional_parameters:
+    requeue: false
+    qos: normal
+    nice: 10000
 environment:
   TQDM_DISABLE: '1'
 options:

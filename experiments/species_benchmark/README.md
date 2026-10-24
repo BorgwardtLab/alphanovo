@@ -9,7 +9,7 @@ Choose a checkpoint-compatible model configuration.
 ```bash
 uv run python experiments/species_benchmark/nine_species_benchmark.py \
   inference=nine_sp_filtered \
-  inference.compute.launcher=slurm_mpib_h100_single \
+  inference.compute.launcher=slurm_mpib_h100_hpcl91 \
   inference.model.checkpoint=/shared/model.ckpt
 ```
 

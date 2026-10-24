@@ -1,2 +1,11 @@
-launcher: slurm_mn5_h100_smoke
+launcher: slurm_mn5_h100_acc
+resources:
+  nodes: 1
+  tasks_per_node: 1
+  timeout_min: 10
+  gpus_per_node: 1
+  slurm_qos: acc_debug
+  slurm_setup:
+  - module load cuda/12.6 cudnn/9.6.0-cuda12 nccl/2.24.3-1 singularity/3.11.5
+  - unset PYTHONHOME PYTHONPATH
 command: [python, containers/test_pytorch_mn5.py]

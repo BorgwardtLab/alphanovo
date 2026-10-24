@@ -1,0 +1,13 @@
+defaults:
+- default
+- _self_
+slurm_partition: gpu
+timeout_min: 1410
+cpus_per_task: 16
+gpus_per_node: 8
+slurm_gpus_per_task: 8
+mem_gb: 1900
+nodes: 2
+slurm_additional_parameters:
+  requeue: true
+  gres: gpu:h200:8

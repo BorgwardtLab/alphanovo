@@ -1,0 +1,11 @@
+defaults:
+- default
+- _self_
+slurm_partition: p.hpcl91
+timeout_min: 14400
+cpus_per_task: 12
+gpus_per_node: 4
+slurm_gpus_per_task: 4
+mem_gb: 1000
+slurm_additional_parameters:
+  requeue: true

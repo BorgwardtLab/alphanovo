@@ -14,7 +14,7 @@ Run from the repository root in the prepared uv environment:
 ```bash
 uv run python -m alphanovo.cli.submit benchmark/run_alphanovo --dry-run --override options.checkpoint=/shared/model.ckpt
 uv run python -m alphanovo.cli.submit preprocessing/extract_capped20_sequences --dry-run
-uv run python -m alphanovo.cli.submit tests --launcher slurm_dais_h200_tests --dry-run
+make test-cluster SITE=dais SUBMIT_ARGS="--dry-run"
 ```
 
 Remove `--dry-run` to submit with Submitit. The preview prints each task's literal
@@ -26,7 +26,8 @@ Select hardware through `--launcher <config/submitit preset>`. Change workload
 settings with repeated `--override KEY=VALUE`, for example
 `--override resources.mem_gb=96 --override resources.timeout_min=120`.
 GPU counts in `gpus_per_node`, `slurm_gpus_per_task` and typed `slurm_gres` must agree; choose
-the corresponding workload preset when changing sites.
+a queue preset and supply the workload overrides when changing sites.
+For cluster tests, `make test-cluster SITE=hyde|dais|raven|viper` supplies those overrides.
 
 Access fallbacks are defined once in
 [`config/compute/submission_fallbacks.yaml`](../config/compute/submission_fallbacks.yaml):

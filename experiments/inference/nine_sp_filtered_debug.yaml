@@ -3,15 +3,24 @@ defaults:
   - _self_
 
 compute:
-  launcher: slurm_mpib_h100_single
+  launcher: slurm_mpib_h100_hpcl91
   executor:
     cluster: slurm
     folder: logs/inference/submitit/%j
     slurm_max_num_timeout: 0
   resources:
     slurm_array_parallelism: 4
+    timeout_min: 11520
+    cpus_per_task: 10
+    gpus_per_node: 1
     mem_gb: 250
-    timeout_min: 11_520
+    slurm_partition: p.hpcl91,p.hpcl94g
+    slurm_gres: gpu:h100:1
+    slurm_gpus_per_task: 1
+    slurm_additional_parameters:
+      requeue: false
+      qos: normal
+      nice: 10000
     name: inference
 
 model:

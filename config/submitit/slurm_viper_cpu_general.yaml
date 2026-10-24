@@ -1,0 +1,10 @@
+defaults:
+- default
+- _self_
+slurm_partition: general
+timeout_min: 1410
+cpus_per_task: 128
+mem_gb: 450
+slurm_additional_parameters:
+  requeue: true
+slurm_array_parallelism: 8

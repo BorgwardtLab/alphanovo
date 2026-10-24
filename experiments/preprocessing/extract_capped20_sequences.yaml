@@ -1,9 +1,8 @@
-launcher: slurm_mpib_cpu
+launcher: slurm_mpib_cpu_hpcl94c
 resources:
-  name: capped20_seqs
-  cpus_per_task: 4
-  mem_gb: 96
   timeout_min: 120
+  mem_gb: 96
+  name: capped20_seqs
 command:
   - python
   - scripts/preprocessing/extract_training_sequences.py

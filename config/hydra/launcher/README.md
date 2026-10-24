@@ -14,12 +14,12 @@ experiment resources.
 ## Named workflows
 
 [Workflow recipes](../../../experiments/README.md) select a launcher and override workload
-resources. Common choices are `slurm_mpib_cpu`, `slurm_mpib_h100_single`, and the
-`slurm_{mpib,dais,raven}_*_tests` presets. MN5 presets use its container runner.
+resources. CPU jobs use `slurm_mpib_cpu_hpcl94c`; H100 jobs use
+`slurm_mpib_h100_hpcl91` or `slurm_mpib_h100_hpcl94g`. MN5 uses
+`slurm_mn5_h100_acc` with overrides in its smoke-test recipe.
 
 ```bash
-uv run python -m alphanovo.cli.submit tests \
-  --launcher slurm_raven_a100_tests --dry-run
+make test-cluster SITE=raven SUBMIT_ARGS="--dry-run"
 ```
 
 Named workflows preserve the submitting Python environment and disable automatic
@@ -42,3 +42,13 @@ not retried implicitly.
 
 Switches are logged to stdout and the Submitit directory's `submission.log`.
 `--dry-run` shows eligible fallbacks without contacting Slurm.
+
+## Viper
+
+CPU presets use `small` for shared jobs and `general` for exclusive nodes.
+MI300A presets use `apu1` for one APU and `apu` for two; prepare a ROCm
+environment for accelerator jobs. APU requests use Viper's `constraint: apu`
+and GRES interface. Each queue has matching presets under
+`config/hydra/launcher/` and `config/submitit/`. See the
+[Viper CPU guide](https://docs.mpcdf.mpg.de/doc/computing/viper-user-guide.html)
+and [Viper GPU guide](https://docs.mpcdf.mpg.de/doc/computing/viper-gpu-user-guide.html).
