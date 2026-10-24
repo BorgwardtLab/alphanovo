@@ -28,6 +28,14 @@ def draw_evidence(axes: dict[str, plt.Axes], evidence: dict, layout: dict) -> No
     """Draw mirrored DIA intensities, fragment mass errors and elution profiles."""
     mirror, ppm, xic = (axes[name] for name in ("mirror", "ppm", "xic"))
     draw_mirror(mirror, evidence["mirror"], EXAMPLE_PEPTIDE, layout["fragment_label_offsets_pt"])
+    mirror.annotate("DIA", (0.02, 0.98), xycoords="axes fraction", ha="left", va="top")
+    mirror.annotate(
+        "AlphaPeptDeep predicted",
+        (0.98, 0.03),
+        xycoords="axes fraction",
+        ha="right",
+        va="bottom",
+    )
     mirror.set_title(f"ABL1 intORF DIA evidence\nPEP {evidence['pep']:.0e}; r = {evidence['correlation']:.2f}")
     mirror.tick_params(labelbottom=False)
     draw_mass_errors(ppm, evidence["fragments"], mirror.get_xlim())

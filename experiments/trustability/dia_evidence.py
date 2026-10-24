@@ -17,10 +17,11 @@ from loguru import logger
 from peptdeep.pretrained_models import ModelManager
 from src.slicer import SpectrumSlicer
 
-from experiments.trustability.mpnst_inputs import DEFAULT_WORK, OUT_DIR
-
 DEFAULT_RAW_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DIA/raw")
 FRAG_KINDS = ["b", "y", "b_modloss", "y_modloss", "b_H2O", "y_H2O", "b_NH3", "y_NH3"]
+DEFAULT_WORK = Path("data/trustability_panels/dia_agreement_work")
+OUT_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs")
+
 app = typer.Typer(add_completion=False)
 
 

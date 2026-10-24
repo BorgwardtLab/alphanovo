@@ -27,25 +27,22 @@ import shutil
 import subprocess
 from pathlib import Path
 
-import matplotlib as mpl
-
-mpl.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
 import typer
 from loguru import logger
 from matplotlib.lines import Line2D
 
-from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.logging import configure_logging
-from experiments.entrapment.build import DEFAULT_OUTPUT_ROOT, DEFAULT_PREDICTION_ROOT
-from experiments.entrapment.calibration import (
+from alphanovo.utils.figures.calibration import (
     ESTIMATOR_STYLE,
-    FIGURE3_RCPARAMS,
     INK,
     WORKING_LEVEL,
     calibration_tile,
 )
+from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.figure import apply_panel_style
+from alphanovo.utils.logging import configure_logging
+from experiments.entrapment.build import DEFAULT_OUTPUT_ROOT, DEFAULT_PREDICTION_ROOT
 from experiments.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
 from experiments.entrapment.workflow import REPOSITORY_ROOT
 
@@ -310,7 +307,6 @@ def analyze(
 
 def _draw_panels(sweep: pd.DataFrame, side: float, tops: tuple[float, float], height: float, legend_y: float) -> tuple:
     """Place the four tiles at page coordinates in points from the top left corner."""
-    small = plot_settings.font_sizes["small"]
     fig = plt.figure(figsize=(PAGE_W_PT / 72, height / 72))
     spines = (MARGIN_PT + LABEL_W_PT, PAGE_W_PT - MARGIN_PT - TICK_OVERHANG_PT - side)
     axes, letters = [], []
@@ -322,7 +318,7 @@ def _draw_panels(sweep: pd.DataFrame, side: float, tops: tuple[float, float], he
         title = f"{arm} entrapment"
         if evidence_filter == "accept_list":
             title += f"\nper-peptide filter (probability ≥ {ACCEPT_PROBABILITY})"
-        ax.set_title(title, fontsize=small, color=INK)
+        ax.set_title(title, color=INK)
         axes.append(ax)
         letters.append(
             fig.text(
@@ -337,14 +333,13 @@ def _draw_panels(sweep: pd.DataFrame, side: float, tops: tuple[float, float], he
         )
     legend = fig.legend(
         handles=[
-            Line2D([], [], color=color, linestyle=linestyle, linewidth=1.2, label=label)
+            Line2D([], [], color=color, linestyle=linestyle, linewidth=plot_settings.linewidths["large"], label=label)
             for color, linestyle, label in ESTIMATOR_STYLE.values()
         ],
         ncol=3,
         loc="center",
         bbox_to_anchor=(0.5, 1 - legend_y / height),
         frameon=False,
-        fontsize=small,
         handlelength=1.8,
         columnspacing=1.6,
     )
@@ -378,8 +373,8 @@ def panels(
     """
     configure_logging()
     sweep = pd.read_csv(output_root / "dda_qsweep.csv")
-    plt.rcdefaults()
-    plt.rcParams.update(FIGURE3_RCPARAMS)
+    plt.switch_backend("Agg")
+    apply_panel_style()
     side = (PAGE_W_PT - 2 * MARGIN_PT - 2 * LABEL_W_PT - COLUMN_GAP_PT - TICK_OVERHANG_PT) / 2
     probe_top = 40.0
     probe_height = 3 * side + 3 * probe_top
@@ -404,7 +399,7 @@ def panels(
     fig, _, _, _ = _draw_panels(sweep, side, (top1, top2), height, legend_y)
     out_dir.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_dir / "entrapment_dda.pdf")
-    fig.savefig(out_dir / "entrapment_dda.png", dpi=plot_settings.resolution["dpi"])
+    fig.savefig(out_dir / "entrapment_dda.png", dpi=plot_settings.export["dpi"])
     plt.close(fig)
     logger.info("wrote {} ({:.1f} x {:.1f} pt)", out_dir / "entrapment_dda.pdf", PAGE_W_PT, height)
 

@@ -58,3 +58,24 @@ source_screen:
     directory: ${output_root}/source_screen
   settings:
     genera: [Phyllobacterium, Bradyrhizobium, Afipia, Microvirga, Ralstonia]
+recorded_dia: ${storage}/fig6_mpnst/updates/20261024_pr287_review/inputs/figure3
+figure3:
+  inputs:
+    report: ${figure6.inputs.report}
+    detections: ${figure6.outputs.tables}/mpnst_detections.csv
+    speclib: ${storage}/HumanP1/mpnst_beam10_window_bags/speclib.parquet
+    accepted: ${recorded_dia}/accepted.parquet
+    observed: ${recorded_dia}/observed_all.parquet
+    predicted: ${recorded_dia}/predicted_grid.parquet
+    calibration: /fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/panel_bcde_calibration.csv
+    example_fragments: ${storage}/fig6_mpnst/outputs/panel_f_dia_fragments.csv
+    example_xic: ${storage}/fig6_mpnst/outputs/panel_f_dia_xic.csv
+    example_record: ${storage}/fig6_mpnst/outputs/panel_f_dia_evidence_receipt.json
+  outputs:
+    tables: ${output_root}/figure3/tables
+    figure: ${output_root}/figure3
+  settings:
+    max_pep: ${figure6.settings.max_pep}
+    min_length: ${figure6.settings.min_length}
+    min_cv_runs: 3
+    min_shared_fragments: 4

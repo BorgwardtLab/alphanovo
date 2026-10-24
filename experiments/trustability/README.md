@@ -1,137 +1,57 @@
-# Manuscript Figure 3
+# Figure 3
 
-`trustability_figure.py` renders Figure 3 in
-`manuscripts/nature_biotech/build/sn-article.pdf`. Panel f uses DIA evidence.
-Tables and figures are stored on the shared filesystem. Run from the repository root:
+Run from the repository root after the Figure 6 table stage:
 
 ```bash
-uv run --frozen --extra dev --with pymupdf==1.28.2 python -m experiments.trustability.trustability_figure
+uv sync --extra figures --extra dev
+uv run python -m experiments.trustability.tables --config config/figures.yaml
+uv run python -m experiments.trustability.trustability_figure --config config/figures.yaml
 ```
 
-Install missing Arimo fonts from
-`/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/inputs/fonts/` through the system font
-manager. DejaVu Sans is supplied by Matplotlib.
+`config/figures.yaml` defines required recorded inputs, output directories and scientific
+settings. Paths resolve relative to that configuration file; interpolation shares the
+Figure 6 detection matrix and acceptance thresholds. The `recorded_dia` directory holds
+the existing selected-precursor, measured-fragment and predicted-fragment tables.
+Changing an output directory does not change those recorded inputs.
+`config/figure_layouts.yaml` defines the 180 × 170 mm canvas, panel positions, letters,
+fragment-label offsets and legends. Both stages log to standard output and their output
+directories. The renderer writes an editable PDF and a 300 dpi PNG at fixed dimensions.
 
-The renderer reads `panel_bcde_calibration.csv` from
-`/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/` and the MPNST panel tables
-and DIA exemplar receipt from `/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs/`.
-`--calibration` selects a different calibration CSV; `--mpnst-dir` selects the MPNST tables.
-It writes `trustability_figure.pdf` and `trustability_figure.png` to
-`/fs/pool/pool-mann-projects/Lebedev/entrapment/figures/`; `--out-dir` changes that directory.
-Generated CSVs, receipts and figures are excluded from Git.
-The renderer draws panels from their tables and preserves the article's layout, fonts
-and PDF placement.
+## Recorded evidence and population
 
-## Data and access
+The table stage makes no new predictions, raw extractions or searches. It checks every
+selected precursor against the recorded best-PEP run, exact library spelling and charge.
+Missing evidence stops the stage with a CSV listing every missing selection; an absent
+library RT also stops the stage. Fragment agreement requires the configured minimum
+number of shared ions, with exclusions written separately. Population counts are saved
+with the four scientific tables.
 
-Source data are under `/fs/pool/pool-mann-projects/Lebedev/dark/`:
+The Figure 6 matrix defines canonical and additional populations after I/L normalization.
+Source matches and peptides outside that matrix are excluded. Acceptance uses a strict
+PEP bound and minimum stripped length, with no additional q-value cutoff.
 
-- `JBMR/`: 18 screened search reports and their 18 entrapment receipts.
-- `HumanP1/mpnst_beam10_window_bags/`: the MPNST report, spectral library and extension manifest.
-- `HumanP1/DIA/raw/`: the 23 MPNST DIA raw files.
-- `fig6_mpnst/outputs/mpnst_detections.csv`: the Figure 6 population table.
+- Panel g counts unique backbone bonds supported by observed b/y fragments in the selected
+  best-PEP run; complementary ions count as one bond. Each distribution is normalized to
+  its own precursor count.
+- Panel h compares median observed RT across accepted runs with the original library RT
+  for the best-PEP spelling and charge, before DIA-NN run calibration.
+- Panel i correlates measured and recorded predicted intensities, joining exact sequence,
+  precursor charge, ion series, fragment number and fragment charge. The displayed density
+  is reflected about r = 1.
+- Panel j groups I/L-equivalent modified sequences and charges within each cell-line/IFNγ
+  condition. Keep the lowest-PEP row within each distinct run, then require positive
+  quantities in at least three runs. CV is sample standard deviation divided by mean.
+  The violin contains quartile boxes and 5th/95th percentile whiskers.
 
-These 63 scientific inputs are listed in `inputs.sha256`:
+Panels b–e retain the existing foreign and shuffled entrapment calibration tables.
+`alphanovo/utils/figures/calibration.py` supplies the shared estimator drawing used here
+and by the DDA supplement. Panel f retains the AESPIKPSW 2+ DIA extraction in
+`20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C7`: mirror intensities, mass errors and
+chromatograms come from the same recorded extraction. Shared spectrum drawing lives in
+`alphanovo/utils/figures/spectra.py`; colours and typography use the shared figure settings.
+The existing wording and panel arrangement are retained.
 
-```bash
-sha256sum --check experiments/trustability/inputs.sha256
-```
-
-`setfacl -R -m g:b_borgwardt:rwx` was applied to these files and verified.
-Their parent directories within `Lebedev` also grant `b_borgwardt:rwx`.
-
-## Regenerate the tables
-
-From the repository root:
-
-```bash
-uv run --frozen python -m experiments.entrapment.panel_bcde_calibration
-uv run --frozen python -m experiments.trustability.panel_hj_rt_cv
-uv run --frozen python -m experiments.trustability.panel_i_fragment_agreement prep
-```
-
-`prep` writes intermediate tables to the ignored `data/trustability_panels/dia_agreement_work/` directory.
-The panel producers write to the shared directories above; each accepts `--out-dir`.
-Raw slicing requires Python 3.11, the dependencies pinned in `raw_requirements.txt`,
-AlphaPeptDeep's standard pretrained models, and the `notebooks/src` slicer from
-MannLabs/alphadia-validate at revision
-`a36f0fc15f777165229b241faa527d2e335b8f68`:
-
-```bash
-git clone --no-checkout https://github.com/MannLabs/alphadia-validate.git data/alphadia-validate
-git -C data/alphadia-validate checkout a36f0fc15f777165229b241faa527d2e335b8f68
-export PYTHONPATH="$PWD/data/alphadia-validate/notebooks"
-export DOTNET_ROOT=/fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8
-export PYTHONNET_RUNTIME=coreclr
-export ALPHARAW_DOTNET_RUNTIME=coreclr
-sbatch --partition=p.hpcl8 --cpus-per-task=8 --mem=24G --time=00:45:00 --array=0-22%4 \
-  --wrap='uv run --no-project --python 3.11 --with-requirements experiments/trustability/raw_requirements.txt python -m experiments.trustability.dia_evidence slice --part "$SLURM_ARRAY_TASK_ID" --n-parts 23'
-sbatch --partition=p.hpcl8 --cpus-per-task=8 --mem=24G --time=00:45:00 \
-  --wrap='uv run --no-project --python 3.11 --with-requirements experiments/trustability/raw_requirements.txt python -m experiments.trustability.dia_evidence exemplar'
-```
-
-Use a short writable temporary directory for Python multiprocessing's Unix sockets.
-`DOTNET_ROOT` points to the shared .NET installation. Prediction runs in the
-main process to avoid a Thermo runtime hang during worker shutdown.
-After the jobs finish:
-
-```bash
-uv run --frozen python -m experiments.trustability.panel_i_fragment_agreement merge
-uv run --frozen python -m experiments.trustability.panel_g_sequence_coverage
-uv run --frozen --extra dev --with pymupdf==1.28.2 python -m experiments.trustability.trustability_figure
-```
-
-The slicer uses 30 ppm, predicted fragment intensity >0.01 and b/y ions; the precursor
-is evaluated in its best-PEP run. Panel f uses the AESPIKPSW 2+ exemplar
-in run `20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C7`.
-
-## Populations and summaries
-
-Panels b–e use the archived `screened_*` cross-species searches: nine foreign and nine shuffled
-panels. `experiments/entrapment/panel_bcde_calibration.py` counts distinct I/L-equivalent
-peptides of length ≥9, excludes reference-shared assignments, and writes per-panel FDP
-estimates. `experiments/entrapment/calibration.py` averages those estimates across panels
-when drawing the curves.
-Foreign entrapment ratios are measured after filtering (0.954–1.067); shuffled ratios are
-one. The paired estimator ranks by PEP. Panels d/e additionally require PEP ≤0.01 at
-every q-value threshold. At q≤0.01 the combined estimates are 1.28%/0.89% before and
-0.48%/0.12% after that filter, with 88.03% pooled retention.
-
-`experiments.entrapment.workflow` writes new searches under
-`/fs/pool/pool-mann-projects/Lebedev/entrapment/JBMR`. The calibration curves use the
-archived reports under `dark/JBMR/`.
-
-Panels f–j use the Figure 6 MPNST search
-`dark/HumanP1/mpnst_beam10_window_bags/`.
-Acceptance requires PEP <0.01 and stripped length ≥9; q-value is unrestricted.
-`mpnst_detections.csv` defines canonical and additional populations after I/L normalization;
-source matches and peptides outside the matrix are excluded. The additional population
-contains 825 peptides, including 60 reference-resolved predictions.
-
-| Panel | Producer | Additional | Canonical |
-| --- | --- | --- | --- |
-| g, bond coverage | `panel_g_sequence_coverage.py` | 889 precursors; median 88% | 30,589; median 88% |
-| h, RT | `panel_hj_rt_cv.py` | 889 precursors; r=0.960 | 30,589; r=0.967 |
-| i, fragment correlation | `panel_i_fragment_agreement.py` | 889 precursors; median r=0.83 | 30,585; median r=0.76 |
-| j, repeat-injection CV | `panel_hj_rt_cv.py` | 874 precursor–well groups; median 21% | 29,283; median 20% |
-
-Panel h uses median observed RT across accepted runs, compared with the library prediction
-for the best-PEP spelling. Panels g/i use the best-PEP run. Panel i requires at least four
-shared fragments, excluding four canonical precursors from the g/h population. Panel j
-requires three positive quantities per precursor and well.
-
-Panel f reads `panel_f_dia_fragments.csv`, `panel_f_dia_xic.csv` and
-`panel_f_dia_evidence_receipt.json`, all written by `dia_evidence.py exemplar`.
-Its mirror compares normalized XIC-integrated DIA fragment intensities with the
-AlphaPeptDeep predictions used for that extraction (r=0.9721). The mass-error strip,
-co-elution plots and PEP refer to the same DIA identification of the novel peptide
-AESPIKPSW.
-
-## Verification
-
-The DIA exemplar was regenerated from the raw file: fragment and XIC tables match the
-DIA extraction exactly, and the mirror intensities agree with the integrated
-chromatograms. The correlation is 0.9721 across 14 fragments; the PEP is 0.0002279265.
-At 300 and 600 dpi, only the mirror changes from the previous figure. The rebuilt article
-and an independently pdfLaTeX-included renderer output match with zero differing pixels.
-Effective `b_borgwardt:rwx` ACLs were verified on the 63 scientific inputs and 13 shared artifacts.
+`dia_evidence.py` remains the separate raw-extraction utility for previously prepared
+inputs, using `raw_requirements.txt` and the alphadia-validate slicer. It is not invoked
+by these two regeneration stages. Review outputs and scientific differences remain
+outside Git in the configured shared output directory.

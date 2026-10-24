@@ -148,14 +148,6 @@ def draw_mirror(ax: plt.Axes, table: pd.DataFrame, sequence: str, label_offsets:
     ax.set_yticks([1.0, 0.5, 0, -0.5, -1.0])
     ax.set_yticklabels(["1.0", "0.5", "0", "\u22120.5", "\u22121.0"])
     ax.set_ylabel("intensity (a.u.)")
-    ax.annotate("DIA", (0.02, 0.98), xycoords="axes fraction", ha="left", va="top")
-    ax.annotate(
-        "AlphaPeptDeep predicted",
-        (0.98, 0.03),
-        xycoords="axes fraction",
-        ha="right",
-        va="bottom",
-    )
     draw_fragment_labels(ax, table, label_offsets)
 
 

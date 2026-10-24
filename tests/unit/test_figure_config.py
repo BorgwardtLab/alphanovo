@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from omegaconf import OmegaConf
 from omegaconf.errors import InterpolationKeyError, MissingMandatoryValue
 
 from alphanovo.utils.figures.config import load_config
@@ -37,3 +38,21 @@ def test_repository_config_uses_separate_layout_and_supplied_outputs():
     assert config["figure6"]["settings"]["max_substitutions"] == 2
     assert config["figure6"]["outputs"]["tables"] != config["figure6"]["outputs"]["figure"]
     assert config["figure6"]["inputs"]["source_matches"].parent == config["source_screen"]["outputs"]["directory"]
+
+
+def test_figure3_follows_figure6_population_and_gate_without_relocating_recorded_evidence(tmp_path):
+    repository_config = Path(__file__).parents[2] / "config/figures.yaml"
+    original = load_config(repository_config)
+    config = OmegaConf.load(repository_config)
+    config.layout = str(repository_config.with_name("figure_layouts.yaml"))
+    config.output_root = str(tmp_path / "new_outputs")
+    config.figure6.settings.max_pep = 0.02
+    path = tmp_path / "figures.yaml"
+    OmegaConf.save(config, path)
+    changed = load_config(path)
+    assert changed["figure3"]["settings"]["max_pep"] == 0.02
+    assert (
+        changed["figure3"]["inputs"]["detections"] == changed["figure6"]["outputs"]["tables"] / "mpnst_detections.csv"
+    )
+    assert changed["figure3"]["inputs"]["accepted"] == original["figure3"]["inputs"]["accepted"]
+    assert changed["figure3"]["outputs"]["tables"] == tmp_path / "new_outputs/figure3/tables"

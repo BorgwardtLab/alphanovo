@@ -160,3 +160,124 @@ figure6:
     - 1.02
     - 0.5
     ncols: 2
+figure3:
+  size_mm:
+  - 180
+  - 170
+  plot_boxes_mm:
+    a:
+    - 3
+    - 4
+    - 112
+    - 24
+    b:
+    - 19
+    - 36
+    - 32
+    - 32
+    c:
+    - 77
+    - 36
+    - 32
+    - 32
+    d:
+    - 19
+    - 84
+    - 32
+    - 32
+    e:
+    - 77
+    - 84
+    - 32
+    - 32
+    g:
+    - 130
+    - 7
+    - 46
+    - 20
+    h:
+    - 130
+    - 43
+    - 46
+    - 26
+    i:
+    - 130
+    - 87
+    - 46
+    - 25
+    j:
+    - 130
+    - 133
+    - 46
+    - 28
+    mirror:
+    - 16
+    - 134.5
+    - 48
+    - 17
+    ppm:
+    - 16
+    - 153.5
+    - 48
+    - 10
+    xic:
+    - 82
+    - 134.5
+    - 16
+    - 29
+  panel_letters_mm:
+  - - a
+    - 1
+    - 1
+  - - b
+    - 3
+    - 31
+  - - c
+    - 61
+    - 31
+  - - d
+    - 3
+    - 76
+  - - e
+    - 61
+    - 76
+  - - f
+    - 3
+    - 130
+  - - g
+    - 119
+    - 1
+  - - h
+    - 119
+    - 37
+  - - i
+    - 119
+    - 78
+  - - j
+    - 119
+    - 127
+  evidence_title_mm:
+  - 57
+  - 130
+  estimator_legend_mm:
+  - 64
+  - 125
+  fragment_label_offsets_pt:
+    y2: 6
+    b3: -1
+    y3: 2
+    y4: 4
+    b5: -5
+    b8: -4
+    y7: 4
+  summary_legend:
+    loc: upper left
+  xic_legend:
+    loc: center left
+    bbox_to_anchor:
+    - 1.03
+    - 0.5
+    ncols: 2
+  evidence_note_position:
+  - 0.02
+  - 1.3

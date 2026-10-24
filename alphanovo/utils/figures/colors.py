@@ -13,6 +13,16 @@ HIGHLIGHT_COLORS = {"high": "#9ecae1", "low": "#fdae6b", "general": "#5ec962"}
 NA_COLOR = to_rgba("lightgrey")
 BLUE = "#3682BA"
 ORANGE = "#EE6445"
+POPULATION_COLORS = {"canonical": "#ABABAB", "appended": "#4477AA"}
+ENTRAPMENT_COLOR = "#CC3311"
+ANNOTATION_COLOR = "#8A8A8A"
+DENSITY_MAX_COLOR = "#555555"
+SCHEMATIC_FILL = "#F4F5F7"
+ESTIMATOR_STYLE = {
+    "lower_bound": ("#EE7733", ":", "lower bound"),
+    "combined": ("#4477AA", "-", "combined"),
+    "paired": ("#44BB99", "--", "paired"),
+}
 ION_COLORS = {"b": BLUE, "y": ORANGE}
 RESIDUE_CLASS_HEX = {
     "acidic": "#e94745",

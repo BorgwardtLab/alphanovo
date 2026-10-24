@@ -9,25 +9,15 @@ colours, dash patterns, annotation placement and axis furniture stay identical.
 import matplotlib.pyplot as plt
 import pandas as pd
 
+from alphanovo.utils.figures.colors import ESTIMATOR_STYLE, INK, MUTED
 from alphanovo.utils.figures.defaults import plot_settings
 
-INK = "#1E2530"
-MUTED = "#8A93A1"
-ESTIMATOR_STYLE = {
-    "lower_bound": ("#EE6445", ":", "lower bound"),
-    "combined": ("#3682BA", "-", "combined"),
-    "paired": ("#5CB7AA", "--", "paired"),
-}
 CALIBRATION_AXIS_MAX = 2.0
 WORKING_LEVEL = 0.01
-# Figure 3 draws its calibration tiles with matplotlib's default face and axis furniture;
-# only the PDF text embedding is set so labels stay editable.
-FIGURE3_RCPARAMS = {"pdf.fonttype": 42, "ps.fonttype": 42, "svg.fonttype": "none", "font.family": "DejaVu Sans"}
 
 
 def square_percent_axes(ax: plt.Axes) -> None:
     """Square the tile and label both axes in percent from 0 to the calibration maximum."""
-    small = plot_settings.font_sizes["small"]
     ticks = [0, CALIBRATION_AXIS_MAX / 2, CALIBRATION_AXIS_MAX]
     ax.set_box_aspect(1)
     ax.set_xlim(0, CALIBRATION_AXIS_MAX)
@@ -36,9 +26,8 @@ def square_percent_axes(ax: plt.Axes) -> None:
     ax.set_yticks(ticks)
     ax.xaxis.set_major_formatter(lambda value, _: f"{value:g}%")
     ax.yaxis.set_major_formatter(lambda value, _: f"{value:g}%")
-    ax.set_xlabel("FDR threshold", fontsize=small)
-    ax.set_ylabel("estimated FDP", fontsize=small)
-    ax.tick_params(labelsize=small)
+    ax.set_xlabel("FDR threshold")
+    ax.set_ylabel("estimated FDP")
 
 
 def calibration_tile(  # noqa: PLR0913
@@ -72,7 +61,7 @@ def calibration_tile(  # noqa: PLR0913
     -------
     >>> import matplotlib.pyplot as plt
     >>> import pandas as pd
-    >>> from experiments.entrapment.calibration import calibration_tile
+    >>> from alphanovo.utils.figures.calibration import calibration_tile
     >>> sweep = pd.DataFrame(
     ...     {
     ...         "target": ["a", "a", "b", "b"],
