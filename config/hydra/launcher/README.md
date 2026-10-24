@@ -19,9 +19,19 @@ The GPU type in a preset's name describes its default hardware.
 | `slurm_mpib_h100_hpcl91` | MPIB | p.hpcl91 | H100 | 1 | 4 |
 | `slurm_mpib_l40s_hpcl93` | MPIB | p.hpcl93 | L40S | 1 | 4 |
 | `slurm_mpib_h100_hpcl94g` | MPIB | p.hpcl94g | H100 | 1 | 4 |
+| `slurm_viper_cpu_small` | Viper | small | CPU | 1 | 0 |
+| `slurm_viper_cpu_general` | Viper | general | CPU | 1 | 0 |
+| `slurm_viper_mi300a_apu1` | Viper | apu1 | MI300A | 1 | 1 |
+| `slurm_viper_mi300a_apu` | Viper | apu | MI300A | 1 | 2 |
 
 `local` runs jobs locally. DAIS and Raven use `gpu` for exclusive allocations and
 `gpu1` for shared, single-node allocations.
+
+Viper uses `small` for shared CPU jobs and `general` for exclusive CPU nodes.
+`apu1` requests one MI300A; `apu` requests an exclusive node with two.
+Use a ROCm environment for the MI300A presets. See the
+[Viper CPU guide](https://docs.mpcdf.mpg.de/doc/computing/viper-user-guide.html)
+and [Viper GPU guide](https://docs.mpcdf.mpg.de/doc/computing/viper-gpu-user-guide.html).
 
 ## Resource overrides
 

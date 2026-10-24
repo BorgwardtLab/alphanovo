@@ -1,0 +1,18 @@
+# @package hydra.launcher
+_target_: hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher
+
+partition: general
+timeout_min: 1410
+cpus_per_task: 128
+tasks_per_node: 1
+mem_gb: 450
+nodes: 1
+
+name: anovo
+submitit_folder: ${hydra.sweep.dir}/.submitit/%j
+
+signal_delay_s: 120
+max_num_timeout: 3
+additional_parameters:
+  requeue: true
+array_parallelism: 8

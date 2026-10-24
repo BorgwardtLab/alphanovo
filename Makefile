@@ -13,6 +13,7 @@ CLUSTER_SCRIPT := tests/test.sh
 SBATCH_hyde  := --partition=p.hpcl94g --gres=gpu:h100:2
 SBATCH_dais  := --partition=gpu1 --gres=gpu:h200:2
 SBATCH_raven := --partition=gpu --gres=gpu:a100:4 --cpus-per-task=8 --mem=256G
+SBATCH_viper := --partition=apu --gres=gpu:2 --cpus-per-task=48 --mem=200G
 
 SITE ?=
 SBATCH_ARGS ?= $(SBATCH_$(SITE))
@@ -20,7 +21,7 @@ SBATCH_ARGS ?= $(SBATCH_$(SITE))
 # Without this, a misspelled site expands to nothing and the job still submits.
 ifneq ($(SITE),)
 ifeq ($(SBATCH_$(SITE)),)
-$(error unknown SITE '$(SITE)'; known sites: hyde dais raven)
+$(error unknown SITE '$(SITE)'; known sites: hyde dais raven viper)
 endif
 endif
 
@@ -31,7 +32,7 @@ help: ## List available targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
 	@echo ""
-	@echo "  make test-cluster SITE=hyde|dais|raven      per-site partition and gres"
+	@echo "  make test-cluster SITE=hyde|dais|raven|viper  per-site partition and gres"
 	@echo "  make test-cluster SBATCH_ARGS=\"...\"          raw sbatch flags instead"
 
 test: ## Quick run on CPU only; GPU and distributed tests skip themselves
