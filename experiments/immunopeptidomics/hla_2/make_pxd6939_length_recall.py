@@ -79,7 +79,11 @@ def _draw(ax: plt.Axes, frames: dict[str, pd.DataFrame], metric_col: str, title:
 
 
 def _load_scored_frames(gt: str, keys: list[str]) -> tuple[pd.Series, pd.DataFrame, dict[str, pd.DataFrame]]:
-    """Recompute length metrics and backbone recovery from the same selected spectra."""
+    """Read configured references and predictions on each call and recompute length metrics.
+
+    Saved evaluation CSVs are not inputs. Backbone recovery and length metrics
+    use the same selected spectra.
+    """
     scored_by_model = novor.load_scored_frames("hla2_pxd6939", gt, keys)
     if not scored_by_model:
         raise ValueError("HLA-II length panels require at least one model")

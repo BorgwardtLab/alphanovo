@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from alphanovo.tokenizers import Alphabet
+from experiments.immunopeptidomics.hla_2 import make_pxd6939_length_recall as hla2_lengths
 from experiments.immunopeptidomics.shared import deleak, denovo_spectra, novor, panel_style
 
 
@@ -118,6 +119,32 @@ def test_hla_configured_canonical_models_all_reach_scoring(hla_configuration, mo
     }
     assert set(summaries) == set(benchmark.pred_dirs)
     assert all(summary["peptide_recall"] == 0.25 for summary in summaries.values())
+
+
+def test_hla_length_metrics_refresh_after_predictions_change(hla_configuration, monkeypatch):
+    _, entry = hla_configuration
+    benchmark = deleak._configured_benchmarks()["hla_test"]
+    monkeypatch.setattr(novor, "BENCHMARKS", {"hla2_pxd6939": benchmark})
+    models = ["AlphaNovo", "RNoVA"]
+    counts_before, _, metrics_before = hla2_lengths._load_scored_frames(entry["gt"], models)
+    for model in models:
+        summary = metrics_before[model].set_index("len_bin").loc["<=12"]
+        assert summary["peptide_recall"] == 0.25
+        assert summary["peptide_precision"] == pytest.approx(1 / 3)
+
+    predictions_path = entry["pred_dirs"]["AlphaNovo"]
+    predictions = pd.read_parquet(predictions_path)
+    references = pd.read_parquet(entry["gt"])
+    predictions["pred_masses"] = [references.target_masses.iloc[0], *predictions.pred_masses.iloc[1:].tolist()]
+    predictions.to_parquet(predictions_path)
+
+    counts_after, _, metrics_after = hla2_lengths._load_scored_frames(entry["gt"], models)
+    pd.testing.assert_series_equal(counts_after, counts_before)
+    assert counts_after.sum() == 4
+    for model in models:
+        summary = metrics_after[model].set_index("len_bin").loc["<=12"]
+        assert summary["peptide_recall"] == 0.5
+        assert summary["peptide_precision"] == pytest.approx(2 / 3)
 
 
 @pytest.mark.parametrize("model", ["alphanovo", "RNovA", "UnknownModel"])
