@@ -44,3 +44,9 @@ Runtime hashes and build receipts are not generated.
 Validate the numerical transformations with the Figure 6, ORF, source-annotation and
 configuration tests under `tests/unit/`. Check appearance, canvas dimensions and
 editable text using complete renders and native-resolution views of dense regions.
+
+The construct / viral protein reference covers the complete cell-line collection.
+A match does not establish that the construct was introduced into the particular stock;
+interpret it within the cell line supplying the MS evidence. Source flags cover the
+screened DIA-confirmed groups and their recorded alternatives, not an independent
+source search of every sequence in the experimental assay library.

@@ -287,6 +287,7 @@ def test_epi_scan_matching_runs_from_ms_to_assay():
 
 @pytest.fixture
 def assay_files(tmp_path):
+    pytest.importorskip("openpyxl", reason="Install the figures extra to test assay workbooks")
     workbook = tmp_path / "screen.xlsx"
     measurements = pd.DataFrame(
         {
