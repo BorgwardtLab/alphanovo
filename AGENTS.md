@@ -83,6 +83,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 ## Code style
 
 - Keep documentation concise and direct. Remove unnecessary caveats and repeated qualifications. Avoid the words, phrases, and framing listed at https://claudisms.ai/ unless no clear alternative preserves the meaning.
+- Document repository-specific behavior without restating dependency documentation or APIs. Omit warnings about invalid invocations when the resulting error already explains the problem.
 - All imports belong at the top of the module. Do not put `import`/`from ... import` statements inside functions, methods, or other nested scopes.
 - Do not hide imports behind `if TYPE_CHECKING:` or similar type-only conditionals; import those dependencies normally at module import time.
 - Do not add `from __future__ import annotations`. The project targets Python 3.12+, where PEP 604 unions and builtin generics already work at runtime, so the import is unnecessary noise.

@@ -1,6 +1,6 @@
 # DIA search workflow
 
-The DIA search workflow composes dataset, search, and SLURM settings with Hydra, then submits a fixed dependency chain with Submitit. Run it from the repository root; generated outputs belong outside the repository.
+The DIA search workflow submits the dependency chain below. Run it from the repository root; generated outputs belong outside the repository.
 
 ```mermaid
 flowchart LR
@@ -10,15 +10,13 @@ flowchart LR
     S --> A[Analyze report]
 ```
 
-[`config/dia_search.yaml`](../config/dia_search.yaml) defines native Submitit settings. Hydra composes the configuration; the workflow constructs Submitit executors and submits each stage with its own resources and SLURM dependencies. Do not add `-m`; the entry point submits the chain itself.
-
-`workflow.executor` supplies `submitit.AutoExecutor` constructor arguments. Each `workflow.stages.<stage>` mapping supplies native `update_parameters` arguments directly.
+[`config/dia_search.yaml`](../config/dia_search.yaml) defines stage resources and workflow settings.
 
 The workflow submits one DIA-NN search job. DIA-NN selects mass accuracy and scan windows automatically when their configured values are zero.
 
 ## Run a workflow
 
-Dataset configs are in [`config/dia_search/dataset/`](../config/dia_search/dataset/). Select one through Hydra:
+Select a dataset config from [`config/dia_search/dataset/`](../config/dia_search/dataset/):
 
 ```bash
 uv run python scripts/dia_search.py dia_search/dataset=humanp1
@@ -77,14 +75,14 @@ uv run python scripts/dia_search.py \
   workflow.only_stage=search
 ```
 
-Stage values are `inference`, `extend_fasta`, `speclib`, `search`, and `analysis`. Do not combine a non-default `workflow.from_stage` with `workflow.only_stage`.
+Stage values are `inference`, `extend_fasta`, `speclib`, `search`, and `analysis`.
 
 Restart submissions require the selected stage's upstream artifacts to exist. A downstream restart validates external inputs for all selected stages before submitting the first job.
 Search destinations are never reused; rerun the search with a new `paths.output_dir`.
 
-## Hydra overrides
+## Search and resource settings
 
-Use ordinary Hydra overrides for DIA-NN parameters:
+Set DIA-NN search parameters:
 
 ```bash
 uv run python scripts/dia_search.py \
@@ -95,7 +93,7 @@ uv run python scripts/dia_search.py \
 
 Peptide-length and precursor-charge defaults resolve from `speclib.min_len`, `speclib.max_len`, `speclib.charge_min`, and `speclib.charge_max`. HLA dataset configs use DIA-NN charges 1–4.
 
-Stage resources use native Submitit parameter names. For example:
+Override stage resources:
 
 ```bash
 uv run python scripts/dia_search.py \
@@ -107,7 +105,7 @@ uv run python scripts/dia_search.py \
   workflow.stages.search.cpus_per_task=64
 ```
 
-Common fields include `timeout_min`, `cpus_per_task`, `gpus_per_node`, `mem_gb`, and `name`. SLURM-specific fields use the `slurm_` prefix, such as `slurm_partition`, `slurm_gpus_per_task`, `slurm_array_parallelism`, `slurm_setup`, and `slurm_additional_parameters`. Set the log directory with `workflow.executor.folder`. Prefix a Hydra override with `+` when adding a parameter absent from the configuration.
+Set the log directory with `workflow.executor.folder`.
 
 ## Search CPU allocation
 
@@ -121,8 +119,7 @@ count from the mask gives DIA-NN the available hardware-thread count on either n
 
 The search stage sets `slurm_setup: ["export SLURM_CPU_BIND=none"]`. Submitit runs each stage under
 `srun`, which otherwise binds the step to one hardware thread per core and would strand half of a
-hyperthreaded allocation. `--hint=multithread` does not change this binding, and
-`srun --threads-per-core` is rejected when it exceeds the job allocation.
+hyperthreaded allocation. `--hint=multithread` does not change this binding.
 
 ## Reference and contaminant FASTAs
 
@@ -140,7 +137,7 @@ uv run python -m alphanovo.cli.extend_fasta \
 
 Peptides are filtered against all supplied references using the selected matching options. Reference records are copied in input order, followed by novel AlphaNovo peptides. Plain and gzip-compressed inputs can be mixed. Conflicting sequences for a protein ID and output paths that overwrite an input are rejected.
 
-In Hydra, set `paths.reference_fastas`:
+For the workflow, set `paths.reference_fastas`:
 
 ```bash
 uv run python scripts/dia_search.py \
@@ -172,7 +169,7 @@ Regenerate the extended FASTA, spectral library, and DIA search outputs to use t
 
 For HLA mode, CAM-to-CG/GC variants are part of mass-equivalence matching. `filter.mass_equiv=false` disables all mass-equivalent matching.
 
-Search preflight requires DIA-NN 2.3.x and a runnable .NET SDK version 8.0.407 or newer. `tools.dotnet_root` configures the .NET runtime used for Thermo RAW input; when it is `null`, preflight resolves `dotnet` from `PATH`. The dataset profiles use the group-readable Hyde installation at `/fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8`. Override it with an accessible local .NET root in other environments through ordinary Hydra syntax:
+Search preflight requires DIA-NN 2.3.x and a runnable .NET SDK version 8.0.407 or newer. `tools.dotnet_root` configures the .NET runtime used for Thermo RAW input; when it is `null`, preflight resolves `dotnet` from `PATH`. The dataset profiles use the group-readable Hyde installation at `/fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8`. Override it with an accessible local .NET root in other environments:
 
 ```bash
 uv run python scripts/dia_search.py \
