@@ -10,11 +10,9 @@ flowchart LR
     S --> A[Analyze report]
 ```
 
-`config/dia_search.yaml` gives each fixed stage its own `hydra-submitit-launcher` configuration. The workflow uses direct Submitit orchestration because one Hydra multirun cannot assign heterogeneous resources and dependencies to its array members. Do not add `-m`; the entry point submits the chain itself.
+[`config/dia_search.yaml`](../config/dia_search.yaml) defines native Submitit settings. Hydra composes the configuration; the workflow constructs Submitit executors and submits each stage with its own resources and SLURM dependencies. Do not add `-m`; the entry point submits the chain itself.
 
-Executor construction uses the shared
-[`submitit_executor`](../alphanovo/utils/submitit.py) function. Other workflows can
-reuse the same launcher translation with explicit job dependencies.
+`workflow.executor` supplies `submitit.AutoExecutor` constructor arguments. Each `workflow.stages.<stage>` mapping supplies native `update_parameters` arguments directly.
 
 The workflow submits one DIA-NN search job. DIA-NN selects mass accuracy and scan windows automatically when their configured values are zero.
 
@@ -97,19 +95,19 @@ uv run python scripts/dia_search.py \
 
 Peptide-length and precursor-charge defaults resolve from `speclib.min_len`, `speclib.max_len`, `speclib.charge_min`, and `speclib.charge_max`. HLA dataset configs use DIA-NN charges 1–4.
 
-Stage resources use the Hydra Submitit launcher vocabulary. For example:
+Stage resources use native Submitit parameter names. For example:
 
 ```bash
 uv run python scripts/dia_search.py \
   dia_search/dataset=lab_cohort_tryptic \
   workflow.from_stage=extend_fasta \
-  workflow.stages.speclib.launcher.cpus_per_task=8 \
-  workflow.stages.speclib.launcher.mem_gb=160 \
-  workflow.stages.speclib.launcher.timeout_min=1800 \
-  workflow.stages.search.launcher.cpus_per_task=64
+  workflow.stages.speclib.cpus_per_task=8 \
+  workflow.stages.speclib.mem_gb=160 \
+  workflow.stages.speclib.timeout_min=1800 \
+  workflow.stages.search.cpus_per_task=64
 ```
 
-Common fields include `partition`, `timeout_min`, `cpus_per_task`, `gpus_per_node`, `gpus_per_task`, `mem_gb`, `name`, `submitit_folder`, `array_parallelism`, `setup`, and `additional_parameters`. The launcher is a structured `SlurmQueueConf`, so overrides are limited to its declared fields.
+Common fields include `timeout_min`, `cpus_per_task`, `gpus_per_node`, `mem_gb`, and `name`. SLURM-specific fields use the `slurm_` prefix, such as `slurm_partition`, `slurm_gpus_per_task`, `slurm_array_parallelism`, `slurm_setup`, and `slurm_additional_parameters`. Set the log directory with `workflow.executor.folder`. Prefix a Hydra override with `+` when adding a parameter absent from the configuration.
 
 ## Search CPU allocation
 
@@ -121,7 +119,7 @@ such as `p.hpcl94c` (`ThreadsPerCore=2`), `cpus_per_task=64` yields a 128-CPU ma
 128 threads; on a non-hyperthreaded node such as `p.hpcl8` the same request yields 64. Deriving the
 count from the mask gives DIA-NN the available hardware-thread count on either node.
 
-The search launcher sets `setup: ["export SLURM_CPU_BIND=none"]`. Submitit runs each stage under
+The search stage sets `slurm_setup: ["export SLURM_CPU_BIND=none"]`. Submitit runs each stage under
 `srun`, which otherwise binds the step to one hardware thread per core and would strand half of a
 hyperthreaded allocation. `--hint=multithread` does not change this binding, and
 `srun --threads-per-core` is rejected when it exceeds the job allocation.

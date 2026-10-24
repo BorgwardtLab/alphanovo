@@ -211,7 +211,8 @@ def test_final_report_depends_on_every_analysis_job(tmp_path, monkeypatch) -> No
             "workflow": {
                 "from_stage": "speclib",
                 "only_stage": None,
-                "stages": {"analysis": {"launcher": {}}},
+                "executor": {},
+                "stages": {"analysis": {}},
             }
         }
     )
@@ -248,14 +249,15 @@ def test_run_submits_one_coordinator_and_returns(tmp_path, monkeypatch) -> None:
             "workflow": {
                 "from_stage": "speclib",
                 "only_stage": None,
-                "stages": {"analysis": {"launcher": {}}},
+                "executor": {},
+                "stages": {"analysis": {}},
             }
         }
     )
     executor = Mock()
     executor.submit.return_value = SimpleNamespace(job_id="501_0")
     monkeypatch.setattr(workflow, "_compose_workflow_config", Mock(return_value=config))
-    monkeypatch.setattr(workflow, "submitit_executor", Mock(return_value=executor))
+    monkeypatch.setattr(workflow.submitit, "AutoExecutor", Mock(return_value=executor))
     monkeypatch.setattr(workflow, "validate_foreign_panel_inputs", Mock())
     monkeypatch.setattr(workflow, "validate_static_inputs", Mock())
 

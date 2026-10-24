@@ -6,7 +6,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from omegaconf import OmegaConf
 
 from alphanovo.cli import dia_search
 
@@ -115,36 +114,6 @@ def test_read_dia_files_accepts_direct_paths(dia_config) -> None:
     assert dia_search._diann_search_dir(dia_config).name == "search_direct_diann"
 
 
-def test_submitit_executor_translates_launcher(submitit_spy, tmp_path: Path) -> None:
-    launcher = OmegaConf.create(
-        {
-            "_target_": "hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher",
-            "submitit_folder": str(tmp_path / "%j"),
-            "timeout_min": 30,
-            "cpus_per_task": 4,
-            "gpus_per_node": None,
-            "partition": "p.cpu",
-            "max_num_timeout": 2,
-            "array_parallelism": 7,
-        }
-    )
-
-    executor = dia_search.submitit_executor(launcher, dependencies=("123", "456"))
-
-    assert executor.constructor_kwargs == {
-        "cluster": "slurm",
-        "folder": str(tmp_path / "%j"),
-        "slurm_max_num_timeout": 2,
-    }
-    assert executor.parameters == {
-        "timeout_min": 30,
-        "cpus_per_task": 4,
-        "slurm_partition": "p.cpu",
-        "slurm_array_parallelism": 7,
-        "slurm_dependency": "afterok:123:456",
-    }
-
-
 def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, submitit_spy) -> None:
     calls, _state = submitit_spy
     hdf_files = [Path("a.hdf"), Path("b.hdf")]
@@ -228,11 +197,8 @@ def test_diann_threads_saturate_a_hyperthreaded_allocation(dia_config, monkeypat
     assert command[command.index("--threads") + 1] == "128"
 
 
-def test_search_step_is_not_bound_to_one_thread_per_core(dia_config, submitit_spy) -> None:
-    """srun binds a step to one thread per core, halving a hyperthreaded allocation."""
-    executor = dia_search.submitit_executor(dia_config.workflow.stages.search.launcher)
-
-    assert executor.parameters["slurm_setup"] == ["export SLURM_CPU_BIND=none"]
+def test_search_step_is_not_bound_to_one_thread_per_core(dia_config) -> None:
+    assert dia_config.workflow.stages.search.slurm_setup == ["export SLURM_CPU_BIND=none"]
 
 
 def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path, monkeypatch) -> None:
@@ -561,8 +527,8 @@ def test_submit_pipeline_validates_dotnet_before_submission(
         lambda _config: (_ for _ in ()).throw(RuntimeError("invalid .NET runtime")),
     )
     monkeypatch.setattr(
-        dia_search,
-        "submitit_executor",
+        dia_search.submitit,
+        "AutoExecutor",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("submission started")),
     )
 
