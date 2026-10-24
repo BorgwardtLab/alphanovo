@@ -49,7 +49,7 @@ and by the DDA supplement. Panel f retains the AESPIKPSW 2+ DIA extraction in
 `20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C7`: mirror intensities, mass errors and
 chromatograms come from the same recorded extraction. Shared spectrum drawing lives in
 `alphanovo/utils/figures/spectra.py`; colours and typography use the shared figure settings.
-The existing wording and panel arrangement are retained.
+The panel arrangement is retained.
 
 `dia_evidence.py` remains the separate raw-extraction utility for previously prepared
 inputs, using `raw_requirements.txt` and the alphadia-validate slicer. It is not invoked

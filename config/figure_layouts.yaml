@@ -272,6 +272,7 @@ figure3:
     y7: 4
   summary_legend:
     loc: upper left
+    bbox_to_anchor: [0.03, 0.95]
   xic_legend:
     loc: center left
     bbox_to_anchor:

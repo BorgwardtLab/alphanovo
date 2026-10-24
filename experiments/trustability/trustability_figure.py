@@ -100,7 +100,7 @@ def panel_j_cv(ax: plt.Axes, table: pd.DataFrame) -> None:
     for body, side in zip(parts["bodies"], ("canonical", "appended"), strict=True):
         body.set_facecolor(POPULATION_COLORS[side])
         body.set_edgecolor("none")
-        body.set_alpha(0.18)
+        body.set_alpha(0.5)
     ax.boxplot(
         groups,
         positions=[1, 2],
@@ -109,9 +109,9 @@ def panel_j_cv(ax: plt.Axes, table: pd.DataFrame) -> None:
         showcaps=False,
         whis=(5, 95),
         patch_artist=True,
-        boxprops={"facecolor": INK, "linewidth": LW["large"], "edgecolor": INK},
-        whiskerprops={"linewidth": LW["large"], "color": INK},
-        medianprops={"linewidth": LW["large"], "color": "white"},
+        boxprops={"facecolor": "white", "linewidth": LW["medium"], "edgecolor": ANNOTATION_COLOR},
+        whiskerprops={"linewidth": LW["medium"], "color": ANNOTATION_COLOR},
+        medianprops={"linewidth": LW["medium"], "color": INK},
     )
     ax.set_xticks(
         [1, 2],
@@ -161,7 +161,7 @@ def panel_f_evidence(axes: dict, inputs: dict, layout: dict) -> None:
         "AlphaPeptDeep predicted", (0.98, 0.03), xycoords="axes fraction", fontsize=SMALL, ha="right", va="bottom"
     )
     mirror.annotate(
-        f"novel peptide\nPEP {record['pep']:.0e}\nr = {record['mirror_pearson']:.2f}",
+        f"PEP {record['pep']:.0e}\nr = {record['mirror_pearson']:.2f}",
         layout["evidence_note_position"],
         xycoords="axes fraction",
         fontsize=SMALL,
@@ -369,7 +369,7 @@ def main(config: Path = typer.Option(Path("config/figures.yaml"), exists=True, d
             va="top",
         )
     x, top = layout["evidence_title_mm"]
-    fig.text(x / width, 1 - top / height, "novel peptide, MPNST HLA-I", ha="center", va="top")
+    fig.text(x / width, 1 - top / height, "MPNST HLA-I", ha="center", va="top")
     x, top = layout["estimator_legend_mm"]
     fig.legend(
         handles=[
