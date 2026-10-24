@@ -77,11 +77,7 @@ def get_batchable_metrics(  # noqa: PLR0913
     return metrics
 
 
-def get_unbatchable_metrics(
-    prefix: str,
-    alphabet: Alphabet,
-    max_len: int = 100,
-) -> dict[str, torchmetrics.Metric]:
+def get_unbatchable_metrics(prefix: str, alphabet: Alphabet, max_len: int = 100) -> dict[str, torchmetrics.Metric]:
     """Build peptide metrics that require the full dataset.
 
     Parameters
