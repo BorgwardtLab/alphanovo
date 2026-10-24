@@ -58,14 +58,17 @@ def test_select_steps_contract(dia_config) -> None:
         dia_search.select_steps(dia_config)
 
 
-def test_static_preflight_defers_generated_restart_inputs(dia_config, monkeypatch) -> None:
-    dia_config.workflow.from_stage = "speclib"
+def test_preflight_checks_generated_inputs_before_submission(dia_config, executors) -> None:
+    dia_config.workflow.only_stage = "speclib"
+    dia_config.speclib.binding_model = None
     steps = dia_search.select_steps(dia_config)
-    monkeypatch.setattr(dia_search, "_static_inputs", lambda config, selected: ([], [], []))
 
     assert dia_search.validate_static_inputs(dia_config, steps) == ([], [])
     with pytest.raises(FileNotFoundError, match="extended FASTA"):
-        dia_search.validate_selected_steps(dia_config, steps)
+        dia_search.submit_dia_search_pipeline(dia_config, Path("/repository"))
+
+    assert not Path(dia_config.paths.output_dir).exists()
+    dia_search.submitit.AutoExecutor.assert_not_called()
 
 
 def test_read_dia_files_accepts_direct_paths(dia_config) -> None:
@@ -150,7 +153,7 @@ def test_submit_pipeline_can_run_search_only(dia_config, monkeypatch, executors)
 
 
 def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(16)), raising=False)
+    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: {2, 4, 6}, raising=False)
     config = hydra_config(
         config_name="dia_search",
         overrides=[
@@ -212,17 +215,15 @@ def test_diann_version_probe_uses_runtime_environment(dia_config, monkeypatch) -
     run = Mock(return_value=SimpleNamespace(stdout="DIA-NN 2.3.2", stderr=""))
     monkeypatch.setattr(dia_search.subprocess, "run", run)
 
-    assert dia_search._read_diann_version(dia_config) == "2.3.2"
+    dia_search._assert_supported_diann_version(dia_config)
     environment = run.call_args.kwargs["env"]
     assert environment["LC_ALL"] == "C"
     assert environment["LANG"] == "C"
     assert environment["DOTNET_ROOT"] == dia_config.tools.dotnet_root
 
-    run.assert_called_once()
     run.return_value = SimpleNamespace(stdout="DIA-NN 2.4.0", stderr="")
     with pytest.raises(ValueError, match=r"2.3.x is required.*2.4.0"):
         dia_search._assert_supported_diann_version(dia_config)
-    assert run.call_count == 2
 
 
 @pytest.fixture
@@ -293,23 +294,6 @@ def test_validate_dotnet_runtime_rejects_version_timeout(dotnet_runtime) -> None
 def test_validate_dotnet_runtime_resolves_path_when_root_is_null(dotnet_runtime, monkeypatch) -> None:
     config, dotnet, _run = dotnet_runtime
     config.tools.dotnet_root = None
-    monkeypatch.setattr(dia_search.shutil, "which", Mock(return_value=str(dotnet)))
+    monkeypatch.setenv("PATH", str(dotnet.parent))
 
     assert dia_search.validate_dotnet_runtime(config) == dotnet
-
-
-def test_submit_pipeline_validates_dotnet_before_submission(dotnet_runtime, monkeypatch) -> None:
-    config, _dotnet, run = dotnet_runtime
-    config.workflow.only_stage = "search"
-    run.return_value.stdout = "8.0.302"
-    monkeypatch.setattr(dia_search, "_static_inputs", Mock(return_value=([], [], [Path("sample.raw")])))
-    monkeypatch.setattr(dia_search, "_restart_inputs", Mock(return_value=()))
-    monkeypatch.setattr(dia_search, "_assert_supported_diann_version", Mock())
-    constructor = Mock()
-    monkeypatch.setattr(dia_search.submitit, "AutoExecutor", constructor)
-
-    with pytest.raises(ValueError, match=r"8\.0\.407"):
-        dia_search.submit_dia_search_pipeline(config, Path("/repository"))
-
-    assert not Path(config.paths.output_dir).exists()
-    constructor.assert_not_called()

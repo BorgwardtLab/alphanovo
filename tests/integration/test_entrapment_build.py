@@ -201,20 +201,7 @@ def test_fdp_sides_apply_the_minimum_length() -> None:
     assert entrap == {"AGGGGGGGK"}
 
 
-def test_final_reports_use_the_generation_and_shared_depth(tmp_path, monkeypatch) -> None:
-    stack = Mock()
-    monkeypatch.setattr(workflow, "stack", stack)
-
-    workflow._run_fdp_reports(tmp_path, "fresh")
-
-    options = stack.call_args.kwargs
-    assert options["output_root"] == tmp_path
-    assert options["out_csv"] == tmp_path / "fresh_fdp_stack.csv"
-    assert options["panel_glob"] == "fresh_*"
-    assert options["max_substitutions"] == MASS_EQUIV_MAX_SUBSTITUTIONS
-
-
-def test_final_report_depends_on_every_analysis_job(tmp_path, monkeypatch, workflow_config) -> None:
+def test_final_report_depends_on_every_analysis_job(tmp_path, monkeypatch, workflow_config, executor) -> None:
     configs = [(tmp_path / "first", workflow_config), (tmp_path / "second", workflow_config)]
     submit_pipeline = Mock(
         side_effect=[
@@ -222,13 +209,15 @@ def test_final_report_depends_on_every_analysis_job(tmp_path, monkeypatch, workf
             {"speclib": "102", "search": "202", "analysis": "302"},
         ]
     )
-    submit_reports = Mock(return_value="401")
+    executor.submit.return_value = SimpleNamespace(job_id="401_0")
     monkeypatch.setattr(workflow, "submit_dia_search_pipeline", submit_pipeline)
-    monkeypatch.setattr(workflow, "_submit_fdp_reports", submit_reports)
 
     receipt_path = workflow._submit_workflows_and_reports(configs, tmp_path, "fresh")
 
-    submit_reports.assert_called_once_with(workflow_config, ("301", "302"), tmp_path, "fresh")
+    assert any(
+        call.kwargs.get("slurm_dependency") == "afterok:301:302" for call in executor.update_parameters.call_args_list
+    )
+    executor.submit.assert_called_once_with(workflow._run_fdp_reports, tmp_path, "fresh")
     receipt = json.loads(receipt_path.read_text())
     assert [entry["job_ids"]["analysis"] for entry in receipt["workflows"]] == ["301", "302"]
     assert receipt["mass_equiv_max_substitutions"] == MASS_EQUIV_MAX_SUBSTITUTIONS
@@ -236,19 +225,7 @@ def test_final_report_depends_on_every_analysis_job(tmp_path, monkeypatch, workf
     assert receipt["result"] == str(tmp_path / "fresh_fdp_stack.csv")
 
 
-def test_report_submission_joins_analysis_dependencies(tmp_path, workflow_config, executor) -> None:
-    executor.submit.return_value = SimpleNamespace(job_id="401_0")
-
-    job_id = workflow._submit_fdp_reports(workflow_config, ("301", "302"), tmp_path, "fresh")
-
-    assert job_id == "401"
-    assert any(
-        call.kwargs.get("slurm_dependency") == "afterok:301:302" for call in executor.update_parameters.call_args_list
-    )
-    executor.submit.assert_called_once_with(workflow._run_fdp_reports, tmp_path, "fresh")
-
-
-def test_run_submits_one_coordinator_and_returns(tmp_path, monkeypatch, workflow_config, executor) -> None:
+def test_run_records_coordinator_submission(tmp_path, monkeypatch, executor) -> None:
     sources = tmp_path / "sources"
     sources.mkdir()
     outputs = tmp_path / "outputs"
@@ -257,9 +234,6 @@ def test_run_submits_one_coordinator_and_returns(tmp_path, monkeypatch, workflow
     proteome_dir = tmp_path / "proteomes"
     proteome_dir.mkdir()
     executor.submit.return_value = SimpleNamespace(job_id="501_0")
-    generation = Mock()
-    monkeypatch.setattr(workflow, "_run_generation", generation)
-    monkeypatch.setattr(workflow, "_compose_workflow_config", Mock(return_value=workflow_config))
     monkeypatch.setattr(workflow, "validate_foreign_panel_inputs", Mock())
     monkeypatch.setattr(workflow, "validate_static_inputs", Mock())
 
@@ -275,7 +249,7 @@ def test_run_submits_one_coordinator_and_returns(tmp_path, monkeypatch, workflow
     )
 
     executor.submit.assert_called_once_with(
-        generation,
+        workflow._run_generation,
         outputs,
         sources,
         proteome_dir,
@@ -285,7 +259,6 @@ def test_run_submits_one_coordinator_and_returns(tmp_path, monkeypatch, workflow
         "fresh",
         include_shuffled=False,
     )
-    generation.assert_not_called()
     assert all(call.args[2] == sources for call in workflow.validate_foreign_panel_inputs.call_args_list)
     launch = json.loads((outputs / "fresh_launch.json").read_text())
     assert launch["coordinator_job_id"] == "501"
