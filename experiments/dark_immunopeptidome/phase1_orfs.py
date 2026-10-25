@@ -7,7 +7,12 @@ import pandas as pd
 
 from alphanovo.utils.fasta_mapping import peptide_search
 from alphanovo.utils.io import read_fasta
-from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
+from alphanovo.utils.mass_equivalent import (
+    MassEquivalentSearchOptions,
+    build_swap_table,
+    find_mass_equivalent_matches,
+    generate_variants,
+)
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.dark_immunopeptidome import mpnst_dia
 
@@ -85,27 +90,29 @@ def match_peptides(
     """
     swaps = build_swap_table()
     sequences = {str(i): sequence for i, sequence in enumerate(orfs.sequence)}
-    frontiers = {peptide: {peptide} for peptide in sorted(peptides)}
+    canonical_matches = find_mass_equivalent_matches(
+        peptides,
+        canonical,
+        options=MassEquivalentSearchOptions(max_substitutions=max_substitutions, include_exact=True),
+    )
+    frontiers = {peptide: {peptide} for peptide in sorted(peptides - canonical_matches)}
     seen = {peptide: {peptide} for peptide in frontiers}
     matches = {}
     for depth in range(max_substitutions + 1):
         if not frontiers:
             break
         queries = set().union(*frontiers.values())
-        _, canonical_hits, _ = peptide_search(queries, canonical)
         _, orf_hits, _ = peptide_search(queries, sequences)
         remaining = {}
         for peptide, variants in frontiers.items():
-            if variants & canonical_hits.keys():
-                matches.pop(peptide, None)
-                continue
             found = sorted(variants & orf_hits.keys())
-            if found and peptide not in matches:
+            if found:
                 spelling = found[0]
                 matches[peptide] = [
                     {"peptide": peptide, "orf_spelling": spelling, "substitutions": depth, **orfs.iloc[i].to_dict()}
                     for i in sorted(int(index) for index in orf_hits[spelling])
                 ]
+                continue
             if depth < max_substitutions:
                 next_variants = {v for sequence in variants for v in generate_variants(sequence, swaps)} - seen[peptide]
                 seen[peptide] |= next_variants

@@ -76,3 +76,9 @@ def test_orf_selection_keeps_earliest_depth_then_sorted_spelling(catalogue):
     hits = phase1_orfs.match_peptides({"DDPEPTIDE"}, orfs, {})
     assert hits.orf_spelling.tolist() == ["DNPEPTIDE"]
     assert hits.substitutions.tolist() == [1]
+
+
+def test_orf_selection_retains_every_source_for_the_selected_spelling(catalogue):
+    hits = phase1_orfs.match_peptides({"SNAGGQFSTVR"}, catalogue, {})
+    assert hits.orf.tolist() == ["c2riboseqorf2", "c3riboseqorf3"]
+    assert hits.substitutions.tolist() == [0, 0]

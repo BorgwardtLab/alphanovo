@@ -4,18 +4,21 @@ Run from the repository root after the Figure 6 table stage:
 
 ```bash
 uv sync --extra figures --extra dev
-uv run python -m experiments.trustability.tables --config config/figures.yaml
-uv run python -m experiments.trustability.trustability_figure --config config/figures.yaml
+uv run python -m experiments.trustability.tables
+uv run python -m experiments.trustability.trustability_figure
 ```
 
-`config/figures.yaml` defines required recorded inputs, output directories and scientific
-settings. Paths resolve relative to that configuration file; interpolation shares the
-Figure 6 detection matrix and acceptance thresholds. The `recorded_dia` directory holds
-the existing selected-precursor, measured-fragment and predicted-fragment tables.
+Both stages accept `--config` and default to
+`experiments/dark_immunopeptidome/figures.yaml`, shared with Figure 6. It defines required
+recorded inputs, output directories and scientific settings. Paths resolve relative to
+that configuration file; interpolation shares the Figure 6 detection matrix and
+acceptance thresholds. The `recorded_dia` directory holds the existing selected-precursor,
+measured-fragment and predicted-fragment tables.
 Changing an output directory does not change those recorded inputs.
-`config/figure_layouts.yaml` defines the 180 × 170 mm canvas, panel positions, letters,
-fragment-label offsets and legends. Both stages log to standard output and their output
-directories. The renderer writes an editable PDF and a 300 dpi PNG at fixed dimensions.
+`experiments/dark_immunopeptidome/figure_layouts.yaml` defines the 180 × 170 mm canvas,
+panel positions, letters, fragment-label offsets and legends. Both stages log to standard
+output and their output directories. The renderer writes an editable PDF and a 300 dpi
+PNG at fixed dimensions.
 
 ## Recorded evidence and population
 

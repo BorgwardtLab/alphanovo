@@ -27,9 +27,9 @@ figure6:
     rna_directory: /fs/pool/pool-mann-borgwardt/alphanovo/mpnst/RSEM
     gene_reference: ${storage}/pxg/ref/gencode.v42.primary_assembly.annotation.gtf.gz
     evidence_directory: ${storage}/fig6_mpnst/inputs/evidence
-    schematic: ../experiments/dark_immunopeptidome/assets/fig6_schematic.pdf
-    sorting_display: ../experiments/dark_immunopeptidome/assets/sorting_display.json
-    gating: ../experiments/dark_immunopeptidome/assets/gating.pdf
+    schematic: assets/fig6_schematic.pdf
+    sorting_display: assets/sorting_display.json
+    gating: assets/gating.pdf
   outputs:
     tables: ${output_root}/tables
     figure: ${output_root}/figure6

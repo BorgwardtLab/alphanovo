@@ -40,7 +40,11 @@ def require_coverage(required: pd.DataFrame, available: pd.DataFrame, keys: list
         )
 
 
-def main(config: Path = typer.Option(Path("config/figures.yaml"), exists=True, dir_okay=False)) -> None:
+def main(
+    config: Path = typer.Option(
+        Path(__file__).parents[1] / "dark_immunopeptidome/figures.yaml", exists=True, dir_okay=False
+    ),
+) -> None:
     """Regenerate Figure 3 tables without new extraction, prediction or search jobs."""
     cfg = load_config(config)["figure3"]
     inputs, settings = cfg["inputs"], cfg["settings"]

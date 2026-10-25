@@ -311,7 +311,11 @@ def panel_a_entrapment(ax: plt.Axes) -> None:
     ax.text(bx + 0.016, ys[-1], "estimated FDP", fontsize=SMALL, color=INK, va="center")
 
 
-def main(config: Path = typer.Option(Path("config/figures.yaml"), exists=True, dir_okay=False)) -> None:
+def main(
+    config: Path = typer.Option(
+        Path(__file__).parents[1] / "dark_immunopeptidome/figures.yaml", exists=True, dir_okay=False
+    ),
+) -> None:
     """Write the configured Figure 3 PDF and 300 dpi PNG at their authored size."""
     cfg = load_config(config)
     layout, cfg = cfg["layout"]["figure3"], cfg["figure3"]
