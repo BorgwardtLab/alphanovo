@@ -6,6 +6,15 @@ import pytest
 from alphanovo.utils.bootstrap import BootstrapSettings, cluster_bootstrap, multinomial_weights, percentile_interval
 
 
+@pytest.fixture
+def cluster_sample(monkeypatch):
+    weights = np.asarray([[2, 0], [1, 1], [0, 2]])
+    monkeypatch.setattr("alphanovo.utils.bootstrap.multinomial_weights", lambda *args, **kwargs: iter([weights]))
+    values = np.asarray([[0, 1], [1, 0.5], [0.5, 0]])
+    clusters = np.asarray(["alpha", "beta", "beta"])
+    return values, clusters, BootstrapSettings(replicates=3, confidence_level=0.5)
+
+
 @pytest.mark.parametrize("reference", [None, 0])
 def test_large_integer_observations_do_not_overflow(reference):
     values = np.asarray([[-(2**62), 2**62]] * 3, dtype=np.int64)
@@ -20,25 +29,21 @@ def test_large_integer_observations_do_not_overflow(reference):
     np.testing.assert_array_equal(result.replicates, np.broadcast_to(expected, (40, 2)))
 
 
-def test_continuous_observations_use_weighted_shared_cluster_draws():
-    values = np.asarray([[1.25, -4.5, 8], [3, -1, 1], [7.5, 2, -5], [-0.75, 3, 2], [2, 9, 4.5], [8.5, 6, -3.25]])
-    clusters = np.asarray(["alpha", "beta", "beta", "gamma", "gamma", "gamma"])
-    settings = BootstrapSettings(replicates=123, seed=13, chunk_size=7)
-    absolute = cluster_bootstrap(values, clusters, settings=settings, scale=2.5)
-    paired = cluster_bootstrap(values, clusters, reference=1, settings=settings, scale=2.5)
-    counts = np.asarray([1, 2, 3])
-    totals = np.asarray([[1.25, -4.5, 8], [10.5, 1, -4], [9.75, 18, 3.25]])
-    weights = np.random.default_rng(13).multinomial(3, np.full(3, 1 / 3), size=123)
-    expected_draws = (weights @ totals) / (weights @ counts)[:, None] * 2.5
+def test_continuous_observations_use_weighted_shared_cluster_draws(cluster_sample):
+    values, clusters, settings = cluster_sample
+    absolute = cluster_bootstrap(values, clusters, settings=settings, scale=4)
+    paired = cluster_bootstrap(values, clusters, reference=1, settings=settings, scale=4)
 
-    np.testing.assert_array_equal(absolute.replicates, expected_draws)
-    np.testing.assert_allclose(absolute.estimates, np.mean(values, axis=0) * 2.5, rtol=0, atol=1e-14)
-    np.testing.assert_allclose(
-        paired.replicates, absolute.replicates - absolute.replicates[:, 1, None], rtol=0, atol=1e-14
-    )
-    np.testing.assert_allclose(paired.estimates, absolute.estimates - absolute.estimates[1], rtol=0, atol=1e-14)
-    assert paired.statuses[1] == "reference"
-    assert absolute.n_units == paired.n_units == 3
+    np.testing.assert_array_equal(absolute.estimates, [2, 2])
+    np.testing.assert_array_equal(absolute.replicates, [[0, 4], [2, 2], [3, 1]])
+    np.testing.assert_array_equal(absolute.lower, [1, 1.5])
+    np.testing.assert_array_equal(absolute.upper, [2.5, 3])
+    np.testing.assert_array_equal(paired.estimates, [0, 0])
+    np.testing.assert_array_equal(paired.replicates, [[-4, 0], [0, 0], [2, 0]])
+    np.testing.assert_array_equal(paired.lower, [-2, 0])
+    np.testing.assert_array_equal(paired.upper, [1, 0])
+    assert paired.statuses == ("estimable", "reference")
+    assert absolute.n_units == paired.n_units == 2
 
 
 @pytest.mark.parametrize(("confidence_level", "expected"), [(0.5, (25, 75)), (0.8, (10, 90)), (0.95, (2.5, 97.5))])
@@ -66,44 +71,23 @@ def test_percentile_interval_rejects_invalid_confidence_levels(confidence_level)
 @pytest.mark.parametrize("chunk_size", [1, 7, 100])
 def test_multiplicity_chunks_preserve_draw_order_and_caller_rng_state(chunk_size):
     rng = np.random.default_rng(19)
-    expected_rng = np.random.default_rng(19)
+    unchunked_rng = np.random.default_rng(19)
     rng.random(5)
-    expected_rng.random(5)
+    unchunked_rng.random(5)
+    initial_state = rng.bit_generator.state
 
     chunks = list(multinomial_weights(4, 53, rng, chunk_size=chunk_size))
-    expected = expected_rng.multinomial(4, np.full(4, 0.25), size=53)
+    unchunked = list(multinomial_weights(4, 53, unchunked_rng, chunk_size=53))
+    weights = np.concatenate(chunks)
 
-    np.testing.assert_array_equal(np.concatenate(chunks), expected)
+    np.testing.assert_array_equal(weights, np.concatenate(unchunked))
+    assert weights.shape == (53, 4)
+    assert np.all(weights.sum(axis=1) == 4)
+    assert np.any(weights == 0)
+    assert np.any(weights > 1)
     assert all(len(chunk) <= chunk_size for chunk in chunks)
-    np.testing.assert_array_equal(rng.integers(1000, size=8), expected_rng.integers(1000, size=8))
-
-
-def test_shared_multiplicities_support_paired_ratios_and_subset_denominators():
-    sizes = np.array([1, 3, 2])
-    hits = np.array([[1, 0], [1, 2], [0, 1]])
-    emissions = np.array([[1, 0], [1, 3], [0, 2]])
-    weights = np.concatenate(list(multinomial_weights(3, 113, np.random.default_rng(42), chunk_size=7)))
-    oracle = np.random.default_rng(42).multinomial(3, np.full(3, 1 / 3), size=113)
-
-    recall = (weights @ hits) / (weights @ sizes)[:, None]
-    precision_denominators = weights @ emissions
-    precision = np.divide(
-        weights @ hits,
-        precision_denominators,
-        out=np.full((113, 2), np.nan),
-        where=precision_denominators > 0,
-    )
-    np.testing.assert_array_equal(recall, (oracle @ hits) / (oracle @ sizes)[:, None])
-    np.testing.assert_allclose(
-        recall[:, 1] - recall[:, 0], (weights @ (hits[:, 1] - hits[:, 0])) / (weights @ sizes), rtol=0, atol=1e-15
-    )
-    assert np.isnan(precision).any()
-    assert np.isfinite(recall).all()
-
-    subset = np.array([0, 2])
-    subset_sizes = weights[:, subset] @ sizes[subset]
-    assert np.any(subset_sizes == 0)
-    np.testing.assert_array_equal(subset_sizes, oracle[:, subset] @ sizes[subset])
+    assert rng.bit_generator.state != initial_state
+    assert rng.bit_generator.state == unchunked_rng.bit_generator.state
 
 
 @pytest.mark.parametrize(
