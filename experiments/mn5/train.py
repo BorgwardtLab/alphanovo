@@ -13,27 +13,25 @@ from alphanovo.utils.logging import configure_logging
 
 app = typer.Typer(add_completion=False, context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 PROJECT = Path(__file__).resolve().parents[2]
-MN5_PROJECT = Path("/gpfs/projects/ehpc608")
 
 
 @app.command()
 def main(
     context: typer.Context,
-    container: Annotated[Path, typer.Option(envvar="MN5_CONTAINER")] = MN5_PROJECT / "containers/python-3.12.sif",
-    venv: Annotated[Path | None, typer.Option(envvar="MN5_VENV")] = None,
-    checkpoint_root: Annotated[Path, typer.Option()] = MN5_PROJECT / "checkpoints",
+    container: Annotated[Path, typer.Option(envvar="MN5_CONTAINER")],
+    venv: Annotated[Path, typer.Option(envvar="MN5_VENV")],
+    data_root: Annotated[Path, typer.Option()],
+    checkpoint_root: Annotated[Path, typer.Option()],
 ) -> None:
     """Run training with literal Hydra overrides forwarded after ``--``."""
     environment = dict(os.environ)
     job_id = environment["SLURM_JOB_ID"]
-    selected_venv = venv if venv is not None else MN5_PROJECT / environment["USER"] / "alphanovo_venv"
-    interpreter = selected_venv / "bin/python"
-    for required in (container, selected_venv):
+    interpreter = venv / "bin/python"
+    for required in (container, interpreter):
         if not required.exists():
             raise FileNotFoundError(f"Required MN5 runtime is missing: {required}")
-    data_prefix = MN5_PROJECT / "metaptcm"
-    if not data_prefix.is_dir():
-        raise FileNotFoundError(f"MN5 training data is missing: {data_prefix}")
+    if not data_root.is_dir():
+        raise FileNotFoundError(f"MN5 training data is missing: {data_root}")
     checkpoint = checkpoint_root / job_id
     checkpoint.mkdir(parents=True, exist_ok=True)
     log_directory = PROJECT / "logs/mn5"
@@ -50,6 +48,7 @@ def main(
         str(interpreter),
         "scripts/train.py",
         "+mn5=multinode",
+        f"data.mn5_prefix={data_root}/",
         f"training.checkpoint.model_save_folder_path={checkpoint}",
         f"logs.prefix={log_directory}",
         *context.args,

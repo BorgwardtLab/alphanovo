@@ -4,7 +4,9 @@ from pathlib import Path
 
 from omegaconf import OmegaConf
 
-from alphanovo.utils.figures.baselines import baseline_hex
+from matplotlib.colors import to_hex
+
+from alphanovo.utils.figures.baselines import BASELINE_COLORS
 
 
 def load_config(path: Path) -> dict:
@@ -57,4 +59,4 @@ MODEL_MARKERS = {
 }
 MODEL_MARKER_COLOR = "#333333"
 
-MODEL_COLORS: dict[str, str] = {name: baseline_hex(name) for name in MODEL_MARKERS}
+MODEL_COLORS: dict[str, str] = {name: to_hex(BASELINE_COLORS[name]) for name in MODEL_MARKERS}

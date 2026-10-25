@@ -141,14 +141,22 @@ Configure curated label-free spectra, the checkpoint and output directory in
 Inspect a submission with:
 
 ```bash
-uv run python -m alphanovo.cli.submit benchmark/run_alphanovo --dry-run \
-  --override options.checkpoint=/shared/model.ckpt
+uv run python -m experiments.benchmark.run_alphanovo +benchmark=run_alphanovo \
+  inference.model.checkpoint=/shared/model.ckpt \
+  inference.species_data_root=/shared/curated_hdf --cfg job
 ```
 
-Remove `--dry-run` to submit. HLA recipes are
-`immunopeptidomics/hla_1/inference` and `immunopeptidomics/hla_2/inference`,
-both with explicit `options.run`. Validate acquisition
-precursors, blank reference labels and required isolation windows without
+Replace `--cfg job` with `--multirun` to submit through the selected Hydra launcher.
+For HLA inference, use the matching experiment configuration:
+
+```bash
+uv run python scripts/inference.py +immunopeptidomics/hla_1=inference \
+  inference.model.checkpoint=/shared/hla_model.ckpt \
+  inference.peak_path=/shared/hla_run.hdf --cfg job
+```
+
+Use `hla_2` for class II. Supply each acquisition through `inference.peak_path`.
+Validate acquisition precursors, blank reference labels and isolation windows without
 modifying the HDF:
 
 ```bash
@@ -160,69 +168,17 @@ Keep labelled references separate from inference inputs. Regenerate whole files
 through the private preparation workflow when acquisition inputs change.
 Existing frozen sources, predictions and receipts remain on the pool.
 
-## Rebuild acquisition-charge inputs
+## Acquisition preparation
 
-One command rereads the original RAW/mzML acquisitions, regenerates complete
-reference and native files, and validates the resulting HDF/MGF pair:
+The private [preparation workflow](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition/preparation)
+owns acquisition recovery, reference construction and label-free model inputs.
+It uses acquisition m/z and charge, reports instrument isolation-target fallback
+counts, and retains unknown-charge references as scoring abstentions.
 
-```bash
-uv run python -m experiments.benchmark.rebuild_inputs \
-  experiments/benchmark/config/rebuild_inputs.yaml \
-  --output-dir outputs/benchmark/rebuilt_inputs
-```
+Regenerate complete files when acquisition fields or reference chemistry change.
+Reuse predictions only after comparing consumed spectrum identities, peaks, m/z
+and charge. Recompute scores, uncertainty estimates and figures for changed
+references. Preserve existing campaign artifacts in their current locations.
 
-The included recipe selects the current N. crassa and Phaeodactylum reference
-populations. Run complete acquisition workloads through `sbatch` on the cluster.
-Each benchmark follows the same fixed sequence: load its declared references,
-join acquisition identities, recover charge, write fresh files, validate.
-The script does not modify sources or overwrite an existing output directory.
-
-Configuration paths resolve against their YAML or CSV file. Each acquisition
-manifest has the declared `acquisition_keys` and an `acquisition_source` path.
-`source_index_column` must hold the original **zero-based acquisition index**:
-Thermo native scan number minus one, or the ordinal spectrum index in mzML.
-Benchmark spectrum IDs are not acquisition indices. `charge_reference_column`
-selects the original search charge, including `charge` in an untouched labelled
-library or `charge_reference` in an already prepared reference.
-
-The reference HDF must contain its declared acquisition m/z in
-`precursor_mz_observed`, retention time in minutes, and complete matching peaks.
-Those measured m/z values and the reference population remain unchanged. The
-script verifies acquisition identity through retention time and exact peak
-agreement, then obtains charge and isolation windows directly from the acquisition.
-It fails when the source scan cannot reproduce the reference spectrum. This
-preserves an established precursor-m/z convention while removing search charge
-from model inputs; it does not reconstruct missing acquisition m/z from peptide
-labels. Select `window` or `ppm` explicitly for each configured population.
-
-Each output benchmark directory contains:
-
-- `reference.hdf`: every reference spectrum entry and its original annotations,
-  with search charge preserved as `charge_reference` and acquisition charge in
-  `charge`/`charge_observed`. Original library m/z is preserved as
-  `precursor_mz_reference`; `precursor_mz` uses the curated measured value.
-  AlphaBase recomputes charge-dependent peptide hashes.
-- `input.hdf` and `input.mgf`: the same charge-known spectra in the same order,
-  with empty HDF reference annotations and dense native spectrum IDs. MGF includes
-  `SCANS` and omits `SEQ`, as required by the baseline readers. MGF retention
-  times are seconds; HDF retention times are minutes.
-- `input.*.availability.json`: native positions mapped to full reference
-  positions, including reference entries with unknown acquisition charge.
-- `charges.csv`: charge comparison and original acquisition identities.
-
-Unknown acquisition charge remains zero in references and never receives a
-search-derived replacement. Native files exclude those spectrum entries;
-downstream scoring must restore them as abstentions using the availability map.
-An entirely unavailable population produces empty native files and a complete
-availability map; skip native inference when `native_spectra` is zero.
-The root `summary.json` counts reference/native spectrum entries, unavailable
-charges and known-charge disagreements. Logs go to stdout and `rebuild.log`.
-
-The control script runs in the ordinary `uv` environment. Thermo reading runs
-in the explicitly configured AlphaRaw/Mono environment via
-[`read_thermo.py`](read_thermo.py); the included recipe uses the existing Pixi
-runtime. Configure another installed runtime through `raw.python` and
-`raw.library_dir`, with a positive per-acquisition `raw.timeout_seconds`.
-Use `raw: null` for mzML-only preparation. The script neither installs runtimes
-nor changes existing campaign artifacts. Cohort construction and model-specific
-prediction formatting remain in the private baselines repository.
+The species/HLA composite has one centered legend at the bottom, with RF above CT
+and MD above RN. It does not export a separate model legend.

@@ -28,11 +28,6 @@ def test_cross_species_profile_composes(cross_species_config) -> None:
     assert "E_coli" in Path(config.paths.dia_files[0]).name
 
 
-@pytest.fixture(autouse=True)
-def scheduler_preflight(monkeypatch):
-    monkeypatch.setattr("alphanovo.utils.slurm_fallback._preflight", Mock(return_value=SimpleNamespace(returncode=0)))
-
-
 @pytest.fixture
 def dia_config(hydra_config, tmp_path: Path):
     return hydra_config(
@@ -241,6 +236,12 @@ def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path, mo
             "dia_search/dataset=lab_cohort_tryptic",
             f"paths.output_dir={tmp_path / 'out'}",
             "diann.use_quant=true",
+            "paths.dia_files=[a.raw,b.raw]",
+            "paths.dia_name=cohort",
+            "paths.reference_fastas=[reference.fasta]",
+            "paths.predictions=[predictions.csv]",
+            "tools.diann_exe=/tools/diann",
+            "tools.dotnet_root=/tools/dotnet",
         ],
     )
     raw_files = [Path("a.raw"), Path("b.raw")]

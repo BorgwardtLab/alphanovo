@@ -105,11 +105,6 @@ SOURCE_ROOT = Path(
         "outputs/benchmark",
     )
 )
-# Curves come from the canonical suite, not from variants/nopenalty_ptm_holdout. That variant existed
-# only to get unpenalized curves while the confidence gate was still applied to the reported
-# metrics; the gate is gone, so the canonical bundle is already unpenalized -- and it is the one
-# holding the joint bidirectional decoder. The variant still holds the superseded checkpoint, so reading
-# curves from it would plot one decoder's curves beside another decoder's bars.
 CURVE_ROOT = SOURCE_ROOT
 PR_BAND_CACHE = SOURCE_ROOT / "bootstrap/cache/pr_bands"
 BOOTSTRAP_ROOT = Path(os.environ.get("BENCHMARK_BOOTSTRAP_ROOT", SOURCE_ROOT / "bootstrap/results"))

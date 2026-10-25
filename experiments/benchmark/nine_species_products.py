@@ -17,7 +17,7 @@ from experiments.benchmark.nine_species_composite import (
 )
 from experiments.benchmark.plotting import MAIN_FIGURE_EXCLUDED_MODELS
 from experiments.benchmark.pr_reporting import PrCurveCatalog, load_mgf_spectrum_counts
-from experiments.benchmark.registry import load_datasets, load_models
+from experiments.benchmark.registry import load_datasets, load_models, resolve_path
 
 DEFAULT_CONFIG = Path(__file__).with_name("config") / "nine_species.json"
 app = typer.Typer(add_completion=False)
@@ -142,8 +142,7 @@ def load_condition(
 def main(output_dir: Path, config: Path = DEFAULT_CONFIG) -> None:
     """Rebuild paired composites without rerunning inference, scoring or bootstrap draws."""
     configuration = json.loads(config.read_text())
-    root = Path(configuration["campaign_root"]).expanduser()
-    assert root.is_absolute(), "campaign_root must be absolute"
+    root = resolve_path(configuration["campaign_root"], config.resolve().parent)
     registries = root / configuration["registry_root"]
     models = load_models(registries / "models.yaml")
     datasets = load_datasets(registries / "datasets.yaml")

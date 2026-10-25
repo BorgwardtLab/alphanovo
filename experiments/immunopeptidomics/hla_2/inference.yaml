@@ -1,32 +1,31 @@
-launcher: slurm_mpib_h100_hpcl91
-resources:
-  slurm_array_parallelism: 4
-  timeout_min: 480
-  cpus_per_task: 10
-  gpus_per_node: 1
-  mem_gb: 40
-  slurm_partition: p.hpcl91,p.hpcl94g
-  slurm_gres: gpu:h100:1
-  slurm_gpus_per_task: 1
-  slurm_additional_parameters:
-    requeue: false
-    qos: normal
-    nice: 10000
-environment:
-  TQDM_DISABLE: '1'
-options:
-  input_hdf_dir: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/runs/history/plans/figure2_window_20261018T073853Z/inputs/hla2
-  run: ???
-  checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/logs/n_peaks_exp/n_peaks_475/2025-05-25_16-36-19/checkpoints/last-v1.ckpt
-  output: /fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/alphanovo
-command:
-- python
-- scripts/inference.py
-- inference.model.checkpoint=${options.checkpoint}
-- inference.peak_path=${options.input_hdf_dir}/${options.run}.hdf
-- inference.output_path=${options.output}
-- inference.compute_metrics=false
-- inference.precursor_match_mode=ppm
-- preprocessing.min_sequence_coverage=0
-- loaders=l40s
-- compute.n_workers=0
+# @package _global_
+defaults:
+  - override /loaders: l40s
+  - override /hydra/launcher: slurm_mpib_h100_hpcl91
+
+inference:
+  model:
+    checkpoint: ???
+  peak_path: ???
+  output_path: outputs/benchmark/hla_2/predictions
+  compute_metrics: false
+  precursor_match_mode: ppm
+preprocessing:
+  min_sequence_coverage: 0
+compute:
+  n_workers: 0
+hydra:
+  job:
+    env_set:
+      TQDM_DISABLE: '1'
+  launcher:
+    timeout_min: 480
+    cpus_per_task: 10
+    mem_gb: 40
+    gpus_per_node: 1
+    gpus_per_task: 1
+    array_parallelism: 4
+    additional_parameters:
+      requeue: false
+      qos: normal
+      nice: 10000

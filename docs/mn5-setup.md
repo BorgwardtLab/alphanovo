@@ -41,37 +41,33 @@ This pulls a Python 3.12 Singularity container, creates a venv at
 
 ## Running Tests
 
-Run the MN5 runtime smoke test through Submitit:
+Submit the runtime smoke test directly from the repository root:
 
 ```bash
-uv run python -m alphanovo.cli.submit mn5/pytorch_smoke
+mkdir -p logs/mn5
+sbatch --partition=acc --account=ehpc608 --qos=acc_debug --nodes=1 \
+  --ntasks=1 --gres=gpu:1 --cpus-per-task=20 --time=00:10:00 \
+  --output=logs/mn5/%j_smoke.out \
+  --wrap='module load cuda/12.6 cudnn/9.6.0-cuda12 nccl/2.24.3-1 singularity/3.11.5; unset PYTHONHOME PYTHONPATH; uv run --no-sync python containers/test_pytorch_mn5.py'
 ```
 
 It checks CUDA operations and required imports on the host and inside Singularity.
-The general GPU test runner is `tests/run_cluster.py`; it uses its current interpreter.
-Running that suite inside an MN5 container remains untested.
+The general GPU test runner is `tests/run_cluster.py`.
 
 ## Training
 
+Set `MN5_CONTAINER` and `MN5_VENV` to the prepared runtime paths. Submit one
+training rank per GPU using `srun`:
+
 ```bash
-# Full training (2 nodes, 8x H100, effective batch size 4096, 30 epochs)
-uv run python -m alphanovo.cli.submit mn5/train
-
-# Smoke test (2 epochs, 20 files)
-uv run python -m alphanovo.cli.submit mn5/train -- \
-    data.limit_loaded_files=20 training.max_epochs=2
-
-# Override any parameter
-uv run python -m alphanovo.cli.submit mn5/train -- training.max_epochs=50
+sbatch --partition=acc --account=ehpc608 --qos=acc_ehpc --nodes=2 \
+  --ntasks-per-node=4 --gres=gpu:4 --cpus-per-task=20 --time=3-00:00:00 \
+  --output=logs/mn5/%j_train.out \
+  --wrap='module load singularity/3.11.5; srun uv run --no-sync python experiments/mn5/train.py --data-root /shared/metaptcm --checkpoint-root /shared/checkpoints -- training.max_epochs=30'
 ```
 
-The native preset in `config/submitit/slurm_mn5_h100_acc.yaml` owns the
-allocation and module setup. Submitit starts each training rank; the Python
-launcher enters Singularity directly. Set `MN5_CONTAINER` or `MN5_VENV` to select
-an existing runtime. Use `--dry-run` to inspect resources and literal arguments.
-
-### Monitoring
-
-- **Logs:** Submitit output below `logs/submitit/`; training logs in `logs/mn5/`
-- **Checkpoints:** `/gpfs/projects/ehpc608/checkpoints/<JOB_ID>/`
-- **W&B:** Set `WANDB_API_KEY` before submitting; defaults to offline mode
+For a short run, append `data.limit_loaded_files=20 training.max_epochs=2` to the
+training command. The launcher enters Singularity once per rank and forwards
+Hydra overrides literally. Model settings live in `experiments/mn5/multinode.yaml`.
+Training logs are written under `logs/mn5/` and checkpoints under the configured
+checkpoint root and job ID. W&B defaults to offline mode.

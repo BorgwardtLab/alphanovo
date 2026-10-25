@@ -226,7 +226,7 @@ def _draw_bar_panel(
             position,
             point,
             bottom=0,
-            color=BASELINE_COLORS.get(model, plot_settings.na_color),
+            color=BASELINE_COLORS[model],
             width=0.58,
             zorder=2,
         )
@@ -814,7 +814,7 @@ def _regime_bar_panel(
             position,
             point,
             bottom=0,
-            color=BASELINE_COLORS.get(model, plot_settings.na_color),
+            color=BASELINE_COLORS[model],
             width=0.7,
             zorder=2,
         )

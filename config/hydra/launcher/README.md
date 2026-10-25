@@ -11,37 +11,11 @@ Keep one preset per cluster and partition. GPU types in preset names describe
 the default hardware. Use overrides for GPU types, node counts, tests and
 experiment resources.
 
-## Named workflows
+## Workflow submission
 
-[Workflow recipes](../../../experiments/README.md) select a launcher and override workload
-resources. CPU jobs use `slurm_mpib_cpu_hpcl94c`; H100 jobs use
-`slurm_mpib_h100_hpcl91` or `slurm_mpib_h100_hpcl94g`. MN5 uses
-`slurm_mn5_h100_acc` with overrides in its smoke-test recipe.
-
-```bash
-make test-cluster SITE=raven SUBMIT_ARGS="--dry-run"
-```
-
-Named workflows preserve the submitting Python environment and disable automatic
-requeue. Training presets configure their own requeue policy. GPU counts in
-`gpus_per_node`, `gpus_per_task` and typed `gres` must agree.
-
-## Access fallbacks
-
-[submission_fallbacks.yaml](../../compute/submission_fallbacks.yaml) controls the
-shared executor's fallback requests:
-
-- Hyde CPU: `p.hpcl94c` to `p.hpcl93`.
-- Hyde H100: `p.hpcl91`/`p.hpcl94g` to L40S on `p.hpcl93`.
-
-`sbatch --test-only` validates access before submission. Only configured access
-or unsupported-resource rejections activate a fallback; busy hardware stays
-queued on the preferred request. A fallback preserves CPU, memory, GPU/node
-counts and wall time, and must pass validation. Failed real submissions are
-not retried implicitly.
-
-Switches are logged to stdout and the Submitit directory's `submission.log`.
-`--dry-run` shows eligible fallbacks without contacting Slurm.
+Use [Hydra entry points or direct sbatch commands](../../../experiments/README.md).
+DIA and entrapment dependency chains use the native presets in `config/submitit/`.
+Submission errors propagate for the selected partition and GPU request.
 
 ## Viper
 

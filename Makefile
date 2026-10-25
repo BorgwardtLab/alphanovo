@@ -5,25 +5,20 @@ TEST_PATHS := ./tests/ ./alphanovo/
 
 PARALLEL := -n auto --maxprocesses 8 --dist loadfile
 
-LAUNCHER_hyde  := slurm_mpib_h100_hpcl94g
-LAUNCHER_dais  := slurm_dais_h200_gpu1
-LAUNCHER_raven := slurm_raven_a100_gpu
-LAUNCHER_viper := slurm_viper_mi300a_apu
-
-RESOURCE_ARGS_dais := --override resources.slurm_additional_parameters.gres=gpu:h200:2
-RESOURCE_ARGS_raven := --override resources.gpus_per_node=4 \
-	--override resources.slurm_gpus_per_task=4 \
-	--override resources.cpus_per_task=8 --override resources.mem_gb=256
-RESOURCE_ARGS_viper := --override resources.cpus_per_task=48 --override resources.mem_gb=200 \
-	--override resources.gpus_per_node=null --override resources.slurm_gpus_per_task=null
+# SLURM presets. Each gres names the card: hpcl91 also exposes MIG slices, so a
+# bare `gpu:N` can allocate partial cards. Multi-GPU goes to hpcl94g, which has
+# the faster host-to-device link and is not shared with a co-tenant lab.
+SBATCH_hyde  := --partition=p.hpcl94g --gres=gpu:h100:2 --cpus-per-task=16 --mem=48G
+SBATCH_dais  := --partition=gpu1 --gres=gpu:h200:2 --cpus-per-task=16 --mem=48G
+SBATCH_raven := --partition=gpu --gres=gpu:a100:4 --cpus-per-task=8 --mem=256G
+SBATCH_viper := --partition=apu --constraint=apu --gres=gpu:2 --cpus-per-task=48 --mem=200G
 
 SITE ?=
-LAUNCHER ?= $(LAUNCHER_$(SITE))
-SUBMIT_ARGS ?=
+SBATCH_ARGS ?= $(SBATCH_$(SITE))
 
 # Without this, a misspelled site expands to nothing and the job still submits.
 ifneq ($(SITE),)
-ifeq ($(LAUNCHER_$(SITE)),)
+ifeq ($(SBATCH_$(SITE)),)
 $(error unknown SITE '$(SITE)'; known sites: hyde dais raven viper)
 endif
 endif
@@ -35,11 +30,19 @@ help: ## List available targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
 	@echo ""
-	@echo "  make test-cluster SITE=hyde|dais|raven|viper      shared hardware launcher"
-	@echo "  make test-cluster LAUNCHER=... SUBMIT_ARGS=\"--dry-run\""
+	@echo "  make test-cluster SITE=hyde|dais|raven|viper  per-site partition and gres"
+	@echo "  make test-cluster SBATCH_ARGS=\"...\"          raw sbatch flags instead"
 
 test: ## Quick run on CPU only; GPU and distributed tests skip themselves
 	CUDA_VISIBLE_DEVICES= $(PYTEST) $(PARALLEL) $(TEST_PATHS)
 
+# Fail with a pointer to the local lane rather than running something else.
 test-cluster: ## Submit the GPU and distributed suite to SLURM and print the job id
-	uv run python -m alphanovo.cli.submit tests $(if $(LAUNCHER),--launcher $(LAUNCHER)) $(RESOURCE_ARGS_$(SITE)) $(SUBMIT_ARGS)
+	@command -v sbatch >/dev/null 2>&1 || { \
+		echo "sbatch not found: this target needs a SLURM login node."; \
+		echo "Run 'make test' for the CPU-only lane instead."; \
+		exit 1; }
+	@mkdir -p logs/slurm_logs
+	sbatch $(SBATCH_ARGS) --job-name=tests --nodes=1 --ntasks-per-node=1 \
+		--time=01:00:00 --output=logs/slurm_logs/%j_tests.out \
+		--wrap="uv run --no-sync python -m tests.run_cluster"

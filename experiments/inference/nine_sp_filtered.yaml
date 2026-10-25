@@ -24,16 +24,16 @@ compute:
     name: inference
 
 model:
-  checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/logs/n_peaks_exp/n_peaks_800/2025-05-25_16-36-29/checkpoints/last-v1.ckpt
+  checkpoint: ???
 
 precursor_match_mode: ppm
 
-species_data_root: /fs/pool/pool-mann-borgwardt/alphanovo/casanovo/ninespecies/ninespecies_filtered_metaptcm_massive_hdf/
+species_data_root: ???
 
 results:
-  path: /fs/pool/pool-mann-borgwardt/alphanovo/inference/nine_species_filtered
+  path: outputs/benchmark/nine_sp_filtered
   filename: nine_sp_filtered_metaptcm_massive_hdf_results.csv
-output_path: /fs/pool/pool-mann-borgwardt/alphanovo/inference/nine_species_filtered
+output_path: outputs/benchmark/nine_sp_filtered
 
 # Information from https://www.pnas.org/doi/10.1073/pnas.1705691114#st02
 species:

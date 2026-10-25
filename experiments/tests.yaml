@@ -1,9 +1,0 @@
-launcher: slurm_mpib_h100_hpcl94g
-resources:
-  timeout_min: 60
-  cpus_per_task: 16
-  gpus_per_node: 2
-  mem_gb: 48
-  slurm_gpus_per_task: 2
-  nodes: 1
-command: [python, tests/run_cluster.py]

@@ -39,6 +39,13 @@ uv run python scripts/dia_search.py \
   workflow.from_stage=extend_fasta
 ```
 
+The `cross_species` and `lab_cohort_tryptic` profiles require explicit input and
+tool paths. Supply `paths.reference_fastas`, `paths.predictions`, `paths.dia_files`,
+`tools.diann_exe` and `tools.dotnet_root` through a local configuration or CLI
+overrides. Cross-species inference also requires `paths.checkpoint`, `paths.hdf_dir`
+and the selected `cross_species.raw_files.<species>` acquisition. Keep campaign
+configuration beside its artifacts; the examples below show stage/resource overrides.
+
 GPU and CPU partitions are independent workflow settings. The defaults follow the Hyde cluster Code of Conduct: single-GPU inference and spectral-library stages use `p.hpcl91`, while CPU-only stages use `p.hpcl94c`. GPU choices include `p.hpcl8`, `p.hpcl91`, `p.hpcl93`, and `p.hpcl94g`; CPU choices include `p.hpcl92` and `p.hpcl94c`.
 
 `workflow.hardware.gpu_preset` names the `config/hardware/` preset of the GPU partition's card, which sets the inference batch size, precision and attention kernel. Change it together with the partition. Select `p.hpcl93`, whose cards are L40S, for the GPU stages explicitly with:

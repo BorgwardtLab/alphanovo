@@ -115,7 +115,7 @@ def _draw_recall_summary(  # noqa: PLR0913
             value,
             y,
             s=_model_mark_size(model),
-            color=BASELINE_COLORS.get(model, plot_settings.na_color),
+            color=BASELINE_COLORS[model],
             edgecolor="black" if model == "AlphaNovo" else "none",
             linewidth=0.4,
             zorder=4 if model == "AlphaNovo" else 3,
@@ -414,7 +414,7 @@ def _plot_species_race_page(  # noqa: PLR0913 - every page retains its whole-cel
                 y_by_species[interval.species],
                 interval.ci_low,
                 interval.ci_high,
-                color=BASELINE_COLORS.get(interval.model, plot_settings.na_color),
+                color=BASELINE_COLORS[interval.model],
                 linewidth=plot_settings.linewidths["medium"],
                 zorder=2,
             )
@@ -427,7 +427,7 @@ def _plot_species_race_page(  # noqa: PLR0913 - every page retains its whole-cel
             observed[metric],
             observed["species"].map(y_by_species),
             s=_model_mark_size(model),
-            color=BASELINE_COLORS.get(model, plot_settings.na_color),
+            color=BASELINE_COLORS[model],
             edgecolor="black" if model == "AlphaNovo" else "white",
             linewidth=0.45,
             zorder=5 if model == "AlphaNovo" else 3,
@@ -606,7 +606,7 @@ def plot_challenging_generalization(  # noqa: PLR0915
                 float(observed[metric].mean()),
                 y + offset,
                 s=_model_mark_size(model),
-                color=BASELINE_COLORS.get(model, plot_settings.na_color),
+                color=BASELINE_COLORS[model],
                 edgecolor="black" if model == "AlphaNovo" else "white",
                 linewidth=0.45,
                 zorder=5 if model == "AlphaNovo" else 3,
@@ -747,7 +747,7 @@ def plot_challenging_generalization_means(table: pd.DataFrame, quality: pd.DataF
                 float(observed[metric].mean()),
                 y + offset,
                 s=_model_mark_size(model),
-                color=BASELINE_COLORS.get(model, plot_settings.na_color),
+                color=BASELINE_COLORS[model],
                 edgecolor="black" if model == "AlphaNovo" else "white",
                 linewidth=0.45,
                 zorder=5 if model == "AlphaNovo" else 3,
@@ -866,7 +866,7 @@ def _draw_precision_cell(
         if not finite_x.size:
             continue
         is_alphanovo = model == "AlphaNovo"
-        color = BASELINE_COLORS.get(model, plot_settings.na_color)
+        color = BASELINE_COLORS[model]
         band = _origin_anchored_band(frames[model], x_metric)
         if band is not None:
             band_x, band_low, band_high = band

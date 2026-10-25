@@ -3,14 +3,7 @@
 # Multi-node training on MareNostrum 5 (2 nodes, 8x H100 64GB)
 # Effective batch size: 8 GPUs x 128 batch/GPU x 4 grad_accum = 4096
 #
-# Submitit starts one Python launcher per rank, which enters Singularity:
-#
-#   uv run python -m alphanovo.cli.submit mn5/train
-#
-# Smoke test (2 epochs, 20 files):
-#
-#   uv run python -m alphanovo.cli.submit mn5/train -- \
-#       data.limit_loaded_files=20 training.max_epochs=2
+# Submit with the direct sbatch/srun command in docs/mn5-setup.md.
 
 defaults:
   - override /data: mn5_metaptcm

@@ -5,7 +5,7 @@ from typer.testing import CliRunner
 from experiments.mn5 import train
 
 
-def test_training_enters_container_once_per_submitit_rank(tmp_path, monkeypatch):
+def test_training_enters_container_once_per_slurm_rank(tmp_path, monkeypatch):
     project = tmp_path / "source"
     runtime = tmp_path / "runtime"
     project.mkdir()
@@ -14,9 +14,9 @@ def test_training_enters_container_once_per_submitit_rank(tmp_path, monkeypatch)
     container = runtime / "python.sif"
     container.touch()
     venv = runtime / "venv"
-    venv.mkdir()
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin/python").touch()
     monkeypatch.setattr(train, "PROJECT", project)
-    monkeypatch.setattr(train, "MN5_PROJECT", runtime)
     monkeypatch.setattr(train, "configure_logging", lambda path: None)
     monkeypatch.setenv("SLURM_JOB_ID", "123")
     monkeypatch.setenv("SLURM_PROCID", "5")
@@ -31,6 +31,8 @@ def test_training_enters_container_once_per_submitit_rank(tmp_path, monkeypatch)
             str(container),
             "--venv",
             str(venv),
+            "--data-root",
+            str(runtime / "metaptcm"),
             "--checkpoint-root",
             str(runtime / "checkpoints"),
             "--",

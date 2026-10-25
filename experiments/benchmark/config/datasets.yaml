@@ -1,18 +1,19 @@
-root: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition
+# Set root explicitly; relative paths resolve against this configuration file.
+root: null
 cells:
   five_deleaked:
     species_set: five_test_without_validation
-    hdf_dir: /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/runs/history/products/figure2_acquisition_20261016T193500Z/validation_excluded_inputs/five_deleaked/hdf
-    mgf_dir: /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/inputs/references/five_deleaked/mgf
+    hdf_dir: inputs/references/five_deleaked/hdf
+    mgf_dir: inputs/references/five_deleaked/mgf
   ptm_holdout:
     species_set: ptm
-    hdf_dir: /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/runs/history/ptm_preparation/inputs/ptm_holdout/hdf
-    mgf_dir: /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/inputs/references/ptm_holdout/mgf
+    hdf_dir: inputs/references/ptm_holdout/hdf
+    mgf_dir: inputs/references/ptm_holdout/mgf
   nine_species:
     species_set: nine
-    hdf_dir: /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261019_nine_v2_20261019T095044Z/references/full/hdf
-    mgf_dir: /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261019_nine_v2_20261019T095044Z/references/full/mgf
+    hdf_dir: inputs/references/nine_species/hdf
+    mgf_dir: inputs/references/nine_species/mgf
   nine_species_deleaked:
     species_set: nine
-    hdf_dir: /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261019_nine_v2_20261019T095044Z/curated/nine_species_deleaked/hdf
-    mgf_dir: /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261019_nine_v2_20261019T095044Z/curated/nine_species_deleaked/mgf
+    hdf_dir: inputs/references/nine_species_deleaked/hdf
+    mgf_dir: inputs/references/nine_species_deleaked/mgf

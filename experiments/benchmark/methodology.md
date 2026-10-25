@@ -14,6 +14,11 @@ have equal nonzero residue counts and all residues match. Terminal deltas fold
 into the adjacent residue. Mass agreement does not establish exact modification
 chemistry or experimental site localization.
 
+Total-mass interfaces return a peptide's precursor m/z, including water and
+charge contributions; scalar calls use the batch arithmetic. Residue-mass
+interfaces return one value per residue for alignment, folding terminal shifts
+into adjacent residues and retaining unresolved positions as NaN.
+
 For N labelled spectra, E emitted predictions, C matched peptide-spectrum
 matches and A matched residues:
 

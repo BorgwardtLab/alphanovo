@@ -17,11 +17,6 @@ from experiments.entrapment import dia
 from experiments.entrapment.dia import output_specs
 
 
-@pytest.fixture(autouse=True)
-def scheduler_preflight(monkeypatch):
-    monkeypatch.setattr("alphanovo.utils.slurm_fallback._preflight", Mock(return_value=SimpleNamespace(returncode=0)))
-
-
 @pytest.fixture
 def workflow_config():
     return OmegaConf.create(

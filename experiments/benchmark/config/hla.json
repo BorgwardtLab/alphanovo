@@ -4,7 +4,7 @@
     "gt": "../../../outputs/benchmark/inputs/hla1_pxd6939/references.parquet",
     "gt_deleaked": "../../../outputs/benchmark/inputs/hla1_pxd6939/references_deleaked.parquet",
     "eval_dir": "../../../outputs/benchmark/hla/hla1_pxd6939",
-    "cohort_path": "/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/inputs/references/hla1_pxd6939/cohort.json",
+    "cohort_path": "../../../outputs/benchmark/inputs/hla1_pxd6939/cohort.json",
     "pred_dirs": {
       "AdaNovo": "../../../outputs/benchmark/inputs/hla1_pxd6939/all_predictions/adanovo.parquet",
       "AlphaNovo": "../../../outputs/benchmark/inputs/hla1_pxd6939/all_predictions/alphanovo.parquet",
@@ -36,7 +36,7 @@
     "gt": "../../../outputs/benchmark/inputs/hla2_pxd6939/references.parquet",
     "gt_deleaked": "../../../outputs/benchmark/inputs/hla2_pxd6939/references_deleaked.parquet",
     "eval_dir": "../../../outputs/benchmark/hla/hla2_pxd6939",
-    "cohort_path": "/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/inputs/references/hla2_pxd6939/cohort.json",
+    "cohort_path": "../../../outputs/benchmark/inputs/hla2_pxd6939/cohort.json",
     "pred_dirs": {
       "AdaNovo": "../../../outputs/benchmark/inputs/hla2_pxd6939/all_predictions/adanovo.parquet",
       "AlphaNovo": "../../../outputs/benchmark/inputs/hla2_pxd6939/all_predictions/alphanovo.parquet",

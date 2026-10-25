@@ -1,2 +1,0 @@
-launcher: slurm_mn5_h100_acc
-command: [python, experiments/mn5/train.py]

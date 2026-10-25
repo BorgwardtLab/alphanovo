@@ -254,34 +254,6 @@ class Results:
                 flat_metrics[metric_name] = float(value)
         return pd.DataFrame.from_dict(flat_metrics, orient="index", columns=["value"])
 
-    def save_metrics(self, path: Path) -> None:
-        """Write metrics beside an existing prediction artifact.
-
-        Parameters
-        ----------
-        path : Path
-            Directory containing ``{name}_predictions.csv`` and receiving
-            ``{name}_metrics.csv``.
-
-        Raises
-        ------
-        FileNotFoundError
-            If the prediction artifact does not exist.
-        ValueError
-            If the result has no name or metrics.
-        """
-        if self.name is None:
-            raise ValueError("a result name is required to save metrics")
-        if self.metrics_df is None:
-            raise ValueError("metrics are required to save metrics")
-
-        prediction_path = path / f"{self.name}_predictions.csv"
-        metrics_path = path / f"{self.name}_metrics.csv"
-        if not prediction_path.is_file():
-            raise FileNotFoundError(f"prediction artifact is missing: {prediction_path}")
-
-        self.metrics_df.to_csv(metrics_path)
-
     def save(self, path: Path) -> None:
         """Save prediction and metric CSVs.
 
