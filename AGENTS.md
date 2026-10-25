@@ -150,7 +150,7 @@ make test-cluster                # GPU and distributed lanes on SLURM
 Testing guidelines:
 
 - Keep tests minimal and focused on repository logic and scaffolding. Mock external systems such as Submitit and DIA-NN at their boundaries; do not retest their execution or algorithms, or snapshot resource defaults. Prefer real lightweight helpers and temporary files over mocking internal call chains.
-- Make extensive use of fixtures instead of setup/teardown blocks or repeated local setup.
+- For every test change, consolidate shared setup into fixtures and repeated test logic into `@pytest.mark.parametrize`. Preserve distinct regression cases, behavioral coverage, and assertion strength.
 - Every test should assert meaningful production behavior.
 - Remove dead test code when you encounter it:
   - unused fixtures

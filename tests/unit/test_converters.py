@@ -775,41 +775,19 @@ class TestMzMLParser:
 class TestSpecLibToMGF:
     """Test the spectral library to MGF conversion functions."""
 
-    def test_format_sequence_with_mods_no_mods(self, test_peptide_base):
-        """Test formatting sequence without modifications."""
-        sequence = test_peptide_base
-        mods_str = ""
-        mod_sites_str = ""
-
-        result = format_sequence_with_mods(sequence, mods_str, mod_sites_str)
-        assert result == test_peptide_base
-
-    def test_format_sequence_with_mods_oxidation(self):
-        """Test formatting sequence with oxidation."""
-        sequence = "PEPTMIDE"
-        mods_str = "Oxidation@M"
-        mod_sites_str = "5"
-
-        result = format_sequence_with_mods(sequence, mods_str, mod_sites_str)
-        assert result == "PEPTM+15.995IDE"
-
-    def test_format_sequence_with_mods_nterm(self, test_peptide_base):
-        """Test formatting sequence with N-terminal modification."""
-        sequence = test_peptide_base
-        mods_str = "Acetyl@Any_N-term"
-        mod_sites_str = "0"
-
-        result = format_sequence_with_mods(sequence, mods_str, mod_sites_str)
-        assert result == "+42.011" + test_peptide_base
-
-    def test_format_sequence_with_mods_multiple(self):
-        """Test formatting sequence with multiple modifications."""
-        sequence = "PEPTMIDE"
-        mods_str = "Acetyl@Any_N-term;Oxidation@M"
-        mod_sites_str = "0;5"
-
-        result = format_sequence_with_mods(sequence, mods_str, mod_sites_str)
-        assert result == "+42.011PEPTM+15.995IDE"
+    @pytest.mark.parametrize(
+        ("sequence", "mods_str", "mod_sites_str", "expected"),
+        [
+            ("PEPTIDE", "", "", "PEPTIDE"),
+            ("PEPTMIDE", "Oxidation@M", "5", "PEPTM+15.995IDE"),
+            ("PEPTIDE", "Acetyl@Any_N-term", "0", "+42.011PEPTIDE"),
+            ("PEPTMIDE", "Acetyl@Any_N-term;Oxidation@M", "0;5", "+42.011PEPTM+15.995IDE"),
+            ("KPNSALR", "Pro->(2S,4R)-4-fluoroproline@P", "2", "KP+17.991NSALR"),
+            ("TKPEKLELK", "Glc-TA@Any_N-term", "0", "+236.035TKPEKLELK"),
+        ],
+    )
+    def test_format_sequence_with_mods(self, sequence, mods_str, mod_sites_str, expected):
+        assert format_sequence_with_mods(sequence, mods_str, mod_sites_str) == expected
 
     def test_format_sequence_with_mods_unknown(self, test_peptide_base):
         """Test formatting with unknown modification shows warning."""

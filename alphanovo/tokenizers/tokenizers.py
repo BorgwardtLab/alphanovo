@@ -8,6 +8,7 @@ for neural network models.
 from itertools import takewhile
 from typing import ClassVar, cast
 
+import numpy as np
 import torch
 from alphabase.constants.aa import AA_ASCII_MASS
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
@@ -168,29 +169,12 @@ class Alphabet:
         return masses_dict
 
     @staticmethod
-    def _round_masses(masses_dict: dict[str, float]) -> dict[str, float]:
-        """Round masses to 4 decimal places for consistency.
-
-        Parameters
-        ----------
-        masses_dict : dict[str, float]
-            Dictionary of token masses.
-
-        Returns
-        -------
-        dict[str, float]
-            Dictionary with rounded masses.
-        """
-        for mod, mass in masses_dict.items():
-            masses_dict[mod] = round(mass, 4)
-        return masses_dict
-
-    @staticmethod
     def _generate_masses(amino_acids: list[str], modifications: dict[str, float]) -> dict[str, float]:
-        """Generate complete dictionary of token masses.
+        """Generate token masses from amino-acid constants and modification deltas.
 
-        This includes amino acid masses, modification masses, and special tokens
-        (which have mass 0).
+        Includes amino acids, modifications, and zero-mass special tokens.
+        The model tensor ``token_masses`` is separately converted to float32,
+        which can round these values.
 
         Parameters
         ----------
@@ -209,48 +193,40 @@ class Alphabet:
         # Add special tokens with mass 0
         for token in Alphabet.SPECIAL_TOKENS:
             masses_dict[token] = 0.0
-        return Alphabet._round_masses(masses_dict)
+        return masses_dict
 
     @staticmethod
     def _generate_mass_equivalences(masses: dict[str, float]) -> dict[str, str]:
-        """Generate dictionary of mass-equivalent tokens.
+        """Map mass-equivalent tokens to a shared representative.
 
-        This identifies tokens that have the same mass (after rounding to 4 decimal
-        places) and maps them to a representative token. This is used during decoding
-        to handle mass-based equivalences.
-
-        Note: Masses are already rounded to 4 decimal places by `_round_masses` before
-        being passed to this function, so exact equality comparison is sufficient.
+        Allow differences of at most one floating-point step (one ULP) so isobars
+        such as D and deamidated N map to the same representative. Compare every
+        member with its group's representative to prevent chaining nearby masses.
 
         Parameters
         ----------
         masses : dict[str, float]
-            Dictionary mapping tokens to their masses (already rounded to 4 decimal places).
+            Token masses before conversion to the model's float32 tensor.
 
         Returns
         -------
         dict[str, str]
             Dictionary mapping tokens to their mass-equivalent representatives.
         """
+        tokens = [token for token in masses if not (token.startswith("<") and token.endswith(">"))]
+        mass_values = np.array([masses[token] for token in tokens], dtype=np.float64)
+        mass_ulps = np.abs(np.spacing(mass_values))
+        equivalent = np.abs(mass_values[:, None] - mass_values[None, :]) <= np.maximum(
+            mass_ulps[:, None], mass_ulps[None, :]
+        )
+
+        # Visit pairs in token order; mapped tokens cannot become representatives.
         mass_equivalences = {}
-
-        mass_groups = {}
-        for token, mass in masses.items():
-            # Skip special tokens
-            if token.startswith("<") and token.endswith(">"):
-                continue
-
-            # Since masses are already rounded to 4 decimal places, exact equality is sufficient
-            if mass in mass_groups:
-                mass_groups[mass].append(token)
-            else:
-                mass_groups[mass] = [token]
-
-        for group_tokens in mass_groups.values():
-            if len(group_tokens) > 1:
-                representative = group_tokens[0]
-                for token in group_tokens[1:]:
-                    mass_equivalences[token] = representative
+        for representative_idx, token_idx in np.argwhere(np.triu(equivalent, k=1)):
+            representative = tokens[representative_idx]
+            token = tokens[token_idx]
+            if representative not in mass_equivalences and token not in mass_equivalences:
+                mass_equivalences[token] = representative
 
         return mass_equivalences
 
@@ -792,7 +768,7 @@ class Alphabet:
         token_sequences : torch.Tensor
             A 2D tensor of token IDs. Shape: (batch_size, max_seq_length)
         charges : torch.Tensor
-            A 1D tensor of charge states. Shape: (batch_size,)
+            A 1D tensor of positive charge states. Shape: (batch_size,)
 
         Returns
         -------
@@ -831,20 +807,8 @@ class Alphabet:
         """
         if isinstance(token_sequence, list):
             token_sequence = torch.tensor(token_sequence, dtype=torch.long)
-        device = token_sequence.device
-
-        valid_mask = (
-            (token_sequence != self.padding_idx) & (token_sequence != self.cls_idx) & (token_sequence != self.eos_idx)
-        )
-
-        per_token_mass = self.token_masses.to(device)[token_sequence] * valid_mask.float()
-
-        sequence_mass = per_token_mass.sum() + MASS_H2O
-
-        if charge is not None and charge != 0:
-            sequence_mass = (sequence_mass + charge * MASS_PROTON) / charge
-
-        return float(sequence_mass)
+        charges = torch.tensor([charge], device=token_sequence.device)
+        return float(self.calc_mass_batch_from_tokens(token_sequence.unsqueeze(0), charges)[0])
 
     @property
     def vocab_size(self) -> int:
