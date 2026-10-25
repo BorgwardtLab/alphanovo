@@ -33,6 +33,10 @@ a null mass represents an unresolved emitted residue. Confidence does not gate
 accuracy. Original reference backbones retain N/Q and normalize I to L for
 paired resampling.
 
+When converting labelled references, use `--reference-labels` to retain chemistry
+outside the model vocabulary. Default conversion clears unsupported model labels;
+`--require-labels` excludes them. See [model labels](../../docs/dataset_pipeline.md#model-labels).
+
 Use canonical model names, such as `AlphaNovo`, `InstaNovo+` and `RNoVA`, in
 every scoring and figure configuration. Unknown names fail when the
 configuration loads. Native filenames may retain their original names because

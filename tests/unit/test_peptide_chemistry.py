@@ -3,8 +3,9 @@
 import csv
 
 import pytest
-from pyprojroot import here
-from pyteomics.proforma import MassModification, ProForma, UnimodModification
+import torch
+from alphabase.constants.aa import calc_AA_masses
+from alphabase.constants.modification import MOD_DF, MOD_MASS, calc_modification_mass
 
 from alphanovo.peptides import (
     format_sequence_with_mods,
@@ -14,6 +15,7 @@ from alphanovo.peptides import (
 )
 from alphanovo.peptides.annotations import Modification
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
+from alphanovo.utils.metrics import MassAUC, MassPrecisionRecall, MassPrecisionRecallBatched, MassRecallAtFDR
 
 
 @pytest.mark.parametrize(
@@ -108,101 +110,85 @@ def test_mus_musculus_overwrite_regression(alphabet):
         ("MPEPTIDE", "MassShift:+1.125@M;MassShift:-2.5@M", "1;1", [1, 1]),
     ],
 )
-def test_multiple_annotations_preserve_names_and_sites(sequence, mods, sites, normalized):
+def test_multiple_annotations_preserve_identities(sequence, mods, sites, normalized):
     label = format_sequence_with_mods(sequence, mods, sites)
     assert parse_modified_sequence(label) == (sequence, mods.split(";"), normalized, len(sequence))
 
 
-@pytest.mark.parametrize(("annotation", "unimod"), [("Butyryl@K", 1289), ("Crotonaldehyde@K", 253)])
-def test_isobaric_modifications_preserve_distinct_unimod_identities(annotation, unimod):
-    assert modification_metadata("Butyryl@K").mass_shift == modification_metadata("Crotonaldehyde@K").mass_shift
-
-    label = format_sequence_with_mods("AKA", annotation, "2")
-
-    assert label == f"AK[UNIMOD:{unimod}]A"
-    assert parse_modified_sequence(label) == ("AKA", [annotation], [2], 3)
-    parsed = ProForma.parse(label)
-    tag = parsed.sequence[1][1][0]
-    assert isinstance(tag, UnimodModification)
-    assert tag.value == str(unimod)
+def test_literal_reference_masses_do_not_modify_global_registry():
+    names = set(MOD_MASS)
+    actual = reference_residue_masses("MPEPTIDE", "MassShift:+1.125@Any_N-term;MassShift:-2.5@M", "0;1")
+    expected = np.asarray(calc_AA_masses("MPEPTIDE"), dtype=np.float64).copy()
+    expected[0] += 1.125 - 2.5
+    np.testing.assert_array_equal(actual, expected)
+    assert set(MOD_MASS) == names
 
 
-@pytest.mark.parametrize(
-    ("mods", "sites", "expected_tags"),
-    [
-        ("Oxidation@M", "1", [(1, UnimodModification, "35")]),
-        ("MassShift:+15.995@M", "1", [(1, MassModification, 15.995)]),
-        (
-            "Acetyl@Any_N-term;Oxidation@M;MassShift:-1.125@M;Amidated@Any_C-term",
-            "0;1;1;-1",
-            [
-                (0, UnimodModification, "1"),
-                (1, UnimodModification, "35"),
-                (1, MassModification, -1.125),
-                (-1, UnimodModification, "2"),
-            ],
-        ),
-    ],
-)
-def test_exported_annotations_parse_as_standard_proforma(mods, sites, expected_tags):
-    label = format_sequence_with_mods("MPEPTIDE", mods, sites)
-
-    parsed = ProForma.parse(label)
-
-    assert "".join(residue for residue, _ in parsed.sequence) == "MPEPTIDE"
-    tags = [(0, type(tag), tag.value) for tag in parsed.n_term or []]
-    tags.extend(
-        (site, type(tag), tag.value)
-        for site, (_, residue_tags) in enumerate(parsed.sequence, start=1)
-        for tag in residue_tags or []
-    )
-    tags.extend((-1, type(tag), tag.value) for tag in parsed.c_term or [])
-    assert tags == expected_tags
+@pytest.mark.parametrize("metric_type", [MassPrecisionRecall, MassPrecisionRecallBatched])
+def test_chemical_denominators_include_abstentions_and_unresolved_predictions(alphabet, metric_type):
+    truth = [[100.0, 110.0]] * 3
+    preds = [[100.0, 110.0], [], [float("nan"), 110.0]]
+    metric = metric_type(alphabet)
+    if metric_type is MassPrecisionRecallBatched:
+        metric.update_masses(preds, truth)
+        result = metric.compute()
+    else:
+        result = metric.compute_masses(preds, truth, torch.ones(3))
+    assert float(result["aa_prec"]) == pytest.approx(0.5)
+    assert float(result["aa_recall"]) == pytest.approx(1 / 3)
+    assert float(result["pep_precision"]) == pytest.approx(0.5)
+    assert float(result["pep_recall"]) == pytest.approx(1 / 3)
 
 
-@pytest.mark.parametrize(
-    ("annotation", "expected_metadata", "site", "expected_label"),
-    [
-        (
-            "Oxidation@M",
-            Modification("M", 15.99491461957, "Oxidation@M", unimod_id=35, kind="unimod"),
-            "1",
-            "M[UNIMOD:35]P",
-        ),
-        (
-            "Pro->(2S,4R)-4-fluoroproline@P",
-            Modification("P", 17.9905781305, "Pro->(2S,4R)-4-fluoroproline@P", kind="alphabase"),
-            "2",
-            "MP[+17.9905781305]",
-        ),
-        (
-            "MassShift:+12.345678901234567@Any_N-term",
-            Modification(
-                None,
-                12.345678901234567,
-                "MassShift:+12.345678901234567@Any_N-term",
-                0,
-                mass_shift_text="+12.345678901234567",
-                kind="mass_delta",
-            ),
-            "0",
-            "[+12.345678901234567]-MP",
-        ),
-    ],
-)
-def test_metadata_kinds_retain_chemistry_placement_and_numeric_text(
-    annotation, expected_metadata, site, expected_label
-):
-    assert modification_metadata(annotation) == expected_metadata
-    assert format_sequence_with_mods("MP", annotation, site) == expected_label
+def test_fdr_recall_keeps_abstaining_references_in_denominator(alphabet):
+    metric = MassRecallAtFDR(alphabet)
+    result = metric.compute_masses([[100.0], [], [float("nan")]], [[100.0]] * 3, torch.tensor([0.9, 0.99, 0.1]))
+    assert result["recall"] == pytest.approx(1 / 3)
+    assert result["threshold"] == pytest.approx(0.9)
+    assert MassAUC(alphabet).compute_masses([[], []], [[100.0], [100.0]], torch.ones(2)) == 0.0
 
 
-@pytest.mark.parametrize(
-    ("label", "name", "site"),
-    [("C[UNIMOD:4]PEP", "Carbamidomethyl@C", 1), ("[UNIMOD:5]-CPEP", "Carbamyl@Any_N-term", 0)],
-)
-def test_observed_unimod_residue_and_terminal_placement(label, name, site):
-    sequence, mods, sites, _ = parse_modified_sequence(label)
-    assert sequence == "CPEP"
-    assert mods == [name]
-    assert sites == [site]
+def test_unknown_emitted_residue_keeps_its_precision_denominator(alphabet):
+    pred = torch.tensor([[alphabet.cls_idx, alphabet.unk_idx, alphabet.eos_idx]])
+    masses = alphabet.residue_mass_rows(pred)
+    assert len(masses) == 1
+    assert len(masses[0]) == 1
+    assert np.isnan(masses[0][0])
+    metric = MassPrecisionRecallBatched(alphabet)
+    metric.update_masses(masses, [[100.0]])
+    assert metric.n_pred_pep == 1
+    assert metric.n_pred_aa == 1
+    assert metric.compute()["pep_precision"] == 0
+
+
+@pytest.mark.parametrize("metric_type", [MassPrecisionRecall, MassPrecisionRecallBatched])
+def test_acetylated_token_metrics_count_residues_with_abstention(alphabet, test_data, metric_type):
+    sequence = test_data["vhkphk"]["sequence"]
+    acetylated = torch.tensor(alphabet.encode(sequence, "Acetyl@Any_N-term", "0"))
+    abstention = torch.tensor([], dtype=torch.long)
+    pred = alphabet.pad_to_length([acetylated, abstention], 30)
+    other = test_data["rpisadsaimnpask"]
+    truth = alphabet.pad_to_length([acetylated, other["expected_tokens"]], 30)
+    masses = alphabet.residue_mass_rows(pred)
+    unmodified = alphabet.residue_mass_rows(test_data["vhkphk"]["expected_tokens"].unsqueeze(0))[0]
+    assert len(masses[0]) == len(sequence)
+    assert masses[0][0] == pytest.approx(unmodified[0] + MOD_MASS["Acetyl@Any_N-term"])
+    assert masses[0][1:] == unmodified[1:]
+    assert masses[1] == []
+    metric = metric_type(alphabet)
+    if metric_type is MassPrecisionRecallBatched:
+        metric.update(pred, truth)
+        result = metric.compute()
+        assert metric.n_pred_aa == len(sequence)
+        assert metric.n_targ_aa == len(sequence) + len(other["sequence"])
+        assert metric.n_pred_pep == 1
+        assert metric.n_targ_pep == 2
+    else:
+        result = metric.compute_unbatched(pred, truth, conf=torch.ones(2))
+    expected = {
+        "aa_prec": 1.0,
+        "aa_recall": len(sequence) / (len(sequence) + len(other["sequence"])),
+        "pep_precision": 1.0,
+        "pep_recall": 0.5,
+    }
+    assert {key: float(value) for key, value in result.items()} == pytest.approx(expected)

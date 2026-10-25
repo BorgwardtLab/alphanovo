@@ -24,6 +24,7 @@ from alphanovo.utils.metrics import (
     MassMatchesPrecursor,
     MassPrecisionRecall,
     MassPrecisionRecallBatched,
+    MassRecallAtFDR,
     PeptideJaccard,
     PeptideJaccardCount,
     PeptideLevenshtein,
@@ -1552,3 +1553,33 @@ class TestMultiGPUConsistency:
             )
 
         logger.info("MassPrecisionRecallBatched multi-GPU test passed")
+
+
+@pytest.mark.parametrize("metric_type", [MassAUC, MassRecallAtFDR, MassPrecisionRecall])
+@pytest.mark.parametrize("input_shape", ["1d", "2d", "batches"])
+@pytest.mark.parametrize("max_len", [3, 7])
+def test_unbatched_token_metrics_normalize_without_truncating(metric_type, input_shape, max_len):
+    predictions = [torch.tensor(alphabet.encode(sequence, "", "")) for sequence in ["PEPTIDE", "PEPMIDE", "PEPTLDE"]]
+    references = [torch.tensor(alphabet.encode("PEPTIDE", "", "")) for _ in predictions]
+    confidence = torch.tensor([0.9, 0.8, 0.7])
+    if input_shape == "1d":
+        preds, targets, confidence = predictions[1], references[1], confidence[1:2]
+        expected_preds, expected_targets = predictions[1:2], references[1:2]
+    elif input_shape == "2d":
+        preds, targets = torch.stack(predictions), torch.stack(references)
+        expected_preds, expected_targets = predictions, references
+    else:
+        preds = [torch.stack(predictions[:2]), predictions[2].unsqueeze(0)]
+        targets = [torch.stack(references[:2]), references[2].unsqueeze(0)]
+        expected_preds, expected_targets = predictions, references
+    metric = metric_type(alphabet, max_len=max_len)
+    pred_masses = alphabet.residue_mass_rows(expected_preds)
+    target_masses = alphabet.residue_mass_rows(expected_targets)
+    expected = metric.compute_masses(pred_masses, target_masses, confidence)
+    result = metric.compute_unbatched(preds, targets, None, None, confidence)
+    assert result == pytest.approx(expected)
+    if metric_type is MassAUC and input_shape != "1d":
+        assert result > 0
+    elif metric_type is MassPrecisionRecall:
+        expected_recall = 0.0 if input_shape == "1d" else 2 / 3
+        assert result["pep_recall"] == pytest.approx(expected_recall)

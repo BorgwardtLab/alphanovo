@@ -1,14 +1,17 @@
-"""Sequence- and mass-based peptide metrics using the torchmetrics API.
+"""Sequence and chemical peptide metrics using the torchmetrics API.
 
-Novor alignment requires cumulative mass differences <0.5 Da and individual
-residue differences <0.1 Da by default. I/L are identical; K/Q fall within the
-residue tolerance. Terminal deltas fold into their adjacent residues. Mass
-agreement does not establish identical modification chemistry.
+NOVOR matching uses cumulative and individual mass tolerances of 0.5 and
+0.1 Da by default. I/L have identical masses; K/Q are within the individual
+mass tolerance. Terminal deltas fold into their adjacent residues.
 
-Metrics use ``update``, ``compute`` and ``reset``. ``MassAUC`` and
-``MassPrecisionRecall`` require the complete dataset through ``compute_unbatched``.
+Chemical metrics accept explicit reference residue masses. Batchable metrics
+reduce registered torchmetrics states across ranks. MassAUC, MassPrecisionRecall,
+and MassRecallAtFDR consume the complete population through ``compute_masses``
+or the token-based ``compute_unbatched`` interface.
 """
 
+import bisect
+import inspect
 import warnings
 from abc import ABC, abstractmethod
 from collections import Counter
@@ -29,7 +32,7 @@ from alphanovo.utils.window_scoring import (
 )
 
 # Set of metrics that cannot be processed in batches via the .update() method.
-UNBATCHABLE_METRICS = ["MassAUC", "MassPrecisionRecall"]
+UNBATCHABLE_METRICS = ["MassAUC", "MassPrecisionRecall", "MassRecallAtFDR"]
 
 
 def mass_aa_match_count(
@@ -825,94 +828,33 @@ class MassMetrics(AbstractPeptideMetric):
         if self.isolation_windows_required and isolation_windows is not None:
             validate_isolation_window_tensor(torch.as_tensor(isolation_windows))
 
-    def align(
-        self, preds: torch.Tensor | list[torch.Tensor], targets: torch.Tensor | list[torch.Tensor]
-    ) -> MassAlignment:
-        """Align each prediction with its target before applying a confidence cutoff.
-
-        Parameters
-        ----------
-        preds, targets : torch.Tensor or list of torch.Tensor
-            Paired token sequences at the lengths used by the metric. Special tokens
-            are excluded from residue counts and cumulative masses.
-
-        Returns
-        -------
-        MassAlignment
-            Counts reusable across metrics with the same inputs, alphabet and NOVOR tolerances.
-        """
-        target_lengths = np.empty(len(targets), dtype=np.int64)
-        pred_lengths = np.empty(len(targets), dtype=np.int64)
-        matched_residues = np.empty(len(targets), dtype=np.int64)
-        for i, target in enumerate(targets):
-            target_masses = self._token_masses(target)
-            pred = preds[i]
-            pred_masses = self._token_masses(pred.unsqueeze(0) if pred.ndim == 0 else pred)
-            target_lengths[i] = len(target_masses)
-            pred_lengths[i] = len(pred_masses)
-            matched_residues[i] = self._novor_match(target_masses, pred_masses)
-        return MassAlignment(target_lengths, pred_lengths, matched_residues)
-
-    def cached_alignment(
+    def aa_pep_matching_masses(
         self,
-        preds: torch.Tensor,
-        targets: torch.Tensor,
-        cache: dict[tuple[int, float, float], MassAlignment],
-    ) -> MassAlignment:
-        """Return this metric's alignment, reusing one computed for an equivalent metric.
-
-        Batched updates score every position, whereas ``compute_unbatched`` truncates
-        sequences to ``max_len``. Metrics that score the same number of positions with
-        the same NOVOR tolerances share an alignment. Padding contributes no residue mass.
-
-        Parameters
-        ----------
-        preds, targets : torch.Tensor
-            Padded token batches for the same spectra.
-        cache : dict of tuple to MassAlignment
-            Alignments keyed by scored length and NOVOR tolerances, updated in place.
-
-        Returns
-        -------
-        MassAlignment
-            Counts over the positions this metric scores.
-        """
-        width = max(preds.size(1), targets.size(1))
-        length = width if self.is_batchable else min(width, self.max_len)
-        key = (length, self.cum_mass_threshold, self.ind_mass_threshold)
-        if key not in cache:
-            cache[key] = self.align(preds[:, :length], targets[:, :length])
-        return cache[key]
-
-    def aa_pep_matching(
-        self,
-        preds: torch.Tensor | list[torch.Tensor],
-        targets: torch.Tensor | list[torch.Tensor],
+        preds: list[list[float]],
+        targets: list[list[float]],
         conf: torch.Tensor | np.ndarray | list[float] | None,
         threshold: float | None,
         *,
         alignment: MassAlignment | None = None,
     ) -> tuple[int, int, int, int, int]:
-        """Count residue and peptide matches for tokenized predictions.
+        """Count chemical matches independently of target token eligibility.
 
-        Adapted from InstaNovo's ``Metrics.compute_precision_recall`` [1]_
-        with residue-mass conversion through the evaluation alphabet.
-        InstaNovo credits Casanovo's evaluator [2]_.
+        Adapted from InstaNovo's matching counts [1]_ for explicit masses.
 
         Parameters
         ----------
-        preds, targets : torch.Tensor or list[torch.Tensor]
-            Aligned predicted and reference token sequences.
-        conf : torch.Tensor, numpy.ndarray, list[float], or None
-            Per-prediction confidence scores.
-        threshold : float or None
-            Minimum accepted confidence; None counts every emitted prediction.
+        preds, targets : list[list[float]]
+            Per-residue masses; unresolved emitted residues use NaN.
+        conf : array-like | None
+            Per-PSM confidence values.
+        threshold : float | None
+            Inclusive emission threshold; None includes every emitted prediction.
 
         Returns
         -------
         tuple[int, int, int, int, int]
-            Reference, predicted, and matched residue counts, followed by emitted
-            and matched peptide counts.
+            Reference residues, emitted residues, matched residues, emitted
+            peptides, and matched peptides. Every reference contributes to recall.
 
         References
         ----------
@@ -921,88 +863,60 @@ class MassMetrics(AbstractPeptideMetric):
         .. [2] Casanovo, ``aa_match_metrics``.
            https://github.com/Noble-Lab/casanovo/blob/c60e7ec64a00feeedca08b32960109b62ced7135/casanovo/denovo/evaluate.py#L253-L291
         """
-        n_targ_aa, n_pred_aa, n_match_aa, n_pred_pep, n_match_pep = (
-            0,
-            0,
-            0,
-            0,
-            0,
-        )
+        counts = [0, 0, 0, 0, 0]
+        scores = [1.0] * len(preds) if conf is None or threshold is None else conf
+        cutoff = 0.0 if conf is None or threshold is None else threshold
+        for pred, target, score in zip(preds, targets, scores, strict=True):
+            counts[0] += len(target)
+            if score >= cutoff and pred:
+                counts[1] += len(pred)
+                counts[3] += 1
+                n_match = self._novor_match(target, pred)
+                counts[2] += n_match
+                counts[4] += int(len(pred) == len(target) == n_match)
+        return counts[0], counts[1], counts[2], counts[3], counts[4]
 
-        if conf is None or threshold is None:
-            threshold = 0
-            conf = np.ones(len(preds))
-
-        # Convert to numpy for consistent indexing
-        if isinstance(conf, torch.Tensor):
-            conf = conf.cpu().numpy()
-        elif isinstance(conf, list):
-            conf = np.array(conf)
-
-        for i in range(len(targets)):
-            targ = targets[i]
-            pred = preds[i].unsqueeze(0) if preds[i].dim() == 0 else preds[i]
-            conf_i = conf[i]
-
-            masses_targ = self.alphabet.get_residue_masses(targ.tolist())
-            masses_pred = self.alphabet.get_residue_masses(pred.tolist())
-
-            n_targ_aa += len(masses_targ)
-            if conf_i >= threshold and len(masses_pred) > 0:
-                n_pred_aa += len(masses_pred)
-                n_pred_pep += 1
-
-                n_match = self._novor_match(masses_targ, masses_pred)
-                n_match_aa += n_match
-
-                # Reuse the NOVOR alignment count already computed for AA recall.
-                if len(masses_pred) == len(masses_targ) and n_match == len(masses_targ):
-                    n_match_pep += 1
-
-        return n_targ_aa, n_pred_aa, n_match_aa, n_pred_pep, n_match_pep
-
-    # Adapted from https://github.com/Noble-Lab/casanovo/blob/main/casanovo/denovo/evaluate.py
-    def _compute_precision_recall(
+    def precision_recall_masses(
         self,
-        targets: torch.Tensor | list[torch.Tensor],
-        preds: torch.Tensor | list[torch.Tensor],
-        conf: torch.Tensor | list[float] | None = None,
+        preds: list[list[float]],
+        targets: list[list[float]],
+        conf: torch.Tensor | None = None,
         threshold: float | None = None,
         *,
         alignment: MassAlignment | None = None,
     ) -> tuple[float, float, float, float]:
-        """Calculate precision and recall at peptide- and AA-level.
+        """Compute chemical precision/recall from explicit residue masses.
 
-        Args:
-            targets: Target peptides.
-            preds: Model predicted peptides.
-            conf: Optional model confidence.
-            threshold: Optional confidence threshold.
+        Parameters
+        ----------
+        preds, targets : list[list[float]]
+            Prediction and reference residue mass rows.
+        conf : torch.Tensor | None
+            Prediction confidence values.
+        threshold : float | None
+            Inclusive confidence threshold.
+
+        Returns
+        -------
+        tuple[float, float, float, float]
+            Residue precision, residue recall, peptide recall, peptide precision.
         """
-        n_targ_aa, n_pred_aa, n_match_aa, n_pred_pep, n_match_pep = self.aa_pep_matching(
-            preds, targets, conf, threshold, alignment=alignment
+        n_targ_aa, n_pred_aa, n_match_aa, n_pred_pep, n_match_pep = self.aa_pep_matching_masses(
+            preds, targets, conf, threshold
         )
-        if n_targ_aa == 0:
-            raise ZeroDivisionError("Cannot compute precision-recall without any target amino acids")
-
-        pep_recall = n_match_pep / len(targets)
-        aa_recall = n_match_aa / n_targ_aa
-
-        if n_pred_pep == 0:
-            pep_precision = 1.0
-            aa_prec = 1.0
-        else:
-            pep_precision = n_match_pep / n_pred_pep
-            aa_prec = n_match_aa / n_pred_aa
-
-        return aa_prec, aa_recall, pep_recall, pep_precision
+        return (
+            n_match_aa / n_pred_aa if n_pred_aa else 1.0,
+            n_match_aa / n_targ_aa if n_targ_aa else float("nan"),
+            n_match_pep / len(targets) if targets else float("nan"),
+            n_match_pep / n_pred_pep if n_pred_pep else 1.0,
+        )
 
     def _novor_match(
         self,
         masses_targ: list[float],
         masses_pred: list[float],
     ) -> int:
-        """Number of AA matches with NOVOR cumulative-mass alignment."""
+        """Number of AA matches with novor method."""
         return mass_aa_match_count(
             masses_targ,
             masses_pred,
@@ -1033,102 +947,6 @@ class MassAUC(MassMetrics):
     def is_batchable(self) -> bool:
         return False
 
-    def calc_auc(
-        self,
-        targs: torch.Tensor,
-        preds: torch.Tensor,
-        conf: torch.Tensor,
-        *,
-        alignment: MassAlignment | None = None,
-    ) -> float:
-        """Integrate the peptide precision-recall curve using the trapezoidal rule.
-
-        Adapted from InstaNovo's ``Metrics.calc_auc`` [1]_. Return ``NaN``
-        when no predictions have a usable confidence score.
-
-        References
-        ----------
-        .. [1] InstaNovo, ``Metrics.calc_auc``.
-           https://github.com/instadeepai/InstaNovo/blob/55a9a3ff7c18e2748c0ef7fc6ba3213002ad6a0f/instanovo/utils/metrics.py#L129-L143
-        """
-        if conf is None:
-            raise ValueError("Confidence vector is not provided")
-        assert targs.dim() == 2
-        assert preds.dim() == 2
-        assert conf.dim() == 1
-        assert targs.size(0) == preds.size(0)
-        assert targs.shape[0] > 2, f"targs must have at least 2 samples, is instead: {targs.shape[0]}"
-        x, y = self._get_pr_curve(targs, preds, conf)
-        if not x:
-            return float("nan")
-        recall, precision = np.array(x)[::-1], np.array(y)[::-1]
-
-        width = recall[1:] - recall[:-1]
-        height = np.minimum(precision[1:], precision[:-1])
-        top = np.maximum(precision[1:], precision[:-1])
-        side = top - height
-        return (width * height).sum() + 0.5 * (side * width).sum()
-
-    def _get_pr_curve(
-        self,
-        targs: torch.Tensor,
-        preds: torch.Tensor,
-        conf: torch.Tensor,
-        N: int = 20,  # noqa: N803
-        *,
-        alignment: MassAlignment | None = None,
-    ) -> tuple[list[float], list[float]]:
-        """Sample peptide precision and recall at confidence thresholds.
-
-        Adapted from InstaNovo's ``Metrics._get_pr_curve`` [1]_, with
-        tensor confidence handling and an empty-ranking check.
-
-        Parameters
-        ----------
-        targs : torch.Tensor
-            Reference token sequences, one peptide per batch element.
-        preds : torch.Tensor
-            Predicted token sequences aligned with ``targs``.
-        conf : torch.Tensor
-            Confidence scores. ``NaN`` predictions are excluded from threshold selection.
-        N : int, default=20
-            Number of evenly spaced rank positions to sample, plus the highest confidence.
-
-        Returns
-        -------
-        tuple[list[float], list[float]]
-            Recall and precision at each sampled threshold, in ascending confidence order.
-
-        References
-        ----------
-        .. [1] InstaNovo, ``Metrics._get_pr_curve``.
-           https://github.com/instadeepai/InstaNovo/blob/55a9a3ff7c18e2748c0ef7fc6ba3213002ad6a0f/instanovo/utils/metrics.py#L180-L195
-        """
-        recall_values, precision_values = [], []
-
-        ranked_indices = torch.where(~conf.isnan())[0]
-        sorted_idx = ranked_indices[conf[ranked_indices].argsort()]
-
-        # Sample N evenly-spaced thresholds plus the maximum
-        n_samples = sorted_idx.shape[0]
-        if n_samples == 0:
-            return recall_values, precision_values
-        sample_positions = (n_samples * np.arange(N) / N).astype(int)
-        sampled_idx = torch.cat((sorted_idx[sample_positions], sorted_idx[-1:])).cpu()
-
-        if alignment is None:
-            alignment = self.align(preds, targs)
-        # Upcasting is exact, so cutoffs compare as before and NumPy accepts low-precision scores.
-        scores = conf.detach().cpu().double()
-        for threshold in scores[sampled_idx].tolist():
-            _, _, recall, precision = self._compute_precision_recall(
-                targs, preds, scores, threshold, alignment=alignment
-            )
-            recall_values.append(recall)
-            precision_values.append(precision)
-
-        return recall_values, precision_values
-
     def update(
         self,
         preds: torch.Tensor | list[torch.Tensor],
@@ -1157,7 +975,129 @@ class MassAUC(MassMetrics):
             raise ValueError("Confidence vector is not provided")
 
         preds, targets = self.pad_and_stack_sequences(preds, targets)
-        return self.calc_auc(targets, preds, conf, alignment=alignment)
+        return self.compute_masses(
+            self.alphabet.residue_mass_rows(preds), self.alphabet.residue_mass_rows(targets), conf
+        )
+
+    def compute_masses(self, preds: list[list[float]], targets: list[list[float]], conf: torch.Tensor) -> float:
+        """Integrate the existing sampled PR curve over complete chemical references.
+
+        Adapted from InstaNovo's ``Metrics.calc_auc`` and ``_get_pr_curve`` [1]_.
+
+        Parameters
+        ----------
+        preds, targets : list[list[float]]
+            Prediction and reference residue masses for every PSM.
+        conf : torch.Tensor
+            Per-PSM confidence values.
+
+        Returns
+        -------
+        float
+            Area under the sampled peptide precision/recall curve.
+
+        References
+        ----------
+        .. [1] InstaNovo, ``Metrics.calc_auc`` and ``Metrics._get_pr_curve``.
+           https://github.com/instadeepai/InstaNovo/blob/55a9a3ff7c18e2748c0ef7fc6ba3213002ad6a0f/instanovo/utils/metrics.py#L129-L195
+        """
+        scores = conf.detach().cpu().numpy()
+        if not np.isfinite(scores).any():
+            return float("nan")
+        emitted = np.array([bool(row) for row in preds]) & np.isfinite(scores)
+        ordered = np.flatnonzero(emitted)[np.argsort(scores[emitted])]
+        if not len(ordered):
+            return 0.0
+        sampled = [*ordered[(len(ordered) * np.arange(20) / 20).astype(int)], ordered[-1]]
+        values = [self.precision_recall_masses(preds, targets, conf, float(scores[idx])) for idx in sampled]
+        recall = np.array([v[2] for v in values])[::-1]
+        precision = np.array([v[3] for v in values])[::-1]
+        return float(np.sum(np.diff(recall) * (precision[1:] + precision[:-1]) / 2))
+
+    def reset(self) -> None:
+        super().reset()
+
+
+class MassRecallAtFDR(MassMetrics):
+    def __init__(self, alphabet: Alphabet, fdr: float = 0.05, **kwargs) -> None:
+        super().__init__(alphabet, **kwargs)
+        self.fdr = fdr
+
+    @property
+    def conf_required(self) -> bool:
+        return True
+
+    @property
+    def prec_mz_required(self) -> bool:
+        return False
+
+    @property
+    def prec_charge_required(self) -> bool:
+        return False
+
+    @property
+    def is_batchable(self) -> bool:
+        return False
+
+    def update(
+        self,
+        preds: torch.Tensor | list[torch.Tensor],
+        targets: torch.Tensor | list[torch.Tensor],
+        prec_mz: torch.Tensor | None = None,
+        prec_charge: torch.Tensor | None = None,
+        conf: torch.Tensor | None = None,
+    ) -> None:
+        raise NotImplementedError("MassRecallAtFDR cannot be computed in batches via the .update() method.")
+
+    def compute(self) -> Any:
+        """Not available: MassRecallAtFDR needs the whole dataset, see ``compute_unbatched``."""
+        raise NotImplementedError("MassRecallAtFDR cannot be computed from batch state; use compute_unbatched().")
+
+    def compute_unbatched(
+        self,
+        preds: torch.Tensor | list[torch.Tensor],
+        targets: torch.Tensor | list[torch.Tensor],
+        prec_mz: torch.Tensor | None,
+        prec_charge: torch.Tensor | None,
+        conf: torch.Tensor | None,
+    ) -> dict[str, float]:
+        preds, targets = self.pad_and_stack_sequences(preds, targets)
+        return self.compute_masses(
+            self.alphabet.residue_mass_rows(preds), self.alphabet.residue_mass_rows(targets), conf
+        )
+
+    def compute_masses(
+        self, preds: list[list[float]], targets: list[list[float]], conf: torch.Tensor
+    ) -> dict[str, float]:
+        """Compute recall at FDR with all references and emitted-only precision.
+
+        Parameters
+        ----------
+        preds, targets : list[list[float]]
+            Complete prediction/reference mass rows, including abstentions.
+        conf : torch.Tensor
+            Prediction confidence values.
+
+        Returns
+        -------
+        dict[str, float]
+            Recall and confidence threshold at the configured FDR.
+        """
+        scores = conf.detach().cpu().numpy()
+        emitted = np.array([bool(row) for row in preds]) & np.isfinite(scores)
+        order = np.flatnonzero(emitted)[np.argsort(scores[emitted])[::-1]]
+        matches = np.array(
+            [
+                bool(pred) and len(pred) == len(targ) == self._novor_match(targ, pred)
+                for pred, targ in zip(preds, targets, strict=True)
+            ]
+        )
+        csum = np.cumsum(matches[order])
+        precision = csum / (np.arange(len(order)) + 1)
+        if all(precision < (1 - self.fdr)):
+            return {"recall": 0.0, "threshold": 1.0}
+        idx = len(precision) - bisect.bisect_right(precision[::-1], 1 - self.fdr) - 1
+        return {"recall": float(csum[idx] / len(targets)), "threshold": float(scores[order[idx]])}
 
     def reset(self) -> None:
         super().reset()
@@ -1209,14 +1149,29 @@ class MassPrecisionRecall(MassMetrics):
         alignment: MassAlignment | None = None,
     ) -> dict[str, float]:
         preds, targets = self.pad_and_stack_sequences(preds, targets)
-        aa_prec, aa_recall, pep_recall, pep_precision = self._compute_precision_recall(targets, preds)
+        return self.compute_masses(
+            self.alphabet.residue_mass_rows(preds), self.alphabet.residue_mass_rows(targets), conf
+        )
 
-        return {
-            "aa_prec": aa_prec,
-            "aa_recall": aa_recall,
-            "pep_recall": pep_recall,
-            "pep_precision": pep_precision,
-        }
+    def compute_masses(
+        self, preds: list[list[float]], targets: list[list[float]], conf: torch.Tensor | None = None
+    ) -> dict[str, float]:
+        """Score explicit chemical mass rows independently of confidence.
+
+        Parameters
+        ----------
+        preds, targets : list[list[float]]
+            Complete prediction and reference residue masses.
+        conf : torch.Tensor | None
+            Accepted for the metric interface; precision/recall counts every emission.
+
+        Returns
+        -------
+        dict[str, float]
+            Residue/peptide precision and recall.
+        """
+        values = self.precision_recall_masses(preds, targets)
+        return dict(zip(("aa_prec", "aa_recall", "pep_recall", "pep_precision"), values, strict=True))
 
     def reset(self) -> None:
         super().reset()
@@ -1261,7 +1216,23 @@ class MassPrecisionRecallBatched(MassMetrics):
         *,
         alignment: MassAlignment | None = None,
     ) -> None:
-        n_targ_aa, n_pred_aa, n_match_aa, n_pred_pep, n_match_pep = self.aa_pep_matching(preds, targets, None, None)
+        self.update_masses(self.alphabet.residue_mass_rows(preds), self.alphabet.residue_mass_rows(targets), conf=conf)
+
+    def update_masses(
+        self, preds: list[list[float]], targets: list[list[float]], *, conf: torch.Tensor | None = None
+    ) -> None:
+        """Accumulate explicit chemical matches; sum states synchronize across ranks.
+
+        Parameters
+        ----------
+        preds, targets : list[list[float]]
+            Per-residue prediction and reference masses, with every PSM retained.
+        conf : torch.Tensor | None
+            Accepted for the metric interface; precision/recall counts every emission.
+        """
+        n_targ_aa, n_pred_aa, n_match_aa, n_pred_pep, n_match_pep = self.aa_pep_matching_masses(
+            preds, targets, None, None
+        )
 
         self.n_targ_aa += n_targ_aa
         self.n_pred_aa += n_pred_aa
@@ -1588,6 +1559,11 @@ class PrecursorMatchRate(MassMetrics):
             dtype=calc_mz.dtype,
         )
         matched = ((calc_mz[:, None] >= lower_bounds) & (calc_mz[:, None] <= upper_bounds)).any(dim=1)
+        resolved = torch.tensor(
+            [bool(row) and np.isfinite(row).all() for row in self.alphabet.residue_mass_rows(preds)],
+            device=preds.device,
+        )
+        matched &= resolved
         self.matches_preds += matched.sum()
         self.count += matched.shape[0]
 

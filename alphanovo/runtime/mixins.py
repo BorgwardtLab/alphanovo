@@ -641,23 +641,18 @@ class InferenceMixin:
         predictions_df["predicted_mz"] = predicted_mz.tolist()
         return canonicalize_predictions(predictions_df, beam_zero_only=False)
 
-    def compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, Any]:
-        """Compute the dataset metrics of the top-ranked candidates.
-
-        Parameters
-        ----------
-        predictions_df : pd.DataFrame
-            Labelled predictions with ``DATASET_METRIC_COLUMNS``; rows with a
-            ``beam_rank`` other than 0 are ignored.
-
-        Returns
-        -------
-        dict[str, Any]
-            Metric values by name, as scalars or, for metrics with several
-            outputs, dicts of scalars; ``format_metrics`` flattens them.
-        """
+    def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, float] | None:
+        """Compute metrics for the dataset predictions."""
         if "beam_rank" in predictions_df.columns:
             predictions_df = predictions_df[predictions_df["beam_rank"] == 0].reset_index(drop=True)
+        has_truth = [
+            bool(self.alphabet.decode(tokens, remove_special_tokens=True))
+            for tokens in coerce_token_sequences(predictions_df["truth"])
+        ]
+        predictions_df = predictions_df.loc[has_truth].reset_index(drop=True)
+        if predictions_df.empty:
+            logger.info("No labelled spectra; skipping metrics.")
+            return None
         metric_values = {}
         logger.info(f"Computing metrics for {len(predictions_df)} predictions")
         metrics = get_batchable_metrics(

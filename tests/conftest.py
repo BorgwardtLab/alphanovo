@@ -808,7 +808,7 @@ def create_test_batch(alphabet, _spectra_dataset_cache):
         Returns
         -------
         BatchDict
-            A dictionary containing spectra, precursors, gt_tokens, and spec_idx.
+            Collated spectra, precursors, token targets, and chemical references.
         """
         key = (n_peaks, enable_peak_features)
         dataset = _spectra_dataset_cache.get(key)

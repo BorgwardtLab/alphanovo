@@ -8,6 +8,7 @@ import typer
 import yaml
 from typer.testing import CliRunner
 
+from alphanovo.peptides import parse_modified_sequence, reference_residue_masses
 from experiments.benchmark.bootstrap_metrics import validate_outputs
 from experiments.benchmark.score import HEADLINE_METRICS, run, score_predictions, summarize_scores
 from experiments.benchmark.scoring_inputs import align_predictions, load_references
@@ -170,3 +171,75 @@ def test_scoring_rejects_model_aliases_before_reading_or_writing_inputs(tmp_path
     with pytest.raises(ValueError, match="canonical model names"):
         run(path)
     assert not (tmp_path / "results").exists()
+
+
+@pytest.fixture
+def chemical_inputs(tmp_path):
+    stacked = pd.read_csv("tests/test_data/conversion/mus_musculus_stacked.csv").iloc[0]
+    sequences = [stacked["sequence"], "LDTEMSTWGYHHNVNK", "PEPTIDE", "PEPTIDE"]
+    modifications = [stacked["mods"], "Carbamyl@Any_N-term", "", ""]
+    sites = [stacked["mod_sites"], "0", "", ""]
+    identities = {
+        "dataset": ["benchmark"] * 4,
+        "species": ["species"] * 4,
+        "spectrum_id": [f"s:{index}" for index in range(4)],
+    }
+    references = pd.DataFrame(
+        {
+            **identities,
+            "backbone_id": [sequence.replace("I", "L") for sequence in sequences],
+            "sequence": sequences,
+            "mods": modifications,
+            "mod_sites": sites,
+            "target_masses": [
+                reference_residue_masses(sequence, mods, site).tolist()
+                for sequence, mods, site in zip(sequences, modifications, sites, strict=True)
+            ],
+        }
+    )
+    labels = ["C[Ammonia-loss][Carbamidomethyl]HEGGQSYK", "+43.006LDTEMSTWGYHHNVNK", "", "PEPTLDE"]
+    predictions = []
+    for label in labels:
+        sequence, mods, mod_sites, _ = parse_modified_sequence(label)
+        predictions.append(
+            reference_residue_masses(sequence, ";".join(mods), ";".join(map(str, mod_sites))).tolist()
+            if sequence
+            else []
+        )
+    reference_path = tmp_path / "references.parquet"
+    prediction_path = tmp_path / "predictions.parquet"
+    references.to_parquet(reference_path, index=False)
+    pd.DataFrame({**identities, "pred_masses": predictions, "score": [-2.0, 0.9, np.nan, 0.7]}).iloc[::-1].to_parquet(
+        prediction_path, index=False
+    )
+    config_path = tmp_path / "scoring.yaml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "references": reference_path.name,
+                "models": {"Casanovo": prediction_path.name},
+                "output_root": "results",
+                "bootstrap": {"num_replicates": 32, "seed": 19, "chunk_size": 5, "resampling_unit": "backbone"},
+            }
+        )
+    )
+    return config_path, references
+
+
+def test_scoring_exports_complete_reference_chemistry(chemical_inputs):
+    config, references = chemical_inputs
+    output = run(config)
+    scored = pd.read_csv(output / "psm/Casanovo_benchmark.csv", keep_default_na=False, na_values={"score": [""]})
+    assert scored["spectrum_id"].tolist() == references["spectrum_id"].tolist()
+    assert scored["is_correct"].tolist() == [True, True, False, True]
+    assert scored["mods"].tolist() == references["mods"].tolist()
+    assert scored["mod_sites"].tolist() == ["1;1", "0", "", ""]
+    assert scored["aa_target"].sum() == references["sequence"].str.len().sum()
+    assert scored["aa_predicted"].sum() == scored["aa_target"].sum() - len("PEPTIDE")
+    assert scored["score"].iloc[0] == -2.0
+    metrics = pd.read_csv(output / "master_table.csv").set_index("metric")["value"]
+    assert metrics[HEADLINE_METRICS["pep_recall"]] == 0.75
+    assert metrics[HEADLINE_METRICS["pep_precision"]] == 1.0
+    assert metrics[HEADLINE_METRICS["aa_recall"]] == pytest.approx(
+        scored["aa_matches"].sum() / scored["aa_target"].sum()
+    )

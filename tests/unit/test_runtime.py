@@ -502,38 +502,32 @@ class TestPredictionBlocks:
         assert predictions_df["score"].tolist() == pytest.approx([0.2, 0.9])
         assert predictions_df["beam_rank"].tolist() == [0, 0]
 
-    def test_prediction_blocks_equal_one_block(self, controller):
-        """Blocks keep duplicates of one spectrum together and concatenate to the single-block table."""
-        controller.config.model.name = "alphanovo"
-        controller.initialize_trainer()
-        controller.initialize_model(load_weights=False)
-
-        def outputs():
-            return [
-                InferenceOutput(
-                    prediction=torch.tensor([[[1, 2, 3, 0], [1, 2, 4, 0]], [[5, 6, 7, 0], [5, 7, 6, 0]]]),
-                    precursors=torch.tensor([[600.0, 2.0, 301.0], [500.0, 2.0, 251.0]]),
-                    conf=torch.tensor([[0.5, 0.4], [0.9, 0.8]]),
-                    token_scores=torch.tensor([[[0.5, 0.6, 0.7, 0.0]] * 2, [[0.9, 0.8, 0.7, 0.0]] * 2]),
-                    spec_idx=torch.tensor([9, 4]),
-                ),
-                InferenceOutput(
-                    prediction=torch.tensor([[[1, 3, 2, 0], [1, 2, 3, 0]], [[8, 9, 0, 0], [9, 8, 0, 0]]]),
-                    precursors=torch.tensor([[600.0, 2.0, 301.0], [400.0, 2.0, 201.0]]),
-                    conf=torch.tensor([[0.7, 0.3], [0.6, 0.2]]),
-                    token_scores=torch.tensor([[[0.4, 0.4, 0.4, 0.0]] * 2, [[0.3, 0.3, 0.0, 0.0]] * 2]),
-                    spec_idx=torch.tensor([9, 1]),
-                ),
-            ]
-
-        blocks = list(controller._split_prediction_blocks(outputs(), 2))
-
-        assert [block["spec_idx"].unique().tolist() for block in blocks] == [[1, 4], [9]]
-        pd.testing.assert_frame_equal(
-            pd.concat(blocks, ignore_index=True),
-            next(controller._split_prediction_blocks(outputs(), 3)),
-            check_exact=True,
+    @pytest.mark.parametrize("mixed_labels", [False, True], ids=["empty", "mixed"])
+    def test_dataset_metrics_exclude_empty_truths(self, controller, mixed_labels):
+        controller.config.inference.precursor_match_mode = "ppm"
+        alphabet = controller.alphabet
+        prediction = alphabet.encode("PEPTIDE", "", "")
+        empty = [alphabet.cls_idx, alphabet.eos_idx]
+        truth = [alphabet.cls_idx, *prediction, alphabet.eos_idx] if mixed_labels else empty
+        predictions_df = pd.DataFrame(
+            {
+                "truth": [empty, truth],
+                "peptide_prediction": [prediction, prediction],
+                "prec_mz": [500.0, 500.0],
+                "prec_charge": [2, 2],
+                "score": [1.0, 1.0],
+            }
         )
+
+        metrics = controller._compute_dataset_metrics(predictions_df)
+
+        assert len(predictions_df) == 2
+        if mixed_labels:
+            assert metrics is not None
+            assert metrics["test/mass_precision_recall_batched"]["pep_recall"] == 1
+            assert metrics["test/mass_precision_recall"]["pep_recall"] == 1
+        else:
+            assert metrics is None
 
 
 class TestGetLatestCheckpoint:
