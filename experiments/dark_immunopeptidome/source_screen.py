@@ -133,7 +133,7 @@ def _bacterial_evidence(bacterial: list[dict]) -> list[dict]:
     return evidence
 
 
-def main(config: Path = typer.Option(Path("config/figures.yaml"), exists=True, dir_okay=False)) -> None:
+def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False)) -> None:
     """Preserve recorded source evidence and export exclusions using configured inputs."""
     cfg = load_config(config)["source_screen"]
     inputs = cfg["inputs"]

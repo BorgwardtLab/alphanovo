@@ -33,7 +33,12 @@ def test_config_rejects_unresolved_values(tmp_path, value):
 
 
 def test_repository_config_uses_separate_layout_and_supplied_outputs():
-    config = load_config(Path(__file__).parents[2] / "config/figures.yaml")
+    config = load_config(Path(__file__).parents[2] / "experiments/dark_immunopeptidome/figures.yaml")
     assert config["figure6"]["settings"]["max_substitutions"] == 2
     assert config["figure6"]["outputs"]["tables"] != config["figure6"]["outputs"]["figure"]
     assert config["figure6"]["inputs"]["source_matches"].parent == config["source_screen"]["outputs"]["directory"]
+
+    assert (
+        config["figure6"]["inputs"]["schematic"]
+        == (Path(__file__).parents[2] / "experiments/dark_immunopeptidome/assets/fig6_schematic.pdf").resolve()
+    )

@@ -174,7 +174,7 @@ def response_screen(
 
 
 @app.command()
-def main(config: Path = typer.Option(Path("config/figures.yaml"), exists=True, dir_okay=False)) -> None:
+def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False)) -> None:
     """Rebuild MS/screen tables and the gene map from the configured recorded inputs."""
     cfg = load_config(config)["figure6"]
     inputs, settings = cfg["inputs"], cfg["settings"]

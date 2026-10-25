@@ -1,10 +1,10 @@
 # Figure 6
 
 Keep the measured arrangement and current labels. Put paths and scientific settings
-in `config/figures.yaml`, and dimensions, plot coordinates, letters and legend
-positions in `config/figure_layouts.yaml`. Use shared figure typography, colours,
-strokes and spectrum drawing. Export editable PDF and 300 dpi PNG; keep the fixed
-schematic and gating artwork as editable PDFs.
+in `figures.yaml`, and dimensions, plot coordinates, letters and legend
+positions in `figure_layouts.yaml`, both in this experiment directory. Use shared
+figure typography, colours, strokes and spectrum drawing. Export editable PDF and
+300 dpi PNG; keep the fixed schematic and gating artwork as editable PDFs.
 
 Preserve scientific tables, RNA associations and exclusion reasons, measured flow
 counts and transformations, logo weights, frequencies and heights, and the selected
@@ -28,4 +28,6 @@ all biological replicates and their measured counts in the scientific outputs.
 The response and replicate plots use the recorded HLA-A02:01 EL rank <0.5% subset;
 the experimental response cutoff remains >0.3. The nonamer logo uses the complete
 reidentified screen with I-to-L normalization before background and weighting.
+Retain the signed KL logo, pooled assay background and Hobohm1 sequence weighting;
+do not replace them with the benchmark logo calculation.
 Manuscript edits, additional searches and review-thread replies are separate work.

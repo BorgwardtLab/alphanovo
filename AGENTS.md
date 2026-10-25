@@ -201,7 +201,7 @@ Use that file for journal requirements; the rules below describe project convent
   and line widths of 0.25–1 pt. Scatter `marker_areas` are in pt². Export at the shared DPI with a
   fixed canvas. Take every size from `plot_settings` (`font_sizes`, `axes`, `ticks`, `annotation`,
   `legend`, `linewidths`, `export`) rather than
-  writing a number into a `fontsize=` argument; a magic `8.5` in one script is how a figure family drifts
+  writing a number into a `fontsize=` argument; a magic `8.5` in one script is how the figure set drifts
   out of the band one panel at a time.
 - **Compact by default: no dead margin, no padded-up widths.** Author each panel at the *smallest*
   `plot_settings.preset_sizes` width that still holds its content at 5–7 pt, so a sparse tile is never
@@ -233,13 +233,15 @@ Use that file for journal requirements; the rules below describe project convent
   methodological context to separately maintained manuscript captions.
 - **Captions live outside code.** Do not store or generate manuscript figure captions in plotting
   code.
-- **One style for a figure family.** Call `alphanovo.utils.figures.figure.apply_panel_style()` (Arimo, the
+- **One style across the full set of figures.** Call `alphanovo.utils.figures.figure.apply_panel_style()` (Arimo, the
   Arial-metric sans) and take model colours, markers and display names from `panel_style`
   (`model_color`, `model_marker`, `MODEL_DISPLAY`, `MODEL_ORDER`). Never hard-code a per-script colour
   list and never patch font rcParams locally after applying a style — a model keeps one colour and one
   glyph across every panel it appears in. Arimo must be installed system-wide (not
   vendored); `alphanovo/utils/figures/figure.py` asserts it resolves and raises rather
   than falling back.
+- Keep figure input and layout configurations in their experiment directory. Reserve `config/`
+  for library workflows.
 - Keep reusable colours, axis formatting and legend defaults in `alphanovo/utils/figures/`.
   Experiment modules supply data, labels and layout; reuse the shared styling helpers.
 - Export editable PDFs and 300 dpi PNG previews; do not generate SVG outputs.
