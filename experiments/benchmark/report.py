@@ -7,8 +7,8 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 
+from experiments.benchmark.analysis import HEADLINE_METRICS as METRICS
 from experiments.benchmark.registry import CFG, ModelSpec, load_datasets, load_models
-from experiments.benchmark.score import HEADLINE_METRICS as METRICS
 from experiments.benchmark.staging import normalize_species
 
 # Earlier metric exports display four decimal places; bootstrap arrays retain source precision.

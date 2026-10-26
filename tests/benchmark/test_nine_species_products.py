@@ -1,118 +1,216 @@
-"""Completed split-condition products feed the maintained Nine Species renderer."""
+"""Nine Species rendering consumes standard scored populations and uncertainty."""
 
 import json
 
 import numpy as np
 import pandas as pd
 import pytest
+import typer
+import yaml
+from typer.testing import CliRunner
 
-from experiments.benchmark.nine_species_products import load_condition
+from experiments.benchmark import nine_species_composite
+from experiments.benchmark.analysis import write_scores
+from experiments.benchmark.bootstrap_metrics import bootstrap_group
+from experiments.benchmark.nine_species_products import BAR_METRICS, load_bootstrap_products
+from experiments.benchmark.score import run
 
 
 @pytest.fixture
 def products(tmp_path):
-    roots = {}
+    frames = []
     for benchmark, correct in (("nine_species", [True, False]), ("nine_species_deleaked", [True, True])):
-        root = tmp_path / benchmark
-        (root / "psm").mkdir(parents=True)
-        (root / "bootstrap/species_a").mkdir(parents=True)
-        (root / "curves/AlphaNovo").mkdir(parents=True)
-        pd.DataFrame(
-            {"species": ["species_a"] * 2, "spectrum_id": ["a:0", "a:1"], "is_correct": correct, "emitted": True}
-        ).to_csv(root / "psm" / f"AlphaNovo_{benchmark}.csv", index=False)
-        summary = pd.DataFrame(
-            [
+        frames.append(
+            pd.DataFrame(
                 {
-                    "model": "AlphaNovo",
                     "dataset": benchmark,
-                    "species": "species_a",
-                    "metric": metric,
-                    "point": sum(correct) / 2,
-                    "n_spectra": 2,
-                    "num_replicates": 5000,
-                    "seed": 42,
-                }
-                for metric in ("pep_recall", "pep_precision")
-            ]
-        )
-        summary.to_csv(root / "bootstrap/species_a/bootstrap.csv", index=False)
-        np.savez(
-            root / "bootstrap/species_a/bootstrap.npz",
-            **{f"AlphaNovo__{metric}": np.linspace(0, 1, 5000) for metric in ("pep_recall", "pep_precision")},
-        )
-        pd.DataFrame({"precision": [1.0, 0.5], "coverage": [0.5, 1.0]}).to_csv(
-            root / "curves/AlphaNovo/species_a.csv", index=False
-        )
-        (root / "curves/AlphaNovo/species_a.attrs.json").write_text(
-            json.dumps(
-                {
-                    "n_total": 2,
-                    "bootstrap_seed": 42,
-                    "bootstrap_replicates": 5000,
-                    "bootstrap_support_rule": "all_replicates",
+                    "species": ["species_a"] * 2,
+                    "spectrum_id": ["a:0", "a:1"],
+                    "backbone_id": ["A", "C"],
+                    "model": "AlphaNovo",
+                    "is_correct": correct,
+                    "emitted": True,
+                    "pep_match": np.asarray(correct, dtype=int),
+                    "pred_nonempty": 1,
+                    "aa_matches": np.asarray(correct, dtype=int),
+                    "aa_target": 1,
+                    "aa_predicted": 1,
                 }
             )
         )
-        pd.DataFrame(
-            [{"dataset": benchmark, "model": "AlphaNovo", "species": "species_a", "status": "observed"}]
-        ).to_csv(root / "curves/AlphaNovo/availability.csv", index=False)
-        roots[benchmark] = root
-    return roots
+    write_scores(tmp_path, {"AlphaNovo": pd.concat(frames, ignore_index=True)})
+    for frame in frames:
+        bootstrap_group(
+            {"AlphaNovo": frame},
+            tmp_path / "bootstrap/results" / frame.dataset.iloc[0] / "species_a/bootstrap",
+            num_replicates=32,
+            seed=7,
+        )
+    counts = {benchmark: {"species_a": 2} for benchmark in ("nine_species", "nine_species_deleaked")}
+    models = {benchmark: ["AlphaNovo"] for benchmark in counts}
+    return tmp_path, counts, models
 
 
-def test_split_completed_products_preserve_points_draws_and_curves(products):
-    for benchmark, root in products.items():
-        evidence, catalog = load_condition(root, benchmark, {"species_a": 2}, ["AlphaNovo"])
+def test_saved_products_preserve_points_and_draws(products, monkeypatch):
+    root, counts, models = products
+    monkeypatch.setattr(
+        "experiments.benchmark.bootstrap_metrics._draw_replicates",
+        lambda *args, **kwargs: pytest.fail("rendering must read existing bootstrap draws"),
+    )
+    evidence = load_bootstrap_products(root, counts, models)
 
+    for benchmark in counts:
+        summary = evidence.direct.loc[evidence.direct.dataset.eq(benchmark) & evidence.direct.metric.isin(BAR_METRICS)]
         expected = 0.5 if benchmark == "nine_species" else 1.0
-        assert evidence.direct.point.tolist() == [expected, expected]
-        for metric in ("pep_recall", "pep_precision"):
-            np.testing.assert_array_equal(
-                evidence.replicates[(benchmark, "species_a", "AlphaNovo", metric)], np.linspace(0, 1, 5000)
-            )
-        frame = catalog.curves[benchmark]["species_a"]["AlphaNovo"]
-        assert frame.precision.tolist() == [1.0, 0.5]
-        assert frame.attrs["n_total"] == 2
+        assert summary.point.tolist() == [expected, expected]
+        prefix = root / "bootstrap/results" / benchmark / "species_a/bootstrap.npz"
+        with np.load(prefix, allow_pickle=False) as arrays:
+            for metric in BAR_METRICS:
+                np.testing.assert_array_equal(
+                    evidence.replicates[(benchmark, "species_a", "AlphaNovo", metric)], arrays[f"AlphaNovo__{metric}"]
+                )
+    assert evidence.direct.num_replicates.eq(32).all()
+    assert evidence.direct.seed.eq(7).all()
 
 
-def test_completed_products_reject_points_that_disagree_with_scored_spectra(products):
-    root = products["nine_species"]
-    path = root / "bootstrap/species_a/bootstrap.csv"
-    summary = pd.read_csv(path)
-    summary.loc[summary.metric.eq("pep_recall"), "point"] = 0.9
-    summary.to_csv(path, index=False)
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("point", "point disagrees with scored spectra"),
+        ("duplicate", "scored spectrum population disagrees"),
+        ("flag", "flags must be boolean"),
+        ("abstention", "correct prediction cannot be an abstention"),
+    ],
+)
+def test_saved_products_reject_inconsistent_scored_spectra(products, change, reason):
+    root, counts, models = products
+    path = root / "psm/AlphaNovo_nine_species.csv"
+    predictions = pd.read_csv(path)
+    if change == "point":
+        predictions["is_correct"] = False
+    elif change == "duplicate":
+        predictions["spectrum_id"] = "a:0"
+    elif change == "flag":
+        predictions["emitted"] = "invalid"
+    else:
+        predictions["emitted"] = False
+    predictions.to_csv(path, index=False)
 
-    with pytest.raises(ValueError, match="point disagrees with scored spectra"):
-        load_condition(root, "nine_species", {"species_a": 2}, ["AlphaNovo"])
+    with pytest.raises(ValueError, match=reason):
+        load_bootstrap_products(root, counts, models)
 
 
-def test_completed_products_reject_wrong_reference_population(products):
-    with pytest.raises(ValueError, match="population disagrees with reference spectra"):
-        load_condition(products["nine_species"], "nine_species", {"species_a": 3}, ["AlphaNovo"])
+@pytest.mark.parametrize("change", ["count", "model"])
+def test_saved_products_reject_wrong_reference_or_model_population(products, change):
+    root, counts, models = products
+    if change == "count":
+        counts["nine_species"] = {"species_a": 3}
+    else:
+        models["nine_species"] = ["Casanovo"]
+    with pytest.raises(ValueError, match="population disagrees|endpoint cohort disagrees"):
+        load_bootstrap_products(root, counts, models)
 
 
 def test_zero_emissions_keep_canonical_precision_one(products):
-    root = products["nine_species"]
+    root, counts, models = products
     path = root / "psm/AlphaNovo_nine_species.csv"
     predictions = pd.read_csv(path)
     predictions[["is_correct", "emitted"]] = False
+    predictions[["pep_match", "pred_nonempty", "aa_matches", "aa_predicted"]] = 0
     predictions.to_csv(path, index=False)
-    path = root / "bootstrap/species_a/bootstrap.csv"
-    summary = pd.read_csv(path)
-    summary["point"] = summary.metric.map({"pep_recall": 0.0, "pep_precision": 1.0})
-    summary.to_csv(path, index=False)
+    bootstrap_group(
+        {"AlphaNovo": predictions},
+        root / "bootstrap/results/nine_species/species_a/bootstrap",
+        num_replicates=32,
+        seed=7,
+    )
+    evidence = load_bootstrap_products(root, counts, models)
+    summary = evidence.direct.loc[evidence.direct.dataset.eq("nine_species") & evidence.direct.metric.isin(BAR_METRICS)]
+    assert summary.set_index("metric").point.to_dict() == {"pep_recall": 0.0, "pep_precision": 1.0}
 
-    evidence, _ = load_condition(root, "nine_species", {"species_a": 2}, ["AlphaNovo"])
 
-    assert evidence.direct.set_index("metric").point.to_dict() == {"pep_recall": 0.0, "pep_precision": 1.0}
+def test_figure_model_selection_reuses_complete_suite_outputs(products):
+    root, counts, models = products
+    for benchmark in counts:
+        predictions = pd.read_csv(root / "psm" / f"AlphaNovo_{benchmark}.csv")
+        bootstrap_group(
+            {"AlphaNovo": predictions, "Casanovo": predictions.assign(model="Casanovo")},
+            root / "bootstrap/results" / benchmark / "species_a/bootstrap",
+            num_replicates=32,
+            seed=7,
+        )
+    evidence = load_bootstrap_products(root, counts, models)
+    assert set(evidence.direct.model) == {"AlphaNovo"}
+    assert {key[2] for key in evidence.replicates} == {"AlphaNovo"}
 
 
-def test_duplicate_spectrum_identifier_within_species_is_rejected(products):
-    root = products["nine_species"]
-    path = root / "psm/AlphaNovo_nine_species.csv"
-    predictions = pd.read_csv(path)
-    predictions["spectrum_id"] = "a:0"
-    predictions.to_csv(path, index=False)
+def test_render_entry_reads_standard_suite_products_without_sampling(tmp_path, monkeypatch):
+    identities = [
+        (benchmark, f"species_{species}", f"spectrum_{index}", backbone)
+        for benchmark in ("nine_species", "nine_species_deleaked")
+        for species in range(9)
+        for index, backbone in enumerate(("A", "C"))
+    ]
+    references = pd.DataFrame(identities, columns=["dataset", "species", "spectrum_id", "backbone_id"])
+    references["target_masses"] = [[71.0], [103.0]] * 18
+    predictions = references[["dataset", "species", "spectrum_id"]].copy()
+    predictions["pred_masses"] = [[71.0], [999.0]] * 18
+    predictions["score"] = [0.9, 0.5] * 18
+    references.to_parquet(tmp_path / "references.parquet", index=False)
+    predictions.to_parquet(tmp_path / "predictions.parquet", index=False)
+    config_score = {
+        "references": "references.parquet",
+        "models": {"AlphaNovo": "predictions.parquet"},
+        "output_root": "scored",
+        "bootstrap": {"num_replicates": 32, "seed": 7, "chunk_size": 8, "resampling_unit": "backbone"},
+        "curves": {
+            "n_points": 10,
+            "workers": 1,
+            "bootstrap": {"num_replicates": 32, "seed": 7, "confidence_level": 0.95},
+        },
+    }
+    path_score = tmp_path / "scoring.yaml"
+    path_score.write_text(yaml.safe_dump(config_score))
+    run(path_score)
 
-    with pytest.raises(ValueError, match="scored spectrum population disagrees"):
-        load_condition(root, "nine_species", {"species_a": 2}, ["AlphaNovo"])
+    benchmarks = {}
+    for benchmark in ("nine_species", "nine_species_deleaked"):
+        directory = tmp_path / "references" / benchmark
+        directory.mkdir(parents=True)
+        for species in range(9):
+            (directory / f"species_{species}.mgf").write_text("BEGIN IONS\nEND IONS\n" * 2)
+        benchmarks[benchmark] = {"species_set": "nine", "hdf_dir": None, "mgf_dir": str(directory)}
+    (tmp_path / "datasets.yaml").write_text(yaml.safe_dump({"root": ".", "cells": benchmarks}))
+    (tmp_path / "models.yaml").write_text(yaml.safe_dump({"models": {"AlphaNovo": {}}}))
+    config_render = tmp_path / "render.json"
+    config_render.write_text(json.dumps({"scored_root": "scored", "registry_root": "."}))
+
+    def reject_sampling(*args, **kwargs):
+        pytest.fail("rendering must consume saved uncertainty and precision curves")
+
+    monkeypatch.setattr("experiments.benchmark.bootstrap_metrics._draw_replicates", reject_sampling)
+    monkeypatch.setattr("experiments.benchmark.pr_reporting.load_species_pr_curves", reject_sampling)
+
+    def inspect_figure_inputs(catalog, evidence, counts, models, output_dir):
+        direct = nine_species_composite._validate_render_inputs(catalog, evidence, counts, models)
+        assert len(direct) == 36
+        assert direct.point.eq(0.5).all()
+        assert nine_species_composite._uncertainty_caption(catalog.curves, direct).startswith(
+            "95% intervals: 32 draws, seed 7;"
+        )
+        assert all(len(species) == 9 for species in counts.values())
+        return {"validated": {}}
+
+    monkeypatch.setattr(nine_species_composite, "render_composites", inspect_figure_inputs)
+    app = typer.Typer()
+    app.command()(nine_species_composite.main)
+    destination = tmp_path / "figures"
+    result = CliRunner().invoke(app, ["--config", str(config_render), "--output-dir", str(destination)])
+    assert result.exit_code == 0, result.output
+    statistics = pd.read_csv(destination / "peptide_bar_statistics.csv")
+    availability = pd.read_csv(destination / "curve_availability.csv")
+    assert len(statistics) == 36
+    assert statistics.num_replicates.eq(32).all()
+    assert statistics.seed.eq(7).all()
+    assert len(availability) == 18
+    assert availability.status.eq("observed").all()

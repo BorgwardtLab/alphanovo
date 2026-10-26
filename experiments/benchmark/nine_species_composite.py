@@ -1,5 +1,7 @@
 """Render complete Nine Species v2 leaked and strict de-leaked composites."""
 
+import json
+import sys
 from pathlib import Path
 from typing import Literal
 
@@ -10,6 +12,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import typer
+from loguru import logger
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.text import Text
@@ -19,8 +22,10 @@ from alphanovo.utils.figures.bands import validate_text_sizes
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.layout import add_axes_pt
 from experiments.benchmark.bootstrap_metrics import _interval
-from experiments.benchmark.gallery_data import BootstrapEvidence, load_bootstrap_evidence
+from experiments.benchmark.curve_products import load_pr_catalog
+from experiments.benchmark.gallery_data import BootstrapEvidence
 from experiments.benchmark.gallery_figures import _intervals_from, _regime_bar_panel
+from experiments.benchmark.nine_species_products import BAR_METRICS, load_bootstrap_products
 from experiments.benchmark.plotting import (
     MAIN_FIGURE_EXCLUDED_MODELS,
     MODEL_ABBREVIATIONS,
@@ -28,23 +33,15 @@ from experiments.benchmark.plotting import (
     model_legend_handles,
     ordered_models,
 )
-from experiments.benchmark.pr_reporting import (
-    PrBootstrapConfig,
-    PrCurveCatalog,
-    PrCurveRequirements,
-    PrCurveSettings,
-    load_mgf_spectrum_counts,
-    load_species_pr_curves,
-)
+from experiments.benchmark.pr_reporting import PrCurveCatalog, load_mgf_spectrum_counts
 from experiments.benchmark.publication_figures import _draw_precision_cell, _scientific_species_label
-from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, ModelSpec, load_datasets, load_models
-from experiments.benchmark.staging import bench_root
+from experiments.benchmark.registry import ModelSpec, load_datasets, load_models, resolve_path
 from experiments.immunopeptidomics.shared.panel_style import apply_panel_style
 
 SOURCE_BENCHMARK = "nine_species"
 DELEAKED_BENCHMARK = "nine_species_deleaked"
 COMPARISON_BENCHMARKS = (DELEAKED_BENCHMARK, SOURCE_BENCHMARK)
-BAR_METRICS = ("pep_recall", "pep_precision")
+DEFAULT_CONFIG = Path(__file__).with_name("config") / "nine_species.json"
 DEFAULT_OUTPUT = Path("outputs/benchmark_report/figures/nine_species_composite")
 _OUTPUT_STEMS = {
     SOURCE_BENCHMARK: "nine_species_composite_leaked",
@@ -53,23 +50,10 @@ _OUTPUT_STEMS = {
 _CONDITION_LABELS = {SOURCE_BENCHMARK: "Full", DELEAKED_BENCHMARK: "Strict de-leak"}
 
 
-def _benchmark_counts() -> dict[str, dict[str, int]]:
-    datasets = load_datasets(CFG / "datasets.yaml")
-    assert datasets[DELEAKED_BENCHMARK].source_cell == SOURCE_BENCHMARK, "de-leaked benchmark must derive from its pair"
+def _benchmark_counts(registry: Path) -> dict[str, dict[str, int]]:
+    datasets = load_datasets(registry / "datasets.yaml")
     counts = {benchmark: load_mgf_spectrum_counts(datasets[benchmark].mgf_dir) for benchmark in COMPARISON_BENCHMARKS}
-    source_species = set(counts[SOURCE_BENCHMARK])
-    deleaked_species = set(counts[DELEAKED_BENCHMARK])
-    if len(source_species) != 9:
-        raise ValueError(f"{SOURCE_BENCHMARK}: expected nine species, found {len(source_species)}")
-    if deleaked_species != source_species:
-        raise ValueError(
-            f"paired nine-species benchmarks disagree: source={sorted(source_species)}, deleaked={sorted(deleaked_species)}"
-        )
-    for species in source_species:
-        source_count = counts[SOURCE_BENCHMARK][species]
-        retained_count = counts[DELEAKED_BENCHMARK][species]
-        if retained_count > source_count:
-            raise ValueError(f"{species}: retained spectra {retained_count} exceed source spectra {source_count}")
+    _validate_population_counts(counts)
     return counts
 
 
@@ -81,51 +65,6 @@ def _curve_models(models: dict[str, ModelSpec]) -> dict[str, list[str]]:
     }
     assert all(selected.values()), "each benchmark requires at least one applicable figure model"
     return selected
-
-
-def _load_curve_catalog(
-    root: Path,
-    counts: dict[str, dict[str, int]],
-    models: dict[str, ModelSpec],
-    n_points: int,
-    workers: int,
-) -> PrCurveCatalog:
-    assert set(counts) == set(COMPARISON_BENCHMARKS), "curve denominators must cover both registered benchmarks"
-    species_order = list(counts[SOURCE_BENCHMARK])
-    expected_species = dict.fromkeys(COMPARISON_BENCHMARKS, species_order)
-    requirements = PrCurveRequirements(
-        expected_species=expected_species,
-        require_complete=True,
-        expected_models=_curve_models(models),
-        expected_counts=counts,
-    )
-    settings = PrCurveSettings(
-        n_points=n_points,
-        bootstrap=PrBootstrapConfig(),
-        workers=workers,
-    )
-    return load_species_pr_curves(
-        root,
-        expected_species,
-        models=[],
-        settings=settings,
-        requirements=requirements,
-    )
-
-
-def _bootstrap_prefixes(root: Path, benchmark: str, species_order: list[str]) -> list[Path]:
-    assert benchmark in COMPARISON_BENCHMARKS, "bootstrap inputs must belong to the registered comparison"
-    assert species_order, "species order must be nonempty"
-    assert len(species_order) == len(set(species_order)), "species order must be unique"
-    results = root / "bootstrap" / "results" / benchmark
-    return [results / species / "bootstrap" for species in species_order]
-
-
-def _load_bar_evidence(root: Path, species_order: list[str]) -> BootstrapEvidence:
-    prefixes = [
-        prefix for benchmark in COMPARISON_BENCHMARKS for prefix in _bootstrap_prefixes(root, benchmark, species_order)
-    ]
-    return load_bootstrap_evidence(prefixes)
 
 
 def _validate_population_counts(counts: dict[str, dict[str, int]]) -> set[str]:
@@ -217,7 +156,7 @@ def _validate_render_inputs(
     observed = set(direct[key_columns].itertuples(index=False, name=None))
     if direct.duplicated(key_columns).any() or observed != expected:
         raise ValueError("peptide bootstrap evidence has missing, duplicate or unexpected endpoints")
-    policy = {"resampling_unit": "backbone", "estimand": "spectrum_weighted", "num_replicates": 5000, "seed": 42}
+    policy = {"resampling_unit": "backbone", "estimand": "spectrum_weighted"}
     for field, value in policy.items():
         if not direct[field].eq(value).all():
             raise ValueError(f"peptide bootstrap evidence requires {field}={value}")
@@ -236,7 +175,44 @@ def _validate_render_inputs(
             [row.ci_low, row.ci_high], [low, high], rtol=1e-10, atol=1e-12, equal_nan=True
         ):
             raise ValueError(f"{key}: bootstrap interval status or endpoints disagree with replicate support")
+    _uncertainty_caption(catalog.curves, direct)
     return direct
+
+
+def _uncertainty_caption(curves: dict[str, dict[str, dict[str, pd.DataFrame]]], direct: pd.DataFrame) -> str:
+    settings = set()
+    for species_curves in curves.values():
+        for frames in species_curves.values():
+            for frame in frames.values():
+                if (
+                    frame.attrs["bootstrap_method"] != "species-stratified spectrum bootstrap"
+                    or frame.attrs["bootstrap_support_rule"] != "all_replicates"
+                    or frame.attrs["bootstrap_inference_scope"] != "conditional_on_spectra"
+                ):
+                    raise ValueError("precision curves require complete-support stratified spectrum bootstrap bands")
+                settings.add(
+                    (
+                        frame.attrs["bootstrap_replicates"],
+                        frame.attrs["bootstrap_seed"],
+                        frame.attrs["bootstrap_confidence_level"],
+                    )
+                )
+    if len(settings) != 1:
+        raise ValueError("precision curves have inconsistent resampling settings")
+    curves_replicates, curves_seed, curves_confidence = settings.pop()
+    bars_settings = direct[["num_replicates", "seed"]].drop_duplicates()
+    if len(bars_settings) != 1:
+        raise ValueError("peptide bootstrap evidence has inconsistent resampling settings")
+    bars_replicates, bars_seed = bars_settings.iloc[0]
+    if (curves_replicates, curves_seed, curves_confidence) == (bars_replicates, bars_seed, 0.95):
+        return (
+            f"95% intervals: {bars_replicates:,} draws, seed {bars_seed}; paired backbone bootstrap for bars, "
+            "stratified spectrum bootstrap for curves."
+        )
+    return (
+        f"95% paired backbone bar intervals: {bars_replicates:,} draws, seed {bars_seed}; "
+        f"{curves_confidence:.0%} stratified spectrum curve bands: {curves_replicates:,} draws, seed {curves_seed}."
+    )
 
 
 def _validate_geometry(figure: Figure) -> None:
@@ -425,7 +401,7 @@ def _composite_figure(
         0.5,
         21 / height_pt,
         "Recall / coverage: all reference spectra; bar precision: nonempty predictions; curve precision: retained scored predictions.\n"
-        "95% intervals: 5,000 draws, seed 42; paired backbone bootstrap for bars, stratified spectrum bootstrap for curves.",
+        + _uncertainty_caption({benchmark: frames}, direct),
         ha="center",
         va="bottom",
         fontsize=plot_settings.font_sizes["small"],
@@ -480,37 +456,38 @@ def render_composites(
     return outputs
 
 
-def main(
-    runtag: str = DEFAULT_RUNTAG,
-    output_dir: Path = DEFAULT_OUTPUT,
-    n_points: int = 400,
-    workers: int = 8,
-) -> None:
-    """Render complete paired composites for the registered Nine Species v2 benchmarks.
-
-    The strict de-leak excludes AlphaNovo/MassIVE-KB and the selected baselines'
-    documented training and validation corpora. Its retained spectrum denominator
-    is shown in every species panel alongside the separate source benchmark.
+def main(output_dir: Path = DEFAULT_OUTPUT, config: Path = DEFAULT_CONFIG) -> None:
+    """Render paired Nine Species composites from saved standard suite products.
 
     Parameters
     ----------
-    runtag : str, default=DEFAULT_RUNTAG
-        Suite run tag selecting the benchmark artifacts.
-    output_dir : pathlib.Path, default=DEFAULT_OUTPUT
-        Destination for editable PDF/SVG and 300 dpi PNG bundles.
-    n_points : int, default=400
-        Maximum tied confidence thresholds retained per curve.
-    workers : int, default=8
-        Processes used to build deterministic precision-curve bands.
+    output_dir : pathlib.Path
+        Destination for editable PDF/SVG, PNG and displayed statistics.
+    config : pathlib.Path
+        JSON with ``scored_root`` and ``registry_root``, resolved relative to the
+        configuration file. Rendering reads existing curves and bootstrap draws.
     """
-    root = bench_root(runtag)
-    counts = _benchmark_counts()
-    species_order = list(counts[SOURCE_BENCHMARK])
-    models = load_models(CFG / "models.yaml")
-    catalog = _load_curve_catalog(root, counts, models, n_points, workers)
-    evidence = _load_bar_evidence(root, species_order)
-    outputs = render_composites(catalog, evidence, counts, models, output_dir)
-    typer.echo(f"Wrote {len(outputs)} figure bundles to {output_dir}")
+    configuration = json.loads(config.read_text())
+    root = resolve_path(configuration["scored_root"], config.resolve().parent)
+    registry = resolve_path(configuration["registry_root"], config.resolve().parent)
+    counts = _benchmark_counts(registry)
+    models = load_models(registry / "models.yaml")
+    selected = _curve_models(models)
+    catalog = load_pr_catalog(root, {name: list(values) for name, values in counts.items()}, selected, counts)
+    evidence = load_bootstrap_products(root, counts, selected)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    logger.remove()
+    logger.add(sys.stdout)
+    sink = logger.add(output_dir / "render.log")
+    try:
+        outputs = render_composites(catalog, evidence, counts, models, output_dir)
+        evidence.direct.loc[evidence.direct.metric.isin(BAR_METRICS)].to_csv(
+            output_dir / "peptide_bar_statistics.csv", index=False, float_format="%.17g"
+        )
+        catalog.availability.to_csv(output_dir / "curve_availability.csv", index=False)
+        logger.info("Wrote {} complete Nine Species composite bundles to {}", len(outputs), output_dir)
+    finally:
+        logger.remove(sink)
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from experiments.benchmark import pr_reporting
-from experiments.benchmark.score import score_predictions
+from experiments.benchmark.analysis import score_predictions
 
 
 @pytest.fixture

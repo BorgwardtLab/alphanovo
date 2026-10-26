@@ -63,20 +63,14 @@ from experiments.benchmark.plotting import (
     MODEL_ABBREVIATIONS,
     model_legend_handles,
 )
-from experiments.benchmark.pr_reporting import (
-    PR_BAND_CACHE_ENV,
-    PrBootstrapConfig,
-    PrCurveSettings,
-    load_complete_regime_pr_curves,
-    load_mgf_spectrum_counts,
-)
+from experiments.benchmark.pr_reporting import load_mgf_spectrum_counts
 from experiments.benchmark.registry import CFG, ModelSpec, load_datasets, load_models
 from experiments.benchmark.report import (
     build_table,
     load_digest_profile,
     reconcile_direct_intervals,
 )
-from experiments.benchmark.species_precision_curves import _five_species_groups, _strict_requirements
+from experiments.benchmark.species_precision_curves import _five_species_groups, load_saved_regime_curves
 from experiments.benchmark.staging import temporary_sibling
 from experiments.immunopeptidomics.hla_1 import make_pxd6939_hla1_length_recall as hla1
 from experiments.immunopeptidomics.hla_1 import make_pxd6939_hla1_motif_mirror as hla1_motifs
@@ -106,7 +100,6 @@ SOURCE_ROOT = Path(
     )
 )
 CURVE_ROOT = SOURCE_ROOT
-PR_BAND_CACHE = SOURCE_ROOT / "bootstrap/cache/pr_bands"
 BOOTSTRAP_ROOT = Path(os.environ.get("BENCHMARK_BOOTSTRAP_ROOT", SOURCE_ROOT / "bootstrap/results"))
 BOOTSTRAP_REGIME_ROOT = Path(os.environ.get("BENCHMARK_BOOTSTRAP_REGIME_ROOT", SOURCE_ROOT / "bootstrap/regimes"))
 BENCHMARK_OUTPUT_DIR_ENV = "ALPHANOVO_BENCHMARK_OUTPUT_DIR"
@@ -114,7 +107,7 @@ DEFAULT_OUTPUT = Path("outputs/benchmark/figures/benchmark_composite.pdf")
 OUTPUT = Path(os.environ.get(BENCHMARK_OUTPUT_DIR_ENV, DEFAULT_OUTPUT.parent)) / "benchmark_composite.pdf"
 FIGURE_DATA_CACHE_ROOT = OUTPUT.parent / "cache"
 FIGURE_DATA_CACHE_MANIFEST = FIGURE_DATA_CACHE_ROOT / "benchmark_composite_data.json"
-FIGURE_DATA_CACHE_SCHEMA_VERSION = 10
+FIGURE_DATA_CACHE_SCHEMA_VERSION = 11
 DATASET = "five_deleaked"
 NO_ENRICHMENT_TITLE = "Tryptic, no enrichment"
 PANEL_COLUMNS = 6
@@ -462,13 +455,12 @@ def _load_benchmark_data() -> BenchmarkData:
     columns = tuple(bars.regime_columns(digest, species_order))
     if len(groups) != 3 or len(columns) != 3:
         raise ValueError("the benchmark section requires exactly three digest regimes")
-    requirements = _strict_requirements(counts, models, DATASET)
-    regime_curves = load_complete_regime_pr_curves(
+    regime_curves = load_saved_regime_curves(
         CURVE_ROOT,
         DATASET,
-        groups,
-        requirements,
-        settings=PrCurveSettings(n_points=400, bootstrap=PrBootstrapConfig(), workers=8),
+        list(groups),
+        list(models),
+        counts[DATASET],
     )
     totals = tuple(curves._validated_pr_total(label, regime_curves[label]) for label, _ in groups)
     if any(total is None for total in totals):
@@ -627,6 +619,11 @@ def _figure_data_source_paths() -> tuple[Path, ...]:
         if not _keep_model(model):
             continue
         paths.add(SOURCE_ROOT / "psm" / f"{model}_{DATASET}.csv")
+        for directory in ("curves", "regime_curves"):
+            _add_matching_files(paths, CURVE_ROOT / directory / DATASET / model, "*.csv")
+            _add_matching_files(paths, CURVE_ROOT / directory / DATASET / model, "*.attrs.json")
+    for directory in ("curves", "regime_curves"):
+        paths.update((CURVE_ROOT / directory / "settings.json", CURVE_ROOT / directory / "availability.csv"))
     _add_matching_files(
         paths,
         BOOTSTRAP_ROOT / DATASET,
@@ -1852,7 +1849,6 @@ def main(
     refresh_data : bool, optional
         Recompute validated plot-ready data instead of reusing the pool-backed cache.
     """
-    os.environ.setdefault(PR_BAND_CACHE_ENV, str(PR_BAND_CACHE))
     outputs = [
         OUTPUT,
         OUTPUT.with_suffix(".png"),

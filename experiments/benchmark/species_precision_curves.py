@@ -1,4 +1,4 @@
-"""Generate strict pooled and species-level precision curve bundles."""
+"""Render saved pooled and species-level precision curves."""
 
 from pathlib import Path
 
@@ -7,16 +7,13 @@ import pandas as pd
 import typer
 from matplotlib.figure import Figure
 
+from experiments.benchmark.curve_products import load_pr_catalog
 from experiments.benchmark.gallery_figures import regime_of
 from experiments.benchmark.plotting import PR_COMPARISON_CELLS, export_figure_bundle
 from experiments.benchmark.pr_reporting import (
-    PrBootstrapConfig,
     PrCurveCatalog,
     PrCurveRequirements,
-    PrCurveSettings,
-    load_complete_regime_pr_curves,
     load_mgf_spectrum_counts,
-    load_species_pr_curves,
 )
 from experiments.benchmark.publication_figures import (
     plot_regime_precision_coverage_panel,
@@ -66,24 +63,80 @@ def _load_complete_catalog(
     maximal_root: Path | None,
     counts: dict[str, dict[str, int]],
     models: dict[str, ModelSpec],
-    settings: PrCurveSettings,
 ) -> PrCurveCatalog:
     curves: dict[str, dict[str, dict[str, pd.DataFrame]]] = {}
     availability = []
     for cell in PR_COMPARISON_CELLS:
         root = _cell_root(source_root, maximal_root, cell)
-        requirements = _strict_requirements(counts, models, cell)
-        cell_models = list(requirements.expected_models[cell])
-        catalog = load_species_pr_curves(
+        catalog = load_pr_catalog(
             root,
             {cell: list(counts[cell])},
-            cell_models,
-            settings=settings,
-            requirements=requirements,
+            {cell: _expected_models(models, cell)},
+            {cell: counts[cell]},
         )
+        _require_observed(catalog)
         curves.update(catalog.curves)
         availability.append(catalog.availability)
     return PrCurveCatalog(curves=curves, availability=pd.concat(availability, ignore_index=True))
+
+
+def _require_observed(catalog: PrCurveCatalog) -> None:
+    unavailable = catalog.availability.loc[~catalog.availability["status"].eq("observed")]
+    if not unavailable.empty:
+        raise ValueError(f"Required saved precision curves are unavailable: {unavailable.to_dict('records')}")
+
+
+def load_saved_regime_curves(
+    root: Path,
+    dataset: str,
+    groups: list[tuple[str, list[str]]],
+    models: list[str],
+    counts: dict[str, int],
+) -> dict[str, dict[str, pd.DataFrame]]:
+    """Read saved curves for the declared digest groups without recalculation.
+
+    Parameters
+    ----------
+    root : pathlib.Path
+        Standard analysis output directory.
+    dataset : str
+        Dataset identity shared by the saved products and reference counts.
+    groups : list[tuple[str, list[str]]]
+        Display labels and their member species. Pooled configuration keys use
+        lowercase labels with spaces and hyphens replaced by underscores.
+    models : list[str]
+        Required model identities.
+    counts : dict[str, int]
+        Full reference spectrum counts by species.
+
+    Returns
+    -------
+    dict[str, dict[str, pandas.DataFrame]]
+        Saved curves keyed by display label and model.
+    """
+    labels = [label for label, _ in groups]
+    if not groups or len(labels) != len(set(labels)) or any(not label or not species for label, species in groups):
+        raise ValueError("Digest groups require unique labels and nonempty species membership")
+    members = [species for _, species_group in groups for species in species_group]
+    if len(members) != len(set(members)) or set(members) != set(counts):
+        raise ValueError("Digest groups must partition the reference species exactly once")
+    curves = {}
+    for label, species_group in groups:
+        pooled = len(species_group) > 1
+        key = label.lower().replace("-", "_").replace(" ", "_") if pooled else species_group[0]
+        catalog = load_pr_catalog(
+            root,
+            {dataset: [key]},
+            {dataset: models},
+            {dataset: {key: sum(counts[species] for species in species_group)}},
+            kind="regimes" if pooled else "species",
+        )
+        _require_observed(catalog)
+        selected = catalog.curves[dataset][key]
+        if pooled and any(set(frame.attrs["species_members"]) != set(species_group) for frame in selected.values()):
+            raise ValueError(f"Saved curve members disagree with digest group {label!r}")
+        curves[label] = selected
+    return curves
 
 
 def _five_species_groups(
@@ -102,16 +155,15 @@ def _load_complete_regime_curves(
     maximal_root: Path | None,
     regime_groups: list[tuple[str, list[str]]],
     requirements: dict[str, PrCurveRequirements],
-    settings: PrCurveSettings,
 ) -> dict[str, dict[str, dict[str, pd.DataFrame]]]:
     curves = {}
     for cell, cell_requirements in requirements.items():
-        curves[cell] = load_complete_regime_pr_curves(
+        curves[cell] = load_saved_regime_curves(
             _cell_root(source_root, maximal_root, cell),
             cell,
             regime_groups,
-            cell_requirements,
-            settings=settings,
+            list(cell_requirements.expected_models[cell]),
+            dict(cell_requirements.expected_counts[cell]),
         )
     return curves
 
@@ -130,40 +182,25 @@ def main(
     source_root: Path = bench_root(DEFAULT_RUNTAG),
     maximal_root: Path | None = None,
     output_dir: Path = DEFAULT_OUTPUT,
-    n_points: int = 400,
-    workers: int = 8,
 ) -> None:
-    """Generate pooled and species-specific precision curves.
+    """Render pooled and species-specific curves from saved analysis products.
 
-    Every curve includes a 95% pointwise band from 5,000 spectrum-bootstrap
-    replicates drawn within species.
+    Curve resolution and uncertainty are determined by the analysis configuration.
 
     Parameters
     ----------
     source_root : pathlib.Path
-        Benchmark root supplying source-cell per-PSM exports.
+        Benchmark root supplying saved precision curves.
     maximal_root : pathlib.Path, optional
         Alternate root supplying both maximal-de-leaked cells. When omitted,
         ``source_root`` supplies every cell.
     output_dir : pathlib.Path
         Destination for PDF and 300 dpi PNG bundles.
-    n_points : int, default=400
-        Maximum tied confidence thresholds retained per curve.
-    workers : int, default=8
-        Processes building per-model curves. Measured: 96% of this command's wall
-        time is the per-model bootstrap, which is independent per model, so this
-        divides almost all of it. Bootstrap seeds derive from each curve's own
-        ``cell/species/model`` key, so the count cannot change a reported number.
     """
-    settings = PrCurveSettings(
-        n_points=n_points,
-        bootstrap=PrBootstrapConfig(),
-        workers=workers,
-    )
     datasets: dict[str, DatasetCell] = load_datasets(CFG / "datasets.yaml")
     models = load_models(CFG / "models.yaml")
     counts = {cell: load_mgf_spectrum_counts(datasets[cell].mgf_dir) for cell in PR_COMPARISON_CELLS}
-    catalog = _load_complete_catalog(source_root, maximal_root, counts, models, settings)
+    catalog = _load_complete_catalog(source_root, maximal_root, counts, models)
 
     digest = load_digest_profile(
         source_root,
@@ -183,7 +220,6 @@ def main(
         maximal_root,
         five_groups,
         five_requirements,
-        settings,
     )
 
     builders = (

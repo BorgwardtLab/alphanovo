@@ -4,8 +4,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from experiments.benchmark.analysis import score_predictions
 from experiments.benchmark.bootstrap_metrics import bootstrap_group, validate_outputs
-from experiments.benchmark.score import score_predictions
 
 
 @pytest.fixture

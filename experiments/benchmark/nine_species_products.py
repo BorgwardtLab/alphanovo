@@ -1,51 +1,13 @@
-"""Render Nine Species composites from configured completed scientific products."""
+"""Load saved Nine Species uncertainty and reconcile its scored populations."""
 
-import json
-import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import typer
-from loguru import logger
 
-from experiments.benchmark.gallery_data import BootstrapEvidence
-from experiments.benchmark.nine_species_composite import (
-    BAR_METRICS,
-    COMPARISON_BENCHMARKS,
-    render_composites,
-)
-from experiments.benchmark.plotting import MAIN_FIGURE_EXCLUDED_MODELS
-from experiments.benchmark.pr_reporting import PrCurveCatalog, load_mgf_spectrum_counts
-from experiments.benchmark.registry import load_datasets, load_models, resolve_path
+from experiments.benchmark.gallery_data import BootstrapEvidence, load_bootstrap_evidence
 
-DEFAULT_CONFIG = Path(__file__).with_name("config") / "nine_species.json"
-app = typer.Typer(add_completion=False)
-
-
-def _load_bootstrap(root: Path, benchmark: str, counts: dict[str, int], models: list[str]) -> BootstrapEvidence:
-    summaries, provenance, replicates = [], [], {}
-    for species, count in counts.items():
-        prefix = root / "bootstrap" / species / "bootstrap"
-        summary = pd.read_csv(prefix.with_suffix(".csv"), float_precision="round_trip")
-        expected = {(model, metric) for model in models for metric in BAR_METRICS}
-        actual = set(summary[["model", "metric"]].itertuples(index=False, name=None))
-        if summary.duplicated(["model", "metric"]).any() or actual != expected:
-            raise ValueError(f"{benchmark}/{species}: bootstrap endpoint cohort disagrees with configured models")
-        if not summary.dataset.eq(benchmark).all() or not summary.species.eq(species).all():
-            raise ValueError(f"{benchmark}/{species}: bootstrap identities disagree with configured products")
-        with np.load(prefix.with_suffix(".npz"), allow_pickle=False) as archive:
-            if set(archive.files) != {f"{model}__{metric}" for model, metric in expected}:
-                raise ValueError(f"{benchmark}/{species}: stored bootstrap arrays disagree with summaries")
-            for row in summary.itertuples(index=False):
-                replicates[(benchmark, species, row.model, row.metric)] = archive[f"{row.model}__{row.metric}"].copy()
-        summaries.append(summary)
-        group = summary[["dataset", "species", "num_replicates", "seed", "n_spectra"]].drop_duplicates()
-        if len(group) != 1 or group.iloc[0].n_spectra != count:
-            raise ValueError(f"{benchmark}/{species}: bootstrap population disagrees with reference spectra")
-        provenance.append({**group.iloc[0].to_dict(), "source_prefix": str(prefix)})
-
-    return BootstrapEvidence(pd.concat(summaries, ignore_index=True), replicates, pd.DataFrame(provenance))
+BAR_METRICS = ("pep_recall", "pep_precision")
 
 
 def _validate_points(root: Path, benchmark: str, counts: dict[str, int], direct: pd.DataFrame, model: str) -> None:
@@ -72,112 +34,53 @@ def _validate_points(root: Path, benchmark: str, counts: dict[str, int], direct:
                 raise ValueError(f"{model}/{benchmark}/{species}/{metric}: point disagrees with scored spectra")
 
 
-def _load_curves(
-    root: Path, benchmark: str, counts: dict[str, int], model: str
-) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
-    location = root / "curves" / model
-    curves = {}
-    for species, count in counts.items():
-        frame = pd.read_csv(location / f"{species}.csv", float_precision="round_trip")
-        frame.attrs.update(json.loads((location / f"{species}.attrs.json").read_text()))
-        if any(
-            frame.attrs[key] != value
-            for key, value in {
-                "n_total": count,
-                "bootstrap_seed": 42,
-                "bootstrap_replicates": 5000,
-                "bootstrap_support_rule": "all_replicates",
-            }.items()
-        ):
-            raise ValueError(f"{model}/{benchmark}/{species}: curve population or uncertainty policy disagrees")
-        curves[species] = frame
-    available = pd.read_csv(location / "availability.csv")
-    if (
-        not available.dataset.eq(benchmark).all()
-        or not available.model.eq(model).all()
-        or not available.status.eq("observed").all()
-        or available.species.duplicated().any()
-        or set(available.species) != set(counts)
-    ):
-        raise ValueError(f"{model}/{benchmark}: curve availability disagrees with configured cohort")
-    return curves, available
-
-
-def load_condition(
-    root: Path, benchmark: str, counts: dict[str, int], models: list[str]
-) -> tuple[BootstrapEvidence, PrCurveCatalog]:
-    """Load saved curves and bootstrap draws, checking direct rates against scored spectra.
+def load_bootstrap_products(
+    root: Path, counts: dict[str, dict[str, int]], models: dict[str, list[str]]
+) -> BootstrapEvidence:
+    """Read standard suite bootstrap products and check their scored populations.
 
     Parameters
     ----------
     root : pathlib.Path
-        Condition directory containing scored spectra, bootstrap draws and curves.
-    benchmark : str
-        Exact dataset identity in all configured products.
-    counts : dict[str, int]
-        Reference spectrum counts by species.
-    models : list[str]
-        Applicable canonical model identities.
+        Scored suite root containing ``psm/`` and ``bootstrap/results/``.
+    counts : dict[str, dict[str, int]]
+        Exact reference spectrum counts by benchmark and species.
+    models : dict[str, list[str]]
+        Explicit figure model selection for each benchmark.
 
     Returns
     -------
-    tuple[BootstrapEvidence, PrCurveCatalog]
-        Unchanged saved estimates, replicate arrays, curves and availability.
+    BootstrapEvidence
+        Saved summaries and replicate arrays for the selected model populations.
+        Additional models in the scored suite remain outside this figure selection.
     """
-    assert counts, "a condition requires reference spectra"
-    assert models, "a condition requires applicable models"
-    assert len(models) == len(set(models)), "model identities must be unique"
-    evidence = _load_bootstrap(root, benchmark, counts, models)
-    curves, availability = {species: {} for species in counts}, []
-    for model in models:
-        _validate_points(root, benchmark, counts, evidence.direct, model)
-        species_curves, available = _load_curves(root, benchmark, counts, model)
-        for species, frame in species_curves.items():
-            curves[species][model] = frame
-        availability.append(available)
-    return evidence, PrCurveCatalog({benchmark: curves}, pd.concat(availability, ignore_index=True))
-
-
-@app.command()
-def main(output_dir: Path, config: Path = DEFAULT_CONFIG) -> None:
-    """Rebuild paired composites without rerunning inference, scoring or bootstrap draws."""
-    configuration = json.loads(config.read_text())
-    root = resolve_path(configuration["campaign_root"], config.resolve().parent)
-    registries = root / configuration["registry_root"]
-    models = load_models(registries / "models.yaml")
-    datasets = load_datasets(registries / "datasets.yaml")
-    assert set(configuration["condition_roots"]) == set(COMPARISON_BENCHMARKS)
-    counts, evidence_parts, catalogs = {}, [], []
-    for benchmark in COMPARISON_BENCHMARKS:
-        counts[benchmark] = load_mgf_spectrum_counts(datasets[benchmark].mgf_dir)
-        selected = [
-            name
-            for name, model in models.items()
-            if name not in MAIN_FIGURE_EXCLUDED_MODELS and model.applies_to(benchmark)
-        ]
-        evidence, catalog = load_condition(
-            root / configuration["condition_roots"][benchmark], benchmark, counts[benchmark], selected
-        )
-        evidence_parts.append(evidence)
-        catalogs.append(catalog)
-    evidence = BootstrapEvidence(
-        pd.concat([part.direct for part in evidence_parts], ignore_index=True),
-        {key: value for part in evidence_parts for key, value in part.replicates.items()},
-        pd.concat([part.provenance for part in evidence_parts], ignore_index=True),
-    )
-    catalog = PrCurveCatalog(
-        {key: value for part in catalogs for key, value in part.curves.items()},
-        pd.concat([part.availability for part in catalogs], ignore_index=True),
-    )
-    output_dir.mkdir(parents=True, exist_ok=True)
-    logger.remove()
-    logger.add(sys.stdout)
-    logger.add(output_dir / "render.log")
-    outputs = render_composites(catalog, evidence, counts, models, output_dir)
-    evidence.direct.to_csv(output_dir / "peptide_bar_statistics.csv", index=False, float_format="%.17g")
-    catalog.availability.to_csv(output_dir / "curve_availability.csv", index=False)
-    logger.info("Wrote {} complete Nine Species composite bundles to {}", len(outputs), output_dir)
-
-
-if __name__ == "__main__":
-    app()
+    assert counts, "reference benchmarks must be configured"
+    assert set(counts) == set(models), "reference and model selections must cover the same benchmarks"
+    summaries, provenance, replicates = [], [], {}
+    for benchmark, species_counts in counts.items():
+        selected = models[benchmark]
+        assert species_counts, "each benchmark requires reference spectra"
+        assert selected, "each benchmark requires applicable models"
+        assert len(selected) == len(set(selected)), "model identities must be unique"
+        for species, count in species_counts.items():
+            prefix = root / "bootstrap" / "results" / benchmark / species / "bootstrap"
+            evidence = load_bootstrap_evidence([prefix])
+            summary = evidence.direct
+            if not summary.dataset.eq(benchmark).all() or not summary.species.eq(species).all():
+                raise ValueError(f"{benchmark}/{species}: bootstrap identities disagree with configured products")
+            if not summary.n_spectra.eq(count).all():
+                raise ValueError(f"{benchmark}/{species}: bootstrap population disagrees with reference spectra")
+            summary = summary.loc[summary.model.isin(selected)]
+            peptide = summary.loc[summary.metric.isin(BAR_METRICS)]
+            expected = {(model, metric) for model in selected for metric in BAR_METRICS}
+            actual = set(peptide[["model", "metric"]].itertuples(index=False, name=None))
+            if peptide.duplicated(["model", "metric"]).any() or actual != expected:
+                raise ValueError(f"{benchmark}/{species}: bootstrap endpoint cohort disagrees with configured models")
+            summaries.append(summary)
+            provenance.append(evidence.provenance)
+            replicates.update({key: value for key, value in evidence.replicates.items() if key[2] in selected})
+    direct = pd.concat(summaries, ignore_index=True)
+    for benchmark, selected in models.items():
+        for model in selected:
+            _validate_points(root, benchmark, counts[benchmark], direct.loc[direct.dataset.eq(benchmark)], model)
+    return BootstrapEvidence(direct, replicates, pd.concat(provenance, ignore_index=True))

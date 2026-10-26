@@ -2,7 +2,8 @@
 
 AlphaNovo scores standardized model predictions against separate curated
 references, estimates uncertainty and renders species/HLA, PTM and nine-species
-comparisons. Data preparation, baseline execution and model-specific prediction
+comparisons. Benchmark-specific acquisition reconstruction lives alongside this
+workflow. Baseline execution and model-specific preparation and prediction
 formatting belong to the private
 [baselines repository](https://github.com/BorgwardtLab/alphanovo_baselines).
 The scorer uses the existing metrics in `alphanovo.utils.metrics`.
@@ -15,7 +16,8 @@ native baseline environments are needed for inference, not scoring or rendering.
 
 The private [prediction formatter](https://github.com/BorgwardtLab/alphanovo_baselines/blob/main/integration/experiments/benchmark/FORMATTING.md)
 reads existing native outputs and writes a reference table, one prediction table
-per model and a ready-to-run `scoring.yaml`. It preserves spectrum alignment,
+per model and a `scoring.yaml`. Configure the curve calculation in that YAML
+alongside the bootstrap settings below. Formatting preserves spectrum alignment,
 literal mass shifts and native confidence. It does not assign correctness.
 
 Inputs can be CSV files, Parquet files or directories of Parquet shards:
@@ -25,8 +27,9 @@ Inputs can be CSV files, Parquet files or directories of Parquet shards:
 | References | `dataset`, `species`, `spectrum_id`, `backbone_id`, `target_masses` |
 | Each model | `dataset`, `species`, `spectrum_id`, `pred_masses` |
 
-Each spectrum identity occurs exactly once in each model input and in the
-reference population. Model inputs may additionally contain `score` and
+Each spectrum identity occurs exactly once in the reference population and at
+most once in each model input. Missing predictions become abstentions; duplicate
+or extra identities fail. Model inputs may additionally contain `score` and
 `emitted`. Masses are lists in Parquet and JSON arrays in CSV. Terminal deltas
 fold into their adjacent residues. An empty prediction list is an abstention;
 a null mass represents an unresolved emitted residue. Confidence does not gate
@@ -56,17 +59,40 @@ bootstrap:
   seed: 42
   chunk_size: 128
   resampling_unit: backbone
+curves:
+  n_points: 400
+  workers: 1
+  bootstrap:
+    num_replicates: 5000
+    confidence_level: 0.95
+    seed: 42
 ```
 
-Paths resolve against the configuration file. Use a separate configuration for a
-different shared population or model selection. Run:
+Paths resolve against the configuration file. Choose a fresh `output_root` for
+each analysis so products from different calculations cannot mix. Use a separate
+configuration for a different shared population or model selection. Run:
 
 ```bash
 uv run python -m experiments.benchmark.score /path/to/scoring.yaml
 ```
 
-Outputs include `master_table.csv`, per-model `psm/` tables and paired bootstrap
-products under `bootstrap/results/`. Every reference spectrum contributes to
+To score one declared species cohort with the same inputs and metrics:
+
+```bash
+uv run python -m experiments.benchmark.score_species /path/to/scoring.yaml \
+  --dataset nine_species --species mus_musculus
+```
+
+This runs the same analysis for the selected cohort under
+`output_root/species/nine_species/mus_musculus`.
+The reference table fixes the cohort, including spectra with no model prediction.
+Invalid references stop scoring. Use the complete-suite command for comparisons
+that pool several species.
+
+The analysis writes `master_table.csv`, per-model `psm/` tables, paired bootstrap
+products under `bootstrap/results/`, and precision curves with their uncertainty
+under `curves/<dataset>/<model>/`. Curve settings, availability and spectrum
+denominators are saved with the products. Every reference spectrum contributes to
 recall; every emitted prediction contributes to precision. See
 [methodology.md](methodology.md) for definitions.
 
@@ -78,6 +104,11 @@ pooled_groups:
   five_deleaked:
     non_tryptic: [chromera_velia, oryzias_latipes]
 ```
+
+Pooled curves are saved under `regime_curves/<dataset>/<model>/`; their metadata
+records the member species. Single-species panels reuse the species curves.
+Models without rankable confidence retain their accuracy estimates and an
+explicit curve-availability status.
 
 ## Figures
 
@@ -102,8 +133,9 @@ export ALPHANOVO_BENCHMARK_OUTPUT_DIR=outputs/benchmark/figures/species_hla
 uv run python -m experiments.benchmark.compositing.render_benchmark --refresh-data
 ```
 
-Species rendering also consumes the curated `digest_profile_five_deleaked.csv`
-beside the scored products. The composite centers its shared legend at the
+Species rendering reads the saved curves and bootstrap products. It does not
+recalculate them when layout changes. It also consumes the curated
+`digest_profile_five_deleaked.csv` beside the scored products. The composite centers its shared legend at the
 bottom, stacks RF above CT and MD above RN, and emits no separate model legend.
 HLA figures consume standardized residue masses and peptide backbones directly.
 After migrating an existing HLA configuration and binding annotations, rebuild
@@ -118,21 +150,23 @@ BENCHMARK_SUITE_ROOT=/path/to/scored/ptm \
   --out-dir outputs/benchmark/figures/ptm
 ```
 
-Render existing completed nine-species products without rerunning inference,
-scoring or bootstrap draws:
+Render nine-species results from the same analysis output layout. Set
+`scored_root` and `registry_root` in the JSON, relative to its location:
 
 ```bash
-uv run python -m experiments.benchmark.nine_species_products \
-  outputs/benchmark/figures/nine_species --config experiments/benchmark/config/nine_species.json
+uv run python -m experiments.benchmark.nine_species_composite \
+  --config experiments/benchmark/config/nine_species.json \
+  --output-dir outputs/benchmark/figures/nine_species
 ```
 
+Both full and strict cohorts belong in the configured analysis products. A
+render requires their saved results; it never generates missing curves or draws.
+Frozen campaign artifacts retain their existing layout. Create fresh analysis
+outputs with the maintained workflow before using these rendering commands.
+
 The [current acquisition campaign](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/README.md)
-holds the selected scientific products. Existing species/HLA bootstrap bundles
-use `bootstrap/results/spectrum` and `bootstrap/results/regime`; when reusing
-them, set `BENCHMARK_BOOTSTRAP_ROOT` and `BENCHMARK_BOOTSTRAP_REGIME_ROOT` to those
-directories. Newly scored products use `bootstrap/results` and
-`bootstrap/regimes`. Paths are trusted; explicitly refresh caches after changing
-scientific inputs at the same paths.
+holds the selected scientific products. Paths are trusted; explicitly refresh
+render caches after changing scientific inputs at the same paths.
 
 ## AlphaNovo inference
 
@@ -165,10 +199,15 @@ uv run python -m experiments.benchmark.curated_inputs "$INFERENCE_HDF" \
 ```
 
 Keep labelled references separate from inference inputs. Regenerate whole files
-through the private preparation workflow when acquisition inputs change.
+through the applicable preparation workflow when acquisition inputs change.
 Existing frozen sources, predictions and receipts remain on the pool.
 
 ## Acquisition preparation
+
+For Nine Species release reconstruction, use the maintained
+[preparation workflow](preparation.md). It runs the configured RAW producer,
+checks the release measurements and source identities, and invokes the existing
+converters to produce fresh references and label-free inference inputs.
 
 The private [preparation workflow](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition/preparation)
 owns acquisition recovery, reference construction and label-free model inputs.
@@ -179,6 +218,3 @@ Regenerate complete files when acquisition fields or reference chemistry change.
 Reuse predictions only after comparing consumed spectrum identities, peaks, m/z
 and charge. Recompute scores, uncertainty estimates and figures for changed
 references. Preserve existing campaign artifacts in their current locations.
-
-The species/HLA composite has one centered legend at the bottom, with RF above CT
-and MD above RN. It does not export a separate model legend.

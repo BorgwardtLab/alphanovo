@@ -30,11 +30,11 @@ def read_table(path: Path) -> pd.DataFrame:
     raise ValueError(f"expected a CSV or Parquet input: {path}")
 
 
-def _validate_identity(frame: pd.DataFrame, required: set[str], label: str) -> None:
+def _validate_identity(frame: pd.DataFrame, required: set[str], label: str, *, allow_empty: bool = False) -> None:
     missing = required.difference(frame)
     if missing:
         raise ValueError(f"{label} is missing columns: {sorted(missing)}")
-    if frame.empty:
+    if frame.empty and not allow_empty:
         raise ValueError(f"{label} contains no spectra")
     for name in SPECTRUM_KEYS:
         if not frame[name].map(lambda value: isinstance(value, str) and bool(value.strip())).all():
@@ -87,6 +87,8 @@ def load_references(path: Path) -> pd.DataFrame:
     ):
         raise ValueError("reference backbone IDs must be nonempty I/L-normalized peptide sequences")
     frame["target_masses"] = frame["target_masses"].map(lambda value: _mass_vector(value, reference=True))
+    if not frame["target_masses"].map(len).eq(frame["backbone_id"].str.len()).all():
+        raise ValueError("reference residue masses and peptide lengths differ")
     return frame
 
 
@@ -98,23 +100,24 @@ def align_predictions(path: Path, references: pd.DataFrame) -> pd.DataFrame:
     path : pathlib.Path
         Table with spectrum keys and ``pred_masses``, optionally ``score`` and
         ``emitted``. Empty mass vectors are abstentions; null residues represent
-        invalid emitted chemistry and remain in precision denominators.
+        invalid emitted chemistry and remain in precision denominators. Missing
+        spectrum identities become abstentions; a missing input file is an error.
     references : pandas.DataFrame
         Validated independent references in the desired scoring order.
 
     Returns
     -------
     pandas.DataFrame
-        References joined to predictions with no missing or extra spectra.
+        Every reference in its original order, with absent predictions filled by
+        empty mass vectors and NaN confidence. Extra or duplicate identities fail.
     """
     predictions = read_table(path)
-    _validate_identity(predictions, {*SPECTRUM_KEYS, "pred_masses"}, "predictions")
+    _validate_identity(predictions, {*SPECTRUM_KEYS, "pred_masses"}, "predictions", allow_empty=True)
     reference_keys = pd.MultiIndex.from_frame(references[SPECTRUM_KEYS])
     prediction_keys = pd.MultiIndex.from_frame(predictions[SPECTRUM_KEYS])
-    missing = reference_keys.difference(prediction_keys)
     extra = prediction_keys.difference(reference_keys)
-    if len(missing) or len(extra):
-        raise ValueError(f"prediction population differs: {len(missing)} missing and {len(extra)} extra spectra")
+    if len(extra):
+        raise ValueError(f"prediction population contains {len(extra)} spectra outside the reference cohort")
     predictions["pred_masses"] = predictions["pred_masses"].map(lambda value: _mass_vector(value, reference=False))
     emitted = predictions["pred_masses"].map(bool)
     if "emitted" in predictions:
@@ -125,4 +128,10 @@ def align_predictions(path: Path, references: pd.DataFrame) -> pd.DataFrame:
     if "score" in predictions:
         predictions["score"] = pd.to_numeric(predictions["score"].replace("", np.nan), errors="raise")
         columns.append("score")
-    return references.merge(predictions[columns], on=SPECTRUM_KEYS, how="left", sort=False, validate="one_to_one")
+    aligned = references.merge(predictions[columns], on=SPECTRUM_KEYS, how="left", sort=False, validate="one_to_one")
+    present = reference_keys.isin(prediction_keys)
+    aligned["pred_masses"] = [
+        masses if included else [] for masses, included in zip(aligned["pred_masses"], present, strict=True)
+    ]
+    assert pd.MultiIndex.from_frame(aligned[SPECTRUM_KEYS]).equals(reference_keys)
+    return aligned

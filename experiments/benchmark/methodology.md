@@ -1,8 +1,9 @@
 # Evaluation methods
 
-Each model supplies one formatted prediction for every spectrum in the declared
-reference population. Model-specific parsing and alignment happen in the
-baselines repository. Scoring here uses independently configured reference
+The independently configured reference table declares the complete population.
+Formatted predictions align by spectrum identity; omitted predictions become
+abstentions. Duplicate or extra identities and invalid references stop scoring.
+Model-specific parsing happens in the baselines repository. Scoring uses reference
 residue masses and the existing `mass_aa_match_count` and `mass_peptide_match`
 functions in `alphanovo.utils.metrics`.
 
@@ -58,7 +59,9 @@ binder/core annotations. Motif comparisons describe these conditioned population
 
 Reuse native predictions when inference inputs and settings still apply. After
 reference or formatting changes, export standardized inputs again, rescore,
-recalculate uncertainty and refresh figures. Layout-only changes reuse scored
-products. Paths are explicitly configured and trusted; validation checks spectrum
+recalculate uncertainty and refresh figures. The analysis stage saves scores,
+bootstrap products and precision curves under one configured output root.
+Rendering reads those saved values and settings; layout-only changes do not
+recalculate uncertainty. Paths are explicitly configured and trusted; validation checks spectrum
 identity, chemistry, populations and statistical consistency rather than file
 authenticity.
