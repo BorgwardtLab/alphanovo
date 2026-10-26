@@ -1,12 +1,12 @@
 # @package hydra.launcher
-# DAIS H200 — single node, 2 GPUs, shared (gpu1 partition, MaxNodes=1)
 _target_: hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher
 
-partition: gpu1
+partition: apu1
+constraint: apu
 timeout_min: 1410
-cpus_per_task: 8
-tasks_per_node: 2
-mem_gb: 480
+cpus_per_task: 24
+tasks_per_node: 1
+mem_gb: 100
 nodes: 1
 
 name: anovo
@@ -16,5 +16,5 @@ signal_delay_s: 120
 max_num_timeout: 3
 additional_parameters:
   requeue: true
-  gres: "gpu:h200:2"
-array_parallelism: 256
+  gres: gpu:1
+array_parallelism: 8

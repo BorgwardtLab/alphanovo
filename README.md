@@ -144,11 +144,10 @@ Similarly for ablations and experiments, you can use the following command **in 
 python scripts/running.py '+experiment/dec_rev=dec_rev' model.reverse=true hydra/launcher=slurm_raven_a100_gpu1 --multirun
 ```
 
-`hydra` and its `submitit` launcher plugin will then automatically use the partition
-specified in the config file. You can change the partition in the config file to
-the desired one, see `config/hydra/launcher` for options.
+Select a queue preset from [`config/hydra/launcher`](config/hydra/launcher/README.md).
+Use overrides for GPU types, node counts, and experiment resources.
 ```yaml
-  - override /hydra/launcher: slurm_raven_a100_gpu1 (can be changed to slurm_dais_b200_gpu1, slurm_mpib_h100_hpcl94g, etc.)
+  - override /hydra/launcher: slurm_raven_a100_gpu1
 ```
 
 Paths are also filesystem/cluster dependent, you can override them in the config file, see `config/data`.
