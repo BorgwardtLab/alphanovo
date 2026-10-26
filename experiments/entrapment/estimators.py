@@ -222,6 +222,7 @@ def estimate_panel(  # noqa: PLR0913
     score_column: str,
     *,
     higher_is_better: bool,
+    panel_only: bool = True,
 ) -> PanelEstimate:
     """Wen et al. estimates for one panel from the hits accepted at one threshold.
 
@@ -242,6 +243,10 @@ def estimate_panel(  # noqa: PLR0913
         Column ranking identifications of one peptide.
     higher_is_better : bool
         Whether a larger score is the better identification.
+    panel_only : bool
+        Count only peptides that are whole panel members. False also counts other peptides
+        on the appended or entrapment side, such as digestion products of appended entries;
+        the ratio stays that of the panels.
 
     Returns
     -------
@@ -271,7 +276,8 @@ def estimate_panel(  # noqa: PLR0913
 
     def best_scores(side: str, panel: set[str]) -> dict[str, float]:
         scores = hits.loc[hits[side]].groupby("peptide")[score_column]
-        return {p: v for p, v in (scores.max() if higher_is_better else scores.min()).items() if p in panel}
+        best = scores.max() if higher_is_better else scores.min()
+        return {p: v for p, v in best.items() if p in panel or not panel_only}
 
     target_score = best_scores("is_novel", target_panel)
     entrap_score = best_scores("is_entrap", entrap_panel)

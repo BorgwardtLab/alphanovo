@@ -256,7 +256,10 @@ def load_accepted(psm_path: Path) -> pd.DataFrame:
 
 
 def sweep_rows(receipt: dict, accepted_by_level: dict[float, pd.DataFrame], max_length: int | None) -> list[dict]:
-    """Evaluate every estimator at every FDR level and evidence filter for one panel.
+    """Evaluate every estimator at every FDR level, evidence filter and counting rule for one panel.
+
+    ``counted`` is ``panel`` for whole panel members only and ``appended`` for every peptide
+    on the appended or entrapment side, including digestion products of appended entries.
 
     The paired estimator ranks by the best Percolator probability of each peptide, the
     DDA counterpart of ranking by PEP.
@@ -269,16 +272,26 @@ def sweep_rows(receipt: dict, accepted_by_level: dict[float, pd.DataFrame], max_
             ("none", accepted),
             ("accept_list", accepted[accepted["Probability"] >= ACCEPT_PROBABILITY]),
         ):
-            rows.append(
-                {
-                    "target": receipt["target"],
-                    "donor": receipt["entrap"],
-                    "arm": "shuffled" if pairs is not None else "foreign",
-                    "evidence_filter": evidence_filter,
-                    "fdr_level": level,
-                    **estimate_panel(subset, target_panel, entrap_panel, pairs, "Probability", higher_is_better=True),
-                }
-            )
+            for counted, panel_only in (("panel", True), ("appended", False)):
+                rows.append(
+                    {
+                        "target": receipt["target"],
+                        "donor": receipt["entrap"],
+                        "arm": "shuffled" if pairs is not None else "foreign",
+                        "evidence_filter": evidence_filter,
+                        "counted": counted,
+                        "fdr_level": level,
+                        **estimate_panel(
+                            subset,
+                            target_panel,
+                            entrap_panel,
+                            pairs,
+                            "Probability",
+                            higher_is_better=True,
+                            panel_only=panel_only,
+                        ),
+                    }
+                )
     return rows
 
 
@@ -307,7 +320,7 @@ def analyze(
     sweep = pd.DataFrame(rows)
     table_path = output_root / "dda_qsweep.csv"
     sweep.to_csv(table_path, index=False)
-    working = sweep[sweep.fdr_level == WORKING_LEVEL]
+    working = sweep[(sweep.fdr_level == WORKING_LEVEL) & (sweep.counted == "panel")]
     retained = (
         working[working.evidence_filter == "accept_list"].N_T.sum()
         / working[working.evidence_filter == "none"].N_T.sum()
@@ -318,7 +331,11 @@ def analyze(
         len(sweep),
         WORKING_LEVEL,
         retained,
-        working.groupby(["arm", "evidence_filter"])[["lower_bound", "combined", "paired"]].mean().round(3).to_string(),
+        sweep[sweep.fdr_level == WORKING_LEVEL]
+        .groupby(["counted", "arm", "evidence_filter"])[["lower_bound", "combined", "paired"]]
+        .mean()
+        .round(3)
+        .to_string(),
     )
 
 
@@ -391,7 +408,7 @@ def panels(
     content, so the page holds exactly the ink it carries.
     """
     configure_logging()
-    sweep = pd.read_csv(output_root / "dda_qsweep.csv")
+    sweep = pd.read_csv(output_root / "dda_qsweep.csv").query("counted == 'panel'")
     plt.rcdefaults()
     plt.rcParams.update(FIGURE3_RCPARAMS)
     side = (PAGE_W_PT - 2 * MARGIN_PT - 2 * LABEL_W_PT - COLUMN_GAP_PT - TICK_OVERHANG_PT) / 2

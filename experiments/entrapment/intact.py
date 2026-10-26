@@ -32,6 +32,7 @@ from experiments.entrapment.dda import (
     CLUSTERS,
     DECOY_PREFIX,
     EXPERIMENT_NAME,
+    _philosopher,
     _sbatch_script,
 )
 from experiments.entrapment.workflow import (
@@ -56,29 +57,38 @@ DIANN_OVERRIDES = (
 )
 # Run q-value of the search, so the FDR threshold sweep extends past 1%.
 SWEEP_QVALUE = 0.1
-# The Fig. 5 intact searches' frozen workflow, rewritten by PEPTIDE_WORKFLOW_OVERRIDES.
+# The Fig. 5 intact searches' frozen workflow, rewritten by SETTINGS and PEPTIDE_ENZYME.
 FROZEN_WORKFLOW = Path(
     "/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations_anchor_mapping/outputs/"
     "fig5_intact_searches_20260930T093128Z/inputs/pooled_augmented/search.workflow"
 )
 # Longest peptide the libraries and searches hold, and so the longest counted panel member.
 SEARCHABLE_MAX_LENGTH = 30
-DDA_PEPTIDE_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/JBMR_dda_peptides")
-# Each entry is one library peptide, kept whole by an enzyme cutting only at J, which no
-# entry contains; FragPipe writes FragPipe's own "nocleavage" enzyme with an empty cut site,
-# which MSFragger digests. Protein N-terminal acetylation and methionine clipping would
-# otherwise apply to every peptide entry.
-PEPTIDE_WORKFLOW_OVERRIDES = {
+DDA_ROUTE_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes")
+# Search settings compared across routes: ``fig5`` keeps the frozen workflow (strict trypsin,
+# two missed cleavages, 7-50 residues, Met clipping, three variable modifications including
+# protein N-terminal acetylation); ``dia`` matches the DIA library's reference chemistry.
+SETTINGS = {
+    "fig5": {"msfragger.misc.slice-db": "1"},
+    "dia": {
+        "msfragger.misc.slice-db": "1",
+        "msfragger.allowed_missed_cleavage_1": "1",
+        "msfragger.digest_min_length": "7",
+        "msfragger.digest_max_length": str(SEARCHABLE_MAX_LENGTH),
+        "msfragger.max_variable_mods_per_peptide": "1",
+        "msfragger.clip_nTerm_M": "false",
+    },
+}
+# Each peptide-route entry is one library peptide, kept whole by an enzyme cutting only at J,
+# which no entry contains; FragPipe writes its own "nocleavage" enzyme with an empty cut site,
+# which MSFragger digests.
+PEPTIDE_ENZYME = {
     "msfragger.search_enzyme_name_1": "custom",
     "msfragger.search_enzyme_cut_1": "J",
     "msfragger.search_enzyme_nocut_1": "",
     "msfragger.allowed_missed_cleavage_1": "0",
-    "msfragger.clip_nTerm_M": "false",
-    "msfragger.digest_min_length": "7",
-    "msfragger.digest_max_length": str(SEARCHABLE_MAX_LENGTH),
-    "msfragger.max_variable_mods_per_peptide": "1",
-    "msfragger.misc.slice-db": "1",
 }
+ROUTES = ("peptide", "vanilla_philosopher", "vanilla_pseudo")
 PROTEIN_NTERM_ACETYL = "42.0106,[^,true,1"
 # Modifications DIA-NN 2.3.2 recognises in a library without unimod.obo in its installation
 # folder, tested by loading a library carrying each accession the panels' predictions use.
@@ -450,9 +460,52 @@ def pseudo_reversed_decoys(records: list[tuple[str, str]]) -> list[tuple[str, st
     return [(header, sequence) for header, sequence in decoys if sequence not in targets]
 
 
-def _write_peptide_workflow(destination: Path, target_decoy: Path) -> None:
+def protein_decoys(records: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Decoys of a protein FASTA: reversed reference proteins, pseudo-reversed appended entries.
+
+    Reference proteins are reversed whole, as Philosopher does, and digested by the search.
+    Appended entries (``a|`` headers) keep their C-terminal residue, so their decoys digest
+    into the same pieces as the targets.
+
+    Parameters
+    ----------
+    records : list[tuple[str, str]]
+        Header (without ``>``) and sequence of each target record.
+
+    Returns
+    -------
+    list[tuple[str, str]]
+        Decoy header, prefixed with ``DECOY_PREFIX``, and sequence of each kept decoy.
+
+    Example
+    -------
+    >>> from experiments.entrapment.intact import protein_decoys
+    >>> protein_decoys([("sp|P1|REF", "MAAKGGR"), ("a|alphanovo_1|alphanovo_1", "PEPTIDEK")])
+    [('rev_sp|P1|REF', 'RGGKAAM'), ('rev_a|alphanovo_1|alphanovo_1', 'EDITPEPK')]
+    """
+    reference = [
+        (f"{DECOY_PREFIX}{header}", sequence[::-1]) for header, sequence in records if not header.startswith("a|")
+    ]
+    appended = pseudo_reversed_decoys([record for record in records if record[0].startswith("a|")])
+    return reference + appended
+
+
+def _read_fasta(path: Path) -> list[tuple[str, str]]:
+    records = []
+    for block in path.read_text(encoding="utf-8").split(">")[1:]:
+        header, *lines = block.splitlines()
+        records.append((header, "".join(lines)))
+    return records
+
+
+def _write_fasta(path: Path, records: list[tuple[str, str]]) -> None:
+    path.write_text("".join(f">{header}\n{sequence}\n" for header, sequence in records), encoding="utf-8")
+
+
+def _write_route_workflow(destination: Path, target_decoy: Path, route: str, settings: str) -> None:
     lines = FROZEN_WORKFLOW.read_text(encoding="utf-8").splitlines()
-    overrides = {**PEPTIDE_WORKFLOW_OVERRIDES, "database.db-path": str(target_decoy)}
+    overrides = {**SETTINGS[settings], **(PEPTIDE_ENZYME if route == "peptide" else {})}
+    overrides["database.db-path"] = str(target_decoy)
     keys = [line.split("=", 1)[0] for line in lines]
     missing = overrides.keys() - set(keys)
     if missing:
@@ -461,55 +514,71 @@ def _write_peptide_workflow(destination: Path, target_decoy: Path) -> None:
     (var_mods,) = [index for index, key in enumerate(keys) if key == "msfragger.table.var-mods"]
     if PROTEIN_NTERM_ACETYL not in rewritten[var_mods]:
         raise ValueError(f"{FROZEN_WORKFLOW} does not enable protein N-terminal acetylation as expected")
-    rewritten[var_mods] = rewritten[var_mods].replace(
-        PROTEIN_NTERM_ACETYL, PROTEIN_NTERM_ACETYL.replace("true", "false")
-    )
+    if settings == "dia":
+        rewritten[var_mods] = rewritten[var_mods].replace(
+            PROTEIN_NTERM_ACETYL, PROTEIN_NTERM_ACETYL.replace("true", "false")
+        )
     destination.write_text("\n".join(rewritten) + "\n", encoding="utf-8")
 
 
-@app.command("prepare-dda-peptides")
-def prepare_dda_peptides(
-    species: list[str] = typer.Option(..., help="Target species to prepare, foreign and shuffled panels."),
-    panel_root: Path = typer.Option(DEFAULT_PANEL_ROOT),
-    dda_root: Path = typer.Option(DDA_PEPTIDE_ROOT),
-    cluster: str = typer.Option("hpcl10", help=f"One of {sorted(CLUSTERS)}."),
-) -> None:
-    """Search each panel's DIA library peptides as whole FASTA entries in the DDA run and submit it.
-
-    Every library peptide becomes its own entry and MSFragger does not cleave, so the DDA
-    search holds the same peptide sequences as the DIA library without modifying MSFragger.
-    Decoys are pseudo-reversed peptides, written here instead of by Philosopher.
-    """
-    for target, entrap, panel in _specs(panel_root, species, PANEL_PREFIX):
-        run = dda_root / target / f"dda_{PANEL_PREFIX}_{entrap}"
-        run.mkdir(parents=True)
+def _route_database(run: Path, panel: Path, route: str) -> Path:
+    """Write the run's target/decoy FASTA for one route and return its path."""
+    if route == "peptide":
         library = pd.read_csv(
             panel / "speclib.tsv", sep="\t", usecols=["StrippedPeptide", "ProteinID"]
         ).drop_duplicates()
         records = peptide_fasta_records(library)
         if any("J" in sequence for _, sequence in records):
             raise ValueError(f"{panel} library holds a peptide containing J, the residue the DDA enzyme cuts at")
-        (run / "extended.fasta").write_text(
-            "".join(f">{header}\n{sequence}\n" for header, sequence in records), encoding="utf-8"
-        )
-        decoys = pseudo_reversed_decoys(records)
+        _write_fasta(run / "extended.fasta", records)
         target_decoy = run / "extended_target_decoy.fasta"
-        target_decoy.write_text(
-            "".join(f">{header}\n{sequence}\n" for header, sequence in records + decoys), encoding="utf-8"
-        )
+        _write_fasta(target_decoy, records + pseudo_reversed_decoys(records))
+        return target_decoy
+    shutil.copy2(panel / "extended.fasta", run / "extended.fasta")
+    if route == "vanilla_philosopher":
+        _philosopher(["workspace", "--init", "--nocheck"], run)
+        _philosopher(["database", "--custom", str(run / "extended.fasta"), "--prefix", DECOY_PREFIX], run)
+        _philosopher(["workspace", "--clean", "--nocheck"], run)
+        (target_decoy,) = run.glob("*-decoys-extended.fasta.fas")
+        return target_decoy
+    records = _read_fasta(run / "extended.fasta")
+    target_decoy = run / "extended_target_decoy.fasta"
+    _write_fasta(target_decoy, records + protein_decoys(records))
+    return target_decoy
+
+
+@app.command("prepare-dda-routes")
+def prepare_dda_routes(  # noqa: PLR0913
+    species: list[str] = typer.Option(..., help="Target species to prepare, foreign and shuffled panels."),
+    route: str = typer.Option(..., help=f"One of {ROUTES}."),
+    settings: str = typer.Option(..., help=f"One of {sorted(SETTINGS)}."),
+    panel_root: Path = typer.Option(DEFAULT_PANEL_ROOT),
+    route_root: Path = typer.Option(DDA_ROUTE_ROOT),
+    cluster: str = typer.Option("hpcl10", help=f"One of {sorted(CLUSTERS)}."),
+) -> None:
+    """Build and submit one route/settings cell of the DDA comparison for every panel.
+
+    ``peptide`` searches each library peptide as its own undigested entry with
+    pseudo-reversed decoys; ``vanilla_*`` searches the panel's protein FASTA with appended
+    entries digested like proteins, with Philosopher's decoys or pseudo-reversed appended decoys.
+    """
+    if route not in ROUTES or settings not in SETTINGS:
+        raise typer.BadParameter(f"route must be one of {ROUTES}, settings one of {sorted(SETTINGS)}")
+    for target, entrap, panel in _specs(panel_root, species, PANEL_PREFIX):
+        run = route_root / f"{route}_{settings}" / target / f"dda_{PANEL_PREFIX}_{entrap}"
+        run.mkdir(parents=True)
+        target_decoy = _route_database(run, panel, route)
         shutil.copy2(panel / "entrapment_sets.json", run / "entrapment_sets.json")
         (mzml,) = (panel_root / target / "mzML").glob("*_DDA.mzML")
         (run / mzml.name).symlink_to(mzml)
         (run / "search.fp-manifest").write_text(f"{run / mzml.name}\t{EXPERIMENT_NAME}\t\tDDA\n", encoding="utf-8")
-        _write_peptide_workflow(run / "search.workflow", target_decoy)
+        _write_route_workflow(run / "search.workflow", target_decoy, route, settings)
         script = run / "run.sbatch"
         script.write_text(_sbatch_script(run, CLUSTERS[cluster]), encoding="utf-8")
         login = CLUSTERS[cluster]["login_host"]
         command = ["ssh", "-F", "/dev/null", "-o", "BatchMode=yes", login, f"sbatch --parsable {script}"]
         submitted = subprocess.run(command, check=True, capture_output=True, text=True)  # noqa: S603
-        logger.info(
-            "{}: {:,} peptide entries, {:,} decoys, job {}", run, len(records), len(decoys), submitted.stdout.strip()
-        )
+        logger.info("{}: job {}", run, submitted.stdout.strip())
 
 
 if __name__ == "__main__":
