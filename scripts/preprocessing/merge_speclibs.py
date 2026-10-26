@@ -2,7 +2,6 @@ import glob
 from pathlib import Path
 
 import h5py
-import numpy as np
 import pandas as pd
 import typer
 from alphabase.spectral_library.flat import SpecLibFlat
@@ -100,7 +99,9 @@ def main(
     logger.info(f"Found {len(all_columns)} columns: {sorted(all_columns)}")
 
     logger.info("Starting library merging process...")
-    columns = ColumnConfig.build_precursor_columns(all_columns, include_sequence_coverage=min_sequence_coverage > 0)
+    columns = ColumnConfig.build_precursor_columns(
+        list(dict.fromkeys([*all_columns, "source_file"])), include_sequence_coverage=min_sequence_coverage > 0
+    )
     fragment_columns = ColumnConfig.build_fragment_columns()
     precursors, fragments = load_speclibs(
         actual_hdf_files,
@@ -110,9 +111,6 @@ def main(
         optional_columns=set(ISOLATION_WINDOW_COLUMNS),
     )
     validate_isolation_window_metadata(precursors, where="merged precursor dataframe")
-    spec_col = precursors["spec_idx"]
-    if (spec_col == 0).all():
-        precursors["spec_idx"] = np.arange(len(precursors), dtype=int)
     merged_library = SpecLibFlat()
     merged_library._precursor_df = precursors
     merged_library._fragment_df = fragments

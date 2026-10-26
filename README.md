@@ -93,6 +93,21 @@ uv run python scripts/inference.py \
   data.dataset_type=in_memory
 ```
 
+The run writes `<name>_predictions.csv` with one row per predicted peptide;
+beam search yields several candidates per spectrum, ranked by `beam_rank`. `source_file` and
+`spec_idx` identify the spectrum as the converter stored them, `sequence_with_bags` marks
+residues whose order the fragments do not resolve, and `pif`, `sequence_coverage`,
+`sequence_gini`, `normalized_count` and `mass_accuracy` describe how well the candidate's
+fragments explain the spectrum. `inference.save_speclib=true` additionally writes
+`<name>.hdf`, an alphabase SpecLibFlat holding the candidate spectra with dense fragment
+matrices. Both outputs use the existing alphabase matching, dense conversion and
+precursor metrics, with its default tolerance and last matching peak per dense cell.
+Annotation prepares one library; HDF export saves its existing dense matrices.
+All observed peaks and available source metadata are preserved in the export.
+Annotation and export retain AlphaNovo's restriction to peptides of 1–50
+residues. For a single residue, alphabase returns NaN for sequence coverage and
+normalized count because there are no cleavage sites.
+
 For one metrics row per input file, use `scripts/evaluate_per_file.py`. On the DAIS
 GPU partition, `scripts/slurm_joint_eval.sh` wraps that helper and accepts the
 checkpoint, input directory, output directory, and run tag as its first four
@@ -129,11 +144,10 @@ Similarly for ablations and experiments, you can use the following command **in 
 python scripts/running.py '+experiment/dec_rev=dec_rev' model.reverse=true hydra/launcher=slurm_raven_a100_gpu1 --multirun
 ```
 
-`hydra` and its `submitit` launcher plugin will then automatically use the partition
-specified in the config file. You can change the partition in the config file to
-the desired one, see `config/hydra/launcher` for options.
+Select a queue preset from [`config/hydra/launcher`](config/hydra/launcher/README.md).
+Use overrides for GPU types, node counts, and experiment resources.
 ```yaml
-  - override /hydra/launcher: slurm_raven_a100_gpu1 (can be changed to slurm_dais_b200_gpu1, slurm_mpib_h100_hpcl94g, etc.)
+  - override /hydra/launcher: slurm_raven_a100_gpu1
 ```
 
 Paths are also filesystem/cluster dependent, you can override them in the config file, see `config/data`.

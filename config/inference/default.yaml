@@ -17,4 +17,4 @@ min_peptide_len: 6
 compute_metrics: false
 
 output_path: null
-save_speclib: true
+save_speclib: false

@@ -13,7 +13,6 @@ from pathlib import Path
 from uuid import uuid4
 
 import submitit
-from hydra_plugins.hydra_submitit_launcher.config import BaseQueueConf
 from loguru import logger
 from omegaconf import DictConfig, ListConfig, OmegaConf
 
@@ -85,43 +84,6 @@ def select_steps(config: DictConfig) -> tuple[DiaSearchStep, ...]:
         return (_parse_workflow_stage(configured_only_stage, "workflow.only_stage"),)
 
     return DIA_SEARCH_STEPS[DIA_SEARCH_STEPS.index(from_stage) :]
-
-
-def submitit_executor(
-    launcher: DictConfig,
-    dependencies: tuple[str, ...] = (),
-) -> submitit.AutoExecutor:
-    """Create an executor using Hydra Submitit's launcher translation.
-
-    Parameters
-    ----------
-    launcher : omegaconf.DictConfig
-        Hydra Submitit SLURM launcher configuration.
-    dependencies : tuple[str, ...]
-        Upstream SLURM job IDs that must all complete successfully.
-
-    Returns
-    -------
-    submitit.AutoExecutor
-        Configured SLURM executor.
-    """
-    raw = OmegaConf.to_container(launcher, resolve=True)
-    if not isinstance(raw, dict):
-        raise TypeError("A launcher config must be a mapping.")
-    params = {key: value for key, value in raw.items() if key != "_target_" and value is not None}
-    folder = str(params.pop("submitit_folder"))
-    max_num_timeout = int(params.pop("max_num_timeout"))
-    executor = submitit.AutoExecutor(
-        cluster="slurm",
-        folder=folder,
-        slurm_max_num_timeout=max_num_timeout,
-    )
-    base_params = set(OmegaConf.structured(BaseQueueConf).keys())
-    translated = {key if key in base_params else f"slurm_{key}": value for key, value in params.items()}
-    if dependencies:
-        translated["slurm_dependency"] = f"afterok:{':'.join(dependencies)}"
-    executor.update_parameters(**translated)
-    return executor
 
 
 def diann_environment(config: DictConfig, environ: dict[str, str] | None = None) -> dict[str, str]:
@@ -769,8 +731,10 @@ def submit_dia_search_pipeline(config: DictConfig, repository_root: Path) -> dic
     manifest_path = _write_submission_manifest(resolved, steps, job_ids, "submitting")
     try:
         for step in steps:
-            dependency_ids = () if previous_job_id is None else (previous_job_id,)
-            executor = submitit_executor(resolved.workflow.stages[step.value].launcher, dependency_ids)
+            executor = submitit.AutoExecutor(**OmegaConf.to_container(resolved.workflow.executor))
+            executor.update_parameters(**OmegaConf.to_container(resolved.workflow.stages[step.value]))
+            if previous_job_id is not None:
+                executor.update_parameters(slurm_dependency=f"afterok:{previous_job_id}")
             if step is DiaSearchStep.INFERENCE:
                 jobs = executor.map_array(
                     _run_inference_job,

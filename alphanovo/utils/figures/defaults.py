@@ -3,9 +3,9 @@
 Ported from MannLabs ``alphapepttools`` ``pl/defaults.py``:
 https://github.com/MannLabs/alphapepttools/blob/main/src/alphapepttools/pl/defaults.py
 
-Sizes follow the manuscript artwork requirements:
-https://www.nature.com/nature/for-authors/final-submission
-See the ``Figures`` section of ``AGENTS.md`` for authoring policy.
+See the shared publication figure guidelines linked from ``AGENTS.md`` for
+article-type widths and caption-dependent artwork heights. Heights must be
+selected explicitly for each canvas.
 
 ``preset_sizes`` combines named journal widths with fractions of the
 double-column width. Do not add fractions below ``0.125`` for panels with ticks
@@ -13,18 +13,37 @@ or axis labels: fixed 5 pt axis furniture can make ``tight_layout`` return axes
 wider than the figure.
 """
 
-import matplotlib.colors as mpl_colors
+from alphanovo.utils.figures.colors import HIGHLIGHT_COLORS, NA_COLOR
 
-COLUMN_WIDTHS_MM = {"single": 89.0, "one_and_half": 136.0, "double": 183.0}
-MAX_FIGURE_HEIGHT_MM = 170.0
-PAGE_DEPTH_MM = 247.0
+COLUMN_WIDTHS_MM = {"single": 88.0, "double": 180.0}
 MIN_LINEWIDTH_PT = 0.25
 MAX_LINEWIDTH_PT = 1.0
 MIN_FONT_PT = 5
 MAX_FONT_PT = 7
 _FRACTIONAL_WIDTHS_MM = {
     fraction: COLUMN_WIDTHS_MM["double"] * float(fraction)
-    for fraction in ("1", "0.75", "0.5", "0.4", "0.33", "0.25", "0.2", "0.15", "0.125")
+    for fraction in (
+        "1",
+        "0.75",
+        "0.725",
+        "0.7",
+        "0.625",
+        "0.6",
+        "0.5",
+        "0.45",
+        "0.425",
+        "0.4",
+        "0.33",
+        "0.3125",
+        "0.3",
+        "0.275",
+        "0.25",
+        "0.2",
+        "0.19",
+        "0.175",
+        "0.15",
+        "0.125",
+    )
 }
 
 
@@ -43,19 +62,45 @@ class PlotSettings:
 
     def __init__(self):
         self.font_sizes = {"small": 5, "medium": 6, "large": 7}
-        self.axes = {"title_size": 7, "label_size": 6, "tick_size": 6}
-        self.legend = {"font_size": 6, "title_size": 6}
-        # The one element allowed above the 7 pt ceiling.
-        self.panel_label = {"size": 8, "weight": "bold", "style": "normal"}
-        self.marker_sizes = {"small": 5, "medium": 10, "large": 15}
-        self.linewidths = {"small": 0.25, "medium": 0.33, "large": 0.83}
-        self.highlight_colors = {"high": "#9ecae1", "low": "#fdae6b", "general": "#5ec962"}
+        self.axes = {
+            "title_size": 6,
+            "label_size": 6,
+            "tick_size": 6,
+            "title_pad": 3,
+            "label_pad": 2,
+            "linewidth": 0.33,
+            "spines_top": False,
+            "spines_right": False,
+            "grid": False,
+        }
+        self.ticks = {
+            "direction": "out",
+            "major": {"size": 2, "pad": 2, "width": 0.25},
+            "minor": {"size": 1, "pad": 2, "width": 0.25},
+        }
+        self.annotation = {"font_size": 6}
+        self.legend = {
+            "font_size": 6,
+            "title_size": 6,
+            "frameon": False,
+            "handlelength": 1.2,
+            "handletextpad": 0.4,
+            "columnspacing": 0.8,
+            "labelspacing": 0.5,
+            "borderpad": 0,
+            "borderaxespad": 0,
+            "compact": {"handlelength": 0.7, "handletextpad": 0.3, "columnspacing": 0.5, "labelspacing": 0.3},
+        }
+        self.panel_label = {"size": 7, "weight": "bold", "style": "normal"}
+        # Scatter marker areas are measured in square typographic points.
+        self.marker_areas = {"small": 5, "medium": 10, "large": 15}
+        self.linewidths = {"small": 0.25, "medium": 0.33, "large": 0.83, "emphasis": 1.0}
+        self.highlight_colors = HIGHLIGHT_COLORS.copy()
+        self.export = {"dpi": 300, "bbox_inches": None, "pdf_fonttype": 42, "ps_fonttype": 42, "svg_fonttype": "none"}
         self.resolution = {"dpi": 300}
         self.preset_sizes = {**COLUMN_WIDTHS_MM, **_FRACTIONAL_WIDTHS_MM}
-        self.page_depth_mm = PAGE_DEPTH_MM
-        self.max_figure_height_mm = MAX_FIGURE_HEIGHT_MM
         self.na_identifiers = ["nan"]
-        self.na_color = mpl_colors.to_rgba("lightgrey")
+        self.na_color = NA_COLOR
 
     def to_dict(self) -> dict:
         """Return all public settings as a dictionary.

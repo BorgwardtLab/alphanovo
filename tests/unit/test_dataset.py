@@ -501,3 +501,28 @@ def test_datamodule_filters_train_dataset_by_max_length(test_data) -> None:
     dm_filtered.setup("fit")
 
     assert len(dm_filtered.train_dataset) < len(dm_unfiltered.train_dataset)
+
+
+def test_in_memory_dataset_identifies_spectra_by_file_and_stored_index(test_data) -> None:
+    """Items emit their row position; spectrum_identity restores the stored (source_file, spec_idx)."""
+    dataset = InMemoryDataset(test_data["dataset_path"])
+    precursor = dataset.speclib_flat.precursor_df
+
+    assert sorted(precursor["source_file"].unique()) == ["Apis_mellifera.hdf", "Homo_sapiens.hdf", "Mus_musculus.hdf"]
+    assert precursor["spec_idx"].eq(0).sum() == 3
+    assert [dataset[row]["spec_idx"] for row in (0, 5, len(dataset) - 1)] == [0, 5, len(dataset) - 1]
+
+    identity = dataset.spectrum_identity(np.array([len(dataset) - 1, 0]))
+    assert identity["source_file"].tolist() == [precursor["source_file"].iloc[-1], precursor["source_file"].iloc[0]]
+    assert identity["spec_idx"].tolist() == [int(precursor["spec_idx"].iloc[-1]), int(precursor["spec_idx"].iloc[0])]
+
+
+def test_spectrum_identity_rejects_repeated_file_and_index(tmp_path) -> None:
+    first = tmp_path / "first.hdf"
+    second = tmp_path / "second.hdf"
+    _write_minimal_hdf(first, {"source_file": ["same.hdf"]})
+    _write_minimal_hdf(second, {"source_file": ["same.hdf"]})
+    dataset = InMemoryDataset([str(first), str(second)], is_preprocessed=True)
+
+    with pytest.raises(ValueError, match="repeat their"):
+        dataset.spectrum_identity(np.array([0]))

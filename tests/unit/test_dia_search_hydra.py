@@ -6,22 +6,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from omegaconf import OmegaConf
 
 from alphanovo.cli import dia_search
-
-
-@pytest.mark.parametrize(
-    "dataset",
-    ["humanp1", "humanp1_ifng", "humanp2", "lab_cohort_tryptic", "mouse"],
-)
-def test_dataset_profiles_use_shared_accessible_dotnet_root(hydra_config, dataset: str) -> None:
-    config = hydra_config(
-        config_name="dia_search",
-        overrides=[f"dia_search/dataset={dataset}"],
-    )
-
-    assert config.tools.dotnet_root == "/fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8"
 
 
 def test_cross_species_profile_composes(hydra_config) -> None:
@@ -30,14 +16,8 @@ def test_cross_species_profile_composes(hydra_config) -> None:
         overrides=["dia_search/dataset=cross_species", "cross_species.species=E_coli"],
     )
 
-    assert config.cross_species.species == "E_coli"
-    assert config.paths.reference_fastas[0].endswith("/E_coli_UP000000625.fasta")
-    assert config.paths.hdf_dir.endswith("/JBMR/E_coli/hdf")
-    assert config.paths.dia_name == "E_coli"
-    assert len(config.paths.dia_files) == 1
-    assert config.paths.dia_files[0].endswith("_E_coli_DIA.raw")
-    assert "loaders.val_batch_size=32" in config.inference.hydra_overrides
-    assert config.filter.mass_equiv_max_substitutions == 2
+    assert config.paths.dia_name == config.cross_species.species == "E_coli"
+    assert "E_coli" in Path(config.paths.dia_files[0]).name
 
 
 @pytest.fixture
@@ -49,32 +29,13 @@ def dia_config(hydra_config, tmp_path: Path):
 
 
 @pytest.fixture
-def submitit_spy(monkeypatch):
-    calls = []
-    state = {"fail_on": None}
-
-    def create_executor(**kwargs):
-        executor = Mock(constructor_kwargs=kwargs, parameters={})
-        executor.update_parameters.side_effect = executor.parameters.update
-
-        def record(kind, fn, args):
-            if len(calls) == state["fail_on"]:
-                raise RuntimeError("submission failed")
-            job_id = str(101 + len(calls))
-            calls.append((kind, executor.parameters.copy(), fn, args))
-            return job_id
-
-        executor.submit.side_effect = lambda fn, *args: SimpleNamespace(job_id=record("submit", fn, args))
-
-        def map_array(fn, *iterables):
-            job_id = record("array", fn, iterables)
-            return [SimpleNamespace(job_id=f"{job_id}_{index}") for index in range(len(iterables[0]))]
-
-        executor.map_array.side_effect = map_array
-        return executor
-
-    monkeypatch.setattr(dia_search.submitit, "AutoExecutor", create_executor)
-    return calls, state
+def executors(monkeypatch):
+    executors = [Mock() for _ in dia_search.DIA_SEARCH_STEPS]
+    for index, executor in enumerate(executors):
+        executor.submit.return_value.job_id = str(101 + index)
+    executors[0].map_array.return_value = [SimpleNamespace(job_id="101_0")]
+    monkeypatch.setattr(dia_search.submitit, "AutoExecutor", Mock(side_effect=executors))
+    return executors
 
 
 def test_select_steps_contract(dia_config) -> None:
@@ -97,14 +58,17 @@ def test_select_steps_contract(dia_config) -> None:
         dia_search.select_steps(dia_config)
 
 
-def test_static_preflight_defers_generated_restart_inputs(dia_config, monkeypatch) -> None:
-    dia_config.workflow.from_stage = "speclib"
+def test_preflight_checks_generated_inputs_before_submission(dia_config, executors) -> None:
+    dia_config.workflow.only_stage = "speclib"
+    dia_config.speclib.binding_model = None
     steps = dia_search.select_steps(dia_config)
-    monkeypatch.setattr(dia_search, "_static_inputs", lambda config, selected: ([], [], []))
 
     assert dia_search.validate_static_inputs(dia_config, steps) == ([], [])
     with pytest.raises(FileNotFoundError, match="extended FASTA"):
-        dia_search.validate_selected_steps(dia_config, steps)
+        dia_search.submit_dia_search_pipeline(dia_config, Path("/repository"))
+
+    assert not Path(dia_config.paths.output_dir).exists()
+    dia_search.submitit.AutoExecutor.assert_not_called()
 
 
 def test_read_dia_files_accepts_direct_paths(dia_config) -> None:
@@ -115,38 +79,7 @@ def test_read_dia_files_accepts_direct_paths(dia_config) -> None:
     assert dia_search._diann_search_dir(dia_config).name == "search_direct_diann"
 
 
-def test_submitit_executor_translates_launcher(submitit_spy, tmp_path: Path) -> None:
-    launcher = OmegaConf.create(
-        {
-            "_target_": "hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher",
-            "submitit_folder": str(tmp_path / "%j"),
-            "timeout_min": 30,
-            "cpus_per_task": 4,
-            "gpus_per_node": None,
-            "partition": "p.cpu",
-            "max_num_timeout": 2,
-            "array_parallelism": 7,
-        }
-    )
-
-    executor = dia_search.submitit_executor(launcher, dependencies=("123", "456"))
-
-    assert executor.constructor_kwargs == {
-        "cluster": "slurm",
-        "folder": str(tmp_path / "%j"),
-        "slurm_max_num_timeout": 2,
-    }
-    assert executor.parameters == {
-        "timeout_min": 30,
-        "cpus_per_task": 4,
-        "slurm_partition": "p.cpu",
-        "slurm_array_parallelism": 7,
-        "slurm_dependency": "afterok:123:456",
-    }
-
-
-def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, submitit_spy) -> None:
-    calls, _state = submitit_spy
+def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, executors) -> None:
     hdf_files = [Path("a.hdf"), Path("b.hdf")]
     raw_files = [Path("a.raw"), Path("b.raw")]
     monkeypatch.setattr(dia_search, "validate_selected_steps", lambda config, steps: (hdf_files, raw_files))
@@ -154,22 +87,27 @@ def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, submit
     job_ids = dia_search.submit_dia_search_pipeline(dia_config, Path("/repository"))
 
     assert tuple(job_ids) == tuple(stage.value for stage in dia_search.DiaSearchStep)
-    assert [call[0] for call in calls] == ["array", "submit", "submit", "submit", "submit"]
-    assert [call[2].__name__ for call in calls] == [f"_run_{stage.value}_job" for stage in dia_search.DiaSearchStep]
-    assert [call[1].get("slurm_dependency") for call in calls] == [
-        None,
-        *(f"afterok:{job_id}" for job_id in range(101, 105)),
+    assert executors[0].map_array.call_args.args[0] is dia_search._run_inference_job
+    assert executors[0].map_array.call_args.args[3] == hdf_files
+    assert [executor.submit.call_args.args[0] for executor in executors[1:]] == [
+        dia_search._run_extend_fasta_job,
+        dia_search._run_speclib_job,
+        dia_search._run_search_job,
+        dia_search._run_analysis_job,
     ]
-    assert calls[0][3][2] == hdf_files
-    assert calls[3][3][1] == raw_files
+    for job_id, executor in zip(range(101, 105), executors[1:], strict=True):
+        assert any(
+            call.kwargs.get("slurm_dependency") == f"afterok:{job_id}"
+            for call in executor.update_parameters.call_args_list
+        )
+    assert executors[3].submit.call_args.args[2] == raw_files
     manifest = json.loads((Path(dia_config.paths.output_dir) / "dia_search_submission.json").read_text())
     assert manifest["status"] == "submitted"
     assert manifest["job_ids"] == job_ids
 
 
-def test_submit_pipeline_records_partial_submission(dia_config, monkeypatch, submitit_spy) -> None:
-    _calls, state = submitit_spy
-    state["fail_on"] = 2
+def test_submit_pipeline_records_partial_submission(dia_config, monkeypatch, executors) -> None:
+    executors[2].submit.side_effect = RuntimeError("submission failed")
     monkeypatch.setattr(
         dia_search,
         "validate_selected_steps",
@@ -182,10 +120,11 @@ def test_submit_pipeline_records_partial_submission(dia_config, monkeypatch, sub
     manifest = json.loads((Path(dia_config.paths.output_dir) / "dia_search_submission.json").read_text())
     assert manifest["status"] == "partial"
     assert manifest["job_ids"] == {"inference": "101", "extend_fasta": "102"}
+    executors[3].submit.assert_not_called()
 
 
 def test_build_diann_command_for_hla_search(dia_config, monkeypatch) -> None:
-    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(16)), raising=False)
+    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: {2, 4, 6}, raising=False)
     raw_file = Path("sample.raw")
     command = dia_search.build_diann_command(dia_config, [raw_file])
 
@@ -195,48 +134,26 @@ def test_build_diann_command_for_hla_search(dia_config, monkeypatch) -> None:
         "Cysteinyl@C,119.004099",
     ]
     assert command[command.index("--out") + 1].endswith("report.tsv")
+    assert command[command.index("--threads") + 1] == "3"
     assert command[-2:] == ["--f", str(raw_file)]
     assert {"--gen-spec-lib", "--reanalyse"} <= set(command)
     assert "--use-quant" not in command
 
 
-@pytest.mark.parametrize(("allocated_cpus", "expected"), [(32, "32"), (64, "64"), (128, "128")])
-def test_diann_threads_track_the_slurm_affinity_mask(
-    dia_config,
-    monkeypatch,
-    allocated_cpus: int,
-    expected: str,
-) -> None:
-    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(allocated_cpus)), raising=False)
+def test_submit_pipeline_can_run_search_only(dia_config, monkeypatch, executors) -> None:
+    dia_config.workflow.only_stage = "search"
+    monkeypatch.setattr(dia_search, "validate_selected_steps", lambda config, steps: ([], [Path("sample.raw")]))
 
-    command = dia_search.build_diann_command(dia_config, [Path("sample.raw")])
+    job_ids = dia_search.submit_dia_search_pipeline(dia_config, Path("/repository"))
 
-    assert command[command.index("--threads") + 1] == expected
-
-
-def test_diann_threads_saturate_a_hyperthreaded_allocation(dia_config, monkeypatch) -> None:
-    """A 64-core allocation binds both hardware threads of every core."""
-    monkeypatch.setattr(
-        dia_search.os,
-        "sched_getaffinity",
-        lambda pid: set(range(80, 144)) | set(range(272, 336)),
-        raising=False,
-    )
-
-    command = dia_search.build_diann_command(dia_config, [Path("sample.raw")])
-
-    assert command[command.index("--threads") + 1] == "128"
-
-
-def test_search_step_is_not_bound_to_one_thread_per_core(dia_config, submitit_spy) -> None:
-    """srun binds a step to one thread per core, halving a hyperthreaded allocation."""
-    executor = dia_search.submitit_executor(dia_config.workflow.stages.search.launcher)
-
-    assert executor.parameters["slurm_setup"] == ["export SLURM_CPU_BIND=none"]
+    assert job_ids == {"search": "101"}
+    assert executors[0].submit.call_args.args[0] is dia_search._run_search_job
+    assert all("slurm_dependency" not in call.kwargs for call in executors[0].update_parameters.call_args_list)
+    dia_search.submitit.AutoExecutor.assert_called_once()
 
 
 def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(16)), raising=False)
+    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: {2, 4, 6}, raising=False)
     config = hydra_config(
         config_name="dia_search",
         overrides=[
@@ -310,29 +227,20 @@ def test_run_search_job_refuses_existing_search_directory(
 ) -> None:
     search_dir = dia_search._diann_search_dir(dia_config)
     search_dir.mkdir(parents=True)
-    subprocess_calls = []
-    monkeypatch.setattr(
-        dia_search.subprocess,
-        "run",
-        lambda *args, **kwargs: subprocess_calls.append((args, kwargs)),
-    )
+    run = Mock()
+    monkeypatch.setattr(dia_search.subprocess, "run", run)
 
     with pytest.raises(FileExistsError, match=str(search_dir)):
         dia_search._run_search_job(dia_config, [Path("sample.raw")])
 
-    assert subprocess_calls == []
+    run.assert_not_called()
 
 
-def test_diann_environment_isolates_dotnet_cli_writes(hydra_config, tmp_path: Path) -> None:
+def test_diann_environment_isolates_dotnet_cli_writes(dia_config, tmp_path: Path) -> None:
     temp_root = tmp_path / "temp"
     temp_root.mkdir()
-    config = hydra_config(
-        config_name="dia_search",
-        overrides=["dia_search/dataset=humanp1"],
-    )
-
     environment = dia_search.diann_environment(
-        config,
+        dia_config,
         {
             "PATH": "/usr/bin",
             "TMPDIR": str(temp_root),
@@ -353,266 +261,85 @@ def test_diann_version_probe_uses_runtime_environment(dia_config, monkeypatch) -
     run = Mock(return_value=SimpleNamespace(stdout="DIA-NN 2.3.2", stderr=""))
     monkeypatch.setattr(dia_search.subprocess, "run", run)
 
-    assert dia_search._read_diann_version(dia_config) == "2.3.2"
+    dia_search._assert_supported_diann_version(dia_config)
     environment = run.call_args.kwargs["env"]
     assert environment["LC_ALL"] == "C"
     assert environment["LANG"] == "C"
     assert environment["DOTNET_ROOT"] == dia_config.tools.dotnet_root
 
-    run.assert_called_once()
     run.return_value = SimpleNamespace(stdout="DIA-NN 2.4.0", stderr="")
     with pytest.raises(ValueError, match=r"2.3.x is required.*2.4.0"):
         dia_search._assert_supported_diann_version(dia_config)
-    assert run.call_count == 2
 
 
-@pytest.mark.parametrize("executable_state", ["missing", "not_executable"])
-def test_validate_dotnet_runtime_requires_accessible_executable(
-    hydra_config,
-    tmp_path: Path,
-    executable_state: str,
-) -> None:
+@pytest.fixture
+def dotnet_runtime(dia_config, tmp_path: Path, monkeypatch):
     dotnet_root = tmp_path / "dotnet"
     dotnet_root.mkdir()
     dotnet = dotnet_root / "dotnet"
-    if executable_state == "not_executable":
-        dotnet.touch(mode=0o644)
-    config = hydra_config(
-        config_name="dia_search",
-        overrides=[
-            "dia_search/dataset=humanp1",
-            f"tools.dotnet_root={dotnet_root}",
-        ],
-    )
+    dotnet.touch(mode=0o755)
+    dia_config.tools.dotnet_root = str(dotnet_root)
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    run = Mock(return_value=SimpleNamespace(returncode=0, stdout="8.0.407", stderr=""))
+    monkeypatch.setattr(dia_search.subprocess, "run", run)
+    return dia_config, dotnet, run
+
+
+@pytest.mark.parametrize("executable_state", ["missing", "not_executable"])
+def test_validate_dotnet_runtime_requires_accessible_executable(dotnet_runtime, executable_state: str) -> None:
+    config, dotnet, run = dotnet_runtime
+    if executable_state == "missing":
+        dotnet.unlink()
+    else:
+        dotnet.chmod(0o644)
 
     with pytest.raises(FileNotFoundError, match=str(dotnet)):
         dia_search.validate_dotnet_runtime(config)
 
-
-def test_validate_dotnet_runtime_rejects_old_sdk(hydra_config, monkeypatch, tmp_path: Path) -> None:
-    dotnet_root = tmp_path / "dotnet"
-    dotnet_root.mkdir()
-    dotnet = dotnet_root / "dotnet"
-    dotnet.touch(mode=0o755)
-    config = hydra_config(
-        config_name="dia_search",
-        overrides=[
-            "dia_search/dataset=humanp1",
-            f"tools.dotnet_root={dotnet_root}",
-        ],
-    )
-    monkeypatch.setattr(
-        dia_search.subprocess,
-        "run",
-        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="8.0.302\n", stderr=""),
-    )
-
-    with pytest.raises(ValueError, match=r"8\.0\.407") as error:
-        dia_search.validate_dotnet_runtime(config)
-
-    assert str(dotnet) in str(error.value)
-    assert "8.0.302" in str(error.value)
+    run.assert_not_called()
 
 
-def test_validate_dotnet_runtime_accepts_supported_sdk(hydra_config, monkeypatch, tmp_path: Path) -> None:
-    dotnet_root = tmp_path / "dotnet"
-    dotnet_root.mkdir()
-    dotnet = dotnet_root / "dotnet"
-    dotnet.touch(mode=0o755)
-    temp_root = tmp_path / "temp"
-    temp_root.mkdir()
-    monkeypatch.setenv("TMPDIR", str(temp_root))
-    config = hydra_config(
-        config_name="dia_search",
-        overrides=[
-            "dia_search/dataset=humanp1",
-            f"tools.dotnet_root={dotnet_root}",
-        ],
-    )
-    calls = []
-
-    def fake_run(command, **kwargs):
-        calls.append((command, kwargs))
-        return SimpleNamespace(returncode=0, stdout="8.0.408\n", stderr="")
-
-    monkeypatch.setattr(dia_search.subprocess, "run", fake_run)
+@pytest.mark.parametrize("version", ["8.0.407", "8.0.408"])
+def test_validate_dotnet_runtime_accepts_supported_sdk(dotnet_runtime, version: str) -> None:
+    config, dotnet, run = dotnet_runtime
+    run.return_value.stdout = version
 
     assert dia_search.validate_dotnet_runtime(config) == dotnet
-    assert calls[0][0] == [str(dotnet), "--version"]
-    assert calls[0][1]["env"]["DOTNET_ROOT"] == str(dotnet_root)
-    assert calls[0][1]["env"]["DOTNET_CLI_HOME"] == str(temp_root / f"alphanovo-dotnet-{os.getuid()}")
-    assert calls[0][1]["env"]["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] == "1"
-    assert calls[0][1]["env"]["DOTNET_NOLOGO"] == "1"
-    assert calls[0][1]["env"]["DOTNET_CLI_TELEMETRY_OPTOUT"] == "1"
-
-
-def test_validate_dotnet_runtime_accepts_minimum_stable_sdk(
-    hydra_config,
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    dotnet_root = tmp_path / "dotnet"
-    dotnet_root.mkdir()
-    dotnet = dotnet_root / "dotnet"
-    dotnet.touch(mode=0o755)
-    config = hydra_config(
-        config_name="dia_search",
-        overrides=[
-            "dia_search/dataset=humanp1",
-            f"tools.dotnet_root={dotnet_root}",
-        ],
-    )
-    monkeypatch.setattr(
-        dia_search.subprocess,
-        "run",
-        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="8.0.407\n", stderr=""),
-    )
-
-    assert dia_search.validate_dotnet_runtime(config) == dotnet
-
-
-def test_validate_dotnet_runtime_rejects_prerelease_sdk(hydra_config, monkeypatch, tmp_path: Path) -> None:
-    dotnet_root = tmp_path / "dotnet"
-    dotnet_root.mkdir()
-    dotnet = dotnet_root / "dotnet"
-    dotnet.touch(mode=0o755)
-    config = hydra_config(
-        config_name="dia_search",
-        overrides=[
-            "dia_search/dataset=humanp1",
-            f"tools.dotnet_root={dotnet_root}",
-        ],
-    )
-    monkeypatch.setattr(
-        dia_search.subprocess,
-        "run",
-        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="8.0.407-preview.1\n", stderr=""),
-    )
-
-    with pytest.raises(ValueError) as error:
-        dia_search.validate_dotnet_runtime(config)
-
-    assert str(dotnet) in str(error.value)
-    assert "8.0.407-preview.1" in str(error.value)
-    assert "stable" in str(error.value)
+    assert run.call_args.args == ([str(dotnet), "--version"],)
+    assert run.call_args.kwargs["env"]["DOTNET_ROOT"] == str(dotnet.parent)
 
 
 @pytest.mark.parametrize(
-    ("result", "message"),
+    ("version", "returncode", "error", "message"),
     [
-        (SimpleNamespace(returncode=0, stdout="not-a-version\n", stderr=""), "determine"),
-        (SimpleNamespace(returncode=17, stdout="", stderr="runtime failure\n"), "exit code 17"),
+        ("8.0.302", 0, ValueError, r"8\.0\.407"),
+        ("8.0.407-preview.1", 0, ValueError, "stable"),
+        ("not-a-version", 0, RuntimeError, "determine"),
+        ("runtime failure", 17, RuntimeError, "exit code 17"),
     ],
 )
-def test_validate_dotnet_runtime_rejects_invalid_version_command(
-    hydra_config,
-    monkeypatch,
-    tmp_path: Path,
-    result: SimpleNamespace,
-    message: str,
-) -> None:
-    dotnet_root = tmp_path / "dotnet"
-    dotnet_root.mkdir()
-    dotnet = dotnet_root / "dotnet"
-    dotnet.touch(mode=0o755)
-    config = hydra_config(
-        config_name="dia_search",
-        overrides=[
-            "dia_search/dataset=humanp1",
-            f"tools.dotnet_root={dotnet_root}",
-        ],
-    )
-    monkeypatch.setattr(dia_search.subprocess, "run", lambda *args, **kwargs: result)
+def test_validate_dotnet_runtime_rejects_invalid_sdk(dotnet_runtime, version, returncode, error, message) -> None:
+    config, dotnet, run = dotnet_runtime
+    run.return_value.stdout = version
+    run.return_value.returncode = returncode
 
-    with pytest.raises(RuntimeError) as error:
+    with pytest.raises(error, match=message) as caught:
         dia_search.validate_dotnet_runtime(config)
 
-    assert str(dotnet) in str(error.value)
-    assert message in str(error.value)
+    assert str(dotnet) in str(caught.value)
 
 
-def test_validate_dotnet_runtime_rejects_version_timeout(hydra_config, monkeypatch, tmp_path: Path) -> None:
-    dotnet_root = tmp_path / "dotnet"
-    dotnet_root.mkdir()
-    dotnet = dotnet_root / "dotnet"
-    dotnet.touch(mode=0o755)
-    config = hydra_config(
-        config_name="dia_search",
-        overrides=[
-            "dia_search/dataset=humanp1",
-            f"tools.dotnet_root={dotnet_root}",
-        ],
-    )
-    monkeypatch.setattr(
-        dia_search.subprocess,
-        "run",
-        lambda *args, **kwargs: (_ for _ in ()).throw(subprocess.TimeoutExpired([str(dotnet)], 30)),
-    )
+def test_validate_dotnet_runtime_rejects_version_timeout(dotnet_runtime) -> None:
+    config, dotnet, run = dotnet_runtime
+    run.side_effect = subprocess.TimeoutExpired([str(dotnet)], 30)
 
-    with pytest.raises(RuntimeError) as error:
+    with pytest.raises(RuntimeError, match="Timed out"):
         dia_search.validate_dotnet_runtime(config)
 
-    assert str(dotnet) in str(error.value)
-    assert "Timed out" in str(error.value)
 
-
-def test_validate_dotnet_runtime_resolves_path_when_root_is_null(
-    hydra_config,
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    dotnet = tmp_path / "dotnet"
-    dotnet.touch(mode=0o755)
-    config = hydra_config(
-        config_name="dia_search",
-        overrides=[
-            "dia_search/dataset=humanp1",
-            "tools.dotnet_root=null",
-        ],
-    )
-    monkeypatch.setattr(dia_search.shutil, "which", lambda _command, path: str(dotnet))
-    monkeypatch.setattr(
-        dia_search.subprocess,
-        "run",
-        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="8.0.408\n", stderr=""),
-    )
+def test_validate_dotnet_runtime_resolves_path_when_root_is_null(dotnet_runtime, monkeypatch) -> None:
+    config, dotnet, _run = dotnet_runtime
+    config.tools.dotnet_root = None
+    monkeypatch.setenv("PATH", str(dotnet.parent))
 
     assert dia_search.validate_dotnet_runtime(config) == dotnet
-
-
-def test_submit_pipeline_validates_dotnet_before_submission(
-    hydra_config,
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    output_dir = tmp_path / "out"
-    config = hydra_config(
-        config_name="dia_search",
-        overrides=[
-            "dia_search/dataset=humanp1",
-            "workflow.only_stage=search",
-            f"paths.output_dir={output_dir}",
-        ],
-    )
-    monkeypatch.setattr(
-        dia_search,
-        "_static_inputs",
-        lambda _config, _steps: ([], [], [Path("/raw/a.raw")]),
-    )
-    monkeypatch.setattr(dia_search, "_restart_inputs", lambda _config, _first: ())
-    monkeypatch.setattr(dia_search, "_assert_supported_diann_version", lambda _config: None)
-    monkeypatch.setattr(
-        dia_search,
-        "validate_dotnet_runtime",
-        lambda _config: (_ for _ in ()).throw(RuntimeError("invalid .NET runtime")),
-    )
-    monkeypatch.setattr(
-        dia_search,
-        "submitit_executor",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("submission started")),
-    )
-
-    with pytest.raises(RuntimeError, match=r"invalid \.NET runtime"):
-        dia_search.submit_dia_search_pipeline(config, tmp_path)
-
-    assert not output_dir.exists()

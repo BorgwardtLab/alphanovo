@@ -5,8 +5,10 @@
 # world_size=2, effective_batch=1024 (128*4*2)
 #
 # Usage:
-#   python experiments/scheduler_tests/run_scheduler_tests.py \\
-#       +scheduler_test=2gpu_1node hydra/launcher=slurm_dais_b200_gpu1 -m
+#   uv run python experiments/scheduler_tests/run_scheduler_tests.py \
+#   +scheduler_tests=2gpu_1node hydra/launcher=slurm_dais_h200_gpu1 \
+#   hydra.launcher.gpus_per_node=2 hydra.launcher.gpus_per_task=2 \
+#   hydra.launcher.additional_parameters.gres=gpu:b200:2 -m
 
 defaults:
   - override /data: mpib_metaptcm_v07

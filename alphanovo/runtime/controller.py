@@ -8,6 +8,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import lightning.pytorch as pl
+import pandas as pd
 import torch
 from lightning.pytorch.callbacks import LearningRateMonitor
 from lightning.pytorch.plugins.environments import SLURMEnvironment
@@ -15,6 +16,7 @@ from loguru import logger
 from omegaconf import DictConfig
 
 from alphanovo.dataset.arrow_dataset import read_hf_split_num_examples
+from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.model.distributed import gather_all_predictions, log_rank_zero
 from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
 from alphanovo.runtime.schedule import TrainingSchedule
@@ -429,7 +431,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         if not predictions:
             return None
 
-        predictions_df = self._process_predictions(predictions)
+        predictions_df = self._restore_spectrum_identity(self._process_predictions(predictions))
 
         metrics = None
         if "truth" in predictions_df.columns and self.config.inference.compute_metrics:
@@ -472,8 +474,26 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         # Gather from all DDP ranks; see comment in evaluate().
         predictions = gather_all_predictions(predictions)
         if predictions:
-            predictions_df = self._process_predictions(predictions)
+            predictions_df = self._restore_spectrum_identity(self._process_predictions(predictions))
             predictions_df.to_csv(output, index=False)
+
+    def _restore_spectrum_identity(self, predictions_df: pd.DataFrame) -> pd.DataFrame:
+        """Replace the row positions in ``spec_idx`` by the stored spectrum identity.
+
+        ``InMemoryDataset`` items carry their row position as ``spec_idx`` so that spectra
+        from several files stay distinguishable through prediction gathering and
+        deduplication. The predictions get the ``source_file`` and ``spec_idx`` the
+        converter stored; streaming datasets already emit a unique ``spec_idx``.
+        """
+        dataset = self.datamodule.test_dataset
+        if not isinstance(dataset, InMemoryDataset):
+            return predictions_df
+        identity = dataset.spectrum_identity(predictions_df["spec_idx"].to_numpy())
+        predictions_df["spec_idx"] = identity["spec_idx"].to_numpy()
+        predictions_df.insert(
+            predictions_df.columns.get_loc("spec_idx"), "source_file", identity["source_file"].to_numpy()
+        )
+        return predictions_df
 
     def release_inference_data(self) -> None:
         """Drop the current data module and rebuild the inference trainer.

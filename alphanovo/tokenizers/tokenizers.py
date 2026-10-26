@@ -5,6 +5,7 @@ It transforms biochemical constants into a token-based representation suitable
 for neural network models.
 """
 
+from itertools import takewhile
 from typing import ClassVar, cast
 
 import torch
@@ -513,49 +514,71 @@ class Alphabet:
 
     def decode(
         self,
-        indices: torch.Tensor,
+        indices: torch.Tensor | list[int] | list[list[int]] | list[torch.Tensor],
         *,
         to_mass_equivalent: bool = False,
         remove_special_tokens: bool = False,
-        to_single_char: bool = False,
         remove_modifications: bool = False,
+        to_single_char: bool = False,
     ) -> str | list[str]:
         """
         Decode token indices back to a peptide sequence.
 
-        Args:
-            indices: A list of token indices or a torch.Tensor.
-            to_mass_equivalent: Whether to convert tokens to their mass-equivalent
-                representatives. Defaults to False.
-            remove_special_tokens: Whether to remove special tokens from the decoded
-                sequence. Defaults to False.
-            to_single_char: Whether to convert tokens to their single character
-                equivalents. Defaults to False.
-            remove_modifications: Whether to remove modifications from the decoded
-                sequence. Defaults to False.
+        Parameters
+        ----------
+        indices : torch.Tensor or list
+            One sequence or a batch of token sequences. Tensor values are copied
+            to Python once; the input is never modified.
+        to_mass_equivalent : bool, optional
+            Map tokens to their mass-equivalent representatives.
+        remove_special_tokens : bool, optional
+            Stop at the first EOS and drop CLS and padding tokens.
+        remove_modifications : bool, optional
+            Replace modified residues with their unmodified residues and drop
+            standalone modification tokens.
+        to_single_char : bool, optional
+            Use the single-character token alphabet.
 
         Returns
         -------
+        str or list[str]
             The decoded peptide sequence as a string, or a list of strings when
-            `indices` is a list or a 2D tensor.
+            `indices` contains a batch. An empty list is an empty sequence.
         """
-        if remove_special_tokens:
-            indices = cast("torch.Tensor", self.remove_special_tokens(indices))
-        if to_mass_equivalent:
-            indices = self._decode_to_mass_equivalent(indices)
-        if remove_modifications:
-            indices = self._remove_modified_residues(indices)
-
-        def _decode(indices: torch.Tensor) -> str:
-            if to_single_char:
-                return "".join([self.idx_to_single_char[i.item()] for i in indices])
-            return "".join([self.idx_to_tok[i.item()] for i in indices])
-
-        if isinstance(indices, list) or indices.dim() == 2:
+        if isinstance(indices, torch.Tensor) and indices.ndim not in (1, 2):
+            raise ValueError(f"Expected 1D or 2D tensor, got {indices.ndim}D")
+        is_batch = isinstance(indices, torch.Tensor) and indices.ndim == 2
+        tokens = indices.tolist() if isinstance(indices, torch.Tensor) else list(indices)
+        if is_batch or (tokens and not isinstance(tokens[0], int)):
             return [
-                _decode(seq) for seq in indices
-            ]  # TODO (types): seq can be int when indices is list[int], but _decode expects Tensor
-        return _decode(indices)  # TODO: stick to one method signature, e.g. by adding ,{"missing_columns": []}
+                cast(
+                    "str",
+                    self.decode(
+                        row,
+                        to_mass_equivalent=to_mass_equivalent,
+                        remove_special_tokens=remove_special_tokens,
+                        remove_modifications=remove_modifications,
+                        to_single_char=to_single_char,
+                    ),
+                )
+                for row in tokens
+            ]
+        if remove_special_tokens:
+            tokens = self._strip_special_tokens(tokens)
+        if to_mass_equivalent:
+            tokens = [self.mass_equivalences_idx.get(idx, idx) for idx in tokens]
+        if remove_modifications:
+            tokens = [self.mod_to_unmod_idx.get(idx, idx) for idx in tokens]
+            tokens = [idx for idx in tokens if idx not in self.unmapped_modification_indices]
+        vocabulary = self.idx_to_single_char if to_single_char else self.idx_to_tok
+        return "".join(vocabulary[idx] for idx in tokens)
+
+    def _strip_special_tokens(self, indices: list[int]) -> list[int]:
+        return [
+            idx
+            for idx in takewhile(lambda idx: idx != self.eos_idx, indices)
+            if idx not in (self.cls_idx, self.padding_idx)
+        ]
 
     def tokens_to_mod_annotations(self, indices: torch.Tensor | list[int]) -> tuple[str, str, str]:
         """
@@ -573,53 +596,30 @@ class Alphabet:
             A tuple with the unmodified amino acid sequence, the semicolon-delimited
             modification names, and the corresponding modification sites.
         """
-        if not torch.is_tensor(indices):
-            tokens = torch.tensor(indices, dtype=torch.long)
-        else:
-            tokens = indices.clone().detach()
-
-        stripped = self.remove_special_tokens(tokens)
-        if isinstance(stripped, list):
-            if not stripped:
-                return "", "", ""
-            stripped = torch.cat(stripped)
+        tokens = self._strip_special_tokens(indices.tolist() if torch.is_tensor(indices) else indices)
 
         position = 0
         mods: list[str] = []
         mod_sites: list[str] = []
 
-        for idx in stripped.tolist():
-            token_str = self.idx_to_tok[int(idx)]
-            if "@" in token_str:
-                mod_name = token_str.strip("[]")
-                location = mod_name.rsplit("@", 1)[-1]
-                residue_location = location.split("^", 1)[0]
-                if len(residue_location) == 1:
-                    position += 1
-                    mods.append(mod_name)
-                    mod_sites.append(str(position))
-                    continue
-                if "N-term" in mod_name:
-                    mods.append(mod_name)
-                    mod_sites.append("0")
-                    continue
-                if "C-term" in mod_name:
-                    mods.append(mod_name)
-                    mod_sites.append("-1")
-                    continue
+        for idx in tokens:
+            token_str = self.idx_to_tok[idx]
+            if "@" not in token_str:
                 position += 1
-                mods.append(mod_name)
-                mod_sites.append(str(position))
                 continue
-            position += 1
+            mod_name = token_str.strip("[]")
+            location = mod_name.rsplit("@", 1)[-1].split("^", 1)[0]
+            if "N-term" in location:
+                site = 0
+            elif "C-term" in location:
+                site = -1
+            else:
+                position += 1
+                site = position
+            mods.append(mod_name)
+            mod_sites.append(str(site))
 
-        sequence = self.decode(tokens, remove_special_tokens=True, remove_modifications=True)
-
-        return (
-            sequence if isinstance(sequence, str) else "",
-            ";".join(mods),
-            ";".join(mod_sites),
-        )
+        return cast("str", self.decode(tokens, remove_modifications=True)), ";".join(mods), ";".join(mod_sites)
 
     def trim_after_eos(self, tokens: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """
@@ -668,25 +668,6 @@ class Alphabet:
         trimmed_tokens = trimmed_tokens.masked_fill(~valid_mask, self.padding_idx)
         return trimmed_tokens, valid_mask
 
-    def _decode_to_mass_equivalent(self, indices: torch.Tensor) -> torch.Tensor:
-        """
-        Given a tensor of token indices, replace the tokens with their mass equivalent indices.
-        Works with both 1D and 2D tensors.
-
-        Args:
-            indices: torch.Tensor of token indices, can be either 1D (sequence_length,)
-                    or 2D (batch_size, sequence_length)
-
-        Returns
-        -------
-            torch.Tensor: The tensor with mass-equivalent token indices, same shape as input
-        """
-        for original_idx, equivalent_idx in self.mass_equivalences_idx.items():
-            mask = indices == original_idx
-            indices[mask] = equivalent_idx
-
-        return indices
-
     def remove_special_tokens(self, tokens: torch.Tensor) -> torch.Tensor | list[torch.Tensor]:
         """
         Remove special tokens (CLS, PAD, EOS) from token indices.
@@ -702,38 +683,13 @@ class Alphabet:
             The filtered tensor for 1D inputs, or a list of tensors (one per row)
             for 2D inputs.
         """
-        if tokens.dim() == 2:
-            trimmed, mask = self.trim_after_eos(tokens)
-            filtered = []
-            for seq, seq_mask in zip(trimmed, mask, strict=False):
-                keep = seq_mask & (seq != self.cls_idx) & (seq != self.padding_idx) & (seq != self.eos_idx)
-                filtered.append(seq[keep])
-            return filtered
-
-        if tokens.dim() != 1:
+        if tokens.dim() not in (1, 2):
             raise ValueError(f"Expected 1D or 2D tensor, got {tokens.dim()}D")
-
-        trimmed, mask = self.trim_after_eos(tokens.unsqueeze(0))
-        seq = trimmed.squeeze(0)
-        seq_mask = mask.squeeze(0)
-        keep = seq_mask & (seq != self.cls_idx) & (seq != self.padding_idx) & (seq != self.eos_idx)
-        return seq[keep]
-
-    def _remove_modified_residues(self, indices: torch.Tensor) -> torch.Tensor:
-        """
-        This function does two things:
-        1. it swaps modified residues for their unmodified counterparts
-        2. it removes any modification token that does not have a corresponding unmodified residue
-        """
-        stripped_indices = indices.clone()
-        for mod_idx, unmod_idx in self.mod_to_unmod_idx.items():
-            stripped_indices[stripped_indices == mod_idx] = unmod_idx
-
-        mask = torch.ones_like(stripped_indices, dtype=torch.bool)
-        for idx in self.unmapped_modification_indices:
-            mask = mask & (stripped_indices != idx)
-
-        return stripped_indices[mask]
+        trimmed, _ = self.trim_after_eos(tokens)
+        keep = (trimmed != self.cls_idx) & (trimmed != self.padding_idx) & (trimmed != self.eos_idx)
+        if tokens.dim() == 1:
+            return trimmed[keep]
+        return [seq[mask] for seq, mask in zip(trimmed, keep, strict=True)]
 
     def pad_to_length(
         self,

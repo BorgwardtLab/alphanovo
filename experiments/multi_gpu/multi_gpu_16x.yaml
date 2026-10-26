@@ -3,7 +3,9 @@
 # Multi-GPU training with 16 GPUs across 2 nodes
 #
 # Usage:
-#   python scripts/train.py +multi_gpu=multi_gpu_16x hydra/launcher=slurm_dais_b200_gpu -m
+#   uv run python scripts/train.py \
+#   +multi_gpu=multi_gpu_16x hydra/launcher=slurm_dais_h200_gpu \
+#   hydra.launcher.additional_parameters.gres=gpu:b200:8 -m
 
 defaults:
   - override /data: dais_metaptcm
