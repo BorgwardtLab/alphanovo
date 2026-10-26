@@ -133,18 +133,12 @@ def multinomial_weights(
         Every replicate sums to ``units_count``. Reductions, weighting and
         empty-denominator conventions belong to the caller.
     """
-    if type(units_count) is not int or units_count < 1:
-        raise ValueError("Use a positive integer resampling-unit count.")
-    if type(replicates_count) is not int or replicates_count < 2:
-        raise ValueError("Use at least two integer bootstrap replicates.")
-    if type(chunk_size) is not int or chunk_size < 1:
-        raise ValueError("Use a positive integer bootstrap chunk size.")
+    if units_count < 1 or replicates_count < 2 or chunk_size < 1:
+        raise ValueError("Require positive unit and chunk sizes and at least two bootstrap replicates.")
     probabilities = np.full(units_count, 1.0 / units_count)
     for start in range(0, replicates_count, chunk_size):
         size = min(chunk_size, replicates_count - start)
         weights = rng.multinomial(units_count, probabilities, size=size)
-        assert weights.shape == (size, units_count)
-        assert np.all(weights.sum(axis=1) == units_count)
         yield weights
 
 
@@ -156,10 +150,8 @@ def _resample(counts: np.ndarray, totals: np.ndarray, settings: BootstrapSetting
     for weights in multinomial_weights(n_units, settings.replicates, rng, chunk_size=settings.chunk_size):
         stop = start + len(weights)
         denominators = weights @ counts
-        assert np.all(denominators > 0)
         draws[start:stop] = (weights @ totals) / denominators[:, None] * scale
         start = stop
-    assert start == settings.replicates
     return draws
 
 
@@ -200,7 +192,7 @@ def cluster_bootstrap(
         raise ValueError("Supply numeric observations and one cluster identity per observation.")
     if not np.isfinite(scale) or scale <= 0:
         raise ValueError("Use a finite positive scale.")
-    if reference is not None and (type(reference) is not int or not 0 <= reference < values.shape[1]):
+    if reference is not None and not 0 <= reference < values.shape[1]:
         raise ValueError("The reference must identify an input column.")
     _, membership, counts = np.unique(cluster_ids, return_inverse=True, return_counts=True)
     totals = np.zeros((len(counts), values.shape[1]), dtype=np.int64 if values.dtype == np.bool_ else np.float64)

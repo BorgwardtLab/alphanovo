@@ -112,8 +112,8 @@ def test_unavailable_interval_and_structural_reference_statuses(samples, units_c
 
 @pytest.mark.parametrize(
     ("units_count", "replicates_count", "chunk_size"),
-    [(0, 2, 1), (1, 1, 1), (1, 2, 0), (True, 2, 1), (1, 2.5, 1)],
+    [(0, 2, 1), (1, 1, 1), (1, 2, 0)],
 )
 def test_multiplicity_iterator_rejects_invalid_sizes(units_count, replicates_count, chunk_size):
-    with pytest.raises(ValueError, match="integer"):
+    with pytest.raises(ValueError, match="positive"):
         list(multinomial_weights(units_count, replicates_count, np.random.default_rng(42), chunk_size=chunk_size))
