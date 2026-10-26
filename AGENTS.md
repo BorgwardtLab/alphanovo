@@ -192,12 +192,19 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 
 ## Figures
 
-The sizes and bands below come from the target journal's artwork requirements:
-https://www.nature.com/nature/for-authors/final-submission
+Before creating or editing publication figures, read the shared
+[Publication figure guidelines](/fs/pool/pool-mann-borgwardt/alphanovo/figure_guidelines/AGENTS.md).
+Use that file for journal requirements; the rules below describe project conventions.
 
-- **The artwork bands are hard limits.** All text 5–7 pt, strokes 0.25–1 pt, width ≤183 mm, height ≤170 mm,
-  300 dpi. Take every size from `plot_settings` (`font_sizes`, `axes`, `legend`, `linewidths`) rather than
-  writing a number into a `fontsize=` argument; a magic `8.5` in one script is how a figure family drifts
+- **Use shared settings.** Follow the shared article-type widths and caption-dependent height guidance;
+  do not impose a universal height ceiling. Choose every canvas height explicitly and check caption
+  fit at assembly.
+  Use Arimo at 6 pt for standard text, with explicit 5 pt exceptions for dense panels and 7 pt bold,
+  upright panel letters from `panel_label`. Use outward major/minor ticks, compact frameless legends,
+  and line widths of 0.25–1 pt. Scatter `marker_areas` are in pt². Export at the shared DPI with a
+  fixed canvas. Take every size from `plot_settings` (`font_sizes`, `axes`, `ticks`, `annotation`,
+  `legend`, `linewidths`, `export`) rather than
+  writing a number into a `fontsize=` argument; a magic `8.5` in one script is how the figure set drifts
   out of the band one panel at a time.
 - **Compact by default: no dead margin, no padded-up widths.** Author each panel at the *smallest*
   `plot_settings.preset_sizes` width that still holds its content at 5–7 pt, so a sparse tile is never
@@ -208,8 +215,8 @@ https://www.nature.com/nature/for-authors/final-submission
   - `bbox_inches="tight"` does **not** guarantee that. It trims to the artists' extents, so padding that
     lives *inside* an artist is invisible to it — matplotlib's default `legend(borderpad=0.4)` costs a
     legend-only panel roughly 28% of its height.
-  - Verify by measurement, not by eye: threshold the emitted PNG and compare the ink bounding box with
-    the canvas.
+  - Verify by measurement, not by eye: measure the ink bounding box in a rasterized render and compare
+    it with the canvas.
 - **Reserved space is measured, not guessed, and the gap holds exactly what is in it.** The width rule
   above governs the panel; this one governs everything around it. A band or gap set to a round number is
   a number that will be wrong the first time the content changes, and on a grid whose cells are pinned
@@ -224,27 +231,25 @@ https://www.nature.com/nature/for-authors/final-submission
   - Size the page and place the content from **one** call. Sizing a five-row stack for a 74 pt cell and
     then pinning an 80 pt one puts 30 pt through the bottom of the page, and both numbers look right in
     isolation.
-- Any background histogram (the pale count bars behind a metric panel, `shared/panel_style.count_backdrop`) must
-  label every bar with its sample size. There is no opt-out: an unlabelled bar forces the reader to guess
-  whether a swing sits on 300 spectra or 300,000. Panels that share a bin population repeat the labels rather
-  than dropping them.
 - State the denominator wherever a rate is plotted, in the axis label, the panel title, or a bar label.
-- **Panels are never lettered.** Figure scripts emit one panel per file with no `a`/`b`/`c`/`d` label:
-  lettering is applied by hand during assembly, and a script that stamps its own letters produces an
-  artifact that has to be taken apart before it can be used.
-- **Legends belong in their own panel file.** Render the legend as a separate standalone artifact rather
-  than placing it inside a data panel, so it can be moved, resized and re-ordered independently. One shared
-  legend per figure family, not one per panel.
-- **One style for a figure family.** Call `shared/panel_style.apply_panel_style()` (Arimo, the
+- **Minimal figure text.** Keep essential labels in the artwork; move explanations and brief
+  methodological context to separately maintained manuscript captions.
+- **Captions live outside code.** Do not store or generate manuscript figure captions in plotting
+  code.
+- **One style across the full set of figures.** Call `alphanovo.utils.figures.figure.apply_panel_style()` (Arimo, the
   Arial-metric sans) and take model colours, markers and display names from `panel_style`
   (`model_color`, `model_marker`, `MODEL_DISPLAY`, `MODEL_ORDER`). Never hard-code a per-script colour
   list and never patch font rcParams locally after applying a style — a model keeps one colour and one
   glyph across every panel it appears in. Arimo must be installed system-wide (not
-  vendored); `alphanovo/utils/figures/fonts.py` asserts it resolves and raises rather
+  vendored); `alphanovo/utils/figures/figure.py` asserts it resolves and raises rather
   than falling back.
-- **Keep vector text editable.** `pdf.fonttype: 42`, `ps.fonttype: 42` and `svg.fonttype: "none"` so
-  labels stay selectable text in Illustrator. Do not flatten text to paths (`svg.fonttype: "path"`)
-  unless a specific figure needs font-independent embedding, and say why in a comment when it does.
+- Keep figure input and layout configurations in their experiment directory. Reserve `config/`
+  for library workflows.
+- Keep reusable colours, axis formatting and legend defaults in `alphanovo/utils/figures/`.
+  Experiment modules supply data, labels and layout; reuse the shared styling helpers.
+- Export editable PDFs and 300 dpi PNG previews; do not generate SVG outputs.
+- **Keep vector text editable.** `pdf.fonttype: 42` and `ps.fonttype: 42` so labels stay selectable
+  text in Illustrator.
 - **Panels save at their figsize.** `savefig.bbox` stays unset: `"tight"` sizes output to the ink, so
   tiles authored at one width emit at several and no longer align when placed. `save_tile` raises when
   content overflows the canvas instead of silently clipping it.

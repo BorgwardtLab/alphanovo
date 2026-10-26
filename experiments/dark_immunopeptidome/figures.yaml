@@ -1,0 +1,60 @@
+# Run each stage from the repository root. Relative paths are relative to this file.
+layout: figure_layouts.yaml
+storage: /fs/pool/pool-mann-projects/Lebedev/dark
+output_root: ${storage}/fig6_mpnst/updates/20261024_pr287_review
+figure6:
+  inputs:
+    source_data: ${storage}/fig6_mpnst/inputs/Source Data-1.xlsx
+    contaminant_hits: ${storage}/fig6_mpnst/inputs/contaminant_hits.tsv
+    peptide_origins: ${storage}/fig6_mpnst/inputs/hl2ad_peptide_provenance.tsv
+    source_mapping: ${storage}/fig6_mpnst/inputs/universe_mass_equivalent.tsv
+    variant_hits: ${storage}/fig6_mpnst/inputs/detected_matches.csv
+    phase1_fasta: ${storage}/fig6_mpnst/inputs/gencode_Ribo-seq_ORFs.all.faa
+    contaminant_fastas:
+      - ${storage}/fig6_mpnst/inputs/contaminants/crap_ccp.fasta
+      - ${storage}/fig6_mpnst/inputs/contaminants/haogroup_universal.fasta
+    report: ${storage}/HumanP1/mpnst_beam10_window_bags/search_mpnst_dia_files_diann/report.parquet
+    manifest: ${storage}/HumanP1/mpnst_beam10_window_bags/extended.extend_manifest.json
+    reference_fasta: ${storage}/HumanP1/mpnst_beam10_window_bags/extended.fasta
+    predictions: ${storage}/HumanP1/DDA/raw/joint_bidir_eval/inf_unconstrained_window_beam10
+    source_manifest: ${storage}/shared/beam10_window_bags_merged/merged_manifest.json
+    source_matches: ${source_screen.outputs.directory}/source_matches.csv
+    binding_predictions: /fs/pool/pool-mann-borgwardt/alphanovo/mpnst/episcan_binding/20261008_20261008T153936Z/binding_predictions.csv
+    flow_root: ${storage}/fig6_mpnst/updates/20260923/inputs/dropbox
+    flow_samples: ${storage}/fig6_mpnst/updates/20260923/inputs/flow_samples.json
+    library_fasta: ${figure6.inputs.flow_root}/Logo/Figure 6j/libHL003_mpnst.fa
+    genome_targets: ${storage}/fig6_mpnst/updates/20260923/inputs/genome/target_summary.csv
+    rna_directory: /fs/pool/pool-mann-borgwardt/alphanovo/mpnst/RSEM
+    gene_reference: ${storage}/pxg/ref/gencode.v42.primary_assembly.annotation.gtf.gz
+    evidence_directory: ${storage}/fig6_mpnst/inputs/evidence
+    schematic: assets/fig6_schematic.pdf
+    sorting_display: assets/sorting_display.json
+    gating: assets/gating.pdf
+  outputs:
+    tables: ${output_root}/tables
+    figure: ${output_root}/figure6
+  settings:
+    max_pep: 0.01
+    min_length: 9
+    min_score: 0.9
+    max_substitutions: 2
+    binder_log2fc_threshold: 0.3
+    binding_allele: HLA-A02:01
+    binding_rank_max: 0.5
+    rna_sample_count: 12
+    logo_identity_threshold: 0.63
+    cell_line_wells:
+      ST88-14: [C11, C12]
+      ST88-3: [D1, D2]
+      NF90-8: [C7, C8]
+      S462: [C9, C10]
+source_screen:
+  inputs:
+    package: ${storage}/shared/beam10_window_bags_merged
+    analysis: /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dark_immunopeptidome
+    blast_root: ${storage}/shared/beam10_window_bags_novel_blast
+    uhgp_metadata: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations/reference/genomes-all_metadata.tsv
+  outputs:
+    directory: ${output_root}/source_screen
+  settings:
+    genera: [Phyllobacterium, Bradyrhizobium, Afipia, Microvirga, Ralstonia]
