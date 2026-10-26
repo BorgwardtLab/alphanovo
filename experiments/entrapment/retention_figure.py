@@ -20,10 +20,11 @@ from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.colors import BLUE, MUTED, ORANGE
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
+from alphanovo.utils.figures.units import PT_PER_MM
 from alphanovo.utils.logging import configure_logging
 from experiments.entrapment.calibration import WORKING_LEVEL
 
-PAGE_W_PT = plot_settings.preset_sizes["single"] / 25.4 * 72
+PAGE_W_PT = plot_settings.preset_sizes["single"] * PT_PER_MM
 AXES_H_PT = 64.0
 ARM_STYLE = {"foreign": (BLUE, "Foreign"), "shuffled": (ORANGE, "Shuffled")}
 MARKER_SIZE = 3.5
