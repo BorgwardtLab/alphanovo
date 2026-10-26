@@ -41,6 +41,19 @@ def test_match_peptides_exact_and_mass_equivalent(catalogue, canonical):
     assert by_peptide.loc["APEPTIDENKII", "substitutions"] == 1
 
 
+@pytest.mark.parametrize("canonical_sequence", ["MSNAGGQFSTVR", "MSNAGGQFSTVRAPEPTIDENKII"])
+def test_zero_substitutions_uses_only_exact_orf_and_canonical_matches(catalogue, canonical_sequence):
+    hits = phase1_orfs.match_peptides(
+        {"APEPTIDEGGKII", "APEPTIDENKII", "SNAGGQFSTVR"},
+        catalogue,
+        {"canonical": canonical_sequence},
+        max_substitutions=0,
+    )
+    assert hits[["peptide", "orf_spelling", "substitutions", "orf"]].values.tolist() == [
+        ["APEPTIDEGGKII", "APEPTIDEGGKII", 0, "c1riboseqorf1"]
+    ]
+
+
 def test_match_peptides_skips_canonical_peptides(catalogue, canonical):
     hits = phase1_orfs.match_peptides({"NAGGQFSTVR", "SNAGGQFST"}, catalogue, canonical)
     assert hits.empty
@@ -78,7 +91,8 @@ def test_orf_selection_keeps_earliest_depth_then_sorted_spelling(catalogue):
     assert hits.substitutions.tolist() == [1]
 
 
-def test_orf_selection_retains_every_source_for_the_selected_spelling(catalogue):
-    hits = phase1_orfs.match_peptides({"SNAGGQFSTVR"}, catalogue, {})
+@pytest.mark.parametrize("max_substitutions", [0, 2])
+def test_orf_selection_retains_every_source_for_the_selected_spelling(catalogue, max_substitutions):
+    hits = phase1_orfs.match_peptides({"SNAGGQFSTVR"}, catalogue, {}, max_substitutions=max_substitutions)
     assert hits.orf.tolist() == ["c2riboseqorf2", "c3riboseqorf3"]
     assert hits.substitutions.tolist() == [0, 0]

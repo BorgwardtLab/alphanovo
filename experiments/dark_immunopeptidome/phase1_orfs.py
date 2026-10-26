@@ -81,6 +81,7 @@ def match_peptides(
         Canonical and contaminant protein sequences.
     max_substitutions : int
         Maximum directional substitutions from MS sequence toward source proteins.
+        Zero searches only exact I/L-normalized sequences.
 
     Returns
     -------
@@ -88,38 +89,56 @@ def match_peptides(
         All ORFs at the earliest depth and lexicographically first spelling for each
         peptide lacking a canonical explanation through the full search depth.
     """
-    swaps = build_swap_table()
-    sequences = {str(i): sequence for i, sequence in enumerate(orfs.sequence)}
-    canonical_matches = find_mass_equivalent_matches(
-        peptides,
-        canonical,
-        options=MassEquivalentSearchOptions(max_substitutions=max_substitutions, include_exact=True),
-    )
-    frontiers = {peptide: {peptide} for peptide in sorted(peptides - canonical_matches)}
-    seen = {peptide: {peptide} for peptide in frontiers}
-    matches = {}
-    for depth in range(max_substitutions + 1):
-        if not frontiers:
+    if max_substitutions == 0:
+        orf_candidates, _, _ = peptide_search(peptides, canonical, normalizer=normalize_peptide_sequence)
+    else:
+        canonical_matches = find_mass_equivalent_matches(
+            peptides,
+            canonical,
+            options=MassEquivalentSearchOptions(max_substitutions=max_substitutions, include_exact=True),
+        )
+        orf_candidates = peptides - canonical_matches
+
+    swap_table = build_swap_table()
+    orf_sequences = {str(index): sequence for index, sequence in enumerate(orfs.sequence)}
+    variants_by_peptide = {peptide: {peptide} for peptide in sorted(orf_candidates)}
+    seen_variants = {peptide: {peptide} for peptide in variants_by_peptide}
+    rows_by_peptide = {}
+    for substitutions in range(max_substitutions + 1):
+        if not variants_by_peptide:
             break
-        queries = set().union(*frontiers.values())
-        _, orf_hits, _ = peptide_search(queries, sequences)
-        remaining = {}
-        for peptide, variants in frontiers.items():
-            found = sorted(variants & orf_hits.keys())
-            if found:
-                spelling = found[0]
-                matches[peptide] = [
-                    {"peptide": peptide, "orf_spelling": spelling, "substitutions": depth, **orfs.iloc[i].to_dict()}
-                    for i in sorted(int(index) for index in orf_hits[spelling])
-                ]
+        search_sequences = set().union(*variants_by_peptide.values())
+        _, orf_indices_by_sequence, _ = peptide_search(search_sequences, orf_sequences)
+        next_depth_variants = {}
+        for peptide, variants in variants_by_peptide.items():
+            matching_spellings = sorted(variants & orf_indices_by_sequence.keys())
+            if matching_spellings:
+                selected_spelling = matching_spellings[0]
+                orf_indices = sorted(int(index) for index in orf_indices_by_sequence[selected_spelling])
+                peptide_rows = []
+                for orf_index in orf_indices:
+                    match_row = {
+                        "peptide": peptide,
+                        "orf_spelling": selected_spelling,
+                        "substitutions": substitutions,
+                    }
+                    match_row.update(orfs.iloc[orf_index].to_dict())
+                    peptide_rows.append(match_row)
+                rows_by_peptide[peptide] = peptide_rows
                 continue
-            if depth < max_substitutions:
-                next_variants = {v for sequence in variants for v in generate_variants(sequence, swaps)} - seen[peptide]
-                seen[peptide] |= next_variants
+            if substitutions < max_substitutions:
+                next_variants = {
+                    variant for sequence in variants for variant in generate_variants(sequence, swap_table)
+                }
+                next_variants -= seen_variants[peptide]
+                seen_variants[peptide].update(next_variants)
                 if next_variants:
-                    remaining[peptide] = next_variants
-        frontiers = remaining
-    rows = [row for peptide in sorted(matches) for row in matches[peptide]]
+                    next_depth_variants[peptide] = next_variants
+        variants_by_peptide = next_depth_variants
+
+    rows = []
+    for peptide in sorted(rows_by_peptide):
+        rows.extend(rows_by_peptide[peptide])
     return pd.DataFrame(rows, columns=["peptide", "orf_spelling", "substitutions", *orfs.columns])
 
 
