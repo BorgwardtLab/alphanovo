@@ -15,6 +15,7 @@ from alphanovo.utils.figures import layout, spectra
 from alphanovo.utils.figures.colors import BLUE, INK, MUTED, MUTED_CMAP, RED
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
+from alphanovo.utils.figures.units import PT_PER_MM
 from experiments.entrapment.calibration import (
     CALIBRATION_TILES,
     TILE_GAP_PT,
@@ -25,14 +26,16 @@ from experiments.entrapment.calibration import (
 
 MPNST_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs")
 ENTRAPMENT_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/entrapment")
-PAGE_W_PT = plot_settings.preset_sizes["double"] / 25.4 * 72
-PAGE_H_PT = plot_settings.max_figure_height_mm / 25.4 * 72
+PAGE_W_PT = plot_settings.preset_sizes["double"] * PT_PER_MM
+PAGE_H_PT = 170.0 * PT_PER_MM
 DPI = plot_settings.resolution["dpi"]
 MEDIUM = plot_settings.font_sizes["medium"]
 LARGE = plot_settings.font_sizes["large"]
 WIDTHS = plot_settings.linewidths
 ENTRAPMENT_COLOR = RED
 PER_PEPTIDE_FILTER = "PEP ≤ 0.01"
+FRAGMENT_LABEL_OFFSETS = {"b2": -3, "y1": -6, "b3": -2, "y2": 6, "y3": 4, "b5": -2, "y4": 4, "y7": 6, "b8": -7}
+XIC_LEGEND = {"loc": "center left", "bbox_to_anchor": (1.02, 0.5), "ncols": 2}
 
 # Page layout in points. Panel f is the widest content of the left column, so it sets the
 # column width; the right column takes the rest of the page.
@@ -346,17 +349,11 @@ def panel_j_cv(ax: plt.Axes, data_dir: Path) -> None:
 def draw_evidence(axes: dict, fragments: pd.DataFrame, xic: pd.DataFrame, receipt: dict) -> None:
     """Arrange the DIA extraction using the shared fragment drawing."""
     mirror, ppm, chromatograms = (axes[name] for name in ("mirror", "ppm", "xic"))
-    spectra.draw_mirror(mirror, fragments)
-    mirror.set(
-        xlim=(0, 1.08 * fragments.mz.max()), ylim=(-1.4, 2.0), yticks=[-1, -0.5, 0, 0.5, 1], ylabel="intensity (a.u.)"
-    )
+    spectra.draw_mirror(mirror, spectra.prepare_mirror(fragments), receipt["sequence"], FRAGMENT_LABEL_OFFSETS)
     mirror.tick_params(labelbottom=False)
     mirror.set_title(f"unassigned peptide, MPNST HLA-I\nPEP {receipt['pep']:.0e}; r = {receipt['mirror_pearson']:.2f}")
-    mirror.annotate("DIA", (0.02, 0.98), xycoords="axes fraction", ha="left", va="top")
-    mirror.annotate("AlphaPeptDeep predicted", (0.98, 0.03), xycoords="axes fraction", ha="right", va="bottom")
-    spectra.draw_mass_errors(ppm, fragments.rename(columns={"mz": "library_mz"}))
-    ppm.set(xlim=mirror.get_xlim(), ylim=(-10, 10), yticks=[-5, 0, 5], xlabel="m/z", ylabel="ppm")
-    spectra.draw_chromatograms(chromatograms, xic, fragments.rename(columns={"mz": "library_mz"}))
+    spectra.draw_mass_errors(ppm, fragments, mirror.get_xlim())
+    spectra.draw_chromatograms(chromatograms, xic, fragments, XIC_LEGEND)
 
 
 def _layout(fig: plt.Figure, axes: dict[str, plt.Axes], legend: plt.Artist) -> tuple[dict, tuple, dict]:
@@ -444,10 +441,7 @@ def main(
     """Write trustability_figure.pdf and its 300 dpi PNG preview."""
     apply_panel_style()
     sweep = pd.read_csv(calibration)
-    fragments = pd.read_csv(mpnst_dir / "panel_f_dia_fragments.csv").rename(
-        columns={"library_mz": "mz", "observed_intensity": "intensity"}
-    )
-    fragments[["series", "number", "charge"]] = [spectra.parse_fragment_label(label) for label in fragments.fragment]
+    fragments = pd.read_csv(mpnst_dir / "panel_f_dia_fragments.csv")
     xic = pd.read_csv(mpnst_dir / "panel_f_dia_xic.csv")
     receipt = json.loads((mpnst_dir / "panel_f_dia_evidence_receipt.json").read_text())
 
@@ -479,10 +473,6 @@ def main(
         raise ValueError(f"the b-d and c-e tiles are only {tile_gap:.1f} pt apart")
     panel_a_entrapment(axes["a"], LEFT_COLUMN_PT, ROW1_PT)
     fig.canvas.draw()
-    spectra.draw_sequence_coverage(axes["mirror"], receipt["sequence"], fragments, (0.5, 0.86))
-    spectra.draw_fragment_labels(
-        axes["mirror"], fragments, {"b2": -3, "y1": -6, "b3": -2, "y2": 6, "y3": 4, "b5": -2, "y4": 4, "y7": 6}
-    )
     for row, reference in LETTER_ROWS:
         baseline = layout.title_baseline_pt(axes[reference])
         for letter in row:

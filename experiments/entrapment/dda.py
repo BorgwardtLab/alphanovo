@@ -40,6 +40,7 @@ from matplotlib.legend import Legend
 from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
+from alphanovo.utils.figures.units import PT_PER_MM
 from alphanovo.utils.logging import configure_logging
 from experiments.entrapment.build import DEFAULT_OUTPUT_ROOT, DEFAULT_PREDICTION_ROOT
 from experiments.entrapment.calibration import (
@@ -72,7 +73,7 @@ MIN_LENGTH = 9
 ACCEPT_PROBABILITY = 0.99
 PSM_COLUMNS = ["Peptide", "Probability", "Protein", "Mapped Proteins"]
 DEFAULT_PANEL_DIR = Path("results/entrapment_dda")
-PAGE_W_PT = plot_settings.preset_sizes["single"] / 25.4 * 72
+PAGE_W_PT = plot_settings.preset_sizes["single"] * PT_PER_MM
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
