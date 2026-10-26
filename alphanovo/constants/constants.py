@@ -209,8 +209,12 @@ SMILES_EQUIVALENCES = {
     "[Deamidated@Q]": "E",  # Deamidated glutamine → glutamic acid
 }
 
+# Residue combinations whose masses differ by less than this are indistinguishable at instrument resolution
+INSTRUMENT_MASS_TOL_DA = 0.02
+
 __all__ = [
     "AMINO_ACIDS",
+    "INSTRUMENT_MASS_TOL_DA",
     "METAPTCM_MODIFICATIONS",
     "MODIFICATIONS",
     "SMILES_EQUIVALENCES",

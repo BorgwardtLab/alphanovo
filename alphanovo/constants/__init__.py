@@ -1,5 +1,6 @@
 from alphanovo.constants.constants import (
     AMINO_ACIDS,
+    INSTRUMENT_MASS_TOL_DA,
     KONTEXT_MOD_ALIASES,
     METAPTCM_MODIFICATIONS,
     MODIFICATION_ALIASES,
@@ -11,6 +12,7 @@ from alphanovo.constants.constants import (
 
 __all__ = [
     "AMINO_ACIDS",
+    "INSTRUMENT_MASS_TOL_DA",
     "KONTEXT_MOD_ALIASES",
     "METAPTCM_MODIFICATIONS",
     "MODIFICATIONS",
