@@ -29,7 +29,7 @@ def _get_mass_shift(mod_name: str) -> float | None:
     Returns
     -------
     float | None
-        The delta mass (Da) rounded to 3 decimals, or ``None`` if the
+        The delta mass (Da), or ``None`` if the
         modification is unknown.
     """
 
@@ -38,7 +38,7 @@ def _get_mass_shift(mod_name: str) -> float | None:
         logger.warning(f"Unknown modification '{mod_name}', skipping.")
         return None
 
-    return round(MODIFICATIONS[token_key], 3)
+    return MODIFICATIONS[token_key]
 
 
 def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) -> str:

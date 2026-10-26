@@ -5,10 +5,10 @@ It transforms biochemical constants into a token-based representation suitable
 for neural network models.
 """
 
+import math
 from itertools import takewhile
 from typing import ClassVar, cast
 
-import numpy as np
 import torch
 from alphabase.constants.aa import AA_ASCII_MASS
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
@@ -20,6 +20,7 @@ class Alphabet:
     """A class for tokenizing and encoding peptide sequences."""
 
     SPECIAL_TOKENS: ClassVar[tuple[str, ...]] = ("<pad>", "<unk>", "<cls>", "<sep>", "<eos>", "<mask>")
+    MASS_EQUIVALENCE_TOLERANCE_DA: ClassVar[float] = 1e-6
 
     def __init__(
         self,
@@ -173,8 +174,6 @@ class Alphabet:
         """Generate token masses from amino-acid constants and modification deltas.
 
         Includes amino acids, modifications, and zero-mass special tokens.
-        The model tensor ``token_masses`` is separately converted to float32,
-        which can round these values.
 
         Parameters
         ----------
@@ -199,9 +198,11 @@ class Alphabet:
     def _generate_mass_equivalences(masses: dict[str, float]) -> dict[str, str]:
         """Map mass-equivalent tokens to a shared representative.
 
-        Allow differences of at most one floating-point step (one ULP) so isobars
-        such as D and deamidated N map to the same representative. Compare every
-        member with its group's representative to prevent chaining nearby masses.
+        Masses within ``MASS_EQUIVALENCE_TOLERANCE_DA`` count as equal. The same
+        composition reached through different sums, such as D and deamidated N,
+        differs by floating-point rounding far below this tolerance, while
+        distinct residues and modifications differ by far more. Every token is
+        compared with group representatives only, so nearby masses cannot chain.
 
         Parameters
         ----------
@@ -213,19 +214,22 @@ class Alphabet:
         dict[str, str]
             Dictionary mapping tokens to their mass-equivalent representatives.
         """
-        tokens = [token for token in masses if not (token.startswith("<") and token.endswith(">"))]
-        mass_values = np.array([masses[token] for token in tokens], dtype=np.float64)
-        mass_ulps = np.abs(np.spacing(mass_values))
-        equivalent = np.abs(mass_values[:, None] - mass_values[None, :]) <= np.maximum(
-            mass_ulps[:, None], mass_ulps[None, :]
-        )
-
-        # Visit pairs in token order; mapped tokens cannot become representatives.
+        representatives: list[str] = []
         mass_equivalences = {}
-        for representative_idx, token_idx in np.argwhere(np.triu(equivalent, k=1)):
-            representative = tokens[representative_idx]
-            token = tokens[token_idx]
-            if representative not in mass_equivalences and token not in mass_equivalences:
+        for token, mass in masses.items():
+            if token.startswith("<") and token.endswith(">"):
+                continue
+            representative = next(
+                (
+                    candidate
+                    for candidate in representatives
+                    if math.isclose(masses[candidate], mass, rel_tol=0, abs_tol=Alphabet.MASS_EQUIVALENCE_TOLERANCE_DA)
+                ),
+                None,
+            )
+            if representative is None:
+                representatives.append(token)
+            else:
                 mass_equivalences[token] = representative
 
         return mass_equivalences
