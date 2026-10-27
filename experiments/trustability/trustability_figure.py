@@ -14,11 +14,10 @@ from scipy.stats import gaussian_kde
 from alphanovo.utils.figures import layout, spectra
 from alphanovo.utils.figures.colors import BLUE, INK, MUTED, MUTED_CMAP, RED
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import apply_panel_style
+from alphanovo.utils.figures.figure import apply_panel_style, percent_ticks
 from alphanovo.utils.figures.units import PT_PER_MM
 from experiments.entrapment.calibration import (
     CALIBRATION_TILES,
-    TILE_GAP_PT,
     calibration_tile,
     estimator_legend,
     tile_title,
@@ -342,7 +341,7 @@ def panel_j_cv(ax: plt.Axes, data_dir: Path) -> None:
     )
     ax.set_ylabel("CV (%)")
     ax.set_ylim(0, CV_AXIS_MAX)
-    ax.yaxis.set_major_formatter(lambda value, _: f"{value:g}%")
+    percent_ticks(ax.yaxis)
     ax.set_title("quantification CV, repeat injections")
 
 
@@ -456,7 +455,7 @@ def main(
     panel_i_fragment_agreement(axes["i"], mpnst_dir)
     panel_j_cv(axes["j"], mpnst_dir)
     draw_evidence(axes, fragments, xic, receipt)
-    legend = estimator_legend(fig, (0.5, 0.5))
+    legend = estimator_legend(fig)
 
     def place() -> list[float]:
         boxes, legend_centre, _ = _layout(fig, axes, legend)
@@ -469,7 +468,7 @@ def main(
     fig.canvas.draw()
     _, _, letters = _layout(fig, axes, legend)
     tile_gap = layout.extent_pt(fig, [axes["c"], axes["e"]])[0] - layout.extent_pt(fig, [axes["b"], axes["d"]])[2]
-    if tile_gap < TILE_GAP_PT:
+    if tile_gap < layout.TILE_GAP_PT:
         raise ValueError(f"the b-d and c-e tiles are only {tile_gap:.1f} pt apart")
     panel_a_entrapment(axes["a"], LEFT_COLUMN_PT, ROW1_PT)
     fig.canvas.draw()

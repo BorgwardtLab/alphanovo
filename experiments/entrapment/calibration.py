@@ -13,6 +13,7 @@ from matplotlib.lines import Line2D
 
 from alphanovo.utils.figures.colors import BLUE, INK, MUTED, ORANGE, TEAL
 from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.figure import percent_ticks, row_legend
 
 ESTIMATOR_STYLE = {
     "lower_bound": (ORANGE, ":", "lower bound"),
@@ -21,7 +22,6 @@ ESTIMATOR_STYLE = {
 }
 CALIBRATION_AXIS_MAX = 2.0
 WORKING_LEVEL = 0.01
-TILE_GAP_PT = 12.0
 CALIBRATION_TILES = (
     ("foreign", ("lower_bound", "combined"), "none"),
     ("shuffled", ("lower_bound", "combined", "paired"), "none"),
@@ -38,8 +38,7 @@ def square_percent_axes(ax: plt.Axes) -> None:
     ax.set_ylim(0, CALIBRATION_AXIS_MAX)
     ax.set_xticks(ticks)
     ax.set_yticks(ticks)
-    ax.xaxis.set_major_formatter(lambda value, _: f"{value:g}%")
-    ax.yaxis.set_major_formatter(lambda value, _: f"{value:g}%")
+    percent_ticks(ax.xaxis, ax.yaxis)
     ax.set_xlabel("FDR threshold")
     ax.set_ylabel("estimated FDP")
 
@@ -129,15 +128,10 @@ def tile_title(arm: str, evidence_filter: str, per_peptide_filter: str, *, wrap:
     return title
 
 
-def estimator_legend(fig: plt.Figure, center: tuple[float, float]) -> Legend:
-    """One-row figure legend of every estimator in :data:`ESTIMATOR_STYLE`, centred at ``center``."""
+def estimator_legend(fig: plt.Figure) -> Legend:
+    """One-row figure legend of every estimator in :data:`ESTIMATOR_STYLE`."""
     handles = [
         Line2D([], [], color=color, linestyle=linestyle, linewidth=plot_settings.linewidths["large"], label=label)
         for color, linestyle, label in ESTIMATOR_STYLE.values()
     ]
-    return fig.legend(
-        handles=handles,
-        ncol=len(handles),
-        loc="center",
-        bbox_to_anchor=center,
-    )
+    return row_legend(fig, handles)

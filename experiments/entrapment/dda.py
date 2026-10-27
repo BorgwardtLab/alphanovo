@@ -45,7 +45,6 @@ from alphanovo.utils.logging import configure_logging
 from experiments.entrapment.build import DEFAULT_OUTPUT_ROOT, DEFAULT_PREDICTION_ROOT
 from experiments.entrapment.calibration import (
     CALIBRATION_TILES,
-    TILE_GAP_PT,
     WORKING_LEVEL,
     calibration_tile,
     estimator_legend,
@@ -308,7 +307,7 @@ def _layout(fig: plt.Figure, axes: list[plt.Axes], legend: Legend) -> tuple[floa
     _, legend_top_edge, _, legend_bottom_edge = layout.extent_pt(fig, [legend])
     legend_h = legend_bottom_edge - legend_top_edge
     left_spine = max(left[0], left[2])
-    middle = max(right[0], right[2]) + TILE_GAP_PT + max(left[1], left[3])
+    middle = max(right[0], right[2]) + layout.TILE_GAP_PT + max(left[1], left[3])
     side = (PAGE_W_PT - left_spine - middle - max(right[1], right[3])) / 2
     right_spine = left_spine + side + middle
     top1 = lead + max(top[0], top[1])
@@ -339,7 +338,7 @@ def panels(
     for ax, (arm, estimators, evidence_filter) in zip(axes, CALIBRATION_TILES, strict=True):
         calibration_tile(ax, sweep, arm, list(estimators), evidence_filter, "fdr_level")
         ax.set_title(tile_title(arm, evidence_filter, f"PSM probability ≥ {ACCEPT_PROBABILITY}", wrap=True))
-    legend = estimator_legend(fig, (0.5, 0.5))
+    legend = estimator_legend(fig)
 
     def place() -> list[float]:
         height, boxes, legend_centre, _ = _layout(fig, axes, legend)

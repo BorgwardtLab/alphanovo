@@ -16,6 +16,7 @@ from alphanovo.utils.figures.defaults import MAX_FONT_PT, MIN_FONT_PT, plot_sett
 LETTER_SIZE = plot_settings.font_sizes["large"]
 ROW_GAP_PT = 8.0
 LEGEND_GAP_PT = 4.0
+TILE_GAP_PT = 12.0
 LAYOUT_TOLERANCE_PT = 0.01
 LAYOUT_PASSES = 8
 PAGE_TOLERANCE_PT = 0.5 * 72 / plot_settings.resolution["dpi"]
