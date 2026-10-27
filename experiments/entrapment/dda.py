@@ -63,7 +63,7 @@ VARIABLE_MODS = (
     "0.0,site_16,false,1"
 )
 # The compute nodes carry no system Java; this shared JDK is reachable from every node.
-JAVA_HOME = Path("/fs/pool/pool-mann-projects/Peter/jdk-17.0.2")
+JAVA_HOME = Path("/fs/pool/pool-apps-rzg/system/SLE_15/packages/x86_64/jdk/17.0.10")
 CLUSTERS = {"hpcl10": {"partition": "p.hpcl10", "qos": "normal_mann", "login_host": "hpcl11"}}
 CPUS = 32
 JOB_MEM_GB = 64
