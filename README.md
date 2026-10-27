@@ -122,17 +122,21 @@ arguments.
 
 ## Spectrum conversion
 
-Convert MGF or mzML files to HDF spectral libraries, or export a library to MGF:
+Convert between MGF/mzML, HDF spectral libraries, and materialized Arrow datasets:
 
 ```bash
 uv run python -m alphanovo.utils.converters.mgf_to_speclib input.mgf --output output/
 uv run python -m alphanovo.utils.converters.mzml_to_speclib input.mzML --output output/ --mode spectra-only
 uv run python -m alphanovo.utils.converters.speclib_to_mgf input.hdf output.mgf
+uv run python scripts/preprocessing/convert_hdf_arrow.py hdf-to-arrow --input input.hdf --output output/
+uv run python scripts/preprocessing/convert_hdf_arrow.py arrow-to-hdf --input output/validation --output output.hdf
 ```
 
-Conversion preserves labels by default and fails if any converted spectrum has a
-missing or invalid label. Use `--mode spectra-only` to discard all labels without
-parsing them. Invalid spectrum data fails in either mode.
+Every converter accepts `--mode labeled` (the default) and `--mode spectra-only`.
+Labeled conversion preserves valid labels for every converted spectrum and fails
+on a missing or invalid label. Spectra-only conversion discards all labels without
+parsing them; MGF output omits `SEQ`, while HDF/Arrow output has empty label
+columns and `nAA=0`.
 See [the dataset pipeline](docs/dataset_pipeline.md).
 
 ## Debugging

@@ -15,10 +15,16 @@ from loguru import logger
 from tqdm import tqdm
 
 from alphanovo.peptides import format_sequence_with_mods
+from alphanovo.utils.converters.labels import ConversionMode, apply_label_mode
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 
 
-def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
+def convert_speclib_to_mgf(
+    input_hdf: Path,
+    output_mgf: Path,
+    *,
+    mode: ConversionMode = ConversionMode.LABELED,
+) -> None:
     """
     Loads a SpecLibFlat from HDF and writes it to an MGF file.
 
@@ -28,6 +34,9 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
         Path to the input HDF spectral library file.
     output_mgf : Path
         Path for the output MGF file.
+    mode : ConversionMode, optional
+        Preserve complete valid labels by default, or omit all peptide
+        annotations in ``spectra-only`` mode.
 
     Notes
     -----
@@ -46,7 +55,8 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
     logger.info(f"Loaded {len(speclib.precursor_df)} precursors.")
     logger.info(f"Writing MGF to {output_mgf}...")
 
-    precursor_df = speclib.precursor_df
+    mode = ConversionMode(mode)
+    precursor_df = apply_label_mode(speclib.precursor_df, source=str(input_hdf), mode=mode)
     fragment_df = speclib._fragment_df
 
     output_mgf.parent.mkdir(parents=True, exist_ok=True)
@@ -61,13 +71,11 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
             charge = precursor["charge"]
             rt = precursor["rt"]
             sequence = precursor["sequence"]
-            mods = precursor.get("mods", "")
-            mod_sites = precursor.get("mod_sites", "")
+            mods = precursor["mods"]
+            mod_sites = precursor["mod_sites"]
             frag_start = int(precursor["flat_frag_start_idx"])
             frag_end = int(precursor["flat_frag_stop_idx"])
             spec_idx = precursor["spec_idx"]
-
-            formatted_seq = format_sequence_with_mods(str(sequence), mods or "", mod_sites or "")
 
             fragments = fragment_df.iloc[frag_start:frag_end]
 
@@ -78,7 +86,9 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
                 outfile.write(f"CHARGE={int(charge)}+\n")
             if rt > 0:
                 outfile.write(f"RTINSECONDS={rt}\n")
-            outfile.write(f"SEQ={formatted_seq}\n")
+            if mode == ConversionMode.LABELED:
+                formatted_seq = format_sequence_with_mods(sequence, mods, mod_sites)
+                outfile.write(f"SEQ={formatted_seq}\n")
             for name in ISOLATION_WINDOW_COLUMNS:
                 if name in precursor and pd.notna(precursor[name]):
                     outfile.write(f"{name.upper()}={precursor[name]}\n")
@@ -91,7 +101,12 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
     logger.info(f"Successfully wrote {len(precursor_df)} spectra to {output_mgf}")
 
 
-def process_folder(input_folder: Path, output_folder: Path) -> None:
+def process_folder(
+    input_folder: Path,
+    output_folder: Path,
+    *,
+    mode: ConversionMode = ConversionMode.LABELED,
+) -> None:
     """
     Process all HDF files in a folder and convert them to MGF format.
 
@@ -101,6 +116,8 @@ def process_folder(input_folder: Path, output_folder: Path) -> None:
         Path to folder containing HDF files
     output_folder : Path
         Output directory for MGF files
+    mode : ConversionMode, optional
+        Preserve complete labels by default, or discard all labels.
     """
     hdf_files = list(input_folder.glob("*.hdf"))
     if not hdf_files:
@@ -110,7 +127,7 @@ def process_folder(input_folder: Path, output_folder: Path) -> None:
 
     for hdf_file in tqdm(hdf_files, desc="Converting HDF files to MGF"):
         output_mgf = output_folder / f"{hdf_file.stem}.mgf"
-        convert_speclib_to_mgf(hdf_file, output_mgf)
+        convert_speclib_to_mgf(hdf_file, output_mgf, mode=mode)
 
 
 def main() -> None:
@@ -135,6 +152,10 @@ def main() -> None:
                 help="Path for output MGF file (for single file) or directory (for folder processing).",
             ),
         ],
+        mode: Annotated[
+            ConversionMode,
+            typer.Option("--mode", help="Keep valid labels for every spectrum or discard all labels"),
+        ] = ConversionMode.LABELED,
     ) -> None:
         """Converts HDF spectral library file(s) to MGF format."""
         if input_path.is_file():
@@ -145,11 +166,11 @@ def main() -> None:
                 output_path.parent.mkdir(parents=True, exist_ok=True)
                 output_mgf = output_path
 
-            convert_speclib_to_mgf(input_path, output_mgf)
+            convert_speclib_to_mgf(input_path, output_mgf, mode=mode)
 
         elif input_path.is_dir():
             output_path.mkdir(parents=True, exist_ok=True)
-            process_folder(input_path, output_path)
+            process_folder(input_path, output_path, mode=mode)
         else:
             raise typer.BadParameter(f"Input path does not exist: {input_path}")
 

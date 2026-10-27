@@ -15,7 +15,8 @@ from pyteomics import mzml
 from tqdm import tqdm
 
 from alphanovo.errors import IsolationWindowInvalid
-from alphanovo.utils.converters.base_converter import BaseSpectrumConverter, ConversionMode
+from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
+from alphanovo.utils.converters.labels import ConversionMode
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_values
 
 

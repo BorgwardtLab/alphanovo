@@ -8,7 +8,6 @@ This module provides common functionality for converting various spectrum file f
 import math
 from abc import ABC, abstractmethod
 from array import array
-from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 
@@ -21,15 +20,9 @@ from loguru import logger
 from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
 from alphanovo.peptides.masses import reference_residue_masses
 from alphanovo.peptides.parsing import parse_modified_sequence
+from alphanovo.utils.converters.labels import ConversionMode
 from alphanovo.utils.data import distribute_function, make_chunks
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
-
-
-class ConversionMode(StrEnum):
-    """Whether conversion ignores peptide annotations or requires valid labels."""
-
-    SPECTRA_ONLY = "spectra-only"
-    LABELED = "labeled"
 
 
 class BaseSpectrumConverter(ABC):
