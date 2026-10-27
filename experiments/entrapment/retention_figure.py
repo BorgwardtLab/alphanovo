@@ -23,7 +23,9 @@ from alphanovo.utils.figures.figure import apply_panel_style, percent_ticks, row
 from alphanovo.utils.figures.units import PT_PER_MM
 from alphanovo.utils.logging import configure_logging
 from experiments.entrapment.calibration import WORKING_LEVEL
+from experiments.entrapment.panel_bcde_calibration import OUT_DIR
 
+DEFAULT_OUT_DIR = Path("results/entrapment_retention")
 PAGE_W_PT = plot_settings.preset_sizes["single"] * PT_PER_MM
 AXES_H_PT = 64.0
 ARM_STYLE = {"foreign": (BLUE, "Foreign"), "shuffled": (ORANGE, "Shuffled")}
@@ -147,8 +149,10 @@ def render(curves: pd.DataFrame, pdf_path: Path, *, full_sweep: bool) -> None:
 
 @app.command()
 def main(
-    calibration: Path = typer.Option(..., help="panel_bcde_calibration.csv of the DIA q-value sweep."),
-    out_dir: Path = typer.Option(..., help="Destination of the two retention PDFs and their PNG previews."),
+    calibration: Path = typer.Option(
+        OUT_DIR / "panel_bcde_calibration.csv", help="panel_bcde_calibration.csv of the DIA q-value sweep."
+    ),
+    out_dir: Path = typer.Option(DEFAULT_OUT_DIR, help="Destination of the two retention PDFs and their PNG previews."),
 ) -> None:
     """Render the q-cutoff and full-sweep retention panels and log the working-point values."""
     configure_logging()

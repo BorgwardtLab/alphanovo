@@ -147,4 +147,12 @@ This reads the `intact_screened_*` searches that `intact.py` ran under
 `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR/`, counts peptides up to the intact search
 length, and writes `panel_bcde_calibration.csv` to
 `/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/intact_screened/`; it does not
-submit searches.
+submit searches. The supplementary retention figure plots that table's combined FDP against
+the retained additional targets:
+
+```bash
+uv run python -m experiments.entrapment.retention_figure
+```
+
+It writes `fdp_retention_combined` and `fdp_retention_full_sweep` to the ignored
+`results/entrapment_retention/`; use `--out-dir` to choose another destination.
