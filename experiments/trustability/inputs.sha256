@@ -60,4 +60,10 @@ b9da539cfdd231b8d5341312c65ec41a954d7716c06d3aebd2a0ea6b48bff919  /fs/pool/pool-
 c9754b6bcbfd376a9ae7d5670cf86868aaf02b41914ba4a2632159be672f94e5  /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/P_tricornutum/screened_O_cuniculus/search_P_tricornutum_diann/report.parquet
 3fddc6dbaaecc2234fcd7f8d22de11a492772678e048d885b2d6b8be539873be  /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/P_tricornutum/screened_shuffled/entrapment_sets.json
 d394115d89839af6118d889c41c1c51438b03f995197c37247b50528986c75ad  /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/P_tricornutum/screened_shuffled/search_P_tricornutum_diann/report.parquet
-aaffb418603a7206b66d096b61e65d45f3b6e08d1eecc623bde5415a9fdaa86b  /fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs/mpnst_detections.csv
+888eff74c209fffd2fb302abcbf84a84e03aca37ee381680413cc14725059c50  /fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs/panel_f_dia_evidence_receipt.json
+78ce6877640d622662ead04f66e308975e1be8b5da8791b7d31d359f781c9719  /fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs/panel_f_dia_fragments.csv
+cace3929f64b9fa94f714fcae79e618016b875ce291e942b49fc289d05fa9ed8  /fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs/panel_f_dia_xic.csv
+92463d3930b6e5da7db4554b5d21fc99d7f68571dad829ea1a6c6e246d1e931a  /fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/updates/20261024_pr287_review/inputs/figure3/accepted.parquet
+90df1f630b2d3ebc1ca819698adf051db4f7dafc2f5a98ca02bcf32fc132c9fd  /fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/updates/20261024_pr287_review/inputs/figure3/observed_all.parquet
+936236fe2015f1c301eada93ece95e58bd86b59db60aa134b7fcb4577f0cf0d8  /fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/updates/20261024_pr287_review/inputs/figure3/predicted_grid.parquet
+90d28257d3d972a163b6afdc3d287bd5a67274e2b0809e55debdcafca54da890  /fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/updates/20261024_pr287_review/tables/mpnst_detections.csv

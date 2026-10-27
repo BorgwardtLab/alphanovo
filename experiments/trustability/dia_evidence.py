@@ -17,9 +17,8 @@ from loguru import logger
 from peptdeep.pretrained_models import ModelManager
 from src.slicer import SpectrumSlicer
 
-from experiments.trustability.mpnst_inputs import DEFAULT_WORK, OUT_DIR
+from alphanovo.utils.figures.config import load_config
 
-DEFAULT_RAW_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DIA/raw")
 FRAG_KINDS = ["b", "y", "b_modloss", "y_modloss", "b_H2O", "y_H2O", "b_NH3", "y_NH3"]
 app = typer.Typer(add_completion=False)
 
@@ -65,10 +64,11 @@ def load_dia(report: Path, raw: Path) -> tuple[pd.DataFrame, SpectrumSlicer]:
 def slice_runs(
     part: int = typer.Option(...),
     n_parts: int = typer.Option(...),
-    raw_dir: Path = typer.Option(DEFAULT_RAW_DIR),
-    work: Path = typer.Option(DEFAULT_WORK),
+    config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False),
 ) -> None:
     """Slice the accepted precursors of every ``part``-th run and write a partial table."""
+    cfg = load_config(config)["mpnst"]
+    raw_dir, work = cfg["inputs"]["raw_directory"], cfg["outputs"]["work"]
     best = pd.read_parquet(work / "accepted.parquet")
     runs = sorted(best.Run.unique())[part::n_parts]
 
@@ -110,15 +110,13 @@ def slice_runs(
 
 
 @app.command()
-def exemplar(  # noqa: PLR0913
-    run: str = typer.Option("20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C7"),
-    sequence: str = typer.Option("AESPIKPSW"),
-    charge: int = typer.Option(2),
-    raw_dir: Path = typer.Option(DEFAULT_RAW_DIR),
-    work: Path = typer.Option(DEFAULT_WORK),
-    out_dir: Path = typer.Option(OUT_DIR),
+def exemplar(
+    config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False),
 ) -> None:
     """Fragment XICs, apex mass errors and integrated intensities of one precursor."""
+    cfg = load_config(config)["mpnst"]
+    raw_dir, work, out_dir = cfg["inputs"]["raw_directory"], cfg["outputs"]["work"], cfg["outputs"]["exemplar"]
+    run, sequence, charge = (cfg["settings"]["exemplar"][key] for key in ("run", "sequence", "charge"))
     out_dir.mkdir(parents=True, exist_ok=True)
     accepted = pd.read_parquet(work / "accepted.parquet")
     identification = accepted[

@@ -2,7 +2,7 @@
 
 import numpy as np
 from alphapepttools.pl.colors import BaseColors, BasePalettes
-from matplotlib.colors import to_hex, to_rgb, to_rgba
+from matplotlib.colors import LinearSegmentedColormap, to_hex, to_rgb, to_rgba
 
 __all__ = ["BaseColors", "BasePalettes"]
 
@@ -14,6 +14,9 @@ NA_COLOR = to_rgba("lightgrey")
 BLUE = "#3682BA"
 ORANGE = "#EE6445"
 ION_COLORS = {"b": BLUE, "y": ORANGE}
+TEAL = "#5CB7AA"
+RED = "#9E0142"
+MUTED_CMAP = LinearSegmentedColormap.from_list("muted", ["white", MUTED])
 RESIDUE_CLASS_HEX = {
     "acidic": "#e94745",
     "polar uncharged": "#6bbe51",
