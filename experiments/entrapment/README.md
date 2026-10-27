@@ -78,7 +78,11 @@ uv run python -m experiments.entrapment.intact submit --species E_coli ...
 ```
 
 `prepare` checks each prediction file against the hash in the panel receipt and writes the forms
-to `appended_forms.tsv`.
+to `appended_forms.tsv`. `DIANN_KNOWN_UNIMOD` lists the modifications DIA-NN 2.3.2 recognises in a
+library without `unimod.obo` in its installation folder, found by loading a library carrying each
+accession the panels' predictions use. Forms with any other modification are left out, and
+sequences left without a form are removed from the panel, together with their shuffle partner,
+before the ratio is recalculated.
 
 `submit` runs library generation, the DIA-NN search and the FDP report of each panel. The search
 reports precursors up to q-value 0.1, so the calibration sweep extends past 1%.

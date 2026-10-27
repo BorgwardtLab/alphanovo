@@ -93,6 +93,8 @@ uv run python scripts/dia_search.py \
 
 Peptide-length and precursor-charge defaults resolve from `speclib.min_len`, `speclib.max_len`, `speclib.charge_min`, and `speclib.charge_max`. HLA dataset configs use DIA-NN charges 1–4.
 
+`diann.reannotate` (default `true`) passes `--reannotate --fasta <paths.output_dir>/extended.fasta`, so DIA-NN reassigns library peptides to the proteins of the extended FASTA; `false` drops both options and keeps the protein assignments written in the library. `diann.individual_mass_acc`, `diann.individual_windows`, and `diann.no_norm` (default `false`) add `--individual-mass-acc`, `--individual-windows`, and `--no-norm`.
+
 Override stage resources:
 
 ```bash
@@ -135,7 +137,9 @@ uv run python -m alphanovo.cli.extend_fasta \
   --score-min 0.9
 ```
 
-Peptides are filtered against all supplied references using the selected matching options. Reference records are copied in input order, followed by novel AlphaNovo peptides. Plain and gzip-compressed inputs can be mixed. Conflicting sequences for a protein ID and output paths that overwrite an input are rejected.
+Peptides are filtered against all supplied references using the selected matching options. Reference records are copied in input order, followed by novel AlphaNovo peptides under `>a|alphanovo_{n}|alphanovo_{n}` headers. Plain and gzip-compressed inputs can be mixed. Conflicting sequences for a protein ID and output paths that overwrite an input are rejected.
+
+Library generation treats exactly the entries whose header starts with `a|` as appended peptides. An extended FASTA with the earlier `>alphanovo_peptide_N` headers would be read as reference proteins only; regenerate it before restarting at `speclib`.
 
 For the workflow, set `paths.reference_fastas`:
 
@@ -157,13 +161,15 @@ The `speclib.mode` setting selects library generation and DIA-NN digestion behav
 - `hla` selects reference peptides with an MHC binding classifier, predicts spectra with the HLA peptdeep models, and uses a non-specific 20-residue DIA-NN cut with the Cysteinyl modification.
 - `tryptic` digests reference proteins with trypsin and predicts spectra with the generic peptdeep models.
 
-Both modes use AlphaNovo additions as intact peptides, including those with internal K/R sites.
+Both modes include appended peptides intact, including those with internal K/R sites.
 
 FASTA extension filters each prediction independently, retaining overlapping novel peptides such as `PEPTIDEK` and `MPEPTIDEK`. Duplicate sequences, including I/L-equivalent predictions, merge with their sample IDs.
 
-AlphaNovo peptides retain leading methionines and must meet peptide-length and precursor m/z limits.
+Appended peptides retain leading methionines and must meet peptide-length and precursor m/z limits.
 
-Reference and AlphaNovo inputs use separate modification rules. Identical peptidoform/charge candidates merge while preserving their source associations.
+Reference and appended inputs use separate modification rules. Identical peptidoform/charge candidates merge while preserving their source associations.
+
+Tryptic libraries write modifications as UniMod accessions (for example `UniMod:4`, `UniMod:35` and `UniMod:1`); HLA libraries keep AlphaBase modification names.
 
 Regenerate the extended FASTA, spectral library, and DIA search outputs to use these peptide-handling rules.
 
@@ -186,6 +192,8 @@ The workflow stores .NET CLI state in a mode-`0700`, per-user directory below `T
 The `speclib` stage launches it with `uv run --python 3.11 --script`. The first run provisions the environment; later runs reuse uv's cache. The workflow requests a GPU for peptdeep prediction; the standalone generator also accepts `--device cpu` for small smoke runs.
 
 In HLA mode, `speclib.binding_model=null` uses peptdeep's built-in human pretrained HLA model. To use another peptdeep-compatible HLA classifier checkpoint, pass `speclib.binding_model=/path/to/model`; the workflow loads that path with peptdeep's `HLA1_Binding_Classifier.load` method.
+
+In tryptic mode, `speclib.appended_forms=/path/to/forms.tsv` restricts appended peptides to listed modified forms. The tab-separated table has `sequence`, `mods`, and `mod_sites` columns in AlphaBase notation, with fixed modifications written explicitly. The library's fixed and variable modification rules then apply to reference peptides only, and an appended sequence within the length bounds without a listed form stops library generation. Preflight checks that the file exists and rejects the setting in HLA mode.
 
 ## Outputs
 

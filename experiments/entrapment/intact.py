@@ -52,9 +52,6 @@ DIA_SEARCH_OVERRIDES = (
     "diann.no_norm=true",
     "diann.qvalue=0.1",
 )
-# Modifications DIA-NN 2.3.2 recognises in a library without unimod.obo in its installation
-# folder, tested by loading a library carrying each accession the panels' predictions use.
-# Forms with any other modification are left out: DIA-NN cannot recompute their masses.
 DIANN_KNOWN_UNIMOD = frozenset(
     {"UniMod:1", "UniMod:4", "UniMod:21", "UniMod:35", "UniMod:121", "UniMod:312", "UniMod:888"}
 )

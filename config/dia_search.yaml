@@ -70,7 +70,6 @@ inference:
   hydra_overrides: []
 
 speclib:
-  # TSV of predicted forms (sequence, mods, mod_sites) for appended entries; tryptic mode only.
   appended_forms: null
 
 diann:
