@@ -35,19 +35,20 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import typer
 from loguru import logger
-from matplotlib.legend import Legend
 
 from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
-from alphanovo.utils.figures.units import PT_PER_MM
+from alphanovo.utils.figures.units import PT_PER_INCH, PT_PER_MM
 from alphanovo.utils.logging import configure_logging
 from experiments.entrapment.build import DEFAULT_OUTPUT_ROOT, DEFAULT_PREDICTION_ROOT
 from experiments.entrapment.calibration import (
     CALIBRATION_TILES,
     WORKING_LEVEL,
+    calibration_grid,
     calibration_tile,
     estimator_legend,
+    place_grid,
     tile_title,
 )
 from experiments.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
@@ -71,7 +72,7 @@ FDR_LEVELS = (0.001, 0.002, 0.003, 0.005, 0.0075, 0.01, 0.0125, 0.015, 0.02, 0.0
 MIN_LENGTH = 9
 ACCEPT_PROBABILITY = 0.99
 PSM_COLUMNS = ["Peptide", "Probability", "Protein", "Mapped Proteins"]
-DEFAULT_PANEL_DIR = Path("results/entrapment_dda")
+DEFAULT_PANEL_DIR = REPOSITORY_ROOT / "results" / "entrapment_dda"
 PAGE_W_PT = plot_settings.preset_sizes["single"] * PT_PER_MM
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -296,29 +297,6 @@ def analyze(
     )
 
 
-def _layout(fig: plt.Figure, axes: list[plt.Axes], legend: Legend) -> tuple[float, list, tuple, list[float]]:
-    """Page height, tile boxes, legend centre and letter positions in points that fit the measured decorations.
-
-    The tiles fill the column width between the left column's y-axis labels and the right
-    column's last tick label, TILE_GAP_PT apart; each letter starts where its column's ink does.
-    """
-    left, top, right, bottom = zip(*(layout.decorations_pt(ax) for ax in axes), strict=True)
-    lead = layout.letter_lead(fig)
-    _, legend_top_edge, _, legend_bottom_edge = layout.extent_pt(fig, [legend])
-    legend_h = legend_bottom_edge - legend_top_edge
-    left_spine = max(left[0], left[2])
-    middle = max(right[0], right[2]) + layout.TILE_GAP_PT + max(left[1], left[3])
-    side = (PAGE_W_PT - left_spine - middle - max(right[1], right[3])) / 2
-    right_spine = left_spine + side + middle
-    top1 = lead + max(top[0], top[1])
-    top2 = top1 + side + max(bottom[0], bottom[1]) + layout.ROW_GAP_PT + lead + max(top[2], top[3])
-    legend_top = top2 + side + max(bottom[2], bottom[3]) + layout.LEGEND_GAP_PT
-    boxes = [(x, y, side, side) for y in (top1, top2) for x in (left_spine, right_spine)]
-    legend_centre = ((left_spine + right_spine + side) / 2, legend_top + legend_h / 2)
-    letters = [0.0, right_spine - max(left[1], left[3])] * 2
-    return legend_top + legend_h, boxes, legend_centre, letters
-
-
 @app.command()
 def panels(
     output_root: Path = typer.Option(DEFAULT_OUTPUT_ROOT),
@@ -333,7 +311,7 @@ def panels(
     configure_logging()
     sweep = pd.read_csv(output_root / "dda_qsweep.csv")
     apply_panel_style()
-    fig = plt.figure(figsize=(PAGE_W_PT / 72, PAGE_W_PT / 72), dpi=plot_settings.resolution["dpi"])
+    fig = plt.figure(figsize=(PAGE_W_PT / PT_PER_INCH, PAGE_W_PT / PT_PER_INCH), dpi=plot_settings.export["dpi"])
     axes = [fig.add_axes([0, 0, 0.1, 0.1]) for _ in CALIBRATION_TILES]
     for ax, (arm, estimators, evidence_filter) in zip(axes, CALIBRATION_TILES, strict=True):
         calibration_tile(ax, sweep, arm, list(estimators), evidence_filter, "fdr_level")
@@ -341,21 +319,18 @@ def panels(
     legend = estimator_legend(fig)
 
     def place() -> list[float]:
-        height, boxes, legend_centre, _ = _layout(fig, axes, legend)
-        fig.set_size_inches(PAGE_W_PT / 72, height / 72)
-        for ax, box in zip(axes, boxes, strict=True):
-            ax.set_position(layout.page_rect(fig, *box))
-        legend.set_bbox_to_anchor(layout.page_point(fig, *legend_centre), transform=fig.transFigure)
-        return [height, *chain.from_iterable(boxes)]
+        grid = calibration_grid(fig, axes, legend, 0.0, 0.0, PAGE_W_PT)
+        fig.set_size_inches(PAGE_W_PT / PT_PER_INCH, grid.bottom / PT_PER_INCH)
+        place_grid(fig, axes, legend, grid)
+        return [grid.bottom, *chain.from_iterable(grid.boxes)]
 
     layout.settle_layout(fig, place)
-    fig.canvas.draw()
-    height, _, _, letters = _layout(fig, axes, legend)
-    for ax, letter, left in zip(axes, "abcd", letters, strict=True):
+    grid = calibration_grid(fig, axes, legend, 0.0, 0.0, PAGE_W_PT)
+    for ax, letter, left in zip(axes, "abcd", grid.letters, strict=True):
         layout.panel_letter(fig, left, layout.title_baseline_pt(ax), letter)
     layout.save_artwork(fig, out_dir / "entrapment_dda.pdf")
     plt.close(fig)
-    logger.info("wrote {} ({:.1f} x {:.1f} pt)", out_dir / "entrapment_dda.pdf", PAGE_W_PT, height)
+    logger.info("wrote {} ({:.1f} x {:.1f} pt)", out_dir / "entrapment_dda.pdf", PAGE_W_PT, grid.bottom)
 
 
 if __name__ == "__main__":

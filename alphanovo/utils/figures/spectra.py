@@ -254,3 +254,38 @@ def prepare_mirror(fragments: pd.DataFrame) -> pd.DataFrame:
     for column in ("intensity", "predicted_intensity"):
         table[column] /= table[column].max()
     return table
+
+
+def draw_evidence(  # noqa: PLR0913
+    axes: dict[str, plt.Axes],
+    fragments: pd.DataFrame,
+    xic: pd.DataFrame,
+    sequence: str,
+    title: str,
+    layout: dict,
+) -> None:
+    """Draw one DIA extraction as a mirror, its fragment mass errors and its elution profiles.
+
+    Parameters
+    ----------
+    axes : dict[str, plt.Axes]
+        ``"mirror"``, ``"ppm"`` and ``"xic"`` axes; ``"ppm"`` shares the mirror's x axis.
+    fragments : pd.DataFrame
+        Fragments with signal, as :func:`draw_mirror`, :func:`draw_mass_errors` and
+        :func:`draw_chromatograms` read them.
+    xic : pd.DataFrame
+        Retention time in minutes and one column per extracted fragment; only fragments in
+        ``fragments`` are drawn.
+    sequence : str
+        Peptide sequence for the coverage annotation.
+    title : str
+        Mirror title.
+    layout : dict
+        ``fragment_label_offsets_pt`` and ``xic_legend`` placement.
+    """
+    mirror = axes["mirror"]
+    draw_mirror(mirror, prepare_mirror(fragments), sequence, layout["fragment_label_offsets_pt"])
+    mirror.tick_params(labelbottom=False)
+    mirror.set_title(title)
+    draw_mass_errors(axes["ppm"], fragments, mirror.get_xlim())
+    draw_chromatograms(axes["xic"], xic.loc[:, ["rt_min", *fragments.fragment]], fragments, layout["xic_legend"])

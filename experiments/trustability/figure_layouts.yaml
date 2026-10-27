@@ -21,6 +21,13 @@ figure3:
     - d
   - - fj
     - mirror
+  letter_columns:
+  - - abdf
+    - page
+  - - ce
+    - right_tiles
+  - - ghij
+    - right_column
   fragment_label_offsets_pt:
     b2: -3
     y1: -6

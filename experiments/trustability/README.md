@@ -25,7 +25,7 @@ paths resolve from the configuration file's directory, so a copy kept elsewhere 
 As configured, the renderer reads `panel_bcde_calibration.csv` from
 `/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/`, the panel g–j tables from
 `/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/updates/20261027_figure3/` and the
-panel f exemplar from `/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs/`.
+panel f exemplar from the ignored `data/trustability_panels/exemplar/`.
 It writes `trustability_figure.pdf` and `trustability_figure.png` to `results/trustability/`.
 Generated CSVs, receipts and figures are excluded from Git.
 The renderer uses `alphanovo.utils.figures.figure.apply_panel_style` and the shared
@@ -50,7 +50,6 @@ Source data are under `/fs/pool/pool-mann-projects/Lebedev/dark/`:
   population table that the configured Figure 6 run wrote.
 - `fig6_mpnst/updates/20261024_pr287_review/inputs/figure3/`: the DIA evidence that `prep`,
   `slice` and `merge` recorded, which `tables.py` reads.
-- `fig6_mpnst/outputs/panel_f_dia_*`: the panel f exemplar that `dia_evidence.py exemplar` wrote.
 
 These 69 inputs are listed in `inputs.sha256`:
 
@@ -75,11 +74,12 @@ configured holds the evidence recorded for the manuscript; `tables.py` writes th
 tables and `dia_evidence.py exemplar` the panel f files to the directories above.
 Raw slicing requires Python 3.11, the dependencies pinned in `raw_requirements.txt`,
 AlphaPeptDeep's standard pretrained models, and the `notebooks/src` slicer from
-MannLabs/alphadia-validate at revision
+GeorgWa/alphadia-validate at revision
 `a36f0fc15f777165229b241faa527d2e335b8f68`:
 
 ```bash
-git clone --no-checkout https://github.com/MannLabs/alphadia-validate.git data/alphadia-validate
+git clone --no-checkout https://github.com/GeorgWa/alphadia-validate.git data/alphadia-validate
+git -C data/alphadia-validate fetch origin a36f0fc15f777165229b241faa527d2e335b8f68
 git -C data/alphadia-validate checkout a36f0fc15f777165229b241faa527d2e335b8f68
 export PYTHONPATH="$PWD/data/alphadia-validate/notebooks"
 export DOTNET_ROOT=/fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8
@@ -154,5 +154,4 @@ AESPIKPSW.
 
 The mirror, fragment mass errors and chromatograms use the same recorded DIA extraction.
 Compare regenerated scientific tables with the approved inputs before reviewing styling.
-The Figure 6 render is compared pixel-for-pixel after shared drawing changes; Figure 3
-and the DDA supplement are checked for readable labels, aligned plots and page overflow.
+Figure 3, Figure 6 and the DDA supplement are checked for readable labels, aligned plots and page overflow.
