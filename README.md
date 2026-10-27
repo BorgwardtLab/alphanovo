@@ -120,6 +120,21 @@ GPU partition, `scripts/slurm_joint_eval.sh` wraps that helper and accepts the
 checkpoint, input directory, output directory, and run tag as its first four
 arguments.
 
+## Spectrum conversion
+
+Convert MGF or mzML files to HDF spectral libraries, or export a library to MGF:
+
+```bash
+uv run python -m alphanovo.utils.converters.mgf_to_speclib input.mgf --output output/
+uv run python -m alphanovo.utils.converters.mzml_to_speclib input.mzML --output output/ --mode spectra-only
+uv run python -m alphanovo.utils.converters.speclib_to_mgf input.hdf output.mgf
+```
+
+Conversion preserves labels by default and fails if any converted spectrum has a
+missing or invalid label. Use `--mode spectra-only` to discard all labels without
+parsing them. Invalid spectrum data fails in either mode.
+See [the dataset pipeline](docs/dataset_pipeline.md).
+
 ## Debugging
 
 For debugging the training process, you can use the following command:

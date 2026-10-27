@@ -9,7 +9,6 @@ spectrum parsing, and chunked processing of large files.
 import math
 import re
 import subprocess
-import warnings
 from array import array
 from pathlib import Path
 
@@ -17,8 +16,7 @@ from pyteomics import mgf
 from tqdm import tqdm
 
 from alphanovo.errors import IsolationWindowInvalid
-from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
-from alphanovo.utils.converters.modification_parser import ModificationParser
+from alphanovo.utils.converters.base_converter import BaseSpectrumConverter, ConversionMode
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_values
 
 
@@ -61,7 +59,7 @@ class MGFParser(BaseSpectrumConverter):
         int
             The charge state
         """
-        return int(re.sub(r"\D", "", str(params["charge"])))
+        return int(re.sub(r"\D", "", str(params["charge"]))) if "charge" in params else 0
 
     @staticmethod
     def _extract_retention_time(params: dict) -> float:
@@ -164,7 +162,13 @@ class MGFParser(BaseSpectrumConverter):
             return count
 
     @classmethod
-    def process_single_file(cls, file_path: Path, output_folder: Path) -> int:
+    def process_single_file(
+        cls,
+        file_path: Path,
+        output_folder: Path,
+        *,
+        mode: ConversionMode = ConversionMode.LABELED,
+    ) -> int:
         """
         Process a single MGF file and save the result.
 
@@ -174,16 +178,28 @@ class MGFParser(BaseSpectrumConverter):
             Path to the MGF file
         output_folder : Path
             The folder to save the output files
+        mode : ConversionMode, optional
+            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
+            reference chemistry for every spectrum, independently of the model vocabulary.
 
         Returns
         -------
         int
             Number of processed spectra
+
+        Notes
+        -----
+        Invalid spectrum data stops conversion before writing the output file in either
+        mode. Labeled conversion also stops on missing or invalid peptide labels.
+
+        Supply acquisition charge upstream in the MGF's ``CHARGE`` field;
+        search-engine assignments can differ. Conversion preserves ``CHARGE``
+        as ``charge`` and ``PEPMASS`` as ``precursor_mz``.
         """
+        mode = ConversionMode(mode)
         precursor_list = []
         fragment_mz = array("d")
         fragment_intensity = array("d")
-        missing_isolation_window_count = 0
 
         total_spectra = cls.count_spectra(str(file_path))
         spectra_iterator = mgf.read(str(file_path), use_index=False)
@@ -191,23 +207,23 @@ class MGFParser(BaseSpectrumConverter):
         for spectrum_index, spectrum in enumerate(
             tqdm(spectra_iterator, total=total_spectra, desc=f"Processing {file_path.name}")
         ):
+            params = spectrum.get("params", {})
+            scan_id = cls._parse_scan_number(params.get("title", ""), spectrum_index)
+            sequence = params.get("seq")
             try:
-                params = spectrum.get("params", {})
+                label = cls.label_columns(sequence, mode=mode)
+            except ValueError as error:
+                raise ValueError(
+                    f"Invalid peptide label {sequence!r} in {file_path}, spectrum {scan_id} "
+                    f"(index {spectrum_index}): {error}"
+                ) from error
+
+            try:
                 isolation_window = cls._extract_isolation_window_info(params)
 
                 charge = cls._extract_charge(params)
                 precursor_mz = float(params["pepmass"][0])
                 rt = cls._extract_retention_time(params)
-                sequence = params.get("seq")
-                scan_id = cls._parse_scan_number(params.get("title", ""), spectrum_index)
-                if sequence:
-                    aa_sequence, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
-                else:
-                    aa_sequence = ""
-                    mods = []
-                    mod_sites = []
-                    n_aa = 0
-
                 mz_array = spectrum.get("m/z array", [])
                 intensity_array = spectrum.get("intensity array", [])
                 cls.validate_spectrum_arrays(mz_array, intensity_array)
@@ -220,10 +236,7 @@ class MGFParser(BaseSpectrumConverter):
                     "charge": charge,
                     "precursor_mz": precursor_mz,
                     "rt": rt,
-                    "mods": ";".join(mods) if mods else "",
-                    "mod_sites": ";".join(map(str, mod_sites)) if mod_sites else "",
-                    "sequence": aa_sequence,
-                    "nAA": n_aa,
+                    **label,
                     "flat_frag_start_idx": fragment_start_idx,
                     "flat_frag_stop_idx": fragment_stop_idx,
                     "spec_idx": scan_id,
@@ -232,22 +245,15 @@ class MGFParser(BaseSpectrumConverter):
                 }
 
                 cls.validate_precursor_data(precursor_data)
-                if math.isnan(isolation_window[ISOLATION_WINDOW_COLUMNS[0]]):
-                    missing_isolation_window_count += 1
 
                 precursor_list.append(precursor_data)
 
-            except Exception as e:  # noqa: BLE001
-                warnings.warn(f"Error processing spectrum in {file_path.name}: {e!s}")
-                continue
+            except (KeyError, IndexError, TypeError, ValueError) as error:
+                raise ValueError(
+                    f"Invalid spectrum {scan_id} (index {spectrum_index}) in {file_path}: {error}"
+                ) from error
 
-        if missing_isolation_window_count:
-            warnings.warn(
-                f"{file_path.name}: {missing_isolation_window_count}/{len(precursor_list)} converted spectra "
-                "lack a complete valid isolation window. AlphaNovo inference using the affected spectra "
-                "must set inference.precursor_match_mode='ppm'; precursor_match_mode='window' will reject them.",
-                stacklevel=2,
-            )
+        cls.log_conversion_summary(file_path.name, precursor_list)
 
         output_filename = file_path.stem + ".hdf"
         cls.save_results(

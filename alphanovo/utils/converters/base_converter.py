@@ -5,8 +5,10 @@ This module provides common functionality for converting various spectrum file f
 (MGF, mzML, etc.) to HDF spectral library format.
 """
 
+import math
 from abc import ABC, abstractmethod
 from array import array
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 
@@ -16,7 +18,18 @@ import typer
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
+from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
+from alphanovo.peptides.masses import reference_residue_masses
+from alphanovo.peptides.parsing import parse_modified_sequence
 from alphanovo.utils.data import distribute_function, make_chunks
+from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
+
+
+class ConversionMode(StrEnum):
+    """Whether conversion ignores peptide annotations or requires valid labels."""
+
+    SPECTRA_ONLY = "spectra-only"
+    LABELED = "labeled"
 
 
 class BaseSpectrumConverter(ABC):
@@ -25,6 +38,9 @@ class BaseSpectrumConverter(ABC):
 
     This class contains shared functionality for processing spectrum files
     and converting them to HDF spectral library format.
+
+    ``labeled`` conversion requires valid peptide labels for every spectrum and is
+    the default. ``spectra-only`` conversion discards all peptide annotations.
 
     Attributes
     ----------
@@ -85,6 +101,71 @@ class BaseSpectrumConverter(ABC):
         fragment_intensity.extend(intensity_array)
         fragment_stop_idx = len(fragment_mz)
         return fragment_start_idx, fragment_stop_idx
+
+    @staticmethod
+    def label_columns(seq: str | None, *, mode: ConversionMode = ConversionMode.LABELED) -> dict[str, str | int]:
+        """
+        Convert a spectrum's peptide label into spectral-library label columns.
+
+        Parameters
+        ----------
+        seq : str | None
+            Modified peptide from the spectrum file.
+        mode : ConversionMode, optional
+            Ignore annotations in ``spectra-only`` mode or require valid chemistry
+            in the default ``labeled`` mode.
+
+        Returns
+        -------
+        dict[str, str | int]
+            ``sequence``, semicolon-separated ``mods`` and ``mod_sites``, and ``nAA``. Modification
+            names use alphabase spellings (``MODIFICATION_ALIASES``). Spectra-only
+            conversion returns empty strings and ``nAA`` 0 without parsing the label.
+
+        Raises
+        ------
+        ValueError
+            If labeled conversion receives an absent, empty, or invalid annotation.
+        """
+        mode = ConversionMode(mode)
+        if mode == ConversionMode.SPECTRA_ONLY:
+            return {"sequence": "", "mods": "", "mod_sites": "", "nAA": 0}
+        if not seq or not seq.strip():
+            raise ValueError("A nonempty peptide label is required in labeled mode")
+        sequence, mods, mod_sites, n_aa = parse_modified_sequence(seq)
+        names = normalize_mod_names(";".join(mods), aliases=MODIFICATION_ALIASES)
+        sites = ";".join(map(str, mod_sites))
+        reference_residue_masses(sequence, names, sites)
+        assert len(mods) == len(mod_sites)
+        assert n_aa == len(sequence) > 0
+        return {
+            "sequence": sequence,
+            "mods": names,
+            "mod_sites": sites,
+            "nAA": n_aa,
+        }
+
+    @staticmethod
+    def log_conversion_summary(file_name: str, precursor_list: list[dict]) -> None:
+        """
+        Warn once per file about spectra without an isolation window.
+
+        Parameters
+        ----------
+        file_name : str
+            Name of the converted file.
+        precursor_list : list of dict
+            Precursor data of the converted spectra, including the isolation-window columns.
+        """
+        spectrum_count_missing_window = sum(
+            math.isnan(precursor[ISOLATION_WINDOW_COLUMNS[0]]) for precursor in precursor_list
+        )
+        if spectrum_count_missing_window:
+            logger.warning(
+                f"{file_name}: {spectrum_count_missing_window}/{len(precursor_list)} converted spectra "
+                "lack a complete valid isolation window. AlphaNovo inference using the affected spectra "
+                "must set inference.precursor_match_mode='ppm'; precursor_match_mode='window' will reject them."
+            )
 
     @staticmethod
     def save_results(
@@ -194,7 +275,8 @@ class BaseSpectrumConverter(ABC):
         input_files: list[Path],
         output_folder: Path,
         n_jobs: int = 1,
-        description: str = "Processing files",
+        *,
+        mode: ConversionMode = ConversionMode.LABELED,
     ) -> None:
         """
         Process multiple files in parallel.
@@ -207,8 +289,9 @@ class BaseSpectrumConverter(ABC):
             Output directory for HDF files
         n_jobs : int
             Number of parallel jobs to run
-        description : str
-            Description for progress bar
+        mode : ConversionMode, optional
+            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
+            reference chemistry for every spectrum, independently of the model vocabulary.
         """
         if not input_files:
             raise ValueError("No input files provided")
@@ -217,7 +300,7 @@ class BaseSpectrumConverter(ABC):
 
         if n_jobs == 1:
             for file_path in input_files:
-                cls.process_single_file(file_path, output_folder)
+                cls.process_single_file(file_path, output_folder, mode=mode)
         else:
             chunks = make_chunks(input_files, n=10)
             distribute_function(
@@ -225,13 +308,19 @@ class BaseSpectrumConverter(ABC):
                 X=chunks,
                 cls=cls,
                 n_jobs=n_jobs,
-                description=description,
                 total=len(chunks),
                 output_folder=output_folder,
+                mode=mode,
             )
 
     @staticmethod
-    def process_file_worker(files: list[Path], output_folder: Path, cls: type["BaseSpectrumConverter"]) -> None:
+    def process_file_worker(
+        files: list[Path],
+        output_folder: Path,
+        cls: type["BaseSpectrumConverter"],
+        *,
+        mode: ConversionMode = ConversionMode.LABELED,
+    ) -> None:
         """
         Process a batch of files and convert them to HDF format.
 
@@ -243,9 +332,12 @@ class BaseSpectrumConverter(ABC):
             Directory where the output HDF files will be saved
         cls : type["BaseSpectrumConverter"]
             The converter class
+        mode : ConversionMode, optional
+            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
+            reference chemistry for every spectrum, independently of the model vocabulary.
         """
         for file_path in files:
-            cls.process_single_file(file_path, output_folder)
+            cls.process_single_file(file_path, output_folder, mode=mode)
 
     @classmethod
     def validate_precursor_data(cls, precursor_data: dict) -> None:
@@ -270,7 +362,13 @@ class BaseSpectrumConverter(ABC):
 
     @classmethod
     @abstractmethod
-    def process_single_file(cls, file_path: Path, output_folder: Path) -> int:
+    def process_single_file(
+        cls,
+        file_path: Path,
+        output_folder: Path,
+        *,
+        mode: ConversionMode = ConversionMode.LABELED,
+    ) -> int:
         """
         Process a single file and save the result.
 
@@ -280,6 +378,9 @@ class BaseSpectrumConverter(ABC):
             Path to the input file
         output_folder : Path
             The folder to save the output files
+        mode : ConversionMode, optional
+            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
+            reference chemistry for every spectrum, independently of the model vocabulary.
 
         Returns
         -------
@@ -293,7 +394,8 @@ class BaseSpectrumConverter(ABC):
         output_folder: Path,
         converter_class: type["BaseSpectrumConverter"],
         n_jobs: int = 1,
-        description: str = "Processing files",
+        *,
+        mode: ConversionMode = ConversionMode.LABELED,
     ) -> None:
         """
         Process files from patterns or explicit file paths.
@@ -308,21 +410,22 @@ class BaseSpectrumConverter(ABC):
             The converter class to use
         n_jobs : int
             Number of parallel jobs to run
-        description : str
-            Description for progress bar
+        mode : ConversionMode, optional
+            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
+            reference chemistry for every spectrum, independently of the model vocabulary.
         """
         files = BaseSpectrumConverter.resolve_file_patterns(file_patterns)
 
         if len(files) == 1:
             logger.info(f"Processing single file: {files[0]}")
-            converter_class.process_single_file(files[0], output_folder)
+            converter_class.process_single_file(files[0], output_folder, mode=mode)
         else:
             logger.info(f"Processing {len(files)} files")
             converter_class.process_files_parallel(
                 files,
                 output_folder,
                 n_jobs=n_jobs,
-                description=description,
+                mode=mode,
             )
 
     @staticmethod
@@ -361,6 +464,11 @@ class BaseSpectrumConverter(ABC):
                 int,
                 typer.Option("--jobs", "-j", help="Number of parallel jobs to run"),
             ] = 1,
+            *,
+            mode: Annotated[
+                ConversionMode,
+                typer.Option("--mode", help="Keep valid labels for every spectrum or discard all labels"),
+            ] = ConversionMode.LABELED,
         ) -> None:
             """Convert files to HDF spectral library format with parallel processing."""
             output_dir.mkdir(parents=True, exist_ok=True)
@@ -370,7 +478,7 @@ class BaseSpectrumConverter(ABC):
                 output_dir,
                 converter_class,
                 n_jobs=n_jobs,
-                description=f"Processing {file_type} files",
+                mode=mode,
             )
 
         convert.__doc__ = f"Convert {file_type} files to HDF spectral library format with parallel processing."

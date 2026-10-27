@@ -5,90 +5,17 @@ This module provides functionality to load spectral libraries from HDF format
 and write them out as MGF (Mascot Generic Format) files.
 """
 
-import warnings
 from pathlib import Path
 from typing import Annotated
 
+import pandas as pd
 import typer
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 from tqdm import tqdm
 
-from alphanovo.constants import MODIFICATIONS
-
-
-def _get_mass_shift(mod_name: str) -> float | None:
-    """Return the mass *delta* for a modification name.
-
-    Parameters
-    ----------
-    mod_name : str
-        Modification name in alphabase format, e.g. ``"Oxidation@M"`` or
-        ``"Acetyl@Any_N-term"``.
-
-    Returns
-    -------
-    float | None
-        The delta mass (Da), or ``None`` if the
-        modification is unknown.
-    """
-
-    token_key = f"[{mod_name}]"
-    if token_key not in MODIFICATIONS:
-        logger.warning(f"Unknown modification '{mod_name}', skipping.")
-        return None
-
-    return MODIFICATIONS[token_key]
-
-
-def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) -> str:
-    """
-    Formats the sequence string with modifications for the MGF SEQ field.
-
-    Parameters
-    ----------
-    sequence : str
-        The base amino acid sequence.
-    mods_str : str
-        Semicolon-separated string of modification names.
-    mod_sites_str : str
-        Semicolon-separated string of modification site indices (0-based for N-term, 1-based for residues).
-
-    Returns
-    -------
-    str
-        The formatted sequence string for MGF.
-    """
-    if not mods_str:
-        return sequence
-
-    mods = mods_str.split(";")
-    sites = [int(s) for s in mod_sites_str.split(";")]
-
-    site_to_mod = dict(zip(sites, mods, strict=False))
-
-    nterm_prefix = ""
-    if 0 in site_to_mod:
-        mod_name = site_to_mod[0]
-        mass_shift = _get_mass_shift(mod_name)
-        if mass_shift is not None:
-            nterm_prefix = f"{mass_shift:+.3f}"
-        else:
-            warnings.warn(f"Unknown N-terminal modification '{mod_name}', skipping.")
-
-    result_sequence = ""
-    for i, residue in enumerate(sequence):
-        position = i + 1
-        result_sequence += residue
-        if position in site_to_mod:
-            mod_name = site_to_mod[position]
-            mass_shift = _get_mass_shift(mod_name)
-            if mass_shift is not None:
-                result_sequence += f"{mass_shift:+.3f}"
-            else:
-                warnings.warn(f"Unknown modification '{mod_name}' at position {position}, skipping.")
-
-    return nterm_prefix + result_sequence
+from alphanovo.peptides import format_sequence_with_mods
+from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 
 
 def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
@@ -101,6 +28,12 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
         Path to the input HDF spectral library file.
     output_mgf : Path
         Path for the output MGF file.
+
+    Notes
+    -----
+    Export the library's ``precursor_mz`` and ``charge`` columns and retain its
+    peptide annotations. Populate ``charge`` upstream with acquisition charge;
+    search-engine assignments can differ.
     """
     logger.info(f"Loading spectral library from {input_hdf}...")
     speclib = SpecLibFlat()
@@ -125,7 +58,7 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
             desc="Writing MGF entries",
         ):
             pepmass = precursor["precursor_mz"]
-            charge = int(precursor["charge"])
+            charge = precursor["charge"]
             rt = precursor["rt"]
             sequence = precursor["sequence"]
             mods = precursor.get("mods", "")
@@ -141,10 +74,14 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
             outfile.write("BEGIN IONS\n")
             outfile.write(f"TITLE=Index={spec_idx},SourceFile={input_hdf.stem}\n")
             outfile.write(f"PEPMASS={pepmass}\n")
-            outfile.write(f"CHARGE={charge}+\n")
+            if pd.notna(charge) and charge > 0:
+                outfile.write(f"CHARGE={int(charge)}+\n")
             if rt > 0:
                 outfile.write(f"RTINSECONDS={rt}\n")
             outfile.write(f"SEQ={formatted_seq}\n")
+            for name in ISOLATION_WINDOW_COLUMNS:
+                if name in precursor and pd.notna(precursor[name]):
+                    outfile.write(f"{name.upper()}={precursor[name]}\n")
 
             fragment_lines = [f"{frag.mz} {frag.intensity}\n" for frag in fragments.itertuples()]
             outfile.write("".join(fragment_lines))
