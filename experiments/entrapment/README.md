@@ -111,11 +111,14 @@ calibration tiles in the Figure 3b-e style through `experiments/entrapment/calib
 
 `estimators.py` contains the shared FDP estimators, hit classification, and panel scoring
 used by the DIA and DDA analyses. `calibration.py` draws their calibration tiles.
-The archived manuscript DIA sweep runs from the repository root with:
+The manuscript DIA sweep of Figure 3b-e runs from the repository root with:
 
 ```bash
 uv run python -m experiments.entrapment.panel_bcde_calibration
 ```
 
-This reads the archived panels and writes `panel_bcde_calibration.csv` to the configured
-`--out-dir`; it does not submit searches.
+This reads the `intact_screened_*` searches that `intact.py` ran under
+`/fs/pool/pool-mann-projects/Lebedev/dark/JBMR/`, counts peptides up to the intact search
+length, and writes `panel_bcde_calibration.csv` to
+`/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/intact_screened/`; it does not
+submit searches.
