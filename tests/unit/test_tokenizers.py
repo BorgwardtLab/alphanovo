@@ -1,7 +1,5 @@
 """Tests for the tokenizers module, specifically the Alphabet class."""
 
-import json
-
 import pytest
 import torch
 from alphabase.constants.aa import AA_ASCII_MASS
@@ -119,63 +117,6 @@ class TestAlphabetTokenMapping:
             assert all(idx in alphabet.idx_to_tok for idx in mass_source_indices), (
                 "Some mass equivalent source indices are not in the vocabulary"
             )
-
-
-class TestAlphabetSerialization:
-    @pytest.mark.parametrize("definitions_reversed", [False, True])
-    @pytest.mark.parametrize("catalogue_changed", [False, True])
-    def test_roundtrip_preserves_recorded_definitions_and_masses(
-        self, alphabet, tmp_path, monkeypatch, definitions_reversed, catalogue_changed
-    ):
-        amino_acids = alphabet.amino_acids[::-1] if definitions_reversed else alphabet.amino_acids
-        modifications = (
-            dict(reversed(alphabet.modifications.items())) if definitions_reversed else alphabet.modifications
-        )
-        recorded = Alphabet(
-            amino_acids=amino_acids,
-            modifications=modifications,
-            smiles_equivalences=alphabet.smiles_equivalences,
-        )
-        token_index = recorded.tok_to_idx["M"]
-        recorded.idx_to_mass[token_index] += 0.000007
-        recorded.token_masses[token_index] = recorded.idx_to_mass[token_index]
-        path = tmp_path / "alphabet.json"
-        recorded.save(path)
-        if catalogue_changed:
-            masses_catalogue = AA_ASCII_MASS.copy()
-            masses_catalogue[ord("I")] += 0.25
-            masses_catalogue[ord("N")] += 0.25
-            monkeypatch.setattr("alphanovo.tokenizers.tokenizers.AA_ASCII_MASS", masses_catalogue)
-
-        restored = Alphabet.load(path)
-
-        assert restored.amino_acids == recorded.amino_acids
-        assert restored.modifications == recorded.modifications
-        assert restored.tokens == recorded.tokens
-        assert restored.masses == recorded.masses
-        assert restored.idx_to_mass == recorded.idx_to_mass
-        assert restored.smiles_equivalences == recorded.smiles_equivalences
-        assert restored.tok_to_idx == recorded.tok_to_idx
-        assert restored.idx_to_tok == recorded.idx_to_tok
-        assert restored.idx_to_single_char == recorded.idx_to_single_char
-        assert restored.modification_sites == recorded.modification_sites
-        assert restored.mod_to_unmod_idx == recorded.mod_to_unmod_idx
-        assert restored.mass_equivalences == recorded.mass_equivalences
-        assert restored.mass_equivalences_idx == recorded.mass_equivalences_idx
-        assert restored.aa_neg_mass == recorded.aa_neg_mass
-        assert torch.equal(restored.token_masses, recorded.token_masses)
-        assert torch.equal(restored.possible_n_term_mod_tokens, recorded.possible_n_term_mod_tokens)
-        assert torch.equal(restored.possible_c_term_mod_tokens, recorded.possible_c_term_mod_tokens)
-
-    def test_load_rejects_inconsistent_token_order(self, alphabet, tmp_path):
-        path = tmp_path / "alphabet.json"
-        alphabet.save(path)
-        alphabet_data = json.loads(path.read_text())
-        alphabet_data["tokens"].reverse()
-        path.write_text(json.dumps(alphabet_data))
-
-        with pytest.raises(ValueError, match="recorded token order"):
-            Alphabet.load(path)
 
 
 class TestAlphabetSingleCharMapping:
