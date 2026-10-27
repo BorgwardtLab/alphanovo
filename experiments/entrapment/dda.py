@@ -42,7 +42,12 @@ from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.units import PT_PER_MM
 from alphanovo.utils.logging import configure_logging
-from experiments.entrapment.build import DEFAULT_OUTPUT_ROOT, DEFAULT_PREDICTION_ROOT
+from experiments.entrapment.build import (
+    DEFAULT_OUTPUT_ROOT,
+    DEFAULT_PREDICTION_ROOT,
+    INTACT_PANEL_PREFIX,
+    SEARCHABLE_MAX_LENGTH,
+)
 from experiments.entrapment.calibration import (
     CALIBRATION_TILES,
     WORKING_LEVEL,
@@ -67,6 +72,10 @@ TIME_LIMIT = "04:00:00"
 DECOY_PREFIX = "rev_"
 EXPERIMENT_NAME = "dda"
 DEFAULT_PANEL_PREFIX = "screened"
+# Root of the DDA routes intact.py compares on the intact panels.
+DDA_ROUTE_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes")
+# The manuscript's DDA entrapment: the vanilla_pseudo route with the dia settings.
+MANUSCRIPT_ROUTE = DDA_ROUTE_ROOT / "vanilla_pseudo_dia"
 FDR_LEVELS = (0.001, 0.002, 0.003, 0.005, 0.0075, 0.01, 0.0125, 0.015, 0.02, 0.03, 0.05)
 MIN_LENGTH = 9
 ACCEPT_PROBABILITY = 0.99
@@ -285,10 +294,10 @@ def sweep_rows(receipt: dict, accepted_by_level: dict[float, pd.DataFrame], max_
 
 @app.command()
 def analyze(
-    output_root: Path = typer.Option(DEFAULT_OUTPUT_ROOT),
-    panel_prefix: str = typer.Option(DEFAULT_PANEL_PREFIX),
+    output_root: Path = typer.Option(MANUSCRIPT_ROUTE),
+    panel_prefix: str = typer.Option(INTACT_PANEL_PREFIX),
     max_length: int | None = typer.Option(
-        None, help="Longest counted peptide when appended entries are searched intact; omit for digested panels."
+        SEARCHABLE_MAX_LENGTH, help="Longest counted panel member, the longest peptide the intact panels hold."
     ),
 ) -> None:
     """Sweep every completed DDA search of one generation and write the estimator table."""
@@ -352,7 +361,7 @@ def _layout(fig: plt.Figure, axes: list[plt.Axes], legend: Legend) -> tuple[floa
 
 @app.command()
 def panels(
-    output_root: Path = typer.Option(DEFAULT_OUTPUT_ROOT),
+    output_root: Path = typer.Option(MANUSCRIPT_ROUTE),
     out_dir: Path = typer.Option(DEFAULT_PANEL_DIR),
 ) -> None:
     """Render the four calibration tiles of the DDA sweep as one lettered supplementary figure.

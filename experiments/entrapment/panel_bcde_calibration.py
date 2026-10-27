@@ -29,11 +29,11 @@ import pandas as pd
 import typer
 from loguru import logger
 
+from experiments.entrapment.build import INTACT_PANEL_PREFIX, SEARCHABLE_MAX_LENGTH
 from experiments.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
-from experiments.entrapment.intact import PANEL_PREFIX, SEARCHABLE_MAX_LENGTH
 
 DEFAULT_PANEL_ROOT = Path("/fs/pool/pool-mann-projects/Lebedev/dark/JBMR")
-OUT_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis") / PANEL_PREFIX
+OUT_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis") / INTACT_PANEL_PREFIX
 MIN_LENGTH = 9
 ACCEPT_PEP = 0.01
 Q_GRID = np.concatenate([np.geomspace(1e-4, 0.1, 40), [0.01]])
@@ -89,7 +89,7 @@ def sweep_panel(run_dir: Path, panel_prefix: str, max_length: int) -> list[dict]
 
 @app.command()
 def main(
-    panel_prefix: str = typer.Option(PANEL_PREFIX, help="Directory prefix of the panel generation."),
+    panel_prefix: str = typer.Option(INTACT_PANEL_PREFIX, help="Directory prefix of the panel generation."),
     panel_root: Path = typer.Option(
         DEFAULT_PANEL_ROOT, help="Root holding <target>/<prefix>_<donor>/ panel directories."
     ),

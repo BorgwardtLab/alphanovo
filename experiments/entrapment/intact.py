@@ -27,9 +27,10 @@ from alphanovo.cli.dia_search import (
 from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.entrapment.build import MIN_SCORE
+from experiments.entrapment.build import INTACT_PANEL_PREFIX, MIN_SCORE, SEARCHABLE_MAX_LENGTH
 from experiments.entrapment.dda import (
     CLUSTERS,
+    DDA_ROUTE_ROOT,
     DECOY_PREFIX,
     EXPERIMENT_NAME,
     _philosopher,
@@ -45,7 +46,6 @@ from experiments.entrapment.workflow import (
 
 DEFAULT_PANEL_ROOT = Path("/fs/pool/pool-mann-projects/Lebedev/dark/JBMR")
 SOURCE_PREFIX = "screened"
-PANEL_PREFIX = "intact_screened"
 FORMS_NAME = "appended_forms.tsv"
 COPIED_FILES = ("entrapment_sets.json", "target_extended.fasta", "extended.fasta")
 # Plasma run settings.
@@ -62,9 +62,6 @@ FROZEN_WORKFLOW = Path(
     "/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations_anchor_mapping/outputs/"
     "fig5_intact_searches_20260930T093128Z/inputs/pooled_augmented/search.workflow"
 )
-# Longest peptide the libraries and searches hold, and so the longest counted panel member.
-SEARCHABLE_MAX_LENGTH = 30
-DDA_ROUTE_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes")
 # Search settings compared across routes: ``fig5`` keeps the frozen workflow (strict trypsin,
 # two missed cleavages, 7-50 residues, Met clipping, three variable modifications including
 # protein N-terminal acetylation); ``dia`` matches the DIA library's reference chemistry.
@@ -348,7 +345,7 @@ def prepare(
     panel_root: Path = typer.Option(DEFAULT_PANEL_ROOT),
 ) -> None:
     """Copy screened panels into fresh intact directories and write their predicted forms."""
-    for target, entrap, output_dir in _specs(panel_root, species, PANEL_PREFIX):
+    for target, entrap, output_dir in _specs(panel_root, species, INTACT_PANEL_PREFIX):
         source = panel_root / target / f"{SOURCE_PREFIX}_{entrap}"
         receipt = json.loads((source / "entrapment_sets.json").read_text(encoding="utf-8"))
         output_dir.mkdir(exist_ok=False)
@@ -368,7 +365,7 @@ def submit(
 ) -> None:
     """Submit library generation, DIA-NN search and analysis, then the FDP report."""
     configs = []
-    for target, _, output_dir in _specs(panel_root, species, PANEL_PREFIX):
+    for target, _, output_dir in _specs(panel_root, species, INTACT_PANEL_PREFIX):
         if (output_dir / "dia_search_submission.json").exists():
             raise FileExistsError(f"{output_dir} was already submitted")
         config = _compose_workflow_config(
@@ -389,7 +386,7 @@ def submit(
         job_ids = submit_dia_search_pipeline(config, REPOSITORY_ROOT)
         logger.info("Submitted {}: {}", output_dir, job_ids)
         analysis_jobs.append(job_ids["analysis"])
-    _submit_fdp_reports(configs[0][1], tuple(analysis_jobs), panel_root, PANEL_PREFIX, SEARCHABLE_MAX_LENGTH)
+    _submit_fdp_reports(configs[0][1], tuple(analysis_jobs), panel_root, INTACT_PANEL_PREFIX, SEARCHABLE_MAX_LENGTH)
 
 
 def peptide_fasta_records(library: pd.DataFrame) -> list[tuple[str, str]]:
@@ -564,8 +561,8 @@ def prepare_dda_routes(  # noqa: PLR0913
     """
     if route not in ROUTES or settings not in SETTINGS:
         raise typer.BadParameter(f"route must be one of {ROUTES}, settings one of {sorted(SETTINGS)}")
-    for target, entrap, panel in _specs(panel_root, species, PANEL_PREFIX):
-        run = route_root / f"{route}_{settings}" / target / f"dda_{PANEL_PREFIX}_{entrap}"
+    for target, entrap, panel in _specs(panel_root, species, INTACT_PANEL_PREFIX):
+        run = route_root / f"{route}_{settings}" / target / f"dda_{INTACT_PANEL_PREFIX}_{entrap}"
         run.mkdir(parents=True)
         target_decoy = _route_database(run, panel, route)
         shutil.copy2(panel / "entrapment_sets.json", run / "entrapment_sets.json")

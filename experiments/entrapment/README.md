@@ -64,6 +64,22 @@ To use a different proteome directory, run
 `bash experiments/entrapment/fetch_proteomes.sh <output-dir>` and pass
 that directory with `--proteome-dir`.
 
+## Intact reruns for the manuscript
+
+`intact.py` copies the receipt and FASTA files of each `screened_*` panel into an
+`intact_screened_*` directory beside it under `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR/`,
+so the candidates, entrapment sequences and ratio are unchanged, and searches the appended
+peptides intact in the modified forms AlphaNovo predicted for them. Pass one `--species` per
+target species of `workflow.PAIRS`:
+
+```bash
+uv run python -m experiments.entrapment.intact prepare --species E_coli ...
+uv run python -m experiments.entrapment.intact submit --species E_coli ...
+```
+
+`submit` runs library generation, the DIA-NN search and the FDP report of each panel.
+Figure 3b-e and the DDA supplement use these panels.
+
 ## Reading the result
 
 `fdp_report` uses the combined estimator from equation 1 of Wen et al.,
@@ -89,16 +105,24 @@ ProteinProphet off and PSM, ion and peptide FDR filtering. Philosopher's filter 
 every level of a fixed FDR grid. Each level uses the shared FDP estimators and a
 per-peptide cutoff of Percolator probability ≥ 0.99 (PEP ≤ 0.01).
 
+The manuscript's DDA supplement searches the intact panels through the `vanilla_pseudo`
+route of `intact.py`, which digests appended entries like proteins and adds pseudo-reversed
+decoys, with the `dia` settings that match the DIA library's reference chemistry:
+
 ```bash
-uv run python -m experiments.entrapment.dda prepare --cluster hpcl10 --panel-prefix screened
-uv run python -m experiments.entrapment.dda analyze --panel-prefix screened
+uv run python -m experiments.entrapment.intact prepare-dda-routes --route vanilla_pseudo --settings dia --species E_coli ...
+uv run python -m experiments.entrapment.dda analyze
 uv run python -m experiments.entrapment.dda panels
 ```
 
-`prepare` reads the archived `screened_*` panels from `--panel-root` (the prediction
-input root by default). To search a newly built generation, pass its output root as
-`--panel-root` to `prepare`, and its prefix as `--panel-prefix` to both `prepare` and
-`analyze`. Use the same `--output-root` for `prepare`, `analyze`, and `panels`.
+`analyze` and `panels` default to that route's runs under
+`/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes/vanilla_pseudo_dia/` and count
+panel members up to the intact search length, as the DIA calibration does.
+
+`dda.py prepare` searches another generation with Philosopher's decoys. It reads the
+`screened_*` panels from `--panel-root` (the prediction input root by default); pass a
+generation's prefix as `--panel-prefix` to `prepare` and `analyze`, and the same
+`--output-root` to `prepare`, `analyze` and `panels`.
 
 `prepare` writes `<output-root>/<target>/dda_<prefix>_<donor>/` with the panel FASTA and
 receipt, the mzML symlink, the FragPipe workflow, manifest and sbatch script, and submits the
