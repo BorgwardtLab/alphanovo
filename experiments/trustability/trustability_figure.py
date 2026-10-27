@@ -208,7 +208,7 @@ def panel_g_sequence_coverage(ax: plt.Axes, data_dir: Path) -> None:
             histtype="step",
             color=color,
             linewidth=WIDTHS["large"],
-            label=f"{label} median {np.median(values):.0%} (n={len(values):,})",
+            label=f"{label} median {np.median(values):.0%} (n = {len(values):,})",
         )
     ax.set_xlabel("sequence coverage")
     ax.set_ylabel("fraction of\nprecursors")
@@ -251,7 +251,7 @@ def panel_h_rt(ax: plt.Axes, data_dir: Path) -> None:
         ((canonical, INK, "canonical"), (noncanonical, BLUE, "noncanonical"))
     ):
         ax.annotate(
-            f"{label} r={subset.rt.corr(subset.library_rt):.3f} (n={len(subset):,})",
+            f"{label} r = {subset.rt.corr(subset.library_rt):.3f} (n = {len(subset):,})",
             (0.97, 0.03 + 0.085 * (1 - offset)),
             xycoords="axes fraction",
             color=color,
@@ -278,7 +278,7 @@ def panel_i_fragment_agreement(ax: plt.Axes, data_dir: Path) -> None:
             2 * kde(grid),
             color=color,
             linewidth=WIDTHS["large"],
-            label=f"{label} median r={np.median(values):.2f} (n={len(values):,})",
+            label=f"{label} median r = {np.median(values):.2f} (n = {len(values):,})",
         )
     ax.set_xlabel("Pearson r, DIA-observed vs predicted fragments")
     ax.set_ylabel("density")

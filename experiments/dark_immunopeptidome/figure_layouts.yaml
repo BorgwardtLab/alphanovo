@@ -17,9 +17,7 @@ figure6:
     left_pt: 300.1
     top_pt: 8.5
     size_pt: 61.3
-  legend_offsets_pt:
-    cterm_residue_classes: 15.3
-    residue_classes: 6.7
+  residue_legend_offset_pt: 0.0
   widths:
     row1:
       sources: 45.8
@@ -50,16 +48,11 @@ figure6:
       - 0.21336666666666668
     - - 0.023268868075140354
       - 0.9781127948758007
-    cterm_residue_classes:
-    - - 0.6200333333333333
-      - 0.5600333333333333
-    - - 0.0557765711520886
-      - 0.9838799277820768
     residue_classes:
-    - - 0.7666999999999999
-      - 0.6800333333333333
-    - - 0.04057794588641074
-      - 0.9931326895740406
+    - - 0.59
+      - 0.5
+    - - 0.0
+      - 1.0
   fragment_label_offsets_pt:
     y7: 7.2
     b8: 1.8

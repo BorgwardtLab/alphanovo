@@ -125,7 +125,7 @@ def calibration_tile(  # noqa: PLR0913
 
 def tile_title(arm: str, evidence_filter: str, per_peptide_filter: str, *, wrap: bool = False) -> str:
     """Title of one tile: the entrapment construction, then the per-peptide filter when it applies."""
-    title = f"{arm.capitalize()} entrapment"
+    title = f"{arm} entrapment"
     if evidence_filter == "accept_list":
         title += "\nper-peptide filter" + ("\n" if wrap else " ") + f"({per_peptide_filter})"
     return title

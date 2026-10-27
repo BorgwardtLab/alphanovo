@@ -72,7 +72,13 @@ def _flow(ax: Axes, panel: str, cytometry: dict) -> None:
         xlabel="anti-β2M-APC",
         ylabel="relative cell count",
     )
-    ax.legend(loc="upper left", **plot_settings.legend["compact"])
+    ax.legend(
+        loc="upper left",
+        bbox_to_anchor=(0, 1),
+        bbox_transform=ax.transAxes
+        + ScaledTranslation(layout.LEGEND_GAP_PT / PT_PER_INCH, 0, ax.figure.dpi_scale_trans),
+        **plot_settings.legend["compact"],
+    )
 
 
 def _draw_contour(ax: Axes, cytometry: dict) -> None:
@@ -144,7 +150,7 @@ def _draw_counts(upper: Axes, lower: Axes, counts: pd.DataFrame, totals: dict[st
             ax.text(pos, value, f"{value:,}", rotation=90, ha="center", va="bottom", color=text_color)
         ax.set(xlim=(-0.4, 3.78), ylim=(0, ceiling), yticks=[0, ceiling / 2, ceiling])
         ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:,.0f}"))
-        ax.set_ylabel(f"{population.lower()}\n(n={totals[population]:,})")
+        ax.set_ylabel(f"{population.lower()}\n(n = {totals[population]:,})")
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
     clearance = SMALL / 3 * fig.dpi / PT_PER_INCH
@@ -355,7 +361,7 @@ def draw_rna(ax: Axes, values: pd.DataFrame) -> None:
     ax.set_xticks(
         [1, 2, 3],
         [
-            f"{label}\n(n={len(sample):,})"
+            f"{label}\n(n = {len(sample):,})"
             for label, sample in zip(("all\nexpressed", "canonical", "noncanonical"), samples, strict=True)
         ],
     )
@@ -372,6 +378,16 @@ def _fit_bar_labels(ax: Axes) -> None:
         for bar, label in zip(ax.patches, ax.texts, strict=True)
     )
     ax.set_xlim(0, right)
+
+
+RESIDUE_LEGENDS = {"cterm_residue_classes": "residue_classes", "residue_classes": "residue_classes"}
+
+
+def legend_geometry(geometry: dict) -> dict:
+    """Map each legend layer to its geometry; panels d and j share the residue-class geometry."""
+    return {"detection_sizes": geometry["detection_sizes"]} | {
+        layer: geometry[source] for layer, source in RESIDUE_LEGENDS.items()
+    }
 
 
 def legend_layers(response: pd.DataFrame, geometry: dict) -> list[dict]:
@@ -393,13 +409,13 @@ def legend_layers(response: pd.DataFrame, geometry: dict) -> list[dict]:
                 anchor,
                 ncols=3 if name == "detection_sizes" else 1,
                 title="peptide detections" if name == "detection_sizes" else None,
-                fontsize=plot_settings.font_sizes["small"]
-                if name == "cterm_residue_classes"
-                else plot_settings.legend["font_size"],
-                **(plot_settings.legend["compact"] if name == "cterm_residue_classes" else {}),
+                fontsize=plot_settings.legend["font_size"]
+                if name == "detection_sizes"
+                else plot_settings.font_sizes["small"],
+                **({} if name == "detection_sizes" else plot_settings.legend["compact"]),
             ),
         }
-        for name, (size, anchor) in geometry.items()
+        for name, (size, anchor) in legend_geometry(geometry).items()
     ]
 
 
@@ -433,6 +449,9 @@ def _layout(  # noqa: PLR0915
     def cell(names: str, weight: float) -> tuple[float, float, None, float]:
         return most(left_dec, names), most(right_dec, names), None, weight
 
+    def legend_cell(names: str, weight: float) -> tuple[float, float, None, float]:
+        return most(left_dec, names), 0.0, None, weight
+
     boxes, letters = {}, {}
     sorting = settings["sorting"]
     sizes_w, sizes_h = legend_pt["detection_sizes"]
@@ -463,7 +482,7 @@ def _layout(  # noqa: PLR0915
             cell("sources", widths["row1"]["sources"]),
             cell("recovery", widths["row1"]["recovery"]),
             cell("canonical noncanonical", widths["row1"]["counts"]),
-            cell("cterm", widths["row1"]["cterm"]),
+            legend_cell("cterm", widths["row1"]["cterm"]),
             (0.0, 0.0, legend_pt["cterm_residue_classes"][0], 0.0),
         ],
     )
@@ -480,7 +499,7 @@ def _layout(  # noqa: PLR0915
     classes_w, classes_h = legend_pt["cterm_residue_classes"]
     boxes["cterm_residue_classes"] = (
         row1[4][1],
-        top1 + settings["legend_offsets_pt"]["cterm_residue_classes"],
+        top1 + settings["residue_legend_offset_pt"],
         classes_w,
         classes_h,
     )
@@ -504,7 +523,8 @@ def _layout(  # noqa: PLR0915
         page_w,
         gap,
         [
-            *(cell(name, widths["row3"][name]) for name in ("pooled", "ranked", "replicates", "motif")),
+            *(cell(name, widths["row3"][name]) for name in ("pooled", "ranked", "replicates")),
+            legend_cell("motif", widths["row3"]["motif"]),
             (0.0, 0.0, legend_pt["residue_classes"][0], 0.0),
         ],
     )
@@ -515,7 +535,7 @@ def _layout(  # noqa: PLR0915
         boxes[name] = (left, top3, width, row3_h)
     boxes["residue_classes"] = (
         row3[4][1],
-        top3 + settings["legend_offsets_pt"]["residue_classes"],
+        top3 + settings["residue_legend_offset_pt"],
         *legend_pt["residue_classes"],
     )
     ink3 = top3 + row3_h + most(bottom_dec, "pooled ranked replicates motif")
@@ -569,7 +589,8 @@ def render(  # noqa: PLR0913
     sorting_size = layout_settings["sorting"]["size_pt"]
     axes = {name: fig.add_axes(layout.page_rect(fig, 0, 0, sorting_size, sorting_size)) for name in names}
     legend_pt = {
-        name: tuple(np.array(size) * PT_PER_INCH) for name, (size, _) in layout_settings["legend_geometry"].items()
+        name: tuple(np.array(size) * PT_PER_INCH)
+        for name, (size, _) in legend_geometry(layout_settings["legend_geometry"]).items()
     }
     for ax in axes.values():
         ax.xaxis.label.set_linespacing(1.3)
@@ -625,5 +646,5 @@ def render(  # noqa: PLR0913
     return {
         "size_mm": [page_w / PT_PER_MM, page_h / PT_PER_MM],
         "schematic_box_mm": box_mm("schematic"),
-        "legend_boxes_mm": {name: box_mm(name) for name in layout_settings["legend_geometry"]},
+        "legend_boxes_mm": {name: box_mm(name) for name in legend_geometry(layout_settings["legend_geometry"])},
     }
