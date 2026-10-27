@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 from alphabase.constants._const import CONST_FILE_FOLDER
 from alphabase.protein.fasta import SpecLibFasta, load_all_proteins
@@ -40,19 +39,37 @@ def _merge_duplicate_precursors(precursors: pd.DataFrame) -> None:
     precursors.reset_index(drop=True, inplace=True)
 
 
-def _predicted_form_precursors(
-    speclib: SpecLibFasta, peptides: pd.DataFrame, appended_forms: pd.DataFrame
-) -> pd.DataFrame:
-    """Expand intact appended peptides into their supplied forms and charges."""
+def load_fasta_split(fasta_files: list[str]) -> tuple[dict[str, dict], list[dict]]:
+    """Load FASTA files with AlphaBase and separate appended entries from reference proteins.
+
+    Parameters
+    ----------
+    fasta_files : list[str]
+        FASTA paths. Headers starting with ``a|`` identify appended entries (AlphaNovo
+        candidates and entrapment sequences written by ``extend_fasta``).
+
+    Returns
+    -------
+    tuple[dict[str, dict], list[dict]]
+        AlphaBase protein dict of the reference proteins, and the appended entries in file order.
+    """
+    reference = {}
+    appended = []
+    for name, protein in load_all_proteins(fasta_files).items():
+        if protein["description"].startswith(APPENDED_PREFIX):
+            appended.append(protein)
+        else:
+            reference[name] = protein
+    return reference, appended
+
+
+def _predicted_form_precursors(peptides: pd.DataFrame, appended_forms: pd.DataFrame) -> pd.DataFrame:
+    """Expand intact appended peptides into their supplied forms."""
     unformed = set(peptides["sequence"]) - set(appended_forms["sequence"])
     if unformed:
         raise ValueError(f"{len(unformed):,} appended sequences have no listed form, e.g. {sorted(unformed)[:5]}")
     forms = appended_forms[FORM_COLUMNS].drop_duplicates()
-    precursors = peptides.drop(columns=["mods", "mod_sites"]).merge(forms, on="sequence", how="inner")
-    precursors["charge"] = [np.arange(speclib.min_precursor_charge, speclib.max_precursor_charge + 1)] * len(precursors)
-    precursors = precursors.explode("charge")
-    precursors["charge"] = precursors["charge"].astype(np.int8)
-    return precursors.reset_index(drop=True)
+    return peptides.drop(columns=["mods", "mod_sites"]).merge(forms, on="sequence", how="inner")
 
 
 def prepare_tryptic_library(
@@ -71,9 +88,7 @@ def prepare_tryptic_library(
         Library configured with the reference digestion, modification, charge,
         and precursor-m/z settings. Its protein and precursor tables are replaced.
     fasta : pathlib.Path
-        Extended FASTA. Headers starting with ``a|`` identify appended entries
-        (AlphaNovo candidates and entrapment sequences written by
-        ``extend_fasta``); metadata is parsed by AlphaBase.
+        Extended FASTA, split by :func:`load_fasta_split`.
     min_len, max_len : int
         Inclusive appended-peptide length bounds. Reference digestion uses the
         existing library settings without alteration.
@@ -106,14 +121,7 @@ def prepare_tryptic_library(
     fasta_files = [str(fasta)]
     if speclib.include_contaminants:
         fasta_files.append(str(Path(CONST_FILE_FOLDER) / "contaminants.fasta"))
-    proteins = load_all_proteins(fasta_files)
-    reference = {}
-    appended = []
-    for name, protein in proteins.items():
-        if protein["description"].startswith(APPENDED_PREFIX):
-            appended.append(protein)
-        else:
-            reference[name] = protein
+    reference, appended = load_fasta_split(fasta_files)
 
     if reference:
         speclib.get_peptides_from_protein_dict(reference)
@@ -155,9 +163,12 @@ def prepare_tryptic_library(
     else:
         if speclib.decoy is not None:
             raise ValueError("appended_forms requires a library without AlphaBase decoys")
-        speclib.process_from_naked_peptide_seqs()
+        speclib.add_modifications()
+        speclib.add_special_modifications()
+        speclib.add_peptide_labeling()
         speclib.precursor_df = pd.concat(
-            [speclib.precursor_df, _predicted_form_precursors(speclib, peptides, appended_forms)], ignore_index=True
+            [speclib.precursor_df, _predicted_form_precursors(peptides, appended_forms)], ignore_index=True
         )
+        speclib.add_charge()
         speclib.calc_and_clip_precursor_mz()
     _merge_duplicate_precursors(speclib.precursor_df)

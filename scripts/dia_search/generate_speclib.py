@@ -49,7 +49,7 @@ from peptdeep.hla.hla_utils import load_prot_df
 from peptdeep.pretrained_models import ModelManager
 from peptdeep.protein.fasta import PredictSpecLibFasta
 from peptdeep.spec_lib.translate import translate_to_tsv
-from peptide_inputs import APPENDED_PREFIX, prepare_tryptic_library
+from peptide_inputs import load_fasta_split, prepare_tryptic_library
 
 app = typer.Typer(add_completion=False)
 
@@ -76,50 +76,9 @@ PRECURSOR_MZ_MIN = 300.0
 PRECURSOR_MZ_MAX = 1800.0
 
 
-def load_fasta_split(
-    fasta_path: Path,
-) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
-    """Load FASTA and split into reference proteins vs appended peptides.
-
-    Appended entries are the ``>a|{prefix}_{n}|{prefix}_{n}`` headers written by
-    ``extend_fasta``.
-    """
-    reference_entries: list[dict[str, str]] = []
-    appended_entries: list[dict[str, str]] = []
-
-    current_header: str | None = None
-    current_seq: list[str] = []
-
-    with open(fasta_path) as f:
-        for raw_line in f:
-            stripped = raw_line.strip()
-            if stripped.startswith(">"):
-                if current_header is not None:
-                    seq = "".join(current_seq)
-                    entry = {"header": current_header, "sequence": seq}
-                    if current_header.startswith(APPENDED_PREFIX):
-                        appended_entries.append(entry)
-                    else:
-                        reference_entries.append(entry)
-                current_header = stripped[1:]
-                current_seq = []
-            else:
-                current_seq.append(stripped)
-
-        if current_header is not None:
-            seq = "".join(current_seq)
-            entry = {"header": current_header, "sequence": seq}
-            if current_header.startswith(APPENDED_PREFIX):
-                appended_entries.append(entry)
-            else:
-                reference_entries.append(entry)
-
-    return reference_entries, appended_entries
-
-
 def _build_hla_speclib(  # noqa: PLR0913, PLR0915
-    reference_entries: list[dict[str, str]],
-    appended_entries: list[dict[str, str]],
+    reference_proteins: dict[str, dict],
+    appended_entries: list[dict],
     output_dir: Path,
     output_name: str,
     hla_threshold: float,
@@ -132,11 +91,7 @@ def _build_hla_speclib(  # noqa: PLR0913, PLR0915
 ) -> None:
     """Filter reference proteins by HLA binding and add intact appended peptides."""
     logger.info("Step 1: Processing reference proteins with binding filter...")
-    temp_ref_fasta = output_dir / "temp_reference_only.fasta"
-    with open(temp_ref_fasta, "w") as f:
-        f.writelines(f">{entry['header']}\n{entry['sequence']}\n" for entry in reference_entries)
-
-    ref_fasta_df = load_prot_df(str(temp_ref_fasta))
+    ref_fasta_df = load_prot_df(reference_proteins)
     logger.info(f"  Loaded {len(ref_fasta_df)} reference proteins")
 
     logger.info("Step 2: Running binding prediction on reference proteins...")
@@ -152,8 +107,6 @@ def _build_hla_speclib(  # noqa: PLR0913, PLR0915
 
     ref_binders = hla_model.predict_from_proteins(ref_fasta_df, prob_threshold=hla_threshold)
     logger.info(f"  Found {len(ref_binders):,} predicted binders from reference")
-
-    temp_ref_fasta.unlink()
 
     logger.info("Step 3: Processing intact appended peptides (no digestion or binding filter)...")
     appended_peptides = [
@@ -336,13 +289,13 @@ def main(  # noqa: PLR0913
 
     if mode == "hla":
         logger.info("Loading and splitting FASTA...")
-        reference_entries, appended_entries = load_fasta_split(fasta)
-        logger.info(f"  Reference proteins: {len(reference_entries):,}")
+        reference_proteins, appended_entries = load_fasta_split([str(fasta)])
+        logger.info(f"  Reference proteins: {len(reference_proteins):,}")
         logger.info(f"  Appended peptides: {len(appended_entries):,}")
         logger.info(f"  Binding threshold: {hla_threshold}")
         logger.info(f"  Binding model: {binding_model or 'human HLA pretrained'}")
         _build_hla_speclib(
-            reference_entries,
+            reference_proteins,
             appended_entries,
             output_dir,
             output_name,
