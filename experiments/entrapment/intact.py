@@ -221,22 +221,6 @@ def searchable_forms(forms: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     -------
     tuple[pandas.DataFrame, pandas.DataFrame]
         Searchable forms, and the appended sequences (``sequence``, ``side``) left with none.
-
-    Example
-    -------
-    >>> import pandas as pd
-    >>> from experiments.entrapment.intact import searchable_forms
-    >>> forms = pd.DataFrame(
-    ...     {
-    ...         "sequence": ["AMK", "AMK", "VKR"],
-    ...         "mods": ["Oxidation@M", "Crotonyl@K", "Nitro@Y"],
-    ...         "mod_sites": ["2", "3", "2"],
-    ...         "side": ["target", "target", "entrapment"],
-    ...     }
-    ... )
-    >>> kept, unsearchable = searchable_forms(forms)
-    >>> kept["mods"].tolist(), unsearchable["sequence"].tolist()
-    (['Oxidation@M'], ['VKR'])
     """
     known = forms["mods"].map(
         lambda mods: all(mod_to_unimod_dict[name] in DIANN_KNOWN_UNIMOD for name in mods.split(";") if name)
@@ -358,12 +342,6 @@ def protein_decoys(records: list[tuple[str, str]]) -> list[tuple[str, str]]:
     list[tuple[str, str]]
         Decoy header, prefixed with ``DECOY_PREFIX``, and sequence of each kept decoy,
         reference decoys first.
-
-    Example
-    -------
-    >>> from experiments.entrapment.intact import protein_decoys
-    >>> protein_decoys([("sp|P1|REF", "MAAKGGR"), ("a|alphanovo_1|alphanovo_1", "PEPTIDEK")])
-    [('rev_sp|P1|REF', 'RGGKAAM'), ('rev_a|alphanovo_1|alphanovo_1', 'EDITPEPK')]
     """
     reference = [
         (f"{DECOY_PREFIX}{header}", sequence[::-1]) for header, sequence in records if not header.startswith("a|")

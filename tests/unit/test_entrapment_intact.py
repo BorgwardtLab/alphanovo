@@ -7,21 +7,20 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from alphanovo.tokenizers.tokenizers import Alphabet
 from experiments.entrapment.build import _sha256
 from experiments.entrapment.intact import (
     panel_forms,
     predicted_forms,
     prepare,
+    protein_decoys,
     prune_panel,
+    searchable_forms,
     transfer_forms,
 )
 
 
 @pytest.fixture
-def prediction_csv(tmp_path: Path) -> Callable[[str, list[tuple[str, str, str, float]]], Path]:
-    alphabet = Alphabet()
-
+def prediction_csv(tmp_path: Path, alphabet) -> Callable[[str, list[tuple[str, str, str, float]]], Path]:
     def write(name: str, rows: list[tuple[str, str, str, float]]) -> Path:
         path = tmp_path / name
         pd.DataFrame(
@@ -138,6 +137,38 @@ def test_prepare_rejects_changed_predictions_before_creating_the_panel(tmp_path:
     with pytest.raises(ValueError, match="entrap_predictions_sha256"):
         prepare(species=["E_coli"], panel_root=tmp_path)
     assert not (tmp_path / "E_coli" / "intact_screened_G_max").exists()
+
+
+def test_searchable_forms_keep_readable_forms_and_report_sequences_left_without_one() -> None:
+    forms = pd.DataFrame(
+        {
+            "sequence": ["AMK", "AMK", "VKR"],
+            "mods": ["Oxidation@M", "Crotonyl@K", "Nitro@Y"],
+            "mod_sites": ["2", "3", "2"],
+            "side": ["target", "target", "entrapment"],
+        }
+    )
+
+    kept, unsearchable = searchable_forms(forms)
+
+    assert kept.to_dict("records") == [{"sequence": "AMK", "mods": "Oxidation@M", "mod_sites": "2", "side": "target"}]
+    assert unsearchable.to_dict("records") == [{"sequence": "VKR", "side": "entrapment"}]
+
+
+def test_protein_decoys_drop_only_appended_decoys_equal_to_an_appended_target() -> None:
+    records = [
+        ("sp|P1|REF", "MAAKGGR"),
+        ("sp|P2|REF", "AAGK"),
+        ("a|alphanovo_1|alphanovo_1", "PEPTIDEK"),
+        ("a|alphanovo_2|alphanovo_2", "GAAK"),
+        ("a|entrap_1|entrap_1", "EDITPEPK"),
+    ]
+
+    assert protein_decoys(records) == [
+        ("rev_sp|P1|REF", "RGGKAAM"),
+        ("rev_sp|P2|REF", "KGAA"),
+        ("rev_a|alphanovo_2|alphanovo_2", "AAGK"),
+    ]
 
 
 @pytest.fixture
