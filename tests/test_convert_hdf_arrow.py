@@ -15,6 +15,7 @@ from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset
+from alphanovo.utils.converters.labels import LABEL_COLUMNS, ConversionMode
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 from scripts.preprocessing.convert_hdf_arrow import arrow_to_hdf, hdf_to_arrow
 
@@ -55,7 +56,7 @@ def _write_single_row_arrow_split(
 
 
 def _sample_precursor_data() -> dict[str, Any]:
-    sequences = ["PEPTIDE", "MPEPTIDE", "ACDK", "FGHIJK", "LM"]
+    sequences = ["PEPTIDE", "MPEPTIDE", "ACDK", "FGHSTK", "LM"]
     charges = [2, 3, 2, 1, 4]
     precursor_mzs = [500.25, 600.50, 350.10, 700.75, 200.33]
     rts = [10.5, 20.1, 15.3, 30.0, 5.5]
@@ -217,6 +218,90 @@ def sample_arrow_split(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
     (root / "dataset_dict.json").write_text(json.dumps(dataset_dict))
 
     return split_dir
+
+
+@pytest.fixture(params=["hdf-to-arrow", "arrow-to-hdf"])
+def stored_label_conversion(request, sample_hdf, sample_arrow_split, tmp_path):
+    source = sample_hdf if request.param == "hdf-to-arrow" else sample_arrow_split
+    output = tmp_path / ("converted_arrow" if request.param == "hdf-to-arrow" else "converted.hdf")
+
+    def convert(**options):
+        if request.param == "hdf-to-arrow":
+            hdf_to_arrow(source, output, **options)
+            with next((output / "validation").glob("*.arrow")).open("rb") as handle:
+                return ipc.open_stream(handle).read_all().to_pandas()
+        arrow_to_hdf(source, output, **options)
+        library = SpecLibFlat()
+        library.load_hdf(str(output))
+        return library.precursor_df
+
+    def prepare_label(label):
+        if request.param == "hdf-to-arrow":
+            library = SpecLibFlat()
+            library.load_hdf(str(source))
+            if label is None:
+                library._precursor_df = library.precursor_df.drop(columns=list(LABEL_COLUMNS))
+            else:
+                library.precursor_df.loc[1, list(LABEL_COLUMNS[:3])] = label
+            library.save_hdf(str(source))
+        else:
+            shard = next(source.glob("*.arrow"))
+            with shard.open("rb") as handle:
+                data = ipc.open_stream(handle).read_all().to_pydict()
+            if label is None:
+                for column in LABEL_COLUMNS:
+                    data.pop(column)
+            else:
+                for column, value in zip(LABEL_COLUMNS[:3], label, strict=True):
+                    data[column][1] = value
+            _write_stream(shard, data)
+        return convert
+
+    return source, output, prepare_label
+
+
+@pytest.mark.parametrize(
+    "label", [None, ("", "", ""), ("MPEPTIDE", "Unknown@M", "1"), ("MPEPTIDE", "Oxidation@M", "2")]
+)
+@pytest.mark.parametrize("mode", [None, ConversionMode.LABELED], ids=["default", "labeled"])
+def test_stored_labels_are_required_unless_discarded(stored_label_conversion, label, mode):
+    source, output, prepare_label = stored_label_conversion
+    convert = prepare_label(label)
+    options = {} if mode is None else {"mode": mode}
+    with pytest.raises(ValueError) as error:
+        convert(**options)
+    assert str(source) in str(error.value)
+    assert f"index {0 if label is None else 1}" in str(error.value)
+    assert not output.exists()
+
+    converted = convert(mode=ConversionMode.SPECTRA_ONLY)
+    assert len(converted) == 5
+    assert converted[list(LABEL_COLUMNS[:3])].eq("").all().all()
+    assert converted["nAA"].eq(0).all()
+
+
+@pytest.mark.parametrize("mode", [None, *ConversionMode], ids=["default", "spectra-only", "labeled"])
+def test_label_modes_preserve_spectra_through_arrow(sample_hdf, tmp_path, mode):
+    options = {} if mode is None else {"mode": mode}
+    output = tmp_path / "arrow_modes"
+    hdf_to_arrow(sample_hdf, output, **options)
+    restored = tmp_path / "restored.hdf"
+    arrow_to_hdf(output / "validation", restored, **options)
+    source = SpecLibFlat()
+    source.load_hdf(str(sample_hdf))
+    target = SpecLibFlat()
+    target.load_hdf(str(restored))
+    pd.testing.assert_frame_equal(source.fragment_df, target.fragment_df)
+    labels_derived = (*LABEL_COLUMNS, "mod_seq_hash", "mod_seq_charge_hash")
+    metadata = [column for column in source.precursor_df if column not in labels_derived]
+    pd.testing.assert_frame_equal(source.precursor_df[metadata], target.precursor_df[metadata])
+    if mode == ConversionMode.SPECTRA_ONLY:
+        assert target.precursor_df[list(LABEL_COLUMNS[:3])].eq("").all().all()
+        assert target.precursor_df["nAA"].eq(0).all()
+    else:
+        pd.testing.assert_frame_equal(
+            source.precursor_df[list(LABEL_COLUMNS)], target.precursor_df[list(LABEL_COLUMNS)]
+        )
 
 
 def test_hdf_to_arrow_produces_loadable_dataset(sample_hdf: Path, sample_data: dict[str, Any], tmp_path: Path) -> None:
@@ -580,7 +665,8 @@ def test_empty_spectrum_round_trip(tmp_path: Path) -> None:
         assert int(starts[0]) == int(stops[0])
 
 
-def test_cli_hdf_to_arrow(sample_hdf: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", [None, *ConversionMode], ids=["default", "spectra-only", "labeled"])
+def test_cli_hdf_to_arrow(sample_hdf: Path, tmp_path: Path, mode) -> None:
     output_dir = tmp_path / "cli_arrow"
     result = subprocess.run(  # noqa: S603
         [
@@ -595,6 +681,7 @@ def test_cli_hdf_to_arrow(sample_hdf: Path, tmp_path: Path) -> None:
             "validation",
             "--rows-per-shard",
             "10",
+            *([] if mode is None else ["--mode", mode.value]),
         ],
         capture_output=True,
         text=True,
@@ -604,9 +691,13 @@ def test_cli_hdf_to_arrow(sample_hdf: Path, tmp_path: Path) -> None:
     assert result.returncode == 0, f"CLI failed:\nstdout: {result.stdout}\nstderr: {result.stderr}"
     assert (output_dir / "validation").exists()
     assert list((output_dir / "validation").glob("data-*.arrow"))
+    with next((output_dir / "validation").glob("*.arrow")).open("rb") as handle:
+        frame = ipc.open_stream(handle).read_all().to_pandas()
+    assert frame["sequence"].eq("").all() == (mode == ConversionMode.SPECTRA_ONLY)
 
 
-def test_cli_arrow_to_hdf(sample_arrow_split: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", [None, *ConversionMode], ids=["default", "spectra-only", "labeled"])
+def test_cli_arrow_to_hdf(sample_arrow_split: Path, tmp_path: Path, mode) -> None:
     hdf_path = tmp_path / "cli_output.hdf"
     result = subprocess.run(  # noqa: S603
         [
@@ -617,6 +708,7 @@ def test_cli_arrow_to_hdf(sample_arrow_split: Path, tmp_path: Path) -> None:
             str(sample_arrow_split),
             "--output",
             str(hdf_path),
+            *([] if mode is None else ["--mode", mode.value]),
         ],
         capture_output=True,
         text=True,
@@ -625,3 +717,6 @@ def test_cli_arrow_to_hdf(sample_arrow_split: Path, tmp_path: Path) -> None:
     )
     assert result.returncode == 0, f"CLI failed:\nstdout: {result.stdout}\nstderr: {result.stderr}"
     assert hdf_path.exists()
+    library = SpecLibFlat()
+    library.load_hdf(str(hdf_path))
+    assert library.precursor_df["sequence"].eq("").all() == (mode == ConversionMode.SPECTRA_ONLY)

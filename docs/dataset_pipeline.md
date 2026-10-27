@@ -98,10 +98,12 @@ TTO contexts are offline PeptDeep inputs, not AlphaNovo training inputs. AlphaNo
 
 ## Spectrum labels
 
-Conversion preserves valid labels for every converted spectrum by default. A
-missing or invalid label fails conversion. `--mode spectra-only` discards all
-labels without parsing them; it does not select a subset of labels. Invalid
-spectrum data fails in either mode.
+MGF/mzML-to-HDF, HDF-to-MGF, and both HDF/Arrow converters support the same two
+modes. `--mode labeled` is the default and requires valid labels for every
+converted spectrum. A missing or invalid label fails conversion before spectrum
+output is written. `--mode spectra-only` discards all labels without parsing them;
+MGF output omits `SEQ`, and HDF/Arrow output clears `sequence`, `mods`, `mod_sites`
+and sets `nAA=0`. Neither mode selects a subset of labels.
 
 ## Validation
 
