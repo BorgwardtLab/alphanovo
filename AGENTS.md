@@ -104,7 +104,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Avoid defensive defaults that hide data, model, or training problems.
 - Avoid using `getattr` to access required attributes. Fail loudly when required state is missing.
 - Use Typer for new package CLIs and experiment entry points. Do not add new argparse-based CLIs; migrate existing CLI surfaces to Typer when refactoring them.
-- Every spectrum-format converter supports `--mode labeled` by default and `--mode spectra-only`. Preserve valid labels for every spectrum or discard all labels; do not filter a subset of labels.
+- Every spectrum-format converter supports `--mode labeled` by default and `--mode spectra-only`. In labeled mode, one missing or invalid label aborts the entire input file before output is created or overwritten. Spectra-only mode discards all labels without parsing them; do not filter a subset of labels.
 
 ## Docstrings
 
