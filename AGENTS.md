@@ -64,6 +64,7 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 - Prefer Hydra experiment entry points under `experiments/` with launchers from `config/hydra/launcher/` for cluster training/evaluation workflows.
 - Document experiment launch commands in module-level docstrings; READMEs are also suitable. Use existing Hydra/Submitit entry points instead of a custom relaunch wrapper.
 - Keep one launcher preset per cluster and partition. Use overrides for GPU types, node counts, tests, and experiment resources instead of adding launcher variants.
+- Adapt resource overrides to current availability while respecting site policy and workload requirements. Explain the specific bottleneck to the user when resources block progress.
 - Keep generated logs, checkpoints, and run outputs out of git unless the user explicitly asks to version a small artifact.
 
 ## Git commits and pull requests
@@ -122,6 +123,9 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
   from file provenance. Use explicit stage dependencies instead of runtime audit
   files, repeated input scans or producer revalidation. Treat configured paths
   and generated artifacts as trusted.
+- Add defensive handling only for failures encountered in development or actual inputs. Surface data and code problems instead of silently repairing or discarding them.
+- Use TigerStyle naming for variables introduced or renamed in the PR: put the subject or quantity first, followed by units and qualifiers, for example `latency_ms_max`. Keep the naming pass within the changed code.
+- When a parameter's documentation is inaccurate, correct the docstring instead of renaming the parameter.
 - Add batching or resource-management parameters only when representative workloads establish a resource constraint.
 - When unifying new output paths, prefer the dependency's existing behavior over changing its shared semantics. A difference introduced within an unmerged PR does not by itself justify changing the dependency's behavior for downstream users.
 - Do not call the two decode directions "arms" (no `_arm` suffixes, no "decoder arm" prose). Use "decoder" or "direction"; "arm" is reserved for bandits and limbs.
