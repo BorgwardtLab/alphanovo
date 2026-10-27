@@ -10,11 +10,8 @@ import pytest
 from alphanovo.cli import dia_search
 
 
-def test_cross_species_profile_composes(hydra_config) -> None:
-    config = hydra_config(
-        config_name="dia_search",
-        overrides=["dia_search/dataset=cross_species", "cross_species.species=E_coli"],
-    )
+def test_cross_species_profile_composes(cross_species_config) -> None:
+    config = cross_species_config()
 
     assert config.paths.dia_name == config.cross_species.species == "E_coli"
     assert "E_coli" in Path(config.paths.dia_files[0]).name

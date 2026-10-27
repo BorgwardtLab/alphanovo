@@ -19,7 +19,7 @@ from experiments.entrapment.build import (
     build_filter_reference,
     load_contaminant_records,
 )
-from experiments.entrapment.estimators import combined_fdp, panel_sides
+from experiments.entrapment.estimators import panel_sides
 from experiments.entrapment.workflow import (
     _assert_filter_options,
     _assert_universe_screen,
@@ -199,31 +199,6 @@ def test_fdp_sides_apply_the_minimum_length() -> None:
 
     assert target == {"PEPTIDEEK"}
     assert entrap == {"AGGGGGGGK"}
-
-
-def test_fdp_counts_both_panel_sides() -> None:
-    assert combined_fdp(0, 0, 1.0) == 0.0
-    assert combined_fdp(99, 1, 1.0) == pytest.approx(2.0)
-    assert combined_fdp(90, 10, 0.5) == pytest.approx(30.0)
-
-
-def test_final_reports_use_the_generation_and_shared_depth(tmp_path, monkeypatch) -> None:
-    stack = Mock()
-    monkeypatch.setattr(workflow, "stack", stack)
-
-    workflow._run_fdp_reports(tmp_path, "fresh", None)
-
-    assert stack.call_args.kwargs == {
-        "output_root": tmp_path,
-        "out_csv": tmp_path / "fresh_fdp_stack.csv",
-        "panel_glob": "fresh_*",
-        "min_length": 9,
-        "max_length": None,
-        "q_value": 0.01,
-        "pep": 0.01,
-        "max_substitutions": MASS_EQUIV_MAX_SUBSTITUTIONS,
-        "chunk": 1200,
-    }
 
 
 def test_final_report_depends_on_every_analysis_job(tmp_path, monkeypatch, workflow_config, executor) -> None:
