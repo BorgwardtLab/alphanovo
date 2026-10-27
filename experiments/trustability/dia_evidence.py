@@ -115,7 +115,7 @@ def exemplar(
 ) -> None:
     """Fragment XICs, apex mass errors and integrated intensities of one precursor."""
     cfg = load_config(config)["mpnst"]
-    raw_dir, work, out_dir = cfg["inputs"]["raw_directory"], cfg["outputs"]["work"], cfg["outputs"]["tables"]
+    raw_dir, work, out_dir = cfg["inputs"]["raw_directory"], cfg["outputs"]["work"], cfg["outputs"]["exemplar"]
     run, sequence, charge = (cfg["settings"]["exemplar"][key] for key in ("run", "sequence", "charge"))
     out_dir.mkdir(parents=True, exist_ok=True)
     accepted = pd.read_parquet(work / "accepted.parquet")

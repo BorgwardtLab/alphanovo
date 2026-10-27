@@ -45,7 +45,10 @@ def test_repository_config_uses_separate_layout_and_supplied_outputs():
     )
 
 
-def test_figure3_renderer_reads_the_tables_its_producers_write():
-    config = load_config(Path(__file__).parents[2] / "experiments/trustability/figures.yaml")
+def test_figure3_reads_the_figure6_population_and_the_tables_its_producers_write():
+    experiments = Path(__file__).parents[2] / "experiments"
+    config = load_config(experiments / "trustability/figures.yaml")
+    assert config["mpnst"]["inputs"]["figure6_config"] == (experiments / "dark_immunopeptidome/figures.yaml").resolve()
     assert config["figure3"]["inputs"]["tables"] == config["mpnst"]["outputs"]["tables"]
+    assert config["figure3"]["inputs"]["exemplar"] == config["mpnst"]["outputs"]["exemplar"]
     assert config["layout"]["figure3"]["width"] in plot_settings.preset_sizes

@@ -1,6 +1,7 @@
 """MPNST population selection shared by the Figure 3 table producers.
 
-Paths and selection settings come from the ``mpnst`` section of ``figures.yaml``.
+Paths and selection settings come from the ``mpnst`` section of ``figures.yaml``; the
+population itself comes from the Figure 6 configuration that section names.
 """
 
 from pathlib import Path
@@ -9,6 +10,9 @@ import pandas as pd
 import pyarrow.compute as pc
 import pyarrow.dataset as ds
 from loguru import logger
+
+from alphanovo.utils.figures.config import load_config
+from alphanovo.utils.peptides import normalize_peptide_sequence
 
 POPULATION_SIDE = {"Canonical": "canonical", "Noncanonical": "appended"}
 REPORT_COLUMNS = [
@@ -23,20 +27,9 @@ REPORT_COLUMNS = [
 ]
 
 
-def acceptance_rule(settings: dict) -> str:
-    """Describe the detection gate and population assignment for the table receipts."""
-    return (
-        f"PEP < {settings['max_pep']} and stripped length >= {settings['min_length']} "
-        "(Figure 6 detection gate; no q-value cut); "
-        "population from the Figure 6 detection matrix: Canonical -> canonical, Noncanonical "
-        "(origins alphanovo and folded) -> appended; Source match and peptides absent from the "
-        "matrix excluded"
-    )
-
-
-def normalize_il(sequence: str) -> str:
-    """Collapse leucine onto isoleucine, as the Figure 6 population tables do."""
-    return sequence.strip().upper().replace("L", "I")
+def population_table(figure6_config: Path) -> Path:
+    """Path of the ``mpnst_detections.csv`` population table that a Figure 6 configuration writes."""
+    return load_config(figure6_config)["figure6"]["outputs"]["tables"] / "mpnst_detections.csv"
 
 
 def _well(run: str, well_lines: dict[str, str]) -> str | None:
@@ -72,10 +65,10 @@ def load_report(report: Path, detections: Path, settings: dict) -> pd.DataFrame:
     gate = (frame["PEP"] < max_pep) & (frame["Stripped.Sequence"].str.len() >= min_length)
     frame = frame[gate].copy()
     frame["sequence"] = frame["Stripped.Sequence"]
-    frame["peptide"] = frame["Stripped.Sequence"].map(normalize_il)
+    frame["peptide"] = frame["Stripped.Sequence"].map(normalize_peptide_sequence)
 
     matrix = pd.read_csv(detections, usecols=["peptide", "population", "origin"])
-    matrix["peptide"] = matrix.peptide.map(normalize_il)
+    matrix["peptide"] = matrix.peptide.map(normalize_peptide_sequence)
     frame = frame.merge(matrix, on="peptide", how="left", validate="many_to_one")
     excluded = ~frame.population.isin(POPULATION_SIDE)
     logger.info(
@@ -99,6 +92,18 @@ def load_report(report: Path, detections: Path, settings: dict) -> pd.DataFrame:
         frame.loc[frame.side == "canonical", "peptide"].nunique(),
     )
     return frame
+
+
+def best_precursors(frame: pd.DataFrame) -> pd.DataFrame:
+    """The best-PEP spelling and run of each I/L-normalised peptide and charge.
+
+    The retention-time table keys on the same peptide and charge, so every panel describes one
+    set of precursors, and the fragment evidence is sliced from this spelling in this run.
+    """
+    best = frame.loc[frame.groupby(["peptide", "Precursor.Charge"]).PEP.idxmin()]
+    return best[["Run", "sequence", "peptide", "Precursor.Charge", "side", "origin", "PEP", "Q.Value"]].rename(
+        columns={"Precursor.Charge": "charge"}
+    )
 
 
 def library_retention_times(speclib: Path, sequences: set[str]) -> pd.DataFrame:

@@ -2,16 +2,17 @@
 layout: figure_layouts.yaml
 storage: /fs/pool/pool-mann-projects/Lebedev
 track: ${storage}/dark/HumanP1/mpnst_beam10_window_bags
-fig6_outputs: ${storage}/dark/fig6_mpnst/outputs
+fig6_mpnst: ${storage}/dark/fig6_mpnst
 mpnst:
   inputs:
     report: ${track}/search_mpnst_dia_files_diann/report.parquet
     speclib: ${track}/speclib.parquet
-    detections: ${fig6_outputs}/mpnst_detections.csv
+    figure6_config: ../dark_immunopeptidome/figures.yaml
     raw_directory: ${storage}/dark/HumanP1/DIA/raw
   outputs:
-    work: ../../data/trustability_panels/dia_agreement_work
-    tables: ${fig6_outputs}
+    work: ${fig6_mpnst}/updates/20261024_pr287_review/inputs/figure3
+    tables: ${fig6_mpnst}/updates/20261027_figure3
+    exemplar: ${fig6_mpnst}/outputs
   settings:
     max_pep: 0.01
     min_length: 9
@@ -34,6 +35,7 @@ figure3:
   inputs:
     calibration: ${storage}/entrapment/analysis/panel_bcde_calibration.csv
     tables: ${mpnst.outputs.tables}
+    exemplar: ${mpnst.outputs.exemplar}
   outputs:
     figure: ../../results/trustability
   settings:
