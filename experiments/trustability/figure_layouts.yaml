@@ -29,15 +29,10 @@ figure3:
   - - ghij
     - right_column
   fragment_label_offsets_pt:
-    b2: -3
-    y1: -6
-    b3: -2
-    y2: 6
-    y3: 4
-    b5: -2
-    y4: 4
-    y7: 6
-    b8: -7
+    y1: -3
+    b2: 3
+    y5: -5
+    b5: 5
   xic_legend:
     loc: center left
     bbox_to_anchor:

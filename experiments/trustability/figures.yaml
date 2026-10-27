@@ -19,8 +19,8 @@ mpnst:
     min_replicates_for_cv: 3
     min_shared_fragments: 4
     exemplar:
-      run: "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C7"
-      sequence: AESPIKPSW
+      run: "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C10"
+      sequence: FSETRTGTY
       charge: 2
     well_lines:
       C7: 90-8TL

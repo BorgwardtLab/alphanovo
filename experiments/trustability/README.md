@@ -103,8 +103,8 @@ uv run --frozen --extra dev --extra dark-immunopeptidome python -m experiments.t
 ```
 
 The slicer uses 30 ppm, predicted fragment intensity >0.01 and b/y ions; the precursor
-is evaluated in its best-PEP run. Panel f uses the AESPIKPSW 2+ exemplar
-in run `20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C7`.
+is evaluated in its best-PEP run. Panel f uses the FSETRTGTY 2+ exemplar
+in run `20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C10`.
 
 ## Populations and summaries
 
@@ -146,9 +146,9 @@ requires three positive quantities per precursor and well.
 Panel f reads `panel_f_dia_fragments.csv`, `panel_f_dia_xic.csv` and
 `panel_f_dia_evidence_receipt.json`, all written by `dia_evidence.py exemplar`.
 Its mirror compares normalized XIC-integrated DIA fragment intensities with the
-AlphaPeptDeep predictions used for that extraction (r=0.9721). The mass-error strip,
+AlphaPeptDeep predictions used for that extraction (r=0.9900). The mass-error strip,
 co-elution plots and PEP refer to the same DIA identification of the unassigned peptide
-AESPIKPSW.
+FSETRTGTY.
 
 ## Verification
 

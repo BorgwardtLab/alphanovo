@@ -1,5 +1,7 @@
 """Draw measured spectrum annotations, mirrors, mass errors and fragment chromatograms."""
 
+import math
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -194,10 +196,12 @@ def draw_mass_errors(ax: plt.Axes, fragments: pd.DataFrame, xlim: tuple[float, f
         ax.scatter([mz], [ppm], color=ION_COLORS[series], s=plot_settings.marker_areas["small"])
     ax.axhline(0, color=MUTED, linewidth=LW["small"], linestyle="--")
     ax.set_xlim(*xlim)
-    extent = max(5, float(fragments.apex_ppm.abs().max())) * 1.15
+    largest = float(fragments.apex_ppm.abs().max())
+    step = max(5, 10 * math.floor(largest / 10))
+    extent = max(5, largest) * 1.15
     ax.set_ylim(-extent, extent)
-    ax.set_yticks([-5, 0, 5])
-    ax.set_yticklabels(["\u22125", "0", "5"])
+    ax.set_yticks([-step, 0, step])
+    ax.set_yticklabels([f"\u2212{step}", "0", str(step)])
     ax.set_xlabel("m/z")
     ax.set_ylabel("ppm")
 
