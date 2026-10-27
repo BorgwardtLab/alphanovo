@@ -5,15 +5,19 @@ It transforms biochemical constants into a token-based representation suitable
 for neural network models.
 """
 
+import json
 import math
 from itertools import takewhile
-from typing import ClassVar, cast
+from pathlib import Path
+from typing import ClassVar, Self, cast
 
 import torch
 from alphabase.constants.aa import AA_ASCII_MASS
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
 from alphanovo.constants import AMINO_ACIDS, MODIFICATIONS, SMILES_EQUIVALENCES
+from alphanovo.peptides.annotations import Modification, _modification_from_alphabase, peptide_annotations
+from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 
 
 class Alphabet:
@@ -36,9 +40,15 @@ class Alphabet:
         if smiles_equivalences is None:
             smiles_equivalences = SMILES_EQUIVALENCES
 
+        self.amino_acids = list(amino_acids)
+        self.modifications = dict(modifications)
+
         # Generate tokens, masses, and mass_equivalences using static methods
+        parsed_modifications = {
+            token: _modification_from_alphabase(token.strip("[]"), delta) for token, delta in modifications.items()
+        }
         tokens = self._generate_tokens(amino_acids, modifications)
-        masses = self._generate_masses(amino_acids, modifications)
+        masses = self._generate_masses(amino_acids, parsed_modifications)
         mass_equivalences = self._generate_mass_equivalences(masses)
 
         self.tokens = tokens
@@ -72,15 +82,20 @@ class Alphabet:
         self.mass_equivalences_idx = {
             self.tok_to_idx[orig]: self.tok_to_idx[equiv] for orig, equiv in mass_equivalences.items()
         }
-        self.smiles_equivalences = smiles_equivalences
+        self.smiles_equivalences = dict(smiles_equivalences)
         self.masses = masses
         self.idx_to_mass = self._create_idx_to_mass(masses)
         self.idx_to_tok = self._create_idx_to_tok(self.tok_to_idx)
         self.idx_to_single_char = self._create_idx_to_single_char(self.idx_to_tok)
-        self.mod_to_unmod_idx = self._create_mod_to_unmod_idx(self.tok_to_idx, self.smiles_equivalences)
-        self.modification_indices = torch.tensor(
-            [idx for tok, idx in self.tok_to_idx.items() if "@" in tok and tok not in self.smiles_equivalences]
-        )
+        self.modification_sites = {
+            idx: parsed_modifications[token] for idx, token in self.idx_to_tok.items() if token in parsed_modifications
+        }
+        self.mod_to_unmod_idx = {
+            idx: self.tok_to_idx[modification.residue]
+            for idx, modification in self.modification_sites.items()
+            if modification.residue is not None
+        }
+        self.modification_indices = torch.tensor(list(self.modification_sites))
         self.unmapped_modification_indices = {
             idx for idx in self.modification_indices.tolist() if idx not in self.mod_to_unmod_idx
         }
@@ -89,13 +104,80 @@ class Alphabet:
             self.token_masses[idx] = self.masses.get(aa, 100)
         self.aa_neg_mass = [aa for aa, mass in self.masses.items() if mass < 0]
         self.possible_n_term_mod_tokens = torch.tensor(
-            [self.tok_to_idx[aa] for aa in self.masses if "_N-term" in aa and "^" not in aa],
+            [
+                idx
+                for idx, modification in self.modification_sites.items()
+                if modification.residue is None and modification.position == 0
+            ],
             dtype=torch.long,
         )
         self.possible_c_term_mod_tokens = torch.tensor(
-            [self.tok_to_idx[aa] for aa in self.masses if "_C-term" in aa and "^" not in aa],
+            [
+                idx
+                for idx, modification in self.modification_sites.items()
+                if modification.residue is None and modification.position == -1
+            ],
             dtype=torch.long,
         )
+
+    def save(self, path: Path) -> None:
+        """Save alphabet definitions, token ordering and full-precision masses.
+
+        Parameters
+        ----------
+        path : pathlib.Path
+            Destination JSON file for this alphabet.
+        """
+        alphabet_data = {
+            "amino_acids": self.amino_acids,
+            "modifications": self.modifications,
+            "smiles_equivalences": self.smiles_equivalences,
+            "tokens": self.tokens,
+            "masses": self.masses,
+            "idx_to_mass": self.idx_to_mass,
+        }
+        path.write_text(json.dumps(alphabet_data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: Path) -> Self:
+        """Load recorded token IDs and masses and rebuild their lookup tables.
+
+        Parameters
+        ----------
+        path : pathlib.Path
+            JSON file written by :meth:`save`.
+
+        Returns
+        -------
+        Alphabet
+            Alphabet using the recorded masses, independently of the current
+            amino-acid mass catalogue.
+
+        Raises
+        ------
+        ValueError
+            If the recorded token order disagrees with the saved definitions.
+        """
+        alphabet_data = json.loads(path.read_text(encoding="utf-8"))
+        alphabet = cls(
+            amino_acids=alphabet_data["amino_acids"],
+            modifications=alphabet_data["modifications"],
+            smiles_equivalences=alphabet_data["smiles_equivalences"],
+        )
+        if alphabet.tokens != alphabet_data["tokens"]:
+            raise ValueError(f"{path}: recorded token order does not match alphabet definitions")
+        alphabet.masses = {token: float(mass) for token, mass in alphabet_data["masses"].items()}
+        alphabet.idx_to_mass = {int(index): float(mass) for index, mass in alphabet_data["idx_to_mass"].items()}
+        alphabet.token_masses = torch.tensor(
+            [alphabet.idx_to_mass[index] for index in range(alphabet.vocab_size)], dtype=torch.float32
+        )
+        alphabet.mass_equivalences = alphabet._generate_mass_equivalences(alphabet.masses)
+        alphabet.mass_equivalences_idx = {
+            alphabet.tok_to_idx[token]: alphabet.tok_to_idx[equivalent]
+            for token, equivalent in alphabet.mass_equivalences.items()
+        }
+        alphabet.aa_neg_mass = [token for token, mass in alphabet.masses.items() if mass < 0]
+        return alphabet
 
     @staticmethod
     def _generate_tokens(amino_acids: list[str], modifications: dict[str, float]) -> list[str]:
@@ -122,55 +204,7 @@ class Alphabet:
         return tokens
 
     @staticmethod
-    def _update_masses_dict(
-        masses_dict: dict[str, float], modifications: dict[str, float], amino_acids: list[str]
-    ) -> dict[str, float]:
-        """Update masses dictionary with modification masses.
-
-        Parameters
-        ----------
-        masses_dict : dict[str, float]
-            Dictionary mapping amino acids to their masses.
-        modifications : dict[str, float]
-            Dictionary mapping modifications to their mass deltas.
-        amino_acids : list[str]
-            List of amino acid tokens.
-
-        Returns
-        -------
-        dict[str, float]
-            Updated masses dictionary with modification masses.
-
-        Raises
-        ------
-        ValueError
-            If amino_acids is empty or if a modification references an unknown amino acid.
-        """
-        if not amino_acids:
-            raise ValueError("amino_acids is empty or not properly initialized")
-
-        parsed_locations = [(mod, mass, mod[1:-1].split("@", 1)[1]) for mod, mass in modifications.items()]
-
-        residue_mods = []
-        terminal_mods = []
-        for mod, mass, location in parsed_locations:
-            base_aa = location.split("^", 1)[0]
-            if base_aa in amino_acids:
-                residue_mods.append((mod, mass, base_aa))
-            else:
-                terminal_mods.append((mod, mass))
-
-        for mod, mass, base_aa in residue_mods:
-            if base_aa not in masses_dict:
-                raise ValueError(f"Modification {mod} references unknown amino acid {base_aa}")
-            masses_dict[mod] = mass + masses_dict[base_aa]
-
-        masses_dict |= {mod: float(mass) for mod, mass in terminal_mods}
-
-        return masses_dict
-
-    @staticmethod
-    def _generate_masses(amino_acids: list[str], modifications: dict[str, float]) -> dict[str, float]:
+    def _generate_masses(amino_acids: list[str], modifications: dict[str, Modification]) -> dict[str, float]:
         """Generate token masses from amino-acid constants and modification deltas.
 
         Includes amino acids, modifications, and zero-mass special tokens.
@@ -179,16 +213,37 @@ class Alphabet:
         ----------
         amino_acids : list[str]
             List of amino acid tokens.
-        modifications : dict[str, float]
-            Dictionary of modifications and their mass deltas.
+        modifications : dict[str, Modification]
+            Parsed modification tokens with their mass deltas and placements.
 
         Returns
         -------
         dict[str, float]
             Complete dictionary mapping all tokens to their masses.
+
+        Raises
+        ------
+        ValueError
+            If amino_acids is empty or a modification references an unknown amino acid.
         """
+        if not amino_acids:
+            raise ValueError("amino_acids is empty or not properly initialized")
+
         masses_dict = {aa: AA_ASCII_MASS[ord(aa)] for aa in amino_acids}
-        masses_dict = Alphabet._update_masses_dict(masses_dict, modifications, amino_acids)
+        # Residue tokens precede standalone modifications when choosing mass-equivalent representatives.
+        for token, modification in modifications.items():
+            if modification.residue is None:
+                continue
+            if modification.residue not in masses_dict:
+                raise ValueError(f"Modification {token} references unknown amino acid {modification.residue}")
+            masses_dict[token] = modification.mass_shift + masses_dict[modification.residue]
+        masses_dict.update(
+            {
+                token: float(modification.mass_shift)
+                for token, modification in modifications.items()
+                if modification.residue is None
+            }
+        )
         # Add special tokens with mass 0
         for token in Alphabet.SPECIAL_TOKENS:
             masses_dict[token] = 0.0
@@ -287,23 +342,6 @@ class Alphabet:
                 idx_to_tok[i] = tok
         return idx_to_tok
 
-    @staticmethod
-    def _create_mod_to_unmod_idx(tok_to_idx: dict[str, int], smiles_equivalences: dict[str, str]) -> dict[int, int]:
-        """
-        Create a mapping from modified tokens to their unmodified counterparts.
-        """
-        mod_to_unmod_idx = {}
-        for token, mod_idx in tok_to_idx.items():
-            if token in smiles_equivalences:
-                continue
-            if "@" in token:
-                location = token.rsplit("@", 1)[-1].strip("]")
-                unmod_token = location.split("^", 1)[0]
-                if len(unmod_token) == 1 and mod_idx not in smiles_equivalences:
-                    unmod_idx = tok_to_idx[unmod_token]
-                    mod_to_unmod_idx[mod_idx] = unmod_idx
-        return mod_to_unmod_idx
-
     def _create_idx_to_mass(self, masses: dict[str, float]) -> dict[int, float]:
         idx_to_mass = {}
         for tok, i in self.tok_to_idx.items():
@@ -381,15 +419,12 @@ class Alphabet:
         list
             The modified peptide sequence with modifications in square brackets.
         """
-        if not mods:
-            return list(sequence)
-
         residues: list[dict[str, str]] = [{"base": aa, "token": aa} for aa in sequence]
         n_term_mods: list[str] = []
         c_term_mods: list[str] = []
+        modified_sites: set[int] = set()
 
-        for mod, position in zip(mods.split(";"), positions.split(";"), strict=False):
-            index = int(position)
+        for mod, index in peptide_annotations(sequence, mods, positions):
             mod_token = f"[{mod}]"
 
             if index < 0:
@@ -401,6 +436,12 @@ class Alphabet:
                 continue
 
             residue_idx = index - 1
+            if index in modified_sites:
+                raise UnsupportedPeptideEncodingError(
+                    f"Multiple residue annotations at site {index} cannot be encoded: "
+                    f"sequence={sequence!r}, mods={mods!r}, sites={positions!r}"
+                )
+            modified_sites.add(index)
             residues[residue_idx]["token"] = mod_token
 
         ordered_tokens = [entry["token"] for entry in residues]
@@ -409,12 +450,9 @@ class Alphabet:
     def encoded_length(self, sequence: str, mods: str, positions: str) -> int:
         """Token count of :meth:`encode` without building the token list.
 
-        Mirrors :meth:`apply_modifications`: each residue contributes one token,
-        in-sequence modifications (``position >= 1``) replace a residue token, and
-        only terminal modifications (``position == 0`` for N-term, ``position < 0``
-        for C-term) add a token. The ``mods``/``positions`` pairing follows
-        :meth:`apply_modifications` exactly, including ``zip`` truncation to the
-        shorter of the two when their lengths disagree.
+        Each residue contributes one token and independent terminal annotations
+        add a token. Repeated residue sites still count as one position here so
+        training length filtering does not hide an unsupported encoding.
 
         Parameters
         ----------
@@ -441,16 +479,7 @@ class Alphabet:
         ... )
         True
         """
-        if not mods:
-            return len(sequence)
-        terminal_mod_count = 0
-        for _mod, position in zip(mods.split(";"), positions.split(";"), strict=False):
-            index = int(position)
-            if index <= 0:
-                terminal_mod_count += 1
-            elif index > len(sequence):
-                raise IndexError("Modification position is outside the peptide sequence.")
-        return len(sequence) + terminal_mod_count
+        return len(sequence) + sum(site <= 0 for _, site in peptide_annotations(sequence, mods, positions))
 
     def tokenize(self, sequence: str, mods: str, positions: str) -> list[str]:
         """
@@ -490,7 +519,13 @@ class Alphabet:
         list
             A list of token indices.
         """
-        return [self.tok_to_idx.get(tok, self.unk_idx) for tok in self.tokenize(sequence, mods, positions)]
+        tokens = self.tokenize(sequence, mods, positions)
+        unsupported = [tok for tok in tokens if tok not in self.tok_to_idx]
+        if unsupported:
+            raise UnsupportedPeptideEncodingError(
+                f"Peptide contains tokens outside the fixed vocabulary: {unsupported}"
+            )
+        return [self.tok_to_idx[tok] for tok in tokens]
 
     def decode(
         self,
@@ -583,20 +618,16 @@ class Alphabet:
         mod_sites: list[str] = []
 
         for idx in tokens:
-            token_str = self.idx_to_tok[idx]
-            if "@" not in token_str:
+            modification = self.modification_sites.get(idx)
+            if modification is None:
                 position += 1
                 continue
-            mod_name = token_str.strip("[]")
-            location = mod_name.rsplit("@", 1)[-1].split("^", 1)[0]
-            if "N-term" in location:
-                site = 0
-            elif "C-term" in location:
-                site = -1
+            if modification.residue is None and modification.position in (0, -1):
+                site = modification.position
             else:
                 position += 1
                 site = position
-            mods.append(mod_name)
+            mods.append(modification.name)
             mod_sites.append(str(site))
 
         return cast("str", self.decode(tokens, remove_modifications=True)), ";".join(mods), ";".join(mod_sites)
