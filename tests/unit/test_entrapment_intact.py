@@ -8,9 +8,11 @@ import pandas as pd
 import pytest
 
 from alphanovo.tokenizers.tokenizers import Alphabet
+from experiments.entrapment.build import _sha256
 from experiments.entrapment.intact import (
     panel_forms,
     predicted_forms,
+    prepare,
     prune_panel,
     transfer_forms,
 )
@@ -80,7 +82,12 @@ def test_panel_forms_use_donor_predictions_for_foreign_entrapments(prediction_cs
         "entrap": "G_max",
         "T_A": ["AMPK"],
         "E_A": ["SGGR"],
-        "inputs": {"target_predictions": str(target), "entrap_predictions": str(donor)},
+        "inputs": {
+            "target_predictions": str(target),
+            "target_predictions_sha256": _sha256(target),
+            "entrap_predictions": str(donor),
+            "entrap_predictions_sha256": _sha256(donor),
+        },
     }
 
     forms = panel_forms(receipt)
@@ -99,7 +106,7 @@ def test_panel_forms_move_target_forms_into_shuffles(prediction_csv) -> None:
         "T_A": ["AMPK"],
         "E_A": ["PMAK"],
         "pairs": [["AMPK", "PMAK"]],
-        "inputs": {"target_predictions": str(target)},
+        "inputs": {"target_predictions": str(target), "target_predictions_sha256": _sha256(target)},
     }
 
     forms = panel_forms(receipt)
@@ -107,6 +114,30 @@ def test_panel_forms_move_target_forms_into_shuffles(prediction_csv) -> None:
     assert forms.loc[forms["side"] == "entrapment", ["sequence", "mods", "mod_sites"]].to_numpy().tolist() == [
         ["PMAK", "Oxidation@M", "2"]
     ]
+
+
+def test_prepare_rejects_changed_predictions_before_creating_the_panel(tmp_path: Path, prediction_csv) -> None:
+    target = prediction_csv("target.csv", [("AMPK", "Oxidation@M", "2", 0.95)])
+    donor = prediction_csv("donor.csv", [("SGGR", "", "", 0.97)])
+    source = tmp_path / "E_coli" / "screened_G_max"
+    source.mkdir(parents=True)
+    receipt = {
+        "entrap": "G_max",
+        "T_A": ["AMPK"],
+        "E_A": ["SGGR"],
+        "inputs": {
+            "target_predictions": str(target),
+            "target_predictions_sha256": _sha256(target),
+            "entrap_predictions": str(donor),
+            "entrap_predictions_sha256": _sha256(donor),
+        },
+    }
+    (source / "entrapment_sets.json").write_text(json.dumps(receipt))
+    prediction_csv("donor.csv", [("SGGR", "Phospho@S", "1", 0.97)])
+
+    with pytest.raises(ValueError, match="entrap_predictions_sha256"):
+        prepare(species=["E_coli"], panel_root=tmp_path)
+    assert not (tmp_path / "E_coli" / "intact_screened_G_max").exists()
 
 
 @pytest.fixture

@@ -24,7 +24,7 @@ from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.io import read_fasta
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.entrapment.build import INTACT_PANEL_PREFIX, MIN_SCORE, SEARCHABLE_MAX_LENGTH
+from experiments.entrapment.build import INTACT_PANEL_PREFIX, MIN_SCORE, SEARCHABLE_MAX_LENGTH, _sha256
 from experiments.entrapment.dda import (
     CLUSTERS,
     DECOY_PREFIX,
@@ -171,6 +171,13 @@ def _form_rows(fasta_sequence: dict[str, str], forms: dict[str, set[tuple[tuple[
     return rows
 
 
+def _recorded_predictions(receipt: dict, key: str) -> Path:
+    path = Path(receipt["inputs"][key])
+    if _sha256(path) != receipt["inputs"][f"{key}_sha256"]:
+        raise ValueError(f"{path} no longer matches {key}_sha256 in the receipt")
+    return path
+
+
 def panel_forms(receipt: dict) -> pd.DataFrame:
     """Build the predicted-forms table of one panel's appended sequences.
 
@@ -183,15 +190,20 @@ def panel_forms(receipt: dict) -> pd.DataFrame:
     -------
     pandas.DataFrame
         Columns ``sequence``, ``mods``, ``mod_sites`` and ``side`` (``target`` or ``entrapment``).
+
+    Raises
+    ------
+    ValueError
+        If a prediction table differs from the one whose sha256 the receipt records.
     """
     targets = list(map(normalize_peptide_sequence, receipt["T_A"]))
     entrapments = list(map(normalize_peptide_sequence, receipt["E_A"]))
-    target_forms = predicted_forms(Path(receipt["inputs"]["target_predictions"]), set(targets))
+    target_forms = predicted_forms(_recorded_predictions(receipt, "target_predictions"), set(targets))
     if receipt["entrap"] == "shuffled":
         pairs = [(normalize_peptide_sequence(t), normalize_peptide_sequence(e)) for t, e in receipt["pairs"]]
         entrapment_forms = {shuffle: transfer_forms(parent, shuffle, target_forms[parent]) for parent, shuffle in pairs}
     else:
-        entrapment_forms = predicted_forms(Path(receipt["inputs"]["entrap_predictions"]), set(entrapments))
+        entrapment_forms = predicted_forms(_recorded_predictions(receipt, "entrap_predictions"), set(entrapments))
     rows = _form_rows(dict.fromkeys(targets, "target"), target_forms)
     rows += _form_rows(dict.fromkeys(entrapments, "entrapment"), entrapment_forms)
     return pd.DataFrame(rows, columns=["sequence", "mods", "mod_sites", "side"])
@@ -299,10 +311,10 @@ def prepare(
     for target, entrap, output_dir in output_specs(panel_root, INTACT_PANEL_PREFIX, species=species):
         source = panel_root / target / f"{SOURCE_PREFIX}_{entrap}"
         receipt = json.loads((source / "entrapment_sets.json").read_text(encoding="utf-8"))
+        forms, unsearchable = searchable_forms(panel_forms(receipt))
         output_dir.mkdir(exist_ok=False)
         for name in COPIED_FILES:
             shutil.copy2(source / name, output_dir / name)
-        forms, unsearchable = searchable_forms(panel_forms(receipt))
         prune_panel(output_dir, unsearchable)
         forms.to_csv(output_dir / FORMS_NAME, sep="\t", index=False)
         logger.info("Prepared {} with {:,} appended forms.", output_dir, len(forms))
