@@ -475,7 +475,7 @@ def test_annotation_retains_length_restriction(alphabet, encode_tokens, annotati
 
 
 @pytest.mark.parametrize(
-    ("corpus_name", "alphabase_name"), [("GlyGly@K", "GG@K"), ("Gluratylation@K", "Gluratylation@K")]
+    ("corpus_name", "alphabase_name"), [("GlyGly@K", "GG@K"), ("Gluratylation@K", "Glutarylation@K")]
 )
 def test_annotation_normalizes_corpus_modifications(
     alphabet, encode_tokens, annotation_inputs, corpus_name, alphabase_name
