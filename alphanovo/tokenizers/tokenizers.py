@@ -5,11 +5,9 @@ It transforms biochemical constants into a token-based representation suitable
 for neural network models.
 """
 
-import json
 import math
 from itertools import takewhile
-from pathlib import Path
-from typing import ClassVar, Self, cast
+from typing import ClassVar, cast
 
 import torch
 from alphabase.constants.aa import AA_ASCII_MASS
@@ -39,9 +37,6 @@ class Alphabet:
             modifications = MODIFICATIONS
         if smiles_equivalences is None:
             smiles_equivalences = SMILES_EQUIVALENCES
-
-        self.amino_acids = list(amino_acids)
-        self.modifications = dict(modifications)
 
         # Generate tokens, masses, and mass_equivalences using static methods
         parsed_modifications = {
@@ -82,7 +77,7 @@ class Alphabet:
         self.mass_equivalences_idx = {
             self.tok_to_idx[orig]: self.tok_to_idx[equiv] for orig, equiv in mass_equivalences.items()
         }
-        self.smiles_equivalences = dict(smiles_equivalences)
+        self.smiles_equivalences = smiles_equivalences
         self.masses = masses
         self.idx_to_mass = self._create_idx_to_mass(masses)
         self.idx_to_tok = self._create_idx_to_tok(self.tok_to_idx)
@@ -119,65 +114,6 @@ class Alphabet:
             ],
             dtype=torch.long,
         )
-
-    def save(self, path: Path) -> None:
-        """Save alphabet definitions, token ordering and full-precision masses.
-
-        Parameters
-        ----------
-        path : pathlib.Path
-            Destination JSON file for this alphabet.
-        """
-        alphabet_data = {
-            "amino_acids": self.amino_acids,
-            "modifications": self.modifications,
-            "smiles_equivalences": self.smiles_equivalences,
-            "tokens": self.tokens,
-            "masses": self.masses,
-            "idx_to_mass": self.idx_to_mass,
-        }
-        path.write_text(json.dumps(alphabet_data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-
-    @classmethod
-    def load(cls, path: Path) -> Self:
-        """Load recorded token IDs and masses and rebuild their lookup tables.
-
-        Parameters
-        ----------
-        path : pathlib.Path
-            JSON file written by :meth:`save`.
-
-        Returns
-        -------
-        Alphabet
-            Alphabet using the recorded masses, independently of the current
-            amino-acid mass catalogue.
-
-        Raises
-        ------
-        ValueError
-            If the recorded token order disagrees with the saved definitions.
-        """
-        alphabet_data = json.loads(path.read_text(encoding="utf-8"))
-        alphabet = cls(
-            amino_acids=alphabet_data["amino_acids"],
-            modifications=alphabet_data["modifications"],
-            smiles_equivalences=alphabet_data["smiles_equivalences"],
-        )
-        if alphabet.tokens != alphabet_data["tokens"]:
-            raise ValueError(f"{path}: recorded token order does not match alphabet definitions")
-        alphabet.masses = {token: float(mass) for token, mass in alphabet_data["masses"].items()}
-        alphabet.idx_to_mass = {int(index): float(mass) for index, mass in alphabet_data["idx_to_mass"].items()}
-        alphabet.token_masses = torch.tensor(
-            [alphabet.idx_to_mass[index] for index in range(alphabet.vocab_size)], dtype=torch.float32
-        )
-        alphabet.mass_equivalences = alphabet._generate_mass_equivalences(alphabet.masses)
-        alphabet.mass_equivalences_idx = {
-            alphabet.tok_to_idx[token]: alphabet.tok_to_idx[equivalent]
-            for token, equivalent in alphabet.mass_equivalences.items()
-        }
-        alphabet.aa_neg_mass = [token for token, mass in alphabet.masses.items() if mass < 0]
-        return alphabet
 
     @staticmethod
     def _generate_tokens(amino_acids: list[str], modifications: dict[str, float]) -> list[str]:
