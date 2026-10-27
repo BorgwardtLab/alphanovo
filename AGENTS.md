@@ -61,6 +61,7 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 - Be conservative with resources (workers, memory) while avoiding OOM; estimate usage before submitting jobs, and start small when uncertain.
 - Prefer Hydra experiment entry points under `experiments/` with launchers from `config/hydra/launcher/` for cluster training/evaluation workflows.
 - Keep one launcher preset per cluster and partition. Use overrides for GPU types, node counts, tests, and experiment resources instead of adding launcher variants.
+- Adapt resource overrides to current availability while respecting site policy and workload requirements. Explain the specific bottleneck to the user when resources block progress.
 - Keep generated logs, checkpoints, and run outputs out of git unless the user explicitly asks to version a small artifact.
 
 ## Git commits and pull requests
@@ -92,6 +93,9 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Do not use section-separator comments such as `# ------- section -------`.
 - Do not put hard measurements in comments or docstrings. Timings, module counts, row counts, and test counts go stale silently and then mislead. State the mechanism and the direction of the trade-off instead, and keep the measured numbers in the commit message or PR description, where they are timestamped.
 - Prefer clear, explicit code over clever abstractions.
+- Add defensive handling only for failures encountered in development or actual inputs. Surface data and code problems instead of silently repairing or discarding them.
+- Use TigerStyle naming for variables introduced or renamed in the PR: put the subject or quantity first, followed by units and qualifiers, for example `latency_ms_max`. Keep the naming pass within the changed code.
+- When a parameter's documentation is inaccurate, correct the docstring instead of renaming the parameter.
 - Add batching or resource-management parameters only when representative workloads establish a resource constraint.
 - When unifying new output paths, prefer the dependency's existing behavior over changing its shared semantics. A difference introduced within an unmerged PR does not by itself justify changing the dependency's behavior for downstream users.
 - Do not call the two decode directions "arms" (no `_arm` suffixes, no "decoder arm" prose). Use "decoder" or "direction"; "arm" is reserved for bandits and limbs.
