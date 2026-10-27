@@ -22,8 +22,8 @@ axis maximum; panel a's diagram dimensions stay in `trustability_figure.py`. Rel
 paths resolve from the configuration file's directory, so a copy kept elsewhere sets
 `layout:` to the absolute path of this directory's `figure_layouts.yaml`.
 
-As configured, the renderer reads `panel_bcde_calibration_intact.csv` from
-`/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/`, the panel g–j tables from
+As configured, the renderer reads `panel_bcde_calibration.csv` from
+`/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/intact_screened/`, the panel g–j tables from
 `/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/updates/20261027_figure3/` and the
 panel f exemplar from its `exemplar/` subdirectory.
 It writes `trustability_figure.pdf` and `trustability_figure.png` to `results/trustability/`.
