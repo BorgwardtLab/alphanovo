@@ -27,6 +27,7 @@ from alphanovo.cli.dia_search import (
 )
 from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
 from alphanovo.tokenizers.tokenizers import Alphabet
+from alphanovo.utils.io import read_fasta
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.build import INTACT_PANEL_PREFIX, MIN_SCORE, SEARCHABLE_MAX_LENGTH
 from experiments.entrapment.dda import (
@@ -241,7 +242,7 @@ def searchable_forms(forms: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
 
 
 def _prune_fasta(path: Path, removed: set[str]) -> None:
-    records = _read_fasta(path)
+    records = list(read_fasta(str(path)))
     _write_fasta(
         path,
         [
@@ -392,21 +393,13 @@ def protein_decoys(records: list[tuple[str, str]]) -> list[tuple[str, str]]:
     return reference + [(header, sequence) for header, sequence in decoys if sequence not in targets]
 
 
-def _read_fasta(path: Path) -> list[tuple[str, str]]:
-    records = []
-    for block in path.read_text(encoding="utf-8").split(">")[1:]:
-        header, *lines = block.splitlines()
-        records.append((header, "".join(lines)))
-    return records
-
-
 def _write_fasta(path: Path, records: list[tuple[str, str]]) -> None:
     path.write_text("".join(f">{header}\n{sequence}\n" for header, sequence in records), encoding="utf-8")
 
 
 def _write_dda_database(run: Path, panel: Path) -> Path:
     shutil.copy2(panel / "extended.fasta", run / "extended.fasta")
-    records = _read_fasta(run / "extended.fasta")
+    records = list(read_fasta(str(run / "extended.fasta")))
     target_decoy = run / "extended_target_decoy.fasta"
     _write_fasta(target_decoy, records + protein_decoys(records))
     return target_decoy
