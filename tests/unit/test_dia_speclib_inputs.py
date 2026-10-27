@@ -6,7 +6,8 @@ import pandas as pd
 import pytest
 from alphabase.protein.fasta import SpecLibFasta
 
-from scripts.dia_search.peptide_inputs import prepare_tryptic_library
+from experiments.entrapment.build import _write_augmented_fastas
+from scripts.dia_search.peptide_inputs import load_fasta_split, prepare_tryptic_library
 
 PRECURSOR_KEYS = ["sequence", "mods", "mod_sites", "charge"]
 
@@ -118,6 +119,19 @@ def test_appended_namespace_classifies_entries_and_keeps_metadata(tmp_path: Path
     assert set(rows.loc[rows["proteins"] == "REFERENCE", "sequence"]) == {"PEPTIDEK", "AAAAAAAR"}
     proteins = library.protein_df.set_index("protein_id")
     assert proteins.loc["REFERENCE", "gene_name"] == "REFGENE"
+
+
+def test_entrapment_panel_fastas_round_trip_as_appended_entries(tmp_path: Path) -> None:
+    proteome = _fasta(tmp_path, "proteome.fasta", [("sp|P1|REF_ECOLI", "MAAAAKPEPTIDEKGGGGGR")])
+    _write_augmented_fastas(proteome, tmp_path, ["LLLLLKAAAAR"], ["EDITPEPKR"], {"LLLLLKAAAAR": {"sample"}})
+    extended = tmp_path / "extended.fasta"
+
+    reference, appended = load_fasta_split([str(extended)])
+    assert [protein["sequence"] for protein in reference.values()] == ["MAAAAKPEPTIDEKGGGGGR"]
+    assert [protein["sequence"] for protein in appended] == ["LLLLLKAAAAR", "EDITPEPKR"]
+    library = _library()
+    prepare_tryptic_library(library, extended, min_len=5, max_len=30)
+    assert {"LLLLLKAAAAR", "EDITPEPKR"} <= set(library.precursor_df["sequence"])
 
 
 def test_an_only_length_and_mz_exclusions_do_not_restore_candidates(tmp_path: Path) -> None:

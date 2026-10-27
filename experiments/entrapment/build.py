@@ -310,7 +310,7 @@ def _write_augmented_fastas(
 ) -> None:
     target_extended = out_dir / "target_extended.fasta"
     _append_to_fasta(
-        target_proteome,
+        [target_proteome],
         target_extended,
         target_peptides,
         peptide_to_samples=target_samples,
@@ -318,7 +318,7 @@ def _write_augmented_fastas(
     )
     extended = out_dir / "extended.fasta"
     _append_to_fasta(
-        target_extended,
+        [target_extended],
         extended,
         entrapment_peptides,
         peptide_to_samples=None,
