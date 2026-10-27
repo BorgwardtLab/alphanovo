@@ -19,7 +19,7 @@ from matplotlib.lines import Line2D
 from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.colors import BLUE, MUTED, ORANGE
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import apply_panel_style
+from alphanovo.utils.figures.figure import apply_panel_style, percent_ticks, row_legend
 from alphanovo.utils.figures.units import PT_PER_MM
 from alphanovo.utils.logging import configure_logging
 from experiments.entrapment.calibration import WORKING_LEVEL
@@ -102,8 +102,7 @@ def _draw(ax: plt.Axes, curves: pd.DataFrame, *, full_sweep: bool) -> None:
     ax.axhline(1.0, color=MUTED, linestyle=":", linewidth=widths["small"], zorder=1)
     ax.set_xlim(0, max(105.0, float(shown.retention.max()) + 2))
     ax.set_ylim(0, None)
-    ax.xaxis.set_major_formatter(lambda value, _: f"{value:g}%")
-    ax.yaxis.set_major_formatter(lambda value, _: f"{value:g}%")
+    percent_ticks(ax.xaxis, ax.yaxis)
     ax.set_xlabel("additional targets retained (% of q ≤ 1% set)")
     ax.set_ylabel("combined FDP")
 
@@ -119,7 +118,7 @@ def _legend(fig: plt.Figure, *, full_sweep: bool) -> Legend:
     ]
     if full_sweep:
         handles.append(Line2D([], [], color=MUTED, linestyle=":", linewidth=widths["large"], label="PEP ≤ 0.01 sweep"))
-    return fig.legend(handles=handles, ncol=len(handles), loc="center", fontsize=plot_settings.font_sizes["medium"])
+    return row_legend(fig, handles)
 
 
 def render(curves: pd.DataFrame, pdf_path: Path, *, full_sweep: bool) -> None:
