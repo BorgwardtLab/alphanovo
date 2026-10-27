@@ -201,11 +201,11 @@ def panel_g_sequence_coverage(ax: plt.Axes, data_dir: Path) -> None:
     edges = np.linspace(0, 1, 11)
     for side, color, label in (("canonical", MUTED, "canonical"), ("appended", BLUE, "noncanonical")):
         values = table.loc[table.side == side, "coverage"].to_numpy()
-        ax.hist(
-            values,
-            bins=edges,
-            weights=np.full(len(values), 1 / len(values)),
-            histtype="step",
+        counts, _ = np.histogram(values, bins=edges)
+        ax.stairs(
+            counts / len(values),
+            edges,
+            baseline=None,
             color=color,
             linewidth=WIDTHS["large"],
             label=f"{label} median {np.median(values):.0%} (n = {len(values):,})",
