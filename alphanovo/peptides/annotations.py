@@ -20,35 +20,6 @@ TERMINAL_SITES = frozenset(
 _MASS_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 
 
-def _parse_mass_delta(annotation: str) -> float | None:
-    """Read a signed numeric mass delta in Da; return None for a catalogue name.
-
-    The number may be an integer, decimal, or exponent. A numeric delta does
-    not identify a catalogue modification or replace its supplied precision.
-
-    Examples
-    --------
-    >>> from alphanovo.peptides.annotations import _parse_mass_delta
-    >>> _parse_mass_delta("MassShift:+15.995@M")
-    15.995
-    >>> _parse_mass_delta("MassShift:-17.027@Any_N-term")
-    -17.027
-    >>> _parse_mass_delta("MassShift:+1e-9@M")
-    1e-09
-    >>> _parse_mass_delta("Oxidation@M") is None
-    True
-    """
-    if not annotation.startswith("MassShift:"):
-        return None
-    number = annotation.partition("@")[0].removeprefix("MassShift:")
-    if _MASS_NUMBER.fullmatch(number) is None or number[0] not in "+-":
-        raise ValueError(f"Invalid mass delta: {annotation!r}")
-    mass_delta = float(number)
-    if not math.isfinite(mass_delta):
-        raise ValueError(f"Nonfinite mass delta: {annotation!r}")
-    return mass_delta
-
-
 @dataclass(frozen=True)
 class Modification:
     """Chemical annotation and its allowed residue/terminal placement.
@@ -78,59 +49,32 @@ class Modification:
     unimod_id: int | None = None
 
 
-def _modification_from_alphabase(name: str, delta: float) -> Modification:
-    """Read placement from an AlphaBase ``Name@Site`` annotation."""
-    _, separator, site = name.partition("@")
-    if not separator or not site:
-        raise ValueError(f"Modification '{name}' requires @site")
-    match site:
-        case ModificationKeys.ANY_N_TERM | ModificationKeys.PROTEIN_N_TERM:
-            return Modification(None, delta, name, 0)
-        case ModificationKeys.ANY_C_TERM | ModificationKeys.PROTEIN_C_TERM:
-            return Modification(None, delta, name, -1)
-        case "Anywhere":
-            return Modification(None, delta, name)
-        case _ if "^" in site:
-            residue, terminus = site.split("^", 1)
-            if terminus not in TERMINAL_SITES:
-                raise ValueError(f"Unknown modification site '{site}'")
-            position = 1 if terminus in {ModificationKeys.ANY_N_TERM, ModificationKeys.PROTEIN_N_TERM} else -1
-            return Modification(residue, delta, name, position)
-        case _:
-            if len(site) != 1 or not site.isupper():
-                raise ValueError(f"Unknown modification site '{site}'")
-            return Modification(site, delta, name)
-
-
-def modification_metadata(name: str) -> Modification:
-    """Return catalogue metadata or the supplied numeric mass delta.
+def peptide_annotations(sequence: str, mods: str, sites: str) -> list[tuple[str, int]]:
+    """Read paired annotations without dropping repeated sites.
 
     Parameters
     ----------
-    name : str
-        Complete AlphaBase ``Name@Site`` annotation or numeric ``MassShift``.
+    sequence : str
+        Unmodified residue sequence.
+    mods, sites : str
+        Semicolon-separated AlphaBase annotations and corresponding sites.
 
     Returns
     -------
-    Modification
-        Chemical identity, delta, composition, UniMod accession, and placement.
-
-    Raises
-    ------
-    ValueError
-        If chemistry cannot be resolved or the site syntax is invalid.
+    list[tuple[str, int]]
+        Supplied identities and normalized sites, in input order.
     """
-    mass_delta = _parse_mass_delta(name)
-    if mass_delta is not None:
-        return _modification_from_alphabase(name, mass_delta)
-    catalogue_name = MODIFICATION_ALIASES.get(name, name)
-    if catalogue_name not in MOD_INFO_DICT:
-        raise ValueError(f"Unknown modification '{name}'")
-    row = MOD_INFO_DICT[catalogue_name]
-    site = _modification_from_alphabase(name, float(row["mass"]))
-    return Modification(
-        site.residue, site.mass_shift, name, site.position, str(row["composition"]), int(row["unimod_id"])
-    )
+    if not mods and not sites:
+        return []
+    if not mods or not sites:
+        raise ValueError("Modification names and sites must both be supplied")
+    names, raw_sites = mods.split(";"), sites.split(";")
+    if len(names) != len(raw_sites):
+        raise ValueError("Modification/site count differs")
+    return [
+        (name, normalize_modification_site(sequence, name, int(site)))
+        for name, site in zip(names, raw_sites, strict=False)
+    ]
 
 
 def normalize_modification_site(sequence: str, mod_name: str, site: int) -> int:
@@ -181,29 +125,85 @@ def normalize_modification_site(sequence: str, mod_name: str, site: int) -> int:
     return site
 
 
-def peptide_annotations(sequence: str, mods: str, sites: str) -> list[tuple[str, int]]:
-    """Read paired annotations without dropping repeated sites.
+def modification_metadata(name: str) -> Modification:
+    """Return catalogue metadata or the supplied numeric mass delta.
 
     Parameters
     ----------
-    sequence : str
-        Unmodified residue sequence.
-    mods, sites : str
-        Semicolon-separated AlphaBase annotations and corresponding sites.
+    name : str
+        Complete AlphaBase ``Name@Site`` annotation or numeric ``MassShift``.
 
     Returns
     -------
-    list[tuple[str, int]]
-        Supplied identities and normalized sites, in input order.
+    Modification
+        Chemical identity, delta, composition, UniMod accession, and placement.
+
+    Raises
+    ------
+    ValueError
+        If chemistry cannot be resolved or the site syntax is invalid.
     """
-    if not mods and not sites:
-        return []
-    if not mods or not sites:
-        raise ValueError("Modification names and sites must both be supplied")
-    names, raw_sites = mods.split(";"), sites.split(";")
-    if len(names) != len(raw_sites):
-        raise ValueError("Modification/site count differs")
-    return [
-        (name, normalize_modification_site(sequence, name, int(site)))
-        for name, site in zip(names, raw_sites, strict=False)
-    ]
+    mass_delta = _parse_mass_delta(name)
+    if mass_delta is not None:
+        return _modification_from_alphabase(name, mass_delta)
+    catalogue_name = MODIFICATION_ALIASES.get(name, name)
+    if catalogue_name not in MOD_INFO_DICT:
+        raise ValueError(f"Unknown modification '{name}'")
+    row = MOD_INFO_DICT[catalogue_name]
+    site = _modification_from_alphabase(name, float(row["mass"]))
+    return Modification(
+        site.residue, site.mass_shift, name, site.position, str(row["composition"]), int(row["unimod_id"])
+    )
+
+
+def _parse_mass_delta(annotation: str) -> float | None:
+    """Read a signed numeric mass delta in Da; return None for a catalogue name.
+
+    The number may be an integer, decimal, or exponent. A numeric delta does
+    not identify a catalogue modification or replace its supplied precision.
+
+    Examples
+    --------
+    >>> from alphanovo.peptides.annotations import _parse_mass_delta
+    >>> _parse_mass_delta("MassShift:+15.995@M")
+    15.995
+    >>> _parse_mass_delta("MassShift:-17.027@Any_N-term")
+    -17.027
+    >>> _parse_mass_delta("MassShift:+1e-9@M")
+    1e-09
+    >>> _parse_mass_delta("Oxidation@M") is None
+    True
+    """
+    if not annotation.startswith("MassShift:"):
+        return None
+    number = annotation.partition("@")[0].removeprefix("MassShift:")
+    if _MASS_NUMBER.fullmatch(number) is None or number[0] not in "+-":
+        raise ValueError(f"Invalid mass delta: {annotation!r}")
+    mass_delta = float(number)
+    if not math.isfinite(mass_delta):
+        raise ValueError(f"Nonfinite mass delta: {annotation!r}")
+    return mass_delta
+
+
+def _modification_from_alphabase(name: str, delta: float) -> Modification:
+    """Read placement from an AlphaBase ``Name@Site`` annotation."""
+    _, separator, site = name.partition("@")
+    if not separator or not site:
+        raise ValueError(f"Modification '{name}' requires @site")
+    match site:
+        case ModificationKeys.ANY_N_TERM | ModificationKeys.PROTEIN_N_TERM:
+            return Modification(None, delta, name, 0)
+        case ModificationKeys.ANY_C_TERM | ModificationKeys.PROTEIN_C_TERM:
+            return Modification(None, delta, name, -1)
+        case "Anywhere":
+            return Modification(None, delta, name)
+        case _ if "^" in site:
+            residue, terminus = site.split("^", 1)
+            if terminus not in TERMINAL_SITES:
+                raise ValueError(f"Unknown modification site '{site}'")
+            position = 1 if terminus in {ModificationKeys.ANY_N_TERM, ModificationKeys.PROTEIN_N_TERM} else -1
+            return Modification(residue, delta, name, position)
+        case _:
+            if len(site) != 1 or not site.isupper():
+                raise ValueError(f"Unknown modification site '{site}'")
+            return Modification(site, delta, name)
