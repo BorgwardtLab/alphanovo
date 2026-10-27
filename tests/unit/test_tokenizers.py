@@ -2,10 +2,12 @@
 
 import pytest
 import torch
+from alphabase.constants.aa import AA_ASCII_MASS
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
+from alphabase.constants.modification import MOD_DF
 
-from alphanovo.constants import METAPTCM_MODIFICATIONS, SMILES_EQUIVALENCES
-from alphanovo.tokenizers import reverse_peptide_token_tensors, to_canonical_token_order
+from alphanovo.constants import METAPTCM_MODIFICATIONS, MODIFICATIONS, SMILES_EQUIVALENCES
+from alphanovo.tokenizers import Alphabet, reverse_peptide_token_tensors, to_canonical_token_order
 
 
 class TestAlphabetTokenMapping:
@@ -33,6 +35,11 @@ class TestAlphabetTokenMapping:
             orig_idx = alphabet.tok_to_idx[orig_tok]
             equiv_idx = alphabet.tok_to_idx[equiv_tok]
             assert alphabet.mass_equivalences_idx[orig_idx] == equiv_idx
+
+    def test_mass_equivalences_group_isobars_from_different_sums(self):
+        modifications = {**MODIFICATIONS, "[Phe->Gly@F]": MOD_DF.loc["Phe->Gly@F", "mass"]}
+
+        assert Alphabet(modifications=modifications).mass_equivalences["[Phe->Gly@F]"] == "G"
 
     def test_mod_to_unmod_idx_mapping(self, alphabet):
         """Test that modified tokens map to their unmodified counterparts."""
@@ -172,7 +179,7 @@ class TestAlphabetModifications:
                     "T",
                 ],
                 4,
-                443.22433,
+                443.22425,
             ),
             (
                 "AAVAVGAASGC",
@@ -386,17 +393,18 @@ class TestAlphabetDecoding:
         tokens = [alphabet.cls_idx, *alphabet.encode("PEPTIDE", "", ""), alphabet.padding_idx, alphabet.padding_idx]
         assert alphabet.decode(tokens, remove_special_tokens=True) == "PEPTIDE"
 
-    def test_decode_to_mass_equivalent(self, alphabet):
-        """Test decoding to mass equivalent tokens."""
-        # Create sequence with tokens that have mass equivalents
-        if alphabet.mass_equivalences:
-            orig_tok = next(iter(alphabet.mass_equivalences.keys()))
-            equiv_tok = alphabet.mass_equivalences[orig_tok]
-            indices = torch.tensor([alphabet.tok_to_idx[orig_tok]])
-            result = alphabet.decode(indices, to_mass_equivalent=True)
-            # After conversion, should decode to equivalent token
-            expected = equiv_tok
-            assert result == expected
+    @pytest.mark.parametrize(
+        ("token", "expected"),
+        [
+            ("L", "I"),
+            ("[Deamidated@N]", "D"),
+            ("[Glu->pyro-Glu@E^Any_N-term]", "[Gln->pyro-Glu@Q^Any_N-term]"),
+        ],
+    )
+    def test_decode_to_mass_equivalent(self, alphabet, token, expected):
+        indices = torch.tensor([alphabet.tok_to_idx[token]])
+
+        assert alphabet.decode(indices, to_mass_equivalent=True) == expected
 
     def test_decode_list_of_tensors(self, alphabet):
         """Test decoding a list of tensors."""
@@ -462,6 +470,13 @@ class TestAlphabetSpecialTokens:
 
 class TestAlphabetMassCalculations:
     """Test suite for mass calculation methods."""
+
+    def test_mass_tables_preserve_precision_before_float32_conversion(self, alphabet):
+        modification_residue = "[Pro->(2S,4R)-4-fluoroproline@P]"
+        modification_terminal = "[Glc-TA@Any_N-term]"
+
+        assert alphabet.masses[modification_residue] == AA_ASCII_MASS[ord("P")] + MODIFICATIONS[modification_residue]
+        assert alphabet.masses[modification_terminal] == MODIFICATIONS[modification_terminal]
 
     def test_get_sequence_mass_simple(self, alphabet):
         """Test mass calculation for a simple peptide from both tensor and list input."""

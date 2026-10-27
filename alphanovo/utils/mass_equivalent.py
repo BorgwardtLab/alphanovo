@@ -15,6 +15,7 @@ from itertools import product
 
 from alphabase.constants.aa import calc_AA_masses
 
+from alphanovo.constants import INSTRUMENT_MASS_TOL_DA
 from alphanovo.utils.fasta_mapping import peptide_search
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
@@ -22,7 +23,6 @@ STANDARD_AMINO_ACIDS = "GAVLIPFWMSTCYHDENQKR"
 AA_MASS: dict[str, float] = {
     aa: float(mass) for aa, mass in zip(STANDARD_AMINO_ACIDS, calc_AA_masses(STANDARD_AMINO_ACIDS), strict=True)
 }
-MASS_TOL = 0.02
 CAM_MODIFICATION = "Carbamidomethyl@C"
 
 
@@ -47,7 +47,7 @@ class MassEquivalentSearchOptions:
 
 
 def _mass_equivalent_pairs() -> list[tuple[str, str]]:
-    """Enumerate ordered fragment pairs of equal mass within ``MASS_TOL``.
+    """Enumerate ordered fragment pairs of equal mass within ``INSTRUMENT_MASS_TOL_DA``.
 
     Covers single residue against di-residue (N <-> GG) and di-residue against
     di-residue (AD <-> EG). Pairs that differ only by I/L are skipped, since the
@@ -60,14 +60,14 @@ def _mass_equivalent_pairs() -> list[tuple[str, str]]:
     pairs: list[tuple[str, str]] = []
     for aa, single_mass in AA_MASS.items():
         for combo, combo_mass in di_combos.items():
-            if abs(single_mass - combo_mass) < MASS_TOL:
+            if abs(single_mass - combo_mass) < INSTRUMENT_MASS_TOL_DA:
                 pairs.append((aa, combo))
                 pairs.append((combo, aa))
 
     combos = list(di_combos)
     for i, first in enumerate(combos):
         for second in combos[i + 1 :]:
-            if abs(di_combos[first] - di_combos[second]) < MASS_TOL and normalize_peptide_sequence(
+            if abs(di_combos[first] - di_combos[second]) < INSTRUMENT_MASS_TOL_DA and normalize_peptide_sequence(
                 first
             ) != normalize_peptide_sequence(second):
                 pairs.append((first, second))

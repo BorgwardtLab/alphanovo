@@ -14,10 +14,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 from tqdm import tqdm
 
-from alphanovo.tokenizers.tokenizers import Alphabet
-
-_ALPHABET = Alphabet()
-_MASSES = _ALPHABET.masses
+from alphanovo.constants import MODIFICATIONS
 
 
 def _get_mass_shift(mod_name: str) -> float | None:
@@ -32,31 +29,16 @@ def _get_mass_shift(mod_name: str) -> float | None:
     Returns
     -------
     float | None
-        The delta mass (Da) rounded to 3 decimals, or ``None`` if the
+        The delta mass (Da), or ``None`` if the
         modification is unknown.
     """
 
     token_key = f"[{mod_name}]"
-    if token_key not in _MASSES:
+    if token_key not in MODIFICATIONS:
         logger.warning(f"Unknown modification '{mod_name}', skipping.")
         return None
 
-    total_mass = _MASSES[token_key]
-
-    try:
-        _, location = mod_name.split("@", 1)
-    except ValueError:
-        logger.warning(f"Unknown modification '{mod_name}', skipping.")
-        return None
-
-    if "^" in location:
-        residue, _ = location.split("^", 1)
-    else:
-        residue = location
-
-    if len(residue) == 1 and residue in _MASSES:
-        return round(total_mass - _MASSES[residue], 3)
-    return round(total_mass, 3)
+    return MODIFICATIONS[token_key]
 
 
 def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) -> str:
