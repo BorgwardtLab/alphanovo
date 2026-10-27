@@ -237,7 +237,7 @@ def test_final_report_depends_on_every_analysis_job(tmp_path, monkeypatch, workf
     executor.submit.return_value = SimpleNamespace(job_id="401_0")
     monkeypatch.setattr(workflow, "submit_dia_search_pipeline", submit_pipeline)
 
-    receipt_path = workflow._submit_workflows_and_reports(configs, tmp_path, "fresh")
+    receipt_path = workflow._submit_workflows_and_reports(configs, tmp_path, "fresh", None)
 
     assert any(
         call.kwargs.get("slurm_dependency") == "afterok:301:302" for call in executor.update_parameters.call_args_list

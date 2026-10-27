@@ -20,11 +20,6 @@ from alphabase.spectral_library.translate import mod_to_unimod_dict
 from loguru import logger
 from pyteomics import fasta
 
-from alphanovo.cli.dia_search import (
-    select_steps,
-    submit_dia_search_pipeline,
-    validate_selected_steps,
-)
 from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.io import read_fasta
@@ -40,24 +35,23 @@ from experiments.entrapment.dda import (
 )
 from experiments.entrapment.workflow import (
     DEFAULT_DATASET,
-    PAIRS,
-    REPOSITORY_ROOT,
-    compose_workflow_config,
-    submit_fdp_reports,
+    _submit_workflows_and_reports,
+    compose_workflow_configs,
+    output_specs,
 )
 
 DEFAULT_PANEL_ROOT = Path("/fs/pool/pool-mann-projects/Lebedev/dark/JBMR")
 SOURCE_PREFIX = "screened"
 FORMS_NAME = "appended_forms.tsv"
 COPIED_FILES = ("entrapment_sets.json", "target_extended.fasta", "extended.fasta")
-DIANN_OVERRIDES = (
+DIA_SEARCH_OVERRIDES = (
+    f"speclib.appended_forms='${{paths.output_dir}}/{FORMS_NAME}'",
     "diann.reannotate=false",
     "diann.individual_mass_acc=true",
     "diann.individual_windows=true",
     "diann.no_norm=true",
+    "diann.qvalue=0.1",
 )
-# Run q-value of the search, so the FDR threshold sweep extends past 1%.
-SWEEP_QVALUE = 0.1
 # Modifications DIA-NN 2.3.2 recognises in a library without unimod.obo in its installation
 # folder, tested by loading a library carrying each accession the panels' predictions use.
 # Forms with any other modification are left out: DIA-NN cannot recompute their masses.
@@ -296,24 +290,13 @@ def prune_panel(panel: Path, unsearchable: pd.DataFrame) -> dict:
     return receipt
 
 
-def _specs(panel_root: Path, species: list[str], prefix: str) -> list[tuple[str, str, Path]]:
-    unknown = set(species) - {target for target, _ in PAIRS}
-    if unknown:
-        raise typer.BadParameter(f"Unknown species: {sorted(unknown)}")
-    specs = []
-    for target, donor in PAIRS:
-        if target in species:
-            specs.extend((target, entrap, panel_root / target / f"{prefix}_{entrap}") for entrap in (donor, "shuffled"))
-    return specs
-
-
 @app.command()
 def prepare(
     species: list[str] = typer.Option(..., help="Target species to prepare, foreign and shuffled panels."),
     panel_root: Path = typer.Option(DEFAULT_PANEL_ROOT),
 ) -> None:
     """Copy screened panels into fresh intact directories and write their predicted forms."""
-    for target, entrap, output_dir in _specs(panel_root, species, INTACT_PANEL_PREFIX):
+    for target, entrap, output_dir in output_specs(panel_root, INTACT_PANEL_PREFIX, species=species):
         source = panel_root / target / f"{SOURCE_PREFIX}_{entrap}"
         receipt = json.loads((source / "entrapment_sets.json").read_text(encoding="utf-8"))
         output_dir.mkdir(exist_ok=False)
@@ -332,29 +315,15 @@ def submit(
     cpu_partition: str = typer.Option("p.hpcl93"),
 ) -> None:
     """Submit library generation, DIA-NN search and analysis, then the FDP report."""
-    configs = []
-    for target, _, output_dir in _specs(panel_root, species, INTACT_PANEL_PREFIX):
-        if (output_dir / "dia_search_submission.json").exists():
-            raise FileExistsError(f"{output_dir} was already submitted")
-        config = compose_workflow_config(
-            target,
-            output_dir,
-            DEFAULT_DATASET,
-            cpu_partition,
-            extra_overrides=[
-                f"speclib.appended_forms={output_dir / FORMS_NAME}",
-                *DIANN_OVERRIDES,
-                f"diann.qvalue={SWEEP_QVALUE}",
-            ],
-        )
-        validate_selected_steps(config, select_steps(config))
-        configs.append((output_dir, config))
-    analysis_jobs = []
-    for output_dir, config in configs:
-        job_ids = submit_dia_search_pipeline(config, REPOSITORY_ROOT)
-        logger.info("Submitted {}: {}", output_dir, job_ids)
-        analysis_jobs.append(job_ids["analysis"])
-    submit_fdp_reports(configs[0][1], tuple(analysis_jobs), panel_root, INTACT_PANEL_PREFIX, SEARCHABLE_MAX_LENGTH)
+    configs = compose_workflow_configs(
+        panel_root,
+        DEFAULT_DATASET,
+        cpu_partition,
+        INTACT_PANEL_PREFIX,
+        species=species,
+        extra_overrides=DIA_SEARCH_OVERRIDES,
+    )
+    _submit_workflows_and_reports(configs, panel_root, INTACT_PANEL_PREFIX, SEARCHABLE_MAX_LENGTH)
 
 
 def protein_decoys(records: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -419,7 +388,7 @@ def prepare_dda(
     nor N-terminal methionine clipping, unlike the DIA library. Appended entries are digested
     like proteins and are not restricted to their predicted forms.
     """
-    for target, entrap, panel in _specs(panel_root, species, INTACT_PANEL_PREFIX):
+    for target, entrap, panel in output_specs(panel_root, INTACT_PANEL_PREFIX, species=species):
         run = output_root / target / f"dda_{INTACT_PANEL_PREFIX}_{entrap}"
         run.mkdir(parents=True)
         target_decoy = _write_dda_database(run, panel)

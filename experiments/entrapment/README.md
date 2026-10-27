@@ -77,7 +77,8 @@ uv run python -m experiments.entrapment.intact prepare --species E_coli ...
 uv run python -m experiments.entrapment.intact submit --species E_coli ...
 ```
 
-`submit` runs library generation, the DIA-NN search and the FDP report of each panel.
+`submit` runs library generation, the DIA-NN search and the FDP report of each panel. The search
+reports precursors up to q-value 0.1, so the calibration sweep extends past 1%.
 Figure 3b-e and the DDA supplement use these panels.
 
 ## Reading the result
