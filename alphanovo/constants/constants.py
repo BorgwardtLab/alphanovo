@@ -142,13 +142,12 @@ METAPTCM_MODIFICATIONS: tuple[str, ...] = (
 # only whether a lookup finds it. alphabase's modification (mass) table defines GG@K but not
 # GlyGly@K (both Unimod:121).
 MODIFICATION_ALIASES: dict[str, str] = {
+    "Gluratylation@K": "Glutarylation@K",
     "GlyGly@K": "GG@K",
 }
 
-# alphabase's SMILES dictionary, which decides what Kontext can predict, additionally lacks the
-# TMT6plex spellings; TMT6plex and TMT10plex are the same Unimod entry (id 737) under two kit
-# names. TMT10plex@S/T/Y are absent from that dictionary too, so aliasing those would change
-# nothing.
+# Kontext preprocessing uses TMT10plex names for N-terminal and lysine TMT6plex labels;
+# both kit names describe the same Unimod entry (737).
 KONTEXT_MOD_ALIASES: dict[str, str] = {
     **MODIFICATION_ALIASES,
     "TMT6plex@Any_N-term": "TMT10plex@Any_N-term",
