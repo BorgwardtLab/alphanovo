@@ -123,7 +123,8 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
   from file provenance. Use explicit stage dependencies instead of runtime audit
   files, repeated input scans or producer revalidation. Treat configured paths
   and generated artifacts as trusted.
-- Order modules for top-down reading: constants and data types, public entry points, orchestration, then private helpers grouped by responsibility. Within classes, put constructors and properties first, followed by public operations and private helpers. Preserve ordering required by import-time initialization and decorators.
+- Keep changes limited to the requested scope. Do not perform incidental cleanup, remove useful docstrings, or reorganize modules and scripts that the PR does not extensively change, including conversion code.
+- Apply function-order conventions only to new or extensively rewritten modules: constants and data types, public entry points, orchestration, then private helpers grouped by responsibility. Preserve existing structure elsewhere.
 - Add defensive handling only for failures encountered in development or actual inputs. Surface data and code problems instead of silently repairing or discarding them.
 - Use TigerStyle naming for variables introduced or renamed in the PR: put the subject or quantity first, followed by units and qualifiers, for example `latency_ms_max`. Keep the naming pass within the changed code.
 - When a parameter's documentation is inaccurate, correct the docstring instead of renaming the parameter.
