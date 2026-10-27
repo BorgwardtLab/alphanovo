@@ -6,39 +6,44 @@ the 1 % working point marked. Both figures draw the tile from here so the estima
 colours, dash patterns, annotation placement and axis furniture stay identical.
 """
 
+from typing import NamedTuple
+
 import matplotlib.pyplot as plt
 import pandas as pd
+from matplotlib.legend import Legend
+from matplotlib.lines import Line2D
 
+from alphanovo.utils.figures import layout
+from alphanovo.utils.figures.colors import BLUE, INK, MUTED, ORANGE, TEAL
 from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.figure import percent_ticks
 
-INK = "#1E2530"
-MUTED = "#8A93A1"
 ESTIMATOR_STYLE = {
-    "lower_bound": ("#EE6445", ":", "lower bound"),
-    "combined": ("#3682BA", "-", "combined"),
-    "paired": ("#5CB7AA", "--", "paired"),
+    "lower_bound": (ORANGE, ":", "lower bound"),
+    "combined": (BLUE, "-", "combined"),
+    "paired": (TEAL, "--", "paired"),
 }
 CALIBRATION_AXIS_MAX = 2.0
 WORKING_LEVEL = 0.01
-# Figure 3 draws its calibration tiles with matplotlib's default face and axis furniture;
-# only the PDF text embedding is set so labels stay editable.
-FIGURE3_RCPARAMS = {"pdf.fonttype": 42, "ps.fonttype": 42, "svg.fonttype": "none", "font.family": "DejaVu Sans"}
+CALIBRATION_TILES = (
+    ("foreign", ("lower_bound", "combined"), "none"),
+    ("shuffled", ("lower_bound", "combined", "paired"), "none"),
+    ("foreign", ("lower_bound", "combined"), "accept_list"),
+    ("shuffled", ("lower_bound", "combined", "paired"), "accept_list"),
+)
 
 
 def square_percent_axes(ax: plt.Axes) -> None:
     """Square the tile and label both axes in percent from 0 to the calibration maximum."""
-    small = plot_settings.font_sizes["small"]
     ticks = [0, CALIBRATION_AXIS_MAX / 2, CALIBRATION_AXIS_MAX]
     ax.set_box_aspect(1)
     ax.set_xlim(0, CALIBRATION_AXIS_MAX)
     ax.set_ylim(0, CALIBRATION_AXIS_MAX)
     ax.set_xticks(ticks)
     ax.set_yticks(ticks)
-    ax.xaxis.set_major_formatter(lambda value, _: f"{value:g}%")
-    ax.yaxis.set_major_formatter(lambda value, _: f"{value:g}%")
-    ax.set_xlabel("FDR threshold", fontsize=small)
-    ax.set_ylabel("estimated FDP", fontsize=small)
-    ax.tick_params(labelsize=small)
+    percent_ticks(ax.xaxis, ax.yaxis)
+    ax.set_xlabel("FDR threshold")
+    ax.set_ylabel("estimated FDP")
 
 
 def calibration_tile(  # noqa: PLR0913
@@ -108,7 +113,7 @@ def calibration_tile(  # noqa: PLR0913
         values.append((float(at_working), color))
     for row, (at_working, color) in enumerate(sorted(values)):
         ax.annotate(
-            f"{at_working:.2f}% at 1%",
+            f"{at_working:.2f}% at {WORKING_LEVEL:.0%}",
             (0.15, 0.92 - 0.105 * row),
             xycoords="axes fraction",
             ha="left",
@@ -116,3 +121,116 @@ def calibration_tile(  # noqa: PLR0913
             color=color,
         )
     square_percent_axes(ax)
+
+
+def tile_title(arm: str, evidence_filter: str, per_peptide_filter: str, *, wrap: bool = False) -> str:
+    """Title of one tile: the entrapment construction, then the per-peptide filter when it applies."""
+    title = f"{arm} entrapment"
+    if evidence_filter == "accept_list":
+        title += "\nper-peptide filter" + ("\n" if wrap else " ") + f"({per_peptide_filter})"
+    return title
+
+
+def estimator_handles() -> list[Line2D]:
+    """Legend handles of every estimator in :data:`ESTIMATOR_STYLE`."""
+    return [
+        Line2D([], [], color=color, linestyle=linestyle, linewidth=plot_settings.linewidths["large"], label=label)
+        for color, linestyle, label in ESTIMATOR_STYLE.values()
+    ]
+
+
+def estimator_legend(fig: plt.Figure) -> Legend:
+    """One-row figure legend of every estimator in :data:`ESTIMATOR_STYLE`."""
+    handles = estimator_handles()
+    return fig.legend(handles=handles, ncol=len(handles), loc="center")
+
+
+class CalibrationGrid(NamedTuple):
+    """Placement of the four calibration tiles and their legend, in page points from the top left.
+
+    ``boxes`` lists the tile boxes in reading order as ``(left, top, width, height)``;
+    ``letters`` gives the left edge of each tile's panel letter; ``title_lines`` gives the
+    top of each tile row's letter line; ``bottom`` is the lower edge of the legend, or of the
+    lower tiles' decorations when the grid has no legend row.
+    """
+
+    boxes: list[tuple[float, float, float, float]]
+    legend_centre: tuple[float, float] | None
+    letters: list[float]
+    title_lines: tuple[float, float]
+    bottom: float
+
+
+def calibration_grid(  # noqa: PLR0913
+    fig: plt.Figure,
+    axes: list[plt.Axes],
+    legend: Legend | None,
+    left: float,
+    top: float,
+    width: float,
+    height: float | None = None,
+) -> CalibrationGrid:
+    """Fit the four drawn calibration tiles and the estimator legend below them into a block.
+
+    The tiles stay square. The left tiles start where their y-axis labels fit inside
+    ``left``, the right tiles end where their tick labels fit inside ``left + width``, and
+    the legend, when given, is centred under the tiles. Without ``height`` the tile side fills the width
+    with ``layout.TILE_GAP_PT`` between the columns' decorations; with it the side fills the
+    height.
+
+    Parameters
+    ----------
+    fig : plt.Figure
+        Figure on a drawn canvas.
+    axes : list[plt.Axes]
+        The four tiles in reading order.
+    legend : Legend or None
+        The estimator legend from :func:`estimator_legend`, or None when the legend sits
+        inside a tile and the grid has no legend row.
+    left, top : float
+        Points from the page's left and top edges to the block.
+    width : float
+        Width of the block in points.
+    height : float, optional
+        Height of the block in points, down to the legend's lower edge.
+
+    Returns
+    -------
+    CalibrationGrid
+        Tile boxes, legend centre, letter positions, row letter lines and the block's bottom.
+    """
+    left_dec, top_dec, right_dec, bottom_dec = zip(*(layout.decorations_pt(ax) for ax in axes), strict=True)
+    lead = layout.letter_lead(fig)
+    legend_h, legend_gap = 0.0, 0.0
+    if legend is not None:
+        _, legend_top_edge, _, legend_bottom_edge = layout.extent_pt(fig, [legend])
+        legend_h, legend_gap = legend_bottom_edge - legend_top_edge, layout.LEGEND_GAP_PT
+    upper_top, upper_bottom = max(top_dec[0], top_dec[1]), max(bottom_dec[0], bottom_dec[1])
+    lower_top, lower_bottom = max(top_dec[2], top_dec[3]), max(bottom_dec[2], bottom_dec[3])
+    left_room, right_room = max(left_dec[0], left_dec[2]), max(right_dec[1], right_dec[3])
+    middle = max(right_dec[0], right_dec[2]) + layout.TILE_GAP_PT + max(left_dec[1], left_dec[3])
+    if height is None:
+        side = (width - left_room - middle - right_room) / 2
+    else:
+        rows = upper_top + upper_bottom + layout.ROW_GAP_PT + lower_top + lower_bottom
+        side = (height - 2 * lead - rows - legend_gap - legend_h) / 2
+    left_spine = left + left_room
+    right_spine = left + width - right_room - side
+    upper = top + lead + upper_top
+    lower_line = upper + side + upper_bottom + layout.ROW_GAP_PT
+    lower = lower_line + lead + lower_top
+    legend_top = lower + side + lower_bottom + legend_gap
+    return CalibrationGrid(
+        boxes=[(x, y, side, side) for y in (upper, lower) for x in (left_spine, right_spine)],
+        legend_centre=None if legend is None else ((left_spine + right_spine + side) / 2, legend_top + legend_h / 2),
+        letters=[left, right_spine - max(left_dec[1], left_dec[3])] * 2,
+        title_lines=(top, lower_line),
+        bottom=legend_top + legend_h,
+    )
+
+
+def place_grid(fig: plt.Figure, axes: list[plt.Axes], legend: Legend, grid: CalibrationGrid) -> None:
+    """Move the tiles and the legend to the positions of a :class:`CalibrationGrid`."""
+    for ax, box in zip(axes, grid.boxes, strict=True):
+        ax.set_position(layout.page_rect(fig, *box))
+    legend.set_bbox_to_anchor(layout.page_point(fig, *grid.legend_centre), transform=fig.transFigure)

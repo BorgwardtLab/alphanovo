@@ -11,7 +11,8 @@ uv run python -m experiments.dark_immunopeptidome.render
 
 Each stage accepts `--config` and defaults to `figures.yaml` beside these modules.
 It defines inputs, outputs and scientific settings; relative paths resolve from the
-configuration file. `figure_layouts.yaml` defines geometry. Install Arimo system-wide;
+configuration file. `figure_layouts.yaml` sets the page size, row height and cell width weights, letter rows and
+the schematic and legend offsets; the boxes are fitted to the measured labels and titles. Install Arimo system-wide;
 outputs include scientific tables, editable PDF and 300 dpi PNG.
 
 Source exclusions cover recorded group members and predicted sequences. Matching uses

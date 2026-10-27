@@ -1,0 +1,42 @@
+figure3:
+  width: double
+  height_mm: 170.0
+  # Points. Panel f is the widest content of the left column, so it sets the column width;
+  # the right column takes the rest of the page.
+  left_column_pt: 280.0
+  column_gap_pt: 14.0
+  row1_pt: 80.0
+  mirror_pt: 62.0
+  ppm_pt: 20.0
+  mirror_ppm_gap_pt: 3.0
+  f_gap_pt: 6.0
+  xic_pt: 52.0
+  # Each row of letters sits level with the first title line of the named axes.
+  letter_rows:
+  - - ag
+    - g
+  - - bch
+    - b
+  - - dei
+    - d
+  - - fj
+    - mirror
+  letter_columns:
+  - - abdf
+    - page
+  - - ce
+    - right_tiles
+  - - ghij
+    - right_column
+  fragment_label_offsets_pt:
+    y1: -3
+    b2: 3
+    y5: -5
+    b5: 5
+  xic_legend:
+    loc: center left
+    bbox_to_anchor:
+    - 1.02
+    - 0.5
+    ncols: 2
+  cv_axis_max: 100.0

@@ -10,6 +10,7 @@ from cycler import cycler
 from matplotlib import font_manager
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
+from matplotlib.axis import Axis
 
 from alphanovo.utils.figures.colors import INK, BasePalettes
 from alphanovo.utils.figures.defaults import plot_settings
@@ -20,6 +21,7 @@ __all__ = [
     "create_figure",
     "label_axes",
     "legend_layer",
+    "percent_ticks",
     "save_figure",
     "stylize",
 ]
@@ -387,6 +389,29 @@ def save_figure(
             transparent=transparent,
             **options,
         )
+
+
+def percent_ticks(*axes: Axis) -> None:
+    """Label the ticks of axes whose values are already percentages.
+
+    Parameters
+    ----------
+    *axes : Axis
+        ``ax.xaxis`` and/or ``ax.yaxis``; each tick reads as its value followed by ``%``.
+
+    Example
+    -------
+    >>> import matplotlib.pyplot as plt
+    >>> from alphanovo.utils.figures.figure import percent_ticks
+    >>> fig, ax = plt.subplots()
+    >>> _ = ax.set_xticks([0, 0.5, 1])
+    >>> percent_ticks(ax.xaxis)
+    >>> [label.get_text() for label in ax.get_xticklabels()]
+    ['0%', '0.5%', '1%']
+    >>> plt.close(fig)
+    """
+    for axis in axes:
+        axis.set_major_formatter(lambda value, _: f"{value:g}%")
 
 
 def legend_layer(

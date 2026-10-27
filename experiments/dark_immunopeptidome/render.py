@@ -133,6 +133,8 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     legends = figure6.legend_layers(
         tables["c_terminal_class_response"].set_index("class"), layout_settings["legend_geometry"]
     )
+    with pymupdf.open(inputs["schematic"]) as schematic:
+        schematic_pt = (schematic[0].rect.width, schematic[0].rect.height)
     layout = figure6.render(
         output_dir,
         tables,
@@ -142,6 +144,7 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
         motif,
         layout_settings,
         settings["binder_log2fc_threshold"],
+        schematic_pt,
     )
     compose(output_dir, inputs["schematic"], legends, layout)
     gating_dir = output_dir / "gating"

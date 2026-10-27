@@ -25,6 +25,7 @@ import json
 import os
 import shutil
 import subprocess
+from itertools import chain
 from pathlib import Path
 
 import matplotlib as mpl
@@ -34,17 +35,21 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import typer
 from loguru import logger
-from matplotlib.lines import Line2D
 
+from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.figure import apply_panel_style
+from alphanovo.utils.figures.units import PT_PER_INCH, PT_PER_MM
 from alphanovo.utils.logging import configure_logging
 from experiments.entrapment.build import DEFAULT_OUTPUT_ROOT, DEFAULT_PREDICTION_ROOT
 from experiments.entrapment.calibration import (
-    ESTIMATOR_STYLE,
-    FIGURE3_RCPARAMS,
-    INK,
+    CALIBRATION_TILES,
     WORKING_LEVEL,
+    calibration_grid,
     calibration_tile,
+    estimator_legend,
+    place_grid,
+    tile_title,
 )
 from experiments.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
 from experiments.entrapment.workflow import REPOSITORY_ROOT
@@ -67,24 +72,8 @@ FDR_LEVELS = (0.001, 0.002, 0.003, 0.005, 0.0075, 0.01, 0.0125, 0.015, 0.02, 0.0
 MIN_LENGTH = 9
 ACCEPT_PROBABILITY = 0.99
 PSM_COLUMNS = ["Peptide", "Probability", "Protein", "Mapped Proteins"]
-DEFAULT_PANEL_DIR = REPOSITORY_ROOT / "manuscripts" / "nature_biotech" / "figures" / "fig_supp" / "entrapment_dda"
-PANEL_TILES = (
-    ("foreign", ("lower_bound", "combined"), "none"),
-    ("shuffled", ("lower_bound", "combined", "paired"), "none"),
-    ("foreign", ("lower_bound", "combined"), "accept_list"),
-    ("shuffled", ("lower_bound", "combined", "paired"), "accept_list"),
-)
-# Page geometry shared with Figure 3b-e, in points: the width left of a spine holds the panel
-# letter, the y-axis label and the tick labels; the overhang is the half of the right-most x tick
-# label past the spine; the letter sits above the spine top by the rise.
-PAGE_W_PT = plot_settings.preset_sizes["single"] / 25.4 * 72
-MARGIN_PT = 2.0
-LABEL_W_PT = 23.79
-TICK_OVERHANG_PT = 4.2
-COLUMN_GAP_PT = 20.0
-LETTER_DX_PT = 21.79
-LETTER_RISE_PT = 5.78
-BAND_PAD_PT = 4.0
+DEFAULT_PANEL_DIR = REPOSITORY_ROOT / "results" / "entrapment_dda"
+PAGE_W_PT = plot_settings.preset_sizes["single"] * PT_PER_MM
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -308,63 +297,6 @@ def analyze(
     )
 
 
-def _draw_panels(sweep: pd.DataFrame, side: float, tops: tuple[float, float], height: float, legend_y: float) -> tuple:
-    """Place the four tiles at page coordinates in points from the top left corner."""
-    small = plot_settings.font_sizes["small"]
-    fig = plt.figure(figsize=(PAGE_W_PT / 72, height / 72))
-    spines = (MARGIN_PT + LABEL_W_PT, PAGE_W_PT - MARGIN_PT - TICK_OVERHANG_PT - side)
-    axes, letters = [], []
-    for (arm, estimators, evidence_filter), letter, x0, top in zip(
-        PANEL_TILES, "abcd", spines * 2, (tops[0], tops[0], tops[1], tops[1]), strict=True
-    ):
-        ax = fig.add_axes([x0 / PAGE_W_PT, 1 - (top + side) / height, side / PAGE_W_PT, side / height])
-        calibration_tile(ax, sweep, arm, list(estimators), evidence_filter, "fdr_level")
-        title = f"{arm} entrapment"
-        if evidence_filter == "accept_list":
-            title += f"\nper-peptide filter (probability ≥ {ACCEPT_PROBABILITY})"
-        ax.set_title(title, fontsize=small, color=INK)
-        axes.append(ax)
-        letters.append(
-            fig.text(
-                (x0 - LETTER_DX_PT) / PAGE_W_PT,
-                1 - (top - LETTER_RISE_PT) / height,
-                letter,
-                fontsize=plot_settings.panel_label["size"],
-                fontweight=plot_settings.panel_label["weight"],
-                ha="left",
-                va="bottom",
-            )
-        )
-    legend = fig.legend(
-        handles=[
-            Line2D([], [], color=color, linestyle=linestyle, linewidth=1.2, label=label)
-            for color, linestyle, label in ESTIMATOR_STYLE.values()
-        ],
-        ncol=3,
-        loc="center",
-        bbox_to_anchor=(0.5, 1 - legend_y / height),
-        frameon=False,
-        fontsize=small,
-        handlelength=1.8,
-        columnspacing=1.6,
-    )
-    return fig, axes, letters, legend
-
-
-def _extent_pt(fig: plt.Figure, artists: list) -> tuple[float, float, float, float]:
-    """Bounding box of the artists in points from the page's top left corner."""
-    renderer = fig.canvas.get_renderer()
-    boxes = [artist.get_tightbbox(renderer) for artist in artists]
-    scale = 72 / fig.dpi
-    height = fig.get_figheight() * 72
-    return (
-        min(box.x0 for box in boxes) * scale,
-        height - max(box.y1 for box in boxes) * scale,
-        max(box.x1 for box in boxes) * scale,
-        height - min(box.y0 for box in boxes) * scale,
-    )
-
-
 @app.command()
 def panels(
     output_root: Path = typer.Option(DEFAULT_OUTPUT_ROOT),
@@ -372,41 +304,33 @@ def panels(
 ) -> None:
     """Render the four calibration tiles of the DDA sweep as one lettered supplementary figure.
 
-    The tiles are drawn once at a provisional geometry to measure the bands their titles,
-    letters, axis labels and the legend occupy, then redrawn with every band sized to its
-    content, so the page holds exactly the ink it carries.
+    The page is one column wide and laid out in points like Figure 3: the tiles are drawn,
+    the room their ticks, labels and titles take is measured, and the tiles are resized until
+    those decorations fill the width; the page is as tall as what it holds.
     """
     configure_logging()
     sweep = pd.read_csv(output_root / "dda_qsweep.csv")
-    plt.rcdefaults()
-    plt.rcParams.update(FIGURE3_RCPARAMS)
-    side = (PAGE_W_PT - 2 * MARGIN_PT - 2 * LABEL_W_PT - COLUMN_GAP_PT - TICK_OVERHANG_PT) / 2
-    probe_top = 40.0
-    probe_height = 3 * side + 3 * probe_top
-    fig, axes, letters, legend = _draw_panels(
-        sweep, side, (probe_top, 2 * probe_top + side), probe_height, probe_height - probe_top / 2
-    )
-    fig.canvas.draw()
-    bands, right_overflow = [], 0.0
-    for row, top in enumerate((probe_top, 2 * probe_top + side)):
-        _, y0, x1, y1 = _extent_pt(fig, axes[2 * row : 2 * row + 2] + letters[2 * row : 2 * row + 2])
-        bands.append((top - y0, y1 - (top + side)))
-        right_overflow = max(right_overflow, x1 - (PAGE_W_PT - MARGIN_PT))
-    _, legend_y0, _, legend_y1 = _extent_pt(fig, [legend])
-    legend_height = legend_y1 - legend_y0
+    apply_panel_style()
+    fig = plt.figure(figsize=(PAGE_W_PT / PT_PER_INCH, PAGE_W_PT / PT_PER_INCH), dpi=plot_settings.export["dpi"])
+    axes = [fig.add_axes([0, 0, 0.1, 0.1]) for _ in CALIBRATION_TILES]
+    for ax, (arm, estimators, evidence_filter) in zip(axes, CALIBRATION_TILES, strict=True):
+        calibration_tile(ax, sweep, arm, list(estimators), evidence_filter, "fdr_level")
+        ax.set_title(tile_title(arm, evidence_filter, f"PSM probability ≥ {ACCEPT_PROBABILITY}", wrap=True))
+    legend = estimator_legend(fig)
+
+    def place() -> list[float]:
+        grid = calibration_grid(fig, axes, legend, 0.0, 0.0, PAGE_W_PT)
+        fig.set_size_inches(PAGE_W_PT / PT_PER_INCH, grid.bottom / PT_PER_INCH)
+        place_grid(fig, axes, legend, grid)
+        return [grid.bottom, *chain.from_iterable(grid.boxes)]
+
+    layout.settle_layout(fig, place)
+    grid = calibration_grid(fig, axes, legend, 0.0, 0.0, PAGE_W_PT)
+    for ax, letter, left in zip(axes, "abcd", grid.letters, strict=True):
+        layout.panel_letter(fig, left, layout.title_baseline_pt(ax), letter)
+    layout.save_artwork(fig, out_dir / "entrapment_dda.pdf")
     plt.close(fig)
-    # A title wider than its tile must stay on the page: the tiles give up the overflow.
-    side -= right_overflow / 2
-    top1 = MARGIN_PT + bands[0][0]
-    top2 = top1 + side + bands[0][1] + BAND_PAD_PT + bands[1][0]
-    legend_y = top2 + side + bands[1][1] + BAND_PAD_PT + legend_height / 2
-    height = legend_y + legend_height / 2 + MARGIN_PT
-    fig, _, _, _ = _draw_panels(sweep, side, (top1, top2), height, legend_y)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_dir / "entrapment_dda.pdf")
-    fig.savefig(out_dir / "entrapment_dda.png", dpi=plot_settings.resolution["dpi"])
-    plt.close(fig)
-    logger.info("wrote {} ({:.1f} x {:.1f} pt)", out_dir / "entrapment_dda.pdf", PAGE_W_PT, height)
+    logger.info("wrote {} ({:.1f} x {:.1f} pt)", out_dir / "entrapment_dda.pdf", PAGE_W_PT, grid.bottom)
 
 
 if __name__ == "__main__":
