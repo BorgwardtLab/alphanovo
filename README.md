@@ -122,7 +122,7 @@ arguments.
 
 ## Spectrum conversion
 
-Convert between MGF/mzML, HDF spectral libraries, and materialized Arrow datasets:
+Convert between MGF/mzML, HDF spectral libraries, and Arrow datasets:
 
 ```bash
 uv run python -m alphanovo.utils.converters.mgf_to_speclib input.mgf --output output/

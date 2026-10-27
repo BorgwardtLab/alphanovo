@@ -5,15 +5,13 @@ from functools import cache
 
 from alphabase.constants.modification import MOD_DF, ModificationKeys
 
-from alphanovo.constants.constants import MODIFICATION_ALIASES
+from alphanovo.constants.constants import AMINO_ACIDS, MODIFICATION_ALIASES
 from alphanovo.peptides.annotations import (
     _MASS_NUMBER,
     Modification,
     modification_metadata,
     normalize_modification_site,
 )
-
-_RESIDUES = frozenset("ACDEFGHIKLMNPQRSTVWYUO")
 
 
 def parse_modified_sequence(sequence: str, *, allow_charge: bool = False) -> tuple[str, list[str], list[int], int]:
@@ -63,7 +61,7 @@ class _PeptideParser:
     def parse(self) -> tuple[str, list[str], list[int], int]:
         while self.cursor < self.stop:
             match self.text[self.cursor]:
-                case character if character in _RESIDUES:
+                case character if character in AMINO_ACIDS:
                     self.read_residue()
                 case "-" if self.is_terminal_separator():
                     self.read_separator()
@@ -203,6 +201,11 @@ def _split_mass_deltas(value: str) -> list[str] | None:
 
 
 def _resolve_annotation(backbone: str, site: int, value: str) -> tuple[str, int]:
+    """Convert a parsed tag to a modification name and validated AlphaBase site.
+
+    Numeric tags retain their supplied delta as ``MassShift``; named tags are
+    resolved for the residue or terminus.
+    """
     match site:
         case 0:
             residue = backbone[0]
@@ -258,7 +261,39 @@ def _name_candidates(value: str, residue: str | None, boundary: str, *, terminal
 
 
 def _normalize_name(value: str, residue: str | None, boundary: str) -> str:
-    """Expand supported name aliases while preserving complete catalogue names."""
+    """Prepare a modification name or UniMod ID for site-aware lookup.
+
+    Strip the ``U:`` or ``UNIMOD:`` prefix. Recognized ``Name@Site`` annotations
+    keep their registered spelling. Short names expand ``GlyGly`` to ``GG`` and
+    ``Ammonia-loss`` on N-terminal glutamine to ``Gln->pyro-Glu``.
+
+    Parameters
+    ----------
+    value : str
+        Modification name or prefixed UniMod accession from a peptide tag.
+    residue : str | None
+        Residue at the annotation site, when known.
+    boundary : str
+        Terminal context: ``n`` for the N-terminus, ``c`` for the C-terminus,
+        ``nc`` when both apply, or an empty string for an internal residue.
+
+    Returns
+    -------
+    str
+        Name or accession for subsequent catalogue and placement lookup.
+
+    Examples
+    --------
+    >>> from alphanovo.peptides.parsing import _normalize_name
+    >>> _normalize_name("UNIMOD:35", "M", "")
+    '35'
+    >>> _normalize_name("GlyGly", "K", "")
+    'GG'
+    >>> _normalize_name("Ammonia-loss", "Q", "n")
+    'Gln->pyro-Glu'
+    >>> _normalize_name("Ammonia-loss@C^Any_N-term", "C", "n")
+    'Ammonia-loss@C^Any_N-term'
+    """
     name = value
     if name[:2].casefold() == "u:":
         name = name[2:]
