@@ -5,7 +5,7 @@ from alphabase.constants.aa import calc_AA_masses
 from alphabase.constants.modification import calc_modification_mass
 from alphabase.peptide.mass_calc import calc_diff_modification_mass
 
-from alphanovo.constants.constants import MODIFICATION_ALIASES
+from alphanovo.constants.constants import AMINO_ACIDS, MODIFICATION_ALIASES
 from alphanovo.peptides.annotations import _parse_mass_delta, peptide_annotations
 
 
@@ -30,7 +30,7 @@ def reference_residue_masses(sequence: str, mods: str = "", sites: str = "") -> 
     ValueError
         If residues, annotation chemistry, or sites cannot be resolved.
     """
-    if not sequence or any(aa not in "ACDEFGHIKLMNPQRSTVWYUO" for aa in sequence):
+    if not sequence or any(aa not in AMINO_ACIDS for aa in sequence):
         raise ValueError(f"Unresolved reference residue sequence {sequence!r}")
     annotations = peptide_annotations(sequence, mods, sites)
     names, name_sites, mass_deltas, mass_delta_sites = [], [], [], []
