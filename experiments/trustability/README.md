@@ -12,12 +12,20 @@ Install missing Arimo fonts from
 `/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/inputs/fonts/` through the system font
 manager.
 
-The renderer reads `panel_bcde_calibration.csv` from
+Every script in this directory reads `figures.yaml` from this directory; `--config`
+selects another file. Its `mpnst` section holds the MPNST search inputs, the work and
+table directories and the selection settings of the table producers, including the panel f
+exemplar. Its `figure3` section holds the renderer's inputs, output directory and
+per-peptide filter. `figure_layouts.yaml` holds the page size, column and row
+dimensions, letter rows, fragment label offsets, chromatogram legend and the panel j
+axis maximum; panel a's diagram dimensions stay in `trustability_figure.py`. Relative
+paths resolve from the configuration file's directory, so a copy kept elsewhere sets
+`layout:` to the absolute path of this directory's `figure_layouts.yaml`.
+
+As configured, the renderer reads `panel_bcde_calibration.csv` from
 `/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/` and the MPNST panel tables
 and DIA exemplar receipt from `/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs/`.
-`--calibration` selects a different calibration CSV; `--mpnst-dir` selects the MPNST tables.
-It writes `trustability_figure.pdf` and `trustability_figure.png` to
-`results/trustability/`; `--out-dir` changes that directory.
+It writes `trustability_figure.pdf` and `trustability_figure.png` to `results/trustability/`.
 Generated CSVs, receipts and figures are excluded from Git.
 The renderer uses `alphanovo.utils.figures.figure.apply_panel_style` and the shared
 fragment drawing in `alphanovo.utils.figures.spectra`, matching Figure 6. It retains
@@ -27,8 +35,8 @@ editable Arimo text and are checked for canvas overflow and text sizes.
 Regenerate the CV table before rendering older recorded inputs. The producer groups
 I/L-equivalent **modified** sequences at each charge, keeps the lowest-PEP row per
 run, and requires three distinct runs within the same cell-line/IFNg condition.
-`--out-dir` on the table producers and `--mpnst-dir` on the renderer let you keep a
-separate table directory without replacing shared inputs.
+A copy of `figures.yaml` with another `mpnst` table directory keeps separate tables
+without replacing shared inputs; the renderer's `figure3` tables follow it.
 
 ## Data and access
 
@@ -59,7 +67,8 @@ uv run --frozen python -m experiments.trustability.panel_i_fragment_agreement pr
 ```
 
 `prep` writes intermediate tables to the ignored `data/trustability_panels/dia_agreement_work/` directory.
-The panel producers write to the shared directories above; each accepts `--out-dir`.
+The panel producers write to the shared directories above; the `mpnst` outputs in
+`figures.yaml` set both directories.
 Raw slicing requires Python 3.11, the dependencies pinned in `raw_requirements.txt`,
 AlphaPeptDeep's standard pretrained models, and the `notebooks/src` slicer from
 MannLabs/alphadia-validate at revision

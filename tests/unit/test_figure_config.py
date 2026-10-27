@@ -6,6 +6,7 @@ import pytest
 from omegaconf.errors import InterpolationKeyError, MissingMandatoryValue
 
 from alphanovo.utils.figures.config import load_config
+from alphanovo.utils.figures.defaults import plot_settings
 
 
 def test_config_resolves_paths_from_its_own_directory(tmp_path):
@@ -42,3 +43,9 @@ def test_repository_config_uses_separate_layout_and_supplied_outputs():
         config["figure6"]["inputs"]["schematic"]
         == (Path(__file__).parents[2] / "experiments/dark_immunopeptidome/assets/fig6_schematic.pdf").resolve()
     )
+
+
+def test_figure3_renderer_reads_the_tables_its_producers_write():
+    config = load_config(Path(__file__).parents[2] / "experiments/trustability/figures.yaml")
+    assert config["figure3"]["inputs"]["tables"] == config["mpnst"]["outputs"]["tables"]
+    assert config["layout"]["figure3"]["width"] in plot_settings.preset_sizes

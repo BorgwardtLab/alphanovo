@@ -13,6 +13,7 @@ from scipy.stats import gaussian_kde
 
 from alphanovo.utils.figures import layout, spectra
 from alphanovo.utils.figures.colors import BLUE, INK, MUTED, MUTED_CMAP, RED
+from alphanovo.utils.figures.config import load_config
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style, percent_ticks
 from alphanovo.utils.figures.units import PT_PER_MM
@@ -23,32 +24,12 @@ from experiments.entrapment.calibration import (
     tile_title,
 )
 
-MPNST_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs")
-ENTRAPMENT_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/entrapment")
-PAGE_W_PT = plot_settings.preset_sizes["double"] * PT_PER_MM
-PAGE_H_PT = 170.0 * PT_PER_MM
 DPI = plot_settings.resolution["dpi"]
 MEDIUM = plot_settings.font_sizes["medium"]
 LARGE = plot_settings.font_sizes["large"]
 WIDTHS = plot_settings.linewidths
 ENTRAPMENT_COLOR = RED
-PER_PEPTIDE_FILTER = "PEP ≤ 0.01"
-FRAGMENT_LABEL_OFFSETS = {"b2": -3, "y1": -6, "b3": -2, "y2": 6, "y3": 4, "b5": -2, "y4": 4, "y7": 6, "b8": -7}
-XIC_LEGEND = {"loc": "center left", "bbox_to_anchor": (1.02, 0.5), "ncols": 2}
-
-# Page layout in points. Panel f is the widest content of the left column, so it sets the
-# column width; the right column takes the rest of the page.
-LEFT_COLUMN_PT = 280.0
-COLUMN_GAP_PT = 14.0
-ROW1_PT = 80.0
-MIRROR_PT = 62.0
-PPM_PT = 20.0
-MIRROR_PPM_GAP_PT = 3.0
-F_GAP_PT = 6.0
-XIC_PT = 52.0
 AXES_NAMES = ("a", "g", "b", "c", "h", "d", "e", "i", "mirror", "ppm", "xic", "j")
-# Rows of letters, each level with the first title line of the named axes.
-LETTER_ROWS = (("ag", "g"), ("bch", "b"), ("dei", "d"), ("fj", "mirror"))
 
 # Panel a is drawn in points: candidate and entrapment peptides are squares at one pitch.
 SQUARE_PT = 2.6
@@ -73,8 +54,6 @@ SCORE_OFFSET_PT = 6.0
 BRACKET_W_PT = 1.5
 BRACKET_HALF_PT = 2.0
 BRACKET_CLEARANCE_PT = 1.5
-
-CV_AXIS_MAX = 100.0
 
 
 def _square(ax: plt.Axes, x: float, y: float, color: str, alpha: float = 1.0) -> None:
@@ -308,7 +287,7 @@ def panel_i_fragment_agreement(ax: plt.Axes, data_dir: Path) -> None:
     ax.set_title("fragment intensity agreement, MPNST HLA-I")
 
 
-def panel_j_cv(ax: plt.Axes, data_dir: Path) -> None:
+def panel_j_cv(ax: plt.Axes, data_dir: Path, axis_max: float) -> None:
     """Quantification CV across repeat injections of each MPNST well.
 
     Styled after alphaDIA figure 2j: violin with an inner quartile box, percent ticks, the
@@ -340,23 +319,37 @@ def panel_j_cv(ax: plt.Axes, data_dir: Path) -> None:
         ],
     )
     ax.set_ylabel("CV (%)")
-    ax.set_ylim(0, CV_AXIS_MAX)
+    ax.set_ylim(0, axis_max)
     percent_ticks(ax.yaxis)
     ax.set_title("quantification CV, repeat injections")
 
 
-def draw_evidence(axes: dict, fragments: pd.DataFrame, xic: pd.DataFrame, receipt: dict) -> None:
+def draw_evidence(axes: dict, fragments: pd.DataFrame, xic: pd.DataFrame, receipt: dict, layout_settings: dict) -> None:
     """Arrange the DIA extraction using the shared fragment drawing."""
     mirror, ppm, chromatograms = (axes[name] for name in ("mirror", "ppm", "xic"))
-    spectra.draw_mirror(mirror, spectra.prepare_mirror(fragments), receipt["sequence"], FRAGMENT_LABEL_OFFSETS)
+    spectra.draw_mirror(
+        mirror, spectra.prepare_mirror(fragments), receipt["sequence"], layout_settings["fragment_label_offsets_pt"]
+    )
     mirror.tick_params(labelbottom=False)
     mirror.set_title(f"unassigned peptide, MPNST HLA-I\nPEP {receipt['pep']:.0e}; r = {receipt['mirror_pearson']:.2f}")
     spectra.draw_mass_errors(ppm, fragments, mirror.get_xlim())
-    spectra.draw_chromatograms(chromatograms, xic, fragments, XIC_LEGEND)
+    spectra.draw_chromatograms(chromatograms, xic, fragments, layout_settings["xic_legend"])
 
 
-def _layout(fig: plt.Figure, axes: dict[str, plt.Axes], legend: plt.Artist) -> tuple[dict, tuple, dict]:
+def _page_pt(layout_settings: dict) -> tuple[float, float]:
+    return (
+        plot_settings.preset_sizes[layout_settings["width"]] * PT_PER_MM,
+        layout_settings["height_mm"] * PT_PER_MM,
+    )
+
+
+def _layout(
+    fig: plt.Figure, axes: dict[str, plt.Axes], legend: plt.Artist, layout_settings: dict
+) -> tuple[dict, tuple, dict]:
     """Axes boxes, legend centre and letter positions in points that fit the measured decorations."""
+    page_w, page_h = _page_pt(layout_settings)
+    column, row1 = layout_settings["left_column_pt"], layout_settings["row1_pt"]
+    mirror_h, ppm_h, xic_w = (layout_settings[key] for key in ("mirror_pt", "ppm_pt", "xic_pt"))
     dec = {name: layout.decorations_pt(axes[name]) for name in AXES_NAMES if name != "a"}
     left_dec, top_dec, right_dec, bottom_dec = (
         {name: values[index] for name, values in dec.items()} for index in range(4)
@@ -368,7 +361,7 @@ def _layout(fig: plt.Figure, axes: dict[str, plt.Axes], legend: plt.Artist) -> t
     def most(values: dict, names: str) -> float:
         return max(values[name] for name in names.split())
 
-    row2_title = ROW1_PT + layout.ROW_GAP_PT + lead
+    row2_title = row1 + layout.ROW_GAP_PT + lead
     fixed = (
         row2_title
         + most(top_dec, "b c")
@@ -382,46 +375,46 @@ def _layout(fig: plt.Figure, axes: dict[str, plt.Axes], legend: plt.Artist) -> t
         + layout.ROW_GAP_PT
         + lead
         + top_dec["mirror"]
-        + MIRROR_PT
-        + MIRROR_PPM_GAP_PT
-        + PPM_PT
+        + mirror_h
+        + layout_settings["mirror_ppm_gap_pt"]
+        + ppm_h
         + most(bottom_dec, "ppm xic")
     )
-    side = (PAGE_H_PT - fixed) / 2
+    side = (page_h - fixed) / 2
     tile2_top = row2_title + most(top_dec, "b c")
     row3_title = tile2_top + side + most(bottom_dec, "b c h") + layout.ROW_GAP_PT + lead
     tile3_top = row3_title + most(top_dec, "d e")
     legend_top = tile3_top + side + most(bottom_dec, "d e") + layout.LEGEND_GAP_PT
     row4_title = legend_top + legend_h + layout.ROW_GAP_PT + lead
     mirror_top = row4_title + top_dec["mirror"]
-    f_bottom = PAGE_H_PT - most(bottom_dec, "ppm xic")
+    f_bottom = page_h - most(bottom_dec, "ppm xic")
 
     left_spine = most(left_dec, "b d mirror ppm")
-    tile_left = LEFT_COLUMN_PT - most(right_dec, "c e") - side
-    xic_left = LEFT_COLUMN_PT - right_dec["xic"] - XIC_PT
-    mirror_right = xic_left - left_dec["xic"] - F_GAP_PT - most(right_dec, "mirror ppm")
-    right_column = LEFT_COLUMN_PT + COLUMN_GAP_PT
+    tile_left = column - most(right_dec, "c e") - side
+    xic_left = column - right_dec["xic"] - xic_w
+    mirror_right = xic_left - left_dec["xic"] - layout_settings["f_gap_pt"] - most(right_dec, "mirror ppm")
+    right_column = column + layout_settings["column_gap_pt"]
     right_left = right_column + most(left_dec, "g h i j")
-    right_width = PAGE_W_PT - most(right_dec, "g h i j") - right_left
+    right_width = page_w - most(right_dec, "g h i j") - right_left
 
     boxes = {
-        "a": (0, 0, LEFT_COLUMN_PT, ROW1_PT),
+        "a": (0, 0, column, row1),
         "b": (left_spine, tile2_top, side, side),
         "c": (tile_left, tile2_top, side, side),
         "d": (left_spine, tile3_top, side, side),
         "e": (tile_left, tile3_top, side, side),
-        "mirror": (left_spine, mirror_top, mirror_right - left_spine, MIRROR_PT),
-        "ppm": (left_spine, f_bottom - PPM_PT, mirror_right - left_spine, PPM_PT),
-        "xic": (xic_left, mirror_top, XIC_PT, f_bottom - mirror_top),
+        "mirror": (left_spine, mirror_top, mirror_right - left_spine, mirror_h),
+        "ppm": (left_spine, f_bottom - ppm_h, mirror_right - left_spine, ppm_h),
+        "xic": (xic_left, mirror_top, xic_w, f_bottom - mirror_top),
     }
     # Each right-column axes runs from its row's title line down to the gap above the next
     # title, so the gaps of that column match although the left column has the legend row.
     next_row = layout.ROW_GAP_PT + lead
     right_rows = {
-        "g": (lead, ROW1_PT),
+        "g": (lead, row1),
         "h": (row2_title, row3_title - next_row),
         "i": (row3_title, row4_title - next_row),
-        "j": (row4_title, PAGE_H_PT),
+        "j": (row4_title, page_h),
     }
     for name, (title, bottom) in right_rows.items():
         top = title + top_dec[name]
@@ -432,33 +425,34 @@ def _layout(fig: plt.Figure, axes: dict[str, plt.Axes], legend: plt.Artist) -> t
     return boxes, legend_centre, letters
 
 
-def main(
-    calibration: Path = typer.Option(ENTRAPMENT_DIR / "analysis/panel_bcde_calibration.csv"),
-    mpnst_dir: Path = typer.Option(MPNST_DIR),
-    out_dir: Path = typer.Option(Path("results/trustability")),
-) -> None:
+def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False)) -> None:
     """Write trustability_figure.pdf and its 300 dpi PNG preview."""
+    cfg = load_config(config)
+    inputs, settings = cfg["figure3"]["inputs"], cfg["figure3"]["settings"]
+    layout_settings = cfg["layout"]["figure3"]
+    tables = inputs["tables"]
     apply_panel_style()
-    sweep = pd.read_csv(calibration)
-    fragments = pd.read_csv(mpnst_dir / "panel_f_dia_fragments.csv")
-    xic = pd.read_csv(mpnst_dir / "panel_f_dia_xic.csv")
-    receipt = json.loads((mpnst_dir / "panel_f_dia_evidence_receipt.json").read_text())
+    sweep = pd.read_csv(inputs["calibration"])
+    fragments = pd.read_csv(tables / "panel_f_dia_fragments.csv")
+    xic = pd.read_csv(tables / "panel_f_dia_xic.csv")
+    receipt = json.loads((tables / "panel_f_dia_evidence_receipt.json").read_text())
 
-    fig = plt.figure(figsize=(PAGE_W_PT / 72, PAGE_H_PT / 72), dpi=DPI)
+    page_w, page_h = _page_pt(layout_settings)
+    fig = plt.figure(figsize=(page_w / 72, page_h / 72), dpi=DPI)
     axes = {name: fig.add_axes([0, 0, 0.1, 0.1]) for name in AXES_NAMES if name != "ppm"}
     axes["ppm"] = fig.add_axes([0, 0, 0.1, 0.1], sharex=axes["mirror"])
     for letter, (arm, estimators, evidence_filter) in zip("bcde", CALIBRATION_TILES, strict=True):
         calibration_tile(axes[letter], sweep, arm, list(estimators), evidence_filter, "q_cut")
-        axes[letter].set_title(tile_title(arm, evidence_filter, PER_PEPTIDE_FILTER))
-    panel_g_sequence_coverage(axes["g"], mpnst_dir)
-    panel_h_rt(axes["h"], mpnst_dir)
-    panel_i_fragment_agreement(axes["i"], mpnst_dir)
-    panel_j_cv(axes["j"], mpnst_dir)
-    draw_evidence(axes, fragments, xic, receipt)
+        axes[letter].set_title(tile_title(arm, evidence_filter, f"PEP ≤ {settings['max_pep']}"))
+    panel_g_sequence_coverage(axes["g"], tables)
+    panel_h_rt(axes["h"], tables)
+    panel_i_fragment_agreement(axes["i"], tables)
+    panel_j_cv(axes["j"], tables, layout_settings["cv_axis_max"])
+    draw_evidence(axes, fragments, xic, receipt, layout_settings)
     legend = estimator_legend(fig)
 
     def place() -> list[float]:
-        boxes, legend_centre, _ = _layout(fig, axes, legend)
+        boxes, legend_centre, _ = _layout(fig, axes, legend, layout_settings)
         for name, box in boxes.items():
             axes[name].set_position(layout.page_rect(fig, *box))
         legend.set_bbox_to_anchor(layout.page_point(fig, *legend_centre), transform=fig.transFigure)
@@ -466,17 +460,17 @@ def main(
 
     layout.settle_layout(fig, place)
     fig.canvas.draw()
-    _, _, letters = _layout(fig, axes, legend)
+    _, _, letters = _layout(fig, axes, legend, layout_settings)
     tile_gap = layout.extent_pt(fig, [axes["c"], axes["e"]])[0] - layout.extent_pt(fig, [axes["b"], axes["d"]])[2]
     if tile_gap < layout.TILE_GAP_PT:
         raise ValueError(f"the b-d and c-e tiles are only {tile_gap:.1f} pt apart")
-    panel_a_entrapment(axes["a"], LEFT_COLUMN_PT, ROW1_PT)
+    panel_a_entrapment(axes["a"], layout_settings["left_column_pt"], layout_settings["row1_pt"])
     fig.canvas.draw()
-    for row, reference in LETTER_ROWS:
+    for row, reference in layout_settings["letter_rows"]:
         baseline = layout.title_baseline_pt(axes[reference])
         for letter in row:
             layout.panel_letter(fig, letters[letter], baseline, letter)
-    layout.save_artwork(fig, out_dir / "trustability_figure.pdf")
+    layout.save_artwork(fig, cfg["figure3"]["outputs"]["figure"] / "trustability_figure.pdf")
     plt.close(fig)
 
 

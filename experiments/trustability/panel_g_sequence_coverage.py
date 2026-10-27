@@ -7,17 +7,17 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from experiments.trustability.mpnst_inputs import ACCEPTANCE_RULE, DEFAULT_WORK, OUT_DIR
+from alphanovo.utils.figures.config import load_config
+from experiments.trustability.mpnst_inputs import acceptance_rule
 
 app = typer.Typer(add_completion=False)
 
 
 @app.command()
-def main(
-    work: Path = typer.Option(DEFAULT_WORK, help="Work directory of panel_i_fragment_agreement.py."),
-    out_dir: Path = typer.Option(OUT_DIR, help="Destination for the coverage table."),
-) -> None:
+def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False)) -> None:
     """Write per-precursor sequence coverage, canonical and appended."""
+    cfg = load_config(config)["mpnst"]
+    work, out_dir = cfg["outputs"]["work"], cfg["outputs"]["tables"]
     out_dir.mkdir(parents=True, exist_ok=True)
     best = pd.read_parquet(work / "accepted.parquet")
     observed = pd.read_parquet(work / "observed_all.parquet")
@@ -47,7 +47,7 @@ def main(
     receipt = {
         "observed_source": str(work / "observed_all.parquet"),
         "rule": "bond i covered by observed b_i or y_(nAA-i), any fragment charge; coverage = covered / (nAA - 1)",
-        "population": ACCEPTANCE_RULE + "; each precursor sliced in its best-PEP run",
+        "population": acceptance_rule(cfg["settings"]) + "; each precursor sliced in its best-PEP run",
         "precursors": {
             side: {
                 "n": int((table.side == side).sum()),

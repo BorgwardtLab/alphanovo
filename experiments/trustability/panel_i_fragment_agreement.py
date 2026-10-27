@@ -7,32 +7,19 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from experiments.trustability.mpnst_inputs import (
-    ACCEPTANCE_RULE,
-    DEFAULT_DETECTIONS,
-    DEFAULT_REPORT,
-    DEFAULT_SPECLIB,
-    DEFAULT_WORK,
-    OUT_DIR,
-    load_report,
-    normalize_il,
-    predicted_grids,
-)
+from alphanovo.utils.figures.config import load_config
+from experiments.trustability.mpnst_inputs import acceptance_rule, load_report, normalize_il, predicted_grids
 
-MIN_SHARED_FRAGMENTS = 4
 app = typer.Typer(add_completion=False)
 
 
 @app.command()
-def prep(
-    report: Path = typer.Option(DEFAULT_REPORT),
-    detections: Path = typer.Option(DEFAULT_DETECTIONS),
-    speclib: Path = typer.Option(DEFAULT_SPECLIB),
-    work: Path = typer.Option(DEFAULT_WORK),
-) -> None:
+def prep(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False)) -> None:
     """Write the accepted-precursor list, a run-filtered report copy, and the predicted grid."""
+    cfg = load_config(config)["mpnst"]
+    inputs, work = cfg["inputs"], cfg["outputs"]["work"]
     work.mkdir(parents=True, exist_ok=True)
-    accepted = load_report(report, detections)
+    accepted = load_report(inputs["report"], inputs["detections"], cfg["settings"])
     # One row per I/L-normalised peptide and charge, the key the RT panel uses, so the panels
     # share one universe; the best-PEP spelling in its best-PEP run is the one sliced.
     best = accepted.loc[accepted.groupby(["peptide", "Precursor.Charge"]).PEP.idxmin()]
@@ -42,22 +29,22 @@ def prep(
     best.to_parquet(work / "accepted.parquet")
     logger.info("{} precursors over {} runs", len(best), best.Run.nunique())
 
-    full = pd.read_parquet(report)
+    full = pd.read_parquet(inputs["report"])
     mini = full[full.Run.isin(best.Run.unique())]
     mini.to_parquet(work / "mini_report.parquet")
     logger.info("Mini report: {} rows", len(mini))
 
-    predicted = predicted_grids(speclib, set(best.sequence.unique()))
+    predicted = predicted_grids(inputs["speclib"], set(best.sequence.unique()))
     predicted.to_parquet(work / "predicted_grid.parquet")
     logger.info("Predicted grid: {} rows", len(predicted))
 
 
 @app.command()
-def merge(
-    work: Path = typer.Option(DEFAULT_WORK),
-    out_dir: Path = typer.Option(OUT_DIR),
-) -> None:
+def merge(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False)) -> None:
     """Combine the parts, correlate b/y no-loss against the library, write the panel CSV."""
+    cfg = load_config(config)["mpnst"]
+    work, out_dir = cfg["outputs"]["work"], cfg["outputs"]["tables"]
+    min_shared_fragments = cfg["settings"]["min_shared_fragments"]
     out_dir.mkdir(parents=True, exist_ok=True)
     best = pd.read_parquet(work / "accepted.parquet")
     predicted = pd.read_parquet(work / "predicted_grid.parquet").rename(columns={"series": "kind"})
@@ -83,7 +70,7 @@ def merge(
         )
         .reset_index()
     )
-    table = table[table.n_shared >= MIN_SHARED_FRAGMENTS]
+    table = table[table.n_shared >= min_shared_fragments]
     table["peptide"] = table.sequence.map(normalize_il)
     table = table.merge(
         best[["peptide", "charge", "side", "origin", "Run", "PEP", "Q.Value"]].rename(
@@ -96,10 +83,10 @@ def merge(
     table.to_csv(out_dir / "panel_i_fragment_agreement.csv.gz", index=False, compression={"method": "gzip", "mtime": 0})
 
     receipt = {
-        "acceptance_rule": ACCEPTANCE_RULE,
+        "acceptance_rule": acceptance_rule(cfg["settings"]),
         "measured_side": "XIC-integrated fragment intensity from the DIA raw (alphadia-validate slicing)",
         "predicted_side": "search library Relative.Intensity (b/y noloss; the library carries nothing else)",
-        "min_shared_fragments": MIN_SHARED_FRAGMENTS,
+        "min_shared_fragments": min_shared_fragments,
         "precursor_rule": "each accepted precursor once, in its best-PEP run",
         "parts": [str(path) for path in parts],
         "runs_sliced": sorted(sliced_runs),

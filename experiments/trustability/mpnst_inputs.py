@@ -1,4 +1,7 @@
-"""MPNST inputs and population selection shared by the Figure 3 table producers."""
+"""MPNST population selection shared by the Figure 3 table producers.
+
+Paths and selection settings come from the ``mpnst`` section of ``figures.yaml``.
+"""
 
 from pathlib import Path
 
@@ -7,26 +10,6 @@ import pyarrow.compute as pc
 import pyarrow.dataset as ds
 from loguru import logger
 
-TRACK_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/mpnst_beam10_window_bags")
-DEFAULT_REPORT = TRACK_DIR / "search_mpnst_dia_files_diann/report.parquet"
-DEFAULT_SPECLIB = TRACK_DIR / "speclib.parquet"
-DEFAULT_MANIFEST = TRACK_DIR / "extended.extend_manifest.json"
-DEFAULT_DETECTIONS = Path("/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs/mpnst_detections.csv")
-OUT_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs")
-DEFAULT_WORK = Path("data/trustability_panels/dia_agreement_work")
-
-WELL_LINES = {
-    "C7": "90-8TL",
-    "C8": "90-8TL +IFN",
-    "C9": "S462",
-    "C10": "S462 +IFN",
-    "C11": "88-14",
-    "C12": "88-14 +IFN",
-    "D1": "88-3T",
-    "D2": "88-3T +IFN",
-}
-MAX_PEP = 0.01
-MIN_LENGTH = 9
 POPULATION_SIDE = {"Canonical": "canonical", "Noncanonical": "appended"}
 REPORT_COLUMNS = [
     "Run",
@@ -38,12 +21,17 @@ REPORT_COLUMNS = [
     "RT",
     "Precursor.Normalised",
 ]
-ACCEPTANCE_RULE = (
-    "PEP < 0.01 and stripped length >= 9 (Figure 6 detection gate; no q-value cut); "
-    "population from the Figure 6 detection matrix: Canonical -> canonical, Noncanonical "
-    "(origins alphanovo and folded) -> appended; Source match and peptides absent from the "
-    "matrix excluded"
-)
+
+
+def acceptance_rule(settings: dict) -> str:
+    """Describe the detection gate and population assignment for the table receipts."""
+    return (
+        f"PEP < {settings['max_pep']} and stripped length >= {settings['min_length']} "
+        "(Figure 6 detection gate; no q-value cut); "
+        "population from the Figure 6 detection matrix: Canonical -> canonical, Noncanonical "
+        "(origins alphanovo and folded) -> appended; Source match and peptides absent from the "
+        "matrix excluded"
+    )
 
 
 def normalize_il(sequence: str) -> str:
@@ -51,12 +39,12 @@ def normalize_il(sequence: str) -> str:
     return sequence.strip().upper().replace("L", "I")
 
 
-def _well(run: str) -> str | None:
+def _well(run: str, well_lines: dict[str, str]) -> str | None:
     tail = run.split("_HumanP1_", 1)[-1].split("_")
-    return tail[1] if len(tail) > 1 and tail[1] in WELL_LINES else None
+    return tail[1] if len(tail) > 1 and tail[1] in well_lines else None
 
 
-def load_report(report: Path, detections: Path) -> pd.DataFrame:
+def load_report(report: Path, detections: Path, settings: dict) -> pd.DataFrame:
     """Accepted MPNST precursor rows labelled by the Figure 6 population.
 
     Parameters
@@ -65,6 +53,9 @@ def load_report(report: Path, detections: Path) -> pd.DataFrame:
         DIA-NN report of the Figure 6 MPNST search.
     detections : pathlib.Path
         Figure 6 ``mpnst_detections.csv`` (peptide, population, origin, wells).
+    settings : dict
+        ``max_pep`` (exclusive), ``min_length`` and ``well_lines`` (well to cell line and
+        IFNg condition) of the ``mpnst`` configuration section.
 
     Returns
     -------
@@ -73,11 +64,12 @@ def load_report(report: Path, detections: Path) -> pd.DataFrame:
         populations, with ``well``, ``line``, ``sequence`` (library spelling), ``peptide``
         (I/L-normalised), ``side`` and ``origin``.
     """
+    max_pep, min_length, well_lines = settings["max_pep"], settings["min_length"], settings["well_lines"]
     frame = pd.read_parquet(report, columns=REPORT_COLUMNS)
-    frame["well"] = frame.Run.map(_well)
+    frame["well"] = frame.Run.map(lambda run: _well(run, well_lines))
     if frame.well.isna().any():
         raise ValueError(f"runs outside the MPNST wells: {sorted(frame.loc[frame.well.isna(), 'Run'].unique())}")
-    gate = (frame["PEP"] < MAX_PEP) & (frame["Stripped.Sequence"].str.len() >= MIN_LENGTH)
+    gate = (frame["PEP"] < max_pep) & (frame["Stripped.Sequence"].str.len() >= min_length)
     frame = frame[gate].copy()
     frame["sequence"] = frame["Stripped.Sequence"]
     frame["peptide"] = frame["Stripped.Sequence"].map(normalize_il)
@@ -88,8 +80,8 @@ def load_report(report: Path, detections: Path) -> pd.DataFrame:
     excluded = ~frame.population.isin(POPULATION_SIDE)
     logger.info(
         "Gate PEP<{} len>={}: {} rows; excluded {} rows ({} source-match rows, {} rows of peptides outside the matrix)",
-        MAX_PEP,
-        MIN_LENGTH,
+        max_pep,
+        min_length,
         len(frame),
         int(excluded.sum()),
         int((frame.population == "Source match").sum()),
@@ -97,7 +89,7 @@ def load_report(report: Path, detections: Path) -> pd.DataFrame:
     )
     frame = frame[~excluded].copy()
     frame["side"] = frame.population.map(POPULATION_SIDE)
-    frame["line"] = frame.well.map(WELL_LINES)
+    frame["line"] = frame.well.map(well_lines)
     logger.info(
         "Accepted MPNST precursors: {} rows, {} runs, {} appended peptides ({} folded), {} canonical peptides",
         len(frame),
