@@ -43,8 +43,7 @@ def test_load_accepted_drops_reference_shared_and_short_rows(psm_path) -> None:
 
 
 def test_sweep_rows_counts_distinct_peptides_and_pairs(receipt, psm_path) -> None:
-    rows = sweep_rows(receipt, {0.01: load_accepted(psm_path)}, None)
-    unfiltered, filtered = (row for row in rows if row["counted"] == "panel")
+    unfiltered, filtered = sweep_rows(receipt, {0.01: load_accepted(psm_path)})
     assert (unfiltered["N_T"], unfiltered["N_E"]) == (1, 2)
     assert unfiltered["r"] == 1.0
     assert unfiltered["lower_bound"] == pytest.approx(200 / 3)
@@ -55,10 +54,8 @@ def test_sweep_rows_counts_distinct_peptides_and_pairs(receipt, psm_path) -> Non
     assert (filtered["N_T"], filtered["N_E"]) == (1, 1)
 
 
-def test_sweep_rows_counts_digestion_products_only_when_asked(receipt, psm_path) -> None:
+def test_sweep_rows_count_only_whole_panel_members(receipt, psm_path) -> None:
     with psm_path.open("a", encoding="utf-8") as handle:
         handle.write("AVAAGPVEAAEGIK\t0.999\ta|alphanovo_1|alphanovo_1\t\n")
-    rows = sweep_rows(receipt, {0.01: load_accepted(psm_path)}, None)
-    unfiltered = {row["counted"]: row for row in rows if row["evidence_filter"] == "none"}
-    assert (unfiltered["panel"]["N_T"], unfiltered["appended"]["N_T"]) == (1, 2)
-    assert unfiltered["panel"]["r"] == unfiltered["appended"]["r"]
+    unfiltered, _ = sweep_rows(receipt, {0.01: load_accepted(psm_path)})
+    assert unfiltered["N_T"] == 1

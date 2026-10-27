@@ -99,39 +99,39 @@ so its FDP is an upper bound on material that may be physically present in the s
 
 ## DDA entrapment of the FragPipe workflow
 
-`dda.py` searches the same panels with MSFragger, Percolator and Philosopher on the DDA run each
-target's candidates were predicted from, using the metaproteome searches' workflow with
-ProteinProphet off and PSM, ion and peptide FDR filtering. Philosopher's filter is rerun at
-every level of a fixed FDR grid. Each level uses the shared FDP estimators and a
-per-peptide cutoff of Percolator probability ≥ 0.99 (PEP ≤ 0.01).
-
-The manuscript's DDA supplement searches the intact panels through the `vanilla_pseudo`
-route of `intact.py`, which digests appended entries like proteins and adds pseudo-reversed
-decoys, with the `dia` settings that match the DIA library's reference chemistry:
+`dda.py` searches the intact panels with MSFragger, Percolator and Philosopher on the DDA run
+each target's candidates were predicted from, with ProteinProphet off and PSM, ion and peptide
+FDR filtering. Philosopher's filter is rerun at every level of a fixed FDR grid. Each level uses
+the shared FDP estimators and a per-peptide cutoff of Percolator probability ≥ 0.99 (PEP ≤ 0.01).
 
 ```bash
-uv run python -m experiments.entrapment.intact prepare-dda-routes --route vanilla_pseudo --settings dia --species E_coli ...
+uv run python -m experiments.entrapment.intact prepare-dda --species E_coli ...
 uv run python -m experiments.entrapment.dda analyze
 uv run python -m experiments.entrapment.dda panels
 ```
 
-`analyze` and `panels` default to that route's runs under
+`prepare-dda` writes one run directory per panel,
+`/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes/vanilla_pseudo_dia/<target>/dda_intact_screened_<donor>/`,
+and submits its search through the cluster's login node. The search runs on the panel's protein
+FASTA, so appended entries are digested like proteins and are not restricted to their predicted
+forms. Reference decoys reverse each protein; decoys of appended entries reverse each sequence
+except its C-terminal residue, and appended decoys identical to an appended target are dropped.
+
+`dda._write_workflow` writes the FragPipe 22.0 `Default.workflow` with the settings of the
+metaproteome searches: strict trypsin, fixed carbamidomethylation, one missed cleavage, 7–30
+residues and at most one variable modification, methionine oxidation. Protein N-terminal
+acetylation and N-terminal methionine clipping, both of which the DIA library includes, are off.
+Each run directory holds the panel FASTA and receipt, the target+decoy database, the mzML
+symlink, the workflow, manifest and sbatch script, so the search reproduces from the directory
+alone.
+
+`analyze` and `panels` default to the runs under
 `/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes/vanilla_pseudo_dia/` and count
-panel members up to the intact search length, as the DIA calibration does.
-
-`dda.py prepare` searches another generation with Philosopher's decoys. It reads the
-`screened_*` panels from `--panel-root` (the prediction input root by default); pass a
-generation's prefix as `--panel-prefix` to `prepare` and `analyze`, and the same
-`--output-root` to `prepare`, `analyze` and `panels`.
-
-`prepare` writes `<output-root>/<target>/dda_<prefix>_<donor>/` with the panel FASTA and
-receipt, the mzML symlink, the FragPipe workflow, manifest and sbatch script, and submits the
-job through the cluster's login node. The run directory contains the files needed to reproduce
-the search.
-`analyze` writes `dda_qsweep.csv` under the output root, and `panels` renders the four
-calibration tiles through `experiments/entrapment/calibration.py`, using the shared
-Figure 6 style and measured layout. The drawing command defaults to the ignored
-`results/entrapment_dda/`; use `--out-dir` to choose another destination.
+panel members up to the intact search length, as the DIA calibration does. `analyze` writes
+`dda_qsweep.csv` under the output root, and `panels` renders the four calibration tiles through
+`experiments/entrapment/calibration.py`, using the shared Figure 6 style and measured layout.
+The drawing command defaults to the ignored `results/entrapment_dda/`; use `--out-dir` to
+choose another destination.
 
 ## Shared estimators and calibration plots
 

@@ -2,28 +2,26 @@
 
 The DIA entrapment searches behind the manuscript's error assessment append candidates and
 entrapment sequences to nine species references and search them with DIA-NN. This module
-searches the same panels with MSFragger, Percolator and Philosopher on the DDA run the
-candidates were predicted from, using the workflow the metaproteome searches used.
-Philosopher's filter is rerun at several FDR levels, and the Wen et al. estimators are read
-out per level the way the DIA sweep reads them out per q-value cutoff.
+searches the same intact panels with MSFragger, Percolator and Philosopher on the DDA run
+the candidates were predicted from. Philosopher's filter is rerun at several FDR levels,
+and the Wen et al. estimators are read out per level the way the DIA sweep reads them out
+per q-value cutoff.
 
 Commands
 --------
-prepare   copy each panel into ``<output-root>/<target>/dda_<prefix>_<donor>``, build the
-          target+decoy database, write the FragPipe manifest, workflow and sbatch script,
-          and submit the searches
 search    run inside the job: FragPipe headless, then the Philosopher filter sweep
 analyze   evaluate lower, combined and paired estimates per run, level and evidence filter
 panels    render the four calibration tiles as one lettered supplementary figure
 
-A run directory is self-contained: it carries the panel FASTA and receipt, the mzML
+``intact.py prepare-dda`` writes the run directories, one per panel under
+``<output-root>/<target>/dda_<prefix>_<donor>``, and submits the searches. A run directory
+is self-contained: it carries the panel FASTA, target+decoy database and receipt, the mzML
 symlink, the exact FragPipe workflow and manifest, the sbatch script and the logs, so the
 search reproduces from the directory alone.
 """
 
 import json
 import os
-import shutil
 import subprocess
 from itertools import chain
 from pathlib import Path
@@ -41,12 +39,7 @@ from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.units import PT_PER_INCH, PT_PER_MM
 from alphanovo.utils.logging import configure_logging
-from experiments.entrapment.build import (
-    DEFAULT_OUTPUT_ROOT,
-    DEFAULT_PREDICTION_ROOT,
-    INTACT_PANEL_PREFIX,
-    SEARCHABLE_MAX_LENGTH,
-)
+from experiments.entrapment.build import INTACT_PANEL_PREFIX, SEARCHABLE_MAX_LENGTH
 from experiments.entrapment.calibration import (
     CALIBRATION_TILES,
     WORKING_LEVEL,
@@ -63,6 +56,12 @@ FRAGPIPE_ROOT = Path("/fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpi
 FRAGPIPE_BIN = FRAGPIPE_ROOT / "bin" / "fragpipe"
 PHILOSOPHER_BIN = FRAGPIPE_ROOT / "tools" / "Philosopher" / "philosopher-v5.1.1"
 WORKFLOW_TEMPLATE = FRAGPIPE_ROOT / "workflows" / "Default.workflow"
+VARIABLE_MODS = (
+    "15.9949,M,true,3; 42.0106,[^,false,1; 79.96633,STY,false,3; -17.0265,nQnC,false,1; -18.0106,nE,false,1; "
+    "4.025107,K,false,2; 6.020129,R,false,2; 8.014199,K,false,2; 10.008269,R,false,2; 0.0,site_10,false,1; "
+    "0.0,site_11,false,1; 0.0,site_12,false,1; 0.0,site_13,false,1; 0.0,site_14,false,1; 0.0,site_15,false,1; "
+    "0.0,site_16,false,1"
+)
 # The compute nodes carry no system Java; this shared JDK is reachable from every node.
 JAVA_HOME = Path("/fs/pool/pool-mann-projects/Peter/jdk-17.0.2")
 CLUSTERS = {"hpcl10": {"partition": "p.hpcl10", "qos": "normal_mann", "login_host": "hpcl11"}}
@@ -72,11 +71,7 @@ HEAP_GB = 48
 TIME_LIMIT = "04:00:00"
 DECOY_PREFIX = "rev_"
 EXPERIMENT_NAME = "dda"
-DEFAULT_PANEL_PREFIX = "screened"
-# Root of the DDA routes intact.py compares on the intact panels.
-DDA_ROUTE_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes")
-# The manuscript's DDA entrapment: the vanilla_pseudo route with the dia settings.
-MANUSCRIPT_ROUTE = DDA_ROUTE_ROOT / "vanilla_pseudo_dia"
+MANUSCRIPT_ROUTE = Path("/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes/vanilla_pseudo_dia")
 FDR_LEVELS = (0.001, 0.002, 0.003, 0.005, 0.0075, 0.01, 0.0125, 0.015, 0.02, 0.03, 0.05)
 MIN_LENGTH = 9
 ACCEPT_PROBABILITY = 0.99
@@ -87,16 +82,7 @@ PAGE_W_PT = plot_settings.preset_sizes["single"] * PT_PER_MM
 app = typer.Typer(add_completion=False, help=__doc__)
 
 
-def philosopher(arguments: list[str], cwd: Path) -> None:
-    """Run the FragPipe-bundled Philosopher with ``arguments`` in ``cwd``.
-
-    Parameters
-    ----------
-    arguments : list[str]
-        Philosopher command and options.
-    cwd : pathlib.Path
-        Workspace directory.
-    """
+def _philosopher(arguments: list[str], cwd: Path) -> None:
     subprocess.run([str(PHILOSOPHER_BIN), *arguments], cwd=cwd, check=True)  # noqa: S603
 
 
@@ -105,16 +91,23 @@ def _filter_arguments(level: float) -> list[str]:
 
 
 def _write_workflow(target_decoy_fasta: Path, destination: Path) -> None:
-    """Default FragPipe workflow with the overrides the metaproteome searches used.
+    """Default FragPipe workflow with the settings of the metaproteome searches.
 
-    ProteinProphet is off and the report filters at PSM, ion and peptide level, so the
-    appended and entrapment entries, each a one-peptide protein, are judged by the same
-    FDR method as the metaproteome searches.
+    Strict trypsin allows one missed cleavage and up to ``SEARCHABLE_MAX_LENGTH`` residues with
+    at most one variable modification, methionine oxidation; protein N-terminal acetylation and
+    N-terminal methionine clipping are off. ProteinProphet is off and the report filters at PSM,
+    ion and peptide level, so the appended and entrapment entries, each a one-peptide protein,
+    are judged by the same FDR method as the metaproteome searches.
     """
     overrides = {
         "database.db-path": str(target_decoy_fasta),
         "msfragger.misc.slice-db": "1",
         "msfragger.calibrate_mass": "0",
+        "msfragger.allowed_missed_cleavage_1": "1",
+        "msfragger.digest_max_length": str(SEARCHABLE_MAX_LENGTH),
+        "msfragger.max_variable_mods_per_peptide": "1",
+        "msfragger.clip_nTerm_M": "false",
+        "msfragger.table.var-mods": VARIABLE_MODS,
         "protein-prophet.run-protein-prophet": "false",
         "phi-report.dont-use-prot-proph-file": "true",
         "phi-report.filter": " ".join(_filter_arguments(WORKING_LEVEL)),
@@ -128,21 +121,7 @@ def _write_workflow(target_decoy_fasta: Path, destination: Path) -> None:
     destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def sbatch_script(run_dir: Path, cluster: dict[str, str]) -> str:
-    """SLURM script running the FragPipe search and FDR sweep of one run directory.
-
-    Parameters
-    ----------
-    run_dir : pathlib.Path
-        Run directory holding ``search.workflow`` and ``search.fp-manifest``.
-    cluster : dict[str, str]
-        Entry of ``CLUSTERS``.
-
-    Returns
-    -------
-    str
-        Script text.
-    """
+def _sbatch_script(run_dir: Path, cluster: dict[str, str]) -> str:
     return "\n".join(
         [
             "#!/bin/bash",
@@ -163,13 +142,6 @@ def sbatch_script(run_dir: Path, cluster: dict[str, str]) -> str:
     )
 
 
-def _philosopher_target_decoy_fasta(run_dir: Path) -> Path:
-    matches = sorted(run_dir.glob("*decoys*extended*.fas"))
-    if len(matches) != 1:
-        raise FileNotFoundError(f"expected one target+decoy FASTA in {run_dir}, found {matches}")
-    return matches[0]
-
-
 def _target_decoy_fasta(run_dir: Path) -> Path:
     (db_path,) = [
         line.split("=", 1)[1]
@@ -179,65 +151,24 @@ def _target_decoy_fasta(run_dir: Path) -> Path:
     return Path(db_path)
 
 
-def prepare_run(panel_dir: Path, run_dir: Path, mzml: Path, cluster: dict[str, str]) -> Path:
-    """Materialize one search directory and return its sbatch script."""
-    if run_dir.exists():
-        raise FileExistsError(f"{run_dir} exists; remove it to rebuild the search")
-    run_dir.mkdir(parents=True)
-    shutil.copyfile(panel_dir / "extended.fasta", run_dir / "extended.fasta")
-    shutil.copyfile(panel_dir / "entrapment_sets.json", run_dir / "entrapment_sets.json")
-    (run_dir / mzml.name).symlink_to(mzml)
-    philosopher(["workspace", "--init", "--nocheck"], run_dir)
-    philosopher(["database", "--custom", str(run_dir / "extended.fasta"), "--prefix", DECOY_PREFIX], run_dir)
-    philosopher(["workspace", "--clean", "--nocheck"], run_dir)
-    (run_dir / "search.fp-manifest").write_text(f"{run_dir / mzml.name}\t{EXPERIMENT_NAME}\t\tDDA\n", encoding="utf-8")
-    _write_workflow(_philosopher_target_decoy_fasta(run_dir), run_dir / "search.workflow")
-    script = run_dir / "run.sbatch"
-    script.write_text(sbatch_script(run_dir, cluster), encoding="utf-8")
-    return script
-
-
-@app.command()
-def prepare(
-    cluster: str = typer.Option("hpcl10", help=f"One of {sorted(CLUSTERS)}."),
-    panel_root: Path = typer.Option(DEFAULT_PREDICTION_ROOT, help="Root holding <target>/<prefix>_<donor>/ panels."),
-    output_root: Path = typer.Option(DEFAULT_OUTPUT_ROOT),
-    panel_prefix: str = typer.Option(DEFAULT_PANEL_PREFIX),
-) -> None:
-    """Build the DDA search directory for every panel of one generation and submit the searches."""
-    configure_logging()
-    slurm = CLUSTERS[cluster]
-    for receipt_path in sorted(panel_root.glob(f"*/{panel_prefix}_*/entrapment_sets.json")):
-        panel_dir = receipt_path.parent
-        target = panel_dir.parent.name
-        mzmls = sorted((DEFAULT_PREDICTION_ROOT / target / "mzML").glob("*_DDA.mzML"))
-        if len(mzmls) != 1:
-            raise FileNotFoundError(f"expected one DDA mzML for {target}, found {mzmls}")
-        script = prepare_run(panel_dir, output_root / target / f"dda_{panel_dir.name}", mzmls[0], slurm)
-        command = ["ssh", "-F", "/dev/null", "-o", "BatchMode=yes", slurm["login_host"], f"sbatch --parsable {script}"]
-        submitted = subprocess.run(command, check=True, capture_output=True, text=True)  # noqa: S603
-        job_id = submitted.stdout.strip().split(";")[0]
-        logger.info("{} -> job {}", script.parent, job_id)
-
-
 def _filter_level(run_dir: Path, target_decoy_fasta: Path, level: float) -> None:
     """Rerun Philosopher's filter and report at one FDR level in its own workspace."""
     level_dir = run_dir / "sweep" / f"fdr_{level:g}"
     level_dir.mkdir(parents=True)
-    philosopher(["workspace", "--init", "--nocheck"], level_dir)
-    philosopher(["database", "--annotate", str(target_decoy_fasta), "--prefix", DECOY_PREFIX], level_dir)
-    philosopher(
+    _philosopher(["workspace", "--init", "--nocheck"], level_dir)
+    _philosopher(["database", "--annotate", str(target_decoy_fasta), "--prefix", DECOY_PREFIX], level_dir)
+    _philosopher(
         ["filter", *_filter_arguments(level), "--tag", DECOY_PREFIX, "--pepxml", str(run_dir / EXPERIMENT_NAME)],
         level_dir,
     )
-    philosopher(["report"], level_dir)
-    philosopher(["workspace", "--clean", "--nocheck"], level_dir)
+    _philosopher(["report"], level_dir)
+    _philosopher(["workspace", "--clean", "--nocheck"], level_dir)
     if not (level_dir / "psm.tsv").is_file():
         raise RuntimeError(f"philosopher wrote no psm.tsv in {level_dir}")
 
 
 @app.command()
-def search(run_dir: Path = typer.Option(..., help="A directory written by prepare.")) -> None:
+def search(run_dir: Path = typer.Option(..., help="A directory written by intact.py prepare-dda.")) -> None:
     """Run FragPipe on one prepared panel, then the Philosopher filter sweep."""
     configure_logging(run_dir / "dda.log")
     fragpipe_home = run_dir / "fragpipe_home"
@@ -276,43 +207,31 @@ def load_accepted(psm_path: Path) -> pd.DataFrame:
     return flag_entrapment_hits(frame, protein_ids, frame["Peptide"], MIN_LENGTH)
 
 
-def sweep_rows(receipt: dict, accepted_by_level: dict[float, pd.DataFrame], max_length: int | None) -> list[dict]:
-    """Evaluate every estimator at every FDR level, evidence filter and counting rule for one panel.
+def sweep_rows(receipt: dict, accepted_by_level: dict[float, pd.DataFrame]) -> list[dict]:
+    """Evaluate every estimator at every FDR level and evidence filter for one panel.
 
-    ``counted`` is ``panel`` for whole panel members only and ``appended`` for every peptide
-    on the appended or entrapment side, including digestion products of appended entries.
-
-    The paired estimator ranks by the best Percolator probability of each peptide, the
-    DDA counterpart of ranking by PEP.
+    Panel members longer than ``SEARCHABLE_MAX_LENGTH``, the search's digest bound, cannot be
+    identified whole and are not counted. The paired estimator ranks by the best Percolator
+    probability of each peptide, the DDA counterpart of ranking by PEP.
     """
-    target_panel, entrap_panel = panel_sides(receipt, MIN_LENGTH, max_length)
-    pairs = panel_pairs(receipt, MIN_LENGTH, max_length)
+    target_panel, entrap_panel = panel_sides(receipt, MIN_LENGTH, SEARCHABLE_MAX_LENGTH)
+    pairs = panel_pairs(receipt, MIN_LENGTH, SEARCHABLE_MAX_LENGTH)
     rows = []
     for level, accepted in sorted(accepted_by_level.items()):
         for evidence_filter, subset in (
             ("none", accepted),
             ("accept_list", accepted[accepted["Probability"] >= ACCEPT_PROBABILITY]),
         ):
-            for counted, panel_only in (("panel", True), ("appended", False)):
-                rows.append(
-                    {
-                        "target": receipt["target"],
-                        "donor": receipt["entrap"],
-                        "arm": "shuffled" if pairs is not None else "foreign",
-                        "evidence_filter": evidence_filter,
-                        "counted": counted,
-                        "fdr_level": level,
-                        **estimate_panel(
-                            subset,
-                            target_panel,
-                            entrap_panel,
-                            pairs,
-                            "Probability",
-                            higher_is_better=True,
-                            panel_only=panel_only,
-                        ),
-                    }
-                )
+            rows.append(
+                {
+                    "target": receipt["target"],
+                    "donor": receipt["entrap"],
+                    "arm": "shuffled" if pairs is not None else "foreign",
+                    "evidence_filter": evidence_filter,
+                    "fdr_level": level,
+                    **estimate_panel(subset, target_panel, entrap_panel, pairs, "Probability", higher_is_better=True),
+                }
+            )
     return rows
 
 
@@ -320,9 +239,6 @@ def sweep_rows(receipt: dict, accepted_by_level: dict[float, pd.DataFrame], max_
 def analyze(
     output_root: Path = typer.Option(MANUSCRIPT_ROUTE),
     panel_prefix: str = typer.Option(INTACT_PANEL_PREFIX),
-    max_length: int | None = typer.Option(
-        SEARCHABLE_MAX_LENGTH, help="Longest counted panel member, the longest peptide the intact panels hold."
-    ),
 ) -> None:
     """Sweep every completed DDA search of one generation and write the estimator table."""
     configure_logging()
@@ -332,16 +248,14 @@ def analyze(
             logger.warning("{}: sweep incomplete, skipped", run_dir)
             continue
         receipt = json.loads((run_dir / "entrapment_sets.json").read_text(encoding="utf-8"))
-        rows.extend(
-            sweep_rows(receipt, {level: load_accepted(_sweep_psm(run_dir, level)) for level in FDR_LEVELS}, max_length)
-        )
+        rows.extend(sweep_rows(receipt, {level: load_accepted(_sweep_psm(run_dir, level)) for level in FDR_LEVELS}))
         logger.info("swept {}", run_dir)
     if not rows:
         raise RuntimeError(f"no completed DDA searches under {output_root}")
     sweep = pd.DataFrame(rows)
     table_path = output_root / "dda_qsweep.csv"
     sweep.to_csv(table_path, index=False)
-    working = sweep[(sweep.fdr_level == WORKING_LEVEL) & (sweep.counted == "panel")]
+    working = sweep[sweep.fdr_level == WORKING_LEVEL]
     retained = (
         working[working.evidence_filter == "accept_list"].N_T.sum()
         / working[working.evidence_filter == "none"].N_T.sum()
@@ -352,11 +266,7 @@ def analyze(
         len(sweep),
         WORKING_LEVEL,
         retained,
-        sweep[sweep.fdr_level == WORKING_LEVEL]
-        .groupby(["counted", "arm", "evidence_filter"])[["lower_bound", "combined", "paired"]]
-        .mean()
-        .round(3)
-        .to_string(),
+        working.groupby(["arm", "evidence_filter"])[["lower_bound", "combined", "paired"]].mean().round(3).to_string(),
     )
 
 
@@ -372,7 +282,7 @@ def panels(
     those decorations fill the width; the page is as tall as what it holds.
     """
     configure_logging()
-    sweep = pd.read_csv(output_root / "dda_qsweep.csv").query("counted == 'panel'")
+    sweep = pd.read_csv(output_root / "dda_qsweep.csv")
     apply_panel_style()
     fig = plt.figure(figsize=(PAGE_W_PT / PT_PER_INCH, PAGE_W_PT / PT_PER_INCH), dpi=plot_settings.export["dpi"])
     axes = [fig.add_axes([0, 0, 0.1, 0.1]) for _ in CALIBRATION_TILES]

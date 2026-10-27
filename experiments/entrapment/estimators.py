@@ -191,8 +191,10 @@ def flag_entrapment_hits(
 def panel_sides(receipt: dict, min_length: int, max_length: int | None) -> tuple[set[str], set[str]]:
     """Appended target and entrapment peptides of a panel within the counted length range.
 
-    ``max_length`` is the longest peptide the search can identify when appended entries are
-    searched intact; None leaves the panel unbounded, as for digested appended entries.
+    ``max_length`` is the longest peptide the search can identify: the library's length bound
+    when appended entries are searched intact, the digest's when they are digested. Longer
+    panel members can never be discovered, so they leave the counted panel and its ratio.
+    None leaves the panel unbounded.
     """
     target = {p for p in map(normalize_peptide_sequence, receipt["T_A"]) if _counted(p, min_length, max_length)}
     entrap = {p for p in map(normalize_peptide_sequence, receipt["E_A"]) if _counted(p, min_length, max_length)}
@@ -222,7 +224,6 @@ def estimate_panel(  # noqa: PLR0913
     score_column: str,
     *,
     higher_is_better: bool,
-    panel_only: bool = True,
 ) -> PanelEstimate:
     """Wen et al. estimates for one panel from the hits accepted at one threshold.
 
@@ -243,10 +244,6 @@ def estimate_panel(  # noqa: PLR0913
         Column ranking identifications of one peptide.
     higher_is_better : bool
         Whether a larger score is the better identification.
-    panel_only : bool
-        Count only peptides that are whole panel members. False also counts other peptides
-        on the appended or entrapment side, such as digestion products of appended entries;
-        the ratio stays that of the panels.
 
     Returns
     -------
@@ -276,8 +273,7 @@ def estimate_panel(  # noqa: PLR0913
 
     def best_scores(side: str, panel: set[str]) -> dict[str, float]:
         scores = hits.loc[hits[side]].groupby("peptide")[score_column]
-        best = scores.max() if higher_is_better else scores.min()
-        return {p: v for p, v in best.items() if p in panel or not panel_only}
+        return {p: v for p, v in (scores.max() if higher_is_better else scores.min()).items() if p in panel}
 
     target_score = best_scores("is_novel", target_panel)
     entrap_score = best_scores("is_entrap", entrap_panel)
