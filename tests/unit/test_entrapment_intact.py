@@ -1,6 +1,7 @@
 """Predicted-form tables for the intact entrapment rerun."""
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pandas as pd
@@ -16,7 +17,7 @@ from experiments.entrapment.intact import (
 
 
 @pytest.fixture
-def prediction_csv(tmp_path: Path):
+def prediction_csv(tmp_path: Path) -> Callable[[str, list[tuple[str, str, str, float]]], Path]:
     alphabet = Alphabet()
 
     def write(name: str, rows: list[tuple[str, str, str, float]]) -> Path:
@@ -56,8 +57,10 @@ def test_predicted_forms_require_every_sequence(prediction_csv) -> None:
 
 
 def test_transfer_keeps_termini_and_follows_repeated_residues() -> None:
-    forms = {((0, "Acetyl@Any_N-term"), (3, "Oxidation@M"), (6, "GG@K"))}
-    assert transfer_forms("AMMSAK", "MSMAAK", forms) == {((0, "Acetyl@Any_N-term"), (3, "Oxidation@M"), (6, "GG@K"))}
+    forms = {((0, "Acetyl@Any_N-term"), (2, "Oxidation@M"), (4, "Phospho@S"), (6, "GG@K"))}
+    assert transfer_forms("AMMSAK", "MSMAAK", forms) == {
+        ((0, "Acetyl@Any_N-term"), (1, "Oxidation@M"), (2, "Phospho@S"), (6, "GG@K"))
+    }
 
 
 def test_transfer_rejects_position_dependent_modifications() -> None:
@@ -80,7 +83,7 @@ def test_panel_forms_use_donor_predictions_for_foreign_entrapments(prediction_cs
         "inputs": {"target_predictions": str(target), "entrap_predictions": str(donor)},
     }
 
-    forms = panel_forms(json.loads(json.dumps(receipt)))
+    forms = panel_forms(receipt)
 
     assert forms.to_dict("records") == [
         {"sequence": "AMPK", "mods": "Oxidation@M", "mod_sites": "2", "side": "target"},
@@ -142,10 +145,10 @@ def test_prune_panel_removes_pairs_from_receipt_and_fastas(shuffled_panel: Path)
         1.0,
     )
     assert (shuffled_panel / "extended.fasta").read_text() == (
-        ">sp|P1|REF\nMAAAK\nGGGR\n>a|alphanovo_1|alphanovo_1\nAMPK\n>a|entrap_1|entrap_1\nPMAK\n"
+        ">sp|P1|REF\nMAAAKGGGR\n>a|alphanovo_1|alphanovo_1\nAMPK\n>a|entrap_1|entrap_1\nPMAK\n"
     )
     assert (shuffled_panel / "target_extended.fasta").read_text() == (
-        ">sp|P1|REF\nMAAAK\nGGGR\n>a|alphanovo_1|alphanovo_1\nAMPK\n"
+        ">sp|P1|REF\nMAAAKGGGR\n>a|alphanovo_1|alphanovo_1\nAMPK\n"
     )
 
 

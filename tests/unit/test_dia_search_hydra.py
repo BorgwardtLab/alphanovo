@@ -29,6 +29,22 @@ def dia_config(hydra_config, tmp_path: Path):
 
 
 @pytest.fixture
+def cross_species_config(hydra_config, tmp_path: Path):
+    def compose(*overrides: str):
+        return hydra_config(
+            config_name="dia_search",
+            overrides=[
+                "dia_search/dataset=cross_species",
+                "cross_species.species=E_coli",
+                f"paths.output_dir={tmp_path / 'out'}",
+                *overrides,
+            ],
+        )
+
+    return compose
+
+
+@pytest.fixture
 def executors(monkeypatch):
     executors = [Mock() for _ in dia_search.DIA_SEARCH_STEPS]
     for index, executor in enumerate(executors):
@@ -177,22 +193,14 @@ def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path, mo
     assert not {"--individual-mass-acc", "--individual-windows", "--no-norm"} & set(command)
 
 
-def test_build_diann_command_with_library_annotation_and_run_settings(
-    hydra_config, tmp_path: Path, monkeypatch
-) -> None:
+def test_build_diann_command_with_library_annotation_and_run_settings(cross_species_config, monkeypatch) -> None:
     monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(16)), raising=False)
-    config = hydra_config(
-        config_name="dia_search",
-        overrides=[
-            "dia_search/dataset=cross_species",
-            "cross_species.species=E_coli",
-            f"paths.output_dir={tmp_path / 'out'}",
-            "diann.reannotate=false",
-            "diann.individual_mass_acc=true",
-            "diann.individual_windows=true",
-            "diann.no_norm=true",
-            "diann.full_unimod=true",
-        ],
+    config = cross_species_config(
+        "diann.reannotate=false",
+        "diann.individual_mass_acc=true",
+        "diann.individual_windows=true",
+        "diann.no_norm=true",
+        "diann.full_unimod=true",
     )
 
     command = dia_search.build_diann_command(config, [Path("a.raw")])
@@ -201,17 +209,9 @@ def test_build_diann_command_with_library_annotation_and_run_settings(
     assert {"--individual-mass-acc", "--individual-windows", "--no-norm", "--full-unimod"} <= set(command)
 
 
-def test_speclib_job_passes_appended_forms(hydra_config, tmp_path: Path, monkeypatch) -> None:
+def test_speclib_job_passes_appended_forms(cross_species_config, tmp_path: Path, monkeypatch) -> None:
     forms = tmp_path / "appended_forms.tsv"
-    config = hydra_config(
-        config_name="dia_search",
-        overrides=[
-            "dia_search/dataset=cross_species",
-            "cross_species.species=E_coli",
-            f"paths.output_dir={tmp_path / 'out'}",
-            f"speclib.appended_forms={forms}",
-        ],
-    )
+    config = cross_species_config(f"speclib.appended_forms={forms}")
     run = Mock()
     monkeypatch.setattr(dia_search.subprocess, "run", run)
 
@@ -219,6 +219,21 @@ def test_speclib_job_passes_appended_forms(hydra_config, tmp_path: Path, monkeyp
 
     command = run.call_args.args[0]
     assert command[command.index("--appended-forms") + 1] == str(forms)
+
+
+def test_preflight_requires_the_appended_forms_file(cross_species_config, tmp_path: Path) -> None:
+    config = cross_species_config("workflow.only_stage=speclib", f"speclib.appended_forms={tmp_path / 'absent.tsv'}")
+
+    with pytest.raises(FileNotFoundError, match="appended forms"):
+        dia_search.validate_static_inputs(config, dia_search.select_steps(config))
+
+
+def test_preflight_rejects_appended_forms_in_hla_mode(dia_config, tmp_path: Path) -> None:
+    dia_config.workflow.only_stage = "speclib"
+    dia_config.speclib.appended_forms = str(tmp_path / "appended_forms.tsv")
+
+    with pytest.raises(ValueError, match="tryptic mode only"):
+        dia_search.validate_static_inputs(dia_config, dia_search.select_steps(dia_config))
 
 
 def test_run_search_job_refuses_existing_search_directory(

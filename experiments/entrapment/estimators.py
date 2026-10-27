@@ -294,13 +294,13 @@ def estimate_panel(  # noqa: PLR0913
                 entrap, target = entrap_score[entrap_peptide], target_score[target_peptide]
                 over_target += int(entrap > target if higher_is_better else entrap < target)
         paired = paired_fdp(n_target, n_entrap, without_target, over_target)
-    return {
-        "r": ratio,
-        "N_T": n_target,
-        "N_E": n_entrap,
-        "lower_bound": lower_bound_fdp(n_target, n_entrap),
-        "combined": combined_fdp(n_target, n_entrap, ratio),
-        "paired": paired,
-        "N_E_without_T": without_target,
-        "N_E_over_T": over_target,
-    }
+    return PanelEstimate(
+        r=ratio,
+        N_T=n_target,
+        N_E=n_entrap,
+        lower_bound=lower_bound_fdp(n_target, n_entrap),
+        combined=combined_fdp(n_target, n_entrap, ratio),
+        paired=paired,
+        N_E_without_T=without_target,
+        N_E_over_T=over_target,
+    )

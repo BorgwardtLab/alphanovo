@@ -27,8 +27,6 @@ MAX_SHUFFLE_FILTER_ATTEMPTS = 20
 UNIVERSE_MATCH_DIRECTION = "target_prediction_to_candidate"
 DEFAULT_PREDICTION_ROOT = Path("/fs/pool/pool-mann-projects/Lebedev/dark/JBMR")
 DEFAULT_OUTPUT_ROOT = Path("/fs/pool/pool-mann-projects/Lebedev/entrapment/JBMR")
-# The panels intact.py reruns with intact appended peptides, and the longest peptide their
-# libraries and searches hold, so the longest counted panel member.
 INTACT_PANEL_PREFIX = "intact_screened"
 SEARCHABLE_MAX_LENGTH = 30
 DEFAULT_PROTEOME_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/databases/proteomes/jbmr")

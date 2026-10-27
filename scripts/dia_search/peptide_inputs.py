@@ -44,7 +44,10 @@ def _predicted_form_precursors(
     speclib: SpecLibFasta, peptides: pd.DataFrame, appended_forms: pd.DataFrame
 ) -> pd.DataFrame:
     """Expand intact appended peptides into their supplied forms and charges."""
-    forms = appended_forms[FORM_COLUMNS].fillna("").astype(str).drop_duplicates()
+    unformed = set(peptides["sequence"]) - set(appended_forms["sequence"])
+    if unformed:
+        raise ValueError(f"{len(unformed):,} appended sequences have no listed form, e.g. {sorted(unformed)[:5]}")
+    forms = appended_forms[FORM_COLUMNS].drop_duplicates()
     precursors = peptides.drop(columns=["mods", "mod_sites"]).merge(forms, on="sequence", how="inner")
     precursors["charge"] = [np.arange(speclib.min_precursor_charge, speclib.max_precursor_charge + 1)] * len(precursors)
     precursors = precursors.explode("charge")
@@ -59,7 +62,7 @@ def prepare_tryptic_library(
     min_len: int,
     max_len: int,
     appended_forms: pd.DataFrame | None = None,
-) -> set[str]:
+) -> None:
     """Populate a library with native reference digestion and intact appended peptides.
 
     Parameters
@@ -79,14 +82,12 @@ def prepare_tryptic_library(
         with fixed modifications written explicitly. When given, every appended
         sequence within the length bounds enters the library only in its listed
         forms, and the library's fixed and variable modification rules apply to
-        reference peptides alone. Appended sequences without a listed form are left
-        out of the library.
+        reference peptides alone.
 
-    Returns
-    -------
-    set[str]
-        Appended sequences within the length bounds left out for lack of a form;
-        empty without ``appended_forms``.
+    Raises
+    ------
+    ValueError
+        If an appended sequence within the length bounds has no listed form.
 
     Notes
     -----
@@ -126,7 +127,7 @@ def prepare_tryptic_library(
 
     if not appended:
         speclib.process_from_naked_peptide_seqs()
-        return set()
+        return
 
     offset = len(speclib.protein_df)
     speclib.protein_df = pd.concat([speclib.protein_df, pd.DataFrame.from_records(appended)], ignore_index=True)
@@ -148,12 +149,10 @@ def prepare_tryptic_library(
         }
     )
 
-    unformed = set()
     if appended_forms is None:
         speclib.precursor_df = pd.concat([speclib.precursor_df, peptides], ignore_index=True)
         speclib.process_from_naked_peptide_seqs()
     else:
-        unformed = set(peptides["sequence"]) - set(appended_forms["sequence"])
         if speclib.decoy is not None:
             raise ValueError("appended_forms requires a library without AlphaBase decoys")
         speclib.process_from_naked_peptide_seqs()
@@ -162,4 +161,3 @@ def prepare_tryptic_library(
         )
         speclib.calc_and_clip_precursor_mz()
     _merge_duplicate_precursors(speclib.precursor_df)
-    return unformed

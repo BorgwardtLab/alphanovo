@@ -298,13 +298,33 @@ def validate_all(
 DEFAULT_DATASET = "cross_species"
 
 
-def _compose_workflow_config(
+def compose_workflow_config(
     target: str,
     output_dir: Path,
     dataset: str,
     cpu_partition: str,
     extra_overrides: Sequence[str] = (),
 ) -> DictConfig:
+    """Compose the ``dia_search`` config of one panel, starting at library generation.
+
+    Parameters
+    ----------
+    target : str
+        Target species.
+    output_dir : pathlib.Path
+        Panel directory.
+    dataset : str
+        ``dia_search/dataset`` profile.
+    cpu_partition : str
+        SLURM partition of the CPU stages.
+    extra_overrides : Sequence[str]
+        Further Hydra overrides, applied last.
+
+    Returns
+    -------
+    omegaconf.DictConfig
+        Composed configuration.
+    """
     config_dir = REPOSITORY_ROOT / "config"
     with initialize_config_dir(version_base="1.3", config_dir=str(config_dir)):
         return compose(
@@ -351,7 +371,7 @@ def compose_workflow_configs(
     configs: list[tuple[Path, DictConfig]] = []
     specs = output_specs(output_root, panel_prefix, include_shuffled=include_shuffled)
     for target, _, output_dir in specs:
-        config = _compose_workflow_config(target, output_dir, dataset, cpu_partition)
+        config = compose_workflow_config(target, output_dir, dataset, cpu_partition)
         validate_selected_steps(config, select_steps(config))
         configs.append((output_dir, config))
     logger.info("Preflight passed for {} DIA-NN workflows.", len(configs))
@@ -395,13 +415,33 @@ def _run_fdp_reports(output_root: Path, panel_prefix: str, max_length: int | Non
     )
 
 
-def _submit_fdp_reports(
+def submit_fdp_reports(
     config: DictConfig,
     dependencies: tuple[str, ...],
     output_root: Path,
     panel_prefix: str,
     max_length: int | None,
 ) -> str:
+    """Submit the FDP report over every panel under ``output_root`` after ``dependencies``.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        Any panel's configuration, for executor and analysis-stage settings.
+    dependencies : tuple[str, ...]
+        SLURM job IDs that must succeed first.
+    output_root : pathlib.Path
+        Root holding the ``{panel_prefix}_*`` panels.
+    panel_prefix : str
+        Panel directory prefix.
+    max_length : int | None
+        Longest counted panel member; None counts every length.
+
+    Returns
+    -------
+    str
+        SLURM job ID of the report.
+    """
     executor_options = OmegaConf.to_container(config.workflow.executor, resolve=True)
     executor_options["folder"] = str(output_root / f"{panel_prefix}_fdp_logs" / "%j")
     executor = submitit.AutoExecutor(**executor_options)
@@ -431,12 +471,12 @@ def _submit_workflows_and_reports(
         job_ids = submit_dia_search_pipeline(config, REPOSITORY_ROOT)
         submissions.append({"output_dir": str(output_dir), "job_ids": job_ids})
         analysis_job_ids.append(job_ids["analysis"])
-    report_job_id = _submit_fdp_reports(
+    report_job_id = submit_fdp_reports(
         configs[0][1],
         tuple(analysis_job_ids),
         output_root,
         panel_prefix,
-        None,
+        max_length=None,
     )
     receipt_path = output_root / f"{panel_prefix}_submissions.json"
     payload = {
@@ -516,7 +556,7 @@ def run(  # noqa: PLR0913
     for target, entrap, output_dir in specs:
         if entrap != "shuffled":
             validate_foreign_panel_inputs(target, entrap, prediction_root, proteome_dir, contaminant_fastas)
-        config = _compose_workflow_config(target, output_dir, dataset, cpu_partition)
+        config = compose_workflow_config(target, output_dir, dataset, cpu_partition)
         validate_static_inputs(config, select_steps(config))
         configs.append(config)
 
@@ -614,12 +654,12 @@ def resubmit_incomplete(
                 "job_ids": job_ids,
             }
         )
-    report_job_id = _submit_fdp_reports(
+    report_job_id = submit_fdp_reports(
         configs[0][1],
         tuple(analysis_job_ids),
         output_root,
         panel_prefix,
-        None,
+        max_length=None,
     )
     receipt_path = output_root / f"{panel_prefix}_resubmissions.json"
     payload = {

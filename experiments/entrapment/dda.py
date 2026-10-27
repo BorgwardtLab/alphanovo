@@ -87,7 +87,16 @@ PAGE_W_PT = plot_settings.preset_sizes["single"] * PT_PER_MM
 app = typer.Typer(add_completion=False, help=__doc__)
 
 
-def _philosopher(arguments: list[str], cwd: Path) -> None:
+def philosopher(arguments: list[str], cwd: Path) -> None:
+    """Run the FragPipe-bundled Philosopher with ``arguments`` in ``cwd``.
+
+    Parameters
+    ----------
+    arguments : list[str]
+        Philosopher command and options.
+    cwd : pathlib.Path
+        Workspace directory.
+    """
     subprocess.run([str(PHILOSOPHER_BIN), *arguments], cwd=cwd, check=True)  # noqa: S603
 
 
@@ -119,7 +128,21 @@ def _write_workflow(target_decoy_fasta: Path, destination: Path) -> None:
     destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _sbatch_script(run_dir: Path, cluster: dict[str, str]) -> str:
+def sbatch_script(run_dir: Path, cluster: dict[str, str]) -> str:
+    """SLURM script running the FragPipe search and FDR sweep of one run directory.
+
+    Parameters
+    ----------
+    run_dir : pathlib.Path
+        Run directory holding ``search.workflow`` and ``search.fp-manifest``.
+    cluster : dict[str, str]
+        Entry of ``CLUSTERS``.
+
+    Returns
+    -------
+    str
+        Script text.
+    """
     return "\n".join(
         [
             "#!/bin/bash",
@@ -164,13 +187,13 @@ def prepare_run(panel_dir: Path, run_dir: Path, mzml: Path, cluster: dict[str, s
     shutil.copyfile(panel_dir / "extended.fasta", run_dir / "extended.fasta")
     shutil.copyfile(panel_dir / "entrapment_sets.json", run_dir / "entrapment_sets.json")
     (run_dir / mzml.name).symlink_to(mzml)
-    _philosopher(["workspace", "--init", "--nocheck"], run_dir)
-    _philosopher(["database", "--custom", str(run_dir / "extended.fasta"), "--prefix", DECOY_PREFIX], run_dir)
-    _philosopher(["workspace", "--clean", "--nocheck"], run_dir)
+    philosopher(["workspace", "--init", "--nocheck"], run_dir)
+    philosopher(["database", "--custom", str(run_dir / "extended.fasta"), "--prefix", DECOY_PREFIX], run_dir)
+    philosopher(["workspace", "--clean", "--nocheck"], run_dir)
     (run_dir / "search.fp-manifest").write_text(f"{run_dir / mzml.name}\t{EXPERIMENT_NAME}\t\tDDA\n", encoding="utf-8")
     _write_workflow(_philosopher_target_decoy_fasta(run_dir), run_dir / "search.workflow")
     script = run_dir / "run.sbatch"
-    script.write_text(_sbatch_script(run_dir, cluster), encoding="utf-8")
+    script.write_text(sbatch_script(run_dir, cluster), encoding="utf-8")
     return script
 
 
@@ -201,14 +224,14 @@ def _filter_level(run_dir: Path, target_decoy_fasta: Path, level: float) -> None
     """Rerun Philosopher's filter and report at one FDR level in its own workspace."""
     level_dir = run_dir / "sweep" / f"fdr_{level:g}"
     level_dir.mkdir(parents=True)
-    _philosopher(["workspace", "--init", "--nocheck"], level_dir)
-    _philosopher(["database", "--annotate", str(target_decoy_fasta), "--prefix", DECOY_PREFIX], level_dir)
-    _philosopher(
+    philosopher(["workspace", "--init", "--nocheck"], level_dir)
+    philosopher(["database", "--annotate", str(target_decoy_fasta), "--prefix", DECOY_PREFIX], level_dir)
+    philosopher(
         ["filter", *_filter_arguments(level), "--tag", DECOY_PREFIX, "--pepxml", str(run_dir / EXPERIMENT_NAME)],
         level_dir,
     )
-    _philosopher(["report"], level_dir)
-    _philosopher(["workspace", "--clean", "--nocheck"], level_dir)
+    philosopher(["report"], level_dir)
+    philosopher(["workspace", "--clean", "--nocheck"], level_dir)
     if not (level_dir / "psm.tsv").is_file():
         raise RuntimeError(f"philosopher wrote no psm.tsv in {level_dir}")
 

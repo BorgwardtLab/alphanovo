@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pandas as pd
+import pytest
 from alphabase.protein.fasta import SpecLibFasta
 
 from scripts.dia_search.peptide_inputs import prepare_tryptic_library
@@ -155,14 +156,12 @@ def test_appended_forms_replace_modification_rules_for_appended_entries_only(tmp
     assert appended_rows["precursor_mz"].notna().all()
 
 
-def test_appended_sequences_without_a_form_are_left_out(tmp_path: Path) -> None:
+def test_appended_sequences_without_a_form_are_rejected(tmp_path: Path) -> None:
     fasta = _fasta(
         tmp_path, "missing.fasta", [("a|entrap_1|entrap_1", "SAMPLECK"), ("a|entrap_2|entrap_2", "PEPTIDEK")]
     )
     forms = pd.DataFrame({"sequence": ["PEPTIDEK"], "mods": [""], "mod_sites": [""]})
     library = _library()
 
-    unformed = prepare_tryptic_library(library, fasta, min_len=5, max_len=30, appended_forms=forms)
-
-    assert unformed == {"SAMPLECK"}
-    assert set(library.precursor_df["sequence"]) == {"PEPTIDEK"}
+    with pytest.raises(ValueError, match="SAMPLECK"):
+        prepare_tryptic_library(library, fasta, min_len=5, max_len=30, appended_forms=forms)

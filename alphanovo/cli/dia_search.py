@@ -417,6 +417,17 @@ def _reference_fasta_paths(config: DictConfig) -> list[Path]:
     return [Path(path) for path in config.paths.reference_fastas]
 
 
+def _speclib_inputs(config: DictConfig) -> list[tuple[str, Path]]:
+    inputs = []
+    if config.speclib.binding_model is not None:
+        inputs.append(("binding model", Path(config.speclib.binding_model)))
+    if config.speclib.appended_forms is not None:
+        if config.speclib.mode == SpecLibMode.HLA:
+            raise ValueError("speclib.appended_forms applies to tryptic mode only.")
+        inputs.append(("appended forms", Path(config.speclib.appended_forms)))
+    return inputs
+
+
 def _static_inputs(
     config: DictConfig, steps: tuple[DiaSearchStep, ...]
 ) -> tuple[list[tuple[str, Path]], list[Path], list[Path]]:
@@ -430,8 +441,8 @@ def _static_inputs(
         static_paths.extend(("HDF input", hdf_file) for hdf_file in hdf_files)
     if DiaSearchStep.EXTEND_FASTA in steps:
         static_paths.extend(("reference FASTA", path) for path in _reference_fasta_paths(config))
-    if DiaSearchStep.SPECLIB in steps and config.speclib.binding_model is not None:
-        static_paths.append(("binding model", Path(config.speclib.binding_model)))
+    if DiaSearchStep.SPECLIB in steps:
+        static_paths.extend(_speclib_inputs(config))
     raw_files: list[Path] = []
     if DiaSearchStep.SEARCH in steps:
         if config.speclib.mode == SpecLibMode.TRYPTIC:
