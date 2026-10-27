@@ -100,6 +100,9 @@ def test_cv_uses_lowest_pep_per_il_equivalent_precursor_and_run(injections, sett
     assert cv_table(pd.concat([injections.iloc[:2]] * 2, ignore_index=True), settings["min_replicates_for_cv"]).empty
     unquantified = injections.assign(**{"Precursor.Normalised": [0.0, 20.0, 30.0]})
     assert cv_table(unquantified, settings["min_replicates_for_cv"]).empty
+    quantified_spelling = injections.iloc[[0]].assign(**{"Modified.Sequence": "AIM(UniMod:35)AA", "PEP": 0.01})
+    unquantified_best = pd.concat([quantified_spelling, unquantified], ignore_index=True)
+    assert cv_table(unquantified_best, settings["min_replicates_for_cv"]).empty
 
 
 @pytest.mark.parametrize(
