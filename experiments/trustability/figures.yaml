@@ -12,7 +12,7 @@ mpnst:
   outputs:
     work: ${fig6_mpnst}/updates/20261024_pr287_review/inputs/figure3
     tables: ${fig6_mpnst}/updates/20261027_figure3
-    exemplar: ../../data/trustability_panels/exemplar
+    exemplar: ${fig6_mpnst}/updates/20261027_figure3/exemplar
   settings:
     max_pep: 0.01
     min_length: 9
@@ -33,7 +33,7 @@ mpnst:
       D2: 88-3T +IFN
 figure3:
   inputs:
-    calibration: ${storage}/entrapment/analysis/panel_bcde_calibration.csv
+    calibration: ${storage}/entrapment/analysis/panel_bcde_calibration_intact.csv
     tables: ${mpnst.outputs.tables}
     exemplar: ${mpnst.outputs.exemplar}
   outputs:

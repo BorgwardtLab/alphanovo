@@ -22,10 +22,10 @@ axis maximum; panel a's diagram dimensions stay in `trustability_figure.py`. Rel
 paths resolve from the configuration file's directory, so a copy kept elsewhere sets
 `layout:` to the absolute path of this directory's `figure_layouts.yaml`.
 
-As configured, the renderer reads `panel_bcde_calibration.csv` from
+As configured, the renderer reads `panel_bcde_calibration_intact.csv` from
 `/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/`, the panel g–j tables from
 `/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/updates/20261027_figure3/` and the
-panel f exemplar from the ignored `data/trustability_panels/exemplar/`.
+panel f exemplar from its `exemplar/` subdirectory.
 It writes `trustability_figure.pdf` and `trustability_figure.png` to `results/trustability/`.
 Generated CSVs, receipts and figures are excluded from Git.
 The renderer uses `alphanovo.utils.figures.figure.apply_panel_style` and the shared
@@ -108,19 +108,20 @@ in run `20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C10`.
 
 ## Populations and summaries
 
-Panels b–e use the archived `screened_*` cross-species searches: nine foreign and nine shuffled
-panels. `experiments/entrapment/panel_bcde_calibration.py` counts distinct I/L-equivalent
+Panels b–e use the `intact_screened_*` cross-species searches, which search the appended
+candidates and entrapments undigested in their AlphaNovo-predicted forms: nine foreign and nine
+shuffled panels. `experiments/entrapment/panel_bcde_calibration.py` counts distinct I/L-equivalent
 peptides of length ≥9, excludes reference-shared assignments, and writes per-panel FDP
 estimates. `experiments/entrapment/calibration.py` averages those estimates across panels
 when drawing the curves.
-Foreign entrapment ratios are measured after filtering (0.954–1.067); shuffled ratios are
+Foreign entrapment ratios are measured after filtering (0.952–1.067); shuffled ratios are
 one. The paired estimator ranks by PEP. Panels d/e additionally require PEP ≤0.01 at
-every q-value threshold. At q≤0.01 the combined estimates are 1.28%/0.89% before and
-0.48%/0.12% after that filter, with 88.03% pooled retention.
+every q-value threshold. At q≤0.01 the combined estimates are 1.12%/0.76% before and
+0.48%/0.07% after that filter, with 89.64% pooled retention.
 
 `experiments.entrapment.workflow` writes new searches under
 `/fs/pool/pool-mann-projects/Lebedev/entrapment/JBMR`. The calibration curves use the
-archived reports under `dark/JBMR/`.
+`intact_screened_*` reports under `dark/JBMR/<species>/`.
 
 Panels f–j use the Figure 6 MPNST search
 `dark/HumanP1/mpnst_beam10_window_bags/`.
