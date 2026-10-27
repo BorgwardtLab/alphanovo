@@ -21,7 +21,7 @@ from experiments.entrapment.calibration import (
     CALIBRATION_TILES,
     calibration_grid,
     calibration_tile,
-    estimator_legend,
+    estimator_handles,
     tile_title,
 )
 from experiments.entrapment.panel_bcde_calibration import ACCEPT_PEP
@@ -332,10 +332,8 @@ def _page_pt(layout_settings: dict) -> tuple[float, float]:
     )
 
 
-def _layout(
-    fig: plt.Figure, axes: dict[str, plt.Axes], legend: plt.Artist, layout_settings: dict
-) -> tuple[dict, tuple, dict]:
-    """Axes boxes, legend centre and letter positions in points that fit the measured decorations."""
+def _layout(fig: plt.Figure, axes: dict[str, plt.Axes], layout_settings: dict) -> tuple[dict, dict]:
+    """Axes boxes and letter positions in points that fit the measured decorations."""
     page_w, page_h = _page_pt(layout_settings)
     column, row1 = layout_settings["left_column_pt"], layout_settings["row1_pt"]
     mirror_h, ppm_h, xic_w = (layout_settings[key] for key in ("mirror_pt", "ppm_pt", "xic_pt"))
@@ -360,8 +358,10 @@ def _layout(
     grid_top = row1 + layout.ROW_GAP_PT
     tiles = [axes[name] for name in "bcde"]
     grid_left = max(0.0, most(left_dec, "mirror ppm") - most(left_dec, "b d"))
-    grid = calibration_grid(fig, tiles, legend, grid_left, grid_top, column - grid_left, page_h - grid_top - evidence_h)
-    row4_title = grid.bottom + next_row
+    i_overhang = max(0.0, bottom_dec["i"] - most(bottom_dec, "d e"))
+    grid_h = page_h - grid_top - evidence_h - i_overhang
+    grid = calibration_grid(fig, tiles, None, grid_left, grid_top, column - grid_left, grid_h)
+    row4_title = grid.bottom + i_overhang + next_row
     mirror_top = row4_title + top_dec["mirror"]
     f_bottom = page_h - most(bottom_dec, "ppm xic")
 
@@ -378,25 +378,24 @@ def _layout(
         "ppm": (left_spine, f_bottom - ppm_h, mirror_right - left_spine, ppm_h),
         "xic": (xic_left, mirror_top, xic_w, f_bottom - mirror_top),
     }
-    # Each right-column axes runs from its row's title line down to the gap above the next
-    # title, so the gaps of that column match although the left column has the legend row.
     row2_title, row3_title = (line + lead for line in grid.title_lines)
+    upper_spine, lower_spine = (top + side for _, top, _, side in grid.boxes[::2])
     right_rows = {
-        "g": (lead, row1),
-        "h": (row2_title, row3_title - next_row),
-        "i": (row3_title, row4_title - next_row),
-        "j": (row4_title, page_h),
+        "g": (lead, row1 - bottom_dec["g"]),
+        "h": (row2_title, upper_spine),
+        "i": (row3_title, lower_spine),
+        "j": (row4_title, page_h - bottom_dec["j"]),
     }
-    for name, (title, bottom) in right_rows.items():
+    for name, (title, spine) in right_rows.items():
         top = title + top_dec[name]
-        boxes[name] = (right_left, top, right_width, bottom - bottom_dec[name] - top)
+        boxes[name] = (right_left, top, right_width, spine - top)
     columns = {"page": 0.0, "right_tiles": grid.letters[1], "right_column": right_column}
     letters = {
         letter: columns[column_name]
         for letters_in_column, column_name in layout_settings["letter_columns"]
         for letter in letters_in_column
     }
-    return boxes, grid.legend_centre, letters
+    return boxes, letters
 
 
 def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False)) -> None:
@@ -430,17 +429,16 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
         f"unassigned peptide, MPNST HLA-I\nPEP {receipt['pep']:.0e}; r = {receipt['mirror_pearson']:.2f}",
         layout_settings,
     )
-    legend = estimator_legend(fig)
+    axes["e"].legend(handles=estimator_handles(), loc="lower right", bbox_to_anchor=(1, 0.1))
 
     def place() -> list[float]:
-        boxes, legend_centre, _ = _layout(fig, axes, legend, layout_settings)
+        boxes, _ = _layout(fig, axes, layout_settings)
         for name, box in boxes.items():
             axes[name].set_position(layout.page_rect(fig, *box))
-        legend.set_bbox_to_anchor(layout.page_point(fig, *legend_centre), transform=fig.transFigure)
         return list(chain.from_iterable(boxes.values()))
 
     layout.settle_layout(fig, place)
-    _, _, letters = _layout(fig, axes, legend, layout_settings)
+    _, letters = _layout(fig, axes, layout_settings)
     tile_gap = layout.extent_pt(fig, [axes["c"], axes["e"]])[0] - layout.extent_pt(fig, [axes["b"], axes["d"]])[2]
     if tile_gap < layout.TILE_GAP_PT:
         raise ValueError(f"the b-d and c-e tiles are only {tile_gap:.1f} pt apart")

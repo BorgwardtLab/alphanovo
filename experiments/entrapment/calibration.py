@@ -131,12 +131,17 @@ def tile_title(arm: str, evidence_filter: str, per_peptide_filter: str, *, wrap:
     return title
 
 
-def estimator_legend(fig: plt.Figure) -> Legend:
-    """One-row figure legend of every estimator in :data:`ESTIMATOR_STYLE`."""
-    handles = [
+def estimator_handles() -> list[Line2D]:
+    """Legend handles of every estimator in :data:`ESTIMATOR_STYLE`."""
+    return [
         Line2D([], [], color=color, linestyle=linestyle, linewidth=plot_settings.linewidths["large"], label=label)
         for color, linestyle, label in ESTIMATOR_STYLE.values()
     ]
+
+
+def estimator_legend(fig: plt.Figure) -> Legend:
+    """One-row figure legend of every estimator in :data:`ESTIMATOR_STYLE`."""
+    handles = estimator_handles()
     return fig.legend(handles=handles, ncol=len(handles), loc="center")
 
 
@@ -145,11 +150,12 @@ class CalibrationGrid(NamedTuple):
 
     ``boxes`` lists the tile boxes in reading order as ``(left, top, width, height)``;
     ``letters`` gives the left edge of each tile's panel letter; ``title_lines`` gives the
-    top of each tile row's letter line; ``bottom`` is the lower edge of the legend.
+    top of each tile row's letter line; ``bottom`` is the lower edge of the legend, or of the
+    lower tiles' decorations when the grid has no legend row.
     """
 
     boxes: list[tuple[float, float, float, float]]
-    legend_centre: tuple[float, float]
+    legend_centre: tuple[float, float] | None
     letters: list[float]
     title_lines: tuple[float, float]
     bottom: float
@@ -158,7 +164,7 @@ class CalibrationGrid(NamedTuple):
 def calibration_grid(  # noqa: PLR0913
     fig: plt.Figure,
     axes: list[plt.Axes],
-    legend: Legend,
+    legend: Legend | None,
     left: float,
     top: float,
     width: float,
@@ -168,7 +174,7 @@ def calibration_grid(  # noqa: PLR0913
 
     The tiles stay square. The left tiles start where their y-axis labels fit inside
     ``left``, the right tiles end where their tick labels fit inside ``left + width``, and
-    the legend is centred under the tiles. Without ``height`` the tile side fills the width
+    the legend, when given, is centred under the tiles. Without ``height`` the tile side fills the width
     with ``layout.TILE_GAP_PT`` between the columns' decorations; with it the side fills the
     height.
 
@@ -178,8 +184,9 @@ def calibration_grid(  # noqa: PLR0913
         Figure on a drawn canvas.
     axes : list[plt.Axes]
         The four tiles in reading order.
-    legend : Legend
-        The estimator legend from :func:`estimator_legend`.
+    legend : Legend or None
+        The estimator legend from :func:`estimator_legend`, or None when the legend sits
+        inside a tile and the grid has no legend row.
     left, top : float
         Points from the page's left and top edges to the block.
     width : float
@@ -194,8 +201,10 @@ def calibration_grid(  # noqa: PLR0913
     """
     left_dec, top_dec, right_dec, bottom_dec = zip(*(layout.decorations_pt(ax) for ax in axes), strict=True)
     lead = layout.letter_lead(fig)
-    _, legend_top_edge, _, legend_bottom_edge = layout.extent_pt(fig, [legend])
-    legend_h = legend_bottom_edge - legend_top_edge
+    legend_h, legend_gap = 0.0, 0.0
+    if legend is not None:
+        _, legend_top_edge, _, legend_bottom_edge = layout.extent_pt(fig, [legend])
+        legend_h, legend_gap = legend_bottom_edge - legend_top_edge, layout.LEGEND_GAP_PT
     upper_top, upper_bottom = max(top_dec[0], top_dec[1]), max(bottom_dec[0], bottom_dec[1])
     lower_top, lower_bottom = max(top_dec[2], top_dec[3]), max(bottom_dec[2], bottom_dec[3])
     left_room, right_room = max(left_dec[0], left_dec[2]), max(right_dec[1], right_dec[3])
@@ -204,16 +213,16 @@ def calibration_grid(  # noqa: PLR0913
         side = (width - left_room - middle - right_room) / 2
     else:
         rows = upper_top + upper_bottom + layout.ROW_GAP_PT + lower_top + lower_bottom
-        side = (height - 2 * lead - rows - layout.LEGEND_GAP_PT - legend_h) / 2
+        side = (height - 2 * lead - rows - legend_gap - legend_h) / 2
     left_spine = left + left_room
     right_spine = left + width - right_room - side
     upper = top + lead + upper_top
     lower_line = upper + side + upper_bottom + layout.ROW_GAP_PT
     lower = lower_line + lead + lower_top
-    legend_top = lower + side + lower_bottom + layout.LEGEND_GAP_PT
+    legend_top = lower + side + lower_bottom + legend_gap
     return CalibrationGrid(
         boxes=[(x, y, side, side) for y in (upper, lower) for x in (left_spine, right_spine)],
-        legend_centre=((left_spine + right_spine + side) / 2, legend_top + legend_h / 2),
+        legend_centre=None if legend is None else ((left_spine + right_spine + side) / 2, legend_top + legend_h / 2),
         letters=[left, right_spine - max(left_dec[1], left_dec[3])] * 2,
         title_lines=(top, lower_line),
         bottom=legend_top + legend_h,
