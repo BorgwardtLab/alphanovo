@@ -93,6 +93,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Do not use section-separator comments such as `# ------- section -------`.
 - Do not put hard measurements in comments or docstrings. Timings, module counts, row counts, and test counts go stale silently and then mislead. State the mechanism and the direction of the trade-off instead, and keep the measured numbers in the commit message or PR description, where they are timestamped.
 - Prefer clear, explicit code over clever abstractions.
+- Order modules for top-down reading: constants and data types, public entry points, orchestration, then private helpers grouped by responsibility. Within classes, put constructors and properties first, followed by public operations and private helpers. Preserve ordering required by import-time initialization and decorators.
 - Add defensive handling only for failures encountered in development or actual inputs. Surface data and code problems instead of silently repairing or discarding them.
 - Use TigerStyle naming for variables introduced or renamed in the PR: put the subject or quantity first, followed by units and qualifiers, for example `latency_ms_max`. Keep the naming pass within the changed code.
 - When a parameter's documentation is inaccurate, correct the docstring instead of renaming the parameter.

@@ -115,6 +115,450 @@ class Alphabet:
             dtype=torch.long,
         )
 
+    @property
+    def vocab_size(self) -> int:
+        """
+        This is the size of the vocabulary accounting for smiles equivalences.
+        """
+        return len(self.idx_to_tok)
+
+    def encode(self, sequence: str, mods: str, positions: str) -> list[int]:
+        """
+        Encode a peptide sequence with modifications to token indices.
+
+        Parameters
+        ----------
+        sequence : str
+            The peptide sequence to encode.
+        mods : str
+            String of modifications separated by semicolons.
+        positions : str
+            String of positions for the modifications, separated by semicolons.
+
+        Returns
+        -------
+        list
+            A list of token indices.
+        """
+        tokens = self.tokenize(sequence, mods, positions)
+        unsupported = [tok for tok in tokens if tok not in self.tok_to_idx]
+        if unsupported:
+            raise UnsupportedPeptideEncodingError(
+                f"Peptide contains tokens outside the fixed vocabulary: {unsupported}"
+            )
+        return [self.tok_to_idx[tok] for tok in tokens]
+
+    def encoded_length(self, sequence: str, mods: str, positions: str) -> int:
+        """Token count of :meth:`encode` without building the token list.
+
+        Each residue contributes one token and independent terminal annotations
+        add a token. Repeated residue sites still count as one position here so
+        training length filtering does not hide an unsupported encoding.
+
+        Parameters
+        ----------
+        sequence : str
+            The peptide sequence.
+        mods : str
+            String of modifications separated by semicolons.
+        positions : str
+            String of modification positions separated by semicolons.
+
+        Returns
+        -------
+        int
+            ``len(self.encode(sequence, mods, positions))``.
+
+        Example
+        -------
+        >>> from alphanovo.tokenizers import Alphabet
+        >>> a = Alphabet()
+        >>> a.encoded_length("PEPTIDE", "Acetyl@Any_N-term", "0")
+        8
+        >>> a.encoded_length("PEPTIDE", "Acetyl@Any_N-term", "0") == len(
+        ...     a.encode("PEPTIDE", "Acetyl@Any_N-term", "0")
+        ... )
+        True
+        """
+        return len(sequence) + sum(site <= 0 for _, site in peptide_annotations(sequence, mods, positions))
+
+    def tokenize(self, sequence: str, mods: str, positions: str) -> list[str]:
+        """
+        Tokenize a peptide sequence with modifications.
+
+        Parameters
+        ----------
+        sequence : str
+            The peptide sequence to tokenize.
+        mods : str
+            String of modifications separated by semicolons.
+        positions : str
+            String of positions for the modifications, separated by semicolons.
+
+        Returns
+        -------
+        list
+            A list of tokens (amino acids and modifications).
+        """
+        return self.apply_modifications(sequence, mods, positions)
+
+    def apply_modifications(self, sequence: str, mods: str, positions: str) -> list:
+        """
+        Apply modifications to a peptide sequence.
+
+        Parameters
+        ----------
+        sequence : str
+            The original peptide sequence.
+        mods : str
+            String of modifications separated by semicolons.
+        positions : str
+            String of positions for the modifications, separated by semicolons.
+
+        Returns
+        -------
+        list
+            The modified peptide sequence with modifications in square brackets.
+        """
+        residues: list[dict[str, str]] = [{"base": aa, "token": aa} for aa in sequence]
+        n_term_mods: list[str] = []
+        c_term_mods: list[str] = []
+        modified_sites: set[int] = set()
+
+        for mod, index in peptide_annotations(sequence, mods, positions):
+            mod_token = f"[{mod}]"
+
+            if index < 0:
+                c_term_mods.append(mod_token)
+                continue
+
+            if index == 0:
+                n_term_mods.append(mod_token)
+                continue
+
+            residue_idx = index - 1
+            if index in modified_sites:
+                raise UnsupportedPeptideEncodingError(
+                    f"Multiple residue annotations at site {index} cannot be encoded: "
+                    f"sequence={sequence!r}, mods={mods!r}, sites={positions!r}"
+                )
+            modified_sites.add(index)
+            residues[residue_idx]["token"] = mod_token
+
+        ordered_tokens = [entry["token"] for entry in residues]
+        return [*n_term_mods, *ordered_tokens, *c_term_mods]
+
+    def decode(
+        self,
+        indices: torch.Tensor | list[int] | list[list[int]] | list[torch.Tensor],
+        *,
+        to_mass_equivalent: bool = False,
+        remove_special_tokens: bool = False,
+        remove_modifications: bool = False,
+        to_single_char: bool = False,
+    ) -> str | list[str]:
+        """
+        Decode token indices back to a peptide sequence.
+
+        Parameters
+        ----------
+        indices : torch.Tensor or list
+            One sequence or a batch of token sequences. Tensor values are copied
+            to Python once; the input is never modified.
+        to_mass_equivalent : bool, optional
+            Map tokens to their mass-equivalent representatives.
+        remove_special_tokens : bool, optional
+            Stop at the first EOS and drop CLS and padding tokens.
+        remove_modifications : bool, optional
+            Replace modified residues with their unmodified residues and drop
+            standalone modification tokens.
+        to_single_char : bool, optional
+            Use the single-character token alphabet.
+
+        Returns
+        -------
+        str or list[str]
+            The decoded peptide sequence as a string, or a list of strings when
+            `indices` contains a batch. An empty list is an empty sequence.
+        """
+        if isinstance(indices, torch.Tensor) and indices.ndim not in (1, 2):
+            raise ValueError(f"Expected 1D or 2D tensor, got {indices.ndim}D")
+        is_batch = isinstance(indices, torch.Tensor) and indices.ndim == 2
+        tokens = indices.tolist() if isinstance(indices, torch.Tensor) else list(indices)
+        if is_batch or (tokens and not isinstance(tokens[0], int)):
+            return [
+                cast(
+                    "str",
+                    self.decode(
+                        row,
+                        to_mass_equivalent=to_mass_equivalent,
+                        remove_special_tokens=remove_special_tokens,
+                        remove_modifications=remove_modifications,
+                        to_single_char=to_single_char,
+                    ),
+                )
+                for row in tokens
+            ]
+        if remove_special_tokens:
+            tokens = self._strip_special_tokens(tokens)
+        if to_mass_equivalent:
+            tokens = [self.mass_equivalences_idx.get(idx, idx) for idx in tokens]
+        if remove_modifications:
+            tokens = [self.mod_to_unmod_idx.get(idx, idx) for idx in tokens]
+            tokens = [idx for idx in tokens if idx not in self.unmapped_modification_indices]
+        vocabulary = self.idx_to_single_char if to_single_char else self.idx_to_tok
+        return "".join(vocabulary[idx] for idx in tokens)
+
+    def tokens_to_mod_annotations(self, indices: torch.Tensor | list[int]) -> tuple[str, str, str]:
+        """
+        Convert a sequence of token indices into (sequence, mods, mod_sites).
+
+        Parameters
+        ----------
+        indices
+            Token indices representing a peptide, potentially containing special tokens
+            and modification tokens following the Alphabase convention.
+
+        Returns
+        -------
+        tuple[str, str, str]
+            A tuple with the unmodified amino acid sequence, the semicolon-delimited
+            modification names, and the corresponding modification sites.
+        """
+        tokens = self._strip_special_tokens(indices.tolist() if torch.is_tensor(indices) else indices)
+
+        position = 0
+        mods: list[str] = []
+        mod_sites: list[str] = []
+
+        for idx in tokens:
+            modification = self.modification_sites.get(idx)
+            if modification is None:
+                position += 1
+                continue
+            if modification.residue is None and modification.position in (0, -1):
+                site = modification.position
+            else:
+                position += 1
+                site = position
+            mods.append(modification.name)
+            mod_sites.append(str(site))
+
+        return cast("str", self.decode(tokens, remove_modifications=True)), ";".join(mods), ";".join(mod_sites)
+
+    def trim_after_eos(self, tokens: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Replace positions following the first ``<eos>`` token with ``<pad>`` tokens.
+
+        Parameters
+        ----------
+        tokens : torch.Tensor
+            Token tensor of shape ``(seq_len,)``, ``(batch, seq_len)``, or
+            ``(batch, beams, seq_len)``.
+
+        Returns
+        -------
+        tuple[torch.Tensor, torch.Tensor]
+            Trimmed tokens (with post-EOS positions set to padding) and a boolean
+            mask indicating valid positions (up to and including the first EOS).
+        """
+        if tokens.dim() == 1:
+            trimmed, mask = self.trim_after_eos(tokens.unsqueeze(0))
+            return trimmed.squeeze(0), mask.squeeze(0)
+        if tokens.dim() == 3:
+            batch, beams, seq_len = tokens.shape
+            reshaped = tokens.view(-1, seq_len)
+            trimmed, mask = self.trim_after_eos(reshaped)
+            return trimmed.view(batch, beams, seq_len), mask.view(batch, beams, seq_len)
+        if tokens.dim() != 2:
+            raise ValueError(f"Expected tensor with 1, 2, or 3 dims, got {tokens.dim()}D")
+
+        batch_size, seq_len = tokens.shape
+        if seq_len == 0:
+            empty_mask = torch.zeros_like(tokens, dtype=torch.bool)
+            return tokens.clone(), empty_mask
+
+        eos_mask = tokens == self.eos_idx
+        has_eos = eos_mask.any(dim=1)
+        first_eos_idx = torch.where(
+            has_eos,
+            eos_mask.float().argmax(dim=1).to(dtype=torch.long),
+            torch.full((batch_size,), seq_len - 1, device=tokens.device, dtype=torch.long),
+        )
+
+        positions = torch.arange(seq_len, device=tokens.device).unsqueeze(0).expand(batch_size, -1)
+        valid_mask = positions <= first_eos_idx.unsqueeze(1)
+
+        trimmed_tokens = tokens.clone()
+        trimmed_tokens = trimmed_tokens.masked_fill(~valid_mask, self.padding_idx)
+        return trimmed_tokens, valid_mask
+
+    def remove_special_tokens(self, tokens: torch.Tensor) -> torch.Tensor | list[torch.Tensor]:
+        """
+        Remove special tokens (CLS, PAD, EOS) from token indices.
+
+        Parameters
+        ----------
+        tokens : torch.Tensor
+            Token tensor of shape ``(seq_len,)`` or ``(batch, seq_len)``.
+
+        Returns
+        -------
+        torch.Tensor | list[torch.Tensor]
+            The filtered tensor for 1D inputs, or a list of tensors (one per row)
+            for 2D inputs.
+        """
+        if tokens.dim() not in (1, 2):
+            raise ValueError(f"Expected 1D or 2D tensor, got {tokens.dim()}D")
+        trimmed, _ = self.trim_after_eos(tokens)
+        keep = (trimmed != self.cls_idx) & (trimmed != self.padding_idx) & (trimmed != self.eos_idx)
+        if tokens.dim() == 1:
+            return trimmed[keep]
+        return [seq[mask] for seq, mask in zip(trimmed, keep, strict=True)]
+
+    def pad_to_length(
+        self,
+        tokens: torch.Tensor | list[torch.Tensor],
+        length: int,
+        *,
+        dim: int = -1,
+        return_mask: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        """
+        Pad or truncate token sequences to a specified length.
+
+        This function ensures that all token sequences have the same length by either:
+        - Padding shorter sequences with the padding token
+        - Truncating longer sequences to the specified length
+
+        Parameters
+        ----------
+        tokens : torch.Tensor | list[torch.Tensor]
+            Input token sequences. Can be:
+            - 1D tensor: single sequence of shape (sequence_length,)
+            - 2D tensor: batch of sequences of shape (batch_size, sequence_length)
+            - 3D tensor: beam search results of shape (batch_size, num_beams, sequence_length)
+            - list[torch.Tensor]: list of tensors (typically 1D) of varying lengths
+        length : int
+            Target length for all sequences. Sequences longer than this will be
+            truncated, shorter sequences will be padded.
+        dim : int, default = -1
+            Dimension along which padding/truncation is applied.
+        return_mask : bool, default = False
+            Whether to also return a boolean mask indicating padded positions.
+
+        Returns
+        -------
+        torch.Tensor | tuple[torch.Tensor, torch.Tensor]
+            Padded/truncated sequences, optionally with a padding mask of the same shape
+            (True where padding was added).
+
+        Examples
+        --------
+        >>> alphabet = Alphabet()
+        >>> seq = torch.tensor([1, 2, 3])
+        >>> padded = alphabet.pad_to_length(seq, 5)
+        >>> padded.shape
+        torch.Size([5])
+        """
+
+        def _pad_tensor(tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+            ndim = tensor.dim()
+            axis = dim if dim >= 0 else ndim + dim
+            if axis < 0 or axis >= ndim:
+                raise ValueError(f"dim={dim} is out of bounds for tensor with {ndim} dimensions")
+
+            current_length = tensor.size(axis)
+            if current_length == length:
+                mask = torch.zeros_like(tensor, dtype=torch.bool)
+                return tensor, mask
+
+            if length < current_length:
+                slices = [slice(None)] * ndim
+                slices[axis] = slice(0, length)
+                trimmed = tensor[tuple(slices)]
+                mask = torch.zeros_like(trimmed, dtype=torch.bool)
+                return trimmed, mask
+
+            pad_shape = list(tensor.shape)
+            pad_shape[axis] = length - current_length
+            pad = torch.full(pad_shape, self.padding_idx, dtype=tensor.dtype, device=tensor.device)
+
+            mask = torch.zeros_like(tensor, dtype=torch.bool)
+            pad_mask = torch.ones(pad_shape, dtype=torch.bool, device=tensor.device)
+
+            padded_tensor = torch.cat([tensor, pad], dim=axis)
+            padded_mask = torch.cat([mask, pad_mask], dim=axis)
+            return padded_tensor, padded_mask
+
+        if isinstance(tokens, list):
+            padded_tensors: list[torch.Tensor] = []
+            padded_masks: list[torch.Tensor] = []
+            for tensor in tokens:
+                padded, mask = _pad_tensor(tensor)
+                padded_tensors.append(padded)
+                padded_masks.append(mask)
+            stacked = torch.stack(padded_tensors, dim=0)
+            stacked_mask = torch.stack(padded_masks, dim=0)
+            return (stacked, stacked_mask) if return_mask else stacked
+
+        if isinstance(tokens, torch.Tensor):
+            padded, mask = _pad_tensor(tokens)
+            return (padded, mask) if return_mask else padded
+
+        raise TypeError("tokens must be a Tensor or list of Tensors")
+
+    def get_sequence_mass(self, token_sequence: torch.Tensor | list[int], charge: int) -> float:
+        """Calculate the m/z of **one** tokenised peptide sequence.
+
+        Parameters
+        ----------
+        token_sequence : torch.Tensor | list[int]
+            A 1-dimensional tensor **or** Python list containing token IDs that
+            represent the peptide.
+        charge : int
+            The precursor charge.
+
+        Returns
+        -------
+        float
+            The calculated m/z of the peptide.
+        """
+        if isinstance(token_sequence, list):
+            token_sequence = torch.tensor(token_sequence, dtype=torch.long)
+        charges = torch.tensor([charge], device=token_sequence.device)
+        return float(self.calc_mass_batch_from_tokens(token_sequence.unsqueeze(0), charges)[0])
+
+    def calc_mass_batch_from_tokens(self, token_sequences: torch.Tensor, charges: torch.Tensor) -> torch.Tensor:
+        """
+        Calculate masses for a batch of token sequences.
+
+        Parameters
+        ----------
+        token_sequences : torch.Tensor
+            A 2D tensor of token IDs. Shape: (batch_size, max_seq_length)
+        charges : torch.Tensor
+            A 1D tensor of positive charge states. Shape: (batch_size,)
+
+        Returns
+        -------
+        torch.Tensor
+            A 1D tensor of calculated masses (m/z values). Shape: (batch_size,)
+        """
+        device = token_sequences.device
+        valid_tokens_mask = (
+            (token_sequences != self.padding_idx)
+            & (token_sequences != self.cls_idx)
+            & (token_sequences != self.eos_idx)
+        )
+
+        token_masses = self.token_masses.to(device)[token_sequences]
+
+        token_masses = token_masses * valid_tokens_mask.float()
+        sequence_masses = token_masses.sum(dim=1)
+        sequence_masses += MASS_H2O
+        return (sequence_masses + charges * MASS_PROTON) / charges
+
     @staticmethod
     def _generate_tokens(amino_acids: list[str], modifications: dict[str, float]) -> list[str]:
         """Generate the complete list of tokens for tokenization.
@@ -337,453 +781,9 @@ class Alphabet:
 
         return idx_to_single_char
 
-    def apply_modifications(self, sequence: str, mods: str, positions: str) -> list:
-        """
-        Apply modifications to a peptide sequence.
-
-        Parameters
-        ----------
-        sequence : str
-            The original peptide sequence.
-        mods : str
-            String of modifications separated by semicolons.
-        positions : str
-            String of positions for the modifications, separated by semicolons.
-
-        Returns
-        -------
-        list
-            The modified peptide sequence with modifications in square brackets.
-        """
-        residues: list[dict[str, str]] = [{"base": aa, "token": aa} for aa in sequence]
-        n_term_mods: list[str] = []
-        c_term_mods: list[str] = []
-        modified_sites: set[int] = set()
-
-        for mod, index in peptide_annotations(sequence, mods, positions):
-            mod_token = f"[{mod}]"
-
-            if index < 0:
-                c_term_mods.append(mod_token)
-                continue
-
-            if index == 0:
-                n_term_mods.append(mod_token)
-                continue
-
-            residue_idx = index - 1
-            if index in modified_sites:
-                raise UnsupportedPeptideEncodingError(
-                    f"Multiple residue annotations at site {index} cannot be encoded: "
-                    f"sequence={sequence!r}, mods={mods!r}, sites={positions!r}"
-                )
-            modified_sites.add(index)
-            residues[residue_idx]["token"] = mod_token
-
-        ordered_tokens = [entry["token"] for entry in residues]
-        return [*n_term_mods, *ordered_tokens, *c_term_mods]
-
-    def encoded_length(self, sequence: str, mods: str, positions: str) -> int:
-        """Token count of :meth:`encode` without building the token list.
-
-        Each residue contributes one token and independent terminal annotations
-        add a token. Repeated residue sites still count as one position here so
-        training length filtering does not hide an unsupported encoding.
-
-        Parameters
-        ----------
-        sequence : str
-            The peptide sequence.
-        mods : str
-            String of modifications separated by semicolons.
-        positions : str
-            String of modification positions separated by semicolons.
-
-        Returns
-        -------
-        int
-            ``len(self.encode(sequence, mods, positions))``.
-
-        Example
-        -------
-        >>> from alphanovo.tokenizers import Alphabet
-        >>> a = Alphabet()
-        >>> a.encoded_length("PEPTIDE", "Acetyl@Any_N-term", "0")
-        8
-        >>> a.encoded_length("PEPTIDE", "Acetyl@Any_N-term", "0") == len(
-        ...     a.encode("PEPTIDE", "Acetyl@Any_N-term", "0")
-        ... )
-        True
-        """
-        return len(sequence) + sum(site <= 0 for _, site in peptide_annotations(sequence, mods, positions))
-
-    def tokenize(self, sequence: str, mods: str, positions: str) -> list[str]:
-        """
-        Tokenize a peptide sequence with modifications.
-
-        Parameters
-        ----------
-        sequence : str
-            The peptide sequence to tokenize.
-        mods : str
-            String of modifications separated by semicolons.
-        positions : str
-            String of positions for the modifications, separated by semicolons.
-
-        Returns
-        -------
-        list
-            A list of tokens (amino acids and modifications).
-        """
-        return self.apply_modifications(sequence, mods, positions)
-
-    def encode(self, sequence: str, mods: str, positions: str) -> list[int]:
-        """
-        Encode a peptide sequence with modifications to token indices.
-
-        Parameters
-        ----------
-        sequence : str
-            The peptide sequence to encode.
-        mods : str
-            String of modifications separated by semicolons.
-        positions : str
-            String of positions for the modifications, separated by semicolons.
-
-        Returns
-        -------
-        list
-            A list of token indices.
-        """
-        tokens = self.tokenize(sequence, mods, positions)
-        unsupported = [tok for tok in tokens if tok not in self.tok_to_idx]
-        if unsupported:
-            raise UnsupportedPeptideEncodingError(
-                f"Peptide contains tokens outside the fixed vocabulary: {unsupported}"
-            )
-        return [self.tok_to_idx[tok] for tok in tokens]
-
-    def decode(
-        self,
-        indices: torch.Tensor | list[int] | list[list[int]] | list[torch.Tensor],
-        *,
-        to_mass_equivalent: bool = False,
-        remove_special_tokens: bool = False,
-        remove_modifications: bool = False,
-        to_single_char: bool = False,
-    ) -> str | list[str]:
-        """
-        Decode token indices back to a peptide sequence.
-
-        Parameters
-        ----------
-        indices : torch.Tensor or list
-            One sequence or a batch of token sequences. Tensor values are copied
-            to Python once; the input is never modified.
-        to_mass_equivalent : bool, optional
-            Map tokens to their mass-equivalent representatives.
-        remove_special_tokens : bool, optional
-            Stop at the first EOS and drop CLS and padding tokens.
-        remove_modifications : bool, optional
-            Replace modified residues with their unmodified residues and drop
-            standalone modification tokens.
-        to_single_char : bool, optional
-            Use the single-character token alphabet.
-
-        Returns
-        -------
-        str or list[str]
-            The decoded peptide sequence as a string, or a list of strings when
-            `indices` contains a batch. An empty list is an empty sequence.
-        """
-        if isinstance(indices, torch.Tensor) and indices.ndim not in (1, 2):
-            raise ValueError(f"Expected 1D or 2D tensor, got {indices.ndim}D")
-        is_batch = isinstance(indices, torch.Tensor) and indices.ndim == 2
-        tokens = indices.tolist() if isinstance(indices, torch.Tensor) else list(indices)
-        if is_batch or (tokens and not isinstance(tokens[0], int)):
-            return [
-                cast(
-                    "str",
-                    self.decode(
-                        row,
-                        to_mass_equivalent=to_mass_equivalent,
-                        remove_special_tokens=remove_special_tokens,
-                        remove_modifications=remove_modifications,
-                        to_single_char=to_single_char,
-                    ),
-                )
-                for row in tokens
-            ]
-        if remove_special_tokens:
-            tokens = self._strip_special_tokens(tokens)
-        if to_mass_equivalent:
-            tokens = [self.mass_equivalences_idx.get(idx, idx) for idx in tokens]
-        if remove_modifications:
-            tokens = [self.mod_to_unmod_idx.get(idx, idx) for idx in tokens]
-            tokens = [idx for idx in tokens if idx not in self.unmapped_modification_indices]
-        vocabulary = self.idx_to_single_char if to_single_char else self.idx_to_tok
-        return "".join(vocabulary[idx] for idx in tokens)
-
     def _strip_special_tokens(self, indices: list[int]) -> list[int]:
         return [
             idx
             for idx in takewhile(lambda idx: idx != self.eos_idx, indices)
             if idx not in (self.cls_idx, self.padding_idx)
         ]
-
-    def tokens_to_mod_annotations(self, indices: torch.Tensor | list[int]) -> tuple[str, str, str]:
-        """
-        Convert a sequence of token indices into (sequence, mods, mod_sites).
-
-        Parameters
-        ----------
-        indices
-            Token indices representing a peptide, potentially containing special tokens
-            and modification tokens following the Alphabase convention.
-
-        Returns
-        -------
-        tuple[str, str, str]
-            A tuple with the unmodified amino acid sequence, the semicolon-delimited
-            modification names, and the corresponding modification sites.
-        """
-        tokens = self._strip_special_tokens(indices.tolist() if torch.is_tensor(indices) else indices)
-
-        position = 0
-        mods: list[str] = []
-        mod_sites: list[str] = []
-
-        for idx in tokens:
-            modification = self.modification_sites.get(idx)
-            if modification is None:
-                position += 1
-                continue
-            if modification.residue is None and modification.position in (0, -1):
-                site = modification.position
-            else:
-                position += 1
-                site = position
-            mods.append(modification.name)
-            mod_sites.append(str(site))
-
-        return cast("str", self.decode(tokens, remove_modifications=True)), ";".join(mods), ";".join(mod_sites)
-
-    def trim_after_eos(self, tokens: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """
-        Replace positions following the first ``<eos>`` token with ``<pad>`` tokens.
-
-        Parameters
-        ----------
-        tokens : torch.Tensor
-            Token tensor of shape ``(seq_len,)``, ``(batch, seq_len)``, or
-            ``(batch, beams, seq_len)``.
-
-        Returns
-        -------
-        tuple[torch.Tensor, torch.Tensor]
-            Trimmed tokens (with post-EOS positions set to padding) and a boolean
-            mask indicating valid positions (up to and including the first EOS).
-        """
-        if tokens.dim() == 1:
-            trimmed, mask = self.trim_after_eos(tokens.unsqueeze(0))
-            return trimmed.squeeze(0), mask.squeeze(0)
-        if tokens.dim() == 3:
-            batch, beams, seq_len = tokens.shape
-            reshaped = tokens.view(-1, seq_len)
-            trimmed, mask = self.trim_after_eos(reshaped)
-            return trimmed.view(batch, beams, seq_len), mask.view(batch, beams, seq_len)
-        if tokens.dim() != 2:
-            raise ValueError(f"Expected tensor with 1, 2, or 3 dims, got {tokens.dim()}D")
-
-        batch_size, seq_len = tokens.shape
-        if seq_len == 0:
-            empty_mask = torch.zeros_like(tokens, dtype=torch.bool)
-            return tokens.clone(), empty_mask
-
-        eos_mask = tokens == self.eos_idx
-        has_eos = eos_mask.any(dim=1)
-        first_eos_idx = torch.where(
-            has_eos,
-            eos_mask.float().argmax(dim=1).to(dtype=torch.long),
-            torch.full((batch_size,), seq_len - 1, device=tokens.device, dtype=torch.long),
-        )
-
-        positions = torch.arange(seq_len, device=tokens.device).unsqueeze(0).expand(batch_size, -1)
-        valid_mask = positions <= first_eos_idx.unsqueeze(1)
-
-        trimmed_tokens = tokens.clone()
-        trimmed_tokens = trimmed_tokens.masked_fill(~valid_mask, self.padding_idx)
-        return trimmed_tokens, valid_mask
-
-    def remove_special_tokens(self, tokens: torch.Tensor) -> torch.Tensor | list[torch.Tensor]:
-        """
-        Remove special tokens (CLS, PAD, EOS) from token indices.
-
-        Parameters
-        ----------
-        tokens : torch.Tensor
-            Token tensor of shape ``(seq_len,)`` or ``(batch, seq_len)``.
-
-        Returns
-        -------
-        torch.Tensor | list[torch.Tensor]
-            The filtered tensor for 1D inputs, or a list of tensors (one per row)
-            for 2D inputs.
-        """
-        if tokens.dim() not in (1, 2):
-            raise ValueError(f"Expected 1D or 2D tensor, got {tokens.dim()}D")
-        trimmed, _ = self.trim_after_eos(tokens)
-        keep = (trimmed != self.cls_idx) & (trimmed != self.padding_idx) & (trimmed != self.eos_idx)
-        if tokens.dim() == 1:
-            return trimmed[keep]
-        return [seq[mask] for seq, mask in zip(trimmed, keep, strict=True)]
-
-    def pad_to_length(
-        self,
-        tokens: torch.Tensor | list[torch.Tensor],
-        length: int,
-        *,
-        dim: int = -1,
-        return_mask: bool = False,
-    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
-        """
-        Pad or truncate token sequences to a specified length.
-
-        This function ensures that all token sequences have the same length by either:
-        - Padding shorter sequences with the padding token
-        - Truncating longer sequences to the specified length
-
-        Parameters
-        ----------
-        tokens : torch.Tensor | list[torch.Tensor]
-            Input token sequences. Can be:
-            - 1D tensor: single sequence of shape (sequence_length,)
-            - 2D tensor: batch of sequences of shape (batch_size, sequence_length)
-            - 3D tensor: beam search results of shape (batch_size, num_beams, sequence_length)
-            - list[torch.Tensor]: list of tensors (typically 1D) of varying lengths
-        length : int
-            Target length for all sequences. Sequences longer than this will be
-            truncated, shorter sequences will be padded.
-        dim : int, default = -1
-            Dimension along which padding/truncation is applied.
-        return_mask : bool, default = False
-            Whether to also return a boolean mask indicating padded positions.
-
-        Returns
-        -------
-        torch.Tensor | tuple[torch.Tensor, torch.Tensor]
-            Padded/truncated sequences, optionally with a padding mask of the same shape
-            (True where padding was added).
-
-        Examples
-        --------
-        >>> alphabet = Alphabet()
-        >>> seq = torch.tensor([1, 2, 3])
-        >>> padded = alphabet.pad_to_length(seq, 5)
-        >>> padded.shape
-        torch.Size([5])
-        """
-
-        def _pad_tensor(tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-            ndim = tensor.dim()
-            axis = dim if dim >= 0 else ndim + dim
-            if axis < 0 or axis >= ndim:
-                raise ValueError(f"dim={dim} is out of bounds for tensor with {ndim} dimensions")
-
-            current_length = tensor.size(axis)
-            if current_length == length:
-                mask = torch.zeros_like(tensor, dtype=torch.bool)
-                return tensor, mask
-
-            if length < current_length:
-                slices = [slice(None)] * ndim
-                slices[axis] = slice(0, length)
-                trimmed = tensor[tuple(slices)]
-                mask = torch.zeros_like(trimmed, dtype=torch.bool)
-                return trimmed, mask
-
-            pad_shape = list(tensor.shape)
-            pad_shape[axis] = length - current_length
-            pad = torch.full(pad_shape, self.padding_idx, dtype=tensor.dtype, device=tensor.device)
-
-            mask = torch.zeros_like(tensor, dtype=torch.bool)
-            pad_mask = torch.ones(pad_shape, dtype=torch.bool, device=tensor.device)
-
-            padded_tensor = torch.cat([tensor, pad], dim=axis)
-            padded_mask = torch.cat([mask, pad_mask], dim=axis)
-            return padded_tensor, padded_mask
-
-        if isinstance(tokens, list):
-            padded_tensors: list[torch.Tensor] = []
-            padded_masks: list[torch.Tensor] = []
-            for tensor in tokens:
-                padded, mask = _pad_tensor(tensor)
-                padded_tensors.append(padded)
-                padded_masks.append(mask)
-            stacked = torch.stack(padded_tensors, dim=0)
-            stacked_mask = torch.stack(padded_masks, dim=0)
-            return (stacked, stacked_mask) if return_mask else stacked
-
-        if isinstance(tokens, torch.Tensor):
-            padded, mask = _pad_tensor(tokens)
-            return (padded, mask) if return_mask else padded
-
-        raise TypeError("tokens must be a Tensor or list of Tensors")
-
-    def calc_mass_batch_from_tokens(self, token_sequences: torch.Tensor, charges: torch.Tensor) -> torch.Tensor:
-        """
-        Calculate masses for a batch of token sequences.
-
-        Parameters
-        ----------
-        token_sequences : torch.Tensor
-            A 2D tensor of token IDs. Shape: (batch_size, max_seq_length)
-        charges : torch.Tensor
-            A 1D tensor of positive charge states. Shape: (batch_size,)
-
-        Returns
-        -------
-        torch.Tensor
-            A 1D tensor of calculated masses (m/z values). Shape: (batch_size,)
-        """
-        device = token_sequences.device
-        valid_tokens_mask = (
-            (token_sequences != self.padding_idx)
-            & (token_sequences != self.cls_idx)
-            & (token_sequences != self.eos_idx)
-        )
-
-        token_masses = self.token_masses.to(device)[token_sequences]
-
-        token_masses = token_masses * valid_tokens_mask.float()
-        sequence_masses = token_masses.sum(dim=1)
-        sequence_masses += MASS_H2O
-        return (sequence_masses + charges * MASS_PROTON) / charges
-
-    def get_sequence_mass(self, token_sequence: torch.Tensor | list[int], charge: int) -> float:
-        """Calculate the m/z of **one** tokenised peptide sequence.
-
-        Parameters
-        ----------
-        token_sequence : torch.Tensor | list[int]
-            A 1-dimensional tensor **or** Python list containing token IDs that
-            represent the peptide.
-        charge : int
-            The precursor charge.
-
-        Returns
-        -------
-        float
-            The calculated m/z of the peptide.
-        """
-        if isinstance(token_sequence, list):
-            token_sequence = torch.tensor(token_sequence, dtype=torch.long)
-        charges = torch.tensor([charge], device=token_sequence.device)
-        return float(self.calc_mass_batch_from_tokens(token_sequence.unsqueeze(0), charges)[0])
-
-    @property
-    def vocab_size(self) -> int:
-        """
-        This is the size of the vocabulary accounting for smiles equivalences.
-        """
-        return len(self.idx_to_tok)

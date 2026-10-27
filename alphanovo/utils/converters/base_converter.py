@@ -44,223 +44,101 @@ class BaseSpectrumConverter(ABC):
     REQUIRED_PRECURSOR_FIELDS: tuple[str, ...] = ()
 
     @staticmethod
-    def validate_spectrum_arrays(mz_array: list[float], intensity_array: list[float]) -> None:
+    def create_cli_app(
+        file_type: str,
+        file_extension: str,
+        converter_class: type["BaseSpectrumConverter"],
+    ) -> typer.Typer:
         """
-        Validate spectrum arrays are not empty.
+        Create a standardized CLI application for file conversion.
 
         Parameters
         ----------
-        mz_array : list of float
-            List of m/z values
-        intensity_array : list of float
-            List of intensity values
-
-        Raises
-        ------
-        ValueError
-            If either array is empty
-        """
-        if len(mz_array) == 0 or len(intensity_array) == 0:
-            raise ValueError("Spectrum m/z or intensity data is missing.")
-
-    @staticmethod
-    def create_fragment_data(
-        mz_array: list[float],
-        intensity_array: list[float],
-        fragment_mz: array,
-        fragment_intensity: array,
-    ) -> tuple[int, int]:
-        """
-        Append fragment m/z and intensity arrays to compact buffers.
-
-        Parameters
-        ----------
-        mz_array : list of float
-            List of m/z values
-        intensity_array : list of float
-            List of intensity values
-        fragment_mz : array
-            Buffer for m/z values
-        fragment_intensity : array
-            Buffer for intensity values
+        file_type : str
+            Human-readable file type name (e.g., "MGF", "mzML")
+        file_extension : str
+            File extension pattern (e.g., "*.mgf", "*.mzML")
+        converter_class : type["BaseSpectrumConverter"]
+            The converter class to use
 
         Returns
         -------
-        tuple[int, int]
-            Start and stop indices for the fragment data
+        typer.Typer
+            Configured typer application
         """
-        fragment_start_idx = len(fragment_mz)
-        fragment_mz.extend(mz_array)
-        fragment_intensity.extend(intensity_array)
-        fragment_stop_idx = len(fragment_mz)
-        return fragment_start_idx, fragment_stop_idx
+        app = typer.Typer()
 
-    @staticmethod
-    def label_columns(seq: str | None, *, mode: ConversionMode = ConversionMode.LABELED) -> dict[str, str | int]:
-        """
-        Convert a spectrum's peptide label into spectral-library label columns.
+        @app.command()
+        def convert(
+            files: Annotated[
+                list[str],
+                typer.Argument(help="File patterns (like *.hdf, *.mgf) or explicit file paths to convert"),
+            ],
+            output_dir: Annotated[Path, typer.Option("--output", "-o", help="Output directory for converted files")],
+            n_jobs: Annotated[
+                int,
+                typer.Option("--jobs", "-j", help="Number of parallel jobs to run"),
+            ] = 1,
+            *,
+            mode: Annotated[
+                ConversionMode,
+                typer.Option("--mode", help="Keep valid labels for every spectrum or discard all labels"),
+            ] = ConversionMode.LABELED,
+        ) -> None:
+            """Convert files to HDF spectral library format with parallel processing."""
+            output_dir.mkdir(parents=True, exist_ok=True)
 
-        Parameters
-        ----------
-        seq : str | None
-            Modified peptide from the spectrum file.
-        mode : ConversionMode, optional
-            Ignore annotations in ``spectra-only`` mode or require valid chemistry
-            in the default ``labeled`` mode.
-
-        Returns
-        -------
-        dict[str, str | int]
-            ``sequence``, semicolon-separated ``mods`` and ``mod_sites``, and ``nAA``. Modification
-            names use alphabase spellings (``MODIFICATION_ALIASES``). Spectra-only
-            conversion returns empty strings and ``nAA`` 0 without parsing the label.
-
-        Raises
-        ------
-        ValueError
-            If labeled conversion receives an absent, empty, or invalid annotation.
-        """
-        mode = ConversionMode(mode)
-        if mode == ConversionMode.SPECTRA_ONLY:
-            return {"sequence": "", "mods": "", "mod_sites": "", "nAA": 0}
-        if not seq or not seq.strip():
-            raise ValueError("A nonempty peptide label is required in labeled mode")
-        sequence, mods, mod_sites, n_aa = parse_modified_sequence(seq)
-        names = normalize_mod_names(";".join(mods), aliases=MODIFICATION_ALIASES)
-        sites = ";".join(map(str, mod_sites))
-        reference_residue_masses(sequence, names, sites)
-        assert len(mods) == len(mod_sites)
-        assert n_aa == len(sequence) > 0
-        return {
-            "sequence": sequence,
-            "mods": names,
-            "mod_sites": sites,
-            "nAA": n_aa,
-        }
-
-    @staticmethod
-    def log_conversion_summary(file_name: str, precursor_list: list[dict]) -> None:
-        """
-        Warn once per file about spectra without an isolation window.
-
-        Parameters
-        ----------
-        file_name : str
-            Name of the converted file.
-        precursor_list : list of dict
-            Precursor data of the converted spectra, including the isolation-window columns.
-        """
-        spectrum_count_missing_window = sum(
-            math.isnan(precursor[ISOLATION_WINDOW_COLUMNS[0]]) for precursor in precursor_list
-        )
-        if spectrum_count_missing_window:
-            logger.warning(
-                f"{file_name}: {spectrum_count_missing_window}/{len(precursor_list)} converted spectra "
-                "lack a complete valid isolation window. AlphaNovo inference using the affected spectra "
-                "must set inference.precursor_match_mode='ppm'; precursor_match_mode='window' will reject them."
+            BaseSpectrumConverter.process_file_patterns(
+                files,
+                output_dir,
+                converter_class,
+                n_jobs=n_jobs,
+                mode=mode,
             )
 
+        convert.__doc__ = f"Convert {file_type} files to HDF spectral library format with parallel processing."
+
+        return app
+
     @staticmethod
-    def save_results(
-        precursor_list: list[dict],
-        fragment_mz: array,
-        fragment_intensity: array,
+    def process_file_patterns(
+        file_patterns: list[str],
         output_folder: Path,
-        output_filename: str,
+        converter_class: type["BaseSpectrumConverter"],
+        n_jobs: int = 1,
+        *,
+        mode: ConversionMode = ConversionMode.LABELED,
     ) -> None:
         """
-        Save processed data as a spectral library.
+        Process files from patterns or explicit file paths.
 
         Parameters
         ----------
-        precursor_list : list of dict
-            List of precursor data dictionaries
-        fragment_mz : array
-            Flattened fragment m/z values
-        fragment_intensity : array
-            Flattened fragment intensity values
+        file_patterns : list[str]
+            List of file patterns (like "*.hdf", "*.mgf") or explicit file paths
         output_folder : Path
-            Output directory path
-        output_filename : str
-            Name for output file
+            Output directory for processed files
+        converter_class : type["BaseSpectrumConverter"]
+            The converter class to use
+        n_jobs : int
+            Number of parallel jobs to run
+        mode : ConversionMode, optional
+            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
+            reference chemistry for every spectrum, independently of the model vocabulary.
         """
-        if len(precursor_list) == 0 or len(fragment_mz) == 0:
-            raise ValueError("No precursor or fragment data to save.")
-        if len(fragment_mz) != len(fragment_intensity):
-            raise ValueError("Fragment m/z and intensity buffers have mismatched lengths.")
+        files = BaseSpectrumConverter.resolve_file_patterns(file_patterns)
 
-        precursor_df = pd.DataFrame(precursor_list)
-        fragment_df = pd.DataFrame(
-            {
-                "mz": np.frombuffer(fragment_mz, dtype=np.float64),
-                "intensity": np.frombuffer(fragment_intensity, dtype=np.float64),
-            }
-        )
-
-        if "mods" not in precursor_df.columns:
-            precursor_df["mods"] = ""
-        if "mod_sites" not in precursor_df.columns:
-            precursor_df["mod_sites"] = ""
-
-        rt_max = precursor_df["rt"].max() if "rt" in precursor_df.columns else 0
-        if rt_max > 0:
-            precursor_df["rt_norm"] = precursor_df["rt"] / rt_max
+        if len(files) == 1:
+            logger.info(f"Processing single file: {files[0]}")
+            converter_class.process_single_file(files[0], output_folder, mode=mode)
         else:
-            if "rt" not in precursor_df.columns:
-                logger.warning("RT column not found in precursor data. Setting rt_norm to 0.")
-            else:
-                logger.warning(f"RT max is {rt_max} (expected > 0). Likely missing in the file. Setting rt_norm to 0.")
-            precursor_df["rt_norm"] = 0.0
-
-        speclib = SpecLibFlat()
-        speclib._precursor_df = precursor_df
-        speclib._fragment_df = fragment_df
-        speclib._protein_df = pd.DataFrame()
-
-        speclib.save_hdf(str(output_folder / output_filename))
-
-        logger.info(f"\nSaved {output_filename}:")
-        logger.info(f"Number of precursors: {len(precursor_df)}")
-        logger.info(f"Number of fragments: {len(fragment_df)}")
-
-    @staticmethod
-    def resolve_file_patterns(file_patterns: list[str]) -> list[Path]:
-        """
-        Resolve file patterns (like *.hdf, *.mgf) to actual file paths.
-
-        Parameters
-        ----------
-        file_patterns : list of str
-            List of file patterns or explicit file paths
-
-        Returns
-        -------
-        list[Path]
-            List of resolved file paths
-
-        Raises
-        ------
-        ValueError
-            If no files are found matching the patterns
-        """
-        all_files = []
-
-        for pattern in file_patterns:
-            pattern_path = Path(pattern)
-
-            if pattern_path.is_file():
-                all_files.append(pattern_path)
-            else:
-                matched_files = list(pattern_path.parent.glob(pattern_path.name))
-                if matched_files:
-                    all_files.extend(matched_files)
-                else:
-                    logger.warning(f"No files found matching pattern: {pattern}")
-
-        if not all_files:
-            raise ValueError(f"No files found matching patterns: {file_patterns}")
-
-        return list({f for f in dict.fromkeys(all_files) if f.is_file()})
+            logger.info(f"Processing {len(files)} files")
+            converter_class.process_files_parallel(
+                files,
+                output_folder,
+                n_jobs=n_jobs,
+                mode=mode,
+            )
 
     @classmethod
     def process_files_parallel(
@@ -333,27 +211,6 @@ class BaseSpectrumConverter(ABC):
             cls.process_single_file(file_path, output_folder, mode=mode)
 
     @classmethod
-    def validate_precursor_data(cls, precursor_data: dict) -> None:
-        """
-        Validate that precursor data contains all required fields.
-
-        Parameters
-        ----------
-        precursor_data : dict
-            Dictionary containing precursor data
-
-        Raises
-        ------
-        ValueError
-            If required fields are missing
-        """
-        missing_fields = [
-            key for key in cls.REQUIRED_PRECURSOR_FIELDS if key not in precursor_data or precursor_data[key] is None
-        ]
-        if missing_fields:
-            raise ValueError(f"Missing required fields: {missing_fields} in {precursor_data}")
-
-    @classmethod
     @abstractmethod
     def process_single_file(
         cls,
@@ -382,98 +239,241 @@ class BaseSpectrumConverter(ABC):
         """
 
     @staticmethod
-    def process_file_patterns(
-        file_patterns: list[str],
-        output_folder: Path,
-        converter_class: type["BaseSpectrumConverter"],
-        n_jobs: int = 1,
-        *,
-        mode: ConversionMode = ConversionMode.LABELED,
-    ) -> None:
+    def resolve_file_patterns(file_patterns: list[str]) -> list[Path]:
         """
-        Process files from patterns or explicit file paths.
+        Resolve file patterns (like *.hdf, *.mgf) to actual file paths.
 
         Parameters
         ----------
-        file_patterns : list[str]
-            List of file patterns (like "*.hdf", "*.mgf") or explicit file paths
-        output_folder : Path
-            Output directory for processed files
-        converter_class : type["BaseSpectrumConverter"]
-            The converter class to use
-        n_jobs : int
-            Number of parallel jobs to run
-        mode : ConversionMode, optional
-            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
-            reference chemistry for every spectrum, independently of the model vocabulary.
-        """
-        files = BaseSpectrumConverter.resolve_file_patterns(file_patterns)
-
-        if len(files) == 1:
-            logger.info(f"Processing single file: {files[0]}")
-            converter_class.process_single_file(files[0], output_folder, mode=mode)
-        else:
-            logger.info(f"Processing {len(files)} files")
-            converter_class.process_files_parallel(
-                files,
-                output_folder,
-                n_jobs=n_jobs,
-                mode=mode,
-            )
-
-    @staticmethod
-    def create_cli_app(
-        file_type: str,
-        file_extension: str,
-        converter_class: type["BaseSpectrumConverter"],
-    ) -> typer.Typer:
-        """
-        Create a standardized CLI application for file conversion.
-
-        Parameters
-        ----------
-        file_type : str
-            Human-readable file type name (e.g., "MGF", "mzML")
-        file_extension : str
-            File extension pattern (e.g., "*.mgf", "*.mzML")
-        converter_class : type["BaseSpectrumConverter"]
-            The converter class to use
+        file_patterns : list of str
+            List of file patterns or explicit file paths
 
         Returns
         -------
-        typer.Typer
-            Configured typer application
+        list[Path]
+            List of resolved file paths
+
+        Raises
+        ------
+        ValueError
+            If no files are found matching the patterns
         """
-        app = typer.Typer()
+        all_files = []
 
-        @app.command()
-        def convert(
-            files: Annotated[
-                list[str],
-                typer.Argument(help="File patterns (like *.hdf, *.mgf) or explicit file paths to convert"),
-            ],
-            output_dir: Annotated[Path, typer.Option("--output", "-o", help="Output directory for converted files")],
-            n_jobs: Annotated[
-                int,
-                typer.Option("--jobs", "-j", help="Number of parallel jobs to run"),
-            ] = 1,
-            *,
-            mode: Annotated[
-                ConversionMode,
-                typer.Option("--mode", help="Keep valid labels for every spectrum or discard all labels"),
-            ] = ConversionMode.LABELED,
-        ) -> None:
-            """Convert files to HDF spectral library format with parallel processing."""
-            output_dir.mkdir(parents=True, exist_ok=True)
+        for pattern in file_patterns:
+            pattern_path = Path(pattern)
 
-            BaseSpectrumConverter.process_file_patterns(
-                files,
-                output_dir,
-                converter_class,
-                n_jobs=n_jobs,
-                mode=mode,
+            if pattern_path.is_file():
+                all_files.append(pattern_path)
+            else:
+                matched_files = list(pattern_path.parent.glob(pattern_path.name))
+                if matched_files:
+                    all_files.extend(matched_files)
+                else:
+                    logger.warning(f"No files found matching pattern: {pattern}")
+
+        if not all_files:
+            raise ValueError(f"No files found matching patterns: {file_patterns}")
+
+        return list({f for f in dict.fromkeys(all_files) if f.is_file()})
+
+    @staticmethod
+    def label_columns(seq: str | None, *, mode: ConversionMode = ConversionMode.LABELED) -> dict[str, str | int]:
+        """
+        Convert a spectrum's peptide label into spectral-library label columns.
+
+        Parameters
+        ----------
+        seq : str | None
+            Modified peptide from the spectrum file.
+        mode : ConversionMode, optional
+            Ignore annotations in ``spectra-only`` mode or require valid chemistry
+            in the default ``labeled`` mode.
+
+        Returns
+        -------
+        dict[str, str | int]
+            ``sequence``, semicolon-separated ``mods`` and ``mod_sites``, and ``nAA``. Modification
+            names use alphabase spellings (``MODIFICATION_ALIASES``). Spectra-only
+            conversion returns empty strings and ``nAA`` 0 without parsing the label.
+
+        Raises
+        ------
+        ValueError
+            If labeled conversion receives an absent, empty, or invalid annotation.
+        """
+        mode = ConversionMode(mode)
+        if mode == ConversionMode.SPECTRA_ONLY:
+            return {"sequence": "", "mods": "", "mod_sites": "", "nAA": 0}
+        if not seq or not seq.strip():
+            raise ValueError("A nonempty peptide label is required in labeled mode")
+        sequence, mods, mod_sites, n_aa = parse_modified_sequence(seq)
+        names = normalize_mod_names(";".join(mods), aliases=MODIFICATION_ALIASES)
+        sites = ";".join(map(str, mod_sites))
+        reference_residue_masses(sequence, names, sites)
+        assert len(mods) == len(mod_sites)
+        assert n_aa == len(sequence) > 0
+        return {
+            "sequence": sequence,
+            "mods": names,
+            "mod_sites": sites,
+            "nAA": n_aa,
+        }
+
+    @staticmethod
+    def validate_spectrum_arrays(mz_array: list[float], intensity_array: list[float]) -> None:
+        """
+        Validate spectrum arrays are not empty.
+
+        Parameters
+        ----------
+        mz_array : list of float
+            List of m/z values
+        intensity_array : list of float
+            List of intensity values
+
+        Raises
+        ------
+        ValueError
+            If either array is empty
+        """
+        if len(mz_array) == 0 or len(intensity_array) == 0:
+            raise ValueError("Spectrum m/z or intensity data is missing.")
+
+    @staticmethod
+    def create_fragment_data(
+        mz_array: list[float],
+        intensity_array: list[float],
+        fragment_mz: array,
+        fragment_intensity: array,
+    ) -> tuple[int, int]:
+        """
+        Append fragment m/z and intensity arrays to compact buffers.
+
+        Parameters
+        ----------
+        mz_array : list of float
+            List of m/z values
+        intensity_array : list of float
+            List of intensity values
+        fragment_mz : array
+            Buffer for m/z values
+        fragment_intensity : array
+            Buffer for intensity values
+
+        Returns
+        -------
+        tuple[int, int]
+            Start and stop indices for the fragment data
+        """
+        fragment_start_idx = len(fragment_mz)
+        fragment_mz.extend(mz_array)
+        fragment_intensity.extend(intensity_array)
+        fragment_stop_idx = len(fragment_mz)
+        return fragment_start_idx, fragment_stop_idx
+
+    @classmethod
+    def validate_precursor_data(cls, precursor_data: dict) -> None:
+        """
+        Validate that precursor data contains all required fields.
+
+        Parameters
+        ----------
+        precursor_data : dict
+            Dictionary containing precursor data
+
+        Raises
+        ------
+        ValueError
+            If required fields are missing
+        """
+        missing_fields = [
+            key for key in cls.REQUIRED_PRECURSOR_FIELDS if key not in precursor_data or precursor_data[key] is None
+        ]
+        if missing_fields:
+            raise ValueError(f"Missing required fields: {missing_fields} in {precursor_data}")
+
+    @staticmethod
+    def save_results(
+        precursor_list: list[dict],
+        fragment_mz: array,
+        fragment_intensity: array,
+        output_folder: Path,
+        output_filename: str,
+    ) -> None:
+        """
+        Save processed data as a spectral library.
+
+        Parameters
+        ----------
+        precursor_list : list of dict
+            List of precursor data dictionaries
+        fragment_mz : array
+            Flattened fragment m/z values
+        fragment_intensity : array
+            Flattened fragment intensity values
+        output_folder : Path
+            Output directory path
+        output_filename : str
+            Name for output file
+        """
+        if len(precursor_list) == 0 or len(fragment_mz) == 0:
+            raise ValueError("No precursor or fragment data to save.")
+        if len(fragment_mz) != len(fragment_intensity):
+            raise ValueError("Fragment m/z and intensity buffers have mismatched lengths.")
+
+        precursor_df = pd.DataFrame(precursor_list)
+        fragment_df = pd.DataFrame(
+            {
+                "mz": np.frombuffer(fragment_mz, dtype=np.float64),
+                "intensity": np.frombuffer(fragment_intensity, dtype=np.float64),
+            }
+        )
+
+        if "mods" not in precursor_df.columns:
+            precursor_df["mods"] = ""
+        if "mod_sites" not in precursor_df.columns:
+            precursor_df["mod_sites"] = ""
+
+        rt_max = precursor_df["rt"].max() if "rt" in precursor_df.columns else 0
+        if rt_max > 0:
+            precursor_df["rt_norm"] = precursor_df["rt"] / rt_max
+        else:
+            if "rt" not in precursor_df.columns:
+                logger.warning("RT column not found in precursor data. Setting rt_norm to 0.")
+            else:
+                logger.warning(f"RT max is {rt_max} (expected > 0). Likely missing in the file. Setting rt_norm to 0.")
+            precursor_df["rt_norm"] = 0.0
+
+        speclib = SpecLibFlat()
+        speclib._precursor_df = precursor_df
+        speclib._fragment_df = fragment_df
+        speclib._protein_df = pd.DataFrame()
+
+        speclib.save_hdf(str(output_folder / output_filename))
+
+        logger.info(f"\nSaved {output_filename}:")
+        logger.info(f"Number of precursors: {len(precursor_df)}")
+        logger.info(f"Number of fragments: {len(fragment_df)}")
+
+    @staticmethod
+    def log_conversion_summary(file_name: str, precursor_list: list[dict]) -> None:
+        """
+        Warn once per file about spectra without an isolation window.
+
+        Parameters
+        ----------
+        file_name : str
+            Name of the converted file.
+        precursor_list : list of dict
+            Precursor data of the converted spectra, including the isolation-window columns.
+        """
+        spectrum_count_missing_window = sum(
+            math.isnan(precursor[ISOLATION_WINDOW_COLUMNS[0]]) for precursor in precursor_list
+        )
+        if spectrum_count_missing_window:
+            logger.warning(
+                f"{file_name}: {spectrum_count_missing_window}/{len(precursor_list)} converted spectra "
+                "lack a complete valid isolation window. AlphaNovo inference using the affected spectra "
+                "must set inference.precursor_match_mode='ppm'; precursor_match_mode='window' will reject them."
             )
-
-        convert.__doc__ = f"Convert {file_type} files to HDF spectral library format with parallel processing."
-
-        return app
