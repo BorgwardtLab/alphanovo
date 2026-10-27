@@ -34,6 +34,134 @@ class MGFParser(BaseSpectrumConverter):
     REQUIRED_PRECURSOR_FIELDS = ("charge", "precursor_mz", "rt", "nAA", "spec_idx")
     ISOLATION_WIDTH_FIELD = "isolation_width"
 
+    @staticmethod
+    def _parse_scan_number(scan_number: str, index: int) -> int:
+        if scan_number.isdigit():
+            return int(scan_number)
+
+        match = re.search(r"Index=(\d+)", scan_number)
+        if match:
+            return int(match.group(1))
+
+        return index
+
+    @staticmethod
+    def _extract_charge(params: dict) -> int:
+        """
+        Extract charge from spectrum params.
+
+        Parameters
+        ----------
+        params : dict
+            Dictionary containing spectrum parameters
+
+        Returns
+        -------
+        int
+            The charge state
+        """
+        return int(re.sub(r"\D", "", str(params["charge"]))) if "charge" in params else 0
+
+    @staticmethod
+    def _extract_retention_time(params: dict) -> float:
+        """
+        Extract retention time from spectrum params.
+
+        Parameters
+        ----------
+        params : dict
+            Dictionary containing spectrum parameters
+
+        Returns
+        -------
+        float
+            The retention time in seconds
+        """
+        if "rtinseconds" in params:
+            return float(params["rtinseconds"])
+        if "rtinminutes" in params:
+            return float(params["rtinminutes"]) * 60
+        return 0.0
+
+    @staticmethod
+    def _extract_isolation_window_info(params: dict) -> dict[str, float]:
+        """Extract a canonical isolation window from MGF spectrum parameters.
+
+        Parameters
+        ----------
+        params : dict
+            Lowercase per-spectrum parameters produced by Pyteomics.
+
+        Returns
+        -------
+        dict[str, float]
+            Canonical target, lower-offset, and upper-offset values. All three
+            values are ``NaN`` when metadata is absent, incomplete, or invalid.
+        """
+        target_field, lower_field, upper_field = ISOLATION_WINDOW_COLUMNS
+        nan_window = dict.fromkeys(ISOLATION_WINDOW_COLUMNS, math.nan)
+        has_target = target_field in params
+        has_lower = lower_field in params
+        has_upper = upper_field in params
+        has_width = MGFParser.ISOLATION_WIDTH_FIELD in params
+
+        if not has_target:
+            return nan_window
+        if has_lower != has_upper:
+            return nan_window
+        if not has_lower and not has_width:
+            return nan_window
+
+        try:
+            target_mz = float(params[target_field])
+            if has_lower:
+                lower_offset = float(params[lower_field])
+                upper_offset = float(params[upper_field])
+            else:
+                width = float(params[MGFParser.ISOLATION_WIDTH_FIELD])
+                lower_offset = width / 2
+                upper_offset = width / 2
+            validate_isolation_window_values(target_mz, lower_offset, upper_offset)
+        except (TypeError, ValueError, IsolationWindowInvalid):
+            return nan_window
+
+        return {
+            target_field: target_mz,
+            lower_field: lower_offset,
+            upper_field: upper_offset,
+        }
+
+    @staticmethod
+    def count_spectra(mgf_file_path: str) -> int:
+        """
+        Count the total number of spectra in an MGF file using a shell command.
+
+        Parameters
+        ----------
+        mgf_file_path : str
+            Path to the MGF file
+
+        Returns
+        -------
+        int
+            Number of spectra in the file
+        """
+        try:
+            result = subprocess.run(  # noqa: S603
+                ["grep", "-c", "BEGIN IONS", str(mgf_file_path)],  # noqa: S607
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return int(result.stdout.strip())
+        except subprocess.CalledProcessError:
+            count = 0
+            with open(mgf_file_path) as f:
+                for line in f:
+                    if line.strip() == "BEGIN IONS":
+                        count += 1
+            return count
+
     @classmethod
     def process_single_file(
         cls,
@@ -137,134 +265,6 @@ class MGFParser(BaseSpectrumConverter):
             output_filename,
         )
         return len(precursor_list)
-
-    @staticmethod
-    def count_spectra(mgf_file_path: str) -> int:
-        """
-        Count the total number of spectra in an MGF file using a shell command.
-
-        Parameters
-        ----------
-        mgf_file_path : str
-            Path to the MGF file
-
-        Returns
-        -------
-        int
-            Number of spectra in the file
-        """
-        try:
-            result = subprocess.run(  # noqa: S603
-                ["grep", "-c", "BEGIN IONS", str(mgf_file_path)],  # noqa: S607
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            return int(result.stdout.strip())
-        except subprocess.CalledProcessError:
-            count = 0
-            with open(mgf_file_path) as f:
-                for line in f:
-                    if line.strip() == "BEGIN IONS":
-                        count += 1
-            return count
-
-    @staticmethod
-    def _parse_scan_number(scan_number: str, index: int) -> int:
-        if scan_number.isdigit():
-            return int(scan_number)
-
-        match = re.search(r"Index=(\d+)", scan_number)
-        if match:
-            return int(match.group(1))
-
-        return index
-
-    @staticmethod
-    def _extract_isolation_window_info(params: dict) -> dict[str, float]:
-        """Extract a canonical isolation window from MGF spectrum parameters.
-
-        Parameters
-        ----------
-        params : dict
-            Lowercase per-spectrum parameters produced by Pyteomics.
-
-        Returns
-        -------
-        dict[str, float]
-            Canonical target, lower-offset, and upper-offset values. All three
-            values are ``NaN`` when metadata is absent, incomplete, or invalid.
-        """
-        target_field, lower_field, upper_field = ISOLATION_WINDOW_COLUMNS
-        nan_window = dict.fromkeys(ISOLATION_WINDOW_COLUMNS, math.nan)
-        has_target = target_field in params
-        has_lower = lower_field in params
-        has_upper = upper_field in params
-        has_width = MGFParser.ISOLATION_WIDTH_FIELD in params
-
-        if not has_target:
-            return nan_window
-        if has_lower != has_upper:
-            return nan_window
-        if not has_lower and not has_width:
-            return nan_window
-
-        try:
-            target_mz = float(params[target_field])
-            if has_lower:
-                lower_offset = float(params[lower_field])
-                upper_offset = float(params[upper_field])
-            else:
-                width = float(params[MGFParser.ISOLATION_WIDTH_FIELD])
-                lower_offset = width / 2
-                upper_offset = width / 2
-            validate_isolation_window_values(target_mz, lower_offset, upper_offset)
-        except (TypeError, ValueError, IsolationWindowInvalid):
-            return nan_window
-
-        return {
-            target_field: target_mz,
-            lower_field: lower_offset,
-            upper_field: upper_offset,
-        }
-
-    @staticmethod
-    def _extract_charge(params: dict) -> int:
-        """
-        Extract charge from spectrum params.
-
-        Parameters
-        ----------
-        params : dict
-            Dictionary containing spectrum parameters
-
-        Returns
-        -------
-        int
-            The charge state
-        """
-        return int(re.sub(r"\D", "", str(params["charge"]))) if "charge" in params else 0
-
-    @staticmethod
-    def _extract_retention_time(params: dict) -> float:
-        """
-        Extract retention time from spectrum params.
-
-        Parameters
-        ----------
-        params : dict
-            Dictionary containing spectrum parameters
-
-        Returns
-        -------
-        float
-            The retention time in seconds
-        """
-        if "rtinseconds" in params:
-            return float(params["rtinseconds"])
-        if "rtinminutes" in params:
-            return float(params["rtinminutes"]) * 60
-        return 0.0
 
 
 def main() -> None:

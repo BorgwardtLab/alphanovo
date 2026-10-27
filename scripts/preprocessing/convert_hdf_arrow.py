@@ -58,48 +58,71 @@ _INTEGER_COLUMNS = {
 }
 
 
-def main() -> None:
-    """Run the bidirectional spectrum-format conversion CLI."""
-    app()
+def _pa_type_for_column(col_name: str, hdf_dtype: np.dtype) -> pa.DataType:
+    """Map an HDF column to its Arrow type."""
+    if col_name in _STRING_COLUMNS:
+        return pa.string()
+    if col_name in _INTEGER_COLUMNS:
+        return pa.int64()
+    if np.issubdtype(hdf_dtype, np.floating):
+        if hdf_dtype.itemsize <= 4:
+            return pa.float32()
+        return pa.float64()
+    if np.issubdtype(hdf_dtype, np.integer):
+        return pa.int64()
+    return pa.string()
 
 
-@app.command("hdf-to-arrow")
-def hdf_to_arrow_cli(  # noqa: PLR0913
-    *,
-    input_path: Annotated[Path, typer.Option("--input", help="Input HDF file")],
-    output_dir: Annotated[Path, typer.Option("--output", help="Output Arrow dataset directory")],
-    split_name: str = "validation",
-    rows_per_shard: int = 100_000,
-    overwrite: bool = False,
-    mode: Annotated[
-        ConversionMode, typer.Option("--mode", help="Keep valid labels for every spectrum or discard all labels")
-    ] = ConversionMode.LABELED,
+def _decode_bytes(value: Any) -> Any:
+    """Decode bytes/bytearray to str."""
+    if isinstance(value, (bytes, bytearray)):
+        return value.decode("utf-8")
+    return value
+
+
+def _write_shard(
+    shard_path: Path,
+    buffers: dict[str, list[Any]],
+    schema: pa.Schema,
 ) -> None:
-    """Convert an HDF spectral library to a materialized Arrow dataset."""
-    configure_logging(output_dir / "convert_hdf_to_arrow.log")
-    hdf_to_arrow(
-        input_path,
-        output_dir,
-        split_name=split_name,
-        rows_per_shard=rows_per_shard,
-        overwrite=overwrite,
-        mode=mode,
+    """Write a single Arrow IPC shard."""
+    arrays = [pa.array(buffers[field.name], type=field.type) for field in schema]
+    table = pa.Table.from_arrays(arrays, schema=schema)
+    with shard_path.open("wb") as handle, ipc.new_stream(handle, table.schema) as writer:
+        writer.write_table(table)
+
+
+def _write_split_metadata(output_dir: Path, split_num_examples: dict[str, int]) -> None:
+    """Write HF dataset metadata files."""
+    dataset_dict = {
+        "splits": {split: {"num_examples": int(num_examples)} for split, num_examples in split_num_examples.items()}
+    }
+    (output_dir / "dataset_dict.json").write_text(json.dumps(dataset_dict))
+
+    dataset_info = DatasetInfo(
+        splits={
+            split: {
+                "name": split,
+                "num_examples": int(num_examples),
+                "num_bytes": sum(path.stat().st_size for path in (output_dir / split).glob("*.arrow")),
+            }
+            for split, num_examples in split_num_examples.items()
+        }
     )
+    dataset_info.write_to_directory(str(output_dir))
+    logger.info("Wrote dataset_info.json and dataset_dict.json")
 
 
-@app.command("arrow-to-hdf")
-def arrow_to_hdf_cli(
-    *,
-    input_dir: Annotated[Path, typer.Option("--input", help="Input Arrow split directory")],
-    output_path: Annotated[Path, typer.Option("--output", help="Output HDF file")],
-    overwrite: bool = False,
-    mode: Annotated[
-        ConversionMode, typer.Option("--mode", help="Keep valid labels for every spectrum or discard all labels")
-    ] = ConversionMode.LABELED,
-) -> None:
-    """Convert a materialized Arrow dataset to an HDF spectral library."""
-    configure_logging()
-    arrow_to_hdf(input_dir, output_path, overwrite=overwrite, mode=mode)
+def _prepare_arrow_split_dir(split_dir: Path, *, overwrite: bool) -> None:
+    """Ensure *split_dir* exists and is empty of Arrow files."""
+    if split_dir.exists() and list(split_dir.glob("*.arrow")):
+        if not overwrite:
+            raise FileExistsError(
+                f"Output directory already contains Arrow files: {split_dir}. Use --overwrite to proceed."
+            )
+        for p in split_dir.glob("*.arrow"):
+            p.unlink()
+    split_dir.mkdir(parents=True, exist_ok=True)
 
 
 def hdf_to_arrow(  # noqa: PLR0913
@@ -201,6 +224,31 @@ def hdf_to_arrow(  # noqa: PLR0913
 
     _write_split_metadata(output_dir, {split_name: total_written})
     logger.info(f"Conversion complete: {total_written} rows across {total_shards} shards")
+
+
+def _drop_empty_non_isolation_columns(precursor_df: pd.DataFrame) -> pd.DataFrame:
+    """Drop columns that are entirely null and absent from the source HDF.
+
+    Isolation-window columns are exempt because complete windows are validated
+    before this cleanup step.
+
+    Parameters
+    ----------
+    precursor_df : pd.DataFrame
+        Precursor frame to clean.
+
+    Returns
+    -------
+    pd.DataFrame
+        The frame without its all-null non-isolation columns.
+    """
+    all_null_cols = [
+        c for c in precursor_df.columns if precursor_df[c].isna().all() and c not in ISOLATION_WINDOW_COLUMNS
+    ]
+    if all_null_cols:
+        logger.warning(f"Dropping all-null columns (not in source HDF): {all_null_cols}")
+        precursor_df = precursor_df.drop(columns=all_null_cols)
+    return precursor_df
 
 
 def arrow_to_hdf(
@@ -305,96 +353,48 @@ def arrow_to_hdf(
     logger.info(f"Saved HDF SpeclibFlat to {hdf_path}")
 
 
-def _prepare_arrow_split_dir(split_dir: Path, *, overwrite: bool) -> None:
-    """Ensure *split_dir* exists and is empty of Arrow files."""
-    if split_dir.exists() and list(split_dir.glob("*.arrow")):
-        if not overwrite:
-            raise FileExistsError(
-                f"Output directory already contains Arrow files: {split_dir}. Use --overwrite to proceed."
-            )
-        for p in split_dir.glob("*.arrow"):
-            p.unlink()
-    split_dir.mkdir(parents=True, exist_ok=True)
-
-
-def _pa_type_for_column(col_name: str, hdf_dtype: np.dtype) -> pa.DataType:
-    """Map an HDF column to its Arrow type."""
-    if col_name in _STRING_COLUMNS:
-        return pa.string()
-    if col_name in _INTEGER_COLUMNS:
-        return pa.int64()
-    if np.issubdtype(hdf_dtype, np.floating):
-        if hdf_dtype.itemsize <= 4:
-            return pa.float32()
-        return pa.float64()
-    if np.issubdtype(hdf_dtype, np.integer):
-        return pa.int64()
-    return pa.string()
-
-
-def _decode_bytes(value: Any) -> Any:
-    """Decode bytes/bytearray to str."""
-    if isinstance(value, (bytes, bytearray)):
-        return value.decode("utf-8")
-    return value
-
-
-def _write_shard(
-    shard_path: Path,
-    buffers: dict[str, list[Any]],
-    schema: pa.Schema,
+@app.command("hdf-to-arrow")
+def hdf_to_arrow_cli(  # noqa: PLR0913
+    *,
+    input_path: Annotated[Path, typer.Option("--input", help="Input HDF file")],
+    output_dir: Annotated[Path, typer.Option("--output", help="Output Arrow dataset directory")],
+    split_name: str = "validation",
+    rows_per_shard: int = 100_000,
+    overwrite: bool = False,
+    mode: Annotated[
+        ConversionMode, typer.Option("--mode", help="Keep valid labels for every spectrum or discard all labels")
+    ] = ConversionMode.LABELED,
 ) -> None:
-    """Write a single Arrow IPC shard."""
-    arrays = [pa.array(buffers[field.name], type=field.type) for field in schema]
-    table = pa.Table.from_arrays(arrays, schema=schema)
-    with shard_path.open("wb") as handle, ipc.new_stream(handle, table.schema) as writer:
-        writer.write_table(table)
-
-
-def _write_split_metadata(output_dir: Path, split_num_examples: dict[str, int]) -> None:
-    """Write HF dataset metadata files."""
-    dataset_dict = {
-        "splits": {split: {"num_examples": int(num_examples)} for split, num_examples in split_num_examples.items()}
-    }
-    (output_dir / "dataset_dict.json").write_text(json.dumps(dataset_dict))
-
-    dataset_info = DatasetInfo(
-        splits={
-            split: {
-                "name": split,
-                "num_examples": int(num_examples),
-                "num_bytes": sum(path.stat().st_size for path in (output_dir / split).glob("*.arrow")),
-            }
-            for split, num_examples in split_num_examples.items()
-        }
+    """Convert an HDF spectral library to a materialized Arrow dataset."""
+    configure_logging(output_dir / "convert_hdf_to_arrow.log")
+    hdf_to_arrow(
+        input_path,
+        output_dir,
+        split_name=split_name,
+        rows_per_shard=rows_per_shard,
+        overwrite=overwrite,
+        mode=mode,
     )
-    dataset_info.write_to_directory(str(output_dir))
-    logger.info("Wrote dataset_info.json and dataset_dict.json")
 
 
-def _drop_empty_non_isolation_columns(precursor_df: pd.DataFrame) -> pd.DataFrame:
-    """Drop columns that are entirely null and absent from the source HDF.
+@app.command("arrow-to-hdf")
+def arrow_to_hdf_cli(
+    *,
+    input_dir: Annotated[Path, typer.Option("--input", help="Input Arrow split directory")],
+    output_path: Annotated[Path, typer.Option("--output", help="Output HDF file")],
+    overwrite: bool = False,
+    mode: Annotated[
+        ConversionMode, typer.Option("--mode", help="Keep valid labels for every spectrum or discard all labels")
+    ] = ConversionMode.LABELED,
+) -> None:
+    """Convert a materialized Arrow dataset to an HDF spectral library."""
+    configure_logging()
+    arrow_to_hdf(input_dir, output_path, overwrite=overwrite, mode=mode)
 
-    Isolation-window columns are exempt because complete windows are validated
-    before this cleanup step.
 
-    Parameters
-    ----------
-    precursor_df : pd.DataFrame
-        Precursor frame to clean.
-
-    Returns
-    -------
-    pd.DataFrame
-        The frame without its all-null non-isolation columns.
-    """
-    all_null_cols = [
-        c for c in precursor_df.columns if precursor_df[c].isna().all() and c not in ISOLATION_WINDOW_COLUMNS
-    ]
-    if all_null_cols:
-        logger.warning(f"Dropping all-null columns (not in source HDF): {all_null_cols}")
-        precursor_df = precursor_df.drop(columns=all_null_cols)
-    return precursor_df
+def main() -> None:
+    """Run the bidirectional spectrum-format conversion CLI."""
+    app()
 
 
 if __name__ == "__main__":
