@@ -42,13 +42,14 @@ from pathlib import Path
 
 import pandas as pd
 import typer
+from alphabase.spectral_library.translate import mod_to_unimod_dict
 from loguru import logger
 from peptdeep.hla.hla_class1 import HLA1_Binding_Classifier
 from peptdeep.hla.hla_utils import load_prot_df
 from peptdeep.pretrained_models import ModelManager
 from peptdeep.protein.fasta import PredictSpecLibFasta
 from peptdeep.spec_lib.translate import translate_to_tsv
-from peptide_inputs import prepare_tryptic_library
+from peptide_inputs import APPENDED_PREFIX, prepare_tryptic_library
 
 app = typer.Typer(add_completion=False)
 
@@ -70,7 +71,6 @@ def configure_logging(log_path: Path | None = None, level: str = "INFO") -> None
         logger.add(log_path, level=level, rotation="50 MB")
 
 
-ALPHANOVO_MARKER = "alphanovo"
 TRYPTIC_FIX_MODS = ["Carbamidomethyl@C"]
 PRECURSOR_MZ_MIN = 300.0
 PRECURSOR_MZ_MAX = 1800.0
@@ -79,11 +79,10 @@ PRECURSOR_MZ_MAX = 1800.0
 def load_fasta_split(
     fasta_path: Path,
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
-    """Load FASTA and split into reference proteins vs alphanovo peptides.
+    """Load FASTA and split into reference proteins vs appended peptides.
 
-    Detects alphanovo entries by checking for "alphanovo" anywhere in the
-    header line, matching both old (``>alphanovo_peptide_N``) and current
-    (``>a|alphanovo_N|alphanovo_N``) formats.
+    Appended entries are the ``>a|{prefix}_{n}|{prefix}_{n}`` headers written by
+    ``extend_fasta``.
     """
     reference_entries: list[dict[str, str]] = []
     alphanovo_entries: list[dict[str, str]] = []
@@ -98,7 +97,7 @@ def load_fasta_split(
                 if current_header is not None:
                     seq = "".join(current_seq)
                     entry = {"header": current_header, "sequence": seq}
-                    if ALPHANOVO_MARKER in current_header:
+                    if current_header.startswith(APPENDED_PREFIX):
                         alphanovo_entries.append(entry)
                     else:
                         reference_entries.append(entry)
@@ -110,7 +109,7 @@ def load_fasta_split(
         if current_header is not None:
             seq = "".join(current_seq)
             entry = {"header": current_header, "sequence": seq}
-            if ALPHANOVO_MARKER in current_header:
+            if current_header.startswith(APPENDED_PREFIX):
                 alphanovo_entries.append(entry)
             else:
                 reference_entries.append(entry)
@@ -241,13 +240,16 @@ def _build_tryptic_speclib(  # noqa: PLR0913
     charge_max: int,
     var_mods: list[str],
     max_var_mods: int,
+    appended_forms: Path | None,
     device: str,
 ) -> None:
-    """Digest reference proteins natively and add intact AlphaNovo peptides.
+    """Digest reference proteins natively and add intact appended peptides.
 
-    Internal cleavage sites never fragment or exclude AlphaNovo additions, and
+    Internal cleavage sites never fragment or exclude appended peptides, and
     leading methionines are retained. Reference digestion and modification rules
-    are unchanged.
+    are unchanged. With ``appended_forms``, appended peptides enter only in the
+    listed modified forms. Modifications are written as UniMod accessions so
+    DIA-NN reads every library modification without name declarations.
     """
     logger.info("Step 1: Loading generic spectral prediction models...")
     model_mgr = ModelManager(device=device)
@@ -274,7 +276,10 @@ def _build_tryptic_speclib(  # noqa: PLR0913
         protease,
         missed_cleavages,
     )
-    prepare_tryptic_library(speclib, fasta, min_len=min_len, max_len=max_len)
+    forms = None if appended_forms is None else pd.read_csv(appended_forms, sep="\t", dtype=str, keep_default_na=False)
+    unformed = prepare_tryptic_library(speclib, fasta, min_len=min_len, max_len=max_len, appended_forms=forms)
+    if unformed:
+        raise ValueError(f"{len(unformed):,} appended sequences have no listed form, e.g. {sorted(unformed)[:5]}")
     logger.info("  Reference + AlphaNovo precursors: {:,}", len(speclib.precursor_df))
 
     logger.info("Step 3: Predicting RT/CCS/MS2 for {:,} precursors...", len(speclib.precursor_df))
@@ -283,7 +288,7 @@ def _build_tryptic_speclib(  # noqa: PLR0913
     logger.info("Step 4: Exporting to DIA-NN TSV format...")
     speclib.append_protein_name()
     output_path = output_dir / output_name
-    translate_to_tsv(speclib=speclib, tsv=str(output_path))
+    translate_to_tsv(speclib=speclib, tsv=str(output_path), translate_mod_dict=mod_to_unimod_dict)
 
     logger.info("Done! Library saved to: {}", output_path)
     logger.info("Total precursors: {:,}", len(speclib.precursor_df))
@@ -305,6 +310,9 @@ def main(  # noqa: PLR0913
         "Oxidation@M,Acetyl@Protein_N-term", help="[tryptic] Comma-separated peptdeep variable modifications"
     ),
     max_var_mods: int = typer.Option(1, help="[tryptic] Maximum variable modifications per peptide"),
+    appended_forms: Path = typer.Option(
+        None, help="[tryptic] TSV of appended-peptide forms (sequence, mods, mod_sites); replaces their mod expansion"
+    ),
     min_len: int = typer.Option(8, help="Minimum peptide length"),
     max_len: int = typer.Option(14, help="Maximum peptide length"),
     charge_min: int = typer.Option(1, help="Minimum charge state"),
@@ -314,6 +322,8 @@ def main(  # noqa: PLR0913
     """Generate a DIA library with reference-only digestion and intact AlphaNovo additions."""
     if mode not in ("hla", "tryptic"):
         raise typer.BadParameter(f"mode must be 'hla' or 'tryptic', got {mode!r}")
+    if mode == "hla" and appended_forms is not None:
+        raise typer.BadParameter("--appended-forms applies to tryptic mode only")
 
     output_dir.mkdir(parents=True, exist_ok=True)
     configure_logging(output_dir / "generate_speclib.log")
@@ -351,6 +361,7 @@ def main(  # noqa: PLR0913
         logger.info(f"  Protease: {protease} ({missed_cleavages} missed cleavages)")
         logger.info(f"  Fixed mods: {TRYPTIC_FIX_MODS}")
         logger.info(f"  Variable mods (<= {max_var_mods}): {parsed_var_mods}")
+        logger.info(f"  Appended forms: {appended_forms or 'library modification rules'}")
         _build_tryptic_speclib(
             fasta,
             output_dir,
@@ -363,6 +374,7 @@ def main(  # noqa: PLR0913
             charge_max,
             parsed_var_mods,
             max_var_mods,
+            appended_forms,
             device,
         )
 

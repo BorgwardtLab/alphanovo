@@ -165,6 +165,12 @@ def _diann_search_args(config: DictConfig) -> list[str]:
         arguments.append("--use-quant")
     if config.diann.reanalyse:
         arguments.append("--reanalyse")
+    if config.diann.individual_mass_acc:
+        arguments.append("--individual-mass-acc")
+    if config.diann.individual_windows:
+        arguments.append("--individual-windows")
+    if config.diann.no_norm:
+        arguments.append("--no-norm")
     return arguments
 
 
@@ -246,7 +252,8 @@ def build_diann_command(
         command.append("--full-unimod")
     command.extend(_diann_digest_args(config))
     command.extend(_diann_search_args(config))
-    command.extend(("--reannotate", "--fasta", str(Path(config.paths.output_dir) / "extended.fasta")))
+    if config.diann.reannotate:
+        command.extend(("--reannotate", "--fasta", str(Path(config.paths.output_dir) / "extended.fasta")))
     for raw_file in raw_files:
         command.extend(("--f", str(raw_file)))
     return command
@@ -593,6 +600,8 @@ def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
     ]
     if config.speclib.binding_model is not None:
         command.extend(("--binding-model", str(config.speclib.binding_model)))
+    if config.speclib.appended_forms is not None:
+        command.extend(("--appended-forms", str(config.speclib.appended_forms)))
     environment = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
     subprocess.run(command, cwd=repository_root, check=True, env=environment)  # noqa: S603
 

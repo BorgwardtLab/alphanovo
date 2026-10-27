@@ -5,6 +5,8 @@ from experiments.entrapment.estimators import (
     combined_fdp,
     lower_bound_fdp,
     paired_fdp,
+    panel_pairs,
+    panel_sides,
 )
 
 
@@ -28,3 +30,14 @@ def test_wen_combined_estimator_requires_positive_ratio() -> None:
 def test_wen_lower_bound_and_paired_estimators() -> None:
     assert lower_bound_fdp(90, 10) == pytest.approx(10.0)
     assert paired_fdp(90, 10, 2, 1) == pytest.approx(14.0)
+
+
+def test_panel_sets_drop_peptides_longer_than_the_searchable_length() -> None:
+    receipt = {
+        "T_A": ["AAAAAAAAAK", "L" * 31 + "K"],
+        "E_A": ["KAAAAAAAAA", "K" + "L" * 31],
+        "pairs": [["AAAAAAAAAK", "KAAAAAAAAA"], ["L" * 31 + "K", "K" + "L" * 31]],
+    }
+    assert panel_sides(receipt, 9, 30) == ({"AAAAAAAAAK"}, {"KAAAAAAAAA"})
+    assert panel_pairs(receipt, 9, 30) == [("AAAAAAAAAK", "KAAAAAAAAA")]
+    assert len(panel_sides(receipt, 9, None)[0]) == 2

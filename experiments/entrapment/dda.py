@@ -42,7 +42,12 @@ from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.units import PT_PER_MM
 from alphanovo.utils.logging import configure_logging
-from experiments.entrapment.build import DEFAULT_OUTPUT_ROOT, DEFAULT_PREDICTION_ROOT
+from experiments.entrapment.build import (
+    DEFAULT_OUTPUT_ROOT,
+    DEFAULT_PREDICTION_ROOT,
+    INTACT_PANEL_PREFIX,
+    SEARCHABLE_MAX_LENGTH,
+)
 from experiments.entrapment.calibration import (
     CALIBRATION_TILES,
     WORKING_LEVEL,
@@ -67,6 +72,10 @@ TIME_LIMIT = "04:00:00"
 DECOY_PREFIX = "rev_"
 EXPERIMENT_NAME = "dda"
 DEFAULT_PANEL_PREFIX = "screened"
+# Root of the DDA routes intact.py compares on the intact panels.
+DDA_ROUTE_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes")
+# The manuscript's DDA entrapment: the vanilla_pseudo route with the dia settings.
+MANUSCRIPT_ROUTE = DDA_ROUTE_ROOT / "vanilla_pseudo_dia"
 FDR_LEVELS = (0.001, 0.002, 0.003, 0.005, 0.0075, 0.01, 0.0125, 0.015, 0.02, 0.03, 0.05)
 MIN_LENGTH = 9
 ACCEPT_PROBABILITY = 0.99
@@ -130,11 +139,20 @@ def _sbatch_script(run_dir: Path, cluster: dict[str, str]) -> str:
     )
 
 
-def _target_decoy_fasta(run_dir: Path) -> Path:
+def _philosopher_target_decoy_fasta(run_dir: Path) -> Path:
     matches = sorted(run_dir.glob("*decoys*extended*.fas"))
     if len(matches) != 1:
         raise FileNotFoundError(f"expected one target+decoy FASTA in {run_dir}, found {matches}")
     return matches[0]
+
+
+def _target_decoy_fasta(run_dir: Path) -> Path:
+    (db_path,) = [
+        line.split("=", 1)[1]
+        for line in (run_dir / "search.workflow").read_text(encoding="utf-8").splitlines()
+        if line.startswith("database.db-path=")
+    ]
+    return Path(db_path)
 
 
 def prepare_run(panel_dir: Path, run_dir: Path, mzml: Path, cluster: dict[str, str]) -> Path:
@@ -149,7 +167,7 @@ def prepare_run(panel_dir: Path, run_dir: Path, mzml: Path, cluster: dict[str, s
     _philosopher(["database", "--custom", str(run_dir / "extended.fasta"), "--prefix", DECOY_PREFIX], run_dir)
     _philosopher(["workspace", "--clean", "--nocheck"], run_dir)
     (run_dir / "search.fp-manifest").write_text(f"{run_dir / mzml.name}\t{EXPERIMENT_NAME}\t\tDDA\n", encoding="utf-8")
-    _write_workflow(_target_decoy_fasta(run_dir), run_dir / "search.workflow")
+    _write_workflow(_philosopher_target_decoy_fasta(run_dir), run_dir / "search.workflow")
     script = run_dir / "run.sbatch"
     script.write_text(_sbatch_script(run_dir, cluster), encoding="utf-8")
     return script
@@ -234,37 +252,53 @@ def load_accepted(psm_path: Path) -> pd.DataFrame:
     return flag_entrapment_hits(frame, protein_ids, frame["Peptide"], MIN_LENGTH)
 
 
-def sweep_rows(receipt: dict, accepted_by_level: dict[float, pd.DataFrame]) -> list[dict]:
-    """Evaluate every estimator at every FDR level and evidence filter for one panel.
+def sweep_rows(receipt: dict, accepted_by_level: dict[float, pd.DataFrame], max_length: int | None) -> list[dict]:
+    """Evaluate every estimator at every FDR level, evidence filter and counting rule for one panel.
+
+    ``counted`` is ``panel`` for whole panel members only and ``appended`` for every peptide
+    on the appended or entrapment side, including digestion products of appended entries.
 
     The paired estimator ranks by the best Percolator probability of each peptide, the
     DDA counterpart of ranking by PEP.
     """
-    target_panel, entrap_panel = panel_sides(receipt, MIN_LENGTH)
-    pairs = panel_pairs(receipt, MIN_LENGTH)
+    target_panel, entrap_panel = panel_sides(receipt, MIN_LENGTH, max_length)
+    pairs = panel_pairs(receipt, MIN_LENGTH, max_length)
     rows = []
     for level, accepted in sorted(accepted_by_level.items()):
         for evidence_filter, subset in (
             ("none", accepted),
             ("accept_list", accepted[accepted["Probability"] >= ACCEPT_PROBABILITY]),
         ):
-            rows.append(
-                {
-                    "target": receipt["target"],
-                    "donor": receipt["entrap"],
-                    "arm": "shuffled" if pairs is not None else "foreign",
-                    "evidence_filter": evidence_filter,
-                    "fdr_level": level,
-                    **estimate_panel(subset, target_panel, entrap_panel, pairs, "Probability", higher_is_better=True),
-                }
-            )
+            for counted, panel_only in (("panel", True), ("appended", False)):
+                rows.append(
+                    {
+                        "target": receipt["target"],
+                        "donor": receipt["entrap"],
+                        "arm": "shuffled" if pairs is not None else "foreign",
+                        "evidence_filter": evidence_filter,
+                        "counted": counted,
+                        "fdr_level": level,
+                        **estimate_panel(
+                            subset,
+                            target_panel,
+                            entrap_panel,
+                            pairs,
+                            "Probability",
+                            higher_is_better=True,
+                            panel_only=panel_only,
+                        ),
+                    }
+                )
     return rows
 
 
 @app.command()
 def analyze(
-    output_root: Path = typer.Option(DEFAULT_OUTPUT_ROOT),
-    panel_prefix: str = typer.Option(DEFAULT_PANEL_PREFIX),
+    output_root: Path = typer.Option(MANUSCRIPT_ROUTE),
+    panel_prefix: str = typer.Option(INTACT_PANEL_PREFIX),
+    max_length: int | None = typer.Option(
+        SEARCHABLE_MAX_LENGTH, help="Longest counted panel member, the longest peptide the intact panels hold."
+    ),
 ) -> None:
     """Sweep every completed DDA search of one generation and write the estimator table."""
     configure_logging()
@@ -274,14 +308,16 @@ def analyze(
             logger.warning("{}: sweep incomplete, skipped", run_dir)
             continue
         receipt = json.loads((run_dir / "entrapment_sets.json").read_text(encoding="utf-8"))
-        rows.extend(sweep_rows(receipt, {level: load_accepted(_sweep_psm(run_dir, level)) for level in FDR_LEVELS}))
+        rows.extend(
+            sweep_rows(receipt, {level: load_accepted(_sweep_psm(run_dir, level)) for level in FDR_LEVELS}, max_length)
+        )
         logger.info("swept {}", run_dir)
     if not rows:
         raise RuntimeError(f"no completed DDA searches under {output_root}")
     sweep = pd.DataFrame(rows)
     table_path = output_root / "dda_qsweep.csv"
     sweep.to_csv(table_path, index=False)
-    working = sweep[sweep.fdr_level == WORKING_LEVEL]
+    working = sweep[(sweep.fdr_level == WORKING_LEVEL) & (sweep.counted == "panel")]
     retained = (
         working[working.evidence_filter == "accept_list"].N_T.sum()
         / working[working.evidence_filter == "none"].N_T.sum()
@@ -292,7 +328,11 @@ def analyze(
         len(sweep),
         WORKING_LEVEL,
         retained,
-        working.groupby(["arm", "evidence_filter"])[["lower_bound", "combined", "paired"]].mean().round(3).to_string(),
+        sweep[sweep.fdr_level == WORKING_LEVEL]
+        .groupby(["counted", "arm", "evidence_filter"])[["lower_bound", "combined", "paired"]]
+        .mean()
+        .round(3)
+        .to_string(),
     )
 
 
@@ -321,7 +361,7 @@ def _layout(fig: plt.Figure, axes: list[plt.Axes], legend: Legend) -> tuple[floa
 
 @app.command()
 def panels(
-    output_root: Path = typer.Option(DEFAULT_OUTPUT_ROOT),
+    output_root: Path = typer.Option(MANUSCRIPT_ROUTE),
     out_dir: Path = typer.Option(DEFAULT_PANEL_DIR),
 ) -> None:
     """Render the four calibration tiles of the DDA sweep as one lettered supplementary figure.
@@ -331,7 +371,7 @@ def panels(
     those decorations fill the width; the page is as tall as what it holds.
     """
     configure_logging()
-    sweep = pd.read_csv(output_root / "dda_qsweep.csv")
+    sweep = pd.read_csv(output_root / "dda_qsweep.csv").query("counted == 'panel'")
     apply_panel_style()
     fig = plt.figure(figsize=(PAGE_W_PT / 72, PAGE_W_PT / 72), dpi=plot_settings.resolution["dpi"])
     axes = [fig.add_axes([0, 0, 0.1, 0.1]) for _ in CALIBRATION_TILES]

@@ -226,8 +226,8 @@ def panel_h_rt(ax: plt.Axes, data_dir: Path) -> None:
     observation by construction and would test nothing.
 
     One point per peptide and charge, the median over the runs it was accepted in, which is
-    what ``panel_hj_rt_cv.py`` writes. The canonical side is a count density because at this
-    size its points would bury the noncanonical ones.
+    what ``panel_hj_rt_cv.retention_time_table`` computes. The canonical side is a count
+    density because at this size its points would bury the noncanonical ones.
     """
     peptides = pd.read_csv(data_dir / "panel_h_rt.csv.gz").dropna(subset=["library_rt"])
     canonical = peptides[peptides.side == "canonical"]
@@ -430,12 +430,12 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     cfg = load_config(config)
     inputs, settings = cfg["figure3"]["inputs"], cfg["figure3"]["settings"]
     layout_settings = cfg["layout"]["figure3"]
-    tables = inputs["tables"]
+    tables, exemplar = inputs["tables"], inputs["exemplar"]
     apply_panel_style()
     sweep = pd.read_csv(inputs["calibration"])
-    fragments = pd.read_csv(tables / "panel_f_dia_fragments.csv")
-    xic = pd.read_csv(tables / "panel_f_dia_xic.csv")
-    receipt = json.loads((tables / "panel_f_dia_evidence_receipt.json").read_text())
+    fragments = pd.read_csv(exemplar / "panel_f_dia_fragments.csv")
+    xic = pd.read_csv(exemplar / "panel_f_dia_xic.csv")
+    receipt = json.loads((exemplar / "panel_f_dia_evidence_receipt.json").read_text())
 
     page_w, page_h = _page_pt(layout_settings)
     fig = plt.figure(figsize=(page_w / 72, page_h / 72), dpi=DPI)

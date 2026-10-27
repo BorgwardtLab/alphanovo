@@ -303,6 +303,7 @@ def _compose_workflow_config(
     output_dir: Path,
     dataset: str,
     cpu_partition: str,
+    extra_overrides: Sequence[str] = (),
 ) -> DictConfig:
     config_dir = REPOSITORY_ROOT / "config"
     with initialize_config_dir(version_base="1.3", config_dir=str(config_dir)):
@@ -314,6 +315,7 @@ def _compose_workflow_config(
                 f"paths.output_dir={output_dir}",
                 "workflow.from_stage=speclib",
                 f"workflow.hardware.cpu_partition={cpu_partition}",
+                *extra_overrides,
             ],
         )
 
@@ -377,7 +379,7 @@ def validate_command(
     )
 
 
-def _run_fdp_reports(output_root: Path, panel_prefix: str) -> None:
+def _run_fdp_reports(output_root: Path, panel_prefix: str, max_length: int | None) -> None:
     stack_path = _result_path(output_root, panel_prefix)
     panel_glob = f"{panel_prefix}_*"
     stack(
@@ -385,6 +387,7 @@ def _run_fdp_reports(output_root: Path, panel_prefix: str) -> None:
         out_csv=stack_path,
         panel_glob=panel_glob,
         min_length=9,
+        max_length=max_length,
         q_value=0.01,
         pep=0.01,
         max_substitutions=MASS_EQUIV_MAX_SUBSTITUTIONS,
@@ -397,6 +400,7 @@ def _submit_fdp_reports(
     dependencies: tuple[str, ...],
     output_root: Path,
     panel_prefix: str,
+    max_length: int | None,
 ) -> str:
     executor_options = OmegaConf.to_container(config.workflow.executor, resolve=True)
     executor_options["folder"] = str(output_root / f"{panel_prefix}_fdp_logs" / "%j")
@@ -406,7 +410,7 @@ def _submit_fdp_reports(
     executor.update_parameters(**parameters)
     if dependencies:
         executor.update_parameters(slurm_dependency=f"afterok:{':'.join(dependencies)}")
-    job = executor.submit(_run_fdp_reports, output_root, panel_prefix)
+    job = executor.submit(_run_fdp_reports, output_root, panel_prefix, max_length)
     job_id = str(job.job_id).split("_", maxsplit=1)[0]
     logger.info("Submitted final FDP reports as SLURM job {}.", job_id)
     return job_id
@@ -432,6 +436,7 @@ def _submit_workflows_and_reports(
         tuple(analysis_job_ids),
         output_root,
         panel_prefix,
+        None,
     )
     receipt_path = output_root / f"{panel_prefix}_submissions.json"
     payload = {
@@ -614,6 +619,7 @@ def resubmit_incomplete(
         tuple(analysis_job_ids),
         output_root,
         panel_prefix,
+        None,
     )
     receipt_path = output_root / f"{panel_prefix}_resubmissions.json"
     payload = {
