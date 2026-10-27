@@ -1,6 +1,7 @@
 """Draw Figure 6 around noncanonical peptide discovery and HLA presentation.
 
-The measured layout preserves panel positions while using the shared visual settings.
+The panels are drawn first, then placed in four rows whose boxes fit the measured ticks,
+labels and titles, as Figure 3 is.
 """
 
 from pathlib import Path
@@ -13,12 +14,13 @@ from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
 from matplotlib.lines import Line2D
 from matplotlib.ticker import FuncFormatter, LogLocator, MaxNLocator
-from matplotlib.transforms import Bbox
+from matplotlib.transforms import ScaledTranslation
 
+from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.colors import BLUE, INK, LIGHT_GREY, MUTED, RESIDUE_CLASS_HEX
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import legend_layer
-from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH
+from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH, PT_PER_MM
 from experiments.dark_immunopeptidome import data, mpnst_dia, phase1_orfs
 from experiments.dark_immunopeptidome.data import EXAMPLE_PEPTIDE
 from experiments.dark_immunopeptidome.evidence import draw_evidence
@@ -159,10 +161,10 @@ def _draw_counts(upper: Axes, lower: Axes, counts: pd.DataFrame, totals: dict[st
     upper.set_xticks([])
     lower.set_xticks([0.19, 1.19, 2.19, 3.19], counts.line.drop_duplicates().tolist())
     lower.tick_params(axis="x", pad=10.5)
-    sign_y = -0.02 - SMALL * 0.75 / PT_PER_INCH * fig.dpi / lower.bbox.height
+    below_axis = lower.get_xaxis_transform() + ScaledTranslation(0, -SMALL * 0.75 / PT_PER_INCH, fig.dpi_scale_trans)
     for pos, condition in zip(locations, counts.condition, strict=True):
-        lower.text(pos, sign_y, condition, transform=lower.get_xaxis_transform(), ha="center", va="top")
-    lower.text(-0.32, sign_y, IFNG, transform=lower.get_xaxis_transform(), ha="right", va="top")
+        lower.text(pos, -0.02, condition, transform=below_axis, ha="center", va="top")
+    lower.text(-0.32, -0.02, IFNG, transform=below_axis, ha="right", va="top")
     upper.set_title("MPNST HLA-I peptides")
     fig.canvas.draw()
     label_x = min(ax.yaxis.label.get_position()[0] for ax in (upper, lower))
@@ -401,6 +403,149 @@ def legend_layers(response: pd.DataFrame, geometry: dict) -> list[dict]:
     ]
 
 
+def _columns(page_w: float, gap: float, cells: list[tuple[float, float, float | None, float]]) -> list[tuple]:
+    """Split a row into cells: each holds its measured left and right room around a fixed or weighted box."""
+    rooms = sum(left + right for left, right, _, _ in cells) + gap * (len(cells) - 1)
+    fixed = sum(width for _, _, width, _ in cells if width is not None)
+    unit = (page_w - rooms - fixed) / sum(weight for _, _, width, weight in cells if width is None)
+    placed, cursor = [], 0.0
+    for left, right, width, weight in cells:
+        box_width = width if width is not None else weight * unit
+        placed.append((cursor, cursor + left, box_width))
+        cursor += left + box_width + right + gap
+    return placed
+
+
+def _layout(  # noqa: PLR0915
+    fig: plt.Figure, axes: dict[str, Axes], settings: dict, schematic_pt: tuple[float, float], legend_pt: dict
+) -> tuple[dict, dict]:
+    """Boxes of every axes, the schematic and the legend layers, and letter positions, in page points."""
+    page_w, page_h = layout.page_size_pt(fig)
+    dec = {name: layout.decorations_pt(ax) for name, ax in axes.items()}
+    left_dec, top_dec, right_dec, bottom_dec = ({name: values[i] for name, values in dec.items()} for i in range(4))
+    lead = layout.letter_lead(fig)
+    gap = settings["column_gap_pt"]
+    widths = settings["widths"]
+
+    def most(values: dict, names: str) -> float:
+        return max(values[name] for name in names.split())
+
+    def cell(names: str, weight: float) -> tuple[float, float, None, float]:
+        return most(left_dec, names), most(right_dec, names), None, weight
+
+    boxes, letters = {}, {}
+    sorting = settings["sorting"]
+    sizes_w, sizes_h = legend_pt["detection_sizes"]
+    row1_below = max(
+        most(bottom_dec, "sources recovery noncanonical cterm"), bottom_dec["cterm"] + layout.LEGEND_GAP_PT + sizes_h
+    )
+    row2_extent = most(top_dec, "rna sorting") + max(
+        schematic_pt[1] - sorting["top_pt"], sorting["size_pt"] + most(bottom_dec, "rna sorting")
+    )
+    decorations = (
+        most(top_dec, "sources recovery canonical cterm")
+        + row1_below
+        + row2_extent
+        + most(top_dec, "pooled ranked replicates motif")
+        + most(bottom_dec, "pooled ranked replicates motif")
+        + most(top_dec, "pulsing mirror xic")
+        + most(bottom_dec, "pulsing ppm xic")
+    )
+    weights = settings["row_heights"]
+    unit = (page_h - 4 * lead - 3 * layout.ROW_GAP_PT - decorations) / sum(weights.values())
+    row1_h, row3_h = weights["row1"] * unit, weights["row3"] * unit
+    top1 = lead + most(top_dec, "sources recovery canonical cterm")
+    bottom1 = top1 + row1_h
+    row1 = _columns(
+        page_w,
+        gap,
+        [
+            cell("sources", widths["row1"]["sources"]),
+            cell("recovery", widths["row1"]["recovery"]),
+            cell("canonical noncanonical", widths["row1"]["counts"]),
+            cell("cterm", widths["row1"]["cterm"]),
+            (0.0, 0.0, legend_pt["cterm_residue_classes"][0], 0.0),
+        ],
+    )
+    for letter, name, (ink, left, width) in zip("abcd", ("sources", "recovery", "counts", "cterm"), row1, strict=False):
+        letters[letter] = ink
+        if name != "counts":
+            boxes[name] = (left, top1, width, bottom1 - top1)
+    _, counts_left, counts_width = row1[2]
+    stacked = row1_h - bottom_dec["canonical"] - settings["counts_gap_pt"] - top_dec["noncanonical"]
+    upper_weight, lower_weight = settings["counts_heights"]
+    upper_h = stacked * upper_weight / (upper_weight + lower_weight)
+    boxes["canonical"] = (counts_left, top1, counts_width, upper_h)
+    boxes["noncanonical"] = (counts_left, bottom1 - (stacked - upper_h), counts_width, stacked - upper_h)
+    classes_w, classes_h = legend_pt["cterm_residue_classes"]
+    boxes["cterm_residue_classes"] = (
+        row1[4][1],
+        top1 + settings["legend_offsets_pt"]["cterm_residue_classes"],
+        classes_w,
+        classes_h,
+    )
+    cterm_left, _, cterm_width, _ = boxes["cterm"]
+    sizes_top = bottom1 + bottom_dec["cterm"] + layout.LEGEND_GAP_PT
+    boxes["detection_sizes"] = (cterm_left + (cterm_width - sizes_w) / 2, sizes_top, sizes_w, sizes_h)
+    ink1 = bottom1 + row1_below
+
+    top2 = ink1 + layout.ROW_GAP_PT + lead + most(top_dec, "rna sorting")
+    sorting_overhang = max(0.0, sorting["left_pt"] + sorting["size_pt"] + right_dec["sorting"] - schematic_pt[0])
+    row2 = _columns(page_w, gap, [cell("rna", 1.0), (0.0, sorting_overhang, schematic_pt[0], 0.0)])
+    (letters["e"], rna_left, rna_width), (letters["f"], schematic_left, _) = row2
+    schematic_top = top2 - sorting["top_pt"]
+    boxes["rna"] = (rna_left, top2, rna_width, sorting["size_pt"])
+    boxes["schematic"] = (schematic_left, schematic_top, *schematic_pt)
+    boxes["sorting"] = (schematic_left + sorting["left_pt"], top2, sorting["size_pt"], sorting["size_pt"])
+    ink2 = max(schematic_top + schematic_pt[1], top2 + sorting["size_pt"] + most(bottom_dec, "rna sorting"))
+
+    top3 = ink2 + layout.ROW_GAP_PT + lead + most(top_dec, "pooled ranked replicates motif")
+    row3 = _columns(
+        page_w,
+        gap,
+        [
+            *(cell(name, widths["row3"][name]) for name in ("pooled", "ranked", "replicates", "motif")),
+            (0.0, 0.0, legend_pt["residue_classes"][0], 0.0),
+        ],
+    )
+    for letter, name, (ink, left, width) in zip(
+        "ghij", ("pooled", "ranked", "replicates", "motif"), row3, strict=False
+    ):
+        letters[letter] = ink
+        boxes[name] = (left, top3, width, row3_h)
+    boxes["residue_classes"] = (
+        row3[4][1],
+        top3 + settings["legend_offsets_pt"]["residue_classes"],
+        *legend_pt["residue_classes"],
+    )
+    ink3 = top3 + row3_h + most(bottom_dec, "pooled ranked replicates motif")
+
+    top4 = ink3 + layout.ROW_GAP_PT + lead + most(top_dec, "pulsing mirror xic")
+    bottom4 = page_h - most(bottom_dec, "pulsing ppm xic")
+    row4 = _columns(
+        page_w,
+        gap,
+        [
+            cell("pulsing", widths["row4"]["pulsing"]),
+            cell("mirror ppm", widths["row4"]["evidence"]),
+            cell("xic", widths["row4"]["xic"]),
+        ],
+    )
+    (
+        (letters["k"], pulsing_left, pulsing_width),
+        (letters["l"], evidence_left, evidence_width),
+        (_, xic_left, xic_width),
+    ) = row4
+    mirror_h = bottom4 - top4 - settings["mirror_ppm_gap_pt"] - settings["ppm_pt"]
+    boxes["pulsing"] = (pulsing_left, top4, pulsing_width, bottom4 - top4)
+    boxes["mirror"] = (evidence_left, top4, evidence_width, mirror_h)
+    boxes["ppm"] = (evidence_left, bottom4 - settings["ppm_pt"], evidence_width, settings["ppm_pt"])
+    boxes["xic"] = (xic_left, top4, xic_width, bottom4 - top4)
+    if min(mirror_h, upper_h, stacked - upper_h, rna_width) <= 0:
+        raise ValueError(f"Figure 6 does not fit its page: mirror {mirror_h:.1f} pt, rna {rna_width:.1f} pt")
+    return boxes, letters
+
+
 def render(  # noqa: PLR0913
     output_dir: Path,
     tables: dict,
@@ -410,24 +555,25 @@ def render(  # noqa: PLR0913
     motif: pd.DataFrame,
     layout_settings: dict,
     binder_threshold: float,
+    schematic_pt: tuple[float, float],
 ) -> dict:
-    """Draw the approved arrangement and reject content extending beyond its canvas."""
+    """Draw every panel, fit the rows to the measured decorations and reject content leaving the page."""
     stem = "figure_6"
     matrix = tables["mpnst_detections"]
     totals = {name: int(matrix.population.eq(name).sum()) for name in (mpnst_dia.CANONICAL, mpnst_dia.NONCANONICAL)}
     screen = tables["screen_reidentified"]
     positive_nonamers = len(data.binder_nonamers(screen))
     fig = plt.figure(figsize=np.array(layout_settings["size_mm"]) / MM_PER_INCH, dpi=plot_settings.export["dpi"])
-    axes = {
-        name: fig.add_axes(box)
-        for name, box in layout_settings["plot_boxes"].items()
-        if name not in layout_settings["legend_geometry"]
+    names = ("sources", "recovery", "canonical", "noncanonical", "cterm", "rna", "sorting", "pooled", "ranked")
+    names += ("replicates", "motif", "pulsing", "mirror", "ppm", "xic")
+    sorting_size = layout_settings["sorting"]["size_pt"]
+    axes = {name: fig.add_axes(layout.page_rect(fig, 0, 0, sorting_size, sorting_size)) for name in names}
+    legend_pt = {
+        name: tuple(np.array(size) * PT_PER_INCH) for name, (size, _) in layout_settings["legend_geometry"].items()
     }
     for ax in axes.values():
         ax.xaxis.label.set_linespacing(1.3)
         ax.yaxis.label.set_linespacing(1.3)
-    axes["schematic"].set_axis_off()
-    _draw_counts(axes["canonical"], axes["noncanonical"], tables["cell_line_counts"], totals)
     _draw_classes(axes["sources"], tables["orf_categories"])
     _draw_cterm(axes["cterm"], tables["c_terminal_class_response"].set_index("class"))
     _draw_recovery(axes["recovery"], tables["phase1_orf_recovery"].set_index("tier"))
@@ -442,41 +588,32 @@ def render(  # noqa: PLR0913
     axes["pulsing"].set_title(f"{EXAMPLE_PEPTIDE} pulsing")
     _draw_motifs(axes["motif"], motif, positive_nonamers)
     draw_evidence(axes, evidence, layout_settings)
-    for name in ("sources", "recovery"):
-        _fit_bar_labels(axes[name])
-    for letter, x, y in layout_settings["panel_letters"]:
-        fig.text(
-            x,
-            y,
-            letter,
-            va="bottom",
-            **plot_settings.panel_label,
-        )
-    bounds = axes["schematic"].get_position().bounds
-    width_mm, height_mm = fig.get_size_inches() * MM_PER_INCH
-    layout = {
-        "size_mm": [width_mm, height_mm],
-        "schematic_box_mm": [bounds[0] * width_mm, bounds[1] * height_mm, bounds[2] * width_mm, bounds[3] * height_mm],
-        "legend_boxes_mm": {
-            name: (
-                np.array(Bbox.from_bounds(*layout_settings["plot_boxes"][name]).bounds)
-                * [width_mm, height_mm, width_mm, height_mm]
-            ).tolist()
-            for name in layout_settings["legend_geometry"]
-        },
-    }
-    fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
-    for ax in fig.axes:
-        box = ax.get_tightbbox(renderer)
-        if box.x0 < 0 or box.y0 < 0 or box.x1 > fig.bbox.width or box.y1 > fig.bbox.height:
-            raise ValueError(f"Plot extends outside canvas: {box.bounds}")
-    fig.savefig(
-        output_dir / f"{stem}_plots.pdf",
-        dpi=plot_settings.export["dpi"],
-        bbox_inches=plot_settings.export["bbox_inches"],
-        metadata={"CreationDate": None, "ModDate": None},
-    )
+
+    def place() -> list[float]:
+        boxes, _ = _layout(fig, axes, layout_settings, schematic_pt, legend_pt)
+        for name, ax in axes.items():
+            ax.set_position(layout.page_rect(fig, *boxes[name]))
+        for name in ("canonical", "noncanonical"):
+            axes[name].cla()
+            axes[name].yaxis.label.set_linespacing(1.3)
+        _draw_counts(axes["canonical"], axes["noncanonical"], tables["cell_line_counts"], totals)
+        for name in ("sources", "recovery"):
+            _fit_bar_labels(axes[name])
+        return [value for box in boxes.values() for value in box]
+
+    layout.settle_layout(fig, place)
+    boxes, letters = _layout(fig, axes, layout_settings, schematic_pt, legend_pt)
+    for row, reference in layout_settings["letter_rows"]:
+        baseline = layout.title_baseline_pt(axes[reference])
+        for letter in row:
+            layout.panel_letter(fig, letters[letter], baseline, letter)
+    page_w, page_h = layout.page_size_pt(fig)
+
+    def box_mm(name: str) -> list[float]:
+        left, top, width, height = boxes[name]
+        return [left / PT_PER_MM, (page_h - top - height) / PT_PER_MM, width / PT_PER_MM, height / PT_PER_MM]
+
+    layout.save_artwork(fig, output_dir / f"{stem}_plots.pdf")
     plt.close(fig)
     logger.info(
         "{}: {} screened peptides, {} binders, {} positive nonamers",
@@ -485,4 +622,8 @@ def render(  # noqa: PLR0913
         int(screen.is_binder.sum()),
         positive_nonamers,
     )
-    return layout
+    return {
+        "size_mm": [page_w / PT_PER_MM, page_h / PT_PER_MM],
+        "schematic_box_mm": box_mm("schematic"),
+        "legend_boxes_mm": {name: box_mm(name) for name in layout_settings["legend_geometry"]},
+    }
