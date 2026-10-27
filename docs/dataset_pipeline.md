@@ -96,6 +96,13 @@ uv run python scripts/preprocessing/filter_validation_arrow.py \
 
 TTO contexts are offline PeptDeep inputs, not AlphaNovo training inputs. AlphaNovo context conditioning remains disabled.
 
+## Spectrum labels
+
+Conversion preserves valid labels for every converted spectrum by default. A
+missing or invalid label fails conversion. `--mode spectra-only` discards all
+labels without parsing them; it does not select a subset of labels. Invalid
+spectrum data fails in either mode.
+
 ## Validation
 
 Before using a rebuilt corpus, verify that validation has zero overlap with every training corpus after trimming, uppercasing, and I/L normalization; validation `spec_idx` values are globally unique across species; the dropout table contains every required fragment-type/intensity-bin pair with finite probabilities; final row count equals observed rows plus planned synthetic copies; and sampled spectra preserve aligned, sorted peak and audit arrays.

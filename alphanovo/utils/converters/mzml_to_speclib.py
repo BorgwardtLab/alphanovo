@@ -5,8 +5,8 @@ This module provides functionality to parse mzML files using pyteomics
 and convert them into HDF spectral library format. It tracks spectrum indices.
 """
 
+import math
 import re
-import warnings
 from array import array
 from pathlib import Path
 
@@ -15,9 +15,8 @@ from pyteomics import mzml
 from tqdm import tqdm
 
 from alphanovo.errors import IsolationWindowInvalid
-from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
-from alphanovo.utils.converters.modification_parser import ModificationParser
-from alphanovo.utils.window_metadata import validate_isolation_window_values
+from alphanovo.utils.converters.base_converter import BaseSpectrumConverter, ConversionMode
+from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_values
 
 
 class MzMLParser(BaseSpectrumConverter):
@@ -49,10 +48,12 @@ class MzMLParser(BaseSpectrumConverter):
 
         return index
 
-    ISOLATION_WINDOW_FIELDS = (
-        ("isolation_window_target_mz", "isolation window target m/z"),
-        ("isolation_window_lower_offset", "isolation window lower offset"),
-        ("isolation_window_upper_offset", "isolation window upper offset"),
+    ISOLATION_WINDOW_FIELDS = tuple(
+        zip(
+            ISOLATION_WINDOW_COLUMNS,
+            ("isolation window target m/z", "isolation window lower offset", "isolation window upper offset"),
+            strict=True,
+        )
     )
 
     @staticmethod
@@ -63,7 +64,7 @@ class MzMLParser(BaseSpectrumConverter):
         ``NaN`` and warned about, then enforced at the inference scoring chokepoint in
         window mode. ppm-mode inference is unaffected.
         """
-        nan_window = dict.fromkeys((column for column, _ in MzMLParser.ISOLATION_WINDOW_FIELDS), float("nan"))
+        nan_window = dict.fromkeys(ISOLATION_WINDOW_COLUMNS, float("nan"))
         isolation_window = precursor_info.get("isolationWindow")
         if isolation_window is None:
             logger.warning(f"Spectrum {spectrum_index}: no isolation window in mzML; recording NaN.")
@@ -86,11 +87,7 @@ class MzMLParser(BaseSpectrumConverter):
                 return nan_window
 
         try:
-            validate_isolation_window_values(
-                window["isolation_window_target_mz"],
-                window["isolation_window_lower_offset"],
-                window["isolation_window_upper_offset"],
-            )
+            validate_isolation_window_values(*(window[column] for column in ISOLATION_WINDOW_COLUMNS))
         except IsolationWindowInvalid as error:
             logger.warning(f"Spectrum {spectrum_index}: {error} Recording NaN.")
             return nan_window
@@ -117,20 +114,32 @@ class MzMLParser(BaseSpectrumConverter):
         ------
         ValueError
             If a required precursor field is missing or invalid.
+
+        Notes
+        -----
+        Use the measured selected-ion m/z, or the instrument isolation target
+        when the selected-ion measurement is unavailable. Missing acquisition
+        charge remains zero; search annotations never supply precursor fields.
         """
         try:
             precursor_info = spectrum["precursorList"]["precursor"]
             if isinstance(precursor_info, list):
                 precursor_info = precursor_info[0]
 
-            selected_ion_info = precursor_info["selectedIonList"]["selectedIon"]
+            selected_ion_info = precursor_info.get("selectedIonList", {}).get("selectedIon", {})
             if isinstance(selected_ion_info, list):
                 selected_ion_info = selected_ion_info[0]
 
             sel_ion = selected_ion_info
 
-            precursor_mz = float(sel_ion.get("selected ion m/z") or sel_ion.get("isolation window target m/z"))
-            charge = int(sel_ion["charge state"])
+            measured_mz = sel_ion.get("selected ion m/z")
+            precursor_mz = float(measured_mz) if measured_mz is not None else 0.0
+            precursor_mz_source = "selected_ion"
+            if not math.isfinite(precursor_mz) or precursor_mz <= 0:
+                precursor_mz = float(precursor_info["isolationWindow"]["isolation window target m/z"])
+                precursor_mz_source = "isolation_target"
+            charge_value = sel_ion.get("charge state")
+            charge_observed = float(charge_value) if charge_value is not None else 0.0
 
             try:
                 rt = float(spectrum["scan start time"])
@@ -142,20 +151,32 @@ class MzMLParser(BaseSpectrumConverter):
         except (KeyError, IndexError, TypeError, ValueError) as e:
             raise ValueError(f"Missing or invalid precursor field: {e!r}") from e
 
+        if not math.isfinite(precursor_mz) or precursor_mz <= 0:
+            raise ValueError("acquisition precursor m/z must be finite and positive")
+        if not math.isfinite(charge_observed) or charge_observed < 0 or not charge_observed.is_integer():
+            raise ValueError("acquisition charge must be a nonnegative integer")
+        charge = int(charge_observed)
+
         isolation_window_data = MzMLParser._extract_isolation_window_info(precursor_info, spectrum_index)
 
         return {
             "precursor_mz": precursor_mz,
+            "precursor_mz_source": precursor_mz_source,
             "charge": charge,
             "rt": rt,
             "spec_idx": MzMLParser._parse_scan_number(spectrum.get("id", f"scan_{spectrum_index}"), spectrum_index),
             "ms_level": ms_level,
-            "scan_id": MzMLParser._parse_scan_number(spectrum.get("id", f"scan_{spectrum_index}"), spectrum_index),
             **isolation_window_data,
         }
 
     @classmethod
-    def process_single_file(cls, file_path: Path, output_folder: Path) -> int:
+    def process_single_file(
+        cls,
+        file_path: Path,
+        output_folder: Path,
+        *,
+        mode: ConversionMode = ConversionMode.LABELED,
+    ) -> int:
         """
         Process a single mzML file and save the result.
 
@@ -165,12 +186,21 @@ class MzMLParser(BaseSpectrumConverter):
             Path to the mzML file
         output_folder : Path
             The folder to save the output files
+        mode : ConversionMode, optional
+            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
+            reference chemistry for every spectrum, independently of the model vocabulary.
 
         Returns
         -------
         int
             Number of processed spectra
+
+        Notes
+        -----
+        Invalid spectrum data stops conversion before writing the output file in either
+        mode. Labeled conversion also stops on missing or invalid peptide labels.
         """
+        mode = ConversionMode(mode)
         precursor_list = []
         fragment_mz = array("d")
         fragment_intensity = array("d")
@@ -179,23 +209,22 @@ class MzMLParser(BaseSpectrumConverter):
 
         with mzml.MzML(str(file_path), use_index=False, iterative=True) as mzml_reader:
             for spectrum_index, spectrum in enumerate(tqdm(mzml_reader, desc=f"Processing {file_path.name}")):
+                if spectrum.get("ms level", None) != 2:
+                    continue
+                sequence = spectrum.get("seq")
+                spectrum_id = spectrum.get("id", spectrum_index)
                 try:
-                    if spectrum.get("ms level", None) != 2:
-                        continue
+                    label = cls.label_columns(sequence, mode=mode)
+                except ValueError as error:
+                    raise ValueError(
+                        f"Invalid peptide label {sequence!r} in {file_path}, spectrum {spectrum_id!r} "
+                        f"(index {spectrum_index}): {error}"
+                    ) from error
 
+                try:
                     precursor_data = cls._extract_precursor_info(spectrum, spectrum_index)
 
                     precursor_data["source_file"] = file_path.name
-
-                    sequence = spectrum.get("seq")
-                    if sequence:
-                        try:
-                            aa_sequence, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
-                        except ValueError as e:
-                            warnings.warn(f"Could not parse sequence for spectrum {spectrum_index}: {e}")
-                            aa_sequence, mods, mod_sites, n_aa = "", [], [], 0
-                    else:
-                        aa_sequence, mods, mod_sites, n_aa = "", [], [], 0
 
                     mz_array = spectrum.get("m/z array", [])
                     intensity_array = spectrum.get("intensity array", [])
@@ -209,10 +238,7 @@ class MzMLParser(BaseSpectrumConverter):
                         {
                             "flat_frag_start_idx": fragment_start_idx,
                             "flat_frag_stop_idx": fragment_stop_idx,
-                            "nAA": n_aa,
-                            "sequence": aa_sequence,
-                            "mods": ";".join(mods) if mods else "",
-                            "mod_sites": ";".join(map(str, mod_sites)) if mod_sites else "",
+                            **label,
                         }
                     )
 
@@ -220,12 +246,18 @@ class MzMLParser(BaseSpectrumConverter):
 
                     precursor_list.append(precursor_data)
 
-                except ValueError as e:
-                    logger.warning(f"Skipping spectrum {spectrum_index} in {file_path.name}: {e}")
-                    continue
-                except Exception as e:  # noqa: BLE001
-                    logger.warning(f"Error processing spectrum {spectrum_index} in {file_path.name}: {e}")
-                    continue
+                except (KeyError, IndexError, TypeError, ValueError) as error:
+                    raise ValueError(
+                        f"Invalid spectrum {spectrum_id!r} (index {spectrum_index}) in {file_path}: {error}"
+                    ) from error
+
+        cls.log_conversion_summary(file_path.name, precursor_list)
+        logger.info(
+            "{}: {} spectra use the instrument isolation target; {} have unknown acquisition charge",
+            file_path.name,
+            sum(precursor["precursor_mz_source"] == "isolation_target" for precursor in precursor_list),
+            sum(precursor["charge"] == 0 for precursor in precursor_list),
+        )
 
         output_filename = file_path.stem + ".hdf"
         cls.save_results(
@@ -236,32 +268,6 @@ class MzMLParser(BaseSpectrumConverter):
             output_filename,
         )
         return len(precursor_list)
-
-    @classmethod
-    def process_mzml_files(
-        cls,
-        input_files: list[Path],
-        output_folder: Path,
-        n_jobs: int = 1,
-    ) -> None:
-        """
-        Process multiple mzML files in parallel.
-
-        Parameters
-        ----------
-        input_files : list[Path]
-            List of input file paths to process
-        output_folder : Path
-            Output directory for HDF files
-        n_jobs : int
-            Number of parallel jobs to run
-        """
-        cls.process_files_parallel(
-            input_files,
-            output_folder,
-            n_jobs=n_jobs,
-            description="Processing mzML files",
-        )
 
 
 def main() -> None:
