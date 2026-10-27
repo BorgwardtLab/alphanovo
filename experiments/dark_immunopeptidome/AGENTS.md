@@ -1,8 +1,9 @@
 # Figure 6
 
-Keep the measured arrangement and current labels. Put paths and scientific settings
-in `figures.yaml`, and dimensions, plot coordinates, letters and legend
-positions in `figure_layouts.yaml`, both in this experiment directory. Use shared
+Keep the four-row arrangement and current labels. Put paths and scientific settings
+in `figures.yaml`, and the page size, row height and cell width weights, letter rows,
+schematic and legend offsets in `figure_layouts.yaml`, both in this experiment directory;
+`figure6._layout` places the boxes around the measured decorations. Use shared
 figure typography, colours, strokes and spectrum drawing. Export editable PDF and
 300 dpi PNG; keep the fixed schematic and gating artwork as editable PDFs.
 

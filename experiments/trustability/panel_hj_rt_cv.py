@@ -24,12 +24,13 @@ def cv_table(frame: pd.DataFrame, min_replicates: int) -> pd.DataFrame:
     """Coefficient of variation of precursor quantity across injections of one well.
 
     A precursor is an I/L-equivalent modified sequence at one charge. A run that reports
-    several I/L spellings of it contributes its lowest-PEP row, and the precursor needs at
-    least ``min_replicates`` distinct runs of the cell line and IFNg condition.
+    several I/L spellings of it contributes its lowest-PEP row, a run whose lowest-PEP row
+    is unquantified drops out, and the precursor needs at least ``min_replicates`` distinct
+    runs of the cell line and IFNg condition.
     """
-    quantified = frame[frame["Precursor.Normalised"] > 0].copy()
-    quantified["precursor"] = quantified["Modified.Sequence"].map(normalize_peptide_sequence)
-    quantified = quantified.sort_values("PEP", kind="stable").drop_duplicates(["Run", "precursor", "Precursor.Charge"])
+    selected = frame.assign(precursor=frame["Modified.Sequence"].map(normalize_peptide_sequence))
+    selected = selected.sort_values("PEP", kind="stable").drop_duplicates(["Run", "precursor", "Precursor.Charge"])
+    quantified = selected[selected["Precursor.Normalised"] > 0]
     grouped = quantified.groupby(["well", "line", "side", "precursor", "Precursor.Charge"])
     table = grouped.agg(
         n_injections=("Run", "nunique"),

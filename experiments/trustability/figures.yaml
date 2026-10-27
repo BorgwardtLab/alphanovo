@@ -12,15 +12,15 @@ mpnst:
   outputs:
     work: ${fig6_mpnst}/updates/20261024_pr287_review/inputs/figure3
     tables: ${fig6_mpnst}/updates/20261027_figure3
-    exemplar: ${fig6_mpnst}/outputs
+    exemplar: ${fig6_mpnst}/updates/20261027_figure3/exemplar
   settings:
     max_pep: 0.01
     min_length: 9
     min_replicates_for_cv: 3
     min_shared_fragments: 4
     exemplar:
-      run: "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C7"
-      sequence: AESPIKPSW
+      run: "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C10"
+      sequence: FSETRTGTY
       charge: 2
     well_lines:
       C7: 90-8TL
@@ -38,5 +38,3 @@ figure3:
     exemplar: ${mpnst.outputs.exemplar}
   outputs:
     figure: ../../results/trustability
-  settings:
-    max_pep: 0.01

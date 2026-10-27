@@ -1,5 +1,7 @@
 """Draw measured spectrum annotations, mirrors, mass errors and fragment chromatograms."""
 
+import math
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -194,10 +196,12 @@ def draw_mass_errors(ax: plt.Axes, fragments: pd.DataFrame, xlim: tuple[float, f
         ax.scatter([mz], [ppm], color=ION_COLORS[series], s=plot_settings.marker_areas["small"])
     ax.axhline(0, color=MUTED, linewidth=LW["small"], linestyle="--")
     ax.set_xlim(*xlim)
-    extent = max(5, float(fragments.apex_ppm.abs().max())) * 1.15
+    largest = float(fragments.apex_ppm.abs().max())
+    step = max(5, 10 * math.floor(largest / 10))
+    extent = max(5, largest) * 1.15
     ax.set_ylim(-extent, extent)
-    ax.set_yticks([-5, 0, 5])
-    ax.set_yticklabels(["\u22125", "0", "5"])
+    ax.set_yticks([-step, 0, step])
+    ax.set_yticklabels([f"\u2212{step}", "0", str(step)])
     ax.set_xlabel("m/z")
     ax.set_ylabel("ppm")
 
@@ -254,3 +258,38 @@ def prepare_mirror(fragments: pd.DataFrame) -> pd.DataFrame:
     for column in ("intensity", "predicted_intensity"):
         table[column] /= table[column].max()
     return table
+
+
+def draw_evidence(  # noqa: PLR0913
+    axes: dict[str, plt.Axes],
+    fragments: pd.DataFrame,
+    xic: pd.DataFrame,
+    sequence: str,
+    title: str,
+    layout: dict,
+) -> None:
+    """Draw one DIA extraction as a mirror, its fragment mass errors and its elution profiles.
+
+    Parameters
+    ----------
+    axes : dict[str, plt.Axes]
+        ``"mirror"``, ``"ppm"`` and ``"xic"`` axes; ``"ppm"`` shares the mirror's x axis.
+    fragments : pd.DataFrame
+        Fragments with signal, as :func:`draw_mirror`, :func:`draw_mass_errors` and
+        :func:`draw_chromatograms` read them.
+    xic : pd.DataFrame
+        Retention time in minutes and one column per extracted fragment; only fragments in
+        ``fragments`` are drawn.
+    sequence : str
+        Peptide sequence for the coverage annotation.
+    title : str
+        Mirror title.
+    layout : dict
+        ``fragment_label_offsets_pt`` and ``xic_legend`` placement.
+    """
+    mirror = axes["mirror"]
+    draw_mirror(mirror, prepare_mirror(fragments), sequence, layout["fragment_label_offsets_pt"])
+    mirror.tick_params(labelbottom=False)
+    mirror.set_title(title)
+    draw_mass_errors(axes["ppm"], fragments, mirror.get_xlim())
+    draw_chromatograms(axes["xic"], xic.loc[:, ["rt_min", *fragments.fragment]], fragments, layout["xic_legend"])

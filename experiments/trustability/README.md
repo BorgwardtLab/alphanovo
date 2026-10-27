@@ -25,7 +25,7 @@ paths resolve from the configuration file's directory, so a copy kept elsewhere 
 As configured, the renderer reads `panel_bcde_calibration.csv` from
 `/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/intact_screened/`, the panel g–j tables from
 `/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/updates/20261027_figure3/` and the
-panel f exemplar from `/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs/`.
+panel f exemplar from its `exemplar/` subdirectory.
 It writes `trustability_figure.pdf` and `trustability_figure.png` to `results/trustability/`.
 Generated CSVs, receipts and figures are excluded from Git.
 The renderer uses `alphanovo.utils.figures.figure.apply_panel_style` and the shared
@@ -50,7 +50,6 @@ Source data are under `/fs/pool/pool-mann-projects/Lebedev/dark/`:
   population table that the configured Figure 6 run wrote.
 - `fig6_mpnst/updates/20261024_pr287_review/inputs/figure3/`: the DIA evidence that `prep`,
   `slice` and `merge` recorded, which `tables.py` reads.
-- `fig6_mpnst/outputs/panel_f_dia_*`: the panel f exemplar that `dia_evidence.py exemplar` wrote.
 
 These 69 inputs are listed in `inputs.sha256`:
 
@@ -75,11 +74,12 @@ configured holds the evidence recorded for the manuscript; `tables.py` writes th
 tables and `dia_evidence.py exemplar` the panel f files to the directories above.
 Raw slicing requires Python 3.11, the dependencies pinned in `raw_requirements.txt`,
 AlphaPeptDeep's standard pretrained models, and the `notebooks/src` slicer from
-MannLabs/alphadia-validate at revision
+GeorgWa/alphadia-validate at revision
 `a36f0fc15f777165229b241faa527d2e335b8f68`:
 
 ```bash
-git clone --no-checkout https://github.com/MannLabs/alphadia-validate.git data/alphadia-validate
+git clone --no-checkout https://github.com/GeorgWa/alphadia-validate.git data/alphadia-validate
+git -C data/alphadia-validate fetch origin a36f0fc15f777165229b241faa527d2e335b8f68
 git -C data/alphadia-validate checkout a36f0fc15f777165229b241faa527d2e335b8f68
 export PYTHONPATH="$PWD/data/alphadia-validate/notebooks"
 export DOTNET_ROOT=/fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8
@@ -103,8 +103,8 @@ uv run --frozen --extra dev --extra dark-immunopeptidome python -m experiments.t
 ```
 
 The slicer uses 30 ppm, predicted fragment intensity >0.01 and b/y ions; the precursor
-is evaluated in its best-PEP run. Panel f uses the AESPIKPSW 2+ exemplar
-in run `20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C7`.
+is evaluated in its best-PEP run. Panel f uses the FSETRTGTY 2+ exemplar
+in run `20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C10`.
 
 ## Populations and summaries
 
@@ -145,13 +145,12 @@ requires three positive quantities per precursor and well.
 Panel f reads `panel_f_dia_fragments.csv`, `panel_f_dia_xic.csv` and
 `panel_f_dia_evidence_receipt.json`, all written by `dia_evidence.py exemplar`.
 Its mirror compares normalized XIC-integrated DIA fragment intensities with the
-AlphaPeptDeep predictions used for that extraction (r=0.9721). The mass-error strip,
+AlphaPeptDeep predictions used for that extraction (r=0.9900). The mass-error strip,
 co-elution plots and PEP refer to the same DIA identification of the unassigned peptide
-AESPIKPSW.
+FSETRTGTY.
 
 ## Verification
 
 The mirror, fragment mass errors and chromatograms use the same recorded DIA extraction.
 Compare regenerated scientific tables with the approved inputs before reviewing styling.
-The Figure 6 render is compared pixel-for-pixel after shared drawing changes; Figure 3
-and the DDA supplement are checked for readable labels, aligned plots and page overflow.
+Figure 3, Figure 6 and the DDA supplement are checked for readable labels, aligned plots and page overflow.
