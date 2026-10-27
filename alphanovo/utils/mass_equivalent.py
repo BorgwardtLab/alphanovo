@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from itertools import product
 
 from alphabase.constants.aa import calc_AA_masses
+from alphabase.constants.modification import ModificationKeys
 
 from alphanovo.constants import INSTRUMENT_MASS_TOL_DA
 from alphanovo.utils.fasta_mapping import matched_peptides, scan_protein_slices
@@ -225,7 +226,12 @@ def _modified_token_residue(token: str) -> str:
     residue = location.split("^", maxsplit=1)[0].strip()
     if residue in AA_MASS:
         return residue
-    if residue in {"Any_N-term", "Any_C-term", "Protein_N-term", "Protein_C-term"}:
+    if residue in {
+        ModificationKeys.ANY_N_TERM,
+        ModificationKeys.ANY_C_TERM,
+        ModificationKeys.PROTEIN_N_TERM,
+        ModificationKeys.PROTEIN_C_TERM,
+    }:
         return ""
     raise ValueError(f"Modified peptide token does not identify a residue: [{token}]")
 

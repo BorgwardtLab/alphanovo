@@ -716,65 +716,30 @@ def minimal_config(tmp_path):
 
 @pytest.fixture(scope="session")
 def encode_peptides(alphabet):
-    """Encode peptide sequences into batched tensors with special tokens.
-
-    This fixture provides a function that converts peptide strings into token
-    tensors suitable for model input, using the production BatchConverter.
-
-    Parameters
-    ----------
-    alphabet : Alphabet
-        The alphabet instance for tokenization (injected by pytest).
-
-    Returns
-    -------
-    callable
-        A function that takes a list of peptide strings and returns a tensor
-        of shape (batch_size, seq_len) with CLS, EOS tokens and padding.
-
-    Example
-    -------
-    >>> def test_something(encode_peptides):
-    ...     tokens = encode_peptides(["PEPTIDE", "ACDE"])
-    ...     assert tokens.shape[0] == 2
-    """
+    """Encode plain test peptides with CLS, EOS, padding, and unresolved residues."""
 
     def _encode_peptides(peptides: list[str]) -> torch.Tensor:
-        batch_converter = BatchConverter(alphabet)
-        batch = {
-            "sequence": peptides,
-            "mods": [""] * len(peptides),
-            "mod_sites": [""] * len(peptides),
-        }
-        _, tokens = batch_converter(batch)
-        return tokens
+        # Metric inputs may contain unresolved emitted residues, unlike training targets.
+        encoded = [
+            torch.tensor(
+                [alphabet.cls_idx, *[alphabet.tok_to_idx.get(aa, alphabet.unk_idx) for aa in peptide], alphabet.eos_idx]
+            )
+            for peptide in peptides
+        ]
+        return torch.nn.utils.rnn.pad_sequence(encoded, batch_first=True, padding_value=alphabet.padding_idx)
 
     return _encode_peptides
 
 
 @pytest.fixture(scope="session")
 def _spectra_dataset_cache() -> dict[tuple[int, bool], InMemoryDataset]:
-    """Session cache of the HDF-backed datasets used to build test batches.
-
-    Constructing an ``InMemoryDataset`` re-reads ``Homo_sapiens.hdf`` and opens it
-    twice more for column discovery; ``create_test_batch`` has enough callers that
-    the read, not the model forward, dominated their setup cost on GPFS. Only
-    ``n_peaks`` and ``enable_peak_features`` change the resulting spectra, so the
-    dataset is keyed on those two values.
-
-    Sharing one instance is safe because the dataset is read-only: ``__getitem__``
-    slices the frame and ``_build_item`` allocates a fresh item dict per call, so no
-    test can observe another test's mutations through it.
-    """
+    """Cache read-only HDF datasets by ``(n_peaks, enable_peak_features)`` across tests."""
     return {}
 
 
 @pytest.fixture
 def create_test_batch(alphabet, _spectra_dataset_cache):
-    """Create a test batch for AlphaNovo models using real data from HDF files.
-
-    Loads actual spectra and sequences from tests/test_data/Homo_sapiens.hdf
-    instead of generating random data.
+    """Build model batches from ``tests/test_data/Homo_sapiens.hdf``.
 
     Parameters
     ----------
@@ -790,17 +755,8 @@ def create_test_batch(alphabet, _spectra_dataset_cache):
 
     Notes
     -----
-    This fixture uses a closure pattern: the outer fixture receives `alphabet` via
-    pytest's dependency injection, and the inner function captures it in its closure.
-    This allows:
-    1. The fixture to receive dependencies (alphabet) from pytest's fixture system
-    2. Tests to call the returned function with parameters (batch_size, n_peaks)
-    3. The inner function to access `alphabet` without it being passed as a parameter
-    Without this nesting, we couldn't both inject dependencies AND allow test
-    parameterization, since pytest fixtures can't accept parameters from test functions.
-
-    The dataset is cached across the session but the returned batch is rebuilt on
-    every call, because consumers mutate it (for example assigning ``gt_tokens``).
+    Read-only datasets are cached across the session. Every call builds fresh
+    items and a new batch so consumers can mutate their inputs independently.
     """
 
     def _create_test_batch(batch_size=2, n_peaks=100, *, enable_peak_features=False) -> BatchDict:
@@ -814,12 +770,12 @@ def create_test_batch(alphabet, _spectra_dataset_cache):
             Maximum number of peaks per spectrum (default: 100).
         enable_peak_features : bool, optional
             Whether the dataset should compute engineered peak features
-            (default: False, matching the production default).
+            (default: False).
 
         Returns
         -------
         BatchDict
-            A dictionary containing spectra, precursors, gt_tokens, and spec_idx.
+            Collated spectra, precursors, and token targets.
         """
         key = (n_peaks, enable_peak_features)
         dataset = _spectra_dataset_cache.get(key)
