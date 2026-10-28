@@ -1,8 +1,8 @@
 """Paired I/L-normalized backbone-cluster intervals for PTM-holdout metrics.
 
-Primary points remain spectrum-weighted. Equal-backbone row-weighted points
+Primary points remain PSM-weighted. Equal-backbone PSM-weighted points
 are reported separately as a sensitivity estimand. Every compared model and
-every overlapping stratum receives the same backbone multiplicity. Spectrum
+every overlapping stratum receives the same backbone multiplicity. Entry
 resampling is an explicitly conditional diagnostic, not independence evidence.
 Constant or incompletely supported empirical distributions have NaN bounds;
 notably, seven successes out of seven do not imply a certain population rate.
@@ -19,6 +19,7 @@ from numpy.typing import ArrayLike
 
 from alphanovo.utils.bootstrap import multinomial_weights
 from experiments.benchmark.bootstrap_metrics import _cluster_layout, _interval
+from experiments.benchmark.evaluation import ENTRY_KEYS, SPECTRUM_KEYS, read_table
 from experiments.benchmark.registry import DEFAULT_RUNTAG
 from experiments.benchmark.staging import bench_root, temporary_sibling
 
@@ -39,7 +40,7 @@ def _prepare(correct: ArrayLike, predicted: ArrayLike, backbones: ArrayLike) -> 
     correct, predicted = _boolean(correct, "correct"), _boolean(predicted, "emitted")
     backbones = np.asarray(backbones, dtype=str)
     if correct.shape != predicted.shape or backbones.shape != correct.shape or not correct.size:
-        raise ValueError("correct, emitted and backbone identities must have the same nonzero row count")
+        raise ValueError("correct, emitted and backbone identities must have the same nonzero PSM count")
     if np.any(correct & ~predicted):
         raise ValueError("spectra are marked correct with no prediction")
     if any(not value or any(letter not in "ACDEFGHKLMNPQRSTVWY" for letter in value) for value in backbones):
@@ -54,13 +55,13 @@ def _points(correct: np.ndarray, predicted: np.ndarray, backbones: np.ndarray) -
     balanced_hits = float(balanced @ correct)
     return {
         "pep_recall": hits / len(correct),
-        "pep_precision": hits / emitted if emitted else 0.0,
+        "pep_precision": hits / emitted if emitted else 1.0,
         "pep_recall_backbone_balanced": balanced_hits / balanced.sum(),
-        "pep_precision_backbone_balanced": balanced_hits / balanced_emitted if balanced_emitted else 0.0,
-        "n_spectra": len(correct),
+        "pep_precision_backbone_balanced": balanced_hits / balanced_emitted if balanced_emitted else 1.0,
+        "n_psms": len(correct),
         "n_backbones": len(np.unique(backbones)),
-        "estimand": "spectrum_weighted",
-        "balanced_estimand": "equal_backbone_row_weighted_ratio",
+        "estimand": "psm_weighted",
+        "balanced_estimand": "equal_backbone_psm_weighted_ratio",
     }
 
 
@@ -99,8 +100,8 @@ def _bootstrap_groups(groups: _Groups, replicates: int, rng: np.random.Generator
             local_weights = weights[:, present]
             total, matched, answered = local_weights @ sizes, local_weights @ hits, local_weights @ emitted
             recalls = np.divide(matched, total, out=np.full(stop - start, np.nan), where=total > 0)
-            # An empty predicted set has no estimable precision, even though the
-            # historical display convention for its direct point is zero.
+            # Empty emissions have no estimable precision interval; the canonical
+            # metric defines the corresponding direct precision point as one.
             precision = np.divide(matched, answered, out=np.full(stop - start, np.nan), where=answered > 0)
             samples[key][start:stop] = np.column_stack((recalls, precision))
         start = stop
@@ -126,7 +127,7 @@ def _bootstrap_groups(groups: _Groups, replicates: int, rng: np.random.Generator
                 else "non_estimable",
                 "resampling_unit": resampling_unit,
                 "num_replicates": replicates,
-                "inference_scope": "backbone_cluster" if resampling_unit == "backbone" else "conditional_on_spectra",
+                "inference_scope": "backbone_cluster" if resampling_unit == "backbone" else "conditional_on_entries",
             }
         )
     return pd.DataFrame(records)
@@ -143,7 +144,7 @@ def bootstrap_stratum(  # noqa: PLR0913 - masks, identities and sampling policy 
 ) -> dict[str, object]:
     """Bootstrap one stratum; authoritative backbone identities are required.
 
-    Supplying spectrum mode does not remove the requirement: backbone counts
+    Supplying entry mode does not remove the requirement: backbone counts
     and the balanced sensitivity estimand must remain observable.
     """
     if backbone_ids is None:
@@ -152,41 +153,40 @@ def bootstrap_stratum(  # noqa: PLR0913 - masks, identities and sampling policy 
     return _bootstrap_groups({("model", "stratum"): prepared}, replicates, rng, resampling_unit).iloc[0].to_dict()
 
 
-def _load_groups(psm_dir: Path, cell: str) -> tuple[_Groups, list[Path]]:
-    groups, identities = {}, {}
+def _load_groups(psm_dir: Path, cell: str) -> tuple[_Groups, dict[tuple[str, str], int]]:
+    groups, identities, spectra = {}, {}, {}
     paths = sorted(Path(psm_dir).glob(f"*_{cell}.csv"))
     for path in paths:
         model = path.name.removesuffix(f"_{cell}.csv")
-        frame = pd.read_csv(path, dtype={"source_file": str, "source_spectrum_id": str})
-        required = {"species", "source_file", "source_spectrum_id", "backbone_id", "is_correct", "emitted"}
+        frame = read_table(path)
+        required = {*ENTRY_KEYS, *SPECTRUM_KEYS, "backbone_id", "is_correct", "emitted"}
         if not required.issubset(frame):
             raise ValueError(
                 f"{path}: missing authoritative PSM fields {sorted(required.difference(frame))}; rebuild exports"
             )
-        if (
-            frame[list(required)].isna().any().any()
-            or frame.duplicated(["species", "source_file", "source_spectrum_id"]).any()
-        ):
+        if frame[list(required)].isna().any().any() or frame.duplicated(ENTRY_KEYS).any():
             raise ValueError(f"{path}: null or duplicate reference identities")
         for stratum, unsorted_group in frame.groupby("species", sort=True):
-            group = unsorted_group.sort_values(["source_file", "source_spectrum_id"], kind="stable")
-            ids = group[["source_file", "source_spectrum_id"]].to_numpy(dtype=str)
+            group = unsorted_group.sort_values(ENTRY_KEYS, kind="stable")
+            ids = group[ENTRY_KEYS].to_numpy(dtype=str)
             if stratum in identities and not np.array_equal(ids, identities[stratum]):
-                raise ValueError(f"model reference spectrum alignment differs for {stratum}")
+                raise ValueError(f"model reference entry alignment differs for {stratum}")
             identities[stratum] = ids
             groups[(model, str(stratum))] = _prepare(group["is_correct"], group["emitted"], group["backbone_id"])
+            spectra[(model, str(stratum))] = len(group.drop_duplicates(SPECTRUM_KEYS))
     if not groups:
         raise ValueError(f"no PSM tables matched *_{cell}.csv under {psm_dir}")
-    return groups, paths
+    return groups, spectra
 
 
 def bootstrap_cell(
     psm_dir: Path, cell: str, replicates: int, seed: int, *, resampling_unit: str = "backbone"
 ) -> pd.DataFrame:
     """Bootstrap all models/strata on one shared cluster stream, using emission masks."""
-    groups, _ = _load_groups(psm_dir, cell)
+    groups, spectra = _load_groups(psm_dir, cell)
     result = _bootstrap_groups(groups, replicates, np.random.default_rng(seed), resampling_unit)
     result["seed"] = seed
+    result["n_spectra"] = [spectra[(row.model, row.stratum)] for row in result.itertuples(index=False)]
     return result
 
 
@@ -217,7 +217,7 @@ def validate_bootstrap_cell(path: Path) -> pd.DataFrame:  # noqa: C901 - check i
     for name in ("num_replicates", "seed", "resampling_unit"):
         if not frame[name].eq(frame[name].iloc[0]).all():
             raise ValueError(f"PTM bootstrap has inconsistent {name}")
-    if not frame["num_replicates"].gt(0).all() or not frame["resampling_unit"].isin(["backbone", "spectrum"]).all():
+    if not frame["num_replicates"].gt(0).all() or not frame["resampling_unit"].isin(["backbone", "entry"]).all():
         raise ValueError("PTM bootstrap has invalid resampling settings")
     for row in frame.to_dict("records"):
         for metric in METRICS:
@@ -244,7 +244,7 @@ def main(  # noqa: PLR0913 - CLI options stay explicit
     replicates: int = typer.Option(5000, help="Paired cluster bootstrap replicate count"),
     seed: int = typer.Option(20260821, help="Shared cluster RNG seed"),
     out_path: Path = typer.Option(None, help="Parquet destination; defaults under the suite root"),
-    resampling_unit: str = typer.Option("backbone", help="backbone, or spectrum conditional diagnostic"),
+    resampling_unit: str = typer.Option("backbone", help="backbone, or entry conditional diagnostic"),
 ) -> None:
     """Write provenance-validated PTM points and conservative 95% intervals."""
     root = bench_root(runtag)

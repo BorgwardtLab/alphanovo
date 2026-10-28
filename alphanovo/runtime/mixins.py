@@ -23,12 +23,14 @@ from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
 from alphanovo.model.confidence_head import ConfidenceHead
 from alphanovo.model.context import ContextConfig
 from alphanovo.model.datamodule import DeNovoDataModule
+from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
-from alphanovo.utils.data import PREDICTION_COLUMN_SCORE, canonicalize_predictions
-from alphanovo.utils.data_tensors import _tensor_to_list
-from alphanovo.utils.evaluation import SPECTRUM_KEYS, evaluate_predictions, load_references
+from alphanovo.utils.data import PREDICTION_COLUMN_SCORE, canonicalize_predictions, flatten_lists
+from alphanovo.utils.data_tensors import _tensor_to_list, coerce_token_sequences
+from alphanovo.utils.progress import create_progress_bar
+from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
 # Prediction columns read by InferenceMixin.compute_dataset_metrics.
 DATASET_METRIC_COLUMNS = (
@@ -331,6 +333,8 @@ class TrainingMixin:
         train_paths: str | None = None,
         valid_paths: str | None = None,
         test_paths: str | None = None,
+        *,
+        include_targets: bool = True,
     ) -> None:
         """Initialize the data module.
 
@@ -342,6 +346,8 @@ class TrainingMixin:
             A spectrum index for validation.
         test_paths : str, optional
             A spectrum index for evaluation or inference.
+        include_targets : bool
+            Whether attached peptide labels are filtered and tokenized.
         """
         streaming = self.config.data.dataset_type == "streaming"
         hf_shuffle_buffer_size = int(self.config.data.hf_streaming.shuffle_buffer_size) if streaming else 1
@@ -398,6 +404,7 @@ class TrainingMixin:
             train_peak_field_columns=train_peak_field_columns,
             enable_peak_features=self.config.model.enable_peak_features,
             max_length=self.config.model.max_length,
+            include_targets=include_targets,
         )
 
     def _get_strategy(self) -> str | DDPStrategy:
@@ -566,88 +573,140 @@ class InferenceMixin:
         pd.DataFrame
             Processed predictions with predicted_mz and tensors converted to lists
         """
-        output = InferenceOutput.concat(predictions, self.model.alphabet)
-        if output.prediction.dim() == 2:
-            output.prediction = output.prediction.unsqueeze(1)
-        if output.conf is not None and output.conf.dim() == 1:
-            output.conf = output.conf.unsqueeze(1)
-        if output.chosen_direction is not None and output.chosen_direction.dim() == 1:
-            output.chosen_direction = output.chosen_direction.unsqueeze(1)
-        if output.token_scores is not None and output.token_scores.dim() == 2:
-            output.token_scores = output.token_scores.unsqueeze(1)
+        if self.config.model.name == "alphanovo":
+            output = InferenceOutput.concat(predictions, self.model.alphabet)
+            if output.prediction.dim() == 2:
+                output.prediction = output.prediction.unsqueeze(1)
+            if output.conf is not None and output.conf.dim() == 1:
+                output.conf = output.conf.unsqueeze(1)
+            if output.chosen_direction is not None and output.chosen_direction.dim() == 1:
+                output.chosen_direction = output.chosen_direction.unsqueeze(1)
+            if output.token_scores is not None and output.token_scores.dim() == 2:
+                output.token_scores = output.token_scores.unsqueeze(1)
 
-        num_beams = output.prediction.shape[1]
-        batch_size = output.prediction.shape[0]
+            num_beams = output.prediction.shape[1]
+            batch_size = output.prediction.shape[0]
 
-        pred_flat = output.prediction.reshape(batch_size * num_beams, -1)
-        conf_flat = output.conf.reshape(batch_size * num_beams) if output.conf is not None else None
-        chosen_direction_flat = (
-            output.chosen_direction.reshape(batch_size * num_beams) if output.chosen_direction is not None else None
-        )
-        token_scores_flat = (
-            output.token_scores.reshape(batch_size * num_beams, -1) if output.token_scores is not None else None
-        )
-        spec_idx_flat = output.spec_idx.repeat_interleave(num_beams)
-        prec_flat = output.precursors.repeat_interleave(num_beams, dim=0) if output.precursors is not None else None
-        isolation_windows_flat = (
-            output.isolation_windows.repeat_interleave(num_beams, dim=0)
-            if output.isolation_windows is not None
-            else None
-        )
-        beam_ranks = torch.arange(num_beams).repeat(batch_size)
+            pred_flat = output.prediction.reshape(batch_size * num_beams, -1)
+            conf_flat = output.conf.reshape(batch_size * num_beams) if output.conf is not None else None
+            chosen_direction_flat = (
+                output.chosen_direction.reshape(batch_size * num_beams) if output.chosen_direction is not None else None
+            )
+            token_scores_flat = (
+                output.token_scores.reshape(batch_size * num_beams, -1) if output.token_scores is not None else None
+            )
+            spec_idx_flat = output.spec_idx.repeat_interleave(num_beams)
+            gt_flat = output.gt_tokens.repeat_interleave(num_beams, dim=0) if output.gt_tokens is not None else None
+            prec_flat = output.precursors.repeat_interleave(num_beams, dim=0) if output.precursors is not None else None
+            isolation_windows_flat = (
+                output.isolation_windows.repeat_interleave(num_beams, dim=0)
+                if output.isolation_windows is not None
+                else None
+            )
+            beam_ranks = torch.arange(num_beams).repeat(batch_size)
 
-        flat_output = InferenceOutput(
-            prediction=pred_flat,
-            conf=conf_flat,
-            spec_idx=spec_idx_flat,
-            source_file=[source for source in output.source_file for _ in range(num_beams)]
-            if output.source_file is not None
-            else None,
-            source_spectrum_id=[source for source in output.source_spectrum_id for _ in range(num_beams)]
-            if output.source_spectrum_id is not None
-            else None,
-            precursors=prec_flat,
-            isolation_windows=isolation_windows_flat,
-            chosen_direction=chosen_direction_flat,
-            token_scores=token_scores_flat,
-        )
-        predictions_df = InferenceOutput.to_df(flat_output)
-        predictions_df["beam_rank"] = beam_ranks.tolist()
-        predictions_df.rename(columns={"conf": PREDICTION_COLUMN_SCORE}, inplace=True)
+            flat_output = InferenceOutput(
+                prediction=pred_flat,
+                conf=conf_flat,
+                spec_idx=spec_idx_flat,
+                gt_tokens=gt_flat,
+                precursors=prec_flat,
+                isolation_windows=isolation_windows_flat,
+                chosen_direction=chosen_direction_flat,
+                token_scores=token_scores_flat,
+            )
+            predictions_df = InferenceOutput.to_df(flat_output)
+            predictions_df["beam_rank"] = beam_ranks.tolist()
+            predictions_df.rename(columns={"conf": PREDICTION_COLUMN_SCORE}, inplace=True)
+        else:
+            predictions = flatten_lists(predictions)
+            predictions_df = pd.DataFrame(
+                predictions,
+                columns=[
+                    "truth",
+                    "prec_charge",
+                    "prec_mz",
+                    "peptide_prediction",
+                    PREDICTION_COLUMN_SCORE,
+                    "aa_scores",
+                    "spec_idx",
+                ],
+            )
+            predictions_df["beam_rank"] = 0
 
         if "peptide_prediction" in predictions_df.columns and "prec_charge" in predictions_df.columns:
             predictions_df = canonicalize_predictions(predictions_df, beam_zero_only=False)
             predictions_df["predicted_mz"] = [
-                self.model.alphabet.get_sequence_mass(seq, int(charge))
+                self.alphabet.get_sequence_mass(seq, int(charge))
                 for seq, charge in zip(
                     predictions_df["peptide_prediction"], predictions_df["prec_charge"], strict=False
                 )
             ]
 
-        predictions_df = predictions_df.map(_tensor_to_list)
-        alphabet = self.model.alphabet
-        masses = []
-        for tokens in predictions_df["peptide_prediction"]:
-            end = tokens.index(alphabet.eos_idx) if alphabet.eos_idx in tokens else len(tokens)
-            emitted = [alphabet.unk_idx if token == alphabet.mask_idx else token for token in tokens[:end]]
-            masses.append(alphabet.get_residue_masses(emitted))
-        predictions_df["pred_masses"] = masses
-        return predictions_df
+        return predictions_df.map(_tensor_to_list)
 
-    def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, dict[str, float]]:
-        """Align predictions to configured reference PSMs and score their masses."""
-        references = load_references(omegaconf.OmegaConf.to_container(self.config.inference.references, resolve=True))
-        predictions = predictions_df.loc[predictions_df["beam_rank"].eq(0)].copy()
-        source_keys = SPECTRUM_KEYS[-2:]
-        reference_sources = pd.MultiIndex.from_frame(references[source_keys])
-        prediction_sources = pd.MultiIndex.from_frame(predictions[source_keys])
-        if not prediction_sources.isin(reference_sources).all():
-            raise ValueError("predictions contain spectra outside the configured references")
-        predictions = (
-            references[SPECTRUM_KEYS]
-            .drop_duplicates()
-            .merge(predictions, on=source_keys, how="inner", validate="many_to_one")
+    def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, float]:
+        """Compute metrics for the dataset predictions."""
+        if "beam_rank" in predictions_df.columns:
+            predictions_df = predictions_df[predictions_df["beam_rank"] == 0].reset_index(drop=True)
+        metric_values = {}
+        logger.info(f"Computing metrics for {len(predictions_df)} predictions")
+        batchable_metrics = get_batchable_metrics(
+            "test",
+            self.alphabet,
+            precursor_mass_tol=self.config.inference.precursor_mass_tol,
+            precursor_match_mode=self.config.inference.precursor_match_mode,
+            isotope_error_range=(
+                int(self.config.inference.isotope_error_range[0]),
+                int(self.config.inference.isotope_error_range[1]),
+            ),
         )
-        logger.info("Scoring {} reference PSMs", len(references))
-        metrics = evaluate_predictions(predictions, references)
-        return {"test/mass_precision_recall": metrics, "test/mass_precision_recall_batched": metrics}
+        unbatchable_metrics = get_unbatchable_metrics("test", self.alphabet)
+
+        pred_sequences = coerce_token_sequences(predictions_df["peptide_prediction"].tolist())
+        target_sequences = coerce_token_sequences(predictions_df["truth"].tolist())
+        prec_mz = torch.tensor(predictions_df["prec_mz"].values)
+        prec_charge = torch.tensor(predictions_df["prec_charge"].values)
+        scores = torch.as_tensor(pd.to_numeric(predictions_df[PREDICTION_COLUMN_SCORE], errors="coerce").to_numpy())
+        iso_cols = list(ISOLATION_WINDOW_COLUMNS)
+        isolation_windows = (
+            torch.tensor(predictions_df[iso_cols].to_numpy(dtype=float))
+            if validate_isolation_window_completeness(set(predictions_df.columns), where="predictions dataframe")
+            else None
+        )
+
+        with create_progress_bar(show_progress=True) as progress:
+            task = progress.add_task(
+                "[cyan]Computing metrics...",
+                total=len(batchable_metrics) + len(unbatchable_metrics),
+            )
+            for metric in batchable_metrics:
+                progress.update(task, advance=1, description=f"[cyan]Computing {metric}...")
+                extra = (
+                    {"isolation_windows": isolation_windows}
+                    if batchable_metrics[metric].isolation_windows_required
+                    else {}
+                )
+                batchable_metrics[metric].update(
+                    preds=pred_sequences,
+                    targets=target_sequences,
+                    prec_mz=prec_mz,
+                    prec_charge=prec_charge,
+                    conf=scores,
+                    **extra,
+                )
+                metric_values[metric] = batchable_metrics[metric].compute()
+            for metric in unbatchable_metrics:
+                progress.update(
+                    task,
+                    advance=1,
+                    description=f"[cyan]Computing {metric}...",
+                )
+                metric_values[metric] = unbatchable_metrics[metric].compute_unbatched(
+                    preds=pred_sequences,
+                    targets=target_sequences,
+                    prec_mz=prec_mz,
+                    prec_charge=prec_charge,
+                    conf=scores,
+                )
+        return metric_values

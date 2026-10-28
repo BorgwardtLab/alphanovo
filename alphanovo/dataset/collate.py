@@ -96,6 +96,8 @@ class Collator:
     max_length : int | None
         Maximum decoder target length. When set, gates target-length
         validation, raising when target tokens exceed ``max_length + 1``.
+    include_targets : bool
+        Whether to tokenize and validate attached peptide labels.
     """
 
     def __init__(
@@ -105,13 +107,13 @@ class Collator:
         include_rt: bool = False,
         include_context: bool = False,
         max_length: int | None = None,
-        tokenize_targets: bool = True,
+        include_targets: bool = True,
     ) -> None:
         self.alphabet = alphabet
         self.include_rt = include_rt
         self.include_context = include_context
         self.max_length = max_length
-        self.tokenize_targets = tokenize_targets
+        self.include_targets = include_targets
         self.batch_converter = BatchConverter(alphabet)
 
     @staticmethod
@@ -247,7 +249,7 @@ class Collator:
 
         precursors = torch.stack(precursor_features, dim=-1)
         tokenized_sequence = None
-        if self.tokenize_targets:
+        if self.include_targets:
             _sequences, tokenized_sequence = self.batch_converter.process_batch(precursor_fields)
             self._validate_target_length(tokenized_sequence)
 
@@ -257,9 +259,6 @@ class Collator:
             "gt_tokens": tokenized_sequence,
             "spec_idx": precursor_fields["spec_idx"].long(),
         }
-        for name in ("source_file", "source_spectrum_id"):
-            if name in precursor_fields:
-                result[name] = precursor_fields[name]
         if spectra.peak_features is not None:
             result["peak_features"] = pad_sequence(spectra.peak_features, batch_first=True)
 

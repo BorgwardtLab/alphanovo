@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 
 from alphanovo.utils.figures.baselines import validate_model_names
-from experiments.immunopeptidomics.shared.input_evidence import load_cohort, spectrum_keys
+from experiments.immunopeptidomics.shared.input_evidence import entry_keys, load_cohort
 
 
 @dataclass(frozen=True)
@@ -40,11 +40,9 @@ class Benchmark:
     def input_spectra(self, model: str, gt: str) -> pd.DataFrame:
         """Read the explicitly exported inference population for motif denominators."""
         spectra = pd.read_parquet(self.input_spectra_paths[model])
-        if len(spectrum_keys(spectra)) != len(spectra):
-            raise ValueError("inference population repeats a spectrum")
         labels = pd.read_parquet(gt)
-        if spectrum_keys(labels) - spectrum_keys(spectra):
-            raise ValueError("labelled reference spectra are absent from the inference population")
+        if len(entry_keys(labels).difference(entry_keys(spectra))):
+            raise ValueError("reference PSMs are absent from the inference population")
         return spectra
 
 

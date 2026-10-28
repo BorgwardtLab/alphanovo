@@ -1,0 +1,140 @@
+"""Shared preparation retains training split choices and PTM sampling populations."""
+
+import json
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import pandas as pd
+import pyarrow as pa
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from experiments.benchmark import build_training_exclusions
+from experiments.benchmark.build_ptm_holdout import _stratum_rng, _write_arrow, allocate_cap, prepare_holdout
+from experiments.benchmark.build_training_exclusions import app, peptides_from_mgf
+from experiments.benchmark.evaluation import load_references
+from experiments.benchmark.labeled_spectra import read_labeled_spectra
+from experiments.benchmark.spectrum_identity import iter_mgf_metadata
+
+
+@pytest.fixture
+def training_config(tmp_path):
+    config = {
+        "output_dir": "exclusions",
+        "parquet_batch_rows": 1,
+        "build_sources": ["training"],
+        "sources": {},
+    }
+    return tmp_path / "training.yaml", config
+
+
+@pytest.mark.parametrize("format_name", ["hf_parquet", "hf_csv", "mgf", "mgf_zip"])
+def test_collectors_preserve_configured_training_splits(training_config, tmp_path, monkeypatch, format_name):
+    path_config, config = training_config
+    spec = {"format": format_name, "models": ["AlphaNovo"], "note": "fixture"}
+    if format_name == "hf_parquet":
+        source = tmp_path / "train.parquet"
+        pd.DataFrame({"sequence": ["PEPTIDE", "AC[+57.02]DEK"], "extra": [1, 2]}).to_parquet(source)
+        spec.update(repo="fixture", globs=["train*.parquet"], column="sequence")
+    elif format_name == "hf_csv":
+        source = tmp_path / "training.csv"
+        source.write_text("split,sequence\ntrain,PEPTIDE\nval,AC[+57.02]DEK\ntest,OTHER\n")
+        spec.update(
+            repo="fixture", file=source.name, column="sequence", split_column="split", keep_splits=["train", "val"]
+        )
+    elif format_name == "mgf":
+        source = tmp_path / "train.mgf"
+        source.write_text("SEQ=PEPTIDE\nSEQ=AC[+57.02]DEK\n")
+        spec.update(directory=".", files=[source.name])
+    else:
+        source = tmp_path / "spectra.zip"
+        with zipfile.ZipFile(source, "w") as archive:
+            archive.writestr("train.mgf", "SEQ=PEPTIDE\n")
+            archive.writestr("val.mgf", "SEQ=AC[+57.02]DEK\n")
+            archive.writestr("test.mgf", "SEQ=OTHER\n")
+        spec.update(url=source.as_uri(), members=["train.mgf", "val.mgf"])
+    filesystem = SimpleNamespace(glob=lambda pattern: [str(source)], open=lambda name: source.open("rb"))
+    monkeypatch.setattr(build_training_exclusions, "HfFileSystem", lambda: filesystem)
+    config["sources"]["training"] = spec
+    path_config.write_text(yaml.safe_dump(config))
+    result = CliRunner().invoke(app, ["build", "--config", str(path_config)])
+    assert result.exit_code == 0, result.exception
+    output = tmp_path / "exclusions"
+    assert (output / "training.txt").read_text().splitlines() == ["ACDEK", "PEPTLDE"]
+    assert json.loads((output / "manifest.json").read_text())[0]["unique_peptides"] == 2
+    assert (output / "collection.log").is_file()
+
+
+@pytest.mark.parametrize("from_file", [False, True])
+def test_training_labels_normalize_without_losing_terminal_or_negative_modifications(tmp_path, from_file):
+    lines = ["SEQ=[+42.011]-PEPTIDE\n", "SEQ=M[-1.0]PEPTLDE\n", "SEQ=PEP/TIDE\n"]
+    source = tmp_path / "training.mgf" if from_file else lines
+    if from_file:
+        source.write_text("".join(lines))
+    target = {"EXISTING"}
+    peptides, read, rejected = peptides_from_mgf(source, target)
+    assert peptides is target
+    assert peptides == {"EXISTING", "PEPTLDE", "MPEPTLDE"}
+    assert (read, rejected) == (3, 1)
+
+
+@pytest.mark.parametrize(("cap", "group_counts"), [(2, (1, 1)), (4, (1, 3)), (20, (2, 6))])
+def test_ptm_cap_retains_proportional_project_charge_sampling(cap, group_counts):
+    groups = {("project_a", 2): [0, 1], ("project_b", 3): list(range(2, 8))}
+    selected = allocate_cap(groups, cap, _stratum_rng(42, "stratum"))
+    assert len(selected) == min(cap, 8)
+    assert selected == sorted(set(selected))
+    assert (sum(index < 2 for index in selected), sum(index >= 2 for index in selected)) == group_counts
+    assert selected == allocate_cap(dict(reversed(list(groups.items()))), cap, _stratum_rng(42, "stratum"))
+
+
+@pytest.fixture
+def ptm_source(tmp_path):
+    table = pa.table(
+        {
+            "sequence": ["MS", "MS", "MS", "N"],
+            "mods": ["Oxidation@M;Phospho@S", "Oxidation@M", "Oxidation@M;Phospho@S", "Deamidated@N"],
+            "mod_sites": ["1;2", "1", "1;2", "1"],
+            "source_file": ["acquisition.raw"] * 4,
+            "source_spectrum_id": ["1", "2", "1", "3"],
+            "metadata_project_name": ["project_a", "project_b", "project_a", "project_a"],
+            "spec_idx": [0, 1, 2, 3],
+            "charge": [2, 2, 2, 2],
+            "charge_observed": [2, 0, 2, 2],
+            "precursor_mz": [999.0] * 4,
+            "precursor_mz_observed": [500.0] * 4,
+            "rt": [2.0] * 4,
+            "rt_norm": [0.5] * 4,
+            "mzs": [[100.0, 200.0]] * 4,
+            "intensities": [[1.0, 2.0]] * 4,
+        }
+    )
+    source = tmp_path / "source"
+    _write_arrow(table, source)
+    return source
+
+
+def test_ptm_strata_keep_full_labels_and_write_equivalent_prepared_formats(ptm_source, tmp_path):
+    output = tmp_path / "prepared"
+    manifest = prepare_holdout(ptm_source, output, dataset="ptm", cap=5000, psms_min=1, seed=42).set_index("stratum")
+    assert manifest.psm_entries_available.to_dict() == {"oxidation_m": 3, "phospho_s": 2}
+    assert manifest.psms_emitted.to_dict() == {"oxidation_m": 2, "phospho_s": 1}
+    entries = yaml.safe_load((output / "references.yaml").read_text())["references"]
+    references = load_references(entries, parent=output)
+    assert len(references) == 3
+    assert references.mods.tolist().count("Oxidation@M;Phospho@S") == 2
+    assert not references.backbone_id.eq("N").any()
+    mapping = pd.read_parquet(output / "input_mapping.parquet")
+    assert all(Path(path).is_file() for path in mapping.native_path)
+    assert mapping.groupby("input_format").size().to_dict() == {"hdf": 3, "mgf": 3}
+    for stratum in manifest.index:
+        path = output / "ptm" / stratum / stratum
+        hdf, mgf = read_labeled_spectra(path.with_suffix(".hdf")), read_labeled_spectra(path.with_suffix(".mgf"))
+        pd.testing.assert_frame_equal(hdf, mgf)
+        metadata = list(iter_mgf_metadata(path.with_suffix(".mgf")))
+        assert all(float(entry["pepmass"]) == 500.0 for entry in metadata)
+        assert all(float(entry["rtinseconds"]) == 120.0 for entry in metadata)
+    with pytest.raises(FileExistsError):
+        prepare_holdout(ptm_source, output, dataset="ptm", cap=5000, psms_min=1, seed=42)

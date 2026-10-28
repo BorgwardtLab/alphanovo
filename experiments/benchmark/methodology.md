@@ -1,13 +1,12 @@
 # Evaluation methods
 
 The independently configured reference table declares the complete population.
-Formatted predictions align by spectrum identity; omitted predictions become
-abstentions. Duplicate or extra prediction identities and invalid references stop scoring.
-Before scoring, references are deduplicated within each dataset/species by
-`(source_file, source_spectrum_id, sequence, mods, mod_sites)`, retaining the first
-occurrence. Distinct labels for one spectrum remain separate PSMs, each compared
-against the same prediction. Label equality uses the parsed annotation fields,
-before mass matching or I/L normalization.
+Formatted predictions align by `(dataset, species, input_file, input_entry_id)`;
+omitted predictions become abstentions. Duplicate or extra entry predictions and
+invalid references stop scoring. Preparation deduplicates exact PSMs within each
+dataset/species by acquisition identity and parsed peptide annotations, retaining
+the first occurrence. Distinct labels for one spectrum remain separate entries,
+each with its own prediction. Scoring never deduplicates or selects references.
 Model-specific parsing happens in the baselines repository. Benchmark scoring
 and model evaluation share `alphanovo.utils.mass_metrics`. Its mass-only
 interface accepts paired sequences of residue-mass sequences with equal batch
@@ -56,13 +55,18 @@ confidence is distinct from a low native score.
 
 ## Uncertainty and aggregation
 
-Primary estimates are spectrum-weighted. Paired backbone-cluster bootstrap draws
+Primary estimates are PSM-weighted. Paired backbone-cluster bootstrap draws
 use the same multiplicities for every model. Reference cluster identities use
 the original peptide sequence, retaining N/Q before mass-equivalent
 canonicalization and collapsing I/L. The configured default is 5,000 replicates,
 seed 42 and 95% percentile intervals.
 
-Explicit pooled groups combine spectra before calculating rates. Macro
+Each PSM belongs to its reference backbone. Two labels on the same acquisition
+can therefore receive different bootstrap weights. Unique acquisition spectra
+are counted separately from PSM entries. Precision-curve intervals use the
+existing species-stratified entry bootstrap, conditional on the prepared entries.
+
+Explicit pooled groups combine PSMs before calculating rates. Macro
 summaries average the same declared species or strata for every model and are
 separate endpoints. Overlapping PTM strata share backbone draws. A spectrum can
 contribute to several strata, so summed stratum populations do not count unique
@@ -80,6 +84,6 @@ reference or formatting changes, export standardized inputs again, rescore,
 recalculate uncertainty and refresh figures. The analysis stage saves scores,
 bootstrap products and precision curves under one configured output root.
 Rendering reads those saved values and settings; layout-only changes do not
-recalculate uncertainty. Paths are explicitly configured and trusted; validation checks spectrum
+recalculate uncertainty. Paths are explicitly configured and trusted; validation checks benchmark-entry
 identity, chemistry, populations and statistical consistency rather than file
 authenticity.

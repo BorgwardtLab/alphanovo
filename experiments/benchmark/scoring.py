@@ -6,8 +6,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from alphanovo.utils.evaluation import SPECTRUM_KEYS
 from alphanovo.utils.mass_metrics import mass_match_counts, precision_recall_from_counts
+from experiments.benchmark.evaluation import ENTRY_KEYS
 
 HEADLINE_METRICS = {
     "pep_recall": "test/mass_precision_recall_batched_pep_recall",
@@ -24,19 +24,19 @@ def score_predictions(aligned: pd.DataFrame, model: str) -> pd.DataFrame:
     ----------
     aligned : pandas.DataFrame
         Predictions aligned to the independent reference population by
-        :func:`alphanovo.utils.evaluation.align_predictions`.
+        :func:`experiments.benchmark.evaluation.align_predictions`.
     model : str
         Canonical model name recorded in the scored output.
 
     Returns
     -------
     pandas.DataFrame
-        Spectrum identities, correctness, emission, amino-acid counts and
+        Benchmark entry identities, correctness, emission, amino-acid counts and
         available native confidence. Shared mass scoring accepts known masses
         outside the model vocabulary and retains unresolved emissions as NaN.
     """
     if not model or aligned.empty:
-        raise ValueError("scoring requires a model name and reference spectra")
+        raise ValueError("scoring requires a model name and reference PSMs")
     frame = aligned.drop(columns=["pred_masses", "target_masses"]).copy()
     counts = mass_match_counts(aligned["target_masses"].tolist(), aligned["pred_masses"].tolist())
     frame["model"] = model
@@ -107,12 +107,13 @@ def write_scores(root: Path, frames: dict[str, pd.DataFrame]) -> None:
     root : pathlib.Path
         Destination directory, created when absent.
     frames : dict[str, pandas.DataFrame]
-        Scored spectra for each model on the same reference population.
+        Scored PSMs for each model on the same reference population.
     """
     assert frames
-    reference_keys = pd.MultiIndex.from_frame(next(iter(frames.values()))[SPECTRUM_KEYS])
+    reference_keys = pd.MultiIndex.from_frame(next(iter(frames.values()))[ENTRY_KEYS])
     assert len(reference_keys) > 0
-    assert all(pd.MultiIndex.from_frame(frame[SPECTRUM_KEYS]).equals(reference_keys) for frame in frames.values())
+    assert not reference_keys.has_duplicates
+    assert all(pd.MultiIndex.from_frame(frame[ENTRY_KEYS]).equals(reference_keys) for frame in frames.values())
     root.mkdir(parents=True, exist_ok=True)
     for model, frame in frames.items():
         _write_model_scores(root, model, frame)

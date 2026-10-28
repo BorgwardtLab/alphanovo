@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from experiments.benchmark.evaluation import ENTRY_KEYS
 from experiments.benchmark.gallery_data import BootstrapEvidence, load_bootstrap_evidence
 
 BAR_METRICS = ("pep_recall", "pep_precision")
@@ -13,14 +14,11 @@ BAR_METRICS = ("pep_recall", "pep_precision")
 def _validate_points(root: Path, benchmark: str, counts: dict[str, int], direct: pd.DataFrame, model: str) -> None:
     predictions = pd.read_csv(
         root / "psm" / f"{model}_{benchmark}.csv",
-        usecols=["species", "source_file", "source_spectrum_id", "is_correct", "emitted"],
-        dtype={"source_file": str, "source_spectrum_id": str},
+        usecols=[*ENTRY_KEYS, "is_correct", "emitted"],
+        dtype=dict.fromkeys(ENTRY_KEYS, str),
     )
-    if (
-        predictions.duplicated(["species", "source_file", "source_spectrum_id"]).any()
-        or predictions.groupby("species").size().to_dict() != counts
-    ):
-        raise ValueError(f"{model}/{benchmark}: scored spectrum population disagrees with references")
+    if predictions.duplicated(ENTRY_KEYS).any() or predictions.groupby("species").size().to_dict() != counts:
+        raise ValueError(f"{model}/{benchmark}: scored PSM population disagrees with references")
     if not predictions[["is_correct", "emitted"]].isin([True, False]).all().all():
         raise ValueError(f"{model}/{benchmark}: prediction correctness/emission flags must be boolean")
     if (predictions.is_correct & ~predictions.emitted).any():
@@ -32,7 +30,7 @@ def _validate_points(root: Path, benchmark: str, counts: dict[str, int], direct:
             point = grouped.loc[species, "is_correct"] / denominator if denominator else 1.0
             selected = direct.loc[direct.model.eq(model) & direct.species.eq(species) & direct.metric.eq(metric)]
             if not np.isclose(selected.iloc[0].point, point, rtol=0, atol=1e-15):
-                raise ValueError(f"{model}/{benchmark}/{species}/{metric}: point disagrees with scored spectra")
+                raise ValueError(f"{model}/{benchmark}/{species}/{metric}: point disagrees with scored PSMs")
 
 
 def load_bootstrap_products(
@@ -45,7 +43,7 @@ def load_bootstrap_products(
     root : pathlib.Path
         Scored suite root containing ``psm/`` and ``bootstrap/results/``.
     counts : dict[str, dict[str, int]]
-        Exact reference spectrum counts by benchmark and species.
+        Exact reference PSM counts by benchmark and species.
     models : dict[str, list[str]]
         Explicit figure model selection for each benchmark.
 
@@ -60,7 +58,7 @@ def load_bootstrap_products(
     summaries, provenance, replicates = [], [], {}
     for benchmark, species_counts in counts.items():
         selected = models[benchmark]
-        assert species_counts, "each benchmark requires reference spectra"
+        assert species_counts, "each benchmark requires reference PSMs"
         assert selected, "each benchmark requires applicable models"
         assert len(selected) == len(set(selected)), "model identities must be unique"
         for species, count in species_counts.items():
@@ -69,8 +67,8 @@ def load_bootstrap_products(
             summary = evidence.direct
             if not summary.dataset.eq(benchmark).all() or not summary.species.eq(species).all():
                 raise ValueError(f"{benchmark}/{species}: bootstrap identities disagree with configured products")
-            if not summary.n_spectra.eq(count).all():
-                raise ValueError(f"{benchmark}/{species}: bootstrap population disagrees with reference spectra")
+            if not summary.n_psms.eq(count).all():
+                raise ValueError(f"{benchmark}/{species}: bootstrap population disagrees with reference PSMs")
             summary = summary.loc[summary.model.isin(selected)]
             peptide = summary.loc[summary.metric.isin(BAR_METRICS)]
             expected = {(model, metric) for model in selected for metric in BAR_METRICS}

@@ -22,7 +22,7 @@ from alphanovo.utils.figures.bands import validate_text_sizes
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.layout import add_axes_pt
 from experiments.benchmark.bootstrap_metrics import _interval
-from experiments.benchmark.curve_products import load_pr_catalog
+from experiments.benchmark.curve_products import load_pr_catalog, load_psm_counts
 from experiments.benchmark.gallery_data import BootstrapEvidence
 from experiments.benchmark.gallery_figures import _intervals_from, _regime_bar_panel
 from experiments.benchmark.nine_species_products import BAR_METRICS, load_bootstrap_products
@@ -33,9 +33,9 @@ from experiments.benchmark.plotting import (
     model_legend_handles,
     ordered_models,
 )
-from experiments.benchmark.pr_reporting import PrCurveCatalog, load_mgf_spectrum_counts
+from experiments.benchmark.pr_reporting import PrCurveCatalog
 from experiments.benchmark.publication_figures import _draw_precision_cell, _scientific_species_label
-from experiments.benchmark.registry import ModelSpec, load_datasets, load_models, resolve_path
+from experiments.benchmark.registry import ModelSpec, load_models, resolve_path
 from experiments.immunopeptidomics.shared.panel_style import apply_panel_style
 
 SOURCE_BENCHMARK = "nine_species"
@@ -50,9 +50,8 @@ _OUTPUT_STEMS = {
 _CONDITION_LABELS = {SOURCE_BENCHMARK: "Full", DELEAKED_BENCHMARK: "Strict de-leak"}
 
 
-def _benchmark_counts(registry: Path) -> dict[str, dict[str, int]]:
-    datasets = load_datasets(registry / "datasets.yaml")
-    counts = {benchmark: load_mgf_spectrum_counts(datasets[benchmark].mgf_dir) for benchmark in COMPARISON_BENCHMARKS}
+def _benchmark_counts(root: Path) -> dict[str, dict[str, int]]:
+    counts = {benchmark: load_psm_counts(root, benchmark) for benchmark in COMPARISON_BENCHMARKS}
     _validate_population_counts(counts)
     return counts
 
@@ -76,7 +75,7 @@ def _validate_population_counts(counts: dict[str, dict[str, int]]) -> set[str]:
     for benchmark, species_counts in counts.items():
         for name, count in species_counts.items():
             if count <= 0 or int(count) != count or count > counts[SOURCE_BENCHMARK][name]:
-                raise ValueError(f"{benchmark}/{name}: invalid reference spectrum count {count}")
+                raise ValueError(f"{benchmark}/{name}: invalid reference PSM count {count}")
     return species
 
 
@@ -102,7 +101,7 @@ def _expected_bar_endpoints(
                 raise ValueError(f"{benchmark}/{name}: curves disagree with configured model roster")
             for model, curve in curves.items():
                 if curve.attrs["n_total"] != count:
-                    raise ValueError(f"{benchmark}/{name}/{model}: curve spectrum count disagrees with references")
+                    raise ValueError(f"{benchmark}/{name}/{model}: curve PSM count disagrees with references")
                 expected.update((benchmark, name, model, metric) for metric in BAR_METRICS)
     return expected
 
@@ -111,10 +110,10 @@ def _validated_interval(
     samples: np.ndarray,
     point: float,
     n_backbones: int,
-    n_spectra: int,
+    n_psms: int,
     num_replicates: int,
 ) -> tuple[float, float, str]:
-    if not 1 <= n_backbones <= n_spectra or int(n_backbones) != n_backbones:
+    if not 1 <= n_backbones <= n_psms or int(n_backbones) != n_backbones:
         raise ValueError("invalid reference backbone count")
     if samples.shape != (num_replicates,) or np.isinf(samples).any():
         raise ValueError("invalid bootstrap replicate support")
@@ -136,7 +135,7 @@ def _validate_render_inputs(
         "species",
         "model",
         "metric",
-        "n_spectra",
+        "n_psms",
         "n_backbones",
         "point",
         "ci_low",
@@ -156,20 +155,20 @@ def _validate_render_inputs(
     observed = set(direct[key_columns].itertuples(index=False, name=None))
     if direct.duplicated(key_columns).any() or observed != expected:
         raise ValueError("peptide bootstrap evidence has missing, duplicate or unexpected endpoints")
-    policy = {"resampling_unit": "backbone", "estimand": "spectrum_weighted"}
+    policy = {"resampling_unit": "backbone", "estimand": "psm_weighted"}
     for field, value in policy.items():
         if not direct[field].eq(value).all():
             raise ValueError(f"peptide bootstrap evidence requires {field}={value}")
     for row in direct.itertuples(index=False):
         key = (row.dataset, row.species, row.model, row.metric)
-        if row.n_spectra != counts[row.dataset][row.species]:
-            raise ValueError(f"{key}: bootstrap spectrum count disagrees with references")
+        if row.n_psms != counts[row.dataset][row.species]:
+            raise ValueError(f"{key}: bootstrap PSM count disagrees with references")
         if not np.isfinite(row.point) or not 0 <= row.point <= 1:
             raise ValueError(f"{key}: peptide point estimate must lie in [0, 1]")
         if key not in evidence.replicates:
             raise ValueError(f"{key}: missing stored bootstrap replicates")
         low, high, status = _validated_interval(
-            evidence.replicates[key], row.point, row.n_backbones, row.n_spectra, row.num_replicates
+            evidence.replicates[key], row.point, row.n_backbones, row.n_psms, row.num_replicates
         )
         if row.interval_status != status or not np.allclose(
             [row.ci_low, row.ci_high], [low, high], rtol=1e-10, atol=1e-12, equal_nan=True
@@ -185,11 +184,13 @@ def _uncertainty_caption(curves: dict[str, dict[str, dict[str, pd.DataFrame]]], 
         for frames in species_curves.values():
             for frame in frames.values():
                 if (
-                    frame.attrs["bootstrap_method"] != "species-stratified spectrum bootstrap"
+                    frame.attrs["bootstrap_method"] != "species-stratified benchmark-entry bootstrap"
                     or frame.attrs["bootstrap_support_rule"] != "all_replicates"
-                    or frame.attrs["bootstrap_inference_scope"] != "conditional_on_spectra"
+                    or frame.attrs["bootstrap_inference_scope"] != "conditional_on_entries"
                 ):
-                    raise ValueError("precision curves require complete-support stratified spectrum bootstrap bands")
+                    raise ValueError(
+                        "precision curves require complete-support stratified benchmark-entry bootstrap bands"
+                    )
                 settings.add(
                     (
                         frame.attrs["bootstrap_replicates"],
@@ -207,11 +208,11 @@ def _uncertainty_caption(curves: dict[str, dict[str, dict[str, pd.DataFrame]]], 
     if (curves_replicates, curves_seed, curves_confidence) == (bars_replicates, bars_seed, 0.95):
         return (
             f"95% intervals: {bars_replicates:,} draws, seed {bars_seed}; paired backbone bootstrap for bars, "
-            "stratified spectrum bootstrap for curves."
+            "stratified benchmark-entry bootstrap for curves."
         )
     return (
         f"95% paired backbone bar intervals: {bars_replicates:,} draws, seed {bars_seed}; "
-        f"{curves_confidence:.0%} stratified spectrum curve bands: {curves_replicates:,} draws, seed {curves_seed}."
+        f"{curves_confidence:.0%} stratified benchmark-entry curve bands: {curves_replicates:,} draws, seed {curves_seed}."
     )
 
 
@@ -318,7 +319,7 @@ def _draw_species_axis(  # noqa: PLR0913 - each axes binds a metric, its validat
         ax.yaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
         ax.set_xticks([0, 0.5, 1])
         ax.tick_params(axis="both", pad=plot_settings.linewidths["emphasis"])
-        ax.set_xlabel("Peptide mass recall" if metric == "recall" else "Spectrum coverage", labelpad=1)
+        ax.set_xlabel("Peptide mass recall" if metric == "recall" else "PSM coverage", labelpad=1)
         endpoint = ax.get_xticklabels()[-1]
         endpoint.set_visible(rightmost)
         endpoint.set_horizontalalignment("right")
@@ -388,7 +389,7 @@ def _composite_figure(
                 rightmost=column == 2,
             )
             if row == 0:
-                ax.set_title(f"{_scientific_species_label(species)}\n$N$ = {count:,} spectra")
+                ax.set_title(f"{_scientific_species_label(species)}\n$N$ = {count:,} PSMs")
     figure.text(
         0.5,
         1 - 2 / height_pt,
@@ -400,7 +401,7 @@ def _composite_figure(
     figure.text(
         0.5,
         21 / height_pt,
-        "Recall / coverage: all reference spectra; bar precision: nonempty predictions; curve precision: retained scored predictions.\n"
+        "Recall / coverage: all reference PSMs; bar precision: nonempty predictions; curve precision: retained scored predictions.\n"
         + _uncertainty_caption({benchmark: frames}, direct),
         ha="center",
         va="bottom",
@@ -426,12 +427,12 @@ def render_composites(
     ----------
     catalog : PrCurveCatalog
         Prepared species/model precision-recall and precision-coverage curves.
-        Every frame must carry its reference spectrum count in ``n_total``.
+        Every frame must carry its reference PSM count in ``n_total``.
     evidence : BootstrapEvidence
         Paired backbone-bootstrap peptide summaries and stored replicates.
-        The producer must reconcile spectrum-weighted direct points with its PSMs.
+        The producer must reconcile PSM-weighted direct points with its PSMs.
     counts : dict
-        Exact reference spectrum counts for both benchmarks and all nine species.
+        Exact reference PSM counts for both benchmarks and all nine species.
     models : dict
         Registry models defining the same applicable field for both benchmarks.
     output_dir : pathlib.Path
@@ -470,7 +471,7 @@ def main(output_dir: Path = DEFAULT_OUTPUT, config: Path = DEFAULT_CONFIG) -> No
     configuration = json.loads(config.read_text())
     root = resolve_path(configuration["scored_root"], config.resolve().parent)
     registry = resolve_path(configuration["registry_root"], config.resolve().parent)
-    counts = _benchmark_counts(registry)
+    counts = _benchmark_counts(root)
     models = load_models(registry / "models.yaml")
     selected = _curve_models(models)
     catalog = load_pr_catalog(root, {name: list(values) for name, values in counts.items()}, selected, counts)

@@ -5,8 +5,8 @@ from experiments.benchmark.compositing import render_benchmark
 
 
 @pytest.fixture
-def scored_psms():
-    return pd.DataFrame(
+def scored_psms(prepared_hla_entries):
+    frame = pd.DataFrame(
         {
             "pep_gt": ["ACDEFGHK", "ACDEFGHK", "MPEPTLDE", "MPEPTLDE", "AAAAAAAAA", "AAAAAAAAAAAAA"],
             "nAA": [8, 8, 8, 8, 9, 13],
@@ -20,6 +20,7 @@ def scored_psms():
             "n_pred_aa": [8, 8, 8, 0, 9, 13],
         }
     )
+    return prepared_hla_entries(frame.assign(rawbase="run", scan=range(len(frame))))
 
 
 @pytest.mark.parametrize("kind", ["hla1", "hla2"])

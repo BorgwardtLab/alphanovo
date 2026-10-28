@@ -7,13 +7,12 @@ import pandas as pd
 import typer
 from matplotlib.figure import Figure
 
-from experiments.benchmark.curve_products import load_pr_catalog
+from experiments.benchmark.curve_products import load_pr_catalog, load_psm_counts
 from experiments.benchmark.gallery_figures import regime_of
 from experiments.benchmark.plotting import PR_COMPARISON_CELLS, export_figure_bundle
 from experiments.benchmark.pr_reporting import (
     PrCurveCatalog,
     PrCurveRequirements,
-    load_mgf_spectrum_counts,
 )
 from experiments.benchmark.publication_figures import (
     plot_regime_precision_coverage_panel,
@@ -21,7 +20,7 @@ from experiments.benchmark.publication_figures import (
     plot_species_precision_coverage_panel,
     plot_species_precision_recall_panel,
 )
-from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
+from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, ModelSpec, load_models
 from experiments.benchmark.report import load_digest_profile
 from experiments.benchmark.staging import bench_root
 
@@ -107,7 +106,7 @@ def load_saved_regime_curves(
     models : list[str]
         Required model identities.
     counts : dict[str, int]
-        Full reference spectrum counts by species.
+        Full reference PSM counts by species.
 
     Returns
     -------
@@ -158,6 +157,8 @@ def _load_complete_regime_curves(
 ) -> dict[str, dict[str, dict[str, pd.DataFrame]]]:
     curves = {}
     for cell, cell_requirements in requirements.items():
+        assert cell_requirements.expected_models is not None
+        assert cell_requirements.expected_counts is not None
         curves[cell] = load_saved_regime_curves(
             _cell_root(source_root, maximal_root, cell),
             cell,
@@ -197,9 +198,8 @@ def main(
     output_dir : pathlib.Path
         Destination for PDF and 300 dpi PNG bundles.
     """
-    datasets: dict[str, DatasetCell] = load_datasets(CFG / "datasets.yaml")
     models = load_models(CFG / "models.yaml")
-    counts = {cell: load_mgf_spectrum_counts(datasets[cell].mgf_dir) for cell in PR_COMPARISON_CELLS}
+    counts = {cell: load_psm_counts(_cell_root(source_root, maximal_root, cell), cell) for cell in PR_COMPARISON_CELLS}
     catalog = _load_complete_catalog(source_root, maximal_root, counts, models)
 
     digest = load_digest_profile(

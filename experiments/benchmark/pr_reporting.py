@@ -14,8 +14,8 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 
-from alphanovo.utils.evaluation import PSM_STATUSES
-from experiments.benchmark.staging import count_mgf_spectra, normalize_species
+from experiments.benchmark.evaluation import PSM_STATUSES
+from experiments.benchmark.staging import normalize_species
 
 AvailabilityStatus = Literal[
     "observed",
@@ -45,12 +45,12 @@ class PrCurveRequirements:
     expected_species : mapping, optional
         Expected species per cell.
     require_complete : bool, default=False
-        Require complete species coverage, exact spectrum denominators, and
+        Require complete species coverage, exact PSM denominators, and
         observed export statuses.
     expected_models : mapping, optional
         Expected sweepable models per cell. Required in strict mode.
     expected_counts : mapping, optional
-        Exact per-cell, per-species spectrum counts. Strict mode reads
+        Exact per-cell, per-species PSM counts. Strict mode reads
         manifest metadata when these counts are not supplied.
     evaluated_pairs : collection of tuple, optional
         Model/cell pairs known to have benchmark metrics. Other pairs are
@@ -71,7 +71,7 @@ class PrBootstrapConfig:
     Parameters
     ----------
     num_replicates : int, default=5000
-        Number of stratified spectrum-bootstrap replicates.
+        Number of stratified benchmark-entry-bootstrap replicates.
     confidence_level : float, default=0.95
         Central pointwise interval coverage.
         Bounds are shown only where every bootstrap replicate reaches the
@@ -102,7 +102,7 @@ class PrCurveSettings:
     n_points : int, default=200
         Maximum tied confidence thresholds retained per curve.
     bootstrap : PrBootstrapConfig, optional
-        Spectrum-bootstrap configuration. ``None`` omits confidence bands.
+        Benchmark-entry bootstrap configuration. ``None`` omits confidence bands.
     workers : int, default=1
         Processes used to build per-model curves. Every curve's bootstrap seed is
         derived from its own ``cell/species/model`` key, so results do not depend
@@ -202,7 +202,7 @@ def precision_band_label(frames: Iterable[pd.DataFrame]) -> str | None:
     method, num_replicates, confidence_level = metadata.pop()
     return (
         f"{confidence_level:.0%} pointwise {method.replace(' bootstrap', '-bootstrap')} bands "
-        f"(replicates = {num_replicates:,}; full support; conditional on spectra)"
+        f"(replicates = {num_replicates:,}; full support; conditional on benchmark entries)"
     )
 
 
@@ -270,7 +270,7 @@ def pr_curve(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Sweep peptide precision and recall without splitting tied scores.
 
-    ``total`` is the full spectrum denominator. Abstaining spectra and predictions
+    ``total`` is the full PSM denominator. Abstaining entries and predictions
     without a non-NaN measured score remain in that denominator but do not enter
     the confidence sweep. If the number of observed tie groups exceeds
     ``n_points``, operating points
@@ -286,11 +286,11 @@ def pr_curve(
 def precision_coverage_curve(
     frame: pd.DataFrame, n_points: int = 200, total: int | None = None
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Sweep peptide precision and Casanovo-style spectrum coverage.
+    """Sweep peptide precision and Casanovo-style coverage of reference PSMs.
 
     Coverage is the number of emitted non-NaN-confidence predictions retained at a
-    threshold divided by ``total``, the number of spectra in the test set.
-    Consequently, a model without a scored prediction for every spectrum ends
+    threshold divided by ``total``, the number of reference PSMs in the test set.
+    Consequently, a model without a scored prediction for every reference entry ends
     below 100% coverage. Tied scores always enter together.
 
     Returns the ``coverage``, ``precision``, and ascending ``threshold`` arrays.
@@ -351,7 +351,7 @@ def _manifest_spectrum_counts(root: Path, cell: str) -> dict[str, int]:
     payload = json.loads(path.read_text())
     outputs = payload.get("outputs")
     if not isinstance(outputs, dict) or not outputs:
-        raise ValueError(f"{path} has no output spectrum counts")
+        raise ValueError(f"{path} has no output PSM counts")
     counts: dict[str, int] = {}
     for species, details in outputs.items():
         if not isinstance(details, dict) or "retained" not in details:
@@ -368,72 +368,6 @@ def _manifest_spectrum_counts(root: Path, cell: str) -> dict[str, int]:
         raise ValueError(
             f"{path} retained total is inconsistent: species sum {sum(counts.values())}, recorded {recorded_total}"
         )
-    return counts
-
-
-def _cached_mgf_spectrum_counts(mgf_dir: Path) -> dict[str, int] | None:
-    """Read configured spectrum counts, or return None to count from MGFs.
-
-    ``ALPHANOVO_MGF_COUNT_CACHE`` selects JSON mapping directory keys to species/count
-    mappings. Keys match the full MGF path, its parent name or its directory name.
-    """
-    location = os.environ.get("ALPHANOVO_MGF_COUNT_CACHE")
-    if not location:
-        return None
-    payload = json.loads(Path(location).read_text())
-    if not isinstance(payload, dict):
-        raise TypeError(f"{location} must hold a JSON object of directory keys")
-    directory = Path(mgf_dir)
-    for key in (str(directory), directory.parent.name, directory.name):
-        entry = payload.get(key)
-        if entry is None:
-            continue
-        if not entry:
-            raise ValueError(f"{location} has an empty count map for {key}")
-        counts = {normalize_species(species): int(count) for species, count in entry.items()}
-        if any(count <= 0 for count in counts.values()):
-            raise ValueError(f"{location} has a non-positive spectrum count for {key}")
-        logger.warning("using cached MGF spectrum counts for {} from {}", key, location)
-        return counts
-    raise KeyError(
-        f"{location} has no entry for {directory} (tried full path, {directory.parent.name}, {directory.name})"
-    )
-
-
-def load_mgf_spectrum_counts(mgf_dir: Path) -> dict[str, int]:
-    """Count spectra per species in a benchmark MGF directory.
-
-    Parameters
-    ----------
-    mgf_dir : Path
-        Directory containing one ``.mgf`` file per species.
-
-    Returns
-    -------
-    dict[str, int]
-        Normalized species names mapped to exact ``BEGIN IONS`` counts.
-
-    Raises
-    ------
-    ValueError
-        If no MGF files exist, two names normalize to the same species, or a
-        file contains no spectra.
-    """
-    cached = _cached_mgf_spectrum_counts(mgf_dir)
-    if cached is not None:
-        return cached
-    counts: dict[str, int] = {}
-    paths = sorted(Path(mgf_dir).glob("*.mgf"))
-    if not paths:
-        raise ValueError(f"{mgf_dir} has no MGF files")
-    for path in paths:
-        species = normalize_species(path.stem)
-        if species in counts:
-            raise ValueError(f"{mgf_dir} has duplicate normalized species {species}")
-        count = count_mgf_spectra(path)
-        if count == 0:
-            raise ValueError(f"{path} has no spectra")
-        counts[species] = count
     return counts
 
 
@@ -528,7 +462,7 @@ def _bootstrap_ranked_counts(
 
     for stratum, stratum_total in strata:
         if stratum_total <= 0 or len(stratum) > stratum_total:
-            raise ValueError("precision bootstrap stratum has an invalid spectrum denominator")
+            raise ValueError("precision bootstrap stratum has an invalid PSM denominator")
 
         scores = _ranked_scores(stratum).to_numpy(dtype=float)
         scored = ~np.isnan(scores)
@@ -645,7 +579,7 @@ def _attach_precision_bands(
 ) -> None:
     """Attach pointwise bootstrap precision bands to ``curve`` in place.
 
-    Each stratum is resampled to its own spectrum denominator, the replicate
+    Each stratum is resampled to its own PSM denominator, the replicate
     curves are vertically averaged onto the observed grid, and the central
     ``config.confidence_level`` quantiles form the band [1]_. The bands are
     pointwise, not simultaneous: the stated coverage holds at each abscissa
@@ -711,12 +645,12 @@ def _attach_precision_bands(
 
 def _attach_bootstrap_attrs(curve: pd.DataFrame, config: PrBootstrapConfig) -> None:
     """Stamp the band provenance a caption reads. Shared so a cache hit records it identically."""
-    curve.attrs["bootstrap_method"] = "species-stratified spectrum bootstrap"
+    curve.attrs["bootstrap_method"] = "species-stratified benchmark-entry bootstrap"
     curve.attrs["bootstrap_replicates"] = config.num_replicates
     curve.attrs["bootstrap_confidence_level"] = config.confidence_level
     curve.attrs["bootstrap_seed"] = config.seed
     curve.attrs["bootstrap_support_rule"] = "all_replicates"
-    curve.attrs["bootstrap_inference_scope"] = "conditional_on_spectra"
+    curve.attrs["bootstrap_inference_scope"] = "conditional_on_entries"
 
 
 def _availability_row(
@@ -822,7 +756,7 @@ def _species_model_curves(
                 species,
                 model,
                 "observed",
-                f"{curve.attrs['n_scored']} scored predictions from {len(species_frame)} reference spectra",
+                f"{curve.attrs['n_scored']} scored predictions from {len(species_frame)} reference PSMs",
             )
         )
     return curves, availability
@@ -861,7 +795,7 @@ def load_species_pr_curves(
     pairs absent from ``requirements.evaluated_pairs`` are reported as
     ``not_evaluated`` rather than as missing exports.
 
-    Strict mode requires confidence scores and exact per-species spectrum counts
+    Strict mode requires confidence scores and exact per-species PSM counts
     as curve denominators. It fails on partial comparisons.
 
     Parameters
@@ -875,7 +809,7 @@ def load_species_pr_curves(
     settings : PrCurveSettings, optional
         Curve resolution and optional bootstrap-band configuration.
     requirements : PrCurveRequirements, optional
-        Expected models, spectrum counts, evaluated pairs, and strict
+        Expected models, PSM counts, evaluated pairs, and strict
         validation policy.
 
     Returns
@@ -959,14 +893,14 @@ def _cell_pr_spec(root: Path, cell: str, requirements: PrCurveRequirements) -> _
             normalize_species(species): int(count) for species, count in expected_counts[cell].items()
         }
         if not denominator_counts or any(count <= 0 for count in denominator_counts.values()):
-            raise ValueError(f"{cell}: expected spectrum counts must be positive")
+            raise ValueError(f"{cell}: expected PSM counts must be positive")
 
     species = frozenset(denominator_counts)
     if expected_species is not None:
         configured = {normalize_species(value) for value in expected_species[cell]}
         if configured != species:
             raise ValueError(
-                f"{cell}: configured species disagree with spectrum counts: "
+                f"{cell}: configured species disagree with PSM counts: "
                 f"configured={sorted(configured)}, counted={sorted(species)}"
             )
     return _CellPrSpec(
@@ -1038,7 +972,7 @@ def _has_expected_cell_counts(
         }
         if unexpected or excess:
             raise ValueError(
-                f"{model}/{cell}: PSM predictions exceed the spectrum denominator: "
+                f"{model}/{cell}: PSM predictions exceed the PSM denominator: "
                 f"unexpected_species={sorted(unexpected)}, excess_counts={excess}, "
                 f"expected={spec.denominator_counts}"
             )
@@ -1110,7 +1044,7 @@ def load_cell_pr_curves(
     settings : PrCurveSettings, optional
         Curve resolution and optional bootstrap-band configuration.
     requirements : PrCurveRequirements, optional
-        Expected species, models, spectrum counts, and validation policy.
+        Expected species, models, PSM counts, and validation policy.
 
     Returns
     -------
@@ -1278,7 +1212,7 @@ def load_complete_regime_pr_curves(
         Ordered regime labels and member species. The groups must partition the
         expected species exactly once.
     requirements : PrCurveRequirements
-        Strict expected models and per-species spectrum denominators.
+        Strict expected models and per-species PSM denominators.
     settings : PrCurveSettings, optional
         Curve resolution and optional bootstrap-band configuration.
 

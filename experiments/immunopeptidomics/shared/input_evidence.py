@@ -1,18 +1,32 @@
-"""Load declared HLA cohorts and check reference spectrum membership."""
+"""Load declared HLA cohorts and check prepared reference-entry membership."""
 
 import json
 from pathlib import Path
 
 import pandas as pd
 
+from experiments.benchmark.evaluation import ENTRY_KEYS
 
-def spectrum_keys(frame: pd.DataFrame) -> set[tuple[str, int]]:
-    if frame[["rawbase", "scan"]].isna().any().any():
-        raise ValueError("null spectrum identity")
-    scans = pd.to_numeric(frame["scan"], errors="raise")
-    if (scans != scans.astype("int64")).any():
-        raise ValueError("non-integral spectrum identity")
-    return set(zip(frame["rawbase"].astype(str), scans.astype("int64"), strict=True))
+
+def entry_keys(frame: pd.DataFrame) -> pd.MultiIndex:
+    """Validate and return unique prepared benchmark identities."""
+    for column in ENTRY_KEYS:
+        if not frame[column].map(lambda value: isinstance(value, str) and bool(value.strip())).all():
+            raise ValueError(f"{column} must contain nonempty prepared entry identifiers")
+    keys = pd.MultiIndex.from_frame(frame[ENTRY_KEYS])
+    if keys.has_duplicates:
+        raise ValueError("table repeats a benchmark entry")
+    return keys
+
+
+def reference_annotations(frame: pd.DataFrame) -> pd.DataFrame:
+    """Expose acquisition and peptide aliases used by the HLA figure analyses."""
+    entry_keys(frame)
+    return frame.assign(
+        rawbase=frame.source_file.map(lambda value: Path(value).stem),
+        scan=frame.source_spectrum_id,
+        peptide_unmod=frame.sequence,
+    )
 
 
 def load_cohort(path: str | Path) -> dict:
@@ -27,28 +41,24 @@ def load_cohort(path: str | Path) -> dict:
 
 
 def cohort_labels(gt_parquet: str | Path, cohort_path: str | Path) -> pd.DataFrame:
-    """Select configured runs and preserve each spectrum's reference label."""
+    """Validate the configured prepared PSM population and its complete labels."""
     cohort = load_cohort(cohort_path)
-    frame = pd.read_parquet(gt_parquet)
-    full = pd.read_parquet(cohort["reference"]["path"])
+    frame = reference_annotations(pd.read_parquet(gt_parquet))
+    full = reference_annotations(pd.read_parquet(cohort["reference"]["path"]))
     runs = set(cohort["runs"])
-    if runs - set(full["rawbase"]):
-        raise ValueError("declared runs are absent from the reference")
-    frame = frame[frame["rawbase"].isin(runs)].copy()
-    full = full[full["rawbase"].isin(runs)]
+    if runs != set(full["rawbase"]):
+        raise ValueError("declared runs differ from the prepared reference population")
     for labels in (frame, full):
-        spectrum_keys(labels)
         if labels["peptide_unmod"].isna().any() or labels["peptide_unmod"].astype(str).str.strip().eq("").any():
             raise ValueError("missing reference peptide")
-        if labels.groupby(["rawbase", "scan"])["peptide_unmod"].nunique(dropna=False).gt(1).any():
-            raise ValueError("conflicting reference labels for a spectrum")
+    annotations = ["source_file", "source_spectrum_id", "sequence", "mods", "mod_sites"]
     joined = frame.merge(
-        full[["rawbase", "scan", "peptide_unmod"]].drop_duplicates(),
-        on=["rawbase", "scan"],
+        full[[*ENTRY_KEYS, *annotations]],
+        on=ENTRY_KEYS,
         how="left",
         suffixes=("", "_full"),
-        validate="many_to_one",
+        validate="one_to_one",
     )
-    if not joined["peptide_unmod"].eq(joined["peptide_unmod_full"]).all():
+    if any(not joined[column].eq(joined[f"{column}_full"]).all() for column in annotations):
         raise ValueError("variant labels are not a subset of the configured reference cohort")
     return frame

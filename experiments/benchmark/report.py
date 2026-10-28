@@ -7,8 +7,9 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 
-from alphanovo.utils.benchmark_scores import HEADLINE_METRICS as METRICS
-from experiments.benchmark.registry import CFG, ModelSpec, load_datasets, load_models
+from experiments.benchmark.curve_products import load_psm_counts
+from experiments.benchmark.registry import CFG, ModelSpec, load_models
+from experiments.benchmark.scoring import HEADLINE_METRICS as METRICS
 from experiments.benchmark.staging import normalize_species
 
 # Earlier metric exports display four decimal places; bootstrap arrays retain source precision.
@@ -31,7 +32,12 @@ def load_long(root: Path) -> pd.DataFrame:
         :data:`METRICS`. Species names are normalised, so the same species does
         not appear twice under different capitalisation.
     """
-    long = pd.read_csv(root / "master_table.csv")
+    long = pd.read_csv(
+        root / "master_table.csv",
+        dtype=dict.fromkeys(("dataset", "species", "model"), str),
+        keep_default_na=False,
+        na_values={"value": [""]},
+    )
     long["species"] = long["species"].map(normalize_species)
     keep = long[long["metric"].isin(METRICS.values())]
     wide = keep.pivot_table(
@@ -43,22 +49,17 @@ def load_long(root: Path) -> pd.DataFrame:
     return wide.rename(columns={v: k for k, v in METRICS.items()})
 
 
-def expected_grid(models: Mapping[str, ModelSpec] | Sequence[str], cells: dict, root: Path) -> pd.DataFrame:
-    """Enumerate every configured (model, cell, species) tuple.
-
-    Species per cell are the union of configured MGF files, observed
-    master-table rows, and missing species recorded in ``coverage.csv``. The
-    union is always checked against the recorded expected count, so an
-    incomplete but reachable MGF directory cannot silently shrink ``N``.
+def expected_grid(models: Mapping[str, ModelSpec] | Sequence[str], datasets: Sequence[str], root: Path) -> pd.DataFrame:
+    """Enumerate configured models over the saved reference populations.
 
     Parameters
     ----------
     models : Mapping[str, ModelSpec] or Sequence[str]
         Model registry, or model names when every pair is applicable.
-    cells : dict
-        Dataset cells keyed by cell key.
+    datasets : Sequence[str]
+        Benchmark identities selected from the scored analysis.
     root : Path
-        Benchmark root directory (for ``coverage.csv`` fallback).
+        Analysis directory containing saved curve availability.
 
     Returns
     -------
@@ -66,52 +67,17 @@ def expected_grid(models: Mapping[str, ModelSpec] | Sequence[str], cells: dict, 
         Columns: model, dataset, species, applicable.
     """
     model_specs = models if isinstance(models, Mapping) else dict.fromkeys(models)
-    coverage_path = root / "coverage.csv"
-    coverage = pd.read_csv(coverage_path) if coverage_path.exists() else pd.DataFrame()
-    master_path = root / "master_table.csv"
-    master = (
-        pd.read_csv(master_path, usecols=["dataset", "species"])
-        if master_path.exists()
-        else pd.DataFrame(columns=["dataset", "species"])
-    )
-
     rows = []
-    for cell in cells.values():
-        mgf_dir = Path(cell.mgf_dir)
-        discovered = {normalize_species(path.stem) for path in mgf_dir.glob("*.mgf")} if mgf_dir.exists() else set()
-        observed = {
-            normalize_species(value) for value in master.loc[master["dataset"].eq(cell.key), "species"].dropna()
-        }
-        cell_coverage = coverage[coverage["cell"].eq(cell.key)] if not coverage.empty else pd.DataFrame()
-        missing = {
-            normalize_species(value)
-            for entry in cell_coverage.get("missing_species", pd.Series(dtype=str)).dropna()
-            for value in str(entry).split(";")
-            if value
-        }
-        species = sorted(discovered | observed | missing)
-        expected_counts = pd.to_numeric(cell_coverage.get("expected", pd.Series(dtype=float)), errors="coerce").dropna()
-        unique_expected = sorted({int(value) for value in expected_counts})
-        if len(unique_expected) > 1:
-            raise ValueError(
-                f"{cell.key}: coverage.csv records inconsistent expected species counts: {unique_expected}"
-            )
-        if unique_expected and len(species) != unique_expected[0]:
-            raise ValueError(
-                f"{cell.key}: expected {unique_expected[0]} species but reconstructed {len(species)} "
-                "from MGF files, master_table.csv, and coverage.csv"
-            )
-        if not species:
-            raise ValueError(
-                f"{cell.key}: cannot reconstruct the expected species set from MGF files, "
-                "master_table.csv, or coverage.csv"
-            )
+    for dataset in datasets:
+        species = [normalize_species(name) for name in load_psm_counts(root, dataset)]
+        if len(species) != len(set(species)):
+            raise ValueError(f"{dataset}: reference species identities collide during normalization")
         for model, spec in model_specs.items():
-            applicable = spec is None or spec.applies_to(cell.key)
+            applicable = spec is None or spec.applies_to(dataset)
             rows.extend(
                 {
                     "model": model,
-                    "dataset": cell.key,
+                    "dataset": dataset,
                     "species": species_name,
                     "applicable": applicable,
                 }
@@ -293,8 +259,7 @@ def build_table(root: Path) -> pd.DataFrame:
     """
     real = load_long(root)
     models = load_models(CFG / "models.yaml")
-    cells = load_datasets(CFG / "datasets.yaml")
-    grid = expected_grid(models, cells, root)
+    grid = expected_grid(models, real["dataset"].unique().tolist(), root)
 
     return merge_expected_results(grid, real)
 

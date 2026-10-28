@@ -12,7 +12,7 @@ from experiments.immunopeptidomics.shared import deleak, denovo_spectra, novor, 
 
 
 @pytest.fixture
-def standardized_hla(tmp_path):
+def standardized_hla(tmp_path, prepared_hla_entries):
     alphabet = Alphabet()
     reference_masses = alphabet.get_residue_masses(alphabet.encode("AMPEPTLK", "Oxidation@M", "2"))
     prediction_masses = alphabet.get_residue_masses(alphabet.encode("AMPEPTLK", "", ""))
@@ -27,6 +27,7 @@ def standardized_hla(tmp_path):
             "mod_sites": "2",
         }
     )
+    references = prepared_hla_entries(references)
     references_path = tmp_path / "references.parquet"
     references.to_parquet(references_path)
     cohort = tmp_path / "cohort.json"
@@ -42,6 +43,7 @@ def standardized_hla(tmp_path):
             "valid": [True, True, False],
         }
     )
+    predictions = prepared_hla_entries(predictions)
     predictions_path = tmp_path / "predictions.parquet"
     predictions.to_parquet(predictions_path)
     return predictions_path, references_path, cohort
@@ -58,11 +60,11 @@ def test_hla_standardized_masses_preserve_ptms_invalid_emissions_and_missing_pre
     assert summary["n_invalid_emitted"] == 1
 
 
-def test_hla_normalized_loader_rejects_duplicate_spectrum_identity(standardized_hla):
+def test_hla_normalized_loader_rejects_duplicate_entry_identity(standardized_hla):
     predictions, _, _ = standardized_hla
     frame = pd.read_parquet(predictions)
     pd.concat([frame, frame.iloc[:1]], ignore_index=True).to_parquet(predictions)
-    with pytest.raises(ValueError, match="repeat a spectrum"):
+    with pytest.raises(ValueError, match="repeats a benchmark entry"):
         denovo_spectra.load_top_beam(predictions)
 
 
@@ -75,10 +77,49 @@ def test_hla_reference_annotations_must_be_resolved(standardized_hla):
         novor.score_predictions(str(predictions), str(references), str(cohort))
 
 
+def test_hla_two_labels_share_acquisition_but_keep_independent_scores_and_heldout_membership(standardized_hla):
+    predictions, references, cohort = standardized_hla
+    labels = pd.read_parquet(references)
+    labels.loc[1, ["scan", "source_spectrum_id"]] = [1, "1"]
+    labels.loc[1, ["sequence", "peptide_unmod", "mods", "mod_sites"]] = ["PEPTIDE", "PEPTIDE", "", ""]
+    labels.to_parquet(references)
+    outputs = pd.read_parquet(predictions)
+    alphabet = Alphabet()
+    outputs["pred_masses"] = [
+        outputs.pred_masses.iloc[1],
+        alphabet.get_residue_masses(alphabet.encode("PEPTIDE", "", "")),
+        *outputs.pred_masses.iloc[2:].tolist(),
+    ]
+    outputs.loc[1, ["scan", "source_spectrum_id", "pep_pred"]] = [1, "1", "PEPTLDE"]
+    outputs.to_parquet(predictions)
+
+    scored = novor.score_predictions(str(predictions), str(references), str(cohort))
+    assert scored.novor_match.tolist() == [True, True, False, False]
+    assert scored.input_entry_id.tolist() == ["1", "2", "3", "4"]
+    summary = novor.summarize(scored)
+    assert (summary["n_psms"], summary["n_spectra"]) == (4, 3)
+    heldout = references.with_name("heldout.parquet")
+    labels.iloc[[1]].to_parquet(heldout)
+    selected = novor.score_predictions(str(predictions), str(heldout), str(cohort))
+    assert selected.input_entry_id.tolist() == ["2"]
+    assert novor.summarize(selected)["peptide_recall"] == 1.0
+
+
+def test_hla_rejects_predictions_outside_full_prepared_population(standardized_hla):
+    predictions, references, cohort = standardized_hla
+    outputs = pd.read_parquet(predictions)
+    outputs.loc[0, "input_entry_id"] = "unknown"
+    outputs.to_parquet(predictions)
+    with pytest.raises(ValueError, match="outside the declared reference cohort"):
+        novor.score_predictions(str(predictions), str(references), str(cohort))
+
+
 def test_hla_run_without_predictions_retains_all_reference_misses(standardized_hla):
     predictions, references, cohort = standardized_hla
     labels = pd.read_parquet(references)
-    missing = labels.iloc[:1].assign(rawbase="run_without_outputs")
+    missing = labels.iloc[:1].assign(
+        rawbase="run_without_outputs", source_file="run_without_outputs.raw", input_file="run_without_outputs.hdf"
+    )
     pd.concat([labels, missing], ignore_index=True).to_parquet(references)
     cohort.write_text(json.dumps({"runs": ["run", "run_without_outputs"], "reference": {"path": str(references)}}))
     scored = novor.score_predictions(str(predictions), str(references), str(cohort))

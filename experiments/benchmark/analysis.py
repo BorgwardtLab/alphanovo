@@ -1,4 +1,4 @@
-"""Run benchmark scoring and uncertainty once for every declared reference spectrum."""
+"""Run benchmark scoring and uncertainty once for every declared reference PSM."""
 
 import sys
 from pathlib import Path
@@ -8,11 +8,10 @@ import pandas as pd
 import yaml
 from loguru import logger
 
-from alphanovo.utils.benchmark_scores import _safe_name, score_predictions, write_scores
-from alphanovo.utils.evaluation import align_predictions, load_references
 from alphanovo.utils.figures.baselines import validate_model_names
 from experiments.benchmark.bootstrap_metrics import bootstrap_group
 from experiments.benchmark.curve_products import curve_settings, write_pr_catalog
+from experiments.benchmark.evaluation import align_predictions, load_references
 from experiments.benchmark.pr_reporting import (
     PrCurveCatalog,
     PrCurveRequirements,
@@ -20,6 +19,8 @@ from experiments.benchmark.pr_reporting import (
     load_regime_pr_curves,
     load_species_pr_curves,
 )
+from experiments.benchmark.ptm_holdout_bootstrap import write_bootstrap_cell
+from experiments.benchmark.scoring import _safe_name, score_predictions, write_scores
 from experiments.benchmark.staging import normalize_species
 
 
@@ -184,7 +185,7 @@ def run_analysis(config_path: Path, cohort: tuple[str, str] | None = None) -> Pa
         dataset, species = cohort
         selected = references["dataset"].eq(dataset) & references["species"].eq(species)
         if not selected.any():
-            raise ValueError(f"reference cohort contains no spectra for dataset={dataset!r}, species={species!r}")
+            raise ValueError(f"reference cohort contains no PSMs for dataset={dataset!r}, species={species!r}")
         root = root / "species" / _safe_name(dataset) / _safe_name(species)
     settings = curve_settings(config["curves"])
     bootstrap = {
@@ -203,9 +204,18 @@ def run_analysis(config_path: Path, cohort: tuple[str, str] | None = None) -> Pa
     try:
         write_scores(root, frames)
         _write_uncertainty(root, frames, bootstrap)
+        if "ptm_holdout" in references.loc[selected, "dataset"].unique():
+            write_bootstrap_cell(
+                root / "metrics" / "ptm_holdout_bootstrap.parquet",
+                root / "psm",
+                "ptm_holdout",
+                int(bootstrap["num_replicates"]),
+                int(bootstrap["seed"]),
+                resampling_unit=str(bootstrap["resampling_unit"]),
+            )
         _write_pooled_groups(root, frames, bootstrap, groups)
         _write_curves(root, frames, settings, groups)
-        logger.info("Analyzed {} reference spectra for each of {} models", int(selected.sum()), len(frames))
+        logger.info("Analyzed {} reference PSMs for each of {} models", int(selected.sum()), len(frames))
     finally:
         logger.remove(log_sink)
     return root

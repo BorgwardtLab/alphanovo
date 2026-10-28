@@ -9,11 +9,11 @@ import typer
 import yaml
 from typer.testing import CliRunner
 
-from alphanovo.utils.benchmark_scores import write_scores
 from experiments.benchmark import nine_species_composite
 from experiments.benchmark.bootstrap_metrics import bootstrap_group
 from experiments.benchmark.nine_species_products import BAR_METRICS, load_bootstrap_products
 from experiments.benchmark.score import run
+from experiments.benchmark.scoring import write_scores
 
 
 @pytest.fixture
@@ -25,6 +25,8 @@ def products(tmp_path):
                 {
                     "dataset": benchmark,
                     "species": ["species_a"] * 2,
+                    "input_file": "prepared.hdf",
+                    "input_entry_id": ["0", "1"],
                     "source_spectrum_id": ["a:0", "a:1"],
                     "source_file": "original.raw",
                     "backbone_id": ["A", "C"],
@@ -77,8 +79,8 @@ def test_saved_products_preserve_points_and_draws(products, monkeypatch):
 @pytest.mark.parametrize(
     ("change", "reason"),
     [
-        ("point", "point disagrees with scored spectra"),
-        ("duplicate", "scored spectrum population disagrees"),
+        ("point", "point disagrees with scored PSMs"),
+        ("duplicate", "scored PSM population disagrees"),
         ("flag", "flags must be boolean"),
         ("abstention", "correct prediction cannot be an abstention"),
     ],
@@ -90,7 +92,7 @@ def test_saved_products_reject_inconsistent_scored_spectra(products, change, rea
     if change == "point":
         predictions["is_correct"] = False
     elif change == "duplicate":
-        predictions["source_spectrum_id"] = "a:0"
+        predictions["input_entry_id"] = "0"
     elif change == "flag":
         predictions["emitted"] = "invalid"
     else:
@@ -154,8 +156,10 @@ def test_render_entry_reads_standard_suite_products_without_sampling(tmp_path, m
     ]
     references = pd.DataFrame(identities, columns=["dataset", "species", "source_spectrum_id", "sequence"])
     references["source_file"] = "original.raw"
+    references["input_file"] = "prepared.hdf"
+    references["input_entry_id"] = references["source_spectrum_id"]
     reference_entries = labeled_references(references)
-    predictions = references[["dataset", "species", "source_file", "source_spectrum_id"]].copy()
+    predictions = references[["dataset", "species", "input_file", "input_entry_id"]].copy()
     predictions["pred_masses"] = [[71.0], [999.0]] * 18
     predictions["score"] = [0.9, 0.5] * 18
     predictions.to_parquet(tmp_path / "predictions.parquet", index=False)

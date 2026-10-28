@@ -1,7 +1,6 @@
 import json
 from pathlib import Path
 
-import h5py
 import numpy as np
 import pandas as pd
 import pytest
@@ -11,25 +10,30 @@ import yaml
 from typer.testing import CliRunner
 
 from alphanovo.peptides import format_sequence_with_mods, parse_modified_sequence, reference_residue_masses
-from alphanovo.utils.benchmark_scores import HEADLINE_METRICS, score_predictions, summarize_scores
-from alphanovo.utils.evaluation import PSM_KEYS, SPECTRUM_KEYS, align_predictions, load_references
-from alphanovo.utils.labeled_spectra import read_labeled_spectra
 from alphanovo.utils.mass_metrics import mass_precision_recall
 from alphanovo.utils.metrics import MassPrecisionRecall, MassPrecisionRecallBatched
-from experiments.benchmark.bootstrap_metrics import COUNT_COLUMNS, _reduce, validate_outputs
+from experiments.benchmark.bootstrap_metrics import COUNT_COLUMNS, _reduce, bootstrap_group, validate_outputs
 from experiments.benchmark.curve_products import curve_settings, load_pr_catalog
+from experiments.benchmark.evaluation import ENTRY_KEYS, align_predictions, load_references
 from experiments.benchmark.pr_reporting import PrCurveRequirements, load_regime_pr_curves, load_species_pr_curves
 from experiments.benchmark.score import run
 from experiments.benchmark.score_species import run as run_species
+from experiments.benchmark.scoring import HEADLINE_METRICS, score_predictions, summarize_scores
 
 
-def _write_reference_mgf(path, labels):
-    path.write_text(
-        "".join(
-            f"BEGIN IONS\nSOURCE_FILE=original.raw\nSOURCE_SPECTRUM_ID=s:{index}\nTITLE=opaque,{index}\nSEQ={label}\n100 10\nEND IONS\n"
-            for index, label in enumerate(labels)
-        )
-    )
+def _write_reference_table(path, labels):
+    annotations = [parse_modified_sequence(label) for label in labels]
+    pd.DataFrame(
+        {
+            "input_file": "prepared.hdf",
+            "input_entry_id": [str(index) for index in range(len(labels))],
+            "source_file": "original.raw",
+            "source_spectrum_id": [f"s:{index}" for index in range(len(labels))],
+            "sequence": [sequence for sequence, _, _, _ in annotations],
+            "mods": [";".join(mods) for _, mods, _, _ in annotations],
+            "mod_sites": [";".join(map(str, sites)) for _, _, sites, _ in annotations],
+        }
+    ).to_parquet(path, index=False)
 
 
 def _entries(path):
@@ -41,98 +45,73 @@ def input_tables(tmp_path: Path) -> tuple[Path, Path]:
     identities = {
         "dataset": ["benchmark"] * 3,
         "species": ["species"] * 3,
+        "input_file": ["prepared.hdf"] * 3,
+        "input_entry_id": ["0", "1", "2"],
         "source_file": ["original.raw"] * 3,
         "source_spectrum_id": ["s:0", "s:1", "s:2"],
     }
     predictions = pd.DataFrame({**identities, "pred_masses": [[71.0], [None], []], "score": [-2.0, 0.8, np.nan]})
-    reference_path, prediction_path = tmp_path / "references.mgf", tmp_path / "predictions.parquet"
-    _write_reference_mgf(reference_path, ["A", "C", "D"])
+    reference_path, prediction_path = tmp_path / "references.parquet", tmp_path / "predictions.parquet"
+    _write_reference_table(reference_path, ["A", "C", "D"])
     predictions.to_parquet(prediction_path, index=False)
     return reference_path, prediction_path
 
 
-@pytest.fixture(params=["mgf", "hdf"])
-def repeated_reference_input(request, tmp_path, labeled_references):
+@pytest.fixture(params=["csv", "parquet"])
+def repeated_reference_input(request, tmp_path):
     records = pd.DataFrame(
         [
-            ("original.raw", "0007", "SS", "", ""),
-            ("original.raw", "opaque,9", "C", "", ""),
-            ("original.raw", "0007", "SS", "", ""),
-            ("original.raw", "0007", "SS", "Phospho@S", "1"),
-            ("original.raw", "0007", "SS", "Phospho@S", "2"),
-            ("original.raw", "0007", "SS", "Phospho@S", "1"),
-            ("original.raw", "0007", "SS", "", ""),
-            ("original.raw", "0008", "SS", "", ""),
-            ("other.raw", "0007", "SS", "", ""),
-            ("original.raw", "0010", "I", "", ""),
-            ("original.raw", "0010", "L", "", ""),
-            ("original.raw", "opaque,9", "C", "Carbamidomethyl@C", "1"),
+            ("prepared.hdf", "0", "original.raw", "0007", "A", "", ""),
+            ("prepared.hdf", "1", "original.raw", "0007", "C", "", ""),
+            ("other.hdf", "0", "other.raw", "0007", "C", "", ""),
         ],
-        columns=["source_file", "source_spectrum_id", "sequence", "mods", "mod_sites"],
-    ).assign(dataset="benchmark", species="species")
-    if request.param == "mgf":
-        labels = [format_sequence_with_mods(row.sequence, row.mods, row.mod_sites) for row in records.itertuples()]
-        entries = labeled_references(records.assign(sequence=labels))
-    else:
-        path = tmp_path / "references.hdf"
-        with h5py.File(path, "w") as handle:
-            group = handle.create_group("library/precursor_df")
-            for column in PSM_KEYS[2:]:
-                group.create_dataset(column, data=records[column].tolist(), dtype=h5py.string_dtype())
-        entries = _entries(path)
-    return entries, records
-
-
-def test_references_deduplicate_psms_within_each_cohort(repeated_reference_input):
-    entries, records = repeated_reference_input
-    path = Path(entries[0]["path"])
-    original = path.read_bytes()
-    raw = read_labeled_spectra(path)
-    assert len(raw) == len(records)
-    pd.testing.assert_frame_equal(raw[PSM_KEYS[2:]], records[PSM_KEYS[2:]])
-    expected = records.iloc[[0, 1, 3, 4, 7, 8, 9, 10, 11]].reset_index(drop=True)
-    configured = [*entries, *entries, {**entries[0], "species": "other"}, {**entries[0], "dataset": "other"}]
-    references = load_references(configured)
-    cohorts = pd.concat(
-        [expected, expected.assign(species="other"), expected.assign(dataset="other")], ignore_index=True
+        columns=["input_file", "input_entry_id", "source_file", "source_spectrum_id", "sequence", "mods", "mod_sites"],
     )
-    pd.testing.assert_frame_equal(references[PSM_KEYS], cohorts[PSM_KEYS])
-    assert references.loc[6, "backbone_id"] == references.loc[7, "backbone_id"]
-    assert references.loc[6, "target_masses"] == references.loc[7, "target_masses"]
-    assert path.read_bytes() == original
+    path = tmp_path / f"references.{request.param}"
+    if request.param == "csv":
+        records.to_csv(path, index=False)
+    else:
+        records.to_parquet(path, index=False)
+    return _entries(path), records
+
+
+def test_references_preserve_prepared_population(repeated_reference_input):
+    entries, records = repeated_reference_input
+    references = load_references(entries)
+    pd.testing.assert_frame_equal(references[records.columns], records)
+    with pytest.raises(ValueError, match="duplicate benchmark entry"):
+        load_references(entries * 2)
 
 
 @pytest.mark.parametrize("missing_prediction", [False, True])
-def test_each_distinct_label_is_scored_separately(repeated_reference_input, tmp_path, *, missing_prediction):
+def test_each_distinct_label_survives_scoring_and_bootstrap(repeated_reference_input, tmp_path, *, missing_prediction):
     entries, _ = repeated_reference_input
     references = load_references(entries)
-    predictions = references.drop_duplicates(SPECTRUM_KEYS)[[*SPECTRUM_KEYS, "target_masses"]].rename(
-        columns={"target_masses": "pred_masses"}
-    )
-    predictions["score"] = np.arange(len(predictions), dtype=float)
+    predictions = references[[*ENTRY_KEYS, "target_masses"]].rename(columns={"target_masses": "pred_masses"})
+    predictions["pred_masses"] = [[71.037113805], [71.037113805], [103.009184505]]
+    predictions["score"] = [0.9, 0.8, 0.7]
     if missing_prediction:
         predictions = predictions.iloc[1:]
     path = tmp_path / "predictions.parquet"
     predictions.iloc[::-1].to_parquet(path, index=False)
     aligned = align_predictions(path, references)
-    pd.testing.assert_frame_equal(aligned[PSM_KEYS], references[PSM_KEYS])
+    pd.testing.assert_frame_equal(aligned[ENTRY_KEYS], references[ENTRY_KEYS])
     scored = score_predictions(aligned, "AlphaNovo")
-    assert scored["is_correct"].tolist() == [not missing_prediction, True, False, False, True, True, True, True, False]
-    assert scored["emitted"].tolist() == [
-        not missing_prediction,
-        True,
-        not missing_prediction,
-        not missing_prediction,
-        True,
-        True,
-        True,
-        True,
-        True,
-    ]
-    assert scored["score"].isna().equals(~scored["emitted"])
+    assert scored["is_correct"].tolist() == [not missing_prediction, False, True]
+    assert scored["emitted"].tolist() == [not missing_prediction, True, True]
     metrics = summarize_scores(scored).set_index("metric")["value"]
-    assert metrics[HEADLINE_METRICS["pep_recall"]] == pytest.approx((5 if missing_prediction else 6) / 9)
-    assert metrics[HEADLINE_METRICS["pep_precision"]] == pytest.approx(5 / 6 if missing_prediction else 6 / 9)
+    assert metrics[HEADLINE_METRICS["pep_recall"]] == pytest.approx((1 if missing_prediction else 2) / 3)
+    assert metrics[HEADLINE_METRICS["pep_precision"]] == pytest.approx(1 / 2 if missing_prediction else 2 / 3)
+    prefix = tmp_path / "bootstrap"
+    summary = bootstrap_group({"AlphaNovo": scored, "Casanovo": scored}, prefix, num_replicates=64, seed=7)
+    assert summary.n_psms.eq(3).all()
+    assert summary.n_spectra.eq(2).all()
+    assert summary.n_backbones.eq(2).all()
+    recall = summary.loc[summary.metric.eq("pep_recall"), "point"]
+    assert recall.eq(metrics[HEADLINE_METRICS["pep_recall"]]).all()
+    with np.load(prefix.with_suffix(".npz")) as draws:
+        np.testing.assert_array_equal(draws["AlphaNovo__pep_recall"], draws["Casanovo__pep_recall"])
+        assert len(np.unique(draws["AlphaNovo__pep_recall"])) > 1
 
 
 @pytest.fixture
@@ -251,11 +230,11 @@ def test_prediction_identities_must_belong_to_reference(input_tables: tuple[Path
     references, predictions = input_tables
     frame = pd.read_parquet(predictions)
     if change == "extra":
-        frame = pd.concat([frame, frame.iloc[[0]].assign(source_spectrum_id="s:extra")], ignore_index=True)
+        frame = pd.concat([frame, frame.iloc[[0]].assign(input_entry_id="extra")], ignore_index=True)
     else:
         frame = pd.concat([frame, frame.iloc[[0]]], ignore_index=True)
     frame.to_parquet(predictions, index=False)
-    with pytest.raises(ValueError, match="outside the reference cohort|duplicate spectrum"):
+    with pytest.raises(ValueError, match="outside the reference cohort|duplicate benchmark entry"):
         align_predictions(predictions, load_references(_entries(references)))
 
 
@@ -296,10 +275,15 @@ def test_incorrect_emission_flag_is_rejected(input_tables: tuple[Path, Path]):
         align_predictions(predictions, load_references(_entries(references)))
 
 
-@pytest.mark.parametrize("label", ["", "M[Unknown]", "A[UNIMOD:35]", "A[MassShift:+nan]"])
-def test_reference_chemistry_cannot_be_missing(input_tables, label):
+@pytest.mark.parametrize(
+    ("sequence", "mods", "sites"),
+    [("", "", ""), ("M", "Unknown@M", "1"), ("A", "Oxidation@M", "1"), ("A", "MassShift:+nan@A", "1")],
+)
+def test_reference_chemistry_cannot_be_missing(input_tables, sequence, mods, sites):
     references, _ = input_tables
-    _write_reference_mgf(references, [label, "C", "D"])
+    frame = pd.read_parquet(references)
+    frame.loc[0, ["sequence", "mods", "mod_sites"]] = [sequence, mods, sites]
+    frame.to_parquet(references, index=False)
     with pytest.raises(ValueError):
         load_references(_entries(references))
 
@@ -307,12 +291,12 @@ def test_reference_chemistry_cannot_be_missing(input_tables, label):
 @pytest.mark.parametrize("change", ["empty", "blank_identity"])
 def test_invalid_reference_populations_fail(input_tables, change):
     references, _ = input_tables
-    text = references.read_text()
+    frame = pd.read_parquet(references)
     if change == "empty":
-        text = ""
+        frame = frame.iloc[:0]
     else:
-        text = text.replace("SOURCE_SPECTRUM_ID=s:0", "SOURCE_SPECTRUM_ID=")
-    references.write_text(text)
+        frame.loc[0, "input_entry_id"] = ""
+    frame.to_parquet(references, index=False)
     with pytest.raises(ValueError):
         load_references(_entries(references))
 
@@ -356,10 +340,7 @@ def scoring_config(input_tables: tuple[Path, Path], tmp_path: Path) -> Path:
     return path
 
 
-@pytest.mark.parametrize("copies", [1, 3])
-def test_scoring_cli_writes_reconcilable_figure_products(scoring_config: Path, input_tables, tmp_path: Path, copies):
-    references, _ = input_tables
-    references.write_text(references.read_text() * copies)
+def test_scoring_cli_writes_reconcilable_figure_products(scoring_config: Path, input_tables, tmp_path: Path):
     app = typer.Typer()
     app.command()(run)
     result = CliRunner().invoke(app, [str(scoring_config)])
@@ -379,7 +360,7 @@ def test_scoring_cli_writes_reconcilable_figure_products(scoring_config: Path, i
     ):
         summary = validate_outputs(prefix)
         assert set(summary["model"]) == {"AlphaNovo", "Casanovo"}
-        assert summary["n_spectra"].eq(3).all()
+        assert summary["n_psms"].eq(3).all()
         with np.load(prefix.with_suffix(".npz"), allow_pickle=False) as archive:
             assert np.array_equal(archive["AlphaNovo__pep_recall"], archive["Casanovo__pep_recall"])
 
@@ -458,7 +439,7 @@ def test_analysis_keeps_unavailable_curves_and_full_denominators(
     metrics = pd.read_csv(output / "master_table.csv")
     assert metrics.loc[metrics["metric"].eq(HEADLINE_METRICS["pep_recall"]), "value"].eq(0).all()
     summary = validate_outputs(output / "bootstrap/results/benchmark/species/bootstrap")
-    assert summary["n_spectra"].eq(3).all()
+    assert summary["n_psms"].eq(3).all()
     with pytest.raises(ValueError, match="population"):
         load_pr_catalog(output, {"benchmark": ["species"]}, {"benchmark": ["AlphaNovo"]}, {"benchmark": {"species": 2}})
 
@@ -529,7 +510,7 @@ def test_species_cli_scores_complete_declared_cohort(scoring_config: Path, input
 
 @pytest.mark.parametrize(("dataset", "species"), [("missing", "species"), ("benchmark", "missing")])
 def test_species_cli_rejects_unknown_cohorts(scoring_config: Path, dataset: str, species: str):
-    with pytest.raises(ValueError, match="reference cohort contains no spectra"):
+    with pytest.raises(ValueError, match="reference cohort contains no PSMs"):
         run_species(scoring_config, dataset, species)
     assert not (scoring_config.parent / "results").exists()
 
@@ -564,6 +545,8 @@ def chemical_inputs(tmp_path):
     identities = {
         "dataset": ["benchmark"] * 4,
         "species": ["species"] * 4,
+        "input_file": ["prepared.hdf"] * 4,
+        "input_entry_id": [str(index) for index in range(4)],
         "source_file": ["original.raw"] * 4,
         "source_spectrum_id": [f"s:{index}" for index in range(4)],
     }
@@ -589,9 +572,9 @@ def chemical_inputs(tmp_path):
             if sequence
             else []
         )
-    reference_path = tmp_path / "references.mgf"
+    reference_path = tmp_path / "references.parquet"
     prediction_path = tmp_path / "predictions.parquet"
-    _write_reference_mgf(
+    _write_reference_table(
         reference_path,
         [
             format_sequence_with_mods(sequence, mods, site)

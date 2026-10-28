@@ -9,9 +9,10 @@ import pandas as pd
 
 from alphanovo.utils.bootstrap import multinomial_weights, percentile_interval
 from alphanovo.utils.mass_metrics import precision_recall_from_counts
+from experiments.benchmark.evaluation import ACQUISITION_KEYS, ENTRY_KEYS
 
 RACE_METRICS = ("pep_recall", "pep_precision", "aa_recall", "aa_precision")
-OUTPUT_SCHEMA_VERSION = 5
+OUTPUT_SCHEMA_VERSION = 6
 COUNT_COLUMNS = ("pep_match", "pred_nonempty", "aa_matches", "aa_predicted", "aa_target")
 
 
@@ -42,11 +43,11 @@ def _interval(samples: np.ndarray, point: float, n_units: int) -> tuple[float, f
 
 
 def _cluster_layout(backbones: np.ndarray, resampling_unit: str) -> tuple[np.ndarray, np.ndarray, int]:
-    if resampling_unit not in {"backbone", "spectrum"}:
-        raise ValueError("resampling_unit must be 'backbone' or 'spectrum'")
+    if resampling_unit not in {"backbone", "entry"}:
+        raise ValueError("resampling_unit must be 'backbone' or 'entry'")
     _, inverse, counts = np.unique(backbones, return_inverse=True, return_counts=True)
     balanced = 1.0 / counts[inverse]
-    if resampling_unit == "spectrum":
+    if resampling_unit == "entry":
         return np.arange(len(backbones)), balanced, len(backbones)
     return inverse, balanced, len(counts)
 
@@ -60,13 +61,14 @@ def _summary_row(  # noqa: PLR0913 - preserve explicit statistical axes and sett
     balanced: float,
     samples: np.ndarray,
     *,
+    n_psms: int,
     n_spectra: int,
     n_backbones: int,
     n_units: int,
     num_replicates: int,
     seed: int,
     resampling_unit: str,
-    estimand: str = "spectrum_weighted",
+    estimand: str = "psm_weighted",
 ) -> dict[str, object]:
     low, high, status = _interval(samples, point, n_units)
     return {
@@ -78,9 +80,9 @@ def _summary_row(  # noqa: PLR0913 - preserve explicit statistical axes and sett
         "point_backbone_balanced": balanced,
         "estimand": estimand,
         "balanced_estimand": (
-            "equal_backbone_row_weighted_ratio"
-            if estimand == "spectrum_weighted"
-            else "equal_stratum_mean_of_equal_backbone_row_weighted_ratios"
+            "equal_backbone_psm_weighted_ratio"
+            if estimand == "psm_weighted"
+            else "equal_stratum_mean_of_equal_backbone_psm_weighted_ratios"
         ),
         "bootstrap_mean": float(samples.mean()),
         "bootstrap_std": float(samples.std(ddof=1)),
@@ -88,21 +90,22 @@ def _summary_row(  # noqa: PLR0913 - preserve explicit statistical axes and sett
         "ci_high": high,
         "interval_status": status,
         "num_replicates": num_replicates,
+        "n_psms": n_psms,
         "n_spectra": n_spectra,
         "n_backbones": n_backbones,
         "seed": seed,
         "resampling_unit": resampling_unit,
-        "inference_scope": "backbone_cluster" if resampling_unit == "backbone" else "conditional_on_spectra",
+        "inference_scope": "backbone_cluster" if resampling_unit == "backbone" else "conditional_on_entries",
     }
 
 
 def _validate_arrays(arrays: dict[str, np.ndarray]) -> None:
     required = {*COUNT_COLUMNS, "backbone_id"}
     if not required <= arrays.keys():
-        raise ValueError(f"scored spectrum counts are missing: {sorted(required.difference(arrays))}")
+        raise ValueError(f"scored PSM counts are missing: {sorted(required.difference(arrays))}")
     sizes = {len(arrays[name]) for name in required}
     if len(sizes) != 1 or sizes == {0} or any(arrays[name].ndim != 1 for name in required):
-        raise ValueError("scored spectrum counts must be nonempty aligned vectors")
+        raise ValueError("scored PSM counts must be nonempty aligned vectors")
     for name in COUNT_COLUMNS:
         values = arrays[name]
         if not np.isfinite(values).all() or (values < 0).any() or not np.equal(values, np.floor(values)).all():
@@ -130,13 +133,13 @@ def _source_arrays(record: dict[str, object]) -> list[dict[str, np.ndarray]]:
     parts = []
     for member in records:
         if "members" in member:
-            raise ValueError("bootstrap source members must name individual scored spectrum tables")
+            raise ValueError("bootstrap source members must name individual scored PSM tables")
         with np.load(Path(str(member["cache_path"])), allow_pickle=False) as archive:
             arrays = {name: archive[name] for name in archive.files}
         _validate_arrays(arrays)
         parts.append(arrays)
     if not parts:
-        raise ValueError("bootstrap group has no scored reference spectra")
+        raise ValueError("bootstrap group has no scored reference PSMs")
     return parts
 
 
@@ -153,6 +156,7 @@ def _check_group(summary: pd.DataFrame, metadata: dict[str, object]) -> dict[str
         "species",
         "num_replicates",
         "seed",
+        "n_psms",
         "n_spectra",
         "n_backbones",
         "resampling_unit",
@@ -175,7 +179,7 @@ def _check_group(summary: pd.DataFrame, metadata: dict[str, object]) -> dict[str
     caches = metadata["caches"]
     if not isinstance(caches, dict) or set(caches) != set(models):
         raise ValueError("bootstrap models do not match their scored input tables")
-    for name in ("dataset", "species", "num_replicates", "seed", "n_spectra", "resampling_unit"):
+    for name in ("dataset", "species", "num_replicates", "seed", "n_psms", "n_spectra", "resampling_unit"):
         if not summary[name].eq(metadata[name]).all():
             raise ValueError(f"bootstrap summary {name} does not match its settings")
     if any(not isinstance(model, str) for model in models):
@@ -189,7 +193,7 @@ def _check_group(summary: pd.DataFrame, metadata: dict[str, object]) -> dict[str
             or (
                 any(
                     key in left and key in right and not np.array_equal(left[key], right[key])
-                    for key in ("source_file", "source_spectrum_id")
+                    for key in [*ENTRY_KEYS, "source_file", "source_spectrum_id"]
                 )
             )
             for left, right in zip(first, candidate, strict=True)
@@ -231,7 +235,12 @@ def _check_endpoints(
     if set(archive) != expected_keys or list(archive) != metadata["replicate_keys"]:
         raise ValueError("bootstrap endpoints differ from their replicate arrays")
     for model, source_parts in parts.items():
-        direct, balanced, units, spectra, backbones = _point_parts(source_parts, unit, macro=macro)
+        direct, balanced, units, psms, backbones = _point_parts(source_parts, unit, macro=macro)
+        spectra = len(
+            pd.concat(
+                [pd.DataFrame({key: part[key] for key in ACQUISITION_KEYS}) for part in source_parts]
+            ).drop_duplicates()
+        )
         selected = summary.loc[summary["model"].eq(model)]
         if set(selected["metric"]) != set(RACE_METRICS):
             raise ValueError("bootstrap summary does not contain the reported metric set")
@@ -251,12 +260,17 @@ def _check_endpoints(
             expected = [direct[row.metric], balanced[row.metric], samples.mean(), samples.std(ddof=1), low, high]
             if not np.allclose(actual, expected, rtol=1e-10, atol=1e-12, equal_nan=True):
                 raise ValueError("bootstrap summary disagrees with scored counts or replicate intervals")
-            if row.interval_status != status or row.n_spectra != spectra or row.n_backbones != backbones:
+            if (
+                row.interval_status != status
+                or row.n_psms != psms
+                or row.n_spectra != spectra
+                or row.n_backbones != backbones
+            ):
                 raise ValueError("bootstrap interval status or population counts disagree")
 
 
 def validate_outputs(output_prefix: Path) -> pd.DataFrame:
-    """Reconcile a saved uncertainty bundle with its scored spectrum counts.
+    """Reconcile a saved uncertainty bundle with its scored PSM counts.
 
     Parameters
     ----------
@@ -273,13 +287,13 @@ def validate_outputs(output_prefix: Path) -> pd.DataFrame:
     summary = pd.read_csv(output_prefix.with_suffix(".csv"))
     parts = _check_group(summary, metadata)
     macro = bool(metadata.get("macro"))
-    estimand = "equal_stratum_mean_of_spectrum_weighted_metrics" if macro else "spectrum_weighted"
+    estimand = "equal_stratum_mean_of_psm_weighted_metrics" if macro else "psm_weighted"
     if not summary["estimand"].eq(estimand).all():
         raise ValueError("bootstrap summary has an inconsistent estimand")
     balanced = (
-        "equal_stratum_mean_of_equal_backbone_row_weighted_ratios" if macro else "equal_backbone_row_weighted_ratio"
+        "equal_stratum_mean_of_equal_backbone_psm_weighted_ratios" if macro else "equal_backbone_psm_weighted_ratio"
     )
-    scope = "backbone_cluster" if metadata["resampling_unit"] == "backbone" else "conditional_on_spectra"
+    scope = "backbone_cluster" if metadata["resampling_unit"] == "backbone" else "conditional_on_entries"
     if not summary["balanced_estimand"].eq(balanced).all() or not summary["inference_scope"].eq(scope).all():
         raise ValueError("bootstrap summary has inconsistent sensitivity or sampling definitions")
     if macro and metadata["aggregation"] != "equal_stratum_macro":
@@ -294,20 +308,20 @@ def _scored_parts(frames: Mapping[str, pd.DataFrame]) -> tuple[list[str], dict[s
         raise ValueError("at least one scored model is required")
     first = next(iter(frames.values()))
     species = sorted(first["species"].unique())
-    keys = ["species", "source_file", "source_spectrum_id", "backbone_id", "aa_target"]
+    keys = [*ENTRY_KEYS, "source_file", "source_spectrum_id", "backbone_id", "aa_target"]
     parts = {}
     for model, frame in frames.items():
-        if frame.duplicated(["dataset", "species", "source_file", "source_spectrum_id"]).any():
-            raise ValueError("bootstrap inputs contain duplicate spectrum identities")
+        if frame.duplicated(ENTRY_KEYS).any():
+            raise ValueError("bootstrap inputs contain duplicate benchmark entry identities")
         if not frame[keys].reset_index(drop=True).equals(first[keys].reset_index(drop=True)):
-            raise ValueError("bootstrap models must share the same reference spectra and order")
+            raise ValueError("bootstrap models must share the same reference entries and order")
         parts[model] = []
         for name in species:
             selected = frame.loc[frame["species"].eq(name)]
             arrays = {column: selected[column].to_numpy() for column in COUNT_COLUMNS}
             arrays["backbone_id"] = selected["backbone_id"].to_numpy(dtype=str)
-            arrays["source_file"] = selected["source_file"].to_numpy(dtype=str)
-            arrays["source_spectrum_id"] = selected["source_spectrum_id"].to_numpy(dtype=str)
+            for key in [*ENTRY_KEYS, "source_file", "source_spectrum_id"]:
+                arrays[key] = selected[key].to_numpy(dtype=str)
             _validate_arrays(arrays)
             parts[model].append(arrays)
     return species, parts
@@ -370,7 +384,7 @@ def _summary_frame(
     rows = []
     macro = metadata["macro"]
     for model, sources in parts.items():
-        direct, balanced, units, spectra, backbones = _point_parts(sources, metadata["resampling_unit"], macro=macro)
+        direct, balanced, units, psms, backbones = _point_parts(sources, metadata["resampling_unit"], macro=macro)
         rows.extend(
             _summary_row(
                 model,
@@ -380,13 +394,14 @@ def _summary_frame(
                 point,
                 balanced[metric],
                 draws[f"{model}__{metric}"],
-                n_spectra=spectra,
+                n_psms=psms,
+                n_spectra=metadata["n_spectra"],
                 n_backbones=backbones,
                 n_units=units,
                 num_replicates=metadata["num_replicates"],
                 seed=metadata["seed"],
                 resampling_unit=metadata["resampling_unit"],
-                estimand="equal_stratum_mean_of_spectrum_weighted_metrics" if macro else "spectrum_weighted",
+                estimand="equal_stratum_mean_of_psm_weighted_metrics" if macro else "psm_weighted",
             )
             for metric, point in direct.items()
         )
@@ -401,7 +416,7 @@ def _save_bundle(
     if metadata["macro"]:
         metadata["aggregation"] = "equal_stratum_macro"
     if metadata["pooled"]:
-        metadata["species_n_spectra"] = {
+        metadata["species_n_psms"] = {
             name: len(arrays["backbone_id"])
             for name, arrays in zip(metadata["species_order"], next(iter(parts.values())), strict=True)
         }
@@ -427,23 +442,23 @@ def bootstrap_group(  # noqa: PLR0913 - public scientific sampling controls
     Parameters
     ----------
     frames : mapping of str to pandas.DataFrame
-        Model names mapped to scored spectra from one dataset in reference order.
+        Model names mapped to scored PSMs from one dataset in reference order.
     output_prefix : pathlib.Path
         Destination prefix for summary CSV, replicate NPZ and settings JSON.
     num_replicates, seed, chunk_size : int
         Number of resamples, reproducible random seed and bounded draw chunk size.
-    resampling_unit : {"backbone", "spectrum"}
-        Shared reference-backbone clusters, or conditional spectrum resampling.
+    resampling_unit : {"backbone", "entry"}
+        Shared reference-backbone clusters, or conditional benchmark-entry resampling.
     macro : bool
         Average stratum metrics equally. Repeated backbones share one multiplicity
         across strata; an empty resampled stratum makes that replicate undefined.
     group_name : str, optional
-        Explicit name for a spectrum-weighted pooled group.
+        Explicit name for a PSM-weighted pooled group.
 
     Returns
     -------
     pandas.DataFrame
-        Spectrum-weighted points and paired percentile uncertainty summaries.
+        PSM-weighted points and paired percentile uncertainty summaries.
     """
     datasets = {value for frame in frames.values() for value in frame["dataset"].unique()}
     if len(datasets) != 1:
@@ -468,7 +483,8 @@ def bootstrap_group(  # noqa: PLR0913 - public scientific sampling controls
         "species_order": species,
         "num_replicates": num_replicates,
         "seed": seed,
-        "n_spectra": len(next(iter(frames.values()))),
+        "n_psms": len(next(iter(frames.values()))),
+        "n_spectra": len(next(iter(frames.values())).drop_duplicates(ACQUISITION_KEYS)),
         "resampling_unit": resampling_unit,
         "model_order": list(frames),
         "metric_order": list(RACE_METRICS),

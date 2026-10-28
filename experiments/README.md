@@ -6,9 +6,9 @@ from `config/hydra/launcher/`. Inspect the composed configuration with
 `--cfg job`; submit with `--multirun`.
 
 ```bash
-uv run python -m experiments.benchmark.run_alphanovo +benchmark=run_alphanovo \
+uv run python scripts/inference.py +benchmark=run_alphanovo \
   inference.model.checkpoint=/shared/model.ckpt \
-  inference.species_data_root=/shared/curated_hdf --cfg job
+  inference.peak_path=/shared/prepared/mouse.hdf --cfg job
 uv run python scripts/preprocessing/extract_training_sequences.py \
   training_dir=/shared/training output=outputs/training_sequences.txt
 make -n test-cluster SITE=dais

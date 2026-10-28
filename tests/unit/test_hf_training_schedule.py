@@ -280,8 +280,12 @@ def test_initialize_trainer_does_not_resolve_hf_training_schedule(test_config, m
     assert captured_kwargs["val_check_interval"] == config.training.val_check_interval
 
 
-def test_inference_does_not_resolve_hf_training_schedule(test_config, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("compute_metrics", [False, True])
+def test_evaluate_does_not_resolve_hf_training_schedule(
+    test_config, monkeypatch: pytest.MonkeyPatch, *, compute_metrics: bool
+) -> None:
     config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
+    config.inference.compute_metrics = compute_metrics
     config.data.training_data_path = "/definitely/missing/train"
     config.compute.accelerator = "gpu"
     config.compute.devices = 2
@@ -299,7 +303,7 @@ def test_inference_does_not_resolve_hf_training_schedule(test_config, monkeypatc
         test_dataset = None
 
         def setup(self, stage: str | None = None) -> None:
-            assert stage == "predict"
+            assert stage == "test"
 
     def _trainer_stub(**kwargs):
         return _TrainerStub()
@@ -308,8 +312,15 @@ def test_inference_does_not_resolve_hf_training_schedule(test_config, monkeypatc
     monkeypatch.setattr("alphanovo.runtime.controller.pl.Trainer", _trainer_stub)
 
     controller = ModelController(config)
-    controller.initialize_model = lambda *, load_weights: setattr(controller, "model", SimpleNamespace())
-    controller.initialize_data_module = lambda test_paths: setattr(controller, "datamodule", _DataModuleStub())
+    controller.initialize_model = lambda *, load_weights: setattr(controller, "model", object())
+
+    def initialize_data_module(test_paths, *, include_targets):
+        assert test_paths == ["/test/split"]
+        assert include_targets is compute_metrics
+        controller.datamodule = _DataModuleStub()
+
+    controller.initialize_data_module = initialize_data_module
+    controller._process_predictions = lambda predictions: pd.DataFrame({"spec_idx": [0]})
 
     controller.prepare_inference()
     predictions, _ = controller.predict_prepared(["/test/split"])

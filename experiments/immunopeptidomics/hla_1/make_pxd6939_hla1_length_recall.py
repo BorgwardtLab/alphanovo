@@ -1,8 +1,8 @@
 """Render PXD006939 HLA-I length metrics, backbone recovery and paired motifs.
 
-Recall divides same-spectrum PTM-aware matches by labelled spectra; precision
+Recall divides same-spectrum PTM-aware matches by reference PSMs; precision
 divides by emissions. Bin both by reference lengths 8-11 aa and retain missing
-predictions as recall misses. Backdrop labels give spectrum counts.
+predictions as recall misses. Backdrop labels give PSM counts.
 
 Export separate unlettered panels and a shared legend. ``--deleaked`` selects the
 MetaPTCM v0.8.3 construction-time holdout.
@@ -76,7 +76,7 @@ def draw_length_metric(
     title : str
         Panel title.
     counts : pd.Series
-        Labelled-spectrum population per length, indexed by length in plot order. Doubles as the x order.
+        Reference PSM population per length, indexed by length in plot order. Doubles as the x order.
     """
     count_backdrop(ax, counts.to_numpy())
     xs = range(len(counts))
@@ -133,8 +133,8 @@ def _load_scored_frames(
 def _save_length_panels(frames: dict[str, pd.DataFrame], counts: pd.Series, name: str, suffix: str) -> list[Path]:
     written = []
     for metric, title, ylabel in (
-        ("recall", "PTM-aware peptide recall", "matched / labelled spectra"),
-        ("precision", "PTM-aware peptide precision", "matched / emitted spectra"),
+        ("recall", "PTM-aware peptide recall", "matched / reference PSMs"),
+        ("precision", "PTM-aware peptide precision", "matched / emitted predictions"),
     ):
         fig, ax = plt.subplots(figsize=(COL_W, COL_W * 0.78))
         draw_length_metric(ax, frames, metric, title, counts)

@@ -13,5 +13,7 @@ uv run python experiments/species_benchmark/nine_species_benchmark.py \
   inference.model.checkpoint=/shared/model.ckpt
 ```
 
-For cross-model evaluation and current results, use the
-[private benchmark workflow](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition).
+For common preparation, cross-model evaluation and figures, use the
+[benchmark workflow](../benchmark/README.md). Baseline execution and native
+prediction formatting live in the
+[private repository](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition).

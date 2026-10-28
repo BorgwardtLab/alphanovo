@@ -24,7 +24,7 @@ from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure, stylize
 from experiments.immunopeptidomics.shared import denovo_spectra as ds
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS, variant
-from experiments.immunopeptidomics.shared.input_evidence import cohort_labels
+from experiments.immunopeptidomics.shared.input_evidence import cohort_labels, reference_annotations
 from experiments.immunopeptidomics.shared.logo import (
     draw_mirror_logo,
     set_mirror_population_title,
@@ -237,7 +237,7 @@ def load_inputs(
     tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]
         Labelled spectra, top-beam de novo predictions and the NetMHCIIpan core table.
     """
-    labelled = pd.read_parquet(gt).drop_duplicates(["rawbase", "scan"])
+    labelled = reference_annotations(pd.read_parquet(gt))
     if cohort_rawbases is not None:
         labelled = labelled.loc[labelled["rawbase"].isin(cohort_rawbases)].copy()
     predictions = ds.load_top_beam(PRED_DIR)

@@ -307,16 +307,16 @@ def _bar_atlas_spectrum_counts(
     dataset: str,
     species_order: Sequence[str],
 ) -> dict[str, int]:
-    _require_columns(direct, {"dataset", "species", "n_spectra"}, "Direct bootstrap frame")
+    _require_columns(direct, {"dataset", "species", "n_psms"}, "Direct bootstrap frame")
     dataset_rows = direct[direct["dataset"].eq(dataset)]
     counts: dict[str, int] = {}
     for species in species_order:
-        values = dataset_rows.loc[dataset_rows["species"].eq(species), "n_spectra"].dropna().unique()
+        values = dataset_rows.loc[dataset_rows["species"].eq(species), "n_psms"].dropna().unique()
         if len(values) != 1:
-            raise ValueError(f"{dataset}/{species}: expected one bootstrap spectrum count, found {values.tolist()}")
+            raise ValueError(f"{dataset}/{species}: expected one bootstrap PSM count, found {values.tolist()}")
         count = int(values[0])
         if count <= 0:
-            raise ValueError(f"{dataset}/{species}: bootstrap spectrum count must be positive")
+            raise ValueError(f"{dataset}/{species}: bootstrap PSM count must be positive")
         counts[species] = count
     return counts
 
@@ -391,7 +391,7 @@ def plot_model_bar_atlas(
     for index, (species_name, ax) in enumerate(zip(species, axes, strict=False)):
         _draw_bar_panel(ax, species_name, models, statuses, intervals)
         species_label = _species_panel_label(species_name).replace("\n", " ")
-        ax.set_title(f"{_italic(species_label)}\n$N$ = {counts[species_name]:,} spectra")
+        ax.set_title(f"{_italic(species_label)}\n$N$ = {counts[species_name]:,} PSMs")
         row, col = divmod(index, ncols)
         if row < nrows - 1:
             ax.tick_params(axis="x", labelbottom=False)
@@ -763,7 +763,7 @@ def _regime_intervals(
     """Resolve one interval per model for a regime column, plus its fallback status.
 
     A single-species column reads that species' direct interval; a regime column
-    reads the spectrum-pooled interval computed over the concatenated species.
+    reads the PSM-pooled interval computed over the concatenated species.
     """
     _label_unused, group_species, is_species = column
     key = regime_column_key(group_species, is_species=is_species)
@@ -920,8 +920,8 @@ def plot_five_species_regime_summary(  # noqa: PLR0913 - direct and pooled evide
 ) -> list[Figure]:
     """Plot per-model metrics and digest profiles grouped by preparation regime.
 
-    Pool non-tryptic species by spectrum count; retain other species individually.
-    Metric bars use 95% spectrum-bootstrap percentile intervals. Lower panels show
+    Pool non-tryptic species by PSM count; retain other species individually.
+    Metric bars use 95% backbone-bootstrap percentile intervals. Lower panels show
     C-terminal composition and the fraction of modified reference peptides.
 
     Parameters
@@ -929,7 +929,7 @@ def plot_five_species_regime_summary(  # noqa: PLR0913 - direct and pooled evide
     direct : pandas.DataFrame
         Validated per-species bootstrap summaries.
     pooled : pandas.DataFrame
-        Validated spectrum-pooled bootstrap summaries whose ``species`` field
+        Validated PSM-pooled bootstrap summaries whose ``species`` field
         carries the regime key from :func:`regime_column_key`.
     table : pandas.DataFrame
         Completeness-aware benchmark table.
@@ -1129,7 +1129,7 @@ def plot_regime_metric_panel(  # noqa: PLR0913 - one panel is identified by ever
     direct : pandas.DataFrame
         Validated per-species bootstrap summaries.
     pooled : pandas.DataFrame
-        Validated spectrum-pooled regime bootstrap summaries.
+        Validated PSM-pooled regime bootstrap summaries.
     table : pandas.DataFrame
         Completeness-aware benchmark table.
     dataset : str

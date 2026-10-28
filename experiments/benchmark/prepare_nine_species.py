@@ -5,7 +5,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated
 
@@ -22,10 +21,10 @@ from alphanovo.peptides.parsing import parse_modified_sequence
 from alphanovo.utils.converters.base_converter import ConversionMode
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
-from alphanovo.utils.evaluation import SPECTRUM_KEYS, load_references
 from alphanovo.utils.logging import configure_logging
-from alphanovo.utils.spectrum_identity import mgf_identity
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_values
+from experiments.benchmark.prepare import write_prepared_inputs
+from experiments.benchmark.spectrum_identity import mgf_identity
 
 app = typer.Typer(add_completion=False)
 _PRODUCER_VERSION = "1.3.4"
@@ -70,8 +69,6 @@ def _source_mapping(path: Path, configured_species: dict) -> pd.DataFrame:
     source_species = [entry["source_species"] for entry in configured_species.values()]
     if len(set(source_species)) != len(source_species) or set(source_species) != set(mapping["species"]):
         raise ValueError("configured species must match the complete source-map population exactly")
-    if mapping.duplicated(_SOURCE_KEYS).any():
-        raise ValueError("source map contains duplicate acquisition spectrum identities")
     for column in ("mgf_row", "scan", "charge"):
         values = pd.to_numeric(mapping[column], errors="raise").to_numpy(dtype=float)
         if not np.all(np.isfinite(values) & (values >= (1 if column == "scan" else 0)) & (values == np.floor(values))):
@@ -138,12 +135,13 @@ def _stage_source(source: Path, mapping: pd.DataFrame, destination: Path) -> Non
                 writer.write(f"SOURCE_FILE={record.source_file}\nSOURCE_SPECTRUM_ID={record.source_spectrum_id}\n")
 
 
-def _acquisition_metadata(
+def _acquisition_metadata(  # noqa: C901 - compare every released acquisition field at one join
     source: Path,
     library: SpecLibFlat,
     mapping: pd.DataFrame,
 ) -> pd.DataFrame:
-    selected = dict(zip(mapping["scan"], mapping.index, strict=True))
+    selected = {scan: group.index.tolist() for scan, group in mapping.groupby("scan", sort=False)}
+    seen = set()
     metadata = {}
     with mzml.MzML(str(source), use_index=False, iterative=True, decode_binary=False) as spectra:
         for spectrum in spectra:
@@ -153,9 +151,10 @@ def _acquisition_metadata(
             scan = int(match.group(1))
             if scan not in selected:
                 continue
-            if scan in metadata or spectrum["ms level"] != 2:
+            if scan in seen or spectrum["ms level"] != 2:
                 raise ValueError(f"{source}: selected scan {scan} is repeated or is not MS2")
-            index = selected[scan]
+            seen.add(scan)
+            index = selected[scan][0]
             reference = library.precursor_df.iloc[index]
             acquired = MzMLParser._extract_precursor_info(spectrum, index)
             if acquired["precursor_mz_source"] != "selected_ion":
@@ -165,9 +164,18 @@ def _acquisition_metadata(
             if reference.charge != acquired["charge"] or abs(reference.rt - acquired["rt"] * 60.0) > 0.001:
                 raise ValueError(f"{source}: acquisition charge or retention time differs at scan {scan}")
             validate_isolation_window_values(*(acquired[name] for name in ISOLATION_WINDOW_COLUMNS))
-            metadata[scan] = {"mgf_row": index, **{name: acquired[name] for name in ISOLATION_WINDOW_COLUMNS}}
-    if set(metadata) != set(selected):
-        raise ValueError(f"{source}: missing selected RAW scans {sorted(set(selected) - set(metadata))[:10]}")
+            for position in selected[scan]:
+                duplicate = library.precursor_df.iloc[position]
+                if not np.array_equal(
+                    reference[["precursor_mz", "charge", "rt"]], duplicate[["precursor_mz", "charge", "rt"]]
+                ):
+                    raise ValueError(f"{source}: repeated scan {scan} has inconsistent acquisition values")
+                metadata[position] = {
+                    "mgf_row": position,
+                    **{name: acquired[name] for name in ISOLATION_WINDOW_COLUMNS},
+                }
+    if seen != set(selected):
+        raise ValueError(f"{source}: missing selected RAW scans {sorted(set(selected) - seen)[:10]}")
     return pd.DataFrame(metadata.values()).set_index("mgf_row")
 
 
@@ -197,26 +205,6 @@ def _read_acquisitions(
     return pd.concat(metadata).sort_index()
 
 
-def _spectra(library: SpecLibFlat, mapping: pd.DataFrame) -> Iterator[dict]:
-    for index, record in mapping.iterrows():
-        reference = library.precursor_df.iloc[index]
-        peaks = library.fragment_df.iloc[int(reference.flat_frag_start_idx) : int(reference.flat_frag_stop_idx)]
-        params = {
-            "title": record["original_title"],
-            "source_file": record["source_file"],
-            "source_spectrum_id": record["source_spectrum_id"],
-            "pepmass": reference.precursor_mz,
-            "rtinseconds": reference.rt,
-            "seq": record["label"],
-            **{name.lower(): record[name] for name in ISOLATION_WINDOW_COLUMNS},
-        }
-        if record["original_scans"]:
-            params["scans"] = record["original_scans"]
-        if reference.charge > 0:
-            params["charge"] = int(reference.charge)
-        yield {"params": params, "m/z array": peaks["mz"].to_numpy(), "intensity array": peaks["intensity"].to_numpy()}
-
-
 def _validate_conversion(original: SpecLibFlat, restored: SpecLibFlat, positions: np.ndarray) -> None:
     expected = original.precursor_df.iloc[positions]
     observed = restored.precursor_df
@@ -238,28 +226,37 @@ def _validate_conversion(original: SpecLibFlat, restored: SpecLibFlat, positions
             raise ValueError(f"conversion changes released peaks for spectrum {target.spec_idx}")
 
 
-def _write_inputs(library: SpecLibFlat, mapping: pd.DataFrame, destination: Path) -> dict[str, int]:
-    destination.mkdir(parents=True)
-    source = destination / f"{destination.name}.mgf"
-    mgf.write(
-        _spectra(library, mapping), str(source), fragment_format="%.17g %.17g", write_charges=False, use_numpy=True
+def _write_inputs(
+    library: SpecLibFlat, mapping: pd.DataFrame, destination: Path
+) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
+    for column in ISOLATION_WINDOW_COLUMNS:
+        library._precursor_df[column] = mapping[column].to_numpy()
+    references, formats = write_prepared_inputs(
+        library,
+        destination,
+        dataset=mapping["dataset"].iloc[0],
+        species=destination.name,
+        name=destination.name,
+        rt_unit="seconds",
+        excluded_backbones=set(),
+        seen_psms=set(),
     )
-    observed = MGFParser.process_single_file(source, destination, mode=ConversionMode.LABELED)
-    if observed != len(mapping):
-        raise ValueError(f"{source}: conversion retained {observed}/{len(mapping)} required spectra")
     restored = SpecLibFlat()
-    restored.load_hdf(str(source.with_suffix(".hdf")))
-    _validate_conversion(library, restored, np.arange(len(mapping)))
-    entries = [{"path": str(source), "dataset": mapping["dataset"].iloc[0], "species": destination.name}]
-    mgf_keys = load_references(entries)[SPECTRUM_KEYS]
-    entries[0]["path"] = str(source.with_suffix(".hdf"))
-    if not mgf_keys.equals(load_references(entries)[SPECTRUM_KEYS]):
-        raise ValueError("prepared MGF and HDF reference cohorts differ")
-    return {
-        "reference_spectra": len(mapping),
-        "inference_spectra": int(mapping["charge"].gt(0).sum()),
-        "unavailable_charge_spectra": int(mapping["charge"].eq(0).sum()),
-    }
+    restored.load_hdf(str(destination / f"{destination.name}.hdf"))
+    positions = library.precursor_df.drop_duplicates(
+        ["source_file", "source_spectrum_id", "sequence", "mods", "mod_sites"]
+    ).index.to_numpy()
+    _validate_conversion(library, restored, positions)
+    return (
+        {
+            "reference_psms": len(references),
+            "reference_spectra": len(references.drop_duplicates(["source_file", "source_spectrum_id"])),
+            "inference_psms": int(restored.precursor_df["charge"].gt(0).sum()),
+            "unavailable_charge_psms": int(restored.precursor_df["charge"].eq(0).sum()),
+        },
+        references,
+        formats,
+    )
 
 
 def prepare_nine_species(config_path: Path) -> dict:  # noqa: PLR0915 - one preparation transaction retains the complete cohort
@@ -309,6 +306,8 @@ def prepare_nine_species(config_path: Path) -> dict:  # noqa: PLR0915 - one prep
         "species": {},
     }
     references = []
+    mappings = []
+    entries = []
     with tempfile.TemporaryDirectory(prefix=f".{output.name}-", dir=output.parent) as temporary:
         staging = Path(temporary)
         for name, entry in species.items():
@@ -332,11 +331,17 @@ def prepare_nine_species(config_path: Path) -> dict:  # noqa: PLR0915 - one prep
             assert acquired.index.equals(selected.index), "acquisition join must preserve every reference spectrum"
             selected = selected.join(acquired)
             selected["dataset"], selected["species"] = dataset, name
-            summary["species"][name] = _write_inputs(library, selected, staging / name)
-            references.append({"path": f"{name}/{name}.mgf", "dataset": dataset, "species": name})
+            counts, reference, formats = _write_inputs(library, selected, staging / name)
+            summary["species"][name] = counts
+            references.append(reference)
+            mappings.append(formats)
+            entries.append({"path": "references.parquet", "dataset": dataset, "species": name})
             shutil.rmtree(scratch)
-        (staging / "references.yaml").write_text(yaml.safe_dump({"references": references}, sort_keys=False))
-        load_references(references, parent=staging)
+        pd.concat(references, ignore_index=True).to_parquet(staging / "references.parquet", index=False)
+        formats = pd.concat(mappings, ignore_index=True)
+        formats["native_path"] = formats["native_path"].map(lambda path: str(output / Path(path).relative_to(staging)))
+        formats.to_parquet(staging / "input_mapping.parquet", index=False)
+        (staging / "references.yaml").write_text(yaml.safe_dump({"references": entries}, sort_keys=False))
         (staging / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
         staging.rename(output)
     logger.info("Prepared benchmark inputs: {}", summary)

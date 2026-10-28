@@ -7,18 +7,17 @@ import pandas as pd
 
 from alphanovo.peptides import reference_residue_masses
 from alphanovo.utils.mass_metrics import mass_aa_match_count
+from experiments.benchmark.evaluation import ENTRY_KEYS
 from experiments.immunopeptidomics.shared import denovo_spectra as ds
 from experiments.immunopeptidomics.shared import input_evidence as ie
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
 
-_KEYS = ["rawbase", "scan"]
+_KEYS = ENTRY_KEYS
 METRIC_ENDPOINT = "ptm_aware_novor"
 
 
 def _reference_frame(gt: str, cohort_path: str) -> pd.DataFrame:
     labels = ie.cohort_labels(gt, cohort_path)
-    if len(ie.spectrum_keys(labels)) != len(labels):
-        raise ValueError("reference labels repeat a spectrum")
     masses = [
         reference_residue_masses(row.sequence, row.mods, row.mod_sites).tolist()
         for row in labels.itertuples(index=False)
@@ -31,10 +30,10 @@ def _reference_frame(gt: str, cohort_path: str) -> pd.DataFrame:
     return labels
 
 
-def _prediction_frame(path: str, runs: set[str], reference_keys: pd.MultiIndex) -> pd.DataFrame:
+def _prediction_frame(path: str, reference_keys: pd.MultiIndex, full_keys: pd.MultiIndex) -> pd.DataFrame:
     predictions = ds.load_top_beam(path)
-    if set(predictions.rawbase) - runs:
-        raise ValueError("normalized predictions contain runs outside the declared cohort")
+    if len(ie.entry_keys(predictions).difference(full_keys)):
+        raise ValueError("normalized predictions contain entries outside the declared reference cohort")
     predictions = predictions.loc[pd.MultiIndex.from_frame(predictions[_KEYS]).isin(reference_keys)].copy()
     masses = [np.asarray(values, dtype=float) for values in predictions.pred_masses]
     if any(values.ndim != 1 or np.isinf(values).any() for values in masses):
@@ -46,11 +45,10 @@ def _prediction_frame(path: str, runs: set[str], reference_keys: pd.MultiIndex) 
 
 
 def score_predictions(predictions_path: str, gt: str, cohort_path: str) -> pd.DataFrame:
-    """Score every reference spectrum, retaining absent predictions as recall misses."""
+    """Score every reference PSM, retaining absent predictions as recall misses."""
     labels = _reference_frame(gt, cohort_path)
-    predictions = _prediction_frame(
-        predictions_path, set(ie.load_cohort(cohort_path)["runs"]), pd.MultiIndex.from_frame(labels[_KEYS])
-    )
+    full = ie.cohort_labels(ie.load_cohort(cohort_path)["reference"]["path"], cohort_path)
+    predictions = _prediction_frame(predictions_path, ie.entry_keys(labels), ie.entry_keys(full))
     return _score_frame(labels, predictions)
 
 
@@ -58,10 +56,10 @@ def load_scored_frames(benchmark_key: str, gt: str, models: list[str]) -> dict[s
     """Score configured models against a shared labelled reference population."""
     benchmark = BENCHMARKS[benchmark_key]
     labels = _reference_frame(gt, benchmark.cohort_path)
-    runs = set(ie.load_cohort(benchmark.cohort_path)["runs"])
+    full = ie.cohort_labels(ie.load_cohort(benchmark.cohort_path)["reference"]["path"], benchmark.cohort_path)
     reference_keys = pd.MultiIndex.from_frame(labels[_KEYS])
     return {
-        model: _score_frame(labels, _prediction_frame(benchmark.pred_dirs[model], runs, reference_keys))
+        model: _score_frame(labels, _prediction_frame(benchmark.pred_dirs[model], reference_keys, ie.entry_keys(full)))
         for model in models
     }
 
@@ -120,6 +118,8 @@ def summarize(frame: pd.DataFrame) -> dict:
     unranked = int((frame["emitted"] & frame["score"].isna()).sum())
     return {
         "n_labeled": labeled,
+        "n_psms": labeled,
+        "n_spectra": len(frame.drop_duplicates(["dataset", "source_file", "source_spectrum_id"])),
         "n_predicted": emitted,
         "n_matched": matched,
         "n_invalid_emitted": int((frame["emitted"] & ~frame["mass_valid"]).sum()),

@@ -27,7 +27,7 @@ from alphanovo.utils.figures.fonts import MANUSCRIPT_RCPARAMS, assert_manuscript
 from alphanovo.utils.figures.labels import compact_count
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
 
-PANELS_DIR = Path("outputs/benchmark/hla")
+PANELS_DIR = Path(os.environ.get("ALPHANOVO_HLA_OUTPUT_DIR", "outputs/benchmark/hla"))
 
 COL_W = 3.46  # inches, single journal column (~88 mm)
 DBL_W = 7.20  # inches, full page width (~183 mm)

@@ -1,4 +1,4 @@
-"""Per-file evaluation must score each input against its own complete labels."""
+"""Per-file evaluation retains independent metrics for each input."""
 
 import pandas as pd
 from omegaconf import OmegaConf
@@ -8,14 +8,14 @@ from alphanovo.utils.data import Results
 from scripts import evaluate_per_file
 
 
-def test_cli_configures_independent_references_per_input(tmp_path, monkeypatch):
+def test_cli_evaluates_each_input(tmp_path, monkeypatch):
     inputs = tmp_path / "inputs"
     inputs.mkdir()
     for name in ("human", "mouse"):
         (inputs / f"{name}.hdf").touch()
     config = OmegaConf.create(
         {
-            "inference": {"references": None},
+            "inference": {"compute_metrics": True},
             "model": {"prediction_method": "greedy", "n_beams": 1},
             "preprocessing": {"min_intensity": 0.0},
         }
@@ -30,9 +30,9 @@ def test_cli_configures_independent_references_per_input(tmp_path, monkeypatch):
             pass
 
         def evaluate_prepared(self, paths, name):
-            reference = self.config.inference.references[0]
-            assert reference.path == str(paths[0].resolve())
-            captured.append(reference.species)
+            assert self.config.inference.compute_metrics
+            assert paths == [inputs / f"{name}.hdf"]
+            captured.append(name)
             return Results(
                 metrics={"test/mass_precision_recall": {"pep_recall": 0.5}},
                 predictions=pd.DataFrame({"beam_rank": [0]}),

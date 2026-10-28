@@ -4,8 +4,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from alphanovo.utils.benchmark_scores import score_predictions
 from experiments.benchmark import pr_reporting
+from experiments.benchmark.scoring import score_predictions
 
 
 @pytest.fixture

@@ -17,7 +17,10 @@ def test_class_two_rejects_noncanonical_binding_sets(identity: str) -> None:
         hla2._build_core_lookups(cores, ["DRB1*01:01"])
 
 
-def test_class_one_counts_missing_input_outputs_and_length_without_shrinking_search() -> None:
+@pytest.mark.parametrize("repeated_acquisition", [False, True])
+def test_class_one_counts_missing_input_outputs_and_length_without_shrinking_search(
+    prepared_hla_entries, repeated_acquisition
+) -> None:
     allele = "A*01:01"
     labels = pd.DataFrame(
         {
@@ -38,8 +41,12 @@ def test_class_one_counts_missing_input_outputs_and_length_without_shrinking_sea
             "valid": [True, True, False, False],
         }
     )
+    labels, predictions = prepared_hla_entries(labels), prepared_hla_entries(predictions)
+    if repeated_acquisition:
+        labels.loc[1, ["scan", "source_spectrum_id"]] = [1, "1"]
+        predictions.loc[1, ["scan", "source_spectrum_id"]] = [1, "1"]
     binders = pd.DataFrame({"allele": [allele, allele], "peptide": ["AAAAAAAAA", "AAAAAAAA"]})
-    inputs = labels.loc[labels["scan"] != 6, ["rawbase", "scan"]]
+    inputs = labels.loc[labels["scan"] != 6]
     population = hla1.mirror_population(
         labels, predictions, binders, allele, {"sample": [allele]}, input_spectra=inputs
     )
@@ -66,7 +73,7 @@ def test_class_one_counts_missing_input_outputs_and_length_without_shrinking_sea
     assert unverified.counts["n_missing_prediction"] == 2
 
 
-def test_class_two_counts_predictor_conditioning_and_pairs_by_spectrum() -> None:
+def test_class_two_counts_predictor_conditioning_and_pairs_by_entry(prepared_hla_entries) -> None:
     allele = "DRB1*01:01"
     search = "QLLLLLLLLLRR"
     labels = pd.DataFrame(
@@ -94,6 +101,7 @@ def test_class_two_counts_predictor_conditioning_and_pairs_by_spectrum() -> None
             {"allele": allele, "set": "AlphaNovo", "peptide": "QQAAAAAAAARR", "core": "D" * 9, "rank_el": 1.0},
         ]
     )
+    labels, predictions = prepared_hla_entries(labels), prepared_hla_entries(predictions)
     lookups = hla2._build_core_lookups(cores, [allele])
     population = hla2.mirror_population(labels, predictions, lookups, allele)
     assert len(population.search) == 4
@@ -106,7 +114,7 @@ def test_class_two_counts_predictor_conditioning_and_pairs_by_spectrum() -> None
     assert population.counts["n_paired"] == 1
 
 
-def test_class_two_counts_unsupported_predictor_inputs_as_unscored() -> None:
+def test_class_two_counts_unsupported_predictor_inputs_as_unscored(prepared_hla_entries) -> None:
     allele = "DRB1*01:01"
     search = "QLLLLLLLLLRR"
     unsupported = "ACDEFGHIU"
@@ -128,6 +136,7 @@ def test_class_two_counts_unsupported_predictor_inputs_as_unscored() -> None:
         ]
     )
 
+    labels, predictions = prepared_hla_entries(labels), prepared_hla_entries(predictions)
     population = hla2.mirror_population(labels, predictions, hla2._build_core_lookups(cores, [allele]), allele)
 
     assert population.counts["n_search_unscored"] == 1

@@ -20,8 +20,6 @@ deterministic: false
 sort_by_precursor_mass: true
 
 compute_metrics: false
-# Independent labeled MGF/HDF entries: path, dataset, species; required when scoring.
-references: null
 
 output_path: null
 save_speclib: false

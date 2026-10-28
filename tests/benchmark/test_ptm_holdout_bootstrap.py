@@ -13,7 +13,10 @@ from experiments.benchmark.ptm_holdout_bootstrap import (
 def _table(path, correct, emitted, backbones, *, scores=None, strata=None):
     n = len(correct)
     rows = {
+        "dataset": "benchmark",
         "species": strata or ["mod_a"] * n,
+        "input_file": "prepared.hdf",
+        "input_entry_id": [str(index) for index in range(n)],
         "source_file": ["original.raw"] * n,
         "source_spectrum_id": [str(index) for index in range(n)],
         "backbone_id": backbones,
@@ -42,6 +45,18 @@ def test_emission_denominator_is_independent_of_missing_or_spurious_confidence(t
         assert frame.loc[model, "pep_precision"] == 0.5
     for column in ("pep_recall_lo", "pep_recall_hi"):
         assert frame.loc["Scored", column] == frame.loc["Unscored", column]
+
+
+def test_bootstrap_preserves_opaque_acquisition_identifiers(tmp_path):
+    path = tmp_path / "Scored_cell.csv"
+    _table(path, [True, False, True], [True] * 3, ["NA", "AC", "DE"])
+    frame = pd.read_csv(path, keep_default_na=False)
+    frame["source_spectrum_id"] = ["001", "1", "NA"]
+    frame.to_csv(path, index=False)
+    result = bootstrap_cell(tmp_path, "cell", replicates=16, seed=7).iloc[0]
+    assert result.n_psms == 3
+    assert result.n_spectra == 3
+    assert result.n_backbones == 3
 
 
 def test_missing_authoritative_emission_or_backbone_is_rejected(tmp_path):
@@ -91,7 +106,7 @@ def test_repeated_backbone_concentration_changes_estimand_and_uncertainty():
         1024,
         np.random.default_rng(3),
         backbone_ids=backbones,
-        resampling_unit="spectrum",
+        resampling_unit="entry",
     )
     assert cluster["pep_recall"] == 0.99
     assert cluster["pep_recall_backbone_balanced"] == pytest.approx(0.5)
@@ -99,7 +114,7 @@ def test_repeated_backbone_concentration_changes_estimand_and_uncertainty():
     assert cluster["pep_recall_lo"] == 0
     assert cluster["pep_recall_hi"] == 1
     assert spectrum["pep_recall_lo"] > 0.9
-    assert spectrum["inference_scope"] == "conditional_on_spectra"
+    assert spectrum["inference_scope"] == "conditional_on_entries"
 
 
 def test_conflicting_shared_stratum_references_are_rejected(tmp_path):
@@ -125,7 +140,7 @@ def test_unavailable_strata_are_not_imputed_or_dropped_for_other_models(tmp_path
     assert frame.loc[("A", "mod_a"), "pep_recall"] == 0.5
     assert frame.loc[("B", "mod_a"), "pep_recall"] == 0.5
     assert frame.loc[("A", "mod_b"), "pep_recall"] == 1.0
-    assert frame["n_spectra"].eq(2).all()
+    assert frame["n_psms"].eq(2).all()
 
 
 def test_correct_without_a_prediction_is_rejected():
@@ -137,6 +152,8 @@ def test_zero_prediction_precision_has_no_estimable_interval():
     result = bootstrap_stratum(
         np.array([False, False]), np.array([False, False]), 32, np.random.default_rng(3), backbone_ids=["A", "C"]
     )
+    assert result["pep_precision"] == 1.0
+    assert result["pep_precision_backbone_balanced"] == 1.0
     assert result["pep_precision_interval_status"] == "undefined_point"
     assert np.isnan(result["pep_precision_lo"])
     assert np.isnan(result["pep_precision_hi"])

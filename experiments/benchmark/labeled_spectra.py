@@ -8,7 +8,7 @@ import pandas as pd
 from pyarrow import ipc
 
 from alphanovo.peptides import parse_modified_sequence, reference_residue_masses
-from alphanovo.utils.spectrum_identity import iter_mgf_metadata, mgf_identity, validate_spectrum_identity
+from experiments.benchmark.spectrum_identity import iter_mgf_metadata, mgf_identity, validate_spectrum_identity
 
 
 def _strings(values: np.ndarray) -> list[str]:
@@ -61,7 +61,7 @@ def read_labeled_spectra(path: Path) -> pd.DataFrame:
     -------
     pandas.DataFrame
         Original source pairs, annotations, backbone identities and residue masses.
-        Repeated spectra and labels remain in input order; scoring selects PSMs.
+        Repeated spectra and labels remain in input order; preparation selects PSMs.
         Reference failures include their file and original spectrum identity.
     """
     if path.suffix.lower() == ".mgf":

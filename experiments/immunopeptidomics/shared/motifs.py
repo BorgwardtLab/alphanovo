@@ -7,6 +7,8 @@ import pandas as pd
 from scipy.spatial.distance import jensenshannon
 from scipy.stats import spearmanr
 
+from experiments.benchmark.evaluation import ENTRY_KEYS
+
 AMINO_ACIDS = tuple("ACDEFGHIKLMNPQRSTVWY")
 AA_TO_IDX = {aa: i for i, aa in enumerate(AMINO_ACIDS)}
 
@@ -32,7 +34,7 @@ class MirrorPopulation:
 
 def sample_alleles(gt: pd.DataFrame) -> dict[str, list[str]]:
     """Read each sample's A/B/C genotype from its curated reference labels."""
-    return {sample: str(group["hla"].iloc[0]).split(";") for sample, group in gt.groupby("sample")}
+    return {str(sample): str(group["hla"].iloc[0]).split(";") for sample, group in gt.groupby("sample")}
 
 
 def join_mirror_predictions(
@@ -45,7 +47,7 @@ def join_mirror_predictions(
     Input availability is known only from an independently supplied spectrum manifest,
     never from the presence of prediction rows. Missing input is not an abstention.
     """
-    keys = ["rawbase", "scan"]
+    keys = ENTRY_KEYS
     columns = [*keys, "pep_pred", *[c for c in ("emitted", "valid") if c in predictions]]
     joined = attributed.merge(predictions[columns], on=keys, how="left", validate="one_to_one", indicator=True)
     present = joined.pop("_merge").eq("both")

@@ -57,5 +57,6 @@ MODEL_MARKERS = {
     "PrimeNovo-PTM": "8",
 }
 MODEL_MARKER_COLOR = "#333333"
+BACKDROP_COLOR = "#e4e4e4"
 
 MODEL_COLORS: dict[str, str] = {name: to_hex(BASELINE_COLORS[name]) for name in MODEL_MARKERS}

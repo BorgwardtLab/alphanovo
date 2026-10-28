@@ -11,9 +11,9 @@ import yaml
 from alphabase.spectral_library.flat import SpecLibFlat
 from typer.testing import CliRunner
 
-from alphanovo.utils.benchmark_scores import HEADLINE_METRICS, score_predictions, summarize_scores
-from alphanovo.utils.evaluation import align_predictions, load_references
 from experiments.benchmark import prepare_nine_species as preparation
+from experiments.benchmark.evaluation import align_predictions, load_references
+from experiments.benchmark.scoring import HEADLINE_METRICS, score_predictions, summarize_scores
 
 
 def _mzml(spectra):
@@ -135,11 +135,14 @@ def test_prepare_preserves_full_references_peaks_and_acquisition_identity(prepar
     summary = preparation.prepare_nine_species(config)
     assert summary["species"]["mus_musculus"] == {
         "reference_spectra": 4,
-        "inference_spectra": 3,
-        "unavailable_charge_spectra": 1,
+        "reference_psms": 4,
+        "inference_psms": 3,
+        "unavailable_charge_psms": 1,
     }
     assert source.read_bytes() == original
     output = config.parent / "prepared"
+    mapping = pd.read_parquet(output / "input_mapping.parquet")
+    assert all(Path(path).is_file() for path in mapping.native_path)
     references = load_references(yaml.safe_load((output / "references.yaml").read_text())["references"], parent=output)
     assert len(references) == 4
     assert references[["source_file", "source_spectrum_id"]].drop_duplicates().shape[0] == 4
@@ -215,9 +218,9 @@ def test_preparation_formatting_scoring_retains_explicit_alignment_and_full_reca
     references = load_references(
         yaml.safe_load((prepared_inputs / "references.yaml").read_text())["references"], parent=prepared_inputs
     )
-    native = references.iloc[predicted][
-        ["dataset", "species", "source_file", "source_spectrum_id", "target_masses"]
-    ].rename(columns={"target_masses": "pred_masses"})
+    native = references.iloc[predicted][["dataset", "species", "input_file", "input_entry_id", "target_masses"]].rename(
+        columns={"target_masses": "pred_masses"}
+    )
     path = tmp_path / "predictions.parquet"
     native.to_parquet(path, index=False)
     scored = score_predictions(align_predictions(path, references), "Casanovo")

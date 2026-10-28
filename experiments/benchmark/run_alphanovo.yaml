@@ -1,15 +1,15 @@
 # @package _global_
 defaults:
-  - override /inference: benchmark_suite
+  - override /inference: default
   - override /hydra/launcher: slurm_mpib_h100_hpcl91
 
 inference:
   model:
     checkpoint: ???
-  species_data_root: ???
-  results:
-    path: outputs/benchmark/alphanovo
-    filename: alphanovo.csv
+  peak_path: ???
+  output_path: outputs/benchmark/alphanovo
+  compute_metrics: false
+  precursor_match_mode: window
 model:
   n_beams: 10
   num_return_sequences: 1

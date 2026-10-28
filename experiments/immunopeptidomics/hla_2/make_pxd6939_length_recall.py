@@ -1,9 +1,9 @@
 """Render PXD006939 HLA-II length metrics, backbone recovery and paired motifs.
 
-Recall divides same-spectrum PTM-aware matches by labelled spectra; precision
+Recall divides same-spectrum PTM-aware matches by reference PSMs; precision
 divides by emissions, including invalid predictions. Bin both by reference
 length and retain missing predictions as recall misses. Backdrop labels give
-spectrum counts.
+PSM counts.
 
 Export separate unlettered panels and a shared legend. ``--deleaked`` selects the
 MetaPTCM v0.8.3 construction-time holdout.
@@ -82,7 +82,7 @@ def _load_scored_frames(gt: str, keys: list[str]) -> tuple[pd.Series, pd.DataFra
     """Read configured references and predictions on each call and recompute length metrics.
 
     Saved evaluation CSVs are not inputs. Backbone recovery and length metrics
-    use the same selected spectra.
+    use the same selected PSMs.
     """
     scored_by_model = novor.load_scored_frames("hla2_pxd6939", gt, keys)
     if not scored_by_model:
@@ -99,11 +99,11 @@ def _load_scored_frames(gt: str, keys: list[str]) -> tuple[pd.Series, pd.DataFra
         metrics["len_bin"] = pd.Categorical(metrics["len_bin"], categories=LEN_ORDER, ordered=True)
         metrics = metrics.sort_values("len_bin")
         model_counts = metrics.set_index("len_bin")["n_labeled"]
-        assert int(model_counts.sum()) == len(spectra), "length bins must retain every labelled spectrum"
+        assert int(model_counts.sum()) == len(spectra), "length bins must retain every reference PSM"
         if counts is None:
             counts = model_counts
         elif not model_counts.equals(counts):
-            raise ValueError(f"HLA-II models do not share labelled-spectrum length denominators: {key}")
+            raise ValueError(f"HLA-II models do not share reference PSM length denominators: {key}")
         metric_frames[key] = metrics
     assert counts is not None
     recovery = recovery_counts(scored_by_model)
@@ -114,8 +114,8 @@ def _load_scored_frames(gt: str, keys: list[str]) -> tuple[pd.Series, pd.DataFra
 def _save_length_panels(frames: dict[str, pd.DataFrame], counts: pd.Series, name: str, suffix: str) -> list[Path]:
     written = []
     for panel, metric, title, ylabel in (
-        ("recall", "peptide_recall", "PTM-aware peptide recall", "matched / labelled spectra"),
-        ("precision", "peptide_precision", "PTM-aware peptide precision", "matched / emitted spectra"),
+        ("recall", "peptide_recall", "PTM-aware peptide recall", "matched / reference PSMs"),
+        ("precision", "peptide_precision", "PTM-aware peptide precision", "matched / emitted predictions"),
     ):
         fig, ax = plt.subplots(figsize=(COL_W, COL_W * 0.82))
         _draw(ax, frames, metric, title, counts)

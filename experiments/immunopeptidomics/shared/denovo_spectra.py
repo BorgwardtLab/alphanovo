@@ -5,19 +5,19 @@ from pathlib import Path
 import pandas as pd
 from loguru import logger
 
-from experiments.immunopeptidomics.shared.input_evidence import spectrum_keys
+from experiments.benchmark.evaluation import ENTRY_KEYS
+from experiments.immunopeptidomics.shared.input_evidence import entry_keys, reference_annotations
 
 AA_ONLY = r"^[ACDEFGHIKLMNPQRSTVWY]+$"
 
 
 def load_top_beam(path: str | Path) -> pd.DataFrame:
-    """Read one formatted top prediction per spectrum without native model parsing."""
+    """Read one formatted top prediction per prepared entry without native parsing."""
     frame = pd.read_parquet(path)
-    required = {"rawbase", "scan", "pep_pred", "score", "emitted", "valid", "pred_masses"}
+    required = {*ENTRY_KEYS, "rawbase", "scan", "pep_pred", "score", "emitted", "valid", "pred_masses"}
     if not required <= set(frame):
         raise ValueError(f"normalized prediction table is missing {sorted(required - set(frame))}")
-    if len(spectrum_keys(frame)) != len(frame):
-        raise ValueError("normalized predictions repeat a spectrum")
+    entry_keys(frame)
     if not frame[["emitted", "valid"]].isin([True, False]).all().all():
         raise ValueError("emitted and valid must be explicit boolean flags")
     if (frame.valid & ~frame.emitted).any():
@@ -31,12 +31,12 @@ def load_top_beam(path: str | Path) -> pd.DataFrame:
 
 
 def load_labels(gt_parquet: str) -> pd.DataFrame:
-    """One row per labelled spectrum.
+    """One record per retained reference PSM.
 
     Parameters
     ----------
     gt_parquet : str
-        Ground-truth parquet with ``rawbase``, ``scan``, ``peptide_unmod``, ``sample``.
+        Prepared reference Parquet with acquisition identity and sample annotations.
 
     Returns
     -------
@@ -44,9 +44,9 @@ def load_labels(gt_parquet: str) -> pd.DataFrame:
         Columns ``rawbase``, ``scan``, ``sample``, ``peptide_unmod`` (raw GT sequence, needed to join
         binding-predictor tables), ``pep_gt`` (I/L-merged, for grouping) and ``nAA``.
     """
-    gt = pd.read_parquet(gt_parquet)
+    gt = reference_annotations(pd.read_parquet(gt_parquet))
     gt["pep_gt"] = gt["peptide_unmod"].fillna("").astype(str).str.upper().str.replace("I", "L", regex=False)
-    lab = gt.drop_duplicates(["rawbase", "scan"])[["rawbase", "scan", "sample", "peptide_unmod", "pep_gt"]].copy()
+    lab = gt[[*ENTRY_KEYS, "rawbase", "scan", "sample", "peptide_unmod", "pep_gt"]].copy()
     lab["nAA"] = lab["pep_gt"].str.len()
     return lab
 

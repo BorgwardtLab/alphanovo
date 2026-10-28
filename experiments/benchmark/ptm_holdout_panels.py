@@ -4,7 +4,7 @@
 ``capability`` contains strata supported only by AlphaNovo's fixed vocabulary.
 RNoVA remains an open-discovery decoder. Markers distinguish supported PTMs from
 unsupported mass-equivalent predictions. Strata overlap, and backdrop counts
-identify labelled spectra within each stratum.
+identify labelled PSMs within each stratum.
 
     uv run python -m experiments.benchmark.ptm_holdout_panels --help
 """
@@ -127,10 +127,10 @@ def decoder_capability(model_key: str, modification: str) -> DecoderCapability:
 #: The two reported metrics. Both are score-independent -- the mass precision/recall metrics never
 #: consult confidence at all -- so a model with an unusable score column is still scored correctly
 #: here. FDR and AUC are deliberately absent -- they are the only metrics that would need a
-#: trustworthy per-spectrum confidence, and they are not reported.
+#: trustworthy per-PSM confidence, and they are not reported.
 METRICS: dict[str, tuple[str, str]] = {
-    "pep_recall": ("Peptide mass recall", "mass-matched peptides / labelled spectra"),
-    "pep_precision": ("Peptide mass precision", "mass-matched peptides / predicted spectra"),
+    "pep_recall": ("Peptide mass recall", "mass-matched PSMs / reference PSMs"),
+    "pep_precision": ("Peptide mass precision", "mass-matched PSMs / emitted predictions"),
 }
 
 _FAMILY_TITLE = {
@@ -341,36 +341,30 @@ def load_panel_data(
         validate="one_to_one",
     ).merge(population, on="stratum", validate="many_to_one")
     intervals = load_intervals(runtag)
-    if intervals is None:
-        frame["n_spectra"] = frame.psms_emitted
-        frame["n_backbones"] = np.nan
-        frame["interval_status"] = "unavailable"
-        frame["resampling_unit"] = "unknown"
-    else:
-        metadata_columns = [
-            "model",
-            "stratum",
-            "n_spectra",
-            "n_backbones",
-            "resampling_unit",
-            "interval_status",
-            "pep_recall_backbone_balanced",
-            "pep_precision_backbone_balanced",
-            "pep_recall_interval_status",
-            "pep_precision_interval_status",
-        ]
-        frame = frame.merge(intervals[metadata_columns], on=["model", "stratum"], how="left", validate="many_to_one")
-        population_counts = intervals.groupby("stratum")[["n_spectra", "n_backbones"]]
-        if not population_counts.agg(lambda values: values.eq(values.iloc[0]).all()).all().all():
-            raise ValueError("bootstrap models disagree on the reference population")
-        counts = population_counts.first()
-        expected_counts = frame.stratum.map(counts.n_spectra)
-        if ((expected_counts.notna()) & (expected_counts != frame.psms_emitted)).any():
-            raise ValueError("bootstrap reference counts disagree with the stratum manifest")
-        frame["n_backbones"] = frame.stratum.map(counts.n_backbones)
-        frame["interval_status"] = frame.interval_status.fillna("unavailable")
-        frame["resampling_unit"] = frame.resampling_unit.fillna("backbone")
-    frame["estimand"] = "spectrum_weighted"
+    metadata_columns = [
+        "model",
+        "stratum",
+        "n_psms",
+        "n_backbones",
+        "resampling_unit",
+        "interval_status",
+        "pep_recall_backbone_balanced",
+        "pep_precision_backbone_balanced",
+        "pep_recall_interval_status",
+        "pep_precision_interval_status",
+    ]
+    frame = frame.merge(intervals[metadata_columns], on=["model", "stratum"], how="left", validate="many_to_one")
+    population_counts = intervals.groupby("stratum")[["n_psms", "n_backbones"]]
+    if not population_counts.agg(lambda values: values.eq(values.iloc[0]).all()).all().all():
+        raise ValueError("bootstrap models disagree on the reference population")
+    counts = population_counts.first()
+    expected_counts = frame.stratum.map(counts.n_psms)
+    if ((expected_counts.notna()) & (expected_counts != frame.psms_emitted)).any():
+        raise ValueError("bootstrap reference counts disagree with the stratum manifest")
+    frame["n_backbones"] = frame.stratum.map(counts.n_backbones)
+    frame["interval_status"] = frame.interval_status.fillna("unavailable")
+    frame["resampling_unit"] = frame.resampling_unit.fillna("backbone")
+    frame["estimand"] = "psm_weighted"
     if len(thin):
         logger.info(
             f"{len(thin)} strata below the {min_psms}-PSM display floor are scored but not drawn: "
@@ -444,12 +438,9 @@ def capability_legend_entries() -> tuple[list[Line2D], list[str]]:
     return handles, labels
 
 
-def load_intervals(runtag: str, cell: str = "ptm_holdout") -> pd.DataFrame | None:
-    """Load the bootstrap parquet, or return None when it has not been built yet."""
+def load_intervals(runtag: str, cell: str = "ptm_holdout") -> pd.DataFrame:
+    """Load the shared-stratum bootstrap product written by public scoring."""
     path = bench_root(runtag) / "metrics" / f"{cell}_bootstrap.parquet"
-    if not path.exists():
-        logger.warning(f"no bootstrap intervals at {path}; drawing point estimates only")
-        return None
     frame = validate_bootstrap_cell(path)
     required = {"n_backbones", "resampling_unit", "interval_status"}
     if not required.issubset(frame):
@@ -797,7 +788,7 @@ def draw_metric_horizontal(
 ) -> list[str]:
     """Draw metric values on x against full modification labels on y.
 
-    Show reference-spectrum counts in the background and available bootstrap
+    Show reference-PSM counts in the background and available bootstrap
     intervals beside model markers.
 
     Parameters
@@ -1094,10 +1085,10 @@ def _draw_standalone_panel(
     """Draw a data panel with full modification labels and no embedded key."""
     assert strata, "a standalone panel requires modification strata"
     width = COL_W if len(strata) <= 12 else DBL_W
-    explanation = "supported-modification sequencing / discovery; overlapping strata; bars=N spectra; B=backbones"
+    explanation = "supported-modification sequencing / discovery; overlapping strata; bars=N PSMs; B=backbones"
     single_width, single_height = _text_extents_pt([explanation], plot_settings.axes["label_size"], 0.0)[0]
     if single_width > width * PT_PER_INCH:
-        explanation = "supported-modification sequencing / discovery;\noverlapping strata; bars=N spectra; B=backbones"
+        explanation = "supported-modification sequencing / discovery;\noverlapping strata; bars=N PSMs; B=backbones"
     explanation_height = measure_text_height_pt(explanation, plot_settings.axes["label_size"], 0.0)
     explanation_extra_in = max(0.0, explanation_height - single_height) / PT_PER_INCH
     band_in = measure_tick_band_pt(stratum_labels(frame, strata)) / PT_PER_INCH
@@ -1124,7 +1115,7 @@ def _draw_standalone_panel(
 
 
 def write_panel_evidence(frame: pd.DataFrame, out_dir: Path) -> None:
-    """Export availability, spectrum-weighted and backbone-balanced points, and capabilities.
+    """Export availability, PSM-weighted and backbone-balanced points, and capabilities.
 
     Mark backbone-balanced intervals as unavailable because they are not computed.
     """

@@ -72,6 +72,9 @@ class DeNovoDataModule(pl.LightningDataModule):
         Streaming datasets only: which stored value becomes the observed precursor m/z in
         every split, see ``StreamingDataset``. Only the training split draws the isolation
         centre swap of ``augmentation_config``.
+    include_targets : bool
+        Whether to filter and tokenize peptide targets. Disable for prediction
+        without metrics, including inputs with unsupported reference labels.
 
     Notes
     -----
@@ -108,8 +111,13 @@ class DeNovoDataModule(pl.LightningDataModule):
         train_peak_field_columns: tuple[str, ...] = (),
         enable_peak_features: bool = False,
         max_length: int | None = None,
+        include_targets: bool = True,
     ) -> None:
         super().__init__()
+        assert include_targets or (train_paths is None and valid_paths is None), (
+            "Training and validation require targets"
+        )
+        self.include_targets = include_targets
         self.augmentation_config = augmentation_config
         self.train_paths = self._normalize_paths(train_paths, dataset_type)
         self.valid_paths = self._normalize_paths(valid_paths, dataset_type)
@@ -140,6 +148,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             include_rt=include_rt,
             include_context=context_path is not None,
             max_length=max_length,
+            include_targets=include_targets,
         )
         self.is_preprocessed = is_preprocessed
         self.min_sequence_coverage = min_sequence_coverage
@@ -188,12 +197,12 @@ class DeNovoDataModule(pl.LightningDataModule):
         dataset_kwargs: dict[str, Any] = {
             "preprocessing": self.preprocessing,
             "is_preprocessed": self.is_preprocessed,
-            "min_sequence_coverage": self.min_sequence_coverage,
+            "min_sequence_coverage": self.min_sequence_coverage if self.include_targets else 0.0,
             "context_path": self.context_path,
             "context_dim": self.context_dim,
             "enable_peak_features": self.enable_peak_features,
         }
-        if self.max_length is not None:
+        if self.include_targets and self.max_length is not None:
             dataset_kwargs["alphabet"] = self.alphabet
             dataset_kwargs["max_length"] = self.max_length
         if self.dataset_type == "streaming":
@@ -248,8 +257,6 @@ class DeNovoDataModule(pl.LightningDataModule):
         ):
             logger.trace("Creating test/predict dataset")
             test_kwargs: dict[str, Any] = {"load_isolation_windows": self.precursor_match_mode == "window"}
-            if stage == "predict":
-                test_kwargs.update(min_sequence_coverage=0.0, alphabet=None, max_length=None, prediction_only=True)
             if self.dataset_type == "streaming":
                 test_kwargs["shuffle"] = self.shuffle_val
             self.test_dataset = make_dataset_fn(self.test_paths, **test_kwargs)
@@ -394,12 +401,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         return DataLoader(
             dataset,
             batch_size=self.eval_batch_size,
-            collate_fn=Collator(
-                self.alphabet,
-                include_rt=self.collate_fn.include_rt,
-                include_context=self.collate_fn.include_context,
-                tokenize_targets=False,
-            ),
+            collate_fn=self.collate_fn,
             pin_memory=True,
             num_workers=num_workers,
             persistent_workers=num_workers > 0,

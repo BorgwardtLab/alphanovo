@@ -99,7 +99,6 @@ def preallocate_arrays(
         "mod_sites",
         "raw_name",
         "source_file",
-        "source_spectrum_id",
         "activation",
         "metadata_project_name",
         "metadata_partition_name",
@@ -312,10 +311,10 @@ def load_precursors(  # noqa: PLR0913
 
     Notes
     -----
-    ``source_file`` and ``source_spectrum_id`` retain acquisition provenance.
-    Historical libraries without those columns use their file name and stored
-    ``spec_idx``. Prediction validates the resulting source pairs; training
-    labels do not require a unique acquisition identifier.
+    ``source_file`` names the file a spectrum came from. Files converted without the
+    column get their own file name, so every loaded spectrum carries its provenance and
+    ``(source_file, spec_idx)`` identifies a spectrum across files whose ``spec_idx``
+    values overlap.
     """
     precursor_df_current = file_handler["library"]["precursor_df"]
 
@@ -337,11 +336,6 @@ def load_precursors(  # noqa: PLR0913
 
     for col in precursor_columns:
         treat_as_missing = col not in precursor_df_current or (partial_isolation_schema and col in isolation_columns)
-        if col == "source_spectrum_id" and treat_as_missing:
-            precursor_data[col][precursor_idx : precursor_idx + n_precursors] = _decode_utf8(
-                precursor_df_current["spec_idx"][:][valid_indices]
-            ).astype(str)
-            continue
         if col == "source_file" and treat_as_missing:
             precursor_data[col][precursor_idx : precursor_idx + n_precursors] = Path(file_handler.filename).name
             continue
@@ -394,7 +388,7 @@ def load_speclibs(
     optional_columns = optional_columns or set()
     total_precursor_rows, total_fragment_rows = scan_hdf_files(
         paths,
-        set(precursor_columns) - {"source_file", "source_spectrum_id"},
+        set(precursor_columns) - {"source_file"},
         optional_columns=optional_columns,
     )
 
@@ -516,7 +510,6 @@ _COLUMN_CONVERTERS: dict[str, Callable[[np.ndarray], np.ndarray]] = {
     "mod_sites": _decode_utf8,
     "raw_name": _decode_utf8,
     "source_file": _decode_utf8,
-    "source_spectrum_id": _decode_utf8,
     "activation": _decode_utf8,
     "flat_frag_start_idx": lambda a: a.astype(int, copy=False),
     "flat_frag_stop_idx": lambda a: a.astype(int, copy=False),

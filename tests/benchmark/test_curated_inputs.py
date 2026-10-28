@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from typer.testing import CliRunner
 
-from alphanovo.utils.benchmark_inputs import app, validate_hdf, validate_reference_pair
+from experiments.benchmark.curated_inputs import app, validate_hdf, validate_reference_pair
 
 
 @pytest.fixture

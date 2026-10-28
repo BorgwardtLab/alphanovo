@@ -1,4 +1,4 @@
-"""Original spectrum identity shared by conversion, inference and scoring."""
+"""Acquisition identity metadata for benchmark preparation and reports."""
 
 from collections.abc import Iterator
 from pathlib import Path

@@ -52,6 +52,7 @@ from alphanovo.utils.figures.layout import (
 from experiments.benchmark import bootstrap_metrics
 from experiments.benchmark import gallery_figures as bars
 from experiments.benchmark import publication_figures as curves
+from experiments.benchmark.curve_products import load_psm_counts
 from experiments.benchmark.gallery_data import load_bootstrap_evidence
 from experiments.benchmark.gallery_figures import POOLED_REGIME
 from experiments.benchmark.plotting import (
@@ -63,8 +64,7 @@ from experiments.benchmark.plotting import (
     MODEL_ABBREVIATIONS,
     model_legend_handles,
 )
-from experiments.benchmark.pr_reporting import load_mgf_spectrum_counts
-from experiments.benchmark.registry import CFG, ModelSpec, load_datasets, load_models
+from experiments.benchmark.registry import CFG, ModelSpec, load_models
 from experiments.benchmark.report import (
     build_table,
     load_digest_profile,
@@ -107,7 +107,7 @@ DEFAULT_OUTPUT = Path("outputs/benchmark/figures/benchmark_composite.pdf")
 OUTPUT = Path(os.environ.get(BENCHMARK_OUTPUT_DIR_ENV, DEFAULT_OUTPUT.parent)) / "benchmark_composite.pdf"
 FIGURE_DATA_CACHE_ROOT = OUTPUT.parent / "cache"
 FIGURE_DATA_CACHE_MANIFEST = FIGURE_DATA_CACHE_ROOT / "benchmark_composite_data.json"
-FIGURE_DATA_CACHE_SCHEMA_VERSION = 11
+FIGURE_DATA_CACHE_SCHEMA_VERSION = 12
 DATASET = "five_deleaked"
 NO_ENRICHMENT_TITLE = "Tryptic, no enrichment"
 PANEL_COLUMNS = 6
@@ -444,9 +444,8 @@ def _bootstrap_replicate_count(*frames: pd.DataFrame) -> int:
 
 
 def _load_benchmark_data() -> BenchmarkData:
-    datasets = load_datasets(CFG / "datasets.yaml")
     models = _benchmark_models(load_models(CFG / "models.yaml"))
-    counts = {DATASET: load_mgf_spectrum_counts(datasets[DATASET].mgf_dir)}
+    counts = {DATASET: load_psm_counts(CURVE_ROOT, DATASET)}
     digest = load_digest_profile(SOURCE_ROOT, DATASET)
     if digest is None:
         raise RuntimeError("five_deleaked digest profile is unavailable")
@@ -464,7 +463,7 @@ def _load_benchmark_data() -> BenchmarkData:
     )
     totals = tuple(curves._validated_pr_total(label, regime_curves[label]) for label, _ in groups)
     if any(total is None for total in totals):
-        raise ValueError("every regime curve must carry its spectrum denominator")
+        raise ValueError("every regime curve must carry its reference PSM denominator")
     direct_prefixes = tuple(BOOTSTRAP_ROOT / DATASET / species / "bootstrap" for species in species_order)
     direct_evidence = load_bootstrap_evidence(direct_prefixes)
     pooled_evidence = load_bootstrap_evidence((BOOTSTRAP_REGIME_ROOT / DATASET / POOLED_REGIME / "bootstrap",))
@@ -604,7 +603,6 @@ def _add_matching_files(paths: set[Path], directory: Path, pattern: str) -> None
 
 def _figure_data_source_paths() -> tuple[Path, ...]:
     paths = {
-        CFG / "datasets.yaml",
         CFG / "models.yaml",
         SOURCE_ROOT / "master_table.csv",
         SOURCE_ROOT / "coverage.csv",
@@ -612,9 +610,7 @@ def _figure_data_source_paths() -> tuple[Path, ...]:
         Path(hla1_motifs.GT_ALLELE_BINDERS),
         Path(hla2_motifs.CORES),
     }
-    datasets = load_datasets(CFG / "datasets.yaml")
     models = load_models(CFG / "models.yaml")
-    _add_matching_files(paths, Path(datasets[DATASET].mgf_dir), "*.mgf")
     for model in models:
         if not _keep_model(model):
             continue
@@ -905,7 +901,7 @@ def _benchmark_header(column: RegimeColumn, total: int) -> tuple[str, str, str]:
                 bars._italic(", ".join(names[midpoint:])),
             )
         )
-    return head, species_text, f"$N$ = {total:,} spectra"
+    return head, species_text, f"$N$ = {total:,} PSMs"
 
 
 def _draw_benchmark_header(ax: Axes, column: RegimeColumn, total: int, header_index: int) -> None:

@@ -28,7 +28,7 @@ def _bundle(
         "species": species,
         "num_replicates": len(values),
         "seed": 42,
-        "n_spectra": 20,
+        "n_psms": 20,
         "model_order": [model],
         "metric_order": ["pep_recall"],
         "replicate_keys": list(stored_arrays),
@@ -59,7 +59,7 @@ def _summary(
         "ci_low": 0.28,
         "ci_high": 0.32,
         "num_replicates": num_replicates,
-        "n_spectra": 20,
+        "n_psms": 20,
         "seed": 42,
     }
     row.update(overrides)
@@ -81,7 +81,7 @@ def paired_evidence() -> gallery_data.BootstrapEvidence:
                 "ci_low": np.percentile(values, 2.5),
                 "ci_high": np.percentile(values, 97.5),
                 "num_replicates": len(values),
-                "n_spectra": 20,
+                "n_psms": 20,
                 "seed": 42,
             }
             for species, alpha_values, alpha_point in (
@@ -155,7 +155,7 @@ def test_load_bootstrap_evidence_maps_and_copies_replicates(monkeypatch: pytest.
         "species",
         "num_replicates",
         "seed",
-        "n_spectra",
+        "n_psms",
         "source_prefix",
     ]
     assert evidence.provenance.iloc[0].to_dict() == {
@@ -163,7 +163,7 @@ def test_load_bootstrap_evidence_maps_and_copies_replicates(monkeypatch: pytest.
         "species": "species_a",
         "num_replicates": 3,
         "seed": 42,
-        "n_spectra": 20,
+        "n_psms": 20,
         "source_prefix": str(prefix),
     }
 
@@ -242,7 +242,7 @@ def test_load_bootstrap_evidence_rejects_replicate_length_mismatch(monkeypatch: 
         ("species", "other_species"),
         ("num_replicates", 4),
         ("seed", 7),
-        ("n_spectra", 21),
+        ("n_psms", 21),
     ],
 )
 def test_load_bootstrap_evidence_rejects_group_metadata_mismatch(

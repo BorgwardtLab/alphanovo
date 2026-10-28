@@ -5,8 +5,6 @@ This script contains utility functions for parallel processing.
 
 import contextlib
 import datetime
-import json
-import math
 from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,17 +29,16 @@ def canonicalize_predictions(
     *,
     beam_zero_only: bool = True,
 ) -> pd.DataFrame:
-    """Sort predictions and require unique original spectrum identities.
+    """Sort and deduplicate a predictions DataFrame.
 
     Parameters
     ----------
     df : pd.DataFrame
-        Prediction table with ``spec_idx`` and ``score`` columns. Original source
-        pairs, when present, identify spectra independently of numeric offsets.
+        Prediction table with ``spec_idx`` and ``score`` columns.
     beam_zero_only : bool, optional
-        If ``True`` (default), retain ``beam_rank == 0``. Otherwise keep all beams.
-        Original source pairs must be unique per retained beam. Tables without
-        original source metadata use their existing numeric-index deduplication.
+        If ``True`` (default), filter to ``beam_rank == 0`` and deduplicate on
+        ``spec_idx``.  If ``False``, keep all beams and deduplicate on
+        ``(spec_idx, beam_rank)``.
 
     Returns
     -------
@@ -58,10 +55,9 @@ def canonicalize_predictions(
     if beam_zero_only and "beam_rank" in df.columns:
         df = df[df["beam_rank"] == 0]
 
-    identity = ["source_file", "source_spectrum_id"] if "source_spectrum_id" in df else ["spec_idx"]
-    sort_by = list(identity)
-    ascending = [True] * len(identity)
-    dedup_subset = list(identity)
+    sort_by = ["spec_idx"]
+    ascending = [True]
+    dedup_subset = ["spec_idx"]
 
     if not beam_zero_only:
         if "beam_rank" not in df.columns:
@@ -69,9 +65,6 @@ def canonicalize_predictions(
         sort_by.append("beam_rank")
         ascending.append(True)
         dedup_subset.append("beam_rank")
-
-    if "source_spectrum_id" in df and df.duplicated(dedup_subset).any():
-        raise ValueError("Prediction table contains duplicate original spectrum identities")
 
     sort_by.append(PREDICTION_COLUMN_SCORE)
     ascending.append(False)
@@ -274,7 +267,7 @@ class Results:
         path.mkdir(parents=True, exist_ok=True)
         prediction_path = path / f"{self.name}_predictions.csv"
         metrics_path = path / f"{self.name}_metrics.csv"
-        write_predictions(self.predictions, prediction_path)
+        self.predictions.to_csv(prediction_path, index=False)
         if self.metrics_df is None:
             metrics_path.unlink(missing_ok=True)
         else:
@@ -290,21 +283,3 @@ class Results:
                     logger.info(f"  {k}: {v}")
             else:
                 logger.info(f"{metric_name}: {value}")
-
-
-def write_predictions(predictions: pd.DataFrame, path: Path) -> None:
-    """Save native predictions with exact masses serialized as JSON arrays.
-
-    Parameters
-    ----------
-    predictions : pandas.DataFrame
-        Native outputs; unresolved emitted masses use NaN in memory.
-    path : pathlib.Path
-        Prediction CSV destination. JSON null preserves unresolved residues.
-    """
-    predictions = predictions.copy()
-    if "pred_masses" in predictions:
-        predictions["pred_masses"] = predictions["pred_masses"].map(
-            lambda masses: json.dumps([mass if math.isfinite(mass) else None for mass in masses], allow_nan=False)
-        )
-    predictions.to_csv(path, index=False)

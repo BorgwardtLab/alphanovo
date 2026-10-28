@@ -10,7 +10,7 @@ import pandas as pd
 
 from experiments.benchmark.bootstrap_metrics import validate_outputs
 
-_GROUP_METADATA_COLUMNS = ("dataset", "species", "num_replicates", "seed", "n_spectra")
+_GROUP_METADATA_COLUMNS = ("dataset", "species", "num_replicates", "seed", "n_psms")
 _PROVENANCE_COLUMNS = (*_GROUP_METADATA_COLUMNS, "source_prefix")
 
 
@@ -162,7 +162,7 @@ def aggregate_dataset_intervals(  # noqa: C901, PLR0912 - validate joint evidenc
                 "expected_strata": json.dumps(cohort),
                 "coverage_status": "complete" if len(observed) == len(cohort) else "partial",
                 "interval_status": "unavailable_mismatched_cohort",
-                "estimand": "equal_stratum_macro_of_spectrum_weighted_metrics",
+                "estimand": "equal_stratum_macro_of_psm_weighted_metrics",
                 "resampling_unit": "backbone",
             }
             if joint is not None:
@@ -180,7 +180,7 @@ def aggregate_dataset_intervals(  # noqa: C901, PLR0912 - validate joint evidenc
                     "ci_high",
                     "num_replicates",
                     "seed",
-                    "n_spectra",
+                    "n_psms",
                     "n_backbones",
                     "interval_status",
                     "point_backbone_balanced",
