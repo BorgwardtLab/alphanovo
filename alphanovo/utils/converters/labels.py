@@ -49,22 +49,11 @@ def apply_label_mode(
         return precursors.assign(sequence="", mods="", mod_sites="", nAA=0)
 
     labels = precursors.reindex(columns=LABEL_COLUMNS[:3], fill_value="").fillna("")
-    labels_checked: set[tuple[str, str, str]] = set()
-    for index, (sequence, mods, sites) in enumerate(labels.itertuples(index=False, name=None)):
-        context = f"Invalid peptide label in {source}, spectrum at index {index}"
-        if not isinstance(sequence, str) or not sequence.strip():
-            raise ValueError(f"{context}: a nonempty peptide label is required in labeled mode")
-        label = (sequence, mods, sites)
-        if label in labels_checked:
-            continue
+    label_rows_unique = labels.reset_index(drop=True).drop_duplicates().itertuples(name=None)
+    for index, sequence, mods, sites in label_rows_unique:
         try:
             reference_residue_masses(sequence, mods, sites)
         except ValueError as error:
+            context = f"Invalid peptide label in {source}, spectrum at index {index}"
             raise ValueError(f"{context}: sequence={sequence!r}, mods={mods!r}, sites={sites!r}: {error}") from error
-        labels_checked.add(label)
-    return precursors.assign(
-        sequence=labels["sequence"],
-        mods=labels["mods"],
-        mod_sites=labels["mod_sites"],
-        nAA=labels["sequence"].str.len().astype("int64"),
-    )
+    return precursors.assign(**labels, nAA=labels["sequence"].str.len().astype("int64"))
