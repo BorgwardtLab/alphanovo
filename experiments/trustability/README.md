@@ -51,15 +51,6 @@ Source data are under `/fs/pool/pool-mann-projects/Lebedev/dark/`:
 - `fig6_mpnst/updates/20261024_pr287_review/inputs/figure3/`: the DIA evidence that `prep`,
   `slice` and `merge` recorded, which `tables.py` reads.
 
-These 69 inputs are listed in `inputs.sha256`:
-
-```bash
-sha256sum --check experiments/trustability/inputs.sha256
-```
-
-`setfacl -R -m g:b_borgwardt:rwx` was applied to these files and verified.
-Their parent directories within `Lebedev` also grant `b_borgwardt:rwx`.
-
 ## Regenerate the tables
 
 From the repository root:
