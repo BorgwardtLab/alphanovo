@@ -79,7 +79,7 @@ uv run python -m experiments.entrapment.intact submit --species E_coli ...
 
 `prepare` checks each prediction file against the hash in the panel receipt and writes the forms
 to `appended_forms.tsv`. `DIANN_KNOWN_UNIMOD` lists the modifications DIA-NN 2.3.2 recognises in a
-library without `unimod.obo` in its installation folder, found by loading a library carrying each
+library without `unimod.obo` in its installation folder, found by loading a library containing each
 accession the panels' predictions use. Forms with any other modification are left out, and
 sequences left without a form are removed from the panel, together with their shuffle partner,
 before the ratio is recalculated.
@@ -107,10 +107,11 @@ so its FDP is an upper bound on material that may be physically present in the s
 
 ## DDA entrapment of the FragPipe workflow
 
-`dda.py` searches the intact panels with MSFragger, Percolator and Philosopher on the DDA run
-each target's candidates were predicted from, with ProteinProphet off and PSM, ion and peptide
-FDR filtering. Philosopher's filter is rerun at every level of a fixed FDR grid. Each level uses
-the shared FDP estimators and a per-peptide cutoff of Percolator probability ≥ 0.99 (PEP ≤ 0.01).
+`dda.py` searches the `intact_screened_*` panels with MSFragger, Percolator and Philosopher on
+the DDA run each target's candidates were predicted from, with ProteinProphet off and PSM, ion
+and peptide FDR filtering. Philosopher's filter is rerun at every level of a fixed FDR grid. Each
+level uses the shared FDP estimators and a per-peptide cutoff of Percolator probability ≥ 0.99
+(PEP ≤ 0.01).
 
 ```bash
 uv run python -m experiments.entrapment.intact prepare-dda --species E_coli ...
@@ -135,7 +136,8 @@ alone.
 
 `analyze` and `panels` default to the runs under
 `/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes/vanilla_pseudo_dia/` and count
-panel members up to the intact search length, as the DIA calibration does. `analyze` writes
+only panel members of at most `build.SEARCHABLE_MAX_LENGTH` residues, the length limit of both
+searches, as the DIA calibration does. `analyze` writes
 `dda_qsweep.csv` under the output root, and `panels` renders the four calibration tiles through
 `experiments/entrapment/calibration.py`, using the shared Figure 6 style and measured layout.
 The drawing command defaults to the ignored `results/entrapment_dda/`; use `--out-dir` to
@@ -152,8 +154,8 @@ uv run python -m experiments.entrapment.panel_bcde_calibration
 ```
 
 This reads the `intact_screened_*` searches that `intact.py` ran under
-`/fs/pool/pool-mann-projects/Lebedev/dark/JBMR/`, counts peptides up to the intact search
-length, and writes `panel_bcde_calibration.csv` to
+`/fs/pool/pool-mann-projects/Lebedev/dark/JBMR/`, counts peptides of at most
+`build.SEARCHABLE_MAX_LENGTH` residues, and writes `panel_bcde_calibration.csv` to
 `/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/intact_screened/`; it does not
 submit searches. The supplementary retention figure plots that table's combined FDP against
 the retained additional targets:

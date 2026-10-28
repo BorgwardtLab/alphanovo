@@ -3,9 +3,9 @@
 Each rerun panel copies the receipt and FASTA files of an existing ``screened_*`` panel, so the
 candidates, entrapment sequences and ratio are unchanged. Appended entries are searched intact
 and only in the modified forms AlphaNovo predicted for them: candidates take the forms predicted
-for their own sequence, foreign entrapment sequences the forms the donor species' predictions
-carry, and shuffled entrapment sequences the forms of their parent with each modification moved
-with its residue. Reference proteins keep the library's digestion and modification rules.
+for their own sequence, foreign entrapment sequences the forms predicted for them in the donor
+species, and shuffled entrapment sequences the forms of their parent with each modification
+moved with its residue. Reference proteins keep the library's digestion and modification rules.
 """
 
 import json

@@ -139,7 +139,7 @@ uv run python -m alphanovo.cli.extend_fasta \
 
 Peptides are filtered against all supplied references using the selected matching options. Reference records are copied in input order, followed by novel AlphaNovo peptides under `>a|alphanovo_{n}|alphanovo_{n}` headers. Plain and gzip-compressed inputs can be mixed. Conflicting sequences for a protein ID and output paths that overwrite an input are rejected.
 
-Library generation treats exactly the entries whose header starts with `a|` as appended peptides. An extended FASTA with the earlier `>alphanovo_peptide_N` headers would be read as reference proteins only; regenerate it before restarting at `speclib`.
+Library generation adds entries whose header starts with `a|` as appended peptides and digests every other entry as a reference protein. In an extended FASTA written with the earlier `>alphanovo_peptide_N` headers, the AlphaNovo peptides are therefore digested; regenerate it before restarting at `speclib`.
 
 For the workflow, set `paths.reference_fastas`:
 
@@ -161,7 +161,7 @@ The `speclib.mode` setting selects library generation and DIA-NN digestion behav
 - `hla` selects reference peptides with an MHC binding classifier, predicts spectra with the HLA peptdeep models, and uses a non-specific 20-residue DIA-NN cut with the Cysteinyl modification.
 - `tryptic` digests reference proteins with trypsin and predicts spectra with the generic peptdeep models.
 
-Both modes include appended peptides intact, including those with internal K/R sites.
+Both modes add appended peptides intact, whether or not they contain internal K or R.
 
 FASTA extension filters each prediction independently, retaining overlapping novel peptides such as `PEPTIDEK` and `MPEPTIDEK`. Duplicate sequences, including I/L-equivalent predictions, merge with their sample IDs.
 
@@ -193,7 +193,7 @@ The `speclib` stage launches it with `uv run --python 3.11 --script`. The first 
 
 In HLA mode, `speclib.binding_model=null` uses peptdeep's built-in human pretrained HLA model. To use another peptdeep-compatible HLA classifier checkpoint, pass `speclib.binding_model=/path/to/model`; the workflow loads that path with peptdeep's `HLA1_Binding_Classifier.load` method.
 
-In tryptic mode, `speclib.appended_forms=/path/to/forms.tsv` restricts appended peptides to listed modified forms. The tab-separated table has `sequence`, `mods`, and `mod_sites` columns in AlphaBase notation, with fixed modifications written explicitly. The library's fixed and variable modification rules then apply to reference peptides only, and an appended sequence within the length bounds without a listed form stops library generation. Preflight checks that the file exists and rejects the setting in HLA mode.
+In tryptic mode, `speclib.appended_forms=/path/to/forms.tsv` restricts appended peptides to listed modified forms. The tab-separated table has `sequence`, `mods`, and `mod_sites` columns in AlphaBase notation, with fixed modifications written explicitly. The library's fixed and variable modification rules then apply to reference peptides only, and library generation fails on an appended sequence within the length bounds that has no listed form.
 
 ## Outputs
 

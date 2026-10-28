@@ -2,10 +2,10 @@
 
 The DIA entrapment searches behind the manuscript's error assessment append candidates and
 entrapment sequences to nine species references and search them with DIA-NN. This module
-searches the same intact panels with MSFragger, Percolator and Philosopher on the DDA run
-the candidates were predicted from. Philosopher's filter is rerun at several FDR levels,
-and the Wen et al. estimators are read out per level the way the DIA sweep reads them out
-per q-value cutoff.
+searches the same panels with MSFragger, Percolator and Philosopher on the DDA run the
+candidates were predicted from. Philosopher's filter is rerun at several FDR levels, and the
+Wen et al. estimators are read out per level the way the DIA sweep reads them out per q-value
+cutoff.
 
 Commands
 --------
@@ -15,9 +15,8 @@ panels    render the four calibration tiles as one lettered supplementary figure
 
 ``intact.py prepare-dda`` writes the run directories, one per panel under
 ``<output-root>/<target>/dda_<prefix>_<donor>``, and submits the searches. A run directory
-is self-contained: it carries the panel FASTA, target+decoy database and receipt, the mzML
-symlink, the exact FragPipe workflow and manifest, the sbatch script and the logs, so the
-search reproduces from the directory alone.
+holds the panel FASTA, target+decoy database and receipt, the mzML symlink, the FragPipe
+workflow and manifest, the sbatch script and the logs, so the search reruns from the directory.
 """
 
 import json
@@ -62,7 +61,7 @@ VARIABLE_MODS = (
     "0.0,site_11,false,1; 0.0,site_12,false,1; 0.0,site_13,false,1; 0.0,site_14,false,1; 0.0,site_15,false,1; "
     "0.0,site_16,false,1"
 )
-# The compute nodes carry no system Java; this shared JDK is reachable from every node.
+# The compute nodes have no system Java; this shared JDK is reachable from every node.
 JAVA_HOME = Path("/fs/pool/pool-apps-rzg/system/SLE_15/packages/x86_64/jdk/17.0.10")
 CLUSTERS = {"hpcl10": {"partition": "p.hpcl10", "qos": "normal_mann", "login_host": "hpcl11"}}
 CPUS = 32
