@@ -25,6 +25,7 @@ serum proteins from both panel sides so their spectra do not count as false disc
 | Predictions | Per-species `*_predictions.csv` under `<prediction-root>/<species>/tryptic/predictions/`. Default root: `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR`. |
 | Spectra | Per-species DIA raw paths from `config/dia_search/dataset/cross_species.yaml`. The workflow uses prediction CSVs and requires no HDF inputs. |
 
+`paths.yaml` holds the default storage and tool locations of every command in this directory.
 The default output root is `/fs/pool/pool-mann-projects/Lebedev/entrapment/JBMR`.
 `--prediction-root` selects prediction inputs; `--output-root` selects where panel FASTAs,
 spectral libraries, searches, logs and FDP reports are written. The workflow uses the

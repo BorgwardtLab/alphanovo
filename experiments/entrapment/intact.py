@@ -31,12 +31,12 @@ from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.io import read_fasta
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.entrapment.build import INTACT_PANEL_PREFIX, MIN_SCORE, SEARCHABLE_MAX_LENGTH, _sha256
+from experiments.entrapment.build import INTACT_PANEL_PREFIX, MIN_SCORE, PATHS, SEARCHABLE_MAX_LENGTH, _sha256
 from experiments.entrapment.dda import (
     CLUSTERS,
+    DDA_OUTPUT_ROOT,
     DECOY_PREFIX,
     EXPERIMENT_NAME,
-    MANUSCRIPT_ROUTE,
     _sbatch_script,
     _write_workflow,
 )
@@ -47,7 +47,7 @@ from experiments.entrapment.workflow import (
     output_specs,
 )
 
-DEFAULT_PANEL_ROOT = Path("/fs/pool/pool-mann-projects/Lebedev/dark/JBMR")
+DEFAULT_PANEL_ROOT = PATHS["panel_root"]
 SOURCE_PREFIX = "screened"
 FORMS_NAME = "appended_forms.tsv"
 COPIED_FILES = ("entrapment_sets.json", "target_extended.fasta", "extended.fasta")
@@ -372,7 +372,7 @@ def _write_dda_database(run: Path, panel: Path) -> Path:
 def prepare_dda(
     species: list[str] = typer.Option(..., help="Target species to prepare, foreign and shuffled panels."),
     panel_root: Path = typer.Option(DEFAULT_PANEL_ROOT),
-    output_root: Path = typer.Option(MANUSCRIPT_ROUTE),
+    output_root: Path = typer.Option(DDA_OUTPUT_ROOT),
     cluster: str = typer.Option("hpcl10", help=f"One of {sorted(CLUSTERS)}."),
 ) -> None:
     """Build and submit the DDA search of every intact panel.

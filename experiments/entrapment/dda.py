@@ -44,7 +44,7 @@ from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.units import PT_PER_INCH, PT_PER_MM
 from alphanovo.utils.logging import configure_logging
-from experiments.entrapment.build import INTACT_PANEL_PREFIX, SEARCHABLE_MAX_LENGTH
+from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS, SEARCHABLE_MAX_LENGTH
 from experiments.entrapment.calibration import (
     CALIBRATION_TILES,
     WORKING_LEVEL,
@@ -57,7 +57,7 @@ from experiments.entrapment.calibration import (
 from experiments.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
 from experiments.entrapment.workflow import REPOSITORY_ROOT
 
-FRAGPIPE_ROOT = Path("/fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe")
+FRAGPIPE_ROOT = PATHS["fragpipe_root"]
 FRAGPIPE_BIN = FRAGPIPE_ROOT / "bin" / "fragpipe"
 PHILOSOPHER_BIN = FRAGPIPE_ROOT / "tools" / "Philosopher" / "philosopher-v5.1.1"
 WORKFLOW_TEMPLATE = FRAGPIPE_ROOT / "workflows" / "Default.workflow"
@@ -68,7 +68,7 @@ VARIABLE_MODS = (
     "0.0,site_16,false,1"
 )
 # The compute nodes have no system Java; this shared JDK is reachable from every node.
-JAVA_HOME = Path("/fs/pool/pool-apps-rzg/system/SLE_15/packages/x86_64/jdk/17.0.10")
+JAVA_HOME = PATHS["java_home"]
 CLUSTERS = {"hpcl10": {"partition": "p.hpcl10", "qos": "normal_mann", "login_host": "hpcl11"}}
 CPUS = 32
 JOB_MEM_GB = 64
@@ -76,7 +76,7 @@ HEAP_GB = 48
 TIME_LIMIT = "04:00:00"
 DECOY_PREFIX = "rev_"
 EXPERIMENT_NAME = "dda"
-MANUSCRIPT_ROUTE = Path("/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes/vanilla_pseudo_dia")
+DDA_OUTPUT_ROOT = PATHS["dda_output_root"]
 FDR_LEVELS = (0.001, 0.002, 0.003, 0.005, 0.0075, 0.01, 0.0125, 0.015, 0.02, 0.03, 0.05)
 MIN_LENGTH = 9
 ACCEPT_PROBABILITY = 0.99
@@ -242,7 +242,7 @@ def sweep_rows(receipt: dict, accepted_by_level: dict[float, pd.DataFrame]) -> l
 
 @app.command()
 def analyze(
-    output_root: Path = typer.Option(MANUSCRIPT_ROUTE),
+    output_root: Path = typer.Option(DDA_OUTPUT_ROOT),
     panel_prefix: str = typer.Option(INTACT_PANEL_PREFIX),
 ) -> None:
     """Sweep every completed DDA search of one generation and write the estimator table."""
@@ -277,7 +277,7 @@ def analyze(
 
 @app.command()
 def panels(
-    output_root: Path = typer.Option(MANUSCRIPT_ROUTE),
+    output_root: Path = typer.Option(DDA_OUTPUT_ROOT),
     out_dir: Path = typer.Option(DEFAULT_PANEL_DIR),
 ) -> None:
     """Render the four calibration tiles of the DDA sweep as one lettered supplementary figure.
