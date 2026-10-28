@@ -44,8 +44,6 @@ def apply_label_mode(
     ------
     ValueError
         If labeled conversion encounters a missing or invalid label.
-    TypeError
-        If modification names or sites are not strings.
     """
     if ConversionMode(mode) == ConversionMode.SPECTRA_ONLY:
         return precursors.assign(sequence="", mods="", mod_sites="", nAA=0)
@@ -56,8 +54,6 @@ def apply_label_mode(
         context = f"Invalid peptide label in {source}, spectrum at index {index}"
         if not isinstance(sequence, str) or not sequence.strip():
             raise ValueError(f"{context}: a nonempty peptide label is required in labeled mode")
-        if not isinstance(mods, str) or not isinstance(sites, str):
-            raise TypeError(f"{context}: modification names and sites must be strings")
         label = (sequence, mods, sites)
         if label in labels_checked:
             continue

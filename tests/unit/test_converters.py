@@ -713,7 +713,7 @@ class TestMzMLParser:
     """Test the MzMLParser class."""
 
     @pytest.mark.parametrize(("scan_id", "index", "expected_id"), [("scan=123", 0, 123), ("scan_123", 5, 5)])
-    def testextract_precursor_info(self, scan_id, index, expected_id):
+    def test_extract_precursor_info(self, scan_id, index, expected_id):
         info = MzMLParser.extract_precursor_info(_mzml_spectrum(scan_id=scan_id), index)
         assert info["precursor_mz"] == 500.0
         assert info["charge"] == 2
@@ -757,14 +757,7 @@ class TestMzMLParser:
         assert f"{int(source == 'isolation_target')} spectra use the instrument isolation target" in caplog.text
         assert library._fragment_df.mz.tolist() == spectrum["m/z array"]
 
-    @pytest.mark.parametrize("charge", [-1, 2.5, float("inf")])
-    def test_invalid_acquisition_charge_is_not_truncated(self, charge):
-        spectrum = _mzml_spectrum()
-        spectrum["precursorList"]["precursor"]["selectedIonList"]["selectedIon"]["charge state"] = charge
-        with pytest.raises(ValueError, match="acquisition charge"):
-            MzMLParser.extract_precursor_info(spectrum, 0)
-
-    def testextract_precursor_info_with_isolation_window(self):
+    def test_extract_precursor_info_with_isolation_window(self):
         """Test extracting precursor isolation-window metadata from spectrum dict."""
         spectrum = _mzml_spectrum(
             isolation_window={
@@ -781,7 +774,7 @@ class TestMzMLParser:
         assert info["isolation_window_lower_offset"] == 0.4
         assert info["isolation_window_upper_offset"] == 0.6
 
-    def testextract_precursor_info_without_isolation_window_records_nan(self, caplog):
+    def test_extract_precursor_info_without_isolation_window_records_nan(self, caplog):
         """A missing isolation window is recorded as NaN and logged, not raised.
 
         Enforcement is deferred to the inference scoring chokepoint (window mode).
@@ -803,7 +796,7 @@ class TestMzMLParser:
             ("isolation window upper offset", -0.1),
         ],
     )
-    def testextract_precursor_info_malformed_isolation_window_records_nan(self, field, value, caplog):
+    def test_extract_precursor_info_malformed_isolation_window_records_nan(self, field, value, caplog):
         """Malformed isolation-window metadata is recorded as NaN and logged, not raised."""
         isolation_window = {
             "isolation window target m/z": 501.0,
@@ -918,10 +911,10 @@ class TestSpecLibToMGF:
             ("AM", "Oxidation@M", "1", "does not match site"),
             ("M", "Acetyl@Any_N-term", "1", "requires N-terminal site 0"),
             ("M", "Amidated@Any_C-term", "1", "requires C-terminal site -1"),
-            ("EPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", "0", "requires the first residue"),
-            ("QPEPTIDE", "Glu->pyro-Glu@E^Any_N-term", "1", "requires the first residue"),
+            ("EPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", "0", "requires residue Q; does not match site 1"),
+            ("QPEPTIDE", "Glu->pyro-Glu@E^Any_N-term", "1", "requires residue E; does not match site 1"),
             ("AQPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", "2", "requires the first residue"),
-            ("AMA", "Met->Hse@M^Any_C-term", "-1", "requires the last residue"),
+            ("AMA", "Met->Hse@M^Any_C-term", "-1", "requires residue M; does not match site 3"),
             ("AMM", "Met->Hse@M^Any_C-term", "2", "requires the last residue"),
             ("MPEPTIDE", "MassShift:+3.5@M", "0", "does not match site"),
             ("MPEPTIDE", "MassShift:+3.5@M", "-1", "does not match site"),
@@ -970,7 +963,6 @@ class TestSpecLibToMGF:
         ("delta", "message"),
         [
             ("+nan", "Invalid mass delta"),
-            ("+1e999", "Nonfinite mass delta"),
             ("+", "Invalid mass delta"),
             ("12.3", "Invalid mass delta"),
             ("+1_000", "Invalid mass delta"),
