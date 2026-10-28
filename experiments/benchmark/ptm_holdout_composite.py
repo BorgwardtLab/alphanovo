@@ -26,7 +26,8 @@ from matplotlib.text import Text
 
 from alphanovo.utils.figures.bands import validate_stroke_widths, validate_text_sizes
 from alphanovo.utils.figures.defaults import MAX_FIGURE_HEIGHT_MM, plot_settings
-from alphanovo.utils.figures.layout import POINTS_PER_INCH, add_axes_pt
+from alphanovo.utils.figures.layout import add_axes_pt
+from alphanovo.utils.figures.units import PT_PER_INCH
 from experiments.benchmark.ptm_holdout_panels import (
     DEFAULT_MIN_PSMS,
     MAX_STRATA_PER_PANEL,
@@ -59,7 +60,7 @@ from experiments.immunopeptidomics.shared.panel_style import (
 app = typer.Typer(add_completion=False, help=__doc__)
 
 #: Full manuscript measure. 183 mm is the artwork ceiling, not a preference.
-PAGE_W_PT = 183.0 / 25.4 * POINTS_PER_INCH
+PAGE_W_PT = 183.0 / 25.4 * PT_PER_INCH
 
 #: Bands in points, each sized for the artist it holds rather than rounded to a pleasant number.
 #: The tick band is the exception and is not here: it carries a 45-degree stack of modification
@@ -227,7 +228,7 @@ def row_height_pt(
     whatever the measured bands do not need is the only sizing that survives the cell changing.
     Capped so a one-row page does not stretch into an absurdly tall axis.
     """
-    ceiling_pt = MAX_FIGURE_HEIGHT_MM / 25.4 * POINTS_PER_INCH
+    ceiling_pt = MAX_FIGURE_HEIGHT_MM / 25.4 * PT_PER_INCH
     fixed_pt = TOP_PT + legend_height_pt + BOTTOM_PT + alias_band_pt + sum(bands) + len(bands) * title_band_pt
     return min(MAX_ROW_H_PT, (ceiling_pt - fixed_pt) / len(bands))
 
@@ -309,7 +310,7 @@ def _draw_performance_legend(
         handles,
         labels,
         loc="lower center",
-        bbox_to_anchor=(0.5, bottom_pt / (fig.get_figheight() * POINTS_PER_INCH)),
+        bbox_to_anchor=(0.5, bottom_pt / (fig.get_figheight() * PT_PER_INCH)),
         frameon=False,
         ncol=min(len(handles), 6),
         borderpad=0.0,
@@ -317,7 +318,7 @@ def _draw_performance_legend(
         handleheight=0.6,
     )
     fig.canvas.draw()
-    return legend.get_window_extent().height / fig.dpi * POINTS_PER_INCH
+    return legend.get_window_extent().height / fig.dpi * PT_PER_INCH
 
 
 def _measure_legend_height_pt(frame: pd.DataFrame, intervals: pd.DataFrame | None, *, performance_only: bool) -> float:
@@ -325,7 +326,7 @@ def _measure_legend_height_pt(frame: pd.DataFrame, intervals: pd.DataFrame | Non
     keys = list(frame.model.unique())
     if not performance_only:
         return measure_panel_legend_height_pt(PAGE_W_PT, frame, keys, intervals)
-    probe = plt.figure(figsize=(PAGE_W_PT / POINTS_PER_INCH, 1.0))
+    probe = plt.figure(figsize=(PAGE_W_PT / PT_PER_INCH, 1.0))
     try:
         return _draw_performance_legend(probe, frame, keys, intervals, 0.0)
     finally:
@@ -355,7 +356,7 @@ def _draw_page(  # noqa: PLR0913 - data, rows, bands, columns, title and aliases
     page_h_pt = (
         TOP_PT + sum(title_band_pt + row_h_pt + band for band in bands) + alias_band_pt + legend_height_pt + BOTTOM_PT
     )
-    fig = plt.figure(figsize=(PAGE_W_PT / POINTS_PER_INCH, page_h_pt / POINTS_PER_INCH))
+    fig = plt.figure(figsize=(PAGE_W_PT / PT_PER_INCH, page_h_pt / PT_PER_INCH))
     # Columns share the row's strata, so the x axis and its tick band are paid for once per row no
     # matter how many metrics are shown. Width, not height, is what a second column costs.
     labels_per_row = [stratum_labels(frame, strata) for strata, _ in page_rows]
@@ -529,7 +530,7 @@ def composite(  # noqa: PLR0913 - runtag, cell, metric, family, destination and 
         plt.close(fig)
         logger.info(
             f"composited {len(indices)} rows, {sum(len(rows[index][0]) for index in indices)} strata, "
-            f"183.0 x {page_h_pt / POINTS_PER_INCH * 25.4:.1f} mm -> {written}"
+            f"183.0 x {page_h_pt / PT_PER_INCH * 25.4:.1f} mm -> {written}"
         )
 
 

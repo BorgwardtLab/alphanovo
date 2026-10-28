@@ -19,7 +19,8 @@ from matplotlib.text import Text
 
 from alphanovo.utils.figures.bands import validate_stroke_widths, validate_text_sizes
 from alphanovo.utils.figures.defaults import MAX_FIGURE_HEIGHT_MM, plot_settings
-from alphanovo.utils.figures.layout import POINTS_PER_INCH, add_axes_pt
+from alphanovo.utils.figures.layout import add_axes_pt
+from alphanovo.utils.figures.units import PT_PER_INCH
 from experiments.benchmark.ptm_holdout_composite import measure_title_band_pt
 from experiments.benchmark.ptm_holdout_panels import (
     DEFAULT_MIN_PSMS,
@@ -45,7 +46,7 @@ from experiments.immunopeptidomics.shared.panel_style import (
 app = typer.Typer(add_completion=False, help=__doc__)
 
 #: Full manuscript measure; 183 mm is the artwork ceiling, not a preference.
-PAGE_W_PT = 183.0 / 25.4 * POINTS_PER_INCH
+PAGE_W_PT = 183.0 / 25.4 * PT_PER_INCH
 
 #: Gap between the name column and the first axis. The column itself is not a constant: it is
 #: measured from the names the figure draws, because clipping a chemistry name is the whole thing
@@ -101,7 +102,7 @@ def rows(
     # display floor drops, and silently dropping its tail would be worse than a second file.
     columns = list(METRICS)
     top_pt = measure_title_band_pt([METRICS[name][0] for name in columns]) + plot_settings.linewidths["large"]
-    ceiling_pt = MAX_FIGURE_HEIGHT_MM / 25.4 * POINTS_PER_INCH
+    ceiling_pt = MAX_FIGURE_HEIGHT_MM / 25.4 * PT_PER_INCH
     per_page = int((ceiling_pt - top_pt - legend_height_pt - BOTTOM_PT) // ROW_PITCH_PT)
     if per_page < 1:
         raise ValueError("the measured legend leaves no room for modification panels")
@@ -112,7 +113,7 @@ def rows(
         axis_w_pt = (PAGE_W_PT - name_w_pt - RIGHT_PT - COLUMN_GAP_PT * (len(columns) - 1)) / len(columns)
         plot_h_pt = len(page_strata) * ROW_PITCH_PT
         page_h_pt = top_pt + plot_h_pt + legend_height_pt + BOTTOM_PT
-        fig = plt.figure(figsize=(PAGE_W_PT / POINTS_PER_INCH, page_h_pt / POINTS_PER_INCH))
+        fig = plt.figure(figsize=(PAGE_W_PT / PT_PER_INCH, page_h_pt / PT_PER_INCH))
         plotted: set[str] = set()
 
         for column, metric in enumerate(columns):
@@ -143,7 +144,7 @@ def rows(
         plt.close(fig)
         logger.info(
             f"{len(page_strata)} modifications x {len(columns)} metrics, full names, "
-            f"183.0 x {page_h_pt / POINTS_PER_INCH * 25.4:.1f} mm -> {written}"
+            f"183.0 x {page_h_pt / PT_PER_INCH * 25.4:.1f} mm -> {written}"
         )
 
 

@@ -31,7 +31,7 @@ from matplotlib.text import Text
 
 from alphanovo.utils.figures.bands import validate_stroke_widths, validate_text_sizes
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.layout import POINTS_PER_INCH
+from alphanovo.utils.figures.units import PT_PER_INCH
 from experiments.benchmark.plotting import MAIN_FIGURE_EXCLUDED_MODELS
 from experiments.benchmark.ptm_holdout_bootstrap import validate_bootstrap_cell
 from experiments.benchmark.registry import DEFAULT_RUNTAG
@@ -180,7 +180,7 @@ def _text_extents_pt(contents: list[str], fontsize: float, rotation: float) -> l
         # `Bbox` holds numpy scalars; a caller comparing or formatting these should not have to
         # know that, and a doctest of one reads `np.True_`.
         extent = text.get_window_extent(renderer=renderer)
-        scale = POINTS_PER_INCH / probe.dpi
+        scale = PT_PER_INCH / probe.dpi
         extents.append((float(extent.width) * scale, float(extent.height) * scale))
         text.remove()
     plt.close(probe)
@@ -560,11 +560,11 @@ def availability_rows(
 
 
 #: Extra grid-axes height for the capability title, in inches.
-_GRID_TITLE_IN = 8.0 / POINTS_PER_INCH
+_GRID_TITLE_IN = 8.0 / PT_PER_INCH
 
 #: Vertical allowance per capability-grid row, in inches. 8.5 pt of band for a 5 pt label: the
 #: descenders of a 5 pt line need ~6 pt, and at 7 pt the twelve rows read as one crowded block.
-_GRID_ROW_IN = 8.5 / POINTS_PER_INCH
+_GRID_ROW_IN = 8.5 / PT_PER_INCH
 
 
 def grid_rows_height_in(row_count: int) -> float:
@@ -974,13 +974,13 @@ def draw_panel_legends(
     support = _fit_legend(fig, support_handles, support_labels, (3, 1), title="Support type")
     model = _fit_legend(fig, model_handles, model_labels, range(min(len(model_handles), 5), 0, -1))
     model_box = model.get_window_extent()
-    width_pt, height_pt = fig.get_size_inches() * POINTS_PER_INCH
+    width_pt, height_pt = fig.get_size_inches() * PT_PER_INCH
     gap_pt = plot_settings.font_sizes["small"]
     support_box = support.get_window_extent()
-    model_width = float(model_box.width) / fig.dpi * POINTS_PER_INCH
-    model_height = float(model_box.height) / fig.dpi * POINTS_PER_INCH
-    support_width = float(support_box.width) / fig.dpi * POINTS_PER_INCH
-    support_height = float(support_box.height) / fig.dpi * POINTS_PER_INCH
+    model_width = float(model_box.width) / fig.dpi * PT_PER_INCH
+    model_height = float(model_box.height) / fig.dpi * PT_PER_INCH
+    support_width = float(support_box.width) / fig.dpi * PT_PER_INCH
+    support_height = float(support_box.height) / fig.dpi * PT_PER_INCH
     if support_width > width_pt:
         raise ValueError("support legend does not fit the canvas")
     if model_width + gap_pt + support_width <= width_pt:
@@ -1019,7 +1019,7 @@ def measure_panel_legend_height_pt(
     float
         Required legend height in points.
     """
-    probe = plt.figure(figsize=(width_pt / POINTS_PER_INCH, 1.0))
+    probe = plt.figure(figsize=(width_pt / PT_PER_INCH, 1.0))
     try:
         return draw_panel_legends(probe, frame, keys, intervals)
     finally:
@@ -1031,7 +1031,7 @@ def validate_legend_height(fig: plt.Figure, reserved_height_pt: float) -> None:
     if not fig.legends or reserved_height_pt <= 0:
         raise ValueError("legends and a positive reserved band are required")
     boxes = [legend.get_window_extent(fig.canvas.get_renderer()) for legend in fig.legends]
-    height_pt = (max(box.y1 for box in boxes) - min(box.y0 for box in boxes)) / fig.dpi * POINTS_PER_INCH
+    height_pt = (max(box.y1 for box in boxes) - min(box.y0 for box in boxes)) / fig.dpi * PT_PER_INCH
     if height_pt > reserved_height_pt + 0.01:
         raise ValueError(f"legends need {height_pt:.1f} pt but only {reserved_height_pt:.1f} pt is reserved")
     for index, box in enumerate(boxes):
@@ -1096,11 +1096,11 @@ def _draw_standalone_panel(
     width = COL_W if len(strata) <= 12 else DBL_W
     explanation = "supported-modification sequencing / discovery; overlapping strata; bars=N spectra; B=backbones"
     single_width, single_height = _text_extents_pt([explanation], plot_settings.axes["label_size"], 0.0)[0]
-    if single_width > width * POINTS_PER_INCH:
+    if single_width > width * PT_PER_INCH:
         explanation = "supported-modification sequencing / discovery;\noverlapping strata; bars=N spectra; B=backbones"
     explanation_height = measure_text_height_pt(explanation, plot_settings.axes["label_size"], 0.0)
-    explanation_extra_in = max(0.0, explanation_height - single_height) / POINTS_PER_INCH
-    band_in = measure_tick_band_pt(stratum_labels(frame, strata)) / POINTS_PER_INCH
+    explanation_extra_in = max(0.0, explanation_height - single_height) / PT_PER_INCH
+    band_in = measure_tick_band_pt(stratum_labels(frame, strata)) / PT_PER_INCH
     grid_rows, _ = availability_rows(frame, strata, metric)
     grid_h = grid_rows_height_in(len(grid_rows))
     height = COL_W * 0.80 + grid_h + band_in + explanation_extra_in

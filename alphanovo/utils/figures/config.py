@@ -2,9 +2,8 @@
 
 from pathlib import Path
 
-from omegaconf import OmegaConf
-
 from matplotlib.colors import to_hex
+from omegaconf import OmegaConf
 
 from alphanovo.utils.figures.baselines import BASELINE_COLORS
 
