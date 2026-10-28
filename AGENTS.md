@@ -125,7 +125,6 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
   and generated artifacts as trusted.
 - Do not use assignment expressions (`:=`) in conditions. Assign values to named variables before checking them.
 - Use structural pattern matching to express supported cases, followed by one `case _:` that raises an error identifying the unmatched value. Keep rejection handling in that catchall instead of branching out special-case exceptions.
-- Use descriptive variable names, named predicates for compound case guards, and keyword class patterns when positional patterns obscure meaning. Apply this readability review to all match blocks in files changed by a PR.
 - Keep changes limited to the requested scope. Do not perform incidental cleanup, remove useful docstrings, or reorganize modules and scripts that the PR does not extensively change, including conversion code.
 - Apply function-order conventions only to new or extensively rewritten modules: constants and data types, public entry points, orchestration, then private helpers grouped by responsibility. Preserve existing structure elsewhere.
 - Add defensive handling only for failures encountered in development or actual inputs. Contrived inputs and synthetic tests alone do not justify a guard. Surface data and code problems instead of silently repairing or discarding them.
@@ -141,7 +140,6 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Avoid using `getattr` to access required attributes. Fail loudly when required state is missing.
 - Use Typer for new package CLIs and experiment entry points. Do not add new argparse-based CLIs; migrate existing CLI surfaces to Typer when refactoring them.
 - Name experiment modules and result types for their concrete task or contents; avoid generic names such as `run.py`, `data.py` and `PanelData`.
-- Every spectrum-format converter supports `--mode labeled` by default and `--mode spectra-only`. In labeled mode, one missing or invalid label aborts the entire input file before output is created or overwritten. Spectra-only mode discards all labels without parsing them; do not filter a subset of labels.
 
 ## Docstrings
 
