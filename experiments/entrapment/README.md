@@ -64,6 +64,26 @@ To use a different proteome directory, run
 `bash experiments/entrapment/fetch_proteomes.sh <output-dir>` and pass
 that directory with `--proteome-dir`.
 
+## Appended entries in the DIA and DDA searches
+
+The DIA and DDA entrapment searches handle the appended candidates and entrapment sequences
+differently, because each is run the way the application searches of its acquisition type are
+run.
+
+The DIA workflow generates its own spectral library and puts the raw AlphaNovo predictions in
+it: the appended sequences intact, in the modified forms AlphaNovo predicted. The MPNST and
+plasma libraries also add appended peptides intact. Without the restriction to predicted forms,
+the library's modification rules would treat each intact appended peptide as a protein
+N-terminus and give every one an acetylated form, whether or not AlphaNovo predicted it.
+
+In DDA the search engine derives the peptides from the FASTA, and MSFragger digests every entry
+with one enzyme rule. Keeping the appended entries intact would need substantial changes to the
+search engine or to the workflow as a whole. The Figure 5 metaproteome search (PR #320)
+therefore runs stock FragPipe, which digests appended entries like proteins and applies its
+variable modifications to them, and the DDA entrapment uses the same database construction,
+decoys and settings. A candidate with internal K or R is thus searched whole in DIA and as its
+tryptic pieces in DDA.
+
 ## Intact reruns for the manuscript
 
 `intact.py` copies the receipt and FASTA files of each `screened_*` panel into an

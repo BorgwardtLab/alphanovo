@@ -7,6 +7,12 @@ candidates were predicted from. Philosopher's filter is rerun at several FDR lev
 Wen et al. estimators are read out per level the way the DIA sweep reads them out per q-value
 cutoff.
 
+The DIA entrapment generates its own spectral library and holds the appended entries in it
+intact, in their predicted forms. This search digests them like proteins and applies the
+workflow's variable modifications to them, as the Figure 5 metaproteome search does: MSFragger
+derives the peptides by digesting every FASTA entry with one enzyme rule, and keeping selected
+entries intact would need substantial changes to the search engine or to the workflow as a whole.
+
 Commands
 --------
 search    run inside the job: FragPipe headless, then the Philosopher filter sweep

@@ -6,6 +6,13 @@ and only in the modified forms AlphaNovo predicted for them: candidates take the
 for their own sequence, foreign entrapment sequences the forms predicted for them in the donor
 species, and shuffled entrapment sequences the forms of their parent with each modification
 moved with its residue. Reference proteins keep the library's digestion and modification rules.
+
+The DIA workflow generates its own library, so it can hold the appended peptides as AlphaNovo
+predicted them; the MPNST and plasma libraries also add appended peptides intact. Restricting
+them to the predicted forms keeps the library's modification rules from treating every intact
+appended peptide as a protein N-terminus with an acetylated form. ``prepare-dda`` sets up DDA
+searches of the same panels, which digest the appended entries like proteins for the reason
+``dda.py`` gives.
 """
 
 import json
@@ -373,7 +380,8 @@ def prepare_dda(
     Each search runs on the panel's protein FASTA with the decoys of :func:`protein_decoys` and
     the workflow of ``dda._write_workflow``, which searches neither protein N-terminal acetylation
     nor N-terminal methionine clipping, unlike the DIA library. Appended entries are digested
-    like proteins and are not restricted to their predicted forms.
+    like proteins and are not restricted to their predicted forms, as in the Figure 5
+    metaproteome search.
     """
     for target, entrap, panel in output_specs(panel_root, INTACT_PANEL_PREFIX, species=species):
         run = output_root / target / f"dda_{INTACT_PANEL_PREFIX}_{entrap}"
