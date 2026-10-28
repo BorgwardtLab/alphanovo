@@ -1,0 +1,9 @@
+storage: /fs/pool/pool-mann-projects/Lebedev
+prediction_root: ${storage}/dark/JBMR
+panel_root: ${prediction_root}
+proteome_dir: ${storage}/dark/databases/proteomes/jbmr
+output_root: ${storage}/entrapment/JBMR
+calibration_dir: ${storage}/entrapment/analysis/intact_screened
+dda_output_root: /fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes/vanilla_pseudo_dia
+fragpipe_root: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe
+java_home: /fs/pool/pool-apps-rzg/system/SLE_15/packages/x86_64/jdk/17.0.10

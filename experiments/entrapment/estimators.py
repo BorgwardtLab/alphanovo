@@ -188,14 +188,24 @@ def flag_entrapment_hits(
     return frame[(frame.is_entrap | frame.is_novel) & ~frame.is_reference]
 
 
-def panel_sides(receipt: dict, min_length: int) -> tuple[set[str], set[str]]:
-    """Appended target and entrapment peptides of a panel, normalized and at least ``min_length`` long."""
-    target = {p for p in map(normalize_peptide_sequence, receipt["T_A"]) if len(p) >= min_length}
-    entrap = {p for p in map(normalize_peptide_sequence, receipt["E_A"]) if len(p) >= min_length}
+def panel_sides(receipt: dict, min_length: int, max_length: int | None) -> tuple[set[str], set[str]]:
+    """Appended target and entrapment peptides of a panel within the counted length range.
+
+    ``max_length`` is the longest peptide the search can identify: the library's length bound
+    when appended entries are searched intact, the digest's when they are digested. Longer
+    panel members can never be discovered, so they leave the counted panel and its ratio.
+    None leaves the panel unbounded.
+    """
+    target = {p for p in map(normalize_peptide_sequence, receipt["T_A"]) if _counted(p, min_length, max_length)}
+    entrap = {p for p in map(normalize_peptide_sequence, receipt["E_A"]) if _counted(p, min_length, max_length)}
     return target, entrap
 
 
-def panel_pairs(receipt: dict, min_length: int) -> list[tuple[str, str]] | None:
+def _counted(peptide: str, min_length: int, max_length: int | None) -> bool:
+    return len(peptide) >= min_length and (max_length is None or len(peptide) <= max_length)
+
+
+def panel_pairs(receipt: dict, min_length: int, max_length: int | None) -> list[tuple[str, str]] | None:
     """Target/shuffle pairs of a shuffled panel, or None for a foreign panel.
 
     A shuffle is an anagram of its target, so one length test covers the pair.
@@ -203,7 +213,7 @@ def panel_pairs(receipt: dict, min_length: int) -> list[tuple[str, str]] | None:
     if "pairs" not in receipt:
         return None
     pairs = [(normalize_peptide_sequence(t), normalize_peptide_sequence(e)) for t, e in receipt["pairs"]]
-    return [(t, e) for t, e in pairs if len(t) >= min_length]
+    return [(t, e) for t, e in pairs if _counted(t, min_length, max_length)]
 
 
 def estimate_panel(  # noqa: PLR0913
@@ -280,13 +290,13 @@ def estimate_panel(  # noqa: PLR0913
                 entrap, target = entrap_score[entrap_peptide], target_score[target_peptide]
                 over_target += int(entrap > target if higher_is_better else entrap < target)
         paired = paired_fdp(n_target, n_entrap, without_target, over_target)
-    return {
-        "r": ratio,
-        "N_T": n_target,
-        "N_E": n_entrap,
-        "lower_bound": lower_bound_fdp(n_target, n_entrap),
-        "combined": combined_fdp(n_target, n_entrap, ratio),
-        "paired": paired,
-        "N_E_without_T": without_target,
-        "N_E_over_T": over_target,
-    }
+    return PanelEstimate(
+        r=ratio,
+        N_T=n_target,
+        N_E=n_entrap,
+        lower_bound=lower_bound_fdp(n_target, n_entrap),
+        combined=combined_fdp(n_target, n_entrap, ratio),
+        paired=paired,
+        N_E_without_T=without_target,
+        N_E_over_T=over_target,
+    )

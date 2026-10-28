@@ -195,7 +195,7 @@ def test_score_matching_ignores_candidate_iteration_order() -> None:
 def test_fdp_sides_apply_the_minimum_length() -> None:
     receipt = {"T_A": ["PEPTIDEEK", "SHORTK"], "E_A": ["AGGGGGGGK", "AGGGK"]}
 
-    target, entrap = panel_sides(receipt, min_length=9)
+    target, entrap = panel_sides(receipt, min_length=9, max_length=None)
 
     assert target == {"PEPTIDEEK"}
     assert entrap == {"AGGGGGGGK"}
@@ -212,12 +212,12 @@ def test_final_report_depends_on_every_analysis_job(tmp_path, monkeypatch, workf
     executor.submit.return_value = SimpleNamespace(job_id="401_0")
     monkeypatch.setattr(workflow, "submit_dia_search_pipeline", submit_pipeline)
 
-    receipt_path = workflow._submit_workflows_and_reports(configs, tmp_path, "fresh")
+    receipt_path = workflow._submit_workflows_and_reports(configs, tmp_path, "fresh", None)
 
     assert any(
         call.kwargs.get("slurm_dependency") == "afterok:301:302" for call in executor.update_parameters.call_args_list
     )
-    executor.submit.assert_called_once_with(workflow._run_fdp_reports, tmp_path, "fresh")
+    executor.submit.assert_called_once_with(workflow._run_fdp_reports, tmp_path, "fresh", None)
     receipt = json.loads(receipt_path.read_text())
     assert [entry["job_ids"]["analysis"] for entry in receipt["workflows"]] == ["301", "302"]
     assert receipt["mass_equiv_max_substitutions"] == MASS_EQUIV_MAX_SUBSTITUTIONS

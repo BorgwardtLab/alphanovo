@@ -65,6 +65,7 @@ def output_specs(
     panel_prefix: str = DEFAULT_PANEL_PREFIX,
     *,
     include_shuffled: bool = DEFAULT_INCLUDE_SHUFFLED,
+    species: Sequence[str] | None = None,
 ) -> list[tuple[str, str, Path]]:
     """Return the foreign and shuffled output specifications.
 
@@ -78,13 +79,20 @@ def output_specs(
     include_shuffled : bool
         Include the shuffled-entrapment control of each target. A generation built for the
         foreign comparison alone has no shuffled directories to validate or submit.
+    species : Sequence[str] | None
+        Target species to keep; None keeps every target of ``PAIRS``.
     Returns
     -------
     list[tuple[str, str, pathlib.Path]]
         Target, entrapment label, and output directory for the selected runs.
     """
+    unknown = set(species or ()) - {target for target, _ in PAIRS}
+    if unknown:
+        raise ValueError(f"Unknown species: {sorted(unknown)}")
     specs: list[tuple[str, str, Path]] = []
     for target, entrap in PAIRS:
+        if species is not None and target not in species:
+            continue
         specs.append((target, entrap, output_root / target / f"{panel_prefix}_{entrap}"))
         if include_shuffled:
             specs.append((target, "shuffled", output_root / target / f"{panel_prefix}_shuffled"))
@@ -303,6 +311,7 @@ def _compose_workflow_config(
     output_dir: Path,
     dataset: str,
     cpu_partition: str,
+    extra_overrides: Sequence[str],
 ) -> DictConfig:
     config_dir = REPOSITORY_ROOT / "config"
     with initialize_config_dir(version_base="1.3", config_dir=str(config_dir)):
@@ -314,17 +323,20 @@ def _compose_workflow_config(
                 f"paths.output_dir={output_dir}",
                 "workflow.from_stage=speclib",
                 f"workflow.hardware.cpu_partition={cpu_partition}",
+                *extra_overrides,
             ],
         )
 
 
-def compose_workflow_configs(
+def compose_workflow_configs(  # noqa: PLR0913
     output_root: Path = DEFAULT_OUTPUT_ROOT,
     dataset: str = DEFAULT_DATASET,
     cpu_partition: str = "p.hpcl93",
     panel_prefix: str = DEFAULT_PANEL_PREFIX,
     *,
     include_shuffled: bool = DEFAULT_INCLUDE_SHUFFLED,
+    species: Sequence[str] | None = None,
+    extra_overrides: Sequence[str] = (),
 ) -> list[tuple[Path, DictConfig]]:
     """Compose and preflight all DIA-NN workflow configurations.
 
@@ -340,6 +352,10 @@ def compose_workflow_configs(
         Directory prefix identifying the panel generation.
     include_shuffled : bool
         Include each target's shuffled-entrapment control.
+    species : Sequence[str] | None
+        Target species to compose; None composes every target.
+    extra_overrides : Sequence[str]
+        Further Hydra overrides of every panel, applied last.
 
     Returns
     -------
@@ -347,9 +363,9 @@ def compose_workflow_configs(
         Output directories and resolved Hydra configurations.
     """
     configs: list[tuple[Path, DictConfig]] = []
-    specs = output_specs(output_root, panel_prefix, include_shuffled=include_shuffled)
+    specs = output_specs(output_root, panel_prefix, include_shuffled=include_shuffled, species=species)
     for target, _, output_dir in specs:
-        config = _compose_workflow_config(target, output_dir, dataset, cpu_partition)
+        config = _compose_workflow_config(target, output_dir, dataset, cpu_partition, extra_overrides)
         validate_selected_steps(config, select_steps(config))
         configs.append((output_dir, config))
     logger.info("Preflight passed for {} DIA-NN workflows.", len(configs))
@@ -377,7 +393,7 @@ def validate_command(
     )
 
 
-def _run_fdp_reports(output_root: Path, panel_prefix: str) -> None:
+def _run_fdp_reports(output_root: Path, panel_prefix: str, max_length: int | None) -> None:
     stack_path = _result_path(output_root, panel_prefix)
     panel_glob = f"{panel_prefix}_*"
     stack(
@@ -385,6 +401,7 @@ def _run_fdp_reports(output_root: Path, panel_prefix: str) -> None:
         out_csv=stack_path,
         panel_glob=panel_glob,
         min_length=9,
+        max_length=max_length,
         q_value=0.01,
         pep=0.01,
         max_substitutions=MASS_EQUIV_MAX_SUBSTITUTIONS,
@@ -397,6 +414,7 @@ def _submit_fdp_reports(
     dependencies: tuple[str, ...],
     output_root: Path,
     panel_prefix: str,
+    max_length: int | None,
 ) -> str:
     executor_options = OmegaConf.to_container(config.workflow.executor, resolve=True)
     executor_options["folder"] = str(output_root / f"{panel_prefix}_fdp_logs" / "%j")
@@ -406,7 +424,7 @@ def _submit_fdp_reports(
     executor.update_parameters(**parameters)
     if dependencies:
         executor.update_parameters(slurm_dependency=f"afterok:{':'.join(dependencies)}")
-    job = executor.submit(_run_fdp_reports, output_root, panel_prefix)
+    job = executor.submit(_run_fdp_reports, output_root, panel_prefix, max_length)
     job_id = str(job.job_id).split("_", maxsplit=1)[0]
     logger.info("Submitted final FDP reports as SLURM job {}.", job_id)
     return job_id
@@ -416,6 +434,7 @@ def _submit_workflows_and_reports(
     configs: list[tuple[Path, DictConfig]],
     output_root: Path,
     panel_prefix: str,
+    max_length: int | None,
 ) -> Path:
     existing = [output_dir for output_dir, _ in configs if (output_dir / "dia_search_submission.json").exists()]
     if existing:
@@ -432,6 +451,7 @@ def _submit_workflows_and_reports(
         tuple(analysis_job_ids),
         output_root,
         panel_prefix,
+        max_length,
     )
     receipt_path = output_root / f"{panel_prefix}_submissions.json"
     payload = {
@@ -473,7 +493,7 @@ def _run_generation(  # noqa: PLR0913
         panel_prefix,
         include_shuffled=include_shuffled,
     )
-    _submit_workflows_and_reports(configs, output_root, panel_prefix)
+    _submit_workflows_and_reports(configs, output_root, panel_prefix, None)
 
 
 @app.command()
@@ -511,7 +531,7 @@ def run(  # noqa: PLR0913
     for target, entrap, output_dir in specs:
         if entrap != "shuffled":
             validate_foreign_panel_inputs(target, entrap, prediction_root, proteome_dir, contaminant_fastas)
-        config = _compose_workflow_config(target, output_dir, dataset, cpu_partition)
+        config = _compose_workflow_config(target, output_dir, dataset, cpu_partition, ())
         validate_static_inputs(config, select_steps(config))
         configs.append(config)
 
@@ -614,6 +634,7 @@ def resubmit_incomplete(
         tuple(analysis_job_ids),
         output_root,
         panel_prefix,
+        max_length=None,
     )
     receipt_path = output_root / f"{panel_prefix}_resubmissions.json"
     payload = {

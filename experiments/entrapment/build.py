@@ -12,6 +12,7 @@ from pathlib import Path
 import pandas as pd
 import typer
 from loguru import logger
+from omegaconf import OmegaConf
 
 from alphanovo.cli.extend_fasta import FilterOptions, FilterResult, _append_to_fasta, filter_novel_peptides
 from alphanovo.utils.fasta_mapping import parse_fasta
@@ -25,9 +26,17 @@ SHUFFLED_SEED = 20260722
 SCORE_BINS = 40
 MAX_SHUFFLE_FILTER_ATTEMPTS = 20
 UNIVERSE_MATCH_DIRECTION = "target_prediction_to_candidate"
-DEFAULT_PREDICTION_ROOT = Path("/fs/pool/pool-mann-projects/Lebedev/dark/JBMR")
-DEFAULT_OUTPUT_ROOT = Path("/fs/pool/pool-mann-projects/Lebedev/entrapment/JBMR")
-DEFAULT_PROTEOME_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/databases/proteomes/jbmr")
+PATHS = {
+    name: Path(value)
+    for name, value in OmegaConf.to_container(
+        OmegaConf.load(Path(__file__).with_name("paths.yaml")), resolve=True
+    ).items()
+}
+DEFAULT_PREDICTION_ROOT = PATHS["prediction_root"]
+DEFAULT_OUTPUT_ROOT = PATHS["output_root"]
+INTACT_PANEL_PREFIX = "intact_screened"
+SEARCHABLE_MAX_LENGTH = 30
+DEFAULT_PROTEOME_DIR = PATHS["proteome_dir"]
 CONTAMINANT_DIR = Path(__file__).resolve().parent / "contaminants"
 DEFAULT_CONTAMINANT_FASTAS = (CONTAMINANT_DIR / "crap_ccp.fasta", CONTAMINANT_DIR / "haogroup_universal.fasta")
 
@@ -308,7 +317,7 @@ def _write_augmented_fastas(
 ) -> None:
     target_extended = out_dir / "target_extended.fasta"
     _append_to_fasta(
-        target_proteome,
+        [target_proteome],
         target_extended,
         target_peptides,
         peptide_to_samples=target_samples,
@@ -316,7 +325,7 @@ def _write_augmented_fastas(
     )
     extended = out_dir / "extended.fasta"
     _append_to_fasta(
-        target_extended,
+        [target_extended],
         extended,
         entrapment_peptides,
         peptide_to_samples=None,

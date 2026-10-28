@@ -63,6 +63,9 @@ def stack(  # noqa: PLR0913
     out_csv: Path = typer.Option(Path("fdp_stack.csv"), help="Destination for the per-panel rows."),
     panel_glob: str = typer.Option("entrapment_*", help="Panel directory pattern under each target."),
     min_length: int = typer.Option(9),
+    max_length: int | None = typer.Option(
+        None, help="Longest counted peptide when appended entries are searched intact; omit for digested panels."
+    ),
     q_value: float = typer.Option(0.01),
     pep: float = typer.Option(0.01, help="Accept-list posterior error probability ceiling."),
     max_substitutions: int = typer.Option(
@@ -77,8 +80,8 @@ def stack(  # noqa: PLR0913
 
     for receipt, report_path in _panels(output_root, panel_glob):
         target_name = receipt["target"]
-        target_panel, entrap_panel = panel_sides(receipt, min_length)
-        pairs = panel_pairs(receipt, min_length)
+        target_panel, entrap_panel = panel_sides(receipt, min_length, max_length)
+        pairs = panel_pairs(receipt, min_length, max_length)
         contaminated_target = find_mass_equivalent_matches(
             target_panel,
             contaminants,

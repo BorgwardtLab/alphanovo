@@ -25,6 +25,7 @@ serum proteins from both panel sides so their spectra do not count as false disc
 | Predictions | Per-species `*_predictions.csv` under `<prediction-root>/<species>/tryptic/predictions/`. Default root: `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR`. |
 | Spectra | Per-species DIA raw paths from `config/dia_search/dataset/cross_species.yaml`. The workflow uses prediction CSVs and requires no HDF inputs. |
 
+`paths.yaml` lists the default storage and tool locations of every command in this directory.
 The default output root is `/fs/pool/pool-mann-projects/Lebedev/entrapment/JBMR`.
 `--prediction-root` selects prediction inputs; `--output-root` selects where panel FASTAs,
 spectral libraries, searches, logs and FDP reports are written. The workflow uses the
@@ -64,6 +65,50 @@ To use a different proteome directory, run
 `bash experiments/entrapment/fetch_proteomes.sh <output-dir>` and pass
 that directory with `--proteome-dir`.
 
+## Appended entries in the DIA and DDA searches
+
+The DIA and DDA entrapment searches handle the appended candidates and entrapment sequences
+differently, because each is run the way the application searches of its acquisition type are
+run.
+
+The DIA workflow generates its own spectral library and puts the raw AlphaNovo predictions in
+it: the appended sequences intact, in the modified forms AlphaNovo predicted. The MPNST and
+plasma libraries also add appended peptides intact. Without the restriction to predicted forms,
+the library's modification rules would treat each intact appended peptide as a protein
+N-terminus and give every one an acetylated form, whether or not AlphaNovo predicted it.
+
+In DDA the search engine derives the peptides from the FASTA, and MSFragger digests every entry
+with one enzyme rule. Keeping the appended entries intact would need substantial changes to the
+search engine or to the workflow as a whole. The Figure 5 metaproteome search (PR #320)
+therefore runs stock FragPipe, which digests appended entries like proteins and applies its
+variable modifications to them, and the DDA entrapment uses the same database construction,
+decoys and settings. A candidate with internal K or R is thus searched whole in DIA and as its
+tryptic pieces in DDA.
+
+## Intact reruns for the manuscript
+
+`intact.py` copies the receipt and FASTA files of each `screened_*` panel into an
+`intact_screened_*` directory beside it under `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR/`,
+so the candidates, entrapment sequences and ratio are unchanged, and searches the appended
+peptides intact in the modified forms AlphaNovo predicted for them. Pass one `--species` per
+target species of `workflow.PAIRS`:
+
+```bash
+uv run python -m experiments.entrapment.intact prepare --species E_coli ...
+uv run python -m experiments.entrapment.intact submit --species E_coli ...
+```
+
+`prepare` checks each prediction file against the hash in the panel receipt and writes the forms
+to `appended_forms.tsv`. `DIANN_KNOWN_UNIMOD` lists the modifications DIA-NN 2.3.2 recognises in a
+library without `unimod.obo` in its installation folder, found by loading a library containing each
+accession the panels' predictions use. Forms with any other modification are left out, and
+sequences left without a form are removed from the panel, together with their shuffle partner,
+before the ratio is recalculated.
+
+`submit` runs library generation, the DIA-NN search and the FDP report of each panel. The search
+reports precursors up to q-value 0.1, so the calibration sweep extends past 1%.
+Figure 3b-e and the DDA supplement use these panels.
+
 ## Reading the result
 
 `fdp_report` uses the combined estimator from equation 1 of Wen et al.,
@@ -83,41 +128,62 @@ so its FDP is an upper bound on material that may be physically present in the s
 
 ## DDA entrapment of the FragPipe workflow
 
-`dda.py` searches the same panels with MSFragger, Percolator and Philosopher on the DDA run each
-target's candidates were predicted from, using the metaproteome searches' workflow with
-ProteinProphet off and PSM, ion and peptide FDR filtering. Philosopher's filter is rerun at
-every level of a fixed FDR grid. Each level uses the shared FDP estimators and a
-per-peptide cutoff of Percolator probability ≥ 0.99 (PEP ≤ 0.01).
+`dda.py` searches the `intact_screened_*` panels with MSFragger, Percolator and Philosopher on
+the DDA run each target's candidates were predicted from, with ProteinProphet off and PSM, ion
+and peptide FDR filtering. Philosopher's filter is rerun at every level of a fixed FDR grid. Each
+level uses the shared FDP estimators and a per-peptide cutoff of Percolator probability ≥ 0.99
+(PEP ≤ 0.01).
 
 ```bash
-uv run python -m experiments.entrapment.dda prepare --cluster hpcl10 --panel-prefix screened
-uv run python -m experiments.entrapment.dda analyze --panel-prefix screened
+uv run python -m experiments.entrapment.intact prepare-dda --species E_coli ...
+uv run python -m experiments.entrapment.dda analyze
 uv run python -m experiments.entrapment.dda panels
 ```
 
-`prepare` reads the archived `screened_*` panels from `--panel-root` (the prediction
-input root by default). To search a newly built generation, pass its output root as
-`--panel-root` to `prepare`, and its prefix as `--panel-prefix` to both `prepare` and
-`analyze`. Use the same `--output-root` for `prepare`, `analyze`, and `panels`.
+`prepare-dda` writes one run directory per panel,
+`/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes/vanilla_pseudo_dia/<target>/dda_intact_screened_<donor>/`,
+and submits its search through the cluster's login node. The search runs on the panel's protein
+FASTA, so appended entries are digested like proteins and are not restricted to their predicted
+forms. Reference decoys reverse each protein; decoys of appended entries reverse each sequence
+except its C-terminal residue, and appended decoys identical to an appended target are dropped.
 
-`prepare` writes `<output-root>/<target>/dda_<prefix>_<donor>/` with the panel FASTA and
-receipt, the mzML symlink, the FragPipe workflow, manifest and sbatch script, and submits the
-job through the cluster's login node. The run directory contains the files needed to reproduce
-the search.
-`analyze` writes `dda_qsweep.csv` under the output root, and `panels` renders the four
-calibration tiles through `experiments/entrapment/calibration.py`, using the shared
-Figure 6 style and measured layout. The drawing command defaults to the ignored
-`results/entrapment_dda/`; use `--out-dir` to choose another destination.
+`dda._write_workflow` writes the FragPipe 22.0 `Default.workflow` with the settings of the
+metaproteome searches: strict trypsin, fixed carbamidomethylation, one missed cleavage, 7–30
+residues and at most one variable modification, methionine oxidation. Protein N-terminal
+acetylation and N-terminal methionine clipping, both of which the DIA library includes, are off.
+Each run directory contains the panel FASTA and receipt, the target+decoy database, the mzML
+symlink, the workflow, manifest and sbatch script, so the search reproduces from the directory
+alone.
+
+`analyze` and `panels` default to the runs under
+`/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes/vanilla_pseudo_dia/` and count
+only panel members of at most `build.SEARCHABLE_MAX_LENGTH` residues, the length limit of both
+searches, as the DIA calibration does. `analyze` writes
+`dda_qsweep.csv` under the output root, and `panels` renders the four calibration tiles through
+`experiments/entrapment/calibration.py`, using the shared Figure 6 style and measured layout.
+The drawing command defaults to the ignored `results/entrapment_dda/`; use `--out-dir` to
+choose another destination.
 
 ## Shared estimators and calibration plots
 
 `estimators.py` contains the shared FDP estimators, hit classification, and panel scoring
 used by the DIA and DDA analyses. `calibration.py` draws their calibration tiles.
-The archived manuscript DIA sweep runs from the repository root with:
+The manuscript DIA sweep of Figure 3b-e runs from the repository root with:
 
 ```bash
 uv run python -m experiments.entrapment.panel_bcde_calibration
 ```
 
-This reads the archived panels and writes `panel_bcde_calibration.csv` to the configured
-`--out-dir`; it does not submit searches.
+This reads the `intact_screened_*` searches that `intact.py` ran under
+`/fs/pool/pool-mann-projects/Lebedev/dark/JBMR/`, counts peptides of at most
+`build.SEARCHABLE_MAX_LENGTH` residues, and writes `panel_bcde_calibration.csv` to
+`/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/intact_screened/`; it does not
+submit searches. The supplementary retention figure plots that table's combined FDP against
+the retained additional targets:
+
+```bash
+uv run python -m experiments.entrapment.retention_figure
+```
+
+It writes `fdp_retention_combined` and `fdp_retention_full_sweep` to the ignored
+`results/entrapment_retention/`; use `--out-dir` to choose another destination.
