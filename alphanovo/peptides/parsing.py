@@ -60,12 +60,17 @@ class _PeptideParser:
 
     def parse(self) -> tuple[str, list[str], list[int], int]:
         while self.cursor < self.stop:
-            match self.text[self.cursor]:
-                case character if character in AMINO_ACIDS:
+            character = self.text[self.cursor]
+            character_is_residue = character in AMINO_ACIDS
+            character_starts_annotation = character in "[(+-." or character.isdecimal()
+            separator_is_terminal = character == "-" and self.is_terminal_separator()
+
+            match character:
+                case _ if character_is_residue:
                     self.read_residue()
-                case "-" if self.is_terminal_separator():
+                case "-" if separator_is_terminal:
                     self.read_separator()
-                case character if character in "[(+-." or character.isdecimal():
+                case _ if character_starts_annotation:
                     self.read_annotation()
                 case _:
                     raise self.error(f"Unsupported syntax: {self.text[self.cursor :]!r}")
@@ -136,12 +141,13 @@ def _read_tag(text: str, cursor: int) -> tuple[list[str], int]:
     >>> _read_tag("K[Label:13C(6)15N(2)+Acetyl]PEP", 1)[0]
     ['Label:13C(6)15N(2)+Acetyl']
     """
-    number = _MASS_NUMBER.match(text, cursor)
-    match text[cursor]:
+    character = text[cursor]
+    number_match = _MASS_NUMBER.match(text, cursor)
+    match character:
         case "[" | "(":
             return _read_bracketed_tag(text, cursor)
-        case _ if number is not None:
-            return [number.group()], number.end()
+        case _ if number_match is not None:
+            return [number_match.group()], number_match.end()
         case _:
             raise _syntax_error(text, cursor, f"Unsupported syntax: {text[cursor:]!r}")
 
@@ -203,6 +209,8 @@ def _resolve_annotation(backbone: str, site: int, value: str) -> tuple[str, int]
     Numeric tags retain their supplied delta as ``MassShift``; named tags are
     resolved for the residue or terminus.
     """
+    site_is_residue = 1 <= site <= len(backbone)
+
     match site:
         case 0:
             residue = backbone[0]
@@ -210,7 +218,7 @@ def _resolve_annotation(backbone: str, site: int, value: str) -> tuple[str, int]
         case -1:
             residue = backbone[-1]
             location = ModificationKeys.ANY_C_TERM
-        case int() if 1 <= site <= len(backbone):
+        case int() if site_is_residue:
             residue = backbone[site - 1]
             location = residue
         case _:
@@ -332,12 +340,12 @@ def _site_matches(
         return False
     if modification.residue is not None and modification.residue != residue:
         return False
-    match modification.position:
-        case 0 | 1:
+    match modification:
+        case Modification(position=0 | 1):
             return "n" in boundary
-        case -1:
+        case Modification(position=-1):
             return "c" in boundary
-        case None:
+        case Modification(position=None):
             return residue is not None
         case _:
             raise ValueError(f"Unknown modification position {modification.position!r} for {modification.name!r}")

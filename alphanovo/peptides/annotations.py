@@ -85,26 +85,24 @@ def normalize_modification_site(sequence: str, mod_name: str, site: int) -> int:
         Canonical AlphaBase site, with residue-terminal aliases on the residue.
     """
     modification = modification_metadata(mod_name)
-    if modification.residue is None and modification.position is not None:
-        if site != modification.position:
-            terminus = "N-terminal site 0" if modification.position == 0 else "C-terminal site -1"
-            raise ValueError(f"Modification '{mod_name}' requires {terminus}")
-        return site
-    if modification.position is not None:
-        first_residue = modification.position == 1
-        site_residue = 1 if first_residue else len(sequence)
-        site_terminal = 0 if first_residue else -1
-        if site not in (site_terminal, site_residue):
-            terminus = "first" if first_residue else "last"
-            raise ValueError(f"Modification '{mod_name}' requires the {terminus} residue of '{sequence}'")
-        site = site_residue
-    if not 1 <= site <= len(sequence):
-        raise ValueError(f"Modification '{mod_name}' does not match site {site}: outside peptide '{sequence}'")
-    if modification.residue is not None and sequence[site - 1] != modification.residue:
-        raise ValueError(
-            f"Modification '{mod_name}' requires residue {modification.residue}; does not match site {site} of '{sequence}'"
-        )
-    return site
+    residue = modification.residue
+    site_matches_first_residue = site in (0, 1) and bool(sequence) and sequence[0] == residue
+    site_matches_last_residue = site in (-1, len(sequence)) and bool(sequence) and sequence[-1] == residue
+    site_matches_residue = 1 <= site <= len(sequence) and residue in (None, sequence[site - 1])
+
+    match modification:
+        case Modification(residue=None, position=0) if site == 0:
+            return 0
+        case Modification(residue=None, position=-1) if site == -1:
+            return -1
+        case Modification(position=1) if site_matches_first_residue:
+            return 1
+        case Modification(position=-1) if site_matches_last_residue:
+            return len(sequence)
+        case Modification(position=None) if site_matches_residue:
+            return site
+        case _:
+            raise ValueError(f"Modification '{mod_name}' does not match site {site} of peptide '{sequence}'")
 
 
 def modification_metadata(name: str) -> Modification:
@@ -167,18 +165,22 @@ def _parse_mass_delta(annotation: str) -> float | None:
 def _modification_from_alphabase(name: str, delta: float) -> Modification:
     """Read placement from an AlphaBase ``Name@Site`` annotation."""
     site = name.partition("@")[2]
-    match site.split("^"):
+    site_parts = site.split("^")
+    residue = site_parts[0]
+    residue_is_uppercase_letter = len(residue) == 1 and residue.isupper()
+
+    match site_parts:
         case [ModificationKeys.ANY_N_TERM | ModificationKeys.PROTEIN_N_TERM]:
             return Modification(None, delta, name, 0)
         case [ModificationKeys.ANY_C_TERM | ModificationKeys.PROTEIN_C_TERM]:
             return Modification(None, delta, name, -1)
         case ["Anywhere"]:
             return Modification(None, delta, name)
-        case [residue, ModificationKeys.ANY_N_TERM | ModificationKeys.PROTEIN_N_TERM]:
+        case [_, ModificationKeys.ANY_N_TERM | ModificationKeys.PROTEIN_N_TERM]:
             return Modification(residue, delta, name, 1)
-        case [residue, ModificationKeys.ANY_C_TERM | ModificationKeys.PROTEIN_C_TERM]:
+        case [_, ModificationKeys.ANY_C_TERM | ModificationKeys.PROTEIN_C_TERM]:
             return Modification(residue, delta, name, -1)
-        case [residue] if len(residue) == 1 and residue.isupper():
+        case [_] if residue_is_uppercase_letter:
             return Modification(residue, delta, name)
         case _:
             raise ValueError(f"Unknown modification site {site!r} in {name!r}")
