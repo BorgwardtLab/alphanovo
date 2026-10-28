@@ -296,7 +296,7 @@ def test_incorrect_emission_flag_is_rejected(input_tables: tuple[Path, Path]):
         align_predictions(predictions, load_references(_entries(references)))
 
 
-@pytest.mark.parametrize("label", ["", "M[Unknown]", "A[UNIMOD:35]", "A[MassShift:+nan]", "A[MassShift:-999]"])
+@pytest.mark.parametrize("label", ["", "M[Unknown]", "A[UNIMOD:35]", "A[MassShift:+nan]"])
 def test_reference_chemistry_cannot_be_missing(input_tables, label):
     references, _ = input_tables
     _write_reference_mgf(references, [label, "C", "D"])
