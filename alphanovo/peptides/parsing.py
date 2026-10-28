@@ -65,8 +65,10 @@ class _PeptideParser:
                     self.read_residue()
                 case "-" if self.is_terminal_separator():
                     self.read_separator()
-                case _:
+                case character if character in "[(+-." or character.isdecimal():
                     self.read_annotation()
+                case _:
+                    raise self.error(f"Unsupported syntax: {self.text[self.cursor :]!r}")
         backbone = "".join(self.residues)
         if not backbone and self.start < self.stop:
             raise self.error("Modification without a peptide")
@@ -134,11 +136,14 @@ def _read_tag(text: str, cursor: int) -> tuple[list[str], int]:
     >>> _read_tag("K[Label:13C(6)15N(2)+Acetyl]PEP", 1)[0]
     ['Label:13C(6)15N(2)+Acetyl']
     """
+    number = _MASS_NUMBER.match(text, cursor)
     match text[cursor]:
         case "[" | "(":
             return _read_bracketed_tag(text, cursor)
+        case _ if number is not None:
+            return [number.group()], number.end()
         case _:
-            return _read_mass_delta(text, cursor)
+            raise _syntax_error(text, cursor, f"Unsupported syntax: {text[cursor:]!r}")
 
 
 def _read_bracketed_tag(text: str, cursor: int) -> tuple[list[str], int]:
@@ -165,14 +170,6 @@ def _read_bracketed_tag(text: str, cursor: int) -> tuple[list[str], int]:
         raise _syntax_error(text, start, "Tag alternatives, metadata and localization groups cannot be represented")
     values = _split_mass_deltas(value)
     return ([value] if values is None else values), cursor
-
-
-def _read_mass_delta(text: str, cursor: int) -> tuple[list[str], int]:
-    """Read one bare number, including its sign and exponent when supplied."""
-    number = _MASS_NUMBER.match(text, cursor)
-    if number is None:
-        raise _syntax_error(text, cursor, f"Unsupported syntax: {text[cursor:]!r}")
-    return [number.group()], number.end()
 
 
 def _split_mass_deltas(value: str) -> list[str] | None:
@@ -213,9 +210,11 @@ def _resolve_annotation(backbone: str, site: int, value: str) -> tuple[str, int]
         case -1:
             residue = backbone[-1]
             location = ModificationKeys.ANY_C_TERM
-        case _:
+        case int() if 1 <= site <= len(backbone):
             residue = backbone[site - 1]
             location = residue
+        case _:
+            raise ValueError(f"Unknown annotation site {site!r} for peptide {backbone!r}, annotation {value!r}")
     boundary = ("n" if site in (0, 1) else "") + ("c" if site in (-1, len(backbone)) and site != 0 else "")
     if _MASS_NUMBER.fullmatch(value):
         number = value if value[0] in "+-" else "+" + value
@@ -340,7 +339,8 @@ def _site_matches(
             return "c" in boundary
         case None:
             return residue is not None
-    return False
+        case _:
+            raise ValueError(f"Unknown modification position {modification.position!r} for {modification.name!r}")
 
 
 @cache

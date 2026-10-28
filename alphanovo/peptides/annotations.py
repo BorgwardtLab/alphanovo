@@ -7,15 +7,6 @@ from alphabase.constants.modification import MOD_INFO_DICT, ModificationKeys
 
 from alphanovo.constants.constants import MODIFICATION_ALIASES
 
-TERMINAL_SITES = frozenset(
-    {
-        ModificationKeys.ANY_N_TERM,
-        ModificationKeys.PROTEIN_N_TERM,
-        ModificationKeys.ANY_C_TERM,
-        ModificationKeys.PROTEIN_C_TERM,
-    }
-)
-
 _MASS_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 
 
@@ -175,23 +166,19 @@ def _parse_mass_delta(annotation: str) -> float | None:
 
 def _modification_from_alphabase(name: str, delta: float) -> Modification:
     """Read placement from an AlphaBase ``Name@Site`` annotation."""
-    _, separator, site = name.partition("@")
-    if not separator or not site:
-        raise ValueError(f"Modification '{name}' requires @site")
-    match site:
-        case ModificationKeys.ANY_N_TERM | ModificationKeys.PROTEIN_N_TERM:
+    site = name.partition("@")[2]
+    match site.split("^"):
+        case [ModificationKeys.ANY_N_TERM | ModificationKeys.PROTEIN_N_TERM]:
             return Modification(None, delta, name, 0)
-        case ModificationKeys.ANY_C_TERM | ModificationKeys.PROTEIN_C_TERM:
+        case [ModificationKeys.ANY_C_TERM | ModificationKeys.PROTEIN_C_TERM]:
             return Modification(None, delta, name, -1)
-        case "Anywhere":
+        case ["Anywhere"]:
             return Modification(None, delta, name)
-        case _ if "^" in site:
-            residue, terminus = site.split("^", 1)
-            if terminus not in TERMINAL_SITES:
-                raise ValueError(f"Unknown modification site '{site}'")
-            position = 1 if terminus in {ModificationKeys.ANY_N_TERM, ModificationKeys.PROTEIN_N_TERM} else -1
-            return Modification(residue, delta, name, position)
+        case [residue, ModificationKeys.ANY_N_TERM | ModificationKeys.PROTEIN_N_TERM]:
+            return Modification(residue, delta, name, 1)
+        case [residue, ModificationKeys.ANY_C_TERM | ModificationKeys.PROTEIN_C_TERM]:
+            return Modification(residue, delta, name, -1)
+        case [residue] if len(residue) == 1 and residue.isupper():
+            return Modification(residue, delta, name)
         case _:
-            if len(site) != 1 or not site.isupper():
-                raise ValueError(f"Unknown modification site '{site}'")
-            return Modification(site, delta, name)
+            raise ValueError(f"Unknown modification site {site!r} in {name!r}")
