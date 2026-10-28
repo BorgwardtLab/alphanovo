@@ -7,7 +7,7 @@ candidates were predicted from. Philosopher's filter is rerun at several FDR lev
 Wen et al. estimators are read out per level the way the DIA sweep reads them out per q-value
 cutoff.
 
-The DIA entrapment generates its own spectral library and holds the appended entries in it
+The DIA entrapment generates its own spectral library and adds the appended entries to it
 intact, in their predicted forms. This search digests them like proteins and applies the
 workflow's variable modifications to them, as the Figure 5 metaproteome search does: MSFragger
 derives the peptides by digesting every FASTA entry with one enzyme rule, and keeping selected
@@ -21,7 +21,7 @@ panels    render the four calibration tiles as one lettered supplementary figure
 
 ``intact.py prepare-dda`` writes the run directories, one per panel under
 ``<output-root>/<target>/dda_<prefix>_<donor>``, and submits the searches. A run directory
-holds the panel FASTA, target+decoy database and receipt, the mzML symlink, the FragPipe
+contains the panel FASTA, target+decoy database and receipt, the mzML symlink, the FragPipe
 workflow and manifest, the sbatch script and the logs, so the search reruns from the directory.
 """
 

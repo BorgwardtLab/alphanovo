@@ -7,7 +7,7 @@ for their own sequence, foreign entrapment sequences the forms predicted for the
 species, and shuffled entrapment sequences the forms of their parent with each modification
 moved with its residue. Reference proteins keep the library's digestion and modification rules.
 
-The DIA workflow generates its own library, so it can hold the appended peptides as AlphaNovo
+The DIA workflow generates its own library, so it can include the appended peptides as AlphaNovo
 predicted them; the MPNST and plasma libraries also add appended peptides intact. Restricting
 them to the predicted forms keeps the library's modification rules from treating every intact
 appended peptide as a protein N-terminus with an acetylated form. ``prepare-dda`` sets up DDA
@@ -214,7 +214,7 @@ def panel_forms(receipt: dict) -> pd.DataFrame:
 
 
 def searchable_forms(forms: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Split forms into those DIA-NN can search and those carrying an unknown modification.
+    """Split forms into those DIA-NN can search and those with an unknown modification.
 
     Parameters
     ----------
@@ -250,7 +250,7 @@ def _prune_fasta(path: Path, removed: set[str]) -> None:
 def prune_panel(panel: Path, unsearchable: pd.DataFrame) -> dict:
     """Remove sequences without a searchable form from a copied panel's receipt and FASTA files.
 
-    The panel then holds no sequence the DIA library leaves out for lack of a form; sequences
+    The panel then contains no sequence the DIA library leaves out for lack of a form; sequences
     longer than the library's length bound stay in the panel and are excluded when counting. A shuffle
     inherits its parent's forms, so a parent and its shuffle are always removed together;
     a broken pair fails loudly.
@@ -258,7 +258,7 @@ def prune_panel(panel: Path, unsearchable: pd.DataFrame) -> dict:
     Parameters
     ----------
     panel : pathlib.Path
-        Intact panel directory holding copies of the source receipt and FASTA files.
+        Intact panel directory with copies of the source receipt and FASTA files.
     unsearchable : pandas.DataFrame
         ``sequence`` and ``side`` of the sequences to remove, from :func:`searchable_forms`.
 

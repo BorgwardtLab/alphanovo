@@ -124,7 +124,7 @@ def _legend(fig: plt.Figure, *, full_sweep: bool) -> Legend:
 
 
 def render(curves: pd.DataFrame, pdf_path: Path, *, full_sweep: bool) -> None:
-    """Draw one retention panel on a one-column page sized to what it holds."""
+    """Draw one retention panel on a one-column page sized to its content."""
     fig = plt.figure(figsize=(PAGE_W_PT / 72, 2 * AXES_H_PT / 72), dpi=plot_settings.resolution["dpi"])
     ax = fig.add_axes([0.2, 0.2, 0.6, 0.6])
     _draw(ax, curves, full_sweep=full_sweep)
