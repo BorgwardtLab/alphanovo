@@ -73,7 +73,6 @@ def test_export_predictions_as_speclib_preserves_beam_identity(tmp_path, alphabe
     dataset = InMemoryDataset(str(TEST_DATA / "Apis_mellifera.hdf"))
 
     precursor = dataset.speclib_flat.precursor_df.iloc[0]
-    spec_idx = int(precursor["spec_idx"])
     source_file = precursor["source_file"]
     base_sequence = precursor["sequence"]
     mods = precursor.get("mods", "")
@@ -88,7 +87,7 @@ def test_export_predictions_as_speclib_preserves_beam_identity(tmp_path, alphabe
     predictions_df = pd.DataFrame(
         {
             "source_file": [source_file, source_file],
-            "spec_idx": [spec_idx, spec_idx],
+            "source_spectrum_id": [str(precursor["source_spectrum_id"])] * 2,
             "beam_rank": [0, 1],
             "peptide_prediction": [token_sequence, alternate_tokens],
             "score": [0.95, 0.85],
@@ -109,9 +108,9 @@ def test_export_predictions_as_speclib_preserves_beam_identity(tmp_path, alphabe
 
     prec_df = exported.precursor_df
     assert len(prec_df) == 2
-    assert set(zip(prec_df["spec_idx"], prec_df["beam_rank"], strict=True)) == {
-        (spec_idx, 0),
-        (spec_idx, 1),
+    assert set(zip(prec_df["source_spectrum_id"], prec_df["beam_rank"], strict=True)) == {
+        (str(precursor["source_spectrum_id"]), 0),
+        (str(precursor["source_spectrum_id"]), 1),
     }
     by_beam = prec_df.set_index("beam_rank")
     assert by_beam.loc[0, "sequence"] == base_sequence
@@ -135,7 +134,7 @@ def test_attach_annotations_distinguishes_beams_for_same_spectrum():
     predictions = pd.DataFrame(
         {
             "source_file": ["run.hdf", "run.hdf"],
-            "spec_idx": [30771, 30771],
+            "source_spectrum_id": ["0030771", "0030771"],
             "beam_rank": [0, 3],
             "peptide_prediction_detokenized_unmodified": ["AAAAPLPGP", "AAAAAPPVP"],
         }
@@ -143,7 +142,7 @@ def test_attach_annotations_distinguishes_beams_for_same_spectrum():
     annotations = pd.DataFrame(
         {
             "source_file": ["run.hdf", "run.hdf"],
-            "spec_idx": [30771, 30771],
+            "source_spectrum_id": ["0030771", "0030771"],
             "beam_rank": [3, 0],
             "sequence_with_bags": ["[AA]AAA[PPV]P", "[AAA]A[GLPPP]"],
         }
@@ -162,7 +161,7 @@ def _top_candidate(dataset: InMemoryDataset, source_file: str, spec_idx: int, to
     row = precursor[(precursor["source_file"] == source_file) & (precursor["spec_idx"] == spec_idx)].iloc[0]
     return {
         "source_file": source_file,
-        "spec_idx": spec_idx,
+        "source_spectrum_id": str(row["source_spectrum_id"]),
         "beam_rank": 0,
         "peptide_prediction": tokens,
         "score": 0.9,
@@ -218,7 +217,7 @@ def annotation_inputs(alphabet, encode_tokens, peptidek_fragment_mz):
     speclib._precursor_df = pd.DataFrame(
         {
             "source_file": ["run.hdf", "run.hdf"],
-            "spec_idx": [7, 8],
+            "source_spectrum_id": ["0007", "opaque=8,a"],
             "flat_frag_start_idx": [0, len(mz)],
             "flat_frag_stop_idx": [len(mz), len(mz)],
             "precursor_mz_observed": [466.7, 466.7],
@@ -229,7 +228,7 @@ def annotation_inputs(alphabet, encode_tokens, peptidek_fragment_mz):
     predictions = pd.DataFrame(
         {
             "source_file": ["run.hdf"] * 3,
-            "spec_idx": [7, 7, 8],
+            "source_spectrum_id": ["0007", "0007", "opaque=8,a"],
             "beam_rank": [0, 1, 0],
             "peptide_prediction": [
                 [alphabet.cls_idx, *encode_tokens("PEPTIDEK"), alphabet.eos_idx],
@@ -249,7 +248,11 @@ def test_annotate_predictions_marks_sites_with_positive_annotated_peaks(alphabet
     annotations, library = _annotate(predictions, alphabet, speclib)
     assert library is None
 
-    assert annotations[["spec_idx", "beam_rank"]].to_numpy().tolist() == [[7, 0], [7, 1], [8, 0]]
+    assert annotations[["source_spectrum_id", "beam_rank"]].to_numpy().tolist() == [
+        ["0007", 0],
+        ["0007", 1],
+        ["opaque=8,a", 0],
+    ]
     assert annotations[PREDICTION_COLUMN_BAGS].tolist() == ["PE[DIPT]EK", "[GGGGGGGG]", "[DEEIKPPT]"]
     n_cells = 7 * len(CHARGED_FRAG_TYPES)
     peptidek_gini = 1 - 650 / (210 * n_cells)
@@ -285,18 +288,20 @@ def test_annotation_matches_once_and_exports_shared_metrics(
             exported = SpecLibFlat()
             exported.load_hdf(str(output), load_mod_seq=True)
             assert len(exported.fragment_df) == 2 * len(source.fragment_df)
-            expected = annotations.set_index(["source_file", "spec_idx", "beam_rank"]).sort_index()
-            actual = exported.precursor_df.set_index(["source_file", "spec_idx", "beam_rank"]).sort_index()
+            expected = annotations.set_index(["source_file", "source_spectrum_id", "beam_rank"]).sort_index()
+            actual = exported.precursor_df.set_index(["source_file", "source_spectrum_id", "beam_rank"]).sort_index()
             pd.testing.assert_frame_equal(actual[list(annotations.columns[3:])], expected, check_dtype=False)
             assert exported.precursor_df["beam_rank"].tolist() == [0, 1, 0]
             assert exported.precursor_df["nAA"].tolist() == [8, 3, 8]
             assert exported.precursor_df["nce"].eq(27.0).all()
-            peptidek = exported.precursor_df.query("spec_idx == 7 and beam_rank == 0").iloc[0]
+            peptidek = exported.precursor_df.query("source_spectrum_id == '0007' and beam_rank == 0").iloc[0]
             assert exported.fragment_intensity_df.loc[peptidek.frag_start_idx, "b_z1"] == 20.0
             assert not {"activation", "rt_max", "precursor_mz"}.intersection(exported.precursor_df.columns)
             assert exported.precursor_df["precursor_mz_observed"].eq(466.7).all()
             apply_precursor_metrics(exported)
-            recalculated = exported.precursor_df.set_index(["source_file", "spec_idx", "beam_rank"]).sort_index()
+            recalculated = exported.precursor_df.set_index(
+                ["source_file", "source_spectrum_id", "beam_rank"]
+            ).sort_index()
             pd.testing.assert_frame_equal(
                 recalculated[list(PRECURSOR_METRICS)], expected[list(PRECURSOR_METRICS)], check_dtype=False
             )
@@ -387,7 +392,7 @@ def test_annotation_source_contract(alphabet, annotation_inputs, invalid_source)
         source._precursor_df = pd.concat([source.precursor_df, source.precursor_df.iloc[:1]], ignore_index=True)
         error, match = pd.errors.MergeError, "not a many-to-one merge"
     elif invalid_source == "missing":
-        predictions.loc[0, "spec_idx"] = 999
+        results.predictions.loc[0, "source_spectrum_id"] = "missing"
         error, match = ValueError, "No spectrum"
     else:
         source._precursor_df = source.precursor_df.drop(columns="charge")
@@ -397,11 +402,13 @@ def test_annotation_source_contract(alphabet, annotation_inputs, invalid_source)
 
 
 def test_annotation_retains_length_restriction(alphabet, encode_tokens, annotation_inputs):
-    predictions, source = annotation_inputs
-    predictions.index = [7, 3, 9]
-    predictions["peptide_prediction"] = [[], encode_tokens("A" * 50), encode_tokens("A" * 51)]
-    annotations, library = _annotate(predictions, alphabet, source, build_speclib=True)
-    assert annotations[["spec_idx", "beam_rank"]].to_numpy().tolist() == [[7, 1]]
+    results, source = annotation_inputs
+    results.predictions.index = [7, 3, 9]
+    results.predictions["peptide_prediction"] = [[], encode_tokens("A" * 50), encode_tokens("A" * 51)]
+    annotations, library = annotate_predictions(
+        results=results, alphabet=alphabet, speclib_flat=source, build_speclib=True
+    )
+    assert annotations[["source_spectrum_id", "beam_rank"]].to_numpy().tolist() == [["0007", 1]]
     assert library.precursor_df["sequence"].tolist() == ["A" * 50]
     predictions = predictions.drop(index=3)
     annotations, library = _annotate(predictions, alphabet, source, build_speclib=True)

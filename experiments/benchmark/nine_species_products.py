@@ -13,10 +13,11 @@ BAR_METRICS = ("pep_recall", "pep_precision")
 def _validate_points(root: Path, benchmark: str, counts: dict[str, int], direct: pd.DataFrame, model: str) -> None:
     predictions = pd.read_csv(
         root / "psm" / f"{model}_{benchmark}.csv",
-        usecols=["species", "spectrum_id", "is_correct", "emitted"],
+        usecols=["species", "source_file", "source_spectrum_id", "is_correct", "emitted"],
+        dtype={"source_file": str, "source_spectrum_id": str},
     )
     if (
-        predictions.duplicated(["species", "spectrum_id"]).any()
+        predictions.duplicated(["species", "source_file", "source_spectrum_id"]).any()
         or predictions.groupby("species").size().to_dict() != counts
     ):
         raise ValueError(f"{model}/{benchmark}: scored spectrum population disagrees with references")

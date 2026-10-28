@@ -11,8 +11,9 @@ import yaml
 from alphabase.spectral_library.flat import SpecLibFlat
 from typer.testing import CliRunner
 
+from alphanovo.utils.benchmark_scores import HEADLINE_METRICS, score_predictions, summarize_scores
+from alphanovo.utils.evaluation import align_predictions, load_references
 from experiments.benchmark import prepare_nine_species as preparation
-from experiments.benchmark.scoring_inputs import load_references
 
 
 def _mzml(spectra):
@@ -64,6 +65,7 @@ def preparation_inputs(tmp_path, monkeypatch):
         {"raw": "a.raw", "scan": 7, "charge": 2, "mz": 500.25, "rt": 100.0, "label": "-17.027C+57.021HEGGQSYK"},
         {"raw": "a.raw", "scan": 8, "charge": 0, "mz": 600.5, "rt": 110.0, "label": "PEPTIDE"},
         {"raw": "b.raw", "scan": 7, "charge": 3, "mz": 700.75, "rt": 120.0, "label": "M[Oxidation]PEP"},
+        {"raw": "b.raw", "scan": 8, "charge": 2, "mz": 800.25, "rt": 130.0, "label": "ACD"},
     ]
     source = tmp_path / "release.mgf"
     source.write_text(
@@ -132,39 +134,31 @@ def test_prepare_preserves_full_references_peaks_and_acquisition_identity(prepar
     original = source.read_bytes()
     summary = preparation.prepare_nine_species(config)
     assert summary["species"]["mus_musculus"] == {
-        "reference_spectra": 3,
-        "inference_spectra": 2,
+        "reference_spectra": 4,
+        "inference_spectra": 3,
         "unavailable_charge_spectra": 1,
     }
     assert source.read_bytes() == original
     output = config.parent / "prepared"
-    references = load_references(output / "references.parquet")
-    assert references["spectrum_id"].tolist() == ["0", "1", "2"]
-    assert references["backbone_id"].tolist() == ["CHEGGQSYK", "PEPTLDE", "MPEP"]
+    references = load_references(yaml.safe_load((output / "references.yaml").read_text())["references"], parent=output)
+    assert len(references) == 4
+    assert references[["source_file", "source_spectrum_id"]].drop_duplicates().shape[0] == 4
+    assert references["source_file"].tolist() == ["a.raw", "a.raw", "b.raw", "b.raw"]
+    assert references["source_spectrum_id"].tolist() == ["7", "8", "7", "8"]
+    assert references["backbone_id"].tolist() == ["CHEGGQSYK", "PEPTLDE", "MPEP", "ACD"]
     assert all(len(row.target_masses) == len(row.backbone_id) for row in references.itertuples())
     directory = output / "mus_musculus"
-    mapping = pd.read_csv(directory / "spectrum_map.csv", keep_default_na=False)
-    assert mapping["raw_name"].tolist() == ["a.raw", "a.raw", "b.raw"]
-    assert mapping["scan"].tolist() == [7, 8, 7]
-    assert mapping["inference_spectrum_id"].tolist() == ["0", "", "1"]
-    libraries = []
-    for name in ("reference", "inference"):
-        library = SpecLibFlat()
-        library.load_hdf(str(directory / name / "mus_musculus.hdf"))
-        libraries.append(library)
-    reference, inference = libraries
-    assert reference.precursor_df["mod_sites"].tolist() == ["1;1", "", "1"]
-    assert reference.precursor_df["precursor_mz"].tolist() == [500.25, 600.5, 700.75]
-    assert inference.precursor_df["precursor_mz"].tolist() == [500.25, 700.75]
-    assert inference.precursor_df["spec_idx"].tolist() == [0, 1]
-    assert inference.precursor_df[["sequence", "mods", "mod_sites"]].eq("").all().all()
-    assert inference.precursor_df["nAA"].eq(0).all()
-    assert inference.precursor_df["isolation_window_lower_offset"].eq(0.7).all()
+    assert not (directory / "spectrum_map.csv").exists()
+    reference = SpecLibFlat()
+    reference.load_hdf(str(directory / "mus_musculus.hdf"))
+    assert reference.precursor_df["mod_sites"].tolist() == ["0;1", "", "1", ""]
+    assert reference.precursor_df["precursor_mz"].tolist() == [500.25, 600.5, 700.75, 800.25]
+    assert reference.precursor_df["charge"].tolist() == [2, 0, 3, 2]
+    assert reference.precursor_df["nAA"].gt(0).all()
+    assert reference.precursor_df["isolation_window_lower_offset"].eq(0.7).all()
     np.testing.assert_array_equal(
-        reference.fragment_df["mz"], [100.1234567, 200.7654321, 101.1234567, 200.7654321, 102.1234567, 200.7654321]
-    )
-    pd.testing.assert_frame_equal(
-        inference.fragment_df, reference.fragment_df.iloc[[0, 1, 4, 5]].reset_index(drop=True)
+        reference.fragment_df["mz"],
+        [100.1234567, 200.7654321, 101.1234567, 200.7654321, 102.1234567, 200.7654321, 103.1234567, 200.7654321],
     )
 
 
@@ -195,7 +189,7 @@ def test_preparation_fails_without_installing_partial_inputs(preparation_inputs,
 def test_conversion_validation_rejects_altered_release_peaks(preparation_inputs, damage):
     config, _source, _mapping, _acquired = preparation_inputs
     preparation.prepare_nine_species(config)
-    path = config.parent / "prepared/mus_musculus/reference/mus_musculus.hdf"
+    path = config.parent / "prepared/mus_musculus/mus_musculus.hdf"
     original, altered = SpecLibFlat(), SpecLibFlat()
     original.load_hdf(str(path))
     altered.load_hdf(str(path))
@@ -204,7 +198,34 @@ def test_conversion_validation_rejects_altered_release_peaks(preparation_inputs,
     else:
         altered._precursor_df.loc[0, "flat_frag_stop_idx"] -= 1
     with pytest.raises(ValueError, match="conversion changes released peaks"):
-        preparation._validate_conversion(original, altered, np.arange(3))
+        preparation._validate_conversion(original, altered, np.arange(4))
+
+
+@pytest.fixture
+def prepared_inputs(preparation_inputs):
+    config, *_ = preparation_inputs
+    preparation.prepare_nine_species(config)
+    return config.parent / "prepared"
+
+
+@pytest.mark.parametrize("predicted", [[2, 0], []])
+def test_preparation_formatting_scoring_retains_explicit_alignment_and_full_recall(
+    prepared_inputs, tmp_path, predicted
+):
+    references = load_references(
+        yaml.safe_load((prepared_inputs / "references.yaml").read_text())["references"], parent=prepared_inputs
+    )
+    native = references.iloc[predicted][
+        ["dataset", "species", "source_file", "source_spectrum_id", "target_masses"]
+    ].rename(columns={"target_masses": "pred_masses"})
+    path = tmp_path / "predictions.parquet"
+    native.to_parquet(path, index=False)
+    scored = score_predictions(align_predictions(path, references), "Casanovo")
+    assert scored["source_spectrum_id"].tolist() == references["source_spectrum_id"].tolist()
+    assert scored["is_correct"].tolist() == [bool(predicted), False, bool(predicted), False]
+    metrics = summarize_scores(scored).set_index("metric")["value"]
+    assert metrics[HEADLINE_METRICS["pep_recall"]] == len(predicted) / 4
+    assert metrics[HEADLINE_METRICS["pep_precision"]] == 1.0
 
 
 def test_preparation_cli_and_existing_output_protection(preparation_inputs, monkeypatch):
@@ -212,7 +233,7 @@ def test_preparation_cli_and_existing_output_protection(preparation_inputs, monk
     monkeypatch.setattr(preparation, "configure_logging", lambda *_args: None)
     result = CliRunner().invoke(preparation.app, [str(config)])
     assert result.exit_code == 0, result.exception
-    reference = config.parent / "prepared/references.parquet"
+    reference = config.parent / "prepared/references.yaml"
     original = reference.read_bytes()
     with pytest.raises(FileExistsError):
         preparation.prepare_nine_species(config)

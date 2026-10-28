@@ -157,17 +157,20 @@ def _load_groups(psm_dir: Path, cell: str) -> tuple[_Groups, list[Path]]:
     paths = sorted(Path(psm_dir).glob(f"*_{cell}.csv"))
     for path in paths:
         model = path.name.removesuffix(f"_{cell}.csv")
-        frame = pd.read_csv(path)
-        required = {"species", "spectrum_id", "backbone_id", "is_correct", "emitted"}
+        frame = pd.read_csv(path, dtype={"source_file": str, "source_spectrum_id": str})
+        required = {"species", "source_file", "source_spectrum_id", "backbone_id", "is_correct", "emitted"}
         if not required.issubset(frame):
             raise ValueError(
                 f"{path}: missing authoritative PSM fields {sorted(required.difference(frame))}; rebuild exports"
             )
-        if frame[list(required)].isna().any().any() or frame.duplicated(["species", "spectrum_id"]).any():
+        if (
+            frame[list(required)].isna().any().any()
+            or frame.duplicated(["species", "source_file", "source_spectrum_id"]).any()
+        ):
             raise ValueError(f"{path}: null or duplicate reference identities")
         for stratum, unsorted_group in frame.groupby("species", sort=True):
-            group = unsorted_group.sort_values("spectrum_id", kind="stable")
-            ids = group["spectrum_id"].astype(str).to_numpy()
+            group = unsorted_group.sort_values(["source_file", "source_spectrum_id"], kind="stable")
+            ids = group[["source_file", "source_spectrum_id"]].to_numpy(dtype=str)
             if stratum in identities and not np.array_equal(ids, identities[stratum]):
                 raise ValueError(f"model reference spectrum alignment differs for {stratum}")
             identities[stratum] = ids

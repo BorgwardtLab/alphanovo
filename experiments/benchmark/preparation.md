@@ -10,7 +10,7 @@ The command starts from labelled release MGFs, their curated source-spectrum map
 and the original Thermo RAW files. It invokes the configured
 **ThermoRawFileParser 1.3.4** executable, joins selected acquisition scans, checks
 the released measurements, and uses the existing MGF converter to write fresh
-reference and inference HDFs. It does not require the campaign-local
+labeled MGF/HDF inputs. It does not require the campaign-local
 `normalize_mgf.py`, `build_alpha_native_hdf.py`, or `release_precursor_rule.py`.
 
 The producer owns its selected-ion convention. Its
@@ -72,31 +72,27 @@ agree exactly, and RAW retention time is converted from minutes with a maximum
 discrepancy of 0.001 seconds. Differences in RAW and release peak processing do
 not exclude reference spectra.
 
-Every required label must have valid reference chemistry. Model-vocabulary
-limitations never remove references. Unknown acquisition charge remains in the
-reference population and is excluded explicitly from inference inputs.
+Every required label must have valid reference chemistry. Model vocabulary,
+target length and target coverage never select the benchmark cohort. Unknown
+acquisition charge remains in the labeled inputs and reference denominator;
+native inference produces no prediction for unavailable spectra.
 
 The fresh output directory contains:
 
-- `references.parquet`: the complete standardized scoring references, including
-  original I/L-normalized backbones and full-chemistry residue masses.
-- `<species>/reference/<species>.mgf` and `.hdf`: all labelled reference spectra
-  with acquisition windows and dense identifiers.
-- `<species>/inference/<species>.mgf` and `.hdf`: spectra with known acquisition
-  charge and empty label fields. If none are available, the MGF is empty and no
-  inference HDF is written.
-- `<species>/spectrum_map.csv`: reference and inference identifiers, original
-  titles/scans, acquisition identities and charge availability. An empty
-  `inference_spectrum_id` means the reference has no available inference input.
-- `summary.json`: reference, inference and unavailable-spectrum counts. The CLI
-  also writes an adjacent `.log` file and logs to standard output.
+- `references.yaml`: entries declaring a labeled path, dataset and species.
+- `<species>/<species>.mgf` and `.hdf`: the same complete labeled cohort with
+  original source identity strings and acquisition metadata.
+- `summary.json`: reference, executable-native and unavailable-spectrum counts.
 
-Preparation installs the output directory only after every configured species
-passes. Use `references.parquet` for scoring and the mapping when formatting
-native predictions: absent predictions remain recall misses. Training target
-eligibility and declared training-overlap exclusions are separate operations.
+The preparation verifies exact cohort-key equality between both formats and
+preserves released peaks and acquisition values. Original IDs remain attached
+through filtering, batches, chunks, beams, gathering and native export. No
+translation index or separately prepared reference-mass table is written.
 
-RAW conversion can be expensive. Run this command in an appropriate CPU Slurm
-allocation with space for one converted acquisition and one species library.
-The portable tests replace the native executable with tiny mzML fixtures; they
-do not rerun the recorded RAW campaign.
+Pass the labeled paths and native outputs to the private
+[prediction formatter](https://github.com/BorgwardtLab/alphanovo_baselines/blob/main/integration/experiments/benchmark/FORMATTING.md).
+It preserves native text and source vocabularies and writes standardized
+predictions. AlphaNovo derives reference chemistry internally. Duplicate or
+extra prediction identities are errors; missing predictions retain the complete
+reference denominator. Use configurable fresh output paths for preparation,
+formatting and scoring. Existing campaign artifacts remain unchanged.

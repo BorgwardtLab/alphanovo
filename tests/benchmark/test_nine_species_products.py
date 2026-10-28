@@ -9,8 +9,8 @@ import typer
 import yaml
 from typer.testing import CliRunner
 
+from alphanovo.utils.benchmark_scores import write_scores
 from experiments.benchmark import nine_species_composite
-from experiments.benchmark.analysis import write_scores
 from experiments.benchmark.bootstrap_metrics import bootstrap_group
 from experiments.benchmark.nine_species_products import BAR_METRICS, load_bootstrap_products
 from experiments.benchmark.score import run
@@ -25,7 +25,8 @@ def products(tmp_path):
                 {
                     "dataset": benchmark,
                     "species": ["species_a"] * 2,
-                    "spectrum_id": ["a:0", "a:1"],
+                    "source_spectrum_id": ["a:0", "a:1"],
+                    "source_file": "original.raw",
                     "backbone_id": ["A", "C"],
                     "model": "AlphaNovo",
                     "is_correct": correct,
@@ -89,7 +90,7 @@ def test_saved_products_reject_inconsistent_scored_spectra(products, change, rea
     if change == "point":
         predictions["is_correct"] = False
     elif change == "duplicate":
-        predictions["spectrum_id"] = "a:0"
+        predictions["source_spectrum_id"] = "a:0"
     elif change == "flag":
         predictions["emitted"] = "invalid"
     else:
@@ -144,22 +145,22 @@ def test_figure_model_selection_reuses_complete_suite_outputs(products):
     assert {key[2] for key in evidence.replicates} == {"AlphaNovo"}
 
 
-def test_render_entry_reads_standard_suite_products_without_sampling(tmp_path, monkeypatch):
+def test_render_entry_reads_standard_suite_products_without_sampling(tmp_path, monkeypatch, labeled_references):
     identities = [
         (benchmark, f"species_{species}", f"spectrum_{index}", backbone)
         for benchmark in ("nine_species", "nine_species_deleaked")
         for species in range(9)
         for index, backbone in enumerate(("A", "C"))
     ]
-    references = pd.DataFrame(identities, columns=["dataset", "species", "spectrum_id", "backbone_id"])
-    references["target_masses"] = [[71.0], [103.0]] * 18
-    predictions = references[["dataset", "species", "spectrum_id"]].copy()
+    references = pd.DataFrame(identities, columns=["dataset", "species", "source_spectrum_id", "sequence"])
+    references["source_file"] = "original.raw"
+    reference_entries = labeled_references(references)
+    predictions = references[["dataset", "species", "source_file", "source_spectrum_id"]].copy()
     predictions["pred_masses"] = [[71.0], [999.0]] * 18
     predictions["score"] = [0.9, 0.5] * 18
-    references.to_parquet(tmp_path / "references.parquet", index=False)
     predictions.to_parquet(tmp_path / "predictions.parquet", index=False)
     config_score = {
-        "references": "references.parquet",
+        "references": reference_entries,
         "models": {"AlphaNovo": "predictions.parquet"},
         "output_root": "scored",
         "bootstrap": {"num_replicates": 32, "seed": 7, "chunk_size": 8, "resampling_unit": "backbone"},
@@ -176,9 +177,6 @@ def test_render_entry_reads_standard_suite_products_without_sampling(tmp_path, m
     benchmarks = {}
     for benchmark in ("nine_species", "nine_species_deleaked"):
         directory = tmp_path / "references" / benchmark
-        directory.mkdir(parents=True)
-        for species in range(9):
-            (directory / f"species_{species}.mgf").write_text("BEGIN IONS\nEND IONS\n" * 2)
         benchmarks[benchmark] = {"species_set": "nine", "hdf_dir": None, "mgf_dir": str(directory)}
     (tmp_path / "datasets.yaml").write_text(yaml.safe_dump({"root": ".", "cells": benchmarks}))
     (tmp_path / "models.yaml").write_text(yaml.safe_dump({"models": {"AlphaNovo": {}}}))

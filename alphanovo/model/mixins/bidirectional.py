@@ -166,6 +166,8 @@ class BidirectionalDecodingMixin:
             conf=conf,
             chosen_direction=chosen_direction,
             spec_idx=n_output.spec_idx,
+            source_file=n_output.source_file,
+            source_spectrum_id=n_output.source_spectrum_id,
             gt_tokens=n_output.gt_tokens,
             precursors=n_output.precursors,
             isolation_windows=n_output.isolation_windows,

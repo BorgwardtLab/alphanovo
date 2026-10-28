@@ -6,11 +6,11 @@ from alphabase.constants.modification import calc_modification_mass
 from alphabase.peptide.mass_calc import calc_diff_modification_mass
 
 from alphanovo.constants.constants import MODIFICATION_ALIASES
-from alphanovo.peptides.annotations import _literal_mass_shift, peptide_annotations
+from alphanovo.peptides.annotations import _parse_mass_delta, peptide_annotations
 
 
 def reference_residue_masses(sequence: str, mods: str = "", sites: str = "") -> np.ndarray:
-    """Calculate float64 residue masses, adding every declared delta at its site.
+    """Calculate float64 residue masses, adding every supplied delta at its site.
 
     Parameters
     ----------
@@ -33,18 +33,18 @@ def reference_residue_masses(sequence: str, mods: str = "", sites: str = "") -> 
     if not sequence or any(aa not in "ACDEFGHIKLMNPQRSTVWYUO" for aa in sequence):
         raise ValueError(f"Unresolved reference residue sequence {sequence!r}")
     annotations = peptide_annotations(sequence, mods, sites)
-    names, name_sites, deltas, delta_sites = [], [], [], []
+    names, name_sites, mass_deltas, mass_delta_sites = [], [], [], []
     for name, site in annotations:
-        literal = _literal_mass_shift(name)
-        if literal is None:
+        mass_delta = _parse_mass_delta(name)
+        if mass_delta is None:
             names.append(MODIFICATION_ALIASES.get(name, name))
             name_sites.append(site)
         else:
-            deltas.append(literal)
-            delta_sites.append(site)
+            mass_deltas.append(mass_delta)
+            mass_delta_sites.append(site)
     masses = np.asarray(calc_AA_masses(sequence), dtype=np.float64)
     masses = masses + calc_modification_mass(len(sequence), names, name_sites)
-    masses += calc_diff_modification_mass(len(sequence), deltas, delta_sites)
+    masses += calc_diff_modification_mass(len(sequence), mass_deltas, mass_delta_sites)
     if not np.isfinite(masses).all() or (masses <= 0).any():
         raise ValueError(f"Unresolved reference masses for {sequence!r}, mods={mods!r}, sites={sites!r}")
     return masses

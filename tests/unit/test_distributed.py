@@ -8,8 +8,10 @@ import torch
 import torch.distributed as dist
 import torchmetrics
 
-from alphanovo.model.distributed import all_gather_variable_tensor, get_rank
+from alphanovo.model.distributed import all_gather_variable_tensor, gather_all_predictions, get_rank
 from alphanovo.model.mixins import DistributedEvalMixin
+from alphanovo.model.outputs import InferenceOutput
+from alphanovo.tokenizers import Alphabet
 from tests.unit.distributed_utils import run_spawn_workers
 
 
@@ -151,10 +153,25 @@ def _body_manual_metric_state_allreduce(rank: int, world_size: int, device: torc
     }
 
 
+def _body_prediction_identities(rank: int, world_size: int, device: torch.device) -> dict[str, object]:
+    pairs = [("a.raw", "0007")] if rank == 0 else [("b.raw", "0007"), ("b.raw", "scan=x,y title")]
+    output = InferenceOutput(
+        prediction=torch.ones(len(pairs), 2, device=device, dtype=torch.long),
+        source_file=[pair[0] for pair in pairs],
+        source_spectrum_id=[pair[1] for pair in pairs],
+    )
+    gathered = gather_all_predictions([output.to_cpu()])
+    if rank:
+        return {"outputs": len(gathered)}
+    combined = InferenceOutput.concat(gathered, Alphabet())
+    return {"pairs": list(zip(combined.source_file, combined.source_spectrum_id, strict=True))}
+
+
 _MULTI_GPU_BODIES: dict[str, Callable[[int, int, torch.device], dict[str, object]]] = {
     "variable_sizes": _body_variable_sizes,
     "rank_with_empty_tensor": _body_rank_with_empty_tensor,
     "manual_metric_state_allreduce": _body_manual_metric_state_allreduce,
+    "prediction_identities": _body_prediction_identities,
 }
 
 
@@ -325,3 +342,8 @@ class TestAllGatherVariableTensorMultiGPU:
         for r in multi_gpu_results["manual_metric_state_allreduce"]:
             assert r["mean"] == pytest.approx(1.5)
             assert r["empty_mean"] == pytest.approx(0.0)
+
+    def test_multi_gpu_predictions_preserve_original_identity(self, multi_gpu_results):
+        primary, secondary = multi_gpu_results["prediction_identities"]
+        assert primary["pairs"] == [("a.raw", "0007"), ("b.raw", "0007"), ("b.raw", "scan=x,y title")]
+        assert secondary == {"outputs": 0}

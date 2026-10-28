@@ -77,8 +77,6 @@ class DeNovoDataModule(pl.LightningDataModule):
     -----
     Ground-truth peptide tokens are always collated in canonical N-to-C order.
     Direction-specific training targets are constructed by the model.
-    Prediction omits peptide labels and label-based filters, returning
-    ``gt_tokens=None``. Training, validation and testing retain strict encoding.
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
@@ -124,7 +122,6 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.train_dataset = None
         self.valid_dataset = None
         self.test_dataset = None
-        self._test_include_labels: bool | None = None
         self.shuffle_train = shuffle_train
         self.shuffle_val = shuffle_val
         self.sort_by_precursor_mass = sort_by_precursor_mass
@@ -143,12 +140,6 @@ class DeNovoDataModule(pl.LightningDataModule):
             include_rt=include_rt,
             include_context=context_path is not None,
             max_length=max_length,
-        )
-        self.predict_collate_fn = Collator(
-            alphabet=alphabet,
-            include_rt=include_rt,
-            include_context=context_path is not None,
-            include_labels=False,
         )
         self.is_preprocessed = is_preprocessed
         self.min_sequence_coverage = min_sequence_coverage
@@ -252,22 +243,16 @@ class DeNovoDataModule(pl.LightningDataModule):
             else:
                 logger.info(f"Validation dataset: {len(self.valid_dataset)}")
 
-        include_labels = stage != "predict"
-        if (
-            (stage in ("test", "predict") or stage is None)
-            and self.test_paths is not None
-            and (self.test_dataset is None or self._test_include_labels != include_labels)
+        if (stage in ("test", "predict") or stage is None) and (
+            self.test_paths is not None and self.test_dataset is None
         ):
             logger.trace("Creating test/predict dataset")
-            test_kwargs: dict[str, Any] = {
-                "load_isolation_windows": self.precursor_match_mode == "window",
-                "skip_unavailable_charge": True,
-                "include_labels": include_labels,
-            }
+            test_kwargs: dict[str, Any] = {"load_isolation_windows": self.precursor_match_mode == "window"}
+            if stage == "predict":
+                test_kwargs.update(min_sequence_coverage=0.0, alphabet=None, max_length=None, prediction_only=True)
             if self.dataset_type == "streaming":
                 test_kwargs["shuffle"] = self.shuffle_val
             self.test_dataset = make_dataset_fn(self.test_paths, **test_kwargs)
-            self._test_include_labels = include_labels
             if self.dataset_type == "streaming":
                 logger.info(f"Test/Predict dataset (global examples): {self.test_dataset.global_num_examples}")
             elif hasattr(self.test_dataset, "__len__"):  # Iterable datasets might not have len immediately
@@ -373,7 +358,7 @@ class DeNovoDataModule(pl.LightningDataModule):
 
     def test_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the test DataLoader."""
-        if self.test_dataset is None or not self._test_include_labels:
+        if self.test_dataset is None:
             raise RuntimeError("Test dataset is not initialized. Call setup(stage='test') before test_dataloader().")
 
         sampler = self._distributed_sampler(self.test_dataset, shuffle=False, drop_last=False)
@@ -392,24 +377,10 @@ class DeNovoDataModule(pl.LightningDataModule):
             shuffle=False,
         )
 
-    def predict_dataloader(self, *, include_labels: bool = False) -> torch.utils.data.DataLoader:
-        """Build a prediction loader, optionally retaining targets for evaluation.
-
-        Parameters
-        ----------
-        include_labels : bool
-            Encode labels from ``setup('test')`` for explicit metric evaluation.
-            The default consumes label-free data from ``setup('predict')``.
-
-        Returns
-        -------
-        torch.utils.data.DataLoader
-            Prediction batches. Lightning supplies the prediction sampler so
-            distributed evaluation does not pad the input with repeated spectra.
-        """
-        if self.test_dataset is None or self._test_include_labels != include_labels:
-            stage = "test" if include_labels else "predict"
-            raise RuntimeError(f"Predict dataset is not initialized. Call setup(stage={stage!r}) first.")
+    def predict_dataloader(self) -> torch.utils.data.DataLoader:
+        """Get the predict DataLoader."""
+        if self.test_dataset is None:
+            raise RuntimeError("Predict dataset is not initialized. Call setup(stage='predict') first.")
 
         dataset = self.test_dataset
         if self.sort_by_precursor_mass:
@@ -423,7 +394,12 @@ class DeNovoDataModule(pl.LightningDataModule):
         return DataLoader(
             dataset,
             batch_size=self.eval_batch_size,
-            collate_fn=self.collate_fn if include_labels else self.predict_collate_fn,
+            collate_fn=Collator(
+                self.alphabet,
+                include_rt=self.collate_fn.include_rt,
+                include_context=self.collate_fn.include_context,
+                tokenize_targets=False,
+            ),
             pin_memory=True,
             num_workers=num_workers,
             persistent_workers=num_workers > 0,

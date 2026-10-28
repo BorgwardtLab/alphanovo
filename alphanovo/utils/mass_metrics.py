@@ -1,0 +1,282 @@
+"""Alphabet-independent residue-mass precision and recall.
+
+Inputs contain one mass per residue, with terminal modifications folded into
+adjacent residues. Known masses need not belong to a model vocabulary. Empty
+predictions are abstentions; unresolved emitted residues retain NaN masses and
+contribute to precision denominators. NaN cumulative masses cannot match, so
+resolved prefixes can receive partial credit before an unresolved residue.
+
+This module covers amino-acid and peptide precision/recall only. Confidence
+curves, AUC, recall-at-FDR, precursor metrics and token metrics retain their
+existing interfaces in ``alphanovo.utils.metrics``.
+"""
+
+from collections.abc import Sequence
+from typing import overload
+
+import numpy as np
+import torch
+
+
+def mass_aa_match_count(
+    target_masses: Sequence[float],
+    prediction_masses: Sequence[float],
+    *,
+    cum_mass_threshold: float = 0.5,
+    ind_mass_threshold: float = 0.1,
+) -> int:
+    """Count aligned residues satisfying cumulative and individual mass tolerances.
+
+    Adapted from InstaNovo's ``Metrics._novor_match`` [1]_ to accept
+    precomputed residue masses. The mass-based comparison criterion was described
+    by Ma [2]_; this implementation compares inclusive cumulative masses with
+    exclusive tolerances.
+
+    Parameters
+    ----------
+    target_masses : Sequence[float]
+        Reference residue masses with terminal modifications folded in.
+    prediction_masses : Sequence[float]
+        Predicted residue masses. Unknown residues retain nonfinite masses.
+    cum_mass_threshold : float
+        Exclusive tolerance in Da for aligned cumulative masses.
+    ind_mass_threshold : float
+        Exclusive tolerance in Da for individual aligned residue masses.
+
+    Returns
+    -------
+    int
+        Number of aligned residues satisfying both mass tolerances.
+
+    References
+    ----------
+    .. [1] InstaNovo, ``Metrics._novor_match``.
+       https://github.com/instadeepai/InstaNovo/blob/55a9a3ff7c18e2748c0ef7fc6ba3213002ad6a0f/instanovo/utils/metrics.py#L207-L230
+    .. [2] Ma, B. (2015). Novor: Real-Time Peptide de Novo Sequencing Software.
+       https://doi.org/10.1007/s13361-015-1204-0
+    """
+    matches = 0
+    target_cumulative = np.cumsum(target_masses)
+    prediction_cumulative = np.cumsum(prediction_masses)
+
+    target_idx, prediction_idx = 0, 0
+    while target_idx < len(target_masses) and prediction_idx < len(prediction_masses):
+        if abs(target_cumulative[target_idx] - prediction_cumulative[prediction_idx]) < cum_mass_threshold:
+            matches += int(abs(target_masses[target_idx] - prediction_masses[prediction_idx]) < ind_mass_threshold)
+            target_idx += 1
+            prediction_idx += 1
+        elif prediction_cumulative[prediction_idx] > target_cumulative[target_idx]:
+            target_idx += 1
+        else:
+            prediction_idx += 1
+    return matches
+
+
+def mass_peptide_match(
+    target_masses: Sequence[float],
+    prediction_masses: Sequence[float],
+    *,
+    cum_mass_threshold: float = 0.5,
+    ind_mass_threshold: float = 0.1,
+) -> bool:
+    """Compare peptides using :func:`mass_aa_match_count`.
+
+    Adapted from InstaNovo's ``Metrics._get_peptide_matches`` [1]_, with
+    explicit rejection of empty peptides.
+
+    Parameters
+    ----------
+    target_masses : collections.abc.Sequence[float]
+        Amino-acid masses for the target peptide.
+    prediction_masses : collections.abc.Sequence[float]
+        Amino-acid masses for the predicted peptide.
+    cum_mass_threshold : float, default=0.5
+        Exclusive tolerance in Daltons for cumulative-mass alignment.
+    ind_mass_threshold : float, default=0.1
+        Exclusive tolerance in Daltons for an aligned amino-acid match.
+
+    Returns
+    -------
+    bool
+        ``True`` when both non-empty peptides have equal length and every
+        amino acid matches under :func:`mass_aa_match_count`.
+
+    References
+    ----------
+    .. [1] InstaNovo, ``Metrics._get_peptide_matches``.
+       https://github.com/instadeepai/InstaNovo/blob/55a9a3ff7c18e2748c0ef7fc6ba3213002ad6a0f/instanovo/utils/metrics.py#L232-L245
+    """
+    if len(target_masses) == 0 or len(target_masses) != len(prediction_masses):
+        return False
+    return len(target_masses) == mass_aa_match_count(
+        target_masses,
+        prediction_masses,
+        cum_mass_threshold=cum_mass_threshold,
+        ind_mass_threshold=ind_mass_threshold,
+    )
+
+
+def mass_match_counts(
+    targets: Sequence[Sequence[float]],
+    predictions: Sequence[Sequence[float]],
+    *,
+    cum_mass_threshold: float = 0.5,
+    ind_mass_threshold: float = 0.1,
+) -> dict[str, np.ndarray]:
+    """Count residue and peptide matches for each paired spectrum.
+
+    Residue alignment uses :func:`mass_aa_match_count`.
+
+    Parameters
+    ----------
+    targets, predictions : Sequence[Sequence[float]]
+        Paired reference and prediction residue masses in spectrum order.
+        Batches must have equal lengths. Terminal deltas are already folded
+        into adjacent residues; unresolved emitted residues use NaN.
+    cum_mass_threshold : float, default=0.5
+        Exclusive cumulative mass tolerance in Da.
+    ind_mass_threshold : float, default=0.1
+        Exclusive individual residue mass tolerance in Da.
+
+    Returns
+    -------
+    dict[str, numpy.ndarray]
+        Integer vectors, one count per spectrum: ``aa_target``,
+        ``aa_predicted``, ``aa_matched``, ``pep_target``, ``pep_emitted`` and
+        ``pep_matched``. Each reference spectrum contributes one target
+        peptide, even if its residue sequence is empty. Empty peptides never
+        match. Every emitted residue, including NaN, contributes to precision.
+
+    Raises
+    ------
+    ValueError
+        If reference and prediction batches have different lengths.
+
+    References
+    ----------
+    Adapted from InstaNovo's ``Metrics.compute_precision_recall`` for
+    per-spectrum counts and explicit masses:
+    https://github.com/instadeepai/InstaNovo/blob/55a9a3ff7c18e2748c0ef7fc6ba3213002ad6a0f/instanovo/utils/metrics.py#L69-L127
+    """
+    if len(targets) != len(predictions):
+        raise ValueError("Reference and prediction batches must have equal lengths")
+    counts = {
+        name: np.zeros(len(targets), dtype=np.int64)
+        for name in ("aa_target", "aa_predicted", "aa_matched", "pep_target", "pep_emitted", "pep_matched")
+    }
+    for index, (target, prediction) in enumerate(zip(targets, predictions, strict=True)):
+        aa_target, aa_predicted = len(target), len(prediction)
+        aa_matched = mass_aa_match_count(
+            target,
+            prediction,
+            cum_mass_threshold=cum_mass_threshold,
+            ind_mass_threshold=ind_mass_threshold,
+        )
+        assert 0 <= aa_matched <= min(aa_target, aa_predicted)
+        counts["aa_target"][index] = aa_target
+        counts["aa_predicted"][index] = aa_predicted
+        counts["aa_matched"][index] = aa_matched
+        counts["pep_target"][index] = 1
+        counts["pep_emitted"][index] = int(aa_predicted > 0)
+        counts["pep_matched"][index] = int(aa_predicted > 0 and aa_target == aa_predicted == aa_matched)
+    return counts
+
+
+@overload
+def _ratio(matched: float, total: float, empty: float) -> float: ...
+
+
+@overload
+def _ratio(matched: torch.Tensor, total: torch.Tensor, empty: float) -> torch.Tensor: ...
+
+
+def _ratio(matched: float | torch.Tensor, total: float | torch.Tensor, empty: float) -> float | torch.Tensor:
+    if isinstance(total, torch.Tensor):
+        return torch.where(total != 0, matched / total, empty)
+    return matched / total if total else empty
+
+
+def precision_recall_from_counts[Count: (float, torch.Tensor)](  # noqa: PLR0913 - explicit population counts
+    *,
+    aa_target: Count,
+    aa_predicted: Count,
+    aa_matched: Count,
+    pep_target: Count,
+    pep_emitted: Count,
+    pep_matched: Count,
+) -> dict[str, Count]:
+    """Reduce aggregated residue and peptide counts to precision/recall.
+
+    Parameters
+    ----------
+    aa_target, aa_predicted, aa_matched : float or torch.Tensor
+        Reference, emitted and matched residue counts summed over spectra.
+    pep_target, pep_emitted, pep_matched : float or torch.Tensor
+        Reference, emitted and matched peptide counts summed over spectra.
+        All counts must use the same nonnegative spectrum weights. Tensor
+        counts must be scalar states on the same device.
+
+    Returns
+    -------
+    dict[str, float or torch.Tensor]
+        ``aa_prec``, ``aa_recall``, ``pep_recall`` and ``pep_precision``.
+        Precision is one when its emission denominator is zero. Recall is
+        NaN when its reference denominator is zero. Tensor inputs produce
+        tensor ratios on their original device, including empty populations.
+    """
+    return {
+        "aa_prec": _ratio(aa_matched, aa_predicted, 1.0),
+        "aa_recall": _ratio(aa_matched, aa_target, float("nan")),
+        "pep_recall": _ratio(pep_matched, pep_target, float("nan")),
+        "pep_precision": _ratio(pep_matched, pep_emitted, 1.0),
+    }
+
+
+def mass_precision_recall(
+    targets: Sequence[Sequence[float]],
+    predictions: Sequence[Sequence[float]],
+    *,
+    cum_mass_threshold: float = 0.5,
+    ind_mass_threshold: float = 0.1,
+) -> dict[str, float]:
+    """Compute amino-acid and peptide precision/recall from residue masses.
+
+    Parameters
+    ----------
+    targets, predictions : Sequence[Sequence[float]]
+        Paired reference and prediction residue masses, one sequence per
+        spectrum. Batches must have equal lengths. Known masses are scored
+        directly without vocabulary checks. Terminal deltas are folded into
+        adjacent residues. Empty predictions abstain; emitted NaNs remain
+        in precision denominators. Confidence does not gate raw accuracy.
+    cum_mass_threshold : float, default=0.5
+        Exclusive cumulative mass tolerance in Da.
+    ind_mass_threshold : float, default=0.1
+        Exclusive individual residue mass tolerance in Da.
+
+    Returns
+    -------
+    dict[str, float]
+        ``aa_prec``, ``aa_recall``, ``pep_recall`` and ``pep_precision``.
+        Recall includes every reference spectrum and residue. Precision
+        includes every emitted peptide and residue. Precision is one when
+        nothing is emitted; recall is NaN for an empty reference denominator.
+
+    Raises
+    ------
+    ValueError
+        If reference and prediction batches have different lengths.
+
+    Examples
+    --------
+    >>> from alphanovo.utils.mass_metrics import mass_precision_recall
+    >>> mass_precision_recall([[345.678], [345.678]], [[345.678], []])
+    {'aa_prec': 1.0, 'aa_recall': 0.5, 'pep_recall': 0.5, 'pep_precision': 1.0}
+    """
+    counts = mass_match_counts(
+        targets,
+        predictions,
+        cum_mass_threshold=cum_mass_threshold,
+        ind_mass_threshold=ind_mass_threshold,
+    )
+    return precision_recall_from_counts(**{name: int(values.sum()) for name, values in counts.items()})

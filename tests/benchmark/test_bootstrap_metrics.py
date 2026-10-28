@@ -14,7 +14,8 @@ def paired_scores() -> dict[str, pd.DataFrame]:
         {
             "dataset": ["benchmark"] * 4,
             "species": ["one", "one", "two", "two"],
-            "spectrum_id": ["a", "b", "c", "d"],
+            "source_spectrum_id": ["a", "b", "c", "d"],
+            "source_file": "original.raw",
             "backbone_id": ["A", "C", "A", "C"],
             "target_masses": [[71.0], [103.0], [71.0], [103.0]],
             "pred_masses": [[71.0], [], [], [103.0]],
@@ -48,7 +49,7 @@ def test_macro_does_not_drop_empty_resampled_strata(paired_scores, tmp_path: Pat
 def test_pooled_points_weight_spectra_instead_of_strata(paired_scores, tmp_path: Path):
     expanded = {}
     for model, frame in paired_scores.items():
-        expanded[model] = pd.concat([frame, frame.iloc[[0]].assign(spectrum_id="extra")], ignore_index=True)
+        expanded[model] = pd.concat([frame, frame.iloc[[0]].assign(source_spectrum_id="extra")], ignore_index=True)
     pooled = bootstrap_group(expanded, tmp_path / "pooled/bootstrap", num_replicates=16, seed=8, group_name="regime")
     macro = bootstrap_group(expanded, tmp_path / "macro/bootstrap", num_replicates=16, seed=8, macro=True)
     assert pooled.loc[pooled["metric"].eq("pep_recall"), "point"].eq(3 / 5).all()

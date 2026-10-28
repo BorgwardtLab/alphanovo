@@ -11,7 +11,6 @@ from torch.nn.utils.rnn import pad_sequence
 from alphanovo.dataset.fragments import FRAGMENT_PAD_VALUE, validate_fragment_annotation_fields
 from alphanovo.dataset.types import BatchDict
 from alphanovo.tokenizers import Alphabet, BatchConverter, PeptideBatch
-from alphanovo.utils.converters.labels import LABEL_COLUMNS
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 from alphanovo.utils.window_scoring import validate_isolation_window_tensor
 
@@ -97,9 +96,6 @@ class Collator:
     max_length : int | None
         Maximum decoder target length. When set, gates target-length
         validation, raising when target tokens exceed ``max_length + 1``.
-    include_labels : bool
-        Encode supplied peptide annotations. Disable for prediction, returning
-        ``gt_tokens=None`` without inspecting the labels.
     """
 
     def __init__(
@@ -109,13 +105,13 @@ class Collator:
         include_rt: bool = False,
         include_context: bool = False,
         max_length: int | None = None,
-        include_labels: bool = True,
+        tokenize_targets: bool = True,
     ) -> None:
         self.alphabet = alphabet
         self.include_rt = include_rt
         self.include_context = include_context
         self.max_length = max_length
-        self.include_labels = include_labels
+        self.tokenize_targets = tokenize_targets
         self.batch_converter = BatchConverter(alphabet)
 
     @staticmethod
@@ -175,8 +171,6 @@ class Collator:
         isolation_windows = self._build_isolation_windows(batch)
         peak_field_names = {"fragment_types", "fragment_charges", "fragment_numbers"}
         excluded = {"mzs", "intensities", "context", "peak_features", *ISOLATION_WINDOW_COLUMNS} | peak_field_names
-        if not self.include_labels:
-            excluded.update(LABEL_COLUMNS)
 
         precursor_fields: dict[str, list[Any]] = {k: [] for k in batch[0] if k not in excluded}
         mzs: list[torch.Tensor] = []
@@ -253,8 +247,8 @@ class Collator:
 
         precursors = torch.stack(precursor_features, dim=-1)
         tokenized_sequence = None
-        if self.include_labels:
-            _sequences, tokenized_sequence = self.batch_converter.process_batch(cast("PeptideBatch", precursor_fields))
+        if self.tokenize_targets:
+            _sequences, tokenized_sequence = self.batch_converter.process_batch(precursor_fields)
             self._validate_target_length(tokenized_sequence)
 
         result: dict[str, Any] = {
@@ -263,6 +257,9 @@ class Collator:
             "gt_tokens": tokenized_sequence,
             "spec_idx": precursor_fields["spec_idx"].long(),
         }
+        for name in ("source_file", "source_spectrum_id"):
+            if name in precursor_fields:
+                result[name] = precursor_fields[name]
         if spectra.peak_features is not None:
             result["peak_features"] = pad_sequence(spectra.peak_features, batch_first=True)
 

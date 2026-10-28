@@ -292,17 +292,14 @@ def test_inference_does_not_resolve_hf_training_schedule(test_config, monkeypatc
         raise AssertionError("Inference should not read the HF training split metadata.")
 
     class _TrainerStub:
-        def predict(self, model, *, dataloaders):
+        def predict(self, model, datamodule):
             return ["batch"]
 
     class _DataModuleStub:
         test_dataset = None
 
         def setup(self, stage: str | None = None) -> None:
-            assert stage == ("test" if config.inference.compute_metrics else "predict")
-
-        def predict_dataloader(self, *, include_labels=False):
-            return []
+            assert stage == "predict"
 
     def _trainer_stub(**kwargs):
         return _TrainerStub()

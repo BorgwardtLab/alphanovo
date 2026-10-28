@@ -19,11 +19,13 @@ from pyteomics import mgf, mzml
 
 from alphanovo.peptides.masses import reference_residue_masses
 from alphanovo.peptides.parsing import parse_modified_sequence
+from alphanovo.utils.converters.base_converter import ConversionMode
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
+from alphanovo.utils.evaluation import SPECTRUM_KEYS, load_references
 from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.spectrum_identity import mgf_identity
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_values
-from experiments.benchmark.scoring_inputs import SPECTRUM_KEYS, load_references
 
 app = typer.Typer(add_completion=False)
 _PRODUCER_VERSION = "1.3.4"
@@ -111,6 +113,7 @@ def _validate_source(source: Path, mapping: pd.DataFrame) -> pd.DataFrame:
                 raise ValueError(f"{source}: invalid peaks at spectrum {index}")
             labels.append(
                 {
+                    **mgf_identity({"source_file": record.raw_name, **params}, source),
                     "label": label,
                     "backbone_id": sequence.replace("I", "L"),
                     "target_masses": masses.tolist(),
@@ -121,6 +124,18 @@ def _validate_source(source: Path, mapping: pd.DataFrame) -> pd.DataFrame:
     if len(labels) != len(mapping):
         raise ValueError(f"{source}: MGF spectrum count differs from its source map")
     return pd.concat([mapping.reset_index(drop=True), pd.DataFrame(labels)], axis=1)
+
+
+def _stage_source(source: Path, mapping: pd.DataFrame, destination: Path) -> None:
+    """Attach recorded acquisition sources before invoking the shared converter."""
+    index = -1
+    with source.open() as reader, destination.open("w") as writer:
+        for line in reader:
+            writer.write(line)
+            if line.strip() == "BEGIN IONS":
+                index += 1
+                record = mapping.iloc[index]
+                writer.write(f"SOURCE_FILE={record.source_file}\nSOURCE_SPECTRUM_ID={record.source_spectrum_id}\n")
 
 
 def _acquisition_metadata(
@@ -182,29 +197,35 @@ def _read_acquisitions(
     return pd.concat(metadata).sort_index()
 
 
-def _spectra(library: SpecLibFlat, mapping: pd.DataFrame, *, inference: bool) -> Iterator[dict]:
-    selected = mapping.loc[mapping["charge"].gt(0)] if inference else mapping
-    for identifier, (index, record) in enumerate(selected.iterrows()):
+def _spectra(library: SpecLibFlat, mapping: pd.DataFrame) -> Iterator[dict]:
+    for index, record in mapping.iterrows():
         reference = library.precursor_df.iloc[index]
         peaks = library.fragment_df.iloc[int(reference.flat_frag_start_idx) : int(reference.flat_frag_stop_idx)]
         params = {
-            "title": f"Index={identifier}",
-            "scans": identifier,
+            "title": record["original_title"],
+            "source_file": record["source_file"],
+            "source_spectrum_id": record["source_spectrum_id"],
             "pepmass": reference.precursor_mz,
-            "charge": int(reference.charge),
             "rtinseconds": reference.rt,
+            "seq": record["label"],
             **{name.lower(): record[name] for name in ISOLATION_WINDOW_COLUMNS},
         }
-        if not inference:
-            params["seq"] = record["label"]
+        if record["original_scans"]:
+            params["scans"] = record["original_scans"]
+        if reference.charge > 0:
+            params["charge"] = int(reference.charge)
         yield {"params": params, "m/z array": peaks["mz"].to_numpy(), "intensity array": peaks["intensity"].to_numpy()}
 
 
 def _validate_conversion(original: SpecLibFlat, restored: SpecLibFlat, positions: np.ndarray) -> None:
     expected = original.precursor_df.iloc[positions]
     observed = restored.precursor_df
-    if not np.array_equal(observed["spec_idx"].to_numpy(), np.arange(len(positions))):
-        raise ValueError("prepared spectrum identities differ from their declared order")
+    if (
+        not expected[["source_file", "source_spectrum_id"]]
+        .reset_index(drop=True)
+        .equals(observed[["source_file", "source_spectrum_id"]].reset_index(drop=True))
+    ):
+        raise ValueError("prepared spectrum identities differ from the original source pairs")
     columns = ["precursor_mz", "charge", "rt"]
     if not np.array_equal(expected[columns].to_numpy(), observed[columns].to_numpy()):
         raise ValueError("conversion changes released precursor values")
@@ -218,36 +239,30 @@ def _validate_conversion(original: SpecLibFlat, restored: SpecLibFlat, positions
 
 
 def _write_inputs(library: SpecLibFlat, mapping: pd.DataFrame, destination: Path) -> dict[str, int]:
-    counts = {"reference_spectra": len(mapping), "inference_spectra": int(mapping["charge"].gt(0).sum())}
-    for name, inference in (("reference", False), ("inference", True)):
-        directory = destination / name
-        directory.mkdir(parents=True)
-        source = directory / f"{destination.name}.mgf"
-        mgf.write(
-            _spectra(library, mapping, inference=inference),
-            str(source),
-            fragment_format="%.17g %.17g",
-            write_charges=False,
-            use_numpy=True,
-        )
-        expected = counts[f"{name}_spectra"]
-        if expected:
-            observed = MGFParser.process_single_file(source, directory, reference_labels=not inference)
-            if observed != expected:
-                raise ValueError(f"{source}: conversion retained {observed}/{expected} required spectra")
-            restored = SpecLibFlat()
-            restored.load_hdf(str(source.with_suffix(".hdf")))
-            positions = np.flatnonzero(mapping["charge"].gt(0)) if inference else np.arange(len(mapping))
-            _validate_conversion(library, restored, positions)
-    available = mapping["charge"].gt(0)
-    mapping["inference_spectrum_id"] = ""
-    mapping.loc[available, "inference_spectrum_id"] = [str(index) for index in range(counts["inference_spectra"])]
-    mapping.drop(columns=["target_masses"]).to_csv(destination / "spectrum_map.csv", index=False)
-    counts["unavailable_charge_spectra"] = counts["reference_spectra"] - counts["inference_spectra"]
-    return counts
+    destination.mkdir(parents=True)
+    source = destination / f"{destination.name}.mgf"
+    mgf.write(
+        _spectra(library, mapping), str(source), fragment_format="%.17g %.17g", write_charges=False, use_numpy=True
+    )
+    observed = MGFParser.process_single_file(source, destination, mode=ConversionMode.LABELED)
+    if observed != len(mapping):
+        raise ValueError(f"{source}: conversion retained {observed}/{len(mapping)} required spectra")
+    restored = SpecLibFlat()
+    restored.load_hdf(str(source.with_suffix(".hdf")))
+    _validate_conversion(library, restored, np.arange(len(mapping)))
+    entries = [{"path": str(source), "dataset": mapping["dataset"].iloc[0], "species": destination.name}]
+    mgf_keys = load_references(entries)[SPECTRUM_KEYS]
+    entries[0]["path"] = str(source.with_suffix(".hdf"))
+    if not mgf_keys.equals(load_references(entries)[SPECTRUM_KEYS]):
+        raise ValueError("prepared MGF and HDF reference cohorts differ")
+    return {
+        "reference_spectra": len(mapping),
+        "inference_spectra": int(mapping["charge"].gt(0).sum()),
+        "unavailable_charge_spectra": int(mapping["charge"].eq(0).sum()),
+    }
 
 
-def prepare_nine_species(config_path: Path) -> dict:
+def prepare_nine_species(config_path: Path) -> dict:  # noqa: PLR0915 - one preparation transaction retains the complete cohort
     """Rebuild complete benchmark inputs using the release's original RAW producer.
 
     Parameters
@@ -306,7 +321,9 @@ def prepare_nine_species(config_path: Path) -> dict:
             selected = _validate_source(source, selected)
             scratch = staging / "_work"
             scratch.mkdir()
-            count = MGFParser.process_single_file(source, scratch, reference_labels=True)
+            labeled_source = scratch / source.name
+            _stage_source(source, selected, labeled_source)
+            count = MGFParser.process_single_file(labeled_source, scratch, mode=ConversionMode.LABELED)
             if count != len(selected):
                 raise ValueError(f"{source}: conversion dropped required spectra")
             library = SpecLibFlat()
@@ -315,12 +332,11 @@ def prepare_nine_species(config_path: Path) -> dict:
             assert acquired.index.equals(selected.index), "acquisition join must preserve every reference spectrum"
             selected = selected.join(acquired)
             selected["dataset"], selected["species"] = dataset, name
-            selected["spectrum_id"] = selected["mgf_row"].astype(str)
             summary["species"][name] = _write_inputs(library, selected, staging / name)
-            references.append(selected[[*SPECTRUM_KEYS, "backbone_id", "target_masses"]])
+            references.append({"path": f"{name}/{name}.mgf", "dataset": dataset, "species": name})
             shutil.rmtree(scratch)
-        pd.concat(references, ignore_index=True).to_parquet(staging / "references.parquet", index=False)
-        load_references(staging / "references.parquet")
+        (staging / "references.yaml").write_text(yaml.safe_dump({"references": references}, sort_keys=False))
+        load_references(references, parent=staging)
         (staging / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
         staging.rename(output)
     logger.info("Prepared benchmark inputs: {}", summary)

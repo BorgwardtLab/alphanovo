@@ -206,7 +206,7 @@ def test_to_df_missing_data():
     df = output.to_df()
 
     assert isinstance(df, pd.DataFrame)
-    assert "truth" in df.columns
+    assert "truth" not in df.columns
     assert "prec_charge" in df.columns
     assert "prec_mz" in df.columns
     assert "peptide_prediction" in df.columns

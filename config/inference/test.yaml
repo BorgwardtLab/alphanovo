@@ -5,3 +5,6 @@ defaults:
 precursor_match_mode: window
 min_peptide_len: 4
 compute_metrics: true
+references: null
+output_path: null
+save_speclib: false

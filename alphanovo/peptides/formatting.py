@@ -12,7 +12,9 @@ from alphanovo.peptides.annotations import (
 
 
 def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) -> str:
-    """Format all declared identities as ProForma tags, including repeated sites.
+    """Format supplied modification annotations as ProForma tags.
+
+    Multiple annotations at the same site are preserved.
 
     Parameters
     ----------
@@ -27,7 +29,7 @@ def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) 
     Returns
     -------
     str
-        Peptide with every named or literal mass-shift annotation retained.
+        Peptide with every named modification or numeric mass delta retained.
     """
     if not sequence and not mods_str and not mod_sites_str:
         return ""

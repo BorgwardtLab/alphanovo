@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 
-from experiments.benchmark.scoring_inputs import PSM_STATUSES
+from alphanovo.utils.evaluation import PSM_STATUSES
 from experiments.benchmark.staging import count_mgf_spectra, normalize_species
 
 AvailabilityStatus = Literal[

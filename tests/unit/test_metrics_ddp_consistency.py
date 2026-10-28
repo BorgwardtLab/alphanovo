@@ -124,6 +124,21 @@ def _normalize(out: dict[str, torch.Tensor | float] | torch.Tensor | float) -> d
     return {"value": float(out.item() if isinstance(out, torch.Tensor) else out)}
 
 
+def _compute_mass_precision_recall(device: torch.device, *, rank: int = 0, world_size: int = 1) -> dict[str, float]:
+    targets = [[345.678, 123.456], [100.0, 110.0], [100.0, 110.0], [100.0]]
+    predictions = [[345.678, 123.456], [100.0], [100.0, float("nan")], []]
+    metric = MassPrecisionRecallBatched(alphabet).to(device)
+    metric.update_masses(predictions[rank::world_size], targets[rank::world_size])
+    result = metric.compute()
+    assert all(count.device == device for count in metric.metric_state.values())
+    assert all(value.device == device for value in result.values())
+    metric.reset()
+    metric.update_masses([[]], [[100.0]])
+    assert all(value.device == device for value in metric.compute().values())
+    assert float(metric.compute()["pep_precision"]) == 1.0
+    return _normalize(result)
+
+
 def _consistency_worker(rank: int, world_size: int, init_method: str, queue) -> None:
     """Run every metric in one NCCL process group and return this rank's results."""
     try:
@@ -146,6 +161,9 @@ def _consistency_worker(rank: int, world_size: int, init_method: str, queue) -> 
                 idx = torch.arange(rank, n, world_size, device=device)
                 metric.update(**_shard(inputs, idx))
                 results[spec_name] = _normalize(metric.compute())
+            results["mass_precision_recall_explicit"] = _compute_mass_precision_recall(
+                device, rank=rank, world_size=world_size
+            )
             queue.put((rank, results))
         finally:
             dist.destroy_process_group()
@@ -172,6 +190,7 @@ class TestMetricDDPConsistency:
             metric = spec.build().to(device0)
             metric.update(**_to_device(spec.inputs(), device0))
             references[spec_name] = _normalize(metric.compute())
+        references["mass_precision_recall_explicit"] = _compute_mass_precision_recall(device0)
 
         results = dict(
             run_spawn_workers(

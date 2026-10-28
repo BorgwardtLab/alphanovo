@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from alphanovo.utils.bootstrap import multinomial_weights, percentile_interval
+from alphanovo.utils.mass_metrics import precision_recall_from_counts
 
 RACE_METRICS = ("pep_recall", "pep_precision", "aa_recall", "aa_precision")
 OUTPUT_SCHEMA_VERSION = 5
@@ -15,17 +16,20 @@ COUNT_COLUMNS = ("pep_match", "pred_nonempty", "aa_matches", "aa_predicted", "aa
 
 
 def _reduce(arrays: dict[str, np.ndarray], weights: np.ndarray) -> dict[str, float]:
-    total = float(weights.sum())
-    target_aa = float(np.dot(weights, arrays["aa_target"]))
-    predicted_aa = float(np.dot(weights, arrays["aa_predicted"]))
-    matched_aa = float(np.dot(weights, arrays["aa_matches"]))
-    predicted_peptides = float(np.dot(weights, arrays["pred_nonempty"]))
-    matched_peptides = float(np.dot(weights, arrays["pep_match"]))
+    assert all(values.shape == weights.shape for name, values in arrays.items() if name in COUNT_COLUMNS)
+    values = precision_recall_from_counts(
+        aa_target=float(np.dot(weights, arrays["aa_target"])),
+        aa_predicted=float(np.dot(weights, arrays["aa_predicted"])),
+        aa_matched=float(np.dot(weights, arrays["aa_matches"])),
+        pep_target=float(weights.sum()),
+        pep_emitted=float(np.dot(weights, arrays["pred_nonempty"])),
+        pep_matched=float(np.dot(weights, arrays["pep_match"])),
+    )
     return {
-        "pep_recall": matched_peptides / total if total else float("nan"),
-        "pep_precision": 1.0 if predicted_peptides == 0 else matched_peptides / predicted_peptides,
-        "aa_recall": matched_aa / target_aa if target_aa else float("nan"),
-        "aa_precision": 1.0 if predicted_peptides == 0 else matched_aa / predicted_aa,
+        "pep_recall": values["pep_recall"],
+        "pep_precision": values["pep_precision"],
+        "aa_recall": values["aa_recall"],
+        "aa_precision": values["aa_prec"],
     }
 
 
@@ -183,9 +187,10 @@ def _check_group(summary: pd.DataFrame, metadata: dict[str, object]) -> dict[str
             not np.array_equal(left["backbone_id"], right["backbone_id"])
             or not np.array_equal(left["aa_target"], right["aa_target"])
             or (
-                "spectrum_id" in left
-                and "spectrum_id" in right
-                and not np.array_equal(left["spectrum_id"], right["spectrum_id"])
+                any(
+                    key in left and key in right and not np.array_equal(left[key], right[key])
+                    for key in ("source_file", "source_spectrum_id")
+                )
             )
             for left, right in zip(first, candidate, strict=True)
         ):
@@ -289,10 +294,10 @@ def _scored_parts(frames: Mapping[str, pd.DataFrame]) -> tuple[list[str], dict[s
         raise ValueError("at least one scored model is required")
     first = next(iter(frames.values()))
     species = sorted(first["species"].unique())
-    keys = ["species", "spectrum_id", "backbone_id", "aa_target"]
+    keys = ["species", "source_file", "source_spectrum_id", "backbone_id", "aa_target"]
     parts = {}
     for model, frame in frames.items():
-        if frame.duplicated(["dataset", "species", "spectrum_id"]).any():
+        if frame.duplicated(["dataset", "species", "source_file", "source_spectrum_id"]).any():
             raise ValueError("bootstrap inputs contain duplicate spectrum identities")
         if not frame[keys].reset_index(drop=True).equals(first[keys].reset_index(drop=True)):
             raise ValueError("bootstrap models must share the same reference spectra and order")
@@ -301,7 +306,8 @@ def _scored_parts(frames: Mapping[str, pd.DataFrame]) -> tuple[list[str], dict[s
             selected = frame.loc[frame["species"].eq(name)]
             arrays = {column: selected[column].to_numpy() for column in COUNT_COLUMNS}
             arrays["backbone_id"] = selected["backbone_id"].to_numpy(dtype=str)
-            arrays["spectrum_id"] = selected["spectrum_id"].to_numpy(dtype=str)
+            arrays["source_file"] = selected["source_file"].to_numpy(dtype=str)
+            arrays["source_spectrum_id"] = selected["source_spectrum_id"].to_numpy(dtype=str)
             _validate_arrays(arrays)
             parts[model].append(arrays)
     return species, parts

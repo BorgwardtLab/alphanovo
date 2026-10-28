@@ -14,7 +14,8 @@ def _table(path, correct, emitted, backbones, *, scores=None, strata=None):
     n = len(correct)
     rows = {
         "species": strata or ["mod_a"] * n,
-        "spectrum_id": [str(index) for index in range(n)],
+        "source_file": ["original.raw"] * n,
+        "source_spectrum_id": [str(index) for index in range(n)],
         "backbone_id": backbones,
         "is_correct": correct,
         "emitted": emitted,

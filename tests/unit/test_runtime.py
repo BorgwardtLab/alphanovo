@@ -1,6 +1,8 @@
 """Comprehensive tests for the ModelController class."""
 
 import os
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import omegaconf
@@ -502,32 +504,46 @@ class TestPredictionBlocks:
         assert predictions_df["score"].tolist() == pytest.approx([0.2, 0.9])
         assert predictions_df["beam_rank"].tolist() == [0, 0]
 
-    @pytest.mark.parametrize("mixed_labels", [False, True], ids=["empty", "mixed"])
-    def test_dataset_metrics_exclude_empty_truths(self, controller, mixed_labels):
-        controller.config.inference.precursor_match_mode = "ppm"
-        alphabet = controller.alphabet
-        prediction = alphabet.encode("PEPTIDE", "", "")
-        empty = [alphabet.cls_idx, alphabet.eos_idx]
-        truth = [alphabet.cls_idx, *prediction, alphabet.eos_idx] if mixed_labels else empty
-        predictions_df = pd.DataFrame(
+    def test_prediction_exports_exact_producing_model_masses(self, controller):
+        producer = Alphabet()
+        mass = producer.idx_to_mass[producer.tok_to_idx["M"]] + 1e-9
+        producer.idx_to_mass[producer.tok_to_idx["M"]] = mass
+        controller.model = SimpleNamespace(alphabet=producer)
+        output = InferenceOutput(
+            prediction=torch.tensor([[producer.cls_idx, producer.tok_to_idx["M"], producer.eos_idx]]),
+            spec_idx=torch.tensor([7]),
+            conf=torch.tensor([0.9]),
+            precursors=torch.tensor([[500.0, 2.0, 250.0]]),
+            source_file=["run.raw"],
+            source_spectrum_id=["0007"],
+        )
+        predictions = controller._process_predictions([output])
+        assert predictions["pred_masses"].tolist() == [[mass]]
+        assert predictions["source_spectrum_id"].tolist() == ["0007"]
+        assert "truth" not in predictions
+
+    def test_dataset_metrics_use_independent_reference_psms(self, controller, tmp_path):
+        reference = tmp_path / "reference.mgf"
+        reference.write_text(
+            "BEGIN IONS\nTITLE=0007\nSOURCE_FILE=run.raw\nSEQ=PEPTIDE\nEND IONS\n"
+            "BEGIN IONS\nTITLE=0007\nSOURCE_FILE=run.raw\nSEQ=PEPTIDE\nEND IONS\n"
+            "BEGIN IONS\nTITLE=0007\nSOURCE_FILE=run.raw\nSEQ=M[+3.1415926535][+2]PEP\nEND IONS\n"
+            "BEGIN IONS\nTITLE=missing\nSOURCE_FILE=run.raw\nSEQ=" + "A" * 150 + "\nEND IONS\n"
+        )
+        with omegaconf.open_dict(controller.config.inference):
+            controller.config.inference.references = [{"path": str(reference), "dataset": "test", "species": "human"}]
+        predictions = pd.DataFrame(
             {
-                "truth": [empty, truth],
-                "peptide_prediction": [prediction, prediction],
-                "prec_mz": [500.0, 500.0],
-                "prec_charge": [2, 2],
-                "score": [1.0, 1.0],
+                "source_file": ["run.raw"],
+                "source_spectrum_id": ["0007"],
+                "beam_rank": [0],
+                "pred_masses": [controller.alphabet.get_residue_masses(controller.alphabet.encode("PEPTIDE", "", ""))],
             }
         )
-
-        metrics = controller._compute_dataset_metrics(predictions_df)
-
-        assert len(predictions_df) == 2
-        if mixed_labels:
-            assert metrics is not None
-            assert metrics["test/mass_precision_recall_batched"]["pep_recall"] == 1
-            assert metrics["test/mass_precision_recall"]["pep_recall"] == 1
-        else:
-            assert metrics is None
+        metrics = controller._compute_dataset_metrics(predictions)
+        assert metrics["test/mass_precision_recall"]["pep_recall"] == pytest.approx(1 / 3)
+        assert metrics["test/mass_precision_recall"]["pep_precision"] == 0.5
+        assert "truth" not in predictions
 
 
 class TestGetLatestCheckpoint:
@@ -643,6 +659,29 @@ class TestTrainWorkflow:
         assert controller.trainer is not None
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+class TestEvaluateWorkflow:
+    """Test evaluation workflow (high-level integration)."""
+
+    def test_evaluate_basic(self, controller):
+        """Test basic evaluation workflow."""
+        controller.config.inference.compute_metrics = False
+        checkpoint_path = Path(controller.config.inference.model.checkpoint)
+
+        # Check if checkpoint exists before attempting evaluation
+        if not checkpoint_path.exists():
+            raise FileNotFoundError(
+                f"Checkpoint file not found: {checkpoint_path}. This test requires a trained model checkpoint."
+            )
+
+        test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
+        results = controller.evaluate(test_files, name="test")
+        assert results is not None
+        assert hasattr(results, "metrics")
+        assert hasattr(results, "predictions")
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 class TestPredictWorkflow:
     """Decode a checkpoint and compute metrics from the prediction blocks."""
 
@@ -831,3 +870,38 @@ def test_committed_checkpoint_loads_into_current_model(controller) -> None:
     controller.initialize_model(load_weights=True)
 
     assert controller.model.decoder.token_masses.shape[0] == controller.alphabet.vocab_size
+
+
+@pytest.mark.parametrize("n_beams", [1, 2])
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_source_pairs_survive_shuffled_batches_and_beams(controller, n_beams, duplicate):
+    controller.initialize_model()
+    tokens = torch.tensor([controller.alphabet.encode("PEPTIDE", "", "")])
+    outputs = [
+        InferenceOutput(
+            prediction=tokens[:, None].repeat(1, n_beams, 1),
+            conf=torch.full((1, n_beams), score),
+            spec_idx=torch.tensor([7]),
+            precursors=torch.tensor([[997.0, 2.0, 500.0]]),
+            source_file=[source],
+            source_spectrum_id=[identifier],
+        )
+        for source, identifier, score in [
+            ("b.raw", "0007", 0.8),
+            ("a.raw", "0007", 0.9),
+            ("a.raw", "opaque,title", 0.7),
+        ]
+    ]
+    if duplicate:
+        outputs.append(outputs[0])
+        with pytest.raises(ValueError, match="duplicate original spectrum identities"):
+            controller._process_predictions(outputs)
+        return
+    frame = controller._process_predictions(outputs)
+    keys = ["source_file", "source_spectrum_id", "beam_rank"]
+    assert not frame.duplicated(keys).any()
+    assert set(map(tuple, frame[keys].to_numpy())) == {
+        (source, identifier, beam)
+        for source, identifier in [("b.raw", "0007"), ("a.raw", "0007"), ("a.raw", "opaque,title")]
+        for beam in range(n_beams)
+    }

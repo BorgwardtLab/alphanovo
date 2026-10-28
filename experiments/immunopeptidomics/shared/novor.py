@@ -5,7 +5,8 @@ import math
 import numpy as np
 import pandas as pd
 
-from alphanovo.utils.metrics import mass_aa_match_count
+from alphanovo.peptides import reference_residue_masses
+from alphanovo.utils.mass_metrics import mass_aa_match_count
 from experiments.immunopeptidomics.shared import denovo_spectra as ds
 from experiments.immunopeptidomics.shared import input_evidence as ie
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
@@ -18,12 +19,11 @@ def _reference_frame(gt: str, cohort_path: str) -> pd.DataFrame:
     labels = ie.cohort_labels(gt, cohort_path)
     if len(ie.spectrum_keys(labels)) != len(labels):
         raise ValueError("reference labels repeat a spectrum")
-    if "target_masses" not in labels:
-        raise ValueError("reference table requires standardized target_masses")
-    masses = [np.asarray(values, dtype=float) for values in labels.target_masses]
-    if any(values.ndim != 1 or not len(values) or not np.isfinite(values).all() for values in masses):
-        raise ValueError("reference masses must be nonempty, one-dimensional and finite")
-    labels["_masses_gt"] = [values.tolist() for values in masses]
+    masses = [
+        reference_residue_masses(row.sequence, row.mods, row.mod_sites).tolist()
+        for row in labels.itertuples(index=False)
+    ]
+    labels["_masses_gt"] = masses
     labels["nAA"] = labels.sequence.str.len()
     labels["pep_gt"] = labels.sequence.str.replace("I", "L", regex=False)
     if "score" in labels:

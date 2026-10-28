@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 from omegaconf import OmegaConf
 
+from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import Results
 from experiments.benchmark.run_alphanovo import main
 
@@ -29,21 +30,30 @@ def test_benchmark_entrypoint_saves_predictions_without_native_metrics(tmp_path,
 
     def evaluate(paths, *, name):
         assert paths == [input_hdf]
-        return Results(metrics=None, predictions=pd.DataFrame({"spec_idx": [17], "prediction": ["PEPTIDE"]}), name=name)
+        return Results(
+            metrics=None,
+            predictions=pd.DataFrame(
+                {"source_file": ["run.raw"], "source_spectrum_id": ["00017"], "prediction": ["PEPTIDE"]}
+            ),
+            name=name,
+        )
 
     monkeypatch.setattr(
-        "experiments.benchmark.run_alphanovo.ModelController", lambda _config: SimpleNamespace(evaluate=evaluate)
+        "experiments.benchmark.run_alphanovo.ModelController",
+        lambda _config: SimpleNamespace(evaluate=evaluate, model=SimpleNamespace(alphabet=Alphabet())),
     )
     main.__wrapped__(config)
 
-    predictions = pd.read_csv(output / "human" / "human_predictions.csv")
-    assert predictions["spec_idx"].tolist() == [17]
+    predictions = pd.read_csv(output / "human" / "human_predictions.csv", dtype={"source_spectrum_id": str})
+    assert predictions["source_spectrum_id"].tolist() == ["00017"]
     assert not (output / "human" / "human_metrics.csv").exists()
     assert pd.read_csv(output / "cell_alphanovo.csv")["name"].tolist() == ["human"]
 
     with pytest.raises(FileExistsError, match="fresh AlphaNovo prediction path"):
         main.__wrapped__(config)
-    assert pd.read_csv(output / "human" / "human_predictions.csv").equals(predictions)
+    assert pd.read_csv(output / "human" / "human_predictions.csv", dtype={"source_spectrum_id": str}).equals(
+        predictions
+    )
 
 
 def _acquisition_hdf(path: Path) -> Path:
@@ -61,10 +71,12 @@ def _acquisition_hdf(path: Path) -> Path:
             "rt": [10.0],
             "rt_norm": [1.0],
             "spec_idx": [17],
+            "source_file": [b"run.raw"],
+            "source_spectrum_id": [b"00017"],
             "flat_frag_start_idx": [0],
             "flat_frag_stop_idx": [1],
-            "nAA": [0],
-            "sequence": [b""],
+            "nAA": [7],
+            "sequence": [b"PEPTIDE"],
             "mods": [b""],
             "mod_sites": [b""],
         }.items():

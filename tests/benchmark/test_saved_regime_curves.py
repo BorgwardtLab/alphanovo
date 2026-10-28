@@ -13,15 +13,14 @@ from experiments.benchmark.species_precision_curves import load_saved_regime_cur
 
 
 @pytest.fixture
-def analyzed_regimes(tmp_path):
+def analyzed_regimes(tmp_path, labeled_references):
     identities = {
         "dataset": ["benchmark"] * 9,
         "species": [species for species in ("first", "second", "third") for _ in range(3)],
-        "spectrum_id": [str(index) for index in range(9)],
+        "source_file": ["original.raw"] * 9,
+        "source_spectrum_id": [str(index) for index in range(9)],
     }
-    pd.DataFrame({**identities, "backbone_id": "A", "target_masses": [[71.0]] * 9}).to_parquet(
-        tmp_path / "references.parquet", index=False
-    )
+    references = labeled_references(pd.DataFrame({**identities, "sequence": "A"}))
     pd.DataFrame(
         {
             **identities,
@@ -30,7 +29,7 @@ def analyzed_regimes(tmp_path):
         }
     ).to_parquet(tmp_path / "predictions.parquet", index=False)
     configuration = {
-        "references": "references.parquet",
+        "references": references,
         "models": {"AlphaNovo": "predictions.parquet"},
         "output_root": "results",
         "bootstrap": {"num_replicates": 16, "seed": 7, "chunk_size": 4, "resampling_unit": "backbone"},

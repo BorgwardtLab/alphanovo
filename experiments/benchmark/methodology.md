@@ -2,10 +2,26 @@
 
 The independently configured reference table declares the complete population.
 Formatted predictions align by spectrum identity; omitted predictions become
-abstentions. Duplicate or extra identities and invalid references stop scoring.
-Model-specific parsing happens in the baselines repository. Scoring uses reference
-residue masses and the existing `mass_aa_match_count` and `mass_peptide_match`
-functions in `alphanovo.utils.metrics`.
+abstentions. Duplicate or extra prediction identities and invalid references stop scoring.
+Before scoring, references are deduplicated within each dataset/species by
+`(source_file, source_spectrum_id, sequence, mods, mod_sites)`, retaining the first
+occurrence. Distinct labels for one spectrum remain separate PSMs, each compared
+against the same prediction. Label equality uses the parsed annotation fields,
+before mass matching or I/L normalization.
+Model-specific parsing happens in the baselines repository. Benchmark scoring
+and model evaluation share `alphanovo.utils.mass_metrics`. Its mass-only
+interface accepts paired sequences of residue-mass sequences with equal batch
+lengths, including known masses absent from AlphaNovo's vocabulary:
+
+- `mass_match_counts` returns per-spectrum target, predicted and matched residue
+  counts, plus target, emitted and matched peptide counts.
+- `mass_precision_recall` computes amino-acid and peptide precision/recall.
+- `precision_recall_from_counts` reduces summed or weighted counts, including
+  TorchMetrics states on their metric device.
+
+The model metric classes convert tokens with `Alphabet.residue_mass_rows` before
+calling this core. The mass-only interface covers precision/recall; AUC,
+recall-at-FDR, precursor metrics and token metrics keep their existing interfaces.
 
 ## Matching and denominators
 
@@ -20,8 +36,8 @@ charge contributions; scalar calls use the batch arithmetic. Residue-mass
 interfaces return one value per residue for alignment, folding terminal shifts
 into adjacent residues and retaining unresolved positions as NaN.
 
-For N labelled spectra, E emitted predictions, C matched peptide-spectrum
-matches and A matched residues:
+For N retained reference PSMs, E emitted predictions counted once per retained
+PSM, C matched PSMs and A matched residues:
 
 ```text
 Peptide recall    = C / N
@@ -31,8 +47,10 @@ AA precision      = A / predicted residues
 ```
 
 Abstentions remain recall misses. Invalid emitted residues remain precision
-errors; resolved residues can still receive partial amino-acid credit. A
-nonempty cohort with no emissions has precision one and recall zero. Native
+errors; resolved prefixes can receive partial amino-acid credit before a NaN
+residue makes subsequent cumulative masses unresolved. Precision is one when
+nothing is emitted. Recall is zero for a nonempty reference denominator with no
+matches, and NaN for an empty reference denominator. Native
 confidence ranks precision/recall curves without gating raw accuracy. Missing
 confidence is distinct from a low native score.
 

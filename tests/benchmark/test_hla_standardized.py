@@ -23,7 +23,8 @@ def standardized_hla(tmp_path):
             "sequence": "AMPEPTLK",
             "peptide_unmod": "AMPEPTLK",
             "sample": "sample",
-            "target_masses": [reference_masses] * 4,
+            "mods": "Oxidation@M",
+            "mod_sites": "2",
         }
     )
     references_path = tmp_path / "references.parquet"
@@ -65,12 +66,12 @@ def test_hla_normalized_loader_rejects_duplicate_spectrum_identity(standardized_
         denovo_spectra.load_top_beam(predictions)
 
 
-def test_hla_reference_mass_arrays_must_be_resolved(standardized_hla):
+def test_hla_reference_annotations_must_be_resolved(standardized_hla):
     predictions, references, cohort = standardized_hla
     frame = pd.read_parquet(references)
-    frame["target_masses"] = [[np.nan], *frame.target_masses.iloc[1:].tolist()]
+    frame.loc[0, "mods"] = "Unknown@M"
     frame.to_parquet(references)
-    with pytest.raises(ValueError, match="finite"):
+    with pytest.raises(ValueError, match="Unknown"):
         novor.score_predictions(str(predictions), str(references), str(cohort))
 
 
@@ -134,8 +135,7 @@ def test_hla_length_metrics_refresh_after_predictions_change(hla_configuration, 
 
     predictions_path = entry["pred_dirs"]["AlphaNovo"]
     predictions = pd.read_parquet(predictions_path)
-    references = pd.read_parquet(entry["gt"])
-    predictions["pred_masses"] = [references.target_masses.iloc[0], *predictions.pred_masses.iloc[1:].tolist()]
+    predictions["pred_masses"] = [predictions.pred_masses.iloc[1], *predictions.pred_masses.iloc[1:].tolist()]
     predictions.to_parquet(predictions_path)
 
     counts_after, _, metrics_after = hla2_lengths._load_scored_frames(entry["gt"], models)

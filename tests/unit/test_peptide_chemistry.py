@@ -110,18 +110,29 @@ def test_mus_musculus_overwrite_regression(alphabet):
         ("MPEPTIDE", "MassShift:+1.125@M;MassShift:-2.5@M", "1;1", [1, 1]),
     ],
 )
-def test_multiple_annotations_preserve_identities(sequence, mods, sites, normalized):
+def test_multiple_annotations_preserve_names_and_sites(sequence, mods, sites, normalized):
     label = format_sequence_with_mods(sequence, mods, sites)
     assert parse_modified_sequence(label) == (sequence, mods.split(";"), normalized, len(sequence))
 
 
-def test_literal_reference_masses_do_not_modify_global_registry():
+def test_numeric_mass_deltas_do_not_modify_global_registry():
     names = set(MOD_MASS)
     actual = reference_residue_masses("MPEPTIDE", "MassShift:+1.125@Any_N-term;MassShift:-2.5@M", "0;1")
     expected = np.asarray(calc_AA_masses("MPEPTIDE"), dtype=np.float64).copy()
     expected[0] += 1.125 - 2.5
     np.testing.assert_array_equal(actual, expected)
     assert set(MOD_MASS) == names
+
+
+@pytest.mark.parametrize(
+    ("label", "name", "site"),
+    [("C[UNIMOD:4]PEP", "Carbamidomethyl@C", 1), ("[UNIMOD:5]-CPEP", "Carbamyl@Any_N-term", 0)],
+)
+def test_observed_unimod_residue_and_terminal_placement(label, name, site):
+    sequence, mods, sites, _ = parse_modified_sequence(label)
+    assert sequence == "CPEP"
+    assert mods == [name]
+    assert sites == [site]
 
 
 @pytest.mark.parametrize("metric_type", [MassPrecisionRecall, MassPrecisionRecallBatched])

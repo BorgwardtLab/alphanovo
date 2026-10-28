@@ -19,9 +19,8 @@ class BatchDict(TypedDict, total=False):
         Shape: (batch, max_length). None during inference/prediction when
         ground-truth tokens are unavailable.
     spec_idx : torch.Tensor
-        Spectrum identifiers, unique within the dataset: ``InMemoryDataset`` emits the row
-        position and restores the stored ``(source_file, spec_idx)`` after prediction,
-        streaming datasets emit the stored ``spec_idx``.
+        Numeric dataset offsets or stored indices for training helpers. Original
+        identity is carried by ``source_file`` and ``source_spectrum_id``.
         Shape: (batch,).
     context : torch.Tensor
         Instrument context vectors for conditioning.
@@ -48,6 +47,8 @@ class BatchDict(TypedDict, total=False):
     precursors: Required[torch.Tensor]
     gt_tokens: Required[torch.Tensor | None]
     spec_idx: Required[torch.Tensor]
+    source_file: list[str]
+    source_spectrum_id: list[str]
     context: torch.Tensor
     isolation_windows: torch.Tensor
     peak_features: torch.Tensor

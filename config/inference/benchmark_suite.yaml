@@ -2,8 +2,10 @@ model:
   checkpoint: null
 peak_path: null
 
-# Curated native inputs have no reference labels; score saved predictions separately.
+# Preserve complete reference labels in native inputs; score predictions independently.
 compute_metrics: false
+# Independent labeled MGF/HDF entries: path, dataset, species; required when scoring.
+references: null
 save_speclib: false
 context_path: null
 

@@ -6,7 +6,7 @@ comparisons. Benchmark-specific acquisition reconstruction lives alongside this
 workflow. Baseline execution and model-specific preparation and prediction
 formatting belong to the private
 [baselines repository](https://github.com/BorgwardtLab/alphanovo_baselines).
-The scorer uses the existing metrics in `alphanovo.utils.metrics`.
+The scorer uses the existing mass metrics in `alphanovo.utils.mass_metrics`.
 
 Run commands from this repository root after `uv sync --extra dev`. Figure
 rendering requires system-installed Arimo (`fonts-croscore`). Model weights and
@@ -15,30 +15,35 @@ native baseline environments are needed for inference, not scoring or rendering.
 ## Model inputs
 
 The private [prediction formatter](https://github.com/BorgwardtLab/alphanovo_baselines/blob/main/integration/experiments/benchmark/FORMATTING.md)
-reads existing native outputs and writes a reference table, one prediction table
-per model and a `scoring.yaml`. Configure the curve calculation in that YAML
-alongside the bootstrap settings below. Formatting preserves spectrum alignment,
-literal mass shifts and native confidence. It does not assign correctness.
+reads original source identities and declared producer vocabularies, then writes
+one prediction table per model and a `scoring.yaml`. It does not assign correctness.
+References are complete labeled MGF/HDF files or annotated Parquet tables. Benchmark inference inputs keep their labels. Scoring
+derives residue masses and I/L-normalized backbone groups internally.
 
-Inputs can be CSV files, Parquet files or directories of Parquet shards:
+Before scoring, `alphanovo.utils.evaluation.load_references` keeps the first occurrence of
+each PSM, keyed by `(dataset, species, source_file, source_spectrum_id, sequence,
+mods, mod_sites)`. Different labels for the same spectrum remain separate PSMs;
+each is scored against that spectrum's prediction. This removes identical-label
+repeats from MetaPTCM aggregation while retaining MaxQuant primary/secondary
+assignments. The source files remain unchanged. See the
+[duplicate-spectrum audit](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/review/evidence/duplicate_spectra/duplicate-spectrum-audit.md)
+for the affected files and the two causes.
+The bootstrap entry point still requires unique spectrum identities, so its
+validation currently rejects cohorts containing multiple labels for one spectrum.
 
-| Table | Required columns |
-| --- | --- |
-| References | `dataset`, `species`, `spectrum_id`, `backbone_id`, `target_masses` |
-| Each model | `dataset`, `species`, `spectrum_id`, `pred_masses` |
+Prediction tables contain `dataset`, `species`, `source_file`,
+`source_spectrum_id`, and `pred_masses`. Original identity fields remain strings.
+Standardized peptide text (`peptide`) or annotation fields
+(`prediction_sequence`, `prediction_mods`, `prediction_mod_sites`) may replace
+`pred_masses`. Tables may be CSV, Parquet or Parquet shard directories; masses are JSON arrays
+in CSV. Optional `score` supplies native confidence. Empty mass lists are
+abstentions; null masses retain unresolved emitted residues as precision errors.
+Missing predictions preserve every configured reference in recall. Duplicate or
+extra prediction identities fail.
 
-Each spectrum identity occurs exactly once in the reference population and at
-most once in each model input. Missing predictions become abstentions; duplicate
-or extra identities fail. Model inputs may additionally contain `score` and
-`emitted`. Masses are lists in Parquet and JSON arrays in CSV. Terminal deltas
-fold into their adjacent residues. An empty prediction list is an abstention;
-a null mass represents an unresolved emitted residue. Confidence does not gate
-accuracy. Original reference backbones retain N/Q and normalize I to L for
-paired resampling.
-
-When converting labelled references, use `--reference-labels` to retain chemistry
-outside the model vocabulary. Default conversion clears unsupported model labels;
-`--require-labels` excludes them. See [model labels](../../docs/dataset_pipeline.md#model-labels).
+Benchmark conversion preserves full chemistry in `labeled` mode. Prediction bypasses target
+tokenization, target length and target coverage filtering while retaining labels
+on the benchmark files. Prepare checkpoint training targets separately; see [model labels](../../docs/dataset_pipeline.md#model-labels-and-original-identities).
 
 Use canonical model names, such as `AlphaNovo`, `InstaNovo+` and `RNoVA`, in
 every scoring and figure configuration. Unknown names fail when the
@@ -48,7 +53,10 @@ their paths are explicit; model identities come from the configuration keys.
 For example, `scoring.yaml` selects:
 
 ```yaml
-references: references
+references:
+  - path: inputs/species.hdf
+    dataset: nine_species
+    species: apis_mellifera
 models:
   AlphaNovo: predictions/AlphaNovo
   Casanovo: predictions/Casanovo
@@ -170,7 +178,7 @@ render caches after changing scientific inputs at the same paths.
 
 ## AlphaNovo inference
 
-Configure curated label-free spectra, the checkpoint and output directory in
+Configure complete labeled spectra, the checkpoint and output directory in
 [`run_alphanovo.yaml`](run_alphanovo.yaml).
 Inspect a submission with:
 
@@ -190,7 +198,7 @@ uv run python scripts/inference.py +immunopeptidomics/hla_1=inference \
 ```
 
 Use `hla_2` for class II. Supply each acquisition through `inference.peak_path`.
-Validate acquisition precursors, blank reference labels and isolation windows without
+Validate acquisition precursors and isolation windows without
 modifying the HDF:
 
 ```bash
@@ -198,21 +206,22 @@ uv run python -m experiments.benchmark.curated_inputs "$INFERENCE_HDF" \
   --precursor-match-mode window
 ```
 
-Keep labelled references separate from inference inputs. Regenerate whole files
-through the applicable preparation workflow when acquisition inputs change.
+Use the same labeled cohort for inference and scoring. Regenerate complete files
+through the preparation workflow when acquisition inputs change.
 Existing frozen sources, predictions and receipts remain on the pool.
 
 ## Acquisition preparation
 
 For Nine Species release reconstruction, use the maintained
 [preparation workflow](preparation.md). It runs the configured RAW producer,
-checks the release measurements and source identities, and invokes the existing
-converters to produce fresh references and label-free inference inputs.
+checks release measurements and original identities, and writes matching labeled
+MGF/HDF inputs plus direct reference entries. Native predictions carry the same
+`source_file` / `source_spectrum_id` pair through every processing stage.
 
 The private [preparation workflow](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition/preparation)
-owns acquisition recovery, reference construction and label-free model inputs.
-It uses acquisition m/z and charge, reports instrument isolation-target fallback
-counts, and retains unknown-charge references as scoring abstentions.
+owns MetaPTCM, PTM and selected HLA cohorts. HLA benchmark inputs contain their
+labeled reference subsets; discovery runs remain separate. Unknown acquisition
+charge never removes a reference or supplies an invented charge.
 
 Regenerate complete files when acquisition fields or reference chemistry change.
 Reuse predictions only after comparing consumed spectrum identities, peaks, m/z

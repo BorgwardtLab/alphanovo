@@ -15,7 +15,7 @@ from pyprojroot import here
 
 import alphanovo.utils.resolvers  # noqa: F401
 from alphanovo.runtime import ModelController
-from experiments.benchmark.curated_inputs import validate_hdf
+from alphanovo.utils.benchmark_inputs import validate_hdf
 
 
 def _validate_inputs(hdf_paths: list[Path], output_dir: Path, precursor_match_mode: str) -> None:
@@ -77,13 +77,18 @@ def main(config: DictConfig) -> None:
 
     for hdf_path in hdf_paths:
         logger.info(f"Evaluating: {hdf_path.name}")
+        if config.inference.compute_metrics:
+            config.inference.references = [
+                {"path": str(hdf_path.resolve()), "dataset": "benchmark", "species": hdf_path.stem}
+            ]
         result = model_controller.evaluate([hdf_path], name=hdf_path.stem)
         if result is None:
             logger.warning(f"Skipping {hdf_path.stem}: evaluate returned None (non-rank-0 in DDP)")
             continue
         if result.metrics_df is not None:
             result.log_results()
-        result.save(Path(config.inference.results.path) / hdf_path.stem)
+        destination = Path(config.inference.results.path) / hdf_path.stem
+        result.save(destination)
         result.predictions = pd.DataFrame()
         results_by_species.append(result)
 
