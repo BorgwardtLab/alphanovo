@@ -787,3 +787,21 @@ def test_committed_checkpoint_loads_into_current_model(controller) -> None:
     controller.initialize_model(load_weights=True)
 
     assert controller.model.decoder.token_masses.shape[0] == controller.alphabet.vocab_size
+
+
+@pytest.mark.parametrize(
+    ("operation", "compute_metrics", "include_targets"),
+    [("predict", True, False), ("evaluate", False, False), ("evaluate", True, True)],
+)
+def test_controller_selects_target_loading(controller, tmp_path, operation, compute_metrics, include_targets):
+    controller.config.inference.compute_metrics = compute_metrics
+    controller.trainer = MagicMock()
+    controller.trainer.predict.return_value = []
+    paths = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
+    if operation == "predict":
+        with patch.object(controller, "prepare_inference"):
+            controller.predict(paths, str(tmp_path / "predictions.csv"))
+    else:
+        assert controller.evaluate_prepared(paths) is None
+    assert controller.datamodule.include_targets is include_targets
+    assert controller.datamodule.collate_fn.include_targets is include_targets

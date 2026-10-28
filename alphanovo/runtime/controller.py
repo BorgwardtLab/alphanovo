@@ -355,8 +355,8 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         """Evaluate peptide sequence predictions from a trained model.
 
         This method requires annotated data (ground truth peptide sequences) to compute
-        performance metrics. Use `predict()` instead for unannotated data where no
-        ground truth is available.
+        performance metrics. With ``inference.compute_metrics=false``, labels are
+        ignored and target filtering and tokenization are disabled.
 
         In DDP, each rank only holds predictions for its own data shard. This
         method gathers predictions from all ranks so that rank 0 can build the
@@ -420,7 +420,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             is set), predictions, name, and runtime on rank 0; ``None`` on
             non-rank-0 processes in distributed settings.
         """
-        self.initialize_data_module(test_paths=peak_path)
+        self.initialize_data_module(test_paths=peak_path, include_targets=self.config.inference.compute_metrics)
 
         self.datamodule.setup(stage="test")
         tic = time.time()
@@ -467,7 +467,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         evaluate : For evaluating model performance on annotated data with metrics.
         """
         self.prepare_inference()
-        self.initialize_data_module(test_paths=peak_path)
+        self.initialize_data_module(test_paths=peak_path, include_targets=False)
         self.datamodule.setup(stage="test")
         predictions = self.trainer.predict(self.model, self.datamodule)
 
