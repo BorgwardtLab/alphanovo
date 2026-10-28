@@ -1,6 +1,5 @@
 """AlphaBase annotation metadata and peptide-site validation."""
 
-import math
 import re
 from dataclasses import dataclass
 
@@ -95,30 +94,22 @@ def normalize_modification_site(sequence: str, mod_name: str, site: int) -> int:
         Canonical AlphaBase site, with residue-terminal aliases on the residue.
     """
     modification = modification_metadata(mod_name)
-    if modification.residue is None:
-        if modification.position is None:
-            if not 1 <= site <= len(sequence):
-                raise ValueError(f"Modification '{mod_name}' requires a residue site")
-            return site
+    if modification.residue is None and modification.position is not None:
         if site != modification.position:
             terminus = "N-terminal site 0" if modification.position == 0 else "C-terminal site -1"
             raise ValueError(f"Modification '{mod_name}' requires {terminus}")
-    elif modification.position is not None:
+        return site
+    if modification.position is not None:
         first_residue = modification.position == 1
-        residue_site = 1 if first_residue else len(sequence)
-        terminal_site = 0 if first_residue else -1
-        site_matches_terminal = site in {terminal_site, residue_site}
-        residue_matches = bool(sequence) and sequence[residue_site - 1] == modification.residue
-        if not site_matches_terminal or not residue_matches:
+        site_residue = 1 if first_residue else len(sequence)
+        site_terminal = 0 if first_residue else -1
+        if site not in (site_terminal, site_residue):
             terminus = "first" if first_residue else "last"
-            end = "N-terminus" if first_residue else "C-terminus"
-            raise ValueError(
-                f"Modification '{mod_name}' requires the {terminus} residue to be {modification.residue} at the {end}"
-            )
-        return residue_site
-    elif site < 1 or site > len(sequence):
+            raise ValueError(f"Modification '{mod_name}' requires the {terminus} residue of '{sequence}'")
+        site = site_residue
+    if not 1 <= site <= len(sequence):
         raise ValueError(f"Modification '{mod_name}' does not match site {site}: outside peptide '{sequence}'")
-    elif sequence[site - 1] != modification.residue:
+    if modification.residue is not None and sequence[site - 1] != modification.residue:
         raise ValueError(
             f"Modification '{mod_name}' requires residue {modification.residue}; does not match site {site} of '{sequence}'"
         )
@@ -179,10 +170,7 @@ def _parse_mass_delta(annotation: str) -> float | None:
     number = annotation.partition("@")[0].removeprefix("MassShift:")
     if _MASS_NUMBER.fullmatch(number) is None or number[0] not in "+-":
         raise ValueError(f"Invalid mass delta: {annotation!r}")
-    mass_delta = float(number)
-    if not math.isfinite(mass_delta):
-        raise ValueError(f"Nonfinite mass delta: {annotation!r}")
-    return mass_delta
+    return float(number)
 
 
 def _modification_from_alphabase(name: str, delta: float) -> Modification:

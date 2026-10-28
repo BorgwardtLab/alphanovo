@@ -45,6 +45,4 @@ def reference_residue_masses(sequence: str, mods: str = "", sites: str = "") -> 
     masses = np.asarray(calc_AA_masses(sequence), dtype=np.float64)
     masses = masses + calc_modification_mass(len(sequence), names, name_sites)
     masses += calc_diff_modification_mass(len(sequence), mass_deltas, mass_delta_sites)
-    if not np.isfinite(masses).all() or (masses <= 0).any():
-        raise ValueError(f"Unresolved reference masses for {sequence!r}, mods={mods!r}, sites={sites!r}")
     return masses

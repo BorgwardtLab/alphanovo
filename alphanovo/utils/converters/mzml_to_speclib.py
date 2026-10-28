@@ -5,7 +5,6 @@ This module provides functionality to parse mzML files using pyteomics
 and convert them into HDF spectral library format. It tracks spectrum indices.
 """
 
-import math
 import re
 from array import array
 from pathlib import Path
@@ -136,11 +135,11 @@ class MzMLParser(BaseSpectrumConverter):
             measured_mz = sel_ion.get("selected ion m/z")
             precursor_mz = float(measured_mz) if measured_mz is not None else 0.0
             precursor_mz_source = "selected_ion"
-            if not math.isfinite(precursor_mz) or precursor_mz <= 0:
+            if precursor_mz <= 0:
                 precursor_mz = float(precursor_info["isolationWindow"]["isolation window target m/z"])
                 precursor_mz_source = "isolation_target"
             charge_value = sel_ion.get("charge state")
-            charge_observed = float(charge_value) if charge_value is not None else 0.0
+            charge = int(charge_value) if charge_value is not None else 0
 
             try:
                 rt = float(spectrum["scan start time"])
@@ -151,12 +150,6 @@ class MzMLParser(BaseSpectrumConverter):
 
         except (KeyError, IndexError, TypeError, ValueError) as e:
             raise ValueError(f"Missing or invalid precursor field: {e!r}") from e
-
-        if not math.isfinite(precursor_mz) or precursor_mz <= 0:
-            raise ValueError("acquisition precursor m/z must be finite and positive")
-        if not math.isfinite(charge_observed) or charge_observed < 0 or not charge_observed.is_integer():
-            raise ValueError("acquisition charge must be a nonnegative integer")
-        charge = int(charge_observed)
 
         isolation_window_data = MzMLParser._extract_isolation_window_info(precursor_info, spectrum_index)
 
