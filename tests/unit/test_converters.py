@@ -920,8 +920,8 @@ class TestSpecLibToMGF:
             ("MPEPTIDE", "MassShift:+3.5@M", "-1", "does not match site"),
             ("MPEPTIDE", "MassShift:+3.5@M", "99", "does not match site"),
             ("QM", "MassShift:+3.5@M^Typo", "2", "Unknown modification site"),
-            ("QM", "MassShift:+3.5", "2", "requires @site"),
-            ("QM", "MassShift:+3.5@", "2", "requires @site"),
+            ("QM", "MassShift:+3.5", "2", "Unknown modification site ''"),
+            ("QM", "MassShift:+3.5@", "2", "Unknown modification site ''"),
         ],
     )
     def test_export_rejects_invalid_annotations(self, sequence, modifications, sites, message):
