@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass, replace
+from functools import cache
 from typing import Literal
 
 from alphabase.constants.modification import MOD_INFO_DICT, ModificationKeys
@@ -120,6 +121,7 @@ def normalize_modification_site(sequence: str, mod_name: str, site: int, *, vali
             raise ValueError(f"Modification '{mod_name}' does not match site {site} of peptide '{sequence}'")
 
 
+@cache
 def modification_metadata(name: str) -> Modification:
     """Return catalogue metadata or the supplied numeric mass delta.
 

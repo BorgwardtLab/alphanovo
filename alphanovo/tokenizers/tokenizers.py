@@ -387,6 +387,8 @@ class Alphabet:
         list
             The modified peptide sequence with modifications in square brackets.
         """
+        if not mods and not positions:
+            return list(sequence)
         residues: list[dict[str, str]] = [{"base": aa, "token": aa} for aa in sequence]
         n_term_mods: list[str] = []
         c_term_mods: list[str] = []
