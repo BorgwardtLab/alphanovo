@@ -21,7 +21,9 @@ def parse_modified_sequence(sequence: str, *, allow_charge: bool = False) -> tup
     ----------
     sequence : str
         Bare, parenthesized or bracketed deltas, names, UniMod IDs, and explicit
-        MassShift annotations. Repeated tags retain order and multiplicity.
+        MassShift annotations. Numeric deltas require an explicit sign and use
+        integer or decimal notation without exponents. Repeated tags retain
+        order and multiplicity.
     allow_charge : bool
         Accept a positive /charge suffix used by some external predictions.
 
@@ -179,15 +181,13 @@ def _read_bracketed_tag(text: str, cursor: int) -> tuple[list[str], int]:
 
 
 def _split_mass_deltas(value: str) -> list[str] | None:
-    """Split an entirely numeric tag, keeping exponent signs within their number.
+    """Split a tag consisting entirely of signed integer or decimal deltas.
 
     Examples
     --------
     >>> from alphanovo.peptides.parsing import _split_mass_deltas
     >>> _split_mass_deltas("+43.006-17.027")
     ['+43.006', '-17.027']
-    >>> _split_mass_deltas("+1e-9")
-    ['+1e-9']
     >>> _split_mass_deltas("Label:13C(6)15N(2)+Acetyl") is None
     True
     """
@@ -195,8 +195,7 @@ def _split_mass_deltas(value: str) -> list[str] | None:
     cursor = 0
     while cursor < len(value):
         number = _MASS_NUMBER.match(value, cursor)
-        needs_separator = bool(values) and value[cursor] not in "+-"
-        if number is None or needs_separator:
+        if number is None:
             return None
         values.append(number.group())
         cursor = number.end()
@@ -225,8 +224,7 @@ def _resolve_annotation(backbone: str, site: int, value: str) -> tuple[str, int]
             raise ValueError(f"Unknown annotation site {site!r} for peptide {backbone!r}, annotation {value!r}")
     boundary = ("n" if site in (0, 1) else "") + ("c" if site in (-1, len(backbone)) and site != 0 else "")
     if _MASS_NUMBER.fullmatch(value):
-        number = value if value[0] in "+-" else "+" + value
-        value = "MassShift:" + number
+        value = "MassShift:" + value
     if value.startswith("MassShift:"):
         name = value if "@" in value else f"{value}@{location}"
     else:
@@ -254,7 +252,7 @@ def _resolve_name(value: str, residue: str | None, boundary: str, *, terminal: b
 def _name_candidates(value: str, residue: str | None, boundary: str, *, terminal: bool) -> list[str]:
     """Look up a UniMod accession or a name at the possible peptide sites."""
     name = _normalize_name(value, residue, boundary)
-    if name.isdigit():
+    if name.isdigit() and value.casefold().startswith(("u:", "unimod:")):
         return MOD_DF.index[MOD_DF["unimod_id"] == int(name)].tolist()
     lookup = _catalogue_names()
     if "@" in name:

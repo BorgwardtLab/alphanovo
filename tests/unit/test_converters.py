@@ -524,7 +524,7 @@ class TestModifiedSequenceParsing:
             ("PEP-[Amidated][Amidated]", "PEP", ["Amidated@Any_C-term", "Amidated@Any_C-term"], [-1, -1]),
             ("M[MassShift:+12.345678901234567]PEP", "MPEP", ["MassShift:+12.345678901234567@M"], [1]),
             ("M(+.98)(-2.50)PEP", "MPEP", ["MassShift:+.98@M", "MassShift:-2.50@M"], [1, 1]),
-            ("M[+1e-9]PEP", "MPEP", ["MassShift:+1e-9@M"], [1]),
+            ("PEPC+57.021E+1K", "PEPCEK", ["MassShift:+57.021@C", "MassShift:+1@E"], [4, 5]),
         ],
     )
     def test_annotations(self, label, sequence, mods, sites):
@@ -562,6 +562,15 @@ class TestModifiedSequenceParsing:
             "+42.011",
             "M+1.2.3",
             "M[MassShift:+nan]",
+            "C[160]PEPM[147]K",
+            "M[35]PEP",
+            "57.021CPEP",
+            "C57.021PEP",
+            "C(57.021)PEP",
+            "C[57.021]PEP",
+            "M+1e-9PEP",
+            "M[+1e-9]PEP",
+            "M(+1E-9)PEP",
         ],
     )
     def test_invalid_labels_include_original_text(self, label):
@@ -966,6 +975,8 @@ class TestSpecLibToMGF:
             ("+", "Invalid mass delta"),
             ("12.3", "Invalid mass delta"),
             ("+1_000", "Invalid mass delta"),
+            ("+1e-9", "Invalid mass delta"),
+            ("+1E-9", "Invalid mass delta"),
         ],
     )
     def test_invalid_mass_delta_fails_export_and_parse(self, delta, message):
