@@ -1,43 +1,23 @@
 # Canonical dataset build
 
-The production corpus is built into a version root `$DATASET_ROOT` without deleting intermediate artifacts:
+Build into `$DATASET_ROOT`, retaining intermediates under `_build/` and final splits under
+`train/` and `validation/<species>/`.
 
-```text
-$DATASET_ROOT/
-├── _build/
-│   ├── gathered/
-│   ├── capped/
-│   ├── resharded/
-│   ├── observed_noise/
-│   ├── backbones/
-│   └── peptdeep/
-│       ├── tto_lib.hdf
-│       ├── context.json
-│       ├── dropout_table.csv
-│       └── stage summaries and logs
-├── train/
-└── validation/
-    └── <species>/
-```
+1. Gather aligned precursor/fragment fields, split validation by raw file, and route holdouts.
+2. Cap modified-sequence/charge groups, globally shuffle into balanced shards, and top up non-K/R groups below five PSMs to five with matched observed noise.
+3. Sample an annotated library for offline PeptDeep test-time optimization (TTO), learn `project/partition/raw_name` contexts, and calibrate loss-aware dropout on real non-K/R spectra.
+4. Replace synthetic backbones with context-conditioned PeptDeep predictions, then reshuffle because synthetic copies share a shard.
+5. Remove validation peptide leakage and assign globally unique evaluation IDs.
 
-## Stage order
+Holdouts exclude 10% of `$BENCHMARK_POOL`, all of PXD006939, and all of `$PTM_POOL`
+before training selection. Sequence holdouts use I/L-normalized peptides;
+project holdouts exclude whole projects regardless of peptide.
 
-1. `filter_annotate_split.py` gathers aligned precursor and fragment fields, applies the raw-file validation split, and routes rows into the named holdouts.
-2. `cap_psm_per_group.py` caps redundant modified-sequence/charge groups.
-3. `reshard.py` globally shuffles the capped train split into balanced shards.
-4. `build_observed_noise_dataset.py` tops non-K/R groups below five total PSMs up to exactly five using matched observed noise.
-5. `build_tto_speclib.py` samples the annotated library used only for offline PeptDeep test-time optimization.
-6. `run_tto.py` learns `project/partition/raw_name` context vectors for PeptDeep prediction.
-7. `calibrate_dropout.py` samples real non-K/R spectra, predicts with those contexts, and fits the complete loss-aware dropout table.
-8. `build_backbone_dataset.py` replaces synthetic backbones with context-conditioned PeptDeep predictions.
-9. `reshard.py` runs a second time to reshuffle the final `train` split, because the bootstrap writes a target's synthetic copies into the same shard.
-10. `filter_validation_arrow.py` removes normalized peptide leakage, assigns globally unique evaluation IDs, and writes species validation splits.
-
-The production corpus routes rows into three holdouts before training rows are selected: a benchmark holdout withholding 10% of a peptide pool, a project holdout removing all of PXD006939, and a PTM holdout withholding the full PTM peptide pool. Sequence holdouts are peptide-disjoint on the I/L-normalized sequence; project holdouts remove whole projects regardless of peptide.
+TTO contexts serve offline PeptDeep prediction. AlphaNovo context conditioning is disabled.
 
 ## Commands
 
-Run from the repository root. Hardware options such as worker counts, caches, scratch paths, and shard counts may be added for the target machine.
+Run from the repository root; adjust workers, caches, scratch paths, and shard counts for the machine.
 
 ```bash
 uv run python scripts/preprocessing/filter_annotate_split.py \
@@ -94,59 +74,35 @@ uv run python scripts/preprocessing/filter_validation_arrow.py \
   --by-species
 ```
 
-TTO contexts are offline PeptDeep inputs, not AlphaNovo training inputs. AlphaNovo context conditioning remains disabled.
-
 ## Spectrum labels
 
-MGF/mzML-to-HDF, HDF-to-MGF, and both HDF/Arrow converters support the same two
-modes. `--mode labeled` is the default and requires valid labels for every
-converted spectrum. A missing or invalid label fails that file's conversion before
-spectrum output is written. `--mode spectra-only` discards all labels without parsing them;
-MGF output omits `SEQ`, and HDF/Arrow output clears `sequence`, `mods`, `mod_sites`
-and sets `nAA=0`. Neither mode selects a subset of labels.
+### Conversion
 
-Spectra-only conversion removes `proteins`, `genes`, source peptide hashes,
-`sequence_with_bags`, `score`, `beam_rank`, and the fragment-match metrics `pif`,
-`sequence_coverage`, `sequence_gini`, `normalized_count` and `mass_accuracy`.
-AlphaBase generates hashes from the empty labels when saving HDF. Observed peaks,
-acquisition metadata and spectrum provenance are preserved.
+- **`--mode labeled` (default):** require valid labels for every spectrum; invalid files fail before output.
+- **`--mode spectra-only`:** discard labels without parsing and remove derived annotations. Omit MGF `SEQ`; clear HDF/Arrow `sequence`, `mods`, `mod_sites`; set `nAA=0`. Preserve peaks, acquisition metadata and provenance; HDF regenerates empty-label hashes.
+- **Charges:** preserve supplied values (`NaN` if missing); omit missing/zero MGF `CHARGE`.
+- **Batch errors:** attempt all MGF/mzML files before reporting failures together.
 
-MGF/mzML batch conversion attempts every input file and waits for all workers to
-finish before raising one grouped error listing every failed file and its cause.
+### Modifications
 
-Missing acquisition charge remains `NaN` in HDF and Arrow; conversion preserves
-supplied charges, including zero. MGF export omits `CHARGE` when it is missing or
-zero. Test and prediction loaders skip entries with missing or zero charge before
-batching and log the skipped count. Stored inputs, spectrum IDs, peak offsets and
-normalized retention times are preserved. Training and validation remain strict.
-An input with no usable charges produces no prediction file.
+- **Import:** accept signed/bracketed deltas, names and UniMod IDs. MGF/mzML imports resolve deltas to the closest residue/terminal-compatible default modification within 0.02 Da; unmatched deltas retain precision. The general parser preserves all numeric deltas.
+- **Export:** ProForma `SEQ` with UniMod IDs or signed deltas; preserve precision, sites and multiplicity. Names without accessions become catalogue deltas; source names remain.
 
-Benchmark references must retain these entries so absent predictions remain recall
-misses. Metrics calculated only from the inference output cover retained entries.
+### Loading
 
-MGF/mzML labels accept bare signed deltas (`M+15.995`), square-bracketed
-deltas (`M[+15.995]`), names (`M[Oxidation]`), and UniMod IDs (`M[UNIMOD:35]`).
-On import, numeric deltas resolve to the closest default-vocabulary modification
-within `INSTRUMENT_MASS_TOL_DA` (0.02 Da) that matches the residue and terminal position. For example,
-`C+57.021` becomes `Carbamidomethyl@C`, and `-17.027Q` becomes
-`Gln->pyro-Glu@Q^Any_N-term` at residue site 1. Unmatched deltas retain their
-supplied precision. The general peptide parser preserves all numeric deltas.
-
-Labeled MGF exports write ProForma in `SEQ`: known catalogue accessions use
-UniMod IDs (`M[UNIMOD:35]`), and supplied numeric deltas use signed brackets
-(`M[+15.995]`) without assigning an identity or changing their precision.
-Named modifications without a UniMod accession are exported as their catalogue
-mass delta; their names remain in the source HDF/Arrow annotations. Terminal and
-stacked annotations retain their sites and multiplicity. Standardized accessions
-can normalize catalogue aliases on reimport.
-
-Training encodes stored residue annotations at their supplied `mod_sites`, even
-when a catalogue name specifies a different terminal position. Length filtering
-uses the same placement rules. Residue matching and site bounds remain checked;
-parsing and conversion enforce catalogue terminal specificity.
+- **Inference:** test/prediction loaders skip and log missing/zero charges; no usable charges means no prediction file. Keep skipped benchmark references as recall misses. Output metrics cover retained entries; training/validation remain strict.
+- **Training:** encoding/length filtering use stored `mod_sites`, even if catalogue terminal positions differ. Check residues and bounds; parsing/conversion enforce terminal specificity.
 
 ## Validation
 
-Before using a rebuilt corpus, verify that validation has zero overlap with every training corpus after trimming, uppercasing, and I/L normalization; validation `spec_idx` values are globally unique across species; the dropout table contains every required fragment-type/intensity-bin pair with finite probabilities; final row count equals observed rows plus planned synthetic copies; and sampled spectra preserve aligned, sorted peak and audit arrays.
+Before use, verify:
 
-Stage logs live in each stage directory. Observed-noise writes `observed_noise_summary.json`; calibration writes `dropout_table_summary.json`; backbone replacement writes `_build/peptdeep/build_backbone_summary.json`; validation writes `validation/filter_summary.json`. Dataset metadata beside each materialized split records row counts.
+- Zero validation overlap with every training corpus after trimming, uppercasing and I/L normalization.
+- Globally unique validation `spec_idx` across species.
+- Finite dropout probabilities for every required fragment-type/intensity-bin pair.
+- Final row count equals observed rows plus planned synthetic copies.
+- Sampled peak/audit arrays remain aligned and sorted.
+
+Stage directories contain logs; split metadata records row counts. Summaries:
+`observed_noise_summary.json`, `dropout_table_summary.json`,
+`_build/peptdeep/build_backbone_summary.json` and `validation/filter_summary.json`.
