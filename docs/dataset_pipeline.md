@@ -105,6 +105,14 @@ output is written. `--mode spectra-only` discards all labels without parsing the
 MGF output omits `SEQ`, and HDF/Arrow output clears `sequence`, `mods`, `mod_sites`
 and sets `nAA=0`. Neither mode selects a subset of labels.
 
+Labeled MGF exports write ProForma in `SEQ`: known catalogue accessions use
+UniMod IDs (`M[UNIMOD:35]`), and supplied numeric deltas use signed brackets
+(`M[+15.995]`) without assigning an identity or changing their precision.
+Named modifications without a UniMod accession are exported as their catalogue
+mass delta; their names remain in the source HDF/Arrow annotations. Terminal and
+stacked annotations retain their sites and multiplicity. Standardized accessions
+can normalize catalogue aliases on reimport.
+
 Training encodes stored residue annotations at their supplied `mod_sites`, even
 when a catalogue name specifies a different terminal position. Length filtering
 uses the same placement rules. Residue matching and site bounds remain checked;
