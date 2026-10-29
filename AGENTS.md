@@ -93,6 +93,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Do not use section-separator comments such as `# ------- section -------`.
 - Do not put hard measurements in comments or docstrings. Timings, module counts, row counts, and test counts go stale silently and then mislead. State the mechanism and the direction of the trade-off instead, and keep the measured numbers in the commit message or PR description, where they are timestamped.
 - Prefer clear, explicit code over clever abstractions.
+- Use concrete types for known data contracts instead of `Any`.
 - Do not use assignment expressions (`:=`) in conditions. Assign values to named variables before checking them.
 - Use structural pattern matching to express supported cases. When unmatched values are possible, add one `case _:` that raises an error identifying the unmatched value.
 - Prefer one descriptive type of error with the full context for the failure over multiple custom errors sprinkled over the control flow.
@@ -113,6 +114,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 ## Docstrings
 
 Use NumPy-style docstrings for public functions, classes, and methods.
+Keep docstrings for small data types brief; avoid repeating self-explanatory field annotations.
 
 If a docstring includes examples, make them complete and runnable. Include all required imports and expected output.
 

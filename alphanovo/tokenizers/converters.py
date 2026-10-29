@@ -1,8 +1,18 @@
-from typing import Any
+from typing import NotRequired, TypedDict
 
 import torch
 
 from alphanovo.tokenizers.tokenizers import Alphabet
+
+
+class PeptideBatch(TypedDict):
+    """Peptide labels and optional spectrum identifiers for batch encoding."""
+
+    sequence: list[str]
+    mods: list[str]
+    mod_sites: list[str]
+    source_file: NotRequired[list[str]]
+    spec_idx: NotRequired[torch.Tensor]
 
 
 class BatchConverter:
@@ -36,13 +46,13 @@ class BatchConverter:
         self.alphabet = alphabet
         self.truncation_seq_length = truncation_seq_length
 
-    def __call__(self, batch: dict[str, Any]) -> tuple[list[str], torch.Tensor]:
+    def __call__(self, batch: PeptideBatch) -> tuple[list[str], torch.Tensor]:
         """
         Convert a batch of sequences to token indices.
 
         Parameters
         ----------
-        batch : dict[str, Any]
+        batch : PeptideBatch
             Dictionary containing 'sequence', 'mods', and 'mod_sites' keys.
             Encoding errors include the batch position and any supplied
             'source_file' and 'spec_idx'. InMemoryDataset supplies the row index
@@ -77,13 +87,13 @@ class BatchConverter:
             tokens[i, : len(seq)] = torch.tensor(seq, dtype=torch.long)
         return sequences, tokens
 
-    def process_batch(self, batch: dict[str, Any]) -> tuple[list[str], torch.Tensor]:
+    def process_batch(self, batch: PeptideBatch) -> tuple[list[str], torch.Tensor]:
         """
         Process a batch of peptide data, applying modifications and converting to token indices.
 
         Parameters
         ----------
-        batch : dict[str, Any]
+        batch : PeptideBatch
             Peptide labels and optional spectrum identifiers, as in :meth:`__call__`.
 
         Returns
@@ -94,7 +104,7 @@ class BatchConverter:
         return self(batch)
 
 
-def _encoding_error_note(batch: dict[str, Any], batch_idx: int) -> str:
+def _encoding_error_note(batch: PeptideBatch, batch_idx: int) -> str:
     """Identify the peptide that failed to encode using the supplied batch metadata."""
     context = [f"batch_idx={batch_idx}"]
     if "source_file" in batch:
