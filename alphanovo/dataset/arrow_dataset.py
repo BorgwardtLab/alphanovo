@@ -150,6 +150,8 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
 
     def _validate_schema(self) -> None:
         available = set(self._base_iterable.column_names)
+        if "source_file" in available and "source_file" not in self._columns:
+            self._columns.append("source_file")
         self._append_isolation_window_columns(available, where="materialized HF dataset")
 
         required = set(self._columns) | {"mzs", "intensities"} | set(self._peak_field_columns)
