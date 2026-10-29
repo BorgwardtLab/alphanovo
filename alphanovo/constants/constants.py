@@ -209,7 +209,7 @@ SMILES_EQUIVALENCES = {
     "[Deamidated@Q]": "E",  # Deamidated glutamine → glutamic acid
 }
 
-# Residue combinations whose masses differ by less than this are indistinguishable at instrument resolution
+# Mass tolerance for matching modification deltas and residue-combination masses.
 INSTRUMENT_MASS_TOL_DA = 0.02
 
 CHARGED_FRAG_TYPES = filter_valid_charged_frag_types(

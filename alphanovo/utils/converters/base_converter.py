@@ -17,7 +17,8 @@ import typer
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
-from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
+from alphanovo.constants import INSTRUMENT_MASS_TOL_DA, MODIFICATION_ALIASES, MODIFICATIONS, normalize_mod_names
+from alphanovo.peptides.annotations import modification_metadata, normalize_modification_site
 from alphanovo.peptides.parsing import parse_modified_sequence
 from alphanovo.utils.converters.labels import ConversionMode
 from alphanovo.utils.data import distribute_function, make_chunks
@@ -111,7 +112,9 @@ class BaseSpectrumConverter(ABC):
         -------
         dict[str, str | int]
             ``sequence``, semicolon-separated ``mods`` and ``mod_sites``, and ``nAA``. Modification
-            names use alphabase spellings (``MODIFICATION_ALIASES``). Spectra-only
+            names use alphabase spellings (``MODIFICATION_ALIASES``). Numeric deltas
+            resolve to the closest site-compatible default-vocabulary modification
+            within ``INSTRUMENT_MASS_TOL_DA``; unmatched deltas retain their supplied text. Spectra-only
             conversion returns empty strings and ``nAA`` 0 without parsing the label.
 
         Raises
@@ -125,6 +128,8 @@ class BaseSpectrumConverter(ABC):
         if not seq or not seq.strip():
             raise ValueError("A nonempty peptide label is required in labeled mode")
         sequence, mods, mod_sites, n_aa = parse_modified_sequence(seq)
+        for index, (name, site) in enumerate(zip(mods, mod_sites, strict=True)):
+            mods[index], mod_sites[index] = _resolve_mass_shift(sequence, name, site)
         names = normalize_mod_names(";".join(mods), aliases=MODIFICATION_ALIASES)
         sites = ";".join(map(str, mod_sites))
         return {
@@ -499,3 +504,25 @@ class BaseSpectrumConverter(ABC):
         convert.__doc__ = f"Convert {file_type} files to HDF spectral library format with parallel processing."
 
         return app
+
+
+def _resolve_mass_shift(sequence: str, name: str, site: int) -> tuple[str, int]:
+    """Match numeric annotations to the closest supported chemistry at their site."""
+    annotation = modification_metadata(name)
+    if annotation.kind != "mass_delta":
+        return name, site
+
+    annotation_closest = (name, site)
+    mass_error_da_min = math.inf
+    for token, mass_shift in MODIFICATIONS.items():
+        mass_error_da = abs(mass_shift - annotation.mass_shift)
+        if mass_error_da > INSTRUMENT_MASS_TOL_DA or mass_error_da >= mass_error_da_min:
+            continue
+        name_candidate = token[1:-1]
+        try:
+            site_candidate = normalize_modification_site(sequence, name_candidate, site)
+        except ValueError:
+            continue
+        annotation_closest = (name_candidate, site_candidate)
+        mass_error_da_min = mass_error_da
+    return annotation_closest

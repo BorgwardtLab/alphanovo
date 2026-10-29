@@ -248,6 +248,24 @@ class TestAlphabetModifications:
 class TestAlphabetTokenization:
     """Test suite for tokenize and encode methods."""
 
+    @pytest.mark.parametrize(
+        ("modification", "token_expected"),
+        [
+            ("Glutarylation@K", "[Gluratylation@K]"),
+            ("Gluratylation@K", "[Gluratylation@K]"),
+            ("GG@K", "[GG@K]"),
+            ("GlyGly@K", "[GlyGly@K]"),
+        ],
+    )
+    def test_catalogue_aliases_use_existing_tokens(self, alphabet, modification, token_expected):
+        tokens_expected = ["P", "E", "P", token_expected]
+        assert alphabet.tokenize("PEPK", modification, "4") == tokens_expected
+        assert alphabet.encode("PEPK", modification, "4") == [alphabet.tok_to_idx[token] for token in tokens_expected]
+        token_index = alphabet.tok_to_idx[token_expected]
+        assert alphabet.idx_to_mass[token_index] == pytest.approx(
+            AA_ASCII_MASS[ord("K")] + MODIFICATIONS[token_expected]
+        )
+
     def test_encode_sequence_with_unknown_residue(self, alphabet, test_peptide_base):
         """Unknown residues cannot silently become encodable targets."""
         peptide_with_unknown = f"{test_peptide_base}Z"

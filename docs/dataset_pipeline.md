@@ -126,6 +126,11 @@ misses. Metrics calculated only from the inference output cover retained entries
 
 MGF/mzML labels accept bare signed deltas (`M+15.995`), square-bracketed
 deltas (`M[+15.995]`), names (`M[Oxidation]`), and UniMod IDs (`M[UNIMOD:35]`).
+On import, numeric deltas resolve to the closest default-vocabulary modification
+within `INSTRUMENT_MASS_TOL_DA` (0.02 Da) that matches the residue and terminal position. For example,
+`C+57.021` becomes `Carbamidomethyl@C`, and `-17.027Q` becomes
+`Gln->pyro-Glu@Q^Any_N-term` at residue site 1. Unmatched deltas retain their
+supplied precision. The general peptide parser preserves all numeric deltas.
 
 Labeled MGF exports write ProForma in `SEQ`: known catalogue accessions use
 UniMod IDs (`M[UNIMOD:35]`), and supplied numeric deltas use signed brackets
