@@ -15,8 +15,8 @@ from loguru import logger
 from pyteomics import mgf
 
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
+from alphanovo.peptides import parse_modified_sequence
 from alphanovo.tokenizers import Alphabet, BatchConverter
-from alphanovo.utils.converters.modification_parser import ModificationParser
 
 
 def _extract_precursor_mz(params: dict) -> float:
@@ -41,48 +41,53 @@ def _extract_precursor_charge(params: dict) -> int:
     return int(charge)
 
 
-def extract_spectrum_info(
+def _read_mgf_labels(
     mgf_file: str,
-) -> tuple[list[str], list[float], list[int]]:
-    """Extract sequences, precursor m/z, and charge from MGF file.
-
-    Parameters
-    ----------
-    mgf_file : str
-        Path to MGF file
-
-    Returns
-    -------
-    tuple[list[str], list[float], list[int]]
-        Tuple containing (sequences, precursor_mz, precursor_charge)
-    """
+) -> tuple[list[str], list[str], list[str], list[float], list[int]]:
+    """Read every reference label independently of the model vocabulary."""
     sequences = []
+    mods = []
+    sites = []
     prec_mz = []
     prec_charge = []
 
-    for spectrum in mgf.read(mgf_file, use_index=False):
-        params = spectrum.get("params", {})
+    with mgf.read(mgf_file, use_index=False) as spectra:
+        for spectrum_index, spectrum in enumerate(spectra):
+            params = spectrum["params"]
+            label = params.get("seq")
+            context = (
+                f"{mgf_file}: spectrum_index={spectrum_index}, "
+                f"title={params.get('title')!r}, scans={params.get('scans')!r}, label={label!r}"
+            )
+            if not isinstance(label, str) or not label.strip():
+                raise ValueError(f"{context}: a nonempty reference label is required")
+            try:
+                sequence, annotations, positions, _ = parse_modified_sequence(label)
+            except ValueError as error:
+                raise ValueError(f"{context}: {error}") from error
+            sequences.append(sequence)
+            mods.append(";".join(annotations))
+            sites.append(";".join(map(str, positions)))
+            prec_mz.append(_extract_precursor_mz(params))
+            prec_charge.append(_extract_precursor_charge(params))
 
-        if "seq" in params:
-            sequences.append(params["seq"])
-        else:
-            sequences.append("")
-
-        prec_mz.append(_extract_precursor_mz(params))
-        prec_charge.append(_extract_precursor_charge(params))
-
-    return sequences, prec_mz, prec_charge
+    return sequences, mods, sites, prec_mz, prec_charge
 
 
 def extract_aa_sequence_and_mod_details(
-    sequences: list[str],
+    sequences: list[str | float | None],
+    *,
+    source: str,
 ) -> tuple[list[str], list[str], list[str]]:
-    """Process raw peptide sequences using ModificationParser.
+    """Parse predictions, preserving missing predictions as abstentions.
 
     Parameters
     ----------
-    sequences : list[str]
-        List of raw sequences
+    sequences : list[str | float | None]
+        Raw peptide labels; empty strings and missing CSV values are abstentions.
+        Nonempty malformed labels raise instead of becoming empty predictions.
+    source : str
+        Prediction file reported with the position and original label on failure.
 
     Returns
     -------
@@ -93,20 +98,20 @@ def extract_aa_sequence_and_mod_details(
     processed_mods = []
     processed_mod_sites = []
 
-    for seq in sequences:
+    for prediction_index, seq in enumerate(sequences):
+        label = "" if pd.isna(seq) else seq
+        context = f"{source}: prediction_index={prediction_index}, label={seq!r}"
+        if not isinstance(label, str):
+            raise TypeError(f"{context}: a peptide label must be a string")
         try:
-            aa_sequence, mods, mod_sites, _ = ModificationParser.parse_modifications(seq)
+            aa_sequence, mods, mod_sites, _ = parse_modified_sequence(label)
 
             processed_sequences.append(aa_sequence)
             processed_mods.append(";".join(mods) if mods else "")
             processed_mod_sites.append(";".join(map(str, mod_sites)) if mod_sites else "")
 
-        except ValueError as e:
-            logger.error(f"Error processing sequence {seq}: {e}")
-            processed_sequences.append("")
-            processed_mods.append("")
-            processed_mod_sites.append("")
-            continue
+        except ValueError as error:
+            raise ValueError(f"{context}: {error}") from error
 
     return processed_sequences, processed_mods, processed_mod_sites
 
@@ -259,10 +264,7 @@ def _load_ground_truth(
     mgf_path: str,
 ) -> tuple[list[str], list[str], list[str], torch.Tensor | None, torch.Tensor | None] | None:
     """Load and process ground truth from MGF file."""
-    raw_sequences, prec_mz, prec_charge = extract_spectrum_info(mgf_path)
-
-    logger.info("Processing ground truth sequences...")
-    sequences, mods, mod_sites = extract_aa_sequence_and_mod_details(raw_sequences)
+    sequences, mods, mod_sites, prec_mz, prec_charge = _read_mgf_labels(mgf_path)
 
     prec_mz_tensor = None
     prec_charge_tensor = None

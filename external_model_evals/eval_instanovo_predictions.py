@@ -28,97 +28,6 @@ DEFAULT_MGF_DIR = "/fs/pool/pool-mann-borgwardt/alphanovo/casanovo/ninespecies/n
 DEFAULT_INSTANOVO_COLUMN = "transformer_predictions"
 
 
-def _extract_nterm_modifications(seq: str, ptm_map: dict) -> tuple[str, str]:
-    """Extract N-terminal modifications from sequence."""
-    nterm_prefix = ""
-
-    for nterm_mod in ["[UNIMOD:1]", "[UNIMOD:5]", "[UNIMOD:385]"]:
-        if seq.startswith(nterm_mod):
-            nterm_prefix += ptm_map[nterm_mod]
-            seq = seq[len(nterm_mod) :]
-
-    return nterm_prefix, seq
-
-
-def _process_unimod_modification(seq: str, i: int, ptm_map: dict) -> tuple[str, int]:
-    """Process a UNIMOD modification at position i."""
-    closing_bracket = seq.find("]", i)
-
-    if closing_bracket == -1:
-        return seq[i], i + 1
-
-    mod = seq[i : closing_bracket + 1]
-
-    if mod in ptm_map:
-        return ptm_map[mod], closing_bracket + 1
-
-    logger.warning(f"Unknown modification: {mod} in sequence {seq}")
-    return seq[i], i + 1
-
-
-def _process_residue_modifications(seq: str, ptm_map: dict) -> str:
-    """Process residue modifications in the sequence."""
-    converted_seq = ""
-    i = 0
-
-    while i < len(seq):
-        if i < len(seq) - 10 and seq[i + 1 :].startswith("[UNIMOD:"):
-            processed_mod, new_i = _process_unimod_modification(seq, i, ptm_map)
-            converted_seq += processed_mod
-            i = new_i
-        else:
-            converted_seq += seq[i]
-            i += 1
-
-    return converted_seq
-
-
-def _convert_single_sequence(seq: str, ptm_map: dict) -> str:
-    """Convert a single sequence from InstaNovo to Casanovo format."""
-    if not seq or pd.isna(seq):
-        return ""
-
-    nterm_prefix, seq = _extract_nterm_modifications(seq, ptm_map)
-
-    converted_seq = _process_residue_modifications(seq, ptm_map)
-
-    return nterm_prefix + converted_seq
-
-
-def convert_instanovo_to_casanovo_format(sequences: list[str]) -> list[str]:
-    """Convert InstaNovo PTM format to the format expected by ModificationParser.
-
-    Parameters
-    ----------
-    sequences : list[str]
-        List of InstaNovo-formatted sequences
-
-    Returns
-    -------
-    list[str]
-        List of sequences in the format expected by ModificationParser
-    """
-    ptm_map = {
-        "C[UNIMOD:4]": "C+57.021",
-        "M[UNIMOD:35]": "M+15.995",
-        "N[UNIMOD:7]": "N+0.984",
-        "Q[UNIMOD:7]": "Q+0.984",
-        "[UNIMOD:1]": "+42.011",
-        "[UNIMOD:5]": "+43.006",
-        "[UNIMOD:385]": "-17.027",
-        "S[UNIMOD:21]": "S+79.966",
-        "T[UNIMOD:21]": "T+79.966",
-        "Y[UNIMOD:21]": "Y+79.966",
-    }
-
-    converted_sequences = []
-    for seq in sequences:
-        converted_seq = _convert_single_sequence(seq, ptm_map)
-        converted_sequences.append(converted_seq)
-
-    return converted_sequences
-
-
 def load_instanovo_predictions(csv_path: str, prediction_column: str) -> list[str]:
     """Load peptide sequences from InstaNovo csv file.
 
@@ -254,8 +163,7 @@ def _load_instanovo_predictions_helper(
     if not raw_predictions:
         return None
 
-    converted_predictions = convert_instanovo_to_casanovo_format(raw_predictions)
-    sequences, mods, mod_sites = extract_aa_sequence_and_mod_details(converted_predictions)
+    sequences, mods, mod_sites = extract_aa_sequence_and_mod_details(raw_predictions, source=pred_path)
 
     conf_tensor = _calculate_instanovo_confidence(pred_path, len(sequences))
 

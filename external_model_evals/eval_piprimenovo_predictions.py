@@ -134,8 +134,7 @@ def _load_piprimenovo_predictions_helper(
     raw_sequences, conf_scores = process_piprimenovo_predictions(pred_path)
     if not raw_sequences:
         return None
-    normalised_sequences: list[str] = [seq.replace("]-", "").replace("]", "").replace("[", "") for seq in raw_sequences]
-    sequences, mods, mod_sites = extract_aa_sequence_and_mod_details(normalised_sequences)
+    sequences, mods, mod_sites = extract_aa_sequence_and_mod_details(raw_sequences, source=pred_path)
 
     conf_tensor = None
     if conf_scores and len(conf_scores) == len(sequences):

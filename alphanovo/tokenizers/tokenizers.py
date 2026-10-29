@@ -21,6 +21,8 @@ from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 class Alphabet:
     """A class for tokenizing and encoding peptide sequences."""
 
+    # TODO: Remove <unk> with a checkpoint migration that remaps token IDs,
+    # embeddings and output heads; keep the saved vocabulary unchanged until then.
     SPECIAL_TOKENS: ClassVar[tuple[str, ...]] = ("<pad>", "<unk>", "<cls>", "<sep>", "<eos>", "<mask>")
     MASS_EQUIVALENCE_TOLERANCE_DA: ClassVar[float] = 1e-6
 
