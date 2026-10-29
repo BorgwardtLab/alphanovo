@@ -224,6 +224,38 @@ def test_conversion_label_modes(label_source, valid_labels, tmp_path, mode):
 
 
 @pytest.mark.parametrize(
+    ("label", "sequence", "mods", "sites", "mods_encoded"),
+    [
+        ("C+57.021PEP", "CPEP", "Carbamidomethyl@C", "1", "Carbamidomethyl@C"),
+        ("C+57.04PEP", "CPEP", "Carbamidomethyl@C", "1", "Carbamidomethyl@C"),
+        ("M[+15.995]PEP", "MPEP", "Oxidation@M", "1", "Oxidation@M"),
+        ("AN+0.984Q+0.984", "ANQ", "Deamidated@N;Deamidated@Q", "2;3", "Deamidated@N;Deamidated@Q"),
+        ("-17.027QPEP", "QPEP", "Gln->pyro-Glu@Q^Any_N-term", "1", "Gln->pyro-Glu@Q^Any_N-term"),
+        ("Q[-17.027]PEP", "QPEP", "Gln->pyro-Glu@Q^Any_N-term", "1", "Gln->pyro-Glu@Q^Any_N-term"),
+        ("-18.011EPEP", "EPEP", "Glu->pyro-Glu@E^Any_N-term", "1", "Glu->pyro-Glu@E^Any_N-term"),
+        ("+42.011M+15.995PEP", "MPEP", "Acetyl@Any_N-term;Oxidation@M", "0;1", "Acetyl@Any_N-term;Oxidation@M"),
+        ("PEP-[-0.984]", "PEP", "Amidated@Any_C-term", "-1", "Amidated@Any_C-term"),
+        ("K+114.036PEP", "KPEP", "Glutarylation@K", "1", "Gluratylation@K"),
+        ("K+114.040PEP", "KPEP", "GG@K", "1", "GG@K"),
+        ("K[Gluratylation]PEP", "KPEP", "Glutarylation@K", "1", "Gluratylation@K"),
+        ("K[Glutarylation]PEP", "KPEP", "Glutarylation@K", "1", "Gluratylation@K"),
+        ("K[UNIMOD:1848]PEP", "KPEP", "Glutarylation@K", "1", "Gluratylation@K"),
+    ],
+)
+def test_converted_modifications_encode(label_source, tmp_path, alphabet, label, sequence, mods, sites, mods_encoded):
+    converter, path = label_source([label])
+    assert converter.process_single_file(path, tmp_path) == 1
+    library = SpecLibFlat()
+    library.load_hdf(str(path.with_suffix(".hdf")))
+    row = library.precursor_df.iloc[0]
+
+    assert (row["sequence"], row["mods"], row["mod_sites"]) == (sequence, mods, sites)
+    assert alphabet.encode(row["sequence"], row["mods"], row["mod_sites"]) == alphabet.encode(
+        sequence, mods_encoded, sites
+    )
+
+
+@pytest.mark.parametrize(
     ("label", "reason"),
     [(None, "nonempty peptide label"), ("", "nonempty peptide label"), ("M[Unresolved]PEP", "Unknown modifications")],
 )
@@ -456,6 +488,23 @@ class TestBaseSpectrumConverter:
     )
     def test_label_columns_use_alphabase_modification_names(self, seq, expected):
         assert BaseSpectrumConverter.label_columns(seq, mode=ConversionMode.LABELED) == expected
+
+    @pytest.mark.parametrize(
+        ("label", "mods", "sites"),
+        [
+            ("M[+1.12500]PEP", "MassShift:+1.12500@M", "1"),
+            ("C+57.05PEP", "MassShift:+57.05@C", "1"),
+            ("A+57.021PEP", "MassShift:+57.021@A", "1"),
+            ("AQ-17.027PEP", "MassShift:-17.027@Q", "2"),
+            ("AM-29.992806M", "MassShift:-29.992806@M", "2"),
+            ("+43.006-17.027QPEP", "MassShift:+43.006@Any_N-term;Gln->pyro-Glu@Q^Any_N-term", "0;1"),
+            ("M[+15.995][-1.125]PEP", "Oxidation@M;MassShift:-1.125@M", "1;1"),
+            ("-17.027C+57.021HEGGQSYK", "Ammonia-loss@C^Any_N-term;Carbamidomethyl@C", "1;1"),
+        ],
+    )
+    def test_mass_matching_preserves_unmatched_and_stacked_annotations(self, label, mods, sites):
+        columns = BaseSpectrumConverter.label_columns(label)
+        assert (columns["mods"], columns["mod_sites"]) == (mods, sites)
 
     @pytest.mark.parametrize(
         ("label", "reason"),

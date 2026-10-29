@@ -7,6 +7,8 @@ from typing import ClassVar
 
 from pyteomics.proforma import ProForma, ProFormaError
 
+from alphanovo.constants import INSTRUMENT_MASS_TOL_DA
+
 logger = logging.getLogger(__name__)
 
 
@@ -39,13 +41,9 @@ class ModificationConfig:
 
     Attributes
     ----------
-    MASS_TOLERANCE : float
-        Mass tolerance in Daltons for matching modifications
     ALLOWED_MODIFICATIONS : tuple of Modification
         List of allowed modifications with their properties
     """
-
-    MASS_TOLERANCE = 0.01  # Mass tolerance in Daltons
 
     ALLOWED_MODIFICATIONS = (
         Modification(residue="M", mass_shift=15.995, name="Oxidation@M"),
@@ -246,7 +244,7 @@ class ModificationParser:
         """
         for mod in ModificationConfig.ALLOWED_MODIFICATIONS:
             if (
-                abs(mass_shift - mod.mass_shift) <= ModificationConfig.MASS_TOLERANCE
+                abs(mass_shift - mod.mass_shift) <= INSTRUMENT_MASS_TOL_DA
                 and (mod.residue is None or residue == mod.residue)
                 and (mod.position is None or position == mod.position)
             ):
