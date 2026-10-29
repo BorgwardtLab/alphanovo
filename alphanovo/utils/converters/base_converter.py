@@ -281,6 +281,14 @@ class BaseSpectrumConverter(ABC):
         mode : ConversionMode, optional
             ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
             reference chemistry for every spectrum, independently of the model vocabulary.
+
+        Raises
+        ------
+        ValueError
+            If no input files are provided.
+        ExceptionGroup
+            If any conversions fail, after all files have finished. Includes the failed
+            input paths and each file's original exception.
         """
         if not input_files:
             raise ValueError("No input files provided")
@@ -288,11 +296,10 @@ class BaseSpectrumConverter(ABC):
         logger.info(f"Found {len(input_files)} files to process")
 
         if n_jobs == 1:
-            for file_path in input_files:
-                cls.process_single_file(file_path, output_folder, mode=mode)
+            failures = cls.process_file_worker(input_files, output_folder, cls, mode=mode)
         else:
             chunks = make_chunks(input_files, n=10)
-            distribute_function(
+            failures_by_chunk = distribute_function(
                 func=cls.process_file_worker,
                 X=chunks,
                 cls=cls,
@@ -300,6 +307,14 @@ class BaseSpectrumConverter(ABC):
                 total=len(chunks),
                 output_folder=output_folder,
                 mode=mode,
+            )
+            failures = [failure for chunk_failures in failures_by_chunk for failure in chunk_failures]
+
+        if failures:
+            paths_failed = "\n".join(str(file_path) for file_path, _ in failures)
+            raise ExceptionGroup(
+                f"Failed to convert {len(failures)} file(s):\n{paths_failed}",
+                [error for _, error in failures],
             )
 
     @staticmethod
@@ -309,7 +324,7 @@ class BaseSpectrumConverter(ABC):
         cls: type["BaseSpectrumConverter"],
         *,
         mode: ConversionMode = ConversionMode.LABELED,
-    ) -> None:
+    ) -> list[tuple[Path, Exception]]:
         """
         Process a batch of files and convert them to HDF format.
 
@@ -324,9 +339,20 @@ class BaseSpectrumConverter(ABC):
         mode : ConversionMode, optional
             ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
             reference chemistry for every spectrum, independently of the model vocabulary.
+
+        Returns
+        -------
+        list[tuple[Path, Exception]]
+            Failed input paths and their exceptions, collected after attempting every file.
         """
+        failures = []
         for file_path in files:
-            cls.process_single_file(file_path, output_folder, mode=mode)
+            try:
+                cls.process_single_file(file_path, output_folder, mode=mode)
+            except Exception as error:  # noqa: BLE001 # Defer failures until all HDF writers finish.
+                error.add_note(f"Input file: {file_path}")
+                failures.append((file_path, error))
+        return failures
 
     @classmethod
     def validate_precursor_data(cls, precursor_data: dict) -> None:

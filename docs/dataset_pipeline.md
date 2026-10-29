@@ -100,10 +100,13 @@ TTO contexts are offline PeptDeep inputs, not AlphaNovo training inputs. AlphaNo
 
 MGF/mzML-to-HDF, HDF-to-MGF, and both HDF/Arrow converters support the same two
 modes. `--mode labeled` is the default and requires valid labels for every
-converted spectrum. A missing or invalid label fails conversion before spectrum
-output is written. `--mode spectra-only` discards all labels without parsing them;
+converted spectrum. A missing or invalid label fails that file's conversion before
+spectrum output is written. `--mode spectra-only` discards all labels without parsing them;
 MGF output omits `SEQ`, and HDF/Arrow output clears `sequence`, `mods`, `mod_sites`
 and sets `nAA=0`. Neither mode selects a subset of labels.
+
+MGF/mzML batch conversion attempts every input file and waits for all workers to
+finish before raising one grouped error listing every failed file and its cause.
 
 MGF/mzML labels accept bare signed deltas (`M+15.995`), square-bracketed
 deltas (`M[+15.995]`), names (`M[Oxidation]`), and UniMod IDs (`M[UNIMOD:35]`).
