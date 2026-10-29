@@ -7,8 +7,8 @@ from alphabase.constants.modification import MOD_INFO_DICT, ModificationKeys
 
 from alphanovo.constants.constants import MODIFICATION_ALIASES
 
-# Signs distinguish deltas from absolute residue masses; exponent notation can
-# consume glutamate E in bare labels such as C+57.021E+1.
+# Require + or - to identify a mass change.
+# Keep E as an amino acid instead of reading it as part of a number.
 _MASS_NUMBER = re.compile(r"[+-](?:\d+(?:\.\d*)?|\.\d+)")
 
 
