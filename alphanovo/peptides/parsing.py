@@ -171,15 +171,15 @@ def _resolve_annotation(backbone: str, site: int, value: str) -> tuple[str, int]
     site_is_residue = 1 <= site <= len(backbone)
 
     match site:
+        case int() if site_is_residue:
+            residue = backbone[site - 1]
+            location = residue
         case 0:
             residue = backbone[0]
             location = ModificationKeys.ANY_N_TERM
         case -1:
             residue = backbone[-1]
             location = ModificationKeys.ANY_C_TERM
-        case int() if site_is_residue:
-            residue = backbone[site - 1]
-            location = residue
         case _:
             raise ValueError(f"Unknown annotation site {site!r} for peptide {backbone!r}, annotation {value!r}")
     boundary = ("n" if site in (0, 1) else "") + ("c" if site in (-1, len(backbone)) and site != 0 else "")
@@ -281,12 +281,12 @@ def _site_matches(modification: Modification, residue: str | None, boundary: str
     if modification.residue is not None and modification.residue != residue:
         return False
     match modification:
+        case Modification(position=None):
+            return residue is not None
         case Modification(position=0 | 1):
             return "n" in boundary
         case Modification(position=-1):
             return "c" in boundary
-        case Modification(position=None):
-            return residue is not None
         case _:
             raise ValueError(f"Unknown modification position {modification.position!r} for {modification.name!r}")
 
