@@ -392,7 +392,7 @@ class Alphabet:
         c_term_mods: list[str] = []
         modified_sites: set[int] = set()
 
-        for mod, index in peptide_annotations(sequence, mods, positions):
+        for mod, index in peptide_annotations(sequence, mods, positions, validate_terminal=False):
             mod_token = f"[{mod}]"
 
             if index < 0:
@@ -421,6 +421,7 @@ class Alphabet:
         Each residue contributes one token and independent terminal annotations
         add a token. Repeated residue sites still count as one position here so
         training length filtering does not hide an unsupported encoding.
+        Stored residue sites take precedence over catalogue terminal specificity.
 
         Parameters
         ----------
@@ -447,7 +448,9 @@ class Alphabet:
         ... )
         True
         """
-        return len(sequence) + sum(site <= 0 for _, site in peptide_annotations(sequence, mods, positions))
+        return len(sequence) + sum(
+            site <= 0 for _, site in peptide_annotations(sequence, mods, positions, validate_terminal=False)
+        )
 
     def tokenize(self, sequence: str, mods: str, positions: str) -> list[str]:
         """

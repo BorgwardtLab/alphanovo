@@ -284,11 +284,38 @@ class TestAlphabetTokenization:
         """
         assert alphabet.encoded_length(sequence, mods, mod_sites) == len(alphabet.encode(sequence, mods, mod_sites))
 
+    @pytest.mark.parametrize(
+        ("sequence", "modification", "site", "tokens_expected"),
+        [
+            ("AMM", "Met->Hse@M^Any_C-term", "2", ["A", "[Met->Hse@M^Any_C-term]", "M"]),
+            ("AQA", "Gln->pyro-Glu@Q^Any_N-term", "2", ["A", "[Gln->pyro-Glu@Q^Any_N-term]", "A"]),
+            ("QAA", "Gln->pyro-Glu@Q^Any_N-term", "0", ["[Gln->pyro-Glu@Q^Any_N-term]", "A", "A"]),
+            ("AAM", "Met->Hse@M^Any_C-term", "-1", ["A", "A", "[Met->Hse@M^Any_C-term]"]),
+        ],
+    )
+    def test_stored_residue_sites_override_terminal_specificity(
+        self, alphabet, sequence, modification, site, tokens_expected
+    ):
+        assert alphabet.tokenize(sequence, modification, site) == tokens_expected
+        assert alphabet.encode(sequence, modification, site) == [
+            alphabet.tok_to_idx[token] for token in tokens_expected
+        ]
+        assert alphabet.encoded_length(sequence, modification, site) == len(tokens_expected)
+
+    @pytest.mark.parametrize(
+        ("sequence", "modification", "site"),
+        [
+            ("PEP", "Oxidation@M", "99"),
+            ("AMA", "Met->Hse@M^Any_C-term", "1"),
+            ("AMA", "Met->Hse@M^Any_C-term", "-1"),
+            ("AMA", "Acetyl@Any_N-term", "2"),
+            ("AMA", "Amidated@Any_C-term", "2"),
+        ],
+    )
     @pytest.mark.parametrize("encode", [Alphabet.encoded_length, Alphabet.encode])
-    def test_encoded_length_rejects_out_of_range_mod_site(self, alphabet, encode):
-        """Invalid positive mod sites fail before length filtering can mask them."""
+    def test_stored_annotations_reject_invalid_sites(self, alphabet, encode, sequence, modification, site):
         with pytest.raises(ValueError, match="does not match site"):
-            encode(alphabet, "PEP", "Oxidation@M", "99")
+            encode(alphabet, sequence, modification, site)
 
 
 class TestAlphabetDecoding:

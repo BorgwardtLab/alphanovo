@@ -105,6 +105,11 @@ output is written. `--mode spectra-only` discards all labels without parsing the
 MGF output omits `SEQ`, and HDF/Arrow output clears `sequence`, `mods`, `mod_sites`
 and sets `nAA=0`. Neither mode selects a subset of labels.
 
+Training encodes stored residue annotations at their supplied `mod_sites`, even
+when a catalogue name specifies a different terminal position. Length filtering
+uses the same placement rules. Residue matching and site bounds remain checked;
+parsing and conversion enforce catalogue terminal specificity.
+
 ## Validation
 
 Before using a rebuilt corpus, verify that validation has zero overlap with every training corpus after trimming, uppercasing, and I/L normalization; validation `spec_idx` values are globally unique across species; the dropout table contains every required fragment-type/intensity-bin pair with finite probabilities; final row count equals observed rows plus planned synthetic copies; and sampled spectra preserve aligned, sorted peak and audit arrays.

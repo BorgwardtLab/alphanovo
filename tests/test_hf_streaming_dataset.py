@@ -295,6 +295,39 @@ def test_hf_streaming_dataset_max_length_filter(hf_split_with_metadata: Path, ca
     assert "Filtered 1/2 streamed peptides exceeding max_length=8" in caplog.text
 
 
+@pytest.mark.parametrize("sequence", ["AMA", "AMM"])
+def test_hf_streaming_dataset_preserves_internal_terminal_annotation(tmp_path: Path, sequence: str) -> None:
+    annotation = "Met->Hse@M^Any_C-term"
+    data = _sample_shard_data()
+    data.update(
+        {
+            "sequence": [sequence, sequence + "A"],
+            "nAA": [len(sequence), len(sequence) + 1],
+            "mods": [annotation, annotation],
+            "mod_sites": ["2", "2"],
+        }
+    )
+    split_dir = _make_hf_split(tmp_path, "hf_internal_terminal_annotation", [data])
+    alphabet = Alphabet()
+    dataset = StreamingDataset(
+        root_dir=split_dir,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+        alphabet=alphabet,
+        max_length=len(sequence) + 1,
+    )
+
+    items = list(dataset)
+
+    assert len(items) == 1
+    item = items[0]
+    assert (item["sequence"], item["mods"], item["mod_sites"]) == (sequence, annotation, "2")
+    encoded = alphabet.encode(item["sequence"], item["mods"], item["mod_sites"])
+    assert encoded == [alphabet.tok_to_idx[token] for token in ("A", f"[{annotation}]", sequence[-1])]
+    assert alphabet.encoded_length(item["sequence"], item["mods"], item["mod_sites"]) == len(encoded)
+
+
 def test_hf_streaming_dataset_max_length_log_excludes_coverage_filtered(
     hf_split_coverage_and_overlength: Path, caplog
 ) -> None:
