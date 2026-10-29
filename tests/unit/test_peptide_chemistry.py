@@ -1,7 +1,9 @@
 """Peptide annotation round trips independent of checkpoint token encodings."""
 
-import pandas as pd
+import csv
+
 import pytest
+from pyprojroot import here
 from pyteomics.proforma import MassModification, ProForma, UnimodModification
 
 from alphanovo.peptides import (
@@ -53,8 +55,9 @@ def test_combined_catalogue_annotations_roundtrip(
 
 
 def test_mus_musculus_overwrite_regression(alphabet):
-    row = pd.read_csv("tests/test_data/conversion/mus_musculus_stacked.csv").iloc[0]
-    assert row["source_row"] == 79
+    with (here() / "tests/test_data/conversion/mus_musculus_stacked.csv").open(newline="") as fixture:
+        row = next(csv.DictReader(fixture))
+    assert row["source_row"] == "79"
     assert row["sequence"] == "CHEGGQSYK"
     assert row["mod_sites"] == "1;1"
     names = row["mods"].split(";")
