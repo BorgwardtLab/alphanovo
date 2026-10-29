@@ -868,11 +868,11 @@ class TestSpecLibToMGF:
         ("sequence", "modifications", "sites", "expected"),
         [
             ("PEPTIDE", "", "", "PEPTIDE"),
-            ("PEPTMIDE", "Oxidation@M", "5", "PEPTM[Oxidation@M]IDE"),
-            ("PEPTIDE", "Acetyl@Any_N-term", "0", "[Acetyl@Any_N-term]-PEPTIDE"),
-            ("PEPTMIDE", "Acetyl@Any_N-term;Oxidation@M", "0;5", "[Acetyl@Any_N-term]-PEPTM[Oxidation@M]IDE"),
-            ("KPNSALR", "Pro->(2S,4R)-4-fluoroproline@P", "2", "KP[Pro->(2S,4R)-4-fluoroproline@P]NSALR"),
-            ("TKPEKLELK", "Glc-TA@Any_N-term", "0", "[Glc-TA@Any_N-term]-TKPEKLELK"),
+            ("PEPTMIDE", "Oxidation@M", "5", "PEPTM[UNIMOD:35]IDE"),
+            ("PEPTIDE", "Acetyl@Any_N-term", "0", "[UNIMOD:1]-PEPTIDE"),
+            ("PEPTMIDE", "Acetyl@Any_N-term;Oxidation@M", "0;5", "[UNIMOD:1]-PEPTM[UNIMOD:35]IDE"),
+            ("KPNSALR", "Pro->(2S,4R)-4-fluoroproline@P", "2", "KP[+17.9905781305]NSALR"),
+            ("TKPEKLELK", "Glc-TA@Any_N-term", "0", "[+236.03545927858]-TKPEKLELK"),
         ],
     )
     def test_format_sequence_with_mods(self, sequence, modifications, sites, expected):
@@ -881,8 +881,8 @@ class TestSpecLibToMGF:
     @pytest.mark.parametrize(
         ("sequence", "modification", "site", "expected"),
         [
-            ("QTSEFLPSLF", "Gln->pyro-Glu@Q^Any_N-term", "0", "Q[Gln->pyro-Glu@Q^Any_N-term]TSEFLPSLF"),
-            ("ETAAKIW", "Glu->pyro-Glu@E^Any_N-term", "1", "E[Glu->pyro-Glu@E^Any_N-term]TAAKIW"),
+            ("QTSEFLPSLF", "Gln->pyro-Glu@Q^Any_N-term", "0", "Q[UNIMOD:28]TSEFLPSLF"),
+            ("ETAAKIW", "Glu->pyro-Glu@E^Any_N-term", "1", "E[UNIMOD:27]TAAKIW"),
         ],
     )
     def test_residue_terminal_export_preserves_mass_and_annotations(self, sequence, modification, site, expected):
@@ -892,7 +892,7 @@ class TestSpecLibToMGF:
         assert parse_modified_sequence(result) == (sequence, [modification], [1], len(sequence))
 
     @pytest.mark.parametrize("annotation", [token.strip("[]") for token in MODIFICATIONS])
-    def test_named_annotation_roundtrip_preserves_every_declared_identity(self, annotation):
+    def test_named_annotation_roundtrip_preserves_accessions_sites_and_mass(self, annotation):
         location = annotation.partition("@")[2]
         if "^Any_N-term" in location:
             sequence, site = location.partition("^")[0] + "AA", 1
@@ -907,8 +907,17 @@ class TestSpecLibToMGF:
 
         formatted = format_sequence_with_mods(sequence, annotation, str(site))
 
-        assert f"[{annotation}]" in formatted
-        assert parse_modified_sequence(formatted) == (sequence, [annotation], [site], len(sequence))
+        metadata = modification_metadata(annotation)
+        parsed_sequence, parsed_mods, parsed_sites, residue_count = parse_modified_sequence(formatted)
+        assert (parsed_sequence, parsed_sites, residue_count) == (sequence, [site], len(sequence))
+        parsed_metadata = modification_metadata(parsed_mods[0])
+        if metadata.unimod_id:
+            assert f"[UNIMOD:{metadata.unimod_id}]" in formatted
+            assert parsed_metadata.unimod_id == metadata.unimod_id
+        else:
+            assert "UNIMOD:" not in formatted
+            assert parsed_mods[0].startswith("MassShift:")
+        assert parsed_metadata.mass_shift == metadata.mass_shift
 
     @pytest.mark.parametrize(
         ("sequence", "modifications", "sites", "message"),
@@ -941,7 +950,7 @@ class TestSpecLibToMGF:
         sequence = "AMGIMNSFVNDIFER"
         modifications = ["Carbamidomethyl@M", "MassShift:-29.992806@M", "Deamidated@N"]
         formatted = format_sequence_with_mods(sequence, ";".join(modifications), "2;5;6")
-        assert "M[MassShift:-29.992806]" in formatted
+        assert "M[-29.992806]" in formatted
         parsed = parse_modified_sequence(formatted)
         assert parsed == (sequence, modifications, [2, 5, 6], len(sequence))
         assert modification_metadata(modifications[1]).mass_shift == -29.992806
@@ -966,7 +975,7 @@ class TestSpecLibToMGF:
         ]
         formatted = format_sequence_with_mods("PEPTMIDE", ";".join(modifications), "0;5;-1")
         assert parse_modified_sequence(formatted) == ("PEPTMIDE", modifications, [0, 5, -1], 8)
-        assert "[MassShift:+12.345678901234567]" in formatted
+        assert "[+12.345678901234567]" in formatted
 
     @pytest.mark.parametrize(
         ("delta", "message"),

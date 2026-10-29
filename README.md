@@ -137,6 +137,8 @@ Labeled conversion preserves valid labels for every converted spectrum and fails
 on a missing or invalid label. Spectra-only conversion discards all labels without
 parsing them; MGF output omits `SEQ`, while HDF/Arrow output has empty label
 columns and `nAA=0`.
+Labeled MGF exports use ProForma with UniMod IDs, such as `M[UNIMOD:35]`.
+Annotations without an accession use signed mass deltas, such as `M[+15.995]`.
 See [the dataset pipeline](docs/dataset_pipeline.md).
 
 ## Debugging

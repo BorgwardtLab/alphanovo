@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 from alphabase.constants.aa import calc_AA_masses
 from alphabase.constants.modification import MOD_DF, MOD_MASS, calc_modification_mass
+from pyteomics.proforma import MassModification, ProForma, UnimodModification
 
 from alphanovo.peptides import (
     format_sequence_with_mods,
@@ -37,6 +38,7 @@ def test_combined_catalogue_annotations_roundtrip(annotation, residue, site, uni
     assert metadata.composition == MOD_DF.loc[annotation, "composition"]
     assert metadata.mass_shift == MOD_DF.loc[annotation, "mass"]
     formatted = format_sequence_with_mods(sequence, annotation, str(site))
+    assert f"[UNIMOD:{unimod}]" in formatted
     assert parse_modified_sequence(formatted) == (sequence, [annotation], [site], len(sequence))
     expected = calc_AA_masses(sequence) + calc_modification_mass(len(sequence), [annotation], [site])
     np.testing.assert_array_equal(reference_residue_masses(sequence, annotation, str(site)), expected)
@@ -80,6 +82,53 @@ def test_mus_musculus_overwrite_regression(alphabet):
 def test_multiple_annotations_preserve_names_and_sites(sequence, mods, sites, normalized):
     label = format_sequence_with_mods(sequence, mods, sites)
     assert parse_modified_sequence(label) == (sequence, mods.split(";"), normalized, len(sequence))
+
+
+@pytest.mark.parametrize(("annotation", "unimod"), [("Butyryl@K", 1289), ("Crotonaldehyde@K", 253)])
+def test_isobaric_modifications_preserve_distinct_unimod_identities(annotation, unimod):
+    assert modification_metadata("Butyryl@K").mass_shift == modification_metadata("Crotonaldehyde@K").mass_shift
+
+    label = format_sequence_with_mods("AKA", annotation, "2")
+
+    assert label == f"AK[UNIMOD:{unimod}]A"
+    assert parse_modified_sequence(label) == ("AKA", [annotation], [2], 3)
+    parsed = ProForma.parse(label)
+    tag = parsed.sequence[1][1][0]
+    assert isinstance(tag, UnimodModification)
+    assert tag.value == str(unimod)
+
+
+@pytest.mark.parametrize(
+    ("mods", "sites", "expected_tags"),
+    [
+        ("Oxidation@M", "1", [(1, UnimodModification, "35")]),
+        ("MassShift:+15.995@M", "1", [(1, MassModification, 15.995)]),
+        (
+            "Acetyl@Any_N-term;Oxidation@M;MassShift:-1.125@M;Amidated@Any_C-term",
+            "0;1;1;-1",
+            [
+                (0, UnimodModification, "1"),
+                (1, UnimodModification, "35"),
+                (1, MassModification, -1.125),
+                (-1, UnimodModification, "2"),
+            ],
+        ),
+    ],
+)
+def test_exported_annotations_parse_as_standard_proforma(mods, sites, expected_tags):
+    label = format_sequence_with_mods("MPEPTIDE", mods, sites)
+
+    parsed = ProForma.parse(label)
+
+    assert "".join(residue for residue, _ in parsed.sequence) == "MPEPTIDE"
+    tags = [(0, type(tag), tag.value) for tag in parsed.n_term or []]
+    tags.extend(
+        (site, type(tag), tag.value)
+        for site, (_, residue_tags) in enumerate(parsed.sequence, start=1)
+        for tag in residue_tags or []
+    )
+    tags.extend((-1, type(tag), tag.value) for tag in parsed.c_term or [])
+    assert tags == expected_tags
 
 
 def test_numeric_mass_deltas_do_not_modify_global_registry():
