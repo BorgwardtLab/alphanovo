@@ -5,6 +5,7 @@ This module provides functionality to parse mzML files using pyteomics
 and convert them into HDF spectral library format. It tracks spectrum indices.
 """
 
+import math
 import re
 from array import array
 from pathlib import Path
@@ -119,7 +120,7 @@ class MzMLParser(BaseSpectrumConverter):
         -----
         Use the measured selected-ion m/z, or the instrument isolation target
         when the selected-ion measurement is unavailable. Missing acquisition
-        charge remains zero; search annotations never supply precursor fields.
+        charge remains missing as ``NaN``; search annotations never supply precursor fields.
         """
         try:
             precursor_info = spectrum["precursorList"]["precursor"]
@@ -139,7 +140,7 @@ class MzMLParser(BaseSpectrumConverter):
                 precursor_mz = float(precursor_info["isolationWindow"]["isolation window target m/z"])
                 precursor_mz_source = "isolation_target"
             charge_value = sel_ion.get("charge state")
-            charge = int(charge_value) if charge_value is not None else 0
+            charge = int(charge_value) if charge_value is not None else math.nan
 
             try:
                 rt = float(spectrum["scan start time"])
@@ -250,7 +251,7 @@ class MzMLParser(BaseSpectrumConverter):
             "{}: {} spectra use the instrument isolation target; {} have unknown acquisition charge",
             file_path.name,
             sum(precursor["precursor_mz_source"] == "isolation_target" for precursor in precursor_list),
-            sum(precursor["charge"] == 0 for precursor in precursor_list),
+            sum(precursor["charge"] == 0 or math.isnan(precursor["charge"]) for precursor in precursor_list),
         )
 
         output_filename = file_path.stem + ".hdf"

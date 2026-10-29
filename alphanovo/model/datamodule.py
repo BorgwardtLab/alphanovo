@@ -39,6 +39,8 @@ class DeNovoDataModule(pl.LightningDataModule):
         Path to the directory containing spectral library files corresponding to the validation data.
     test_paths : Optional[str]
         Path to the directory containing spectral library files corresponding to the testing data.
+        Test and prediction loaders skip spectra with missing or zero precursor
+        charge without changing the stored inputs.
     train_batch_size : int
         The batch size to use for training.
     eval_batch_size : int
@@ -226,7 +228,10 @@ class DeNovoDataModule(pl.LightningDataModule):
             self.test_paths is not None and self.test_dataset is None
         ):
             logger.trace("Creating test/predict dataset")
-            test_kwargs: dict[str, Any] = {"load_isolation_windows": self.precursor_match_mode == "window"}
+            test_kwargs: dict[str, Any] = {
+                "load_isolation_windows": self.precursor_match_mode == "window",
+                "skip_unavailable_charge": True,
+            }
             if self.dataset_type == "streaming":
                 test_kwargs["shuffle"] = self.shuffle_val
             self.test_dataset = make_dataset_fn(self.test_paths, **test_kwargs)

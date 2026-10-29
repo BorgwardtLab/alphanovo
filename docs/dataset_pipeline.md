@@ -114,6 +114,16 @@ acquisition metadata and spectrum provenance are preserved.
 MGF/mzML batch conversion attempts every input file and waits for all workers to
 finish before raising one grouped error listing every failed file and its cause.
 
+Missing acquisition charge remains `NaN` in HDF and Arrow; conversion preserves
+supplied charges, including zero. MGF export omits `CHARGE` when it is missing or
+zero. Test and prediction loaders skip entries with missing or zero charge before
+batching and log the skipped count. Stored inputs, spectrum IDs, peak offsets and
+normalized retention times are preserved. Training and validation remain strict.
+An input with no usable charges produces no prediction file.
+
+Benchmark references must retain these entries so absent predictions remain recall
+misses. Metrics calculated only from the inference output cover retained entries.
+
 MGF/mzML labels accept bare signed deltas (`M+15.995`), square-bracketed
 deltas (`M[+15.995]`), names (`M[Oxidation]`), and UniMod IDs (`M[UNIMOD:35]`).
 
