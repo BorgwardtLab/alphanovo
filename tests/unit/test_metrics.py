@@ -12,7 +12,7 @@ from torchmetrics.classification import (
 
 from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
-from alphanovo.tokenizers import Alphabet
+from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.metrics import (
     AbstractPeptideMetric,
     AminoAcidMetric,
@@ -33,17 +33,17 @@ alphabet = Alphabet()
 
 
 @pytest.mark.parametrize(
-    "peptide",
+    ("sequence", "mods", "mod_sites"),
     [
-        "PEPTIDB",
-        "PEPTIDX",
+        ("PEPTIDB", "", ""),
+        ("PEPTIDX", "", ""),
         ("PEPTIDE", "Carbamyl@Any_N-term", "0"),
         ("PEPTIDE", "MassShift:+12.345@P", "1"),
     ],
 )
-def test_metric_encoding_rejects_unsupported_labels(encode_peptides, peptide):
+def test_metric_encoding_rejects_unsupported_labels(batch_converter, sequence, mods, mod_sites):
     with pytest.raises(UnsupportedPeptideEncodingError, match="fixed vocabulary"):
-        encode_peptides([peptide])
+        batch_converter({"sequence": [sequence], "mods": [mods], "mod_sites": [mod_sites]})
 
 
 @pytest.mark.parametrize("match_mode", ["ppm", "window"])
@@ -62,15 +62,15 @@ def test_batchable_metrics_gate_window_match_rate(match_mode: str) -> None:
         assert isinstance(metrics["test/match_rate_window"], PrecursorMatchRate)
 
 
-def prepare_peptides(peptides_fixture, request):
-    peptide_pairs = request.getfixturevalue(peptides_fixture)
-    encode_peptides = request.getfixturevalue("encode_peptides")
+def prepare_peptides(peptide_pairs):
     if isinstance(peptide_pairs[0][0], torch.Tensor):
         truth = torch.cat([p[0] for p in peptide_pairs])
         pred = torch.cat([p[1] for p in peptide_pairs])
     else:
-        truth = encode_peptides([p[0] for p in peptide_pairs])
-        pred = encode_peptides([p[1] for p in peptide_pairs])
+        batch_converter = BatchConverter(alphabet)
+        mods = [""] * len(peptide_pairs)
+        _, truth = batch_converter({"sequence": [p[0] for p in peptide_pairs], "mods": mods, "mod_sites": mods})
+        _, pred = batch_converter({"sequence": [p[1] for p in peptide_pairs], "mods": mods, "mod_sites": mods})
 
     truth, pred = pad_sequences(truth, pred)
     return truth, pred, peptide_pairs
@@ -257,7 +257,7 @@ def generate_amino_acid_metric_edge_case_batches(
 )
 def test_peptide_recovery(request, peptides_fixture, result) -> None:
     # Get the actual peptide pairs from the fixture
-    truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
+    truth, pred, peptide_pairs = prepare_peptides(request.getfixturevalue(peptides_fixture))
     recovery_score = compute_metrics(
         truth,
         pred,
@@ -296,7 +296,7 @@ def test_peptide_recovery(request, peptides_fixture, result) -> None:
 )
 def test_peptide_levenshtein(request, peptides_fixture, result) -> None:
     # Get the actual peptide pairs from the fixture
-    truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
+    truth, pred, peptide_pairs = prepare_peptides(request.getfixturevalue(peptides_fixture))
 
     levenshtein_score = compute_metrics(
         truth,
@@ -336,7 +336,7 @@ def test_peptide_levenshtein(request, peptides_fixture, result) -> None:
 )
 def test_peptide_jaccard(request, peptides_fixture, result) -> None:
     # Get the actual peptide pairs from the fixture
-    truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
+    truth, pred, peptide_pairs = prepare_peptides(request.getfixturevalue(peptides_fixture))
     jaccard_score = compute_metrics(
         truth,
         pred,
@@ -375,7 +375,7 @@ def test_peptide_jaccard(request, peptides_fixture, result) -> None:
 )
 def test_peptide_jaccard_count(request, peptides_fixture, result) -> None:
     # Get the actual peptide pairs from the fixture
-    truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
+    truth, pred, peptide_pairs = prepare_peptides(request.getfixturevalue(peptides_fixture))
 
     jaccard_count_score = compute_metrics(
         truth,
@@ -417,7 +417,7 @@ def test_peptide_jaccard_count(request, peptides_fixture, result) -> None:
 )
 def test_peptide_f1_score(request, peptides_fixture, result) -> None:
     # Get the actual peptide pairs from the fixture
-    truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
+    truth, pred, peptide_pairs = prepare_peptides(request.getfixturevalue(peptides_fixture))
     f1_score = compute_metrics(
         truth,
         pred,
@@ -447,7 +447,7 @@ def test_peptide_f1_score(request, peptides_fixture, result) -> None:
 )
 def test_peptide_micro_average_matches_f1(request, metric_class, peptides_fixture, result) -> None:
     """Micro-averaged accuracy, precision and recall coincide with micro-averaged F1."""
-    truth, pred, _peptide_pairs = prepare_peptides(peptides_fixture, request)
+    truth, pred, _peptide_pairs = prepare_peptides(request.getfixturevalue(peptides_fixture))
     metric_kwargs = {
         "alphabet": alphabet,
         "num_classes": len(alphabet.tokens),
@@ -467,7 +467,7 @@ def test_peptide_micro_average_matches_f1(request, metric_class, peptides_fixtur
 )
 def test_amino_acid_metric_aggregation_matches_reference(request, peptides_fixture) -> None:
     """AminoAcidMetric sum/count should match manual per-sequence aggregation."""
-    truth, pred, _ = prepare_peptides(peptides_fixture, request)
+    truth, pred, _ = prepare_peptides(request.getfixturevalue(peptides_fixture))
     metric = AminoAcidMetric(
         MulticlassF1Score,
         alphabet=alphabet,
@@ -487,7 +487,7 @@ def test_amino_acid_metric_aggregation_matches_reference(request, peptides_fixtu
 
 def test_amino_acid_metric_aggregation_across_multiple_updates_matches_single_update(request) -> None:
     """Splitting updates across batches should preserve aggregate sum/count."""
-    truth, pred, _ = prepare_peptides("equivalent_peptides_masses", request)
+    truth, pred, _ = prepare_peptides(request.getfixturevalue("equivalent_peptides_masses"))
 
     metric_single_update = AminoAcidMetric(
         MulticlassF1Score,
@@ -552,8 +552,8 @@ def test_amino_acid_metric_aggregation_matches_legacy_on_generated_edge_case_bat
 def test_metric_reset(request, metric_class) -> None:
     """Test that metrics give different results for different peptide sets."""
     # Get two different sets of peptide pairs
-    truth1, pred1, _ = prepare_peptides("exact_match_peptides", request)
-    truth2, pred2, _ = prepare_peptides("completely_different_peptides", request)
+    truth1, pred1, _ = prepare_peptides(request.getfixturevalue("exact_match_peptides"))
+    truth2, pred2, _ = prepare_peptides(request.getfixturevalue("completely_different_peptides"))
 
     # Create metric instance with appropriate parameters
     if issubclass(metric_class, AbstractPeptideMetric):
@@ -618,28 +618,17 @@ def pad_sequences(truth, pred):
 def prepare_mass_peptides(data_fixture, request):
     """Prepare peptides with additional mass-related data."""
     data = request.getfixturevalue(data_fixture)
-    encode_peptides = request.getfixturevalue("encode_peptides")
 
     if isinstance(data, list) and len(data) > 0:
         if isinstance(data[0], tuple) and len(data[0]) == 2:
             peptide_pairs = [item[0] for item in data]
             confidences = [item[1] for item in data]
-            truth_peptides = [p[0] for p in peptide_pairs]
-            pred_peptides = [p[1] for p in peptide_pairs]
-
-            truth = encode_peptides(truth_peptides)
-            pred = encode_peptides(pred_peptides)
-            truth, pred = pad_sequences(truth, pred)
+            truth, pred, _ = prepare_peptides(peptide_pairs)
 
             return truth, pred, torch.tensor(confidences), None, None, data
 
         if isinstance(data[0], dict):
-            truth_peptides = [item["truth"] for item in data]
-            pred_peptides = [item["pred"] for item in data]
-
-            truth = encode_peptides(truth_peptides)
-            pred = encode_peptides(pred_peptides)
-            truth, pred = pad_sequences(truth, pred)
+            truth, pred, _ = prepare_peptides([(item["truth"], item["pred"]) for item in data])
 
             confidences = torch.tensor([item.get("confidence", 0.5) for item in data])
             precursor_mzs = torch.tensor([item["precursor_mz"] for item in data])
@@ -719,7 +708,7 @@ def test_mass_er_empty_sequences(request) -> None:
 
 
 def test_mass_er_equivalent_peptides(request) -> None:
-    truth, pred, _ = prepare_peptides("equivalent_peptides_masses", request)
+    truth, pred, _ = prepare_peptides(request.getfixturevalue("equivalent_peptides_masses"))
 
     assert compute_mass_metrics(truth, pred, MassER) == 0.0
 
@@ -936,12 +925,12 @@ class TestMassMetricsReset:
 class TestMassMetricsEdgeCases:
     """Test edge cases for mass metrics."""
 
-    def test_single_sequence_mass_er(self, test_peptide_base, encode_peptides) -> None:
+    def test_single_sequence_mass_er(self, test_peptide_base, batch_converter) -> None:
         """Test MassER with single identical sequence."""
         # Create single sequence
         peptide = test_peptide_base
-        truth = encode_peptides([peptide])
-        pred = encode_peptides([peptide])
+        _, truth = batch_converter({"sequence": [peptide], "mods": [""], "mod_sites": [""]})
+        _, pred = batch_converter({"sequence": [peptide], "mods": [""], "mod_sites": [""]})
 
         metric = MassER(alphabet=alphabet)
         metric.update(truth, pred)
@@ -951,10 +940,10 @@ class TestMassMetricsEdgeCases:
         assert result == 0.0
         logger.info(f"Single identical sequence ER: {result}")
 
-    def test_completely_different_mass_er(self, test_peptide_base, test_peptide_different, encode_peptides) -> None:
+    def test_completely_different_mass_er(self, test_peptide_base, test_peptide_different, batch_converter) -> None:
         """Test MassER with completely different sequences."""
-        truth = encode_peptides([test_peptide_base])
-        pred = encode_peptides([test_peptide_different])
+        _, truth = batch_converter({"sequence": [test_peptide_base], "mods": [""], "mod_sites": [""]})
+        _, pred = batch_converter({"sequence": [test_peptide_different], "mods": [""], "mod_sites": [""]})
 
         metric = MassER(alphabet=alphabet)
         metric.update(truth, pred)
@@ -965,16 +954,16 @@ class TestMassMetricsEdgeCases:
         logger.info(f"Completely different sequences ER: {result}")
 
 
-def test_peptide_jaccard_symmetric(test_peptide_base, encode_peptides):
+def test_peptide_jaccard_symmetric(test_peptide_base, batch_converter):
     """Test that Jaccard similarity is symmetric."""
     pep1 = test_peptide_base
     pep2 = "EDITPEP"
 
-    truth1 = encode_peptides([pep1])
-    pred1 = encode_peptides([pep2])
+    _, truth1 = batch_converter({"sequence": [pep1], "mods": [""], "mod_sites": [""]})
+    _, pred1 = batch_converter({"sequence": [pep2], "mods": [""], "mod_sites": [""]})
 
-    truth2 = encode_peptides([pep2])
-    pred2 = encode_peptides([pep1])
+    _, truth2 = batch_converter({"sequence": [pep2], "mods": [""], "mod_sites": [""]})
+    _, pred2 = batch_converter({"sequence": [pep1], "mods": [""], "mod_sites": [""]})
 
     metric1 = PeptideJaccard(alphabet=alphabet)
     metric1.update(truth1, pred1)
@@ -989,36 +978,36 @@ def test_peptide_jaccard_symmetric(test_peptide_base, encode_peptides):
 
 
 @pytest.mark.parametrize("prec_charge", [torch.tensor([0]), torch.tensor([-2])])
-def test_mass_matches_precursor_rejects_non_positive_charge(test_peptide_base, encode_peptides, prec_charge):
-    pep = encode_peptides([test_peptide_base])
+def test_mass_matches_precursor_rejects_non_positive_charge(test_peptide_base, batch_converter, prec_charge):
+    _, pep = batch_converter({"sequence": [test_peptide_base], "mods": [""], "mod_sites": [""]})
     metric = MassMatchesPrecursor(alphabet=alphabet)
     with pytest.raises(ValueError, match="Precursor charge must be finite and positive"):
         metric.update(pep, pep, prec_mz=torch.tensor([500.0]), prec_charge=prec_charge)
 
 
 @pytest.mark.parametrize("prec_mz", [torch.tensor([float("nan")]), torch.tensor([float("inf")]), torch.tensor([0.0])])
-def test_mass_matches_precursor_rejects_bad_mz(test_peptide_base, encode_peptides, prec_mz):
-    pep = encode_peptides([test_peptide_base])
+def test_mass_matches_precursor_rejects_bad_mz(test_peptide_base, batch_converter, prec_mz):
+    _, pep = batch_converter({"sequence": [test_peptide_base], "mods": [""], "mod_sites": [""]})
     metric = MassMatchesPrecursor(alphabet=alphabet)
     with pytest.raises(ValueError, match="Precursor mz must be finite and positive"):
         metric.update(pep, pep, prec_mz=prec_mz, prec_charge=torch.tensor([2]))
 
 
-def test_mass_matches_precursor_rejects_missing_inputs(test_peptide_base, encode_peptides):
-    pep = encode_peptides([test_peptide_base])
+def test_mass_matches_precursor_rejects_missing_inputs(test_peptide_base, batch_converter):
+    _, pep = batch_converter({"sequence": [test_peptide_base], "mods": [""], "mod_sites": [""]})
     metric = MassMatchesPrecursor(alphabet=alphabet)
     with pytest.raises(ValueError, match="Precursor charge is required"):
         metric.update(pep, pep, prec_mz=torch.tensor([500.0]), prec_charge=None)
 
 
-def test_mass_precision_recall_equivalence(test_peptide_base, test_peptide_different, encode_peptides):
+def test_mass_precision_recall_equivalence(test_peptide_base, test_peptide_different, batch_converter):
     """Test that MassPrecisionRecall and MassPrecisionRecallBatched return same results."""
     # Test cases with different confidence values
     peptides = [test_peptide_base, test_peptide_different, "MASSIVE"]
     confidences = [0.8, 0.3, 0.9]
 
-    truth = encode_peptides(peptides)
-    pred = encode_peptides(peptides)
+    _, truth = batch_converter({"sequence": peptides, "mods": [""] * len(peptides), "mod_sites": [""] * len(peptides)})
+    _, pred = batch_converter({"sequence": peptides, "mods": [""] * len(peptides), "mod_sites": [""] * len(peptides)})
     conf = torch.tensor(confidences)
 
     unbatched_precision_recall = MassPrecisionRecall(alphabet=alphabet)
@@ -1088,7 +1077,7 @@ class TestMultiGPUConsistency:
 
     def test_peptide_recovery_multigpu(self, request) -> None:
         """Test PeptideRecovery returns same values on single GPU vs multiple GPUs."""
-        truth, pred, _peptide_pairs = prepare_peptides("exact_match_peptides", request)
+        truth, pred, _peptide_pairs = prepare_peptides(request.getfixturevalue("exact_match_peptides"))
 
         # Single GPU test
         device = torch.device("cuda:0")
@@ -1124,7 +1113,7 @@ class TestMultiGPUConsistency:
 
     def test_peptide_levenshtein_multigpu(self, request) -> None:
         """Test PeptideLevenshtein returns same values on single GPU vs multiple GPUs."""
-        truth, pred, _peptide_pairs = prepare_peptides("similar_peptides", request)
+        truth, pred, _peptide_pairs = prepare_peptides(request.getfixturevalue("similar_peptides"))
 
         # Single GPU test
         device = torch.device("cuda:0")
@@ -1167,7 +1156,7 @@ class TestMultiGPUConsistency:
 
     def test_peptide_jaccard_multigpu(self, request) -> None:
         """Test PeptideJaccard returns same values on single GPU vs multiple GPUs."""
-        truth, pred, _peptide_pairs = prepare_peptides("different_order_peptides", request)
+        truth, pred, _peptide_pairs = prepare_peptides(request.getfixturevalue("different_order_peptides"))
 
         # Single GPU test
         device = torch.device("cuda:0")
@@ -1203,7 +1192,7 @@ class TestMultiGPUConsistency:
 
     def test_peptide_jaccard_count_multigpu(self, request) -> None:
         """Test PeptideJaccardCount returns same values on single GPU vs multiple GPUs."""
-        truth, pred, _peptide_pairs = prepare_peptides("different_counts_peptides", request)
+        truth, pred, _peptide_pairs = prepare_peptides(request.getfixturevalue("different_counts_peptides"))
 
         # Single GPU test
         device = torch.device("cuda:0")
@@ -1253,7 +1242,7 @@ class TestMultiGPUConsistency:
     )
     def test_amino_acid_metric_multigpu(self, request, peptides_fixture, expected) -> None:
         """Test AminoAcidMetric returns same values on single GPU vs multiple GPUs."""
-        truth, pred, _peptide_pairs = prepare_peptides(peptides_fixture, request)
+        truth, pred, _peptide_pairs = prepare_peptides(request.getfixturevalue(peptides_fixture))
 
         # Single GPU test
         device = torch.device("cuda:0")

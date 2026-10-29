@@ -19,8 +19,8 @@ def _match_rate_metric(match_mode: str) -> PrecursorMatchRate:
     )
 
 
-def _peptide_tokens_and_mz(encode_peptides, peptide: str, charge: int) -> tuple[torch.Tensor, float]:
-    tokens = encode_peptides([peptide])
+def _peptide_tokens_and_mz(batch_converter, peptide: str, charge: int) -> tuple[torch.Tensor, float]:
+    _, tokens = batch_converter({"sequence": [peptide], "mods": [""], "mod_sites": [""]})
     mz = float(alphabet.calc_mass_batch_from_tokens(tokens, torch.tensor([float(charge)])).item())
     return tokens, mz
 
@@ -40,16 +40,16 @@ def test_count_zero_returns_nan() -> None:
 
 
 @pytest.mark.parametrize("prec_charge", [torch.tensor([0.0]), torch.tensor([-2.0]), torch.tensor([float("nan")])])
-def test_update_rejects_bad_charge(encode_peptides, prec_charge) -> None:
-    tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
+def test_update_rejects_bad_charge(batch_converter, prec_charge) -> None:
+    tokens, mz = _peptide_tokens_and_mz(batch_converter, "PEPTIDE", 2)
     metric = _match_rate_metric("ppm")
     with pytest.raises(ValueError, match="Precursor charge must be finite and positive"):
         metric.update(tokens, tokens, prec_mz=torch.tensor([mz]), prec_charge=prec_charge)
 
 
 @pytest.mark.parametrize("prec_mz", [torch.tensor([0.0]), torch.tensor([float("nan")]), torch.tensor([float("inf")])])
-def test_update_rejects_bad_mz(encode_peptides, prec_mz) -> None:
-    tokens, _ = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
+def test_update_rejects_bad_mz(batch_converter, prec_mz) -> None:
+    tokens, _ = _peptide_tokens_and_mz(batch_converter, "PEPTIDE", 2)
     metric = _match_rate_metric("ppm")
     with pytest.raises(ValueError, match="Precursor mz must be finite and positive"):
         metric.update(tokens, tokens, prec_mz=prec_mz, prec_charge=torch.tensor([2.0]))
@@ -64,8 +64,8 @@ def test_update_rejects_bad_mz(encode_peptides, prec_mz) -> None:
     ],
     ids=["nan", "infinite", "negative_offset"],
 )
-def test_update_rejects_invalid_isolation_window(encode_peptides, column, value, error, match) -> None:
-    tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
+def test_update_rejects_invalid_isolation_window(batch_converter, column, value, error, match) -> None:
+    tokens, mz = _peptide_tokens_and_mz(batch_converter, "PEPTIDE", 2)
     window = [mz, 0.4, 0.6]
     window[column] = value
     values = torch.tensor([window])
@@ -90,14 +90,14 @@ def test_update_rejects_invalid_isolation_window(encode_peptides, column, value,
     ids=["ppm_match", "ppm_no_match", "window_match", "window_no_match"],
 )
 def test_precursor_match_rate(
-    encode_peptides,
+    batch_converter,
     match_mode,
     precursor_offset,
     window_offset,
     window_width,
     expected,
 ) -> None:
-    tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
+    tokens, mz = _peptide_tokens_and_mz(batch_converter, "PEPTIDE", 2)
     isolation_windows = (
         None if window_offset is None else torch.tensor([[mz + window_offset, window_width, window_width]])
     )
@@ -112,9 +112,9 @@ def test_precursor_match_rate(
     assert metric.compute().item() == expected
 
 
-def test_window_mode_without_windows_raises(encode_peptides) -> None:
+def test_window_mode_without_windows_raises(batch_converter) -> None:
     """Window mode with no per-spectrum windows fails loudly (no fabrication)."""
-    tokens, mz = _peptide_tokens_and_mz(encode_peptides, "PEPTIDE", 2)
+    tokens, mz = _peptide_tokens_and_mz(batch_converter, "PEPTIDE", 2)
     metric = _match_rate_metric("window")
     with pytest.raises(IsolationWindowMissing):
         metric.update(tokens, tokens, prec_mz=torch.tensor([mz]), prec_charge=torch.tensor([2]))

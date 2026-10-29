@@ -465,15 +465,19 @@ def mismatching_peptide_from_model():
 
 
 @pytest.fixture(scope="session")
-def equivalent_peptides_masses():
+def equivalent_peptides_masses(batch_converter):
     """Mass-equivalent peptides with I/L substitutions and deamidated N/Q."""
-    return [
-        ("PEPTIDE", "PEPTLDE"),
-        (("PEPTINE", "Deamidated@N", "6"), "PEPTIDE"),
-        (("PEPTIDQ", "Deamidated@Q", "7"), "PEPTIDE"),
-        (("PEPTINQ", "Deamidated@N;Deamidated@Q", "6;7"), "PEPTIDE"),
-        ("PEPTLDE", "PEPTIDE"),
-    ]
+    _, truth = batch_converter(
+        {
+            "sequence": ["PEPTIDE", "PEPTINE", "PEPTIDQ", "PEPTINQ", "PEPTLDE"],
+            "mods": ["", "Deamidated@N", "Deamidated@Q", "Deamidated@N;Deamidated@Q", ""],
+            "mod_sites": ["", "6", "7", "6;7", ""],
+        }
+    )
+    _, pred = batch_converter(
+        {"sequence": ["PEPTLDE", "PEPTIDE", "PEPTIDE", "PEPTIDE", "PEPTIDE"], "mods": [""] * 5, "mod_sites": [""] * 5}
+    )
+    return list(zip(truth.split(1), pred.split(1), strict=True))
 
 
 @pytest.fixture(scope="session")
@@ -579,12 +583,13 @@ def peptides_with_confidence_single():
 
 
 @pytest.fixture(scope="session")
-def peptides_with_confidence_masses():
+def peptides_with_confidence_masses(batch_converter, equivalent_peptides_masses):
     """Peptide pairs with confidence and mass equivalences."""
+    _, different = batch_converter({"sequence": ["QRSVVWY"], "mods": [""], "mod_sites": [""]})
     return [
-        (("PEPTIDE", "PEPTLDE"), 0.8),  # mass equivalent
-        ((("PEPTINE", "Deamidated@N", "6"), "PEPTIDE"), 0.7),  # deamidated
-        (("PEPTIDE", "QRSVVWY"), 0.2),  # different
+        (equivalent_peptides_masses[0], 0.8),
+        (equivalent_peptides_masses[1], 0.7),
+        ((equivalent_peptides_masses[0][0], different), 0.2),
     ]
 
 
@@ -715,45 +720,9 @@ def minimal_config(tmp_path):
 
 
 @pytest.fixture(scope="session")
-def encode_peptides(alphabet):
-    """Encode peptide sequences into batched tensors with special tokens.
-
-    Uses the production BatchConverter for plain strings or
-    (sequence, mods, mod_sites) tuples.
-
-    Parameters
-    ----------
-    alphabet : Alphabet
-        The alphabet instance for tokenization (injected by pytest).
-
-    Returns
-    -------
-    callable
-        A function that takes a list of peptide strings or annotation tuples and returns a tensor
-        of shape (batch_size, seq_len) with CLS, EOS tokens and padding.
-
-    Example
-    -------
-    >>> def test_something(encode_peptides):
-    ...     tokens = encode_peptides(["PEPTIDE", "ACDE"])
-    ...     assert tokens.shape[0] == 2
-    """
-
-    def _encode_peptides(peptides: list[str | tuple[str, str, str]]) -> torch.Tensor:
-        labels = []
-        for peptide in peptides:
-            match peptide:
-                case str():
-                    labels.append((peptide, "", ""))
-                case (sequence, mods, mod_sites):
-                    labels.append((sequence, mods, mod_sites))
-                case _:
-                    raise ValueError(f"Unsupported test peptide label: {peptide!r}")
-        sequences, mods, mod_sites = zip(*labels, strict=True)
-        _, tokens = BatchConverter(alphabet)({"sequence": sequences, "mods": mods, "mod_sites": mod_sites})
-        return tokens
-
-    return _encode_peptides
+def batch_converter(alphabet):
+    """Provide the production batch encoder."""
+    return BatchConverter(alphabet)
 
 
 @pytest.fixture(scope="session")
