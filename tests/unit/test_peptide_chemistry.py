@@ -2,7 +2,6 @@
 
 import pandas as pd
 import pytest
-from alphabase.constants.modification import MOD_DF
 from pyteomics.proforma import MassModification, ProForma, UnimodModification
 
 from alphanovo.peptides import (
@@ -24,30 +23,33 @@ def test_annotations_reject_unresolved_backbones(sequence, mods, sites):
         peptide_annotations(sequence, mods, sites)
 
 
+# Fixed UniMod monoisotopic deltas, independent of AlphaBase's runtime catalogue.
+# Records: https://www.unimod.org/modifications_view.php?editid1=<unimod_id_expected>
 @pytest.mark.parametrize(
-    ("annotation", "residue", "site", "unimod"),
+    ("annotation", "residue", "site", "unimod_id_expected", "mass_shift_expected", "label_expected"),
     [
-        ("Pyro-carbamidomethyl@C^Any_N-term", "C", 1, 26),
-        ("Label:13C(6)15N(2)+Acetyl@K", "K", 2, 836),
-        ("Label:13C(6)15N(2)+Dimethyl@K", "K", 2, 987),
-        ("Label:13C(6)15N(2)+GG@K", "K", 2, 864),
-        ("Label:13C(1)2H(3)+Oxidation@M", "M", 2, 885),
-        ("Oxidation+NEM@C", "C", 2, 1390),
-        ("Methyl+Deamidated@N", "N", 2, 528),
-        ("Methyl+Deamidated@Q", "Q", 2, 528),
-        ("Methyl+Acetyl:2H(3)@K", "K", 2, 768),
-        ("Glu->pyro-Glu+Methyl@E^Any_N-term", "E", 1, 1826),
+        ("Pyro-carbamidomethyl@C^Any_N-term", "C", 1, 26, 39.994915, "C[UNIMOD:26]AA"),
+        ("Label:13C(6)15N(2)+Acetyl@K", "K", 2, 836, 50.024764, "AK[UNIMOD:836]A"),
+        ("Label:13C(6)15N(2)+Dimethyl@K", "K", 2, 987, 36.045499, "AK[UNIMOD:987]A"),
+        ("Label:13C(6)15N(2)+GG@K", "K", 2, 864, 122.057126, "AK[UNIMOD:864]A"),
+        ("Label:13C(1)2H(3)+Oxidation@M", "M", 2, 885, 20.017100, "AM[UNIMOD:885]A"),
+        ("Oxidation+NEM@C", "C", 2, 1390, 141.042593, "AC[UNIMOD:1390]A"),
+        ("Methyl+Deamidated@N", "N", 2, 528, 14.999666, "AN[UNIMOD:528]A"),
+        ("Methyl+Deamidated@Q", "Q", 2, 528, 14.999666, "AQ[UNIMOD:528]A"),
+        ("Methyl+Acetyl:2H(3)@K", "K", 2, 768, 59.045045, "AK[UNIMOD:768]A"),
+        ("Glu->pyro-Glu+Methyl@E^Any_N-term", "E", 1, 1826, -3.994915, "E[UNIMOD:1826]AA"),
     ],
 )
-def test_combined_catalogue_annotations_roundtrip(annotation, residue, site, unimod):
+def test_combined_catalogue_annotations_roundtrip(
+    annotation, residue, site, unimod_id_expected, mass_shift_expected, label_expected
+):
     sequence = residue + "AA" if site == 1 else "A" + residue + "A"
     metadata = modification_metadata(annotation)
     assert metadata.kind == "unimod"
-    assert metadata.unimod_id == unimod
-    assert metadata.mass_shift == MOD_DF.loc[annotation, "mass"]
-    formatted = format_sequence_with_mods(sequence, annotation, str(site))
-    assert f"[UNIMOD:{unimod}]" in formatted
-    assert parse_modified_sequence(formatted) == (sequence, [annotation], [site], len(sequence))
+    assert metadata.unimod_id == unimod_id_expected
+    assert metadata.mass_shift == pytest.approx(mass_shift_expected, rel=0, abs=1e-6)
+    assert format_sequence_with_mods(sequence, annotation, str(site)) == label_expected
+    assert parse_modified_sequence(label_expected) == (sequence, [annotation], [site], len(sequence))
 
 
 def test_mus_musculus_overwrite_regression(alphabet):
