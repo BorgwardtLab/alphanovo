@@ -32,6 +32,7 @@ from typer.testing import CliRunner
 
 from alphanovo.constants.constants import MODIFICATIONS
 from alphanovo.peptides import format_sequence_with_mods, modification_metadata
+from alphanovo.peptides.annotations import Modification
 from alphanovo.peptides.parsing import parse_modified_sequence
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
@@ -911,12 +912,17 @@ class TestSpecLibToMGF:
         parsed_sequence, parsed_mods, parsed_sites, residue_count = parse_modified_sequence(formatted)
         assert (parsed_sequence, parsed_sites, residue_count) == (sequence, [site], len(sequence))
         parsed_metadata = modification_metadata(parsed_mods[0])
-        if metadata.unimod_id:
-            assert f"[UNIMOD:{metadata.unimod_id}]" in formatted
-            assert parsed_metadata.unimod_id == metadata.unimod_id
-        else:
-            assert "UNIMOD:" not in formatted
-            assert parsed_mods[0].startswith("MassShift:")
+        match metadata:
+            case Modification(kind="unimod", unimod_id=int(accession)):
+                assert f"[UNIMOD:{accession}]" in formatted
+                assert parsed_metadata.kind == "unimod"
+                assert parsed_metadata.unimod_id == accession
+            case Modification(kind="alphabase"):
+                assert metadata.unimod_id is None
+                assert "UNIMOD:" not in formatted
+                assert parsed_metadata.kind == "mass_delta"
+            case _:
+                pytest.fail(f"Expected catalogue metadata for {annotation!r}, got {metadata!r}")
         assert parsed_metadata.mass_shift == metadata.mass_shift
 
     @pytest.mark.parametrize(

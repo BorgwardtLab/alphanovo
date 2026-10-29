@@ -4,7 +4,11 @@ from decimal import Decimal
 
 from pyteomics.proforma import GenericModification, UnimodModification, to_proforma
 
-from alphanovo.peptides.annotations import modification_metadata, peptide_annotations
+from alphanovo.peptides.annotations import (
+    Modification,
+    modification_metadata,
+    peptide_annotations,
+)
 
 
 def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) -> str:
@@ -39,13 +43,12 @@ def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) 
 def _modification_tag(name: str) -> GenericModification | UnimodModification:
     """Use registered accessions without inferring identities from numeric deltas."""
     modification = modification_metadata(name)
-    match modification.unimod_id:
-        case None:
-            delta = name.partition("@")[0].removeprefix("MassShift:")
-            return GenericModification(delta)
-        case int() as accession if accession > 0:
+    match modification:
+        case Modification(kind="unimod", unimod_id=int(accession)):
             return UnimodModification(accession)
-        case 0:
-            return GenericModification(f"{Decimal(str(modification.mass_shift)):+f}")
+        case Modification(kind="alphabase", mass_shift=delta):
+            return GenericModification(f"{Decimal(str(delta)):+f}")
+        case Modification(kind="mass_delta", mass_shift_text=str(delta_text)):
+            return GenericModification(delta_text)
         case _:
-            raise ValueError(f"Invalid UniMod accession {modification.unimod_id!r} for {name!r}")
+            raise ValueError(f"Unsupported modification metadata {modification!r}")

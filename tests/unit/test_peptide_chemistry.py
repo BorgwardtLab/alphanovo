@@ -13,6 +13,7 @@ from alphanovo.peptides import (
     parse_modified_sequence,
     reference_residue_masses,
 )
+from alphanovo.peptides.annotations import Modification
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 
 
@@ -34,6 +35,7 @@ from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 def test_combined_catalogue_annotations_roundtrip(annotation, residue, site, unimod):
     sequence = residue + "AA" if site == 1 else "A" + residue + "A"
     metadata = modification_metadata(annotation)
+    assert metadata.kind == "unimod"
     assert metadata.unimod_id == unimod
     assert metadata.composition == MOD_DF.loc[annotation, "composition"]
     assert metadata.mass_shift == MOD_DF.loc[annotation, "mass"]
@@ -129,6 +131,45 @@ def test_exported_annotations_parse_as_standard_proforma(mods, sites, expected_t
     )
     tags.extend((-1, type(tag), tag.value) for tag in parsed.c_term or [])
     assert tags == expected_tags
+
+
+@pytest.mark.parametrize(
+    ("annotation", "expected_metadata", "site", "expected_label"),
+    [
+        (
+            "Oxidation@M",
+            Modification("M", 15.99491461957, "Oxidation@M", composition="O(1)", unimod_id=35, kind="unimod"),
+            "1",
+            "M[UNIMOD:35]P",
+        ),
+        (
+            "Pro->(2S,4R)-4-fluoroproline@P",
+            Modification(
+                "P", 17.9905781305, "Pro->(2S,4R)-4-fluoroproline@P", composition="F(1)H(-1)", kind="alphabase"
+            ),
+            "2",
+            "MP[+17.9905781305]",
+        ),
+        (
+            "MassShift:+12.345678901234567@Any_N-term",
+            Modification(
+                None,
+                12.345678901234567,
+                "MassShift:+12.345678901234567@Any_N-term",
+                0,
+                mass_shift_text="+12.345678901234567",
+                kind="mass_delta",
+            ),
+            "0",
+            "[+12.345678901234567]-MP",
+        ),
+    ],
+)
+def test_metadata_kinds_retain_chemistry_placement_and_numeric_text(
+    annotation, expected_metadata, site, expected_label
+):
+    assert modification_metadata(annotation) == expected_metadata
+    assert format_sequence_with_mods("MP", annotation, site) == expected_label
 
 
 def test_numeric_mass_deltas_do_not_modify_global_registry():
