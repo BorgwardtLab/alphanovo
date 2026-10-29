@@ -16,8 +16,10 @@ import subprocess
 import sys
 import traceback
 from array import array
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
+from threading import Event
 from typing import NamedTuple
 from unittest.mock import Mock, patch
 
@@ -132,6 +134,11 @@ def valid_labels():
         "M[+1.125]PEP",
         "PEPTIDE",
     ]
+
+
+@pytest.fixture
+def converter_batch_files(tmp_path):
+    return [tmp_path / f"input_{index}.mgf" for index in range(12)]
 
 
 def _write_label_mgf(path, labels, *, missing_peaks=False):
@@ -362,6 +369,78 @@ def test_mode_cli_reaches_file_workers(tmp_path, names, jobs, mode):
 
 class TestBaseSpectrumConverter:
     """Test the base converter functionality."""
+
+    @pytest.mark.parametrize("n_jobs", [1, 2], ids=["serial", "parallel"])
+    @pytest.mark.parametrize("has_failures", [False, True], ids=["success", "multiple-failures"])
+    def test_file_batch_finishes_all_files(self, converter_batch_files, tmp_path, monkeypatch, n_jobs, has_failures):
+        files = converter_batch_files
+        failures = (
+            {
+                files[0]: ValueError("invalid label"),
+                files[2]: OSError("write failed"),
+                files[11]: RuntimeError("parser bug"),
+            }
+            if has_failures
+            else {}
+        )
+        attempted = []
+
+        def convert(file_path, output_folder, *, mode):
+            assert mode == ConversionMode.SPECTRA_ONLY
+            attempted.append(file_path)
+            if file_path in failures:
+                raise failures[file_path]
+            (output_folder / file_path.with_suffix(".complete").name).write_text("finished")
+            return 1
+
+        monkeypatch.setattr(MGFParser, "process_single_file", convert)
+        expectation = pytest.raises(ExceptionGroup) if failures else nullcontext()
+        with expectation as caught:
+            MGFParser.process_files_parallel(files, tmp_path, n_jobs=n_jobs, mode=ConversionMode.SPECTRA_ONLY)
+
+        assert sorted(attempted) == sorted(files)
+        assert {path.name for path in tmp_path.glob("*.complete")} == {
+            path.with_suffix(".complete").name for path in files if path not in failures
+        }
+        if failures:
+            assert caught.value.exceptions == tuple(failures.values())
+            for file_path in failures:
+                assert str(file_path) in str(caught.value)
+
+    def test_parallel_file_failure_waits_for_other_worker(self, converter_batch_files, tmp_path, monkeypatch):
+        files = converter_batch_files
+        writer_started = Event()
+        writer_release = Event()
+        failure_reached = Event()
+        conversion_error = ValueError("invalid label")
+        output = tmp_path / "writer.complete"
+
+        def convert(file_path, output_folder, *, mode):
+            if file_path == files[10]:
+                writer_started.set()
+                assert writer_release.wait(timeout=10)
+                output.write_text("finished")
+            elif file_path == files[0]:
+                assert writer_started.wait(timeout=10)
+                failure_reached.set()
+                raise conversion_error
+            return 1
+
+        monkeypatch.setattr(MGFParser, "process_single_file", convert)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            batch = executor.submit(MGFParser.process_files_parallel, files, tmp_path, n_jobs=2)
+            try:
+                assert failure_reached.wait(timeout=10)
+                with pytest.raises(TimeoutError):
+                    batch.result(timeout=0.1)
+                assert not output.exists()
+            finally:
+                writer_release.set()
+            with pytest.raises(ExceptionGroup) as caught:
+                batch.result(timeout=10)
+
+        assert caught.value.exceptions == (conversion_error,)
+        assert output.read_text() == "finished"
 
     @pytest.mark.parametrize(
         ("seq", "expected"),
