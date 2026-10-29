@@ -7,7 +7,9 @@ from alphabase.constants.modification import MOD_INFO_DICT, ModificationKeys
 
 from alphanovo.constants.constants import MODIFICATION_ALIASES
 
-_MASS_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
+# Signs distinguish deltas from absolute residue masses; exponent notation can
+# consume glutamate E in bare labels such as C+57.021E+1.
+_MASS_NUMBER = re.compile(r"[+-](?:\d+(?:\.\d*)?|\.\d+)")
 
 
 @dataclass(frozen=True)
@@ -139,8 +141,8 @@ def modification_metadata(name: str) -> Modification:
 def _parse_mass_delta(annotation: str) -> float | None:
     """Read a signed numeric mass delta in Da; return None for a catalogue name.
 
-    The number may be an integer, decimal, or exponent. A numeric delta does
-    not identify a catalogue modification or replace its supplied precision.
+    The number must be a signed integer or decimal without an exponent. A numeric
+    delta does not identify a catalogue modification or replace its supplied precision.
 
     Examples
     --------
@@ -149,15 +151,13 @@ def _parse_mass_delta(annotation: str) -> float | None:
     15.995
     >>> _parse_mass_delta("MassShift:-17.027@Any_N-term")
     -17.027
-    >>> _parse_mass_delta("MassShift:+1e-9@M")
-    1e-09
     >>> _parse_mass_delta("Oxidation@M") is None
     True
     """
     if not annotation.startswith("MassShift:"):
         return None
     number = annotation.partition("@")[0].removeprefix("MassShift:")
-    if _MASS_NUMBER.fullmatch(number) is None or number[0] not in "+-":
+    if _MASS_NUMBER.fullmatch(number) is None:
         raise ValueError(f"Invalid mass delta: {annotation!r}")
     return float(number)
 
