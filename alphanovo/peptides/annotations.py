@@ -39,7 +39,9 @@ class Modification:
     unimod_id: int | None = None
 
 
-def peptide_annotations(sequence: str, mods: str, sites: str) -> list[tuple[str, int]]:
+def peptide_annotations(
+    sequence: str, mods: str, sites: str, *, validate_terminal: bool = True
+) -> list[tuple[str, int]]:
     """Read paired annotations without dropping repeated sites.
 
     Parameters
@@ -48,6 +50,9 @@ def peptide_annotations(sequence: str, mods: str, sites: str) -> list[tuple[str,
         Unmodified residue sequence.
     mods, sites : str
         Semicolon-separated AlphaBase annotations and corresponding sites.
+    validate_terminal : bool
+        Require residue-specific terminal annotations at their named terminus.
+        Disable when encoding stored labels at their supplied residue sites.
 
     Returns
     -------
@@ -62,12 +67,12 @@ def peptide_annotations(sequence: str, mods: str, sites: str) -> list[tuple[str,
     if len(names) != len(raw_sites):
         raise ValueError("Modification/site count differs")
     return [
-        (name, normalize_modification_site(sequence, name, int(site)))
+        (name, normalize_modification_site(sequence, name, int(site), validate_terminal=validate_terminal))
         for name, site in zip(names, raw_sites, strict=False)
     ]
 
 
-def normalize_modification_site(sequence: str, mod_name: str, site: int) -> int:
+def normalize_modification_site(sequence: str, mod_name: str, site: int, *, validate_terminal: bool = True) -> int:
     """Normalize terminal aliases and validate a single annotation's placement.
 
     Parameters
@@ -78,6 +83,9 @@ def normalize_modification_site(sequence: str, mod_name: str, site: int) -> int:
         AlphaBase annotation or explicit numeric mass delta.
     site : int
         AlphaBase site: 0, -1, or a one-based residue index.
+    validate_terminal : bool
+        Require residue-specific terminal annotations at their named terminus.
+        Residue matching, site bounds, and terminal alias checks always apply.
 
     Returns
     -------
@@ -99,6 +107,8 @@ def normalize_modification_site(sequence: str, mod_name: str, site: int) -> int:
             return 1
         case Modification(position=-1) if site_matches_last_residue:
             return len(sequence)
+        case Modification(residue=str(), position=1 | -1) if not validate_terminal and site_matches_residue:
+            return site
         case Modification(position=None) if site_matches_residue:
             return site
         case _:
