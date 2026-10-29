@@ -105,6 +105,8 @@ def normalize_modification_site(sequence: str, mod_name: str, site: int, *, vali
     site_matches_residue = 1 <= site <= len(sequence) and residue in (None, sequence[site - 1])
 
     match modification:
+        case Modification(position=None) if site_matches_residue:
+            return site
         case Modification(residue=None, position=0) if site == 0:
             return 0
         case Modification(residue=None, position=-1) if site == -1:
@@ -114,8 +116,6 @@ def normalize_modification_site(sequence: str, mod_name: str, site: int, *, vali
         case Modification(position=-1) if site_matches_last_residue:
             return len(sequence)
         case Modification(residue=str(), position=1 | -1) if not validate_terminal and site_matches_residue:
-            return site
-        case Modification(position=None) if site_matches_residue:
             return site
         case _:
             raise ValueError(f"Modification '{mod_name}' does not match site {site} of peptide '{sequence}'")
@@ -198,6 +198,8 @@ def _modification_from_alphabase(name: str, delta: float) -> Modification:
     residue_is_uppercase_letter = len(residue) == 1 and residue.isupper()
 
     match site_parts:
+        case [_] if residue_is_uppercase_letter:
+            return Modification(residue, delta, name)
         case [ModificationKeys.ANY_N_TERM | ModificationKeys.PROTEIN_N_TERM]:
             return Modification(None, delta, name, 0)
         case [ModificationKeys.ANY_C_TERM | ModificationKeys.PROTEIN_C_TERM]:
@@ -208,7 +210,5 @@ def _modification_from_alphabase(name: str, delta: float) -> Modification:
             return Modification(residue, delta, name, 1)
         case [_, ModificationKeys.ANY_C_TERM | ModificationKeys.PROTEIN_C_TERM]:
             return Modification(residue, delta, name, -1)
-        case [_] if residue_is_uppercase_letter:
-            return Modification(residue, delta, name)
         case _:
             raise ValueError(f"Unknown modification site {site!r} in {name!r}")
