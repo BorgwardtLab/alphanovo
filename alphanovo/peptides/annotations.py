@@ -7,7 +7,6 @@ from alphabase.constants.modification import MOD_INFO_DICT, ModificationKeys
 
 from alphanovo.constants.constants import MODIFICATION_ALIASES
 
-# Peptide mass changes use signed integers or decimals, e.g. +57 or -17.027.
 _MASS_NUMBER = re.compile(r"[+-](?:\d+(?:\.\d*)?|\.\d+)")
 
 
