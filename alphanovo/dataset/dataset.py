@@ -179,6 +179,9 @@ class InMemoryDataset(BaseSpectraDataset):
         context vectors will be looked up and included in each item.
     context_dim : int, optional
         Dimension of the context vectors stored in the JSON file.
+    skip_unavailable_charge : bool
+        Skip spectra with missing or zero charge while preserving stored spectrum
+        identities, fragment offsets and retention-time normalization.
 
     Attributes
     ----------
@@ -208,6 +211,7 @@ class InMemoryDataset(BaseSpectraDataset):
         load_isolation_windows: bool = False,
         alphabet: Alphabet | None = None,
         max_length: int | None = None,
+        skip_unavailable_charge: bool = False,
     ) -> None:
         super().__init__()
         self.root_dir = root_dir
@@ -244,11 +248,26 @@ class InMemoryDataset(BaseSpectraDataset):
         self.speclib_flat._fragment_df = accumulated_fragments
 
         self._validate_columns(self.speclib_flat.precursor_df.columns)
+        if skip_unavailable_charge:
+            self._filter_unavailable_charge()
         if alphabet is not None and max_length is not None:
             self._filter_by_max_length(alphabet, max_length)
         self._preprocessing = preprocessing
         logger.trace(f"InMemoryDataset initialized with {len(self)} items")
         self._is_preprocessed = is_preprocessed
+
+    def _filter_unavailable_charge(self) -> None:
+        precursors = self.speclib_flat.precursor_df
+        charge_unavailable = precursors["charge"].isna() | precursors["charge"].eq(0)
+        spectrum_count_skipped = int(charge_unavailable.sum())
+        if spectrum_count_skipped:
+            logger.warning(
+                "Skipped {}/{} spectra with missing or zero precursor charge from {}.",
+                spectrum_count_skipped,
+                len(precursors),
+                self.root_dir,
+            )
+            self.speclib_flat._precursor_df = precursors.loc[~charge_unavailable].reset_index(drop=True)
 
     def _filter_by_max_length(self, alphabet: Alphabet, max_length: int) -> None:
         """Drop peptides that exceed the decoder/collator position budget."""

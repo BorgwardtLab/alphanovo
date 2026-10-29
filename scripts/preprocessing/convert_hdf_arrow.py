@@ -54,7 +54,6 @@ _STRING_COLUMNS = {
 _INTEGER_COLUMNS = {
     "spec_idx",
     "nAA",
-    "charge",
 }
 
 
@@ -227,8 +226,7 @@ def hdf_to_arrow(  # noqa: PLR0913
 def _drop_empty_non_isolation_columns(precursor_df: pd.DataFrame) -> pd.DataFrame:
     """Drop columns that are entirely null and absent from the source HDF.
 
-    Isolation-window columns are exempt because complete windows are validated
-    before this cleanup step.
+    Charge and isolation-window columns preserve missing acquisition values.
 
     Parameters
     ----------
@@ -241,7 +239,9 @@ def _drop_empty_non_isolation_columns(precursor_df: pd.DataFrame) -> pd.DataFram
         The frame without its all-null non-isolation columns.
     """
     all_null_cols = [
-        c for c in precursor_df.columns if precursor_df[c].isna().all() and c not in ISOLATION_WINDOW_COLUMNS
+        c
+        for c in precursor_df.columns
+        if precursor_df[c].isna().all() and c not in {"charge", *ISOLATION_WINDOW_COLUMNS}
     ]
     if all_null_cols:
         logger.warning(f"Dropping all-null columns (not in source HDF): {all_null_cols}")

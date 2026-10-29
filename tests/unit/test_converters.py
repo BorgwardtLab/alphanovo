@@ -141,16 +141,18 @@ def converter_batch_files(tmp_path):
     return [tmp_path / f"input_{index}.mgf" for index in range(12)]
 
 
-def _write_label_mgf(path, labels, *, missing_peaks=False):
+def _write_label_mgf(path, labels, *, missing_peaks=False, charges=None):
+    charges = [2] * len(labels) if charges is None else charges
     path.write_text(
         "".join(
-            f"BEGIN IONS\nTITLE=Index={index}\nPEPMASS=500.0\nCHARGE=2+\nRTINSECONDS=100\n"
+            f"BEGIN IONS\nTITLE=Index={index}\nPEPMASS=500.0\nRTINSECONDS=100\n"
+            + (f"CHARGE={charge}+\n" if charge is not None else "")
             + (f"SEQ={label}\n" if label is not None else "")
             + "ISOLATION_WINDOW_TARGET_MZ=500.0\nISOLATION_WINDOW_LOWER_OFFSET=0.7\n"
             + "ISOLATION_WINDOW_UPPER_OFFSET=0.7\n"
             + (f"{100.0 + index} 10.0\n{200.0 + index} 20.0\n" if not missing_peaks or index == 10 else "")
             + "END IONS\n"
-            for index, label in enumerate(labels, start=10)
+            for index, (label, charge) in enumerate(zip(labels, charges, strict=True), start=10)
         )
     )
 
@@ -681,6 +683,24 @@ class TestMGFParser:
     def test_extract_charge(self, charge, expected):
         assert MGFParser._extract_charge({"charge": charge}) == expected
 
+    @pytest.mark.parametrize("mode", list(ConversionMode))
+    def test_missing_charge_survives_conversion_without_inventing_a_value(self, tmp_path, mode):
+        source = tmp_path / "charges.mgf"
+        _write_label_mgf(source, ["PEPTIDE"] * 3, charges=[2, None, 0])
+
+        assert MGFParser.process_single_file(source, tmp_path, mode=mode) == 3
+        library = SpecLibFlat()
+        library.load_hdf(str(source.with_suffix(".hdf")))
+        assert library.precursor_df["spec_idx"].tolist() == [10, 11, 12]
+        np.testing.assert_equal(library.precursor_df["charge"].to_numpy(), [2.0, np.nan, 0.0])
+        assert library.fragment_df["mz"].tolist() == [110.0, 210.0, 111.0, 211.0, 112.0, 212.0]
+
+        output = tmp_path / "exported.mgf"
+        convert_speclib_to_mgf(source.with_suffix(".hdf"), output, mode=mode)
+        spectra = _parse_mgf_content(output)
+        assert len(spectra) == 3
+        assert [spectrum.get("charge") for spectrum in spectra] == [2, None, None]
+
     @pytest.mark.parametrize(
         ("params", "expected"),
         [({"rtinseconds": "120.5"}, 120.5), ({"rtinminutes": "2.5"}, 150.0), ({}, 0.0)],
@@ -848,9 +868,13 @@ class TestMzMLParser:
         library.load_hdf(str(tmp_path / "acquired.hdf"))
         precursor = library.precursor_df.iloc[0]
         assert precursor.precursor_mz == expected_mz
-        assert precursor.charge == (charge or 0)
+        if charge is None:
+            assert np.isnan(precursor.charge)
+        else:
+            assert precursor.charge == charge
         assert precursor.precursor_mz_source == source
         assert f"{int(source == 'isolation_target')} spectra use the instrument isolation target" in caplog.text
+        assert f"{int(charge is None or charge == 0)} have unknown acquisition charge" in caplog.text
         assert library._fragment_df.mz.tolist() == spectrum["m/z array"]
 
     def test_extract_precursor_info_with_isolation_window(self):

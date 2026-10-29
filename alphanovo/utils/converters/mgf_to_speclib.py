@@ -46,7 +46,7 @@ class MGFParser(BaseSpectrumConverter):
         return index
 
     @staticmethod
-    def _extract_charge(params: dict) -> int:
+    def _extract_charge(params: dict) -> int | float:
         """
         Extract charge from spectrum params.
 
@@ -57,10 +57,10 @@ class MGFParser(BaseSpectrumConverter):
 
         Returns
         -------
-        int
-            The charge state
+        int | float
+            The supplied charge state, or ``NaN`` when absent.
         """
-        return int(re.sub(r"\D", "", str(params["charge"]))) if "charge" in params else 0
+        return int(re.sub(r"\D", "", str(params["charge"]))) if "charge" in params else math.nan
 
     @staticmethod
     def _extract_retention_time(params: dict) -> float:
@@ -195,7 +195,8 @@ class MGFParser(BaseSpectrumConverter):
 
         Supply acquisition charge upstream in the MGF's ``CHARGE`` field;
         search-engine assignments can differ. Conversion preserves ``CHARGE``
-        as ``charge`` and ``PEPMASS`` as ``precursor_mz``.
+        as ``charge`` and ``PEPMASS`` as ``precursor_mz``. An absent ``CHARGE``
+        remains missing as ``NaN`` in HDF.
         """
         mode = ConversionMode(mode)
         precursor_list = []
