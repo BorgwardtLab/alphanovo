@@ -1,4 +1,5 @@
 import itertools
+import traceback
 from pathlib import Path
 
 import numpy as np
@@ -8,7 +9,9 @@ from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset, read_hf_split_num_examples
+from alphanovo.dataset.collate import Collator
 from alphanovo.errors import IsolationWindowMissing
+from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 
@@ -41,6 +44,20 @@ def _make_hf_split(base_dir: Path, name: str, shards: list[dict[str, list]]) -> 
 @pytest.fixture(scope="session")
 def hf_split_with_metadata(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return _make_hf_split(tmp_path_factory.mktemp("hf_streaming"), "hf_dataset", [_sample_shard_data()])
+
+
+@pytest.fixture
+def hf_split_with_unsupported_target(tmp_path: Path) -> Path:
+    data = _sample_shard_data()
+    data.update(
+        {
+            "mods": ["", "Carbamyl@Any_N-term"],
+            "mod_sites": ["", "0"],
+            "source_file": ["first.raw", "second.raw"],
+            "spec_idx": [12, 79],
+        }
+    )
+    return _make_hf_split(tmp_path, "hf_encoding_error", [data])
 
 
 def _sample_shard_data() -> dict[str, list]:
@@ -293,6 +310,23 @@ def test_hf_streaming_dataset_max_length_filter(hf_split_with_metadata: Path, ca
     assert len(items) == 1
     assert items[0]["sequence"] == "PEPTIDE"
     assert "Filtered 1/2 streamed peptides exceeding max_length=8" in caplog.text
+
+
+def test_hf_streaming_encoding_error_preserves_source_identity(hf_split_with_unsupported_target, alphabet) -> None:
+    dataset = StreamingDataset(
+        root_dir=hf_split_with_unsupported_target,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+    )
+    items = list(dataset)
+    assert [item["source_file"] for item in items] == ["first.raw", "second.raw"]
+
+    with pytest.raises(UnsupportedPeptideEncodingError, match="fixed vocabulary") as caught:
+        Collator(alphabet)(items)
+
+    trace = "".join(traceback.format_exception(caught.value))
+    assert "batch_idx=1, source_file='second.raw', spec_idx=79" in trace
 
 
 @pytest.mark.parametrize("sequence", ["AMA", "AMM"])

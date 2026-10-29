@@ -1,3 +1,5 @@
+import traceback
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -10,6 +12,7 @@ from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset, decod
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
 from alphanovo.model.datamodule import DeNovoDataModule
+from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 
 
 def _write_minimal_hdf(path, precursor_extra: dict | None = None) -> None:
@@ -515,6 +518,81 @@ def test_in_memory_dataset_identifies_spectra_by_file_and_stored_index(test_data
     identity = dataset.spectrum_identity(np.array([len(dataset) - 1, 0]))
     assert identity["source_file"].tolist() == [precursor["source_file"].iloc[-1], precursor["source_file"].iloc[0]]
     assert identity["spec_idx"].tolist() == [int(precursor["spec_idx"].iloc[-1]), int(precursor["spec_idx"].iloc[0])]
+
+
+@pytest.fixture
+def encoding_error_hdf_dataset(tmp_path, request) -> InMemoryDataset:
+    sequence, mods, sites = request.param
+    first = tmp_path / "first.hdf"
+    second = tmp_path / "second.hdf"
+    _write_minimal_hdf(first)
+    _write_minimal_hdf(
+        second,
+        {
+            "sequence": [sequence],
+            "mods": [mods],
+            "mod_sites": [sites],
+            "nAA": [len(sequence)],
+            "spec_idx": [79],
+        },
+    )
+    return InMemoryDataset([str(first), str(second)], is_preprocessed=True)
+
+
+@pytest.mark.parametrize(
+    ("encoding_error_hdf_dataset", "error_type", "error_reason", "n_workers"),
+    [
+        pytest.param(
+            ("PEPTIDE", "Carbamyl@Any_N-term", "0"),
+            UnsupportedPeptideEncodingError,
+            "fixed vocabulary",
+            0,
+            id="unsupported-vocabulary",
+        ),
+        pytest.param(
+            ("CHEGGQSYK", "Ammonia-loss@C^Any_N-term;Carbamidomethyl@C", "1;1"),
+            UnsupportedPeptideEncodingError,
+            "Multiple residue annotations at site 1",
+            0,
+            id="stacked-modifications",
+        ),
+        pytest.param(
+            ("PEPTIDE", "Oxidation@M", "1"),
+            ValueError,
+            "does not match site",
+            0,
+            id="invalid-placement",
+        ),
+        pytest.param(
+            ("PEPTIDE", "Carbamyl@Any_N-term", "0"),
+            UnsupportedPeptideEncodingError,
+            "fixed vocabulary",
+            1,
+            id="worker-propagation",
+        ),
+    ],
+    indirect=["encoding_error_hdf_dataset"],
+)
+def test_collator_encoding_error_identifies_dataset_row(
+    encoding_error_hdf_dataset, alphabet, error_type, error_reason, n_workers
+) -> None:
+    dataset = encoding_error_hdf_dataset
+    assert dataset[1]["spec_idx"] == 1
+    loader = torch.utils.data.DataLoader(
+        dataset,
+        batch_size=2,
+        collate_fn=Collator(alphabet),
+        num_workers=n_workers,
+    )
+
+    with pytest.raises(error_type, match=error_reason) as caught:
+        next(iter(loader))
+
+    assert type(caught.value) is error_type
+    trace = "".join(traceback.format_exception(caught.value))
+    assert (
+        "batch_idx=1, source_file='second.hdf', spec_idx=1 (row index in the loaded dataset for InMemoryDataset)"
+    ) in trace
 
 
 def test_spectrum_identity_rejects_repeated_file_and_index(tmp_path) -> None:
