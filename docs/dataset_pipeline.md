@@ -132,14 +132,6 @@ within `INSTRUMENT_MASS_TOL_DA` (0.02 Da) that matches the residue and terminal 
 `Gln->pyro-Glu@Q^Any_N-term` at residue site 1. Unmatched deltas retain their
 supplied precision. The general peptide parser preserves all numeric deltas.
 
-External evaluation uses that shared parser for MGF references and prediction
-labels, including stacked and terminal annotations. Every MGF spectrum requires
-a nonempty valid reference; failures identify the file, spectrum and original
-label. Missing predictions remain abstentions, while malformed nonempty
-predictions raise. InstaNovo UniMod labels and PiPrimeNovo bracketed labels pass
-directly to the parser. An annotation outside the model alphabet survives
-parsing and raises an explicit error if token encoding is requested.
-
 Labeled MGF exports write ProForma in `SEQ`: known catalogue accessions use
 UniMod IDs (`M[UNIMOD:35]`), and supplied numeric deltas use signed brackets
 (`M[+15.995]`) without assigning an identity or changing their precision.
