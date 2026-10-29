@@ -1,9 +1,9 @@
 # Canonical dataset build
 
-The production corpus is built into a version root `$V` without deleting intermediate artifacts:
+The production corpus is built into a version root `$DATASET_ROOT` without deleting intermediate artifacts:
 
 ```text
-$V/
+$DATASET_ROOT/
 ├── _build/
 │   ├── gathered/
 │   ├── capped/
@@ -42,55 +42,55 @@ Run from the repository root. Hardware options such as worker counts, caches, sc
 ```bash
 uv run python scripts/preprocessing/filter_annotate_split.py \
   --input-root "$SOURCE" \
-  --output-root "$V/_build/gathered" \
+  --output-root "$DATASET_ROOT/_build/gathered" \
   --validation-hdf-dir "$VALIDATION_HDF" \
   --holdout "benchmark_holdout=sequences:$BENCHMARK_POOL:10" \
   --holdout "pxd006939_holdout=projects:PXD006939" \
   --holdout "ptm_holdout=sequences:$PTM_POOL:100"
 
 uv run python scripts/preprocessing/cap_psm_per_group.py \
-  --input "$V/_build/gathered" \
-  --output "$V/_build/capped"
+  --input "$DATASET_ROOT/_build/gathered" \
+  --output "$DATASET_ROOT/_build/capped"
 
 uv run python scripts/preprocessing/reshard.py \
-  --input "$V/_build/capped" \
-  --output "$V/_build/resharded"
+  --input "$DATASET_ROOT/_build/capped" \
+  --output "$DATASET_ROOT/_build/resharded"
 
 uv run python scripts/preprocessing/build_observed_noise_dataset.py \
-  --input "$V/_build/resharded" \
-  --output "$V/_build/observed_noise"
+  --input "$DATASET_ROOT/_build/resharded" \
+  --output "$DATASET_ROOT/_build/observed_noise"
 
 uv run python scripts/preprocessing/peptdeep/build_tto_speclib.py \
   --input-root "$SOURCE" \
-  --output "$V/_build/peptdeep/tto_lib.hdf"
+  --output "$DATASET_ROOT/_build/peptdeep/tto_lib.hdf"
 
 uv run --script scripts/preprocessing/peptdeep/run_tto.py \
-  --tto-speclib "$V/_build/peptdeep/tto_lib.hdf" \
+  --tto-speclib "$DATASET_ROOT/_build/peptdeep/tto_lib.hdf" \
   --model-dir "$PEPTDEEP_MODELS" \
-  --output "$V/_build/peptdeep/context.json"
+  --output "$DATASET_ROOT/_build/peptdeep/context.json"
 
 uv run --script scripts/preprocessing/peptdeep/calibrate_dropout.py \
-  --train-dir "$V/_build/observed_noise/train" \
+  --train-dir "$DATASET_ROOT/_build/observed_noise/train" \
   --model-root "$PEPTDEEP_MODELS" \
-  --context-path "$V/_build/peptdeep/context.json" \
-  --output "$V/_build/peptdeep/dropout_table.csv"
+  --context-path "$DATASET_ROOT/_build/peptdeep/context.json" \
+  --output "$DATASET_ROOT/_build/peptdeep/dropout_table.csv"
 
 uv run --script scripts/preprocessing/peptdeep/build_backbone_dataset.py \
-  --input-root "$V/_build/observed_noise" \
+  --input-root "$DATASET_ROOT/_build/observed_noise" \
   --model-root "$PEPTDEEP_MODELS" \
-  --context-path "$V/_build/peptdeep/context.json" \
-  --dropout-table "$V/_build/peptdeep/dropout_table.csv" \
-  --output-root "$V/_build/backbones"
+  --context-path "$DATASET_ROOT/_build/peptdeep/context.json" \
+  --dropout-table "$DATASET_ROOT/_build/peptdeep/dropout_table.csv" \
+  --output-root "$DATASET_ROOT/_build/backbones"
 
 uv run python scripts/preprocessing/reshard.py \
-  --input "$V/_build/backbones" \
-  --output "$V" \
+  --input "$DATASET_ROOT/_build/backbones" \
+  --output "$DATASET_ROOT" \
   --seed 43
 
 uv run python scripts/preprocessing/filter_validation_arrow.py \
-  --train-dir "$V/train" \
-  --validation-dir "$V/_build/gathered/validation" \
-  --output-dir "$V/validation" \
+  --train-dir "$DATASET_ROOT/train" \
+  --validation-dir "$DATASET_ROOT/_build/gathered/validation" \
+  --output-dir "$DATASET_ROOT/validation" \
   --by-species
 ```
 
