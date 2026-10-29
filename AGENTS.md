@@ -123,6 +123,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
   from file provenance. Use explicit stage dependencies instead of runtime audit
   files, repeated input scans or producer revalidation. Treat configured paths
   and generated artifacts as trusted.
+- Use concrete types for known data contracts instead of `Any`.
 - Do not use assignment expressions (`:=`) in conditions. Assign values to named variables before checking them.
 - Use structural pattern matching to express supported cases. When unmatched values are possible, add one `case _:` that raises an error identifying the unmatched value.
 - Prefer one descriptive type of error with the full context for the failure over multiple custom errors sprinkled over the control flow.
@@ -145,6 +146,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 ## Docstrings
 
 Use NumPy-style docstrings for public functions, classes, and methods.
+Keep docstrings for small data types brief; avoid repeating self-explanatory field annotations.
 
 Explain scientific helpers in plain English in the module docstring: inputs, steps, outputs and limits.
 
