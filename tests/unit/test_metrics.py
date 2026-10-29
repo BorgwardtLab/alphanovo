@@ -11,6 +11,7 @@ from torchmetrics.classification import (
 )
 
 from alphanovo.model.evaluate import get_batchable_metrics
+from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.metrics import (
     AbstractPeptideMetric,
@@ -29,6 +30,20 @@ from alphanovo.utils.metrics import (
 )
 
 alphabet = Alphabet()
+
+
+@pytest.mark.parametrize(
+    "peptide",
+    [
+        "PEPTIDB",
+        "PEPTIDX",
+        ("PEPTIDE", "Carbamyl@Any_N-term", "0"),
+        ("PEPTIDE", "MassShift:+12.345@P", "1"),
+    ],
+)
+def test_metric_encoding_rejects_unsupported_labels(encode_peptides, peptide):
+    with pytest.raises(UnsupportedPeptideEncodingError, match="fixed vocabulary"):
+        encode_peptides([peptide])
 
 
 @pytest.mark.parametrize("match_mode", ["ppm", "window"])
@@ -236,7 +251,7 @@ def generate_amino_acid_metric_edge_case_batches(
         ("completely_different_peptides_single_sequence", 0.0),
         ("corrupted_predicted_peptides_single_sequence", 1.0),
         ("mismatching_peptide_from_model", 0.0),
-        ("equivalent_peptides_masses", 0.0),
+        ("equivalent_peptides_masses", 3 / 5),
         ("empty_peptides", 0.3333),
     ],
 )
@@ -275,7 +290,7 @@ def test_peptide_recovery(request, peptides_fixture, result) -> None:
         ("different_counts_peptides_single_sequence", 1.0),
         ("completely_different_peptides_single_sequence", 7.0),
         ("corrupted_predicted_peptides_single_sequence", 0.0),
-        ("equivalent_peptides_masses", 11.2),
+        ("equivalent_peptides_masses", 2 / 5),
         ("empty_peptides", 4.6667),
     ],
 )
@@ -315,7 +330,7 @@ def test_peptide_levenshtein(request, peptides_fixture, result) -> None:
         ("completely_different_peptides_single_sequence", 0.0),
         ("corrupted_predicted_peptides_single_sequence", 1.0),
         ("mismatching_peptide_from_model", 0.6364),
-        ("equivalent_peptides_masses", 0.6774),
+        ("equivalent_peptides_masses", 13 / 15),
         ("empty_peptides", 0.0),
     ],
 )
@@ -354,7 +369,7 @@ def test_peptide_jaccard(request, peptides_fixture, result) -> None:
         ("completely_different_peptides_single_sequence", 0.0),
         ("corrupted_predicted_peptides_single_sequence", 1.0),
         ("mismatching_peptide_from_model", 0.6923),
-        ("equivalent_peptides_masses", 0.8857),
+        ("equivalent_peptides_masses", 33 / 35),
         ("empty_peptides", 0.0),
     ],
 )
@@ -396,7 +411,7 @@ def test_peptide_jaccard_count(request, peptides_fixture, result) -> None:
         ("completely_different_peptides_single_sequence", 0.0),
         ("corrupted_predicted_peptides_single_sequence", 1.0),
         ("mismatching_peptide_from_model", 0.5385),
-        ("equivalent_peptides_masses", 0.8000),
+        ("equivalent_peptides_masses", 33 / 35),
         ("empty_peptides", 0.0),
     ],
 )
@@ -701,6 +716,12 @@ def test_mass_er_empty_sequences(request) -> None:
     logger.info(f"Error rate for empty sequences: {er_score}")
 
     assert er_score == pytest.approx(2 / 3, abs=1e-4)
+
+
+def test_mass_er_equivalent_peptides(request) -> None:
+    truth, pred, _ = prepare_peptides("equivalent_peptides_masses", request)
+
+    assert compute_mass_metrics(truth, pred, MassER) == 0.0
 
 
 def test_mass_er_reset(request) -> None:

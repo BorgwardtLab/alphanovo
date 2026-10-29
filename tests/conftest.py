@@ -230,7 +230,7 @@ def different_order_peptides():
     """Peptide pairs with same AAs but different order."""
     return [
         ("PEPTIDE", "TIDEPEP"),
-        ("AAAABC", "BCAAAA"),
+        ("AAAAGC", "GCAAAA"),
     ]
 
 
@@ -284,7 +284,7 @@ def different_counts_peptides():
     """Peptide pairs with different AA counts."""
     return [
         ("PEPTIDE", "PEPPTIDE"),
-        ("AAAABC", "AAAABCC"),
+        ("AAAAGC", "AAAAGCC"),
     ]
 
 
@@ -300,8 +300,8 @@ def different_counts_peptides_single_sequence():
 def completely_different_peptides():
     """Peptide pairs that are completely different."""
     return [
-        ("PEPTIDE", "QRSVVWX"),
-        ("AAAAAA", "BBBBBB"),
+        ("PEPTIDE", "QRSVVWY"),
+        ("AAAAAA", "GGGGGG"),
     ]
 
 
@@ -309,7 +309,7 @@ def completely_different_peptides():
 def completely_different_peptides_single_sequence():
     """Peptide pairs that are completely different."""
     return [
-        ("PEPTIDE", "QRSVVWX"),
+        ("PEPTIDE", "QRSVVWY"),
     ]
 
 
@@ -466,12 +466,12 @@ def mismatching_peptide_from_model():
 
 @pytest.fixture(scope="session")
 def equivalent_peptides_masses():
-    """Peptide pairs with different AA counts."""
+    """Mass-equivalent peptides with I/L substitutions and deamidated N/Q."""
     return [
         ("PEPTIDE", "PEPTLDE"),
-        ("PEPTI[Deamidated@N]E", "PEPTIDE"),
-        ("PEPTID[Deamidated@Q]", "PEPTIDE"),
-        ("PEPTI[Deamidated@N][Deamidated@Q]", "PEPTIDE"),
+        (("PEPTINE", "Deamidated@N", "6"), "PEPTIDE"),
+        (("PEPTIDQ", "Deamidated@Q", "7"), "PEPTIDE"),
+        (("PEPTINQ", "Deamidated@N;Deamidated@Q", "6;7"), "PEPTIDE"),
         ("PEPTLDE", "PEPTIDE"),
     ]
 
@@ -564,9 +564,9 @@ def peptides_with_confidence():
     return [
         (("PEPTIDE", "PEPTIDE"), 0.9),  # exact match, high confidence
         (("PEPTIDE", "PEPIDE"), 0.7),  # similar, medium confidence
-        (("PEPTIDE", "QRSVVWX"), 0.3),  # completely different, low confidence
+        (("PEPTIDE", "QRSVVWY"), 0.3),  # completely different, low confidence
         (("AAAA", "AAAA"), 0.95),  # exact match, very high confidence
-        (("AAAA", "BBBB"), 0.1),  # completely different, very low confidence
+        (("AAAA", "GGGG"), 0.1),  # completely different, very low confidence
     ]
 
 
@@ -583,8 +583,8 @@ def peptides_with_confidence_masses():
     """Peptide pairs with confidence and mass equivalences."""
     return [
         (("PEPTIDE", "PEPTLDE"), 0.8),  # mass equivalent
-        (("PEPTI[Deamidated@N]E", "PEPTIDE"), 0.7),  # deamidated
-        (("PEPTIDE", "QRSVVWX"), 0.2),  # different
+        ((("PEPTINE", "Deamidated@N", "6"), "PEPTIDE"), 0.7),  # deamidated
+        (("PEPTIDE", "QRSVVWY"), 0.2),  # different
     ]
 
 
@@ -596,7 +596,7 @@ def peptides_with_precursor_info():
         ("PEPTIDE", "PEPTIDE"),
         ("PEPTIDE", "PEPIDE"),
         ("AAAA", "AAAA"),
-        ("AAAA", "BBBB"),
+        ("AAAA", "GGGG"),
     ]
 
     precursor_info = []
@@ -718,8 +718,8 @@ def minimal_config(tmp_path):
 def encode_peptides(alphabet):
     """Encode peptide sequences into batched tensors with special tokens.
 
-    This fixture provides a function that converts peptide strings into token
-    tensors with special tokens, mapping unresolved residues to the unknown token.
+    Uses the production BatchConverter for plain strings or
+    (sequence, mods, mod_sites) tuples.
 
     Parameters
     ----------
@@ -729,7 +729,7 @@ def encode_peptides(alphabet):
     Returns
     -------
     callable
-        A function that takes a list of peptide strings and returns a tensor
+        A function that takes a list of peptide strings or annotation tuples and returns a tensor
         of shape (batch_size, seq_len) with CLS, EOS tokens and padding.
 
     Example
@@ -739,15 +739,19 @@ def encode_peptides(alphabet):
     ...     assert tokens.shape[0] == 2
     """
 
-    def _encode_peptides(peptides: list[str]) -> torch.Tensor:
-        # Metric inputs may contain unresolved emitted residues, unlike training targets.
-        encoded = [
-            torch.tensor(
-                [alphabet.cls_idx, *[alphabet.tok_to_idx.get(aa, alphabet.unk_idx) for aa in peptide], alphabet.eos_idx]
-            )
-            for peptide in peptides
-        ]
-        return torch.nn.utils.rnn.pad_sequence(encoded, batch_first=True, padding_value=alphabet.padding_idx)
+    def _encode_peptides(peptides: list[str | tuple[str, str, str]]) -> torch.Tensor:
+        labels = []
+        for peptide in peptides:
+            match peptide:
+                case str():
+                    labels.append((peptide, "", ""))
+                case (sequence, mods, mod_sites):
+                    labels.append((sequence, mods, mod_sites))
+                case _:
+                    raise ValueError(f"Unsupported test peptide label: {peptide!r}")
+        sequences, mods, mod_sites = zip(*labels, strict=True)
+        _, tokens = BatchConverter(alphabet)({"sequence": sequences, "mods": mods, "mod_sites": mod_sites})
+        return tokens
 
     return _encode_peptides
 
