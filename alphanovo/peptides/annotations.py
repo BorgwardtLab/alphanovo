@@ -1,7 +1,8 @@
 """AlphaBase annotation metadata and peptide-site validation."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Literal
 
 from alphabase.constants.modification import MOD_INFO_DICT, ModificationKeys
 
@@ -12,7 +13,7 @@ _MASS_NUMBER = re.compile(r"[+-](?:\d+(?:\.\d*)?|\.\d+)")
 
 @dataclass(frozen=True)
 class Modification:
-    """Chemical annotation and its allowed residue/terminal placement.
+    """Modification mass and its allowed residue/terminal placement.
 
     Parameters
     ----------
@@ -22,21 +23,28 @@ class Modification:
         Incremental monoisotopic delta in Da.
     name : str
         Complete AlphaBase annotation name.
-    position : int | None
+    position : {-1, 0, 1} or None
         Terminal constraint: 0 for independent N-term, 1 for first residue,
         -1 for C-term/last residue, or None for any matching residue.
+    kind : {"unimod", "alphabase", "mass_delta"}
+        UniMod-identified chemistry, named AlphaBase chemistry without an
+        accession, or a supplied numeric delta.
     composition : str | None
-        AlphaBase elemental composition, when known.
+        AlphaBase elemental composition for named annotations.
     unimod_id : int | None
-        UniMod accession, when known.
+        Accession for ``unimod`` annotations; otherwise None.
+    mass_shift_text : str | None
+        Original signed number for ``mass_delta`` annotations; otherwise None.
     """
 
     residue: str | None
     mass_shift: float
     name: str
-    position: int | None = None
+    position: Literal[-1, 0, 1] | None = None
+    kind: Literal["unimod", "alphabase", "mass_delta"] = "alphabase"
     composition: str | None = None
     unimod_id: int | None = None
+    mass_shift_text: str | None = None
 
 
 def peptide_annotations(
@@ -126,7 +134,8 @@ def modification_metadata(name: str) -> Modification:
     Returns
     -------
     Modification
-        Chemical identity, delta, composition, UniMod accession, and placement.
+        Explicit annotation kind, chemical mass and placement, with a catalogue
+        accession/composition or the supplied numeric text as appropriate.
 
     Raises
     ------
@@ -135,15 +144,28 @@ def modification_metadata(name: str) -> Modification:
     """
     mass_delta = _parse_mass_delta(name)
     if mass_delta is not None:
-        return _modification_from_alphabase(name, mass_delta)
+        site = _modification_from_alphabase(name, mass_delta)
+        return replace(
+            site,
+            kind="mass_delta",
+            mass_shift_text=name.partition("@")[0].removeprefix("MassShift:"),
+        )
     catalogue_name = MODIFICATION_ALIASES.get(name, name)
     if catalogue_name not in MOD_INFO_DICT:
         raise ValueError(f"Unknown modification '{name}'")
     row = MOD_INFO_DICT[catalogue_name]
     site = _modification_from_alphabase(name, float(row["mass"]))
-    return Modification(
-        site.residue, site.mass_shift, name, site.position, str(row["composition"]), int(row["unimod_id"])
-    )
+    unimod_id = int(row["unimod_id"])
+    if unimod_id == 0:
+        return replace(site, kind="alphabase", composition=str(row["composition"]))
+    if unimod_id > 0:
+        return replace(
+            site,
+            kind="unimod",
+            composition=str(row["composition"]),
+            unimod_id=unimod_id,
+        )
+    raise ValueError(f"Invalid UniMod accession {unimod_id!r} for {name!r}")
 
 
 def _parse_mass_delta(annotation: str) -> float | None:
