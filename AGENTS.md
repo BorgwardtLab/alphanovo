@@ -26,11 +26,14 @@ Main paths:
 - `config/`: Hydra defaults for model, data, preprocessing, training, inference, logging, compute, loaders, and Submitit launchers.
 - `experiments/`: Hydra experiment overrides and experiment-specific scripts.
 - `scripts/`: training, inference, and preprocessing entry points.
-- `external_model_evals/`: external model evaluation helpers and CLIs.
 - `tests/`: pytest test suite and small committed fixtures under `tests/test_data/`.
 - `nbs/`, `docs/`: notebooks and project documentation.
 
 When changing repository organization, public workflows, training/inference entry points, or major data/model flow, update the relevant documentation in the same change so docs do not drift.
+
+External baseline prediction formatting and scoring are maintained in the separate
+`alphanovo-baselines` repository. Do not add baseline evaluation helpers that
+require baseline annotations to fit AlphaNovo's training alphabet.
 
 Brainstorm, plan, review, and similar working documents under `docs/` are local planning artifacts unless the user explicitly asks to version them.
 

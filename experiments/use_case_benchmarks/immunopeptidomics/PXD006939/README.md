@@ -1,5 +1,9 @@
 # Immunopeptidomics benchmark
 
+Baseline prediction formatting and scoring are maintained in the separate
+`alphanovo-baselines` repository. The legacy InstaNovo exporter that encoded
+predictions through AlphaNovo's training alphabet has been removed.
+
 ## PXD006939
 
 ### Context
