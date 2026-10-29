@@ -126,10 +126,10 @@ def converted_mzml(tmp_path_factory) -> tuple[Path, int]:
 @pytest.fixture
 def valid_labels():
     return [
-        "M(+15.99)PEP",
+        "M[+15.99]PEP",
         "C[Carbamidomethyl][Ammonia-loss]HEGGQSYK",
         "AK[Label:13C(6)15N(2)+Acetyl]A",
-        "M[MassShift:+1.125]PEP",
+        "M[+1.125]PEP",
         "PEPTIDE",
     ]
 
@@ -285,7 +285,8 @@ def test_mgf_export_label_modes(label_source, valid_labels, tmp_path, mode):
 
 @pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])
 @pytest.mark.parametrize(
-    "label", [None, ("", "", ""), ("MPEPTIDE", "Unknown@M", "1"), ("MPEPTIDE", "Oxidation@M", "2")]
+    "label",
+    [None, ("", "", ""), ("PEPXIDE", "", ""), ("MPEPTIDE", "Unknown@M", "1"), ("MPEPTIDE", "Oxidation@M", "2")],
 )
 def test_mgf_export_rejects_invalid_labels_before_writing(label_source, tmp_path, label):
     converter, source = label_source(["PEPTIDE", "PEPTIDE"])
@@ -312,7 +313,7 @@ def test_mgf_export_rejects_invalid_labels_before_writing(label_source, tmp_path
 @pytest.mark.parametrize("folder", [False, True], ids=["file", "folder"])
 @pytest.mark.parametrize("mode", [None, *ConversionMode], ids=["default", "spectra-only", "labeled"])
 def test_mgf_export_cli_modes(label_source, tmp_path, folder, mode):
-    converter, source = label_source(["PEPTIDE", "M[MassShift:+1.125]PEP"])
+    converter, source = label_source(["PEPTIDE", "M[+1.125]PEP"])
     converter.process_single_file(source, tmp_path)
     output = tmp_path / "exported"
     result = subprocess.run(  # noqa: S603
@@ -343,7 +344,7 @@ def test_mgf_export_cli_modes(label_source, tmp_path, folder, mode):
 @pytest.mark.parametrize("mode", [pytest.param(None, id="default-labeled"), *ConversionMode])
 def test_mode_cli_reaches_file_workers(tmp_path, names, jobs, mode):
     for name in names:
-        _write_label_mgf(tmp_path / f"{name}.mgf", ["PEPTIDE", "M[MassShift:+1.125]PEP"])
+        _write_label_mgf(tmp_path / f"{name}.mgf", ["PEPTIDE", "M[+1.125]PEP"])
     app = BaseSpectrumConverter.create_cli_app("MGF", "*.mgf", MGFParser)
     arguments = [str(tmp_path / "*.mgf"), "--output", str(tmp_path), "--jobs", str(jobs)]
     if mode is not None:
@@ -504,15 +505,21 @@ class TestModifiedSequenceParsing:
             ("", "", [], []),
             ("-17.027C+57.021HEGGQSYK", "CHEGGQSYK", ["MassShift:-17.027@Any_N-term", "MassShift:+57.021@C"], [0, 1]),
             ("+43.006-17.027QPEP", "QPEP", ["MassShift:+43.006@Any_N-term", "MassShift:-17.027@Any_N-term"], [0, 0]),
-            ("[+43.006-17.027]QPEP", "QPEP", ["MassShift:+43.006@Any_N-term", "MassShift:-17.027@Any_N-term"], [0, 0]),
+            (
+                "[+43.006][-17.027]QPEP",
+                "QPEP",
+                ["MassShift:+43.006@Any_N-term", "MassShift:-17.027@Any_N-term"],
+                [0, 0],
+            ),
             ("[Acetyl][Carbamyl]-PEP", "PEP", ["Acetyl@Any_N-term", "Carbamyl@Any_N-term"], [0, 0]),
             ("[Acetyl]-[Carbamyl]-PEP", "PEP", ["Acetyl@Any_N-term", "Carbamyl@Any_N-term"], [0, 0]),
             ("[Acetyl]PEP", "PEP", ["Acetyl@Any_N-term"], [0]),
             ("M[+15.995][-1.125]PEP", "MPEP", ["MassShift:+15.995@M", "MassShift:-1.125@M"], [1, 1]),
             ("M[UNIMOD:35]PEP", "MPEP", ["Oxidation@M"], [1]),
-            ("K[U:121]PEP", "KPEP", ["GG@K"], [1]),
+            ("K[UNIMOD:121]PEP", "KPEP", ["GG@K"], [1]),
             ("K[GlyGly]PEP", "KPEP", ["GG@K"], [1]),
             ("K[UNIMOD:836]PEP", "KPEP", ["Label:13C(6)15N(2)+Acetyl@K"], [1]),
+            ("D[Cation:Fe[II]]PEP", "DPEP", ["Cation:Fe[II]@D"], [1]),
             ("PEPM[Met->Hse]", "PEPM", ["Met->Hse@M^Any_C-term"], [4]),
             ("[Gln->pyro-Glu]-QPEP", "QPEP", ["Gln->pyro-Glu@Q^Any_N-term"], [1]),
             ("[Ammonia-loss]-QPEP", "QPEP", ["Gln->pyro-Glu@Q^Any_N-term"], [1]),
@@ -523,8 +530,8 @@ class TestModifiedSequenceParsing:
                 [1, 1],
             ),
             ("PEP-[Amidated][Amidated]", "PEP", ["Amidated@Any_C-term", "Amidated@Any_C-term"], [-1, -1]),
-            ("M[MassShift:+12.345678901234567]PEP", "MPEP", ["MassShift:+12.345678901234567@M"], [1]),
-            ("M(+.98)(-2.50)PEP", "MPEP", ["MassShift:+.98@M", "MassShift:-2.50@M"], [1, 1]),
+            ("M[+12.345678901234567]PEP", "MPEP", ["MassShift:+12.345678901234567@M"], [1]),
+            ("M[+.98][-2.50]PEP", "MPEP", ["MassShift:+.98@M", "MassShift:-2.50@M"], [1, 1]),
             ("PEPC+57.021E+1K", "PEPCEK", ["MassShift:+57.021@C", "MassShift:+1@E"], [4, 5]),
         ],
     )
@@ -533,7 +540,7 @@ class TestModifiedSequenceParsing:
         formatted = format_sequence_with_mods(sequence, ";".join(mods), ";".join(map(str, sites)))
         assert parse_modified_sequence(formatted) == (sequence, mods, sites, len(sequence))
 
-    @pytest.mark.parametrize("notation", ["M+15.995PEP", "M(+15.995)PEP", "M[+15.995]PEP"])
+    @pytest.mark.parametrize("notation", ["M+15.995PEP", "M[+15.995]PEP"])
     def test_numeric_notations_preserve_mass_deltas(self, notation):
         assert parse_modified_sequence(notation) == ("MPEP", ["MassShift:+15.995@M"], [1], 4)
 
@@ -543,12 +550,20 @@ class TestModifiedSequenceParsing:
             "PEP@TIDE",
             "PEP[TIDE",
             "PEP[]TIDE",
+            "M(+15.99)PEP",
+            "M(Oxidation)PEP",
             "M(+15.99PER",
             "MC+57.02)PEPR",
             "PEP()TIDE",
             "M[UNIMOD:999999]",
             "A[UNIMOD:35]",
             "M[Formula:O]",
+            "[+43.006-17.027]QPEP",
+            "M[MassShift:+1.125]PEP",
+            "M[MassShift:+1.125@M]PEP",
+            "M[Oxidation@M]PEP",
+            "[Acetyl@Any_N-term]-PEP",
+            "K[U:121]PEP",
             "M[MassShift:+1.5@K]",
             "M[MassShift:+1.5@Any_N-term]",
             "AM[Met->Hse]A",
@@ -578,14 +593,6 @@ class TestModifiedSequenceParsing:
         with pytest.raises(ValueError) as error:
             parse_modified_sequence(label)
         assert repr(label) in "".join(traceback.format_exception_only(error.value))
-
-    def test_optional_charge_suffix(self):
-        assert parse_modified_sequence("M[+15.995]PEP/2", allow_charge=True) == (
-            "MPEP",
-            ["MassShift:+15.995@M"],
-            [1],
-            4,
-        )
 
 
 class TestMGFParser:
@@ -983,22 +990,12 @@ class TestSpecLibToMGF:
         assert parse_modified_sequence(formatted) == ("PEPTMIDE", modifications, [0, 5, -1], 8)
         assert "[+12.345678901234567]" in formatted
 
-    @pytest.mark.parametrize(
-        ("delta", "message"),
-        [
-            ("+nan", "Invalid mass delta"),
-            ("+", "Invalid mass delta"),
-            ("12.3", "Invalid mass delta"),
-            ("+1_000", "Invalid mass delta"),
-            ("+1e-9", "Invalid mass delta"),
-            ("+1E-9", "Invalid mass delta"),
-        ],
-    )
-    def test_invalid_mass_delta_fails_export_and_parse(self, delta, message):
-        with pytest.raises(ValueError, match=message):
+    @pytest.mark.parametrize("delta", ["+nan", "+", "12.3", "+1_000", "+1e-9", "+1E-9"])
+    def test_invalid_mass_delta_fails_export_and_parse(self, delta):
+        with pytest.raises(ValueError, match="Invalid mass delta"):
             format_sequence_with_mods("MPEPTIDE", f"MassShift:{delta}@M", "1")
-        with pytest.raises(ValueError, match=message):
-            parse_modified_sequence(f"M[MassShift:{delta}]PEPTIDE")
+        with pytest.raises(ValueError, match="Unknown modifications"):
+            parse_modified_sequence(f"M[{delta}]PEPTIDE")
 
 
 class TestIntegratedConversions:

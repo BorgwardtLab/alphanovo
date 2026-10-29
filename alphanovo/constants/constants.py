@@ -5,7 +5,7 @@ from collections.abc import Mapping
 
 import yaml
 from alphabase.constants.aa import aa_formula
-from alphabase.constants.modification import MOD_MASS
+from alphabase.constants.modification import MOD_DF
 
 # Load vocabulary configuration
 VOCABULARY = {}
@@ -191,7 +191,10 @@ def generate_modifications() -> dict[str, float]:
     dict[str, float]
         Dictionary mapping modification names (in brackets) to their mass deltas.
     """
-    return {f"[{name}]": float(MOD_MASS[MODIFICATION_ALIASES.get(name, name)]) for name in METAPTCM_MODIFICATIONS}
+    mod_df = MOD_DF.set_index("mod_name", drop=False)
+    return {
+        f"[{name}]": float(mod_df.loc[MODIFICATION_ALIASES.get(name, name), "mass"]) for name in METAPTCM_MODIFICATIONS
+    }
 
 
 # Biochemical constants - the source of truth

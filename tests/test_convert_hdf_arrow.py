@@ -261,7 +261,8 @@ def stored_label_conversion(request, sample_hdf, sample_arrow_split, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "label", [None, ("", "", ""), ("MPEPTIDE", "Unknown@M", "1"), ("MPEPTIDE", "Oxidation@M", "2")]
+    "label",
+    [None, ("", "", ""), ("PEPXIDE", "", ""), ("MPEPTIDE", "Unknown@M", "1"), ("MPEPTIDE", "Oxidation@M", "2")],
 )
 @pytest.mark.parametrize("mode", [None, ConversionMode.LABELED], ids=["default", "labeled"])
 def test_stored_labels_are_required_unless_discarded(stored_label_conversion, label, mode):

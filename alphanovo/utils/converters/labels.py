@@ -4,7 +4,8 @@ from enum import StrEnum
 
 import pandas as pd
 
-from alphanovo.peptides.masses import reference_residue_masses
+from alphanovo.constants import AMINO_ACIDS
+from alphanovo.peptides.annotations import peptide_annotations
 
 LABEL_COLUMNS = ("sequence", "mods", "mod_sites", "nAA")
 
@@ -52,8 +53,15 @@ def apply_label_mode(
     label_rows_unique = labels.reset_index(drop=True).drop_duplicates().itertuples(name=None)
     for index, sequence, mods, sites in label_rows_unique:
         try:
-            reference_residue_masses(sequence, mods, sites)
+            _validate_label(sequence, mods, sites)
         except ValueError as error:
             context = f"Invalid peptide label in {source}, spectrum at index {index}"
             raise ValueError(f"{context}: sequence={sequence!r}, mods={mods!r}, sites={sites!r}: {error}") from error
     return precursors.assign(**labels, nAA=labels["sequence"].str.len().astype("int64"))
+
+
+def _validate_label(sequence: str, mods: str, sites: str) -> None:
+    """Validate backbone residues and annotation identities and sites."""
+    if not sequence or any(aa not in AMINO_ACIDS for aa in sequence):
+        raise ValueError(f"Unresolved reference residue sequence {sequence!r}")
+    peptide_annotations(sequence, mods, sites)

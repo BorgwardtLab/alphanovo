@@ -105,6 +105,9 @@ output is written. `--mode spectra-only` discards all labels without parsing the
 MGF output omits `SEQ`, and HDF/Arrow output clears `sequence`, `mods`, `mod_sites`
 and sets `nAA=0`. Neither mode selects a subset of labels.
 
+MGF/mzML labels accept bare signed deltas (`M+15.995`), square-bracketed
+deltas (`M[+15.995]`), names (`M[Oxidation]`), and UniMod IDs (`M[UNIMOD:35]`).
+
 Labeled MGF exports write ProForma in `SEQ`: known catalogue accessions use
 UniMod IDs (`M[UNIMOD:35]`), and supplied numeric deltas use signed brackets
 (`M[+15.995]`) without assigning an identity or changing their precision.

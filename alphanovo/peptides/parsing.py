@@ -1,6 +1,5 @@
 """Parse peptide annotations while preserving names and numeric mass deltas."""
 
-import re
 from functools import cache
 
 from alphabase.constants.modification import MOD_DF, ModificationKeys
@@ -14,18 +13,15 @@ from alphanovo.peptides.annotations import (
 )
 
 
-def parse_modified_sequence(sequence: str, *, allow_charge: bool = False) -> tuple[str, list[str], list[int], int]:
+def parse_modified_sequence(sequence: str) -> tuple[str, list[str], list[int], int]:
     """Parse annotations without inferring chemical identity from numeric deltas.
 
     Parameters
     ----------
     sequence : str
-        Bare, parenthesized or bracketed deltas, names, UniMod IDs, and explicit
-        MassShift annotations. Numeric deltas require an explicit sign and use
-        integer or decimal notation without exponents. Repeated tags retain
-        order and multiplicity.
-    allow_charge : bool
-        Accept a positive /charge suffix used by some external predictions.
+        Bare or square-bracketed deltas, square-bracketed names, and UniMod IDs.
+        Numeric deltas require an explicit sign and use integer or decimal
+        notation without exponents. Repeated tags retain order and multiplicity.
 
     Returns
     -------
@@ -40,10 +36,6 @@ def parse_modified_sequence(sequence: str, *, allow_charge: bool = False) -> tup
     """
     start = len(sequence) - len(sequence.lstrip())
     stop = len(sequence.rstrip())
-    if allow_charge:
-        charge_suffix = re.search(r"/[1-9]\d*$", sequence[start:stop])
-        if charge_suffix:
-            stop = start + charge_suffix.start()
     return _PeptideParser(sequence, start, stop).parse()
 
 
@@ -58,13 +50,12 @@ class _PeptideParser:
         self.residues: list[str] = []
         self.annotations: list[tuple[int, str, int]] = []
         self.c_terminal = False
-        self.previous_number = False
 
     def parse(self) -> tuple[str, list[str], list[int], int]:
         while self.cursor < self.stop:
             character = self.text[self.cursor]
             character_is_residue = character in AMINO_ACIDS
-            character_starts_annotation = character in "[(+-." or character.isdecimal()
+            character_starts_annotation = character in "[+-"
             separator_is_terminal = character == "-" and self.is_terminal_separator()
 
             match character:
@@ -95,7 +86,6 @@ class _PeptideParser:
             raise self.error("Trailing content after a C-terminal tag")
         self.residues.append(self.text[self.cursor])
         self.cursor += 1
-        self.previous_number = False
 
     def is_terminal_separator(self) -> bool:
         next_character = self.text[self.cursor + 1 : self.cursor + 2]
@@ -107,65 +97,58 @@ class _PeptideParser:
             raise self.error("Repeated terminal separator")
         self.c_terminal = bool(self.residues)
         self.cursor += 1
-        self.previous_number = False
         if self.cursor == self.stop:
             if self.residues:
                 raise self.error("Trailing terminal separator")
             return
-        if self.c_terminal and self.text[self.cursor] not in "[(":
+        if self.c_terminal and self.text[self.cursor] != "[":
             raise self.error("C-terminal separator requires a tag")
 
     def read_annotation(self) -> None:
         start = self.cursor
-        character = self.text[start]
-        if self.previous_number and character in ".0123456789":
-            raise self.error("Malformed numeric annotation")
-        values, self.cursor = _read_tag(self.text, self.cursor)
-        self.previous_number = character not in "[("
+        value, self.cursor = _read_tag(self.text, self.cursor)
         site = -1 if self.c_terminal else len(self.residues)
-        self.annotations.extend((site, value, start) for value in values)
+        self.annotations.append((site, value, start))
 
     def error(self, message: str, position: int | None = None) -> ValueError:
         position = self.cursor if position is None else position
         return _syntax_error(self.text, position, message)
 
 
-def _read_tag(text: str, cursor: int) -> tuple[list[str], int]:
-    """Read one bracketed tag or bare delta and return values plus the next cursor.
+def _read_tag(text: str, cursor: int) -> tuple[str, int]:
+    """Read one square-bracketed tag or bare delta and the next cursor.
 
     Examples
     --------
     >>> from alphanovo.peptides.parsing import _read_tag
     >>> _read_tag("M+15.995PEP", 1)
-    (['+15.995'], 8)
-    >>> _read_tag("[+43.006-17.027]QPEP", 0)
-    (['+43.006', '-17.027'], 16)
+    ('+15.995', 8)
+    >>> _read_tag("[+43.006]QPEP", 0)
+    ('+43.006', 9)
     >>> _read_tag("K[Label:13C(6)15N(2)+Acetyl]PEP", 1)[0]
-    ['Label:13C(6)15N(2)+Acetyl']
+    'Label:13C(6)15N(2)+Acetyl'
     """
     character = text[cursor]
     number_match = _MASS_NUMBER.match(text, cursor)
     match character:
-        case "[" | "(":
+        case "[":
             return _read_bracketed_tag(text, cursor)
         case _ if number_match is not None:
-            return [number_match.group()], number_match.end()
+            return number_match.group(), number_match.end()
         case _:
             raise _syntax_error(text, cursor, f"Unsupported syntax: {text[cursor:]!r}")
 
 
-def _read_bracketed_tag(text: str, cursor: int) -> tuple[list[str], int]:
-    """Read balanced delimiters without splitting isotope notation inside names."""
+def _read_bracketed_tag(text: str, cursor: int) -> tuple[str, int]:
+    """Read a square-bracketed tag, preserving nested brackets in names."""
     start = cursor
-    opening = text[start]
-    closing = "]" if opening == "[" else ")"
     depth = 1
     cursor += 1
     while cursor < len(text) and depth:
         character = text[cursor]
-        if character == opening:
+        if character == "[":
             depth += 1
-        elif character == closing:
+        elif character == "]":
             depth -= 1
         cursor += 1
     if depth:
@@ -176,30 +159,7 @@ def _read_bracketed_tag(text: str, cursor: int) -> tuple[list[str], int]:
     has_unsupported_metadata = "|" in value or "#" in value
     if has_unsupported_metadata:
         raise _syntax_error(text, start, "Tag alternatives, metadata and localization groups cannot be represented")
-    values = _split_mass_deltas(value)
-    return ([value] if values is None else values), cursor
-
-
-def _split_mass_deltas(value: str) -> list[str] | None:
-    """Split a tag consisting entirely of signed integer or decimal deltas.
-
-    Examples
-    --------
-    >>> from alphanovo.peptides.parsing import _split_mass_deltas
-    >>> _split_mass_deltas("+43.006-17.027")
-    ['+43.006', '-17.027']
-    >>> _split_mass_deltas("Label:13C(6)15N(2)+Acetyl") is None
-    True
-    """
-    values = []
-    cursor = 0
-    while cursor < len(value):
-        number = _MASS_NUMBER.match(value, cursor)
-        if number is None:
-            return None
-        values.append(number.group())
-        cursor = number.end()
-    return values or None
+    return value, cursor
 
 
 def _resolve_annotation(backbone: str, site: int, value: str) -> tuple[str, int]:
@@ -224,9 +184,7 @@ def _resolve_annotation(backbone: str, site: int, value: str) -> tuple[str, int]
             raise ValueError(f"Unknown annotation site {site!r} for peptide {backbone!r}, annotation {value!r}")
     boundary = ("n" if site in (0, 1) else "") + ("c" if site in (-1, len(backbone)) and site != 0 else "")
     if _MASS_NUMBER.fullmatch(value):
-        value = "MassShift:" + value
-    if value.startswith("MassShift:"):
-        name = value if "@" in value else f"{value}@{location}"
+        name = f"MassShift:{value}@{location}"
     else:
         name = _resolve_name(value, residue, boundary, terminal=site in (0, -1))
         metadata = modification_metadata(name)
@@ -242,9 +200,7 @@ def _resolve_name(value: str, residue: str | None, boundary: str, *, terminal: b
     if terminal:
         candidates.sort(key=lambda name: (modification_metadata(name).residue is not None, "Protein_" in name))
     for candidate in candidates:
-        if _site_matches(
-            modification_metadata(candidate), residue, boundary, terminal=terminal, site_explicit="@" in value
-        ):
+        if _site_matches(modification_metadata(candidate), residue, boundary, terminal=terminal):
             return candidate
     raise ValueError(f"Unknown modifications or invalid sites: {value!r} for {residue!r} at {boundary or 'residue'}")
 
@@ -252,11 +208,9 @@ def _resolve_name(value: str, residue: str | None, boundary: str, *, terminal: b
 def _name_candidates(value: str, residue: str | None, boundary: str, *, terminal: bool) -> list[str]:
     """Look up a UniMod accession or a name at the possible peptide sites."""
     name = _normalize_name(value, residue, boundary)
-    if name.isdigit() and value.casefold().startswith(("u:", "unimod:")):
+    if name.isdigit() and value.casefold().startswith("unimod:"):
         return MOD_DF.index[MOD_DF["unimod_id"] == int(name)].tolist()
     lookup = _catalogue_names()
-    if "@" in name:
-        return [lookup.get(name.casefold(), name)]
     candidates = []
     for site in _candidate_sites(residue, boundary, terminal=terminal):
         key = f"{name}@{site}".casefold()
@@ -268,8 +222,7 @@ def _name_candidates(value: str, residue: str | None, boundary: str, *, terminal
 def _normalize_name(value: str, residue: str | None, boundary: str) -> str:
     """Prepare a modification name or UniMod ID for site-aware lookup.
 
-    Strip the ``U:`` or ``UNIMOD:`` prefix. Recognized ``Name@Site`` annotations
-    keep their registered spelling. Short names expand ``GlyGly`` to ``GG`` and
+    Strip the ``UNIMOD:`` prefix. Short names expand ``GlyGly`` to ``GG`` and
     ``Ammonia-loss`` on N-terminal glutamine to ``Gln->pyro-Glu``.
 
     Parameters
@@ -296,21 +249,12 @@ def _normalize_name(value: str, residue: str | None, boundary: str) -> str:
     'GG'
     >>> _normalize_name("Ammonia-loss", "Q", "n")
     'Gln->pyro-Glu'
-    >>> _normalize_name("Ammonia-loss@C^Any_N-term", "C", "n")
-    'Ammonia-loss@C^Any_N-term'
     """
     name = value
-    if name[:2].casefold() == "u:":
-        name = name[2:]
-    elif name[:7].casefold() == "unimod:":
+    if name[:7].casefold() == "unimod:":
         name = name[7:]
-    lookup = _catalogue_names()
-    if "@" in name and name.casefold() in lookup:
-        return lookup[name.casefold()]
-    base, separator, location = name.partition("@")
-    if base.casefold() == "glygly":
-        base = "GG"
-    name = base + separator + location
+    if name.casefold() == "glygly":
+        name = "GG"
     is_glutamine_terminal_loss = name.casefold() == "ammonia-loss" and residue == "Q" and "n" in boundary
     return "Gln->pyro-Glu" if is_glutamine_terminal_loss else name
 
@@ -329,12 +273,10 @@ def _candidate_sites(residue: str | None, boundary: str, *, terminal: bool) -> l
     return sites
 
 
-def _site_matches(
-    modification: Modification, residue: str | None, boundary: str, *, terminal: bool, site_explicit: bool
-) -> bool:
+def _site_matches(modification: Modification, residue: str | None, boundary: str, *, terminal: bool) -> bool:
     """Check a catalogue annotation against its position in the supplied peptide."""
     needs_terminal_tag = modification.residue is None and modification.position is not None
-    if needs_terminal_tag and not terminal and not site_explicit:
+    if needs_terminal_tag and not terminal:
         return False
     if modification.residue is not None and modification.residue != residue:
         return False
