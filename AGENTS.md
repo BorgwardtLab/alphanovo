@@ -94,7 +94,8 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Do not put hard measurements in comments or docstrings. Timings, module counts, row counts, and test counts go stale silently and then mislead. State the mechanism and the direction of the trade-off instead, and keep the measured numbers in the commit message or PR description, where they are timestamped.
 - Prefer clear, explicit code over clever abstractions.
 - Do not use assignment expressions (`:=`) in conditions. Assign values to named variables before checking them.
-- Use structural pattern matching to express supported cases, followed by one `case _:` that raises an error identifying the unmatched value. Keep rejection handling in that catchall instead of branching out special-case exceptions.
+- Use structural pattern matching to express supported cases. When unmatched values are possible, add one `case _:` that raises an error identifying the unmatched value.
+- Prefer one descriptive type of error with the full context for the failure over multiple custom errors sprinkled over the control flow.
 - Keep changes limited to the requested scope. Do not perform incidental cleanup, remove useful docstrings, or reorganize modules and scripts that the PR does not extensively change, including conversion code.
 - Apply function-order conventions only to new or extensively rewritten modules: constants and data types, public entry points, orchestration, then private helpers grouped by responsibility. Preserve existing structure elsewhere.
 - Add defensive handling only for failures encountered in development or actual inputs. Contrived inputs and synthetic tests alone do not justify a guard. Surface data and code problems instead of silently repairing or discarding them.

@@ -257,6 +257,7 @@ class TestAlphabetTokenization:
     @pytest.mark.parametrize(
         ("sequence", "mods", "mod_sites"),
         [
+            ("", "", ""),
             ("PEPTIDE", "", ""),
             ("PEMTIDE", "Oxidation@M", "3"),
             ("PEPTIDE", "Acetyl@Any_N-term", "0"),
@@ -266,6 +267,7 @@ class TestAlphabetTokenization:
             ("EEPTIDE", "Acetyl@Any_N-term;Glu->pyro-Glu@E^Any_N-term", "0;1"),
         ],
         ids=[
+            "empty",
             "unmodified",
             "in_sequence_replace",
             "n_term_terminus_add",

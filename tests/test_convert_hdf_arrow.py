@@ -97,6 +97,38 @@ def sample_data() -> dict[str, Any]:
     return _sample_precursor_data()
 
 
+@pytest.fixture
+def peptide_metadata(sample_data):
+    spectrum_count = len(sample_data["sequences"])
+    return {
+        "proteins": ["P12345;P67890"] * spectrum_count,
+        "genes": ["GENE1;GENE2"] * spectrum_count,
+        "sequence_coverage": [0.8] * spectrum_count,
+        "sequence_gini": [0.2] * spectrum_count,
+        "normalized_count": [0.75] * spectrum_count,
+        "mass_accuracy": [0.01] * spectrum_count,
+        "pif": [0.9] * spectrum_count,
+        "sequence_with_bags": sample_data["sequences"],
+        "score": [0.95] * spectrum_count,
+        "beam_rank": [0] * spectrum_count,
+        "mod_seq_hash": list(range(101, 101 + spectrum_count)),
+        "mod_seq_charge_hash": list(range(201, 201 + spectrum_count)),
+    }
+
+
+@pytest.fixture
+def spectrum_metadata(sample_data):
+    spectrum_count = len(sample_data["sequences"])
+    return {
+        "source_file": ["acquired.mzML"] * spectrum_count,
+        "activation": ["HCD"] * spectrum_count,
+        "nce": [27.0] * spectrum_count,
+        "isolation_window_target_mz": sample_data["precursor_mzs"],
+        "isolation_window_lower_offset": [0.4] * spectrum_count,
+        "isolation_window_upper_offset": [0.6] * spectrum_count,
+    }
+
+
 def _build_speclib_hdf(
     hdf_path: Path,
     sample_data: dict[str, Any],
@@ -235,7 +267,7 @@ def stored_label_conversion(request, sample_hdf, sample_arrow_split, tmp_path):
         library.load_hdf(str(output))
         return library.precursor_df
 
-    def prepare_label(label):
+    def prepare_label(label, *, metadata=None):
         if request.param == "hdf-to-arrow":
             library = SpecLibFlat()
             library.load_hdf(str(source))
@@ -243,6 +275,7 @@ def stored_label_conversion(request, sample_hdf, sample_arrow_split, tmp_path):
                 library._precursor_df = library.precursor_df.drop(columns=list(LABEL_COLUMNS))
             else:
                 library.precursor_df.loc[1, list(LABEL_COLUMNS[:3])] = label
+            library._precursor_df = library.precursor_df.assign(**(metadata or {}))
             library.save_hdf(str(source))
         else:
             shard = next(source.glob("*.arrow"))
@@ -254,10 +287,78 @@ def stored_label_conversion(request, sample_hdf, sample_arrow_split, tmp_path):
             else:
                 for column, value in zip(LABEL_COLUMNS[:3], label, strict=True):
                     data[column][1] = value
+            data.update(metadata or {})
             _write_stream(shard, data)
         return convert
 
     return source, output, prepare_label
+
+
+@pytest.mark.parametrize("mode", list(ConversionMode))
+def test_conversion_mode_applies_annotation_policy(sample_data, peptide_metadata, spectrum_metadata, mode):
+    source = pd.DataFrame(
+        {
+            "sequence": sample_data["sequences"],
+            "mods": sample_data["mods_list"],
+            "mod_sites": sample_data["mod_sites_list"],
+            "nAA": sample_data["n_aas"],
+            **peptide_metadata,
+            **spectrum_metadata,
+        },
+        index=range(10, 15),
+    )
+    source_before = source.copy(deep=True)
+    converted = mode.apply_labels(source, source="annotated.hdf")
+    pd.testing.assert_frame_equal(source, source_before)
+    pd.testing.assert_frame_equal(converted[list(spectrum_metadata)], source[list(spectrum_metadata)])
+    if mode == ConversionMode.SPECTRA_ONLY:
+        assert set(converted).isdisjoint(peptide_metadata)
+        assert converted[list(LABEL_COLUMNS[:3])].eq("").all().all()
+        assert converted["nAA"].eq(0).all()
+    else:
+        pd.testing.assert_frame_equal(converted, source)
+
+
+@pytest.mark.parametrize("mode", [None, *ConversionMode], ids=["default", "spectra-only", "labeled"])
+@pytest.mark.parametrize("annotation_columns", [None, ("proteins",), ()], ids=["all", "partial", "absent"])
+def test_stored_metadata_follows_conversion_mode(
+    stored_label_conversion, sample_data, peptide_metadata, spectrum_metadata, mode, annotation_columns
+):
+    source, _, prepare_label = stored_label_conversion
+    annotations = {
+        column: values
+        for column, values in peptide_metadata.items()
+        if annotation_columns is None or column in annotation_columns
+    }
+    label = tuple(sample_data[column][1] for column in ("sequences", "mods_list", "mod_sites_list"))
+    convert = prepare_label(label, metadata={**annotations, **spectrum_metadata})
+    converted = convert(**({} if mode is None else {"mode": mode}))
+
+    metadata_expected = {
+        "charge": sample_data["charges"],
+        "precursor_mz": sample_data["precursor_mzs"],
+        "rt": sample_data["rts"],
+        "rt_norm": sample_data["rt_norms"],
+        "spec_idx": sample_data["spec_idxs"],
+        **spectrum_metadata,
+    }
+    pd.testing.assert_frame_equal(
+        converted[list(metadata_expected)], pd.DataFrame(metadata_expected), check_dtype=False
+    )
+    hash_columns = {"mod_seq_hash", "mod_seq_charge_hash"}
+    if mode == ConversionMode.SPECTRA_ONLY:
+        assert set(converted).isdisjoint(annotations.keys() - hash_columns)
+        assert converted[list(LABEL_COLUMNS[:3])].eq("").all().all()
+        assert converted["nAA"].eq(0).all()
+        for column in annotations.keys() & hash_columns:
+            if column in converted:
+                assert converted[column].ne(annotations[column]).all()
+    else:
+        columns_retained = [column for column in annotations if source.suffix != ".hdf" or column not in hash_columns]
+        assert set(converted) & (peptide_metadata.keys() - hash_columns) == annotations.keys() - hash_columns
+        assert converted[columns_retained].to_dict("list") == {
+            column: annotations[column] for column in columns_retained
+        }
 
 
 @pytest.mark.parametrize(

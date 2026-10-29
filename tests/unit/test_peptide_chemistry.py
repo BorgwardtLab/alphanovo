@@ -9,9 +9,19 @@ from alphanovo.peptides import (
     format_sequence_with_mods,
     modification_metadata,
     parse_modified_sequence,
+    peptide_annotations,
 )
 from alphanovo.peptides.annotations import Modification
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
+
+
+@pytest.mark.parametrize(
+    ("sequence", "mods", "sites"),
+    [("", "", ""), ("PEPXIDE", "", ""), ("MPEPXIDE", "Oxidation@M", "1")],
+)
+def test_annotations_reject_unresolved_backbones(sequence, mods, sites):
+    with pytest.raises(ValueError, match="Unresolved reference residue sequence"):
+        peptide_annotations(sequence, mods, sites)
 
 
 @pytest.mark.parametrize(
