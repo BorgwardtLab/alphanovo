@@ -202,7 +202,7 @@ def _load_casanovo_predictions_helper(
     if not raw_predictions:
         return None
 
-    sequences, mods, mod_sites = extract_aa_sequence_and_mod_details(raw_predictions)
+    sequences, mods, mod_sites = extract_aa_sequence_and_mod_details(raw_predictions, source=pred_path)
 
     confidence_scores = process_casanovo_confidence_scores(pred_path)
     conf_tensor = None
