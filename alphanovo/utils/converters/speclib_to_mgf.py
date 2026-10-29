@@ -15,7 +15,7 @@ from loguru import logger
 from tqdm import tqdm
 
 from alphanovo.peptides import format_sequence_with_mods
-from alphanovo.utils.converters.labels import ConversionMode, apply_label_mode
+from alphanovo.utils.converters.labels import ConversionMode
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 
 
@@ -56,7 +56,7 @@ def convert_speclib_to_mgf(
     logger.info(f"Writing MGF to {output_mgf}...")
 
     mode = ConversionMode(mode)
-    precursor_df = apply_label_mode(speclib.precursor_df, source=str(input_hdf), mode=mode)
+    precursor_df = mode.apply_labels(speclib.precursor_df, source=str(input_hdf))
     fragment_df = speclib._fragment_df
 
     output_mgf.parent.mkdir(parents=True, exist_ok=True)
@@ -86,7 +86,7 @@ def convert_speclib_to_mgf(
                 outfile.write(f"CHARGE={int(charge)}+\n")
             if rt > 0:
                 outfile.write(f"RTINSECONDS={rt}\n")
-            if mode == ConversionMode.LABELED:
+            if mode.labels_required:
                 formatted_seq = format_sequence_with_mods(sequence, mods, mod_sites)
                 outfile.write(f"SEQ={formatted_seq}\n")
             for name in ISOLATION_WINDOW_COLUMNS:

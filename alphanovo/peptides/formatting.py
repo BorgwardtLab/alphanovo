@@ -30,6 +30,8 @@ def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) 
     str
         Peptide with UniMod tags for known accessions and mass deltas otherwise.
     """
+    if not sequence and not mods_str and not mod_sites_str:
+        return ""
     tags: dict[int, list[GenericModification | UnimodModification]] = {}
     for name, site in peptide_annotations(sequence, mods_str, mod_sites_str):
         tags.setdefault(site, []).append(_modification_tag(name))

@@ -105,6 +105,12 @@ spectrum output is written. `--mode spectra-only` discards all labels without pa
 MGF output omits `SEQ`, and HDF/Arrow output clears `sequence`, `mods`, `mod_sites`
 and sets `nAA=0`. Neither mode selects a subset of labels.
 
+Spectra-only conversion removes `proteins`, `genes`, source peptide hashes,
+`sequence_with_bags`, `score`, `beam_rank`, and the fragment-match metrics `pif`,
+`sequence_coverage`, `sequence_gini`, `normalized_count` and `mass_accuracy`.
+AlphaBase generates hashes from the empty labels when saving HDF. Observed peaks,
+acquisition metadata and spectrum provenance are preserved.
+
 MGF/mzML batch conversion attempts every input file and waits for all workers to
 finish before raising one grouped error listing every failed file and its cause.
 

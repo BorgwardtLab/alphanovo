@@ -7,7 +7,7 @@ from typing import Literal
 
 from alphabase.constants.modification import MOD_INFO_DICT, ModificationKeys
 
-from alphanovo.constants.constants import MODIFICATION_ALIASES
+from alphanovo.constants.constants import AMINO_ACIDS, MODIFICATION_ALIASES
 
 _MASS_NUMBER = re.compile(r"[+-](?:\d+(?:\.\d*)?|\.\d+)")
 
@@ -48,12 +48,12 @@ class Modification:
 def peptide_annotations(
     sequence: str, mods: str, sites: str, *, validate_terminal: bool = True
 ) -> list[tuple[str, int]]:
-    """Read paired annotations without dropping repeated sites.
+    """Validate the backbone and read annotations without dropping repeated sites.
 
     Parameters
     ----------
     sequence : str
-        Unmodified residue sequence.
+        Nonempty unmodified sequence of supported amino-acid residues.
     mods, sites : str
         Semicolon-separated AlphaBase annotations and corresponding sites.
     validate_terminal : bool
@@ -64,7 +64,14 @@ def peptide_annotations(
     -------
     list[tuple[str, int]]
         Supplied identities and normalized sites, in input order.
+
+    Raises
+    ------
+    ValueError
+        If the backbone, modification identities, or sites are invalid.
     """
+    if not sequence or any(residue not in AMINO_ACIDS for residue in sequence):
+        raise ValueError(f"Unresolved reference residue sequence {sequence!r}")
     if not mods and not sites:
         return []
     if not mods or not sites:

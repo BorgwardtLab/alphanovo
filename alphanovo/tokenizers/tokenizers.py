@@ -450,6 +450,8 @@ class Alphabet:
         ... )
         True
         """
+        if not mods and not positions:
+            return len(sequence)
         return len(sequence) + sum(
             site <= 0 for _, site in peptide_annotations(sequence, mods, positions, validate_terminal=False)
         )

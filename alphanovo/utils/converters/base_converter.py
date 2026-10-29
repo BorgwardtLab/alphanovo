@@ -120,7 +120,7 @@ class BaseSpectrumConverter(ABC):
             If labeled conversion receives an absent, empty, or invalid annotation.
         """
         mode = ConversionMode(mode)
-        if mode == ConversionMode.SPECTRA_ONLY:
+        if not mode.labels_required:
             return {"sequence": "", "mods": "", "mod_sites": "", "nAA": 0}
         if not seq or not seq.strip():
             raise ValueError("A nonempty peptide label is required in labeled mode")
