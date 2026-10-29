@@ -29,8 +29,6 @@ class Modification:
     kind : {"unimod", "alphabase", "mass_delta"}
         UniMod-identified chemistry, named AlphaBase chemistry without an
         accession, or a supplied numeric delta.
-    composition : str | None
-        AlphaBase elemental composition for named annotations.
     unimod_id : int | None
         Accession for ``unimod`` annotations; otherwise None.
     mass_shift_text : str | None
@@ -42,7 +40,6 @@ class Modification:
     name: str
     position: Literal[-1, 0, 1] | None = None
     kind: Literal["unimod", "alphabase", "mass_delta"] = "alphabase"
-    composition: str | None = None
     unimod_id: int | None = None
     mass_shift_text: str | None = None
 
@@ -135,7 +132,7 @@ def modification_metadata(name: str) -> Modification:
     -------
     Modification
         Explicit annotation kind, chemical mass and placement, with a catalogue
-        accession/composition or the supplied numeric text as appropriate.
+        accession or the supplied numeric text as appropriate.
 
     Raises
     ------
@@ -157,12 +154,11 @@ def modification_metadata(name: str) -> Modification:
     site = _modification_from_alphabase(name, float(row["mass"]))
     unimod_id = int(row["unimod_id"])
     if unimod_id == 0:
-        return replace(site, kind="alphabase", composition=str(row["composition"]))
+        return site
     if unimod_id > 0:
         return replace(
             site,
             kind="unimod",
-            composition=str(row["composition"]),
             unimod_id=unimod_id,
         )
     raise ValueError(f"Invalid UniMod accession {unimod_id!r} for {name!r}")

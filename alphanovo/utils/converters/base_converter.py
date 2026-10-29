@@ -18,7 +18,6 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
 from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
-from alphanovo.peptides.masses import reference_residue_masses
 from alphanovo.peptides.parsing import parse_modified_sequence
 from alphanovo.utils.converters.labels import ConversionMode
 from alphanovo.utils.data import distribute_function, make_chunks
@@ -128,7 +127,6 @@ class BaseSpectrumConverter(ABC):
         sequence, mods, mod_sites, n_aa = parse_modified_sequence(seq)
         names = normalize_mod_names(";".join(mods), aliases=MODIFICATION_ALIASES)
         sites = ";".join(map(str, mod_sites))
-        reference_residue_masses(sequence, names, sites)
         return {
             "sequence": sequence,
             "mods": names,

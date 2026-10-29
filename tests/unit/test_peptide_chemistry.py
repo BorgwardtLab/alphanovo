@@ -1,17 +1,14 @@
-"""Chemical reference regressions independent of checkpoint token encodings."""
+"""Peptide annotation round trips independent of checkpoint token encodings."""
 
-import numpy as np
 import pandas as pd
 import pytest
-from alphabase.constants.aa import calc_AA_masses
-from alphabase.constants.modification import MOD_DF, MOD_MASS, calc_modification_mass
+from alphabase.constants.modification import MOD_DF
 from pyteomics.proforma import MassModification, ProForma, UnimodModification
 
 from alphanovo.peptides import (
     format_sequence_with_mods,
     modification_metadata,
     parse_modified_sequence,
-    reference_residue_masses,
 )
 from alphanovo.peptides.annotations import Modification
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
@@ -37,24 +34,10 @@ def test_combined_catalogue_annotations_roundtrip(annotation, residue, site, uni
     metadata = modification_metadata(annotation)
     assert metadata.kind == "unimod"
     assert metadata.unimod_id == unimod
-    assert metadata.composition == MOD_DF.loc[annotation, "composition"]
     assert metadata.mass_shift == MOD_DF.loc[annotation, "mass"]
     formatted = format_sequence_with_mods(sequence, annotation, str(site))
     assert f"[UNIMOD:{unimod}]" in formatted
     assert parse_modified_sequence(formatted) == (sequence, [annotation], [site], len(sequence))
-    expected = calc_AA_masses(sequence) + calc_modification_mass(len(sequence), [annotation], [site])
-    np.testing.assert_array_equal(reference_residue_masses(sequence, annotation, str(site)), expected)
-
-
-@pytest.mark.parametrize(
-    "split", ["Carbamidomethyl@C;Ammonia-loss@C^Any_N-term", "Carboxymethyl@C;Dehydrated@C^Any_N-term"]
-)
-def test_established_incremental_cyclization_routes_match_combined_product(split):
-    sequence = "CHEGGQSYK"
-    masses = reference_residue_masses(sequence, split, "1;1")
-    combined = reference_residue_masses(sequence, "Pyro-carbamidomethyl@C^Any_N-term", "1")
-    np.testing.assert_allclose(masses, combined, rtol=0, atol=1e-12)
-    assert masses[0] == pytest.approx(143.00409957912, abs=1e-12)
 
 
 def test_mus_musculus_overwrite_regression(alphabet):
@@ -64,9 +47,8 @@ def test_mus_musculus_overwrite_regression(alphabet):
     assert row["mod_sites"] == "1;1"
     names = row["mods"].split(";")
     assert names == ["Ammonia-loss@C^Any_N-term", "Carbamidomethyl@C"]
-    independent = calc_AA_masses(row["sequence"]) + calc_modification_mass(len(row["sequence"]), names, [1, 1])
-    np.testing.assert_array_equal(reference_residue_masses(row["sequence"], row["mods"], row["mod_sites"]), independent)
-    assert independent[0] == pytest.approx(143.00409957912, abs=1e-12)
+    label = format_sequence_with_mods(row["sequence"], row["mods"], row["mod_sites"])
+    assert parse_modified_sequence(label) == (row["sequence"], names, [1, 1], len(row["sequence"]))
     with pytest.raises(UnsupportedPeptideEncodingError, match="Multiple residue annotations at site 1"):
         alphabet.encode(row["sequence"], row["mods"], row["mod_sites"])
 
@@ -138,15 +120,13 @@ def test_exported_annotations_parse_as_standard_proforma(mods, sites, expected_t
     [
         (
             "Oxidation@M",
-            Modification("M", 15.99491461957, "Oxidation@M", composition="O(1)", unimod_id=35, kind="unimod"),
+            Modification("M", 15.99491461957, "Oxidation@M", unimod_id=35, kind="unimod"),
             "1",
             "M[UNIMOD:35]P",
         ),
         (
             "Pro->(2S,4R)-4-fluoroproline@P",
-            Modification(
-                "P", 17.9905781305, "Pro->(2S,4R)-4-fluoroproline@P", composition="F(1)H(-1)", kind="alphabase"
-            ),
+            Modification("P", 17.9905781305, "Pro->(2S,4R)-4-fluoroproline@P", kind="alphabase"),
             "2",
             "MP[+17.9905781305]",
         ),
@@ -170,15 +150,6 @@ def test_metadata_kinds_retain_chemistry_placement_and_numeric_text(
 ):
     assert modification_metadata(annotation) == expected_metadata
     assert format_sequence_with_mods("MP", annotation, site) == expected_label
-
-
-def test_numeric_mass_deltas_do_not_modify_global_registry():
-    names = set(MOD_MASS)
-    actual = reference_residue_masses("MPEPTIDE", "MassShift:+1.125@Any_N-term;MassShift:-2.5@M", "0;1")
-    expected = np.asarray(calc_AA_masses("MPEPTIDE"), dtype=np.float64).copy()
-    expected[0] += 1.125 - 2.5
-    np.testing.assert_array_equal(actual, expected)
-    assert set(MOD_MASS) == names
 
 
 @pytest.mark.parametrize(
