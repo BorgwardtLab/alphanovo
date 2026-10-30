@@ -168,7 +168,7 @@ def test_prepare_preserves_full_references_peaks_and_acquisition_identity(prepar
     )
 
 
-@pytest.mark.parametrize("error", ["missing-scan", "precursor", "charge", "source-map", "label", "producer"])
+@pytest.mark.parametrize("error", ["missing-scan", "precursor", "charge", "source-map", "producer"])
 def test_preparation_fails_without_installing_partial_inputs(preparation_inputs, error):
     config, source, mapping, acquired = preparation_inputs
     if error == "missing-scan":
@@ -180,13 +180,26 @@ def test_preparation_fails_without_installing_partial_inputs(preparation_inputs,
     elif error == "source-map":
         mapping.loc[1, "scan"] = mapping.loc[0, "scan"]
         mapping.to_csv(config.parent / "source_map.csv", index=False)
-    elif error == "label":
-        source.write_text(source.read_text().replace("SEQ=PEPTIDE", "SEQ="))
     else:
         settings = yaml.safe_load(config.read_text())
         settings["producer"]["version"] = "1.4.0"
         config.write_text(yaml.safe_dump(settings))
     with pytest.raises(ValueError):
+        preparation.prepare_nine_species(config)
+    assert not (config.parent / "prepared").exists()
+
+
+@pytest.mark.parametrize("label", [None, "", "   ", "PEPXIDE", "M[Unknown]PEPTIDE"])
+def test_preparation_rejects_unusable_reference_labels_before_conversion(preparation_inputs, label, monkeypatch):
+    config, source, _mapping, _acquired = preparation_inputs
+    replacement = "" if label is None else f"SEQ={label}\n"
+    source.write_text(source.read_text().replace("SEQ=PEPTIDE\n", replacement))
+
+    def convert(*args, **kwargs):
+        raise AssertionError("reference labels must be validated before conversion")
+
+    monkeypatch.setattr(preparation.MGFParser, "process_single_file", convert)
+    with pytest.raises(ValueError, match="spectrum 1"):
         preparation.prepare_nine_species(config)
     assert not (config.parent / "prepared").exists()
 
