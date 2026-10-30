@@ -210,7 +210,8 @@ class MGFParser(BaseSpectrumConverter):
             tqdm(spectra_iterator, total=total_spectra, desc=f"Processing {file_path.name}")
         ):
             params = spectrum.get("params", {})
-            scan_id = cls._parse_scan_number(params.get("title", ""), spectrum_index)
+            scan_value = str(params.get("scans", params.get("title", spectrum_index)))
+            scan_id = cls._parse_scan_number(scan_value, spectrum_index)
             sequence = params.get("seq")
             try:
                 label = cls.label_columns(sequence, mode=mode)

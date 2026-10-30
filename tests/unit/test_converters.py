@@ -728,6 +728,31 @@ class TestModifiedSequenceParsing:
 class TestMGFParser:
     """Test the MGFParser class."""
 
+    @pytest.mark.parametrize(
+        ("headers", "scan_expected"),
+        [
+            pytest.param("TITLE=Index=999\nSCANS=123\n", 123, id="scans-over-title"),
+            pytest.param("TITLE=999\nSCANS=0\n", 0, id="scan-zero-over-title"),
+            pytest.param("SCANS=123\n", 123, id="scans-only"),
+            pytest.param("TITLE=Index=999\n", 999, id="index-title"),
+            pytest.param("TITLE=999\n", 999, id="numeric-title"),
+            pytest.param("TITLE=descriptive title\n", 0, id="descriptive-title"),
+            pytest.param("", 0, id="block-position"),
+        ],
+    )
+    def test_process_single_file_scan_precedence(self, tmp_path, headers, scan_expected):
+        input_mgf = tmp_path / "scan_metadata.mgf"
+        input_mgf.write_text(
+            f"BEGIN IONS\n{headers}PEPMASS=500.0\nCHARGE=2+\nSEQ=PEPTIDE\n"
+            "ISOLATION_WINDOW_TARGET_MZ=500.0\nISOLATION_WINDOW_LOWER_OFFSET=0.7\n"
+            "ISOLATION_WINDOW_UPPER_OFFSET=0.7\n100.0 10.0\nEND IONS\n"
+        )
+
+        assert MGFParser.process_single_file(input_mgf, tmp_path) == 1
+        library = SpecLibFlat()
+        library.load_hdf(str(input_mgf.with_suffix(".hdf")))
+        assert library.precursor_df["spec_idx"].tolist() == [scan_expected]
+
     @pytest.mark.parametrize(("charge", "expected"), [("2+", 2), ("10+", 10)])
     def test_extract_charge(self, charge, expected):
         assert MGFParser._extract_charge({"charge": charge}) == expected
