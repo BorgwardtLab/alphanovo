@@ -56,9 +56,10 @@ def test_reference_chemistry_accepts_rare_residues(sequence):
     ("sequence", "mods", "sites"),
     [("", "", ""), ("PEPXIDE", "", ""), ("MPEPXIDE", "Oxidation@M", "1")],
 )
-def test_annotations_reject_unresolved_backbones(sequence, mods, sites):
+@pytest.mark.parametrize("operation", [peptide_annotations, reference_residue_masses])
+def test_reference_chemistry_rejects_unresolved_backbones(sequence, mods, sites, operation):
     with pytest.raises(ValueError, match="Unresolved reference residue sequence"):
-        peptide_annotations(sequence, mods, sites)
+        operation(sequence, mods, sites)
 
 
 # Fixed UniMod monoisotopic deltas, independent of AlphaBase's runtime catalogue.
@@ -240,7 +241,7 @@ def test_fdr_recall_keeps_abstaining_references_in_denominator(alphabet):
 
 def test_unknown_emitted_residue_keeps_its_precision_denominator(alphabet):
     pred = torch.tensor([[alphabet.cls_idx, alphabet.unk_idx, alphabet.eos_idx]])
-    masses = alphabet.residue_mass_rows(pred)
+    masses = alphabet.get_residue_masses_batch(pred)
     assert len(masses) == 1
     assert len(masses[0]) == 1
     assert np.isnan(masses[0][0])
@@ -259,8 +260,8 @@ def test_acetylated_token_metrics_count_residues_with_abstention(alphabet, test_
     pred = alphabet.pad_to_length([acetylated, abstention], 30)
     other = test_data["rpisadsaimnpask"]
     truth = alphabet.pad_to_length([acetylated, other["expected_tokens"]], 30)
-    masses = alphabet.residue_mass_rows(pred)
-    unmodified = alphabet.residue_mass_rows(test_data["vhkphk"]["expected_tokens"].unsqueeze(0))[0]
+    masses = alphabet.get_residue_masses_batch(pred)
+    unmodified = alphabet.get_residue_masses_batch(test_data["vhkphk"]["expected_tokens"].unsqueeze(0))[0]
     assert len(masses[0]) == len(sequence)
     assert masses[0][0] == pytest.approx(unmodified[0] + MOD_MASS["Acetyl@Any_N-term"])
     assert masses[0][1:] == unmodified[1:]

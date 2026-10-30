@@ -5,6 +5,7 @@ import json
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 
 from alphanovo.tokenizers import Alphabet
 from experiments.immunopeptidomics.hla_2 import make_pxd6939_length_recall as hla2_lengths
@@ -14,8 +15,10 @@ from experiments.immunopeptidomics.shared import deleak, denovo_spectra, novor, 
 @pytest.fixture
 def standardized_hla(tmp_path, prepared_hla_entries):
     alphabet = Alphabet()
-    reference_masses = alphabet.get_residue_masses(alphabet.encode("AMPEPTLK", "Oxidation@M", "2"))
-    prediction_masses = alphabet.get_residue_masses(alphabet.encode("AMPEPTLK", "", ""))
+    reference_masses = alphabet.get_residue_masses_batch(
+        [torch.tensor(alphabet.encode("AMPEPTLK", "Oxidation@M", "2"))]
+    )[0]
+    prediction_masses = alphabet.get_residue_masses_batch([torch.tensor(alphabet.encode("AMPEPTLK", "", ""))])[0]
     references = pd.DataFrame(
         {
             "rawbase": "run",
@@ -89,7 +92,7 @@ def test_hla_two_labels_share_acquisition_but_keep_independent_scores_and_heldou
     alphabet = Alphabet()
     outputs["pred_masses"] = [
         outputs.pred_masses.iloc[1],
-        alphabet.get_residue_masses(alphabet.encode("PEPTIDE", "", "")),
+        alphabet.get_residue_masses_batch([torch.tensor(alphabet.encode("PEPTIDE", "", ""))])[0],
         *outputs.pred_masses.iloc[2:].tolist(),
     ]
     outputs.loc[1, ["scan", "source_spectrum_id", "pep_pred"]] = [1, "1", "PEPTLDE"]

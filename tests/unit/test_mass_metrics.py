@@ -113,8 +113,8 @@ def test_batched_updates_invalidate_computed_values_and_reset_counts(alphabet, m
     metric = MassPrecisionRecallBatched(alphabet)
     update = metric.update
     if entry == "masses":
-        targets = alphabet.residue_mass_rows(targets)
-        predictions = alphabet.residue_mass_rows(predictions)
+        targets = alphabet.get_residue_masses_batch(targets)
+        predictions = alphabet.get_residue_masses_batch(predictions)
         update = metric.update_masses
     update(predictions[:1], targets[:1])
     assert {name: float(value) for name, value in metric.compute().items()} == dict.fromkeys(

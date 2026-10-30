@@ -18,7 +18,7 @@ lengths, including known masses absent from AlphaNovo's vocabulary:
 - `precision_recall_from_counts` reduces summed or weighted counts, including
   TorchMetrics states on their metric device.
 
-The model metric classes convert tokens with `Alphabet.residue_mass_rows` before
+The model metric classes convert tokens with `Alphabet.get_residue_masses_batch` before
 calling this core. Benchmarks report raw peptide and amino-acid precision/recall
 and ordinary precision–recall curves. Recall-at-FDR is not computed or exported.
 Training metrics and other scientific FDR workflows retain their existing interfaces.
@@ -31,10 +31,18 @@ have equal nonzero residue counts and all residues match. Terminal deltas fold
 into the adjacent residue. Mass agreement does not establish exact modification
 chemistry or experimental site localization.
 
-Total-mass interfaces return a peptide's precursor m/z, including water and
-charge contributions; scalar calls use the batch arithmetic. Residue-mass
-interfaces return one value per residue for alignment, folding terminal shifts
-into adjacent residues and retaining unresolved positions as NaN.
+Precursor calculations use the float32 token-mass tensor on the input device,
+including water and charge contributions; scalar calls use the batch arithmetic.
+The tensor derives from the precise `idx_to_mass` mapping. Residue-mass scoring
+uses that precise mapping directly, folds terminal shifts into adjacent residues,
+and retains unknown or misplaced tokens as NaN. Empty or framing-only emissions
+return empty residue lists; terminal-only emissions return one NaN. Reference
+residue masses remain float64 AlphaBase calculations independent of the model
+vocabulary.
+
+All public token-mass methods ignore tokens after the first EOS. Without EOS,
+they use every supplied token. A single peptide uses a batch of one for residue
+mass conversion.
 
 For N retained reference PSMs, E emitted predictions counted once per retained
 PSM, C matched PSMs and A matched residues:

@@ -40,6 +40,15 @@ METRIC_DEVICES = [
 ]
 
 
+@pytest.fixture
+def terminated_mass_inputs(alphabet):
+    residue = alphabet.tok_to_idx["A"]
+    tail = alphabet.tok_to_idx["G"]
+    predictions = torch.tensor([[residue, alphabet.eos_idx, tail], [alphabet.eos_idx, residue, tail]])
+    targets = torch.tensor([[residue, alphabet.eos_idx, alphabet.padding_idx]] * 2)
+    return predictions, targets
+
+
 @pytest.mark.parametrize(
     ("sequence", "mods", "mod_sites"),
     [
@@ -850,6 +859,20 @@ class TestMassPrecisionRecall:
 class TestMassMatchesPrecursor:
     """Tests for MassMatchesPrecursor metric."""
 
+    def test_mass_matches_precursor_ignores_post_eos_residues(self, alphabet, terminated_mass_inputs) -> None:
+        predictions, targets = terminated_mass_inputs
+        precursor_mz = alphabet.get_sequence_mass(targets[0], charge=2)
+        metric = MassMatchesPrecursor(alphabet)
+
+        matched, errors = metric.matches_precursor(predictions[0], precursor_mz, prec_charge=2)
+        assert matched
+        assert errors[0] == 0.0
+
+        metric.update(predictions, targets, prec_mz=torch.full((2,), precursor_mz), prec_charge=torch.full((2,), 2))
+        result = metric.compute()
+        assert result["matches_truth"] == 1.0
+        assert result["matches_preds"] == 0.5
+
     @pytest.mark.parametrize(
         "data_fixture",
         [
@@ -1572,8 +1595,8 @@ def test_unbatched_token_metrics_normalize_without_truncating(metric_type, input
         targets = [torch.stack(references[:2]), references[2].unsqueeze(0)]
         expected_preds, expected_targets = predictions, references
     metric = metric_type(alphabet, max_len=max_len)
-    pred_masses = alphabet.residue_mass_rows(expected_preds)
-    target_masses = alphabet.residue_mass_rows(expected_targets)
+    pred_masses = alphabet.get_residue_masses_batch(expected_preds)
+    target_masses = alphabet.get_residue_masses_batch(expected_targets)
     expected = metric.compute_masses(pred_masses, target_masses, confidence)
     result = metric.compute_unbatched(preds, targets, None, None, confidence)
     assert result == pytest.approx(expected)
@@ -1582,3 +1605,21 @@ def test_unbatched_token_metrics_normalize_without_truncating(metric_type, input
     elif metric_type is MassPrecisionRecall:
         expected_recall = 0.0 if input_shape == "1d" else 2 / 3
         assert result["pep_recall"] == pytest.approx(expected_recall)
+
+
+@pytest.mark.parametrize("metric_type", [MassPrecisionRecall, MassPrecisionRecallBatched])
+def test_mass_precision_recall_ignores_post_eos_residues(alphabet, terminated_mass_inputs, metric_type):
+    predictions, targets = terminated_mass_inputs
+    metric = metric_type(alphabet)
+    if metric.is_batchable:
+        metric.update(predictions, targets)
+        result = metric.compute()
+    else:
+        result = metric.compute_unbatched(predictions, targets)
+
+    assert {name: float(value) for name, value in result.items()} == {
+        "aa_prec": 1.0,
+        "aa_recall": 0.5,
+        "pep_precision": 1.0,
+        "pep_recall": 0.5,
+    }
