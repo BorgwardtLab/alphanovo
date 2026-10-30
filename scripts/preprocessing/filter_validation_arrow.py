@@ -1,16 +1,14 @@
-"""Remove validation rows whose peptide also occurs in training Arrow splits.
+"""Remove validation spectra whose peptide also occurs in training Arrow splits.
 
-The run-level holdout splits train from validation by raw file, so the same peptide can
-legitimately appear on both sides. This pass enforces peptide-level separation: any validation
-row whose normalized bare sequence appears in any supplied training split is dropped.
+Run-level splits can share peptides between training and validation. Remove each
+validation spectrum whose normalized peptide occurs in a supplied training split.
 
 Peptide identity ignores modifications, case, surrounding whitespace, and I/L substitutions.
 Isoleucine and leucine are indistinguishable by mass spectrometry and are treated equivalently
 by the evaluation metrics and targeted-holdout pipeline.
 
-The validation set is smaller than the training set, so it is the set held in memory. Training shards are streamed
-past it: each is memory mapped, only the sequence column is read, and whole batches are tested
-at once. Memory therefore scales with the validation set, not the training corpus.
+Keep validation peptides in memory and stream training sequence columns in batches.
+Memory use scales with the validation set.
 
 The output is a materialized Hugging Face dataset root. Without ``--by-species`` it contains a
 ``validation`` split; with it, each recognized species is a split. Evaluation ``spec_idx``
@@ -18,9 +16,9 @@ values are made globally unique, and their source values are preserved as ``sour
 
 Usage
 -----
-uv run python scripts/preprocessing/filter_validation_arrow.py \
-    --train-dir "$DATASET_ROOT/train" \
-    --validation-dir "$DATASET_ROOT/_build/gathered/validation" \
+uv run python scripts/preprocessing/filter_validation_arrow.py \\
+    --train-dir "$DATASET_ROOT/train" \\
+    --validation-dir "$DATASET_ROOT/_build/gathered/validation" \\
     --output-dir "$DATASET_ROOT/validation" --by-species
 """
 
@@ -307,7 +305,7 @@ def filter_validation_arrow(  # noqa: PLR0913
     ----------
     train_dirs : list[Path]
         Training splits defining peptide leakage. A match in any split removes a
-        validation row.
+        validation spectrum.
     validation_dir : Path
         Validation split to filter.
     output_dir : Path
@@ -393,7 +391,7 @@ def main(  # noqa: PLR0913
     ] = None,
     overwrite: Annotated[bool, typer.Option(help="Replace existing output Arrow shards.")] = False,  # noqa: FBT002
 ) -> None:
-    """Drop validation rows whose normalized bare sequence occurs in training."""
+    """Drop validation spectra whose normalized bare sequence occurs in training."""
     filter_validation_arrow(
         train_dir,
         validation_dir,

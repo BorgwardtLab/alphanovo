@@ -21,12 +21,9 @@ def _sequences_from_hdf(file_path: Path) -> set[str]:
 
 
 def _sequences_from_arrow(file_path: Path) -> set[str]:
-    """Unique peptide sequences from one Arrow IPC shard.
+    """Read unique peptide sequences from one Arrow IPC shard.
 
-    Only the ``sequence`` column is materialised. These shards also carry ``mzs``
-    and ``intensities``, which dwarf everything else (v0.8's train split is ~73 GB
-    across 2048 shards), so reading whole batches would be thousands of times more
-    IO than this needs.
+    Load only the sequence column to avoid reading fragment m/z and intensity arrays.
     """
     sequences: set[str] = set()
     with pa.memory_map(str(file_path), "rb") as source:

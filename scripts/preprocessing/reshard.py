@@ -94,11 +94,7 @@ def _scatter_worker(args: tuple[int, list[Path], Path, int, int]) -> tuple[int, 
 
 
 def _symlink_splits(input_dir: Path, output_dir: Path) -> None:
-    """Symlink every non-training split from the input dataset.
-
-    Resharding rewrites only the split it was pointed at; the others must be carried through,
-    and which ones exist is open-ended (holdouts included), so they are discovered.
-    """
+    """Symlink all other splits into the output dataset, including holdouts."""
     for split in passthrough_split_names(input_dir):
         source = input_dir / split
         if not source.exists():

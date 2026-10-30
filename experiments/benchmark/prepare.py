@@ -223,7 +223,7 @@ def finish_preparation(
     mappings: list[pd.DataFrame],
     summary: dict | list | None = None,
 ) -> dict | list:
-    """Save the shared preparation boundary and move it to its final directory.
+    """Save reference tables, format mappings, and a report in the final directory.
 
     Parameters
     ----------
@@ -267,7 +267,7 @@ def finish_preparation(
 
 
 def prepare(config_path: Path) -> dict:
-    """Prepare configured labeled cohorts and write their scoring contract.
+    """Prepare labeled benchmark inputs, reference tables, and format mappings.
 
     Parameters
     ----------
