@@ -76,11 +76,15 @@ def convert_speclib_to_mgf(
             frag_start = int(precursor["flat_frag_start_idx"])
             frag_end = int(precursor["flat_frag_stop_idx"])
             spec_idx = precursor["spec_idx"]
+            source_id = precursor.get("source_spectrum_id", str(spec_idx))
+            source_file = precursor.get("source_file", input_hdf.name)
+            title = precursor.get("spectrum_title", f"Index={spec_idx},SourceFile={input_hdf.stem}")
 
             fragments = fragment_df.iloc[frag_start:frag_end]
 
             outfile.write("BEGIN IONS\n")
-            outfile.write(f"TITLE=Index={spec_idx},SourceFile={input_hdf.stem}\n")
+            outfile.write(f"TITLE={title}\nSCANS={spec_idx}\n")
+            outfile.write(f"SOURCE_FILE={source_file}\nSOURCE_SPECTRUM_ID={source_id}\n")
             outfile.write(f"PEPMASS={pepmass}\n")
             if pd.notna(charge) and charge > 0:
                 outfile.write(f"CHARGE={int(charge)}+\n")
