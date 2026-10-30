@@ -60,8 +60,7 @@ class AlphaNovo(
     TrainingStepLoggingMixin,
     GenerationMixin,
 ):
-    """
-    A Transformer model for de novo peptide sequencing.
+    """A Transformer model for de novo peptide sequencing.
 
     Use this model in conjunction with a pytorch-lightning Trainer.
 
@@ -122,7 +121,7 @@ class AlphaNovo(
     prediction_method : Literal["greedy", "constrained"], optional
         Default decoding strategy for inference, testing, and prediction. Either ``"greedy"`` or ``"constrained"``.
     decode_direction : DecodeDirection, optional
-        Directional loss published under the existing validation-loss name. Both
+        Decoder direction whose loss is logged under the validation-loss name. Both
         directions are always trained, evaluated, and stored in every checkpoint.
     gradient_cosine_interval : int or None, optional
         Log the cosine similarity between N-to-C and C-to-N encoder parameter
@@ -418,8 +417,9 @@ class AlphaNovo(
     def _init_weights(self, module: torch.nn.Module) -> None:
         """Initialize weights using BART-style initialization.
 
-        BART uses N(0, 0.02) for all weights. This method applies that initialization
-        to Linear layers, Embedding layers, and LayerNorm layers.
+        Use ``self.init_std`` for linear and embedding weights, zero their biases
+        and padding embeddings, and initialize LayerNorm weights to one.
+        Leave weights unchanged when ``self.init_std`` is None.
 
         References
         ----------
@@ -499,7 +499,7 @@ class AlphaNovo(
         encoder_mz : torch.Tensor, optional
             Encoder peak m/z values of shape ``(B, S)``.
         context : torch.Tensor, optional
-            Projected context vectors of shape ``(B, D)``.
+            Context vectors projected by ``_get_context()``, of shape ``(B, dim_model)``.
         decode_direction : DecodeDirection or None, optional
             Direction-specific decoder to run. ``None`` uses the configured default.
         past_key_values : DecoderCache, optional
@@ -521,10 +521,6 @@ class AlphaNovo(
         ModelOutput
             Decoder logits and, when supplied, the updated KV cache.
 
-        Note on context parameter
-        -------------------------
-        The `context` parameter is the projected context vector, already transformed from
-        raw context_dim to dim_model. It is prepared via `_get_context()`.
         """
         self._validate_forward_inputs(encoder_outputs, precursors, encoder_attention_mask)
 

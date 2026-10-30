@@ -82,16 +82,10 @@ def pytest_collection_modifyitems(config, items) -> None:
 
 @pytest.fixture(autouse=True)
 def close_matplotlib_figures():
-    """Drop every pyplot-registered figure a test leaves behind.
+    """Close figures left open after a test, including failed tests.
 
-    ``pyplot`` keeps a process-global registry, so a figure that is created but never closed lives
-    for the whole session. The per-test ``plt.close(fig)`` calls stay: they keep the working set
-    small inside tests that build several figures, and they sit next to the assertions that own
-    them. This fixture is the net underneath them, covering figures created by tests that raise
-    before their explicit close and by tests that never had one.
-
-    ``pyplot`` is only touched when a test has already imported it, so the suites that never draw
-    pay nothing.
+    Use pyplot only if the test has already imported it. Tests may still
+    close figures earlier to limit memory use during the test.
     """
     yield
     pyplot = sys.modules.get("matplotlib.pyplot")
@@ -518,11 +512,9 @@ def load_test_predictions_torch():
 
 @pytest.fixture(scope="session")
 def test_data(alphabet):
-    """Set up test environment with paths to test data.
+    """Load shared peptide tokens and spectra once per test session.
 
-    Session-scoped: the encoded tokens and loaded spectra are reference values that
-    no consumer mutates, and rebuilding them per test re-ran four ``np.load`` calls
-    and a redundant ``Alphabet()`` construction across ~35 invocations.
+    Consumers must treat these reference values as read-only.
     """
     dataset_path = here() / "tests/test_data/"
     batch_converter = BatchConverter(alphabet, truncation_seq_length=100)

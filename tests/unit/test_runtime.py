@@ -20,6 +20,28 @@ from alphanovo.utils.data import format_metrics
 
 
 @pytest.fixture
+def minimal_config(tmp_path):
+    """Load the shared test configuration and its Hydra dependencies."""
+    # Get the absolute path to the config directory
+    config_dir = str(here() / "config")
+
+    # Initialize Hydra with the config directory
+    with initialize_config_dir(version_base="1.3", config_dir=config_dir):
+        # Load the test config
+        cfg = compose(config_name="test")
+
+        # Override paths to use tmp_path for test isolation
+        cfg.logs.path = str(tmp_path / "logs")
+        cfg.logs.csv.save_dir = str(tmp_path / "csv")
+        cfg.logs.tb.save_dir = str(tmp_path / "tensorboard")
+        cfg.logs.wandb.save_dir = str(tmp_path / "wandb")
+        cfg.training.checkpoint.model_save_folder_path = str(tmp_path / "checkpoints")
+        cfg.inference.model.checkpoint = str(tmp_path / "model.ckpt")
+
+        return cfg
+
+
+@pytest.fixture
 def controller(minimal_config):
     """Create a ModelController instance for testing."""
     checkpoint_path = here() / "tests/test_data/tiny_alphanovo.ckpt"

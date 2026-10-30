@@ -1343,25 +1343,12 @@ def test_dataset_mass_alignment_preserves_full_and_truncated_peptides(hydra_conf
 
 @pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.device_count() < 2, reason="Requires at least 2 GPUs")
 class TestMultiGPUConsistency:
-    """Test that metrics return the same values when run on multiple GPUs.
+    """Compare single-device metrics with manually aggregated multi-GPU states.
 
-    These tests verify that distributed training works correctly by:
-    1. Running metrics on a single device
-    2. Splitting the batch across multiple devices and running metrics
-    3. Manually aggregating results from each device (simulating what
-       ``dist_reduce_fx`` does in PyTorch Lightning's distributed training)
-    4. Comparing the aggregated multi-GPU results with the single-GPU results
-       to ensure they match
-
-    The manual aggregation step is crucial because it tests that the metric's
-    ``dist_reduce_fx`` parameter (set to "sum" or "cat" depending on the metric)
-    correctly aggregates state variables across devices. Each test manually
-    performs the same aggregation that would happen automatically during
-    distributed training.
-
-    Notes
-    -----
-    These tests require at least 2 GPUs to run.
+    Split the batch across devices, combine states using each metric's
+    declared reduction, and compare with a single-device update.
+    These tests require at least two GPUs; separate DDP tests exercise
+    automatic synchronization.
     """
 
     def test_peptide_recovery_multigpu(self, request) -> None:

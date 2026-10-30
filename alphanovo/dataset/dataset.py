@@ -149,7 +149,7 @@ class BaseSpectraDataset(Dataset):
         -------
         np.ndarray | None
             Context vector or None if no context lookup is configured.
-            Returns zeros if context key is not found (rare, ~3% of data).
+            Returns zeros if the context key is not found.
         """
         if self._context_lookup is None:
             return None

@@ -483,16 +483,11 @@ class TrainingMixin:
 
     @staticmethod
     def _get_latest_checkpoint(checkpoint_path: str | Path) -> str:
-        """Get the latest checkpoint from a checkpoint directory.
+        """Select a checkpoint from the supplied path and its ``last*.ckpt`` siblings.
 
-        Sometimes the checkpoint dir looks like this:
-        .
-        ├── last.ckpt
-        ├── last-v1.ckpt
-        ├── model-epoch06-step186750-vloss1.3842.ckpt
-        └── model-epoch09-step295687-vloss1.2790.ckpt.
-
-        This function returns the real last checkpoint.
+        Sort sibling paths in reverse lexicographic order. Return the second
+        when several exist, the sole sibling when one exists, or the supplied
+        path when none exist. The supplied path must exist.
         """
         checkpoint_path = Path(checkpoint_path)
 

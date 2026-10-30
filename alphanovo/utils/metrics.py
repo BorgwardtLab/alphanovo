@@ -321,17 +321,14 @@ class PeptideLevenshtein(AbstractPeptideMetric):
 
 
 class PeptideJaccard(AbstractPeptideMetric):
-    """Compute the Jaccard similarity between predicted and target peptide sequences.
+    """Average amino-acid token-set Jaccard similarity across peptide pairs.
+
+    Each score is the intersection size divided by the union size, ignoring
+    token order and multiplicity. Modified residues remain distinct tokens.
 
     Notes
     -----
-    Often it's easier to predict the type of AAs predicted but harder to predict
-    the order of the (modified) AAs.
-
-    For distributed training, Jaccard scores are summed across all GPUs and
-    divided by the total count to ensure consistent metrics across devices.
-
-    TODO: normalize by the cardiality of the set for each peptide?
+    Score sums and peptide counts use sum reduction across distributed processes.
     """
 
     def __init__(
@@ -368,12 +365,7 @@ class PeptideJaccard(AbstractPeptideMetric):
         prec_charge: torch.Tensor | None = None,
         conf: torch.Tensor | None = None,
     ) -> None:
-        """Update the state with the predicted and target sequences.
-
-        TODO:
-        - Maybe circumvent the need to convert to strings by using the tokens
-            directly?
-        """
+        """Accumulate token-set similarity for each predicted and target peptide pair."""
         preds, targets = self.pad_and_stack_sequences(preds, targets)
         pred_strings, target_strings = (
             self.alphabet.decode(preds, to_single_char=True, remove_special_tokens=True),
@@ -401,31 +393,22 @@ class PeptideJaccard(AbstractPeptideMetric):
 
 
 class PeptideJaccardCount(AbstractPeptideMetric):
-    """Compute count-based Jaccard similarity between predicted and target sequences.
+    """Compute amino-acid token recall, ignoring order and retaining multiplicity.
 
-    This metric computes the intersection of amino acid counts divided by the
-    total count in the target sequence:
+    For each peptide pair, sum the minimum predicted and target count of
+    each token. Divide the total matches by the total target-token count.
+    Modified residues remain distinct tokens; extra predicted tokens do not
+    lower the score.
 
-        score = sum(min(count_pred[aa], count_target[aa]) for aa in AAs) / sum(count_target[aa])
+    Parameters
+    ----------
+    alphabet : Alphabet, optional
+        Token mappings used to decode peptide sequences.
 
-    This is similar to recall but accounts for amino acid multiplicity. Unlike
-    standard Jaccard similarity (which treats sequences as sets), this metric
-    considers the number of times each amino acid appears.
-
-    Example:
-        target: "PEPTIDE"  -> P:2, E:2, T:1, I:1, D:1
-        pred:   "PEPPTIDE" -> P:3, E:2, T:1, I:1, D:1
-        score = (min(3,2) + min(2,2) + min(1,1) + min(1,1) + min(1,1)) / (2+2+1+1+1)
-              = (2 + 2 + 1 + 1 + 1) / 7 = 7/7 = 1.0
-
-    Note: The current implementation normalizes by target counts (similar to recall).
-    Alternative normalizations (e.g., union of counts) are not currently implemented.
-
-    For distributed training, match counts are summed across all GPUs to produce
-    consistent results regardless of the number of devices.
-
-    Args:
-        alphabet: The alphabet containing token mappings
+    Notes
+    -----
+    Match counts and target-token counts use sum reduction across distributed
+    processes. An empty target population returns zero.
     """
 
     def __init__(self, alphabet: Alphabet | None = None) -> None:
@@ -708,11 +691,9 @@ class MassMetrics(AbstractPeptideMetric):
     ) -> None:
         """Validate precursor inputs supplied to ``update``.
 
-        Centralizes the precursor-input contract for all precursor-consuming metrics so it
-        holds for every caller, including paths that bypass the dataset collator (external
-        model evaluation, direct ``update`` calls in tests). Checks are keyed on the metric's
-        ``*_required`` flags. These values are the divisors in the mass/ppm computations, so a
-        non-positive or non-finite value would silently produce garbage rather than fail.
+        Check the inputs selected by the metric's ``*_required`` flags, including
+        calls that bypass the dataset collator. Required m/z and charge values must
+        be finite and positive for mass and ppm calculations.
 
         Parameters
         ----------
@@ -997,7 +978,7 @@ class MassRecallAtFDR(MassMetrics):
         Parameters
         ----------
         preds, targets : list[list[float]]
-            Complete prediction/reference mass rows, including abstentions.
+            Prediction and reference residue masses for every PSM, including abstentions.
         conf : torch.Tensor
             Prediction confidence values.
 
@@ -1618,33 +1599,24 @@ class PrecursorMatchRate(MassMetrics):
 
 
 class MassER(MassMetrics):
-    """Compute mass-equivalent amino acid error rate.
+    """Average amino-acid edit error rates after mapping mass-equivalent tokens.
 
-    This metric converts peptide sequences to their mass-equivalent representations
-    (where amino acids with identical masses are considered equivalent) before
-    computing the Word Error Rate (WER) using the Jiwer library.
+    For each peptide, divide substitutions, deletions, and insertions by the
+    reference length using Jiwer. Mass-equivalent tokens, such as I and L,
+    share a representation. The rate is zero for a perfect match and can
+    exceed one when insertions outnumber reference residues.
 
-    The mass-equivalent representation ensures that, for example:
-    - I (Isoleucine) and L (Leucine) are treated as identical (both 113.08 Da)
+    Parameters
+    ----------
+    alphabet : Alphabet
+        Token mappings and mass equivalences.
+    **kwargs
+        Additional arguments passed to the base metric.
 
-    This is more appropriate for mass spectrometry applications where mass
-    differences are what's measured, not the exact amino acid identity.
-
-    The error rate is computed as:
-        ER = (S + D + I) / N
-    where:
-        S = number of substitutions
-        D = number of deletions
-        I = number of insertions
-        N = number of amino acids in reference sequence
-
-    For distributed training, error rates are summed across all GPUs and divided
-    by the total count to produce consistent metrics.
-
-    Returns
-    -------
-        torch.Tensor: 0-dim scalar tensor with the error rate between 0.0 (perfect
-        match) and >1.0 (more errors than AAs)
+    Notes
+    -----
+    Per-peptide error sums and peptide counts use sum reduction across
+    distributed processes. The result is a mean of peptide error rates.
     """
 
     def __init__(self, alphabet: Alphabet, **kwargs) -> None:
@@ -1698,18 +1670,26 @@ class MassER(MassMetrics):
         peptides_truth: torch.Tensor,
         peptides_predicted: torch.Tensor,
     ) -> float:
-        """Compute amino-acid level error-rate.
+        """Compute the edit error rate for one mass-equivalent peptide pair.
 
-        Args:
-            peptides_truth: 1D tensor of token indices for ground truth
-            peptides_predicted: 1D tensor of token indices for prediction
+        Parameters
+        ----------
+        peptides_truth : torch.Tensor
+            One-dimensional reference token sequence.
+        peptides_predicted : torch.Tensor
+            One-dimensional predicted token sequence.
 
-        Returns:
-            Error rate as a float (0.0 = perfect, >1.0 = more errors than AAs)
+        Returns
+        -------
+        float
+            Edit error rate; zero for a perfect match and possibly greater than one.
 
-        Raises:
-            TypeError: If inputs are not torch.Tensors
-            ValueError: If tensors are not 1D
+        Raises
+        ------
+        TypeError
+            If either input is not a tensor.
+        ValueError
+            If either tensor is not one-dimensional.
         """
         if not isinstance(peptides_truth, torch.Tensor):
             raise TypeError(f"peptides_truth must be a tensor, got: {type(peptides_truth)}")
