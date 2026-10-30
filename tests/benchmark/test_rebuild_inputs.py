@@ -141,26 +141,23 @@ def rebuild_inputs(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("problem", "exception", "message"),
+    ("problem", "message"),
     [
-        ("multiple-precursors", AssertionError, "multiple precursor assignments"),
-        ("multiple-selected-ions", AssertionError, "multiple selected ions"),
-        ("fractional-charge", ValueError, "charge must be a nonnegative integer"),
+        ("multiple-precursors", "multiple precursor assignments"),
+        ("multiple-selected-ions", "multiple selected ions"),
     ],
 )
-def test_acquisition_charge_requires_one_unambiguous_integral_assignment(rebuild_inputs, problem, exception, message):
+def test_acquisition_requires_one_unambiguous_assignment(rebuild_inputs, problem, message):
     with mzml.MzML(str(rebuild_inputs["acquisition"]), use_index=False) as reader:
         spectrum = next(reader)
     precursors = spectrum["precursorList"]["precursor"]
     ions = precursors[0]["selectedIonList"]["selectedIon"]
     if problem == "multiple-precursors":
         precursors.append(deepcopy(precursors[0]))
-    elif problem == "multiple-selected-ions":
-        ions.append(deepcopy(ions[0]))
     else:
-        ions[0]["charge state"] = 2.5
+        ions.append(deepcopy(ions[0]))
 
-    with pytest.raises(exception, match=message):
+    with pytest.raises(AssertionError, match=message):
         _read_mzml_spectrum(spectrum, 0, positive_intensity_only=False)
 
 

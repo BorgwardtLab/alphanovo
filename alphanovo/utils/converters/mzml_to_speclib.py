@@ -70,27 +70,26 @@ class MzMLParser(BaseSpectrumConverter):
         """Extract the per-spectrum isolation window, or ``NaN`` when absent or invalid.
 
         A missing or malformed window is not fatal in the converter: it is recorded as
-        ``NaN``, its reason is logged at debug level and the per-file summary counts it,
-        then it is enforced at the inference scoring chokepoint in window mode. ppm-mode
-        inference is unaffected.
+        ``NaN`` and warned about, then enforced at the inference scoring chokepoint in
+        window mode. ppm-mode inference is unaffected.
         """
         nan_window = dict.fromkeys(ISOLATION_WINDOW_COLUMNS, float("nan"))
         isolation_window = precursor_info.get("isolationWindow")
         if isolation_window is None:
-            logger.debug(f"Spectrum {spectrum_index}: no isolation window in mzML; recording NaN.")
+            logger.warning(f"Spectrum {spectrum_index}: no isolation window in mzML; recording NaN.")
             return nan_window
 
         window: dict[str, float] = {}
         for column, mzml_field in MzMLParser.ISOLATION_WINDOW_FIELDS:
             if mzml_field not in isolation_window:
-                logger.debug(
+                logger.warning(
                     f"Spectrum {spectrum_index}: missing isolation-window field {mzml_field!r}; recording NaN."
                 )
                 return nan_window
             try:
                 window[column] = float(isolation_window[mzml_field])
             except (TypeError, ValueError):
-                logger.debug(
+                logger.warning(
                     f"Spectrum {spectrum_index}: invalid isolation-window value for {mzml_field}: "
                     f"{isolation_window[mzml_field]!r}; recording NaN."
                 )
@@ -99,7 +98,7 @@ class MzMLParser(BaseSpectrumConverter):
         try:
             validate_isolation_window_values(*(window[column] for column in ISOLATION_WINDOW_COLUMNS))
         except IsolationWindowInvalid as error:
-            logger.debug(f"Spectrum {spectrum_index}: {error} Recording NaN.")
+            logger.warning(f"Spectrum {spectrum_index}: {error} Recording NaN.")
             return nan_window
         return window
 
