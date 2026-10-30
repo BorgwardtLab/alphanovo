@@ -16,8 +16,11 @@ def reference_residue_masses(sequence: str, mods: str = "", sites: str = "") -> 
     ----------
     sequence : str
         Unmodified residue sequence.
-    mods, sites : str
-        Semicolon-separated AlphaBase annotations and corresponding sites.
+    mods : str
+        Semicolon-separated modification names in AlphaBase format.
+    sites : str
+        Semicolon-separated matching sites: 0 for N-terminal, -1 for C-terminal,
+        and one-based residue positions.
 
     Returns
     -------

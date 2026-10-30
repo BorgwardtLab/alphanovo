@@ -1,7 +1,4 @@
-"""Tests for anchor-bag FASTA pattern matching.
-
-TDD approach: tests written first, then implementation.
-"""
+"""Tests for anchor-bag FASTA pattern matching."""
 
 from collections import Counter
 

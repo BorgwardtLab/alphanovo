@@ -12,7 +12,7 @@ from alphanovo.peptides.annotations import (
 
 
 def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) -> str:
-    """Format annotations as ProForma UniMod accessions or signed mass deltas.
+    """Format a peptide with ProForma UniMod tags or signed mass deltas.
 
     Multiple annotations at the same site are preserved. Named annotations
     without a UniMod accession are represented by their catalogue mass delta,

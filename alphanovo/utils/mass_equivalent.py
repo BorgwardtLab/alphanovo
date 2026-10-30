@@ -179,14 +179,10 @@ def generate_variants(
 ) -> set[str]:
     """Generate mass-equivalent variants of a peptide.
 
-    Walks the peptide once per substitution round and looks up the 1- and
-    2-residue fragment at each position, rather than scanning the whole swap
-    table per position. Rounds beyond the first are applied to the variants
-    produced by the previous round, so a reference peptide differing by several
-    independent confusions is still reached -- a doubly deamidated peptidoform,
-    or a sequence carrying both a deamidation and an N/GG confusion. The variant
-    count grows steeply with the depth, so callers searching large panels should
-    raise it deliberately.
+    Each round replaces one- or two-residue fragments in the previous round's
+    variants. Multiple rounds can combine substitutions, such as two deamidation
+    reversions or a deamidation reversion and an N/GG substitution. The number
+    of variants grows rapidly with ``max_substitutions``.
 
     Parameters
     ----------
