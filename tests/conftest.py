@@ -742,6 +742,19 @@ def batch_converter(alphabet):
 
 
 @pytest.fixture(scope="session")
+def encode_peptides(batch_converter):
+    """Encode unmodified peptide fixtures with the production batch converter."""
+
+    def encode(peptides):
+        _, tokens = batch_converter(
+            {"sequence": peptides, "mods": [""] * len(peptides), "mod_sites": [""] * len(peptides)}
+        )
+        return tokens
+
+    return encode
+
+
+@pytest.fixture(scope="session")
 def _spectra_dataset_cache() -> dict[tuple[int, bool], InMemoryDataset]:
     """Session cache of the HDF-backed datasets used to build test batches.
 

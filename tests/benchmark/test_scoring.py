@@ -15,9 +15,13 @@ from alphanovo.utils.metrics import MassPrecisionRecall, MassPrecisionRecallBatc
 from experiments.benchmark.bootstrap_metrics import COUNT_COLUMNS, _reduce, bootstrap_group, validate_outputs
 from experiments.benchmark.curve_products import curve_settings, load_pr_catalog
 from experiments.benchmark.evaluation import ENTRY_KEYS, align_predictions, load_references
-from experiments.benchmark.pr_reporting import PrCurveRequirements, load_regime_pr_curves, load_species_pr_curves
+from experiments.benchmark.pr_reporting import (
+    PrCurveRequirements,
+    load_regime_pr_curves,
+    load_species_pr_curves,
+    pr_curve,
+)
 from experiments.benchmark.score import run
-from experiments.benchmark.score_species import run as run_species
 from experiments.benchmark.scoring import HEADLINE_METRICS, score_predictions, summarize_scores
 
 
@@ -199,6 +203,35 @@ def test_scores_keep_invalid_emissions_and_negative_confidence(input_tables: tup
     assert metrics[HEADLINE_METRICS["aa_precision"]] == 0.5
     assert metrics[HEADLINE_METRICS["pep_recall"]] == pytest.approx(1 / 3)
     assert metrics[HEADLINE_METRICS["aa_recall"]] == pytest.approx(1 / 3)
+
+
+@pytest.mark.parametrize("confidence", [np.nan, 0.99])
+def test_discarded_unknown_prediction_is_an_abstention_with_identity(input_tables, confidence):
+    reference_path, prediction_path = input_tables
+    predictions = pd.read_parquet(prediction_path)
+    masses = predictions["pred_masses"].tolist()
+    masses[1] = []
+    predictions["pred_masses"] = masses
+    predictions.loc[1, "score"] = confidence
+    predictions["discarded_unk"] = [False, True, False]
+    references = load_references(_entries(reference_path))
+    scored = score_predictions(align_predictions(predictions, references), "AlphaNovo")
+    assert scored["source_spectrum_id"].tolist() == ["s:0", "s:1", "s:2"]
+    assert scored["discarded_unk"].tolist() == [False, True, False]
+    assert scored["aa_target"].tolist() == [1, 1, 1]
+    assert scored["aa_predicted"].tolist() == [1, 0, 0]
+    assert scored["aa_matches"].tolist() == [1, 0, 0]
+    assert scored["emitted"].tolist() == [True, False, False]
+    metrics = summarize_scores(scored).set_index("metric")["value"]
+    assert set(metrics.index) == set(HEADLINE_METRICS.values())
+    assert metrics[HEADLINE_METRICS["pep_precision"]] == 1.0
+    assert metrics[HEADLINE_METRICS["aa_precision"]] == 1.0
+    assert metrics[HEADLINE_METRICS["pep_recall"]] == pytest.approx(1 / 3)
+    assert metrics[HEADLINE_METRICS["aa_recall"]] == pytest.approx(1 / 3)
+    recall, precision, thresholds = pr_curve(scored)
+    assert recall.tolist() == pytest.approx([1 / 3])
+    assert precision.tolist() == [1.0]
+    assert thresholds.tolist() == [-2.0]
 
 
 def test_predictions_align_by_identity_and_cannot_replace_targets(input_tables: tuple[Path, Path]):
@@ -446,7 +479,7 @@ def test_analysis_keeps_unavailable_curves_and_full_denominators(
 
 def test_suite_and_species_analysis_share_scientific_products(scoring_config: Path):
     suite = run(scoring_config)
-    species = run_species(scoring_config, "benchmark", "species")
+    species = run(scoring_config, "benchmark", "species")
     for relative in ("master_table.csv", "psm/AlphaNovo_benchmark.csv"):
         pd.testing.assert_frame_equal(pd.read_csv(suite / relative), pd.read_csv(species / relative))
     relative = "bootstrap/results/benchmark/species/bootstrap.npz"
@@ -488,7 +521,7 @@ def test_species_cli_scores_complete_declared_cohort(scoring_config: Path, input
     scoring_config.write_text(yaml.safe_dump(config))
     pd.read_parquet(predictions).iloc[[0]].to_parquet(predictions, index=False)
     app = typer.Typer()
-    app.command()(run_species)
+    app.command()(run)
     result = CliRunner().invoke(app, [str(scoring_config), "--dataset", "benchmark", "--species", "species"])
     assert result.exit_code == 0, result.output
     output = scoring_config.parent / "results/species/benchmark/species"
@@ -511,7 +544,7 @@ def test_species_cli_scores_complete_declared_cohort(scoring_config: Path, input
 @pytest.mark.parametrize(("dataset", "species"), [("missing", "species"), ("benchmark", "missing")])
 def test_species_cli_rejects_unknown_cohorts(scoring_config: Path, dataset: str, species: str):
     with pytest.raises(ValueError, match="reference cohort contains no PSMs"):
-        run_species(scoring_config, dataset, species)
+        run(scoring_config, dataset, species)
     assert not (scoring_config.parent / "results").exists()
 
 
@@ -620,3 +653,26 @@ def test_scoring_exports_complete_reference_chemistry(chemical_inputs):
     assert metrics[HEADLINE_METRICS["aa_recall"]] == pytest.approx(
         scored["aa_matches"].sum() / scored["aa_target"].sum()
     )
+
+
+@pytest.mark.parametrize("annotation", ["peptide", "structured"])
+def test_public_scoring_requires_producer_masses(input_tables, annotation):
+    reference_path, prediction_path = input_tables
+    predictions = pd.read_parquet(prediction_path).drop(columns="pred_masses")
+    if annotation == "peptide":
+        predictions["peptide"] = "A"
+    else:
+        predictions["prediction_sequence"] = "A"
+        predictions["prediction_mods"] = ""
+        predictions["prediction_mod_sites"] = ""
+    with pytest.raises(ValueError, match="missing columns:.*pred_masses"):
+        align_predictions(predictions, load_references(_entries(reference_path)))
+
+
+@pytest.mark.parametrize("option", ["--dataset", "--species"])
+def test_scoring_cli_requires_both_cohort_identifiers(scoring_config, option):
+    app = typer.Typer()
+    app.command()(run)
+    result = CliRunner().invoke(app, [str(scoring_config), option, "benchmark"])
+    assert result.exit_code != 0
+    assert not (scoring_config.parent / "results").exists()

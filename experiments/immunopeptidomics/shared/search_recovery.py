@@ -40,7 +40,7 @@ def recovery_counts(
     for model, frame in items:
         if reference_model is None:
             reference_model = model
-        missing = {"pep_gt", "novor_match"} - set(frame.columns)
+        missing = {"pep_gt", "is_correct"} - set(frame.columns)
         if missing:
             raise ValueError(f"spectrum table lacks required columns: {sorted(missing)}")
         search_peptides = _peptide_set(frame["pep_gt"])
@@ -48,7 +48,7 @@ def recovery_counts(
             reference = search_peptides
         elif search_peptides != reference:
             mismatched.append(model)
-        correctly_assigned = _peptide_set(frame.loc[frame["novor_match"], "pep_gt"])
+        correctly_assigned = _peptide_set(frame.loc[frame["is_correct"], "pep_gt"])
         rows.append(
             {
                 "model": model,

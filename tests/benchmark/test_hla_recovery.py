@@ -9,8 +9,8 @@ from experiments.immunopeptidomics.shared import denovo_spectra, search_recovery
 
 
 def test_recovery_counts_rejects_different_search_peptide_sets() -> None:
-    first = pd.DataFrame([{"pep_gt": "AAAA", "novor_match": True}])
-    second = pd.DataFrame([{"pep_gt": "BBBB", "novor_match": True}])
+    first = pd.DataFrame([{"pep_gt": "AAAA", "is_correct": True}])
+    second = pd.DataFrame([{"pep_gt": "BBBB", "is_correct": True}])
 
     with pytest.raises(ValueError, match="search-peptide denominator"):
         search_recovery.recovery_counts({"first": first, "second": second})
@@ -19,12 +19,12 @@ def test_recovery_counts_rejects_different_search_peptide_sets() -> None:
 def test_recovery_counts_orders_models_over_one_shared_search_set() -> None:
     first = pd.DataFrame(
         [
-            {"pep_gt": "AAAA", "pep_pred": "AAAA", "novor_match": True},
-            {"pep_gt": "BBBB", "pep_pred": "BBBB", "novor_match": True},
-            {"pep_gt": "CCCC", "pep_pred": "CCCC", "novor_match": False},
+            {"pep_gt": "AAAA", "pep_pred": "AAAA", "is_correct": True},
+            {"pep_gt": "BBBB", "pep_pred": "BBBB", "is_correct": True},
+            {"pep_gt": "CCCC", "pep_pred": "CCCC", "is_correct": False},
         ]
     )
-    second = first.assign(novor_match=[True, False, False])
+    second = first.assign(is_correct=[True, False, False])
 
     counts = search_recovery.recovery_counts({"first": first, "second": second})
 
@@ -159,7 +159,7 @@ def test_reference_backbone_recovery_requires_correct_spectrum_chemistry():
         {
             "pep_gt": ["ACDEFGHK", "LMNPQRST"],
             "pep_pred": ["LMNPQRST", "ACDEFGHK"],
-            "novor_match": [False, False],
+            "is_correct": [False, False],
         }
     )
     counts = search_recovery.recovery_counts({"swapped": swapped}).loc["swapped"]

@@ -210,13 +210,13 @@ def _observed_precursors(table: pa.Table) -> np.ndarray:
 
 
 def _observed_charges(table: pa.Table) -> np.ndarray:
-    """Require acquisition charges, with zero retaining common-unavailable references."""
+    """Validate supplied acquisition charges while retaining missing and zero values."""
     if "charge_observed" not in table.column_names:
         raise ValueError("labelled Arrow spectra require charge_observed from the acquisition for inference")
     charges = np.asarray(table.column("charge_observed").to_pylist(), dtype=np.float64)
-    if not np.all(np.isfinite(charges) & (charges >= 0) & (charges == np.floor(charges))):
-        raise ValueError("charge_observed must be a nonnegative integer for every Arrow spectrum")
-    return charges.astype(np.int64)
+    if not np.all(np.isnan(charges) | (np.isfinite(charges) & (charges >= 0) & (charges == np.floor(charges)))):
+        raise ValueError("charge_observed must be missing or a nonnegative integer for every Arrow spectrum")
+    return charges
 
 
 def _write_arrow(table: pa.Table, directory: Path) -> Path:
@@ -270,7 +270,7 @@ def plan_strata(
     display: dict[str, str] = {}
     for row in range(table.num_rows):
         pairs = parse_psm_tokens(mods[row], mod_sites[row], sequences[row])
-        group = (projects[row], int(charges[row]))
+        group = (projects[row], 0 if pd.isna(charges[row]) else int(charges[row]))
         for token in stratum_tokens(pairs):
             slug = stratum_slug(token)
             display[slug] = token

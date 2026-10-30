@@ -20,7 +20,7 @@ def validate_hdf(path: Path, *, precursor_match_mode: str = "ppm") -> None:
     Parameters
     ----------
     path : Path
-        Curated native HDF prepared by the baseline repository.
+        Curated native HDF retaining complete reference labels and acquisition metadata.
     precursor_match_mode : str
         Explicit ``window`` or ``ppm`` decoding condition.
     """
@@ -52,11 +52,13 @@ def validate_hdf(path: Path, *, precursor_match_mode: str = "ppm") -> None:
             raise ValueError(f"{path}: curated precursor columns must have equal nonempty shapes")
         if not np.all(np.isfinite(mz) & (mz > 0)):
             raise ValueError(f"{path}: invalid observed precursor m/z")
-        if not np.all(np.isfinite(charge) & (charge >= 0) & (charge == np.floor(charge))):
+        if not np.all(np.isnan(charge) | (np.isfinite(charge) & (charge >= 0) & (charge == np.floor(charge)))):
             raise ValueError(f"{path}: invalid observed precursor charge")
         if not np.array_equal(group["precursor_mz"][:], mz):
             raise ValueError(f"{path}: model precursor m/z differs from acquisition m/z")
-        if not np.array_equal(group["charge"][:], charge):
+        model_charge = group["charge"][:]
+        unavailable = (np.isnan(charge) | (charge == 0)) & (np.isnan(model_charge) | (model_charge == 0))
+        if not np.all((model_charge == charge) | unavailable):
             raise ValueError(f"{path}: model charge differs from acquisition charge")
         _validate_spectra(group)
         if precursor_match_mode == "window":

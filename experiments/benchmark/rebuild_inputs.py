@@ -9,7 +9,6 @@ import os
 import subprocess
 import tempfile
 from array import array
-from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +27,7 @@ from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 from experiments.benchmark.curated_inputs import validate_hdf
-from experiments.benchmark.prepare import PSM_KEYS, write_prepared_inputs
+from experiments.benchmark.prepare import PSM_KEYS, finish_preparation, write_prepared_inputs
 
 app = typer.Typer(add_completion=False)
 
@@ -85,7 +84,7 @@ def _read_plan(plan: dict[str, Any], base: Path) -> tuple[pd.DataFrame, Path]:
     assert (indices >= 0).all()
     assert (indices == np.floor(indices)).all()
     frame["charge_reference"] = frame[plan["charge_reference_column"]]
-    charges = frame.charge_reference.to_numpy()
+    charges = frame.charge_reference.dropna().to_numpy()
     assert np.isfinite(charges).all()
     assert (charges >= 0).all()
     assert (charges == np.floor(charges)).all()
@@ -94,19 +93,10 @@ def _read_plan(plan: dict[str, Any], base: Path) -> tuple[pd.DataFrame, Path]:
 
 def _read_mzml_spectrum(spectrum: dict[str, Any], index: int, *, positive_intensity_only: bool) -> dict[str, Any]:
     assert spectrum["ms level"] == 2, f"Selected acquisition index {index} is not MS2"
-    spectrum = deepcopy(spectrum)
     precursors = spectrum["precursorList"]["precursor"]
     assert len(precursors) == 1, "Selected spectrum has multiple precursor assignments"
     ions = precursors[0]["selectedIonList"]["selectedIon"]
     assert len(ions) == 1, "Selected spectrum has multiple selected ions"
-    ion = ions[0]
-    # Missing acquisition charge is explicitly unavailable; peptide labels never supply it.
-    if "charge state" not in ion or ion["charge state"] is None:
-        ion["charge state"] = 0
-    charge = float(ion["charge state"])
-    assert np.isfinite(charge), "Acquisition charge must be finite"
-    assert charge >= 0, "Acquisition charge must be nonnegative"
-    assert charge == int(charge), "Acquisition charge must be an integer"
     precursor = MzMLParser._extract_precursor_info(spectrum, index)
     precursor["charge_observed"] = precursor.pop("charge")
     precursor["precursor_mz_observed"] = precursor.pop("precursor_mz")
@@ -237,9 +227,10 @@ def _check_spectrum(
         assert np.array_equal(expected, actual), (
             f"Acquisition peaks differ at reference spectrum {reference.spec_idx}: {source_column}"
         )
-    assert np.isfinite(acquired.charge_observed)
-    assert acquired.charge_observed >= 0
-    assert acquired.charge_observed == int(acquired.charge_observed), "Acquisition charge must be integral"
+    if not pd.isna(acquired.charge_observed):
+        assert np.isfinite(acquired.charge_observed)
+        assert acquired.charge_observed >= 0
+        assert acquired.charge_observed == int(acquired.charge_observed), "Acquisition charge must be integral"
 
 
 def _prepare_reference(
@@ -279,13 +270,12 @@ def _prepare_reference(
                 if "source_spectrum_id" not in frame:
                     result.loc[position, "source_spectrum_id"] = spectrum.source_spectrum_id
                 result.loc[position, "rt"] = float(spectrum.rt)
-                result.loc[position, "charge_observed"] = int(spectrum.charge_observed)
+                result.loc[position, "charge_observed"] = spectrum.charge_observed
                 result.loc[position, "precursor_mz_observed"] = float(spectrum.precursor_mz_observed)
                 result.loc[position, "precursor_mz_source"] = spectrum.precursor_mz_source
                 for column in ISOLATION_WINDOW_COLUMNS:
                     result.loc[position, column] = spectrum[column]
             logger.info("Read {} selected acquisition spectra from {}", len(indices), source)
-    result["charge_observed"] = result.charge_observed.astype(np.int64)
     result["charge"] = result.charge_observed
     if "precursor_mz_reference" not in result:
         result["precursor_mz_reference"] = frame.precursor_mz
@@ -406,34 +396,32 @@ def rebuild(config_path: Path, output_root: Path) -> list[dict[str, Any]]:
         assert all(not output_root.is_relative_to(source.parent) for source in sources), (
             "Output must be outside source directories"
         )
-    output_root.mkdir(parents=True, mode=0o700)
-    configure_logging(output_root / "rebuild.log")
-    reports = []
-    references_all, mappings_all = [], []
-    seen: dict[tuple[str, str], set[tuple]] = {}
-    for (frame, reference_path), plan in prepared:
-        with h5py.File(reference_path, "r") as handle:
-            fragments = {name: handle[f"library/fragment_df/{name}"][:] for name in ("mz", "intensity")}
-        assert len(fragments["mz"]) == len(fragments["intensity"]), reference_path
-        directory = output_root / plan["name"]
-        directory.mkdir()
-        reference, acquired_fragments = _prepare_reference(frame, fragments, plan, config["raw"], directory)
-        cohort = (plan["dataset"], plan["species"])
-        report, references, mapping = _write_outputs(
-            reference, acquired_fragments, plan, directory, seen.setdefault(cohort, set())
-        )
-        if not references.empty:
-            references_all.append(references)
-            mappings_all.append(mapping)
-        reports.append(report)
-        logger.info("{}", report)
-    assert len(reports) == len(config["benchmarks"])
-    assert references_all, "acquisition preparation retained no PSMs"
-    pd.concat(references_all, ignore_index=True).to_parquet(output_root / "references.parquet", index=False)
-    pd.concat(mappings_all, ignore_index=True).to_parquet(output_root / "input_mapping.parquet", index=False)
-    entries = [{"path": "references.parquet", "dataset": dataset, "species": species} for dataset, species in seen]
-    (output_root / "references.yaml").write_text(yaml.safe_dump({"references": entries}, sort_keys=False))
-    (output_root / "summary.json").write_text(json.dumps(reports, indent=2) + "\n")
+    output_root.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f".{output_root.name}-", dir=output_root.parent) as temporary:
+        staging = Path(temporary)
+        configure_logging(staging / "rebuild.log")
+        reports = []
+        references_all, mappings_all = [], []
+        seen: dict[tuple[str, str], set[tuple]] = {}
+        for (frame, reference_path), plan in prepared:
+            with h5py.File(reference_path, "r") as handle:
+                fragments = {name: handle[f"library/fragment_df/{name}"][:] for name in ("mz", "intensity")}
+            assert len(fragments["mz"]) == len(fragments["intensity"]), reference_path
+            directory = staging / plan["name"]
+            directory.mkdir()
+            reference, acquired_fragments = _prepare_reference(frame, fragments, plan, config["raw"], directory)
+            cohort = (plan["dataset"], plan["species"])
+            report, references, mapping = _write_outputs(
+                reference, acquired_fragments, plan, directory, seen.setdefault(cohort, set())
+            )
+            if not references.empty:
+                references_all.append(references)
+                mappings_all.append(mapping)
+            reports.append(report)
+            logger.info("{}", report)
+        assert len(reports) == len(config["benchmarks"])
+        assert references_all, "acquisition preparation retained no PSMs"
+        finish_preparation(staging, output_root, references_all, mappings_all, reports)
     return reports
 
 

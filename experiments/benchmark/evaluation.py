@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from alphanovo.peptides import parse_modified_sequence, reference_residue_masses
+from alphanovo.peptides import reference_residue_masses
 from alphanovo.utils.mass_metrics import mass_precision_recall
 
 ENTRY_KEYS = ["dataset", "species", "input_file", "input_entry_id"]
@@ -114,7 +114,9 @@ def load_references(entries: list[dict[str, str]], *, parent: Path = Path(".")) 
     return references
 
 
-def align_predictions(path: Path | pd.DataFrame, references: pd.DataFrame) -> pd.DataFrame:
+def align_predictions(
+    path: Path | pd.DataFrame, references: pd.DataFrame, *, prediction_columns: tuple[str, ...] = ()
+) -> pd.DataFrame:
     """Align one model's formatted predictions to every retained reference PSM.
 
     Parameters
@@ -127,6 +129,9 @@ def align_predictions(path: Path | pd.DataFrame, references: pd.DataFrame) -> pd
     references : pandas.DataFrame
         Prepared PSMs in the desired scoring order, including distinct labels
         assigned to separate input entries from one acquisition spectrum.
+    prediction_columns : tuple of str
+        Additional formatted prediction annotations to retain, such as the
+        descriptive backbone and its validity for HLA analyses.
 
     Returns
     -------
@@ -135,14 +140,6 @@ def align_predictions(path: Path | pd.DataFrame, references: pd.DataFrame) -> pd
         empty mass vectors and NaN confidence. Extra or duplicate identities fail.
     """
     predictions = read_table(path) if isinstance(path, Path) else path.copy()
-    if "pred_masses" not in predictions:
-        if "peptide" not in predictions and not {
-            "prediction_sequence",
-            "prediction_mods",
-            "prediction_mod_sites",
-        } <= set(predictions):
-            raise ValueError("predictions is missing columns: pred_masses or peptide annotations")
-        predictions["pred_masses"] = _prediction_masses(predictions)
     _validate_identity(predictions, {*ENTRY_KEYS, "pred_masses"}, "predictions", allow_empty=True)
     if predictions.duplicated(ENTRY_KEYS).any():
         raise ValueError("predictions contain duplicate benchmark entry identities")
@@ -161,6 +158,11 @@ def align_predictions(path: Path | pd.DataFrame, references: pd.DataFrame) -> pd
     if "score" in predictions:
         predictions["score"] = pd.to_numeric(predictions["score"].replace("", np.nan), errors="raise")
         columns.append("score")
+    if "discarded_unk" in predictions:
+        columns.append("discarded_unk")
+    columns.extend(prediction_columns)
+    if set(columns).intersection(references) - set(ENTRY_KEYS):
+        raise ValueError("prediction fields must not overwrite reference annotations")
     aligned = references.merge(predictions[columns], on=ENTRY_KEYS, how="left", sort=False, validate="one_to_one")
     present = reference_keys.isin(prediction_keys)
     aligned["pred_masses"] = [
@@ -170,26 +172,13 @@ def align_predictions(path: Path | pd.DataFrame, references: pd.DataFrame) -> pd
     return aligned
 
 
-def _prediction_masses(predictions: pd.DataFrame) -> list[list[float]]:
-    masses = []
-    for prediction in predictions.to_dict("records"):
-        if "peptide" in prediction:
-            sequence, mods, sites, _ = parse_modified_sequence(prediction["peptide"])
-            names, positions = ";".join(mods), ";".join(map(str, sites))
-        else:
-            sequence = prediction["prediction_sequence"]
-            names, positions = prediction["prediction_mods"], prediction["prediction_mod_sites"]
-        masses.append(reference_residue_masses(sequence, names, positions).tolist() if sequence else [])
-    return masses
-
-
 def evaluate_predictions(path: Path | pd.DataFrame, references: pd.DataFrame) -> dict[str, float]:
     """Score standardized predictions against every retained reference PSM.
 
     Parameters
     ----------
     path : pathlib.Path or pandas.DataFrame
-        Predictions with original identities and exact residue masses or peptide labels.
+        Predictions with original identities and exact producer residue masses.
     references : pandas.DataFrame
         Independent references returned by :func:`load_references`.
 

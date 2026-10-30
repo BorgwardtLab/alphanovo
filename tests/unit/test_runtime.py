@@ -845,4 +845,7 @@ def test_controller_selects_target_loading(controller, tmp_path, operation, comp
     else:
         assert controller.evaluate_prepared(paths) is None
     assert controller.datamodule.include_targets is include_targets
-    assert controller.datamodule.collate_fn.include_targets is include_targets
+    record = controller.datamodule.test_dataset[0]
+    assert ("sequence" in record) is include_targets
+    batch = controller.datamodule.collate_fn([record])
+    assert (batch["gt_tokens"] is not None) is include_targets

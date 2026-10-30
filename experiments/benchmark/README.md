@@ -1,5 +1,8 @@
 # Benchmark scoring and figures
 
+Start with the [benchmark overview](../../docs/benchmark-overview.md) for the
+complete flow, repository responsibilities and the files connecting each stage.
+
 AlphaNovo scores standardized model predictions against separate curated
 references, estimates uncertainty and renders species/HLA, PTM and nine-species
 comparisons. Common cohort preparation and acquisition reconstruction live alongside this
@@ -20,9 +23,9 @@ exact PSM occurrence within each dataset/species, using acquisition identity and
 complete peptide annotations. Different labels for one physical spectrum remain
 separate entries. Each model predicts each retained entry.
 
-The private [prediction formatter](https://github.com/BorgwardtLab/alphanovo_baselines/blob/main/integration/experiments/benchmark/FORMATTING.md)
+The private [prediction formatter](https://github.com/BorgwardtLab/alphanovo_baselines/blob/fix/hla-acquisition/integration/experiments/benchmark/FORMATTING.md)
 uses the mapping to write `dataset`, `species`, `input_file`, `input_entry_id`
-and `pred_masses`. Acquisition `source_file` and `source_spectrum_id` are
+and required `pred_masses`; public scoring does not infer prediction masses from peptide labels. Acquisition `source_file` and `source_spectrum_id` are
 metadata. The AlphaNovo adapter selects the configured beam and derives exact
 residue masses from native token IDs and the saved checkpoint vocabulary.
 
@@ -32,9 +35,9 @@ abstentions; null masses retain unresolved emitted residues as precision errors.
 Missing predictions remain recall misses. Duplicate or unexpected entry
 predictions fail. Scoring keeps the reference table's order and population.
 
-Prediction bypasses target tokenization, target length and coverage filtering
-while retaining labels in the files and loaded records. Training and evaluation
-with metrics retain their existing target behavior.
+Prediction excludes reference peptide columns from dataset loading and bypasses
+target length and coverage filtering. Labels stay in the input files for scoring.
+Training and evaluation with metrics require and tokenize the target columns.
 
 Use canonical model names, such as `AlphaNovo`, `InstaNovo+` and `RNoVA`, in
 every scoring and figure configuration. Unknown names fail when the
@@ -67,6 +70,12 @@ curves:
     seed: 42
 ```
 
+The private formatter takes an explicit public analysis settings file:
+[`config/analysis.yaml`](config/analysis.yaml), or
+[`config/analysis_ptm.yaml`](config/analysis_ptm.yaml) for the PTM campaign seed.
+It supplies reference/prediction paths without changing those scientific settings.
+Include any `pooled_groups` in the selected analysis file.
+
 Paths resolve against the configuration file. Choose a fresh `output_root` for
 each analysis so products from different calculations cannot mix. Use a separate
 configuration for a different shared population or model selection. Run:
@@ -78,7 +87,7 @@ uv run python -m experiments.benchmark.score /path/to/scoring.yaml
 To score one declared species cohort with the same inputs and metrics:
 
 ```bash
-uv run python -m experiments.benchmark.score_species /path/to/scoring.yaml \
+uv run python -m experiments.benchmark.score /path/to/scoring.yaml \
   --dataset nine_species --species mus_musculus
 ```
 
@@ -128,6 +137,20 @@ Length scores and paired motifs align by prepared entry IDs, preserving distinct
 labels for one acquisition. The cohort JSON names the full prepared reference;
 held-out references select entries from it without changing their labels.
 
+Save HLA accuracy once before rendering, using fresh `eval_dir` paths in the
+selected HLA configuration:
+
+```bash
+HLA_CAMPAIGN_CONFIG=/path/to/hla.json uv run python -m experiments.immunopeptidomics.shared.novor hla1_pxd6939
+HLA_CAMPAIGN_CONFIG=/path/to/hla.json uv run python -m experiments.immunopeptidomics.shared.novor hla2_pxd6939
+```
+
+This writes `psm/<model>.parquet` and `metrics.csv` for the full cohort and its
+`deleaked/` subset. Both use the common entry alignment and mass-match counts.
+Prediction identities and masses are checked against the full cohort before
+held-out selection. HLA length and recovery panels read these saved counts;
+discovery and binding populations remain independently configured.
+
 Point the renderer at the scored products and normalized HLA inputs:
 
 ```bash
@@ -142,7 +165,7 @@ alongside the saved curves and bootstrap products. It does not recalculate
 them when layout changes. It also consumes the curated
 `digest_profile_five_deleaked.csv` beside the scored products. The composite centers its shared legend at the
 bottom, stacks RF above CT and MD above RN, and emits no separate model legend.
-HLA figures consume standardized residue masses and peptide backbones directly.
+HLA accuracy figures consume saved match counts; motif analyses consume standardized backbones and binding annotations.
 `ALPHANOVO_HLA_OUTPUT_DIR` selects standalone HLA panel outputs; it defaults to
 `outputs/benchmark/hla`.
 After migrating an existing HLA configuration and binding annotations, rebuild

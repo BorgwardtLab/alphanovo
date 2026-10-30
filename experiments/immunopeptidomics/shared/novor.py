@@ -1,13 +1,18 @@
 """PTM-aware same-spectrum HLA scoring from standardized prediction tables."""
 
 import math
+import tempfile
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import typer
+from loguru import logger
 
 from alphanovo.peptides import reference_residue_masses
-from alphanovo.utils.mass_metrics import mass_aa_match_count
-from experiments.benchmark.evaluation import ENTRY_KEYS
+from alphanovo.utils.logging import configure_logging
+from experiments.benchmark.evaluation import ENTRY_KEYS, align_predictions
+from experiments.benchmark.scoring import score_predictions as score_mass_predictions
 from experiments.immunopeptidomics.shared import denovo_spectra as ds
 from experiments.immunopeptidomics.shared import input_evidence as ie
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
@@ -22,7 +27,7 @@ def _reference_frame(gt: str, cohort_path: str) -> pd.DataFrame:
         reference_residue_masses(row.sequence, row.mods, row.mod_sites).tolist()
         for row in labels.itertuples(index=False)
     ]
-    labels["_masses_gt"] = masses
+    labels["target_masses"] = masses
     labels["nAA"] = labels.sequence.str.len()
     labels["pep_gt"] = labels.sequence.str.replace("I", "L", regex=False)
     if "score" in labels:
@@ -30,67 +35,99 @@ def _reference_frame(gt: str, cohort_path: str) -> pd.DataFrame:
     return labels
 
 
-def _prediction_frame(path: str, reference_keys: pd.MultiIndex, full_keys: pd.MultiIndex) -> pd.DataFrame:
-    predictions = ds.load_top_beam(path)
-    if len(ie.entry_keys(predictions).difference(full_keys)):
-        raise ValueError("normalized predictions contain entries outside the declared reference cohort")
-    predictions = predictions.loc[pd.MultiIndex.from_frame(predictions[_KEYS]).isin(reference_keys)].copy()
-    masses = [np.asarray(values, dtype=float) for values in predictions.pred_masses]
-    if any(values.ndim != 1 or np.isinf(values).any() for values in masses):
-        raise ValueError("prediction mass arrays must be one-dimensional and cannot contain infinity")
-    if any(bool(len(values)) != emitted for values, emitted in zip(masses, predictions.emitted, strict=True)):
-        raise ValueError("prediction masses disagree with emission flags")
-    predictions["_masses_pred"] = [values.tolist() for values in masses]
-    return predictions[[*_KEYS, "_masses_pred", "emitted", "valid", "pep_pred", "score"]]
+def score_predictions(predictions_path: str, gt: str, cohort_path: str, *, model: str) -> pd.DataFrame:
+    """Score every reference PSM after validating the complete prediction population.
+
+    Parameters
+    ----------
+    predictions_path, gt, cohort_path : str
+        Standardized predictions, selected references and full cohort declaration.
+    model : str
+        Canonical model identity saved with the shared match counts.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Shared mass-match counts with HLA sample, allele and backbone annotations.
+    """
+    labels = ie.cohort_labels(gt, cohort_path)
+    full = _reference_frame(ie.load_cohort(cohort_path)["reference"]["path"], cohort_path)
+    aligned = align_predictions(ds.load_top_beam(predictions_path), full, prediction_columns=("valid", "pep_pred"))
+    positions = ie.entry_keys(full).get_indexer(ie.entry_keys(labels))
+    assert (positions >= 0).all(), "selected labels must belong to the full cohort"
+    aligned["valid"] = aligned["valid"].eq(other=True)
+    aligned["pep_pred"] = aligned["pep_pred"].fillna("")
+    aligned["mass_valid"] = aligned["pred_masses"].map(lambda masses: bool(masses) and np.isfinite(masses).all())
+    return score_mass_predictions(aligned, model).iloc[positions].reset_index(drop=True)
 
 
-def score_predictions(predictions_path: str, gt: str, cohort_path: str) -> pd.DataFrame:
-    """Score every reference PSM, retaining absent predictions as recall misses."""
-    labels = _reference_frame(gt, cohort_path)
-    full = ie.cohort_labels(ie.load_cohort(cohort_path)["reference"]["path"], cohort_path)
-    predictions = _prediction_frame(predictions_path, ie.entry_keys(labels), ie.entry_keys(full))
-    return _score_frame(labels, predictions)
+def save_scores(benchmark_key: str) -> None:
+    """Save full and held-out HLA match counts before rendering.
+
+    Parameters
+    ----------
+    benchmark_key : str
+        Benchmark in the explicitly selected HLA campaign configuration.
+    """
+    benchmark = BENCHMARKS[benchmark_key]
+    labels = ie.cohort_labels(benchmark.gt_deleaked, benchmark.cohort_path)
+    output = Path(benchmark.eval_dir)
+    if output.exists():
+        raise FileExistsError(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    configure_logging(output.with_suffix(".log"))
+    with tempfile.TemporaryDirectory(prefix=f".{output.name}-", dir=output.parent) as temporary:
+        staging = Path(temporary)
+        directories = (staging, staging / "deleaked")
+        summaries = [[], []]
+        for model, path in benchmark.pred_dirs.items():
+            frame = score_predictions(path, benchmark.gt, benchmark.cohort_path, model=model)
+            positions = ie.entry_keys(frame).get_indexer(ie.entry_keys(labels))
+            assert (positions >= 0).all()
+            for index, selected in enumerate((frame, frame.iloc[positions].reset_index(drop=True))):
+                directory = directories[index]
+                (directory / "psm").mkdir(parents=True, exist_ok=True)
+                selected.to_parquet(directory / "psm" / f"{model}.parquet", index=False)
+                summaries[index].append({"model": model, **summarize(selected)})
+        for directory, records in zip(directories, summaries, strict=True):
+            pd.DataFrame(records).to_csv(directory / "metrics.csv", index=False)
+        staging.rename(output)
+    logger.info("Saved HLA accuracy for {} models in {}", len(benchmark.pred_dirs), output)
 
 
 def load_scored_frames(benchmark_key: str, gt: str, models: list[str]) -> dict[str, pd.DataFrame]:
-    """Score configured models against a shared labelled reference population."""
+    """Read saved counts for the configured full or held-out HLA population.
+
+    Parameters
+    ----------
+    benchmark_key : str
+        Benchmark in the HLA campaign configuration.
+    gt : str
+        Configured full or held-out reference table.
+    models : list of str
+        Canonical model identities to load.
+
+    Returns
+    -------
+    dict of pandas.DataFrame
+        Saved counts in reference order. Rendering never decodes or scores predictions.
+    """
     benchmark = BENCHMARKS[benchmark_key]
-    labels = _reference_frame(gt, benchmark.cohort_path)
-    full = ie.cohort_labels(ie.load_cohort(benchmark.cohort_path)["reference"]["path"], benchmark.cohort_path)
-    reference_keys = pd.MultiIndex.from_frame(labels[_KEYS])
-    return {
-        model: _score_frame(labels, _prediction_frame(benchmark.pred_dirs[model], reference_keys, ie.entry_keys(full)))
-        for model in models
-    }
-
-
-def _score_frame(labels: pd.DataFrame, predictions: pd.DataFrame) -> pd.DataFrame:
-    frame = labels.merge(predictions, on=_KEYS, how="left", validate="one_to_one")
-    frame["emitted"] = frame["emitted"].eq(other=True)
-    frame["valid"] = frame["valid"].eq(other=True)
-    frame["pep_pred"] = frame["pep_pred"].fillna("")
-    frame["mass_valid"] = pd.Series(
-        [
-            bool(emitted and prediction and all(math.isfinite(mass) for mass in prediction))
-            for prediction, emitted in frame[["_masses_pred", "emitted"]].itertuples(index=False, name=None)
-        ],
-        index=frame.index,
-        dtype=bool,
-    )
-    target_counts, prediction_counts, matches, peptide_matches = [], [], [], []
-    for target, prediction, emitted in frame[["_masses_gt", "_masses_pred", "emitted"]].itertuples(
-        index=False, name=None
-    ):
-        n_target = len(target)
-        n_prediction = len(prediction) if emitted else 0
-        n_match = mass_aa_match_count(target, prediction) if emitted else 0
-        target_counts.append(n_target)
-        prediction_counts.append(n_prediction)
-        matches.append(n_match)
-        peptide_matches.append(bool(emitted and n_target == n_prediction == n_match))
-    frame["n_targ_aa"], frame["n_pred_aa"], frame["n_match_aa"] = target_counts, prediction_counts, matches
-    frame["novor_match"] = pd.Series(peptide_matches, index=frame.index, dtype=bool)
-    return frame.drop(columns=["_masses_gt", "_masses_pred"])
+    if gt == benchmark.gt:
+        directory = Path(benchmark.eval_dir)
+    elif gt == benchmark.gt_deleaked:
+        directory = Path(benchmark.eval_dir_deleaked)
+    else:
+        raise ValueError("select the configured full or held-out HLA reference table")
+    labels = ie.cohort_labels(gt, benchmark.cohort_path)
+    frames = {}
+    columns = [*_KEYS, "source_file", "source_spectrum_id", "sequence", "mods", "mod_sites"]
+    for model in models:
+        frame = pd.read_parquet(directory / "psm" / f"{model}.parquet")
+        if not frame[columns].equals(labels[columns].reset_index(drop=True)):
+            raise ValueError("saved HLA counts do not match the configured reference population")
+        frames[model] = frame
+    return frames
 
 
 def summarize(frame: pd.DataFrame) -> dict:
@@ -111,10 +148,10 @@ def summarize(frame: pd.DataFrame) -> dict:
     """
     labeled = len(frame)
     emitted = int(frame["emitted"].sum())
-    matched = int(frame["novor_match"].sum())
-    n_target = int(frame["n_targ_aa"].sum())
-    n_prediction = int(frame["n_pred_aa"].sum())
-    n_match = int(frame["n_match_aa"].sum())
+    matched = int(frame["is_correct"].sum())
+    n_target = int(frame["aa_target"].sum())
+    n_prediction = int(frame["aa_predicted"].sum())
+    n_match = int(frame["aa_matches"].sum())
     unranked = int((frame["emitted"] & frame["score"].isna()).sum())
     return {
         "n_labeled": labeled,
@@ -126,9 +163,9 @@ def summarize(frame: pd.DataFrame) -> dict:
         "n_unresolved_backbone_emitted": int((frame["emitted"] & ~frame["valid"]).sum()),
         "n_abstained": labeled - emitted,
         "n_unranked_emitted": unranked,
-        "n_targ_aa": n_target,
-        "n_pred_aa": n_prediction,
-        "n_match_aa": n_match,
+        "aa_target": n_target,
+        "aa_predicted": n_prediction,
+        "aa_matches": n_match,
         "coverage": emitted / labeled if labeled else math.nan,
         "peptide_recall": matched / labeled if labeled else math.nan,
         "peptide_precision": (matched / emitted if emitted else 1.0) if labeled else math.nan,
@@ -169,3 +206,7 @@ def per_length(frame: pd.DataFrame, lengths: list[int]) -> pd.DataFrame:
             }
         )
     return pd.DataFrame(rows, columns=["nAA", "n_labeled", "n_predicted", "recall", "precision", "metric_endpoint"])
+
+
+if __name__ == "__main__":
+    typer.run(save_scores)

@@ -15,6 +15,7 @@ from torch.utils.data.distributed import DistributedSampler
 from alphanovo.dataset.arrow_dataset import StreamingDataset
 from alphanovo.dataset.augmentation import AugmentationConfig, build_augmentation
 from alphanovo.dataset.collate import Collator
+from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.transforms import seed_worker
@@ -73,7 +74,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         every split, see ``StreamingDataset``. Only the training split draws the isolation
         centre swap of ``augmentation_config``.
     include_targets : bool
-        Whether to filter and tokenize peptide targets. Disable for prediction
+        Whether to load, filter and tokenize peptide targets. Disable for prediction
         without metrics, including inputs with unsupported reference labels.
 
     Notes
@@ -148,7 +149,6 @@ class DeNovoDataModule(pl.LightningDataModule):
             include_rt=include_rt,
             include_context=context_path is not None,
             max_length=max_length,
-            include_targets=include_targets,
         )
         self.is_preprocessed = is_preprocessed
         self.min_sequence_coverage = min_sequence_coverage
@@ -205,6 +205,12 @@ class DeNovoDataModule(pl.LightningDataModule):
         if self.include_targets and self.max_length is not None:
             dataset_kwargs["alphabet"] = self.alphabet
             dataset_kwargs["max_length"] = self.max_length
+        if not self.include_targets:
+            dataset_kwargs["columns"] = [
+                column
+                for column in ColumnConfig.default_precursor
+                if column not in {"sequence", "mods", "mod_sites", "nAA"}
+            ]
         if self.dataset_type == "streaming":
             dataset_kwargs["shuffle_buffer_size"] = self.hf_shuffle_buffer_size
             dataset_kwargs["seed"] = self.seed
@@ -256,7 +262,10 @@ class DeNovoDataModule(pl.LightningDataModule):
             self.test_paths is not None and self.test_dataset is None
         ):
             logger.trace("Creating test/predict dataset")
-            test_kwargs: dict[str, Any] = {"load_isolation_windows": self.precursor_match_mode == "window"}
+            test_kwargs: dict[str, Any] = {
+                "load_isolation_windows": self.precursor_match_mode == "window",
+                "skip_unavailable_charge": True,
+            }
             if self.dataset_type == "streaming":
                 test_kwargs["shuffle"] = self.shuffle_val
             self.test_dataset = make_dataset_fn(self.test_paths, **test_kwargs)

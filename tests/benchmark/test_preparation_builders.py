@@ -5,6 +5,8 @@ import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import h5py
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pytest
@@ -90,8 +92,8 @@ def test_ptm_cap_retains_proportional_project_charge_sampling(cap, group_counts)
     assert selected == allocate_cap(dict(reversed(list(groups.items()))), cap, _stratum_rng(42, "stratum"))
 
 
-@pytest.fixture
-def ptm_source(tmp_path):
+@pytest.fixture(params=[0, None], ids=["zero-charge", "missing-charge"])
+def ptm_source(tmp_path, request):
     table = pa.table(
         {
             "sequence": ["MS", "MS", "MS", "N"],
@@ -101,8 +103,8 @@ def ptm_source(tmp_path):
             "source_spectrum_id": ["1", "2", "1", "3"],
             "metadata_project_name": ["project_a", "project_b", "project_a", "project_a"],
             "spec_idx": [0, 1, 2, 3],
-            "charge": [2, 2, 2, 2],
-            "charge_observed": [2, 0, 2, 2],
+            "charge": [2, request.param, 2, 2],
+            "charge_observed": [2, request.param, 2, 2],
             "precursor_mz": [999.0] * 4,
             "precursor_mz_observed": [500.0] * 4,
             "rt": [2.0] * 4,
@@ -136,5 +138,11 @@ def test_ptm_strata_keep_full_labels_and_write_equivalent_prepared_formats(ptm_s
         metadata = list(iter_mgf_metadata(path.with_suffix(".mgf")))
         assert all(float(entry["pepmass"]) == 500.0 for entry in metadata)
         assert all(float(entry["rtinseconds"]) == 120.0 for entry in metadata)
+    with pa.memory_map(str(ptm_source / "data-00000-of-00001.arrow"), "rb") as stream:
+        charge_unknown = pa.ipc.open_stream(stream).read_all().column("charge_observed")[1].as_py()
+    with h5py.File(output / "ptm/oxidation_m/oxidation_m.hdf") as handle:
+        np.testing.assert_equal(
+            handle["library/precursor_df/charge"][:], [2, np.nan if charge_unknown is None else charge_unknown]
+        )
     with pytest.raises(FileExistsError):
         prepare_holdout(ptm_source, output, dataset="ptm", cap=5000, psms_min=1, seed=42)

@@ -20,7 +20,7 @@ def reference_files(tmp_path):
             "source_file": "run.raw",
             "source_spectrum_id": ["0007", "0007", "s:999"],
             "sequence": ["PEP", "MPEP", "A" * 150],
-            "mods": ["", "MassShift:+1e-9@M;MassShift:+3.5@M", ""],
+            "mods": ["", "MassShift:+0.000000001@M;MassShift:+3.5@M", ""],
             "mod_sites": ["", "1;1", ""],
         }
     ).to_parquet(path)
@@ -29,13 +29,14 @@ def reference_files(tmp_path):
 
 @pytest.mark.parametrize("format_name", ["csv", "parquet"])
 @pytest.mark.parametrize("masses_explicit", [False, True])
-def test_file_evaluation_preserves_labels_identity_and_denominators(
+def test_file_evaluation_requires_masses_and_preserves_labels_identity_and_denominators(
     reference_files, tmp_path, format_name, masses_explicit
 ):
     references = load_references(reference_files)
     assert references.source_spectrum_id.tolist() == ["0007", "0007", "s:999"]
     np.testing.assert_array_equal(
-        references.target_masses.iloc[1], reference_residue_masses("MPEP", "MassShift:+1e-9@M;MassShift:+3.5@M", "1;1")
+        references.target_masses.iloc[1],
+        reference_residue_masses("MPEP", "MassShift:+0.000000001@M;MassShift:+3.5@M", "1;1"),
     )
     predictions = references.iloc[[0]][ENTRY_KEYS].copy()
     predictions["pred_masses" if masses_explicit else "peptide"] = (
@@ -48,6 +49,10 @@ def test_file_evaluation_preserves_labels_identity_and_denominators(
         predictions.to_csv(path, index=False)
     else:
         predictions.to_parquet(path)
+    if not masses_explicit:
+        with pytest.raises(ValueError, match="missing columns:.*pred_masses"):
+            evaluate_predictions(path, references)
+        return
     aligned = align_predictions(path, references)
     assert aligned.pred_masses.iloc[-1] == []
     metrics = evaluate_predictions(path, references)

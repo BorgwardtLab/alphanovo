@@ -127,8 +127,11 @@ def preparation_inputs(tmp_path, monkeypatch):
     return config_path, source, mapping, acquired
 
 
-def test_prepare_preserves_full_references_peaks_and_acquisition_identity(preparation_inputs):
+@pytest.mark.parametrize("charge_missing", [False, True])
+def test_prepare_preserves_full_references_peaks_and_acquisition_identity(preparation_inputs, charge_missing):
     config, source, _mapping, acquired = preparation_inputs
+    if charge_missing:
+        source.write_text(source.read_text().replace("CHARGE=0+\n", ""))
     acquired["a.raw"][0]["mzs"] = [11.0, 12.0]
     acquired["a.raw"][0]["intensities"] = [1.0, 2.0]
     original = source.read_bytes()
@@ -154,9 +157,9 @@ def test_prepare_preserves_full_references_peaks_and_acquisition_identity(prepar
     assert not (directory / "spectrum_map.csv").exists()
     reference = SpecLibFlat()
     reference.load_hdf(str(directory / "mus_musculus.hdf"))
-    assert reference.precursor_df["mod_sites"].tolist() == ["0;1", "", "1", ""]
+    assert reference.precursor_df["mod_sites"].tolist() == ["1;1", "", "1", ""]
     assert reference.precursor_df["precursor_mz"].tolist() == [500.25, 600.5, 700.75, 800.25]
-    assert reference.precursor_df["charge"].tolist() == [2, 0, 3, 2]
+    np.testing.assert_equal(reference.precursor_df["charge"].to_numpy(), [2, np.nan if charge_missing else 0, 3, 2])
     assert reference.precursor_df["nAA"].gt(0).all()
     assert reference.precursor_df["isolation_window_lower_offset"].eq(0.7).all()
     np.testing.assert_array_equal(

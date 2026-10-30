@@ -7,7 +7,7 @@ invalid references stop scoring. Preparation deduplicates exact PSMs within each
 dataset/species by acquisition identity and parsed peptide annotations, retaining
 the first occurrence. Distinct labels for one spectrum remain separate entries,
 each with its own prediction. Scoring never deduplicates or selects references.
-Model-specific parsing happens in the baselines repository. Benchmark scoring
+Model-specific parsing happens in the baselines repository. Formatted predictions must supply exact producer `pred_masses`; annotation-only predictions are rejected. Benchmark scoring
 and model evaluation share `alphanovo.utils.mass_metrics`. Its mass-only
 interface accepts paired sequences of residue-mass sequences with equal batch
 lengths, including known masses absent from AlphaNovo's vocabulary:
@@ -19,8 +19,9 @@ lengths, including known masses absent from AlphaNovo's vocabulary:
   TorchMetrics states on their metric device.
 
 The model metric classes convert tokens with `Alphabet.residue_mass_rows` before
-calling this core. The mass-only interface covers precision/recall; AUC,
-recall-at-FDR, precursor metrics and token metrics keep their existing interfaces.
+calling this core. Benchmarks report raw peptide and amino-acid precision/recall
+and ordinary precision–recall curves. Recall-at-FDR is not computed or exported.
+Training metrics and other scientific FDR workflows retain their existing interfaces.
 
 ## Matching and denominators
 
@@ -45,9 +46,15 @@ AA recall         = A / reference residues
 AA precision      = A / predicted residues
 ```
 
-Abstentions remain recall misses. Invalid emitted residues remain precision
-errors; resolved prefixes can receive partial amino-acid credit before a NaN
-residue makes subsequent cumulative masses unresolved. Precision is one when
+Abstentions remain recall misses. A native AlphaNovo prediction containing
+`<unk>` before EOS is discarded in full before special-token stripping or mass
+conversion. The formatter retains its source identity, native tokens and score,
+marks `discarded_unk`, and reports the discarded count for each affected file.
+Its reference remains a recall miss; the prediction contributes neither a
+peptide nor residues to precision denominators and receives no partial credit.
+Other unresolved annotations remain emitted precision errors; resolved prefixes
+can receive partial amino-acid credit before a NaN residue makes subsequent
+cumulative masses unresolved. Precision is one when
 nothing is emitted. Recall is zero for a nonempty reference denominator with no
 matches, and NaN for an empty reference denominator. Native
 confidence ranks precision/recall curves without gating raw accuracy. Missing
@@ -73,7 +80,7 @@ contribute to several strata, so summed stratum populations do not count unique
 spectra. Degenerate and unavailable intervals retain their reason; percentile
 bounds are not clipped to contain the point estimate.
 
-HLA accuracy uses the declared labelled cohort. Motifs and search-recovery panels
+HLA accuracy uses the same alignment and match counts on the declared labelled cohort. Full and held-out counts are saved before rendering; held-out selection follows validation against the complete cohort. Motifs and search-recovery panels
 also consume independently exported inference-population membership and prepared
 binder/core annotations. Motif comparisons describe these conditioned populations.
 

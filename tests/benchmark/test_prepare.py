@@ -9,6 +9,7 @@ import yaml
 from alphabase.spectral_library.flat import SpecLibFlat
 from typer.testing import CliRunner
 
+from alphanovo.peptides import reference_residue_masses
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from experiments.benchmark.evaluation import ENTRY_KEYS, align_predictions, load_references
 from experiments.benchmark.prepare import app, prepare
@@ -134,3 +135,37 @@ def test_preparation_skips_empty_files_but_requires_a_nonempty_cohort(prepared_c
     else:
         assert prepare(prepared_config) == {"psms": 3, "spectra": 2}
         assert not (tmp_path / "prepared/test/mouse/repeat.hdf").exists()
+
+
+@pytest.mark.parametrize(
+    ("label", "sequence", "mods", "sites"),
+    [
+        ("AM[-29.992806]A", "AMA", "MassShift:-29.992806@M", "2"),
+        ("M[Oxidation][+12.345678901]PEP", "MPEP", "Oxidation@M;MassShift:+12.345678901@M", "1;1"),
+        ("[Acetyl]-QPEP-[Amidated]", "QPEP", "Acetyl@Any_N-term;Amidated@Any_C-term", "0;-1"),
+        ("[-17.027]-QPEP", "QPEP", "Gln->pyro-Glu@Q^Any_N-term", "1"),
+        ("S[+79.956815]PEP", "SPEP", "Phospho@S", "1"),
+        ("S[Sulfo]PEP", "SPEP", "Sulfo@S", "1"),
+        ("AK[GG]", "AK", "GG@K", "2"),
+    ],
+)
+def test_preparation_round_trip_keeps_converted_reference_chemistry(
+    prepared_config, tmp_path, label, sequence, mods, sites
+):
+    source = tmp_path / "first.mgf"
+    source.write_text(source.read_text().replace("SEQ=PEPTIDE", f"SEQ={label}"))
+    prepare(prepared_config)
+    output = tmp_path / "prepared"
+    persisted = pd.read_parquet(output / "references.parquet")
+    assert {"target_masses", "backbone_id"}.isdisjoint(persisted)
+    assert tuple(persisted.iloc[0][["sequence", "mods", "mod_sites"]]) == (sequence, mods, sites)
+    expected = reference_residue_masses(sequence, mods, sites)
+    restored = tmp_path / "roundtrip"
+    restored.mkdir()
+    MGFParser.process_single_file(output / "test/mouse/first.mgf", restored)
+    library = SpecLibFlat()
+    library.load_hdf(str(restored / "first.hdf"))
+    precursor = library.precursor_df.iloc[0]
+    np.testing.assert_array_equal(
+        reference_residue_masses(precursor.sequence, precursor.mods, precursor.mod_sites), expected
+    )

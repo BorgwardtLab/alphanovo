@@ -347,7 +347,7 @@ class TrainingMixin:
         test_paths : str, optional
             A spectrum index for evaluation or inference.
         include_targets : bool
-            Whether attached peptide labels are filtered and tokenized.
+            Whether peptide labels are loaded, filtered and tokenized.
         """
         streaming = self.config.data.dataset_type == "streaming"
         hf_shuffle_buffer_size = int(self.config.data.hf_streaming.shuffle_buffer_size) if streaming else 1

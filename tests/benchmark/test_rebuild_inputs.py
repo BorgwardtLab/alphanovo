@@ -141,14 +141,14 @@ def rebuild_inputs(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("problem", "message"),
+    ("problem", "exception", "message"),
     [
-        ("multiple-precursors", "multiple precursor assignments"),
-        ("multiple-selected-ions", "multiple selected ions"),
-        ("fractional-charge", "charge must be an integer"),
+        ("multiple-precursors", AssertionError, "multiple precursor assignments"),
+        ("multiple-selected-ions", AssertionError, "multiple selected ions"),
+        ("fractional-charge", ValueError, "charge must be a nonnegative integer"),
     ],
 )
-def test_acquisition_charge_requires_one_unambiguous_integral_assignment(rebuild_inputs, problem, message):
+def test_acquisition_charge_requires_one_unambiguous_integral_assignment(rebuild_inputs, problem, exception, message):
     with mzml.MzML(str(rebuild_inputs["acquisition"]), use_index=False) as reader:
         spectrum = next(reader)
     precursors = spectrum["precursorList"]["precursor"]
@@ -160,7 +160,7 @@ def test_acquisition_charge_requires_one_unambiguous_integral_assignment(rebuild
     else:
         ions[0]["charge state"] = 2.5
 
-    with pytest.raises(AssertionError, match=message):
+    with pytest.raises(exception, match=message):
         _read_mzml_spectrum(spectrum, 0, positive_intensity_only=False)
 
 
@@ -201,8 +201,8 @@ def test_mzml_peak_convention_preserves_nonzero_pairs(rebuild_inputs, positive_i
     assert acquired["charge_observed"] == 3
 
 
-@pytest.mark.parametrize("charge_unknown", [None, 0, 2])
-def test_rebuild_keeps_complete_labeled_entries_and_acquisition_values(rebuild_inputs, charge_unknown):
+@pytest.mark.parametrize(("charge_unknown", "charge_expected"), [(None, np.nan), (0, np.nan), (2, 2)])
+def test_rebuild_keeps_complete_labeled_entries_and_acquisition_values(rebuild_inputs, charge_unknown, charge_expected):
     paths = rebuild_inputs
     _write_mzml(paths["acquisition"], charge_unknown)
     original = paths["reference"].read_bytes()
@@ -219,7 +219,7 @@ def test_rebuild_keeps_complete_labeled_entries_and_acquisition_values(rebuild_i
     ]
     with h5py.File(destination / "example.hdf") as handle:
         group = handle["library/precursor_df"]
-        assert group["charge"][:].tolist() == [charge_unknown or 0, 3]
+        np.testing.assert_equal(group["charge"][:], [charge_expected, 3])
         assert group["sequence"].asstr()[:].tolist() == ["PEPTIDE", "PEPTIDE"]
         assert group["precursor_mz"][:].tolist() == [500.0, 500.0]
         assert group["rt"][:].tolist() == [2.0, 1.0]

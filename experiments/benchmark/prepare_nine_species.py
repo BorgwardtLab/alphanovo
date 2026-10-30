@@ -1,6 +1,5 @@
 """Prepare Nine Species references and inference inputs from release MGFs and RAWs."""
 
-import json
 import re
 import shutil
 import subprocess
@@ -23,7 +22,7 @@ from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_values
-from experiments.benchmark.prepare import write_prepared_inputs
+from experiments.benchmark.prepare import finish_preparation, write_prepared_inputs
 from experiments.benchmark.spectrum_identity import mgf_identity
 
 app = typer.Typer(add_completion=False)
@@ -95,13 +94,16 @@ def _validate_source(source: Path, mapping: pd.DataFrame) -> pd.DataFrame:
                 raise ValueError(f"{source}, spectrum {index}, label {label!r}: a nonempty label is required")
             try:
                 sequence, mods, sites, _ = parse_modified_sequence(label)
-                masses = reference_residue_masses(sequence, ";".join(mods), ";".join(map(str, sites)))
+                reference_residue_masses(sequence, ";".join(mods), ";".join(map(str, sites)))
             except ValueError as error:
                 raise ValueError(f"{source}, spectrum {index}, label {label!r}: {error}") from error
             charge = MGFParser._extract_charge(params)
             precursor_mz = float(params["pepmass"][0])
             rt_s = float(params["rtinseconds"])
-            if (charge, precursor_mz, rt_s) != (record.charge, record.precursor_mz, record.retention_time):
+            if not _charges_equal(charge, record.charge) or (precursor_mz, rt_s) != (
+                record.precursor_mz,
+                record.retention_time,
+            ):
                 raise ValueError(f"{source}: acquisition fields disagree with source map at spectrum {index}")
             mzs, intensities = spectrum["m/z array"], spectrum["intensity array"]
             if not len(mzs) or len(mzs) != len(intensities):
@@ -112,8 +114,6 @@ def _validate_source(source: Path, mapping: pd.DataFrame) -> pd.DataFrame:
                 {
                     **mgf_identity({"source_file": record.raw_name, **params}, source),
                     "label": label,
-                    "backbone_id": sequence.replace("I", "L"),
-                    "target_masses": masses.tolist(),
                     "original_title": str(params.get("title", "")),
                     "original_scans": str(params.get("scans", "")),
                 }
@@ -121,6 +121,11 @@ def _validate_source(source: Path, mapping: pd.DataFrame) -> pd.DataFrame:
     if len(labels) != len(mapping):
         raise ValueError(f"{source}: MGF spectrum count differs from its source map")
     return pd.concat([mapping.reset_index(drop=True), pd.DataFrame(labels)], axis=1)
+
+
+def _charges_equal(left: float, right: float) -> bool:
+    """Compare acquisition charges; zero and missing both denote unavailable charge."""
+    return (0 if pd.isna(left) else left) == (0 if pd.isna(right) else right)
 
 
 def _stage_source(source: Path, mapping: pd.DataFrame, destination: Path) -> None:
@@ -161,14 +166,15 @@ def _acquisition_metadata(  # noqa: C901 - compare every released acquisition fi
                 raise ValueError(f"{source}: selected scan {scan} lacks the release producer's selected-ion m/z")
             if np.float32(reference.precursor_mz) != np.float32(acquired["precursor_mz"]):
                 raise ValueError(f"{source}: release precursor m/z differs at scan {scan}")
-            if reference.charge != acquired["charge"] or abs(reference.rt - acquired["rt"] * 60.0) > 0.001:
+            if (
+                not _charges_equal(reference.charge, acquired["charge"])
+                or abs(reference.rt - acquired["rt"] * 60.0) > 0.001
+            ):
                 raise ValueError(f"{source}: acquisition charge or retention time differs at scan {scan}")
             validate_isolation_window_values(*(acquired[name] for name in ISOLATION_WINDOW_COLUMNS))
             for position in selected[scan]:
                 duplicate = library.precursor_df.iloc[position]
-                if not np.array_equal(
-                    reference[["precursor_mz", "charge", "rt"]], duplicate[["precursor_mz", "charge", "rt"]]
-                ):
+                if not reference[["precursor_mz", "charge", "rt"]].equals(duplicate[["precursor_mz", "charge", "rt"]]):
                     raise ValueError(f"{source}: repeated scan {scan} has inconsistent acquisition values")
                 metadata[position] = {
                     "mgf_row": position,
@@ -215,7 +221,7 @@ def _validate_conversion(original: SpecLibFlat, restored: SpecLibFlat, positions
     ):
         raise ValueError("prepared spectrum identities differ from the original source pairs")
     columns = ["precursor_mz", "charge", "rt"]
-    if not np.array_equal(expected[columns].to_numpy(), observed[columns].to_numpy()):
+    if not np.array_equal(expected[columns].to_numpy(), observed[columns].to_numpy(), equal_nan=True):
         raise ValueError("conversion changes released precursor values")
     for source, target in zip(expected.itertuples(), observed.itertuples(), strict=True):
         source_peaks = original.fragment_df.iloc[source.flat_frag_start_idx : source.flat_frag_stop_idx]
@@ -252,7 +258,9 @@ def _write_inputs(
             "reference_psms": len(references),
             "reference_spectra": len(references.drop_duplicates(["source_file", "source_spectrum_id"])),
             "inference_psms": int(restored.precursor_df["charge"].gt(0).sum()),
-            "unavailable_charge_psms": int(restored.precursor_df["charge"].eq(0).sum()),
+            "unavailable_charge_psms": int(
+                (restored.precursor_df["charge"].isna() | restored.precursor_df["charge"].eq(0)).sum()
+            ),
         },
         references,
         formats,
@@ -307,7 +315,6 @@ def prepare_nine_species(config_path: Path) -> dict:  # noqa: PLR0915 - one prep
     }
     references = []
     mappings = []
-    entries = []
     with tempfile.TemporaryDirectory(prefix=f".{output.name}-", dir=output.parent) as temporary:
         staging = Path(temporary)
         for name, entry in species.items():
@@ -335,15 +342,8 @@ def prepare_nine_species(config_path: Path) -> dict:  # noqa: PLR0915 - one prep
             summary["species"][name] = counts
             references.append(reference)
             mappings.append(formats)
-            entries.append({"path": "references.parquet", "dataset": dataset, "species": name})
             shutil.rmtree(scratch)
-        pd.concat(references, ignore_index=True).to_parquet(staging / "references.parquet", index=False)
-        formats = pd.concat(mappings, ignore_index=True)
-        formats["native_path"] = formats["native_path"].map(lambda path: str(output / Path(path).relative_to(staging)))
-        formats.to_parquet(staging / "input_mapping.parquet", index=False)
-        (staging / "references.yaml").write_text(yaml.safe_dump({"references": entries}, sort_keys=False))
-        (staging / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-        staging.rename(output)
+        finish_preparation(staging, output, references, mappings, summary)
     logger.info("Prepared benchmark inputs: {}", summary)
     return summary
 

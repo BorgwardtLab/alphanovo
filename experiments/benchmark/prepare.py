@@ -13,7 +13,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
 from alphanovo.peptides import reference_residue_masses
-from alphanovo.utils.converters.labels import apply_label_mode
+from alphanovo.utils.converters.labels import ConversionMode
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.speclib_to_mgf import convert_speclib_to_mgf
 from alphanovo.utils.logging import configure_logging
@@ -65,7 +65,7 @@ def write_prepared_inputs(  # noqa: PLR0913 - cohort identity and selection are 
     assert Path(name).name == name
     assert name not in {"", ".", ".."}
     assert rt_unit in {"seconds", "minutes"}
-    frame = apply_label_mode(library.precursor_df, source=name).copy()
+    frame = ConversionMode.LABELED.apply_labels(library.precursor_df, source=name).copy()
     validate_spectrum_identity(frame, where=name, require_unique=False)
     retained = []
     for position, psm in enumerate(frame[PSM_KEYS].itertuples(index=False, name=None)):
@@ -75,7 +75,7 @@ def write_prepared_inputs(  # noqa: PLR0913 - cohort identity and selection are 
         retained.append(position)
     frame = frame.iloc[retained].copy().reset_index(drop=True)
     if frame.empty:
-        references = pd.DataFrame(columns=[*ENTRY_KEYS, *PSM_KEYS, "target_masses", "backbone_id"])
+        references = pd.DataFrame(columns=[*ENTRY_KEYS, *PSM_KEYS])
         mapping = pd.DataFrame(
             columns=[
                 *ENTRY_KEYS,
@@ -90,6 +90,8 @@ def write_prepared_inputs(  # noqa: PLR0913 - cohort identity and selection are 
         )
         return references, mapping
     frame["spec_idx"] = np.arange(len(frame), dtype=np.int64)
+    for label in frame[PSM_KEYS[2:]].itertuples(index=False, name=None):
+        assert len(reference_residue_masses(*label)), "prepared references require nonempty peptide labels"
     frame["spectrum_title"] = frame["spec_idx"].astype(str)
     fragments = []
     offset = 0
@@ -126,10 +128,6 @@ def write_prepared_inputs(  # noqa: PLR0913 - cohort identity and selection are 
         input_file=path_hdf.name,
         input_entry_id=frame["spec_idx"].astype(str),
     )
-    references["target_masses"] = [
-        reference_residue_masses(*label).tolist() for label in frame[PSM_KEYS[2:]].itertuples(index=False, name=None)
-    ]
-    references["backbone_id"] = frame.sequence.str.replace("I", "L")
     return references, _input_mapping(references, path_hdf, path_mgf)
 
 
@@ -162,6 +160,56 @@ def _input_mapping(references: pd.DataFrame, path_hdf: Path, path_mgf: Path) -> 
     assert len(mapping) == 2 * len(references), "both formats must cover every prepared entry"
     assert not references.duplicated(ENTRY_KEYS).any()
     return pd.DataFrame(mapping)
+
+
+def finish_preparation(
+    staging: Path,
+    output: Path,
+    references: list[pd.DataFrame],
+    mappings: list[pd.DataFrame],
+    summary: dict | list | None = None,
+) -> dict | list:
+    """Save the shared preparation boundary and move it to its final directory.
+
+    Parameters
+    ----------
+    staging, output : pathlib.Path
+        Temporary preparation directory and fresh final destination.
+    references, mappings : list of pandas.DataFrame
+        Per-file reference annotations and native HDF/MGF entry mappings.
+    summary : dict or list, optional
+        Workflow-specific preparation report. Otherwise report PSM and acquisition counts.
+
+    Returns
+    -------
+    dict or list
+        The report saved beside the prepared tables.
+    """
+    reference = pd.concat([frame for frame in references if not frame.empty], ignore_index=True)
+    mapping = pd.concat([frame for frame in mappings if not frame.empty], ignore_index=True)
+    assert not reference.empty, "preparation retained no PSMs"
+    assert not reference.duplicated(ENTRY_KEYS).any(), "prepared entry identities must be unique"
+    assert not mapping.duplicated([*ENTRY_KEYS, "input_format"]).any()
+    keys = pd.MultiIndex.from_frame(reference[ENTRY_KEYS])
+    assert set(mapping.input_format) == {"hdf", "mgf"}
+    for _, entries in mapping.groupby("input_format"):
+        assert pd.MultiIndex.from_frame(entries[ENTRY_KEYS]).equals(keys), "both formats must cover every PSM in order"
+    mapping["native_path"] = mapping["native_path"].map(lambda path: str(output / Path(path).relative_to(staging)))
+    reference.to_parquet(staging / "references.parquet", index=False)
+    mapping.to_parquet(staging / "input_mapping.parquet", index=False)
+    cohorts = reference[["dataset", "species"]].drop_duplicates().to_dict("records")
+    entries = [{"path": "references.parquet", **cohort} for cohort in cohorts]
+    (staging / "references.yaml").write_text(yaml.safe_dump({"references": entries}, sort_keys=False))
+    if summary is None:
+        summary = {
+            "psms": len(reference),
+            "spectra": len(reference.drop_duplicates(["dataset", *PSM_KEYS[:2]])),
+        }
+    (staging / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    if output.exists():
+        raise FileExistsError(output)
+    staging.rename(output)
+    return summary
 
 
 def prepare(config_path: Path) -> dict:
@@ -223,19 +271,8 @@ def prepare(config_path: Path) -> dict:
         for (dataset, species), psms in seen.items():
             if not psms:
                 raise ValueError(f"{dataset}/{species}: preparation retained no PSMs")
-        references = pd.concat([frame for frame in references_all if not frame.empty], ignore_index=True)
-        mapping = pd.concat([frame for frame in mapping_all if not frame.empty], ignore_index=True)
-        mapping["native_path"] = mapping["native_path"].map(lambda path: str(output / Path(path).relative_to(staging)))
-        references.to_parquet(staging / "references.parquet", index=False)
-        mapping.to_parquet(staging / "input_mapping.parquet", index=False)
-        entries = [{"path": "references.parquet", "dataset": dataset, "species": species} for dataset, species in seen]
-        (staging / "references.yaml").write_text(yaml.safe_dump({"references": entries}, sort_keys=False))
-        summary = {
-            "psms": len(references),
-            "spectra": len(references.drop_duplicates(["dataset", *PSM_KEYS[:2]])),
-        }
-        (staging / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-        staging.rename(output)
+        summary = finish_preparation(staging, output, references_all, mapping_all)
+    assert isinstance(summary, dict)
     logger.info("Prepared {} PSMs from {} acquisition spectra", summary["psms"], summary["spectra"])
     return summary
 

@@ -12,12 +12,12 @@ def scored_psms(prepared_hla_entries):
             "nAA": [8, 8, 8, 8, 9, 13],
             "emitted": [True, True, True, False, True, True],
             "score": [0.9, 0.8, 0.7, float("nan"), 0.6, 0.5],
-            "novor_match": [True, True, False, False, False, True],
+            "is_correct": [True, True, False, False, False, True],
             "valid": [True, True, True, False, True, True],
             "mass_valid": [True, True, True, False, True, True],
-            "n_match_aa": [8, 8, 0, 0, 0, 13],
-            "n_targ_aa": [8, 8, 8, 8, 9, 13],
-            "n_pred_aa": [8, 8, 8, 0, 9, 13],
+            "aa_matches": [8, 8, 0, 0, 0, 13],
+            "aa_target": [8, 8, 8, 8, 9, 13],
+            "aa_predicted": [8, 8, 8, 0, 9, 13],
         }
     )
     return prepared_hla_entries(frame.assign(rawbase="run", scan=range(len(frame))))
@@ -55,7 +55,7 @@ def test_novor_comparison_rejects_different_reference_populations(monkeypatch, s
 @pytest.mark.parametrize("kind", ["hla1", "hla2"])
 def test_novor_length_precision_retains_no_emission_convention(scored_psms, kind):
     missing = scored_psms.assign(
-        emitted=False, mass_valid=False, valid=False, novor_match=False, n_match_aa=0, n_pred_aa=0
+        emitted=False, mass_valid=False, valid=False, is_correct=False, aa_matches=0, aa_predicted=0
     )
     _, recovery, metrics = render_benchmark._summarize_hla_novor_metrics(kind, {"model": missing})
     populated = metrics["model"].loc[metrics["model"]["n_labeled"].gt(0)]

@@ -637,7 +637,7 @@ def _figure_data_source_paths() -> tuple[Path, ...]:
         paths.add(Path(benchmark.cohort_path))
         paths.add(Path(benchmark.gt_deleaked))
         for eval_dir in (Path(benchmark.eval_dir), Path(benchmark.eval_dir_deleaked)):
-            _add_matching_files(paths, eval_dir, "eval_*.csv")
+            _add_matching_files(paths, eval_dir / "psm", "*.parquet")
         for raw_prediction_root in benchmark.pred_dirs.values():
             paths.add(Path(raw_prediction_root))
 

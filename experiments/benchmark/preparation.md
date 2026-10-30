@@ -74,6 +74,11 @@ PTM construction retains the existing isobaric groups, project/charge allocation
 and seeded caps. It writes each overlapping stratum through the same preparation
 writer. Configure these scientific choices before inference.
 
+All preparation routes finish through the same table writer and move completed
+outputs from a temporary directory. Reference annotations are authoritative;
+analysis derives residue masses and I/L-normalized backbone groups when loading
+them. These derived fields are not stored in `references.parquet`.
+
 ## Recover acquisition metadata
 
 When curated references need acquisition precursor fields, rebuild complete
@@ -159,3 +164,9 @@ Pass prepared references, mappings and native outputs to the private prediction
 formatter. The public scoring entry point consumes its standardized predictions.
 Recreate inputs when acquisition fields or labels change and keep existing
 campaign artifacts in place.
+
+Source MGF/mzML conversion resolves numeric deltas within 0.02 Da of a compatible
+default modification. Stored HDF/Arrow annotations are validated as supplied.
+MGF exports use UniMod accessions where available and signed deltas otherwise.
+References retain entries with missing or zero precursor charge; inference skips
+them and scoring counts absent predictions as recall misses.

@@ -51,8 +51,10 @@ def standardized_hla(tmp_path, prepared_hla_entries):
 
 def test_hla_standardized_masses_preserve_ptms_invalid_emissions_and_missing_predictions(standardized_hla):
     predictions, references, cohort = standardized_hla
-    scored = novor.score_predictions(str(predictions), str(references), str(cohort)).set_index("scan")
-    assert scored.novor_match.tolist() == [False, True, False, False]
+    scored = novor.score_predictions(str(predictions), str(references), str(cohort), model="AlphaNovo").set_index(
+        "scan"
+    )
+    assert scored.is_correct.tolist() == [False, True, False, False]
     assert scored.emitted.tolist() == [True, True, True, False]
     summary = novor.summarize(scored)
     assert summary["peptide_recall"] == 0.25
@@ -74,7 +76,7 @@ def test_hla_reference_annotations_must_be_resolved(standardized_hla):
     frame.loc[0, "mods"] = "Unknown@M"
     frame.to_parquet(references)
     with pytest.raises(ValueError, match="Unknown"):
-        novor.score_predictions(str(predictions), str(references), str(cohort))
+        novor.score_predictions(str(predictions), str(references), str(cohort), model="AlphaNovo")
 
 
 def test_hla_two_labels_share_acquisition_but_keep_independent_scores_and_heldout_membership(standardized_hla):
@@ -93,14 +95,14 @@ def test_hla_two_labels_share_acquisition_but_keep_independent_scores_and_heldou
     outputs.loc[1, ["scan", "source_spectrum_id", "pep_pred"]] = [1, "1", "PEPTLDE"]
     outputs.to_parquet(predictions)
 
-    scored = novor.score_predictions(str(predictions), str(references), str(cohort))
-    assert scored.novor_match.tolist() == [True, True, False, False]
+    scored = novor.score_predictions(str(predictions), str(references), str(cohort), model="AlphaNovo")
+    assert scored.is_correct.tolist() == [True, True, False, False]
     assert scored.input_entry_id.tolist() == ["1", "2", "3", "4"]
     summary = novor.summarize(scored)
     assert (summary["n_psms"], summary["n_spectra"]) == (4, 3)
     heldout = references.with_name("heldout.parquet")
     labels.iloc[[1]].to_parquet(heldout)
-    selected = novor.score_predictions(str(predictions), str(heldout), str(cohort))
+    selected = novor.score_predictions(str(predictions), str(heldout), str(cohort), model="AlphaNovo")
     assert selected.input_entry_id.tolist() == ["2"]
     assert novor.summarize(selected)["peptide_recall"] == 1.0
 
@@ -110,8 +112,8 @@ def test_hla_rejects_predictions_outside_full_prepared_population(standardized_h
     outputs = pd.read_parquet(predictions)
     outputs.loc[0, "input_entry_id"] = "unknown"
     outputs.to_parquet(predictions)
-    with pytest.raises(ValueError, match="outside the declared reference cohort"):
-        novor.score_predictions(str(predictions), str(references), str(cohort))
+    with pytest.raises(ValueError, match="outside the reference cohort"):
+        novor.score_predictions(str(predictions), str(references), str(cohort), model="AlphaNovo")
 
 
 def test_hla_run_without_predictions_retains_all_reference_misses(standardized_hla):
@@ -122,7 +124,7 @@ def test_hla_run_without_predictions_retains_all_reference_misses(standardized_h
     )
     pd.concat([labels, missing], ignore_index=True).to_parquet(references)
     cohort.write_text(json.dumps({"runs": ["run", "run_without_outputs"], "reference": {"path": str(references)}}))
-    scored = novor.score_predictions(str(predictions), str(references), str(cohort))
+    scored = novor.score_predictions(str(predictions), str(references), str(cohort), model="AlphaNovo")
     assert len(scored) == 5
     assert not scored.loc[scored.rawbase.eq("run_without_outputs"), "emitted"].any()
     summary = novor.summarize(scored)
@@ -156,18 +158,25 @@ def test_hla_configured_canonical_models_all_reach_scoring(hla_configuration, mo
     assert models == ["AlphaNovo", "RNoVA"]
     benchmark = benchmarks["hla_test"]
     summaries = {
-        model: novor.summarize(novor.score_predictions(benchmark.pred_dirs[model], benchmark.gt, benchmark.cohort_path))
+        model: novor.summarize(
+            novor.score_predictions(benchmark.pred_dirs[model], benchmark.gt, benchmark.cohort_path, model=model)
+        )
         for model in models
     }
     assert set(summaries) == set(benchmark.pred_dirs)
     assert all(summary["peptide_recall"] == 0.25 for summary in summaries.values())
 
 
-def test_hla_length_metrics_refresh_after_predictions_change(hla_configuration, monkeypatch):
+def test_hla_length_metrics_read_saved_counts_without_rescoring(hla_configuration, monkeypatch):
     _, entry = hla_configuration
     benchmark = deleak._configured_benchmarks()["hla_test"]
     monkeypatch.setattr(novor, "BENCHMARKS", {"hla2_pxd6939": benchmark})
     models = ["AlphaNovo", "RNoVA"]
+    with pytest.raises(FileNotFoundError):
+        novor.load_scored_frames("hla2_pxd6939", entry["gt"], models)
+    novor.save_scores("hla2_pxd6939")
+    with pytest.raises(FileExistsError):
+        novor.save_scores("hla2_pxd6939")
     counts_before, _, metrics_before = hla2_lengths._load_scored_frames(entry["gt"], models)
     for model in models:
         summary = metrics_before[model].set_index("len_bin").loc["<=12"]
@@ -184,8 +193,8 @@ def test_hla_length_metrics_refresh_after_predictions_change(hla_configuration, 
     assert counts_after.sum() == 4
     for model in models:
         summary = metrics_after[model].set_index("len_bin").loc["<=12"]
-        assert summary["peptide_recall"] == 0.5
-        assert summary["peptide_precision"] == pytest.approx(2 / 3)
+        assert summary["peptide_recall"] == 0.25
+        assert summary["peptide_precision"] == pytest.approx(1 / 3)
 
 
 @pytest.mark.parametrize("model", ["alphanovo", "RNovA", "UnknownModel"])
@@ -204,3 +213,30 @@ def test_hla_configuration_requires_membership_for_each_model(hla_configuration)
     path.write_text(json.dumps({"hla_test": entry}))
     with pytest.raises(ValueError, match="must name the same models"):
         deleak._configured_benchmarks()
+
+
+def test_saved_hla_counts_preserve_heldout_entry_order(hla_configuration, monkeypatch, tmp_path):
+    path, entry = hla_configuration
+    heldout = tmp_path / "heldout.parquet"
+    labels = pd.read_parquet(entry["gt"]).iloc[[3, 1]]
+    labels.to_parquet(heldout, index=False)
+    entry["gt_deleaked"] = str(heldout)
+    path.write_text(json.dumps({"hla_test": entry}))
+    monkeypatch.setattr(novor, "BENCHMARKS", deleak._configured_benchmarks())
+    novor.save_scores("hla_test")
+    frames = novor.load_scored_frames("hla_test", str(heldout), ["AlphaNovo", "RNoVA"])
+    for frame in frames.values():
+        assert frame.input_entry_id.tolist() == labels.input_entry_id.tolist()
+        assert frame.is_correct.tolist() == [False, True]
+        assert frame.aa_target.tolist() == [8, 8]
+
+
+def test_hla_validates_full_predictions_before_heldout_selection(standardized_hla, tmp_path):
+    predictions, references, cohort = standardized_hla
+    heldout = tmp_path / "heldout.parquet"
+    pd.read_parquet(references).iloc[[1]].to_parquet(heldout, index=False)
+    outputs = pd.read_parquet(predictions)
+    outputs["pred_masses"] = [[np.inf], *outputs.pred_masses.iloc[1:].tolist()]
+    outputs.to_parquet(predictions, index=False)
+    with pytest.raises(ValueError, match="infinity"):
+        novor.score_predictions(str(predictions), str(heldout), str(cohort), model="AlphaNovo")

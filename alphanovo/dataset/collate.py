@@ -83,7 +83,8 @@ class Collator:
     """Collate function as a class for batching spectra data.
 
     This class handles variable-length data by padding sequences and
-    organizing the batch into a dictionary of tensors.
+    organizing the batch into a dictionary of tensors. Peptide targets are
+    tokenized only when the batch contains a ``sequence`` column.
 
     Parameters
     ----------
@@ -96,8 +97,6 @@ class Collator:
     max_length : int | None
         Maximum decoder target length. When set, gates target-length
         validation, raising when target tokens exceed ``max_length + 1``.
-    include_targets : bool
-        Whether to tokenize and validate attached peptide labels.
     """
 
     def __init__(
@@ -107,13 +106,11 @@ class Collator:
         include_rt: bool = False,
         include_context: bool = False,
         max_length: int | None = None,
-        include_targets: bool = True,
     ) -> None:
         self.alphabet = alphabet
         self.include_rt = include_rt
         self.include_context = include_context
         self.max_length = max_length
-        self.include_targets = include_targets
         self.batch_converter = BatchConverter(alphabet)
 
     @staticmethod
@@ -249,8 +246,8 @@ class Collator:
 
         precursors = torch.stack(precursor_features, dim=-1)
         tokenized_sequence = None
-        if self.include_targets:
-            _sequences, tokenized_sequence = self.batch_converter.process_batch(precursor_fields)
+        if "sequence" in precursor_fields:
+            _sequences, tokenized_sequence = self.batch_converter.process_batch(cast("PeptideBatch", precursor_fields))
             self._validate_target_length(tokenized_sequence)
 
         result: dict[str, Any] = {

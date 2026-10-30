@@ -44,7 +44,11 @@ def curated_hdf(tmp_path: Path) -> Path:
 
 
 @pytest.mark.parametrize("mode", ["ppm", "window"])
-def test_validation_preserves_labeled_unknown_charge_spectra(curated_hdf, mode):
+@pytest.mark.parametrize(("charge_observed", "charge"), [(0.0, 0.0), (0.0, np.nan), (np.nan, np.nan)])
+def test_validation_preserves_labeled_unknown_charge_spectra(curated_hdf, mode, charge_observed, charge):
+    with h5py.File(curated_hdf, "r+") as handle:
+        handle["library/precursor_df/charge_observed"][1] = charge_observed
+        handle["library/precursor_df/charge"][1] = charge
     original = curated_hdf.read_bytes()
     result = CliRunner().invoke(app, [str(curated_hdf), "--precursor-match-mode", mode])
     assert result.exit_code == 0, result.exception
@@ -58,6 +62,8 @@ def test_validation_preserves_labeled_unknown_charge_spectra(curated_hdf, mode):
         ("charge", 3.0, "differs from acquisition"),
         ("precursor_mz_observed", np.nan, "invalid observed precursor m/z"),
         ("charge_observed", -1.0, "invalid observed precursor charge"),
+        ("charge_observed", np.inf, "invalid observed precursor charge"),
+        ("charge", np.nan, "differs from acquisition"),
         ("charge_observed", 2.5, "invalid observed precursor charge"),
         ("isolation_window_target_mz", np.nan, "invalid acquisition isolation windows"),
         ("isolation_window_lower_offset", -1.0, "invalid acquisition isolation windows"),

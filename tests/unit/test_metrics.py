@@ -14,7 +14,8 @@ from torchmetrics.classification import (
 from torchmetrics.functional.text import edit_distance
 
 from alphanovo.model.evaluate import get_batchable_metrics
-from alphanovo.tokenizers import Alphabet
+from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
+from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.mass_metrics import mass_peptide_match
 from alphanovo.utils.metrics import (
     AminoAcidMetric,

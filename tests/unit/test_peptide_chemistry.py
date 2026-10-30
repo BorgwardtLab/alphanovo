@@ -2,16 +2,20 @@
 
 import csv
 
+import numpy as np
 import pytest
 import torch
 from alphabase.constants.aa import calc_AA_masses
-from alphabase.constants.modification import MOD_DF, MOD_MASS, calc_modification_mass
+from alphabase.constants.modification import MOD_MASS
+from pyprojroot import here
+from pyteomics.proforma import MassModification, ProForma, UnimodModification
 
 from alphanovo.peptides import (
     format_sequence_with_mods,
     modification_metadata,
     parse_modified_sequence,
     peptide_annotations,
+    reference_residue_masses,
 )
 from alphanovo.peptides.annotations import Modification
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
@@ -115,13 +119,88 @@ def test_multiple_annotations_preserve_names_and_sites(sequence, mods, sites, no
     assert parse_modified_sequence(label) == (sequence, mods.split(";"), normalized, len(sequence))
 
 
-def test_numeric_mass_deltas_do_not_modify_global_registry():
-    names = set(MOD_MASS)
-    actual = reference_residue_masses("MPEPTIDE", "MassShift:+1.125@Any_N-term;MassShift:-2.5@M", "0;1")
-    expected = np.asarray(calc_AA_masses("MPEPTIDE"), dtype=np.float64).copy()
-    expected[0] += 1.125 - 2.5
-    np.testing.assert_array_equal(actual, expected)
-    assert set(MOD_MASS) == names
+@pytest.mark.parametrize(("annotation", "unimod"), [("Butyryl@K", 1289), ("Crotonaldehyde@K", 253)])
+def test_isobaric_modifications_preserve_distinct_unimod_identities(annotation, unimod):
+    assert modification_metadata("Butyryl@K").mass_shift == modification_metadata("Crotonaldehyde@K").mass_shift
+
+    label = format_sequence_with_mods("AKA", annotation, "2")
+
+    assert label == f"AK[UNIMOD:{unimod}]A"
+    assert parse_modified_sequence(label) == ("AKA", [annotation], [2], 3)
+    parsed = ProForma.parse(label)
+    tag = parsed.sequence[1][1][0]
+    assert isinstance(tag, UnimodModification)
+    assert tag.value == str(unimod)
+
+
+@pytest.mark.parametrize(
+    ("mods", "sites", "expected_tags"),
+    [
+        ("Oxidation@M", "1", [(1, UnimodModification, "35")]),
+        ("MassShift:+15.995@M", "1", [(1, MassModification, 15.995)]),
+        (
+            "Acetyl@Any_N-term;Oxidation@M;MassShift:-1.125@M;Amidated@Any_C-term",
+            "0;1;1;-1",
+            [
+                (0, UnimodModification, "1"),
+                (1, UnimodModification, "35"),
+                (1, MassModification, -1.125),
+                (-1, UnimodModification, "2"),
+            ],
+        ),
+    ],
+)
+def test_exported_annotations_parse_as_standard_proforma(mods, sites, expected_tags):
+    label = format_sequence_with_mods("MPEPTIDE", mods, sites)
+
+    parsed = ProForma.parse(label)
+
+    assert "".join(residue for residue, _ in parsed.sequence) == "MPEPTIDE"
+    tags = [(0, type(tag), tag.value) for tag in parsed.n_term or []]
+    tags.extend(
+        (site, type(tag), tag.value)
+        for site, (_, residue_tags) in enumerate(parsed.sequence, start=1)
+        for tag in residue_tags or []
+    )
+    tags.extend((-1, type(tag), tag.value) for tag in parsed.c_term or [])
+    assert tags == expected_tags
+
+
+@pytest.mark.parametrize(
+    ("annotation", "expected_metadata", "site", "expected_label"),
+    [
+        (
+            "Oxidation@M",
+            Modification("M", 15.99491461957, "Oxidation@M", unimod_id=35, kind="unimod"),
+            "1",
+            "M[UNIMOD:35]P",
+        ),
+        (
+            "Pro->(2S,4R)-4-fluoroproline@P",
+            Modification("P", 17.9905781305, "Pro->(2S,4R)-4-fluoroproline@P", kind="alphabase"),
+            "2",
+            "MP[+17.9905781305]",
+        ),
+        (
+            "MassShift:+12.345678901234567@Any_N-term",
+            Modification(
+                None,
+                12.345678901234567,
+                "MassShift:+12.345678901234567@Any_N-term",
+                0,
+                mass_shift_text="+12.345678901234567",
+                kind="mass_delta",
+            ),
+            "0",
+            "[+12.345678901234567]-MP",
+        ),
+    ],
+)
+def test_metadata_kinds_retain_chemistry_placement_and_numeric_text(
+    annotation, expected_metadata, site, expected_label
+):
+    assert modification_metadata(annotation) == expected_metadata
+    assert format_sequence_with_mods("MP", annotation, site) == expected_label
 
 
 @pytest.mark.parametrize(
@@ -203,3 +282,23 @@ def test_acetylated_token_metrics_count_residues_with_abstention(alphabet, test_
         "pep_recall": 0.5,
     }
     assert {key: float(value) for key, value in result.items()} == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    "split", ["Carbamidomethyl@C;Ammonia-loss@C^Any_N-term", "Carboxymethyl@C;Dehydrated@C^Any_N-term"]
+)
+def test_established_incremental_cyclization_routes_match_combined_product(split):
+    sequence = "CHEGGQSYK"
+    masses = reference_residue_masses(sequence, split, "1;1")
+    combined = reference_residue_masses(sequence, "Pyro-carbamidomethyl@C^Any_N-term", "1")
+    np.testing.assert_allclose(masses, combined, rtol=0, atol=1e-12)
+    assert masses[0] == pytest.approx(143.00409957912, abs=1e-12)
+
+
+def test_numeric_mass_deltas_do_not_modify_global_registry():
+    names = set(MOD_MASS)
+    actual = reference_residue_masses("MPEPTIDE", "MassShift:+1.125@Any_N-term;MassShift:-2.5@M", "0;1")
+    expected = np.asarray(calc_AA_masses("MPEPTIDE"), dtype=np.float64).copy()
+    expected[0] += 1.125 - 2.5
+    np.testing.assert_array_equal(actual, expected)
+    assert set(MOD_MASS) == names
