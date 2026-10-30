@@ -68,8 +68,10 @@ def test_prepared_formats_preserve_two_labels_and_overlapping_native_ids(prepare
         original, converted = SpecLibFlat(), SpecLibFlat()
         original.load_hdf(str(directory / f"{name}.hdf"))
         converted.load_hdf(str(restored / f"{name}.hdf"))
-        columns = ["spec_idx", "sequence", "mods", "mod_sites", "source_file", "source_spectrum_id"]
+        columns = ["spec_idx", "sequence", "mods", "mod_sites", "source_file"]
         pd.testing.assert_frame_equal(original.precursor_df[columns], converted.precursor_df[columns])
+        assert "source_spectrum_id" not in converted.precursor_df
+        assert "SOURCE_SPECTRUM_ID=" not in (directory / f"{name}.mgf").read_text()
         np.testing.assert_array_equal(
             original.fragment_df[["mz", "intensity"]], converted.fragment_df[["mz", "intensity"]]
         )
@@ -105,6 +107,7 @@ def test_preparation_retains_sample_and_allele_annotations(prepared_config, tmp_
     prepare(prepared_config)
     reference = pd.read_parquet(tmp_path / "prepared/references.parquet")
     annotated = reference.loc[reference.input_file.eq("first.hdf")]
+    assert annotated.source_spectrum_id.tolist() == ["7", "7"]
     assert annotated["sample"].tolist() == ["patient", "patient"]
     assert annotated["hla"].tolist() == ["A*01:01", "A*01:01"]
     assert annotated["dr"].tolist() == ["DRB1*01:01", "DRB1*01:01"]

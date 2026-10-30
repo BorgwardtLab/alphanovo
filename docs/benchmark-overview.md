@@ -169,8 +169,8 @@ contain a `scan` column. Keep prepared entry IDs and acquisition IDs distinct.
 | HDF `spec_idx` | ID assigned after cohort selection | `0, 1, 2, …` |
 | Prepared MGF `TITLE`, `SCANS` | Aliases set to the prepared entry ID | Same zero-based ID as HDF `spec_idx` |
 | MGF mapping `native_id` | Position of the spectrum block for producers that report block numbers | **One-based**: `1, 2, 3, …` |
-| `source_file`, `source_spectrum_id` | Original acquisition identity | Preserve string values, including leading zeros; IDs can repeat across different source files |
-| MGF `SOURCE_FILE`, `SOURCE_SPECTRUM_ID` | Exported acquisition metadata | Same source pair as in the reference table |
+| Benchmark `source_file`, `source_spectrum_id` | Acquisition metadata assembled during preparation | Preserve string values, including leading zeros; IDs can repeat across different source files |
+| MGF `SOURCE_FILE` | Source filename | Original spectrum IDs remain in the benchmark reference and mapping tables |
 
 - `input_mapping.parquet` records one HDF mapping and one MGF mapping per
   retained PSM, including `native_path`, `native_file`, `native_id`,
@@ -200,21 +200,24 @@ Assume all entries belong to the same dataset/species:
 - The two labels for `first.raw`/`0007` each receive a prediction and a score.
 - `second.hdf` can reuse entry `0` because `input_file` is part of the key.
 - `SCANS=0` in the prepared MGF describes an entry. The original acquisition ID
-  remains `SOURCE_SPECTRUM_ID=0007`.
+  remains in `references.parquet` and `input_mapping.parquet`.
 
 </details>
 
 <details>
 <summary>How source MGF identifiers are imported</summary>
 
-- Explicit `SOURCE_FILE` and `SOURCE_SPECTRUM_ID` retain acquisition identity.
-- Without those headers, the MGF importer uses the source filename and `SCANS`,
-  then `TITLE`, then the zero-based block position if neither is present.
-- For its initial integer `spec_idx`, the importer parses a numeric scan or
-  `Index=…` title, otherwise using the block position. It stores the original
-  identifier separately as a string.
+- The MGF importer stores `source_file` from `SOURCE_FILE` or the input filename.
+- Its integer `spec_idx` comes from `SCANS`, then `TITLE`, then the zero-based
+  block position. It parses numeric scans or `Index=…` titles, using the block
+  position for opaque identifiers. The mzML importer similarly extracts numeric
+  scans into `spec_idx`.
+- Benchmark preparation reads original MGF identities or acquisition maps
+  separately. HDF inputs without acquisition metadata use their stored `spec_idx`.
 - Shared preparation subsequently assigns fresh entry IDs. Recovering a RAW
   scan requires the acquisition metadata or source map.
+- Exact content comparison belongs in shared benchmark preparation; its proposed
+  duplicate rule is [pending user review](../experiments/benchmark/preparation.md).
 
 Code: [`MGFParser`](../alphanovo/utils/converters/mgf_to_speclib.py),
 [`spectrum_identity.py`](../experiments/benchmark/spectrum_identity.py), and

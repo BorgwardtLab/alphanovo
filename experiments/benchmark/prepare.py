@@ -17,7 +17,7 @@ from alphanovo.utils.converters.labels import ConversionMode
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.speclib_to_mgf import convert_speclib_to_mgf
 from alphanovo.utils.logging import configure_logging
-from experiments.benchmark.spectrum_identity import iter_mgf_metadata, validate_spectrum_identity
+from experiments.benchmark.spectrum_identity import iter_mgf_metadata, mgf_identity, validate_spectrum_identity
 
 app = typer.Typer(add_completion=False)
 ENTRY_KEYS = ["dataset", "species", "input_file", "input_entry_id"]
@@ -66,7 +66,13 @@ def write_prepared_inputs(  # noqa: PLR0913 - cohort identity and selection are 
     assert name not in {"", ".", ".."}
     assert rt_unit in {"seconds", "minutes"}
     frame = ConversionMode.LABELED.apply_labels(library.precursor_df, source=name).copy()
+    frame["source_spectrum_id"] = (
+        frame["source_spectrum_id"] if "source_spectrum_id" in frame else frame["spec_idx"].astype(str)
+    )
     validate_spectrum_identity(frame, where=name, require_unique=False)
+    # TODO: User review pending: compare exact peaks and precursor metadata here
+    # before assigning entry IDs, retaining distinct reference labels. Review
+    # cross-acquisition merging and spectrum counts; see preparation.md.
     retained = []
     for position, psm in enumerate(frame[PSM_KEYS].itertuples(index=False, name=None)):
         if psm[2].replace("I", "L") in excluded_backbones or psm in seen_psms:
@@ -251,8 +257,13 @@ def prepare(config_path: Path) -> dict:
             library = SpecLibFlat()
             if source.suffix.lower() == ".mgf":
                 with tempfile.TemporaryDirectory(dir=staging) as scratch:
-                    MGFParser.process_single_file(source, Path(scratch))
+                    spectra_count = MGFParser.process_single_file(source, Path(scratch))
                     library.load_hdf(str(Path(scratch) / source.with_suffix(".hdf").name))
+                identifiers = [
+                    mgf_identity(params, source)["source_spectrum_id"] for params in iter_mgf_metadata(source)
+                ]
+                assert len(identifiers) == spectra_count, "benchmark identities must cover every converted spectrum"
+                library._precursor_df["source_spectrum_id"] = identifiers
             else:
                 library.load_hdf(str(source))
             cohort = (entry["dataset"], entry["species"])

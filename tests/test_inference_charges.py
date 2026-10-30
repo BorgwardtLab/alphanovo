@@ -15,7 +15,7 @@ def charge_datamodule(tmp_path, alphabet, request):
         source = tmp_path / "charges.mgf"
         source.write_text(
             "".join(
-                f"BEGIN IONS\nSCANS={17 + 6 * index}\nPEPMASS=500.0\n"
+                f"BEGIN IONS\nTITLE=Index={17 + 6 * index}\nPEPMASS=500.0\n"
                 + (f"CHARGE={charge}+\n" if charge is not None else "")
                 + f"RTINSECONDS={10 * (index + 1)}\nSEQ=PEPTIDE\n"
                 + f"{100 + index}.0 10.0\n{200 + index}.0 20.0\nEND IONS\n"

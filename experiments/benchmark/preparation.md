@@ -40,8 +40,27 @@ Preparation applies exclusions, then retains the first exact PSM occurrence
 within each dataset/species, keyed by `source_file`, `source_spectrum_id`,
 `sequence`, `mods` and `mod_sites`. Two labels for one spectrum remain two
 entries. Every prepared file gets unique native entry IDs; acquisition IDs stay
-attached as metadata. Unknown acquisition charges remain in the reference
-population and labeled files; missing model predictions remain recall misses.
+in benchmark metadata. Preparation reads original MGF identities or acquisition
+maps separately; HDF inputs without acquisition metadata use their stored
+`spec_idx`. Generic converters store `spec_idx` and do not create
+`source_spectrum_id` or export `SOURCE_SPECTRUM_ID`. Unknown acquisition charges
+remain in the reference population and labeled files; missing model predictions
+remain recall misses.
+
+**TODO (user review pending):** Replace the acquisition-ID duplicate check in
+`write_prepared_inputs` with exact content comparison before assigning native
+entry IDs. Proposed rule:
+
+- Within each dataset/species, fingerprint the ordered m/z and intensity arrays
+  and precursor metadata: m/z, charge, retention time in seconds and isolation
+  window. Verify exact equality for matching fingerprints; apply no rounding,
+  peak reordering or intensity normalization.
+- Retain the first PSM for each content group and complete reference label
+  (`sequence`, `mods`, `mod_sites`); keep different labels as separate entries.
+  Keep fingerprints local to preparation.
+- Review whether identical inputs from different acquisitions should merge and
+  whether reported spectrum counts should describe unique contents or physical
+  acquisitions. The current duplicate rule remains active until that review.
 
 The fresh output directory contains:
 

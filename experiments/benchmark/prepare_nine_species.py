@@ -128,18 +128,6 @@ def _charges_equal(left: float, right: float) -> bool:
     return (0 if pd.isna(left) else left) == (0 if pd.isna(right) else right)
 
 
-def _stage_source(source: Path, mapping: pd.DataFrame, destination: Path) -> None:
-    """Attach recorded acquisition sources before invoking the shared converter."""
-    index = -1
-    with source.open() as reader, destination.open("w") as writer:
-        for line in reader:
-            writer.write(line)
-            if line.strip() == "BEGIN IONS":
-                index += 1
-                record = mapping.iloc[index]
-                writer.write(f"SOURCE_FILE={record.source_file}\nSOURCE_SPECTRUM_ID={record.source_spectrum_id}\n")
-
-
 def _acquisition_metadata(  # noqa: C901 - compare every released acquisition field at one join
     source: Path,
     library: SpecLibFlat,
@@ -267,7 +255,7 @@ def _write_inputs(
     )
 
 
-def prepare_nine_species(config_path: Path) -> dict:  # noqa: PLR0915 - one preparation transaction retains the complete cohort
+def prepare_nine_species(config_path: Path) -> dict:
     """Rebuild complete benchmark inputs using the release's original RAW producer.
 
     Parameters
@@ -327,13 +315,13 @@ def prepare_nine_species(config_path: Path) -> dict:  # noqa: PLR0915 - one prep
             selected = _validate_source(source, selected)
             scratch = staging / "_work"
             scratch.mkdir()
-            labeled_source = scratch / source.name
-            _stage_source(source, selected, labeled_source)
-            count = MGFParser.process_single_file(labeled_source, scratch, mode=ConversionMode.LABELED)
+            count = MGFParser.process_single_file(source, scratch, mode=ConversionMode.LABELED)
             if count != len(selected):
                 raise ValueError(f"{source}: conversion dropped required spectra")
             library = SpecLibFlat()
             library.load_hdf(str(scratch / f"{source.stem}.hdf"))
+            for column in ("source_file", "source_spectrum_id"):
+                library._precursor_df[column] = selected[column].to_numpy()
             acquired = _read_acquisitions(raw_files, selected, library, command, scratch)
             assert acquired.index.equals(selected.index), "acquisition join must preserve every reference spectrum"
             selected = selected.join(acquired)

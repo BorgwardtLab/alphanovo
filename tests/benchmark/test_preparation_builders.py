@@ -13,12 +13,34 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from experiments.benchmark import build_training_exclusions
 from experiments.benchmark.build_ptm_holdout import _stratum_rng, _write_arrow, allocate_cap, prepare_holdout
 from experiments.benchmark.build_training_exclusions import app, peptides_from_mgf
 from experiments.benchmark.evaluation import load_references
 from experiments.benchmark.labeled_spectra import read_labeled_spectra
 from experiments.benchmark.spectrum_identity import iter_mgf_metadata
+from scripts.preprocessing.convert_hdf_arrow import hdf_to_arrow
+
+
+@pytest.mark.parametrize("format_input", ["hdf", "arrow"])
+def test_benchmark_labels_use_numeric_spectrum_ids_from_converted_inputs(tmp_path, format_input):
+    source = tmp_path / "source.mgf"
+    source.write_text(
+        "BEGIN IONS\nTITLE=example\nSCANS=0007\nSOURCE_SPECTRUM_ID=instrument:7\n"
+        "SEQ=PEPTIDE\nPEPMASS=500.0\nCHARGE=2+\n100.0 1.0\nEND IONS\n"
+    )
+    MGFParser.process_single_file(source, tmp_path)
+    path = source.with_suffix(".hdf")
+    if format_input == "arrow":
+        hdf_to_arrow(path, tmp_path / "arrow")
+        path = tmp_path / "arrow" / "validation"
+    spectra = read_labeled_spectra(path)
+    assert spectra.source_file.tolist() == [source.name]
+    assert spectra.source_spectrum_id.tolist() == ["7"]
+    assert spectra.sequence.tolist() == ["PEPTIDE"]
+    assert spectra.backbone_id.tolist() == ["PEPTLDE"]
+    assert len(spectra.target_masses.iloc[0]) == len("PEPTIDE")
 
 
 @pytest.fixture
@@ -134,8 +156,13 @@ def test_ptm_strata_keep_full_labels_and_write_equivalent_prepared_formats(ptm_s
     for stratum in manifest.index:
         path = output / "ptm" / stratum / stratum
         hdf, mgf = read_labeled_spectra(path.with_suffix(".hdf")), read_labeled_spectra(path.with_suffix(".mgf"))
-        pd.testing.assert_frame_equal(hdf, mgf)
+        columns = ["source_file", "sequence", "mods", "mod_sites", "target_masses", "backbone_id"]
+        pd.testing.assert_frame_equal(hdf[columns], mgf[columns])
+        selected = references.loc[references.species.eq(stratum)]
+        assert hdf.source_spectrum_id.tolist() == selected.source_spectrum_id.tolist()
+        assert mgf.source_spectrum_id.tolist() == selected.input_entry_id.tolist()
         metadata = list(iter_mgf_metadata(path.with_suffix(".mgf")))
+        assert all("source_spectrum_id" not in entry for entry in metadata)
         assert all(float(entry["pepmass"]) == 500.0 for entry in metadata)
         assert all(float(entry["rtinseconds"]) == 120.0 for entry in metadata)
     with pa.memory_map(str(ptm_source / "data-00000-of-00001.arrow"), "rb") as stream:

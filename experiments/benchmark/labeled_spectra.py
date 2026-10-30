@@ -56,6 +56,8 @@ def read_labeled_spectra(path: Path) -> pd.DataFrame:
     path : pathlib.Path
         Labeled MGF/HDF library, annotated Parquet, or Arrow split. Acquisition charge is not required
         to score a reference and never determines cohort membership.
+        HDF/Arrow spectrum identity uses ``spec_idx`` unless benchmark acquisition
+        metadata was supplied separately.
 
     Returns
     -------
@@ -69,18 +71,25 @@ def read_labeled_spectra(path: Path) -> pd.DataFrame:
     elif path.suffix.lower() in {".hdf", ".h5"}:
         with h5py.File(path) as handle:
             precursors = handle["library/precursor_df"]
+            identifier = "source_spectrum_id" if "source_spectrum_id" in precursors else "spec_idx"
             frame = pd.DataFrame(
                 {
                     name: _strings(precursors[name][:])
-                    for name in ("source_file", "source_spectrum_id", "sequence", "mods", "mod_sites")
+                    for name in ("source_file", identifier, "sequence", "mods", "mod_sites")
                 }
-            )
+            ).rename(columns={identifier: "source_spectrum_id"})
     elif path.is_dir() and (shards := sorted(path.glob("data-*-of-*.arrow"))):
-        columns = ["source_file", "source_spectrum_id", "sequence", "mods", "mod_sites"]
         frames = []
         for shard in shards:
             with shard.open("rb") as handle:
-                frames.extend(batch.select(columns).to_pandas() for batch in ipc.open_stream(handle))
+                reader = ipc.open_stream(handle)
+                identifier = "source_spectrum_id" if "source_spectrum_id" in reader.schema.names else "spec_idx"
+                columns = ["source_file", identifier, "sequence", "mods", "mod_sites"]
+                for batch in reader:
+                    frame = batch.select(columns).to_pandas().rename(columns={identifier: "source_spectrum_id"})
+                    if identifier == "spec_idx":
+                        frame["source_spectrum_id"] = frame["source_spectrum_id"].astype(str)
+                    frames.append(frame)
         frame = pd.concat(frames, ignore_index=True)
     elif path.suffix.lower() == ".parquet" or path.is_dir():
         frame = pd.read_parquet(path)
