@@ -36,7 +36,16 @@ UNBATCHABLE_METRICS = ["MassAUC", "MassPrecisionRecall", "MassRecallAtFDR"]
 
 
 class AbstractPeptideMetric(torchmetrics.Metric, ABC):
-    """Base class for peptide metrics (can be peptide-level or AA-level metrics)."""
+    """Base class for peptide metrics (can be peptide-level or AA-level metrics).
+
+    Parameters
+    ----------
+    alphabet : Alphabet
+        Mapping between peptide tokens and indices.
+    max_len : int, default=100
+        Expected maximum token sequence length for padding. The padding width
+        expands to fit longer inputs, so sequences are never truncated.
+    """
 
     def __init__(
         self,
@@ -92,8 +101,9 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Pad sequences to a common width and stack them into batches.
 
-        ``max_len`` sets the minimum width; longer sequences are preserved.
-        Lists may contain individual sequences or batches.
+        The common width is the maximum of ``self.max_len`` and all input sequence
+        widths. No sequence is truncated. Lists may contain individual sequences
+        or batches.
         """
 
         def _width(tensor_like: torch.Tensor | list[torch.Tensor]) -> int:
@@ -645,7 +655,8 @@ class MassMetrics(AbstractPeptideMetric):
     ind_mass_threshold : float, default=0.1
         Threshold in Daltons for individual amino acid mass matching.
     max_len : int, default=100
-        Minimum padding width; longer sequences are scored in full.
+        Expected maximum token sequence length for padding. The padding width
+        expands to fit longer inputs, so sequences are never truncated.
 
     References
     ----------
@@ -1405,6 +1416,9 @@ class PrecursorMatchRate(MassMetrics):
         Ppm tolerance used in ``'ppm'`` mode.
     isotope_error_range : tuple[int, int]
         Inclusive isotope-error range to consider.
+    max_len : int, default=100
+        Expected maximum token sequence length for padding. The padding width
+        expands to fit longer inputs, so sequences are never truncated.
 
     Notes
     -----

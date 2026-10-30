@@ -36,7 +36,8 @@ def get_batchable_metrics(  # noqa: PLR0913
     alphabet : Alphabet
         The alphabet object containing the mapping between tokens and indices.
     max_len : int, optional
-        Minimum padding width for mass-based metrics; longer sequences are preserved.
+        Expected maximum token sequence length for padding in mass-based metrics.
+        The padding width expands to fit longer inputs, so sequences are never truncated.
     precursor_mass_tol : float
         Ppm tolerance for ppm-mode precursor matching.
     isotope_error_range : tuple[int, int]
@@ -87,7 +88,8 @@ def get_unbatchable_metrics(prefix: str, alphabet: Alphabet, max_len: int = 100)
     alphabet : Alphabet
         The alphabet object containing the mapping between tokens and indices.
     max_len : int, optional
-        Minimum padding width for mass-based metrics; longer sequences are preserved.
+        Expected maximum token sequence length for padding in mass-based metrics.
+        The padding width expands to fit longer inputs, so sequences are never truncated.
 
     Returns
     -------
