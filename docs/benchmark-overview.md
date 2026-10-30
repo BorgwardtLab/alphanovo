@@ -374,59 +374,19 @@ the same paths. Regenerate complete inputs through the supported converters.
 
 ## Run the workflow
 
-Run commands from the repository root after `uv sync --extra dev`. Replace the
-example paths with the campaign's configured paths.
+Use the [benchmark execution guide](../experiments/benchmark/README.md) for the
+ordered commands, required configuration, outputs and cluster submissions:
 
-- **Prepare a common cohort:** [preparation configuration](../experiments/benchmark/preparation.md#curated-inputs).
+1. [Prepare the common cohort](../experiments/benchmark/README.md#preparation).
+2. [Run models independently](../experiments/benchmark/README.md#model-inference).
+3. [Format native predictions](../experiments/benchmark/README.md#prediction-formatting).
+4. [Score the configured comparison](../experiments/benchmark/README.md#scoring).
+5. [Render saved products](../experiments/benchmark/README.md#figures).
 
-  ```bash
-  uv run python -m experiments.benchmark.prepare /path/to/prepare.yaml
-  ```
-
-- **Run models independently and format their predictions:** AlphaNovo uses
-  [native inference](../experiments/benchmark/README.md#alphanovo-inference) with
-  [`run_alphanovo.yaml`](../experiments/benchmark/run_alphanovo.yaml). External
-  models and prediction formatters use the
-  [private execution workflow](https://github.com/BorgwardtLab/alphanovo_baselines/blob/fix/hla-acquisition/integration/experiments/benchmark/README.md).
-- **Score the configured models:** [scoring configuration](../experiments/benchmark/README.md#model-inputs).
-
-  ```bash
-  uv run python -m experiments.benchmark.score /path/to/scoring.yaml
-  ```
-
-- **Render saved results:** [Species/HLA, PTM, and Nine Species commands](../experiments/benchmark/README.md#figures).
-
-<details>
-<summary>Additional commands: Arrow, acquisition reconstruction, Nine Species, and one-species scoring</summary>
-
-- **Restore an Arrow source split to HDF:**
-
-  ```bash
-  uv run python scripts/preprocessing/convert_hdf_arrow.py arrow-to-hdf \
-    --input /path/to/arrow --output outputs/curated.hdf
-  ```
-
-- **Rebuild acquisition metadata:**
-
-  ```bash
-  uv run python -m experiments.benchmark.rebuild_inputs /path/to/rebuild.yaml \
-    --output-dir outputs/rebuilt
-  ```
-
-- **Prepare Nine Species:**
-
-  ```bash
-  uv run python -m experiments.benchmark.prepare_nine_species /path/to/nine_species.yaml
-  ```
-
-- **Score one species from the configured comparison:**
-
-  ```bash
-  uv run python -m experiments.benchmark.score /path/to/scoring.yaml \
-    --dataset nine_species --species mus_musculus
-  ```
-
-</details>
+The guide includes [explicit SLURM dependencies](../experiments/benchmark/README.md#slurm-submissions-and-dependencies)
+for preparation, native inference, formatted-model fan-in, scoring and HLA figure
+inputs. Detailed acquisition reconstruction and input configuration remain in
+[preparation](../experiments/benchmark/preparation.md).
 
 ## Benchmark variants
 

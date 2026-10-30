@@ -19,17 +19,15 @@ For a CLI without a Hydra launcher, submit its command directly:
 ```bash
 mkdir -p logs/slurm_logs
 sbatch --partition=gpu1 --gres=gpu:h200:1 --cpus-per-task=12 --mem=120G \
-  --time=08:00:00 --output=logs/slurm_logs/%j_evaluate.out \
+  --job-name=benchmark-evaluate-files --time=08:00:00 --output=logs/slurm_logs/%j_evaluate.out \
   --wrap='uv run --no-sync python scripts/evaluate_per_file.py --checkpoint /shared/model.ckpt --peak-dir /shared/curated_hdf --output-csv outputs/metrics.csv --predictions-dir outputs/predictions --override model.prediction_method=greedy --override model.n_beams=1'
 ```
 
-Independent submissions run concurrently. When one command consumes another's
-outputs, pass the returned job ID explicitly:
-
-```bash
-preparation_job=$(sbatch --parsable preparation.sbatch)
-sbatch --dependency="afterok:${preparation_job}" inference.sbatch
-```
+Independent submissions run concurrently. The [benchmark execution guide](benchmark/README.md)
+walks through preparation, model inference, formatting, scoring and rendering.
+Its [SLURM examples](benchmark/README.md#slurm-submissions-and-dependencies) show
+concrete commands, retained job IDs and explicit dependencies, including the
+fan-in from several formatted models to one comparison.
 
 The DIA and entrapment workflows retain their Submitit dependency chains and
 native resource presets in `config/submitit/`. Errors from the selected partition

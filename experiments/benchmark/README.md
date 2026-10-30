@@ -1,61 +1,115 @@
-# Benchmark scoring and figures
+# Benchmark execution
 
-Start with the [benchmark overview](../../docs/benchmark-overview.md) for the
-complete flow, repository responsibilities and the files connecting each stage.
-
-AlphaNovo scores standardized model predictions against separate curated
-references, estimates uncertainty and renders species/HLA, PTM and nine-species
-comparisons. Common cohort preparation and acquisition reconstruction live alongside this
-workflow. Baseline execution and model-specific preparation and prediction
-formatting belong to the private
+Prepare a common cohort, run models independently, format their native predictions,
+score the configured comparison, then render saved results. The
+[overview](../../docs/benchmark-overview.md) explains entry identities and repository
+responsibilities; [methods](methodology.md) define matching and uncertainty.
+External model execution and all native prediction adapters live in the private
 [baselines repository](https://github.com/BorgwardtLab/alphanovo_baselines).
-The scorer uses the existing mass metrics in `alphanovo.utils.mass_metrics`.
 
-Run commands from this repository root after `uv sync --extra dev`. Figure
-rendering requires system-installed Arimo (`fonts-croscore`). Model weights and
-native baseline environments are needed for inference, not scoring or rendering.
+Run public commands from this repository root after `uv sync --extra dev`. The
+examples use absolute campaign paths and separate native, formatted and scored
+outputs:
 
-## Model inputs
+```bash
+export ALPHANOVO_CHECKOUT="$PWD"
+export BASELINES_CHECKOUT=/path/to/alphanovo_baselines
+export CAMPAIGN_ROOT=/shared/benchmark/campaign_name
+mkdir -p "$CAMPAIGN_ROOT/logs"
+```
 
-The [preparation workflow](preparation.md) writes equivalent labeled HDF/MGF
-inputs, `references.parquet` and `input_mapping.parquet`. It retains the first
-exact PSM occurrence within each dataset/species, using acquisition identity and
-complete peptide annotations. Different labels for one physical spectrum remain
-separate entries. Each model predicts each retained entry.
+## Preparation
 
-The private [prediction formatter](https://github.com/BorgwardtLab/alphanovo_baselines/blob/fix/hla-acquisition/integration/experiments/benchmark/FORMATTING.md)
-uses the mapping to write `dataset`, `species`, `input_file`, `input_entry_id`
-and required `pred_masses`; public scoring does not infer prediction masses from peptide labels. Acquisition `source_file` and `source_spectrum_id` are
-metadata. The AlphaNovo adapter selects the configured beam and derives exact
-residue masses from native token IDs and the saved checkpoint vocabulary.
+Declare source spectra, exclusions, output names and retention-time units in
+`$CAMPAIGN_ROOT/config/prepare.yaml`, with a fresh `output_dir`. Run:
 
-Tables may be CSV, Parquet or Parquet shard directories; masses are JSON arrays
-in CSV. Optional `score` supplies native confidence. Empty mass lists are
-abstentions; null masses retain unresolved emitted residues as precision errors.
-Missing predictions remain recall misses. Duplicate or unexpected entry
-predictions fail. Scoring keeps the reference table's order and population.
+```bash
+uv run python -m experiments.benchmark.prepare "$CAMPAIGN_ROOT/config/prepare.yaml"
+```
 
-Prediction excludes reference peptide columns from dataset loading and bypasses
-target length and coverage filtering. Labels stay in the input files for scoring.
-Training and evaluation with metrics require and tokenize the target columns.
+This writes equivalent labeled HDF/MGF inputs, `references.parquet`,
+`input_mapping.parquet`, `references.yaml` and a population summary. Preparation
+selects the cohort once; distinct labels for one acquisition remain separate PSM
+entries. Follow the [preparation guide](preparation.md) for the YAML schema,
+acquisition reconstruction, Nine Species and PTM construction.
 
-Use canonical model names, such as `AlphaNovo`, `InstaNovo+` and `RNoVA`, in
-scoring and figure configurations for consistent display names and colours.
-Model identities come from configuration keys; native filenames may retain
-their original names because their paths are explicit.
+## Model inference
 
-For example, `scoring.yaml` selects:
+AlphaNovo consumes the prepared HDF. Select the checkpoint, one prepared file and
+its native output directory through [`run_alphanovo.yaml`](run_alphanovo.yaml):
+
+```bash
+uv run python scripts/inference.py +benchmark=run_alphanovo \
+  inference.model.checkpoint=/shared/model.ckpt \
+  "inference.peak_path=$CAMPAIGN_ROOT/prepared/five_deleaked/chromera_velia/chromera.hdf" \
+  "inference.output_path=$CAMPAIGN_ROOT/native/AlphaNovo/five_deleaked/chromera_velia/chromera" \
+  --cfg job
+```
+
+Remove `--cfg job` for direct execution, or replace it with `--multirun` for the
+preset's SLURM launcher. Each prepared file runs separately;
+its output contains `<name>_predictions.csv` with native token IDs and confidence.
+The preset disables reference metrics during prediction while retaining complete
+labels in the prepared files. Validate window-mode acquisition inputs with
+`uv run python -m experiments.benchmark.curated_inputs /path/to/prepared.hdf --precursor-match-mode window`.
+
+For HLA, select `+immunopeptidomics/hla_1=inference` or
+`+immunopeptidomics/hla_2=inference` with the corresponding checkpoint, prepared
+HDF and output path. Their settings remain in their experiment configurations.
+
+External models consume the equivalent prepared MGF. Follow the private
+[model execution guide](https://github.com/BorgwardtLab/alphanovo_baselines/blob/fix/hla-acquisition/integration/experiments/benchmark/README.md#prepared-populations-and-native-execution)
+and its model-specific commands. Models can run concurrently after preparation;
+AlphaNovo has no dependency on another model finishing.
+
+## Prediction formatting
+
+Every model, including AlphaNovo, passes through the private
+[formatter](https://github.com/BorgwardtLab/alphanovo_baselines/blob/fix/hla-acquisition/integration/experiments/benchmark/FORMATTING.md).
+Its `datasets.yaml` selects prepared references and mappings; `models.yaml`
+selects native prediction paths, columns, vocabulary and candidate selection.
+Configure those files under `$CAMPAIGN_ROOT/config/native` so they point to the
+outputs above. From the private checkout's `integration/` directory:
+
+```bash
+(
+  cd "$BASELINES_CHECKOUT/integration"
+  uv run --project .. --no-sync python -m experiments.benchmark.format_predictions species \
+    "$CAMPAIGN_ROOT/config/native" five_deleaked \
+    "$ALPHANOVO_CHECKOUT/experiments/benchmark/config/analysis.yaml" \
+    --model AlphaNovo --output "$CAMPAIGN_ROOT/formatted/AlphaNovo"
+)
+```
+
+Repeat for each completed model, changing `--model` and its output directory.
+This writes `<output>/five_deleaked/predictions/<model>/` Parquet shards and a
+per-model `scoring.yaml`. For HLA, use the formatter's `hla` command with its
+explicit held-out references and completed binding annotations; the
+[private guide](https://github.com/BorgwardtLab/alphanovo_baselines/blob/fix/hla-acquisition/integration/experiments/benchmark/FORMATTING.md)
+documents the required configuration and options.
+
+Formatted predictions carry `(dataset, species, input_file, input_entry_id)`,
+producer `pred_masses` and optional native `score`. The mapping retains acquisition
+identity as metadata. Public scoring does not import private adapters or infer
+prediction masses from peptide spellings.
+
+## Scoring
+
+Create one comparison configuration at `$CAMPAIGN_ROOT/config/scoring.yaml`.
+Select every reference cohort and formatted model together; the per-model
+formatter configurations can supply the paths. Paths resolve beside this YAML.
+For example:
 
 ```yaml
 references:
-  - path: inputs/references.parquet
-    dataset: nine_species
-    species: apis_mellifera
+  - {path: ../prepared/references.parquet, dataset: five_deleaked, species: chromera_velia}
+  - {path: ../prepared/references.parquet, dataset: five_deleaked, species: oryzias_latipes}
+  - {path: ../prepared/references.parquet, dataset: five_deleaked, species: n_crassa}
+  - {path: ../prepared/references.parquet, dataset: five_deleaked, species: phaeodactylum_tricornutum}
 models:
-  AlphaNovo: predictions/AlphaNovo
-  Casanovo: predictions/Casanovo
-  RNoVA: predictions/RNoVA
-output_root: results
+  AlphaNovo: ../formatted/AlphaNovo/five_deleaked/predictions/AlphaNovo
+  Casanovo: ../formatted/Casanovo/five_deleaked/predictions/Casanovo
+output_root: ../scored/species
 bootstrap:
   num_replicates: 5000
   seed: 42
@@ -68,187 +122,180 @@ curves:
     num_replicates: 5000
     confidence_level: 0.95
     seed: 42
-```
-
-The private formatter takes an explicit public analysis settings file:
-[`config/analysis.yaml`](config/analysis.yaml), or
-[`config/analysis_ptm.yaml`](config/analysis_ptm.yaml) for the PTM campaign seed.
-It supplies reference/prediction paths without changing those scientific settings.
-Include any `pooled_groups` in the selected analysis file.
-
-Paths resolve against the configuration file. Choose a fresh `output_root` for
-each analysis so products from different calculations cannot mix. Use a separate
-configuration for a different shared population or model selection. Run:
-
-```bash
-uv run python -m experiments.benchmark.score /path/to/scoring.yaml
-```
-
-To score one declared species cohort with the same inputs and metrics:
-
-```bash
-uv run python -m experiments.benchmark.score /path/to/scoring.yaml \
-  --dataset nine_species --species mus_musculus
-```
-
-This runs the same analysis for the selected cohort under
-`output_root/species/nine_species/mus_musculus`.
-The reference table fixes the cohort, including entries with no model prediction.
-Invalid references stop scoring. Use the complete-suite command for comparisons
-that pool several species.
-
-The analysis writes `master_table.csv`, per-model `psm/` tables, paired bootstrap
-products under `bootstrap/results/`, and precision curves with their uncertainty
-under `curves/<dataset>/<model>/`. Curve settings, availability and PSM
-denominators are saved with the products. Every reference entry contributes to
-recall; every emitted entry prediction contributes to precision. Reports distinguish
-PSM counts from unique acquisition-spectrum counts. See
-[methodology.md](methodology.md) for definitions.
-
-An explicit `pooled_groups` mapping selects additional PSM-weighted
-comparisons. The current non-tryptic group is:
-
-```yaml
 pooled_groups:
   five_deleaked:
     non_tryptic: [chromera_velia, oryzias_latipes]
 ```
 
-Pooled curves are saved under `regime_curves/<dataset>/<model>/`; their metadata
-records the member species. Single-species panels reuse the species curves.
-Models without rankable confidence retain their accuracy estimates and an
-explicit curve-availability status.
+Take scientific settings from [`config/analysis.yaml`](config/analysis.yaml), or
+[`config/analysis_ptm.yaml`](config/analysis_ptm.yaml) for the PTM campaign. Use a
+fresh `output_root` for each analysis. Once all selected formatted predictions
+are complete, run from the public checkout:
+
+```bash
+uv run python -m experiments.benchmark.score "$CAMPAIGN_ROOT/config/scoring.yaml"
+```
+
+This writes `master_table.csv`, per-model `psm/` tables, paired bootstrap products
+under `bootstrap/results/`, and saved `curves/` and `regime_curves/` with settings
+and reference PSM denominators. The scorer includes missing predictions as recall
+misses; duplicate or unexpected predictions and invalid references fail. It uses
+`alphanovo.utils.mass_metrics`. See [methods](methodology.md) for emission,
+precision and uncertainty definitions.
+
+To analyze one declared cohort with the same configuration, add
+`--dataset five_deleaked --species chromera_velia`. Its products go under
+`output_root/species/five_deleaked/chromera_velia`; use the complete comparison
+for pooled figures.
 
 ## Figures
 
-Rendering uses the shared Figure 6 typography and artwork checks. Each workflow
-selects its canvas height: PTM composites use a local page size, HLA motif atlases
-use fixed facet counts per page, and precision atlases grow with their panel grid.
+Rendering reads saved analysis products. Figure 2 uses the existing Figure 6
+settings; Figure 6 stays unchanged. System-installed Arimo (`fonts-croscore`) is
+required. The [model registry](config/models.yaml) selects displayed models;
+`BENCHMARK_CONFIG_ROOT` selects a campaign-specific registry directory.
 
-The [model registry](config/models.yaml) selects model identities and applicability.
-Species identities and reference PSM counts come from the saved analysis products.
-`BENCHMARK_CONFIG_ROOT` selects another registry directory. HLA additionally uses
-[hla.json](config/hla.json), selected with `HLA_CAMPAIGN_CONFIG`: curated full and
-held-out references, standardized predictions, inference-population membership
-and prepared binding annotations. Its paths resolve against that JSON file.
-The `pred_dirs` and `input_spectra` maps must select the same canonical model
-names. The private HLA formatter converts native model names once, including
-the `set` field in HLA-II binding annotations. Pass `--binding-annotations` to
-that formatter and use the resulting `binding_annotations.parquet` in this
-configuration; `GT` and the scientific annotation fields are preserved.
-HLA references retain sample and allele annotations from the prepared HDF.
-Length scores and paired motifs align by prepared entry IDs, preserving distinct
-labels for one acquisition. The cohort JSON names the full prepared reference;
-held-out references select entries from it without changing their labels.
+For the species/HLA composite, configure [hla.json](config/hla.json) with full and
+held-out references, standardized predictions, inference-population membership,
+binding annotations and fresh `eval_dir` paths. The `pred_dirs` and
+`input_spectra` maps select the same canonical model names. The cohort JSON names
+the full prepared reference and acquisition runs; reference HDF sample and allele
+annotations are retained. The private HLA formatter normalizes model names,
+including the `set` field in HLA-II binding annotations.
 
-Save HLA accuracy once before rendering, using fresh `eval_dir` paths in the
-selected HLA configuration:
+Save both HLA accuracy products before rendering:
 
 ```bash
-HLA_CAMPAIGN_CONFIG=/path/to/hla.json uv run python -m experiments.immunopeptidomics.shared.novor hla1_pxd6939
-HLA_CAMPAIGN_CONFIG=/path/to/hla.json uv run python -m experiments.immunopeptidomics.shared.novor hla2_pxd6939
+export HLA_CAMPAIGN_CONFIG="$CAMPAIGN_ROOT/config/hla.json"
+uv run python -m experiments.immunopeptidomics.shared.novor hla1_pxd6939
+uv run python -m experiments.immunopeptidomics.shared.novor hla2_pxd6939
 ```
 
-This writes `psm/<model>.parquet` and `metrics.csv` for the full cohort and its
-`deleaked/` subset. Both use the common entry alignment and mass-match counts.
-Prediction identities and masses are checked against the full cohort before
-held-out selection. HLA length and recovery panels read these saved counts;
-discovery and binding populations remain independently configured.
-
-Point the renderer at the scored products and normalized HLA inputs:
+These commands write `psm/<model>.parquet`, `metrics.csv` and `deleaked/` products
+from the configured full cohort. Rendering also needs the curated
+`digest_profile_five_deleaked.csv` beside the species analysis products. Then run:
 
 ```bash
-export BENCHMARK_SUITE_ROOT=/path/to/scored/species
-export HLA_CAMPAIGN_CONFIG=/path/to/hla.json
-export ALPHANOVO_BENCHMARK_OUTPUT_DIR=outputs/benchmark/figures/species_hla
+export BENCHMARK_SUITE_ROOT="$CAMPAIGN_ROOT/scored/species"
+export BENCHMARK_CONFIG_ROOT="$CAMPAIGN_ROOT/config/figures"
+export ALPHANOVO_BENCHMARK_OUTPUT_DIR="$CAMPAIGN_ROOT/figures/species_hla"
 uv run python -m experiments.benchmark.compositing.render_benchmark --refresh-data
 ```
 
-Species rendering reads reference PSM counts from saved curve availability,
-alongside the saved curves and bootstrap products. It does not recalculate
-them when layout changes. It also consumes the curated
-`digest_profile_five_deleaked.csv` beside the scored products. The composite centers its shared legend at the
-bottom, stacks RF above CT and MD above RN, and emits no separate model legend.
-HLA accuracy figures consume saved match counts; motif analyses consume standardized backbones and binding annotations.
-`ALPHANOVO_HLA_OUTPUT_DIR` selects standalone HLA panel outputs; it defaults to
+The output is `benchmark_composite.pdf` plus a 300 dpi PNG. Accuracy panels reuse
+saved counts and uncertainty; motif panels consume standardized backbones and
+binding annotations. After a layout-only change, omit `--refresh-data` to reuse
+prepared figure data. Refresh explicitly when scientific inputs change.
+`ALPHANOVO_HLA_OUTPUT_DIR` selects standalone HLA panels and defaults to
 `outputs/benchmark/hla`.
-After migrating an existing HLA configuration and binding annotations, rebuild
-the figure data with `--refresh-data`; caches with native model names are rejected.
 
-For the `ptm_holdout` dataset, scoring also writes
-`metrics/ptm_holdout_bootstrap.parquet` with one shared backbone draw stream
-across overlapping strata. It uses the configured bootstrap settings. The PTM
-renderer requires this saved product and the curated stratum manifest:
+PTM scoring also writes `metrics/ptm_holdout_bootstrap.parquet` with shared
+backbone draws across overlapping strata. Render that analysis and its curated
+stratum manifest with:
 
 ```bash
-BENCHMARK_SUITE_ROOT=/path/to/scored/ptm \
+BENCHMARK_SUITE_ROOT="$CAMPAIGN_ROOT/scored/ptm" \
   uv run python -m experiments.benchmark.ptm_holdout_composite \
-  --cell-root /path/to/curated/ptm --family head_to_head \
-  --out-dir outputs/benchmark/figures/ptm
+  --cell-root "$CAMPAIGN_ROOT/prepared/ptm" --family head_to_head \
+  --out-dir "$CAMPAIGN_ROOT/figures/ptm"
 ```
 
-Render nine-species results from the same analysis output layout. Set
-`scored_root` and `registry_root` in the JSON, relative to its location:
+For Nine Species, set `scored_root` and `registry_root` in a copy of
+[nine_species.json](config/nine_species.json), relative to the JSON file:
 
 ```bash
 uv run python -m experiments.benchmark.nine_species_composite \
-  --config experiments/benchmark/config/nine_species.json \
-  --output-dir outputs/benchmark/figures/nine_species
+  --config "$CAMPAIGN_ROOT/config/nine_species.json" \
+  --output-dir "$CAMPAIGN_ROOT/figures/nine_species"
 ```
 
-Both full and strict cohorts belong in the configured analysis products. A
-render requires their saved results; it never generates missing curves or draws.
-Frozen campaign artifacts retain their existing layout. Create fresh analysis
-outputs with the maintained workflow before using these rendering commands.
+Both full and strict cohorts must have saved analysis products. Rendering does
+not generate missing scores, curves or bootstrap draws. Keep completed campaign
+artifacts in place and use fresh destinations for new analyses and figures.
 
-The [current acquisition campaign](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/README.md)
-holds the selected scientific products. Paths are trusted; explicitly refresh
-render caches after changing scientific inputs at the same paths.
+## SLURM submissions and dependencies
 
-## AlphaNovo inference
+Submit ordinary CLIs with `sbatch --wrap`; use the existing Hydra/Submitit
+launcher for AlphaNovo inference. The examples below use Hyde queues and explicit
+resource requests. Select the appropriate site/partition and size the requests
+for the cohort. Run submissions from the public checkout; `--chdir` fixes each
+job's working directory and every job has its own log path.
 
-Configure complete labeled spectra, the checkpoint and output directory in
-[`run_alphanovo.yaml`](run_alphanovo.yaml).
-Inspect a submission with:
+Submit preparation and retain the returned job ID:
 
 ```bash
-uv run python scripts/inference.py +benchmark=run_alphanovo \
+preparation_job=$(sbatch --parsable --chdir="$ALPHANOVO_CHECKOUT" \
+  --job-name=benchmark-prepare --partition=p.hpcl94c --cpus-per-task=4 --mem=32G \
+  --time=02:00:00 --output="$CAMPAIGN_ROOT/logs/%j_prepare.out" \
+  --wrap="uv run --no-sync python -m experiments.benchmark.prepare '$CAMPAIGN_ROOT/config/prepare.yaml'")
+```
+
+Inspect AlphaNovo's composed job with `--cfg job`, or its launcher with
+`--cfg hydra`. Submit after preparation by adding a SLURM dependency:
+
+```bash
+uv run --no-sync python scripts/inference.py +benchmark=run_alphanovo \
   inference.model.checkpoint=/shared/model.ckpt \
-  inference.peak_path=/shared/prepared/mouse.hdf --cfg job
+  "inference.peak_path=$CAMPAIGN_ROOT/prepared/five_deleaked/chromera_velia/chromera.hdf" \
+  "inference.output_path=$CAMPAIGN_ROOT/native/AlphaNovo/five_deleaked/chromera_velia/chromera" \
+  hydra.launcher.name=benchmark-alphanovo-chromera \
+  "hydra.sweep.dir=$CAMPAIGN_ROOT/logs/alphanovo/chromera" \
+  "+hydra.launcher.additional_parameters.dependency=afterok:${preparation_job}" \
+  --multirun
 ```
 
-Replace `--cfg job` with `--multirun` to submit through the selected Hydra launcher.
-Run each prepared file separately so native acquisition identifiers can repeat
-across files while the formatter retains the prepared filename.
-For HLA inference, use the matching experiment configuration:
+Copy the job ID reported by Hydra into `alphanovo_job`. Submit other models with
+their private inference commands after the same preparation job, and record each
+returned ID. For example, after recording `alphanovo_job` and `casanovo_job`,
+submit their formatting independently. For multiple prepared files, include all
+of that model's inference job IDs in its formatting dependency:
 
 ```bash
-uv run python scripts/inference.py +immunopeptidomics/hla_1=inference \
-  inference.model.checkpoint=/shared/hla_model.ckpt \
-  inference.peak_path=/shared/hla_run.hdf --cfg job
+format_alpha_job=$(sbatch --parsable --chdir="$BASELINES_CHECKOUT/integration" \
+  --job-name=benchmark-format-alphanovo --partition=p.hpcl94c --cpus-per-task=2 --mem=16G \
+  --time=02:00:00 --dependency="afterok:${alphanovo_job}" \
+  --output="$CAMPAIGN_ROOT/logs/%j_format_alphanovo.out" \
+  --wrap="uv run --project .. --no-sync python -m experiments.benchmark.format_predictions species \
+    '$CAMPAIGN_ROOT/config/native' five_deleaked \
+    '$ALPHANOVO_CHECKOUT/experiments/benchmark/config/analysis.yaml' \
+    --model AlphaNovo --output '$CAMPAIGN_ROOT/formatted/AlphaNovo'")
+format_casanovo_job=$(sbatch --parsable --chdir="$BASELINES_CHECKOUT/integration" \
+  --job-name=benchmark-format-casanovo --partition=p.hpcl94c --cpus-per-task=2 --mem=16G \
+  --time=02:00:00 --dependency="afterok:${casanovo_job}" \
+  --output="$CAMPAIGN_ROOT/logs/%j_format_casanovo.out" \
+  --wrap="uv run --project .. --no-sync python -m experiments.benchmark.format_predictions species \
+    '$CAMPAIGN_ROOT/config/native' five_deleaked \
+    '$ALPHANOVO_CHECKOUT/experiments/benchmark/config/analysis.yaml' \
+    --model Casanovo --output '$CAMPAIGN_ROOT/formatted/Casanovo'")
 ```
 
-Use `hla_2` for class II. Supply each acquisition through `inference.peak_path`.
-Validate acquisition precursors and isolation windows without
-modifying the HDF:
+Scoring the comparison depends on **both** formatted models. List every selected
+formatting job in `afterok`, separated by colons:
 
 ```bash
-uv run python -m experiments.benchmark.curated_inputs "$INFERENCE_HDF" \
-  --precursor-match-mode window
+scoring_job=$(sbatch --parsable --chdir="$ALPHANOVO_CHECKOUT" \
+  --job-name=benchmark-score-species --partition=p.hpcl94c --cpus-per-task=4 --mem=32G \
+  --time=04:00:00 --dependency="afterok:${format_alpha_job}:${format_casanovo_job}" \
+  --output="$CAMPAIGN_ROOT/logs/%j_score_species.out" \
+  --wrap="uv run --no-sync python -m experiments.benchmark.score '$CAMPAIGN_ROOT/config/scoring.yaml'")
 ```
 
-Use the same labeled cohort for inference and scoring. Regenerate complete files
-through the preparation workflow when acquisition inputs change.
-Existing frozen sources, predictions and receipts remain on the pool.
+Submit each HLA accuracy command above through the same CPU `sbatch --wrap`
+pattern after its formatted inputs complete, and record the IDs as `hla1_job`
+and `hla2_job`. With the rendering environment variables above exported, the
+composite depends on species scoring and both HLA products:
 
-## Acquisition preparation
+```bash
+sbatch --chdir="$ALPHANOVO_CHECKOUT" --job-name=benchmark-render-species-hla \
+  --partition=p.hpcl94c --cpus-per-task=2 --mem=16G --time=01:00:00 \
+  --dependency="afterok:${scoring_job}:${hla1_job}:${hla2_job}" \
+  --output="$CAMPAIGN_ROOT/logs/%j_render_species_hla.out" \
+  --wrap='uv run --no-sync python -m experiments.benchmark.compositing.render_benchmark --refresh-data'
+```
 
-Use the maintained [preparation workflow](preparation.md) for trusted labeled
-cohorts and acquisition reconstruction. Common preparation owns exclusions,
-complete labels and native-format mappings. Private runners consume the resulting
-files without further cohort selection. HLA discovery inputs remain separate
-from labeled benchmark cohorts.
+These are explicit job dependencies for independently submitted commands; keep
+the IDs with the campaign notes. The benchmark workflow does not discover jobs
+or manage restarts. DIA and entrapment retain their existing orchestration.
 
-Regenerate complete files when acquisition fields or reference chemistry change.
-Recompute scores, uncertainty estimates and figures for changed references.
-Preserve existing campaign artifacts in their current locations.
+The [selected acquisition campaign](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/README.md)
+contains the completed scientific products and artwork.
