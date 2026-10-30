@@ -42,17 +42,17 @@ class PrCurveRequirements:
     Parameters
     ----------
     expected_species : mapping, optional
-        Expected species per cell.
+        Expected species per benchmark.
     require_complete : bool, default=False
         Require complete species coverage, exact PSM denominators, and
         observed export statuses.
     expected_models : mapping, optional
-        Expected sweepable models per cell. Required in strict mode.
+        Expected sweepable models per benchmark. Required in strict mode.
     expected_counts : mapping, optional
-        Exact per-cell, per-species PSM counts. Strict mode reads
+        Exact per-benchmark, per-species PSM counts. Strict mode reads
         manifest metadata when these counts are not supplied.
     evaluated_pairs : collection of tuple, optional
-        Model/cell pairs known to have benchmark metrics. Other pairs are
+        Model/benchmark pairs known to have benchmark metrics. Other pairs are
         reported as ``not_evaluated`` in permissive mode.
     """
 
@@ -74,8 +74,8 @@ class PrBootstrapConfig:
     confidence_level : float, default=0.95
         Central pointwise interval coverage.
         Bounds are shown only where every bootstrap replicate reaches the
-        requested abscissa. Partial-support tails retain their support fraction
-        but have NaN bounds, rather than conditional-on-reaching-tail intervals.
+        requested recall or coverage. Elsewhere, retain the support fraction
+        and set the bounds to NaN.
     seed : int, default=42
         Base seed. Each dataset, panel, and model receives a deterministic
         derived seed.
@@ -103,10 +103,8 @@ class PrCurveSettings:
     bootstrap : PrBootstrapConfig, optional
         Benchmark-entry bootstrap configuration. ``None`` omits confidence bands.
     workers : int, default=1
-        Processes used to build per-model curves. Every curve's bootstrap seed is
-        derived from its own ``cell/species/model`` key, so results do not depend
-        on how the work is divided; the default stays at one so a caller opts into
-        the extra processes rather than inheriting them.
+        Processes used to build per-model curves. Seeds derive from each
+        dataset/species/model key, so scheduling does not affect results.
     """
 
     n_points: int = 200
@@ -272,8 +270,7 @@ def pr_curve(
     ``total`` is the full PSM denominator. Abstaining entries and predictions
     without a non-NaN measured score remain in that denominator but do not enter
     the confidence sweep. If the number of observed tie groups exceeds
-    ``n_points``, operating points
-    are sampled uniformly over those ranked groups while always retaining the
+    ``n_points``, sample operating points uniformly over the ranked groups, retaining the
     tightest and loosest thresholds.
 
     Returns the ``recall``, ``precision``, and ascending ``threshold`` arrays.
@@ -643,7 +640,7 @@ def _attach_precision_bands(
 
 
 def _attach_bootstrap_attrs(curve: pd.DataFrame, config: PrBootstrapConfig) -> None:
-    """Stamp the band provenance a caption reads. Shared so a cache hit records it identically."""
+    """Attach the same bootstrap metadata to newly computed and cached curves."""
     curve.attrs["bootstrap_method"] = "species-stratified benchmark-entry bootstrap"
     curve.attrs["bootstrap_replicates"] = config.num_replicates
     curve.attrs["bootstrap_confidence_level"] = config.confidence_level
@@ -764,12 +761,9 @@ def _species_model_curves(
 def _model_curve_task(
     task: tuple[Path, str, str, _CellPrSpec, PrCurveSettings, Collection[tuple[str, str]] | None, Sequence[str]],
 ) -> tuple[str, AvailabilityStatus | None, str, dict[str, pd.DataFrame] | None, list[dict[str, str]]]:
-    """Read one model's PSM export and build its per-species curves.
+    """Build one model's species curves in a process-pool worker.
 
-    Module-level and taking a single tuple so it can be dispatched to a process pool: the per-model
-    work is 6.7 s of numeric bootstrap that holds the GIL, and the curves it returns are small.
-
-    Returns the model name alongside its result because a pool may complete out of order.
+    Return the model name with its curves so results can be collected in any order.
     """
     root, cell, model, spec, settings, evaluated_pairs, species_order = task
     frame, status, detail = _read_species_model_frame(root, cell, model, spec, evaluated_pairs)
@@ -802,7 +796,7 @@ def load_species_pr_curves(
     root : pathlib.Path
         Benchmark root containing ``psm`` exports and manifest metadata.
     expected_species : mapping
-        Expected species per dataset cell, in display order.
+        Expected species per benchmark dataset, in display order.
     models : sequence of str
         Models considered in permissive mode.
     settings : PrCurveSettings, optional
@@ -993,7 +987,7 @@ def load_regime_pr_curves(
     root : pathlib.Path
         Benchmark suite root containing ``psm/<model>_<dataset>.csv`` exports.
     dataset : str
-        Dataset cell whose per-PSM exports are pooled.
+        Benchmark dataset whose per-PSM exports are pooled.
     regime_groups : collections.abc.Sequence[tuple[str, collections.abc.Sequence[str]]]
         Ordered ``(label, species)`` groups; each group's species are pooled.
     models : collections.abc.Sequence[str]

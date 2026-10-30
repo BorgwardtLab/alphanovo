@@ -79,10 +79,9 @@ def _draw(ax: plt.Axes, frames: dict[str, pd.DataFrame], metric_col: str, title:
 
 
 def _load_scored_frames(gt: str, keys: list[str]) -> tuple[pd.Series, pd.DataFrame, dict[str, pd.DataFrame]]:
-    """Read configured references and predictions on each call and recompute length metrics.
+    """Load saved PSM scores and summarize them by reference peptide length.
 
-    Saved evaluation CSVs are not inputs. Backbone recovery and length metrics
-    use the same selected PSMs.
+    Backbone recovery and length metrics use the same selected PSMs.
     """
     scored_by_model = novor.load_scored_frames("hla2_pxd6939", gt, keys)
     if not scored_by_model:

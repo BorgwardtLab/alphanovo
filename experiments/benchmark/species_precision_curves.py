@@ -193,8 +193,8 @@ def main(
     source_root : pathlib.Path
         Benchmark root supplying saved precision curves.
     maximal_root : pathlib.Path, optional
-        Alternate root supplying both maximal-de-leaked cells. When omitted,
-        ``source_root`` supplies every cell.
+        Alternate root supplying both maximal-de-leaked benchmarks. When omitted,
+        ``source_root`` supplies every benchmark.
     output_dir : pathlib.Path
         Destination for PDF and 300 dpi PNG bundles.
     """

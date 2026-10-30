@@ -18,7 +18,7 @@ MetricStatus = Literal["observed", "missing", "not_applicable"]
 
 
 def load_long(root: Path) -> pd.DataFrame:
-    """Read the master table and reshape it to one row per (model, cell, species).
+    """Read the master table and reshape it to one row per (model, dataset, species).
 
     Parameters
     ----------
@@ -94,13 +94,13 @@ def metric_status(value: float, *, applicable: bool = True) -> MetricStatus:
     value : float
         Observed value or a missing value.
     applicable : bool, optional
-        Whether this checkpoint may be evaluated on the dataset cell.
+        Whether this checkpoint may be evaluated on the benchmark dataset.
 
     Returns
     -------
     MetricStatus
         ``"observed"`` when an applicable value is present,
-        ``"not_applicable"`` for an invalid checkpoint/cell pair,
+        ``"not_applicable"`` for an invalid checkpoint/benchmark pair,
         ``"missing"`` otherwise.
     """
     if not applicable:

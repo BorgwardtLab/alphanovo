@@ -36,11 +36,9 @@ def _italic(text: str) -> str:
 
 
 def _metric_panel_label(metric: str) -> str:
-    """``pep_recall`` -> ``Peptide recall``, on one line.
+    """Format a metric name as a single-line axis label.
 
-    The label used to wrap at its midpoint to save width back when the bars ran horizontally
-    and the metric sat on x. The bars are vertical now, so the metric is a rotated y label
-    and the second line costs width in the one direction the grid cannot spare.
+    Keep rotated y-axis labels on one line to limit their horizontal width.
     """
     return _label(metric)
 

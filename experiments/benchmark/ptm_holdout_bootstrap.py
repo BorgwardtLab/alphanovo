@@ -1,11 +1,11 @@
 """Paired I/L-normalized backbone-cluster intervals for PTM-holdout metrics.
 
-Primary points remain PSM-weighted. Equal-backbone PSM-weighted points
-are reported separately as a sensitivity estimand. Every compared model and
+Primary estimates weight PSMs equally. Estimates that weight peptide
+backbones equally are reported separately as a sensitivity analysis. Every compared model and
 every overlapping stratum receives the same backbone multiplicity. Entry
 resampling is an explicitly conditional diagnostic, not independence evidence.
-Constant or incompletely supported empirical distributions have NaN bounds;
-notably, seven successes out of seven do not imply a certain population rate.
+Constant bootstrap distributions and those containing undefined estimates
+have NaN interval bounds.
 """
 
 import os
@@ -142,10 +142,10 @@ def bootstrap_stratum(  # noqa: PLR0913 - masks, identities and sampling policy 
     backbone_ids: ArrayLike | None = None,
     resampling_unit: str = "backbone",
 ) -> dict[str, object]:
-    """Bootstrap one stratum; authoritative backbone identities are required.
+    """Bootstrap one stratum using its reference backbone identities.
 
-    Supplying entry mode does not remove the requirement: backbone counts
-    and the balanced sensitivity estimand must remain observable.
+    Entry resampling also requires backbone IDs to report backbone counts
+    and the estimate that weights backbones equally.
     """
     if backbone_ids is None:
         raise ValueError("authoritative backbone_ids are required")
@@ -246,7 +246,7 @@ def main(  # noqa: PLR0913 - CLI options stay explicit
     out_path: Path = typer.Option(None, help="Parquet destination; defaults under the suite root"),
     resampling_unit: str = typer.Option("backbone", help="backbone, or entry conditional diagnostic"),
 ) -> None:
-    """Write provenance-validated PTM points and conservative 95% intervals."""
+    """Write PTM estimates and bootstrap intervals from validated scored PSMs."""
     root = bench_root(runtag)
     destination = out_path or root / "metrics" / f"{cell}_bootstrap.parquet"
     destination.parent.mkdir(parents=True, exist_ok=True)

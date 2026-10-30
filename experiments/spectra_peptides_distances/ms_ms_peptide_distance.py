@@ -124,7 +124,7 @@ def plot_distance_correlation(
     correlation : float
         Spearman correlation coefficient
     output_path : Path
-        Directory in which to save the PDF, SVG, and PNG exports.
+        Directory in which to save the PDF and PNG exports.
     """
     fig, axm = create_figure(figsize=("0.75", "0.5"))
     ax = axm.next()

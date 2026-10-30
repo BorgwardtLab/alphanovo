@@ -158,11 +158,9 @@ MAX_STRATA_PER_PANEL = 24
 
 
 def _text_extents_pt(contents: list[str], fontsize: float, rotation: float) -> list[tuple[float, float]]:
-    """Return the rendered width and height of each string, in points, at the current figure style.
+    """Measure each string's rendered width and height in points.
 
-    One probe figure for the whole batch: the extent depends only on the text, the size and the
-    rotation, and a figure per string is the difference between measuring a 47-name axis once and
-    creating 47 canvases to ask the same renderer.
+    Reuse one figure for all strings at the current style and rotation.
     """
     probe = plt.figure(figsize=(1.0, 1.0))
     renderer = probe.canvas.get_renderer()
@@ -298,12 +296,10 @@ def load_panel_data(
     runtag : str
         Suite run tag.
     cell_root : Path
-        Built cell root holding ``manifest.csv``.
+        Prepared benchmark directory holding ``manifest.csv``.
     min_psms : int, optional
-        Drop strata thinner than this from the FIGURE. The cell is materialized with no floor, so
-        every modification carrying any held-out data is scored and sits in the master table; this
-        only decides what is drawn. Keeping the threshold here means changing it is a re-render,
-        not a re-run of inference.
+        Minimum reference PSM count for displaying a stratum. This filter
+        affects rendering only; saved inputs and scores are unchanged.
 
     Returns
     -------
@@ -375,7 +371,7 @@ def load_panel_data(
 
 
 def ordered_strata(frame: pd.DataFrame, family: str) -> list[str]:
-    """Strata of one family, largest first, so the eye reads the best-supported bars first."""
+    """Order one family's strata by decreasing reference PSM count."""
     subset = (
         frame[frame.modification.isin(HEAD_TO_HEAD)]
         if family == "head_to_head"
@@ -406,12 +402,7 @@ _CAPABILITY_GRID_STATES: tuple[DecoderCapability, ...] = ("open", "mass_only", "
 
 
 def model_dot_handles(keys: list[str]) -> list[Patch]:
-    """Legend proxies carrying colour and nothing else.
-
-    No glyph, no edge, no line: a plain filled swatch per model. Shape and stroke are not encoding
-    anything on these panels, so putting them in the key would invite the reader to look for a
-    meaning that is not there.
-    """
+    """Return filled legend swatches using only model colours."""
     return [Patch(facecolor=model_color(key), edgecolor="none") for key in keys]
 
 
@@ -457,7 +448,7 @@ def _interval_bounds(
     strata: list[str],
     values: np.ndarray,
 ) -> np.ndarray | None:
-    """Validate point agreement and return actual percentile endpoints, never clipped arms."""
+    """Check the point estimate and return unclipped percentile interval bounds."""
     if intervals is None:
         return None
     subset = intervals[intervals.model == key].set_index("stratum")
@@ -529,7 +520,7 @@ def availability_rows(
     Parameters
     ----------
     frame : pd.DataFrame
-        Panel data for the cell.
+        Panel data for the benchmark.
     strata : list[str]
         Strata on the x axis, in plotted order.
     metric : str
@@ -588,7 +579,7 @@ def draw_availability(gax: plt.Axes, frame: pd.DataFrame, strata: list[str], met
     gax : plt.Axes
         Dedicated grid axes, x-shared with the metric panel.
     frame : pd.DataFrame
-        Panel data for the cell.
+        Panel data for the benchmark.
     strata : list[str]
         Strata in plotted order.
     metric : str
@@ -779,7 +770,7 @@ def draw_metric_horizontal(
     ax : plt.Axes
         Destination axes.
     frame : pd.DataFrame
-        Panel data for the cell.
+        Panel data for the benchmark.
     metric : str
         Short metric name.
     strata : list[str]
@@ -859,7 +850,7 @@ def coverage_labels(
     keys : list[str]
         `panel_style` model keys, in legend order.
     total_strata : int
-        Stratum count of the cell, the denominator every model is judged against.
+        Stratum count of the benchmark, the denominator every model is judged against.
     intervals : pd.DataFrame or None, optional
         Loaded bootstrap status metadata. Missing or non-estimable intervals are always
         disclosed, including when every model lacks uncertainty.

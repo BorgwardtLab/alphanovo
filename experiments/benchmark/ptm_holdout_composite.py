@@ -1,12 +1,7 @@
 """Assemble unlettered PTM-holdout panels into supplementary figure pages.
 
-The composite is layered on the panels, never a replacement: the standalone files remain the source
-of record, and every row here is drawn by the same `draw_metric` they use, so the two can never
-disagree.
-
-Geometry is absolute points and the page is sized and populated in one pass. A grid whose cells are
-pinned cannot absorb a mis-sized band -- the error simply leaves the page -- so the height is
-derived from the row count within this workflow's selected page size.
+Reuse the standalone panels' drawing functions. Size each page in points
+from its plot rows and measured title, tick-label, and legend space.
 
     uv run python -m experiments.benchmark.ptm_holdout_composite --metric pep_recall
 """
@@ -165,10 +160,9 @@ def _draw_alias_key(
 
 
 def measure_title_band_pt(captions: list[str]) -> float:
-    """Return the band above each axis that its title needs, including matplotlib's title pad.
+    """Measure the title height and Matplotlib title padding above an axis.
 
-    A row gap holds the next row's title, so it cannot be smaller than one. Sizing this as
-    breathing room instead ran a tick label through the next row's title.
+    Reserve at least this height between plot rows to keep titles clear of ticks.
     """
     tallest = measure_text_height_pt(max(captions, key=len), plot_settings.axes["title_size"], 0)
     return tallest + mpl.rcParams["axes.titlepad"]
@@ -182,10 +176,8 @@ def paginate(
 ) -> list[list[int]]:
     """Group row indices into pages within the selected PTM page height.
 
-    Rows are packed greedily rather than spread evenly: a page is a physical sheet, and the answer
-    to "these names need 107 pt of tick band" is another page, never a shorter name. The plot
-    height each row gets is derived from what the measured bands leave over, so a page is full when
-    that derived height would drop below :data:`MIN_ROW_H_PT`.
+    Pack consecutive plot rows until the remaining height per row would fall
+    below :data:`MIN_ROW_H_PT`, after reserving measured label and legend space.
 
     Example
     -------
@@ -220,11 +212,9 @@ def row_height_pt(
     legend_height_pt: float,
     alias_band_pt: float = 0.0,
 ) -> float:
-    """Return the plot height each row gets when ``bands`` share one page.
+    """Return the plot height per row after reserving measured label bands.
 
-    Derived, never pinned: the row count and the band heights are both data-dependent, so spending
-    whatever the measured bands do not need is the only sizing that survives the cell changing.
-    Capped so a one-row page does not stretch into an absurdly tall axis.
+    Cap the height so pages with few rows do not stretch their axes.
     """
     assert bands, "a PTM page requires at least one panel row"
     fixed_pt = TOP_PT + legend_height_pt + BOTTOM_PT + alias_band_pt + sum(bands) + len(bands) * title_band_pt
@@ -239,10 +229,10 @@ def row_specs(
     Parameters
     ----------
     frame : pd.DataFrame
-        Panel data for the cell.
+        Panel data for the benchmark.
     per_row : int, optional
-        Strata per capability row. Scales with the column count: `count_backdrop` labels every bar
-        and offers no opt-out, so 24 bars that fit a full-width row collide at half width.
+        Strata per capability plot row. Reduce this for narrower columns so
+        PSM-count labels fit.
 
     Returns
     -------
@@ -267,13 +257,10 @@ def row_specs(
 
 
 def horizontal_layout(labels_per_row: list[list[str]], n_columns: int) -> tuple[float, float, float]:
-    """Return the left margin, column gap and axis width, in points, solved together.
+    """Solve the left margin, column gap, and axis width together, in points.
 
-    Each depends on the others: the axis width sets the bar pitch, the pitch decides how far a long
-    name overhangs the start of its axis, and that overhang is what the margins have to hold. The
-    map is a contraction -- a wider margin narrows the axis, which shortens the pitch, which grows
-    the overhang by strictly less -- so iterating from the no-overhang case settles in a few passes
-    and is stopped at half a point, well under the width of the hairline it positions.
+    Axis width determines tick-label overhang, which determines the required
+    margins. Iterate until the overhang changes by less than the layout tolerance.
     """
     overhang_pt = 0.0
     for _ in range(8):
@@ -343,11 +330,10 @@ def _draw_page(  # noqa: PLR0913 - data, rows, bands, columns, title and aliases
     performance_only: bool,
     legend_height_pt: float,
 ) -> tuple[plt.Figure, float, set[str]]:
-    """Draw one page of unlettered rows and return it with its height and the models plotted.
+    """Draw one page and return its figure, height, and plotted model names.
 
-    Each row is a title band, a plot, and its own measured tick band, stacked downward from the top
-    margin. Rows are NOT a uniform pitch: the band belongs to the labels that row actually draws.
-    Long names pay for their full spelling once in the alias key rather than in every metric column.
+    Each plot row reserves its measured title and tick-label space. Full
+    modification names appear once in the alias key.
     """
     alias_band_pt = _alias_key_height_pt(alias_entries)
     row_h_pt = row_height_pt(bands, title_band_pt, legend_height_pt, alias_band_pt)
@@ -453,11 +439,10 @@ def composite(  # noqa: PLR0913 - runtag, cell, metric, family, destination and 
         DEFAULT_MIN_PSMS, help="Display floor: strata thinner than this are scored but not drawn"
     ),
 ) -> None:
-    """Emit unlettered PDF/PNG pages stacking every stratum of the cell.
+    """Write PDF/PNG pages showing every benchmark stratum.
 
-    With ``--metric both`` the two reported metrics sit side by side in one figure, sharing the
-    stratum rows: column 1 is recall, column 2 precision. That is the layout the metrics deserve --
-    the same modifications, the same order, read across instead of across two files.
+    With ``--metric both``, place recall and precision side by side with
+    the same stratum order.
     """
     columns = list(METRICS) if metric == "both" else [metric]
     unknown = [name for name in columns if name not in METRICS]

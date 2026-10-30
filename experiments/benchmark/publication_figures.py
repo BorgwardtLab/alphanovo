@@ -290,7 +290,7 @@ def plot_species_precision_recall_panel(
     frames : mapping
         Species-to-model mappings of validated curve frames.
     dataset : str
-        Dataset cell represented by the figure.
+        Benchmark dataset represented by the figure.
     species_order : sequence of str
         Species to show in stable display order.
     species_groups : sequence of tuple, optional
@@ -318,7 +318,7 @@ def plot_species_precision_coverage_panel(
     frames : mapping
         Species-to-model mappings of validated curve frames.
     dataset : str
-        Dataset cell represented by the figure.
+        Benchmark dataset represented by the figure.
     species_order : sequence of str
         Species to show in stable display order.
     species_groups : sequence of tuple, optional
@@ -360,7 +360,7 @@ def plot_regime_precision_recall_panel(
     frames : mapping
         Regime-to-model mappings of validated pooled curve frames.
     dataset : str
-        Dataset cell represented by the figure.
+        Benchmark dataset represented by the figure.
     regime_groups : sequence of tuple
         Ordered regime labels and their member species.
 
@@ -384,7 +384,7 @@ def plot_regime_precision_coverage_panel(
     frames : mapping
         Regime-to-model mappings of validated pooled curve frames.
     dataset : str
-        Dataset cell represented by the figure.
+        Benchmark dataset represented by the figure.
     regime_groups : sequence of tuple
         Ordered regime labels and their member species.
 
