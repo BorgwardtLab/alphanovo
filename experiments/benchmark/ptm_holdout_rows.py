@@ -1,7 +1,7 @@
 """Render one modification per row, with recall and precision side by side.
 
-Horizontal labels preserve full modification names. Pages are split by family;
-layouts exceeding the height limit raise rather than compressing the rows.
+Horizontal labels preserve full modification names. Pages are split by family
+and the selected PTM page height.
 
     uv run python -m experiments.benchmark.ptm_holdout_rows --family head_to_head
 """
@@ -15,13 +15,13 @@ mpl.use("Agg")
 import matplotlib.pyplot as plt
 import typer
 from loguru import logger
-from matplotlib.text import Text
 
-from alphanovo.utils.figures.bands import validate_stroke_widths, validate_text_sizes
-from alphanovo.utils.figures.defaults import MAX_FIGURE_HEIGHT_MM, plot_settings
-from alphanovo.utils.figures.layout import add_axes_pt
+from alphanovo.utils.figures.bands import validate_stroke_widths
+from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.figure import apply_panel_style
+from alphanovo.utils.figures.layout import add_axes_pt, check_artwork
 from alphanovo.utils.figures.units import PT_PER_INCH
-from experiments.benchmark.ptm_holdout_composite import measure_title_band_pt
+from experiments.benchmark.ptm_holdout_composite import PAGE_HEIGHT_PT, measure_title_band_pt
 from experiments.benchmark.ptm_holdout_panels import (
     DEFAULT_MIN_PSMS,
     METRICS,
@@ -39,14 +39,12 @@ from experiments.benchmark.ptm_holdout_panels import (
 )
 from experiments.benchmark.registry import DEFAULT_RUNTAG
 from experiments.immunopeptidomics.shared.panel_style import (
-    apply_panel_style,
     save_figure_formats,
 )
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
-#: Full manuscript measure; 183 mm is the artwork ceiling, not a preference.
-PAGE_W_PT = 183.0 / 25.4 * PT_PER_INCH
+PAGE_W_PT = plot_settings.preset_sizes["double"] / 25.4 * PT_PER_INCH
 
 #: Gap between the name column and the first axis. The column itself is not a constant: it is
 #: measured from the names the figure draws, because clipping a chemistry name is the whole thing
@@ -102,8 +100,7 @@ def rows(
     # display floor drops, and silently dropping its tail would be worse than a second file.
     columns = list(METRICS)
     top_pt = measure_title_band_pt([METRICS[name][0] for name in columns]) + plot_settings.linewidths["large"]
-    ceiling_pt = MAX_FIGURE_HEIGHT_MM / 25.4 * PT_PER_INCH
-    per_page = int((ceiling_pt - top_pt - legend_height_pt - BOTTOM_PT) // ROW_PITCH_PT)
+    per_page = int((PAGE_HEIGHT_PT - top_pt - legend_height_pt - BOTTOM_PT) // ROW_PITCH_PT)
     if per_page < 1:
         raise ValueError("the measured legend leaves no room for modification panels")
     pages = [strata[index : index + per_page] for index in range(0, len(strata), per_page)]
@@ -134,7 +131,7 @@ def rows(
         fig.canvas.draw()
         validate_stroke_widths(fig)
         validate_legend_height(fig, legend_height_pt)
-        validate_text_sizes(list(fig.findobj(Text)))
+        check_artwork(fig)
 
         out_dir.mkdir(parents=True, exist_ok=True)
         suffix = "" if len(pages) == 1 else f"_part{page}"

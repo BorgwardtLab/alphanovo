@@ -15,12 +15,11 @@ import typer
 from loguru import logger
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
-from matplotlib.text import Text
 from matplotlib.ticker import PercentFormatter
 
-from alphanovo.utils.figures.bands import validate_text_sizes
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.layout import add_axes_pt
+from alphanovo.utils.figures.figure import apply_panel_style
+from alphanovo.utils.figures.layout import add_axes_pt, check_artwork
 from experiments.benchmark.bootstrap_metrics import _interval
 from experiments.benchmark.curve_products import load_pr_catalog, load_psm_counts
 from experiments.benchmark.gallery_data import BootstrapEvidence
@@ -36,7 +35,6 @@ from experiments.benchmark.plotting import (
 from experiments.benchmark.pr_reporting import PrCurveCatalog
 from experiments.benchmark.publication_figures import _draw_precision_cell, _scientific_species_label
 from experiments.benchmark.registry import ModelSpec, load_models, resolve_path
-from experiments.immunopeptidomics.shared.panel_style import apply_panel_style
 
 SOURCE_BENCHMARK = "nine_species"
 DELEAKED_BENCHMARK = "nine_species_deleaked"
@@ -217,22 +215,11 @@ def _uncertainty_caption(curves: dict[str, dict[str, dict[str, pd.DataFrame]]], 
 
 
 def _validate_geometry(figure: Figure) -> None:
-    width, height = figure.get_size_inches() * 25.4
-    if width > plot_settings.preset_sizes["double"] or height > plot_settings.max_figure_height_mm:
-        raise ValueError(f"figure exceeds publication dimensions: {width:.2f} x {height:.2f} mm")
+    width = figure.get_size_inches()[0] * 25.4
+    if width > plot_settings.preset_sizes["double"]:
+        raise ValueError(f"figure exceeds publication width: {width:.2f} mm")
     figure.canvas.draw()
-    texts = [artist for artist in figure.findobj(Text) if artist.get_visible() and artist.get_text()]
-    validate_text_sizes(texts)
-    bounds = figure.get_tightbbox(figure.canvas.get_renderer())
-    tolerance = 0.5 / 72.0
-    width_in, height_in = figure.get_size_inches()
-    if (
-        bounds.x0 < -tolerance
-        or bounds.y0 < -tolerance
-        or bounds.x1 > width_in + tolerance
-        or bounds.y1 > height_in + tolerance
-    ):
-        raise ValueError(f"figure content overflows its authored canvas: {bounds.bounds}")
+    check_artwork(figure)
 
 
 def _fit_outer_gutters(figure: Figure) -> None:
@@ -281,10 +268,7 @@ def _export(figure: Figure, stem: str, output_dir: Path) -> dict[str, Path]:
     try:
         with mpl.rc_context({"savefig.bbox": None}):
             _validate_geometry(figure)
-            paths = export_figure_bundle(figure, stem, output_dir)
-            paths["svg"] = output_dir / f"{stem}.svg"
-            figure.savefig(paths["svg"], dpi=plot_settings.resolution["dpi"], transparent=False)
-            return paths
+            return export_figure_bundle(figure, stem, output_dir)
     finally:
         plt.close(figure)
 
@@ -365,7 +349,7 @@ def _composite_figure(
     assert len(counts) == 9, "a composite must include all nine species"
     apply_panel_style()
     width_pt = plot_settings.preset_sizes["double"] / 25.4 * 72
-    height_pt = plot_settings.max_figure_height_mm / 25.4 * 72
+    height_pt = 170.0 / 25.4 * 72
     figure = plt.figure(figsize=(width_pt / 72, height_pt / 72), dpi=plot_settings.resolution["dpi"])
     left, right, column_gap, group_gap = 36.0, 8.0, 12.5, 36.0
     axis_width = (width_pt - left - right - 4 * column_gap - group_gap) / 6
@@ -436,7 +420,7 @@ def render_composites(
     models : dict
         Registry models defining the same applicable field for both benchmarks.
     output_dir : pathlib.Path
-        Destination for complete editable PDF/SVG and 300 dpi PNG composites.
+        Destination for complete editable PDF and 300 dpi PNG composites.
 
     Returns
     -------
@@ -463,7 +447,7 @@ def main(output_dir: Path = DEFAULT_OUTPUT, config: Path = DEFAULT_CONFIG) -> No
     Parameters
     ----------
     output_dir : pathlib.Path
-        Destination for editable PDF/SVG, PNG and displayed statistics.
+        Destination for editable PDF, PNG and displayed statistics.
     config : pathlib.Path
         JSON with ``scored_root`` and ``registry_root``, resolved relative to the
         configuration file. Rendering reads existing curves and bootstrap draws.

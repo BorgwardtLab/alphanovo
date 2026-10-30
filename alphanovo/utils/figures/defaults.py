@@ -20,7 +20,6 @@ MIN_LINEWIDTH_PT = 0.25
 MAX_LINEWIDTH_PT = 1.0
 MIN_FONT_PT = 5
 MAX_FONT_PT = 7
-MAX_FIGURE_HEIGHT_MM = 170
 _FRACTIONAL_WIDTHS_MM = {
     fraction: COLUMN_WIDTHS_MM["double"] * float(fraction)
     for fraction in (
@@ -100,7 +99,6 @@ class PlotSettings:
         self.export = {"dpi": 300, "bbox_inches": None, "pdf_fonttype": 42, "ps_fonttype": 42, "svg_fonttype": "none"}
         self.resolution = {"dpi": 300}
         self.preset_sizes = {**COLUMN_WIDTHS_MM, **_FRACTIONAL_WIDTHS_MM}
-        self.max_figure_height_mm = MAX_FIGURE_HEIGHT_MM
         self.na_identifiers = ["nan"]
         self.na_color = NA_COLOR
 

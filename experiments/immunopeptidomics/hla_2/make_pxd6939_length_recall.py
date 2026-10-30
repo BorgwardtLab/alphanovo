@@ -19,6 +19,7 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.figure import apply_panel_style
 from experiments.immunopeptidomics.hla_2.make_pxd6939_hla2_motif_mirror import (
     _save_motif_atlas,
     top_allele_populations,
@@ -33,7 +34,6 @@ from experiments.immunopeptidomics.shared.panel_style import (
     COL_W,
     DBL_W,
     MODEL_ORDER,
-    apply_panel_style,
     count_backdrop,
     draw_order,
     model_color,

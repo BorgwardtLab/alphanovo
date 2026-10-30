@@ -121,6 +121,10 @@ explicit curve-availability status.
 
 ## Figures
 
+Rendering uses the shared Figure 6 typography and artwork checks. Each workflow
+selects its canvas height: PTM composites use a local page size, HLA motif atlases
+use fixed facet counts per page, and precision atlases grow with their panel grid.
+
 The [model registry](config/models.yaml) selects model identities and applicability.
 Species identities and reference PSM counts come from the saved analysis products.
 `BENCHMARK_CONFIG_ROOT` selects another registry directory. HLA additionally uses

@@ -27,10 +27,11 @@ from matplotlib.container import ErrorbarContainer
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
-from matplotlib.text import Text
 
-from alphanovo.utils.figures.bands import validate_stroke_widths, validate_text_sizes
+from alphanovo.utils.figures.bands import validate_stroke_widths
 from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.figure import apply_panel_style
+from alphanovo.utils.figures.layout import check_artwork
 from alphanovo.utils.figures.units import PT_PER_INCH
 from experiments.benchmark.plotting import MAIN_FIGURE_EXCLUDED_MODELS
 from experiments.benchmark.ptm_holdout_bootstrap import validate_bootstrap_cell
@@ -41,7 +42,6 @@ from experiments.immunopeptidomics.shared.panel_style import (
     DBL_W,
     MODEL_DISPLAY,
     MODEL_ORDER,
-    apply_panel_style,
     count_backdrop,
     draw_order,
     model_color,
@@ -671,23 +671,6 @@ def draw_availability(gax: plt.Axes, frame: pd.DataFrame, strata: list[str], met
     return len(rows)
 
 
-def strip_label_width(fig: plt.Figure, rows: list[str]) -> float:
-    """Return the figure fraction the strip's row labels need at the left edge.
-
-    Measured from the rendered text rather than assumed: the labels carry model display names, so
-    their width changes with the model list. Without the reservation the longest one runs off the
-    canvas, which `savefig` clips silently because these panels are saved at a fixed figsize.
-    """
-    if not rows:
-        return 0.0
-    widest = max((_strip_label(key) for key in rows), key=len)
-    probe = fig.text(0.0, 0.0, widest, fontsize=plot_settings.font_sizes["small"])
-    fig.canvas.draw()
-    width = probe.get_window_extent(fig.canvas.get_renderer()).width / fig.bbox.width
-    probe.remove()
-    return width + _STRIP_LABEL_GAP
-
-
 def _capability_series(
     model_key: str,
     modification_names: list[str],
@@ -1095,8 +1078,6 @@ def _draw_standalone_panel(
     grid_rows, _ = availability_rows(frame, strata, metric)
     grid_h = grid_rows_height_in(len(grid_rows))
     height = COL_W * 0.80 + grid_h + band_in + explanation_extra_in
-    if height > plot_settings.max_figure_height_mm / 25.4:
-        raise ValueError(f"{caption}: measured labels and capability grid exceed the artwork height ceiling")
     fig, (ax, gax) = plt.subplots(
         2,
         1,
@@ -1174,7 +1155,7 @@ def render(
                 family_models.update(keys)
                 fig.canvas.draw()
                 validate_stroke_widths(fig)
-                validate_text_sizes(list(fig.findobj(Text)))
+                check_artwork(fig)
                 written.append(save_figure_formats(fig, out_dir, f"ptm_holdout_v083_{family}_{metric}{suffix}"))
                 plt.close(fig)
         written.append(

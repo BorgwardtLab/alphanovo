@@ -3,7 +3,6 @@
 import hashlib
 import json
 import os
-import time
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -911,18 +910,6 @@ def _cell_pr_spec(root: Path, cell: str, requirements: PrCurveRequirements) -> _
     )
 
 
-def _cell_model_paths(
-    root: Path,
-    cell: str,
-    spec: _CellPrSpec,
-    expected_models: Collection[str],
-) -> list[tuple[str, Path]]:
-    if spec.require_complete:
-        return [(model, root / "psm" / f"{model}_{cell}.csv") for model in dict.fromkeys(expected_models)]
-    suffix = f"_{cell}.csv"
-    return [(path.name[: -len(suffix)], path) for path in sorted((root / "psm").glob(f"*{suffix}"))]
-
-
 def _read_cell_psm(
     root: Path,
     cell: str,
@@ -986,110 +973,6 @@ def _has_expected_cell_counts(
         f"{len(spec.expected_species)} expected species)"
     )
     return False
-
-
-def _load_cell_model_curve(
-    root: Path,
-    cell: str,
-    model_path: tuple[str, Path],
-    spec: _CellPrSpec,
-    settings: PrCurveSettings,
-) -> pd.DataFrame | None:
-    model, _ = model_path
-    frame = _read_cell_psm(root, cell, model_path, spec)
-    if frame is None or not _has_expected_cell_counts(frame, cell, model, spec):
-        return None
-
-    total = sum(spec.denominator_counts.values()) if spec.require_complete else len(frame)
-    curve = _curve_frame(frame, settings.n_points, total)
-    if curve is None:
-        if spec.require_complete:
-            raise ValueError(f"{model}/{cell}: insufficient score variation for a precision-recall curve")
-        logger.warning(f"{model}/{cell}: insufficient score variation for a precision-recall curve")
-    elif settings.bootstrap is not None:
-        strata_counts = (
-            spec.denominator_counts
-            if spec.require_complete
-            else frame["species"].value_counts().astype(int).to_dict()
-            if "species" in frame
-            else None
-        )
-        _attach_precision_bands(curve, frame, strata_counts, settings.bootstrap, f"{cell}/{model}")
-    return curve
-
-
-def _cell_model_curve_task(
-    task: tuple[Path, str, tuple[str, Path], _CellPrSpec, PrCurveSettings],
-) -> tuple[str, str, pd.DataFrame | None]:
-    """Build one aggregate curve in a worker and return its ordered catalog keys."""
-    root, cell, model_path, spec, settings = task
-    curve = _load_cell_model_curve(root, cell, model_path, spec, settings)
-    return cell, model_path[0], curve
-
-
-def load_cell_pr_curves(
-    root: Path,
-    cells: Sequence[str],
-    settings: PrCurveSettings | None = None,
-    requirements: PrCurveRequirements | None = None,
-) -> dict[str, dict[str, pd.DataFrame]]:
-    """Load aggregate cell curves for the headline comparison panel.
-
-    Parameters
-    ----------
-    root : Path
-        Benchmark root containing ``psm`` exports and manifest metadata.
-    cells : sequence of str
-        Dataset cells to load.
-    settings : PrCurveSettings, optional
-        Curve resolution and optional bootstrap-band configuration.
-    requirements : PrCurveRequirements, optional
-        Expected species, models, PSM counts, and validation policy.
-
-    Returns
-    -------
-    dict
-        Dataset-to-model mappings of precision-recall curve frames.
-
-    Raises
-    ------
-    ValueError
-        If strict loading finds a missing, partial, stale, or unsweepable
-        expected export.
-    """
-    settings = settings or PrCurveSettings()
-    requirements = requirements or PrCurveRequirements()
-    if requirements.require_complete and requirements.expected_models is None:
-        raise ValueError("expected_models is required when require_complete=True")
-    started = time.perf_counter()
-
-    curves: dict[str, dict[str, pd.DataFrame]] = {cell: {} for cell in cells}
-    tasks = []
-    for cell in cells:
-        spec = _cell_pr_spec(root, cell, requirements)
-        expected_models = requirements.expected_models[cell] if requirements.expected_models is not None else ()
-        tasks.extend(
-            (root, cell, model_path, spec, settings)
-            for model_path in _cell_model_paths(root, cell, spec, expected_models)
-        )
-
-    # One pool across every cell: opening one per cell would serialize pool startup and leave
-    # workers idle whenever a cell has fewer models than the requested concurrency.
-    if settings.workers > 1 and len(tasks) > 1:
-        with ProcessPoolExecutor(max_workers=min(settings.workers, len(tasks))) as pool:
-            results = list(pool.map(_cell_model_curve_task, tasks))
-    else:
-        results = [_cell_model_curve_task(task) for task in tasks]
-
-    assert len(results) == len(tasks), "every aggregate model task must return exactly one result"
-    for cell, model, curve in results:
-        if curve is not None:
-            curves[cell][model] = curve
-    logger.info(
-        f"loaded {len(results)} aggregate precision curves in {time.perf_counter() - started:.1f} s "
-        f"with {min(settings.workers, len(tasks)) if tasks else 0} worker(s)"
-    )
-    return curves
 
 
 def load_regime_pr_curves(
@@ -1161,105 +1044,5 @@ def load_regime_pr_curves(
                     settings.bootstrap,
                     f"{dataset}/{label}/{model}",
                 )
-            curves[label][model] = curve
-    return curves
-
-
-def _regime_model_task(
-    task: tuple[Path, str, tuple[str, Path], _CellPrSpec, PrCurveSettings, Sequence[tuple[str, tuple[str, ...]]]],
-) -> tuple[str, dict[str, pd.DataFrame]]:
-    """Read one model's PSM export and build its pooled curve for every regime group.
-
-    Module-level and single-tuple for the same reason as :func:`_model_curve_task`: it is dispatched
-    to a process pool, and the pooled curves it returns are small next to the frame it reads.
-    """
-    root, dataset, model_path, spec, settings, normalized_groups = task
-    model, _ = model_path
-    frame = _read_cell_psm(root, dataset, model_path, spec)
-    if frame is None or not _has_expected_cell_counts(frame, dataset, model, spec):
-        raise AssertionError("strict PSM validation returned no frame")
-
-    model_curves: dict[str, pd.DataFrame] = {}
-    for label, group_species in normalized_groups:
-        subset = frame.loc[frame["species"].isin(group_species)]
-        total = sum(spec.denominator_counts[species] for species in group_species)
-        curve = _curve_frame(subset, settings.n_points, total)
-        if curve is None:
-            raise ValueError(f"{model}/{dataset}/{label}: insufficient score variation for a precision-recall curve")
-        if settings.bootstrap is not None:
-            strata_counts = {species: spec.denominator_counts[species] for species in group_species}
-            _attach_precision_bands(curve, subset, strata_counts, settings.bootstrap, f"{dataset}/{label}/{model}")
-        model_curves[label] = curve
-    return model, model_curves
-
-
-def load_complete_regime_pr_curves(
-    root: Path,
-    dataset: str,
-    regime_groups: Sequence[tuple[str, Sequence[str]]],
-    requirements: PrCurveRequirements,
-    settings: PrCurveSettings | None = None,
-) -> dict[str, dict[str, pd.DataFrame]]:
-    """Load strict pooled precision curves for complete digest regimes.
-
-    Parameters
-    ----------
-    root : pathlib.Path
-        Benchmark root containing per-PSM exports.
-    dataset : str
-        Dataset cell whose exports are pooled.
-    regime_groups : sequence of tuple
-        Ordered regime labels and member species. The groups must partition the
-        expected species exactly once.
-    requirements : PrCurveRequirements
-        Strict expected models and per-species PSM denominators.
-    settings : PrCurveSettings, optional
-        Curve resolution and optional bootstrap-band configuration.
-
-    Returns
-    -------
-    dict
-        Regime-to-model mappings of pooled curve frames.
-
-    Raises
-    ------
-    ValueError
-        If requirements are permissive, groups do not partition the expected
-        species, or an expected export is incomplete.
-    """
-    settings = settings or PrCurveSettings()
-    if not requirements.require_complete or requirements.expected_models is None:
-        raise ValueError("complete regime curves require strict expected models")
-
-    spec = _cell_pr_spec(root, dataset, requirements)
-    normalized_groups = [
-        (label, tuple(normalize_species(species) for species in group_species))
-        for label, group_species in regime_groups
-    ]
-    labels = [label for label, _ in normalized_groups]
-    grouped_species = [species for _, group_species in normalized_groups for species in group_species]
-    if len(labels) != len(set(labels)):
-        raise ValueError("regime labels must be unique")
-    if len(grouped_species) != len(set(grouped_species)) or set(grouped_species) != spec.expected_species:
-        raise ValueError("regime groups must partition expected species exactly once")
-
-    curves: dict[str, dict[str, pd.DataFrame]] = {label: {} for label in labels}
-    expected_models = requirements.expected_models[dataset]
-    tasks = [
-        (root, dataset, model_path, spec, settings, normalized_groups)
-        for model_path in _cell_model_paths(root, dataset, spec, expected_models)
-    ]
-    # Same split as the species loader: one process per model, each owning that model's PSM read and
-    # every pooled group built from it. Seeds derive from `dataset/label/model`, so the division
-    # cannot move a number.
-    if settings.workers > 1 and len(tasks) > 1:
-        with ProcessPoolExecutor(max_workers=min(settings.workers, len(tasks))) as pool:
-            results = list(pool.map(_regime_model_task, tasks))
-    else:
-        results = [_regime_model_task(task) for task in tasks]
-
-    assert len(results) == len(tasks), "every regime model task must return exactly one result"
-    for model, model_curves in results:
-        for label, curve in model_curves.items():
             curves[label][model] = curve
     return curves

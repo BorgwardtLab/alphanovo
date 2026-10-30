@@ -6,7 +6,7 @@ disagree.
 
 Geometry is absolute points and the page is sized and populated in one pass. A grid whose cells are
 pinned cannot absorb a mis-sized band -- the error simply leaves the page -- so the height is
-derived from the row count and checked against the artwork ceiling before anything is drawn.
+derived from the row count within this workflow's selected page size.
 
     uv run python -m experiments.benchmark.ptm_holdout_composite --metric pep_recall
 """
@@ -22,11 +22,11 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import typer
 from loguru import logger
-from matplotlib.text import Text
 
-from alphanovo.utils.figures.bands import validate_stroke_widths, validate_text_sizes
-from alphanovo.utils.figures.defaults import MAX_FIGURE_HEIGHT_MM, plot_settings
-from alphanovo.utils.figures.layout import add_axes_pt
+from alphanovo.utils.figures.bands import validate_stroke_widths
+from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.figure import apply_panel_style
+from alphanovo.utils.figures.layout import add_axes_pt, check_artwork
 from alphanovo.utils.figures.units import PT_PER_INCH
 from experiments.benchmark.ptm_holdout_panels import (
     DEFAULT_MIN_PSMS,
@@ -53,19 +53,17 @@ from experiments.benchmark.registry import DEFAULT_RUNTAG
 from experiments.immunopeptidomics.shared.panel_style import (
     MODEL_DISPLAY,
     MODEL_ORDER,
-    apply_panel_style,
     save_figure_formats,
 )
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
-#: Full manuscript measure. 183 mm is the artwork ceiling, not a preference.
-PAGE_W_PT = 183.0 / 25.4 * PT_PER_INCH
+PAGE_W_PT = plot_settings.preset_sizes["double"] / 25.4 * PT_PER_INCH
+PAGE_HEIGHT_PT = 170.0 / 25.4 * PT_PER_INCH
 
 #: Bands in points, each sized for the artist it holds rather than rounded to a pleasant number.
 #: The tick band is the exception and is not here: it carries a 45-degree stack of modification
-#: names whose length depends on the data, so `measure_tick_band_pt` derives it at draw time. A
-#: first attempt pinned it at 78 pt and the page came to 187 mm against a 170 mm ceiling.
+#: names whose length depends on the data, so `measure_tick_band_pt` derives it at draw time.
 RIGHT_PT = 6.0
 #: Titles have their own measured band; only a stroke-width clearance remains at the page edge.
 TOP_PT = plot_settings.linewidths["large"]
@@ -182,7 +180,7 @@ def paginate(
     legend_height_pt: float,
     alias_band_pt: float = 0.0,
 ) -> list[list[int]]:
-    """Group row indices into pages, each filled until the next row would break the ceiling.
+    """Group row indices into pages within the selected PTM page height.
 
     Rows are packed greedily rather than spread evenly: a page is a physical sheet, and the answer
     to "these names need 107 pt of tick band" is another page, never a shorter name. The plot
@@ -228,9 +226,9 @@ def row_height_pt(
     whatever the measured bands do not need is the only sizing that survives the cell changing.
     Capped so a one-row page does not stretch into an absurdly tall axis.
     """
-    ceiling_pt = MAX_FIGURE_HEIGHT_MM / 25.4 * PT_PER_INCH
+    assert bands, "a PTM page requires at least one panel row"
     fixed_pt = TOP_PT + legend_height_pt + BOTTOM_PT + alias_band_pt + sum(bands) + len(bands) * title_band_pt
-    return min(MAX_ROW_H_PT, (ceiling_pt - fixed_pt) / len(bands))
+    return min(MAX_ROW_H_PT, (PAGE_HEIGHT_PT - fixed_pt) / len(bands))
 
 
 def row_specs(
@@ -387,9 +385,7 @@ def _draw_page(  # noqa: PLR0913 - data, rows, bands, columns, title and aliases
                 ax.set_ylabel("")
         top_pt = y_pt - band_pt
 
-    # One shared y label per COLUMN rather than one per axes. Every row plots the same quantity, and
-    # once the derived row height shrinks -- four rows at the 170 mm ceiling -- a repeated label is
-    # taller than its own axis and runs into the tick labels of the row above.
+    # Compact panel rows share each metric's y label so it cannot overlap the next row's ticks.
     for column, name in enumerate(columns):
         _, column_label = METRICS[name]
         # The label sits in its own strip, clear of the tick stack that overhangs the same margin.
@@ -432,23 +428,13 @@ def _draw_page(  # noqa: PLR0913 - data, rows, bands, columns, title and aliases
     return fig, page_h_pt, plotted
 
 
-def _validate_text_layout(fig: plt.Figure) -> None:
-    """Reject title collisions and text outside the canvas."""
+def _validate_title_collisions(fig: plt.Figure) -> None:
+    """Reject overlapping axis titles."""
     renderer = fig.canvas.get_renderer()
     titles = [axis.title for axis in fig.axes if axis.title.get_text()]
     for left, right in combinations(titles, 2):
         if left.get_window_extent(renderer).overlaps(right.get_window_extent(renderer)):
             raise ValueError(f"axis titles overlap: {left.get_text()!r} / {right.get_text()!r}")
-    canvas = fig.bbox
-    outside = []
-    for text in fig.findobj(Text):
-        if not text.get_visible() or not text.get_text().strip():
-            continue
-        box = text.get_window_extent(renderer)
-        if box.x0 < canvas.x0 - 0.5 or box.y0 < canvas.y0 - 0.5 or box.x1 > canvas.x1 + 0.5 or box.y1 > canvas.y1 + 0.5:
-            outside.append((text.get_text(), tuple(round(value, 1) for value in box.extents)))
-    if outside:
-        raise ValueError(f"text leaves the fixed canvas: {outside[:10]}")
 
 
 @app.command()
@@ -521,8 +507,8 @@ def composite(  # noqa: PLR0913 - runtag, cell, metric, family, destination and 
         fig.canvas.draw()
         validate_legend_height(fig, legend_height_pt)
         validate_stroke_widths(fig)
-        validate_text_sizes(list(fig.findobj(Text)))
-        _validate_text_layout(fig)
+        check_artwork(fig)
+        _validate_title_collisions(fig)
 
         out_dir.mkdir(parents=True, exist_ok=True)
         suffix = "" if len(pages) == 1 else f"_part{number}"

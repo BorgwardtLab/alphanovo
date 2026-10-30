@@ -29,9 +29,3 @@ def normalize_species(filename: str) -> str:
     for suffix in ("_predictions", "_reverse_false", "_default"):
         name = name.removesuffix(suffix)
     return name.lower().replace("-", "_")
-
-
-def count_mgf_spectra(path: Path) -> int:
-    """Count spectrum records in a configured MGF without loading its peaks."""
-    with path.open("rb") as handle:
-        return sum(line.strip() == b"BEGIN IONS" for line in handle)

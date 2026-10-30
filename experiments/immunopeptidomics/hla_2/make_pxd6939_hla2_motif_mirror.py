@@ -21,7 +21,7 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import create_figure, stylize
+from alphanovo.utils.figures.figure import apply_panel_style, create_figure, stylize
 from experiments.immunopeptidomics.shared import denovo_spectra as ds
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS, variant
 from experiments.immunopeptidomics.shared.input_evidence import cohort_labels, reference_annotations
@@ -34,9 +34,7 @@ from experiments.immunopeptidomics.shared.motifs import AMINO_ACIDS, MirrorPopul
 from experiments.immunopeptidomics.shared.panel_style import (
     MODEL_ORDER,
     PANELS_DIR,
-    apply_panel_style,
     compact_facet_rows,
-    height_stacks,
     save_figure_formats,
 )
 
@@ -54,6 +52,7 @@ MOTIF_POSITION_LABELS = (
     *(f"+{position}" for position in range(1, FLANK_RESIDUES + 1)),
 )
 FACET_HEIGHT_IN = 1.25
+FACET_ROWS_PER_PAGE = 5
 CONTEXT_LABEL_X_BY_ALLELE = {"DRB1*11:01": 15.0}
 CONTEXT_LABEL_ALIGNMENT_BY_ALLELE = {"DRB1*11:01": "right"}
 FOOTER_IN = 0.42
@@ -369,7 +368,7 @@ def _save_motif_atlas(populations: dict[str, MirrorPopulation], fig_w: float, ou
     max_cols = max(1, int(fig_w // MIN_CELL_WIDTH_IN))
     assert facets, "a motif atlas requires at least one allele"
     rows = [facets[start : start + max_cols] for start in range(0, len(facets), max_cols)]
-    stacks = height_stacks(rows, FACET_HEIGHT_IN, 1, extra_in=FOOTER_IN)
+    stacks = [rows[start : start + FACET_ROWS_PER_PAGE] for start in range(0, len(rows), FACET_ROWS_PER_PAGE)]
     for index, stack in enumerate(stacks, start=1):
         nrow, ncol = len(stack), max(len(row) for row in stack)
         fig_h = nrow * FACET_HEIGHT_IN + FOOTER_IN

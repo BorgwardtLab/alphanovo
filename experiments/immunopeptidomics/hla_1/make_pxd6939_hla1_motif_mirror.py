@@ -20,7 +20,7 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import create_figure, stylize
+from alphanovo.utils.figures.figure import apply_panel_style, create_figure, stylize
 from experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_allele_length_recall import allele_mask, facet_rows
 from experiments.immunopeptidomics.hla_1.pxd6939_hla1_paths import (
     GT_ALLELE_BINDERS,
@@ -38,9 +38,7 @@ from experiments.immunopeptidomics.shared.logo import (
 from experiments.immunopeptidomics.shared.motifs import MirrorPopulation, join_mirror_predictions, sample_alleles
 from experiments.immunopeptidomics.shared.panel_style import (
     PANELS_DIR,
-    apply_panel_style,
     compact_facet_rows,
-    height_stacks,
     save_figure_formats,
 )
 
@@ -48,6 +46,7 @@ CORE_LEN = 9
 DENOVO = "AlphaNovo"
 TEXT_WIDTH_IN = plot_settings.preset_sizes["double"] / 25.4
 FACET_HEIGHT_IN = 1.30
+FACET_ROWS_PER_PAGE = 4
 FOOTER_IN = 0.42
 MIN_CELL_WIDTH_IN = 1.15
 
@@ -257,7 +256,7 @@ def _save_motif_atlas(
     logo_ylim = shared_mirror_ylim(scale_pairs, isoleucine_as_leucine=True)
     cell_width = _minimum_motif_cell_width(populations, logo_ylim)
     rows = facet_rows(facets, layout, max(1, int(fig_w // cell_width)))
-    stacks = height_stacks(rows, FACET_HEIGHT_IN, 1, extra_in=FOOTER_IN)
+    stacks = [rows[start : start + FACET_ROWS_PER_PAGE] for start in range(0, len(rows), FACET_ROWS_PER_PAGE)]
 
     out_dir.mkdir(parents=True, exist_ok=True)
     receipts = {}

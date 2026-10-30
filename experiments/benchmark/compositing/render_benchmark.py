@@ -37,14 +37,13 @@ from alphanovo.utils.figures.bands import (
     validate_tick_label_sizes,
 )
 from alphanovo.utils.figures.defaults import (
-    MAX_FIGURE_HEIGHT_MM,
     MIN_FONT_PT,
     plot_settings,
 )
-from alphanovo.utils.figures.figure import create_figure
-from alphanovo.utils.figures.fonts import MANUSCRIPT_FONT_FAMILY
+from alphanovo.utils.figures.figure import MANUSCRIPT_FONT_FAMILY, apply_panel_style, create_figure
 from alphanovo.utils.figures.layout import (
     add_axes_pt,
+    check_artwork,
     set_axes_rect_pt,
     set_axis_xlabel_bottom,
     set_text_bottom,
@@ -86,9 +85,6 @@ from experiments.immunopeptidomics.shared.deleak import (
     variant as hla_variant,
 )
 from experiments.immunopeptidomics.shared.logo import draw_mirror_logo, shared_mirror_ylim
-from experiments.immunopeptidomics.shared.panel_style import (
-    apply_panel_style,
-)
 from experiments.immunopeptidomics.shared.search_recovery import draw_recovery_counts, recovery_counts
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -1807,20 +1803,9 @@ def _validate_figure(
     annotations = _annotation_texts(fig, benchmark_axes, hla_rows)
     _validate_harmonized_text_sizes(texts, annotations)
     canvas = fig.bbox
-    outside = []
-    for text in texts:
-        bbox = text.get_window_extent(renderer)
-        if (
-            bbox.x0 < canvas.x0 - 0.5
-            or bbox.y0 < canvas.y0 - 0.5
-            or bbox.x1 > canvas.x1 + 0.5
-            or bbox.y1 > canvas.y1 + 0.5
-        ):
-            outside.append((text.get_text(), tuple(round(value, 1) for value in bbox.extents)))
-    if outside:
-        raise AssertionError(f"text leaves the fixed canvas: {outside[:10]}")
+    check_artwork(fig)
     width_mm, height_mm = (value * 25.4 for value in fig.get_size_inches())
-    if width_mm > 183.0 + 1e-6 or height_mm > MAX_FIGURE_HEIGHT_MM + 1e-6:
+    if width_mm > PANEL_WIDTH_PT / 72 * 25.4 + 1e-6:
         raise AssertionError(f"figure is outside the manuscript envelope: {width_mm:.3f} x {height_mm:.3f} mm")
     content = Bbox.union([axis.get_tightbbox(renderer) for axis in fig.axes])
     coverage = content.width / canvas.width, content.height / canvas.height

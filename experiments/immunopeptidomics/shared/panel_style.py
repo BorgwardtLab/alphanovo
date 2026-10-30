@@ -1,7 +1,8 @@
 """Shared Arimo typography, model colours, markers and editable PDF/PNG exports.
 
-Call ``apply_panel_style`` before creating figures, choose sizes from
-``plot_settings`` and save with ``save_tile``. Panels omit lettering for assembly.
+Apply ``alphanovo.utils.figures.figure.apply_panel_style`` before creating figures,
+choose sizes from ``plot_settings`` and save with ``save_tile``. Panels omit
+lettering for assembly.
 """
 
 import math
@@ -22,15 +23,13 @@ from mpl_toolkits.mplot3d import Axes3D
 from alphanovo.utils.figures.bands import validate_stroke_widths
 from alphanovo.utils.figures.config import MODEL_COLORS, MODEL_MARKERS
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import create_figure
-from alphanovo.utils.figures.fonts import MANUSCRIPT_RCPARAMS, assert_manuscript_font
 from alphanovo.utils.figures.labels import compact_count
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
 
 PANELS_DIR = Path(os.environ.get("ALPHANOVO_HLA_OUTPUT_DIR", "outputs/benchmark/hla"))
 
-COL_W = 3.46  # inches, single journal column (~88 mm)
-DBL_W = 7.20  # inches, full page width (~183 mm)
+COL_W = plot_settings.preset_sizes["single"] / 25.4
+DBL_W = plot_settings.preset_sizes["double"] / 25.4
 DPI = 300
 
 # mkstemp creates 0600; panels live in a group-shared tree whose other artefacts are 0664, and a panel
@@ -107,52 +106,6 @@ def models_for_benchmark(dataset: str) -> list[str]:
     return models
 
 
-def apply_panel_style() -> None:
-    """Apply shared Arimo typography and compact panel spacing to Matplotlib.
-
-    Require the manuscript font and use sizes from ``plot_settings``.
-    """
-    assert_manuscript_font()
-    mpl.rcParams.update(MANUSCRIPT_RCPARAMS)
-    mpl.rcParams.update(
-        {
-            "font.size": plot_settings.font_sizes["medium"],
-            "axes.titlesize": plot_settings.font_sizes["small"],
-            "axes.titleweight": "normal",
-            "figure.titlesize": plot_settings.font_sizes["medium"],
-            "figure.titleweight": "bold",
-            "axes.linewidth": plot_settings.linewidths["medium"],
-            "grid.linewidth": plot_settings.linewidths["small"],
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-            "axes.titlepad": 6.0,
-            "axes.labelpad": 4.0,
-            # Nature caps strokes at 1 pt at final size; anything heavier reads as a rule, not a series.
-            "lines.linewidth": plot_settings.linewidths["large"],
-            "lines.markersize": 5.0,
-            "patch.linewidth": plot_settings.linewidths["medium"],
-            "xtick.direction": "out",
-            "ytick.direction": "out",
-            "xtick.major.size": 3.5,
-            "ytick.major.size": 3.5,
-            "xtick.major.width": plot_settings.linewidths["small"],
-            "ytick.major.width": plot_settings.linewidths["small"],
-            "xtick.major.pad": 3.5,
-            "ytick.major.pad": 3.5,
-            "legend.frameon": False,
-            "legend.handlelength": 1.4,
-            "legend.handletextpad": 0.4,
-            "legend.borderaxespad": 0.0,
-            "legend.labelspacing": 0.25,
-            "figure.dpi": 200,
-            "savefig.dpi": DPI,
-            "savefig.bbox": None,
-            "savefig.pad_inches": 0.02,
-            "ps.fonttype": 42,
-        }
-    )
-
-
 def best_grid(n: int) -> tuple[int, int]:
     """Return a compact ``(nrows, ncols)`` grid with few empty cells.
 
@@ -192,37 +145,6 @@ def compact_facet_rows(fig: plt.Figure) -> None:
         assert specification is not None, "facet axes require a grid specification"
         specification.get_gridspec().update(hspace=0.0)
     engine.set(hspace=0.0, h_pad=plot_settings.linewidths["large"] / 72)
-
-
-def height_stacks(items: Sequence[object], per_row_in: float, ncols: int, extra_in: float = 0.0) -> list[list]:
-    """Split facets into stacks within the configured maximum figure height.
-
-    Parameters
-    ----------
-    items : Sequence[object]
-        Facets in reading order, laid out ``ncols`` per row.
-    per_row_in : float
-        Height of one facet row in inches.
-    ncols : int
-        Facets per row.
-    extra_in : float
-        Fixed vertical cost per figure (suptitle, shared axis label, footer).
-
-    Returns
-    -------
-    list[list]
-        One list of items per stack; a single stack when everything already fits.
-
-    Example
-    -------
-    >>> from experiments.immunopeptidomics.shared.panel_style import height_stacks
-    >>> [len(s) for s in height_stacks(list(range(14)), per_row_in=1.3, ncols=2, extra_in=0.6)]
-    [8, 6]
-    """
-    ceiling = plot_settings.max_figure_height_mm / 25.4
-    rows = max(1, int((ceiling - extra_in) // per_row_in))
-    per_stack = rows * ncols
-    return [list(items[i : i + per_stack]) for i in range(0, len(items), per_stack)]
 
 
 def draw_order(keys: Iterable[str], last: str = "AlphaNovo") -> list[str]:
@@ -408,7 +330,7 @@ def save_figure_formats(
 
 
 def validate_canvas(fig: plt.Figure) -> None:
-    """Reject an oversized canvas or rendered content that extends outside it.
+    """Reject an overwide canvas or rendered content that extends outside it.
 
     Parameters
     ----------
@@ -419,12 +341,11 @@ def validate_canvas(fig: plt.Figure) -> None:
     Raises
     ------
     AssertionError
-        If the canvas exceeds the manuscript limits or visible content escapes
+        If the canvas exceeds the shared width or visible content escapes
         its bounds beyond raster rounding tolerance.
     """
     width, height = fig.get_size_inches()
     assert width * 25.4 <= plot_settings.preset_sizes["double"] + 1e-6, "figure exceeds maximum width"
-    assert height * 25.4 <= plot_settings.max_figure_height_mm + 1e-6, "figure exceeds maximum height"
     renderer = fig.canvas.get_renderer()
     artists = [artist for artist in fig.get_children() if artist is not fig.patch and artist not in fig.axes]
     for ax in fig.axes:
@@ -479,18 +400,6 @@ def save_tile(fig: plt.Figure, name: str, subdir: str = "") -> Path:
     """
     out_dir = PANELS_DIR / subdir if subdir else PANELS_DIR
     return save_figure_formats(fig, out_dir, name)
-
-
-def panel_figure(
-    nrows: int = 1,
-    ncols: int = 1,
-    figsize: tuple[float, float] | tuple[str, str] | None = None,
-    **kwargs: object,
-) -> tuple[plt.Figure, object]:
-    """Create a figure with shared manuscript typography and compact panel spacing."""
-    fig, axes = create_figure(nrows=nrows, ncols=ncols, figsize=figsize, **kwargs)  # type: ignore[arg-type]
-    apply_panel_style()
-    return fig, axes
 
 
 def save_legend_panel(

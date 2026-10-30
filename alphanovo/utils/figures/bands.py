@@ -1,13 +1,7 @@
-"""Hold a rendered figure to the manuscript type and stroke bands.
+"""Stroke and uniform tick-label checks for benchmark composites.
 
-:mod:`alphanovo.utils.figures.defaults` states the bands; this module enforces them on
-a drawn figure. Keeping the two together means a panel script cannot quietly widen a
-hairline or drop below the 5 pt floor, and a compositor that assembles panels drawn by
-several scripts can re-assert the bands over the whole page in one call.
-
-The normalizers clamp to the nearest legal weight from
-:data:`~alphanovo.utils.figures.defaults.plot_settings`; the validators only report, so
-a figure that cannot be fixed by clamping fails loudly instead of shipping.
+Normalizers adjust artists to the shared settings; validators report violations.
+General text-size and canvas checks live in ``layout.check_artwork``.
 """
 
 import numpy as np
@@ -16,10 +10,8 @@ from matplotlib.collections import Collection
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
-from matplotlib.text import Text
 
 from alphanovo.utils.figures.defaults import (
-    MAX_FONT_PT,
     MAX_LINEWIDTH_PT,
     MIN_FONT_PT,
     MIN_LINEWIDTH_PT,
@@ -228,46 +220,3 @@ def validate_tick_label_sizes(fig: Figure, size_pt: float = MIN_FONT_PT) -> None
     }
     if tick_sizes != {float(size_pt)}:
         raise AssertionError(f"cell tick labels are not uniformly {size_pt} pt: {sorted(tick_sizes)}")
-
-
-def validate_text_sizes(texts: list[Text], *, panel_label_gid_prefix: str | None = None) -> None:
-    """Raise unless every text sits in the manuscript 5-7 pt band.
-
-    Texts tagged with ``panel_label_gid_prefix`` must also match the shared
-    panel-label size.
-
-    Parameters
-    ----------
-    texts : list of matplotlib.text.Text
-        Texts to check.
-    panel_label_gid_prefix : str, optional
-        GID prefix marking panel labels that must match the shared panel-label size.
-
-    Raises
-    ------
-    AssertionError
-        If text falls outside 5-7 pt or a tagged panel label has the wrong size.
-
-    Example
-    -------
-    >>> import matplotlib.pyplot as plt
-    >>> from alphanovo.utils.figures.bands import validate_text_sizes
-    >>> from alphanovo.utils.figures.defaults import plot_settings
-    >>> fig = plt.figure()
-    >>> label = fig.text(0.0, 1.0, "a", fontsize=plot_settings.panel_label["size"])
-    >>> label.set_gid("panel-label-a")
-    >>> validate_text_sizes([label], panel_label_gid_prefix="panel-label-")
-    >>> plt.close(fig)
-    """
-    bad_sizes = []
-    for text in texts:
-        font_size = float(text.get_fontsize())
-        gid = text.get_gid()
-        is_panel_label = bool(panel_label_gid_prefix and gid and gid.startswith(panel_label_gid_prefix))
-        valid = MIN_FONT_PT <= font_size <= MAX_FONT_PT and (
-            not is_panel_label or np.isclose(font_size, plot_settings.panel_label["size"])
-        )
-        if not valid:
-            bad_sizes.append((text.get_text(), font_size))
-    if bad_sizes:
-        raise AssertionError(f"text outside the manuscript size rules: {bad_sizes[:10]}")

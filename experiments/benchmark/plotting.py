@@ -32,35 +32,17 @@ MODEL_ORDER = (
     "PrimeNovo-PTM",
 )
 MAIN_FIGURE_EXCLUDED_MODELS = frozenset({"InstaNovo", "PiHelixNovo"})
-STATUS_ORDER = ("missing", "not_applicable", "partial")
 
-# Atlas geometry, shared by the curve atlases and the regime bar stacks. The axes box --
-# where the graphing happens -- is the fixed quantity: every cell in every atlas-style
-# figure is ATLAS_CELL_PT, so a curve cell and a bar cell are interchangeable on the page
-# and their spines line up when the figures are placed together. Margins and the page are
-# derived from it. Measured in points, because a cell that has to match another figure's
-# cell is an absolute size, not a fraction of whatever page it landed on.
-#
-# The width is set by the hardest placement these figures have to survive: a three-column
-# regime bar atlas beside a three-column curve atlas, inside Nature's 183 mm measure. Six
-# cells and two sets of margins have to fit 518.7 pt, which puts the cell at 67 -- the pair
-# then lands at 508 pt, leaving a 3.8 mm gutter. A cell of 80 needs 574 pt and can only be
-# placed by scaling, which drags 5 pt type under the 5 pt floor. Height is under no such
-# pressure -- the tallest grid is 158 mm against a 170 mm ceiling -- so it stays at 80 and
-# the cell is no longer square.
+# Fixed axes sizes keep separately rendered precision atlases aligned at assembly.
+# Canvas height follows the panel grid and the space needed by its labels.
 ATLAS_CELL_PT = (67.0, 80.0)
-# Both margins are measured from what they hold, at 5 pt type in Arimo. Left: the widest y
-# tick label ("100%", 12.9 pt) + tick mark and pad (7.0) + the rotated axis label (5.8) =
-# 25.6. Right: the half of the last x tick label that overhangs the spine, 6.4.
 ATLAS_LEFT_PT = 26.0
 ATLAS_RIGHT_PT = 7.0
 # Inner columns carry no y tick labels, but the gap still has to clear adjacent
 # percentage tick labels while reading as one shared grid.
 ATLAS_XGAP_PT = 12.5
-# The row gap holds the next row's title, so it cannot go below one. Grids whose inner rows
-# are untitled (the regime composite titles row 0 only) pass ygap_pt to close it up.
+# Each row gap holds the next row's title.
 ATLAS_YGAP_PT = 32.0
-ATLAS_MIN_YGAP_PT = 8.0
 ATLAS_TOP_PT = 24.0
 ATLAS_BOTTOM_PT = 26.0
 ATLAS_LEGEND_ROW_PT = 12.5
@@ -68,49 +50,11 @@ ATLAS_LEGEND_GAP_PT = 20.0
 ATLAS_TITLE_PAD_PT = 5.0
 
 
-def atlas_grid_metrics(nrows: int, *, legend_rows: int = 0, extra_bottom_pt: float = 0.0) -> tuple[float, float]:
-    """Return row gap and cell height that fit the figure-height limit.
-
-    Reduce the gap first, then cell height if needed. Cell width stays fixed.
-
-    Parameters
-    ----------
-    nrows : int
-        Panel rows in the grid.
-    legend_rows : int
-        Rows in the shared model legend.
-    extra_bottom_pt : float
-        Further points below the cells.
-
-    Returns
-    -------
-    tuple[float, float]
-        Row gap and cell height, in points.
-    """
-    cell_h = ATLAS_CELL_PT[1]
-    if nrows < 2:
-        return ATLAS_YGAP_PT, cell_h
-    outside = ATLAS_TOP_PT + ATLAS_BOTTOM_PT + legend_rows * ATLAS_LEGEND_ROW_PT + extra_bottom_pt
-    room = plot_settings.max_figure_height_mm / 25.4 * 72.0 - outside
-    gap = max(ATLAS_MIN_YGAP_PT, min(ATLAS_YGAP_PT, (room - nrows * cell_h) / (nrows - 1)))
-    return gap, min(cell_h, (room - (nrows - 1) * gap) / nrows)
-
-
-def _atlas_cell_width(cell_width_pt: float | None) -> float:
-    cell_width = ATLAS_CELL_PT[0] if cell_width_pt is None else cell_width_pt
-    if cell_width <= 0:
-        raise ValueError("atlas cell width must be positive")
-    return cell_width
-
-
-def atlas_figsize(  # noqa: PLR0913 - explicit absolute-grid dimensions must remain paired
+def atlas_figsize(
     nrows: int,
     ncols: int,
     *,
     legend_rows: int = 0,
-    extra_bottom_pt: float = 0.0,
-    ygap_pt: float | None = None,
-    cell_width_pt: float | None = None,
 ) -> tuple[float, float]:
     """Return the figure size in inches for a grid of fixed-size cells.
 
@@ -124,40 +68,28 @@ def atlas_figsize(  # noqa: PLR0913 - explicit absolute-grid dimensions must rem
         Panel columns in the grid.
     legend_rows : int
         Rows in the shared model legend, reserved below the cells.
-    extra_bottom_pt : float
-        Further points below the cells, for rotated tick labels that hang past the axes.
-    ygap_pt : float, optional
-        Row gap. Defaults to :func:`atlas_grid_metrics`, which shrinks the gap, then the
-        cell, when the grid would otherwise stand taller than the page allows.
-    cell_width_pt : float, optional
-        Width of each axes box. Defaults to the shared atlas cell width.
 
     Returns
     -------
     tuple[float, float]
         Width and height in inches.
     """
-    cell_w = _atlas_cell_width(cell_width_pt)
-    gap, cell_h = atlas_grid_metrics(nrows, legend_rows=legend_rows, extra_bottom_pt=extra_bottom_pt)
-    if ygap_pt is not None:
-        gap = ygap_pt
+    assert min(nrows, ncols) > 0
+    assert legend_rows >= 0
+    cell_w, cell_h = ATLAS_CELL_PT
     width = ATLAS_LEFT_PT + ncols * cell_w + (ncols - 1) * ATLAS_XGAP_PT + ATLAS_RIGHT_PT
-    bottom = ATLAS_BOTTOM_PT + legend_rows * ATLAS_LEGEND_ROW_PT + extra_bottom_pt
-    height = ATLAS_TOP_PT + nrows * cell_h + (nrows - 1) * gap + bottom
+    bottom = ATLAS_BOTTOM_PT + legend_rows * ATLAS_LEGEND_ROW_PT
+    height = ATLAS_TOP_PT + nrows * cell_h + (nrows - 1) * ATLAS_YGAP_PT + bottom
     return width / 72.0, height / 72.0
 
 
-def pin_atlas_grid(  # noqa: PLR0913 - the grid is identified by its figure, axes, shape and spacing
+def pin_atlas_grid(
     fig: Figure,
     axes: Sequence[Axes],
     nrows: int,
     ncols: int,
     *,
     legend: Legend | None = None,
-    legend_rows: int = 0,
-    extra_bottom_pt: float = 0.0,
-    ygap_pt: float | None = None,
-    cell_width_pt: float | None = None,
 ) -> None:
     """Place axes on the shared grid and disable automatic layout.
 
@@ -176,20 +108,11 @@ def pin_atlas_grid(  # noqa: PLR0913 - the grid is identified by its figure, axe
         Panel columns in the grid.
     legend : matplotlib.legend.Legend, optional
         Shared model legend to place directly below the grid.
-    legend_rows : int
-        Rows in the shared model legend.
-    extra_bottom_pt : float
-        Additional space below the cells, in points.
-    ygap_pt : float, optional
-        Row gap in points. Defaults to :func:`atlas_grid_metrics`.
-    cell_width_pt : float, optional
-        Width of each axes box. Defaults to the shared atlas cell width.
     """
+    assert min(nrows, ncols) > 0
+    assert len(axes) == nrows * ncols
     fig.set_layout_engine("none")
-    cell_w = _atlas_cell_width(cell_width_pt)
-    gap, cell_h = atlas_grid_metrics(nrows, legend_rows=legend_rows, extra_bottom_pt=extra_bottom_pt)
-    if ygap_pt is not None:
-        gap = ygap_pt
+    cell_w, cell_h = ATLAS_CELL_PT
     width_pt, height_pt = (dim * 72.0 for dim in fig.get_size_inches())
 
     # The titles size the top band, they do not get a fixed allowance. A column title runs
@@ -209,23 +132,20 @@ def pin_atlas_grid(  # noqa: PLR0913 - the grid is identified by its figure, axe
     for index, ax in enumerate(axes):
         row, col = divmod(index, ncols)
         x0 = ATLAS_LEFT_PT + col * (cell_w + ATLAS_XGAP_PT)
-        top = top_band + row * (cell_h + gap)
+        top = top_band + row * (cell_h + ATLAS_YGAP_PT)
         ax.set_position([x0 / width_pt, (height_pt - top - cell_h) / height_pt, cell_w / width_pt, cell_h / height_pt])
 
     if legend is not None:
-        grid_bottom = top_band + nrows * cell_h + (nrows - 1) * gap
+        grid_bottom = top_band + nrows * cell_h + (nrows - 1) * ATLAS_YGAP_PT
         legend.set_loc("upper center")
         legend.set_bbox_to_anchor((0.5, (height_pt - grid_bottom - ATLAS_LEGEND_GAP_PT) / height_pt), fig.transFigure)
 
 
-HEADLINE_CELLS = ("five_deleaked", "nine_species")
 PR_COMPARISON_ROWS = (
     ("five_leaked", "five_deleaked"),
     ("nine_species",),
 )
-# ALPHANOVO_PR_CELLS restricts the comparison to a comma-separated subset, so a machine
-# holding only one cell's per-PSM tables can still render its curves. Unset -- the
-# default -- every configured cell is loaded exactly as before.
+# ALPHANOVO_PR_CELLS limits loading to an explicit subset of benchmark cohorts.
 _PR_CELL_FILTER = {cell for cell in os.environ.get("ALPHANOVO_PR_CELLS", "").split(",") if cell}
 if _PR_CELL_FILTER:
     PR_COMPARISON_ROWS = tuple(
@@ -392,88 +312,6 @@ def draw_missing_mark(ax: Axes, x: float, y: float, status: str) -> None:
         fontsize=plot_settings.font_sizes["medium"],
         ha="center",
         va="center",
-    )
-
-
-def status_legend_handles(statuses: Iterable[str]) -> list[Line2D]:
-    """Build one legend handle per unavailable-result status.
-
-    Parameters
-    ----------
-    statuses : Iterable[str]
-        Availability statuses to represent.
-
-    Returns
-    -------
-    list[matplotlib.lines.Line2D]
-        Handles in :data:`STATUS_ORDER`.
-
-    Raises
-    ------
-    ValueError
-        If an availability status is unknown.
-    """
-    requested = set(statuses)
-    unknown = requested.difference(STATUS_ORDER)
-    if unknown:
-        raise ValueError(f"Unknown availability statuses: {sorted(unknown)}")
-    marker_by_status = {
-        "missing": "x",
-        "not_applicable": "_",
-        "partial": r"$n/N$",
-    }
-    return [
-        Line2D(
-            [],
-            [],
-            color=MISSING_GLYPH_COLOR,
-            linestyle="none",
-            marker=marker_by_status[status],
-            markersize=7 if status == "partial" else 4,
-            label=DISPLAY_LABELS[status],
-        )
-        for status in STATUS_ORDER
-        if status in requested
-    ]
-
-
-def add_status_legend(
-    fig: Figure,
-    statuses: Iterable[str],
-    *,
-    loc: str = "outside lower center",
-    ncol: int = 2,
-) -> Legend:
-    """Add a figure-level key for unavailable-result glyphs.
-
-    Parameters
-    ----------
-    fig : Figure
-        Figure receiving the status key.
-    statuses : Iterable[str]
-        Availability statuses represented in the figure.
-    loc : str, default="outside lower center"
-        Matplotlib figure-legend location.
-    ncol : int, default=2
-        Number of legend columns.
-
-    Returns
-    -------
-    Legend
-        The separate figure-level status legend.
-
-    Raises
-    ------
-    ValueError
-        If an availability status is unknown.
-    """
-    handles = status_legend_handles(statuses)
-    return fig.legend(
-        handles=handles,
-        loc=loc,
-        frameon=False,
-        ncol=min(ncol, len(handles)),
-        fontsize=plot_settings.legend["font_size"],
     )
 
 

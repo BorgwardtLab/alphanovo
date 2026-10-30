@@ -66,48 +66,6 @@ def _summary(
     return pd.DataFrame([row])
 
 
-@pytest.fixture
-def paired_evidence() -> gallery_data.BootstrapEvidence:
-    direct = pd.DataFrame(
-        [
-            {
-                "model": model,
-                "dataset": "cell",
-                "species": species,
-                "metric": "pep_recall",
-                "point": point,
-                "bootstrap_mean": values.mean(),
-                "bootstrap_std": values.std(),
-                "ci_low": np.percentile(values, 2.5),
-                "ci_high": np.percentile(values, 97.5),
-                "num_replicates": len(values),
-                "n_psms": 20,
-                "seed": 42,
-            }
-            for species, alpha_values, alpha_point in (
-                ("species_a", np.array([0.0, 1.0, 2.0, 3.0]), 1.5),
-                ("species_b", np.array([100.0, 200.0, 300.0, 400.0]), 250.0),
-            )
-            for model, values, point in (
-                ("AlphaNovo", alpha_values, alpha_point),
-                (
-                    "PairedModel",
-                    alpha_values + (10.0 if species == "species_a" else 20.0),
-                    alpha_point + (10.0 if species == "species_a" else 20.0),
-                ),
-            )
-        ]
-    )
-    replicates = {
-        (row.dataset, row.species, row.model, row.metric): (
-            np.array([0.0, 1.0, 2.0, 3.0]) if row.species == "species_a" else np.array([100.0, 200.0, 300.0, 400.0])
-        )
-        + (0.0 if row.model == "AlphaNovo" else (10.0 if row.species == "species_a" else 20.0))
-        for row in direct.itertuples(index=False)
-    }
-    return gallery_data.BootstrapEvidence(direct=direct, replicates=replicates, provenance=pd.DataFrame())
-
-
 class _PoisoningArchive:
     def __init__(self, archive: np.lib.npyio.NpzFile) -> None:
         self._archive = archive
@@ -273,27 +231,3 @@ def test_load_bootstrap_evidence_rejects_replicate_key_provenance_mismatch(
 
     with pytest.raises(ValueError, match="bootstrap replicate keys do not match provenance"):
         gallery_data.load_bootstrap_evidence([prefix])
-
-
-def test_incomplete_macro_keeps_coverage_without_available_case_estimate(paired_evidence):
-    result = gallery_data.aggregate_dataset_intervals(paired_evidence, {"cell": ["species_a", "species_b", "missing"]})
-    assert result.point.isna().all()
-    assert result.ci_low.isna().all()
-    assert result.n_observed.eq(2).all()
-    assert result.n_expected.eq(3).all()
-    assert result.coverage_status.eq("partial").all()
-
-
-def test_independent_stratum_draws_cannot_supply_macro_uncertainty(paired_evidence):
-    with pytest.raises(ValueError, match="joint macro bootstrap bundle required"):
-        gallery_data.aggregate_dataset_intervals(paired_evidence, {"cell": ["species_a", "species_b"]})
-
-
-def test_unequal_model_cohorts_do_not_report_comparable_macro_points(paired_evidence):
-    direct = paired_evidence.direct
-    direct = direct[~((direct.model == "PairedModel") & (direct.species == "species_b"))]
-    evidence = gallery_data.BootstrapEvidence(direct, paired_evidence.replicates, pd.DataFrame())
-    result = gallery_data.aggregate_dataset_intervals(evidence, {"cell": ["species_a", "species_b"]})
-    assert result.point.isna().all()
-    assert result.set_index("model").loc["AlphaNovo", "coverage_status"] == "complete"
-    assert result.set_index("model").loc["PairedModel", "coverage_status"] == "partial"

@@ -1,7 +1,7 @@
-"""Load validated bootstrap evidence for the benchmark gallery."""
+"""Load validated bootstrap evidence for benchmark figures."""
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -105,87 +105,3 @@ def load_bootstrap_evidence(prefixes: Sequence[Path]) -> BootstrapEvidence:
         replicates=replicates,
         provenance=pd.DataFrame(provenance_rows, columns=_PROVENANCE_COLUMNS),
     )
-
-
-def aggregate_dataset_intervals(  # noqa: C901, PLR0912 - validate joint evidence before exposing macro estimates
-    evidence: BootstrapEvidence,
-    expected_species: Mapping[str, Sequence[str]],
-    *,
-    macro_prefixes: Mapping[str, Path] | None = None,
-) -> pd.DataFrame:
-    """Consume joint equal-stratum bootstrap bundles on an explicit common cohort.
-
-    Direct per-stratum availability stays in ``evidence.direct``. Missing strata do not become
-    zeros or an available-case macro estimate. Independently generated draws cannot establish
-    cross-stratum covariance and are never permuted or averaged here.
-    """
-    rows = []
-    for dataset, dataset_rows in evidence.direct.groupby("dataset", sort=True):
-        cohort = list(expected_species[dataset])
-        if not cohort or len(set(cohort)) != len(cohort):
-            raise ValueError(f"{dataset}: macro cohort must be explicit, nonempty and unique")
-        groups = list(dataset_rows.groupby(["model", "metric"], sort=True))
-        if any(group.species.duplicated().any() for _, group in groups):
-            raise ValueError(f"{dataset}: duplicate stratum rows in macro evidence")
-        complete = all(set(group.species) >= set(cohort) for _, group in groups)
-        joint = None
-        if complete:
-            if macro_prefixes is None or dataset not in macro_prefixes:
-                raise ValueError(f"{dataset}: joint macro bootstrap bundle required; independent draws are invalid")
-            prefix = Path(macro_prefixes[dataset]).with_suffix("")
-            joint = validate_outputs(prefix)
-            metadata = json.loads(prefix.with_suffix(".json").read_text())
-            if set(metadata.get("species_order", [])) != set(cohort):
-                raise ValueError(f"{dataset}: joint macro stratum cohort mismatch")
-            if metadata.get("aggregation") != "equal_stratum_macro":
-                raise ValueError(f"{dataset}: expected joint equal-stratum macro bootstrap")
-            if metadata.get("resampling_unit") != "backbone":
-                raise ValueError(f"{dataset}: macro uncertainty requires shared backbone clusters")
-            if set(joint.model) != set(dataset_rows.model):
-                raise ValueError(f"{dataset}: joint macro model cohort mismatch")
-        for (model, metric), group in groups:
-            selected = group[group.species.isin(cohort)]
-            observed = sorted(set(selected.species))
-            result = {
-                "model": model,
-                "dataset": dataset,
-                "metric": metric,
-                "point": np.nan,
-                "bootstrap_mean": np.nan,
-                "bootstrap_std": np.nan,
-                "ci_low": np.nan,
-                "ci_high": np.nan,
-                "num_replicates": 0,
-                "n_observed": len(observed),
-                "n_expected": len(cohort),
-                "observed_strata": json.dumps(observed),
-                "expected_strata": json.dumps(cohort),
-                "coverage_status": "complete" if len(observed) == len(cohort) else "partial",
-                "interval_status": "unavailable_mismatched_cohort",
-                "estimand": "equal_stratum_macro_of_psm_weighted_metrics",
-                "resampling_unit": "backbone",
-            }
-            if joint is not None:
-                match = joint[(joint.model == model) & (joint.metric == metric)]
-                if len(match) != 1:
-                    raise ValueError(f"{dataset}/{model}/{metric}: missing or duplicate joint macro row")
-                row = match.iloc[0]
-                if not np.isclose(float(row.point), selected.point.mean(), atol=5e-5, rtol=0, equal_nan=True):
-                    raise ValueError(f"{dataset}/{model}/{metric}: stale joint macro point")
-                for column in (
-                    "point",
-                    "bootstrap_mean",
-                    "bootstrap_std",
-                    "ci_low",
-                    "ci_high",
-                    "num_replicates",
-                    "seed",
-                    "n_psms",
-                    "n_backbones",
-                    "interval_status",
-                    "point_backbone_balanced",
-                ):
-                    if column in row:
-                        result[column] = row[column]
-            rows.append(result)
-    return pd.DataFrame(rows)

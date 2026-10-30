@@ -20,6 +20,7 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.figure import apply_panel_style
 from experiments.immunopeptidomics.hla_1 import make_pxd6939_hla1_motif_mirror as hla1_motifs
 from experiments.immunopeptidomics.shared import novor
 from experiments.immunopeptidomics.shared.deleak import (
@@ -36,7 +37,6 @@ from experiments.immunopeptidomics.shared.motifs import MirrorPopulation
 from experiments.immunopeptidomics.shared.panel_style import (
     COL_W,
     MODEL_ORDER,
-    apply_panel_style,
     compact_facet_rows,
     count_backdrop,
     draw_order,
