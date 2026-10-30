@@ -40,9 +40,9 @@ target length and coverage filtering. Labels stay in the input files for scoring
 Training and evaluation with metrics require and tokenize the target columns.
 
 Use canonical model names, such as `AlphaNovo`, `InstaNovo+` and `RNoVA`, in
-every scoring and figure configuration. Unknown names fail when the
-configuration loads. Native filenames may retain their original names because
-their paths are explicit; model identities come from the configuration keys.
+scoring and figure configurations for consistent display names and colours.
+Model identities come from configuration keys; native filenames may retain
+their original names because their paths are explicit.
 
 For example, `scoring.yaml` selects:
 

@@ -46,11 +46,3 @@ def test_invalid_model_selection_fails(tmp_path, selection):
     path.write_text(yaml.safe_dump({"models": {"AlphaNovo": {"applicable_cells": selection}}}))
     with pytest.raises(ValueError, match="distinct benchmark names"):
         load_models(path)
-
-
-@pytest.mark.parametrize("model", ["alphanovo", "RNovA", "UnknownModel"])
-def test_model_registry_rejects_noncanonical_names(tmp_path, model):
-    path = tmp_path / "models.yaml"
-    path.write_text(yaml.safe_dump({"models": {"AlphaNovo": {}, model: {}}}))
-    with pytest.raises(ValueError, match="canonical model names"):
-        load_models(path)

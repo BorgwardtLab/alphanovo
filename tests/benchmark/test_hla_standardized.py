@@ -197,16 +197,6 @@ def test_hla_length_metrics_read_saved_counts_without_rescoring(hla_configuratio
         assert summary["peptide_precision"] == pytest.approx(1 / 3)
 
 
-@pytest.mark.parametrize("model", ["alphanovo", "RNovA", "UnknownModel"])
-def test_hla_configuration_rejects_model_names_instead_of_dropping_them(hla_configuration, model):
-    path, entry = hla_configuration
-    entry["pred_dirs"][model] = entry["pred_dirs"].pop("RNoVA")
-    entry["input_spectra"][model] = entry["input_spectra"].pop("RNoVA")
-    path.write_text(json.dumps({"hla_test": entry}))
-    with pytest.raises(ValueError, match="canonical model names"):
-        deleak._configured_benchmarks()
-
-
 def test_hla_configuration_requires_membership_for_each_model(hla_configuration):
     path, entry = hla_configuration
     del entry["input_spectra"]["RNoVA"]

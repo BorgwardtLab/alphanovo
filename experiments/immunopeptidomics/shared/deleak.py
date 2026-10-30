@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pandas as pd
 
-from alphanovo.utils.figures.baselines import validate_model_names
 from experiments.immunopeptidomics.shared.input_evidence import entry_keys, load_cohort
 
 
@@ -28,7 +27,6 @@ class Benchmark:
         models = set(self.pred_dirs)
         if not models:
             raise ValueError("configure at least one HLA model prediction input")
-        validate_model_names(models)
         if set(self.input_spectra_paths) != models:
             raise ValueError("HLA prediction and inference-population inputs must name the same models")
 

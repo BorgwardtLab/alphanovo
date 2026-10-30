@@ -8,7 +8,6 @@ import pandas as pd
 import yaml
 from loguru import logger
 
-from alphanovo.utils.figures.baselines import validate_model_names
 from experiments.benchmark.bootstrap_metrics import bootstrap_group
 from experiments.benchmark.curve_products import curve_settings, write_pr_catalog
 from experiments.benchmark.evaluation import align_predictions, load_references
@@ -45,7 +44,6 @@ def load_scoring_inputs(config_path: Path) -> tuple[dict[str, Any], pd.DataFrame
     """
     config_path = config_path.resolve()
     config = yaml.safe_load(config_path.read_text())
-    validate_model_names(config["models"])
     reference_paths = [_configured_path(entry["path"], config_path.parent) for entry in config["references"]]
     root = _configured_path(config["output_root"], config_path.parent)
     model_paths = {name: _configured_path(path, config_path.parent) for name, path in config["models"].items()}

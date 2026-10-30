@@ -560,15 +560,6 @@ def test_empty_prediction_populations_have_unit_precision(input_tables: tuple[Pa
     assert metrics[HEADLINE_METRICS["pep_recall"]] == 0.0
 
 
-@pytest.mark.parametrize("model", ["alphanovo", "RNovA", "UnknownModel"])
-def test_scoring_rejects_model_aliases_before_reading_or_writing_inputs(tmp_path, model):
-    path = tmp_path / "scoring.yaml"
-    path.write_text(yaml.safe_dump({"models": {"AlphaNovo": "unused", model: "unused"}}))
-    with pytest.raises(ValueError, match="canonical model names"):
-        run(path)
-    assert not (tmp_path / "results").exists()
-
-
 @pytest.fixture
 def chemical_inputs(tmp_path):
     stacked = pd.read_csv("tests/test_data/conversion/mus_musculus_stacked.csv").iloc[0]

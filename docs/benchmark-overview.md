@@ -251,9 +251,9 @@ Code: [`MGFParser`](../alphanovo/utils/converters/mgf_to_speclib.py),
   do not need to be re-encoded into AlphaNovo tokens.
 - **References are independent inputs.** A target column in a prediction file
   cannot replace the configured reference labels or reduce the population.
-- **Canonical model names are configuration keys:** for example `AlphaNovo`,
-  `InstaNovo+`, and `RNoVA`. Unknown names fail configuration validation; native
-  filenames can retain their original names.
+- **Model identities come from configuration keys.** Use canonical names such as
+  `AlphaNovo`, `InstaNovo+`, and `RNoVA` for consistent display names and colours;
+  native filenames can retain their original names.
 - **Model settings remain explicit.** A common format and metric do not imply
   identical decoder settings, vocabulary coverage, or checkpoint training data.
 
