@@ -190,13 +190,21 @@ def _ratio(matched: float, total: float, empty: float) -> float: ...
 def _ratio(matched: torch.Tensor, total: torch.Tensor, empty: float) -> torch.Tensor: ...
 
 
-def _ratio(matched: float | torch.Tensor, total: float | torch.Tensor, empty: float) -> float | torch.Tensor:
+@overload
+def _ratio(matched: np.ndarray, total: np.ndarray, empty: float) -> np.ndarray: ...
+
+
+def _ratio(
+    matched: float | torch.Tensor | np.ndarray, total: float | torch.Tensor | np.ndarray, empty: float
+) -> float | torch.Tensor | np.ndarray:
     if isinstance(total, torch.Tensor):
         return torch.where(total != 0, matched / total, empty)
+    if isinstance(total, np.ndarray):
+        return np.divide(matched, total, out=np.full(total.shape, empty), where=total != 0)
     return matched / total if total else empty
 
 
-def precision_recall_from_counts[Count: (float, torch.Tensor)](  # noqa: PLR0913 - explicit population counts
+def precision_recall_from_counts[Count: (float, torch.Tensor, np.ndarray)](  # noqa: PLR0913 - explicit population counts
     *,
     aa_target: Count,
     aa_predicted: Count,
@@ -209,20 +217,22 @@ def precision_recall_from_counts[Count: (float, torch.Tensor)](  # noqa: PLR0913
 
     Parameters
     ----------
-    aa_target, aa_predicted, aa_matched : float or torch.Tensor
+    aa_target, aa_predicted, aa_matched : float, torch.Tensor or numpy.ndarray
         Reference, emitted and matched residue counts summed over spectra.
-    pep_target, pep_emitted, pep_matched : float or torch.Tensor
+    pep_target, pep_emitted, pep_matched : float, torch.Tensor or numpy.ndarray
         Reference, emitted and matched peptide counts summed over spectra.
         All counts must use the same nonnegative spectrum weights. Tensor
-        counts must be scalar states on the same device.
+        counts must be scalar states on the same device. NumPy arrays contain
+        aligned populations or bootstrap replicates with matching shapes.
 
     Returns
     -------
-    dict[str, float or torch.Tensor]
+    dict[str, float, torch.Tensor or numpy.ndarray]
         ``aa_prec``, ``aa_recall``, ``pep_recall`` and ``pep_precision``.
         Precision is one when its emission denominator is zero. Recall is
         NaN when its reference denominator is zero. Tensor inputs produce
         tensor ratios on their original device, including empty populations.
+        NumPy inputs produce float64 arrays without dividing empty denominators.
     """
     return {
         "aa_prec": _ratio(aa_matched, aa_predicted, 1.0),

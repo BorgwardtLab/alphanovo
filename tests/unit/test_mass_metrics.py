@@ -83,7 +83,7 @@ def test_mass_tolerances_are_exclusive(target, prediction, tolerances, matched, 
         ),
     ],
 )
-def test_scalar_and_tensor_reductions_share_empty_and_emitted_denominators(targets, predictions, expected):
+def test_scalar_array_and_tensor_reductions_share_empty_and_emitted_denominators(targets, predictions, expected):
     counts = {name: int(values.sum()) for name, values in mass_match_counts(targets, predictions).items()}
     assert mass_precision_recall(targets, predictions) == pytest.approx(expected, nan_ok=True)
     assert precision_recall_from_counts(**counts) == pytest.approx(expected, nan_ok=True)
@@ -91,6 +91,13 @@ def test_scalar_and_tensor_reductions_share_empty_and_emitted_denominators(targe
     result = precision_recall_from_counts(**tensors)
     assert all(isinstance(value, torch.Tensor) and value.device.type == "cpu" for value in result.values())
     assert {name: float(value) for name, value in result.items()} == pytest.approx(expected, nan_ok=True)
+    arrays = {name: np.asarray([count, 0]) for name, count in counts.items()}
+    with np.errstate(divide="raise", invalid="raise"):
+        result = precision_recall_from_counts(**arrays)
+    for name, values in result.items():
+        empty = 1.0 if name in {"aa_prec", "pep_precision"} else np.nan
+        assert values.dtype == np.float64
+        np.testing.assert_array_equal(values, [expected[name], empty])
 
 
 @pytest.mark.parametrize("targets", [[], [[100.0], [110.0]]])
@@ -113,8 +120,8 @@ def test_batched_updates_invalidate_computed_values_and_reset_counts(alphabet, m
     metric = MassPrecisionRecallBatched(alphabet)
     update = metric.update
     if entry == "masses":
-        targets = alphabet.get_residue_masses_batch(targets)
-        predictions = alphabet.get_residue_masses_batch(predictions)
+        targets = alphabet.get_residue_masses(targets)
+        predictions = alphabet.get_residue_masses(predictions)
         update = metric.update_masses
     update(predictions[:1], targets[:1])
     assert {name: float(value) for name, value in metric.compute().items()} == dict.fromkeys(

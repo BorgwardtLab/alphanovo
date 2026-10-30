@@ -4,8 +4,17 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from alphanovo.utils.bootstrap import multinomial_weights
 from experiments.benchmark.analysis import score_predictions
-from experiments.benchmark.bootstrap_metrics import bootstrap_group, validate_outputs
+from experiments.benchmark.bootstrap_metrics import (
+    COUNT_COLUMNS,
+    RACE_METRICS,
+    _cluster_layout,
+    _draw_replicates,
+    _reduce,
+    bootstrap_group,
+    validate_outputs,
+)
 
 
 @pytest.fixture
@@ -24,6 +33,80 @@ def paired_scores() -> dict[str, pd.DataFrame]:
         }
     )
     return {model: score_predictions(aligned, model) for model in ("AlphaNovo", "Casanovo")}
+
+
+@pytest.fixture
+def resampling_parts():
+    references = [(["A", "A", "C"], [2, 2, 3]), (["A", "D"], [2, 4]), (["E"], [5])]
+    matches = [([1, 0, 0], [2, 1, 0], [2, 1, 0]), ([0, 1], [3, 4], [1, 4]), ([0], [0], [0])]
+    parts = {"AlphaNovo": [], "Casanovo": []}
+    for (backbones, targets), (peptides, predictions, residues) in zip(references, matches, strict=True):
+        for model, sources in parts.items():
+            predicted = np.asarray(predictions) if model == "AlphaNovo" else np.zeros(len(targets), dtype=int)
+            sources.append(
+                {
+                    "backbone_id": np.asarray(backbones),
+                    "aa_target": np.asarray(targets),
+                    "pep_match": np.asarray(peptides) if model == "AlphaNovo" else np.zeros(len(targets), dtype=int),
+                    "pred_nonempty": predicted > 0,
+                    "aa_predicted": predicted,
+                    "aa_matches": np.asarray(residues) if model == "AlphaNovo" else np.zeros(len(targets), dtype=int),
+                }
+            )
+    return parts
+
+
+def _scalar_draws(parts, *, num_replicates, seed, chunk_size, resampling_unit, macro):
+    references = next(iter(parts.values()))
+    backbones = np.concatenate([part["backbone_id"] for part in references])
+    membership, _, units = _cluster_layout(backbones, resampling_unit)
+    offsets = np.cumsum([len(part["backbone_id"]) for part in references])[:-1]
+    memberships = np.split(membership, offsets)
+    if not macro:
+        parts = {
+            model: [{name: np.concatenate([source[name] for source in sources]) for name in COUNT_COLUMNS}]
+            for model, sources in parts.items()
+        }
+        memberships = [membership]
+    samples = {f"{model}__{metric}": [] for model in parts for metric in RACE_METRICS}
+    for chunk in multinomial_weights(units, num_replicates, np.random.default_rng(seed), chunk_size=chunk_size):
+        for weights in chunk:
+            for model, sources in parts.items():
+                reductions = []
+                for source, indices in zip(sources, memberships, strict=True):
+                    selected = weights[indices]
+                    values = _reduce(source, selected) if selected.sum() else dict.fromkeys(RACE_METRICS, np.nan)
+                    reductions.append(values)
+                for metric in RACE_METRICS:
+                    samples[f"{model}__{metric}"].append(np.mean([value[metric] for value in reductions]))
+    return {key: np.asarray(values) for key, values in samples.items()}
+
+
+@pytest.mark.parametrize("resampling_unit", ["backbone", "entry"])
+@pytest.mark.parametrize("macro", [False, True])
+@pytest.mark.parametrize("chunk_size", [1, 4, 64])
+@pytest.mark.parametrize("count_dtype", [np.int64, np.float64])
+def test_batched_draws_match_scalar_definition(resampling_parts, resampling_unit, macro, chunk_size, count_dtype):
+    for sources in resampling_parts.values():
+        for source in sources:
+            for name in COUNT_COLUMNS:
+                source[name] = source[name].astype(count_dtype)
+    settings = {
+        "num_replicates": 11,
+        "seed": 7,
+        "chunk_size": chunk_size,
+        "resampling_unit": resampling_unit,
+        "macro": macro,
+    }
+    actual = _draw_replicates(resampling_parts, **settings)
+    expected = _scalar_draws(resampling_parts, **settings)
+    assert list(actual) == list(expected)
+    for key in expected:
+        np.testing.assert_array_equal(actual[key], expected[key])
+    if macro:
+        assert np.isnan(actual["AlphaNovo__pep_recall"]).any()
+    else:
+        np.testing.assert_array_equal(actual["Casanovo__pep_precision"], np.ones(settings["num_replicates"]))
 
 
 @pytest.mark.parametrize("overlapping_acquisitions", [False, True])

@@ -18,7 +18,7 @@ lengths, including known masses absent from AlphaNovo's vocabulary:
 - `precision_recall_from_counts` reduces summed or weighted counts, including
   TorchMetrics states on their metric device.
 
-The model metric classes convert tokens with `Alphabet.get_residue_masses_batch` before
+The model metric classes convert tokens with `Alphabet.get_residue_masses` before
 calling this core. Benchmarks report raw peptide and amino-acid precision/recall
 and ordinary precision–recall curves. Recall-at-FDR is not computed or exported.
 Training metrics and other scientific FDR workflows retain their existing interfaces.

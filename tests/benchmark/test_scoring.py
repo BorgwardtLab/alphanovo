@@ -140,8 +140,8 @@ def metric_comparison_inputs(alphabet):
             "source_file": "original.raw",
             "source_spectrum_id": [f"s:{index}" for index in range(len(sequences))],
             "backbone_id": sequences,
-            "target_masses": alphabet.get_residue_masses_batch(targets),
-            "pred_masses": alphabet.get_residue_masses_batch(predictions),
+            "target_masses": alphabet.get_residue_masses(targets),
+            "pred_masses": alphabet.get_residue_masses(predictions),
         }
     )
     return targets, predictions, aligned

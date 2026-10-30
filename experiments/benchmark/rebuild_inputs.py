@@ -8,7 +8,6 @@ import json
 import os
 import subprocess
 import tempfile
-from array import array
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +26,7 @@ from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 from experiments.benchmark.curated_inputs import validate_hdf
-from experiments.benchmark.prepare import PSM_KEYS, finish_preparation, write_prepared_inputs
+from experiments.benchmark.prepare import PSM_KEYS, _count_values, finish_preparation, write_prepared_inputs
 
 app = typer.Typer(add_completion=False)
 
@@ -241,7 +240,10 @@ def _prepare_reference(
     directory: Path,
 ) -> tuple[pd.DataFrame, dict[str, np.ndarray]]:
     result = frame.copy()
-    acquired_spectra = {}
+    assert frame.index.is_unique, "Reference PSM positions must be unique"
+    acquired_frames = []
+    for column in ("mz", "intensity"):
+        assert fragments[column].dtype in (np.dtype("float32"), np.dtype("float64"))
     tolerance = float(plan["rt_minutes_tolerance"])
     assert np.isfinite(tolerance), "Retention-time tolerance must be finite"
     assert tolerance >= 0, "Retention-time tolerance must be nonnegative"
@@ -257,25 +259,34 @@ def _prepare_reference(
             )
             assert acquired.index.is_unique, source
             assert set(acquired.index) == set(indices), source
-            for position, reference in group.iterrows():
-                spectrum = acquired.loc[int(reference.acquisition_spec_idx)].copy()
-                for field, column in (("mzs", "mz"), ("intensities", "intensity")):
-                    assert fragments[column].dtype in (np.dtype("float32"), np.dtype("float64"))
-                    # Preserve the original converter's storage precision before exact comparison.
-                    spectrum[field] = np.asarray(spectrum[field], dtype=fragments[column].dtype)
+            selected = acquired.loc[group.acquisition_spec_idx.to_numpy(dtype=np.int64)].copy()
+            selected.index = group.index
+            for field, column in (("mzs", "mz"), ("intensities", "intensity")):
+                # Compare at the reference converter's storage precision.
+                selected[field] = [np.asarray(values, dtype=fragments[column].dtype) for values in selected[field]]
+            for (_, reference), (_, spectrum) in zip(group.iterrows(), selected.iterrows(), strict=True):
                 _check_spectrum(reference, spectrum, fragments, tolerance)
-                acquired_spectra[position] = spectrum
-                if "source_file" not in frame:
-                    result.loc[position, "source_file"] = str(source)
-                if "source_spectrum_id" not in frame:
-                    result.loc[position, "source_spectrum_id"] = spectrum.source_spectrum_id
-                result.loc[position, "rt"] = float(spectrum.rt)
-                result.loc[position, "charge_observed"] = spectrum.charge_observed
-                result.loc[position, "precursor_mz_observed"] = float(spectrum.precursor_mz_observed)
-                result.loc[position, "precursor_mz_source"] = spectrum.precursor_mz_source
-                for column in ISOLATION_WINDOW_COLUMNS:
-                    result.loc[position, column] = spectrum[column]
+            selected["source_file"] = str(source)
+            acquired_frames.append(selected)
             logger.info("Read {} selected acquisition spectra from {}", len(indices), source)
+    acquired_spectra = pd.concat(acquired_frames).loc[frame.index]
+    assert acquired_spectra.index.equals(frame.index), "Acquisition alignment changed reference PSM order"
+    columns = ["rt", "charge_observed", "precursor_mz_observed", "precursor_mz_source", *ISOLATION_WINDOW_COLUMNS]
+    columns.extend(column for column in ("source_file", "source_spectrum_id") if column not in frame)
+    metadata = acquired_spectra[columns].copy()
+    columns_added = metadata.columns.difference(result.columns, sort=False)
+    columns_existing = metadata.columns.intersection(result.columns, sort=False)
+    columns_nullable = [
+        column
+        for column in columns_existing
+        if pd.api.types.is_integer_dtype(result[column]) and metadata[column].isna().any()
+    ]
+    result[columns_nullable] = result[columns_nullable].astype(float)
+    for column in columns_added:
+        if pd.api.types.is_numeric_dtype(metadata[column]):
+            metadata[column] = metadata[column].astype(float)
+    result[columns_added] = metadata[columns_added]
+    result.loc[:, columns_existing] = metadata[columns_existing]
     result["charge"] = result.charge_observed
     if "precursor_mz_reference" not in result:
         result["precursor_mz_reference"] = frame.precursor_mz
@@ -283,20 +294,25 @@ def _prepare_reference(
     result = result.drop(columns=["mod_seq_charge_hash"], errors="ignore")
     assert result.spec_idx.tolist() == frame.spec_idx.tolist(), "Reference order changed"
     assert (result.precursor_mz_observed > 0).all(), "Acquisition m/z must be positive"
-    mzs, intensities = array("d"), array("d")
-    for position, reference in result.iterrows():
-        spectrum = acquired_spectra[position]
-        result.loc[position, "flat_frag_start_idx"] = len(mzs)
-        mzs.extend(spectrum.mzs)
-        intensities.extend(spectrum.intensities)
-        result.loc[position, "flat_frag_stop_idx"] = len(mzs)
-        annotations = peptide_annotations(reference.sequence, reference.mods, reference.mod_sites)
-        result.loc[position, "mods"] = ";".join(name for name, _ in annotations)
-        result.loc[position, "mod_sites"] = ";".join(str(site) for _, site in annotations)
-        result.loc[position, "nAA"] = len(reference.sequence)
+    lengths = acquired_spectra.mzs.map(len).to_numpy(dtype=np.int64)
+    stops = np.cumsum(lengths, dtype=np.int64)
+    result["flat_frag_start_idx"] = _count_values(np.concatenate(([0], stops[:-1])), result.flat_frag_start_idx.dtype)
+    result["flat_frag_stop_idx"] = _count_values(stops, result.flat_frag_stop_idx.dtype)
+    annotations = [
+        peptide_annotations(sequence, mods, sites)
+        for sequence, mods, sites in result[["sequence", "mods", "mod_sites"]].itertuples(index=False, name=None)
+    ]
+    result.loc[:, "mods"] = [";".join(name for name, _ in values) for values in annotations]
+    result.loc[:, "mod_sites"] = [";".join(str(site) for _, site in values) for values in annotations]
+    lengths_sequence = result.sequence.str.len()
+    result["nAA"] = (
+        _count_values(lengths_sequence.to_numpy(), result.nAA.dtype)
+        if "nAA" in result
+        else lengths_sequence.astype(float)
+    )
     return result, {
-        "mz": np.asarray(mzs, dtype=fragments["mz"].dtype),
-        "intensity": np.asarray(intensities, dtype=fragments["intensity"].dtype),
+        "mz": np.concatenate(acquired_spectra.mzs.to_numpy()),
+        "intensity": np.concatenate(acquired_spectra.intensities.to_numpy()),
     }
 
 

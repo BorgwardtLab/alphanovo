@@ -241,7 +241,7 @@ def test_fdr_recall_keeps_abstaining_references_in_denominator(alphabet):
 
 def test_unknown_emitted_residue_keeps_its_precision_denominator(alphabet):
     pred = torch.tensor([[alphabet.cls_idx, alphabet.unk_idx, alphabet.eos_idx]])
-    masses = alphabet.get_residue_masses_batch(pred)
+    masses = alphabet.get_residue_masses(pred)
     assert len(masses) == 1
     assert len(masses[0]) == 1
     assert np.isnan(masses[0][0])
@@ -260,8 +260,8 @@ def test_acetylated_token_metrics_count_residues_with_abstention(alphabet, test_
     pred = alphabet.pad_to_length([acetylated, abstention], 30)
     other = test_data["rpisadsaimnpask"]
     truth = alphabet.pad_to_length([acetylated, other["expected_tokens"]], 30)
-    masses = alphabet.get_residue_masses_batch(pred)
-    unmodified = alphabet.get_residue_masses_batch(test_data["vhkphk"]["expected_tokens"].unsqueeze(0))[0]
+    masses = alphabet.get_residue_masses(pred)
+    unmodified = alphabet.get_residue_masses(test_data["vhkphk"]["expected_tokens"].unsqueeze(0))[0]
     assert len(masses[0]) == len(sequence)
     assert masses[0][0] == pytest.approx(unmodified[0] + MOD_MASS["Acetyl@Any_N-term"])
     assert masses[0][1:] == unmodified[1:]

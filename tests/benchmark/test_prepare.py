@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 from alphanovo.peptides import reference_residue_masses
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from experiments.benchmark.evaluation import ENTRY_KEYS, align_predictions, load_references
-from experiments.benchmark.prepare import app, prepare
+from experiments.benchmark.prepare import _fragment_indices, app, prepare, write_prepared_inputs
 from experiments.benchmark.scoring import score_predictions
 
 
@@ -47,6 +47,68 @@ def prepared_config(tmp_path, monkeypatch):
     path = tmp_path / "prepare.yaml"
     path.write_text(yaml.safe_dump(config))
     return path
+
+
+@pytest.fixture(params=[np.float32, np.float64])
+def fragment_library(request):
+    library = SpecLibFlat()
+    library._precursor_df = pd.DataFrame(
+        {
+            "spec_idx": [2, 0, 2],
+            "source_file": "run.raw",
+            "source_spectrum_id": ["2", "0", "2"],
+            "sequence": ["ACDE", "PEPTIDE", "MPEP"],
+            "mods": "",
+            "mod_sites": "",
+            "charge": 2,
+            "precursor_mz": 500.0,
+            "rt": 10.0,
+            "flat_frag_start_idx": np.asarray([5, 0, 5], dtype=np.uint32),
+            "flat_frag_stop_idx": np.asarray([6, 2, 6], dtype=np.uint32),
+        },
+        index=[10, 2, 15],
+    )
+    library._fragment_df = pd.DataFrame(
+        {
+            "mz": np.asarray([100.123456789, 200.25, 300.0, 400.0, 500.0, 600.125], dtype=request.param),
+            "intensity": np.asarray([10.125, 20.5, 30.0, 40.0, 50.0, 60.25], dtype=request.param),
+            "frag_charge": np.asarray([1, 2, 1, 2, 1, 2], dtype=np.int8),
+        }
+    )
+    return library
+
+
+def test_fragment_assembly_preserves_reordered_and_repeated_spectra(fragment_library, tmp_path):
+    original = fragment_library.precursor_df.copy()
+    references, mapping = write_prepared_inputs(
+        fragment_library,
+        tmp_path,
+        dataset="test",
+        species="mouse",
+        name="selected",
+        rt_unit="seconds",
+        excluded_backbones=set(),
+        seen_psms=set(),
+    )
+    prepared = SpecLibFlat()
+    prepared.load_hdf(str(tmp_path / "selected.hdf"))
+
+    expected_peaks = fragment_library.fragment_df.iloc[[5, 0, 1, 5]].reset_index(drop=True)
+    assert set(prepared.fragment_df) == set(expected_peaks)
+    pd.testing.assert_frame_equal(prepared.fragment_df[expected_peaks.columns], expected_peaks)
+    expected = pd.DataFrame({"flat_frag_start_idx": [0, 1, 3], "flat_frag_stop_idx": [1, 3, 4]}, dtype=np.uint32)
+    pd.testing.assert_frame_equal(prepared.precursor_df[expected.columns], expected)
+    assert references.source_spectrum_id.tolist() == ["2", "0", "2"]
+    assert references.sequence.tolist() == ["ACDE", "PEPTIDE", "MPEP"]
+    assert mapping.groupby("input_format").size().to_dict() == {"hdf": 3, "mgf": 3}
+    pd.testing.assert_frame_equal(fragment_library.precursor_df, original)
+
+
+@pytest.mark.parametrize("offsets", [[-1, 2], [1, 1], [0, 7], [0.5, 2], [0, np.nan]])
+def test_fragment_assembly_rejects_invalid_offsets(offsets):
+    frame = pd.DataFrame([offsets], columns=["flat_frag_start_idx", "flat_frag_stop_idx"])
+    with pytest.raises(AssertionError, match="invalid spectrum fragment offsets"):
+        _fragment_indices(frame, 6)
 
 
 def test_prepared_formats_preserve_two_labels_and_overlapping_native_ids(prepared_config, tmp_path):
@@ -92,6 +154,35 @@ def test_exclusions_are_applied_once_during_preparation(prepared_config, tmp_pat
     assert reference.sequence.tolist() == ["ACDE", "MPEP"]
     with pytest.raises(FileExistsError):
         prepare(prepared_config)
+
+
+@pytest.mark.parametrize("input_format", ["mgf", "hdf"])
+@pytest.mark.parametrize("label_state", ["missing", "blank", "malformed"])
+def test_preparation_rejects_invalid_references_before_selection(prepared_config, tmp_path, input_format, label_state):
+    source = tmp_path / "first.mgf"
+    if input_format == "mgf":
+        replacement = {"missing": "", "blank": "SEQ=\n", "malformed": "SEQ=PEPTIDE[UnknownModification]\n"}
+        source.write_text(source.read_text().replace("SEQ=PEPTIDE\n", replacement[label_state], 1))
+    else:
+        MGFParser.process_single_file(source, tmp_path)
+        library = SpecLibFlat()
+        library.load_hdf(str(source.with_suffix(".hdf")))
+        if label_state == "missing":
+            library._precursor_df = library.precursor_df.drop(columns="sequence")
+        elif label_state == "blank":
+            library._precursor_df.loc[0, "sequence"] = ""
+        else:
+            library._precursor_df.loc[0, ["mods", "mod_sites"]] = ["Oxidation@M", "1"]
+        library.save_hdf(str(source.with_suffix(".hdf")))
+        config = yaml.safe_load(prepared_config.read_text())
+        config["inputs"][0]["path"] = "first.hdf"
+        prepared_config.write_text(yaml.safe_dump(config))
+    (tmp_path / "exclude.txt").write_text("PEPTLDE\nACDE\nMPEP\n")
+
+    context = "first.mgf" if input_format == "mgf" else "first"
+    with pytest.raises(ValueError, match=rf"Invalid reference peptide label in .*{context}, spectrum at index 0"):
+        prepare(prepared_config)
+    assert not (tmp_path / "prepared").exists()
 
 
 def test_preparation_retains_sample_and_allele_annotations(prepared_config, tmp_path):

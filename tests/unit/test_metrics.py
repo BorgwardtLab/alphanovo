@@ -1,6 +1,7 @@
 """Methods to evaluate peptide-spectrum predictions."""
 
-import pandas as pd
+import math
+
 import pytest
 import torch
 from alphabase.constants.atom import MASS_ISOTOPE
@@ -47,6 +48,79 @@ def terminated_mass_inputs(alphabet):
     predictions = torch.tensor([[residue, alphabet.eos_idx, tail], [alphabet.eos_idx, residue, tail]])
     targets = torch.tensor([[residue, alphabet.eos_idx, alphabet.padding_idx]] * 2)
     return predictions, targets
+
+
+@pytest.fixture(
+    params=[
+        "cpu",
+        pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")),
+    ]
+)
+def precursor_match_device(request):
+    return torch.device(request.param)
+
+
+@pytest.fixture
+def precursor_match_samples(alphabet, precursor_match_device):
+    a, c, g = [alphabet.tok_to_idx[token] for token in "ACG"]
+    tokens = torch.tensor(
+        [
+            [alphabet.cls_idx, a, g, alphabet.eos_idx, alphabet.padding_idx],
+            [alphabet.cls_idx, alphabet.unk_idx, a, alphabet.eos_idx, alphabet.padding_idx],
+            [alphabet.cls_idx, c, g, alphabet.eos_idx, alphabet.padding_idx],
+        ],
+        device=precursor_match_device,
+    )
+    charges = torch.tensor([1.0, 2.5, 3.0], dtype=torch.float64, device=precursor_match_device)
+    return tokens, charges
+
+
+@pytest.fixture(
+    params=[
+        ("ordinary", torch.float32, torch.long, (0, 1)),
+        ("no_eos", torch.float64, torch.float64, (-1, 2)),
+        ("post_eos", torch.float32, torch.float32, (0, 1)),
+        ("padding", torch.float64, torch.long, (0, 0)),
+        ("nan", torch.float64, torch.float64, (-2, 2)),
+        ("empty", torch.float32, torch.long, (0, 1)),
+        ("ordinary", torch.float64, torch.long, (2, 1)),
+    ],
+    ids=["float32", "fractional-charge", "post-eos", "framing", "nan-mz", "empty-sequences", "empty-isotope-range"],
+)
+def precursor_match_case(request, alphabet, precursor_match_samples):
+    layout, mz_dtype, charge_dtype, isotope_range = request.param
+    tokens, charges = precursor_match_samples
+    tokens = tokens.clone()
+    charges = charges.to(charge_dtype)
+    if layout == "no_eos":
+        tokens[tokens == alphabet.eos_idx] = alphabet.padding_idx
+    elif layout == "post_eos":
+        tokens[:, -1] = alphabet.vocab_size + 10
+    elif layout == "padding":
+        tokens[0].fill_(alphabet.padding_idx)
+        tokens[1, 0] = alphabet.eos_idx
+    elif layout == "empty":
+        tokens = tokens[:, :0]
+    mz = alphabet.calc_mass_batch_from_tokens(tokens, charges.long()).to(mz_dtype)
+    mz = mz * torch.tensor([1.0, 1.000075, 0.9998], device=mz.device, dtype=mz.dtype)
+    if layout == "nan":
+        mz[2] = float("nan")
+    if layout == "post_eos":
+        mz, charges = mz.cpu(), charges.cpu()
+    return tokens, mz, charges, isotope_range
+
+
+def _legacy_precursor_match(alphabet, tokens, mz, charge, isotope_range, tolerance):
+    # Scalar reference from MassMatchesPrecursor before vectorization:
+    # https://github.com/MannLabs/alphanovo/blob/1363b54f1e8ebddfaa384ed075c6fd23ca2ceb72/alphanovo/utils/metrics.py#L1369-L1429
+    if not tokens.numel():
+        return False, [float("inf")] * len(range(isotope_range[0], isotope_range[1] + 1))
+    theoretical = alphabet.get_sequence_mass(tokens, charge)
+    errors = [
+        abs(float((theoretical - (mz - isotope * MASS_ISOTOPE / charge)) / mz * 10**6))
+        for isotope in range(isotope_range[0], isotope_range[1] + 1)
+    ]
+    return any(error < tolerance for error in errors), errors
 
 
 @pytest.mark.parametrize(
@@ -859,6 +933,109 @@ class TestMassPrecisionRecall:
 class TestMassMatchesPrecursor:
     """Tests for MassMatchesPrecursor metric."""
 
+    def test_batch_and_scalar_match_legacy_arithmetic(self, alphabet, precursor_match_case):
+        tokens, mz, charges, isotope_range = precursor_match_case
+        metric = MassMatchesPrecursor(alphabet, isotope_error_range=list(isotope_range))
+        reference = [
+            _legacy_precursor_match(
+                alphabet, peptide, measured.item(), charge.item(), isotope_range, metric.match_tolerance
+            )
+            for peptide, measured, charge in zip(tokens, mz, charges, strict=True)
+        ]
+        matches, errors = metric.batched_matches_precursor(tokens, mz, charges)
+        expected_matches = torch.tensor([item[0] for item in reference], device=tokens.device)
+        expected_errors = torch.tensor([item[1] for item in reference], device=tokens.device)
+        torch.testing.assert_close(matches, expected_matches, rtol=0, atol=0)
+        torch.testing.assert_close(errors, expected_errors, rtol=0, atol=0, equal_nan=True)
+        assert matches.device == tokens.device
+        assert errors.device == tokens.device
+        assert matches.dtype == torch.bool
+        assert errors.dtype == torch.get_default_dtype()
+        for index, peptide in enumerate(tokens):
+            matched, scalar_errors = metric.matches_precursor(peptide, mz[index].item(), charges[index].item())
+            assert matched == reference[index][0]
+            assert all(isinstance(error, float) for error in scalar_errors)
+            torch.testing.assert_close(
+                torch.tensor(scalar_errors, dtype=torch.float64),
+                torch.tensor(reference[index][1], dtype=torch.float64),
+                rtol=0,
+                atol=0,
+                equal_nan=True,
+            )
+
+    @pytest.mark.parametrize("tolerance_direction", [-1, 0, 1])
+    def test_match_tolerance_is_strict_before_error_cast(self, alphabet, precursor_match_samples, tolerance_direction):
+        tokens, charges = precursor_match_samples
+        tokens, charges = tokens[:1], charges[:1]
+        theoretical = alphabet.get_sequence_mass(tokens[0], charges[0].item())
+        mz = torch.tensor([theoretical / (1 + 50.00000001 / 10**6)], device=tokens.device, dtype=torch.float64)
+        _, errors_expected = _legacy_precursor_match(alphabet, tokens[0], mz.item(), charges.item(), (0, 0), 50)
+        tolerance = errors_expected[0]
+        if tolerance_direction:
+            tolerance = math.nextafter(tolerance, math.inf if tolerance_direction > 0 else 0.0)
+        metric = MassMatchesPrecursor(alphabet, match_tolerance=tolerance, isotope_error_range=[0, 0])
+        matches, _ = metric.batched_matches_precursor(tokens, mz, charges)
+        assert matches.item() == (tolerance_direction > 0)
+        assert metric.matches_precursor(tokens[0], mz.item(), charges.item())[0] == (tolerance_direction > 0)
+
+    @pytest.mark.parametrize("dtype_default", [torch.float32, torch.float64])
+    def test_batch_errors_follow_default_float_dtype(self, alphabet, precursor_match_samples, dtype_default):
+        tokens, charges = precursor_match_samples
+        mz = alphabet.calc_mass_batch_from_tokens(tokens, charges.long()).double()
+        previous = torch.get_default_dtype()
+        try:
+            torch.set_default_dtype(dtype_default)
+            metric = MassMatchesPrecursor(alphabet)
+            matches, errors = metric.batched_matches_precursor(tokens, mz, charges)
+            reference = [
+                _legacy_precursor_match(
+                    alphabet, peptide, measured.item(), charge.item(), (0, 1), metric.match_tolerance
+                )
+                for peptide, measured, charge in zip(tokens, mz, charges, strict=True)
+            ]
+            torch.testing.assert_close(
+                matches, torch.tensor([item[0] for item in reference], device=tokens.device), rtol=0, atol=0
+            )
+            torch.testing.assert_close(
+                errors, torch.tensor([item[1] for item in reference], device=tokens.device), rtol=0, atol=0
+            )
+            assert errors.dtype == dtype_default
+        finally:
+            torch.set_default_dtype(previous)
+
+    def test_empty_batch_retains_matrix_shape(self, alphabet, precursor_match_device):
+        metric = MassMatchesPrecursor(alphabet)
+        tokens = torch.empty((0, 5), dtype=torch.long, device=precursor_match_device)
+        precursor = torch.empty(0, device=precursor_match_device)
+        matches, errors = metric.batched_matches_precursor(tokens, precursor, precursor)
+        assert matches.shape == (0,)
+        assert errors.shape == (0, 2)
+        assert matches.dtype == torch.bool
+        assert errors.dtype == torch.get_default_dtype()
+        assert matches.device == errors.device == tokens.device
+
+    def test_update_accumulates_reference_errors_on_input_device(self, alphabet, precursor_match_samples):
+        tokens, charges = precursor_match_samples
+        mz = alphabet.calc_mass_batch_from_tokens(tokens, charges.long()).double()
+        mz = mz * torch.tensor([1.0, 1.000075, 0.9998], dtype=mz.dtype, device=mz.device)
+        metric = MassMatchesPrecursor(alphabet, max_len=tokens.shape[1]).to(tokens.device)
+        reference = [
+            _legacy_precursor_match(alphabet, peptide, measured.item(), charge.item(), (0, 1), metric.match_tolerance)
+            for peptide, measured, charge in zip(tokens, mz, charges, strict=True)
+        ]
+        metric.update(tokens, tokens, prec_mz=mz, prec_charge=charges)
+        result = metric.compute()
+        matches = torch.tensor([item[0] for item in reference], device=tokens.device)
+        errors = torch.tensor([item[1] for item in reference], device=tokens.device)
+        for population in ("truth", "preds"):
+            torch.testing.assert_close(
+                result[f"matches_{population}"], matches.sum().float() / len(tokens), rtol=0, atol=0
+            )
+            for isotope in range(2):
+                actual = result[f"delta_mass_ppm_{population}_isotope_{isotope}"]
+                torch.testing.assert_close(actual, errors[:, isotope].sum() / len(tokens), rtol=0, atol=0)
+                assert actual.device == tokens.device
+
     def test_mass_matches_precursor_ignores_post_eos_residues(self, alphabet, terminated_mass_inputs) -> None:
         predictions, targets = terminated_mass_inputs
         precursor_mz = alphabet.get_sequence_mass(targets[0], charge=2)
@@ -1595,8 +1772,8 @@ def test_unbatched_token_metrics_normalize_without_truncating(metric_type, input
         targets = [torch.stack(references[:2]), references[2].unsqueeze(0)]
         expected_preds, expected_targets = predictions, references
     metric = metric_type(alphabet, max_len=max_len)
-    pred_masses = alphabet.get_residue_masses_batch(expected_preds)
-    target_masses = alphabet.get_residue_masses_batch(expected_targets)
+    pred_masses = alphabet.get_residue_masses(expected_preds)
+    target_masses = alphabet.get_residue_masses(expected_targets)
     expected = metric.compute_masses(pred_masses, target_masses, confidence)
     result = metric.compute_unbatched(preds, targets, None, None, confidence)
     assert result == pytest.approx(expected)

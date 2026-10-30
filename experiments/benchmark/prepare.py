@@ -12,8 +12,7 @@ import yaml
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
-from alphanovo.peptides import reference_residue_masses
-from alphanovo.utils.converters.labels import ConversionMode
+from alphanovo.peptides import parse_modified_sequence, peptide_annotations, reference_residue_masses
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.speclib_to_mgf import convert_speclib_to_mgf
 from alphanovo.utils.logging import configure_logging
@@ -22,6 +21,61 @@ from experiments.benchmark.spectrum_identity import iter_mgf_metadata, mgf_ident
 app = typer.Typer(add_completion=False)
 ENTRY_KEYS = ["dataset", "species", "input_file", "input_entry_id"]
 PSM_KEYS = ["source_file", "source_spectrum_id", "sequence", "mods", "mod_sites"]
+
+
+def _reference_frame(precursors: pd.DataFrame, *, source: str) -> pd.DataFrame:
+    """Require complete reference chemistry before cohort selection can remove PSMs."""
+    labels = precursors.reindex(columns=["sequence", "mods", "mod_sites"], fill_value="").fillna("")
+    for label in labels.reset_index(drop=True).drop_duplicates().itertuples():
+        try:
+            peptide_annotations(label.sequence, label.mods, label.mod_sites)
+        except ValueError as error:
+            raise ValueError(
+                f"Invalid reference peptide label in {source}, spectrum at index {label.Index}: {error}"
+            ) from error
+    return precursors.assign(
+        sequence=labels["sequence"],
+        mods=labels["mods"],
+        mod_sites=labels["mod_sites"],
+        nAA=labels["sequence"].str.len().astype("int64"),
+    )
+
+
+def _mgf_identifiers(source: Path) -> list[str]:
+    """Validate original labels before conversion can clear malformed annotations."""
+    identifiers = []
+    for position, params in enumerate(iter_mgf_metadata(source)):
+        context = f"Invalid reference peptide label in {source}, spectrum at index {position}"
+        try:
+            *_, residues_count = parse_modified_sequence(params.get("seq", ""))
+        except ValueError as error:
+            raise ValueError(f"{context}: {error}") from error
+        if not residues_count:
+            raise ValueError(f"{context}: A nonempty reference peptide label is required")
+        identifiers.append(mgf_identity(params, source)["source_spectrum_id"])
+    return identifiers
+
+
+def _count_values(values: np.ndarray, dtype: np.dtype) -> np.ndarray:
+    """Preserve the existing count dtype when it represents every new value exactly."""
+    converted = values.astype(dtype)
+    return converted if np.array_equal(converted, values) else values
+
+
+def _fragment_indices(frame: pd.DataFrame, fragments_count: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Gather complete spectra in retained PSM order, including repeated spectra."""
+    assert not frame.empty, "fragment assembly requires retained PSMs"
+    offsets = frame[["flat_frag_start_idx", "flat_frag_stop_idx"]].to_numpy()
+    assert np.isfinite(offsets).all(), "invalid spectrum fragment offsets"
+    assert (offsets == np.floor(offsets)).all(), "invalid spectrum fragment offsets"
+    starts, stops = offsets.astype(np.int64).T
+    assert ((starts >= 0) & (starts < stops) & (stops <= fragments_count)).all(), "invalid spectrum fragment offsets"
+    lengths = stops - starts
+    stops_prepared = np.cumsum(lengths, dtype=np.int64)
+    starts_prepared = np.concatenate(([0], stops_prepared[:-1]))
+    indices = np.repeat(starts - starts_prepared, lengths)
+    indices += np.arange(stops_prepared[-1])
+    return starts_prepared, stops_prepared, indices
 
 
 def write_prepared_inputs(  # noqa: PLR0913 - cohort identity and selection are explicit at preparation
@@ -65,7 +119,7 @@ def write_prepared_inputs(  # noqa: PLR0913 - cohort identity and selection are 
     assert Path(name).name == name
     assert name not in {"", ".", ".."}
     assert rt_unit in {"seconds", "minutes"}
-    frame = ConversionMode.LABELED.apply_labels(library.precursor_df, source=name).copy()
+    frame = _reference_frame(library.precursor_df, source=name)
     frame["source_spectrum_id"] = (
         frame["source_spectrum_id"] if "source_spectrum_id" in frame else frame["spec_idx"].astype(str)
     )
@@ -99,19 +153,13 @@ def write_prepared_inputs(  # noqa: PLR0913 - cohort identity and selection are 
     for label in frame[PSM_KEYS[2:]].itertuples(index=False, name=None):
         assert len(reference_residue_masses(*label)), "prepared references require nonempty peptide labels"
     frame["spectrum_title"] = frame["spec_idx"].astype(str)
-    fragments = []
-    offset = 0
-    for position, precursor in frame.iterrows():
-        start, stop = int(precursor.flat_frag_start_idx), int(precursor.flat_frag_stop_idx)
-        assert 0 <= start < stop <= len(library.fragment_df), "invalid spectrum fragment offsets"
-        peaks = library.fragment_df.iloc[start:stop]
-        fragments.append(peaks)
-        frame.loc[position, "flat_frag_start_idx"] = offset
-        offset += len(peaks)
-        frame.loc[position, "flat_frag_stop_idx"] = offset
+    starts_prepared, stops_prepared, indices = _fragment_indices(frame, len(library.fragment_df))
+    frame["flat_frag_start_idx"] = _count_values(starts_prepared, frame.flat_frag_start_idx.dtype)
+    frame["flat_frag_stop_idx"] = _count_values(stops_prepared, frame.flat_frag_stop_idx.dtype)
     prepared = SpecLibFlat()
     prepared._precursor_df = frame
-    prepared._fragment_df = pd.concat(fragments, ignore_index=True)
+    prepared._fragment_df = library.fragment_df.iloc[indices].reset_index(drop=True)
+    assert len(prepared._fragment_df) == int(stops_prepared[-1])
     prepared._protein_df = pd.DataFrame()
     destination.mkdir(parents=True, exist_ok=True)
     path_hdf = destination / f"{name}.hdf"
@@ -256,12 +304,10 @@ def prepare(config_path: Path) -> dict:
                 )
             library = SpecLibFlat()
             if source.suffix.lower() == ".mgf":
+                identifiers = _mgf_identifiers(source)
                 with tempfile.TemporaryDirectory(dir=staging) as scratch:
                     spectra_count = MGFParser.process_single_file(source, Path(scratch))
                     library.load_hdf(str(Path(scratch) / source.with_suffix(".hdf").name))
-                identifiers = [
-                    mgf_identity(params, source)["source_spectrum_id"] for params in iter_mgf_metadata(source)
-                ]
                 assert len(identifiers) == spectra_count, "benchmark identities must cover every converted spectrum"
                 library._precursor_df["source_spectrum_id"] = identifiers
             else:

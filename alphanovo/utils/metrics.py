@@ -899,7 +899,7 @@ class MassAUC(MassMetrics):
 
         preds, targets = self.pad_and_stack_sequences(preds, targets)
         return self.compute_masses(
-            self.alphabet.get_residue_masses_batch(preds), self.alphabet.get_residue_masses_batch(targets), conf
+            self.alphabet.get_residue_masses(preds), self.alphabet.get_residue_masses(targets), conf
         )
 
     def compute_masses(self, preds: list[list[float]], targets: list[list[float]], conf: torch.Tensor) -> float:
@@ -986,7 +986,7 @@ class MassRecallAtFDR(MassMetrics):
     ) -> dict[str, float]:
         preds, targets = self.pad_and_stack_sequences(preds, targets)
         return self.compute_masses(
-            self.alphabet.get_residue_masses_batch(preds), self.alphabet.get_residue_masses_batch(targets), conf
+            self.alphabet.get_residue_masses(preds), self.alphabet.get_residue_masses(targets), conf
         )
 
     def compute_masses(
@@ -1081,7 +1081,7 @@ class MassPrecisionRecall(MassMetrics):
     ) -> dict[str, float]:
         preds, targets = self.pad_and_stack_sequences(preds, targets)
         return self.compute_masses(
-            self.alphabet.get_residue_masses_batch(preds), self.alphabet.get_residue_masses_batch(targets), conf
+            self.alphabet.get_residue_masses(preds), self.alphabet.get_residue_masses(targets), conf
         )
 
     def compute_masses(
@@ -1121,7 +1121,7 @@ class MassPrecisionRecallBatched(MassMetrics):
     -----
     All six counts are registered TorchMetrics states with sum reduction.
     Updates retain the metric device; distributed compute reduces counts
-    before calculating ratios. Token inputs use ``Alphabet.get_residue_masses_batch``;
+    before calculating ratios. Token inputs use ``Alphabet.get_residue_masses``;
     explicit masses use the same core without vocabulary checks.
     """
 
@@ -1168,9 +1168,7 @@ class MassPrecisionRecallBatched(MassMetrics):
         *,
         alignment: MassAlignment | None = None,
     ) -> None:
-        self._update_masses(
-            self.alphabet.get_residue_masses_batch(preds), self.alphabet.get_residue_masses_batch(targets)
-        )
+        self._update_masses(self.alphabet.get_residue_masses(preds), self.alphabet.get_residue_masses(targets))
 
     def update_masses(
         self, preds: list[list[float]], targets: list[list[float]], *, conf: torch.Tensor | None = None
@@ -1230,6 +1228,16 @@ class MassPrecisionRecallBatched(MassMetrics):
 
 
 class MassMatchesPrecursor(MassMetrics):
+    """Accumulate precursor matches and isotope-adjusted mass errors.
+
+    Notes
+    -----
+    Precursor m/z uses the alphabet's token arithmetic with integer charges.
+    Ppm comparisons use float64 before errors are converted to the default
+    floating dtype. Registered states stay on the metric device and use sum
+    reduction across distributed processes.
+    """
+
     def __init__(
         self,
         alphabet: Alphabet,
@@ -1377,26 +1385,33 @@ class MassMatchesPrecursor(MassMetrics):
         prec_mz: float,
         prec_charge: int,
     ) -> tuple[bool, list[float]]:
-        """Check if a sequence matches the precursor mass within some tolerance."""
+        """Check one peptide using the shared batch precursor calculation.
+
+        Parameters
+        ----------
+        seq : torch.Tensor
+            One-dimensional peptide token sequence. Tokens after the first EOS
+            are ignored.
+        prec_mz : float
+            Measured precursor m/z.
+        prec_charge : int
+            Precursor charge.
+
+        Returns
+        -------
+        tuple[bool, list[float]]
+            Whether any isotope error is strictly below the matching tolerance,
+            followed by absolute float64 ppm errors. Empty sequences return
+            false and infinite errors.
+        """
         assert isinstance(seq, torch.Tensor)
         assert seq.dim() == 1
-        if seq.numel() == 0:
-            return False, [float("inf")] * len(
-                range(
-                    self.isotope_error_range[0],
-                    self.isotope_error_range[1] + 1,
-                )
-            )
-
-        seq_mz = self.alphabet.get_sequence_mass(seq, charge=prec_charge)
-        delta_mass_ppm = [
-            self._calc_mass_error(seq_mz, prec_mz, prec_charge, isotope)
-            for isotope in range(
-                self.isotope_error_range[0],
-                self.isotope_error_range[1] + 1,
-            )
-        ]
-        return any(abs(d) < self.match_tolerance for d in delta_mass_ppm), [abs(d) for d in delta_mass_ppm]
+        errors_ppm = self._precursor_errors_ppm(
+            seq.unsqueeze(0),
+            torch.tensor([prec_mz], device=seq.device, dtype=torch.float64),
+            torch.tensor([prec_charge], device=seq.device, dtype=torch.float64),
+        )[0]
+        return bool((errors_ppm < self.match_tolerance).any()), errors_ppm.tolist()
 
     def batched_matches_precursor(
         self,
@@ -1404,28 +1419,56 @@ class MassMatchesPrecursor(MassMetrics):
         prec_mz: torch.Tensor,
         prec_charge: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        matches = []
-        delta_mass_ppm = []
-        for i in range(tokenized_sequences.shape[0]):
-            tokens = tokenized_sequences[i]
-            matches_seq, delta_mass_ppm_seq = self.matches_precursor(
-                tokens,
-                prec_mz[i].item(),
-                prec_charge[i].item(),
-            )
-            matches.append(matches_seq)
-            delta_mass_ppm.append(delta_mass_ppm_seq)
-        return torch.tensor(matches), torch.tensor(delta_mass_ppm)
+        """Match a peptide batch without transferring results off its device.
 
-    def _calc_mass_error(
+        Parameters
+        ----------
+        tokenized_sequences : torch.Tensor
+            Token sequences of shape ``(batch, sequence_length)``.
+        prec_mz, prec_charge : torch.Tensor
+            Measured m/z and charge for every peptide, each of shape ``(batch,)``.
+
+        Returns
+        -------
+        tuple[torch.Tensor, torch.Tensor]
+            Boolean matches of shape ``(batch,)`` and absolute ppm errors of
+            shape ``(batch, isotope_count)``, both on the token device. Errors
+            use the default floating dtype; matching uses their float64 values.
+        """
+        errors_ppm = self._precursor_errors_ppm(tokenized_sequences, prec_mz, prec_charge)
+        return (errors_ppm < self.match_tolerance).any(dim=1), errors_ppm.to(torch.get_default_dtype())
+
+    def _precursor_errors_ppm(
         self,
-        mz_theoretical: float,
-        mz_measured: float,
-        charge: int,
-        isotope: int = 0,
-    ) -> float:
-        """Calculate the mass error between theoretical and actual mz in ppm."""
-        return float((mz_theoretical - (mz_measured - isotope * MASS_ISOTOPE / charge)) / mz_measured * 10**6)
+        tokenized_sequences: torch.Tensor,
+        prec_mz: torch.Tensor,
+        prec_charge: torch.Tensor,
+    ) -> torch.Tensor:
+        """Calculate absolute ppm errors with the scalar operation order."""
+        assert tokenized_sequences.ndim == 2
+        assert prec_mz.shape == prec_charge.shape == tokenized_sequences.shape[:1]
+        isotope_min, isotope_max = self.isotope_error_range
+        isotope_count = len(range(isotope_min, isotope_max + 1))
+        if tokenized_sequences.shape[1] == 0:
+            return torch.full(
+                (tokenized_sequences.shape[0], isotope_count),
+                float("inf"),
+                device=tokenized_sequences.device,
+                dtype=torch.float64,
+            )
+        charges = prec_charge.to(device=tokenized_sequences.device)
+        mz_theoretical = self.alphabet.calc_mass_batch_from_tokens(tokenized_sequences, charges.long()).double()
+        mz_measured = prec_mz.to(device=tokenized_sequences.device, dtype=torch.float64)
+        isotopes = torch.arange(isotope_count, device=tokenized_sequences.device, dtype=torch.float64) + isotope_min
+        errors_ppm = (
+            (
+                mz_theoretical[:, None]
+                - (mz_measured[:, None] - isotopes[None, :] * MASS_ISOTOPE / charges.double()[:, None])
+            )
+            / mz_measured[:, None]
+            * 10**6
+        )
+        return errors_ppm.abs()
 
 
 class PrecursorMatchRate(MassMetrics):
@@ -1548,7 +1591,7 @@ class PrecursorMatchRate(MassMetrics):
         )
         matched = ((calc_mz[:, None] >= lower_bounds) & (calc_mz[:, None] <= upper_bounds)).any(dim=1)
         resolved = torch.tensor(
-            [bool(row) and np.isfinite(row).all() for row in self.alphabet.get_residue_masses_batch(preds)],
+            [bool(row) and np.isfinite(row).all() for row in self.alphabet.get_residue_masses(preds)],
             device=preds.device,
         )
         matched &= resolved

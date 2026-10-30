@@ -347,20 +347,48 @@ def _draw_replicates(  # noqa: PLR0913 - explicit sampling controls
             for model, values in parts.items()
         }
         memberships = [inverse]
+    reduced = {}
+    for model, sources in parts.items():
+        reduced[model] = []
+        for arrays, membership in zip(sources, memberships, strict=True):
+            counts = np.column_stack(
+                [np.ones(len(membership), dtype=np.int64), *[arrays[name] for name in COUNT_COLUMNS]]
+            )
+            if resampling_unit == "entry":
+                present, totals = membership, np.asfortranarray(counts)
+            else:
+                present, local = np.unique(membership, return_inverse=True)
+                totals = np.zeros((len(present), counts.shape[1]), dtype=counts.dtype, order="F")
+                np.add.at(totals, local, counts)
+            selection = slice(present[0], present[-1] + 1) if present[-1] - present[0] + 1 == len(present) else present
+            reduced[model].append((selection, totals))
     draws = {f"{model}__{metric}": np.empty(num_replicates) for model in parts for metric in RACE_METRICS}
     index = 0
     rng = np.random.default_rng(seed)
     for chunk in multinomial_weights(units, num_replicates, rng, chunk_size=chunk_size):
-        for weights in chunk:
-            for model, sources in parts.items():
-                reductions = []
-                for arrays, membership in zip(sources, memberships, strict=True):
-                    selected = weights[membership]
-                    values = _reduce(arrays, selected)
-                    reductions.append(values if selected.sum() else dict.fromkeys(RACE_METRICS, float("nan")))
-                for metric in RACE_METRICS:
-                    draws[f"{model}__{metric}"][index] = np.mean([values[metric] for values in reductions])
-            index += 1
+        stop = index + len(chunk)
+        for model, sources in reduced.items():
+            reductions = []
+            for present, totals in sources:
+                psms, matched, emitted, aa_matches, aa_predicted, aa_target = (chunk[:, present] @ totals).T
+                values = precision_recall_from_counts(
+                    aa_target=aa_target,
+                    aa_predicted=aa_predicted,
+                    aa_matched=aa_matches,
+                    pep_target=psms,
+                    pep_emitted=emitted,
+                    pep_matched=matched,
+                )
+                metrics = np.column_stack(
+                    [values["pep_recall"], values["pep_precision"], values["aa_recall"], values["aa_prec"]]
+                )
+                metrics[psms == 0] = np.nan
+                reductions.append(metrics)
+            samples = np.stack(reductions, axis=-1).mean(axis=-1)
+            for metric, values in zip(RACE_METRICS, samples.T, strict=True):
+                draws[f"{model}__{metric}"][index:stop] = values
+        index = stop
+    assert index == num_replicates
     return draws
 
 
