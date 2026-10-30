@@ -2,10 +2,8 @@
 
 from pathlib import Path
 
-from matplotlib.colors import to_hex
+import yaml
 from omegaconf import OmegaConf
-
-from alphanovo.utils.figures.baselines import BASELINE_COLORS
 
 
 def load_config(path: Path) -> dict:
@@ -59,4 +57,4 @@ MODEL_MARKERS = {
 MODEL_MARKER_COLOR = "#333333"
 BACKDROP_COLOR = "#e4e4e4"
 
-MODEL_COLORS: dict[str, str] = {name: to_hex(BASELINE_COLORS[name]) for name in MODEL_MARKERS}
+MODEL_COLORS: dict[str, str] = yaml.safe_load(Path(__file__).with_name("baselines.yaml").read_text())

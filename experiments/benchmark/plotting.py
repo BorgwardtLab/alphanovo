@@ -10,8 +10,7 @@ from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 
 from alphanovo.utils.figures.bands import validate_stroke_widths
-from alphanovo.utils.figures.baselines import BASELINE_COLORS
-from alphanovo.utils.figures.config import MODEL_MARKERS
+from alphanovo.utils.figures.config import MODEL_COLORS, MODEL_MARKERS
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import save_figure
 
@@ -237,7 +236,7 @@ def model_legend_handles(models: Iterable[str], *, markers: bool = False) -> lis
             Line2D(
                 [],
                 [],
-                color=BASELINE_COLORS[model],
+                color=MODEL_COLORS[model],
                 label=DISPLAY_LABELS.get(model, model),
                 linewidth=plot_settings.linewidths["emphasis" if is_alphanovo else "large"],
                 marker=MODEL_MARKERS[model] if markers else None,

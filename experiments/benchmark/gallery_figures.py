@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
 
-from alphanovo.utils.figures.baselines import BASELINE_COLORS
+from alphanovo.utils.figures.config import MODEL_COLORS
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.benchmark.plotting import (
     DISPLAY_LABELS,
@@ -247,7 +247,7 @@ def _regime_bar_panel(
             position,
             point,
             bottom=0,
-            color=BASELINE_COLORS[model],
+            color=MODEL_COLORS[model],
             width=0.7,
             zorder=2,
         )
