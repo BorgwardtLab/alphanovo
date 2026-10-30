@@ -30,6 +30,7 @@ import pytest
 import typer
 from alphabase.spectral_library.flat import SpecLibFlat
 from pyprojroot import here
+from pyteomics import mgf
 from typer.testing import CliRunner
 
 from alphanovo.constants.constants import MODIFICATIONS
@@ -322,6 +323,60 @@ def test_mgf_export_label_modes(label_source, valid_labels, tmp_path, mode):
         strict=True,
     ):
         np.testing.assert_array_equal(spectrum["peaks"], library.fragment_df.iloc[start:stop][["mz", "intensity"]])
+
+
+@pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])
+@pytest.mark.parametrize("mode", list(ConversionMode))
+@pytest.mark.parametrize(
+    ("metadata", "headers_expected"),
+    [
+        pytest.param(
+            {
+                "spectrum_title": "Index=999,SourceFile=run_A",
+                "source_file": "run_A.mzML",
+                "source_spectrum_id": "0009876",
+            },
+            ("Index=999,SourceFile=run_A", "10", "run_A.mzML", "0009876"),
+            id="stored-metadata",
+        ),
+        pytest.param(
+            {"source_file": "labels.mgf"},
+            ("Index=10,SourceFile=input", "10", "labels.mgf", "10"),
+            id="source-file-only",
+        ),
+        pytest.param(
+            {},
+            ("Index=10,SourceFile=input", "10", "input.hdf", "10"),
+            id="no-source-metadata",
+        ),
+    ],
+)
+def test_mgf_export_spectrum_identity(label_source, tmp_path, mode, metadata, headers_expected):
+    converter, source = label_source(["PEPTIDE"])
+    assert converter.process_single_file(source, tmp_path) == 1
+    library = SpecLibFlat()
+    library.load_hdf(str(source.with_suffix(".hdf")))
+    metadata_columns = ["spectrum_title", "source_file", "source_spectrum_id"]
+    library._precursor_df = library.precursor_df.drop(
+        columns=library.precursor_df.columns.intersection(metadata_columns)
+    )
+    for column, value in metadata.items():
+        library.precursor_df[column] = value
+    input_hdf = tmp_path / "input.hdf"
+    library.save_hdf(str(input_hdf))
+    output_mgf = tmp_path / "output.mgf"
+
+    convert_speclib_to_mgf(input_hdf, output_mgf, mode=mode)
+
+    with mgf.read(str(output_mgf), use_index=False) as reader:
+        spectra = list(reader)
+    assert len(spectra) == 1
+    params = spectra[0]["params"]
+    assert tuple(params[key] for key in ("title", "scans", "source_file", "source_spectrum_id")) == headers_expected
+    assert MGFParser.process_single_file(output_mgf, tmp_path, mode=mode) == 1
+    restored = SpecLibFlat()
+    restored.load_hdf(str(output_mgf.with_suffix(".hdf")))
+    assert restored.precursor_df["spec_idx"].tolist() == [10]
 
 
 @pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])
