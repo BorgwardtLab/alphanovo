@@ -860,3 +860,19 @@ def greedy_alphanovo_model(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> 
     model = AlphaNovo(**{**tiny_model_kwargs, "dim_feedforward": 16, "num_return_sequences": 1, "n_beams": 1})
     model._trainer = mock_trainer
     return model
+
+
+@pytest.fixture(
+    params=[
+        (None, None, False),
+        ("", ("", "", ""), False),
+        (" \t ", (" \t ", " ", ""), False),
+        ("PEPXIDE", ("PEPXIDE", "", ""), True),
+        ("M[Unknown]PEP", ("MPEP", "Unknown@M", "1"), True),
+        ("PEP-[Acetyl]", ("PEP", "Acetyl@Any_N-term", "-1"), True),
+        ("M[Oxidation]PEPTIDE", ("MPEPTIDE", "Oxidation@M", "1"), False),
+    ],
+    ids=["absent", "empty", "whitespace", "invalid-residue", "unknown-mod", "invalid-site", "valid"],
+)
+def converter_label_case(request):
+    return request.param

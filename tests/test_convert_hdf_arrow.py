@@ -361,25 +361,64 @@ def test_stored_metadata_follows_conversion_mode(
         }
 
 
-@pytest.mark.parametrize(
-    "label",
-    [None, ("", "", ""), ("PEPXIDE", "", ""), ("MPEPTIDE", "Unknown@M", "1"), ("MPEPTIDE", "Oxidation@M", "2")],
-)
 @pytest.mark.parametrize("mode", [None, ConversionMode.LABELED], ids=["default", "labeled"])
-def test_stored_labels_are_required_unless_discarded(stored_label_conversion, label, mode):
+def test_stored_conversion_retains_unusable_labels(
+    stored_label_conversion, converter_label_case, sample_data, mode, caplog
+):
+    _raw_label, label, malformed = converter_label_case
     source, output, prepare_label = stored_label_conversion
     convert = prepare_label(label)
     options = {} if mode is None else {"mode": mode}
-    with pytest.raises(ValueError) as error:
-        convert(**options)
-    assert str(source) in str(error.value)
-    assert f"index {0 if label is None else 1}" in str(error.value)
-    assert not output.exists()
-
-    converted = convert(mode=ConversionMode.SPECTRA_ONLY)
+    converted = convert(**options)
+    assert output.exists()
     assert len(converted) == 5
-    assert converted[list(LABEL_COLUMNS[:3])].eq("").all().all()
-    assert converted["nAA"].eq(0).all()
+    expected = label if label and label[0].strip() and not malformed else ("", "", "")
+    assert tuple(converted.loc[1, list(LABEL_COLUMNS[:3])]) == expected
+    assert converted.loc[1, "nAA"] == len(expected[0])
+    if label is None:
+        assert converted[list(LABEL_COLUMNS[:3])].eq("").all().all()
+        assert converted["nAA"].eq(0).all()
+    else:
+        assert converted.loc[0, "sequence"] == sample_data["sequences"][0]
+    assert converted["spec_idx"].tolist() == sample_data["spec_idxs"]
+    assert converted["precursor_mz"].tolist() == sample_data["precursor_mzs"]
+    assert converted["charge"].tolist() == sample_data["charges"]
+    assert converted["rt"].tolist() == sample_data["rts"]
+    warnings = [record.message for record in caplog.records if record.levelname == "WARNING"]
+    assert bool(warnings) == malformed
+    if malformed:
+        assert str(source) in warnings[0]
+        assert "index 1" in warnings[0]
+
+
+def test_tabular_label_policy_preserves_order_and_warns_once(converter_label_case, caplog):
+    _raw_label, annotation, malformed = converter_label_case
+    source = pd.DataFrame({"spec_idx": [10, 11], "precursor_mz": [500.0, 600.0]}, index=[4, 2])
+    if annotation is not None:
+        for column, value in zip(LABEL_COLUMNS[:3], annotation, strict=True):
+            source[column] = value
+    original = source.copy(deep=True)
+    converted = ConversionMode.LABELED.apply_labels(source, source="annotated.hdf")
+    expected = annotation if annotation and annotation[0].strip() and not malformed else ("", "", "")
+    assert converted[list(LABEL_COLUMNS[:3])].to_numpy().tolist() == [list(expected)] * 2
+    assert converted["nAA"].tolist() == [len(expected[0])] * 2
+    pd.testing.assert_frame_equal(converted[["spec_idx", "precursor_mz"]], original[["spec_idx", "precursor_mz"]])
+    pd.testing.assert_frame_equal(source, original)
+    warnings = [record.message for record in caplog.records if record.levelname == "WARNING"]
+    assert len(warnings) == int(malformed)
+    if malformed:
+        assert "annotated.hdf" in warnings[0]
+        assert "index 0" in warnings[0]
+
+
+@pytest.mark.parametrize("error_type", [AttributeError, TypeError, RuntimeError])
+def test_tabular_label_policy_propagates_unexpected_parser_errors(monkeypatch, error_type):
+    def parse_label(*args):
+        raise error_type("parser bug")
+
+    monkeypatch.setattr("alphanovo.utils.converters.labels.peptide_annotations", parse_label)
+    with pytest.raises(error_type, match="parser bug"):
+        ConversionMode.LABELED.apply_labels(pd.DataFrame({"sequence": ["PEPTIDE"]}), source="annotated.hdf")
 
 
 @pytest.mark.parametrize("mode", [None, *ConversionMode], ids=["default", "spectra-only", "labeled"])

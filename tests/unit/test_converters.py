@@ -146,7 +146,7 @@ def _write_label_mgf(path, labels, *, missing_peaks=False, charges=None):
     charges = [2] * len(labels) if charges is None else charges
     path.write_text(
         "".join(
-            f"BEGIN IONS\nTITLE=Index={index}\nPEPMASS=500.0\nRTINSECONDS=100\n"
+            f"BEGIN IONS\nSCANS={index}\nPEPMASS=500.0\nRTINSECONDS=100\n"
             + (f"CHARGE={charge}+\n" if charge is not None else "")
             + (f"SEQ={label}\n" if label is not None else "")
             + "ISOLATION_WINDOW_TARGET_MZ=500.0\nISOLATION_WINDOW_LOWER_OFFSET=0.7\n"
@@ -204,6 +204,7 @@ def test_conversion_label_modes(label_source, valid_labels, tmp_path, mode):
     df = library.precursor_df
     assert df["spec_idx"].tolist() == expected_ids
     assert df["source_file"].tolist() == [path.name] * len(expected_ids)
+    assert "source_spectrum_id" not in df
     assert df["precursor_mz"].tolist() == [500.0] * len(expected_ids)
     assert df["charge"].tolist() == [2] * len(expected_ids)
     assert df["rt"].tolist() == [100.0] * len(expected_ids)
@@ -256,21 +257,42 @@ def test_converted_modifications_encode(label_source, tmp_path, alphabet, label,
     )
 
 
-@pytest.mark.parametrize(
-    ("label", "reason"),
-    [(None, "nonempty peptide label"), ("", "nonempty peptide label"), ("M[Unresolved]PEP", "Unknown modifications")],
-)
-def test_required_label_error_stops_conversion(label_source, tmp_path, label, reason):
+def test_conversion_retains_spectra_with_unusable_labels(label_source, tmp_path, converter_label_case, caplog):
+    label, columns, malformed = converter_label_case
     converter, path = label_source(["PEPTIDE", label])
-    with pytest.raises(ValueError) as error:
+    assert converter.process_single_file(path, tmp_path) == 2
+    library = SpecLibFlat()
+    library.load_hdf(str(path.with_suffix(".hdf")))
+    precursors = library.precursor_df
+    expected = columns if columns and columns[0].strip() and not malformed else ("", "", "")
+    assert tuple(precursors.loc[1, ["sequence", "mods", "mod_sites"]]) == expected
+    assert precursors["nAA"].tolist() == [7, len(expected[0])]
+    assert precursors["spec_idx"].tolist() == [10, 11]
+    assert precursors["precursor_mz"].tolist() == [500.0, 500.0]
+    assert precursors["charge"].tolist() == [2, 2]
+    assert precursors["rt"].tolist() == [100.0, 100.0]
+    np.testing.assert_array_equal(library.fragment_df["mz"], [110.0, 210.0, 111.0, 211.0])
+    np.testing.assert_array_equal(library.fragment_df["intensity"], [10.0, 20.0, 10.0, 20.0])
+    warnings = [record.message for record in caplog.records if record.levelname == "WARNING"]
+    assert bool(warnings) == malformed
+    if malformed:
+        assert str(path) in warnings[0]
+        assert "11" in warnings[0]
+        assert "index 1" in warnings[0]
+        assert repr(label) in warnings[0]
+
+
+@pytest.mark.parametrize("error_type", [AttributeError, TypeError, RuntimeError])
+def test_conversion_propagates_unexpected_label_errors(label_source, tmp_path, monkeypatch, error_type):
+    converter, path = label_source(["PEPTIDE"])
+
+    def parse_label(_label):
+        raise error_type("parser bug")
+
+    monkeypatch.setattr("alphanovo.utils.converters.base_converter.parse_modified_sequence", parse_label)
+    with pytest.raises(error_type, match="parser bug"):
         converter.process_single_file(path, tmp_path)
-    assert str(path) in str(error.value)
-    assert "11" in str(error.value)
-    assert "index 1" in str(error.value)
-    assert repr(label) in str(error.value)
-    assert reason in str(error.value)
     assert not path.with_suffix(".hdf").exists()
-    assert converter.process_single_file(path, tmp_path, mode=ConversionMode.SPECTRA_ONLY) == 2
 
 
 @pytest.mark.parametrize("mode", list(ConversionMode))
@@ -292,7 +314,19 @@ def test_reference_labels_arrow_roundtrip(label_source, valid_labels, tmp_path):
     arrow_to_hdf(arrow_root / "validation", tmp_path / "roundtrip.hdf")
     restored = SpecLibFlat()
     restored.load_hdf(str(tmp_path / "roundtrip.hdf"))
-    columns = ["sequence", "mods", "mod_sites", "nAA", "spec_idx", "source_file", "charge", "precursor_mz", "rt"]
+    assert "source_spectrum_id" not in restored.precursor_df
+    columns = [
+        "sequence",
+        "mods",
+        "mod_sites",
+        "nAA",
+        "spec_idx",
+        "source_file",
+        "spectrum_title",
+        "charge",
+        "precursor_mz",
+        "rt",
+    ]
     pd.testing.assert_frame_equal(library.precursor_df[columns], restored.precursor_df[columns], check_dtype=False)
     pd.testing.assert_frame_equal(library.fragment_df, restored.fragment_df, check_dtype=False)
 
@@ -307,6 +341,7 @@ def test_mgf_export_label_modes(label_source, valid_labels, tmp_path, mode):
     output = tmp_path / "export.mgf"
     options = {} if mode is None else {"mode": mode}
     convert_speclib_to_mgf(source.with_suffix(".hdf"), output, **options)
+    assert "SOURCE_SPECTRUM_ID=" not in output.read_text()
     spectra = _parse_mgf_content(output)
     assert len(spectra) == len(library.precursor_df)
     if mode == ConversionMode.SPECTRA_ONLY:
@@ -336,17 +371,17 @@ def test_mgf_export_label_modes(label_source, valid_labels, tmp_path, mode):
                 "source_file": "run_A.mzML",
                 "source_spectrum_id": "0009876",
             },
-            ("Index=999,SourceFile=run_A", "10", "run_A.mzML", "0009876"),
+            ("Index=999,SourceFile=run_A", "10", "run_A.mzML"),
             id="stored-metadata",
         ),
         pytest.param(
             {"source_file": "labels.mgf"},
-            ("Index=10,SourceFile=input", "10", "labels.mgf", "10"),
+            ("Index=10,SourceFile=input", "10", "labels.mgf"),
             id="source-file-only",
         ),
         pytest.param(
             {},
-            ("Index=10,SourceFile=input", "10", "input.hdf", "10"),
+            ("Index=10,SourceFile=input", "10", "input.hdf"),
             id="no-source-metadata",
         ),
     ],
@@ -372,7 +407,8 @@ def test_mgf_export_spectrum_identity(label_source, tmp_path, mode, metadata, he
         spectra = list(reader)
     assert len(spectra) == 1
     params = spectra[0]["params"]
-    assert tuple(params[key] for key in ("title", "scans", "source_file", "source_spectrum_id")) == headers_expected
+    assert tuple(params[key] for key in ("title", "scans", "source_file")) == headers_expected
+    assert "source_spectrum_id" not in params
     assert MGFParser.process_single_file(output_mgf, tmp_path, mode=mode) == 1
     restored = SpecLibFlat()
     restored.load_hdf(str(output_mgf.with_suffix(".hdf")))
@@ -380,11 +416,8 @@ def test_mgf_export_spectrum_identity(label_source, tmp_path, mode, metadata, he
 
 
 @pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])
-@pytest.mark.parametrize(
-    "label",
-    [None, ("", "", ""), ("PEPXIDE", "", ""), ("MPEPTIDE", "Unknown@M", "1"), ("MPEPTIDE", "Oxidation@M", "2")],
-)
-def test_mgf_export_rejects_invalid_labels_before_writing(label_source, tmp_path, label):
+def test_mgf_export_preserves_spectra_with_unusable_labels(label_source, tmp_path, converter_label_case, caplog):
+    _raw_label, label, malformed = converter_label_case
     converter, source = label_source(["PEPTIDE", "PEPTIDE"])
     converter.process_single_file(source, tmp_path)
     hdf = source.with_suffix(".hdf")
@@ -396,13 +429,17 @@ def test_mgf_export_rejects_invalid_labels_before_writing(label_source, tmp_path
         library.precursor_df.loc[1, ["sequence", "mods", "mod_sites"]] = label
     library.save_hdf(str(hdf))
     output = tmp_path / "export.mgf"
-    with pytest.raises(ValueError, match=f"index {0 if label is None else 1}"):
-        convert_speclib_to_mgf(hdf, output)
-    assert not output.exists()
-    convert_speclib_to_mgf(hdf, output, mode=ConversionMode.SPECTRA_ONLY)
+    convert_speclib_to_mgf(hdf, output)
     spectra = _parse_mgf_content(output)
     assert len(spectra) == 2
-    assert all("sequence" not in spectrum for spectrum in spectra)
+    expected = label if label and label[0].strip() and not malformed else ("", "", "")
+    assert spectra[1]["sequence"] == format_sequence_with_mods(*expected)
+    np.testing.assert_array_equal(spectra[1]["peaks"], library.fragment_df.iloc[2:4][["mz", "intensity"]])
+    warnings = [record.message for record in caplog.records if record.levelname == "WARNING"]
+    assert bool(warnings) == malformed
+    if malformed:
+        assert str(hdf) in warnings[0]
+        assert "index 1" in warnings[0]
 
 
 @pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])
@@ -561,23 +598,14 @@ class TestBaseSpectrumConverter:
         columns = BaseSpectrumConverter.label_columns(label)
         assert (columns["mods"], columns["mod_sites"]) == (mods, sites)
 
-    @pytest.mark.parametrize(
-        ("label", "reason"),
-        [
-            ("AM[Met->Hse]A", "Unknown modifications"),
-            ("M[Undefined]", "Unknown modifications"),
-        ],
-    )
-    def test_invalid_required_label_raises(self, label, reason):
-        with pytest.raises(ValueError, match=reason):
-            BaseSpectrumConverter.label_columns(label, mode=ConversionMode.LABELED)
+    def test_label_columns_clear_unusable_annotations(self, converter_label_case, caplog):
+        label, columns, malformed = converter_label_case
+        result = BaseSpectrumConverter.label_columns(label)
+        expected = columns if columns and columns[0].strip() and not malformed else ("", "", "")
+        assert result == dict(zip(("sequence", "mods", "mod_sites", "nAA"), (*expected, len(expected[0])), strict=True))
+        assert ("Clearing invalid peptide label" in caplog.text) == malformed
 
-    @pytest.mark.parametrize("label", [None, "", "   "])
-    def test_missing_required_label_raises(self, label):
-        with pytest.raises(ValueError, match="nonempty peptide label"):
-            BaseSpectrumConverter.label_columns(label, mode=ConversionMode.LABELED)
-
-    @pytest.mark.parametrize("error_type", [AttributeError, TypeError])
+    @pytest.mark.parametrize("error_type", [AttributeError, TypeError, RuntimeError])
     def test_unexpected_parser_errors_propagate(self, error_type):
         with (
             patch(

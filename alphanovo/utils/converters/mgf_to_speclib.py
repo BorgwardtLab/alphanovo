@@ -1,10 +1,4 @@
-"""
-Module for converting MGF files to HDF spectral library format.
-
-This module provides functionality to parse MGF (Mascot Generic Format) files
-and convert them into HDF spectral library format. It handles peptide modifications,
-spectrum parsing, and chunked processing of large files.
-"""
+"""Convert MGF spectra and peptide labels to HDF spectral libraries."""
 
 import math
 import re
@@ -170,8 +164,7 @@ class MGFParser(BaseSpectrumConverter):
         *,
         mode: ConversionMode = ConversionMode.LABELED,
     ) -> int:
-        """
-        Process a single MGF file and save the result.
+        """Process a single MGF file and save the result.
 
         Parameters
         ----------
@@ -180,8 +173,8 @@ class MGFParser(BaseSpectrumConverter):
         output_folder : Path
             The folder to save the output files
         mode : ConversionMode, optional
-            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
-            reference chemistry for every spectrum, independently of the model vocabulary.
+            Preserve valid labels and clear unusable labels in the default
+            ``labeled`` mode; discard all labels in ``spectra-only`` mode.
 
         Returns
         -------
@@ -191,7 +184,7 @@ class MGFParser(BaseSpectrumConverter):
         Notes
         -----
         Invalid spectrum data stops conversion before writing the output file in either
-        mode. Labeled conversion also stops on missing or invalid peptide labels.
+        mode. Missing or invalid peptide labels leave the spectrum unlabeled.
 
         Supply acquisition charge upstream in the MGF's ``CHARGE`` field;
         search-engine assignments can differ. Conversion preserves ``CHARGE``
@@ -213,13 +206,9 @@ class MGFParser(BaseSpectrumConverter):
             scan_value = str(params.get("scans", params.get("title", spectrum_index)))
             scan_id = cls._parse_scan_number(scan_value, spectrum_index)
             sequence = params.get("seq")
-            try:
-                label = cls.label_columns(sequence, mode=mode)
-            except ValueError as error:
-                raise ValueError(
-                    f"Invalid peptide label {sequence!r} in {file_path}, spectrum {scan_id} "
-                    f"(index {spectrum_index}): {error}"
-                ) from error
+            label = cls.label_columns(
+                sequence, mode=mode, source=str(file_path), spectrum=f"{scan_id} (index {spectrum_index})"
+            )
 
             try:
                 isolation_window = cls._extract_isolation_window_info(params)
@@ -243,7 +232,8 @@ class MGFParser(BaseSpectrumConverter):
                     "flat_frag_start_idx": fragment_start_idx,
                     "flat_frag_stop_idx": fragment_stop_idx,
                     "spec_idx": scan_id,
-                    "source_file": file_path.name,
+                    "source_file": str(params.get("source_file", file_path.name)),
+                    "spectrum_title": str(params.get("title", scan_value)),
                     **isolation_window,
                 }
 

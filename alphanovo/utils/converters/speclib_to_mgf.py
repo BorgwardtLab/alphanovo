@@ -1,9 +1,4 @@
-"""
-Module for converting HDF spectral library format back to MGF files.
-
-This module provides functionality to load spectral libraries from HDF format
-and write them out as MGF (Mascot Generic Format) files.
-"""
+"""Export HDF spectral libraries as MGF files."""
 
 from pathlib import Path
 from typing import Annotated
@@ -35,7 +30,7 @@ def convert_speclib_to_mgf(
     output_mgf : Path
         Path for the output MGF file.
     mode : ConversionMode, optional
-        Preserve complete valid labels by default, or omit all peptide
+        Preserve usable labels by default, or omit all peptide
         annotations in ``spectra-only`` mode.
 
     Notes
@@ -76,7 +71,6 @@ def convert_speclib_to_mgf(
             frag_start = int(precursor["flat_frag_start_idx"])
             frag_end = int(precursor["flat_frag_stop_idx"])
             spec_idx = precursor["spec_idx"]
-            source_id = precursor.get("source_spectrum_id", str(spec_idx))
             source_file = precursor.get("source_file", input_hdf.name)
             title = precursor.get("spectrum_title", f"Index={spec_idx},SourceFile={input_hdf.stem}")
 
@@ -84,13 +78,13 @@ def convert_speclib_to_mgf(
 
             outfile.write("BEGIN IONS\n")
             outfile.write(f"TITLE={title}\nSCANS={spec_idx}\n")
-            outfile.write(f"SOURCE_FILE={source_file}\nSOURCE_SPECTRUM_ID={source_id}\n")
+            outfile.write(f"SOURCE_FILE={source_file}\n")
             outfile.write(f"PEPMASS={pepmass}\n")
             if pd.notna(charge) and charge > 0:
                 outfile.write(f"CHARGE={int(charge)}+\n")
             if rt > 0:
                 outfile.write(f"RTINSECONDS={rt}\n")
-            if mode.labels_required:
+            if mode.preserves_labels:
                 formatted_seq = format_sequence_with_mods(sequence, mods, mod_sites)
                 outfile.write(f"SEQ={formatted_seq}\n")
             for name in ISOLATION_WINDOW_COLUMNS:
@@ -121,7 +115,7 @@ def process_folder(
     output_folder : Path
         Output directory for MGF files
     mode : ConversionMode, optional
-        Preserve complete labels by default, or discard all labels.
+        Preserve usable labels by default, or discard all labels.
     """
     hdf_files = list(input_folder.glob("*.hdf"))
     if not hdf_files:
@@ -135,7 +129,7 @@ def process_folder(
 
 
 def main() -> None:
-    """Main function to handle CLI."""
+    """Run the HDF-to-MGF conversion CLI."""
     app = typer.Typer(help="Convert HDF spectral library files back to MGF format.")
 
     @app.command()
@@ -158,7 +152,7 @@ def main() -> None:
         ],
         mode: Annotated[
             ConversionMode,
-            typer.Option("--mode", help="Keep valid labels for every spectrum or discard all labels"),
+            typer.Option("--mode", help="Preserve usable peptide labels or discard all labels"),
         ] = ConversionMode.LABELED,
     ) -> None:
         """Converts HDF spectral library file(s) to MGF format."""

@@ -54,8 +54,11 @@ def peptide_annotations(
     ----------
     sequence : str
         Nonempty unmodified sequence of supported amino-acid residues.
-    mods, sites : str
-        Semicolon-separated AlphaBase annotations and corresponding sites.
+    mods : str
+        Semicolon-separated modification names in AlphaBase format.
+    sites : str
+        Semicolon-separated matching sites: 0 for N-terminal, -1 for C-terminal,
+        and one-based residue positions.
     validate_terminal : bool
         Require residue-specific terminal annotations at their named terminus.
         Disable when encoding stored labels at their supplied residue sites.
@@ -95,7 +98,8 @@ def normalize_modification_site(sequence: str, mod_name: str, site: int, *, vali
     mod_name : str
         AlphaBase annotation or explicit numeric mass delta.
     site : int
-        AlphaBase site: 0, -1, or a one-based residue index.
+        AlphaBase site: 0 for N-terminal, -1 for C-terminal, or a one-based
+        residue index.
     validate_terminal : bool
         Require residue-specific terminal annotations at their named terminus.
         Residue matching, site bounds, and terminal alias checks always apply.

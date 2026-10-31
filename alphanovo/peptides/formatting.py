@@ -12,7 +12,7 @@ from alphanovo.peptides.annotations import (
 
 
 def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) -> str:
-    """Format annotations as ProForma UniMod accessions or signed mass deltas.
+    """Format a peptide with ProForma UniMod tags or signed mass deltas.
 
     Multiple annotations at the same site are preserved. Named annotations
     without a UniMod accession are represented by their catalogue mass delta,
@@ -22,8 +22,11 @@ def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) 
     ----------
     sequence : str
         Unmodified amino-acid sequence.
-    mods_str, mod_sites_str : str
-        Semicolon-separated AlphaBase annotation names and matching sites.
+    mods_str : str
+        Semicolon-separated modification names in AlphaBase format.
+    mod_sites_str : str
+        Semicolon-separated matching sites: 0 for N-terminal, -1 for C-terminal,
+        and one-based residue positions.
 
     Returns
     -------
