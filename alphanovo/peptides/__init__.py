@@ -1,4 +1,4 @@
-"""Peptide chemistry shared by spectrum converters and tokenizers."""
+"""Peptide chemistry shared by data readers, tokenizers, and evaluators."""
 
 from alphanovo.peptides.annotations import modification_metadata, normalize_modification_site, peptide_annotations
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
@@ -13,4 +13,5 @@ __all__ = [
     "normalize_modification_site",
     "parse_modified_sequence",
     "peptide_annotations",
+    "reference_residue_masses",
 ]
