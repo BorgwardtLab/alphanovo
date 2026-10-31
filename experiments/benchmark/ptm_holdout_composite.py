@@ -406,7 +406,7 @@ def _draw_page(  # noqa: PLR0913 - data, rows, bands, columns, title and aliases
                 + ["B=backbones"]
             )
             if performance_only
-            else "overlapping strata; spectrum-weighted scores; bars=N spectra; B=backbones"
+            else "overlapping strata; PSM-weighted scores; bars=N PSMs; B=backbones"
         ),
         ha="center",
         fontsize=plot_settings.font_sizes["small"] if performance_only else plot_settings.axes["label_size"],
