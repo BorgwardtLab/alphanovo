@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from enum import StrEnum
 
 import pandas as pd
+from loguru import logger
 
 from alphanovo.peptides.annotations import peptide_annotations
 
@@ -33,8 +34,8 @@ class ConversionMode(StrEnum):
     LABELED = "labeled"
 
     @property
-    def labels_required(self) -> bool:
-        """Whether every spectrum must have a valid peptide label.
+    def preserves_labels(self) -> bool:
+        """Whether conversion preserves usable peptide labels.
 
         Returns
         -------
@@ -67,40 +68,48 @@ class ConversionMode(StrEnum):
                 ]
 
     def apply_labels(self, precursors: pd.DataFrame, *, source: str) -> pd.DataFrame:
-        """Validate peptide labels or discard their annotations and metadata.
+        """Preserve usable labels, clearing absent or malformed annotations.
 
         Parameters
         ----------
         precursors : pandas.DataFrame
             Spectrum metadata with AlphaBase label columns.
         source : str
-            Input path used in annotation errors.
+            Input path used in annotation warnings.
 
         Returns
         -------
         pandas.DataFrame
-            Validated labels, or empty label strings and zero residue counts
-            with peptide-derived metadata removed.
-
-        Raises
-        ------
-        ValueError
-            If required labels are missing or invalid.
+            Valid labels or empty label strings with zero residue counts.
+            Spectra-only conversion also removes peptide-derived metadata.
         """
-        if not self.labels_required:
+        if not self.preserves_labels:
             return precursors[self.input_columns(precursors.columns)].assign(sequence="", mods="", mod_sites="", nAA=0)
 
         labels = precursors.reindex(columns=["sequence", "mods", "mod_sites"], fill_value="").fillna("")
-        # Validate each annotation once, retaining its first spectrum position for errors.
+        labels = labels.map(lambda value: "" if isinstance(value, str) and not value.strip() else value)
+        # Validate repeated annotations once, retaining their first spectrum position for warnings.
         labels_unique = labels.reset_index(drop=True).drop_duplicates()
+        labels_invalid = []
         for label in labels_unique.itertuples():
+            if not label.sequence and not label.mods and not label.mod_sites:
+                continue
             try:
                 peptide_annotations(label.sequence, label.mods, label.mod_sites)
             except ValueError as error:
-                raise ValueError(
-                    f"Invalid peptide label in {source}, spectrum at index {label.Index}: "
-                    f"sequence={label.sequence!r}, mods={label.mods!r}, sites={label.mod_sites!r}: {error}"
-                ) from error
+                logger.warning(
+                    "Clearing invalid peptide label in {}, spectrum at index {}: "
+                    "sequence={!r}, mods={!r}, sites={!r}: {}",
+                    source,
+                    label.Index,
+                    label.sequence,
+                    label.mods,
+                    label.mod_sites,
+                    error,
+                )
+                labels_invalid.append((label.sequence, label.mods, label.mod_sites))
+        if labels_invalid:
+            labels.loc[pd.MultiIndex.from_frame(labels).isin(labels_invalid), :] = ""
         return precursors.assign(
             sequence=labels["sequence"],
             mods=labels["mods"],

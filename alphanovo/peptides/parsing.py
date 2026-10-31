@@ -19,7 +19,8 @@ def parse_modified_sequence(sequence: str) -> tuple[str, list[str], list[int], i
     Parameters
     ----------
     sequence : str
-        Bare or square-bracketed deltas, square-bracketed names, and UniMod IDs.
+        Peptide sequence with bare or square-bracketed mass deltas,
+        square-bracketed modification names, or UniMod IDs.
         Numeric deltas require an explicit sign and use integer or decimal
         notation without exponents. Repeated tags retain order and multiplicity.
 

@@ -148,7 +148,7 @@ def hdf_to_arrow(  # noqa: PLR0913
     overwrite : bool
         Whether to overwrite existing output.
     mode : ConversionMode, optional
-        Preserve complete valid labels by default, or discard all labels.
+        Preserve usable labels by default, or discard all labels.
     """
     mode = ConversionMode(mode)
     with h5py.File(hdf_path, "r") as f:
@@ -267,7 +267,7 @@ def arrow_to_hdf(
     overwrite : bool
         Whether to overwrite an existing output file.
     mode : ConversionMode, optional
-        Preserve complete valid labels by default, or discard all labels.
+        Preserve usable labels by default, or discard all labels.
     """
     mode = ConversionMode(mode)
     if hdf_path.exists() and not overwrite:
@@ -359,7 +359,7 @@ def hdf_to_arrow_cli(  # noqa: PLR0913
     rows_per_shard: int = 100_000,
     overwrite: bool = False,
     mode: Annotated[
-        ConversionMode, typer.Option("--mode", help="Keep valid labels for every spectrum or discard all labels")
+        ConversionMode, typer.Option("--mode", help="Preserve usable peptide labels or discard all labels")
     ] = ConversionMode.LABELED,
 ) -> None:
     """Convert an HDF spectral library to a materialized Arrow dataset."""
@@ -381,7 +381,7 @@ def arrow_to_hdf_cli(
     output_path: Annotated[Path, typer.Option("--output", help="Output HDF file")],
     overwrite: bool = False,
     mode: Annotated[
-        ConversionMode, typer.Option("--mode", help="Keep valid labels for every spectrum or discard all labels")
+        ConversionMode, typer.Option("--mode", help="Preserve usable peptide labels or discard all labels")
     ] = ConversionMode.LABELED,
 ) -> None:
     """Convert a materialized Arrow dataset to an HDF spectral library."""

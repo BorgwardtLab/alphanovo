@@ -1,9 +1,4 @@
-"""
-Module for converting mzML files to HDF spectral library format.
-
-This module provides functionality to parse mzML files using pyteomics
-and convert them into HDF spectral library format. It tracks spectrum indices.
-"""
+"""Convert mzML spectra to HDF spectral libraries, retaining spectrum identifiers."""
 
 import math
 import re
@@ -75,9 +70,8 @@ class MzMLParser(BaseSpectrumConverter):
     def _extract_isolation_window_info(precursor_info: dict, spectrum_index: int) -> dict[str, float]:
         """Extract the per-spectrum isolation window, or ``NaN`` when absent or invalid.
 
-        A missing or malformed window is not fatal in the converter: it is recorded as
-        ``NaN`` and warned about, then enforced at the inference scoring chokepoint in
-        window mode. ppm-mode inference is unaffected.
+        Record missing or malformed windows as ``NaN`` and log a warning.
+        Window-mode inference requires valid windows; ppm-mode inference does not.
         """
         nan_window = dict.fromkeys(ISOLATION_WINDOW_COLUMNS, float("nan"))
         isolation_window = precursor_info.get("isolationWindow")
@@ -186,8 +180,7 @@ class MzMLParser(BaseSpectrumConverter):
         *,
         mode: ConversionMode = ConversionMode.LABELED,
     ) -> int:
-        """
-        Process a single mzML file and save the result.
+        """Process a single mzML file and save the result.
 
         Parameters
         ----------
@@ -196,8 +189,8 @@ class MzMLParser(BaseSpectrumConverter):
         output_folder : Path
             The folder to save the output files
         mode : ConversionMode, optional
-            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
-            reference chemistry for every spectrum, independently of the model vocabulary.
+            Preserve valid labels and clear unusable labels in the default
+            ``labeled`` mode; discard all labels in ``spectra-only`` mode.
 
         Returns
         -------
@@ -207,7 +200,10 @@ class MzMLParser(BaseSpectrumConverter):
         Notes
         -----
         Invalid spectrum data stops conversion before writing the output file in either
-        mode. Labeled conversion also stops on missing or invalid peptide labels.
+        mode. Missing or invalid peptide labels leave the spectrum unlabeled.
+
+        Spectrum identifiers are stored as numeric ``spec_idx`` scan numbers, or
+        zero-based file positions when the mzML ID contains no scan number.
         """
         mode = ConversionMode(mode)
         precursor_list = []
@@ -222,13 +218,9 @@ class MzMLParser(BaseSpectrumConverter):
                     continue
                 sequence = spectrum.get("seq")
                 spectrum_id = spectrum.get("id", spectrum_index)
-                try:
-                    label = cls.label_columns(sequence, mode=mode)
-                except ValueError as error:
-                    raise ValueError(
-                        f"Invalid peptide label {sequence!r} in {file_path}, spectrum {spectrum_id!r} "
-                        f"(index {spectrum_index}): {error}"
-                    ) from error
+                label = cls.label_columns(
+                    sequence, mode=mode, source=str(file_path), spectrum=f"{spectrum_id!r} (index {spectrum_index})"
+                )
 
                 try:
                     precursor_data = cls.extract_precursor_info(spectrum, spectrum_index)
