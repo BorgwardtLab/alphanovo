@@ -208,6 +208,10 @@ BENCHMARK_SUITE_ROOT="$CAMPAIGN_ROOT/scored/ptm" \
   --out-dir "$CAMPAIGN_ROOT/figures/ptm"
 ```
 
+Use `--family all --min-psms 0` for the manuscript's complete PTM supplement,
+including sparsely sampled strata. Keep the 200-PSM floor for the training-support
+relationship and its median-recall summary.
+
 For Nine Species, set `scored_root` and `registry_root` in a copy of
 [nine_species.json](config/nine_species.json), relative to the JSON file:
 
