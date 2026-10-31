@@ -206,7 +206,8 @@ def _read_acquisition(
         return pd.DataFrame(records).set_index("source_spec_idx")
     assert raw_output is not None, f"Missing RAW extraction for {source}"
     frame = pq.read_table(raw_output).to_pandas().set_index("source_spec_idx")
-    frame["source_spectrum_id"] = frame["spec_idx"].astype(str)
+    assert "source_spectrum_id" in frame, "RAW extraction must retain native scan identifiers"
+    assert frame["source_spectrum_id"].map(lambda value: isinstance(value, str) and bool(value)).all()
     assert frame.index.tolist() == indices.tolist(), "RAW reader changed selection order"
     return frame
 

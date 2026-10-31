@@ -17,6 +17,11 @@ retention-time unit. MGF source times are seconds; HDF sources retain their own
 units, and preparation converts minutes to seconds for the MGF export.
 Exclusions are text files containing one I/L-normalized peptide backbone per line.
 Use an empty list when the configured cohort needs no exclusions.
+For HDF sources with differently named acquisition fields, `source_identity`
+maps `source_file` and `source_spectrum_id` to their source columns. The selected
+identifiers are retained as strings while complete HDF/MGF files and reference
+tables are regenerated. Declare the stored acquisition identifier, rather than
+the entry's position within the curated HDF.
 
 ```yaml
 output_dir: outputs/prepared
@@ -27,6 +32,9 @@ inputs:
     name: mouse
     rt_unit: minutes
     exclusions: [/shared/training_exclusions.txt]
+    source_identity:
+      source_file: acquisition_source
+      source_spectrum_id: source_spec_idx
 ```
 
 The existing Arrow converter remains available for materialized source splits:
@@ -67,12 +75,19 @@ The fresh output directory contains:
 - `references.parquet`: every retained entry with complete labels and acquisition
   metadata, keyed by `(dataset, species, input_file, input_entry_id)`. HLA sample
   and allele annotations present in the source HDF are retained for figure analyses.
+  `source_input_entry_id` and `source_input_position` retain the original HDF ID
+  and zero-based source position for explicit alignment of completed predictions.
 - `input_mapping.parquet`: the same keys plus `input_format`, `native_file`,
   `native_path`, `native_id`, `native_title` and `native_scans`. Native paths name
   the exact prepared files; runners enumerate them for each cohort and input file.
 - `references.yaml`: cohort declarations for public scoring.
 - `<dataset>/<species>/<name>.hdf` and `.mgf`: equivalent labeled inputs.
 - `summary.json`: PSM and unique acquisition-spectrum counts.
+
+When `stratum_manifest` names the curated PTM manifest in the preparation YAML,
+the output also contains `manifest.csv` with retained reference PSM counts.
+Use this manifest with the new scoring products so display thresholds and
+reported denominators describe the prepared population.
 
 The canonical `input_file` is the prepared HDF basename; `input_entry_id` is its
 string `spec_idx`. The mapping records HDF `spec_idx` and one-based MGF block
@@ -98,6 +113,35 @@ outputs from a temporary directory. Reference annotations are authoritative;
 analysis derives residue masses and I/L-normalized backbone groups when loading
 them. These derived fields are not stored in `references.parquet`.
 
+## HLA references and source spectra
+
+When HLA spectra and curated labels are stored separately, configure their
+native run/scan join and prepare complete labeled inputs:
+
+```yaml
+references: /shared/hla/full.parquet
+references_deleaked: /shared/hla/heldout.parquet
+reference_run_column: rawbase
+reference_id_column: scan
+input_id_column: spec_idx
+dataset: hla1_pxd6939
+species: hla1_pxd6939
+rt_unit: minutes
+output_dir: outputs/hla_prepared
+inputs:
+  - {path: /shared/hla/run.hdf, run: run, name: run}
+```
+
+```bash
+uv run python -m experiments.benchmark.prepare_hla /path/to/hla_prepare.yaml
+```
+
+The declared inputs select acquisition runs from the curated reference tables.
+Each label must match a stored native spectrum ID. Distinct labels for one scan
+become separate labeled inputs with repeated peaks and retained original source
+positions. The output includes full and held-out references, input mappings and
+the cohort JSON used by HLA scoring and motif analyses.
+
 ## Recover acquisition metadata
 
 When curated references need acquisition precursor fields, rebuild complete
@@ -121,6 +165,8 @@ Set `raw: null` for mzML-only sources. RAW sources require `python`, `library_di
 `timeout_seconds`, `include_reference_and_exception_peaks` and
 `extracted_manifest`. Set the last field to null to read RAW files, or to a CSV
 mapping `acquisition_source` to `extracted_spectra` to reuse completed extraction.
+Extracted spectra retain both zero-based `source_spec_idx` positions and the
+original native scan strings in `source_spectrum_id`.
 The configured AlphaRaw vendor environment runs `read_thermo.py`; it is separate
 from AlphaNovo's uv environment. Existing source files and deployments stay intact.
 

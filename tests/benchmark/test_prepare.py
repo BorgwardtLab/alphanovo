@@ -104,6 +104,48 @@ def test_fragment_assembly_preserves_reordered_and_repeated_spectra(fragment_lib
     pd.testing.assert_frame_equal(fragment_library.precursor_df, original)
 
 
+@pytest.mark.parametrize("source_ids", [[2, 0, 2], ["0002", "0000", "0002"]])
+def test_prepare_maps_declared_hdf_acquisition_columns(fragment_library, source_ids, tmp_path):
+    frame = fragment_library.precursor_df.rename(
+        columns={"source_file": "acquisition_source", "source_spectrum_id": "acquisition_id"}
+    )
+    frame["acquisition_id"] = source_ids
+    fragment_library._precursor_df = frame
+    fragment_library._protein_df = pd.DataFrame()
+    source = tmp_path / "source.hdf"
+    fragment_library.save_hdf(str(source))
+    config = {
+        "output_dir": "prepared",
+        "inputs": [
+            {
+                "path": str(source),
+                "dataset": "test",
+                "species": "mouse",
+                "name": "selected",
+                "rt_unit": "minutes",
+                "exclusions": [],
+                "source_identity": {
+                    "source_file": "acquisition_source",
+                    "source_spectrum_id": "acquisition_id",
+                },
+            }
+        ],
+    }
+    path = tmp_path / "prepare.yaml"
+    path.write_text(yaml.safe_dump(config))
+    summary = prepare(path)
+    reference = pd.read_parquet(tmp_path / "prepared/references.parquet")
+    assert summary == {"psms": 3, "spectra": 2}
+    assert reference.source_file.tolist() == ["run.raw"] * 3
+    assert reference.source_spectrum_id.tolist() == [str(value) for value in source_ids]
+    assert reference.input_entry_id.tolist() == ["0", "1", "2"]
+    assert reference.source_input_entry_id.tolist() == ["2", "0", "2"]
+    assert reference.source_input_position.tolist() == [0, 1, 2]
+    assert reference.sequence.tolist() == ["ACDE", "PEPTIDE", "MPEP"]
+    assert (tmp_path / "prepared/test/mouse/selected.hdf").is_file()
+    assert (tmp_path / "prepared/test/mouse/selected.mgf").is_file()
+
+
 @pytest.mark.parametrize("offsets", [[-1, 2], [1, 1], [0, 7], [0.5, 2], [0, np.nan]])
 def test_fragment_assembly_rejects_invalid_offsets(offsets):
     frame = pd.DataFrame([offsets], columns=["flat_frag_start_idx", "flat_frag_stop_idx"])
@@ -154,6 +196,22 @@ def test_exclusions_are_applied_once_during_preparation(prepared_config, tmp_pat
     assert reference.sequence.tolist() == ["ACDE", "MPEP"]
     with pytest.raises(FileExistsError):
         prepare(prepared_config)
+
+
+def test_stratum_manifest_uses_prepared_psm_population(prepared_config, tmp_path):
+    source = tmp_path / "strata.csv"
+    pd.DataFrame(
+        {"stratum": ["mouse"], "modification": ["configured group"], "built": [True], "psms_emitted": [4]}
+    ).to_csv(source, index=False)
+    original = source.read_bytes()
+    settings = yaml.safe_load(prepared_config.read_text())
+    settings["stratum_manifest"] = "strata.csv"
+    prepared_config.write_text(yaml.safe_dump(settings))
+    prepare(prepared_config)
+    manifest = pd.read_csv(tmp_path / "prepared/manifest.csv")
+    assert manifest.psms_emitted.tolist() == [3]
+    assert manifest.modification.tolist() == ["configured group"]
+    assert source.read_bytes() == original
 
 
 @pytest.mark.parametrize("input_format", ["mgf", "hdf"])

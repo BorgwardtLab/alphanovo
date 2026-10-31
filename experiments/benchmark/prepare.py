@@ -78,7 +78,7 @@ def _fragment_indices(frame: pd.DataFrame, fragments_count: int) -> tuple[np.nda
     return starts_prepared, stops_prepared, indices
 
 
-def write_prepared_inputs(  # noqa: PLR0913 - cohort identity and selection are explicit at preparation
+def write_prepared_inputs(  # noqa: PLR0913, PLR0915 - assemble one shared cohort and both native formats
     library: SpecLibFlat,
     destination: Path,
     *,
@@ -88,6 +88,7 @@ def write_prepared_inputs(  # noqa: PLR0913 - cohort identity and selection are 
     rt_unit: Literal["seconds", "minutes"],
     excluded_backbones: set[str],
     seen_psms: set[tuple],
+    source_input_positions: np.ndarray | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Write equivalent labeled HDF/MGF inputs after cohort selection.
 
@@ -107,6 +108,10 @@ def write_prepared_inputs(  # noqa: PLR0913 - cohort identity and selection are 
         Explicit I/L-normalized training exclusions.
     seen_psms : set of tuple
         Exact PSMs already retained in this cohort; updated in input order.
+    source_input_positions : numpy.ndarray, optional
+        Original spectrum positions when a reference-defined subset has already
+        been selected from the source library. Repeated positions retain
+        distinct labels for one acquisition spectrum.
 
     Returns
     -------
@@ -120,6 +125,13 @@ def write_prepared_inputs(  # noqa: PLR0913 - cohort identity and selection are 
     assert name not in {"", ".", ".."}
     assert rt_unit in {"seconds", "minutes"}
     frame = _reference_frame(library.precursor_df, source=name)
+    frame["source_input_entry_id"] = frame["spec_idx"].astype(str)
+    positions = np.arange(len(frame), dtype=np.int64) if source_input_positions is None else source_input_positions
+    assert positions.shape == (len(frame),)
+    assert np.isfinite(positions).all()
+    assert (positions >= 0).all()
+    assert (positions == np.floor(positions)).all()
+    frame["source_input_position"] = positions.astype(np.int64)
     frame["source_spectrum_id"] = (
         frame["source_spectrum_id"] if "source_spectrum_id" in frame else frame["spec_idx"].astype(str)
     )
@@ -176,7 +188,7 @@ def write_prepared_inputs(  # noqa: PLR0913 - cohort identity and selection are 
     else:
         convert_speclib_to_mgf(path_hdf, path_mgf)
     annotations = [column for column in ("rawbase", "scan", "sample", "peptide_unmod", "hla", "dr") if column in frame]
-    references = frame[[*PSM_KEYS, *annotations]].assign(
+    references = frame[[*PSM_KEYS, *annotations, "source_input_entry_id", "source_input_position"]].assign(
         dataset=dataset,
         species=species,
         input_file=path_hdf.name,
@@ -188,7 +200,9 @@ def write_prepared_inputs(  # noqa: PLR0913 - cohort identity and selection are 
 def _input_mapping(references: pd.DataFrame, path_hdf: Path, path_mgf: Path) -> pd.DataFrame:
     mapping = []
     for position, params in enumerate(iter_mgf_metadata(path_mgf)):
-        keys = references.iloc[position][[*ENTRY_KEYS, "source_file", "source_spectrum_id"]].to_dict()
+        keys = references.iloc[position][
+            [*ENTRY_KEYS, "source_file", "source_spectrum_id", "source_input_entry_id", "source_input_position"]
+        ].to_dict()
         mapping.extend(
             [
                 {
@@ -266,6 +280,18 @@ def finish_preparation(
     return summary
 
 
+def _write_stratum_manifest(reference: pd.DataFrame, source: Path, destination: Path) -> None:
+    """Retain curated stratum annotations with the newly prepared PSM counts."""
+    assert reference.dataset.eq(reference.dataset.iloc[0]).all(), "a stratum manifest describes one benchmark"
+    manifest = pd.read_csv(source)
+    assert not manifest.stratum.duplicated().any()
+    counts = reference.groupby("species").size()
+    assert set(counts.index) == set(manifest.loc[manifest.built, "stratum"])
+    manifest["psms_emitted"] = manifest.stratum.map(counts).fillna(0).astype(np.int64)
+    manifest["built"] = manifest.psms_emitted.gt(0)
+    manifest.to_csv(destination, index=False)
+
+
 def prepare(config_path: Path) -> dict:
     """Prepare labeled benchmark inputs, reference tables, and format mappings.
 
@@ -312,6 +338,12 @@ def prepare(config_path: Path) -> dict:
                 library._precursor_df["source_spectrum_id"] = identifiers
             else:
                 library.load_hdf(str(source))
+                if "source_identity" in entry:
+                    columns = entry["source_identity"]
+                    assert set(columns) == {"source_file", "source_spectrum_id"}
+                    library._precursor_df = library.precursor_df.assign(
+                        **{name: library.precursor_df[column].astype(str) for name, column in columns.items()}
+                    )
             cohort = (entry["dataset"], entry["species"])
             references, mapping = write_prepared_inputs(
                 library,
@@ -328,6 +360,12 @@ def prepare(config_path: Path) -> dict:
         for (dataset, species), psms in seen.items():
             if not psms:
                 raise ValueError(f"{dataset}/{species}: preparation retained no PSMs")
+        if "stratum_manifest" in config:
+            _write_stratum_manifest(
+                pd.concat(references_all, ignore_index=True),
+                config_path.parent / config["stratum_manifest"],
+                staging / "manifest.csv",
+            )
         summary = finish_preparation(staging, output, references_all, mapping_all)
     assert isinstance(summary, dict)
     logger.info("Prepared {} PSMs from {} acquisition spectra", summary["psms"], summary["spectra"])

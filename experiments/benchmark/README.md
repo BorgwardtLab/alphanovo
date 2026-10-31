@@ -172,8 +172,16 @@ uv run python -m experiments.immunopeptidomics.shared.novor hla2_pxd6939
 ```
 
 These commands write `psm/<model>.parquet`, `metrics.csv` and `deleaked/` products
-from the configured full cohort. Rendering also needs the curated
-`digest_profile_five_deleaked.csv` beside the species analysis products. Then run:
+from the configured full cohort. Generate the digest description from the same
+prepared references, beside the species analysis products:
+
+```bash
+uv run python -m experiments.benchmark.digest_profile \
+  "$CAMPAIGN_ROOT/prepared/species/references.parquet" \
+  "$CAMPAIGN_ROOT/scored/species/digest_profile_five_deleaked.csv"
+```
+
+Then render:
 
 ```bash
 export BENCHMARK_SUITE_ROOT="$CAMPAIGN_ROOT/scored/species"
@@ -212,6 +220,20 @@ uv run python -m experiments.benchmark.nine_species_composite \
 Both full and strict cohorts must have saved analysis products. Rendering does
 not generate missing scores, curves or bootstrap draws. Keep completed campaign
 artifacts in place and use fresh destinations for new analyses and figures.
+
+The PTM training-support relationship uses the same current scores and display
+floor, joined to an explicitly configured census for the producing checkpoint:
+
+```bash
+BENCHMARK_SUITE_ROOT="$CAMPAIGN_ROOT/scored/ptm" \
+  uv run python -m experiments.benchmark.ptm_support_performance \
+  "$CAMPAIGN_ROOT/prepared/ptm" /shared/checkpoint_training_support.csv \
+  --out-dir "$CAMPAIGN_ROOT/figures/ptm_support"
+```
+
+It saves the plotted modification strata, descriptive Spearman correlations and
+PDF/PNG relationship panels. Overlapping strata are described without treating
+them as independent observations.
 
 ## SLURM submissions and dependencies
 

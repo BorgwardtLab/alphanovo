@@ -18,6 +18,7 @@ from alpharaw.thermo import _get_mono_and_charge
 _SCHEMA = pa.schema(
     [
         ("source_spec_idx", pa.int64()),
+        ("source_spectrum_id", pa.string()),
         ("rt", pa.float64()),
         ("precursor_mz_observed", pa.float64()),
         ("precursor_mz_source", pa.string()),
@@ -83,6 +84,7 @@ def _read_spectrum(
     assert (intensities >= 0).all(), scan_native
     return {
         "source_spec_idx": source_index,
+        "source_spectrum_id": str(scan_native),
         "rt": rt_min,
         "precursor_mz_observed": mz_observed,
         "precursor_mz_source": "selected_ion" if mz_mono > 0 else "isolation_target",

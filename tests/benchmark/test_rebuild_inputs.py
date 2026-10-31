@@ -12,7 +12,22 @@ import yaml
 from pyteomics import mgf, mzml
 from typer.testing import CliRunner
 
-from experiments.benchmark.rebuild_inputs import _prepare_reference, _read_mzml_spectrum, app, rebuild
+from experiments.benchmark.rebuild_inputs import (
+    _prepare_reference,
+    _read_acquisition,
+    _read_mzml_spectrum,
+    app,
+    rebuild,
+)
+
+
+@pytest.mark.parametrize("source_spectrum_ids", [["101", "147"], ["00101", "00147"]])
+def test_raw_extraction_retains_native_scan_identifiers(tmp_path, source_spectrum_ids):
+    path = tmp_path / "extracted.parquet"
+    pd.DataFrame({"source_spec_idx": [0, 3], "source_spectrum_id": source_spectrum_ids}).to_parquet(path)
+    acquired = _read_acquisition(tmp_path / "run.raw", np.array([0, 3]), path, mzml_positive_intensity_only=False)
+    assert acquired.index.tolist() == [0, 3]
+    assert acquired.source_spectrum_id.tolist() == source_spectrum_ids
 
 
 def _binary_array(values: list[float], *, intensity: bool = False) -> str:
