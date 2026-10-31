@@ -178,11 +178,6 @@ def test_render_entry_reads_standard_suite_products_without_sampling(tmp_path, m
     path_score.write_text(yaml.safe_dump(config_score))
     run(path_score)
 
-    benchmarks = {}
-    for benchmark in ("nine_species", "nine_species_deleaked"):
-        directory = tmp_path / "references" / benchmark
-        benchmarks[benchmark] = {"species_set": "nine", "hdf_dir": None, "mgf_dir": str(directory)}
-    (tmp_path / "datasets.yaml").write_text(yaml.safe_dump({"root": ".", "cells": benchmarks}))
     (tmp_path / "models.yaml").write_text(yaml.safe_dump({"models": {"AlphaNovo": {}}}))
     config_render = tmp_path / "render.json"
     config_render.write_text(json.dumps({"scored_root": "scored", "registry_root": "."}))

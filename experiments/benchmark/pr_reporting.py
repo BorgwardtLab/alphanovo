@@ -3,7 +3,7 @@
 import hashlib
 import json
 import os
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -152,54 +152,6 @@ def precision_band(
         frame[columns[0]].to_numpy(dtype=float),
         frame[columns[1]].to_numpy(dtype=float),
         frame[columns[2]].to_numpy(dtype=float),
-    )
-
-
-def precision_band_label(frames: Iterable[pd.DataFrame]) -> str | None:
-    """Summarize shared precision-band provenance for a figure.
-
-    Parameters
-    ----------
-    frames : iterable of pandas.DataFrame
-        Curve frames drawn in one figure.
-
-    Returns
-    -------
-    str or None
-        Concise band definition, or ``None`` when no frame contains a band.
-
-    Raises
-    ------
-    ValueError
-        If banded curves lack provenance or use inconsistent configurations.
-    """
-    metadata = set()
-    for frame in frames:
-        if precision_band(frame, "recall") is None and precision_band(frame, "coverage") is None:
-            continue
-        required = (
-            "bootstrap_method",
-            "bootstrap_replicates",
-            "bootstrap_confidence_level",
-        )
-        if any(key not in frame.attrs for key in required):
-            raise ValueError("precision confidence band is missing bootstrap provenance")
-        metadata.add(
-            (
-                str(frame.attrs["bootstrap_method"]),
-                int(frame.attrs["bootstrap_replicates"]),
-                float(frame.attrs["bootstrap_confidence_level"]),
-            )
-        )
-
-    if not metadata:
-        return None
-    if len(metadata) != 1:
-        raise ValueError(f"precision confidence bands use inconsistent configurations: {sorted(metadata)}")
-    method, num_replicates, confidence_level = metadata.pop()
-    return (
-        f"{confidence_level:.0%} pointwise {method.replace(' bootstrap', '-bootstrap')} bands "
-        f"(replicates = {num_replicates:,}; full support; conditional on benchmark entries)"
     )
 
 

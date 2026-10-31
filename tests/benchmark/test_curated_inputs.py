@@ -1,12 +1,11 @@
 from pathlib import Path
-from types import SimpleNamespace
 
 import h5py
 import numpy as np
 import pytest
 from typer.testing import CliRunner
 
-from experiments.benchmark.curated_inputs import app, validate_hdf, validate_reference_pair
+from experiments.benchmark.curated_inputs import app, validate_hdf
 
 
 @pytest.fixture
@@ -83,40 +82,3 @@ def test_window_metadata_is_required_only_for_window_decoding(curated_hdf):
     validate_hdf(curated_hdf, precursor_match_mode="ppm")
     with pytest.raises(ValueError, match="missing acquisition isolation-window fields"):
         validate_hdf(curated_hdf, precursor_match_mode="window")
-
-
-@pytest.fixture
-def reference_pair(curated_hdf, tmp_path):
-    reference = tmp_path / "reference.hdf"
-    reference.write_bytes(curated_hdf.read_bytes())
-    return SimpleNamespace(reference=reference, native=curated_hdf)
-
-
-def test_inputs_and_references_retain_every_original_pair(reference_pair):
-    pair = reference_pair
-    validate_reference_pair(pair.reference, pair.native)
-    assert pair.reference.read_bytes() == pair.native.read_bytes()
-
-
-@pytest.mark.parametrize(
-    ("field", "value", "message"),
-    [
-        ("source_spectrum_id", "other", "identities or annotations"),
-        ("sequence", "PEPTLDE", "identities or annotations"),
-        ("rt", 11.0, "acquisition metadata"),
-        ("flat_frag_stop_idx", 0, "fragment counts"),
-    ],
-)
-def test_native_metadata_must_match_its_original_reference(reference_pair, field, value, message):
-    with h5py.File(reference_pair.native, "r+") as handle:
-        handle[f"library/precursor_df/{field}"][0] = value
-    with pytest.raises(ValueError, match=message):
-        validate_reference_pair(reference_pair.reference, reference_pair.native)
-
-
-def test_shuffled_input_retains_acquisition_alignment(reference_pair):
-    with h5py.File(reference_pair.native, "r+") as handle:
-        group = handle["library/precursor_df"]
-        for column in group.values():
-            column[:] = column[:][::-1]
-    validate_reference_pair(reference_pair.reference, reference_pair.native)

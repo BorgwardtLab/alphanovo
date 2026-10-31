@@ -1,4 +1,4 @@
-"""Configured curated populations and model selections for benchmark figures."""
+"""Configured model selections for benchmark figures."""
 
 import os
 from dataclasses import dataclass
@@ -8,21 +8,6 @@ import yaml
 
 CFG = Path(os.environ.get("BENCHMARK_CONFIG_ROOT", Path(__file__).parent / "config"))
 DEFAULT_RUNTAG = "benchmark"
-
-
-@dataclass(frozen=True)
-class DatasetCell:
-    """Curated reference paths for one benchmark population."""
-
-    key: str
-    species_set: str
-    hdf_dir: Path | None
-    mgf_dir: Path
-
-    @property
-    def is_deleaked(self) -> bool:
-        """Whether the selected population excludes reference-overlapping peptides."""
-        return self.key.endswith("_deleaked")
 
 
 @dataclass(frozen=True)
@@ -43,25 +28,6 @@ def resolve_path(value: str, base: Path) -> Path:
         raise ValueError("configured paths must be nonempty strings")
     path = Path(value).expanduser()
     return (base / path).resolve()
-
-
-def load_datasets(path: Path) -> dict[str, DatasetCell]:
-    """Load curated reference paths, resolving the root against the YAML file."""
-    path = path.resolve()
-    document = yaml.safe_load(path.read_text())
-    root = resolve_path(document["root"], path.parent)
-    benchmarks = {}
-    for name, entry in document["cells"].items():
-        hdf = entry["hdf_dir"]
-        benchmarks[name] = DatasetCell(
-            key=name,
-            species_set=entry["species_set"],
-            hdf_dir=None if hdf is None else resolve_path(hdf, root),
-            mgf_dir=resolve_path(entry["mgf_dir"], root),
-        )
-    if not benchmarks:
-        raise ValueError("at least one curated benchmark must be configured")
-    return benchmarks
 
 
 def load_models(path: Path) -> dict[str, ModelSpec]:

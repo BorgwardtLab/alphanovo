@@ -54,7 +54,6 @@ MODEL_MARKERS = {
     "InstaNovo-P": "d",
     "PrimeNovo-PTM": "8",
 }
-MODEL_MARKER_COLOR = "#333333"
 BACKDROP_COLOR = "#e4e4e4"
 
 MODEL_COLORS: dict[str, str] = yaml.safe_load(Path(__file__).with_name("baselines.yaml").read_text())

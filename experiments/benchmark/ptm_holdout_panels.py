@@ -498,15 +498,6 @@ def _draw_intervals(
     )
 
 
-#: Height of one availability row, in axis fractions of the host panel. Thin on purpose: the strip
-#: is a footnote to the data, not a second chart competing with it.
-_STRIP_ROW_FRACTION = 0.055
-
-
-#: Breathing room between a strip row label and the axis it annotates, in figure fractions.
-_STRIP_LABEL_GAP = 0.012
-
-
 def _strip_label(key: str) -> str:
     """Row caption for the coverage grid."""
     return MODEL_DISPLAY.get(key, key)

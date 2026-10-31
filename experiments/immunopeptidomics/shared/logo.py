@@ -245,26 +245,6 @@ def shared_mirror_ylim(
     return max(peak, MIN_LETTER_HEIGHT_BITS)
 
 
-def plot_logo(
-    ax: plt.Axes, info: pd.DataFrame, *, show_ylabel: bool, label_fs: float = FONT_LABEL, tick_fs: float = FONT_TICK
-) -> None:
-    """Render an upward 9-mer sequence logo on ``ax`` from an information matrix."""
-    draw_logo_stack(ax, info)
-    positions = list(range(1, len(info) + 1))
-    ax.set_xlim(0.5, 9.5)
-    ax.set_ylim(0, Y_MAX_BITS)
-    ax.set_xticks(positions)
-    ax.set_xticklabels([str(position) for position in positions])
-    ax.set_yticks([0, 2, 4])
-    if show_ylabel:
-        ax.set_yticklabels(["0", "2", "4"])
-        ax.set_ylabel("bits", fontsize=label_fs)
-    else:
-        ax.set_yticklabels([])
-    style_axes(ax)
-    ax.tick_params(axis="both", labelsize=tick_fs)
-
-
 def _display_isoleucine_as_leucine(info: pd.DataFrame) -> pd.DataFrame:
     shown = info.copy()
     shown["L"] += shown["I"]

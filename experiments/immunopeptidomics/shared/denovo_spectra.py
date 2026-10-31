@@ -1,14 +1,11 @@
-"""Load standardized backbone predictions for HLA motif and novelty analyses."""
+"""Load standardized backbone predictions for HLA motif analyses."""
 
 from pathlib import Path
 
 import pandas as pd
-from loguru import logger
 
 from experiments.benchmark.evaluation import ENTRY_KEYS
 from experiments.immunopeptidomics.shared.input_evidence import entry_keys, reference_annotations
-
-AA_ONLY = r"^[ACDEFGHIKLMNPQRSTVWY]+$"
 
 
 def load_top_beam(path: str | Path) -> pd.DataFrame:
@@ -49,47 +46,3 @@ def load_labels(gt_parquet: str) -> pd.DataFrame:
     lab = gt[[*ENTRY_KEYS, "rawbase", "scan", "sample", "peptide_unmod", "pep_gt"]].copy()
     lab["nAA"] = lab["pep_gt"].str.len()
     return lab
-
-
-def novel_on_unidentified(
-    preds: pd.DataFrame, lab: pd.DataFrame, length_range: tuple[int, int] | None = None
-) -> pd.DataFrame:
-    """Select new peptide backbones on spectra unidentified by the search engine.
-
-    Keep only searched runs, spectra without a search PSM, and standard-residue
-    backbones absent from the complete search peptide set.
-
-    Parameters
-    ----------
-    preds : pd.DataFrame
-        Top-beam predictions returned by ``load_top_beam``.
-    lab : pd.DataFrame
-        Search-labelled spectra returned by ``load_labels``.
-    length_range : tuple[int, int] or None
-        Inclusive peptide-length bounds. Use the binding predictor's bounds when
-        comparing this population with binding results.
-
-    Returns
-    -------
-    pd.DataFrame
-        Selected predictions with run, scan, backbone, confidence and sample fields.
-        Empty if all predicted spectra already have search labels.
-    """
-    rawbase_sample = lab.drop_duplicates("rawbase").set_index("rawbase")["sample"]
-    labelled_scans = set(zip(lab["rawbase"], lab["scan"], strict=True))
-    made = preds[preds["rawbase"].isin(set(rawbase_sample.index)) & (preds["pep_pred"] != "")]
-    scan_keys = pd.MultiIndex.from_arrays([made["rawbase"], made["scan"]])
-    unidentified = made[~scan_keys.isin(labelled_scans)]
-    novel = unidentified[~unidentified["pep_pred"].isin(set(lab["pep_gt"]))]
-    sequences = novel["pep_pred"].str.match(AA_ONLY)
-    if not sequences.all():
-        logger.info(
-            f"dropping {(~sequences).sum():,}/{len(novel):,} novel predictions "
-            f"({novel.loc[~sequences, 'pep_pred'].nunique():,} peptides) carrying decoder tokens"
-        )
-    novel = novel[sequences].copy()
-    if length_range is not None:
-        lo, hi = length_range
-        novel = novel[novel["pep_pred"].str.len().between(lo, hi)]
-    novel["sample"] = novel["rawbase"].map(rawbase_sample)
-    return novel

@@ -7,7 +7,6 @@ import numpy as np
 import pandas as pd
 
 from alphanovo.peptides import reference_residue_masses
-from alphanovo.utils.mass_metrics import mass_precision_recall
 
 ENTRY_KEYS = ["dataset", "species", "input_file", "input_entry_id"]
 SPECTRUM_KEYS = ["dataset", "species", "source_file", "source_spectrum_id"]
@@ -170,22 +169,3 @@ def align_predictions(
     ]
     assert aligned[ENTRY_KEYS].equals(references[ENTRY_KEYS].reset_index(drop=True))
     return aligned
-
-
-def evaluate_predictions(path: Path | pd.DataFrame, references: pd.DataFrame) -> dict[str, float]:
-    """Score standardized predictions against every retained reference PSM.
-
-    Parameters
-    ----------
-    path : pathlib.Path or pandas.DataFrame
-        Predictions with original identities and exact producer residue masses.
-    references : pandas.DataFrame
-        Independent references returned by :func:`load_references`.
-
-    Returns
-    -------
-    dict[str, float]
-        Existing amino-acid and peptide mass precision/recall.
-    """
-    aligned = align_predictions(path, references)
-    return mass_precision_recall(aligned["target_masses"].tolist(), aligned["pred_masses"].tolist())

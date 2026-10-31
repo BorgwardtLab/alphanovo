@@ -24,7 +24,6 @@ from alphanovo.utils.figures.figure import apply_panel_style, create_figure, sty
 from experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_allele_length_recall import allele_mask, facet_rows
 from experiments.immunopeptidomics.hla_1.pxd6939_hla1_paths import (
     GT_ALLELE_BINDERS,
-    GT_PARQUET,
 )
 from experiments.immunopeptidomics.shared import denovo_spectra as ds
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS, variant
@@ -44,24 +43,12 @@ from experiments.immunopeptidomics.shared.panel_style import (
 
 CORE_LEN = 9
 DENOVO = "AlphaNovo"
-TEXT_WIDTH_IN = plot_settings.preset_sizes["double"] / 25.4
 FACET_HEIGHT_IN = 1.30
 FACET_ROWS_PER_PAGE = 4
 FOOTER_IN = 0.42
 MIN_CELL_WIDTH_IN = 1.15
 
 app = typer.Typer(add_completion=False, help=__doc__)
-
-
-def mirror_sequences(
-    lab: pd.DataFrame, preds: pd.DataFrame, binders: pd.DataFrame, allele: str, genotypes: dict[str, list[str]]
-) -> tuple[list[str], list[str]]:
-    """Return independently retained search/prediction nine-mers, not a paired population.
-
-    Use :func:`mirror_population` for same-spectrum lists and filtering denominators.
-    """
-    population = mirror_population(lab, preds, binders, allele, genotypes)
-    return population.search, population.prediction
 
 
 def mirror_population(  # noqa: PLR0913 - reference, prediction, genotype and input evidence are separate populations
@@ -138,34 +125,6 @@ def best_powered_allele(
     best = max(powered, key=lambda a: powered[a])
     logger.info(f"most 9-mer PSMs: {best} ({powered[best]:,})")
     return best
-
-
-def top_locus_mirrors(
-    gt: str = GT_PARQUET,
-) -> dict[str, tuple[str, list[str], list[str]]]:
-    """Return mirrors for the HLA-A, HLA-B and HLA-C alleles with most search PSMs.
-
-    Parameters
-    ----------
-    gt : str
-        Ground-truth parquet to draw the search side from.
-
-    Returns
-    -------
-    dict[str, tuple[str, list[str], list[str]]]
-        Locus key to allele and independently retained search/prediction nine-mers (not paired).
-    """
-    lab, preds, binders, genotypes = load_inputs(gt)
-    available = sorted(set(binders["allele"]))
-    mirrors = {}
-    for locus in ("A", "B", "C"):
-        candidates = [allele for allele in available if allele.startswith(f"{locus}*")]
-        if not candidates:
-            raise ValueError(f"no HLA-{locus} binder membership in {GT_ALLELE_BINDERS}")
-        allele = best_powered_allele(lab, binders, genotypes, candidates)
-        up, down = mirror_sequences(lab, preds, binders, allele, genotypes)
-        mirrors[locus] = (allele, up, down)
-    return mirrors
 
 
 @app.command()

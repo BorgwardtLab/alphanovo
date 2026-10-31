@@ -67,28 +67,6 @@ def validate_hdf(path: Path, *, precursor_match_mode: str = "ppm") -> None:
     read_labeled_spectra(path)
 
 
-def validate_reference_pair(reference: Path, native: Path, *, precursor_match_mode: str = "ppm") -> None:
-    """Require prepared inputs and labeled scoring references to have the same keys."""
-    for path in (reference, native):
-        validate_hdf(path, precursor_match_mode=precursor_match_mode)
-    expected = read_labeled_spectra(reference).set_index(SPECTRUM_IDENTITY).sort_index()
-    observed = read_labeled_spectra(native).set_index(SPECTRUM_IDENTITY).sort_index()
-    if not expected.equals(observed):
-        raise ValueError("labeled input identities or annotations differ from scoring references")
-    columns = ["precursor_mz", "charge", "rt", "rt_norm"]
-    metadata = []
-    for path in (reference, native):
-        with h5py.File(path) as handle:
-            group = handle["library/precursor_df"]
-            frame = pd.DataFrame({name: group[name].asstr()[:] for name in SPECTRUM_IDENTITY})
-            for name in columns:
-                frame[name] = group[name][:]
-            frame["fragments"] = group["flat_frag_stop_idx"][:] - group["flat_frag_start_idx"][:]
-        metadata.append(frame.set_index(SPECTRUM_IDENTITY).sort_index())
-    if not metadata[0].equals(metadata[1]):
-        raise ValueError("labeled input acquisition metadata or fragment counts differ from scoring references")
-
-
 def _validate_spectra(group: h5py.Group) -> None:
     identities = pd.DataFrame({name: group[name].asstr()[:] for name in SPECTRUM_IDENTITY})
     validate_spectrum_identity(identities, where=group.file.filename, require_unique=False)

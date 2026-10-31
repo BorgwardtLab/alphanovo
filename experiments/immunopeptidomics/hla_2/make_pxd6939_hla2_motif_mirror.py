@@ -114,20 +114,6 @@ def _sample_alleles(gt: pd.DataFrame) -> pd.DataFrame:
     return sample_alleles.loc[sample_alleles["allele"] != "", ["sample", "allele"]]
 
 
-def mirror_sequences(
-    gt: pd.DataFrame,
-    preds: pd.DataFrame,
-    core_lookups: _CoreLookups,
-    allele: str,
-) -> tuple[list[str], list[str]]:
-    """Return independently retained aligned motifs, not a paired population.
-
-    Use :func:`mirror_population` for controlled same-spectrum lists and counts.
-    """
-    population = mirror_population(gt, preds, core_lookups, allele)
-    return population.search, population.prediction
-
-
 def mirror_population(
     gt: pd.DataFrame,
     preds: pd.DataFrame,
@@ -307,32 +293,6 @@ def top_powered_alleles(
         "top search-powered alleles: " + ", ".join(f"{allele} ({int(n_psms):,})" for allele, n_psms in selected.items())
     )
     return selected.index.tolist()
-
-
-def top_allele_mirrors(
-    gt: str = BENCHMARKS["hla2_pxd6939"].gt,
-    *,
-    count: int = TOP_ALLELE_COUNT,
-) -> dict[str, tuple[list[str], list[str]]]:
-    """Return core-aligned mirrors for typed alleles with the most search PSMs.
-
-    Parameters
-    ----------
-    gt : str
-        Ground-truth parquet; defaults to the full benchmark ground truth.
-    count : int, optional
-        Maximum number of alleles to return.
-
-    Returns
-    -------
-    dict[str, tuple[list[str], list[str]]]
-        Allele to independently retained search/prediction windows, not a paired population.
-        Use :func:`top_allele_populations` for paired lists and all exclusion counts.
-    """
-    labelled, predictions, cores = load_inputs(gt)
-    alleles = top_powered_alleles(labelled, cores, count=count)
-    core_lookups = _build_core_lookups(cores, alleles)
-    return {allele: mirror_sequences(labelled, predictions, core_lookups, allele) for allele in alleles}
 
 
 def top_allele_populations(

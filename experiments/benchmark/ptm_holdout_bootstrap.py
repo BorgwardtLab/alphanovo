@@ -133,26 +133,6 @@ def _bootstrap_groups(groups: _Groups, replicates: int, rng: np.random.Generator
     return pd.DataFrame(records)
 
 
-def bootstrap_stratum(  # noqa: PLR0913 - masks, identities and sampling policy are separate inputs
-    correct: ArrayLike,
-    predicted: ArrayLike,
-    replicates: int,
-    rng: np.random.Generator,
-    *,
-    backbone_ids: ArrayLike | None = None,
-    resampling_unit: str = "backbone",
-) -> dict[str, object]:
-    """Bootstrap one stratum using its reference backbone identities.
-
-    Entry resampling also requires backbone IDs to report backbone counts
-    and the estimate that weights backbones equally.
-    """
-    if backbone_ids is None:
-        raise ValueError("authoritative backbone_ids are required")
-    prepared = _prepare(correct, predicted, backbone_ids)
-    return _bootstrap_groups({("model", "stratum"): prepared}, replicates, rng, resampling_unit).iloc[0].to_dict()
-
-
 def _load_groups(psm_dir: Path, cell: str) -> tuple[_Groups, dict[tuple[str, str], int]]:
     groups, identities, spectra = {}, {}, {}
     paths = sorted(Path(psm_dir).glob(f"*_{cell}.csv"))

@@ -7,11 +7,12 @@ import pandas as pd
 import pytest
 
 from alphanovo.peptides import reference_residue_masses
-from experiments.benchmark.evaluation import ENTRY_KEYS, align_predictions, evaluate_predictions, load_references
+from experiments.benchmark.evaluation import ENTRY_KEYS, align_predictions, load_references
+from experiments.benchmark.scoring import HEADLINE_METRICS, score_predictions, summarize_scores
 
 
 @pytest.fixture
-def reference_files(tmp_path):
+def references(tmp_path):
     path = tmp_path / "references.parquet"
     pd.DataFrame(
         {
@@ -24,15 +25,29 @@ def reference_files(tmp_path):
             "mod_sites": ["", "1;1", ""],
         }
     ).to_parquet(path)
-    return [{"path": str(path), "dataset": "benchmark", "species": "human"}]
+    return load_references([{"path": str(path), "dataset": "benchmark", "species": "human"}])
 
 
-@pytest.mark.parametrize("format_name", ["csv", "parquet"])
+@pytest.fixture(params=["csv", "parquet"])
+def write_predictions(tmp_path, request):
+    def write(frame):
+        path = tmp_path / f"predictions.{request.param}"
+        frame = frame.copy()
+        if request.param == "csv":
+            if "pred_masses" in frame:
+                frame["pred_masses"] = frame["pred_masses"].map(json.dumps)
+            frame.to_csv(path, index=False)
+        else:
+            frame.to_parquet(path)
+        return path
+
+    return write
+
+
 @pytest.mark.parametrize("masses_explicit", [False, True])
-def test_file_evaluation_requires_masses_and_preserves_labels_identity_and_denominators(
-    reference_files, tmp_path, format_name, masses_explicit
+def test_file_scoring_requires_masses_and_preserves_labels_identity_and_denominators(
+    references, write_predictions, masses_explicit
 ):
-    references = load_references(reference_files)
     assert references.source_spectrum_id.tolist() == ["0007", "0007", "s:999"]
     np.testing.assert_array_equal(
         references.target_masses.iloc[1],
@@ -42,35 +57,22 @@ def test_file_evaluation_requires_masses_and_preserves_labels_identity_and_denom
     predictions["pred_masses" if masses_explicit else "peptide"] = (
         [reference_residue_masses("PEP").tolist()] if masses_explicit else ["PEP"]
     )
-    path = tmp_path / f"predictions.{format_name}"
-    if format_name == "csv":
-        if masses_explicit:
-            predictions["pred_masses"] = predictions["pred_masses"].map(json.dumps)
-        predictions.to_csv(path, index=False)
-    else:
-        predictions.to_parquet(path)
+    path = write_predictions(predictions)
     if not masses_explicit:
         with pytest.raises(ValueError, match="missing columns:.*pred_masses"):
-            evaluate_predictions(path, references)
+            align_predictions(path, references)
         return
     aligned = align_predictions(path, references)
     assert aligned.pred_masses.iloc[-1] == []
-    metrics = evaluate_predictions(path, references)
-    assert metrics["pep_recall"] == pytest.approx(1 / 3)
-    assert metrics["pep_precision"] == 1
+    metrics = summarize_scores(score_predictions(aligned, "AlphaNovo")).set_index("metric")["value"]
+    assert metrics[HEADLINE_METRICS["pep_recall"]] == pytest.approx(1 / 3)
+    assert metrics[HEADLINE_METRICS["pep_precision"]] == 1
 
 
-@pytest.mark.parametrize("format_name", ["csv", "parquet"])
-def test_exact_producer_masses_and_unresolved_emissions(reference_files, tmp_path, format_name):
-    references = load_references(reference_files)
+def test_exact_producer_masses_and_unresolved_emissions(references, write_predictions):
     masses = [71.037113805 + 1e-9, None]
     predictions = references.iloc[[0]][ENTRY_KEYS].assign(pred_masses=[masses])
-    path = tmp_path / f"predictions.{format_name}"
-    if format_name == "csv":
-        predictions["pred_masses"] = predictions["pred_masses"].map(json.dumps)
-        predictions.to_csv(path, index=False)
-    else:
-        predictions.to_parquet(path)
+    path = write_predictions(predictions)
     aligned = align_predictions(path, references)
     assert aligned.pred_masses.iloc[0][0] == masses[0]
     assert np.isnan(aligned.pred_masses.iloc[0][1])
