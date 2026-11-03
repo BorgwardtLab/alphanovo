@@ -60,7 +60,7 @@ def load_scoring_inputs(config_path: Path) -> tuple[dict[str, Any], pd.DataFrame
 
 
 def _write_uncertainty(root: Path, frames: dict[str, pd.DataFrame], settings: dict[str, object]) -> None:
-    options = {name: settings[name] for name in ("num_replicates", "seed", "chunk_size", "resampling_unit")}
+    options = {name: settings[name] for name in ("num_replicates", "seed", "resampling_unit")}
     first = next(iter(frames.values()))
     for dataset in first["dataset"].unique():
         selected = {model: frame.loc[frame["dataset"].eq(dataset)] for model, frame in frames.items()}
@@ -90,7 +90,7 @@ def _selected_groups(
 def _write_pooled_groups(
     root: Path, frames: dict[str, pd.DataFrame], settings: dict[str, object], groups: dict[str, dict[str, list[str]]]
 ) -> None:
-    options = {name: settings[name] for name in ("num_replicates", "seed", "chunk_size", "resampling_unit")}
+    options = {name: settings[name] for name in ("num_replicates", "seed", "resampling_unit")}
     for dataset, dataset_groups in groups.items():
         for name, species in dataset_groups.items():
             selected = {
@@ -186,9 +186,7 @@ def run_analysis(config_path: Path, cohort: tuple[str, str] | None = None) -> Pa
             raise ValueError(f"reference cohort contains no PSMs for dataset={dataset!r}, species={species!r}")
         root = root / "species" / _safe_name(dataset) / _safe_name(species)
     settings = curve_settings(config["curves"])
-    bootstrap = {
-        name: config["bootstrap"][name] for name in ("num_replicates", "seed", "chunk_size", "resampling_unit")
-    }
+    bootstrap = {name: config["bootstrap"][name] for name in ("num_replicates", "seed", "resampling_unit")}
     groups = _selected_groups(config.get("pooled_groups", {}), references, references.loc[selected])
     frames = {
         model: score_predictions(align_predictions(path, references).loc[selected.to_numpy()], model)

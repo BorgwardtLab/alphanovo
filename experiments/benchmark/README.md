@@ -113,7 +113,6 @@ output_root: ../scored/species
 bootstrap:
   num_replicates: 5000
   seed: 42
-  chunk_size: 128
   resampling_unit: backbone
 curves:
   n_points: 400

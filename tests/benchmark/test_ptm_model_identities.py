@@ -54,7 +54,7 @@ def test_scoring_writes_shared_ptm_intervals_consumed_by_panel_data(tmp_path: Pa
         ],
         "models": dict.fromkeys(models, str(prediction_path)),
         "output_root": str(output),
-        "bootstrap": {"num_replicates": 32, "seed": 19, "chunk_size": 5, "resampling_unit": "backbone"},
+        "bootstrap": {"num_replicates": 32, "seed": 19, "resampling_unit": "backbone"},
         "curves": {
             "n_points": 10,
             "workers": 1,

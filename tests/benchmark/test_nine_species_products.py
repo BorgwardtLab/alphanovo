@@ -167,7 +167,7 @@ def test_render_entry_reads_standard_suite_products_without_sampling(tmp_path, m
         "references": reference_entries,
         "models": {"AlphaNovo": "predictions.parquet"},
         "output_root": "scored",
-        "bootstrap": {"num_replicates": 32, "seed": 7, "chunk_size": 8, "resampling_unit": "backbone"},
+        "bootstrap": {"num_replicates": 32, "seed": 7, "resampling_unit": "backbone"},
         "curves": {
             "n_points": 10,
             "workers": 1,

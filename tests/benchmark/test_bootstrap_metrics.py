@@ -56,7 +56,7 @@ def resampling_parts():
     return parts
 
 
-def _scalar_draws(parts, *, num_replicates, seed, chunk_size, resampling_unit, macro):
+def _scalar_draws(parts, *, num_replicates, seed, resampling_unit, macro):
     references = next(iter(parts.values()))
     backbones = np.concatenate([part["backbone_id"] for part in references])
     membership, _, units = _cluster_layout(backbones, resampling_unit)
@@ -69,7 +69,7 @@ def _scalar_draws(parts, *, num_replicates, seed, chunk_size, resampling_unit, m
         }
         memberships = [membership]
     samples = {f"{model}__{metric}": [] for model in parts for metric in RACE_METRICS}
-    for chunk in multinomial_weights(units, num_replicates, np.random.default_rng(seed), chunk_size=chunk_size):
+    for chunk in multinomial_weights(units, num_replicates, np.random.default_rng(seed)):
         for weights in chunk:
             for model, sources in parts.items():
                 reductions = []
@@ -84,9 +84,8 @@ def _scalar_draws(parts, *, num_replicates, seed, chunk_size, resampling_unit, m
 
 @pytest.mark.parametrize("resampling_unit", ["backbone", "entry"])
 @pytest.mark.parametrize("macro", [False, True])
-@pytest.mark.parametrize("chunk_size", [1, 4, 64])
 @pytest.mark.parametrize("count_dtype", [np.int64, np.float64])
-def test_batched_draws_match_scalar_definition(resampling_parts, resampling_unit, macro, chunk_size, count_dtype):
+def test_batched_draws_match_scalar_definition(resampling_parts, resampling_unit, macro, count_dtype):
     for sources in resampling_parts.values():
         for source in sources:
             for name in COUNT_COLUMNS:
@@ -94,7 +93,6 @@ def test_batched_draws_match_scalar_definition(resampling_parts, resampling_unit
     settings = {
         "num_replicates": 11,
         "seed": 7,
-        "chunk_size": chunk_size,
         "resampling_unit": resampling_unit,
         "macro": macro,
     }

@@ -360,7 +360,7 @@ def scoring_config(input_tables: tuple[Path, Path], tmp_path: Path) -> Path:
         "references": _entries(references),
         "models": {"AlphaNovo": predictions.name, "Casanovo": predictions.name},
         "output_root": "results",
-        "bootstrap": {"num_replicates": 32, "seed": 19, "chunk_size": 5, "resampling_unit": "backbone"},
+        "bootstrap": {"num_replicates": 32, "seed": 19, "resampling_unit": "backbone"},
         "curves": {
             "n_points": 10,
             "workers": 1,
@@ -615,7 +615,7 @@ def chemical_inputs(tmp_path):
                 "references": _entries(reference_path),
                 "models": {"Casanovo": prediction_path.name},
                 "output_root": "results",
-                "bootstrap": {"num_replicates": 32, "seed": 19, "chunk_size": 5, "resampling_unit": "backbone"},
+                "bootstrap": {"num_replicates": 32, "seed": 19, "resampling_unit": "backbone"},
                 "curves": {
                     "n_points": 10,
                     "workers": 1,

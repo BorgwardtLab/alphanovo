@@ -1,7 +1,6 @@
 bootstrap:
   num_replicates: 5000
   seed: 20260821
-  chunk_size: 128
   resampling_unit: backbone
 curves:
   n_points: 400

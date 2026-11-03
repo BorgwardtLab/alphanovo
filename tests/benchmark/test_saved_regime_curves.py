@@ -40,7 +40,7 @@ def analyzed_regimes(tmp_path, labeled_references):
         "references": references,
         "models": {"AlphaNovo": "predictions.parquet", "Casanovo": "unranked.parquet"},
         "output_root": "results",
-        "bootstrap": {"num_replicates": 16, "seed": 7, "chunk_size": 4, "resampling_unit": "backbone"},
+        "bootstrap": {"num_replicates": 16, "seed": 7, "resampling_unit": "backbone"},
         "curves": {
             "n_points": 20,
             "workers": 1,

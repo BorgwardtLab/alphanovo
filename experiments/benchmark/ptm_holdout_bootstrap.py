@@ -94,7 +94,7 @@ def _bootstrap_groups(groups: _Groups, replicates: int, rng: np.random.Generator
         )
     samples = {key: np.empty((replicates, 2)) for key in groups}
     start = 0
-    for weights in multinomial_weights(n_units, replicates, rng, chunk_size=32):
+    for weights in multinomial_weights(n_units, replicates, rng):
         stop = start + len(weights)
         for key, (present, sizes, hits, emitted) in reduced.items():
             local_weights = weights[:, present]

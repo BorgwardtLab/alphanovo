@@ -327,12 +327,11 @@ def _scored_parts(frames: Mapping[str, pd.DataFrame]) -> tuple[list[str], dict[s
     return species, parts
 
 
-def _draw_replicates(  # noqa: PLR0913 - explicit sampling controls
+def _draw_replicates(
     parts: dict[str, list[dict[str, np.ndarray]]],
     *,
     num_replicates: int,
     seed: int,
-    chunk_size: int,
     resampling_unit: str,
     macro: bool,
 ) -> dict[str, np.ndarray]:
@@ -365,7 +364,7 @@ def _draw_replicates(  # noqa: PLR0913 - explicit sampling controls
     draws = {f"{model}__{metric}": np.empty(num_replicates) for model in parts for metric in RACE_METRICS}
     index = 0
     rng = np.random.default_rng(seed)
-    for chunk in multinomial_weights(units, num_replicates, rng, chunk_size=chunk_size):
+    for chunk in multinomial_weights(units, num_replicates, rng):
         stop = index + len(chunk)
         for model, sources in reduced.items():
             reductions = []
@@ -460,7 +459,6 @@ def bootstrap_group(  # noqa: PLR0913 - public scientific sampling controls
     *,
     num_replicates: int,
     seed: int,
-    chunk_size: int = 32,
     resampling_unit: str = "backbone",
     macro: bool = False,
     group_name: str | None = None,
@@ -473,8 +471,8 @@ def bootstrap_group(  # noqa: PLR0913 - public scientific sampling controls
         Model names mapped to scored PSMs from one dataset in reference order.
     output_prefix : pathlib.Path
         Destination prefix for summary CSV, replicate NPZ and settings JSON.
-    num_replicates, seed, chunk_size : int
-        Number of resamples, reproducible random seed and bounded draw chunk size.
+    num_replicates, seed : int
+        Number of resamples and reproducible random seed.
     resampling_unit : {"backbone", "entry"}
         Shared reference-backbone clusters, or conditional benchmark-entry resampling.
     macro : bool
@@ -500,7 +498,6 @@ def bootstrap_group(  # noqa: PLR0913 - public scientific sampling controls
         parts,
         num_replicates=num_replicates,
         seed=seed,
-        chunk_size=chunk_size,
         resampling_unit=resampling_unit,
         macro=macro,
     )
