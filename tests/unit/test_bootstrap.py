@@ -23,7 +23,7 @@ def test_continuous_observations_use_weighted_shared_cluster_draws(monkeypatch):
     )
 
     np.testing.assert_array_equal(result.estimates, [2, 2])
-    np.testing.assert_array_equal(result.replicates, [[0, 4], [2, 2], [3, 1]])
+    np.testing.assert_array_equal(result.draws, [[0, 4], [2, 2], [3, 1]])
     np.testing.assert_array_equal(result.lower, [1, 1.5])
     np.testing.assert_array_equal(result.upper, [2.5, 3])
     assert result.statuses == ("estimable", "estimable")
@@ -63,22 +63,22 @@ def test_batched_multiplicities_equal_one_unbatched_draw():
 
 
 @pytest.mark.parametrize(
-    ("samples", "units_count", "expected"),
+    ("samples", "n_units", "expected"),
     [
         ([0.5, 0.75], 1, "insufficient_units"),
         ([0.5, np.nan], 2, "incomplete_support"),
         ([1.0, 1.0], 2, "degenerate"),
     ],
 )
-def test_unavailable_interval_statuses(samples, units_count, expected):
-    lower, upper, status = percentile_interval(np.asarray(samples), units_count)
+def test_unavailable_interval_statuses(samples, n_units, expected):
+    lower, upper, status = percentile_interval(np.asarray(samples), n_units)
 
     assert status == expected
     assert np.isnan(lower)
     assert np.isnan(upper)
 
 
-@pytest.mark.parametrize(("units_count", "replicates_count"), [(0, 2), (1, 1)])
-def test_multiplicity_iterator_rejects_invalid_sizes(units_count, replicates_count):
+@pytest.mark.parametrize(("n_units", "n_replicates"), [(0, 2), (1, 1)])
+def test_multiplicity_iterator_rejects_invalid_sizes(n_units, n_replicates):
     with pytest.raises(ValueError, match="positive"):
-        list(multinomial_weights(units_count, replicates_count, np.random.default_rng(42)))
+        list(multinomial_weights(n_units, n_replicates, np.random.default_rng(42)))

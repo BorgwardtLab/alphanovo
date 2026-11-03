@@ -39,7 +39,7 @@ class ClusterBootstrapResult:
         Percentile endpoints; unavailable intervals contain NaN.
     statuses : tuple of str
         Interval availability for each column.
-    replicates : numpy.ndarray
+    draws : numpy.ndarray
         Sampled estimates shaped ``(replicates, columns)``.
     n_units : int
         Number of observed clusters, also the draw size of every replicate.
@@ -49,7 +49,7 @@ class ClusterBootstrapResult:
     lower: np.ndarray
     upper: np.ndarray
     statuses: tuple[str, ...]
-    replicates: np.ndarray
+    draws: np.ndarray
     n_units: int
 
 
@@ -94,15 +94,15 @@ def percentile_interval(
     return float("nan"), float("nan"), status
 
 
-def multinomial_weights(units_count: int, replicates_count: int, rng: np.random.Generator) -> Iterator[np.ndarray]:
+def multinomial_weights(n_units: int, n_replicates: int, rng: np.random.Generator) -> Iterator[np.ndarray]:
     """Yield uniform full-size bootstrap multiplicities in replicate order.
 
     Parameters
     ----------
-    units_count : int
+    n_units : int
         Positive number of resampling units. Each replicate draws this many
         units with replacement from the supplied universe.
-    replicates_count : int
+    n_replicates : int
         Number of Monte Carlo replicates, at least two.
     rng : numpy.random.Generator
         Caller-owned generator, advanced in place. Reuse each yielded matrix
@@ -111,17 +111,17 @@ def multinomial_weights(units_count: int, replicates_count: int, rng: np.random.
     Yields
     ------
     numpy.ndarray
-        Integer multiplicities shaped ``(batch_replicates, units_count)``, at most
+        Integer multiplicities shaped ``(batch_replicates, n_units)``, at most
         ``BATCH_SIZE`` replicates each. The concatenated batches equal a single
-        ``rng.multinomial(units_count, probabilities, size=replicates_count)`` call.
-        Every replicate sums to ``units_count``. Reductions, weighting and
+        ``rng.multinomial(n_units, probabilities, size=n_replicates)`` call.
+        Every replicate sums to ``n_units``. Reductions, weighting and
         empty-denominator conventions belong to the caller.
     """
-    if units_count < 1 or replicates_count < 2:
+    if n_units < 1 or n_replicates < 2:
         raise ValueError("Require positive units and at least two bootstrap replicates.")
-    probabilities = np.full(units_count, 1.0 / units_count)
-    for start in range(0, replicates_count, BATCH_SIZE):
-        yield rng.multinomial(units_count, probabilities, size=min(BATCH_SIZE, replicates_count - start))
+    probabilities = np.full(n_units, 1.0 / n_units)
+    for start in range(0, n_replicates, BATCH_SIZE):
+        yield rng.multinomial(n_units, probabilities, size=min(BATCH_SIZE, n_replicates - start))
 
 
 def cluster_bootstrap(
