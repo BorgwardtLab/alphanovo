@@ -32,3 +32,16 @@ reidentified screen with I-to-L normalization before background and weighting.
 Retain the signed KL logo, pooled assay background and Hobohm1 sequence weighting;
 do not replace them with the benchmark logo calculation.
 Manuscript edits, additional searches and review-thread replies are separate work.
+
+For Figure 6 pipeline entrapment, start from the original DDA predictions and candidate/library construction. Add shuffled controls before the first DIA search. Do not restrict targets to peptides already accepted by DIA or PEP filtering. Removing PEP filtering later does not undo that selection. Reuse the Figure 3 shuffle/estimation functions and preserve the original pre-DIA candidate and reference populations.
+
+Reuse includes the existing entry points and orchestration. Do not create separate
+Python wrappers for each stage, standalone validation scripts, or new receipt and
+hashing infrastructure for this rerun. Use configuration and direct calls to the
+existing functions. If an existing interface cannot preserve the required population,
+identify that specific limitation before proposing any code change.
+
+For rerunning the completed entrapment experiment, the user explicitly accepts
+reusing the saved pre-search candidates and shuffle pairs, with library prediction
+and DIA search repeated. Keep the rerun near twenty lines using existing commands
+and functions. Do not regenerate candidate selection or shuffles for this scope.
