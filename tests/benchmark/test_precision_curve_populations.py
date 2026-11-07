@@ -75,3 +75,85 @@ def test_missing_emitted_confidence_cannot_be_replaced_by_abstention_scores(
 
     assert catalog.curves["benchmark"]["species"] == {}
     assert catalog.availability["status"].tolist() == ["insufficient_variation"]
+
+
+@pytest.mark.parametrize(
+    ("scores", "correct", "emitted", "thresholds", "retained", "matched"),
+    [
+        (
+            [0.9, 0.8, 0.8, 0.7, 0.6],
+            [True, False, False, True, True],
+            [True] * 5,
+            [0.6, 0.7, 0.8, 0.9],
+            [5, 4, 3, 1],
+            [3, 2, 1, 1],
+        ),
+        ([0.5, 0.5], [True, False], [True, True], [0.5], [2], [1]),
+        (
+            [np.inf, 0.5, 0.5, -np.inf, np.nan, 0.9],
+            [True, True, False, False, True, False],
+            [True, True, True, True, True, False],
+            [-np.inf, 0.5, np.inf],
+            [4, 3, 1],
+            [2, 2, 1],
+        ),
+        ([np.nan, 0.9], [True, False], [True, False], [], [], []),
+        ([], [], [], [], [], []),
+    ],
+    ids=["tied-groups-and-precision-dip", "single-group", "infinities-missing-and-abstention", "unscored", "empty"],
+)
+def test_full_threshold_curve_preserves_all_complete_groups(scores, correct, emitted, thresholds, retained, matched):
+    frame = pd.DataFrame(
+        {"score": scores, "is_correct": pd.Series(correct, dtype=bool), "emitted": pd.Series(emitted, dtype=bool)}
+    ).sample(frac=1, random_state=42)
+    curve = pr_reporting.full_threshold_curve(frame)
+    np.testing.assert_array_equal(curve.threshold, thresholds)
+    np.testing.assert_array_equal(curve.retained_predictions, retained)
+    np.testing.assert_array_equal(curve.correct_retained_predictions, matched)
+    assert curve.retained_predictions.dtype == np.int64
+    assert curve.correct_retained_predictions.dtype == np.int64
+    assert curve.attrs["n_total"] == curve.attrs["n_predictions"] == len(frame)
+    assert curve.attrs["n_emitted"] == sum(emitted)
+    assert curve.attrs["n_abstained"] == len(frame) - sum(emitted)
+    assert curve.attrs["n_missing_score"] == sum(
+        flag and pd.isna(score) for flag, score in zip(emitted, scores, strict=True)
+    )
+    assert curve.attrs["n_scored"] == (retained[0] if retained else 0)
+    assert not any("_ci_" in column for column in curve)
+    for point in curve.itertuples():
+        selected = frame.loc[frame.emitted & frame.score.ge(point.threshold)]
+        assert point.retained_predictions == len(selected)
+        assert point.correct_retained_predictions == int(selected.is_correct.sum())
+        assert point.coverage == len(selected) / len(frame)
+        assert point.recall == selected.is_correct.sum() / len(frame)
+        assert point.precision == selected.is_correct.mean()
+
+
+def test_full_threshold_curve_does_not_downsample():
+    count = 501
+    frame = pd.DataFrame({"score": np.arange(count), "emitted": True, "is_correct": np.arange(count) % 3 == 0})
+    curve = pr_reporting.full_threshold_curve(frame)
+    np.testing.assert_array_equal(curve.threshold, np.arange(count))
+    np.testing.assert_array_equal(curve.retained_predictions, np.arange(count, 0, -1))
+    assert len(curve) == count
+
+
+def test_full_threshold_curve_pools_reference_entry_denominator(scored_spectra):
+    frame = scored_spectra.assign(species=["one", "one", "one", "two"])
+    curve = pr_reporting.full_threshold_curve(frame)
+    np.testing.assert_array_equal(curve.coverage, [0.5, 0.25])
+    np.testing.assert_array_equal(curve.recall, [0.25, 0.25])
+    assert curve.attrs["n_total"] == 4
+    assert curve.attrs["n_scored"] == 2
+    assert curve.attrs["n_missing_score"] == curve.attrs["n_abstained"] == 1
+
+
+@pytest.mark.parametrize(
+    ("column", "value", "message"),
+    [("emitted", np.nan, "binary"), ("is_correct", 0.5, "binary"), ("emitted", False, "Empty predictions")],
+)
+def test_full_threshold_curve_rejects_invalid_prediction_flags(scored_spectra, column, value, message):
+    frame = scored_spectra.astype({column: object})
+    frame.loc[0, column] = value
+    with pytest.raises(ValueError, match=message):
+        pr_reporting.full_threshold_curve(frame)

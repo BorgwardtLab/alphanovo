@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import shlex
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -27,7 +28,7 @@ from matplotlib.font_manager import FontProperties, findfont
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.text import Text
-from matplotlib.ticker import PercentFormatter
+from matplotlib.ticker import FuncFormatter, MaxNLocator, PercentFormatter
 from matplotlib.transforms import Bbox
 
 from alphanovo.utils.figures.bands import (
@@ -36,6 +37,7 @@ from alphanovo.utils.figures.bands import (
     validate_stroke_widths,
     validate_tick_label_sizes,
 )
+from alphanovo.utils.figures.config import MODEL_COLORS
 from alphanovo.utils.figures.defaults import (
     MIN_FONT_PT,
     plot_settings,
@@ -44,9 +46,11 @@ from alphanovo.utils.figures.figure import MANUSCRIPT_FONT_FAMILY, apply_panel_s
 from alphanovo.utils.figures.layout import (
     add_axes_pt,
     check_artwork,
+    panel_letter,
     set_axes_rect_pt,
     set_axis_xlabel_bottom,
     set_text_bottom,
+    title_baseline_pt,
 )
 from experiments.benchmark import bootstrap_metrics
 from experiments.benchmark import gallery_figures as bars
@@ -54,6 +58,13 @@ from experiments.benchmark import publication_figures as curves
 from experiments.benchmark.curve_products import load_psm_counts
 from experiments.benchmark.gallery_data import load_bootstrap_evidence
 from experiments.benchmark.gallery_figures import POOLED_REGIME
+from experiments.benchmark.native_score_threshold import (
+    attach_peptide_identities,
+    count_unique_peptides,
+    summarize_native_scores,
+    summarize_pseudo_fdr,
+    sweep_pseudo_fdr,
+)
 from experiments.benchmark.plotting import (
     ATLAS_LEFT_PT,
     ATLAS_RIGHT_PT,
@@ -119,6 +130,8 @@ BENCHMARK_SPECIES_SIZE_PT = MIN_FONT_PT
 BENCHMARK_HEADER_GAP_PT = 1.0
 BENCHMARK_SPECIES_GID_PREFIX = "benchmark-header-species-"
 BENCHMARK_COUNT_GID_PREFIX = "benchmark-header-count-"
+PANEL_LETTER_GID_PREFIX = "benchmark-panel-letter-"
+PANEL_LETTER_LEFT_PT = 2.0
 X_AXIS_LABEL_SIZE_PT = FIGURE_TEXT_SIZE_PT
 GROUP_GAP_PT = 33.0
 RIGHT_TICK_CLEARANCE_PT = 2.0
@@ -186,7 +199,7 @@ HLA_ROW_LABEL_GID_PREFIX = "hla-row-label-"
 HLA_ROW_LABEL_WEIGHT = "bold"
 HLA_AXES_BOTTOM_PT = 17.0
 HLA_AXES_HEIGHT_PT = HLA_STANDARD_CELL_WIDTH_PT
-HLA_AXIS_TITLE_BAND_PT = 19.0
+HLA_AXIS_TITLE_BAND_PT = 11.5
 HLA_ROW_HEIGHT_PT = HLA_AXES_BOTTOM_PT + HLA_AXES_HEIGHT_PT + HLA_AXIS_TITLE_BAND_PT
 HLA_ROW_GAP_PT = 7.0
 BENCHMARK_HLA_GAP_PT = 4.0
@@ -211,7 +224,7 @@ MANUSCRIPT_BOLD_WEIGHT = 700
 
 
 @contextmanager
-def _bold_manuscript_font() -> Iterator[FontProperties]:
+def _bold_manuscript_font(output: Path = OUTPUT) -> Iterator[FontProperties]:
     requested = FontProperties(family=MANUSCRIPT_FONT_FAMILY, weight="bold")
     source = Path(findfont(requested, fallback_to_default=False))
     font = TTFont(source)
@@ -222,7 +235,7 @@ def _bold_manuscript_font() -> Iterator[FontProperties]:
             if weight_axis is None or weight_axis.maxValue < MANUSCRIPT_BOLD_WEIGHT:
                 raise RuntimeError(f"{source} cannot render {MANUSCRIPT_FONT_FAMILY} Bold")
             instantiateVariableFont(font, {"wght": MANUSCRIPT_BOLD_WEIGHT}, inplace=True)
-            temporary_font = temporary_sibling(OUTPUT.with_name("benchmark_composite-arimo-bold.ttf"), suffix=".ttf")
+            temporary_font = temporary_sibling(output.with_name("benchmark_composite-arimo-bold.ttf"), suffix=".ttf")
             font.save(temporary_font)
             source = temporary_font
         elif font["OS/2"].usWeightClass < MANUSCRIPT_BOLD_WEIGHT:
@@ -865,15 +878,23 @@ def _require_bootstrap_error_bars(ax: Axes, *, expected_count: int, panel: str) 
         raise AssertionError(f"{panel} drew {actual_count}/{expected_count} bootstrap interval whiskers")
 
 
-def _position_benchmark_axes(axes: AxesGrid) -> float:
+def _benchmark_column_lefts() -> tuple[float, ...]:
     cell_width = _benchmark_cell_width()
     left_x = [BENCHMARK_LEFT_PT + index * (cell_width + BENCHMARK_XGAP_PT) for index in range(3)]
     right_start = left_x[-1] + cell_width + GROUP_GAP_PT - RIGHT_TICK_CLEARANCE_PT
     right_x = [right_start + index * (cell_width + BENCHMARK_XGAP_PT) for index in range(3)]
+    return (*left_x, *right_x)
+
+
+def _position_benchmark_axes(axes: AxesGrid) -> float:
+    assert len(axes) in (1, 2)
+    assert all(len(row) == PANEL_COLUMNS for row in axes)
+    positions = _benchmark_column_lefts()
+    cell_width = _benchmark_cell_width()
     y_bottom = BENCHMARK_BOTTOM_PT + BENCHMARK_BOTTOM_MARGIN_PT
-    y_top = y_bottom + cell_width + BENCHMARK_ROW_GAP_PT
-    for row, y in enumerate((y_top, y_bottom)):
-        for column, x in enumerate((*left_x, *right_x)):
+    for row in range(len(axes)):
+        y = y_bottom + (len(axes) - row - 1) * (cell_width + BENCHMARK_ROW_GAP_PT)
+        for column, x in enumerate(positions):
             set_axes_rect_pt(axes[row][column], x, y, cell_width, cell_width)
     return cell_width
 
@@ -903,10 +924,11 @@ def _benchmark_header(column: RegimeColumn, total: int) -> tuple[str, str, str]:
 def _draw_benchmark_header(ax: Axes, column: RegimeColumn, total: int, header_index: int) -> None:
     title, species, count = _benchmark_header(column, total)
     ax.set_title(title, fontsize=BENCHMARK_COLUMN_TITLE_SIZE_PT)
-    for content, size, gid_prefix in (
+    texts = (
         (species, BENCHMARK_SPECIES_SIZE_PT, BENCHMARK_SPECIES_GID_PREFIX),
         (count, FIGURE_TEXT_SIZE_PT, BENCHMARK_COUNT_GID_PREFIX),
-    ):
+    )
+    for content, size, gid_prefix in texts:
         text = ax.figure.text(0, 0, content, ha="center", va="top", fontsize=size)
         text.set_gid(f"{gid_prefix}{header_index}")
 
@@ -927,8 +949,233 @@ def _model_legend_label(model: str) -> str:
     return f"{MODEL_ABBREVIATIONS[model]}: {DISPLAY_LABELS.get(model, model)}"
 
 
-def _draw_bar_group(axes: AxesGrid, data: BenchmarkData) -> None:
-    for row, metric in enumerate(BENCHMARK_BAR_METRICS):
+def _score_selection_groups(
+    data: BenchmarkData, peptide_identities: Path | None = None
+) -> Iterator[tuple[int, Sequence[str], dict[str, pd.DataFrame]]]:
+    models = bars._lookups(data.direct, data.table, DATASET, "pep_recall")[0]
+    frames = {
+        model: pd.read_csv(
+            SOURCE_ROOT / "psm" / f"{model}_{DATASET}.csv",
+            float_precision="round_trip",
+            dtype=dict.fromkeys(["spectrum_id", "input_entry_id", "source_spectrum_id"], str),
+        )
+        for model in models
+    }
+    if peptide_identities is not None:
+        identities = pd.read_csv(peptide_identities, dtype=str, keep_default_na=False)
+        frames = attach_peptide_identities(frames, identities)
+    for index, ((label, species, _), total) in enumerate(zip(data.columns, data.totals, strict=True)):
+        selected = {model: frame.loc[frame["species"].isin(species)] for model, frame in frames.items()}
+        if any(len(frame) != total or set(frame["species"]) != set(species) for frame in selected.values()):
+            raise ValueError(f"{label}: scored PSM population differs from the existing composite")
+        yield index, species, selected
+
+
+def _add_unique_peptide_counts(statistics: pd.DataFrame, frames: Mapping[str, pd.DataFrame]) -> pd.DataFrame:
+    counts = np.zeros(len(statistics), dtype=np.int64)
+    for model, frame in frames.items():
+        positions = np.flatnonzero(statistics["model"].eq(model).to_numpy())
+        thresholds = statistics.iloc[positions]["native_score_threshold"].to_numpy()
+        counts[positions] = count_unique_peptides(frame, thresholds)
+    assert (counts <= statistics["retained_predictions"].to_numpy()).all()
+    return statistics.assign(retained_unique_peptides=counts)
+
+
+def _score_selection_statistics(  # noqa: PLR0913 - explicit threshold, score units and peptide identity inputs
+    data: BenchmarkData,
+    threshold: float | None,
+    output_dir: Path,
+    *,
+    models_log_probability: Sequence[str] = (),
+    fdr_target: float | None = None,
+    peptide_identities: Path | None = None,
+) -> pd.DataFrame:
+    summaries, draws = [], {}
+    for index, species, selected in _score_selection_groups(data, peptide_identities):
+        if fdr_target is None:
+            assert threshold is not None
+            summary, replicates = summarize_native_scores(
+                selected, threshold, models_log_probability=models_log_probability
+            )
+        else:
+            summary, replicates = summarize_pseudo_fdr(selected, fdr_target)
+        if peptide_identities is not None:
+            assert fdr_target is not None
+            summary = _add_unique_peptide_counts(summary, selected)
+        summaries.append(summary.assign(dataset=DATASET, benchmark=index, species=";".join(species)))
+        draws.update({f"{index}__{model}": values for model, values in replicates.items()})
+    statistics = pd.concat(summaries, ignore_index=True)
+    statistics.to_csv(output_dir / "statistics.csv", index=False)
+    if fdr_target is not None:
+        interval_columns = [
+            "model",
+            "dataset",
+            "benchmark",
+            "species",
+            "interval",
+            "score_low",
+            "score_high",
+            "rank_start",
+            "rank_stop",
+            "retained_predictions",
+            "correct_retained_predictions",
+            "precision_cumulative_start",
+            "precision_cumulative_end",
+        ]
+        intervals = [
+            {
+                "model": item.model,
+                "dataset": item.dataset,
+                "benchmark": item.benchmark,
+                "species": item.species,
+                "interval": index,
+                **interval,
+            }
+            for item in statistics.itertuples()
+            for index, interval in enumerate(json.loads(item.score_intervals), start=1)
+        ]
+        pd.DataFrame(intervals, columns=interval_columns).to_csv(output_dir / "score_intervals.csv", index=False)
+    np.savez_compressed(output_dir / "cache" / "precision_bootstrap.npz", **draws)
+    return statistics
+
+
+def _pseudo_fdr_sweep_statistics(
+    data: BenchmarkData,
+    fdr_max: float,
+    fdr_reference: float,
+    output_dir: Path,
+    peptide_identities: Path | None = None,
+) -> pd.DataFrame:
+    summaries = []
+    for index, species, selected in _score_selection_groups(data, peptide_identities):
+        summary = sweep_pseudo_fdr(selected, fdr_max, fdr_targets=(fdr_reference,))
+        if peptide_identities is not None:
+            summary = _add_unique_peptide_counts(summary, selected)
+        summaries.append(summary.assign(dataset=DATASET, benchmark=index, species=";".join(species)))
+    statistics = pd.concat(summaries, ignore_index=True)
+    statistics.to_csv(output_dir / "statistics.csv", index=False)
+    return statistics
+
+
+def _draw_pseudo_fdr_sweep(axes: AxesGrid, data: BenchmarkData, statistics: pd.DataFrame, fdr_reference: float) -> None:
+    assert len(axes) == 1
+    models = bars._lookups(data.direct, data.table, DATASET, "pep_recall")[0]
+    handles = _benchmark_legend_handles(models)
+    fdr_max = float(statistics["fdr_target"].max())
+    assert 0 <= fdr_reference <= fdr_max
+    for index, column in enumerate(data.columns):
+        ax = axes[0][index]
+        selected = statistics.loc[statistics["benchmark"].eq(index)]
+        assert selected["model"].unique().tolist() == models
+        for model, handle in zip(models, handles, strict=True):
+            points = selected.loc[selected["model"].eq(model)]
+            targets = points["fdr_target"].to_numpy()
+            counts = points["retained_predictions"].to_numpy()
+            marker_index = np.flatnonzero(targets == fdr_reference)
+            assert len(marker_index) == 1
+            assert targets[0] == 0
+            assert targets[-1] == fdr_max
+            assert (np.diff(targets) > 0).all()
+            assert (np.diff(counts) >= 0).all()
+            ax.step(
+                targets,
+                counts,
+                where="post",
+                color=handle.get_color(),
+                marker=handle.get_marker(),
+                markersize=PERFORMANCE_MARKER_SIZE_PT,
+                markevery=marker_index.tolist(),
+                linewidth=plot_settings.linewidths["emphasis" if model == "AlphaNovo" else "large"],
+                zorder=4 if model == "AlphaNovo" else 3,
+                gid=f"pseudo-fdr-count-{model}",
+            )
+        ax.axvline(fdr_reference, color="0.5", linestyle="--", zorder=1, gid="pseudo-fdr-reference")
+        ax.set_xlim(0, fdr_max)
+        ax.set_ylim(0, max(1, int(selected["retained_predictions"].max())) * 1.05)
+        ax.set_xticks([0, fdr_max / 2, fdr_max])
+        ax.xaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
+        labels = ax.get_xticklabels()
+        labels[0].set_horizontalalignment("left")
+        labels[-1].set_horizontalalignment("right")
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=3, integer=True))
+        ax.yaxis.set_major_formatter(
+            FuncFormatter(lambda value, _: f"{value / 1000:g}k" if value >= 1000 else f"{value:g}")
+        )
+        ax.tick_params(axis="y", labelleft=True, pad=0)
+        ax.grid(alpha=0.2, zorder=0)
+        ax.set_xlabel("Pseudo-FDR", labelpad=CURVE_X_LABEL_PAD_PT, fontsize=X_AXIS_LABEL_SIZE_PT)
+        if index == 0:
+            ax.set_ylabel("Identifications (PSMs)", labelpad=Y_LABEL_PAD_PT)
+        _draw_benchmark_header(ax, column, data.totals[index], index)
+
+
+def _draw_score_selection_panel(ax: Axes, statistics: pd.DataFrame, row: int) -> None:
+    models = statistics["model"].tolist()
+    if row == 0:
+        resolved = {
+            item.model: (item.precision, item.ci_low, item.ci_high)
+            for item in statistics.itertuples()
+            if np.isfinite(item.precision)
+        }
+        bars._regime_bar_panel(ax, models, resolved, dict.fromkeys(set(models) - set(resolved), "missing"))
+        for text in ax.texts:
+            if text.get_text() == "\N{MULTIPLICATION SIGN}":
+                text.set_text("N/A")
+                text.set_rotation(90)
+            elif text.get_text() == "CI N/A":
+                text.set_y(0.5)
+        ax.yaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
+        ax.set_yticks([0, 0.5, 1])
+    else:
+        counts = statistics["retained_predictions"].to_numpy()
+        ax.bar(range(len(models)), counts, color=[MODEL_COLORS[model] for model in models], width=0.7, zorder=2)
+        ax.set_xlim(-0.5, len(models) - 0.5)
+        ax.set_ylim(0, max(1, int(counts.max())) * 1.5)
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=3, integer=True))
+        ax.yaxis.set_major_formatter(
+            FuncFormatter(lambda value, _: f"{value / 1000:g}k" if value >= 1000 else f"{value:g}")
+        )
+        ax.grid(axis="y", alpha=0.2, zorder=0)
+        for position, count in enumerate(counts):
+            ax.text(
+                position,
+                count + ax.get_ylim()[1] * 0.02,
+                f"{count:,}",
+                rotation=90,
+                ha="center",
+                va="bottom",
+                fontsize=ANNOTATION_SIZE_PT,
+            )
+
+
+def _score_threshold_label(statistics: pd.DataFrame) -> str:
+    if statistics["selection_rule"].eq("pseudo_fdr").all():
+        target = float(statistics["fdr_target"].iloc[0])
+        assert statistics["fdr_target"].eq(target).all()
+        return f"{100 * target:g}% pseudo-FDR"
+    threshold = float(statistics["selection_threshold"].iloc[0])
+    assert statistics["selection_threshold"].eq(threshold).all()
+    models_exp = statistics.loc[statistics["score_transform"].eq("exp"), "model"].unique()
+    label = f"score > {threshold:g}"
+    if len(models_exp):
+        label += f" ({', '.join(_model_abbreviations(models_exp))}: exp)"
+    return label
+
+
+def _selection_row_label(statistics: pd.DataFrame, row: int) -> str:
+    if row == 1 and statistics["selection_rule"].eq("pseudo_fdr").all():
+        threshold_label = _score_threshold_label(statistics).replace("pseudo-FDR", "pseudo FDR")
+        return f"Accepted PSMS\n@ {threshold_label}"
+    metric = "Peptide mass precision" if row == 0 else "Retained predictions (entries)"
+    return f"{metric}\n{_score_threshold_label(statistics)}"
+
+
+def _draw_bar_group(axes: AxesGrid, data: BenchmarkData, selection_statistics: pd.DataFrame | None = None) -> None:
+    counts_only = len(axes) == 1
+    assert not counts_only or selection_statistics is not None
+    metrics = BENCHMARK_BAR_METRICS[1:] if counts_only else BENCHMARK_BAR_METRICS
+    for row, metric in enumerate(metrics):
+        selection_row = 1 if counts_only else row
         models, statuses, intervals = bars._lookups(data.direct, data.table, DATASET, metric)
         abbreviations = _model_abbreviations(models)
         tick_positions = range(len(models))
@@ -936,15 +1183,21 @@ def _draw_bar_group(axes: AxesGrid, data: BenchmarkData) -> None:
         for column_index, column in enumerate(data.columns):
             ax = axes[row][column_index]
             resolved, fallbacks = bars._regime_intervals(column, models, statuses, intervals, pooled_intervals)
-            bars._regime_bar_panel(ax, models, resolved, fallbacks)
+            if selection_statistics is None:
+                bars._regime_bar_panel(ax, models, resolved, fallbacks)
+            else:
+                selected = selection_statistics.loc[selection_statistics["benchmark"].eq(column_index)]
+                assert selected["model"].tolist() == models
+                _draw_score_selection_panel(ax, selected, selection_row)
             for text in ax.texts:
                 text.set_fontsize(ANNOTATION_SIZE_PT)
             column_key = bars.regime_column_key(column[1], is_species=column[2])
-            _require_bootstrap_error_bars(
-                ax,
-                expected_count=len(resolved),
-                panel=f"{metric}/{column_key}",
-            )
+            if selection_statistics is None:
+                _require_bootstrap_error_bars(
+                    ax,
+                    expected_count=len(resolved),
+                    panel=f"{metric}/{column_key}",
+                )
             ax.xaxis.grid(visible=False)
             ax.set_xticks(
                 tick_positions,
@@ -965,17 +1218,83 @@ def _draw_bar_group(axes: AxesGrid, data: BenchmarkData) -> None:
             if row == 0:
                 _draw_benchmark_header(ax, column, data.totals[column_index], column_index)
             if column_index == 0:
-                ax.set_ylabel(bars._metric_panel_label(metric), labelpad=Y_LABEL_PAD_PT)
+                label = bars._metric_panel_label(metric)
+                label_pad = Y_LABEL_PAD_PT
+                if selection_statistics is not None:
+                    label = _selection_row_label(selection_statistics, selection_row)
+                    ax.tick_params(axis="y", pad=0)
+                    label_pad = 0.5
+                ax.set_ylabel(label, labelpad=label_pad)
+                if selection_statistics is not None:
+                    ax.yaxis.label.set_linespacing(1.0)
             else:
-                ax.tick_params(axis="y", labelleft=False)
+                ax.tick_params(axis="y", labelleft=selection_statistics is not None and selection_row == 1, pad=0)
 
 
-def _draw_curve_group(axes: AxesGrid, data: BenchmarkData) -> None:
-    for row, x_metric in enumerate(("coverage", "recall")):
+def _draw_recall_coverage_panel(ax: Axes, frames: Mapping[str, pd.DataFrame], total: int) -> None:
+    for model in curves.ordered_models(frames):
+        frame = frames[model]
+        assert frame.attrs["n_total"] == total
+        points = frame.sort_values("coverage", kind="stable")
+        coverage = points["coverage"].to_numpy(dtype=float)
+        recall = points["recall"].to_numpy(dtype=float)
+        assert np.isfinite(coverage).all()
+        assert np.isfinite(recall).all()
+        assert ((recall >= 0) & (recall <= coverage) & (coverage <= 1)).all()
+        assert (np.diff(recall) >= 0).all()
+        if coverage[0] > 0:
+            coverage = np.r_[0.0, coverage]
+            recall = np.r_[0.0, recall]
+        color = MODEL_COLORS[model]
+        band = curves._origin_anchored_band(frame, "coverage")
+        if band is not None:
+            band_coverage, precision_low, precision_high = band
+            # At fixed coverage, recall = coverage * precision, including its quantiles.
+            ax.fill_between(
+                band_coverage,
+                band_coverage * precision_low,
+                band_coverage * precision_high,
+                color=color,
+                alpha=0.12,
+                linewidth=0,
+                zorder=2,
+                gid=f"recall-coverage-band-{model}",
+            )
+        ax.plot(
+            coverage,
+            recall,
+            color=color,
+            linestyle="-",
+            marker="None",
+            linewidth=plot_settings.linewidths["emphasis" if model == "AlphaNovo" else "large"],
+            zorder=4 if model == "AlphaNovo" else 3,
+            gid=f"recall-coverage-{model}",
+        )
+
+
+def _draw_curve_group(axes: AxesGrid, data: BenchmarkData, *, recall_coverage: bool = False) -> None:
+    assert not recall_coverage or len(axes) == 1
+    precision_coverage = len(axes) == 1 and not recall_coverage
+    x_metrics = ("coverage", "recall")[: len(axes)]
+    for row, x_metric in enumerate(x_metrics):
         for column_index, (label, _species) in enumerate(data.groups):
             panel_index = column_index + 3
             ax = axes[row][panel_index]
-            curves._draw_precision_cell(ax, data.regime_curves[label], x_metric)
+            if recall_coverage:
+                _draw_recall_coverage_panel(ax, data.regime_curves[label], data.totals[column_index])
+            else:
+                curves._draw_precision_cell(ax, data.regime_curves[label], x_metric)
+                if precision_coverage:
+                    models = curves.ordered_models(data.regime_curves[label])
+                    for model, line in zip(models, ax.lines, strict=True):
+                        line.set_gid(f"precision-coverage-{model}")
+                    band_models = [
+                        model
+                        for model in models
+                        if curves._origin_anchored_band(data.regime_curves[label][model], "coverage") is not None
+                    ]
+                    for model, band in zip(band_models, ax.collections, strict=True):
+                        band.set_gid(f"precision-coverage-band-{model}")
             ax.set_xlim(0, 1)
             ax.set_ylim(0, 1)
             ax.set_xticks([0.0, 0.5, 1.0])
@@ -983,14 +1302,23 @@ def _draw_curve_group(axes: AxesGrid, data: BenchmarkData) -> None:
             ax.yaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
             ax.grid(alpha=0.2)
             ax.set_xlabel(
-                curves._label("coverage" if x_metric == "coverage" else "pep_recall"),
+                "Coverage (retained / N)"
+                if precision_coverage
+                else curves._label("coverage" if x_metric == "coverage" else "pep_recall"),
                 labelpad=CURVE_X_LABEL_PAD_PT,
                 fontsize=X_AXIS_LABEL_SIZE_PT,
             )
             if column_index == 0:
-                ax.set_ylabel(curves._label("pep_precision"), labelpad=Y_LABEL_PAD_PT)
+                ax.set_ylabel(
+                    "Precision (matched / retained)"
+                    if precision_coverage
+                    else "Recall (matched / N)"
+                    if recall_coverage
+                    else curves._label("pep_precision"),
+                    labelpad=Y_LABEL_PAD_PT,
+                )
             else:
-                ax.tick_params(axis="y", labelleft=False)
+                ax.tick_params(axis="y", labelleft=False, pad=0)
                 ax.set_xticklabels(["", "50%", "100%"])
             if row == 0:
                 _draw_benchmark_header(
@@ -1018,7 +1346,7 @@ def _draw_model_legend(fig: Figure, models: Sequence[str]) -> Legend:
     legend = fig.legend(
         handles=handles,
         loc="lower center",
-        bbox_to_anchor=(0.5, LEGEND_BOTTOM_PAD_PT / PAGE_HEIGHT_PT),
+        bbox_to_anchor=(0.5, LEGEND_BOTTOM_PAD_PT / (fig.get_figheight() * 72)),
         frameon=False,
         ncol=min(LEGEND_COLUMNS, len(handles)),
         fontsize=FIGURE_TEXT_SIZE_PT,
@@ -1035,23 +1363,29 @@ def _draw_model_legend(fig: Figure, models: Sequence[str]) -> Legend:
     return legend
 
 
-def _draw_benchmark(fig: Figure, axes: AxesGrid, data: BenchmarkData) -> float:
+def _draw_benchmark(  # noqa: PLR0913 - panel data and independent selection modes
+    fig: Figure,
+    axes: AxesGrid,
+    data: BenchmarkData,
+    selection_statistics: pd.DataFrame | None = None,
+    *,
+    sweep_statistics: pd.DataFrame | None = None,
+    fdr_reference: float = 0.1,
+) -> float:
     cell_width = _position_benchmark_axes(axes)
-    _draw_bar_group(axes, data)
-    _draw_curve_group(axes, data)
+    if sweep_statistics is None:
+        _draw_bar_group(axes, data, selection_statistics)
+    else:
+        assert selection_statistics is None
+        _draw_pseudo_fdr_sweep(axes, data, sweep_statistics, fdr_reference)
+    _draw_curve_group(axes, data, recall_coverage=sweep_statistics is not None)
     legend_models = bars._lookups(data.direct, data.table, DATASET, "pep_recall")[0]
     _draw_model_legend(fig, legend_models)
-    bar_titles = [axes[0][index].get_title() for index in range(3)]
-    curve_titles = [axes[0][index].get_title() for index in range(3, 6)]
+    titles = [text.get_text() for text in _benchmark_header_artists(fig, axes)[0]]
     expected_titles = [_benchmark_header(column, data.totals[index])[0] for index, column in enumerate(data.columns)]
-    if (
-        bar_titles != expected_titles
-        or curve_titles != expected_titles
-        or any(NO_ENRICHMENT_TITLE in title for title in bar_titles)
-    ):
-        raise AssertionError(
-            f"benchmark headers are inconsistent: bars={bar_titles}, curves={curve_titles}, expected={expected_titles}"
-        )
+    expected_titles *= 2
+    if titles != expected_titles:
+        raise AssertionError(f"benchmark headers are inconsistent: titles={titles}, expected={expected_titles}")
     return cell_width
 
 
@@ -1117,8 +1451,10 @@ def _draw_length_panels(axes: HlaAxes, data: HlaRowData) -> None:
         (axes.precision, data.precision_metric, "Precision", "Matched / emitted PSMs"),
     ):
         draw(ax, data.metric_frames, metric, title, data.counts)
+        assert len(ax.lines) == len(data.metric_frames)
         for line in ax.lines:
             line.set_markersize(PERFORMANCE_MARKER_SIZE_PT)
+            line.set_clip_on(False)
         for text in ax.texts:
             text.set_fontsize(ANNOTATION_SIZE_PT)
         ax.set_xlabel("Peptide length (aa)")
@@ -1145,7 +1481,7 @@ def _draw_motifs(fig: Figure, axes: HlaAxes, data: HlaRowData, row_bottom: float
         isoleucine_as_leucine=True,
     )
     for index, (ax, motif) in enumerate(zip(axes.motifs, data.motifs, strict=True)):
-        stats = draw_mirror_logo(
+        draw_mirror_logo(
             ax,
             motif.search,
             motif.prediction,
@@ -1166,7 +1502,7 @@ def _draw_motifs(fig: Figure, axes: HlaAxes, data: HlaRowData, row_bottom: float
         )
         _remove_motif_overlay_text(ax, motif.population_counts)
         ax.set_title(
-            f"{motif.allele}    paired $\\rho$={stats['similarity']:.2f}\nN={len(motif.search):,}",
+            f"{motif.allele}    N={len(motif.search):,}",
             fontsize=FIGURE_TEXT_SIZE_PT,
             pad=0.5,
         )
@@ -1180,7 +1516,7 @@ def _draw_motifs(fig: Figure, axes: HlaAxes, data: HlaRowData, row_bottom: float
     motif_width = widths[3] + gaps[3] + widths[4]
     xlabel = fig.text(
         (lefts[3] + motif_width / 2) / PANEL_WIDTH_PT,
-        (row_bottom + 1.0) / PAGE_HEIGHT_PT,
+        (row_bottom + 1.0) / (fig.get_figheight() * 72),
         data.motif_xlabel,
         ha="center",
         va="bottom",
@@ -1239,9 +1575,10 @@ def _draw_hla_row_labels(
 ) -> None:
     if len(hla_rows) != len(HLA_ROW_LABELS):
         raise ValueError(f"expected {len(HLA_ROW_LABELS)} HLA rows, got {len(hla_rows)}")
+    height_pt = fig.get_figheight() * 72
     for kind, label, row in zip(HLA_KINDS, HLA_ROW_LABELS, hla_rows, strict=True):
-        row_bottom = row.recall.get_position().y0 * PAGE_HEIGHT_PT - HLA_AXES_BOTTOM_PT
-        row_center = (row_bottom + HLA_ROW_HEIGHT_PT / 2) / PAGE_HEIGHT_PT
+        row_bottom = row.recall.get_position().y0 * height_pt - HLA_AXES_BOTTOM_PT
+        row_center = (row_bottom + HLA_ROW_HEIGHT_PT / 2) / height_pt
         text = fig.text(
             HLA_ROW_LABEL_CENTER_X_PT / PANEL_WIDTH_PT,
             row_center,
@@ -1264,9 +1601,34 @@ def _gid_texts(fig: Figure) -> dict[str, Text]:
     return texts
 
 
-def _benchmark_header_texts(texts: Mapping[str, Text], gid_prefix: str) -> tuple[Text, ...]:
+def _draw_panel_letters(
+    fig: Figure,
+    benchmark_axes: AxesGrid,
+    hla_rows: Sequence[HlaAxes],
+    bold_font: FontProperties,
+) -> None:
+    assert len(benchmark_axes[0]) == PANEL_COLUMNS
+    assert len(hla_rows) == len(HLA_KINDS)
+    assert not any(gid.startswith(PANEL_LETTER_GID_PREFIX) for gid in _gid_texts(fig))
+    width_pt = fig.get_figwidth() * 72
+    group_offset_pt = benchmark_axes[0][0].get_position().x0 * width_pt - PANEL_LETTER_LEFT_PT
+    anchors = (benchmark_axes[0][0], benchmark_axes[0][3], *(row.recovery for row in hla_rows))
+    fig.canvas.draw()
+    for letter, axis in zip("abcd", anchors, strict=True):
+        left_pt = axis.get_position().x0 * width_pt - group_offset_pt if letter == "b" else PANEL_LETTER_LEFT_PT
+        text = panel_letter(fig, left_pt, title_baseline_pt(axis), letter)
+        text.set_fontproperties(bold_font)
+        text.set_fontsize(plot_settings.panel_label["size"])
+        text.set_gid(f"{PANEL_LETTER_GID_PREFIX}{letter}")
+
+
+def _benchmark_header_groups(axes: AxesGrid) -> tuple[tuple[Axes, ...], ...]:
+    return tuple((axis,) for axis in axes[0])
+
+
+def _benchmark_header_texts(texts: Mapping[str, Text], gid_prefix: str, count: int) -> tuple[Text, ...]:
     try:
-        return tuple(texts[f"{gid_prefix}{index}"] for index in range(PANEL_COLUMNS))
+        return tuple(texts[f"{gid_prefix}{index}"] for index in range(count))
     except KeyError as error:
         raise AssertionError(f"benchmark header text is missing: {error.args[0]}") from error
 
@@ -1276,10 +1638,12 @@ def _benchmark_header_artists(
     benchmark_axes: AxesGrid,
 ) -> tuple[tuple[Text, ...], tuple[Text, ...], tuple[Text, ...]]:
     texts = _gid_texts(fig)
+    count = len(_benchmark_header_groups(benchmark_axes))
+    titles = tuple(axis.title for axis in benchmark_axes[0])
     return (
-        tuple(axis.title for axis in benchmark_axes[0]),
-        _benchmark_header_texts(texts, BENCHMARK_SPECIES_GID_PREFIX),
-        _benchmark_header_texts(texts, BENCHMARK_COUNT_GID_PREFIX),
+        titles,
+        _benchmark_header_texts(texts, BENCHMARK_SPECIES_GID_PREFIX, count),
+        _benchmark_header_texts(texts, BENCHMARK_COUNT_GID_PREFIX, count),
     )
 
 
@@ -1292,31 +1656,33 @@ def _align_benchmark_headers(fig: Figure, benchmark_axes: AxesGrid) -> None:
         for group in (titles, species, counts)
     )
     block_height = title_height + species_height + count_height + 2 * BENCHMARK_HEADER_GAP_PT
-    axes_top = benchmark_axes[0][0].get_position().y1 * PAGE_HEIGHT_PT
-    available_height = PAGE_HEIGHT_PT - axes_top
+    height_pt = fig.get_figheight() * 72
+    axes_top = benchmark_axes[0][0].get_position().y1 * height_pt
+    available_height = height_pt - axes_top
     if block_height > available_height:
         raise AssertionError(f"benchmark headers need {block_height:.1f} pt in a {available_height:.1f} pt band")
-    block_top = PAGE_HEIGHT_PT - (available_height - block_height) / 2
+    block_top = height_pt - (available_height - block_height) / 2
     species_top = block_top - title_height - BENCHMARK_HEADER_GAP_PT
     count_top = species_top - species_height - BENCHMARK_HEADER_GAP_PT
-    for axis, title, species_text, count_text in zip(
-        benchmark_axes[0],
+    for axes, title, species_text, count_text in zip(
+        _benchmark_header_groups(benchmark_axes),
         titles,
         species,
         counts,
         strict=True,
     ):
-        center_x = sum(axis.get_position().intervalx) / 2
-        axis._autotitlepos = False
+        center_x = (min(axis.get_position().x0 for axis in axes) + max(axis.get_position().x1 for axis in axes)) / 2
+        for axis in axes:
+            axis._autotitlepos = False
         title.set_transform(fig.transFigure)
-        title.set_position((center_x, block_top / PAGE_HEIGHT_PT))
+        title.set_position((center_x, block_top / height_pt))
         title.set_verticalalignment("top")
-        species_text.set_position((center_x, species_top / PAGE_HEIGHT_PT))
-        count_text.set_position((center_x, count_top / PAGE_HEIGHT_PT))
+        species_text.set_position((center_x, species_top / height_pt))
+        count_text.set_position((center_x, count_top / height_pt))
 
 
 def _align_hla_titles(fig: Figure, hla_rows: Sequence[HlaAxes]) -> None:
-    title_band_height = HLA_AXIS_TITLE_BAND_PT / PAGE_HEIGHT_PT
+    title_band_height = HLA_AXIS_TITLE_BAND_PT / (fig.get_figheight() * 72)
     for row_index, row in enumerate(hla_rows):
         axes = _hla_row_axes(row)
         axes_tops = [axis.get_position().y1 for axis in axes]
@@ -1450,6 +1816,7 @@ def _validate_hla_row_labels(fig: Figure, hla_rows: Sequence[HlaAxes]) -> None:
     if set(labels) != set(expected):
         raise AssertionError(f"HLA row labels are incomplete: {sorted(labels)}")
     minimum_gap_pixels = HLA_ROW_LABEL_GAP_PT * fig.dpi / 72.0
+    height_pt = fig.get_figheight() * 72
     canvas = fig.bbox
     for kind, row in zip(HLA_KINDS, hla_rows, strict=True):
         label = labels[kind]
@@ -1461,7 +1828,7 @@ def _validate_hla_row_labels(fig: Figure, hla_rows: Sequence[HlaAxes]) -> None:
         row_left = min(axis.get_tightbbox(renderer).x0 for axis in _hla_row_axes(row))
         if label_box.x1 + minimum_gap_pixels > row_left:
             raise AssertionError(f"{kind} label overlaps the row: label={label_box.extents}, row_left={row_left:.1f}")
-        row_bottom = row.recall.get_position().y0 * PAGE_HEIGHT_PT - HLA_AXES_BOTTOM_PT
+        row_bottom = row.recall.get_position().y0 * height_pt - HLA_AXES_BOTTOM_PT
         expected_center = (row_bottom + HLA_ROW_HEIGHT_PT / 2) * fig.dpi / 72.0
         label_center = (label_box.y0 + label_box.y1) / 2
         if not np.isclose(label_center, expected_center, atol=0.5, rtol=0):
@@ -1472,16 +1839,18 @@ def _validate_hla_row_labels(fig: Figure, hla_rows: Sequence[HlaAxes]) -> None:
             raise AssertionError(f"{kind} row label leaves the fixed canvas")
 
 
-def _validate_unlettered_panels(fig: Figure) -> None:
+def _validate_panel_letters(fig: Figure) -> None:
     letters = [
-        text.get_text()
+        text
         for text in fig.texts
         if text.get_visible()
         and text.get_text().strip() in "abcdefghijklmnopqrstuvwxyz"
         and len(text.get_text().strip()) == 1
     ]
-    if letters:
-        raise AssertionError(f"panel letters must be applied during assembly: {letters}")
+    assert [text.get_text() for text in letters] == list("abcd"), "expected panel letters a-d"
+    for text in letters:
+        assert text.get_gid() == f"{PANEL_LETTER_GID_PREFIX}{text.get_text()}"
+        assert text.get_fontweight() == plot_settings.panel_label["weight"]
 
 
 def _validate_model_labels(texts: Sequence[Text]) -> None:
@@ -1519,6 +1888,8 @@ def _validate_harmonized_text_sizes(
         gid = text.get_gid()
         if gid and gid.startswith(BENCHMARK_SPECIES_GID_PREFIX):
             expected = BENCHMARK_SPECIES_SIZE_PT
+        elif gid and gid.startswith(PANEL_LETTER_GID_PREFIX):
+            expected = plot_settings.panel_label["size"]
         elif id(text) in annotation_ids:
             expected = ANNOTATION_SIZE_PT
         else:
@@ -1537,19 +1908,20 @@ def _validate_benchmark_headers(fig: Figure, benchmark_axes: AxesGrid) -> None:
         top_edges = [text.get_window_extent(renderer).y1 for text in texts]
         if max(top_edges) - min(top_edges) > LABEL_ALIGNMENT_TOLERANCE_PX:
             raise AssertionError(f"benchmark {name} are not aligned: {top_edges}")
-    for axis, title, species_text, count_text in zip(
-        benchmark_axes[0],
+    for axes, title, species_text, count_text in zip(
+        _benchmark_header_groups(benchmark_axes),
         titles,
         species,
         counts,
         strict=True,
     ):
-        center_x = sum(axis.get_window_extent(renderer).intervalx) / 2
+        span = Bbox.union([axis.get_window_extent(renderer) for axis in axes])
+        center_x = (span.x0 + span.x1) / 2
         text_centers = [
             sum(text.get_window_extent(renderer).intervalx) / 2 for text in (title, species_text, count_text)
         ]
         if not np.allclose(text_centers, center_x, atol=LABEL_ALIGNMENT_TOLERANCE_PX, rtol=0):
-            raise AssertionError(f"benchmark header is not centered on its axis: {text_centers}")
+            raise AssertionError(f"benchmark header is not centered on its group: {text_centers}")
         title_box = title.get_window_extent(renderer)
         species_box = species_text.get_window_extent(renderer)
         count_box = count_text.get_window_extent(renderer)
@@ -1670,7 +2042,7 @@ def _validate_bar_model_labels(fig: Figure, benchmark_axes: AxesGrid) -> None:
         if any(labels != labels_by_axis[0] for labels in labels_by_axis[1:]):
             raise AssertionError(f"bar row {row_index} uses inconsistent model labels")
         labels_by_row.append(labels_by_axis[0])
-    if labels_by_row[0] != labels_by_row[1]:
+    if any(labels != labels_by_row[0] for labels in labels_by_row[1:]):
         raise AssertionError("upper and lower bar rows use different model labels")
 
 
@@ -1687,7 +2059,7 @@ def _validate_axis_row_layout(
     if not np.allclose(y_bounds, y_bounds[0], atol=1e-12, rtol=0):
         raise AssertionError(f"{name} axes are not aligned on y: {y_bounds.tolist()}")
     renderer = fig.canvas.get_renderer()
-    tight_boxes = [axis.get_tightbbox(renderer) for axis in row]
+    tight_boxes = sorted((axis.get_tightbbox(renderer) for axis in row), key=lambda box: box.x0)
     for column_index, (left_box, right_box) in enumerate(pairwise(tight_boxes)):
         if left_box.x1 > right_box.x0 + 0.5:
             raise AssertionError(
@@ -1700,7 +2072,9 @@ def _validate_grouped_axes_layout(
     benchmark_axes: AxesGrid,
     hla_rows: Sequence[HlaAxes],
 ) -> None:
-    expected_benchmark_x = np.array([[axis.get_position().x0, axis.get_position().x1] for axis in benchmark_axes[0]])
+    expected_benchmark_x = (
+        np.array([[left, left + _benchmark_cell_width()] for left in _benchmark_column_lefts()]) / PANEL_WIDTH_PT
+    )
     for row_index, row in enumerate(benchmark_axes):
         _validate_axis_row_layout(fig, f"benchmark row {row_index}", row, expected_benchmark_x)
 
@@ -1714,12 +2088,6 @@ def _validate_grouped_axes_layout(
             ]
         )
         _validate_axis_row_layout(fig, kind, _hla_row_axes(hla_row), expected_x)
-
-    for row in benchmark_axes:
-        for group in (row[:3], row[3:]):
-            gaps = np.diff([axis.get_position().x0 for axis in group])
-            if not np.allclose(gaps, gaps[0], atol=1e-12, rtol=0):
-                raise AssertionError(f"benchmark group is unevenly spaced: {gaps.tolist()}")
 
 
 def _validate_hla_cell_dimensions(fig: Figure, hla_rows: Sequence[HlaAxes]) -> None:
@@ -1774,6 +2142,8 @@ def _validate_figure(
     benchmark_axes: AxesGrid,
     hla_rows: Sequence[HlaAxes],
     benchmark_cell_width: float,
+    *,
+    count_curves: bool = False,
 ) -> None:
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
@@ -1793,9 +2163,10 @@ def _validate_figure(
     _validate_axis_title_sizes(fig, benchmark_axes)
     _validate_benchmark_headers(fig, benchmark_axes)
     _validate_xaxis_label_sizes(fig)
-    _validate_bar_model_labels(fig, benchmark_axes)
+    if not count_curves:
+        _validate_bar_model_labels(fig, benchmark_axes)
     _validate_recovery_model_labels(fig, hla_rows)
-    _validate_unlettered_panels(fig)
+    _validate_panel_letters(fig)
     texts = [
         text for text in fig.findobj(match=Text) if text.get_visible() and text.get_text() and text.get_text().strip()
     ]
@@ -1807,7 +2178,11 @@ def _validate_figure(
     width_mm, height_mm = (value * 25.4 for value in fig.get_size_inches())
     if width_mm > PANEL_WIDTH_PT / 72 * 25.4 + 1e-6:
         raise AssertionError(f"figure is outside the manuscript envelope: {width_mm:.3f} x {height_mm:.3f} mm")
-    content = Bbox.union([axis.get_tightbbox(renderer) for axis in fig.axes])
+    content = Bbox.union(
+        [axis.get_tightbbox(renderer) for axis in fig.axes]
+        + [text.get_window_extent(renderer) for text in fig.texts if text.get_visible()]
+        + [legend.get_window_extent(renderer) for legend in fig.legends]
+    )
     coverage = content.width / canvas.width, content.height / canvas.height
     if min(coverage) < 0.92:
         raise AssertionError(f"ink bounds fill only {coverage[0]:.1%} x {coverage[1]:.1%} of the canvas")
@@ -1815,12 +2190,340 @@ def _validate_figure(
         raise AssertionError("benchmark cell width changed during rendering")
 
 
+def _write_native_score_note(
+    output_dir: Path, threshold: float, figure_data: Path, models_log_probability: Sequence[str]
+) -> None:
+    log_options = "".join(f"  --log-probability-model {shlex.quote(model)} \\\n" for model in models_log_probability)
+    command = (
+        f"BENCHMARK_SUITE_ROOT={shlex.quote(str(SOURCE_ROOT.resolve()))} "
+        "uv run --no-sync python -m experiments.benchmark.compositing.render_benchmark \\\n"
+        f"  --native-score-threshold {threshold:g} \\\n"
+        f"{log_options}"
+        f"  --figure-data {shlex.quote(str(figure_data.resolve()))} \\\n"
+        f"  --output-dir {shlex.quote(str(output_dir.resolve()))}"
+    )
+    note = (
+        "# Score-threshold composite\n\n"
+        f"Retain nonempty predictions with finite scores strictly greater than {threshold:g} "
+        "in the selected score space. "
+        + (
+            f"For {', '.join(models_log_probability)}, compare the saved natural log score against "
+            f"ln({threshold:g}) = {np.log(threshold):.17g}, equivalent to exp(score) > {threshold:g}. "
+            "The figure labels this conversion as exp. "
+            if models_log_probability
+            else ""
+        )
+        + "All other models use the native-score cutoff without normalization. "
+        "Native score units differ across models; this threshold is an exploratory comparison. "
+        "Exponentiating a log confidence does not establish calibration of peptide correctness. "
+        "RNoVA retains its native summed Q-score cutoff, which has no defined probability conversion. "
+        "statistics.csv records the selection threshold, score transform and effective native threshold per model.\n\n"
+        "Upper bars show peptide mass precision: correct retained predictions divided by all retained predictions. "
+        "Lower bars count retained benchmark entries, including repeated peptides, with no count intervals. "
+        "C. velia and O. latipes are pooled before counting or calculating precision. "
+        "A zero count has unavailable precision (N/A), recorded as an empty CSV value.\n\n"
+        "Precision intervals use 5,000 paired reference-backbone bootstrap replicates, seed 42, "
+        "and central 95% percentiles. Each replicate draws the full reference-backbone population "
+        "with replacement; all models share the draws and all entries of a backbone share its weight, "
+        "including across pooled species. Empty retained replicate populations are undefined. "
+        "Following the existing convention, incomplete support, constant draws or fewer than two "
+        "backbones yield unavailable intervals. See interval_status in statistics.csv.\n\n"
+        "The model roster, reference populations, precision curves and HLA data come from the supplied "
+        "composite cache. The copied plot data and precision replicates are in the isolated cache/ directory. "
+        "Scored PSM inputs are the selected suite's psm/<model>_five_deleaked.csv tables.\n\n"
+        "Run from the repository root:\n\n```bash\n" + command + "\n```\n"
+    )
+    (output_dir / "README.md").write_text(note)
+
+
+def _copy_figure_data(source: Path, output_dir: Path) -> FigureData:
+    payload = source.read_bytes()
+    data = _deserialize_figure_data(payload)
+    (output_dir / "cache").mkdir(exist_ok=True)
+    (output_dir / "cache" / "base_figure_data.zip").write_bytes(payload)
+    return data
+
+
+def _unique_peptide_note(peptide_identities: Path | None) -> str:
+    if peptide_identities is None:
+        return ""
+    return (
+        "The CSV additionally records distinct modified predicted peptides after applying the unchanged entry-level "
+        "pseudo-FDR cutoff. Repeated predictions, including across pooled species, count once per model "
+        "and benchmark group. Modification identities and positions distinguish peptides; I/L are equivalent. "
+        "All retained predictions contribute, including incorrect predictions. The pseudo-FDR target, achieved "
+        "precision and bootstrap intervals describe benchmark entries, not the deduplicated peptide set. "
+        "No peptide-level error-control claim is made. The figure shows PSM counts. statistics.csv retains entry counts and adds "
+        "retained_unique_peptides. The supplied identity CSV joins one canonical predicted_peptide_id "
+        "to every model and benchmark entry; reference backbone_id is never used for this count. "
+        f"Identity input: `{peptide_identities.resolve()}`.\n\n"
+    )
+
+
+def _write_pseudo_fdr_note(
+    output_dir: Path,
+    fdr_target: float,
+    figure_data: Path,
+    *,
+    counts_only: bool = False,
+    peptide_identities: Path | None = None,
+) -> None:
+    layout_option = "  --counts-only \\\n" if counts_only else ""
+    identity_option = (
+        f"  --peptide-identities {shlex.quote(str(peptide_identities.resolve()))} \\\n"
+        if peptide_identities is not None
+        else ""
+    )
+    count_description = "identified PSMs (one per retained benchmark entry), including repeated peptides"
+    command = (
+        f"BENCHMARK_SUITE_ROOT={shlex.quote(str(SOURCE_ROOT.resolve()))} "
+        "uv run --no-sync python -m experiments.benchmark.compositing.render_benchmark \\\n"
+        f"  --pseudo-fdr {fdr_target:g} \\\n"
+        f"{layout_option}"
+        f"{identity_option}"
+        f"  --figure-data {shlex.quote(str(figure_data.resolve()))} \\\n"
+        f"  --output-dir {shlex.quote(str(output_dir.resolve()))}"
+    )
+    note = (
+        f"# {100 * fdr_target:g}% pseudo-FDR composite\n\n"
+        "For each model and benchmark group, sort nonempty predictions with finite native scores from "
+        "highest to lowest. Compute cumulative peptide mass precision at every complete tied-score group. "
+        f"Find the last endpoint with cumulative precision at least {100 * (1 - fdr_target):g}%, "
+        "then retain the full ranked prefix through that endpoint, including earlier below-target dips. "
+        "This selects the most benchmark entries that can be retained by one native score cutoff while "
+        "meeting the target. Retain score >= cutoff; tied scores always enter together. "
+        "The cumulative curve uses all eligible predictions. No curve downsampling, interpolation or "
+        "artificial origin point enters the calculation. "
+        "No score normalization or exponentiation is needed: this rule uses score ordering. "
+        "Pool C. velia and O. latipes before selecting cutoffs.\n\n"
+        + (
+            f"Benchmark bars count {count_description}. "
+            "The three count panels precede the three precision-coverage curves, "
+            "with a regime/species/reference-count heading above each panel. "
+            "Coverage is retained predictions / all reference PSMs (N); precision is correct "
+            "retained predictions / all retained predictions. Curves and their pointwise precision "
+            "bands at fixed coverage reuse the saved threshold tables and coverage-conditioned bounds. "
+            "The precision bars and precision-recall curves are omitted. "
+            "The canvas is shorter by one benchmark row and its gap; remaining panels retain their authored size. "
+            "Each HLA motif heading places the allele and N on one line, with no correlation coefficient; "
+            "both HLA title bands are compact. HLA length-panel markers extend beyond axis borders "
+            "without changing axis limits or panel dimensions. "
+            "Panel letters a-d identify the count bars, precision-coverage curves, HLA-I and HLA-II. "
+            "statistics.csv retains precision of the selected prefix: "
+            "correct retained predictions / "
+            if counts_only
+            else f"Lower bars count {count_description}; upper bars "
+            "show precision of the selected prefix: correct retained predictions / "
+        )
+        + "all retained predictions. The achieved empirical error fraction is (retained - correct) / retained. "
+        "Selected precision equals cumulative precision at the chosen endpoint. If no nonempty prefix qualifies, "
+        "report count zero and unavailable cutoff, precision and error fraction. "
+        "No minimum identification count is imposed.\n\n"
+        "Cutoff selection and evaluation use the same reference cohort. This exploratory pseudo-FDR "
+        "analysis does not establish out-of-sample FDR control. Selected-prefix precision intervals in "
+        "statistics.csv use 5,000 paired "
+        "reference-backbone bootstrap replicates, seed 42, and central 95% percentiles, treating the selected "
+        "cutoffs as fixed. They omit cutoff-selection uncertainty. Empty resampled selections are "
+        "undefined; incomplete support, constant draws or fewer than two backbones give unavailable "
+        "intervals under the existing convention. Counts have no intervals; each benchmark regime uses "
+        "its own linear count-axis range with labelled ticks.\n\n"
+        "statistics.csv records native cutoffs, selection status, counts, precision, empirical error fraction, "
+        "confidence intervals and the retained score range. score_intervals.csv records each selected "
+        "prefix's inclusive score bounds and ranks, starting at one among eligible predictions. Cumulative "
+        "precision at its start/end is measured at the endpoints of its first/last whole score group; "
+        "the start may be below the target. The isolated cache/ directory contains the original composite plot data "
+        "and precision replicates. The model roster, populations, benchmark curves and HLA panels reuse "
+        "the supplied composite cache. Inputs are the selected suite's psm/<model>_five_deleaked.csv tables.\n\n"
+        + _unique_peptide_note(peptide_identities)
+        + "Run from the repository root:\n\n```bash\n"
+        + command
+        + "\n```\n"
+    )
+    (output_dir / "README.md").write_text(note)
+
+
+def _write_pseudo_fdr_sweep_note(
+    output_dir: Path,
+    fdr_max: float,
+    fdr_reference: float,
+    figure_data: Path,
+    peptide_identities: Path | None = None,
+) -> None:
+    identity_option = (
+        f"  --peptide-identities {shlex.quote(str(peptide_identities.resolve()))} \\\n"
+        if peptide_identities is not None
+        else ""
+    )
+    count_description = "identified PSMs (one per retained benchmark entry), including repeated peptides"
+    command = (
+        f"BENCHMARK_SUITE_ROOT={shlex.quote(str(SOURCE_ROOT.resolve()))} "
+        "uv run --no-sync python -m experiments.benchmark.compositing.render_benchmark \\\n"
+        f"  --pseudo-fdr-sweep {fdr_max:g} --pseudo-fdr {fdr_reference:g} \\\n"
+        f"{identity_option}"
+        f"  --figure-data {shlex.quote(str(figure_data.resolve()))} \\\n"
+        f"  --output-dir {shlex.quote(str(output_dir.resolve()))}"
+    )
+    note = (
+        f"# Pseudo-FDR identification-count sweep: 0 to {100 * fdr_max:g}%\n\n"
+        "For each model and benchmark, rank nonempty predictions with finite native scores from highest "
+        "to lowest, pooling C. velia and O. latipes before calculation. At each pseudo-FDR target f, "
+        "retain the largest complete tied-score prefix with cumulative peptide mass precision >= 1 - f. "
+        "Retain every prediction through that cutoff, including earlier below-target dips. Count "
+        f"{count_description}. No score transformation is needed.\n\n"
+        "The left three panels show exact nondecreasing step curves at every target where the maximum "
+        "retained count changes, with independent linear count scales. There is no threshold grid "
+        "approximation, smoothing or interpolation. The precision comparison uses the same floating-point "
+        "convention as the single-target analysis. Zero and the displayed maximum are included; zero "
+        "pseudo-FDR can retain predictions if a perfect-precision prefix exists. "
+        f"Dashed lines and model markers identify the {100 * fdr_reference:g}% reference target. "
+        "The right three panels plot peptide mass recall against coverage from the saved threshold tables. "
+        "Recall is correct retained predictions / all reference PSMs (N in each heading); coverage is "
+        "retained predictions / the same N. These curves retain the saved threshold sampling and "
+        "scored-prediction population. The origin is (0, 0). Existing pointwise confidence bands are "
+        "transformed at fixed coverage: multiply the coverage-conditioned precision bounds by coverage. "
+        "This preserves missing bounds and inherits the original interpolation and bootstrap support "
+        "convention; it does not recompute a bootstrap in recall space. HLA panels reuse the supplied data. "
+        "The compact canvas and panel dimensions are retained.\n\n"
+        "statistics.csv records every plotted target and its retained count, correct count, achieved "
+        "precision, empirical error fraction and inclusive native score cutoff. Precision is correct "
+        "retained predictions / all retained predictions; the empirical error fraction is its complement. "
+        "A target with no qualifying nonempty prefix has count zero and unavailable precision and cutoff. "
+        "Counts have no confidence intervals. The isolated cache/ contains the reused composite data. "
+        "Inputs are the selected suite's psm/<model>_five_deleaked.csv tables.\n\n"
+        "Threshold selection and evaluation use the same reference cohort. This exploratory pseudo-FDR "
+        "sweep does not establish out-of-sample error control.\n\n"
+        + _unique_peptide_note(peptide_identities)
+        + "Run from the repository root:\n\n```bash\n"
+        + command
+        + "\n```\n"
+    )
+    (output_dir / "README.md").write_text(note)
+
+
+def _validate_threshold_options(
+    threshold: float | None,
+    models_log_probability: Sequence[str],
+    figure_data: Path | None,
+    *,
+    refresh_data: bool,
+    fdr_target: float | None,
+) -> None:
+    if figure_data is not None and refresh_data:
+        raise typer.BadParameter("--figure-data and --refresh-data are mutually exclusive")
+    if models_log_probability and threshold is None:
+        raise typer.BadParameter("--log-probability-model requires --native-score-threshold")
+    if threshold is not None and (not np.isfinite(threshold) or figure_data is None):
+        raise typer.BadParameter("Native-score mode requires a finite threshold and --figure-data")
+    if fdr_target is not None:
+        if threshold is not None:
+            raise typer.BadParameter("--pseudo-fdr and --native-score-threshold are mutually exclusive")
+        if not np.isfinite(fdr_target) or not 0 <= fdr_target < 1 or figure_data is None:
+            raise typer.BadParameter("Pseudo-FDR mode requires a finite target in [0, 1) and --figure-data")
+
+
+def _save_composite(  # noqa: PLR0913 - artwork destination, data and selection settings
+    data: FigureData,
+    output: Path,
+    selection_statistics: pd.DataFrame | None,
+    sweep_statistics: pd.DataFrame | None,
+    *,
+    benchmark_rows: int,
+    fdr_reference: float,
+) -> tuple[float, float]:
+    outputs = [output, output.with_suffix(".png")]
+    height_pt = PAGE_HEIGHT_PT - (2 - benchmark_rows) * (_benchmark_cell_width() + BENCHMARK_ROW_GAP_PT)
+    with _bold_manuscript_font(output) as bold_font:
+        fig, axm = create_figure(
+            nrows=benchmark_rows,
+            ncols=PANEL_COLUMNS,
+            figsize=(PANEL_WIDTH_PT / 72.0, height_pt / 72.0),
+        )
+        fig.set_layout_engine(None)
+        benchmark_axes = [[axm.next() for _ in range(PANEL_COLUMNS)] for _ in range(benchmark_rows)]
+        benchmark_cell_width = _draw_benchmark(
+            fig,
+            benchmark_axes,
+            data.benchmark,
+            selection_statistics,
+            sweep_statistics=sweep_statistics,
+            fdr_reference=fdr_reference,
+        )
+        with mpl.rc_context():
+            apply_panel_style()
+            hla_rows = (
+                _draw_hla_row(fig, data.hla1, HLA1_BOTTOM_PT),
+                _draw_hla_row(fig, data.hla2, HLA2_BOTTOM_PT),
+            )
+            _align_hla_titles(fig, hla_rows)
+            _align_hla_xlabels(fig, hla_rows)
+            _align_benchmark_headers(fig, benchmark_axes)
+            _draw_hla_row_labels(fig, hla_rows, bold_font)
+            normalize_tick_label_sizes(fig, CELL_TICK_LABEL_SIZE_PT)
+            if sweep_statistics is None:
+                _align_bar_model_labels(fig, benchmark_axes)
+            _align_recovery_model_labels(fig, hla_rows)
+            normalize_figure_strokes(fig)
+            _draw_panel_letters(fig, benchmark_axes, hla_rows, bold_font)
+            _validate_figure(
+                fig, benchmark_axes, hla_rows, benchmark_cell_width, count_curves=sweep_statistics is not None
+            )
+        for destination in outputs:
+            fig.savefig(
+                destination,
+                format=destination.suffix.removeprefix("."),
+                dpi=plot_settings.export["dpi"],
+                transparent=False,
+                bbox_inches=None,
+                pad_inches=0,
+            )
+        for destination in outputs:
+            if not destination.is_file() or destination.stat().st_size == 0:
+                raise ValueError(f"Species/HLA benchmark composite output is missing or empty: {destination}")
+        plt.close(fig)
+    return height_pt, benchmark_cell_width
+
+
 @app.command()
-def main(
+def main(  # noqa: PLR0913 - explicit independent CLI rendering and selection options
     *,
     refresh_data: bool = typer.Option(
         default=False,
         help="Rebuild the validated plot-data cache before rendering.",
+    ),
+    native_score_threshold: float | None = typer.Option(
+        default=None, help="Replace benchmark bars with precision and entry counts above this native score."
+    ),
+    models_log_probability: list[str] | None = typer.Option(
+        None,
+        "--log-probability-model",
+        help="Use log(threshold) for this model's saved natural log scores; repeatable.",
+    ),
+    pseudo_fdr: float | None = typer.Option(
+        default=None,
+        help="Largest scored prefix's error target, e.g. 0.1; reference marker in sweep mode (default: 0.1).",
+    ),
+    pseudo_fdr_sweep: float | None = typer.Option(
+        default=None, help="Replace count bars with curves from zero to this pseudo-FDR maximum, e.g. 0.2."
+    ),
+    counts_only: bool = typer.Option(
+        default=False, help="Show pseudo-FDR counts and precision-coverage curves in one benchmark row."
+    ),
+    peptide_identities: Path | None = typer.Option(
+        default=None,
+        exists=True,
+        dir_okay=False,
+        help="Record unique modified-peptide counts in the statistics CSV while plotting PSM counts.",
+    ),
+    figure_data: Path | None = typer.Option(
+        default=None,
+        exists=True,
+        dir_okay=False,
+        help="Reuse a saved composite plot-data ZIP; required when selecting predictions.",
+    ),
+    output_dir: Path | None = typer.Option(
+        default=None,
+        file_okay=False,
+        help="Destination under outputs/benchmark; sweep mode defaults to pseudo_fdr_sweep.",
     ),
 ) -> None:
     """Render the validated species/HLA composite with its centered model legend.
@@ -1829,58 +2532,117 @@ def main(
     ----------
     refresh_data : bool, optional
         Recompute validated plot-ready data instead of reusing the pool-backed cache.
+    native_score_threshold : float, optional
+        Strict score cutoff for replacement precision and count bars.
+    models_log_probability : list of str, optional
+        Models for which the cutoff is in probability space and the saved scores
+        are natural log probabilities. Other models retain native score units.
+    pseudo_fdr : float, optional
+        Maximum cumulative incorrect fraction at the selected native cutoff per
+        model and benchmark. Include earlier below-target dips through the last
+        qualifying endpoint, using the same reference labels as evaluation. In
+        sweep mode this sets the marked reference target, defaulting to 0.1.
+    pseudo_fdr_sweep : float, optional
+        Maximum pseudo-FDR on the count-curve x axes. Plot exact count changes
+        from zero through this target beside recall-versus-coverage curves in
+        the compact single-row layout.
+    counts_only : bool, optional
+        Show count bars and precision-versus-coverage curves in one benchmark row,
+        reducing the canvas height while retaining panel dimensions.
+    peptide_identities : pathlib.Path, optional
+        CSV with model, benchmark entry keys and canonical predicted_peptide_id.
+        Identities distinguish modification forms and positions, treating I/L as
+        equivalent. Record unique retained predicted peptides in the statistics;
+        the figure shows PSM counts. Selection, precision and uncertainty are unchanged.
+    figure_data : pathlib.Path, optional
+        Existing composite ZIP whose populations and unchanged panels are reused.
+    output_dir : pathlib.Path, optional
+        Destination for artwork, statistics and an isolated copy of supplied data.
     """
-    outputs = [
-        OUTPUT,
-        OUTPUT.with_suffix(".png"),
-    ]
-    data = _load_figure_data(refresh=refresh_data)
-    benchmark_data = data.benchmark
-    hla1_data = data.hla1
-    hla2_data = data.hla2
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    with _bold_manuscript_font() as bold_font:
-        fig, axm = create_figure(
-            nrows=2,
-            ncols=PANEL_COLUMNS,
-            figsize=(PANEL_WIDTH_PT / 72.0, PAGE_HEIGHT_PT / 72.0),
+    fdr_reference = 0.1 if pseudo_fdr is None else pseudo_fdr
+    _validate_threshold_options(
+        native_score_threshold,
+        models_log_probability or (),
+        figure_data,
+        refresh_data=refresh_data,
+        fdr_target=pseudo_fdr if pseudo_fdr_sweep is None else fdr_reference,
+    )
+    if pseudo_fdr_sweep is not None and (
+        not np.isfinite(pseudo_fdr_sweep) or not 0 < pseudo_fdr_sweep <= 1 or fdr_reference > pseudo_fdr_sweep
+    ):
+        raise typer.BadParameter("--pseudo-fdr-sweep must be in (0, 1] and include the reference --pseudo-fdr target")
+    if (counts_only or peptide_identities is not None) and pseudo_fdr is None and pseudo_fdr_sweep is None:
+        raise typer.BadParameter("--counts-only and --peptide-identities require --pseudo-fdr or --pseudo-fdr-sweep")
+    if output_dir is None:
+        if pseudo_fdr_sweep is not None:
+            output_dir = Path("outputs/benchmark/pseudo_fdr_sweep")
+        elif native_score_threshold is not None or pseudo_fdr is not None:
+            output_name = "pseudo_fdr" if pseudo_fdr is not None else "native_score_threshold"
+            output_dir = Path("outputs/benchmark") / ("pseudo_fdr_counts" if counts_only else output_name)
+    output = (output_dir or OUTPUT.parent) / OUTPUT.name
+    output.parent.mkdir(parents=True, exist_ok=True)
+    outputs = [output, output.with_suffix(".png")]
+    if figure_data is None:
+        data = _load_figure_data(refresh=refresh_data)
+    else:
+        data = _copy_figure_data(figure_data, output.parent)
+    selection_statistics = (
+        None
+        if pseudo_fdr_sweep is not None or (native_score_threshold is None and pseudo_fdr is None)
+        else _score_selection_statistics(
+            data.benchmark,
+            native_score_threshold,
+            output.parent,
+            models_log_probability=models_log_probability or (),
+            fdr_target=pseudo_fdr,
+            peptide_identities=peptide_identities,
         )
-        fig.set_layout_engine(None)
-        benchmark_axes = [[axm.next() for _ in range(PANEL_COLUMNS)] for _ in range(2)]
-        benchmark_cell_width = _draw_benchmark(fig, benchmark_axes, benchmark_data)
-        with mpl.rc_context():
-            apply_panel_style()
-            hla_rows = (
-                _draw_hla_row(fig, hla1_data, HLA1_BOTTOM_PT),
-                _draw_hla_row(fig, hla2_data, HLA2_BOTTOM_PT),
-            )
-            _align_hla_titles(fig, hla_rows)
-            _align_hla_xlabels(fig, hla_rows)
-            _align_benchmark_headers(fig, benchmark_axes)
-            _draw_hla_row_labels(fig, hla_rows, bold_font)
-            normalize_tick_label_sizes(fig, CELL_TICK_LABEL_SIZE_PT)
-            _align_bar_model_labels(fig, benchmark_axes)
-            _align_recovery_model_labels(fig, hla_rows)
-            normalize_figure_strokes(fig)
-            _validate_figure(fig, benchmark_axes, hla_rows, benchmark_cell_width)
-        for output in outputs:
-            fig.savefig(
-                output,
-                format=output.suffix.removeprefix("."),
-                dpi=300,
-                transparent=False,
-                bbox_inches=None,
-                pad_inches=0,
-            )
-        for output in outputs:
-            if not output.is_file() or output.stat().st_size == 0:
-                raise ValueError(f"Species/HLA benchmark composite output is missing or empty: {output}")
-        plt.close(fig)
-    print(f"{OUTPUT.with_suffix('')}.{{pdf,png}}")
-    print(f"page={PANEL_WIDTH_PT * 25.4 / 72.0:.3f}x{PAGE_HEIGHT_PT * 25.4 / 72.0:.3f} mm")
+    )
+    sweep_statistics = (
+        None
+        if pseudo_fdr_sweep is None
+        else _pseudo_fdr_sweep_statistics(
+            data.benchmark, pseudo_fdr_sweep, fdr_reference, output.parent, peptide_identities
+        )
+    )
+    benchmark_rows = 1 if counts_only or pseudo_fdr_sweep is not None else 2
+    height_pt, benchmark_cell_width = _save_composite(
+        data,
+        output,
+        selection_statistics,
+        sweep_statistics,
+        benchmark_rows=benchmark_rows,
+        fdr_reference=fdr_reference,
+    )
+    if native_score_threshold is not None:
+        assert figure_data is not None
+        _write_native_score_note(
+            output.parent,
+            native_score_threshold,
+            output.parent / "cache" / "base_figure_data.zip",
+            models_log_probability or (),
+        )
+    if pseudo_fdr_sweep is not None:
+        _write_pseudo_fdr_sweep_note(
+            output.parent,
+            pseudo_fdr_sweep,
+            fdr_reference,
+            output.parent / "cache" / "base_figure_data.zip",
+            peptide_identities,
+        )
+    elif pseudo_fdr is not None:
+        _write_pseudo_fdr_note(
+            output.parent,
+            pseudo_fdr,
+            output.parent / "cache" / "base_figure_data.zip",
+            counts_only=counts_only,
+            peptide_identities=peptide_identities,
+        )
+    print(f"{outputs[0].with_suffix('')}.{{pdf,png}}")
+    print(f"page={PANEL_WIDTH_PT * 25.4 / 72.0:.3f}x{height_pt * 25.4 / 72.0:.3f} mm")
     print(f"all cells={benchmark_cell_width:.3f}x{benchmark_cell_width:.3f} pt")
-    print(f"HLA-I motifs={', '.join(motif.allele for motif in hla1_data.motifs)}")
-    print(f"HLA-II motifs={', '.join(motif.allele for motif in hla2_data.motifs)}")
+    print(f"HLA-I motifs={', '.join(motif.allele for motif in data.hla1.motifs)}")
+    print(f"HLA-II motifs={', '.join(motif.allele for motif in data.hla2.motifs)}")
 
 
 if __name__ == "__main__":

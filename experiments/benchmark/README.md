@@ -196,6 +196,116 @@ prepared figure data. Refresh explicitly when scientific inputs change.
 `ALPHANOVO_HLA_OUTPUT_DIR` selects standalone HLA panels and defaults to
 `outputs/benchmark/hla`.
 
+For an exploratory native-score variant, reuse an existing composite plot-data
+ZIP and select the same campaign's scored PSM directory with
+`BENCHMARK_SUITE_ROOT`:
+
+```bash
+uv run python -m experiments.benchmark.compositing.render_benchmark \
+  --figure-data /path/to/cache/benchmark_composite_data_<id>.zip \
+  --native-score-threshold 0.9 \
+  --log-probability-model 'InstaNovo+' \
+  --output-dir outputs/benchmark/native_score_threshold
+```
+
+The upper bars show mass precision among nonempty predictions with finite native
+scores strictly above the effective threshold; lower bars count those benchmark entries,
+including repeated peptides. Grouped species are pooled before calculation.
+`--log-probability-model` compares a named model's natural log scores against
+`ln(0.9)`, equivalent to `exp(score) > 0.9`; repeat the option for additional log
+score models. IN+ requires this conversion in the selected campaign. Other
+models retain the native cutoff. RNoVA's summed Q-score has no defined probability
+conversion. The CSV records each model's transform and effective native cutoff.
+Precision uses paired backbone-bootstrap 95% intervals (5,000 replicates, seed
+42); counts have no intervals, and empty selections have unavailable precision.
+Native score units differ across models. The output directory contains the PDF,
+PNG, statistics CSV, reproduction note and isolated data/replicate cache. Curves,
+HLA panels and the model roster reuse the supplied composite data. Omitting the
+threshold retains the standard composite.
+
+For a separate 10% pseudo-FDR variant, replace the score-threshold options with
+`--pseudo-fdr 0.1 --output-dir outputs/benchmark/pseudo_fdr`. For each model and
+pooled benchmark group, sort native scores descending and find the last complete
+tied-score group whose cumulative mass precision is ≥90%. Retain the entire
+prefix through that endpoint, including earlier below-target dips. This selects
+the most entries at one native cutoff, using inclusive `score >= cutoff`. It
+checks every score group, without plot interpolation or downsampling.
+
+The upper bars recompute precision on the selected entries; the lower bars count
+those entries, including repeated peptides, on independently scaled linear
+count axes for each regime. Empty selections have count zero
+and unavailable precision. `statistics.csv` records native cutoffs, counts,
+achieved error fractions and confidence intervals. `score_intervals.csv` records
+the selected prefix's inclusive score bounds and ranks, starting at one among
+eligible predictions.
+
+These cutoffs are selected and evaluated on the same reference cohort. The
+pseudo-FDR describes that benchmark; it does not establish out-of-sample error
+control. Precision intervals keep the selected cutoffs fixed during the paired
+backbone bootstrap and omit cutoff-selection uncertainty.
+
+Use `--pseudo-fdr 0.05 --counts-only --output-dir outputs/benchmark/pseudo_fdr_counts`
+to show three identification-count panels at 5% pseudo-FDR, followed by three precision–coverage curves
+in a single benchmark row, with regime/species/reference-count headings above
+each panel. This removes precision bars and precision–recall curves and shortens the
+canvas, preserving the remaining panel dimensions and HLA content. Precision
+statistics remain available in the CSV. The right panels reuse the saved
+pointwise precision bounds at fixed coverage, with coverage measured over all
+reference PSMs and precision over retained predictions.
+
+The figure shows PSM counts at the selected pseudo-FDR cutoffs. Add
+`--peptide-identities <csv>` to record unique modified predicted peptides at
+the same cutoffs in the statistics for Results and Abstract reporting. The CSV
+must contain one record per model and scored benchmark entry, with a nonempty
+`predicted_peptide_id` for every prediction retained at the requested cutoffs,
+using the prepared entry keys or the selected campaign's `species,spectrum_id`.
+Canonical identities distinguish modification forms and positions and treat I/L
+as equivalent. Repeated predictions count once within each pooled regime.
+The renderer preserves entry counts, precision and uncertainty and adds
+`retained_unique_peptides` to the statistics. The displayed counts remain PSMs;
+the additional statistic does not estimate peptide-level FDR. Reference `backbone_id` identifies the
+target peptide and cannot substitute for predicted peptide identity.
+
+HLA motif headings show the allele and sample count on one line. Both HLA
+title bands use the recovered space to shorten the canvas. All HLA length-panel
+markers remain visible at the axes borders without changing limits or panel sizes.
+Panel letters a–d identify the benchmark bars, benchmark curves, HLA-I and HLA-II.
+
+Export precision–recall, precision–coverage and recall–coverage curves for the
+supplement in a separate nine-panel figure, grouped by the same three regimes
+(C. velia and O. latipes pooled):
+
+```bash
+uv run --no-sync python -m experiments.benchmark.compositing.render_regime_curves \
+  --figure-data outputs/benchmark/pseudo_fdr_counts/cache/base_figure_data.zip \
+  --psm-root /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/results/species/figure_data \
+  --output-dir outputs/benchmark/regime_curves
+```
+
+All three curve types use every distinct native-score threshold from the saved
+PSM tables, retaining complete score ties, precision dips, the model roster and
+reference populations. Precision divides mass-matched retained predictions by
+retained predictions; recall and coverage divide matched and retained predictions
+by all reference PSMs. These empirical curves have no confidence bands, sampled
+points or artificial origins. Scored emissions include infinite scores, matching
+the existing curve population. `plotted_curves.csv` provides every operating point;
+`curve_summary.csv` records population counts and final operating points. The
+output directory also contains a reproduction note and draft caption.
+
+Use `--pseudo-fdr-sweep 0.2 --output-dir outputs/benchmark/pseudo_fdr_sweep`
+to replace the three count bars with count curves over 0–20% pseudo-FDR. Each
+curve shows the largest qualifying complete score prefix, including earlier
+dips, at every target where the retained count changes. Counts increase
+monotonically as the allowed error increases. Each regime keeps its own linear
+count scale. The right panels show peptide mass recall versus coverage from the
+saved curves: correct retained predictions and all retained predictions,
+respectively, divided by the full reference PSM count. Pointwise bands multiply
+the saved coverage-conditioned precision bounds by coverage, preserving their
+support and interpolation convention. HLA panels and compact dimensions are preserved.
+Markers and dashed lines identify 10% by default; `--pseudo-fdr` changes that
+reference target. The CSV includes all plotted targets, counts, achieved
+precision and native cutoffs. No bootstrap intervals are calculated for counts.
+
 PTM scoring also writes `metrics/ptm_holdout_bootstrap.parquet` with shared
 backbone draws across overlapping strata. Render that analysis and its curated
 stratum manifest with:
@@ -237,6 +347,11 @@ BENCHMARK_SUITE_ROOT="$CAMPAIGN_ROOT/scored/ptm" \
 It saves the plotted modification strata, descriptive Spearman correlations and
 PDF/PNG relationship panels. Overlapping strata are described without treating
 them as independent observations.
+
+The [training-proximity workflow](training_proximity/README.md) compares AlphaNovo
+and InstaNovo+ peptide precision and recall for the supplement's training-relative
+subsets and minimum edit-distance bins, pooling distances greater than 8, with
+paired backbone-bootstrap intervals and gray reference-PSM count bars.
 
 ## SLURM submissions and dependencies
 

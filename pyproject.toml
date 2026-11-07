@@ -29,6 +29,7 @@ dependencies = [
     "submitit",
     "joblib",
     "jiwer",
+    "rapidfuzz",
     "pyteomics>=4.7.5",
     "psutil",
     "pyarrow",

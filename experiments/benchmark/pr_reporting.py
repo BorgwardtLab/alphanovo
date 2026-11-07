@@ -214,6 +214,75 @@ def _ranked_curve(
     )
 
 
+def full_threshold_curve(frame: pd.DataFrame) -> pd.DataFrame:
+    """Calculate every complete score-tie operating point on a PSM population.
+
+    Parameters
+    ----------
+    frame : pandas.DataFrame
+        One benchmark entry per PSM, containing ``score`` and binary ``emitted``
+        and ``is_correct`` columns. Pool species before calling. Empty
+        predictions cannot be correct. The existing curve policy ranks emitted
+        predictions with non-NaN numeric scores, including positive and negative
+        infinity; unparseable scores are treated as missing. All entries remain
+        in the recall and coverage denominator.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Ascending native ``threshold`` values with ``recall``, ``coverage``,
+        ``precision``, integer ``retained_predictions`` and
+        ``correct_retained_predictions``. Every threshold retains all predictions
+        with scores greater than or equal to it. No score groups are sampled,
+        split or removed, and no origin, interpolation, smoothing, envelope or
+        confidence interval is added. An empty scored population produces an
+        empty table; one distinct score produces one complete operating point.
+        Attributes record ``n_total``, ``n_predictions``, ``n_emitted``,
+        ``n_scored``, ``n_missing_score`` among emissions, and ``n_abstained``.
+    """
+    required = {"score", "emitted", "is_correct"}
+    if not required <= set(frame):
+        raise ValueError(f"Full threshold curves require columns {sorted(required)}")
+    if not frame[["emitted", "is_correct"]].isin([True, False]).all().all():
+        raise ValueError("Prediction emission and correctness must be binary")
+    emitted = frame["emitted"].to_numpy(dtype=bool)
+    correct = frame["is_correct"].to_numpy(dtype=bool)
+    if (correct & ~emitted).any():
+        raise ValueError("Empty predictions cannot be correct")
+    total = len(frame)
+    scores = _ranked_scores(frame)
+    recall, coverage, precision, thresholds = _ranked_curve(frame, n_points=max(1, total), total=total)
+    retained = np.rint(coverage * total).astype(np.int64)
+    matched = np.rint(recall * total).astype(np.int64)
+    assert len(thresholds) == scores.nunique()
+    assert ((matched >= 0) & (matched <= retained) & (retained <= total)).all()
+    if len(thresholds):
+        assert retained[0] == scores.notna().sum()
+        assert np.array_equal(retained / total, coverage)
+        assert np.array_equal(matched / total, recall)
+        assert np.array_equal(matched / retained, precision)
+    curve = pd.DataFrame(
+        {
+            "threshold": thresholds,
+            "recall": recall,
+            "coverage": coverage,
+            "precision": precision,
+            "retained_predictions": retained,
+            "correct_retained_predictions": matched,
+        }
+    )
+    curve.attrs.update(
+        n_total=total,
+        n_predictions=total,
+        n_emitted=int(emitted.sum()),
+        n_scored=int(scores.notna().sum()),
+        n_missing_score=int((emitted & scores.isna().to_numpy()).sum()),
+        n_abstained=int((~emitted).sum()),
+    )
+    assert curve.attrs["n_scored"] + curve.attrs["n_missing_score"] + curve.attrs["n_abstained"] == total
+    return curve
+
+
 def pr_curve(
     frame: pd.DataFrame, n_points: int = 200, total: int | None = None
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

@@ -1,0 +1,17 @@
+outcomes: outputs/hla1_nontryptic_actual_training_20260917/outcomes.parquet
+similarity: outputs/hla1_nontryptic_actual_training_20260917/training_similarity.parquet
+training_backbones: outputs/hla2_nontryptic_actual_training_20260917/training_backbones.parquet
+output: outputs/benchmark/training_proximity
+scores:
+  AlphaNovo: outputs/benchmark/training_proximity/scores.parquet
+  InstaNovo+: outputs/benchmark/training_proximity/scores_instanovoplus.parquet
+bootstrap:
+  replicates: 5000
+  seed: 42
+distance:
+  distance_max_separate: 8
+  batch_size: 256
+  workers: 16
+figure:
+  width: double
+  height_mm: 100
