@@ -10,7 +10,7 @@ from torch.nn.utils.rnn import pad_sequence
 
 from alphanovo.dataset.fragments import FRAGMENT_PAD_VALUE, validate_fragment_annotation_fields
 from alphanovo.dataset.types import BatchDict
-from alphanovo.tokenizers import Alphabet, BatchConverter
+from alphanovo.tokenizers import Alphabet, BatchConverter, PeptideBatch
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 from alphanovo.utils.window_scoring import validate_isolation_window_tensor
 
@@ -244,7 +244,7 @@ class Collator:
             precursor_features.append(rt_norm)
 
         precursors = torch.stack(precursor_features, dim=-1)
-        _sequences, tokenized_sequence = self.batch_converter.process_batch(precursor_fields)
+        _sequences, tokenized_sequence = self.batch_converter.process_batch(cast("PeptideBatch", precursor_fields))
         self._validate_target_length(tokenized_sequence)
 
         result: dict[str, Any] = {

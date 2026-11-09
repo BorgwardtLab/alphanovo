@@ -17,7 +17,7 @@ and the input schema is preserved.
 Usage
 -----
 uv run python scripts/preprocessing/reshard.py \
-    --input "$V/_build/capped" --output "$V/_build/resharded"
+    --input "$DATASET_ROOT/_build/capped" --output "$DATASET_ROOT/_build/resharded"
 """
 
 import json

@@ -349,7 +349,7 @@ def _create_random_logits(batch_size: int, target_len: int, vocab_size: int, dev
 
 def _create_disjoint_logits(
     alphabet: Alphabet,
-    encode_peptides,
+    batch_converter,
     target_len: int,
     batch_size: int,
     vocab_size: int,
@@ -358,7 +358,8 @@ def _create_disjoint_logits(
 ) -> torch.Tensor:
     """Create logits for disjoint scenario (wrong but valid predictions)."""
     wrong_peptide = "ALANINE"
-    wrong_tokens = encode_peptides([wrong_peptide]).to(device)
+    _, wrong_tokens = batch_converter({"sequence": [wrong_peptide], "mods": [""], "mod_sites": [""]})
+    wrong_tokens = wrong_tokens.to(device)
     wrong_targets = wrong_tokens[:, 1:]
 
     # Pad or truncate to match target_len
@@ -392,7 +393,7 @@ def _create_disjoint_logits(
 def test_validation_step_loss_scenarios(
     alphanovo_model: AlphaNovo,
     alphabet: Alphabet,
-    encode_peptides,
+    batch_converter,
     scenario: str,
     expected_loss_max: float | None,
     expected_loss_min: float | None,
@@ -427,7 +428,8 @@ def test_validation_step_loss_scenarios(
 
     # Create a simple peptide and encode it
     peptide = "PEPTIDE"
-    gt_tokens = encode_peptides([peptide]).to(device)
+    _, gt_tokens = batch_converter({"sequence": [peptide], "mods": [""], "mod_sites": [""]})
+    gt_tokens = gt_tokens.to(device)
 
     # After removing CLS token, targets are gt_tokens[:, 1:]
     val_targets = gt_tokens[:, 1:]
@@ -440,7 +442,7 @@ def test_validation_step_loss_scenarios(
         ),
         "random": lambda: _create_random_logits(batch_size, target_len, vocab_size, device),
         "disjoint": lambda: _create_disjoint_logits(
-            alphabet, encode_peptides, target_len, batch_size, vocab_size, padding_idx, device
+            alphabet, batch_converter, target_len, batch_size, vocab_size, padding_idx, device
         ),
     }
 

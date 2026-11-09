@@ -26,11 +26,14 @@ Main paths:
 - `config/`: Hydra defaults for model, data, preprocessing, training, inference, logging, compute, loaders, and Submitit launchers.
 - `experiments/`: Hydra experiment overrides and experiment-specific scripts.
 - `scripts/`: training, inference, and preprocessing entry points.
-- `external_model_evals/`: external model evaluation helpers and CLIs.
 - `tests/`: pytest test suite and small committed fixtures under `tests/test_data/`.
 - `nbs/`, `docs/`: notebooks and project documentation.
 
 When changing repository organization, public workflows, training/inference entry points, or major data/model flow, update the relevant documentation in the same change so docs do not drift.
+
+External baseline prediction formatting and scoring are maintained in the separate
+`alphanovo-baselines` repository. Do not add baseline evaluation helpers that
+require baseline annotations to fit AlphaNovo's training alphabet.
 
 Brainstorm, plan, review, and similar working documents under `docs/` are local planning artifacts unless the user explicitly asks to version them.
 
@@ -61,6 +64,7 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 - Be conservative with resources (workers, memory) while avoiding OOM; estimate usage before submitting jobs, and start small when uncertain.
 - Prefer Hydra experiment entry points under `experiments/` with launchers from `config/hydra/launcher/` for cluster training/evaluation workflows.
 - Keep one launcher preset per cluster and partition. Use overrides for GPU types, node counts, tests, and experiment resources instead of adding launcher variants.
+- Adapt resource overrides to current availability while respecting site policy and workload requirements. Explain the specific bottleneck to the user when resources block progress.
 - Keep generated logs, checkpoints, and run outputs out of git unless the user explicitly asks to version a small artifact.
 
 ## Git commits and pull requests
@@ -92,6 +96,15 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Do not use section-separator comments such as `# ------- section -------`.
 - Do not put hard measurements in comments or docstrings. Timings, module counts, row counts, and test counts go stale silently and then mislead. State the mechanism and the direction of the trade-off instead, and keep the measured numbers in the commit message or PR description, where they are timestamped.
 - Prefer clear, explicit code over clever abstractions.
+- Use concrete types for known data contracts instead of `Any`.
+- Do not use assignment expressions (`:=`) in conditions. Assign values to named variables before checking them.
+- Use structural pattern matching to express supported cases. When unmatched values are possible, add one `case _:` that raises an error identifying the unmatched value.
+- Prefer one descriptive type of error with the full context for the failure over multiple custom errors sprinkled over the control flow.
+- Keep changes limited to the requested scope. Do not perform incidental cleanup, remove useful docstrings, or reorganize modules and scripts that the PR does not extensively change, including conversion code.
+- Apply function-order conventions only to new or extensively rewritten modules: constants and data types, public entry points, orchestration, then private helpers grouped by responsibility. Preserve existing structure elsewhere.
+- Add defensive handling only for failures encountered in development or actual inputs. Contrived inputs and synthetic tests alone do not justify a guard. Surface data and code problems instead of silently repairing or discarding them.
+- Use TigerStyle naming for variables introduced or renamed in the PR: put the subject or quantity first, followed by units and qualifiers, for example `latency_ms_max`. Keep the naming pass within the changed code.
+- When a parameter's documentation conflicts with its name or implementation, surface the conflict to the user before deciding what to change.
 - Add batching or resource-management parameters only when representative workloads establish a resource constraint.
 - When unifying new output paths, prefer the dependency's existing behavior over changing its shared semantics. A difference introduced within an unmerged PR does not by itself justify changing the dependency's behavior for downstream users.
 - Do not call the two decode directions "arms" (no `_arm` suffixes, no "decoder arm" prose). Use "decoder" or "direction"; "arm" is reserved for bandits and limbs.
@@ -104,6 +117,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 ## Docstrings
 
 Use NumPy-style docstrings for public functions, classes, and methods.
+Keep docstrings for small data types brief; avoid repeating self-explanatory field annotations.
 
 If a docstring includes examples, make them complete and runnable. Include all required imports and expected output.
 

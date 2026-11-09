@@ -111,7 +111,6 @@ def preallocate_arrays(
         "flat_frag_stop_idx",
         "spec_idx",
         "nAA",
-        "charge",
     }
 
     for col in precursor_columns:

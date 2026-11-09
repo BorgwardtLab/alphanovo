@@ -1,103 +1,109 @@
 # Canonical dataset build
 
-The production corpus is built into a version root `$V` without deleting intermediate artifacts:
+Build into `$DATASET_ROOT`, retaining intermediates under `_build/` and final splits under
+`train/` and `validation/<species>/`.
 
-```text
-$V/
-├── _build/
-│   ├── gathered/
-│   ├── capped/
-│   ├── resharded/
-│   ├── observed_noise/
-│   ├── backbones/
-│   └── peptdeep/
-│       ├── tto_lib.hdf
-│       ├── context.json
-│       ├── dropout_table.csv
-│       └── stage summaries and logs
-├── train/
-└── validation/
-    └── <species>/
-```
+1. Gather aligned precursor/fragment fields, split validation by raw file, and route holdouts.
+2. Cap modified-sequence/charge groups, globally shuffle into balanced shards, and top up non-K/R groups below five PSMs to five with matched observed noise.
+3. Sample an annotated library for offline PeptDeep test-time optimization (TTO), learn `project/partition/raw_name` contexts, and calibrate loss-aware dropout on real non-K/R spectra.
+4. Replace synthetic backbones with context-conditioned PeptDeep predictions, then reshuffle because synthetic copies share a shard.
+5. Remove validation peptide leakage and assign globally unique evaluation IDs.
 
-## Stage order
+Holdouts exclude 10% of `$BENCHMARK_POOL`, all of PXD006939, and all of `$PTM_POOL`
+before training selection. Sequence holdouts use I/L-normalized peptides;
+project holdouts exclude whole projects regardless of peptide.
 
-1. `filter_annotate_split.py` gathers aligned precursor and fragment fields, applies the raw-file validation split, and routes rows into the named holdouts.
-2. `cap_psm_per_group.py` caps redundant modified-sequence/charge groups.
-3. `reshard.py` globally shuffles the capped train split into balanced shards.
-4. `build_observed_noise_dataset.py` tops non-K/R groups below five total PSMs up to exactly five using matched observed noise.
-5. `build_tto_speclib.py` samples the annotated library used only for offline PeptDeep test-time optimization.
-6. `run_tto.py` learns `project/partition/raw_name` context vectors for PeptDeep prediction.
-7. `calibrate_dropout.py` samples real non-K/R spectra, predicts with those contexts, and fits the complete loss-aware dropout table.
-8. `build_backbone_dataset.py` replaces synthetic backbones with context-conditioned PeptDeep predictions.
-9. `reshard.py` runs a second time to reshuffle the final `train` split, because the bootstrap writes a target's synthetic copies into the same shard.
-10. `filter_validation_arrow.py` removes normalized peptide leakage, assigns globally unique evaluation IDs, and writes species validation splits.
-
-The production corpus routes rows into three holdouts before training rows are selected: a benchmark holdout withholding 10% of a peptide pool, a project holdout removing all of PXD006939, and a PTM holdout withholding the full PTM peptide pool. Sequence holdouts are peptide-disjoint on the I/L-normalized sequence; project holdouts remove whole projects regardless of peptide.
+TTO contexts serve offline PeptDeep prediction. AlphaNovo context conditioning is disabled.
 
 ## Commands
 
-Run from the repository root. Hardware options such as worker counts, caches, scratch paths, and shard counts may be added for the target machine.
+Run from the repository root; adjust workers, caches, scratch paths, and shard counts for the machine.
 
 ```bash
 uv run python scripts/preprocessing/filter_annotate_split.py \
   --input-root "$SOURCE" \
-  --output-root "$V/_build/gathered" \
+  --output-root "$DATASET_ROOT/_build/gathered" \
   --validation-hdf-dir "$VALIDATION_HDF" \
   --holdout "benchmark_holdout=sequences:$BENCHMARK_POOL:10" \
   --holdout "pxd006939_holdout=projects:PXD006939" \
   --holdout "ptm_holdout=sequences:$PTM_POOL:100"
 
 uv run python scripts/preprocessing/cap_psm_per_group.py \
-  --input "$V/_build/gathered" \
-  --output "$V/_build/capped"
+  --input "$DATASET_ROOT/_build/gathered" \
+  --output "$DATASET_ROOT/_build/capped"
 
 uv run python scripts/preprocessing/reshard.py \
-  --input "$V/_build/capped" \
-  --output "$V/_build/resharded"
+  --input "$DATASET_ROOT/_build/capped" \
+  --output "$DATASET_ROOT/_build/resharded"
 
 uv run python scripts/preprocessing/build_observed_noise_dataset.py \
-  --input "$V/_build/resharded" \
-  --output "$V/_build/observed_noise"
+  --input "$DATASET_ROOT/_build/resharded" \
+  --output "$DATASET_ROOT/_build/observed_noise"
 
 uv run python scripts/preprocessing/peptdeep/build_tto_speclib.py \
   --input-root "$SOURCE" \
-  --output "$V/_build/peptdeep/tto_lib.hdf"
+  --output "$DATASET_ROOT/_build/peptdeep/tto_lib.hdf"
 
 uv run --script scripts/preprocessing/peptdeep/run_tto.py \
-  --tto-speclib "$V/_build/peptdeep/tto_lib.hdf" \
+  --tto-speclib "$DATASET_ROOT/_build/peptdeep/tto_lib.hdf" \
   --model-dir "$PEPTDEEP_MODELS" \
-  --output "$V/_build/peptdeep/context.json"
+  --output "$DATASET_ROOT/_build/peptdeep/context.json"
 
 uv run --script scripts/preprocessing/peptdeep/calibrate_dropout.py \
-  --train-dir "$V/_build/observed_noise/train" \
+  --train-dir "$DATASET_ROOT/_build/observed_noise/train" \
   --model-root "$PEPTDEEP_MODELS" \
-  --context-path "$V/_build/peptdeep/context.json" \
-  --output "$V/_build/peptdeep/dropout_table.csv"
+  --context-path "$DATASET_ROOT/_build/peptdeep/context.json" \
+  --output "$DATASET_ROOT/_build/peptdeep/dropout_table.csv"
 
 uv run --script scripts/preprocessing/peptdeep/build_backbone_dataset.py \
-  --input-root "$V/_build/observed_noise" \
+  --input-root "$DATASET_ROOT/_build/observed_noise" \
   --model-root "$PEPTDEEP_MODELS" \
-  --context-path "$V/_build/peptdeep/context.json" \
-  --dropout-table "$V/_build/peptdeep/dropout_table.csv" \
-  --output-root "$V/_build/backbones"
+  --context-path "$DATASET_ROOT/_build/peptdeep/context.json" \
+  --dropout-table "$DATASET_ROOT/_build/peptdeep/dropout_table.csv" \
+  --output-root "$DATASET_ROOT/_build/backbones"
 
 uv run python scripts/preprocessing/reshard.py \
-  --input "$V/_build/backbones" \
-  --output "$V" \
+  --input "$DATASET_ROOT/_build/backbones" \
+  --output "$DATASET_ROOT" \
   --seed 43
 
 uv run python scripts/preprocessing/filter_validation_arrow.py \
-  --train-dir "$V/train" \
-  --validation-dir "$V/_build/gathered/validation" \
-  --output-dir "$V/validation" \
+  --train-dir "$DATASET_ROOT/train" \
+  --validation-dir "$DATASET_ROOT/_build/gathered/validation" \
+  --output-dir "$DATASET_ROOT/validation" \
   --by-species
 ```
 
-TTO contexts are offline PeptDeep inputs, not AlphaNovo training inputs. AlphaNovo context conditioning remains disabled.
+## Spectrum labels
+
+### Conversion
+
+- **`--mode labeled` (default):** preserve usable peptide labels. Missing or malformed labels become empty annotations with `nAA=0`; malformed nonempty labels emit a warning. Preserve their spectra and acquisition metadata.
+- **`--mode spectra-only`:** discard labels without parsing and remove derived annotations. Omit MGF `SEQ`; clear HDF/Arrow `sequence`, `mods`, `mod_sites`; set `nAA=0`. Preserve peaks, acquisition metadata and provenance; HDF regenerates empty-label hashes.
+- **Charges:** preserve supplied values (`NaN` if missing); omit missing/zero MGF `CHARGE`.
+- **MGF spectrum identity:** HDF export writes stored `spectrum_title` as `TITLE`, `spec_idx` as `SCANS`, and `source_file` as `SOURCE_FILE`. Missing title or source metadata uses a generated title or the HDF filename.
+- **Batch errors:** attempt all MGF/mzML files before reporting failures together.
+
+### Modifications
+
+- **Import:** accept signed/bracketed deltas, names and UniMod IDs. MGF/mzML imports resolve deltas to the closest residue/terminal-compatible default modification within 0.02 Da; unmatched deltas retain precision. The general parser preserves all numeric deltas.
+- **Export:** ProForma `SEQ` with UniMod IDs or signed deltas; preserve precision, sites and multiplicity. Names without accessions become catalogue deltas; source names remain.
+
+### Loading
+
+- **Inference:** test/prediction loaders skip and log missing/zero charges; no usable charges means no prediction file. Keep skipped benchmark references as recall misses. Output metrics cover retained entries; training/validation remain strict.
+- **Training:** encoding/length filtering use stored `mod_sites`, even if catalogue terminal positions differ. Check residues and bounds; parsing/conversion enforce terminal specificity.
 
 ## Validation
 
-Before using a rebuilt corpus, verify that validation has zero overlap with every training corpus after trimming, uppercasing, and I/L normalization; validation `spec_idx` values are globally unique across species; the dropout table contains every required fragment-type/intensity-bin pair with finite probabilities; final row count equals observed rows plus planned synthetic copies; and sampled spectra preserve aligned, sorted peak and audit arrays.
+Before use, verify:
 
-Stage logs live in each stage directory. Observed-noise writes `observed_noise_summary.json`; calibration writes `dropout_table_summary.json`; backbone replacement writes `_build/peptdeep/build_backbone_summary.json`; validation writes `validation/filter_summary.json`. Dataset metadata beside each materialized split records row counts.
+- Zero validation overlap with every training corpus after trimming, uppercasing and I/L normalization.
+- Globally unique validation `spec_idx` across species.
+- Finite dropout probabilities for every required fragment-type/intensity-bin pair.
+- Final row count equals observed rows plus planned synthetic copies.
+- Sampled peak/audit arrays remain aligned and sorted.
+
+Stage directories contain logs; split metadata records row counts. Summaries:
+`observed_noise_summary.json`, `dropout_table_summary.json`,
+`_build/peptdeep/build_backbone_summary.json` and `validation/filter_summary.json`.

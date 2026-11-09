@@ -87,6 +87,9 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         Buffer size passed to HF ``IterableDataset.shuffle``.
     seed : int
         Base shuffle seed.
+    skip_unavailable_charge : bool
+        Skip spectra with missing or zero charge before preprocessing, preserving
+        stored spectrum identities. Skip counts describe each worker's iteration.
     """
 
     def __init__(  # noqa: PLR0913
@@ -109,6 +112,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         load_isolation_windows: bool = False,  # only needed at inference
         alphabet: Alphabet | None = None,
         max_length: int | None = None,
+        skip_unavailable_charge: bool = False,
     ) -> None:
         super().__init__()
         self.root_dir = Path(root_dir)
@@ -118,6 +122,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         self._load_isolation_windows = load_isolation_windows
         self._alphabet = alphabet
         self._max_length = max_length
+        self._skip_unavailable_charge = skip_unavailable_charge
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
         self._peak_field_columns = peak_field_columns
         self._preprocessing = preprocessing
@@ -150,6 +155,8 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
 
     def _validate_schema(self) -> None:
         available = set(self._base_iterable.column_names)
+        if "source_file" in available and "source_file" not in self._columns:
+            self._columns.append("source_file")
         self._append_isolation_window_columns(available, where="materialized HF dataset")
 
         required = set(self._columns) | {"mzs", "intensities"} | set(self._peak_field_columns)
@@ -191,6 +198,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         iterable = self._build_epoch_iterable()
         seen = 0
         skipped_max_length = 0
+        spectrum_count_skipped_charge = 0
         try:
             for row in iterable:
                 if (
@@ -199,11 +207,22 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
                 ):
                     continue
                 seen += 1
+                charge = row["charge"]
+                if self._skip_unavailable_charge and (charge is None or np.isnan(charge) or charge == 0):
+                    spectrum_count_skipped_charge += 1
+                    continue
                 if self._exceeds_length_budget(row):
                     skipped_max_length += 1
                     continue
                 yield self._build_streamed_item(row)
         finally:
+            if spectrum_count_skipped_charge:
+                logger.warning(
+                    "Skipped {}/{} spectra with missing or zero precursor charge from {} in this stream iteration.",
+                    spectrum_count_skipped_charge,
+                    seen,
+                    self.root_dir,
+                )
             if skipped_max_length:
                 budget = self._max_length + 2 if self._max_length is not None else None
                 logger.info(
@@ -236,7 +255,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
             mzs,
             intensities,
             float(row[self._precursor_mz_column]),
-            int(row["charge"]),
+            row["charge"],
             peak_fields,
         )
         row = dict(row)

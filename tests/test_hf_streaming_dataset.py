@@ -1,4 +1,5 @@
 import itertools
+import traceback
 from pathlib import Path
 
 import numpy as np
@@ -8,7 +9,9 @@ from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset, read_hf_split_num_examples
+from alphanovo.dataset.collate import Collator
 from alphanovo.errors import IsolationWindowMissing
+from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 
@@ -43,6 +46,20 @@ def hf_split_with_metadata(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return _make_hf_split(tmp_path_factory.mktemp("hf_streaming"), "hf_dataset", [_sample_shard_data()])
 
 
+@pytest.fixture
+def hf_split_with_unsupported_target(tmp_path: Path) -> Path:
+    data = _sample_shard_data()
+    data.update(
+        {
+            "mods": ["", "Carbamyl@Any_N-term"],
+            "mod_sites": ["", "0"],
+            "source_file": ["first.raw", "second.raw"],
+            "spec_idx": [12, 79],
+        }
+    )
+    return _make_hf_split(tmp_path, "hf_encoding_error", [data])
+
+
 def _sample_shard_data() -> dict[str, list]:
     return {
         "charge": [2, 3],
@@ -50,8 +67,8 @@ def _sample_shard_data() -> dict[str, list]:
         "precursor_mz_observed": [500.2, 599.8],
         "rt": [10.0, 20.0],
         "rt_norm": [0.1, 0.2],
-        "mods": ["", "Oxidation"],
-        "mod_sites": ["", "3"],
+        "mods": ["", "Oxidation@M"],
+        "mod_sites": ["", "1"],
         "sequence": ["PEPTIDE", "MPEPTIDE"],
         "nAA": [7, 8],
         "spec_idx": [0, 1],
@@ -293,6 +310,56 @@ def test_hf_streaming_dataset_max_length_filter(hf_split_with_metadata: Path, ca
     assert len(items) == 1
     assert items[0]["sequence"] == "PEPTIDE"
     assert "Filtered 1/2 streamed peptides exceeding max_length=8" in caplog.text
+
+
+def test_hf_streaming_encoding_error_preserves_source_identity(hf_split_with_unsupported_target, alphabet) -> None:
+    dataset = StreamingDataset(
+        root_dir=hf_split_with_unsupported_target,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+    )
+    items = list(dataset)
+    assert [item["source_file"] for item in items] == ["first.raw", "second.raw"]
+
+    with pytest.raises(UnsupportedPeptideEncodingError, match="fixed vocabulary") as caught:
+        Collator(alphabet)(items)
+
+    trace = "".join(traceback.format_exception(caught.value))
+    assert "batch_idx=1, source_file='second.raw', spec_idx=79" in trace
+
+
+@pytest.mark.parametrize("sequence", ["AMA", "AMM"])
+def test_hf_streaming_dataset_preserves_internal_terminal_annotation(tmp_path: Path, sequence: str) -> None:
+    annotation = "Met->Hse@M^Any_C-term"
+    data = _sample_shard_data()
+    data.update(
+        {
+            "sequence": [sequence, sequence + "A"],
+            "nAA": [len(sequence), len(sequence) + 1],
+            "mods": [annotation, annotation],
+            "mod_sites": ["2", "2"],
+        }
+    )
+    split_dir = _make_hf_split(tmp_path, "hf_internal_terminal_annotation", [data])
+    alphabet = Alphabet()
+    dataset = StreamingDataset(
+        root_dir=split_dir,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+        alphabet=alphabet,
+        max_length=len(sequence) + 1,
+    )
+
+    items = list(dataset)
+
+    assert len(items) == 1
+    item = items[0]
+    assert (item["sequence"], item["mods"], item["mod_sites"]) == (sequence, annotation, "2")
+    encoded = alphabet.encode(item["sequence"], item["mods"], item["mod_sites"])
+    assert encoded == [alphabet.tok_to_idx[token] for token in ("A", f"[{annotation}]", sequence[-1])]
+    assert alphabet.encoded_length(item["sequence"], item["mods"], item["mod_sites"]) == len(encoded)
 
 
 def test_hf_streaming_dataset_max_length_log_excludes_coverage_filtered(

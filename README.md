@@ -113,6 +113,31 @@ GPU partition, `scripts/slurm_joint_eval.sh` wraps that helper and accepts the
 checkpoint, input directory, output directory, and run tag as its first four
 arguments.
 
+## Spectrum conversion
+
+Convert between MGF/mzML, HDF spectral libraries, and Arrow datasets:
+
+```bash
+uv run python -m alphanovo.utils.converters.mgf_to_speclib input.mgf --output output/
+uv run python -m alphanovo.utils.converters.mzml_to_speclib input.mzML --output output/ --mode spectra-only
+uv run python -m alphanovo.utils.converters.speclib_to_mgf input.hdf output.mgf
+uv run python scripts/preprocessing/convert_hdf_arrow.py hdf-to-arrow --input input.hdf --output output/
+uv run python scripts/preprocessing/convert_hdf_arrow.py arrow-to-hdf --input output/validation --output output.hdf
+```
+
+Every converter accepts `--mode labeled` (the default) and `--mode spectra-only`.
+Labeled conversion preserves valid labels for every converted spectrum and fails
+on a missing or invalid label. Spectra-only conversion discards all labels without
+parsing them; MGF output omits `SEQ`, while HDF/Arrow output has empty label
+columns and `nAA=0`.
+Spectra-only conversion also removes protein/gene assignments, peptide hashes,
+fragment-match metrics, candidate scores and bag annotations. HDF saving generates
+new hashes from the empty labels. Acquisition metadata and spectrum provenance are
+preserved.
+Labeled MGF exports use ProForma with UniMod IDs, such as `M[UNIMOD:35]`.
+Annotations without an accession use signed mass deltas, such as `M[+15.995]`.
+See [the dataset pipeline](docs/dataset_pipeline.md).
+
 ## Debugging
 
 For debugging the training process, you can use the following command:
