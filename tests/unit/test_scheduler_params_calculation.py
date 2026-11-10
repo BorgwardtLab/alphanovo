@@ -23,6 +23,7 @@ def test_model_controller_passes_scheduler_config(test_config, alphabet):
     config = test_config()
     config.training.schedule_type = "cosine"
     config.training.warmup_iters = 0.05
+    config.training.cosine_end_lr_factor = 0.0
     config.model.name = "alphanovo"
 
     dataset_size = 1000
@@ -51,6 +52,7 @@ def test_model_controller_passes_scheduler_config(test_config, alphabet):
 
     assert call_kwargs["schedule_type"] == "cosine"
     assert call_kwargs["warmup_iters"] == 0.05
+    assert call_kwargs["cosine_end_lr_factor"] == 0.0
 
 
 def test_linear_scheduler_uses_warmup_iters(test_config, alphabet):

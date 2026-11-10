@@ -267,6 +267,7 @@ class TrainingMixin:
             "train_label_smoothing": self.config.training.train_label_smoothing,
             "schedule_type": self.config.training.schedule_type,
             "polynomial_power": self.config.training.polynomial_power,
+            "cosine_end_lr_factor": self.config.training.cosine_end_lr_factor,
             "warmup_iters": self.config.training.warmup_iters,
             "override_checkpoint_lr": self.config.training.override_checkpoint_lr,
             "optimizer_config": optimizer_config,
