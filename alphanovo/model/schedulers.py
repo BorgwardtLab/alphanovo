@@ -64,12 +64,13 @@ def compute_schedule_params(
     return warmup, post_warmup_iters
 
 
-def create_lr_scheduler(
+def create_lr_scheduler(  # noqa: PLR0913
     optimizer: torch.optim.Optimizer,
     trainer: pl.Trainer,
     schedule_type: Literal["cosine", "linear", "polynomial", "inverse_sqrt"],
     warmup_iters: float,
     polynomial_power: float = 1.0,
+    cosine_end_lr_factor: float = 0.1,
 ) -> torch.optim.lr_scheduler.LRScheduler:
     """Create a learning rate scheduler using trainer's estimated stepping batches.
 
@@ -90,6 +91,8 @@ def create_lr_scheduler(
     polynomial_power : float
         Power for polynomial decay schedule. Default 1.0 (linear decay).
         BART uses power=1.0 (linear). Higher values decay faster initially.
+    cosine_end_lr_factor : float
+        Learning rate at the end of the cosine schedule as a fraction of the peak.
 
     Returns
     -------
@@ -99,7 +102,9 @@ def create_lr_scheduler(
     warmup, post_warmup_iters = compute_schedule_params(trainer, warmup_iters)
 
     if schedule_type == "cosine":
-        return CosineWarmupScheduler(optimizer, warmup_iters=warmup, decay_iters=post_warmup_iters)
+        return CosineWarmupScheduler(
+            optimizer, warmup_iters=warmup, decay_iters=post_warmup_iters, end_lr_factor=cosine_end_lr_factor
+        )
     if schedule_type == "linear":
         return LinearWarmupScheduler(optimizer, warmup_iters=warmup)
     if schedule_type == "polynomial":

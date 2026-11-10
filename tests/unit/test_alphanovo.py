@@ -17,7 +17,7 @@ from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.context import ContextConfig
 from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.model.outputs import InferenceOutput
-from alphanovo.model.schedulers import InverseSqrtWarmupScheduler, PolynomialWarmupScheduler
+from alphanovo.model.schedulers import CosineWarmupScheduler, InverseSqrtWarmupScheduler, PolynomialWarmupScheduler
 from alphanovo.tokenizers import DECODER_DIRECTIONS, Alphabet, reverse_peptide_token_tensors
 
 
@@ -1071,6 +1071,28 @@ def test_configure_optimizers_with_polynomial_schedule(tiny_model_kwargs: dict, 
     schedulers = config["lr_scheduler"]
     assert isinstance(schedulers["scheduler"], PolynomialWarmupScheduler)
     assert schedulers["scheduler"].power == 1.0
+
+
+@pytest.mark.parametrize("cosine_end_lr_factor", [0.0, 0.1])
+def test_configure_optimizers_with_cosine_end_lr_factor(
+    tiny_model_kwargs: dict, mock_trainer: MagicMock, cosine_end_lr_factor: float
+) -> None:
+    """Test that the cosine schedule ends at the configured fraction of the peak learning rate."""
+    model = AlphaNovo(
+        **{
+            **tiny_model_kwargs,
+            "schedule_type": "cosine",
+            "cosine_end_lr_factor": cosine_end_lr_factor,
+            "warmup_iters": 100,
+        }
+    )
+    mock_trainer.estimated_stepping_batches = 1000
+    model._trainer = mock_trainer
+
+    scheduler = model.configure_optimizers()["lr_scheduler"]["scheduler"]
+
+    assert isinstance(scheduler, CosineWarmupScheduler)
+    assert scheduler.get_lr_factor(1000) == pytest.approx(cosine_end_lr_factor)
 
 
 def test_configure_optimizers_with_lr_scaling(tiny_model_kwargs: dict) -> None:

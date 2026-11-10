@@ -10,6 +10,7 @@ max_steps: 58020
 num_sanity_val_steps: 0
 schedule_type: "cosine"
 polynomial_power: 1.0  # Power for polynomial decay schedule (1.0 = linear, BART default)
+cosine_end_lr_factor: 0.1
 
 warmup_iters: 1000
 

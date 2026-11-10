@@ -108,6 +108,8 @@ class AlphaNovo(
     warmup_iters : float
         If < 1.0, fraction of total steps for warmup.
         If >= 1.0, absolute number of warmup steps.
+    cosine_end_lr_factor : float
+        Learning rate at the end of the cosine schedule as a fraction of the peak.
     prediction_method : Literal["greedy", "constrained"], optional
         Default decoding strategy for inference, testing, and prediction. Either ``"greedy"`` or ``"constrained"``.
     decode_direction : DecodeDirection, optional
@@ -169,6 +171,7 @@ class AlphaNovo(
         init_std: float | None = None,
         lr_scaling: bool = False,
         polynomial_power: float = 1.0,
+        cosine_end_lr_factor: float = 0.1,
         reference_batch_size: int = 256,
         scale_embeddings: bool = False,
         tie_embeddings: bool = False,
@@ -242,6 +245,7 @@ class AlphaNovo(
         self.lr_scaling = lr_scaling
         self.reference_batch_size = reference_batch_size
         self.polynomial_power = polynomial_power
+        self.cosine_end_lr_factor = cosine_end_lr_factor
 
         # Peptide validation and mass calculation.
         self.precursor_mass_tol = precursor_mass_tol
@@ -818,6 +822,7 @@ class AlphaNovo(
             schedule_type=self.schedule_type,
             warmup_iters=self.warmup_iters,
             polynomial_power=self.polynomial_power,
+            cosine_end_lr_factor=self.cosine_end_lr_factor,
         )
         return {
             "optimizer": optimizer,
