@@ -289,6 +289,7 @@ class TrainingMixin:
             "partial_rotary_factor": self.config.model.partial_rotary_factor,
             "context_config": context_config,
             "token_dropout": self.config.model.token_dropout,
+            "token_dropout_row_fraction": self.config.model.token_dropout_row_fraction,
             "varlen": self.config.model.varlen,
             "use_kv_cache": self.config.model.use_kv_cache,
             "enable_peak_features": self.config.model.enable_peak_features,

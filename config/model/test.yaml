@@ -19,6 +19,7 @@ encoder_n_layers: 1
 decoder_n_layers: 1
 dropout: 0.0
 token_dropout: 0.0
+token_dropout_row_fraction: 0.5
 activation: relu
 varlen: false
 use_kv_cache: true

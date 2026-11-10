@@ -32,6 +32,7 @@ def test_default_config_uses_winning_multi_objective_setup(hydra_config):
     cfg = hydra_config()
 
     assert cfg.model.token_dropout == 0.2
+    assert cfg.model.token_dropout_row_fraction == 0.5
     assert cfg.model.varlen is True
     assert cfg.model.precursor_encoding.encoder_pseudo_peak is True
     assert cfg.model.precursor_encoding.encoder_pseudo_peak_charge2 is True

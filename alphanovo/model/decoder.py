@@ -139,11 +139,13 @@ class PeptideDecoder(nn.Module):
         scale_embeddings: bool = False,
         tie_embeddings: bool = False,
         token_dropout: float = 0.0,
+        token_dropout_row_fraction: float = 0.5,
         decode_direction: DecodeDirection = "n_to_c",
     ) -> None:
         super().__init__()
         self.alphabet = alphabet
         self.token_dropout = token_dropout
+        self.token_dropout_row_fraction = token_dropout_row_fraction
         self.use_context = use_context
         self.scale_embeddings = scale_embeddings
         self.decode_direction = validate_decode_direction(decode_direction)
@@ -261,7 +263,9 @@ class PeptideDecoder(nn.Module):
         return encoded
 
     def _apply_token_dropout(self, tokens: torch.Tensor) -> torch.Tensor:
-        """Replace a random fraction of non-special tokens with ``<mask>``.
+        """Replace a random fraction of non-special tokens with ``<mask>`` in a random subset of rows.
+
+        Rows left out keep every token, so their cumulative mass stays exact at all positions.
 
         Parameters
         ----------
@@ -271,13 +275,15 @@ class PeptideDecoder(nn.Module):
         Returns
         -------
         torch.Tensor
-            A copy of *tokens* where eligible positions are replaced with
-            ``self.alphabet.mask_idx`` with probability ``self.token_dropout``.
+            A copy of *tokens*. Each row is selected with probability
+            ``self.token_dropout_row_fraction``, and in a selected row eligible positions are
+            replaced with ``self.alphabet.mask_idx`` with probability ``self.token_dropout``.
         """
         tokens = tokens.clone()
         eligible = ~torch.isin(tokens, self._special_token_ids)
         drop = torch.rand_like(tokens, dtype=torch.float) < self.token_dropout
-        tokens[eligible & drop] = self.alphabet.mask_idx
+        rows_selected = torch.rand(tokens.shape[0], 1, device=tokens.device) < self.token_dropout_row_fraction
+        tokens[eligible & drop & rows_selected] = self.alphabet.mask_idx
         return tokens
 
     def _resolve_input_tokens(

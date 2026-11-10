@@ -137,6 +137,7 @@ class AlphaNovo(
         dim_model: int = 512,
         dropout: float = 0.0,
         token_dropout: float = 0.0,
+        token_dropout_row_fraction: float = 0.5,
         isotope_error_range: tuple[int, int] = (0, 1),
         max_charge: int = 5,
         max_length: int = 100,
@@ -206,6 +207,7 @@ class AlphaNovo(
         self.activation = activation
         self.dropout = dropout
         self.token_dropout = token_dropout
+        self.token_dropout_row_fraction = token_dropout_row_fraction
         self.dim_intensity = dim_intensity
         self.max_charge = max_charge
         self.precursor_encoding_mode = precursor_encoding_mode
@@ -300,6 +302,7 @@ class AlphaNovo(
             "scale_embeddings": scale_embeddings,
             "tie_embeddings": tie_embeddings,
             "token_dropout": self.token_dropout,
+            "token_dropout_row_fraction": self.token_dropout_row_fraction,
             "mass_basis": self.mass_basis,
         }
         self.decoders = torch.nn.ModuleDict(
