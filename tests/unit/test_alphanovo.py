@@ -2,6 +2,7 @@
 
 import math
 from collections.abc import Callable
+from typing import Any
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
@@ -454,6 +455,7 @@ def test_validation_step_loss_scenarios(
     def mock_directional_inference(batch: BatchDict, **kwargs) -> dict[str, InferenceOutput]:
         common = {
             "prediction": predictions,
+            "other_decoder_conf": torch.ones(batch_size, device=device),
             "spec_idx": batch["spec_idx"],
             "gt_tokens": batch["gt_tokens"].to(device),
             "precursors": batch["precursors"].to(device),
@@ -518,6 +520,7 @@ def test_eval_steps_keep_canonical_inference_ground_truth(
     canonical_gt = batch["gt_tokens"].clone()
     common = {
         "prediction": canonical_gt[:, 1:],
+        "other_decoder_conf": torch.ones(2),
         "spec_idx": batch["spec_idx"],
         "gt_tokens": canonical_gt,
         "precursors": batch["precursors"],
@@ -554,6 +557,7 @@ def test_validation_rejects_logits_from_wrong_coordinate_system(
     common = {
         "prediction": gt_tokens[:, 1:],
         "conf": torch.ones(2),
+        "other_decoder_conf": torch.ones(2),
         "spec_idx": batch["spec_idx"],
         "gt_tokens": gt_tokens,
         "precursors": batch["precursors"],
@@ -621,18 +625,21 @@ def test_greedy_confidence_applies_precursor_mass_penalty(
         torch.testing.assert_close(mixed[direction].conf, matched[direction].conf - torch.tensor([0.0, 1.0]))
 
 
-def test_fuse_direction_outputs_selects_higher_score_and_n_to_c_on_tie(
+def test_fuse_direction_outputs_selects_higher_product_and_n_to_c_on_tie(
     alphanovo_model: AlphaNovo,
 ) -> None:
-    """Fusion selects per-row scores entirely on-device and resolves ties N-to-C."""
+    """Fusion picks the higher product of both decoders' scores, reports the own-decoder
+    confidence, resolves ties N-to-C and ranks mass-penalized candidates last."""
     outputs = {
         "n_to_c": InferenceOutput(
             prediction=torch.tensor([[11, 12], [21, 22], [31, 32]]),
-            conf=torch.tensor([0.9, 0.2, 0.5]),
+            conf=torch.tensor([0.9, 0.5, -0.1]),
+            other_decoder_conf=torch.tensor([0.5, 0.6, 1.0]),
         ),
         "c_to_n": InferenceOutput(
             prediction=torch.tensor([[41, 42, 43], [51, 52, 53], [61, 62, 63]]),
-            conf=torch.tensor([0.8, 0.7, 0.5]),
+            conf=torch.tensor([0.8, 0.6, 0.2]),
+            other_decoder_conf=torch.tensor([0.9, 0.5, 0.1]),
         ),
     }
 
@@ -640,21 +647,23 @@ def test_fuse_direction_outputs_selects_higher_score_and_n_to_c_on_tie(
 
     expected = torch.tensor(
         [
-            [11, 12, alphanovo_model.alphabet.padding_idx],
-            [51, 52, 53],
-            [31, 32, alphanovo_model.alphabet.padding_idx],
+            [41, 42, 43],
+            [21, 22, alphanovo_model.alphabet.padding_idx],
+            [61, 62, 63],
         ]
     )
     torch.testing.assert_close(fused.prediction, expected)
-    torch.testing.assert_close(fused.conf, torch.tensor([0.9, 0.7, 0.5]))
-    torch.testing.assert_close(fused.chosen_direction, torch.tensor([0, 1, 0]))
+    torch.testing.assert_close(fused.conf, torch.tensor([0.8, 0.5, 0.2]))
+    torch.testing.assert_close(fused.chosen_direction, torch.tensor([1, 0, 1]))
 
 
-def test_fuse_direction_outputs_requires_scores_from_both_decoders(alphanovo_model: AlphaNovo) -> None:
-    """Fusion fails loudly when one decoder carries no confidence scores."""
+@pytest.mark.parametrize("missing", ["conf", "other_decoder_conf"])
+def test_fuse_direction_outputs_requires_scores_from_both_decoders(alphanovo_model: AlphaNovo, missing: str) -> None:
+    """Fusion fails loudly when a candidate lacks either decoder's score."""
+    scores = {"conf": torch.tensor([0.5]), "other_decoder_conf": torch.tensor([0.5])}
     outputs = {
-        "n_to_c": InferenceOutput(prediction=torch.tensor([[11, 12]]), conf=None),
-        "c_to_n": InferenceOutput(prediction=torch.tensor([[21, 22]]), conf=torch.tensor([0.5])),
+        "n_to_c": InferenceOutput(prediction=torch.tensor([[11, 12]]), **{**scores, missing: None}),
+        "c_to_n": InferenceOutput(prediction=torch.tensor([[21, 22]]), **scores),
     }
 
     with pytest.raises(RuntimeError, match="requires predictions and confidence"):
@@ -674,6 +683,7 @@ def test_fuse_direction_outputs_rejects_mismatched_ranks(
     mismatched = InferenceOutput(
         prediction=torch.zeros(prediction_shape, dtype=torch.long),
         conf=torch.zeros(conf_shape),
+        other_decoder_conf=torch.zeros(conf_shape),
     )
     outputs = {"n_to_c": mismatched, "c_to_n": mismatched}
 
@@ -934,12 +944,70 @@ def test_directional_beam_scores_and_fused_merged_candidates(
     for output in outputs.values():
         assert output.conf is not None
         assert output.conf.shape == (2, num_return_sequences)
+        assert output.other_decoder_conf.shape == output.conf.shape
         assert output.prediction.shape[:2] == output.conf.shape
 
     fused = alphanovo_model._fuse_direction_outputs(outputs)
     assert fused.conf.shape == (2, num_return_sequences)
     assert fused.prediction.shape[:2] == (2, num_return_sequences)
-    assert torch.all(fused.conf[:, :-1] >= fused.conf[:, 1:])
+
+
+@pytest.fixture
+def encoded_batch(
+    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
+) -> tuple[BatchDict, dict[str, Any]]:
+    """A test batch and its encoder outputs as keyword arguments of the decoder-side helpers."""
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+    encoder_outputs, encoder_attention_mask, encoder_mz = alphanovo_model.encode_inputs(
+        batch["spectra"], precursors=batch["precursors"]
+    )
+    return batch, {
+        "encoder_outputs": encoder_outputs,
+        "encoder_attention_mask": encoder_attention_mask,
+        "encoder_mz": encoder_mz,
+    }
+
+
+@pytest.mark.parametrize("decode_direction", ["n_to_c", "c_to_n"])
+def test_teacher_forced_confidence_reproduces_beam_confidence(
+    alphanovo_model: AlphaNovo,
+    encoded_batch: tuple[BatchDict, dict[str, Any]],
+    decode_direction: str,
+) -> None:
+    """Teacher forcing a decoder on its own beams returns their confidence before the mass penalty.
+
+    Constraints and ``min_length`` are disabled because both renormalize the beam scores.
+    """
+    alphanovo_model.use_constraints = False
+    alphanovo_model.generation_config.min_length = 0
+    batch, encoded = encoded_batch
+    output = alphanovo_model._constrained_generation(batch=batch, decode_direction=decode_direction, **encoded)
+
+    rescored = alphanovo_model._teacher_forced_confidence(
+        output.prediction, decode_direction, precursors=batch["precursors"], context=None, **encoded
+    )
+
+    torch.testing.assert_close(rescored, output.conf + (output.conf <= 0), atol=1e-5, rtol=0)
+
+
+def test_teacher_forced_confidence_ignores_padding_beyond_max_length(
+    alphanovo_model: AlphaNovo, encoded_batch: tuple[BatchDict, dict[str, Any]]
+) -> None:
+    """Greedy predictions padded to a ground truth longer than ``max_length`` score like unpadded ones."""
+    batch, encoded = encoded_batch
+    alphabet = alphanovo_model.alphabet
+    prediction = torch.tensor([[alphabet.tok_to_idx["A"], alphabet.tok_to_idx["G"], alphabet.eos_idx]] * 2)
+    padded = alphabet.pad_to_length(prediction, alphanovo_model.max_length + 5)
+
+    scores = [
+        alphanovo_model._teacher_forced_confidence(
+            candidates, "c_to_n", precursors=batch["precursors"], context=None, **encoded
+        )
+        for candidates in (prediction, padded)
+    ]
+
+    assert scores[0].shape == (2,)
+    torch.testing.assert_close(scores[0], scores[1])
 
 
 def test_beam_inference_draws_candidates_from_both_directions(
@@ -959,7 +1027,6 @@ def test_beam_inference_draws_candidates_from_both_directions(
     assert output.conf is not None
     assert output.conf.shape == (2, 3)
     assert output.prediction.shape[:2] == (2, 3)
-    assert torch.all(output.conf[:, :-1] >= output.conf[:, 1:])
 
 
 def test_num_return_sequences_capped_at_twice_n_beams(tiny_model_kwargs: dict) -> None:
@@ -968,27 +1035,30 @@ def test_num_return_sequences_capped_at_twice_n_beams(tiny_model_kwargs: dict) -
         AlphaNovo(**{**tiny_model_kwargs, "n_beams": 2, "num_return_sequences": 5})
 
 
-def test_fuse_direction_outputs_merges_and_sorts_pools(alphanovo_model: AlphaNovo) -> None:
-    """Fusion sorts the merged candidate pool per spectrum, preferring N-to-C on ties."""
+def test_fuse_direction_outputs_merges_and_ranks_pools(alphanovo_model: AlphaNovo) -> None:
+    """Fusion ranks the merged candidate pool per spectrum by the product of both decoders'
+    scores, preferring N-to-C on ties, and reports the own-decoder confidence."""
     assert alphanovo_model.num_return_sequences == 2
     outputs = {
         "n_to_c": InferenceOutput(
             prediction=torch.tensor([[[11, 12], [13, 14]], [[21, 22], [23, 24]]]),
             conf=torch.tensor([[0.9, 0.3], [0.4, 0.1]]),
+            other_decoder_conf=torch.tensor([[0.5, 1.0], [0.5, 1.0]]),
         ),
         "c_to_n": InferenceOutput(
             prediction=torch.tensor([[[41, 42, 43], [44, 45, 46]], [[51, 52, 53], [54, 55, 56]]]),
-            conf=torch.tensor([[0.8, 0.9], [0.6, 0.2]]),
+            conf=torch.tensor([[0.8, 0.9], [0.5, 0.2]]),
+            other_decoder_conf=torch.tensor([[0.9, 0.4], [0.4, 0.5]]),
         ),
     }
 
     fused = alphanovo_model._fuse_direction_outputs(outputs)
 
     pad = alphanovo_model.alphabet.padding_idx
-    expected = torch.tensor([[[11, 12, pad], [44, 45, 46]], [[51, 52, 53], [21, 22, pad]]])
+    expected = torch.tensor([[[41, 42, 43], [11, 12, pad]], [[21, 22, pad], [51, 52, 53]]])
     torch.testing.assert_close(fused.prediction, expected)
-    torch.testing.assert_close(fused.conf, torch.tensor([[0.9, 0.9], [0.6, 0.4]]))
-    torch.testing.assert_close(fused.chosen_direction, torch.tensor([[0, 1], [1, 0]]))
+    torch.testing.assert_close(fused.conf, torch.tensor([[0.8, 0.9], [0.4, 0.5]]))
+    torch.testing.assert_close(fused.chosen_direction, torch.tensor([[1, 0], [0, 1]]))
 
 
 def test_fuse_direction_outputs_rejects_undersized_pool(alphanovo_model: AlphaNovo) -> None:
@@ -998,10 +1068,12 @@ def test_fuse_direction_outputs_rejects_undersized_pool(alphanovo_model: AlphaNo
         "n_to_c": InferenceOutput(
             prediction=torch.zeros((1, 2, 3), dtype=torch.long),
             conf=torch.zeros((1, 2)),
+            other_decoder_conf=torch.zeros((1, 2)),
         ),
         "c_to_n": InferenceOutput(
             prediction=torch.zeros((1, 2, 3), dtype=torch.long),
             conf=torch.zeros((1, 2)),
+            other_decoder_conf=torch.zeros((1, 2)),
         ),
     }
 

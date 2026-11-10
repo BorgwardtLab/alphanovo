@@ -50,6 +50,11 @@ class InferenceOutput(ModelOutput):
         Per-token probability of each predicted token, aligned index-for-index
         with ``prediction`` (same shape); unscored positions (padding, and the
         leading CLS of beam outputs) hold 0.0.
+    other_decoder_conf : torch.Tensor | None
+        Geometric mean of the per-token probabilities that the other direction's
+        decoder assigns to each prediction under teacher forcing, shaped like
+        ``conf``. Set on directional outputs and required for fusion; ``None``
+        for fused outputs.
     """
 
     logits: torch.Tensor | None = None
@@ -63,6 +68,7 @@ class InferenceOutput(ModelOutput):
     logits_decode_direction: DecodeDirection | None = None
     chosen_direction: torch.Tensor | None = None
     token_scores: torch.Tensor | None = None
+    other_decoder_conf: torch.Tensor | None = None
 
     def __post_init__(self) -> None:
         """Validate tensor coordinate-system metadata."""
@@ -90,6 +96,7 @@ class InferenceOutput(ModelOutput):
             logits_decode_direction=self.logits_decode_direction,
             chosen_direction=_cpu(self.chosen_direction),
             token_scores=_cpu(self.token_scores),
+            other_decoder_conf=_cpu(self.other_decoder_conf),
         )
 
     @classmethod

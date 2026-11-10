@@ -4,6 +4,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 import torch
+from torch.nn import functional
+from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.outputs import InferenceOutput
@@ -58,7 +60,7 @@ class BidirectionalDecodingMixin:
         *,
         prediction_method: Literal["greedy", "constrained"],
     ) -> dict[DecodeDirection, InferenceOutput]:
-        """Encode spectra once and decode them in both directions."""
+        """Encode spectra once, decode them in both directions and score each candidate with the other decoder."""
         context = self._get_context(batch)
         encoder_outputs, encoder_attention_mask, encoder_mz = self.encode_inputs(
             batch["spectra"],
@@ -83,19 +85,95 @@ class BidirectionalDecodingMixin:
                 outputs[direction] = self._constrained_generation(**decode_kwargs)
             else:
                 raise ValueError(f"prediction_method must be 'greedy' or 'constrained', got {prediction_method!r}")
+        for direction, other_direction in zip(DECODER_DIRECTIONS, reversed(DECODER_DIRECTIONS), strict=True):
+            outputs[direction].other_decoder_conf = self._teacher_forced_confidence(
+                outputs[direction].prediction,
+                other_direction,
+                encoder_outputs=encoder_outputs,
+                encoder_attention_mask=encoder_attention_mask,
+                encoder_mz=encoder_mz,
+                precursors=batch["precursors"],
+                context=context,
+            )
         return outputs
 
+    def _teacher_forced_confidence(  # noqa: PLR0913
+        self,
+        prediction: torch.Tensor,
+        decode_direction: DecodeDirection,
+        *,
+        encoder_outputs: BaseModelOutput,
+        encoder_attention_mask: torch.Tensor,
+        encoder_mz: torch.Tensor,
+        precursors: torch.Tensor,
+        context: torch.Tensor | None,
+    ) -> torch.Tensor:
+        """Score finished candidates with one decoder under teacher forcing.
+
+        Parameters
+        ----------
+        prediction : torch.Tensor
+            Canonical N-to-C candidates, shape (B, L) for greedy decoding or
+            (B, N, L) with a leading CLS for beam decoding. Padding beyond the
+            decoder's ``max_length`` positions is dropped.
+        decode_direction : DecodeDirection
+            Direction whose decoder scores the candidates.
+        encoder_outputs : BaseModelOutput
+            Encoder hidden states of the B spectra.
+        encoder_attention_mask : torch.Tensor
+            Attention mask for the encoder outputs.
+        encoder_mz : torch.Tensor
+            Encoder m/z values for cross-attention RoPE.
+        precursors : torch.Tensor
+            Precursor information of the B spectra.
+        context : torch.Tensor | None
+            Projected context vectors for conditioning.
+
+        Returns
+        -------
+        torch.Tensor
+            Geometric mean of the per-token probabilities the decoder assigns to
+            each candidate up to its EOS, shape (B,) or (B, N).
+        """
+        tokens = prediction.reshape(-1, prediction.size(-1))
+        if prediction.dim() == 2:
+            tokens = functional.pad(tokens, (1, 0), value=self.alphabet.cls_idx)
+        tokens = self._tokens_for_direction(tokens[:, : self.max_length + 1], decode_direction)
+        candidates_per_spectrum = tokens.size(0) // precursors.size(0)
+        logits = self.decoders[decode_direction](
+            tokens,
+            precursors.repeat_interleave(candidates_per_spectrum, dim=0),
+            encoder_outputs.last_hidden_state.repeat_interleave(candidates_per_spectrum, dim=0),
+            encoder_attention_mask.repeat_interleave(candidates_per_spectrum, dim=0),
+            encoder_mz.repeat_interleave(candidates_per_spectrum, dim=0),
+            context=context.repeat_interleave(candidates_per_spectrum, dim=0) if context is not None else None,
+        ).logits
+        log_probs = logits[:, :-1].float().log_softmax(dim=-1).gather(-1, tokens.unsqueeze(-1)).squeeze(-1)
+        scored = tokens != self.alphabet.padding_idx
+        scored[:, 0] = False
+        mean_log_prob = log_probs.masked_fill(~scored, 0.0).sum(dim=1) / scored.sum(dim=1).clamp_min(1)
+        return mean_log_prob.exp().view(prediction.shape[:-1])
+
     @staticmethod
-    def _beams_and_scores(output: InferenceOutput) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-        """Normalize one decoder's output to beam form: (B, N, L) predictions, (B, N) scores,
-        and optional (B, N, L) per-token scores."""
-        if output.prediction is None or output.conf is None:
-            raise RuntimeError("Bidirectional fusion requires predictions and confidence scores from both decoders.")
+    def _beams_and_scores(
+        output: InferenceOutput,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """Normalize one decoder's output to beam form: (B, N, L) predictions, (B, N) scores of
+        its own and of the other decoder, and optional (B, N, L) per-token scores."""
+        if output.prediction is None or output.conf is None or output.other_decoder_conf is None:
+            raise RuntimeError(
+                "Bidirectional fusion requires predictions and confidence scores from both decoders for every candidate."
+            )
         if output.prediction.dim() == 2 and output.conf.dim() == 1:
             token_scores = output.token_scores.unsqueeze(1) if output.token_scores is not None else None
-            return output.prediction.unsqueeze(1), output.conf.unsqueeze(1), token_scores
+            return (
+                output.prediction.unsqueeze(1),
+                output.conf.unsqueeze(1),
+                output.other_decoder_conf.unsqueeze(1),
+                token_scores,
+            )
         if output.prediction.dim() == 3 and output.conf.dim() == 2:
-            return output.prediction, output.conf, output.token_scores
+            return output.prediction, output.conf, output.other_decoder_conf, output.token_scores
         raise ValueError(
             "Expected prediction/confidence shapes (B, L)/(B,) or (B, N, L)/(B, N), "
             f"got {tuple(output.prediction.shape)} and {tuple(output.conf.shape)}."
@@ -105,16 +183,21 @@ class BidirectionalDecodingMixin:
         self,
         outputs: dict[DecodeDirection, InferenceOutput],
     ) -> InferenceOutput:
-        """Merge both decoders' candidate pools and keep the highest-scoring sequences.
+        """Merge both decoders' candidate pools and keep the sequences both decoders score highest.
 
-        Greedy (2-D) inputs yield the single higher-scoring direction's
-        prediction; beam (3-D) inputs yield the ``num_return_sequences``
-        best candidates across both directions, sorted by descending score.
+        Candidates are ranked by the product of their own decoder's confidence
+        and the other decoder's teacher-forced confidence. The precursor-mass
+        penalty of 1.0 is subtracted from that product, so penalized candidates
+        rank below all others. Greedy (2-D) inputs yield the higher-ranking
+        direction's prediction; beam (3-D) inputs yield the
+        ``num_return_sequences`` highest-ranking candidates across both
+        directions. ``conf`` reports each selected candidate's own-decoder
+        confidence and is therefore not sorted.
         """
         n_output = outputs["n_to_c"]
         c_output = outputs["c_to_n"]
-        n_prediction, n_confidence, n_token_scores = self._beams_and_scores(n_output)
-        c_prediction, c_confidence, c_token_scores = self._beams_and_scores(c_output)
+        n_prediction, n_confidence, n_other_confidence, n_token_scores = self._beams_and_scores(n_output)
+        c_prediction, c_confidence, c_other_confidence, c_token_scores = self._beams_and_scores(c_output)
         max_length = max(n_prediction.size(-1), c_prediction.size(-1))
         n_prediction = self.alphabet.pad_to_length(n_prediction, max_length)
         c_prediction = self.alphabet.pad_to_length(c_prediction, max_length)
@@ -137,7 +220,10 @@ class BidirectionalDecodingMixin:
                 f"num_return_sequences={num_fused} exceeds the fused candidate pool of "
                 f"{pool_confidence.size(1)} sequences from both decode directions."
             )
-        order = pool_confidence.argsort(dim=1, descending=True, stable=True)[:, :num_fused]
+        penalty = (pool_confidence <= 0).to(dtype=pool_confidence.dtype)
+        pool_other_confidence = torch.cat([n_other_confidence, c_other_confidence], dim=1)
+        rank_score = (pool_confidence + penalty) * pool_other_confidence - penalty
+        order = rank_score.argsort(dim=1, descending=True, stable=True)[:, :num_fused]
         conf = pool_confidence.gather(1, order)
         prediction = pool_prediction.gather(1, order.unsqueeze(-1).expand(-1, -1, max_length))
         token_scores = (
@@ -170,11 +256,12 @@ class BidirectionalDecodingMixin:
         *,
         prediction_method: Literal["greedy", "constrained"] = "greedy",
     ) -> InferenceOutput:
-        """Decode in both directions and return the highest-scoring merged candidates.
+        """Decode in both directions and return the merged candidates both decoders score highest.
 
-        Both decoders reuse one spectrum-encoder pass. Each direction computes its
-        existing confidence score independently; the candidate pools are merged
-        and sorted by score. Ties select the N-to-C direction.
+        Both decoders reuse one spectrum-encoder pass. Each decoder scores its own
+        candidates while decoding and the other decoder's candidates under teacher
+        forcing; the candidate pools are merged and ranked by the product of both
+        scores. Ties select the N-to-C direction.
 
         Parameters
         ----------
@@ -186,9 +273,10 @@ class BidirectionalDecodingMixin:
         Returns
         -------
         InferenceOutput
-            Canonical predictions and confidence scores in descending score
-            order: shapes (B, L)/(B,) for greedy decoding, or (B, N, L)/(B, N)
-            with N = ``num_return_sequences`` for constrained decoding.
+            Canonical predictions ranked by the product of both decoders'
+            scores, with each prediction's own-decoder confidence: shapes
+            (B, L)/(B,) for greedy decoding, or (B, N, L)/(B, N) with
+            N = ``num_return_sequences`` for constrained decoding.
             Direction-specific greedy logits remain available only from the
             directional inference method because fused rows may come from
             different decoder coordinate systems.

@@ -357,12 +357,12 @@ class TestSingleGPUCPUFallback:
 
         def decoder_forward(token_order, selected_logit, other_logit):
             def forward(input_ids, *_args, **_kwargs):
-                next_token = token_order[input_ids.shape[1] - 1]
                 logits = torch.full(
                     (input_ids.shape[0], input_ids.shape[1] + 1, integration_alphabet.vocab_size),
                     other_logit,
                 )
-                logits[:, -1, next_token] = selected_logit
+                for position, next_token in enumerate(token_order[: input_ids.shape[1]], start=1):
+                    logits[:, position, next_token] = selected_logit
                 return ModelOutput(logits=logits)
 
             return forward

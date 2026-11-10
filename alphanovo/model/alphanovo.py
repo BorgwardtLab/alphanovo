@@ -706,7 +706,7 @@ class AlphaNovo(
         batch: BatchDict,
         *_args: Any,
     ) -> InferenceOutput:
-        """Return each spectrum's highest-scoring candidates merged across both directions."""
+        """Return each spectrum's highest-ranking candidates merged across both directions."""
         gt_tokens = batch.get("gt_tokens")
         inference_batch: BatchDict = {**batch, "gt_tokens": None}
         output = self.inference_step(inference_batch, prediction_method=self.prediction_method)
