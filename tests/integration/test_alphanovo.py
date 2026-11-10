@@ -50,7 +50,7 @@ def tiny_alphanovo_config() -> dict:
     """
     return {
         "dim_model": 16,
-        "n_head": 2,
+        "n_head": 4,
         "n_layers": 1,
         "dim_feedforward": 32,
         "dropout": 0.0,

@@ -15,6 +15,7 @@ from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.context import ContextConfig, project_context
 from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.encoder import SpectrumEncoder
+from alphanovo.model.rope import MassBasis
 
 
 class TestContextLookup:
@@ -95,9 +96,10 @@ class TestEncoderWithContext:
 
     def test_encoder_without_context(self):
         """Encoder should work without context."""
-        encoder = SpectrumEncoder(dim_model=64, n_layers=1, use_context=False)
+        encoder = SpectrumEncoder(dim_model=64, n_layers=1, use_context=False, mass_basis=MassBasis(8))
         spectra = torch.randn(2, 10, 2)
-        latent, mask, encoder_mz, _ = encoder(spectra)
+        precursors = torch.tensor([[500.0, 2.0, 251.0], [600.0, 3.0, 201.0]])
+        latent, mask, encoder_mz, _ = encoder(spectra, precursors)
 
         assert latent.shape == (2, 11, 64)  # 10 peaks + 1 spectrum token
         assert mask.shape == (2, 11)
@@ -105,23 +107,25 @@ class TestEncoderWithContext:
 
     def test_encoder_with_context(self):
         """Encoder should incorporate context when provided."""
-        encoder = SpectrumEncoder(dim_model=64, n_layers=1, use_context=True)
+        encoder = SpectrumEncoder(dim_model=64, n_layers=1, use_context=True, mass_basis=MassBasis(8))
         spectra = torch.randn(2, 10, 2)
+        precursors = torch.tensor([[500.0, 2.0, 251.0], [600.0, 3.0, 201.0]])
         context = torch.randn(2, 64)
 
-        latent, _mask, encoder_mz, _ = encoder(spectra, context=context)
+        latent, _mask, encoder_mz, _ = encoder(spectra, precursors, context=context)
         assert latent.shape == (2, 11, 64)
         assert encoder_mz.shape == (2, 11)
 
     def test_encoder_context_ignored_when_disabled(self):
         """Encoder should ignore context when use_context=False."""
-        encoder = SpectrumEncoder(dim_model=64, n_layers=1, use_context=False)
+        encoder = SpectrumEncoder(dim_model=64, n_layers=1, use_context=False, mass_basis=MassBasis(8))
         spectra = torch.randn(2, 10, 2)
+        precursors = torch.tensor([[500.0, 2.0, 251.0], [600.0, 3.0, 201.0]])
         context = torch.randn(2, 64)
 
         # Should work without error, context is ignored
-        latent1, _, _, _ = encoder(spectra)
-        latent2, _, _, _ = encoder(spectra, context=context)
+        latent1, _, _, _ = encoder(spectra, precursors)
+        latent2, _, _, _ = encoder(spectra, precursors, context=context)
 
         # Results should be the same since context is ignored
         torch.testing.assert_close(latent1, latent2)
@@ -132,25 +136,17 @@ class TestEncoderWithPrecursorPseudoPeak:
 
     def test_encoder_with_precursor_pseudo_peak(self):
         """Encoder should prepend a precursor pseudo-peak after CLS."""
-        encoder = SpectrumEncoder(dim_model=64, n_layers=1, use_precursor_pseudo_peak=True)
+        encoder = SpectrumEncoder(dim_model=64, n_layers=1, use_precursor_pseudo_peak=True, mass_basis=MassBasis(8))
         spectra = torch.randn(2, 10, 2)
         precursors = torch.tensor([[500.0, 2.0, 250.0], [600.0, 3.0, 200.0]])
 
-        latent, mask, encoder_mz, _ = encoder(spectra, precursors=precursors)
+        latent, mask, encoder_mz, _ = encoder(spectra, precursors)
 
         assert latent.shape == (2, 12, 64)
         assert mask.shape == (2, 12)
         assert encoder_mz.shape == (2, 12)
         torch.testing.assert_close(encoder_mz[:, 0], torch.zeros(2))
         torch.testing.assert_close(encoder_mz[:, 1], precursors[:, 0] + MASS_PROTON)
-
-    def test_encoder_precursor_pseudo_peak_requires_precursors(self):
-        """Encoder should require precursor features when pseudo-peaks are enabled."""
-        encoder = SpectrumEncoder(dim_model=64, n_layers=1, use_precursor_pseudo_peak=True)
-        spectra = torch.randn(2, 10, 2)
-
-        with pytest.raises(ValueError, match="precursors must be provided"):
-            encoder(spectra)
 
     def test_encoder_with_neutral_and_charge2_precursor_pseudo_peaks(self):
         """Encoder should prepend z=1 and synthetic z=2 precursor anchors after CLS."""
@@ -159,11 +155,12 @@ class TestEncoderWithPrecursorPseudoPeak:
             n_layers=1,
             use_precursor_pseudo_peak=True,
             use_precursor_pseudo_peak_charge2=True,
+            mass_basis=MassBasis(8),
         )
         spectra = torch.randn(2, 10, 2)
         precursors = torch.tensor([[500.0, 2.0, 250.0], [600.0, 3.0, 200.0]])
 
-        latent, mask, encoder_mz, _ = encoder(spectra, precursors=precursors)
+        latent, mask, encoder_mz, _ = encoder(spectra, precursors)
 
         expected_charge2_anchor = (precursors[:, 0] + (2.0 * MASS_PROTON)) / 2.0
         assert latent.shape == (2, 13, 64)
@@ -187,6 +184,7 @@ class TestDecoderWithContext:
             alphabet=alphabet,
             use_context=False,
             max_length=100,
+            mass_basis=MassBasis(8),
         )
 
         sequences = torch.randint(0, 20, (2, 5))
@@ -207,6 +205,7 @@ class TestDecoderWithContext:
             alphabet=alphabet,
             use_context=True,
             max_length=100,
+            mass_basis=MassBasis(8),
         )
 
         sequences = torch.randint(0, 20, (2, 5))

@@ -12,7 +12,7 @@ import typer
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
-from alphanovo.constants import INSTRUMENT_MASS_TOL_DA, MODIFICATION_ALIASES, MODIFICATIONS, normalize_mod_names
+from alphanovo.constants import INSTRUMENT_MASS_TOL_DA, MODIFICATIONS
 from alphanovo.peptides.annotations import modification_metadata, normalize_modification_site
 from alphanovo.peptides.parsing import parse_modified_sequence
 from alphanovo.utils.converters.labels import ConversionMode
@@ -114,7 +114,7 @@ class BaseSpectrumConverter(ABC):
         -------
         dict[str, str | int]
             ``sequence``, semicolon-separated ``mods`` and ``mod_sites``, and ``nAA``. Modification
-            names use alphabase spellings (``MODIFICATION_ALIASES``). Numeric deltas
+            names are alphabase names. Numeric deltas
             resolve to the closest site-compatible default-vocabulary modification
             within ``INSTRUMENT_MASS_TOL_DA``; unmatched deltas retain their supplied text. Spectra-only
             conversion returns empty strings and ``nAA`` 0 without parsing the label.
@@ -135,11 +135,10 @@ class BaseSpectrumConverter(ABC):
                 context += f", spectrum {spectrum}"
             logger.warning("Clearing invalid peptide label {!r}{}: {}", seq, context, error)
             return labels_empty
-        names = normalize_mod_names(";".join(mods), aliases=MODIFICATION_ALIASES)
         sites = ";".join(map(str, mod_sites))
         return {
             "sequence": sequence,
-            "mods": names,
+            "mods": ";".join(mods),
             "mod_sites": sites,
             "nAA": n_aa,
         }

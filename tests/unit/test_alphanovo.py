@@ -26,8 +26,9 @@ def test_encode_inputs(alphanovo_model: AlphaNovo):
     batch_size = 4
     n_peaks = 150
     spectra = torch.randn(batch_size, n_peaks, 2)
+    precursors = torch.tensor([[500.0, 2.0, 251.0]]).expand(batch_size, -1)
 
-    encoder_output, attention_mask, encoder_mz = alphanovo_model.encode_inputs(spectra)
+    encoder_output, attention_mask, encoder_mz = alphanovo_model.encode_inputs(spectra, precursors)
 
     assert isinstance(encoder_output, BaseModelOutput)
     assert encoder_output.last_hidden_state.shape == (batch_size, n_peaks + 1, alphanovo_model.dim_model)
@@ -65,8 +66,6 @@ def test_encode_inputs_with_neutral_and_charge2_encoder_precursor_pseudo_peaks(
     model = AlphaNovo(
         **{
             **tiny_model_kwargs,
-            "n_head": 4,
-            "cross_attn_geometry_mode": "multislope",
             "encoder_use_precursor_pseudo_peak": True,
             "encoder_pseudo_peak_charge2": True,
         }
@@ -91,15 +90,6 @@ def test_encode_inputs_with_neutral_and_charge2_encoder_precursor_pseudo_peaks(
     assert encoder_mz.shape == (batch_size, n_peaks + 3)
     torch.testing.assert_close(encoder_mz[:, 1], precursors[:, 0] + MASS_PROTON)
     torch.testing.assert_close(encoder_mz[:, 2], expected_charge2_anchor)
-
-
-def test_charge2_encoder_precursor_pseudo_peak_requires_multislope(tiny_model_kwargs: dict) -> None:
-    """Synthetic charge-2 precursor anchors require multislope cross-attention geometry."""
-    with pytest.raises(
-        ValueError,
-        match="encoder_pseudo_peak_charge2 requires cross_attn_geometry_mode='multislope'",
-    ):
-        AlphaNovo(**{**tiny_model_kwargs, "encoder_pseudo_peak_charge2": True})
 
 
 def test_prepare_inputs_for_generation(alphanovo_model: AlphaNovo):
@@ -1266,6 +1256,7 @@ def adamw_checkpoint(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> tuple[
 
     checkpoint = {
         "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
+        "alphanovo_alphabet": model.alphabet.checkpoint_state(),
         "hyper_parameters": {"decode_direction": "n_to_c"},
         "optimizer_states": [{"param_groups": [{"lr": 1e-3, "initial_lr": 1e-3}]}],
         "lr_schedulers": [{"base_lrs": [1e-3], "last_epoch": 5000}],
@@ -1287,6 +1278,7 @@ def muon_checkpoint(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> tuple[A
 
     checkpoint = {
         "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
+        "alphanovo_alphabet": model.alphabet.checkpoint_state(),
         "hyper_parameters": {"decode_direction": "n_to_c"},
         "optimizer_states": [
             {
@@ -1324,6 +1316,18 @@ class TestJointDecoderCheckpoint:
         model.on_save_checkpoint(checkpoint)
 
         assert checkpoint["alphanovo_decoder_directions"] == ("n_to_c", "c_to_n")
+        assert checkpoint["alphanovo_alphabet"] == model.alphabet.checkpoint_state()
+
+    def test_resume_rejects_checkpoint_with_different_vocabulary(self, tiny_model_kwargs, mock_trainer):
+        model = AlphaNovo(**tiny_model_kwargs)
+        model._trainer = mock_trainer
+        checkpoint = {}
+        model.on_save_checkpoint(checkpoint)
+        del checkpoint["alphanovo_alphabet"]["modifications"]["[Oxidation@M]"]
+        checkpoint["alphanovo_alphabet"]["tokens"].remove("[Oxidation@M]")
+
+        with pytest.raises(ValueError, match="different vocabulary"):
+            model.on_load_checkpoint(checkpoint)
 
     def test_single_decoder_checkpoint_is_rejected(self, tiny_model_kwargs):
         model = AlphaNovo(**{**tiny_model_kwargs, "decode_direction": "c_to_n"})

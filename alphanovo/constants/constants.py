@@ -1,10 +1,8 @@
 """Biochemical constants for peptide sequences."""
 
 import os
-from collections.abc import Mapping
 
 import yaml
-from alphabase.constants.aa import aa_formula
 from alphabase.constants.modification import MOD_MASS
 
 # Load vocabulary configuration
@@ -14,23 +12,17 @@ with open(vocabulary_path) as file:
     VOCABULARY = yaml.safe_load(file)
 
 
-def generate_amino_acids() -> list[str]:
-    """Generate list of standard amino acids from alphabase.
+AMINO_ACIDS: tuple[str, ...] = tuple("ACDEFGHIKLMNOPQRSTUVWY")
 
-    Returns
-    -------
-    list[str]
-        List of single-letter amino acid codes.
-    """
-    return aa_formula[aa_formula["smiles"].notna()].index.tolist()
-
-
-METAPTCM_MODIFICATIONS: tuple[str, ...] = (
+MODIFICATION_NAMES: tuple[str, ...] = (
     "Acetyl@Any_N-term",
     "Acetyl@K",
     "Acetyl@Protein_N-term",
     "Amidated@Any_C-term",
+    "Amidated@Protein_C-term",
     "Ammonia-loss@C^Any_N-term",
+    "Ammonia-loss@N",
+    "Arg->Orn@R",
     "Benzyl-TA-Succinamide@Any_N-term",
     "Benzyl-TA-Succinamide@K",
     "Benzyl-TA@Any_N-term",
@@ -38,15 +30,28 @@ METAPTCM_MODIFICATIONS: tuple[str, ...] = (
     "Benzyl@Any_N-term",
     "Benzyl@K",
     "Biotin@K",
+    "Biotin@Protein_N-term",
     "Butyryl@K",
     "Carbamidomethyl@C",
     "Carbamidomethyl@M",
+    "Carbamyl@Any_N-term",
+    "Carbamyl@K",
+    "Carboxymethyl@Any_N-term",
+    "Carboxymethyl@C",
+    "Carboxymethyl@K",
+    "Cation:Fe[III]@D",
+    "Cation:Fe[III]@E",
     "Crotonaldehyde@K",
     "Crotonyl@K",
     "Cysteinyl@C",
     "Deamidated@N",
     "Deamidated@Q",
     "Deamidated@R",
+    "Dehydrated@D",
+    "Dehydrated@S",
+    "Dehydrated@T",
+    "Dehydro@C",
+    "Deoxy@S",
     "DiLeu4plex@Any_N-term",
     "DiLeu4plex@K",
     "DiLeu4plex@S",
@@ -54,9 +59,15 @@ METAPTCM_MODIFICATIONS: tuple[str, ...] = (
     "DiLeu4plex@Y",
     "Dimethyl:2H(4)13C(2)@Any_N-term",
     "Dimethyl:2H(4)13C(2)@K",
+    "Dimethyl:2H(4)@Any_N-term",
+    "Dimethyl:2H(4)@K",
+    "Dimethyl:2H(6)13C(2)@Any_N-term",
+    "Dimethyl:2H(6)13C(2)@K",
     "Dimethyl@Any_N-term",
     "Dimethyl@K",
     "Dimethyl@R",
+    "Dioxidation@M",
+    "Dioxidation@W",
     "Formyl@Any_N-term",
     "Formyl@K",
     "Formyl@S",
@@ -72,17 +83,43 @@ METAPTCM_MODIFICATIONS: tuple[str, ...] = (
     "Glc-TA@K",
     "Gln->pyro-Glu@Q^Any_N-term",
     "Glu->pyro-Glu@E^Any_N-term",
-    "Gluratylation@K",
-    "GlyGly@K",
+    "Glutarylation@K",
+    "Hex@S",
+    "Hex@T",
+    "Hex@W",
+    "HexNAc@N",
+    "His->Asp@H",
+    "Label:13C(6)15N(1)@I",
+    "Label:13C(6)15N(1)@L",
+    "Label:13C(6)15N(2)@K",
+    "Label:13C(6)15N(4)@R",
+    "Label:13C(6)@R",
+    "Label:18O(1)@Any_C-term",
+    "Label:18O(2)@Any_C-term",
+    "Label:2H(4)@K",
     "Lactyl@Any_N-term",
     "Lactyl@K",
     "Malonyl@K",
     "Met->Hse@M^Any_C-term",
+    "Methyl@Any_C-term",
+    "Methyl@Any_N-term",
     "Methyl@K",
     "Methyl@R",
     "Methylthio@C",
+    "Myristoyl@K",
+    "Nethylmaleimide@C",
     "Nitro@Y",
+    "Oxidation@C",
+    "Oxidation@D",
+    "Oxidation@F",
+    "Oxidation@H",
+    "Oxidation@K",
     "Oxidation@M",
+    "Oxidation@N",
+    "Oxidation@P",
+    "Oxidation@R",
+    "Oxidation@W",
+    "Oxidation@Y",
     "PSMtag@Any_N-term",
     "PSMtag@K",
     "PSMtag@S",
@@ -103,9 +140,13 @@ METAPTCM_MODIFICATIONS: tuple[str, ...] = (
     "Pro->(DL)-5-trifluoromethylproline@P",
     "Pro->(DL)-pipecolic_acid@P",
     "Pro->3,4-Dehydro-L-proline@P",
+    "Propionamide@Any_N-term",
+    "Propionamide@C",
+    "Propionamide@K",
     "Propionyl@Any_N-term",
     "Propionyl@K",
     "Pyridylethyl@C",
+    "Pyro-carbamidomethyl@C^Any_N-term",
     "SATA-Succinamide@Any_N-term",
     "SATA-Succinamide@K",
     "SATA@Any_N-term",
@@ -120,9 +161,14 @@ METAPTCM_MODIFICATIONS: tuple[str, ...] = (
     "TMT6plex@S",
     "TMT6plex@T",
     "TMT6plex@Y",
+    "TMT@Any_N-term",
+    "TMT@K",
     "TMTpro@Any_N-term",
     "TMTpro@K",
     "Trimethyl@K",
+    "Trioxidation@C",
+    "Xlink:DSPP[228]@K",
+    "Xlink:DSS[156]@K",
     "YnLactyl@Any_N-term",
     "YnLactyl@K",
     "hydroxyisobutyryl@K",
@@ -137,66 +183,7 @@ METAPTCM_MODIFICATIONS: tuple[str, ...] = (
     "mTRAQ@Y",
 )
 
-# Names the corpus and alphabet use that alphabase registers under a different spelling. Each
-# aliased pair is the same Unimod entry, so rewriting the name never changes the modification,
-# only whether a lookup finds it. alphabase's modification (mass) table defines GG@K but not
-# GlyGly@K (both Unimod:121).
-MODIFICATION_ALIASES: dict[str, str] = {
-    "Gluratylation@K": "Glutarylation@K",
-    "GlyGly@K": "GG@K",
-}
-
-# Kontext preprocessing uses TMT10plex names for N-terminal and lysine TMT6plex labels;
-# both kit names describe the same Unimod entry (737).
-KONTEXT_MOD_ALIASES: dict[str, str] = {
-    **MODIFICATION_ALIASES,
-    "TMT6plex@Any_N-term": "TMT10plex@Any_N-term",
-    "TMT6plex@K": "TMT10plex@K",
-}
-
-
-def normalize_mod_names(mods: str, aliases: Mapping[str, str]) -> str:
-    """Rewrite modification names to the spelling an alphabase table defines.
-
-    Parameters
-    ----------
-    mods : str
-        Semicolon-separated alphabase modification names for one peptide.
-    aliases : Mapping[str, str]
-        Alias table, ``MODIFICATION_ALIASES`` or ``KONTEXT_MOD_ALIASES``.
-
-    Returns
-    -------
-    str
-        The same list with aliased names substituted.
-
-    Example
-    -------
-    >>> from alphanovo.constants import KONTEXT_MOD_ALIASES, normalize_mod_names
-    >>> normalize_mod_names("TMT6plex@K;Oxidation@M", KONTEXT_MOD_ALIASES)
-    'TMT10plex@K;Oxidation@M'
-    >>> normalize_mod_names("", KONTEXT_MOD_ALIASES)
-    ''
-    """
-    if not mods:
-        return mods
-    return ";".join(aliases.get(name, name) for name in mods.split(";"))
-
-
-def generate_modifications() -> dict[str, float]:
-    """Generate dictionary of allowed post-translational modifications.
-
-    Returns
-    -------
-    dict[str, float]
-        Dictionary mapping modification names (in brackets) to their mass deltas.
-    """
-    return {f"[{name}]": float(MOD_MASS[MODIFICATION_ALIASES.get(name, name)]) for name in METAPTCM_MODIFICATIONS}
-
-
-# Biochemical constants - the source of truth
-AMINO_ACIDS = generate_amino_acids()
-MODIFICATIONS = generate_modifications()
+MODIFICATIONS: dict[str, float] = {f"[{name}]": float(MOD_MASS[name]) for name in MODIFICATION_NAMES}
 
 # Chemical equivalences based on molecular structure
 # These represent tokens that are chemically equivalent
@@ -211,8 +198,8 @@ INSTRUMENT_MASS_TOL_DA = 0.02
 __all__ = [
     "AMINO_ACIDS",
     "INSTRUMENT_MASS_TOL_DA",
-    "METAPTCM_MODIFICATIONS",
     "MODIFICATIONS",
+    "MODIFICATION_NAMES",
     "SMILES_EQUIVALENCES",
     "VOCABULARY",
 ]

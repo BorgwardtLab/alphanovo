@@ -12,7 +12,7 @@ n_beams: 2
 # Minimal model architecture for testing
 # These values must match the tiny_alphanovo.ckpt checkpoint
 dim_model: 32
-n_head: 2
+n_head: 4
 dim_feedforward: 64
 n_layers: 1
 encoder_n_layers: 1
@@ -41,7 +41,6 @@ tie_embeddings: false
 rope_lambda_max: 1.0e+4
 rope_lambda_min: 1.0e-5
 partial_rotary_factor: 1.0
-cross_attn_geometry_mode: parity
 
 dim_intensity: null
 

@@ -109,6 +109,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - When unifying new output paths, prefer the dependency's existing behavior over changing its shared semantics. A difference introduced within an unmerged PR does not by itself justify changing the dependency's behavior for downstream users.
 - Do not call the two decode directions "arms" (no `_arm` suffixes, no "decoder arm" prose). Use "decoder" or "direction"; "arm" is reserved for bandits and limbs.
 - Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers.
+- When reworking a mechanism, write the result as if it had been designed from the ground up: one code path and one owner for shared state, without mode switches or renaming tables that keep the earlier design alive beside the new one.
 - Do not introduce silent fallbacks for required configuration. Access required config values directly so misconfiguration fails loudly.
 - Avoid defensive defaults that hide data, model, or training problems.
 - Avoid using `getattr` to access required attributes. Fail loudly when required state is missing.

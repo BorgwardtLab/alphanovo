@@ -37,7 +37,7 @@ alphabet = Alphabet()
     [
         ("PEPTIDB", "", ""),
         ("PEPTIDX", "", ""),
-        ("PEPTIDE", "Carbamyl@Any_N-term", "0"),
+        ("PEPTIDE", "Succinyl@Any_N-term", "0"),
         ("PEPTIDE", "MassShift:+12.345@P", "1"),
     ],
 )

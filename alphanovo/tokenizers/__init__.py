@@ -7,9 +7,10 @@ from alphanovo.tokenizers.direction import (
     to_canonical_token_order,
     validate_decode_direction,
 )
-from alphanovo.tokenizers.tokenizers import Alphabet
+from alphanovo.tokenizers.tokenizers import ALPHABET_CHECKPOINT_KEY, Alphabet
 
 __all__ = [
+    "ALPHABET_CHECKPOINT_KEY",
     "DECODER_DIRECTIONS",
     "Alphabet",
     "BatchConverter",

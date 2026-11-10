@@ -4,7 +4,7 @@ from functools import cache
 
 from alphabase.constants.modification import MOD_DF, ModificationKeys
 
-from alphanovo.constants.constants import AMINO_ACIDS, MODIFICATION_ALIASES
+from alphanovo.constants.constants import AMINO_ACIDS
 from alphanovo.peptides.annotations import (
     _MASS_NUMBER,
     Modification,
@@ -294,7 +294,7 @@ def _site_matches(modification: Modification, residue: str | None, boundary: str
 
 @cache
 def _catalogue_names() -> dict[str, str]:
-    return {name.casefold(): name for name in (*MOD_DF.index, *MODIFICATION_ALIASES)}
+    return {name.casefold(): name for name in MOD_DF.index}
 
 
 def _syntax_error(text: str, position: int, message: str) -> ValueError:

@@ -7,7 +7,7 @@ from typing import Literal
 
 from alphabase.constants.modification import MOD_INFO_DICT, ModificationKeys
 
-from alphanovo.constants.constants import AMINO_ACIDS, MODIFICATION_ALIASES
+from alphanovo.constants.constants import AMINO_ACIDS
 
 _MASS_NUMBER = re.compile(r"[+-](?:\d+(?:\.\d*)?|\.\d+)")
 
@@ -160,10 +160,9 @@ def modification_metadata(name: str) -> Modification:
             kind="mass_delta",
             mass_shift_text=name.partition("@")[0].removeprefix("MassShift:"),
         )
-    catalogue_name = MODIFICATION_ALIASES.get(name, name)
-    if catalogue_name not in MOD_INFO_DICT:
+    if name not in MOD_INFO_DICT:
         raise ValueError(f"Unknown modification '{name}'")
-    row = MOD_INFO_DICT[catalogue_name]
+    row = MOD_INFO_DICT[name]
     site = _modification_from_alphabase(name, float(row["mass"]))
     unimod_id = int(row["unimod_id"])
     if unimod_id == 0:

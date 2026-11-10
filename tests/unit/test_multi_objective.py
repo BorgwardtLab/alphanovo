@@ -555,13 +555,11 @@ class TestMultiObjectiveEnabled:
             ),
             pytest.param(
                 {
-                    "n_head": 4,
-                    "cross_attn_geometry_mode": "multislope",
                     "encoder_use_precursor_pseudo_peak": True,
                     "encoder_pseudo_peak_charge2": True,
                 },
                 3,
-                id="multislope_two_precursor_pseudo_peaks",
+                id="two_precursor_pseudo_peaks",
             ),
         ],
     )

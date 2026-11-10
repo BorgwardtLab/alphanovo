@@ -27,7 +27,6 @@ from alphabase.spectral_library.translate import mod_to_unimod_dict
 from loguru import logger
 from pyteomics import fasta
 
-from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.io import read_fasta
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -69,7 +68,7 @@ app = typer.Typer(add_completion=False)
 
 def _prediction_form(tokens: str) -> tuple[str, tuple[tuple[int, str], ...]]:
     sequence, mods, sites = ALPHABET.tokens_to_mod_annotations(json.loads(tokens))
-    names = [normalize_mod_names(name, MODIFICATION_ALIASES) for name in mods.split(";") if name]
+    names = [name for name in mods.split(";") if name]
     positions = [int(site) for site in sites.split(";") if site]
     return sequence, tuple(sorted(zip(positions, names, strict=True)))
 

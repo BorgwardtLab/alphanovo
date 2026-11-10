@@ -47,7 +47,6 @@ tie_embeddings: false
 rope_lambda_max: 1.0e+4
 rope_lambda_min: 1.0e-5
 partial_rotary_factor: 0.5
-cross_attn_geometry_mode: multislope
 
 # Number of dimensions to use for encoding peak intensity.
 # Projected up to `dim_model` by default and summed with the peak m/z encoding.
