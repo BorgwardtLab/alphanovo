@@ -13,7 +13,7 @@ with open(vocabulary_path) as file:
     VOCABULARY = yaml.safe_load(file)
 
 
-AMINO_ACIDS: tuple[str, ...] = tuple("ACDEFGHIKLMNOPQRSTUVWY")
+AMINO_ACIDS: tuple[str, ...] = tuple("ACDEFGHIKLMNPQRSTVWY")
 
 MODIFICATION_NAMES: tuple[str, ...] = (
     "Acetyl@Any_N-term",
