@@ -52,6 +52,14 @@ def controller(minimal_config):
     return ModelController(minimal_config)
 
 
+@pytest.fixture
+def checkpoint_metadata(controller):
+    return {
+        "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
+        "alphanovo_alphabet": controller.alphabet.checkpoint_state(),
+    }
+
+
 class TestInferenceConfig:
     """Test the dedicated inference root config (config/inference.yaml)."""
 
@@ -238,7 +246,7 @@ class TestModelInitialization:
         controller.initialize_trainer()
         controller.initialize_model(load_weights=False)
 
-    def test_load_model_uses_cpu_map_location(self, controller):
+    def test_load_model_uses_cpu_map_location(self, controller, checkpoint_metadata):
         """Test checkpoint loading deserializes tensors onto CPU first."""
         controller.initialize_model(load_weights=False)
         state_dict = controller.model.state_dict()
@@ -247,7 +255,7 @@ class TestModelInitialization:
             "alphanovo.runtime.mixins.torch.load",
             return_value={
                 "state_dict": state_dict,
-                "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
+                **checkpoint_metadata,
             },
         ) as mock_load:
             controller._load_model()
@@ -662,7 +670,7 @@ class TestPredictWorkflow:
 class TestLoadModel:
     """Test model loading from checkpoint."""
 
-    def test_load_model_basic(self, controller, tmp_path):
+    def test_load_model_basic(self, controller, tmp_path, checkpoint_metadata):
         """Test loading model from checkpoint."""
         # Initialize model first
         controller.initialize_trainer()
@@ -674,7 +682,7 @@ class TestLoadModel:
             {
                 "state_dict": controller.model.state_dict(),
                 "epoch": 0,
-                "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
+                **checkpoint_metadata,
             },
             checkpoint_path,
         )
@@ -685,7 +693,7 @@ class TestLoadModel:
         controller._load_model()
         # Should not raise any errors
 
-    def test_load_model_compiled_checkpoint(self, controller, tmp_path):
+    def test_load_model_compiled_checkpoint(self, controller, tmp_path, checkpoint_metadata):
         """Test loading a compiled checkpoint strips _orig_mod. prefix."""
         controller.initialize_trainer()
         controller.initialize_model(load_weights=False)
@@ -707,7 +715,7 @@ class TestLoadModel:
             {
                 "state_dict": compiled_state_dict,
                 "epoch": 0,
-                "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
+                **checkpoint_metadata,
             },
             checkpoint_path,
         )
@@ -715,7 +723,7 @@ class TestLoadModel:
         controller.config.inference.model.checkpoint = str(checkpoint_path)
         controller._load_model()
 
-    def test_load_model_ignores_training_only_auxiliary_weights(self, controller, tmp_path):
+    def test_load_model_ignores_training_only_auxiliary_weights(self, controller, tmp_path, checkpoint_metadata):
         """Inference loads core weights without rebuilding unused training heads."""
         controller.initialize_model(load_weights=False)
         state_dict = dict(controller.model.state_dict())
@@ -724,7 +732,7 @@ class TestLoadModel:
         torch.save(
             {
                 "state_dict": state_dict,
-                "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
+                **checkpoint_metadata,
             },
             checkpoint_path,
         )
@@ -733,7 +741,9 @@ class TestLoadModel:
         controller._load_model()
 
     @pytest.mark.parametrize("failure", ["missing", "unexpected"])
-    def test_load_model_rejects_non_auxiliary_state_mismatches(self, controller, tmp_path, failure):
+    def test_load_model_rejects_non_auxiliary_state_mismatches(
+        self, controller, tmp_path, failure, checkpoint_metadata
+    ):
         """Inference still fails loudly for missing or unknown core checkpoint tensors."""
         controller.initialize_model(load_weights=False)
         state_dict = dict(controller.model.state_dict())
@@ -748,7 +758,7 @@ class TestLoadModel:
         torch.save(
             {
                 "state_dict": state_dict,
-                "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
+                **checkpoint_metadata,
             },
             checkpoint_path,
         )
@@ -757,12 +767,15 @@ class TestLoadModel:
         with pytest.raises(RuntimeError, match=expected):
             controller._load_model()
 
-    def test_load_model_rejects_incomplete_joint_checkpoint_with_actionable_error(self, controller, tmp_path):
+    def test_load_model_rejects_incomplete_joint_checkpoint_with_actionable_error(
+        self, controller, tmp_path, checkpoint_metadata
+    ):
         controller.initialize_model(load_weights=False)
         checkpoint_path = tmp_path / "single_decoder.ckpt"
         torch.save(
             {
                 "state_dict": controller.model.state_dict(),
+                **checkpoint_metadata,
                 "alphanovo_decoder_directions": ("n_to_c",),
             },
             checkpoint_path,
@@ -776,6 +789,22 @@ class TestLoadModel:
         assert str(checkpoint_path) in message
         assert "alphanovo_decoder_directions=('n_to_c',)" in message
         assert "expected ('n_to_c', 'c_to_n')" in message
+
+    def test_load_model_uses_checkpoint_vocabulary(self, controller, tmp_path):
+        controller.alphabet = Alphabet(modifications={"[Oxidation@M]": 15.99491461957}, smiles_equivalences={})
+        controller.initialize_model(load_weights=False)
+        checkpoint = {"state_dict": controller.model.state_dict()}
+        controller.model.on_save_checkpoint(checkpoint)
+        checkpoint_path = tmp_path / "small_vocabulary.ckpt"
+        torch.save(checkpoint, checkpoint_path)
+        controller.config.inference.model.checkpoint = str(checkpoint_path)
+        controller.alphabet = Alphabet()
+
+        controller.initialize_model(load_weights=True)
+
+        assert controller.alphabet.checkpoint_state() == checkpoint["alphanovo_alphabet"]
+        assert controller.model.alphabet is controller.alphabet
+        assert controller.model.decoder.token_masses.shape[0] == len(checkpoint["alphanovo_alphabet"]["tokens"])
 
 
 def test_committed_checkpoint_loads_into_current_model(controller) -> None:

@@ -6,6 +6,7 @@ import torch
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.context import ContextConfig
 from alphanovo.model.decoder import PeptideDecoder
+from alphanovo.model.rope import MassBasis
 
 
 @pytest.fixture
@@ -16,7 +17,7 @@ def decoder_factory(alphabet):
         torch.manual_seed(42)
         return PeptideDecoder(
             dim_model=16,
-            n_head=2,
+            n_head=4,
             dim_feedforward=32,
             n_layers=1,
             dropout=0.0,
@@ -24,6 +25,7 @@ def decoder_factory(alphabet):
             max_length=20,
             alphabet=alphabet,
             token_dropout=token_dropout,
+            mass_basis=MassBasis(4),
         )
 
     return _make
@@ -141,17 +143,18 @@ class TestTokenDropoutDefault:
     def test_default_is_zero(self, alphabet):
         decoder = PeptideDecoder(
             dim_model=16,
-            n_head=2,
+            n_head=4,
             dim_feedforward=32,
             n_layers=1,
             alphabet=alphabet,
+            mass_basis=MassBasis(4),
         )
         assert decoder.token_dropout == 0.0
 
     def test_alphanovo_default_is_zero(self, alphabet):
         model = AlphaNovo(
             dim_model=16,
-            n_head=2,
+            n_head=4,
             dim_feedforward=32,
             n_layers=1,
             alphabet=alphabet,

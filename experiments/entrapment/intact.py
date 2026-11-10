@@ -29,7 +29,6 @@ from pyprojroot import here
 
 from alphanovo.cli.dda_search import DDASearchStep, read_dda_files
 from alphanovo.cli.search import submit_stages
-from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
 from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.entrapment.panels import MIN_SCORE, SEARCHABLE_MAX_LENGTH
 from alphanovo.tokenizers.tokenizers import Alphabet
@@ -66,7 +65,7 @@ app = typer.Typer(add_completion=False)
 
 def _prediction_form(tokens: str) -> tuple[str, tuple[tuple[int, str], ...]]:
     sequence, mods, sites = ALPHABET.tokens_to_mod_annotations(json.loads(tokens))
-    names = [normalize_mod_names(name, MODIFICATION_ALIASES) for name in mods.split(";") if name]
+    names = [name for name in mods.split(";") if name]
     positions = [int(site) for site in sites.split(";") if site]
     return sequence, tuple(sorted(zip(positions, names, strict=True)))
 

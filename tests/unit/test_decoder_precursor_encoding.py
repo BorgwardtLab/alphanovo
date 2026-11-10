@@ -4,6 +4,7 @@ import pytest
 import torch
 
 from alphanovo.model.decoder import PeptideDecoder
+from alphanovo.model.rope import MassBasis
 
 
 class TestPrecursorEncodingInit:
@@ -17,6 +18,7 @@ class TestPrecursorEncodingInit:
             n_layers=1,
             alphabet=alphabet,
             max_length=100,
+            mass_basis=MassBasis(16),
         )
         # Default should be sum without RT
         assert decoder.precursor_encoding_mode == "sum"
@@ -35,6 +37,7 @@ class TestPrecursorEncodingInit:
             precursor_encoding_mode="sum",
             include_rt=False,
             max_length=100,
+            mass_basis=MassBasis(16),
         )
         assert decoder.precursor_encoding_mode == "sum"
         assert decoder.include_rt is False
@@ -51,6 +54,7 @@ class TestPrecursorEncodingInit:
             precursor_encoding_mode="sum",
             include_rt=True,
             max_length=100,
+            mass_basis=MassBasis(16),
         )
         assert decoder.precursor_encoding_mode == "sum"
         assert decoder.include_rt is True
@@ -68,6 +72,7 @@ class TestPrecursorEncodingInit:
             precursor_encoding_mode="concat",
             include_rt=False,
             max_length=100,
+            mass_basis=MassBasis(16),
         )
         assert decoder.precursor_encoding_mode == "concat"
         assert decoder.include_rt is False
@@ -79,13 +84,14 @@ class TestPrecursorEncodingInit:
     def test_concat_with_rt(self, alphabet):
         """Test concat mode with all 3 features."""
         decoder = PeptideDecoder(
-            dim_model=72,  # 72 / 3 = 24 each; head_dim = 72/6 = 12 (even)
-            n_head=6,
+            dim_model=72,  # 72 / 3 = 24 each; head_dim = 72/4 = 18 (even)
+            n_head=4,
             n_layers=1,
             alphabet=alphabet,
             precursor_encoding_mode="concat",
             include_rt=True,
             max_length=100,
+            mass_basis=MassBasis(18),
         )
         assert decoder.precursor_encoding_mode == "concat"
         assert decoder.include_rt is True
@@ -99,12 +105,13 @@ class TestPrecursorEncodingInit:
         with pytest.raises(ValueError, match="must be divisible"):
             PeptideDecoder(
                 dim_model=65,  # Not divisible by 2
-                n_head=5,
+                n_head=4,
                 n_layers=1,
                 alphabet=alphabet,
                 precursor_encoding_mode="concat",
                 include_rt=False,
                 max_length=100,
+                mass_basis=MassBasis(16),
             )
 
     def test_concat_with_rt_indivisible_raises(self, alphabet):
@@ -120,6 +127,7 @@ class TestPrecursorEncodingInit:
                 max_length=100,
                 # Note: even though 64/4=16 is valid for RoPE, the concat
                 # divisibility check fires first
+                mass_basis=MassBasis(16),
             )
 
     def test_invalid_mode_raises(self, alphabet):
@@ -132,6 +140,7 @@ class TestPrecursorEncodingInit:
                 alphabet=alphabet,
                 precursor_encoding_mode="invalid",
                 max_length=100,
+                mass_basis=MassBasis(16),
             )
 
 
@@ -148,6 +157,7 @@ class TestPrecursorEncodingForward:
             precursor_encoding_mode="sum",
             include_rt=False,
             max_length=100,
+            mass_basis=MassBasis(16),
         )
 
         batch_size = 2
@@ -170,6 +180,7 @@ class TestPrecursorEncodingForward:
             precursor_encoding_mode="concat",
             include_rt=False,
             max_length=100,
+            mass_basis=MassBasis(16),
         )
 
         batch_size = 2
@@ -191,6 +202,7 @@ class TestPrecursorEncodingForward:
             precursor_encoding_mode="sum",
             include_rt=True,
             max_length=100,
+            mass_basis=MassBasis(16),
         )
 
         batch_size = 2
@@ -211,13 +223,14 @@ class TestPrecursorEncodingForward:
     def test_forward_concat_with_rt(self, alphabet):
         """Test forward pass with RT feature in concat mode."""
         decoder = PeptideDecoder(
-            dim_model=72,  # Divisible by 3; head_dim = 72/6 = 12 (even)
-            n_head=6,
+            dim_model=72,  # Divisible by 3; head_dim = 72/4 = 18 (even)
+            n_head=4,
             n_layers=1,
             alphabet=alphabet,
             precursor_encoding_mode="concat",
             include_rt=True,
             max_length=100,
+            mass_basis=MassBasis(18),
         )
 
         batch_size = 2
@@ -244,6 +257,7 @@ class TestPrecursorEncodingForward:
             precursor_encoding_mode="sum",
             include_rt=False,
             max_length=100,
+            mass_basis=MassBasis(16),
         )
 
         batch_size = 2
@@ -273,6 +287,7 @@ class TestBackwardCompatibility:
             n_layers=1,
             alphabet=alphabet,
             max_length=100,
+            mass_basis=MassBasis(16),
         )
 
         # New decoder with explicit defaults
@@ -284,6 +299,7 @@ class TestBackwardCompatibility:
             precursor_encoding_mode="sum",
             include_rt=False,
             max_length=100,
+            mass_basis=MassBasis(16),
         )
 
         # Count parameters
@@ -299,6 +315,7 @@ class TestBackwardCompatibility:
             n_layers=1,
             alphabet=alphabet,
             max_length=100,
+            mass_basis=MassBasis(16),
         )
 
         batch_size = 2
@@ -324,6 +341,7 @@ class TestEncodePrecursorsMethod:
             precursor_encoding_mode="sum",
             include_rt=False,
             max_length=100,
+            mass_basis=MassBasis(16),
         )
 
         precursors = torch.tensor([[500.0, 2.0, 250.0], [600.0, 3.0, 200.0]])
@@ -340,6 +358,7 @@ class TestEncodePrecursorsMethod:
             precursor_encoding_mode="concat",
             include_rt=False,
             max_length=100,
+            mass_basis=MassBasis(16),
         )
 
         precursors = torch.tensor([[500.0, 2.0, 250.0], [600.0, 3.0, 200.0]])
@@ -350,13 +369,14 @@ class TestEncodePrecursorsMethod:
     def test_encode_precursors_with_rt_shape(self, alphabet):
         """Test _encode_precursors with RT included."""
         decoder = PeptideDecoder(
-            dim_model=72,  # head_dim = 72/6 = 12 (even for RoPE)
-            n_head=6,
+            dim_model=72,  # head_dim = 72/4 = 18 (even for RoPE)
+            n_head=4,
             n_layers=1,
             alphabet=alphabet,
             precursor_encoding_mode="concat",
             include_rt=True,
             max_length=100,
+            mass_basis=MassBasis(18),
         )
 
         precursors = torch.tensor(

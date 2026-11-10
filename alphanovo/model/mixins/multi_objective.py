@@ -207,7 +207,7 @@ class MultiObjectiveMixin:
                         FragmentRetrievalInputs(
                             cross_tgt=decoder_aux_cache.cross_tgt,
                             memory=decoder_aux_cache.memory,
-                            step_mass=decoder_aux_cache.step_mass,
+                            cross_query_coordinates=decoder_aux_cache.cross_query_coordinates,
                             memory_padding_mask=mem_masks,
                             encoder_mz=encoder_mz,
                             fragment_numbers=batch["fragment_numbers"],

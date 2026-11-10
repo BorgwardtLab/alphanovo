@@ -831,7 +831,7 @@ def tiny_model_kwargs(alphabet: Alphabet) -> dict:
     return {
         "alphabet": alphabet,
         "dim_model": 16,
-        "n_head": 2,
+        "n_head": 4,
         "n_layers": 1,
         "dim_feedforward": 32,
         "num_return_sequences": 1,

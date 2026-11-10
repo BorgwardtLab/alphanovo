@@ -12,19 +12,14 @@ import typer
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
-from alphanovo.constants import (
-    INSTRUMENT_MASS_TOL_DA,
-    METAPTCM_MODIFICATIONS,
-    MODIFICATION_ALIASES,
-    normalize_mod_names,
-)
+from alphanovo.constants import INSTRUMENT_MASS_TOL_DA, MODIFICATION_NAMES
 from alphanovo.peptides.annotations import modification_metadata, normalize_modification_site
 from alphanovo.peptides.parsing import parse_modified_sequence
 from alphanovo.utils.converters.labels import ConversionMode
 from alphanovo.utils.data import distribute_function, make_chunks
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 
-_MASS_SHIFT_CANDIDATES = tuple(modification_metadata(name) for name in METAPTCM_MODIFICATIONS)
+_MASS_SHIFT_CANDIDATES = tuple(modification_metadata(name) for name in MODIFICATION_NAMES)
 
 
 class BaseSpectrumConverter(ABC):
@@ -121,8 +116,8 @@ class BaseSpectrumConverter(ABC):
         -------
         dict[str, str | int]
             ``sequence``, semicolon-separated ``mods`` and ``mod_sites``, and ``nAA``. Modification
-            names use alphabase spellings (``MODIFICATION_ALIASES``). Numeric deltas
-            resolve to the closest site-compatible MetaPTCM modification
+            names are alphabase names. Numeric deltas
+            resolve to the closest site-compatible ``MODIFICATION_NAMES`` modification
             within ``INSTRUMENT_MASS_TOL_DA``; unmatched deltas retain their supplied text. Spectra-only
             conversion returns empty strings and ``nAA`` 0 without parsing the label.
             Missing labels also produce empty label columns.
@@ -145,11 +140,10 @@ class BaseSpectrumConverter(ABC):
             if spectrum is not None:
                 context += f", spectrum {spectrum}"
             raise ValueError(f"Invalid peptide label {seq!r}{context}: {error}") from error
-        names = normalize_mod_names(";".join(mods), aliases=MODIFICATION_ALIASES)
         sites = ";".join(map(str, mod_sites))
         return {
             "sequence": sequence,
-            "mods": names,
+            "mods": ";".join(mods),
             "mod_sites": sites,
             "nAA": n_aa,
         }

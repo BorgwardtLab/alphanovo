@@ -378,18 +378,3 @@ def test_annotation_retains_length_restriction(alphabet, encode_tokens, annotati
     )
     assert annotations.empty
     assert library is None
-
-
-@pytest.mark.parametrize(
-    ("corpus_name", "alphabase_name"), [("GlyGly@K", "GG@K"), ("Gluratylation@K", "Glutarylation@K")]
-)
-def test_annotation_normalizes_corpus_modifications(
-    alphabet, encode_tokens, annotation_inputs, corpus_name, alphabase_name
-):
-    results, source = annotation_inputs
-    results.predictions["peptide_prediction"] = [
-        encode_tokens("PEPTIDEK", corpus_name, "8") for _ in range(len(results.predictions))
-    ]
-    _, library = annotate_predictions(results=results, alphabet=alphabet, speclib_flat=source, build_speclib=True)
-    assert library.precursor_df["mods"].eq(alphabase_name).all()
-    assert library.precursor_df["mod_sites"].eq("8").all()

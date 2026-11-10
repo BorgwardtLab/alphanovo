@@ -28,8 +28,10 @@ from alphanovo.model.mixins import (
 )
 from alphanovo.model.optimizers import AdamWConfig, OptimizerConfig, build_optimizer
 from alphanovo.model.outputs import InferenceOutput
+from alphanovo.model.rope import MassBasis
 from alphanovo.model.schedulers import create_lr_scheduler
 from alphanovo.tokenizers import (
+    ALPHABET_CHECKPOINT_KEY,
     DECODER_DIRECTIONS,
     Alphabet,
     DecodeDirection,
@@ -162,7 +164,6 @@ class AlphaNovo(
         varlen: bool = False,
         use_kv_cache: bool = True,
         enable_peak_features: bool = False,
-        cross_attn_geometry_mode: Literal["parity", "multislope"] = "parity",
         gradient_cosine_interval: int | None = None,
         final_layer_norm: bool = False,
         init_std: float | None = None,
@@ -210,9 +211,6 @@ class AlphaNovo(
         self.encoder_pseudo_peak_charge2 = encoder_pseudo_peak_charge2
         self.varlen = varlen
         self.enable_peak_features = enable_peak_features
-        self.cross_attn_geometry_mode = cross_attn_geometry_mode
-        if self.encoder_pseudo_peak_charge2 and self.cross_attn_geometry_mode != "multislope":
-            raise ValueError("encoder_pseudo_peak_charge2 requires cross_attn_geometry_mode='multislope'.")
 
         # Context conditioning hyperparameters.
         self.context_config = context_config
@@ -263,6 +261,8 @@ class AlphaNovo(
         use_context_decoder = self.use_context and self.context_location in ("decoder", "encoder_decoder")
 
         # Model components (encoder, decoder, and loss functions).
+        rotary_dim = int(self.dim_model // self.n_head * partial_rotary_factor) // 2 * 2
+        self.mass_basis = MassBasis(rotary_dim, lambda_max=rope_lambda_max, lambda_min=rope_lambda_min)
         self.encoder = SpectrumEncoder(
             dim_model=self.dim_model,
             n_head=self.n_head,
@@ -277,9 +277,7 @@ class AlphaNovo(
             varlen=self.varlen,
             enable_peak_features=self.enable_peak_features,
             final_layer_norm=final_layer_norm,
-            rope_lambda_max=rope_lambda_max,
-            rope_lambda_min=rope_lambda_min,
-            partial_rotary_factor=partial_rotary_factor,
+            mass_basis=self.mass_basis,
         )
         decoder_kwargs = {
             "dim_model": self.dim_model,
@@ -297,11 +295,8 @@ class AlphaNovo(
             "final_layer_norm": final_layer_norm,
             "scale_embeddings": scale_embeddings,
             "tie_embeddings": tie_embeddings,
-            "rope_lambda_max": rope_lambda_max,
-            "rope_lambda_min": rope_lambda_min,
-            "partial_rotary_factor": partial_rotary_factor,
             "token_dropout": self.token_dropout,
-            "cross_attn_geometry_mode": self.cross_attn_geometry_mode,
+            "mass_basis": self.mass_basis,
         }
         self.decoders = torch.nn.ModuleDict(
             {
@@ -357,8 +352,6 @@ class AlphaNovo(
             eos_token_id=self.alphabet.eos_idx,
             vocab_size=self.alphabet.vocab_size,
         )
-        # TODO: Suppress <unk> during generation when its removal and checkpoint
-        # migration are agreed; preserve current decoding constraints until then.
         self.generation_config = GenerationConfig(
             is_encoder_decoder=True,
             do_sample=do_sample,
@@ -782,8 +775,19 @@ class AlphaNovo(
             "lr_scheduler": {"scheduler": lr_scheduler, "interval": "step", "name": "lr"},
         }
 
+    def on_save_checkpoint(self, checkpoint: dict[str, Any]) -> None:
+        """Store the decoder directions and the vocabulary in the checkpoint.
+
+        Parameters
+        ----------
+        checkpoint : dict[str, Any]
+            Lightning checkpoint being assembled.
+        """
+        super().on_save_checkpoint(checkpoint)
+        checkpoint[ALPHABET_CHECKPOINT_KEY] = self.alphabet.checkpoint_state()
+
     def on_load_checkpoint(self, checkpoint: dict[str, Any]) -> None:
-        """Validate checkpoint direction and optionally override optimizer LRs.
+        """Validate checkpoint direction and vocabulary and optionally override optimizer LRs.
 
         When resuming with a different learning-rate schedule (e.g. switching
         from cosine decay to constant LR at the floor value), the checkpoint's
@@ -792,12 +796,18 @@ class AlphaNovo(
         the scheduler's ``base_lrs`` so the new scheduler drives the intended
         rates from step 0 of the resumed run.
 
-        Decoder architecture validation always runs. LR rewriting is gated by
+        Decoder architecture and vocabulary validation always run. LR rewriting is gated by
         ``override_checkpoint_lr``; when ``False`` (default), optimizer and
         scheduler state are left untouched.
         """
         checkpoint_path = self.trainer.ckpt_path if self._trainer is not None else None
         self.validate_checkpoint_decoder_directions(checkpoint, checkpoint_path)
+        checkpoint_alphabet = Alphabet.from_checkpoint(checkpoint, checkpoint_path)
+        if checkpoint_alphabet.checkpoint_state() != self.alphabet.checkpoint_state():
+            raise ValueError(
+                f"Checkpoint {str(checkpoint_path)!r} was trained with a different vocabulary than this model. "
+                "Build the model with Alphabet.from_checkpoint."
+            )
 
         if not self.override_checkpoint_lr:
             return

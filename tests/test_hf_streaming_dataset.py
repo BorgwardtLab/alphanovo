@@ -51,7 +51,7 @@ def hf_split_with_unsupported_target(tmp_path: Path) -> Path:
     data = _sample_shard_data()
     data.update(
         {
-            "mods": ["", "Carbamyl@Any_N-term"],
+            "mods": ["", "Succinyl@Any_N-term"],
             "mod_sites": ["", "0"],
             "source_file": ["first.raw", "second.raw"],
             "spec_idx": [12, 79],

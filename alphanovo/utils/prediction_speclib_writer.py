@@ -17,7 +17,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from alphabase.spectral_library.metrics import apply_precursor_metrics
 from loguru import logger
 
-from alphanovo.constants import CHARGED_FRAG_TYPES, MODIFICATION_ALIASES, normalize_mod_names
+from alphanovo.constants import CHARGED_FRAG_TYPES
 from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.anchor_bag import compute_anchor_bag
@@ -37,7 +37,6 @@ def _prepare_predictions_table(results: Results, alphabet: Alphabet) -> pd.DataF
         columns=["sequence", "mods", "mod_sites"],
         index=predictions.index,
     )
-    decoded["mods"] = decoded["mods"].map(lambda mods: normalize_mod_names(mods, aliases=MODIFICATION_ALIASES))
     decoded["nAA"] = decoded["sequence"].str.len()
     valid = decoded["nAA"].between(1, 50)
     if not valid.all():

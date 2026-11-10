@@ -91,7 +91,7 @@ class EncoderDecoderGenerationMixin:
     def encode_inputs(
         self,
         spectra: torch.Tensor,
-        precursors: torch.Tensor | None = None,
+        precursors: torch.Tensor,
         context: torch.Tensor | None = None,
         peak_features: torch.Tensor | None = None,
     ) -> tuple[BaseModelOutput, torch.Tensor, torch.Tensor]:
@@ -101,9 +101,10 @@ class EncoderDecoderGenerationMixin:
         ----------
         spectra : torch.Tensor
             The input spectra to encode.
-        precursors : torch.Tensor, optional
-            Precursor information for optional encoder-side pseudo-peak
-            conditioning.
+        precursors : torch.Tensor
+            Precursor mass, charge and m/z of shape (batch, 3). The mass sets
+            the complement coordinate of the encoder self-attention and the
+            precursor pseudo-peaks.
         context : torch.Tensor, optional
             Projected context vectors for conditioning.
         peak_features : torch.Tensor, optional
@@ -120,7 +121,7 @@ class EncoderDecoderGenerationMixin:
         """
         encoder_output = self.encoder(
             spectra,
-            precursors=precursors,
+            precursors,
             context=context,
             peak_features=peak_features,
         )
