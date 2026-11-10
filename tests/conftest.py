@@ -199,13 +199,7 @@ def test_peptide_acd():
 @pytest.fixture
 def test_peptide_different():
     """Test peptide sequence that is completely different from base, used for negative tests."""
-    return "QWERTYU"
-
-
-@pytest.fixture
-def test_peptide_protein():
-    """Test peptide sequence PROTEIN, used in tokenizer decode tests."""
-    return "PROTEIN"
+    return "QWERTYV"
 
 
 @pytest.fixture(scope="session")

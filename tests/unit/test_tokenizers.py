@@ -497,18 +497,18 @@ class TestAlphabetDecoding:
         result = alphabet.decode(indices)
         assert result == test_peptide_base
 
-    def test_decode_2d_tensor(self, alphabet, test_peptide_base, test_peptide_protein):
+    def test_decode_2d_tensor(self, alphabet, test_peptide_base, test_peptide_different):
         """Test decoding a 2D tensor (batch)."""
         indices = torch.tensor(
             [
                 [alphabet.tok_to_idx[c] for c in test_peptide_base],
-                [alphabet.tok_to_idx[c] for c in test_peptide_protein],
+                [alphabet.tok_to_idx[c] for c in test_peptide_different],
             ]
         )
         result = alphabet.decode(indices)
         assert len(result) == 2
         assert result[0] == test_peptide_base
-        assert result[1] == test_peptide_protein
+        assert result[1] == test_peptide_different
 
     def test_decode_with_special_tokens_removal(self, alphabet):
         """Test decoding with special token removal."""
@@ -574,15 +574,15 @@ class TestAlphabetDecoding:
 
         assert alphabet.decode(indices, to_mass_equivalent=True) == expected
 
-    def test_decode_list_of_tensors(self, alphabet):
+    def test_decode_list_of_tensors(self, alphabet, test_peptide_different):
         """Test decoding a list of tensors."""
         tensor_list = [
             torch.tensor([alphabet.tok_to_idx[c] for c in "PEP"]),
-            torch.tensor([alphabet.tok_to_idx[c] for c in "PROTEIN"]),
+            torch.tensor([alphabet.tok_to_idx[c] for c in test_peptide_different]),
         ]
         result = alphabet.decode(tensor_list)
         assert result[0] == "PEP"
-        assert result[1] == "PROTEIN"
+        assert result[1] == test_peptide_different
 
 
 class TestAlphabetSpecialTokens:
