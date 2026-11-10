@@ -14,9 +14,9 @@ from transformers.utils.generic import ModelOutput
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.context import ContextConfig, build_context_components, project_context
-from alphanovo.model.decoder import PeptideDecoder, PrecursorEncodingMode
+from alphanovo.model.decoder import DecoderOutput, PeptideDecoder, PrecursorEncodingMode
 from alphanovo.model.denovo import DeNovoModel
-from alphanovo.model.encoder import SpectrumEncoder
+from alphanovo.model.encoder import EncoderOutput, SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.model.mixins import (
     BidirectionalDecodingMixin,
@@ -310,7 +310,7 @@ class AlphaNovo(
             label_smoothing=train_label_smoothing,
             reduction="mean",
         )
-        self.valid_greedy_loss = torch.nn.CrossEntropyLoss(ignore_index=self.padding_idx, reduction="mean")
+        self.valid_cross_entropy = torch.nn.CrossEntropyLoss(ignore_index=self.padding_idx, reduction="mean")
 
         # Evaluation metrics.
         # Wrap in ModuleDict so metrics are properly moved to device with the model
@@ -548,41 +548,19 @@ class AlphaNovo(
         """
         spectra = batch["spectra"]
         precursors = batch["precursors"]
-        canonical_tokens = batch["gt_tokens"]
-        tokens_by_direction = {
-            direction: self._tokens_for_direction(canonical_tokens, direction) for direction in DECODER_DIRECTIONS
-        }
-
-        context = self._get_context(batch)
-        peak_features = batch.get("peak_features")
-        encoder_output = self.encoder(
-            spectra,
-            precursors=precursors,
-            context=context,
-            peak_features=peak_features,
-        )
         need_fragment_retrieval_aux = (
             self._multi_objective_enabled
             and self._multi_objective_config["fragment_annotation"]["enabled"]
             and self._multi_objective_config["fragment_annotation"]["retrieval_enabled"]
         )
         need_composition_aux = self._multi_objective_enabled and self._multi_objective_config["composition"]["enabled"]
-        need_decoder_aux = need_fragment_retrieval_aux or need_composition_aux
-        decoder_outputs = {
-            direction: self.decoders[direction](
-                tokens,
-                precursors,
-                encoder_output.last_hidden_state,
-                encoder_output.attention_mask,
-                encoder_output.encoder_mz,
-                context=context,
-                packed_encoder=encoder_output.packed_encoder,
-                return_aux_cache=need_decoder_aux,
-            )
-            for direction, tokens in tokens_by_direction.items()
-        }
+        encoder_output, tokens_by_direction, decoder_outputs = self._teacher_forced_outputs(
+            batch, return_aux_cache=need_fragment_retrieval_aux or need_composition_aux
+        )
         ce_losses = {
-            direction: self._teacher_forcing_loss(output.logits, tokens_by_direction[direction])
+            direction: self._teacher_forcing_loss(
+                output.logits, tokens_by_direction[direction], self.train_teacher_forcing_loss
+            )
             for direction, output in decoder_outputs.items()
         }
         ce_loss = torch.stack(tuple(ce_losses.values())).mean()
@@ -621,9 +599,54 @@ class AlphaNovo(
 
         return loss
 
-    def _teacher_forcing_loss(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+    def _teacher_forced_outputs(
+        self, batch: BatchDict, *, return_aux_cache: bool
+    ) -> tuple[EncoderOutput, dict[DecodeDirection, torch.Tensor], dict[DecodeDirection, DecoderOutput]]:
+        """Encode the spectra and run both decoders on the true preceding tokens.
+
+        Parameters
+        ----------
+        batch : BatchDict
+            Batch with spectra, precursors and ground-truth tokens.
+        return_aux_cache : bool
+            Keep the decoder states that the auxiliary losses read.
+
+        Returns
+        -------
+        tuple[EncoderOutput, dict[DecodeDirection, torch.Tensor], dict[DecodeDirection, DecoderOutput]]
+            Encoder output, target tokens per direction and decoder output per direction.
+        """
+        precursors = batch["precursors"]
+        tokens_by_direction = {
+            direction: self._tokens_for_direction(batch["gt_tokens"], direction) for direction in DECODER_DIRECTIONS
+        }
+        context = self._get_context(batch)
+        encoder_output = self.encoder(
+            batch["spectra"],
+            precursors=precursors,
+            context=context,
+            peak_features=batch.get("peak_features"),
+        )
+        decoder_outputs = {
+            direction: self.decoders[direction](
+                tokens,
+                precursors,
+                encoder_output.last_hidden_state,
+                encoder_output.attention_mask,
+                encoder_output.encoder_mz,
+                context=context,
+                packed_encoder=encoder_output.packed_encoder,
+                return_aux_cache=return_aux_cache,
+            )
+            for direction, tokens in tokens_by_direction.items()
+        }
+        return encoder_output, tokens_by_direction, decoder_outputs
+
+    def _teacher_forcing_loss(
+        self, logits: torch.Tensor, targets: torch.Tensor, cross_entropy: torch.nn.CrossEntropyLoss
+    ) -> torch.Tensor:
         """Compute next-token cross entropy for one decoder direction."""
-        return self.train_teacher_forcing_loss(
+        return cross_entropy(
             einops.rearrange(logits[:, :-1, :], "b t v -> (b t) v"),
             einops.rearrange(targets, "b t -> (b t)"),
         )
@@ -637,7 +660,14 @@ class AlphaNovo(
 
     @torch.inference_mode()
     def validation_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> dict[str, torch.Tensor | None]:
-        """Run greedy decoding in both directions, fuse their top-1, and store all three views."""
+        """Decode greedily in both directions, fuse their top-1, and score the true tokens with teacher forcing.
+
+        ``val/valid_greedy_loss`` scores the logits of the greedy decode, whose
+        inputs are the model's own predictions. ``val/teacher_forcing_loss``
+        scores every token given the true preceding tokens, as
+        ``train/ce_loss`` does, without label smoothing and averaged over both
+        directions.
+        """
         gt_tokens = batch["gt_tokens"]
         direction_outputs = self._directional_inference_step(batch, prediction_method="greedy")
         outputs = self._fuse_direction_outputs(direction_outputs)
@@ -655,7 +685,7 @@ class AlphaNovo(
                 )
             targets = self._tokens_for_direction(gt_tokens, direction)
             val_targets, val_logits = self._align_logits_with_targets(targets, direction_output.logits)
-            direction_losses[direction] = self.valid_greedy_loss(
+            direction_losses[direction] = self.valid_cross_entropy(
                 einops.rearrange(val_logits, "b t v -> (b t) v"),
                 einops.rearrange(val_targets, "b t -> (b t)"),
             )
@@ -679,8 +709,27 @@ class AlphaNovo(
         )
         self._store_eval_outputs(self._val_outputs, outputs, eval_metadata)
 
+        _, tokens_by_direction, decoder_outputs = self._teacher_forced_outputs(batch, return_aux_cache=False)
+        teacher_forcing_losses = {
+            direction: self._teacher_forcing_loss(
+                output.logits, tokens_by_direction[direction], self.valid_cross_entropy
+            )
+            for direction, output in decoder_outputs.items()
+        }
+        for direction, direction_loss in teacher_forcing_losses.items():
+            self.log(
+                f"val/teacher_forcing_loss_{direction}",
+                direction_loss,
+                on_step=False,
+                on_epoch=True,
+                sync_dist=True,
+            )
+        teacher_forcing_loss = torch.stack(tuple(teacher_forcing_losses.values())).mean()
+        self.log("val/teacher_forcing_loss", teacher_forcing_loss, on_step=False, on_epoch=True, sync_dist=True)
+
         return {
             "val/valid_greedy_loss": valid_loss,
+            "val/teacher_forcing_loss": teacher_forcing_loss,
             "pred": outputs.prediction,
             "gt_tokens": outputs.gt_tokens,
         }

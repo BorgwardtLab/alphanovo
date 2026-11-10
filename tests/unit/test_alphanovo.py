@@ -18,7 +18,7 @@ from alphanovo.model.context import ContextConfig
 from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.model.outputs import InferenceOutput
 from alphanovo.model.schedulers import InverseSqrtWarmupScheduler, PolynomialWarmupScheduler
-from alphanovo.tokenizers import Alphabet, reverse_peptide_token_tensors
+from alphanovo.tokenizers import DECODER_DIRECTIONS, Alphabet, reverse_peptide_token_tensors
 
 
 def test_encode_inputs(alphanovo_model: AlphaNovo):
@@ -308,11 +308,36 @@ def test_validation_step(alphanovo_model: AlphaNovo, create_test_batch: Callable
     batch = create_test_batch(batch_size=2, n_peaks=10)
     result = alphanovo_model.validation_step(batch, 0)
     assert "val/valid_greedy_loss" in result, f"Loss should be in result, got {result.keys()}"
+    assert "val/teacher_forcing_loss" in result, f"Teacher-forced loss should be in result, got {result.keys()}"
     assert "pred" in result, f"Prediction should be in result, got {result.keys()}"
     assert "gt_tokens" in result, f"Canonical ground truth should be in result, got {result.keys()}"
     assert result["val/valid_greedy_loss"].requires_grad is False, (
         f"Loss should not require grad, got {result['val/valid_greedy_loss'].requires_grad}"
     )
+
+
+@pytest.mark.parametrize("direction", DECODER_DIRECTIONS)
+def test_validation_teacher_forcing_loss_matches_training_cross_entropy(
+    tiny_model_kwargs: dict,
+    mock_trainer: MagicMock,
+    create_test_batch: Callable[[int, int], BatchDict],
+    direction: str,
+) -> None:
+    """Without label smoothing or dropout, validation scores the true tokens exactly as training does."""
+    model = AlphaNovo(**{**tiny_model_kwargs, "train_label_smoothing": 0.0})
+    model._trainer = mock_trainer
+    model.trainer.global_step = 0
+    logged: dict[str, torch.Tensor] = {}
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+
+    def capture_log(name: str, value: torch.Tensor, **_kwargs) -> None:
+        logged[name] = value
+
+    with patch.object(model, "log", side_effect=capture_log):
+        model.training_step(batch, 0)
+        model.validation_step(batch, 0)
+
+    torch.testing.assert_close(logged[f"val/teacher_forcing_loss_{direction}"], logged[f"train/ce_loss_{direction}"])
 
 
 def _create_identical_logits(
@@ -907,6 +932,9 @@ def test_validation_step_logs_metrics(
         "val/valid_greedy_loss_n_to_c",
         "val/valid_greedy_loss_c_to_n",
         "val/valid_greedy_loss",
+        "val/teacher_forcing_loss_n_to_c",
+        "val/teacher_forcing_loss_c_to_n",
+        "val/teacher_forcing_loss",
     } <= set(log_names)
 
 
