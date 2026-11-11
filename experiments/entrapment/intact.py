@@ -1,7 +1,7 @@
 """Rerun the screened entrapment panels with intact appended peptides in their predicted forms.
 
-Each rerun panel copies the receipt and FASTA files of an existing ``screened_*`` panel, so the
-candidates, entrapment sequences and ratio are unchanged. Appended entries are searched intact
+Each intact panel copies the receipt and FASTA files of a screened panel built by ``dia.py build``,
+so the candidates, entrapment sequences and ratio are unchanged. Appended entries are searched intact
 and only in the modified forms AlphaNovo predicted for them: candidates take the forms predicted
 for their own sequence, foreign entrapment sequences the forms predicted for them in the donor
 species, and shuffled entrapment sequences the forms of their parent with each modification
@@ -27,13 +27,14 @@ from alphabase.spectral_library.translate import mod_to_unimod_dict
 from loguru import logger
 
 from alphanovo.cli.dda_search import prepare_target_decoys
+from alphanovo.cli.pseudo_fdr import encode_predictions
 from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
 from alphanovo.constants.search import APPENDED_PREFIX
-from alphanovo.entrapment.panels import MIN_SCORE, SEARCHABLE_MAX_LENGTH
+from alphanovo.entrapment.panels import SEARCHABLE_MAX_LENGTH
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.io import read_fasta
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS
+from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS, SCREENED_PANEL_PREFIX
 from experiments.entrapment.dda import (
     CLUSTERS,
     DDA_OUTPUT_ROOT,
@@ -49,7 +50,6 @@ from experiments.entrapment.dia import (
 )
 
 DEFAULT_PANEL_ROOT = PATHS["panel_root"]
-SOURCE_PREFIX = "screened"
 FORMS_NAME = "appended_forms.tsv"
 COPIED_FILES = ("entrapment_sets.json", "target_extended.fasta", "extended.fasta")
 DIA_SEARCH_OVERRIDES = (
@@ -68,15 +68,17 @@ ALPHABET = Alphabet()
 app = typer.Typer(add_completion=False)
 
 
-def _prediction_form(tokens: str) -> tuple[str, tuple[tuple[int, str], ...]]:
-    sequence, mods, sites = ALPHABET.tokens_to_mod_annotations(json.loads(tokens))
+def _prediction_form(tokens: list[int]) -> tuple[str, tuple[tuple[int, str], ...]]:
+    sequence, mods, sites = ALPHABET.tokens_to_mod_annotations(tokens)
     names = [normalize_mod_names(name, MODIFICATION_ALIASES) for name in mods.split(";") if name]
     positions = [int(site) for site in sites.split(";") if site]
     return sequence, tuple(sorted(zip(positions, names, strict=True)))
 
 
-def predicted_forms(prediction_csv: Path, sequences: set[str]) -> dict[str, set[tuple[tuple[int, str], ...]]]:
-    """Collect every form predicted at ``MIN_SCORE`` or above for each requested sequence.
+def predicted_forms(
+    prediction_csv: Path, sequences: set[str], score_min: float
+) -> dict[str, set[tuple[tuple[int, str], ...]]]:
+    """Collect every form predicted at ``score_min`` or above for each requested sequence.
 
     Parameters
     ----------
@@ -84,6 +86,8 @@ def predicted_forms(prediction_csv: Path, sequences: set[str]) -> dict[str, set[
         AlphaNovo prediction table.
     sequences : set[str]
         I/L-normalized sequences whose forms are required.
+    score_min : float
+        Score cutoff of the panel's target species.
 
     Returns
     -------
@@ -92,12 +96,13 @@ def predicted_forms(prediction_csv: Path, sequences: set[str]) -> dict[str, set[
     """
     frame = pd.read_csv(
         prediction_csv,
-        usecols=["peptide_prediction", "peptide_prediction_detokenized_unmodified", "score"],
+        usecols=["peptide_prediction_detokenized", "peptide_prediction_detokenized_unmodified", "score"],
     ).dropna()
-    frame = frame.loc[frame["score"] >= MIN_SCORE]
+    frame = frame.loc[frame["score"] >= score_min]
+    encoded = encode_predictions(frame["peptide_prediction_detokenized"], ALPHABET)
     normalized = frame["peptide_prediction_detokenized_unmodified"].map(normalize_peptide_sequence)
     forms: defaultdict[str, set[tuple[tuple[int, str], ...]]] = defaultdict(set)
-    for sequence, tokens in zip(normalized, frame["peptide_prediction"], strict=True):
+    for sequence, tokens in zip(normalized, encoded, strict=True):
         if sequence not in sequences:
             continue
         parsed_sequence, modifications = _prediction_form(tokens)
@@ -191,12 +196,14 @@ def panel_forms(receipt: dict) -> pd.DataFrame:
     """
     targets = list(map(normalize_peptide_sequence, receipt["T_A"]))
     entrapments = list(map(normalize_peptide_sequence, receipt["E_A"]))
-    target_forms = predicted_forms(Path(receipt["inputs"]["target_predictions"]), set(targets))
+    target_forms = predicted_forms(Path(receipt["inputs"]["target_predictions"]), set(targets), receipt["score_min"])
     if receipt["entrap"] == "shuffled":
         pairs = [(normalize_peptide_sequence(t), normalize_peptide_sequence(e)) for t, e in receipt["pairs"]]
         entrapment_forms = {shuffle: transfer_forms(parent, shuffle, target_forms[parent]) for parent, shuffle in pairs}
     else:
-        entrapment_forms = predicted_forms(Path(receipt["inputs"]["entrap_predictions"]), set(entrapments))
+        entrapment_forms = predicted_forms(
+            Path(receipt["inputs"]["entrap_predictions"]), set(entrapments), receipt["score_min"]
+        )
     rows = _form_rows(dict.fromkeys(targets, "target"), target_forms)
     rows += _form_rows(dict.fromkeys(entrapments, "entrapment"), entrapment_forms)
     return pd.DataFrame(rows, columns=["sequence", "mods", "mod_sites", "side"])
@@ -286,7 +293,7 @@ def prepare(
 ) -> None:
     """Copy screened panels into fresh intact directories and write their predicted forms."""
     for target, entrap, output_dir in output_specs(panel_root, INTACT_PANEL_PREFIX, species=species):
-        source = panel_root / target / f"{SOURCE_PREFIX}_{entrap}"
+        source = panel_root / target / f"{SCREENED_PANEL_PREFIX}_{entrap}"
         receipt = json.loads((source / "entrapment_sets.json").read_text(encoding="utf-8"))
         forms, unsearchable = searchable_forms(panel_forms(receipt))
         output_dir.mkdir(exist_ok=False)

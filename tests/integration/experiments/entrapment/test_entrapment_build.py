@@ -10,7 +10,6 @@ from omegaconf import OmegaConf
 from alphanovo.entrapment.estimators import panel_sides
 from alphanovo.entrapment.panels import (
     MASS_EQUIV_MAX_SUBSTITUTIONS,
-    MIN_SCORE,
     _explained_by_universe,
     _filter_options,
     _score_match,
@@ -136,12 +135,15 @@ def test_filter_reference_namespaces_both_sources(contaminant_records: dict[str,
     }
 
 
-def test_score_matching_is_deterministic_and_respects_the_request() -> None:
-    target = {f"T{i}": MIN_SCORE + 0.001 * i for i in range(20)}
-    candidates = {f"C{i}": MIN_SCORE + 0.001 * i for i in range(40)}
+SCORE_MIN = 0.95
 
-    first = _score_match(target, candidates, requested=len(target))
-    second = _score_match(target, candidates, requested=len(target))
+
+def test_score_matching_is_deterministic_and_respects_the_request() -> None:
+    target = {f"T{i}": SCORE_MIN + 0.001 * i for i in range(20)}
+    candidates = {f"C{i}": SCORE_MIN + 0.001 * i for i in range(40)}
+
+    first = _score_match(target, candidates, len(target), SCORE_MIN)
+    second = _score_match(target, candidates, len(target), SCORE_MIN)
 
     assert first == second
     assert len(first) == len(target)
@@ -150,13 +152,20 @@ def test_score_matching_is_deterministic_and_respects_the_request() -> None:
 
 
 def test_score_matching_ignores_candidate_iteration_order() -> None:
-    target = {f"T{i}": MIN_SCORE + 0.001 * i for i in range(20)}
-    items = [(f"C{i}", MIN_SCORE + 0.001 * i) for i in range(40)]
+    target = {f"T{i}": SCORE_MIN + 0.001 * i for i in range(20)}
+    items = [(f"C{i}", SCORE_MIN + 0.001 * i) for i in range(40)]
 
-    forward = _score_match(target, dict(items), requested=len(target))
-    backward = _score_match(target, dict(reversed(items)), requested=len(target))
+    forward = _score_match(target, dict(items), len(target), SCORE_MIN)
+    backward = _score_match(target, dict(reversed(items)), len(target), SCORE_MIN)
 
     assert forward == backward
+
+
+def test_score_matching_bins_start_at_the_target_cutoff() -> None:
+    """Forty bins between the cutoff and 1 separate scores that bins from 0.9 would merge."""
+    chosen = _score_match({"T": 0.951}, {"same_bin": 0.9502, "next_bin": 0.9513}, 1, SCORE_MIN)
+
+    assert chosen == ["same_bin"]
 
 
 def test_fdp_sides_apply_the_minimum_length() -> None:

@@ -3,7 +3,7 @@ prediction_root: ${storage}/dark/JBMR
 panel_root: ${prediction_root}
 proteome_dir: ${storage}/dark/databases/proteomes/jbmr
 output_root: ${storage}/entrapment/JBMR
-calibration_dir: ${storage}/entrapment/analysis/intact_screened
-dda_output_root: /fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes/vanilla_pseudo_dia
+calibration_dir: ${storage}/entrapment/analysis/pseudo_fdr_intact
+dda_output_root: /fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/pseudo_fdr_dda
 fragpipe_root: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe
 java_home: /fs/pool/pool-apps-rzg/system/SLE_15/packages/x86_64/jdk/17.0.10

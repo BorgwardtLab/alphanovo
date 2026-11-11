@@ -6,6 +6,11 @@ of the target predictions themselves (shuffled). Both sides pass the same refere
 as a FASTA extension, and an entrapment peptide is rejected when the target predicted it,
 exactly or through mass-equivalent substitutions. Each panel is written as an extended FASTA
 with a record of its peptide sets.
+
+Target predictions are those selected at the target's pseudo-FDR score cutoff, without
+predictions that contradict the reference-search peptide of their spectrum. The selection is
+written by ``experiments/entrapment/selection.py``. Foreign predictions are drawn from the
+donor's predictions at or above the target's cutoff, matching the target's score histogram.
 """
 
 import json
@@ -25,7 +30,7 @@ from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
-MIN_SCORE = 0.9
+SELECTION_DIRECTORY = "pseudo_fdr_selection"
 MASS_EQUIV_MAX_SUBSTITUTIONS = 2
 FOREIGN_SEED = 1234
 SHUFFLED_SEED = 20260722
@@ -47,6 +52,29 @@ def _prediction_path(species: str, prediction_root: Path) -> Path:
     if len(matches) != 1:
         raise ValueError(f"Expected one prediction CSV for {species}, found {len(matches)}")
     return matches[0]
+
+
+def read_selection(species: str, prediction_root: Path) -> tuple[Path, float]:
+    """Return a species' selected predictions and the score cutoff that selected them.
+
+    Parameters
+    ----------
+    species : str
+        Species whose selection is read.
+    prediction_root : pathlib.Path
+        Root containing each species' prediction CSV and pseudo-FDR selection.
+
+    Returns
+    -------
+    tuple[pathlib.Path, float]
+        Selected prediction CSV and the pseudo-FDR score cutoff.
+    """
+    directory = prediction_root / species / SELECTION_DIRECTORY
+    matches = sorted((directory / "predictions").glob("*_predictions.csv"))
+    if len(matches) != 1:
+        raise ValueError(f"Expected one selected prediction CSV for {species}, found {len(matches)}")
+    thresholds = pd.read_csv(directory / "pseudo_fdr" / "thresholds.csv", index_col="group")
+    return matches[0], float(thresholds.loc["pooled", "threshold"])
 
 
 def validate_foreign_panel_inputs(
@@ -74,12 +102,12 @@ def validate_foreign_panel_inputs(
     Returns
     -------
     tuple[pathlib.Path, pathlib.Path, pathlib.Path]
-        Target proteome, target predictions, and entrapment predictions.
+        Target proteome, selected target predictions, and entrapment predictions.
     """
     load_contaminant_records(contaminant_fastas)
     return (
         _proteome_path(target, proteome_dir),
-        _prediction_path(target, prediction_root),
+        read_selection(target, prediction_root)[0],
         _prediction_path(entrap, prediction_root),
     )
 
@@ -210,7 +238,7 @@ def build_filter_reference(target_records: dict[str, str], contaminant_records: 
 
 
 def _filter_options() -> FilterOptions:
-    """Reference screen for both sides of the panel; candidate selection adds ``MIN_SCORE``.
+    """Reference screen for both sides of the panel; foreign predictions also need the target's cutoff.
 
     Two composed mass-equivalent substitutions are used rather than one: a prediction that
     reaches a reference peptide by two confusions is a peptidoform of that peptide and is not
@@ -239,9 +267,10 @@ def _score_match(
     target_scores: dict[str, float],
     candidate_scores: dict[str, float],
     requested: int,
+    score_min: float,
     seed: int = FOREIGN_SEED,
 ) -> list[str]:
-    """Draw candidates reproducing the target side's score histogram.
+    """Draw candidates reproducing the target side's score histogram between ``score_min`` and 1.
 
     Candidates are binned in sorted order, not in the order the caller's mapping happens to
     yield: that mapping is built from a set of sequences, whose iteration order changes with
@@ -249,10 +278,10 @@ def _score_match(
     ordered list in every process and select a different entrapment side each build.
     """
     rng = random.Random(seed)  # noqa: S311 - deterministic experiment sampling
-    width = (1.0 - MIN_SCORE) / SCORE_BINS
+    width = (1.0 - score_min) / SCORE_BINS
 
     def bin_index(score: float) -> int:
-        return min(SCORE_BINS - 1, max(0, int((score - MIN_SCORE) / width)))
+        return min(SCORE_BINS - 1, max(0, int((score - score_min) / width)))
 
     target_bins = [0] * SCORE_BINS
     for score in target_scores.values():
@@ -344,18 +373,14 @@ def _base_context(
     prediction_root: Path,
     proteome_dir: Path,
     contaminant_fastas: Sequence[Path],
-) -> tuple[Path, Path, dict[str, str], FilterResult]:
+) -> tuple[Path, Path, float, dict[str, str], FilterResult]:
     target_proteome = _proteome_path(target, proteome_dir)
-    target_predictions = _prediction_path(target, prediction_root)
+    target_predictions, score_min = read_selection(target, prediction_root)
     target_records = parse_fasta(target_proteome)
     contaminant_records = load_contaminant_records(contaminant_fastas)
     filter_reference = build_filter_reference(target_records, contaminant_records)
-    target_result = filter_novel_peptides(
-        [target_predictions],
-        filter_reference,
-        replace(_filter_options(), score_min=MIN_SCORE),
-    )
-    return target_proteome, target_predictions, filter_reference, target_result
+    target_result = filter_novel_peptides([target_predictions], filter_reference, _filter_options())
+    return target_proteome, target_predictions, score_min, filter_reference, target_result
 
 
 def _receipt_inputs(
@@ -401,7 +426,7 @@ def build_foreign_panel(  # noqa: PLR0913
     universe_subdir : str
         Prediction subdirectory below ``universe_root``.
     """
-    target_proteome, target_predictions, filter_reference, target_result = _base_context(
+    target_proteome, target_predictions, score_min, filter_reference, target_result = _base_context(
         target,
         prediction_root,
         proteome_dir,
@@ -411,7 +436,7 @@ def build_foreign_panel(  # noqa: PLR0913
     entrap_result = filter_novel_peptides(
         [entrap_predictions],
         filter_reference,
-        replace(_filter_options(), score_min=MIN_SCORE),
+        replace(_filter_options(), score_min=score_min),
     )
 
     target_peptides = sorted({normalize_peptide_sequence(peptide) for peptide in target_result.novel_peptides})
@@ -426,7 +451,7 @@ def build_foreign_panel(  # noqa: PLR0913
     entrap_scores = {
         peptide: entrap_scores_all[peptide] for peptide in entrapment_candidates if peptide in entrap_scores_all
     }
-    entrapment_peptides = _score_match(target_scores, entrap_scores, len(target_peptides))
+    entrapment_peptides = _score_match(target_scores, entrap_scores, len(target_peptides), score_min)
 
     out_dir.mkdir(parents=True, exist_ok=False)
     _write_augmented_fastas(
@@ -440,6 +465,7 @@ def build_foreign_panel(  # noqa: PLR0913
         "target": target,
         "entrap": entrap,
         "r": len(entrapment_peptides) / len(target_peptides),
+        "score_min": score_min,
         "n_target": len(target_peptides),
         "n_entrap": len(entrapment_peptides),
         "T_A": target_peptides,
@@ -645,7 +671,7 @@ def build_shuffled_panel(  # noqa: PLR0913
     universe_subdir : str
         Prediction subdirectory below ``universe_root``.
     """
-    target_proteome, target_predictions, filter_reference, target_result = _base_context(
+    target_proteome, target_predictions, score_min, filter_reference, target_result = _base_context(
         target,
         prediction_root,
         proteome_dir,
@@ -674,6 +700,7 @@ def build_shuffled_panel(  # noqa: PLR0913
         "target": target,
         "entrap": "shuffled",
         "r": len(entrapment_peptides) / len(paired_targets),
+        "score_min": score_min,
         "n_target": len(paired_targets),
         "n_entrap": len(entrapment_peptides),
         "T_A": paired_targets,

@@ -16,7 +16,8 @@ PATHS = {
 }
 DEFAULT_PREDICTION_ROOT = PATHS["prediction_root"]
 DEFAULT_OUTPUT_ROOT = PATHS["output_root"]
-INTACT_PANEL_PREFIX = "intact_screened"
+SCREENED_PANEL_PREFIX = "pseudo_fdr_screened"
+INTACT_PANEL_PREFIX = "pseudo_fdr_intact"
 DEFAULT_PROTEOME_DIR = PATHS["proteome_dir"]
 CONTAMINANT_DIR = Path(__file__).resolve().parent / "contaminants"
 DEFAULT_CONTAMINANT_FASTAS = (CONTAMINANT_DIR / "crap_ccp.fasta", CONTAMINANT_DIR / "haogroup_universal.fasta")

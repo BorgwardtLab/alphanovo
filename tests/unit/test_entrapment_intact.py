@@ -22,17 +22,24 @@ def prediction_csv(tmp_path: Path, alphabet) -> Callable[[str, list[tuple[str, s
         path = tmp_path / name
         pd.DataFrame(
             [
-                (json.dumps(alphabet.encode(sequence, mods, sites)), sequence, score)
+                (
+                    "".join(alphabet.idx_to_tok[index] for index in alphabet.encode(sequence, mods, sites)),
+                    sequence,
+                    score,
+                )
                 for sequence, mods, sites, score in rows
             ],
-            columns=["peptide_prediction", "peptide_prediction_detokenized_unmodified", "score"],
+            columns=["peptide_prediction_detokenized", "peptide_prediction_detokenized_unmodified", "score"],
         ).to_csv(path, index=False)
         return path
 
     return write
 
 
-def test_predicted_forms_take_the_union_above_the_score_floor(prediction_csv) -> None:
+@pytest.mark.parametrize(
+    ("score_min", "expected"), [(0.9, {((2, "Oxidation@M"),), ()}), (0.93, {((2, "Oxidation@M"),)})]
+)
+def test_predicted_forms_take_the_union_above_the_score_cutoff(prediction_csv, score_min, expected) -> None:
     path = prediction_csv(
         "predictions.csv",
         [
@@ -43,15 +50,15 @@ def test_predicted_forms_take_the_union_above_the_score_floor(prediction_csv) ->
         ],
     )
 
-    forms = predicted_forms(path, {"IMK"})
+    forms = predicted_forms(path, {"IMK"}, score_min)
 
-    assert forms == {"IMK": {((2, "Oxidation@M"),), ()}}
+    assert forms == {"IMK": expected}
 
 
 def test_predicted_forms_require_every_sequence(prediction_csv) -> None:
     path = prediction_csv("predictions.csv", [("IMK", "", "", 0.95)])
     with pytest.raises(ValueError, match="lack a prediction"):
-        predicted_forms(path, {"IMK", "AAAK"})
+        predicted_forms(path, {"IMK", "AAAK"}, 0.9)
 
 
 def test_transfer_keeps_termini_and_follows_repeated_residues() -> None:
@@ -71,11 +78,12 @@ def test_transfer_rejects_a_moved_c_terminus() -> None:
         transfer_forms("AKR", "ARK", {()})
 
 
-def test_panel_forms_use_donor_predictions_for_foreign_entrapments(prediction_csv) -> None:
+def test_panel_forms_use_donor_predictions_above_the_target_cutoff(prediction_csv) -> None:
     target = prediction_csv("target.csv", [("AMPK", "Oxidation@M", "2", 0.95)])
     donor = prediction_csv("donor.csv", [("SGGR", "Phospho@S", "1", 0.97), ("SGGR", "", "", 0.92)])
     receipt = {
         "entrap": "G_max",
+        "score_min": 0.95,
         "T_A": ["AMPK"],
         "E_A": ["SGGR"],
         "inputs": {
@@ -88,7 +96,6 @@ def test_panel_forms_use_donor_predictions_for_foreign_entrapments(prediction_cs
 
     assert forms.to_dict("records") == [
         {"sequence": "AMPK", "mods": "Oxidation@M", "mod_sites": "2", "side": "target"},
-        {"sequence": "SGGR", "mods": "", "mod_sites": "", "side": "entrapment"},
         {"sequence": "SGGR", "mods": "Phospho@S", "mod_sites": "1", "side": "entrapment"},
     ]
 
@@ -97,6 +104,7 @@ def test_panel_forms_move_target_forms_into_shuffles(prediction_csv) -> None:
     target = prediction_csv("target.csv", [("AMPK", "Oxidation@M", "2", 0.95)])
     receipt = {
         "entrap": "shuffled",
+        "score_min": 0.95,
         "T_A": ["AMPK"],
         "E_A": ["PMAK"],
         "pairs": [["AMPK", "PMAK"]],

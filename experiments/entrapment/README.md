@@ -31,6 +31,25 @@ The default output root is `/fs/pool/pool-mann-projects/Lebedev/entrapment/JBMR`
 spectral libraries, searches, logs and FDP reports are written. The workflow uses the
 general FASTA-extension and DIA-search code.
 
+## Candidate selection
+
+Candidates are each target species' AlphaNovo predictions at a 5% pseudo-FDR, as in the Figure 5
+metaproteome. `selection.py label` searches the species' DDA run against its proteome and the
+contaminant FASTAs with the DDA search defaults, then runs `alphanovo.cli.pseudo_fdr`. The score
+cutoff is the lowest score at which at least 95% of the predictions for spectra identified by the
+search agree with the identified peptide, and predictions above it that disagree are dropped.
+`selection.py export` writes the kept prediction rows, which the panel build reads:
+
+```bash
+uv run python -m experiments.entrapment.selection label
+uv run python -m experiments.entrapment.selection export
+```
+
+Both commands write to `<species>/pseudo_fdr_selection/` under
+`/fs/pool/pool-mann-projects/Lebedev/dark/JBMR/`. Foreign entrapment peptides are drawn from the
+donor's predictions at or above the target's cutoff and matched to the target's score histogram in
+40 bins between that cutoff and 1.
+
 ## Running it
 
 Run from the repository root:
@@ -90,19 +109,21 @@ tryptic pieces in DDA.
 
 ## Intact reruns for the manuscript
 
-`intact.py` copies the receipt and FASTA files of each `screened_*` panel into an
-`intact_screened_*` directory beside it under `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR/`,
-so the candidates, entrapment sequences and ratio are unchanged, and searches the appended
-peptides intact in the modified forms AlphaNovo predicted for them. Pass one `--species` per
-target species of `workflow.PAIRS`:
+`dia.py build` submits one job that builds and validates the `pseudo_fdr_screened_*` panels
+under `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR/` without searching them. `intact.py` copies
+the receipt and FASTA files of each into a `pseudo_fdr_intact_*` directory beside it, so the
+candidates, entrapment sequences and ratio are unchanged, and searches the appended peptides
+intact in the modified forms AlphaNovo predicted for them. Pass one `--species` per target
+species of `dia.PAIRS`:
 
 ```bash
+uv run python -m experiments.entrapment.dia build
 uv run python -m experiments.entrapment.intact prepare --species E_coli ...
 uv run python -m experiments.entrapment.intact submit --species E_coli ...
 ```
 
-`prepare` reads the prediction files recorded in the panel receipt and writes the forms to
-`appended_forms.tsv`. `DIANN_KNOWN_UNIMOD` lists the modifications DIA-NN 2.3.2 recognises in a
+`prepare` reads the prediction files recorded in the panel receipt and writes the forms predicted at
+or above the target's score cutoff to `appended_forms.tsv`. `DIANN_KNOWN_UNIMOD` lists the modifications DIA-NN 2.3.2 recognises in a
 library without `unimod.obo` in its installation folder, found by loading a library containing each
 accession the panels' predictions use. Forms with any other modification are left out, and
 sequences left without a form are removed from the panel, together with their shuffle partner,
@@ -131,7 +152,7 @@ so its FDP is an upper bound on material that may be physically present in the s
 
 ## DDA entrapment of the FragPipe workflow
 
-`dda.py` searches the `intact_screened_*` panels with MSFragger, Percolator and Philosopher on
+`dda.py` searches the `pseudo_fdr_intact_*` panels with MSFragger, Percolator and Philosopher on
 the DDA run each target's candidates were predicted from, with ProteinProphet off and PSM, ion
 and peptide FDR filtering. Philosopher's filter is rerun at every level of a fixed FDR grid. Each
 level uses the shared FDP estimators and a per-peptide cutoff of Percolator probability ≥ 0.99
@@ -144,7 +165,7 @@ uv run python -m experiments.entrapment.dda panels
 ```
 
 `prepare-dda` writes one run directory per panel,
-`/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes/vanilla_pseudo_dia/<target>/dda_intact_screened_<donor>/`,
+`/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/pseudo_fdr_dda/<target>/dda_pseudo_fdr_intact_<donor>/`,
 and submits its search through the cluster's login node. The search runs on the panel's protein
 FASTA, so appended entries are digested like proteins and are not restricted to their predicted
 forms. Reference decoys reverse each protein; decoys of appended entries reverse each sequence
@@ -160,7 +181,7 @@ symlink, the workflow, manifest and sbatch script, so the search reproduces from
 alone.
 
 `analyze` and `panels` default to the runs under
-`/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes/vanilla_pseudo_dia/` and count
+`/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/pseudo_fdr_dda/` and count
 only panel members of at most `build.SEARCHABLE_MAX_LENGTH` residues, the length limit of both
 searches, as the DIA calibration does. `analyze` writes
 `dda_qsweep.csv` under the output root, and `panels` renders the four calibration tiles through
@@ -181,10 +202,10 @@ The manuscript DIA sweep of Figure 3b-e runs from the repository root with:
 uv run python -m experiments.entrapment.panel_bcde_calibration
 ```
 
-This reads the `intact_screened_*` searches that `intact.py` ran under
+This reads the `pseudo_fdr_intact_*` searches that `intact.py` ran under
 `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR/`, counts peptides of at most
 `build.SEARCHABLE_MAX_LENGTH` residues, and writes `panel_bcde_calibration.csv` to
-`/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/intact_screened/`; it does not
+`/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/pseudo_fdr_intact/`; it does not
 submit searches. The supplementary retention figure plots that table's combined FDP against
 the retained additional targets:
 

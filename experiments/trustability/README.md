@@ -23,7 +23,7 @@ paths resolve from the configuration file's directory, so a copy kept elsewhere 
 `layout:` to the absolute path of this directory's `figure_layouts.yaml`.
 
 As configured, the renderer reads `panel_bcde_calibration.csv` from
-`/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/intact_screened/`, the panel g–j tables from
+`/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/pseudo_fdr_intact/`, the panel g–j tables from
 `/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/updates/20261027_figure3/` and the
 panel f exemplar from its `exemplar/` subdirectory.
 It writes `trustability_figure.pdf` and `trustability_figure.png` to `results/trustability/`.
@@ -43,7 +43,7 @@ keeps separate evidence and tables without replacing shared inputs; the renderer
 
 Source data are under `/fs/pool/pool-mann-projects/Lebedev/dark/`:
 
-- `JBMR/`: the 18 `intact_screened_*` search reports and their 18 entrapment receipts.
+- `JBMR/`: the 18 `pseudo_fdr_intact_*` search reports and their 18 entrapment receipts.
 - `HumanP1/mpnst_beam10_window_bags/`: the MPNST report, spectral library and extension manifest.
 - `HumanP1/DIA/raw/`: the 23 MPNST DIA raw files.
 - `fig6_mpnst/updates/20261024_pr287_review/tables/mpnst_detections.csv`: the Figure 6
@@ -99,15 +99,15 @@ in run `20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C10`.
 
 ## Populations and summaries
 
-Panels b–e use the `intact_screened_*` cross-species searches, which search the appended
+Panels b–e use the `pseudo_fdr_intact_*` cross-species searches, which search the appended
 peptides intact: nine foreign and nine shuffled panels.
 `experiments/entrapment/panel_bcde_calibration.py` counts distinct I/L-equivalent peptides of
 length 9–30, excludes reference-shared assignments, and writes per-panel FDP estimates. `experiments/entrapment/calibration.py` averages those estimates across panels
 when drawing the curves.
-Foreign entrapment ratios are measured after filtering (0.952–1.067); shuffled ratios are
+Foreign entrapment ratios are measured after filtering (0.959–1.083); shuffled ratios are
 one. The paired estimator ranks by PEP. Panels d/e additionally require PEP ≤0.01 at
-every q-value threshold. At q≤0.01 the combined estimates are 1.12%/0.76% before and
-0.48%/0.07% after that filter, with 89.64% pooled retention.
+every q-value threshold. At q≤0.01 the combined estimates are 1.42%/0.58% before and
+0.56%/0.06% after that filter, with 90.92% pooled retention.
 
 `experiments/entrapment/intact.py` runs these searches under `dark/JBMR/`; the entrapment
 README lists its commands.
