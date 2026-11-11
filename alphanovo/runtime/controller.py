@@ -143,6 +143,8 @@ def resolve_hf_training_schedule(  # noqa: PLR0913
 ) -> tuple[int, int]:
     """Resolve HF iterable training schedule from epoch-style inputs.
 
+    The validation interval is rounded to whole optimizer steps.
+
     Parameters
     ----------
     train_examples : int
@@ -185,9 +187,9 @@ def resolve_hf_training_schedule(  # noqa: PLR0913
         train_batches_per_epoch=train_batches_per_epoch,
         limit_train_batches=limit_train_batches,
     )
-    resolved_val_check_interval = max(1, round(val_check_interval * effective_train_batches))
+    val_check_steps = max(1, round(val_check_interval * effective_train_batches / accumulate_grad_batches))
 
-    return steps_per_epoch, resolved_val_check_interval
+    return steps_per_epoch, val_check_steps * accumulate_grad_batches
 
 
 class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
@@ -518,7 +520,13 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self.initialize_trainer()
 
     def _resolve_training_schedule(self) -> TrainingSchedule | None:
-        """Resolve runtime-only training schedule values."""
+        """Resolve runtime-only training schedule values.
+
+        A streaming epoch ends a few batches short of ``steps_per_epoch`` because every loader
+        worker drops its last partial batch, so validation counts batches across epochs and
+        ``max_steps`` alone ends the run. ``max_steps`` is cut to a whole number of validation
+        intervals when at least one fits, so the final weights are validated.
+        """
         if self.config.data.dataset_type != "streaming":
             return None
 
@@ -537,6 +545,9 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         computed_max_steps = int(steps_per_epoch * self.config.training.max_epochs)
         cfg_max_steps = int(self.config.training.max_steps)
         max_steps = min(cfg_max_steps, computed_max_steps) if cfg_max_steps > 0 else computed_max_steps
+        val_check_steps = val_check_interval // int(self.config.training.accumulate_grad_batches)
+        if max_steps >= val_check_steps:
+            max_steps -= max_steps % val_check_steps
         schedule = TrainingSchedule(
             max_steps=max_steps,
             val_check_interval=int(val_check_interval),
@@ -554,9 +565,13 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         """Initialize the lightning Trainer."""
         trainer_val_check_interval = self.config.training.val_check_interval
         trainer_max_steps = self.config.training.max_steps
+        trainer_max_epochs = self.config.training.max_epochs
+        trainer_check_val_every_n_epoch = self.config.training.check_val_every_n_epoch
         if self.resolved_training_schedule is not None:
             trainer_val_check_interval = self.resolved_training_schedule.val_check_interval
             trainer_max_steps = self.resolved_training_schedule.max_steps
+            trainer_max_epochs = -1
+            trainer_check_val_every_n_epoch = None
 
         trainer_cfg = {
             "accelerator": self.config.compute.accelerator,
@@ -579,11 +594,11 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             "limit_predict_batches": self.config.debug.limit_predict_batches if self.config.debug.enable else None,
             "enable_checkpointing": self.config.training.checkpoint.save_top_k is not None,
             "max_steps": trainer_max_steps,
-            "max_epochs": self.config.training.max_epochs,
+            "max_epochs": trainer_max_epochs,
             "num_sanity_val_steps": self.config.training.num_sanity_val_steps,
             "strategy": self._get_strategy(),
             "val_check_interval": trainer_val_check_interval,
-            "check_val_every_n_epoch": self.config.training.check_val_every_n_epoch,
+            "check_val_every_n_epoch": trainer_check_val_every_n_epoch,
             "deterministic": self.config.training.deterministic,
             "precision": self.config.training.precision,
             "gradient_clip_val": self.config.training.gradient_clip_val,
