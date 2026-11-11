@@ -1,7 +1,5 @@
 """DIA search workflow using de novo-predicted spectral libraries."""
 
-import csv
-import json
 import os
 import re
 import shutil
@@ -10,13 +8,11 @@ import tempfile
 from collections import Counter
 from enum import StrEnum
 from pathlib import Path
-from uuid import uuid4
 
-import submitit
 from loguru import logger
-from omegaconf import DictConfig, ListConfig, OmegaConf
+from omegaconf import DictConfig, ListConfig
 
-from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta, resolve_prediction_paths
+from alphanovo.cli import search
 from alphanovo.utils.dia_report import read_diann_report
 
 ALL_20_CUT = "K*,R*,G*,A*,V*,L*,I*,P*,F*,W*,M*,S*,T*,C*,Y*,H*,D*,E*,N*,Q*"
@@ -43,7 +39,7 @@ class SpecLibMode(StrEnum):
     TRYPTIC = "tryptic"
 
 
-class DiaSearchStep(StrEnum):
+class DIASearchStep(StrEnum):
     """Ordered stages in the DIA search workflow."""
 
     INFERENCE = "inference"
@@ -53,37 +49,7 @@ class DiaSearchStep(StrEnum):
     ANALYSIS = "analysis"
 
 
-DIA_SEARCH_STEPS = tuple(DiaSearchStep)
-
-
-def _parse_workflow_stage(value: object, context: str) -> DiaSearchStep:
-    try:
-        return DiaSearchStep(str(value))
-    except ValueError as error:
-        raise ValueError(f"Unknown DIA search stage for {context}: {value!s}") from error
-
-
-def select_steps(config: DictConfig) -> tuple[DiaSearchStep, ...]:
-    """Select stages from the fixed DIA search pipeline.
-
-    Parameters
-    ----------
-    config : omegaconf.DictConfig
-        Configuration containing the workflow selectors.
-
-    Returns
-    -------
-    tuple[DiaSearchStep, ...]
-        Ordered selected stages.
-    """
-    from_stage = _parse_workflow_stage(config.workflow.from_stage, "workflow.from_stage")
-    configured_only_stage = config.workflow.only_stage
-    if configured_only_stage is not None:
-        if from_stage is not DiaSearchStep.INFERENCE:
-            raise ValueError("workflow.from_stage and workflow.only_stage cannot both select non-default stages.")
-        return (_parse_workflow_stage(configured_only_stage, "workflow.only_stage"),)
-
-    return DIA_SEARCH_STEPS[DIA_SEARCH_STEPS.index(from_stage) :]
+DIA_SEARCH_STEPS = tuple(DIASearchStep)
 
 
 def diann_environment(config: DictConfig, environ: dict[str, str] | None = None) -> dict[str, str]:
@@ -364,59 +330,6 @@ def validate_dotnet_runtime(config: DictConfig) -> Path:
     return executable
 
 
-def inference_inputs(config: DictConfig) -> list[Path]:
-    """Return configured HDF files for the inference array.
-
-    Parameters
-    ----------
-    config : omegaconf.DictConfig
-        Configuration containing the inference input directory.
-
-    Returns
-    -------
-    list[pathlib.Path]
-        Sorted HDF inputs.
-    """
-    if config.paths.hdf_dir is None:
-        raise ValueError("paths.hdf_dir is required when inference is selected.")
-    hdf_files = sorted(Path(config.paths.hdf_dir).glob("*.hdf"))
-    if not hdf_files:
-        raise ValueError(f"No HDF files found in {config.paths.hdf_dir}")
-    return hdf_files
-
-
-def read_dia_files(config: DictConfig) -> list[Path]:
-    """Read DIA paths from a direct list or the configured CSV file.
-
-    Parameters
-    ----------
-    config : omegaconf.DictConfig
-        Configuration containing direct DIA paths or a CSV input manifest.
-
-    Returns
-    -------
-    list[pathlib.Path]
-        DIA input paths in file-list order.
-    """
-    manifest = _dia_manifest_path(config)
-    if manifest is None:
-        files = [Path(path) for path in config.paths.dia_files if path]
-    else:
-        with manifest.open(newline="", encoding="utf-8") as handle:
-            rows = csv.reader(handle)
-            next(rows, None)
-            files = [Path(row[1]) for row in rows if len(row) > 1 and row[1]]
-    if not files:
-        raise ValueError(f"No DIA files found in {config.paths.dia_files}")
-    return files
-
-
-def _reference_fasta_paths(config: DictConfig) -> list[Path]:
-    if not config.paths.reference_fastas:
-        raise ValueError("paths.reference_fastas must contain at least one reference FASTA.")
-    return [Path(path) for path in config.paths.reference_fastas]
-
-
 def _speclib_inputs(config: DictConfig) -> list[tuple[str, Path]]:
     inputs = []
     if config.speclib.binding_model is not None:
@@ -429,22 +342,13 @@ def _speclib_inputs(config: DictConfig) -> list[tuple[str, Path]]:
 
 
 def _static_inputs(
-    config: DictConfig, steps: tuple[DiaSearchStep, ...]
+    config: DictConfig, steps: tuple[DIASearchStep, ...]
 ) -> tuple[list[tuple[str, Path]], list[Path], list[Path]]:
-    static_paths: list[tuple[str, Path]] = []
-    hdf_files: list[Path] = []
-    if DiaSearchStep.INFERENCE in steps:
-        if config.paths.checkpoint is None:
-            raise ValueError("paths.checkpoint is required when inference is selected.")
-        static_paths.append(("checkpoint", Path(config.paths.checkpoint)))
-        hdf_files = inference_inputs(config)
-        static_paths.extend(("HDF input", hdf_file) for hdf_file in hdf_files)
-    if DiaSearchStep.EXTEND_FASTA in steps:
-        static_paths.extend(("reference FASTA", path) for path in _reference_fasta_paths(config))
-    if DiaSearchStep.SPECLIB in steps:
+    static_paths, hdf_files = search.shared_stage_inputs(config, steps)
+    if DIASearchStep.SPECLIB in steps:
         static_paths.extend(_speclib_inputs(config))
     raw_files: list[Path] = []
-    if DiaSearchStep.SEARCH in steps:
+    if DIASearchStep.SEARCH in steps:
         if config.speclib.mode == SpecLibMode.TRYPTIC:
             unsupported = sorted(set(map(str, config.speclib.var_mods)) - DIANN_VAR_MOD_VALUES.keys())
             if unsupported:
@@ -453,7 +357,7 @@ def _static_inputs(
         if manifest is not None:
             static_paths.append(("DIA file list", manifest))
         static_paths.append(("DIA-NN executable", Path(config.tools.diann_exe)))
-        raw_files = read_dia_files(config)
+        raw_files = search.read_acquisition_files(config.paths.dia_files)
         duplicates = sorted(
             name for name, count in Counter(raw_file.name for raw_file in raw_files).items() if count > 1
         )
@@ -463,18 +367,16 @@ def _static_inputs(
     return static_paths, hdf_files, raw_files
 
 
-def _restart_inputs(config: DictConfig, first: DiaSearchStep) -> tuple[tuple[str, Path], ...]:
+def _restart_inputs(config: DictConfig, first: DIASearchStep) -> tuple[tuple[str, Path], ...]:
     output_dir = Path(config.paths.output_dir)
-    if first is DiaSearchStep.EXTEND_FASTA:
-        return tuple(("prediction CSV", path) for path in resolve_prediction_paths(config.paths.predictions))
-    if first is DiaSearchStep.SPECLIB:
+    if first is DIASearchStep.SPECLIB:
         return (("extended FASTA", output_dir / "extended.fasta"),)
-    if first is DiaSearchStep.SEARCH:
+    if first is DIASearchStep.SEARCH:
         return (
             ("extended FASTA", output_dir / "extended.fasta"),
             ("spectral library", output_dir / "speclib.tsv"),
         )
-    if first is DiaSearchStep.ANALYSIS:
+    if first is DIASearchStep.ANALYSIS:
         return (
             ("extended FASTA", output_dir / "extended.fasta"),
             ("DIA-NN report", _diann_search_dir(config) / "report.parquet"),
@@ -482,14 +384,14 @@ def _restart_inputs(config: DictConfig, first: DiaSearchStep) -> tuple[tuple[str
     return ()
 
 
-def validate_static_inputs(config: DictConfig, steps: tuple[DiaSearchStep, ...]) -> tuple[list[Path], list[Path]]:
+def validate_static_inputs(config: DictConfig, steps: tuple[DIASearchStep, ...]) -> tuple[list[Path], list[Path]]:
     """Validate inputs that are not produced by an earlier selected stage.
 
     Parameters
     ----------
     config : omegaconf.DictConfig
         Configuration for the selected DIA search stages.
-    steps : tuple[DiaSearchStep, ...]
+    steps : tuple[DIASearchStep, ...]
         Ordered stages selected for submission.
 
     Returns
@@ -498,9 +400,7 @@ def validate_static_inputs(config: DictConfig, steps: tuple[DiaSearchStep, ...])
         HDF inputs and DIA inputs discovered during static preflight.
     """
     static_inputs, hdf_files, raw_files = _static_inputs(config, steps)
-    for description, path in static_inputs:
-        if not path.is_file():
-            raise FileNotFoundError(f"Missing {description}: {path}")
+    search.require_files(static_inputs)
     if raw_files:
         _assert_supported_diann_version(config)
         validate_dotnet_runtime(config)
@@ -508,14 +408,14 @@ def validate_static_inputs(config: DictConfig, steps: tuple[DiaSearchStep, ...])
     return hdf_files, raw_files
 
 
-def validate_selected_steps(config: DictConfig, steps: tuple[DiaSearchStep, ...]) -> tuple[list[Path], list[Path]]:
+def validate_selected_steps(config: DictConfig, steps: tuple[DIASearchStep, ...]) -> tuple[list[Path], list[Path]]:
     """Validate all inputs and return files used to construct array jobs.
 
     Parameters
     ----------
     config : omegaconf.DictConfig
         Configuration for the selected DIA search stages.
-    steps : tuple[DiaSearchStep, ...]
+    steps : tuple[DIASearchStep, ...]
         Ordered stages selected for submission.
 
     Returns
@@ -524,54 +424,8 @@ def validate_selected_steps(config: DictConfig, steps: tuple[DiaSearchStep, ...]
         HDF inputs and DIA inputs discovered during preflight.
     """
     hdf_files, raw_files = validate_static_inputs(config, steps)
-
-    restart_inputs = _restart_inputs(config, steps[0])
-    if steps[0] is DiaSearchStep.EXTEND_FASTA and not restart_inputs:
-        raise FileNotFoundError("No prediction CSV files matched paths.predictions.")
-    for description, path in restart_inputs:
-        if not path.is_file():
-            raise FileNotFoundError(f"Missing {description}: {path}")
-
+    search.require_files(_restart_inputs(config, steps[0]))
     return hdf_files, raw_files
-
-
-def _run_inference_job(config: DictConfig, repository_root: Path, hdf_file: Path) -> None:
-    """Run one AlphaNovo inference input inside a Submitit array task."""
-    command = [
-        "uv",
-        "run",
-        "--no-sync",
-        "python",
-        "scripts/inference.py",
-        *config.inference.hydra_overrides,
-        "inference.compute_metrics=false",
-        "logs.wandb.enable=false",
-        "logs.tb.enable=false",
-        "logs.csv.enable=false",
-        "logs.comet.enable=false",
-        f"inference.model.checkpoint={config.paths.checkpoint}",
-        f"inference.output_path={Path(config.paths.output_dir) / 'predictions'}",
-        f"inference.peak_path={hdf_file}",
-    ]
-    subprocess.run(command, cwd=repository_root, check=True)  # noqa: S603
-
-
-def _run_extend_fasta_job(config: DictConfig, repository_root: Path) -> None:
-    """Create the configured extended FASTA."""
-    output_path = Path(config.paths.output_dir) / "extended.fasta"
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    result = extend_fasta(
-        config.paths.predictions,
-        _reference_fasta_paths(config),
-        output_path,
-        FilterOptions(
-            score_min=float(config.filter.min_score),
-            use_anchor_bags=True,
-            use_mass_equiv=bool(config.filter.mass_equiv),
-            require_full_coverage=bool(config.filter.require_full_coverage),
-        ),
-    )
-    logger.info("Wrote {} novel peptides to {}.", result.stats.appended, output_path)
 
 
 def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
@@ -666,7 +520,7 @@ def analyze_diann_report(search_dir: Path, extended_fasta: Path, output_path: Pa
     logger.info("Wrote DIA search report to {}.", output_path)
 
 
-def _run_analysis_job(config: DictConfig, repository_root: Path) -> None:
+def _run_analysis_job(config: DictConfig) -> None:
     """Write the DIA search report."""
     output_dir = Path(config.paths.output_dir)
     analyze_diann_report(
@@ -674,46 +528,6 @@ def _run_analysis_job(config: DictConfig, repository_root: Path) -> None:
         output_dir / "extended.fasta",
         output_dir / "dia_search_report.txt",
     )
-
-
-SCALAR_STAGE_RUNNERS = {
-    DiaSearchStep.EXTEND_FASTA: _run_extend_fasta_job,
-    DiaSearchStep.SPECLIB: _run_speclib_job,
-    DiaSearchStep.ANALYSIS: _run_analysis_job,
-}
-
-
-def _base_job_id(job: submitit.Job) -> str:
-    return str(job.job_id).split("_", maxsplit=1)[0]
-
-
-def _array_job_id(jobs: list[submitit.Job], step: DiaSearchStep) -> str:
-    if not jobs:
-        raise RuntimeError(f"No {step.value} jobs were submitted.")
-    return _base_job_id(jobs[0])
-
-
-def _write_submission_manifest(
-    config: DictConfig,
-    steps: tuple[DiaSearchStep, ...],
-    job_ids: dict[str, str],
-    status: str,
-) -> Path:
-    output_dir = Path(config.paths.output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    path = output_dir / "dia_search_submission.json"
-    temporary_path = output_dir / f".{path.name}.{uuid4().hex}.tmp"
-    payload = {
-        "status": status,
-        "selected_stages": [step.value for step in steps],
-        "job_ids": job_ids,
-    }
-    try:
-        temporary_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        temporary_path.replace(path)
-    finally:
-        temporary_path.unlink(missing_ok=True)
-    return path
 
 
 def submit_dia_search_pipeline(config: DictConfig, repository_root: Path) -> dict[str, str]:
@@ -731,42 +545,13 @@ def submit_dia_search_pipeline(config: DictConfig, repository_root: Path) -> dic
     dict[str, str]
         Selected stage names mapped to their SLURM job IDs.
     """
-    steps = select_steps(config)
+    steps = search.select_steps(config, DIA_SEARCH_STEPS)
     hdf_files, raw_files = validate_selected_steps(config, steps)
-    resolved = OmegaConf.create(OmegaConf.to_container(config, resolve=True))
-    if DiaSearchStep.INFERENCE in steps:
-        resolved.paths.predictions = [str(Path(resolved.paths.output_dir) / "predictions" / "*_predictions.csv")]
-
-    job_ids: dict[str, str] = {}
-    previous_job_id: str | None = None
-    manifest_path = _write_submission_manifest(resolved, steps, job_ids, "submitting")
-    try:
-        for step in steps:
-            executor = submitit.AutoExecutor(**OmegaConf.to_container(resolved.workflow.executor))
-            executor.update_parameters(**OmegaConf.to_container(resolved.workflow.stages[step.value]))
-            if previous_job_id is not None:
-                executor.update_parameters(slurm_dependency=f"afterok:{previous_job_id}")
-            if step is DiaSearchStep.INFERENCE:
-                jobs = executor.map_array(
-                    _run_inference_job,
-                    [resolved] * len(hdf_files),
-                    [repository_root] * len(hdf_files),
-                    hdf_files,
-                )
-                job_id = _array_job_id(jobs, step)
-            elif step is DiaSearchStep.SEARCH:
-                job_id = _base_job_id(executor.submit(_run_search_job, resolved, raw_files))
-            else:
-                job_id = _base_job_id(executor.submit(SCALAR_STAGE_RUNNERS[step], resolved, repository_root))
-            job_ids[step.value] = job_id
-            previous_job_id = job_id
-            _write_submission_manifest(resolved, steps, job_ids, "submitting")
-            logger.info("Submitted {} as SLURM job {}.", step.value, job_id)
-    except Exception:
-        status = "partial" if job_ids else "failed"
-        _write_submission_manifest(resolved, steps, job_ids, status)
-        logger.exception("DIA search submission stopped with status {}; manifest: {}.", status, manifest_path)
-        raise
-    _write_submission_manifest(resolved, steps, job_ids, "submitted")
-    logger.info("Wrote DIA search submission manifest to {}.", manifest_path)
-    return job_ids
+    stage_calls = {
+        DIASearchStep.INFERENCE: (search.run_inference_job, (repository_root, hdf_files)),
+        DIASearchStep.EXTEND_FASTA: (search.run_extend_fasta_job, ()),
+        DIASearchStep.SPECLIB: (_run_speclib_job, (repository_root,)),
+        DIASearchStep.SEARCH: (_run_search_job, (raw_files,)),
+        DIASearchStep.ANALYSIS: (_run_analysis_job, ()),
+    }
+    return search.submit_stages(config, steps, stage_calls, "dia_search_submission.json")

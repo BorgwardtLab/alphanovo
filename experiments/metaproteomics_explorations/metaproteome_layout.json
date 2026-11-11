@@ -1,0 +1,53 @@
+{
+  "food_named": {
+    "plant": [
+      ["oat", 4498],
+      ["sesame", 4182],
+      ["pea", 3888],
+      ["poppy", 3469],
+      ["cacao", 3641],
+      ["faba bean", 3906],
+      ["Brazil nut", 3645],
+      ["buckwheat", 3617]
+    ],
+    "animal": [
+      ["chicken", 9031],
+      ["pig", 9823],
+      ["red swamp crayfish", 6728],
+      ["cattle", 9913],
+      ["European eel", 7936],
+      ["whiteleg shrimp", 6689],
+      ["green mud crab", 85552],
+      ["common cuttlefish", 6610]
+    ]
+  },
+  "main": {
+    "size_mm": [180.0, 170.0],
+    "column_gap_pt": 10.0,
+    "stack_gap_pt": 6.0,
+    "letter_rows": [
+      ["abc", "psm"],
+      ["dg", "composition"],
+      ["e", "resolution"],
+      ["f", "foods"]
+    ]
+  },
+  "supplement": {
+    "size_mm": [180.0, 129.0],
+    "column_gap_pt": 10.0,
+    "window_gap_pt": 8.0,
+    "widths": {
+      "left": 1.3,
+      "right": 0.9
+    },
+    "fragment_label_offsets_pt": {
+      "y2": 3.0,
+      "y3": -2.0
+    },
+    "letter_rows": [
+      ["ab", "recovery"],
+      ["cd", "alignment"],
+      ["ef", "spectrum"]
+    ]
+  }
+}

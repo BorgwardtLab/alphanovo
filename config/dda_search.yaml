@@ -1,0 +1,73 @@
+defaults:
+  - search_stages: shared
+  - _self_
+  - dda_search/dataset: null
+
+paths:
+  dda_files: []
+  scratch_root: null
+  target_decoy_fasta: null
+  fragpipe_workflow: null
+  fragpipe_manifest: null
+
+tools:
+  fragpipe: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/bin/fragpipe
+  tools_folder: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/tools
+  java_home: /fs/pool/pool-apps-rzg/system/SLE_15/packages/x86_64/jdk/17.0.10
+
+msfragger:
+  workflow_template: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/workflows/Default.workflow
+  database_slices: 1
+  ram_gb: 48
+  experiment: dda
+  # Digestion and modifications of the DIA searches: 7-30 residues, one missed cleavage, at most
+  # one variable modification, no methionine clipping and no protein N-terminal acetylation,
+  # which would otherwise apply to every appended AlphaNovo entry.
+  workflow_overrides:
+    msfragger.calibrate_mass: "0"
+    msfragger.allowed_missed_cleavage_1: "1"
+    msfragger.digest_max_length: "30"
+    msfragger.max_variable_mods_per_peptide: "1"
+    msfragger.clip_nTerm_M: "false"
+    msfragger.table.var-mods: "15.9949,M,true,3; 42.0106,[^,false,1; 79.96633,STY,false,3; -17.0265,nQnC,false,1; -18.0106,nE,false,1; 4.025107,K,false,2; 6.020129,R,false,2; 8.014199,K,false,2; 10.008269,R,false,2; 0.0,site_10,false,1; 0.0,site_11,false,1; 0.0,site_12,false,1; 0.0,site_13,false,1; 0.0,site_14,false,1; 0.0,site_15,false,1; 0.0,site_16,false,1"
+    protein-prophet.run-protein-prophet: "false"
+    phi-report.dont-use-prot-proph-file: "true"
+    phi-report.filter: --psm 0.01 --pep 0.01 --ion 0.01
+    phi-report.pep-level-summary: "true"
+    phi-report.print-decoys: "true"
+    percolator.keep-tsv-files: "true"
+
+workflow:
+  stages:
+    inference:
+      slurm_array_parallelism: 4
+    extend_fasta:
+      timeout_min: 60
+    search:
+      slurm_partition: ${workflow.hardware.cpu_partition}
+      nodes: 1
+      tasks_per_node: 1
+      cpus_per_task: 32
+      mem_gb: 64
+      timeout_min: 240
+      gpus_per_node: 0
+      slurm_gpus_per_task: 0
+      name: msfragger-search
+      slurm_signal_delay_s: 120
+      slurm_setup:
+        - export SLURM_CPU_BIND=none
+    analysis:
+      slurm_partition: ${workflow.hardware.cpu_partition}
+      timeout_min: 30
+      cpus_per_task: 1
+      gpus_per_node: 0
+      slurm_gpus_per_task: 0
+      tasks_per_node: 1
+      mem_gb: 16
+      name: dda-analysis
+      slurm_signal_delay_s: 120
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null

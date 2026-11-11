@@ -5,9 +5,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pandas as pd
 import pytest
 
-from alphanovo.cli import dia_search
+from alphanovo.cli import dia_search, search
 
 
 def test_cross_species_profile_composes(cross_species_config) -> None:
@@ -47,49 +48,74 @@ def executors(monkeypatch):
     for index, executor in enumerate(executors):
         executor.submit.return_value.job_id = str(101 + index)
     executors[0].map_array.return_value = [SimpleNamespace(job_id="101_0")]
-    monkeypatch.setattr(dia_search.submitit, "AutoExecutor", Mock(side_effect=executors))
+    monkeypatch.setattr(search.submitit, "AutoExecutor", Mock(side_effect=executors))
     return executors
 
 
 def test_select_steps_contract(dia_config) -> None:
-    assert dia_search.select_steps(dia_config) == dia_search.DIA_SEARCH_STEPS
+    assert search.select_steps(dia_config, dia_search.DIA_SEARCH_STEPS) == dia_search.DIA_SEARCH_STEPS
 
     dia_config.workflow.from_stage = "search"
-    assert dia_search.select_steps(dia_config) == tuple(dia_search.DiaSearchStep)[3:]
+    assert search.select_steps(dia_config, dia_search.DIA_SEARCH_STEPS) == tuple(dia_search.DIASearchStep)[3:]
 
     dia_config.workflow.from_stage = "inference"
     dia_config.workflow.only_stage = "analysis"
-    assert dia_search.select_steps(dia_config) == (dia_search.DiaSearchStep.ANALYSIS,)
+    assert search.select_steps(dia_config, dia_search.DIA_SEARCH_STEPS) == (dia_search.DIASearchStep.ANALYSIS,)
 
     dia_config.workflow.only_stage = "unknown"
     with pytest.raises(ValueError, match=r"workflow\.only_stage"):
-        dia_search.select_steps(dia_config)
+        search.select_steps(dia_config, dia_search.DIA_SEARCH_STEPS)
 
     dia_config.workflow.from_stage = "speclib"
     dia_config.workflow.only_stage = "analysis"
     with pytest.raises(ValueError, match="cannot both select"):
-        dia_search.select_steps(dia_config)
+        search.select_steps(dia_config, dia_search.DIA_SEARCH_STEPS)
 
 
 def test_preflight_checks_generated_inputs_before_submission(dia_config, executors) -> None:
     dia_config.workflow.only_stage = "speclib"
     dia_config.speclib.binding_model = None
-    steps = dia_search.select_steps(dia_config)
+    steps = search.select_steps(dia_config, dia_search.DIA_SEARCH_STEPS)
 
     assert dia_search.validate_static_inputs(dia_config, steps) == ([], [])
     with pytest.raises(FileNotFoundError, match="extended FASTA"):
         dia_search.submit_dia_search_pipeline(dia_config, Path("/repository"))
 
     assert not Path(dia_config.paths.output_dir).exists()
-    dia_search.submitit.AutoExecutor.assert_not_called()
+    search.submitit.AutoExecutor.assert_not_called()
 
 
 def test_read_dia_files_accepts_direct_paths(dia_config) -> None:
     dia_config.paths.dia_files = ["first.raw", "second.raw"]
     dia_config.paths.dia_name = "direct"
 
-    assert dia_search.read_dia_files(dia_config) == [Path("first.raw"), Path("second.raw")]
+    assert search.read_acquisition_files(dia_config.paths.dia_files) == [Path("first.raw"), Path("second.raw")]
     assert dia_search._diann_search_dir(dia_config).name == "search_direct_diann"
+
+
+@pytest.mark.parametrize(("substitutions", "appended"), [(1, True), (2, False)])
+def test_extend_fasta_filters_composed_reference_alternatives(
+    dia_config, tmp_path: Path, substitutions: int, *, appended: bool
+) -> None:
+    reference = tmp_path / "reference.fasta"
+    reference.write_text(">reference\nVEIIANNQGNR\n", encoding="utf-8")
+    predictions = tmp_path / "predictions.csv"
+    pd.DataFrame(
+        {
+            "peptide_prediction_detokenized_unmodified": ["VEIIANDQGDR"],
+            "sequence_with_bags": ["VEIIANDQGDR"],
+            "score": [0.95],
+        }
+    ).to_csv(predictions, index=False)
+    dia_config.paths.reference_fastas = [str(reference)]
+    dia_config.paths.predictions = [str(predictions)]
+    dia_config.filter.mass_equiv_max_substitutions = substitutions
+
+    search.run_extend_fasta_job(dia_config)
+
+    fasta = (Path(dia_config.paths.output_dir) / "extended.fasta").read_text(encoding="utf-8")
+    assert ("VEIIANDQGDR" in fasta) is appended
+    assert ">reference\nVEIIANNQGNR\n" in fasta
 
 
 def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, executors) -> None:
@@ -99,11 +125,11 @@ def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, execut
 
     job_ids = dia_search.submit_dia_search_pipeline(dia_config, Path("/repository"))
 
-    assert tuple(job_ids) == tuple(stage.value for stage in dia_search.DiaSearchStep)
-    assert executors[0].map_array.call_args.args[0] is dia_search._run_inference_job
+    assert tuple(job_ids) == tuple(stage.value for stage in dia_search.DIASearchStep)
+    assert executors[0].map_array.call_args.args[0] is search.run_inference_job
     assert executors[0].map_array.call_args.args[3] == hdf_files
     assert [executor.submit.call_args.args[0] for executor in executors[1:]] == [
-        dia_search._run_extend_fasta_job,
+        search.run_extend_fasta_job,
         dia_search._run_speclib_job,
         dia_search._run_search_job,
         dia_search._run_analysis_job,
@@ -115,11 +141,10 @@ def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, execut
         )
     assert executors[3].submit.call_args.args[2] == raw_files
     manifest = json.loads((Path(dia_config.paths.output_dir) / "dia_search_submission.json").read_text())
-    assert manifest["status"] == "submitted"
     assert manifest["job_ids"] == job_ids
 
 
-def test_submit_pipeline_records_partial_submission(dia_config, monkeypatch, executors) -> None:
+def test_submit_pipeline_stops_at_failed_submission(dia_config, monkeypatch, executors) -> None:
     executors[2].submit.side_effect = RuntimeError("submission failed")
     monkeypatch.setattr(
         dia_search,
@@ -130,9 +155,7 @@ def test_submit_pipeline_records_partial_submission(dia_config, monkeypatch, exe
     with pytest.raises(RuntimeError, match="submission failed"):
         dia_search.submit_dia_search_pipeline(dia_config, Path("/repository"))
 
-    manifest = json.loads((Path(dia_config.paths.output_dir) / "dia_search_submission.json").read_text())
-    assert manifest["status"] == "partial"
-    assert manifest["job_ids"] == {"inference": "101", "extend_fasta": "102"}
+    assert not (Path(dia_config.paths.output_dir) / "dia_search_submission.json").exists()
     executors[3].submit.assert_not_called()
 
 
@@ -162,7 +185,7 @@ def test_submit_pipeline_can_run_search_only(dia_config, monkeypatch, executors)
     assert job_ids == {"search": "101"}
     assert executors[0].submit.call_args.args[0] is dia_search._run_search_job
     assert all("slurm_dependency" not in call.kwargs for call in executors[0].update_parameters.call_args_list)
-    dia_search.submitit.AutoExecutor.assert_called_once()
+    search.submitit.AutoExecutor.assert_called_once()
 
 
 def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path, monkeypatch) -> None:
@@ -222,7 +245,7 @@ def test_preflight_requires_the_appended_forms_file(cross_species_config, tmp_pa
     config = cross_species_config("workflow.only_stage=speclib", f"speclib.appended_forms={tmp_path / 'absent.tsv'}")
 
     with pytest.raises(FileNotFoundError, match="appended forms"):
-        dia_search.validate_static_inputs(config, dia_search.select_steps(config))
+        dia_search.validate_static_inputs(config, search.select_steps(config, dia_search.DIA_SEARCH_STEPS))
 
 
 def test_preflight_rejects_appended_forms_in_hla_mode(dia_config, tmp_path: Path) -> None:
@@ -230,7 +253,7 @@ def test_preflight_rejects_appended_forms_in_hla_mode(dia_config, tmp_path: Path
     dia_config.speclib.appended_forms = str(tmp_path / "appended_forms.tsv")
 
     with pytest.raises(ValueError, match="tryptic mode only"):
-        dia_search.validate_static_inputs(dia_config, dia_search.select_steps(dia_config))
+        dia_search.validate_static_inputs(dia_config, search.select_steps(dia_config, dia_search.DIA_SEARCH_STEPS))
 
 
 def test_run_search_job_refuses_existing_search_directory(

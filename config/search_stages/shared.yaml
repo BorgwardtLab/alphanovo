@@ -1,0 +1,52 @@
+# @package _global_
+# Inference and FASTA extension settings shared by config/dia_search.yaml and config/dda_search.yaml.
+paths:
+  checkpoint: null
+  hdf_dir: null
+  predictions: []
+  reference_fastas: []
+  output_dir: null
+
+inference:
+  hydra_overrides: []
+
+filter:
+  min_score: 0.9
+  use_anchor_bags: true
+  mass_equiv: true
+  mass_equiv_max_substitutions: 2
+  require_full_coverage: false
+  remove_precursor_penalty: false
+
+workflow:
+  from_stage: inference
+  only_stage: null
+  hardware:
+    gpu_partition: p.hpcl91
+    cpu_partition: p.hpcl94c
+  executor:
+    cluster: slurm
+    folder: ${paths.output_dir}/logs/submitit/%j
+    slurm_max_num_timeout: 0
+  stages:
+    inference:
+      slurm_partition: ${workflow.hardware.gpu_partition}
+      timeout_min: 300
+      cpus_per_task: 10
+      gpus_per_node: 1
+      slurm_gpus_per_task: 1
+      tasks_per_node: 1
+      mem_gb: 120
+      name: alphanovo-inference
+      slurm_signal_delay_s: 120
+      slurm_array_parallelism: 10
+    extend_fasta:
+      slurm_partition: ${workflow.hardware.cpu_partition}
+      timeout_min: 30
+      cpus_per_task: 1
+      gpus_per_node: 0
+      slurm_gpus_per_task: 0
+      tasks_per_node: 1
+      mem_gb: 16
+      name: extend-fasta
+      slurm_signal_delay_s: 120

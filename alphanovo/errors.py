@@ -16,3 +16,7 @@ class IsolationWindowMissing(AlphaNovoError):  # noqa: N818
 
 class IsolationWindowInvalid(AlphaNovoError):  # noqa: N818
     """Raised when isolation-window data is present but contains invalid values."""
+
+
+class InputFileError(AlphaNovoError):
+    """Raised when an input file is missing, unreadable or has invalid contents."""

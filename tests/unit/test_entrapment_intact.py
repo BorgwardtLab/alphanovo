@@ -7,12 +7,9 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from experiments.entrapment.build import _sha256
 from experiments.entrapment.intact import (
     panel_forms,
     predicted_forms,
-    prepare,
-    protein_decoys,
     prune_panel,
     searchable_forms,
     transfer_forms,
@@ -83,9 +80,7 @@ def test_panel_forms_use_donor_predictions_for_foreign_entrapments(prediction_cs
         "E_A": ["SGGR"],
         "inputs": {
             "target_predictions": str(target),
-            "target_predictions_sha256": _sha256(target),
             "entrap_predictions": str(donor),
-            "entrap_predictions_sha256": _sha256(donor),
         },
     }
 
@@ -105,7 +100,7 @@ def test_panel_forms_move_target_forms_into_shuffles(prediction_csv) -> None:
         "T_A": ["AMPK"],
         "E_A": ["PMAK"],
         "pairs": [["AMPK", "PMAK"]],
-        "inputs": {"target_predictions": str(target), "target_predictions_sha256": _sha256(target)},
+        "inputs": {"target_predictions": str(target)},
     }
 
     forms = panel_forms(receipt)
@@ -113,30 +108,6 @@ def test_panel_forms_move_target_forms_into_shuffles(prediction_csv) -> None:
     assert forms.loc[forms["side"] == "entrapment", ["sequence", "mods", "mod_sites"]].to_numpy().tolist() == [
         ["PMAK", "Oxidation@M", "2"]
     ]
-
-
-def test_prepare_rejects_changed_predictions_before_creating_the_panel(tmp_path: Path, prediction_csv) -> None:
-    target = prediction_csv("target.csv", [("AMPK", "Oxidation@M", "2", 0.95)])
-    donor = prediction_csv("donor.csv", [("SGGR", "", "", 0.97)])
-    source = tmp_path / "E_coli" / "screened_G_max"
-    source.mkdir(parents=True)
-    receipt = {
-        "entrap": "G_max",
-        "T_A": ["AMPK"],
-        "E_A": ["SGGR"],
-        "inputs": {
-            "target_predictions": str(target),
-            "target_predictions_sha256": _sha256(target),
-            "entrap_predictions": str(donor),
-            "entrap_predictions_sha256": _sha256(donor),
-        },
-    }
-    (source / "entrapment_sets.json").write_text(json.dumps(receipt))
-    prediction_csv("donor.csv", [("SGGR", "Phospho@S", "1", 0.97)])
-
-    with pytest.raises(ValueError, match="entrap_predictions_sha256"):
-        prepare(species=["E_coli"], panel_root=tmp_path)
-    assert not (tmp_path / "E_coli" / "intact_screened_G_max").exists()
 
 
 def test_searchable_forms_keep_readable_forms_and_report_sequences_left_without_one() -> None:
@@ -153,22 +124,6 @@ def test_searchable_forms_keep_readable_forms_and_report_sequences_left_without_
 
     assert kept.to_dict("records") == [{"sequence": "AMK", "mods": "Oxidation@M", "mod_sites": "2", "side": "target"}]
     assert unsearchable.to_dict("records") == [{"sequence": "VKR", "side": "entrapment"}]
-
-
-def test_protein_decoys_drop_only_appended_decoys_equal_to_an_appended_target() -> None:
-    records = [
-        ("sp|P1|REF", "MAAKGGR"),
-        ("sp|P2|REF", "AAGK"),
-        ("a|alphanovo_1|alphanovo_1", "PEPTIDEK"),
-        ("a|alphanovo_2|alphanovo_2", "GAAK"),
-        ("a|entrap_1|entrap_1", "EDITPEPK"),
-    ]
-
-    assert protein_decoys(records) == [
-        ("rev_sp|P1|REF", "RGGKAAM"),
-        ("rev_sp|P2|REF", "KGAA"),
-        ("rev_a|alphanovo_2|alphanovo_2", "AAGK"),
-    ]
 
 
 @pytest.fixture

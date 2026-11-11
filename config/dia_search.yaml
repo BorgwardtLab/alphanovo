@@ -1,4 +1,5 @@
 defaults:
+  - search_stages: shared
   - _self_
   - dia_search/dataset: null
 
@@ -6,35 +7,7 @@ paths:
   dia_name: null
 
 workflow:
-  from_stage: inference
-  only_stage: null
-  hardware:
-    gpu_partition: p.hpcl91
-    cpu_partition: p.hpcl94c
-  executor:
-    cluster: slurm
-    folder: ${paths.output_dir}/logs/submitit/%j
-    slurm_max_num_timeout: 0
   stages:
-    inference:
-      slurm_partition: ${workflow.hardware.gpu_partition}
-      timeout_min: 300
-      cpus_per_task: 10
-      gpus_per_node: 1
-      slurm_gpus_per_task: 1
-      tasks_per_node: 1
-      mem_gb: 120
-      name: alphanovo-inference
-      slurm_signal_delay_s: 120
-      slurm_array_parallelism: 10
-    extend_fasta:
-      slurm_partition: ${workflow.hardware.cpu_partition}
-      timeout_min: 30
-      cpus_per_task: 1
-      tasks_per_node: 1
-      mem_gb: 16
-      name: extend-fasta
-      slurm_signal_delay_s: 120
     speclib:
       timeout_min: 360
       cpus_per_task: 4
@@ -65,9 +38,6 @@ workflow:
       mem_gb: 16
       name: dia-analysis
       slurm_signal_delay_s: 120
-
-inference:
-  hydra_overrides: []
 
 speclib:
   appended_forms: null

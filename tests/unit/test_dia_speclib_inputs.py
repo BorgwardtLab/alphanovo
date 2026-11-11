@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 from alphabase.protein.fasta import SpecLibFasta
 
-from experiments.entrapment.build import _write_augmented_fastas
+from alphanovo.entrapment.panels import _write_augmented_fastas
 from scripts.dia_search.peptide_inputs import load_fasta_split, prepare_tryptic_library
 
 PRECURSOR_KEYS = ["sequence", "mods", "mod_sites", "charge"]

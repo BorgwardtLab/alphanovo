@@ -20,7 +20,7 @@ def main(config: DictConfig) -> None:
     config : omegaconf.DictConfig
         Configuration for the DIA search workflow.
     """
-    if "paths" not in config:
+    if "dia_files" not in config.paths:
         raise ValueError("Select a dataset with dia_search/dataset=<name>.")
     logger.info("DIA search config:\n{}", OmegaConf.to_yaml(config, resolve=True))
     job_ids = submit_dia_search_pipeline(config, REPOSITORY_ROOT)

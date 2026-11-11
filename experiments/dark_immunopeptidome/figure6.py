@@ -75,8 +75,7 @@ def _flow(ax: Axes, panel: str, cytometry: dict) -> None:
     ax.legend(
         loc="upper left",
         bbox_to_anchor=(0, 1),
-        bbox_transform=ax.transAxes
-        + ScaledTranslation(layout.LEGEND_GAP_PT / PT_PER_INCH, 0, ax.figure.dpi_scale_trans),
+        bbox_transform=layout.key_transform(ax),
         **plot_settings.legend["compact"],
     )
 
@@ -194,7 +193,7 @@ def _horizontal_counts(ax: Axes, values: pd.Series, labels: list[str]) -> None:
     bars = ax.barh(y, values, height=0.65, color=BLUE)
     ax.set_yticks(y, labels)
     ax.xaxis.set_major_locator(MaxNLocator(3, integer=True))
-    ax.bar_label(bars, fmt="%d", padding=SMALL / 3)
+    ax.bar_label(bars, fmt="%d", padding=layout.BAR_LABEL_PAD_PT)
 
 
 def _draw_classes(ax: Axes, classes: pd.DataFrame) -> None:
@@ -368,18 +367,6 @@ def draw_rna(ax: Axes, values: pd.DataFrame) -> None:
     ax.set_title("RNA expression")
 
 
-def _fit_bar_labels(ax: Axes) -> None:
-    """Reserve label clearance using the final physical width of a horizontal bar plot."""
-    ax.figure.canvas.draw()
-    renderer = ax.figure.canvas.get_renderer()
-    padding = SMALL / 3 * ax.figure.dpi / PT_PER_INCH
-    right = max(
-        bar.get_width() / (1 - (label.get_window_extent(renderer).width + 2 * padding) / ax.bbox.width)
-        for bar, label in zip(ax.patches, ax.texts, strict=True)
-    )
-    ax.set_xlim(0, right)
-
-
 RESIDUE_LEGENDS = {"cterm_residue_classes": "residue_classes", "residue_classes": "residue_classes"}
 
 
@@ -417,19 +404,6 @@ def legend_layers(response: pd.DataFrame, geometry: dict) -> list[dict]:
         }
         for name, (size, anchor) in legend_geometry(geometry).items()
     ]
-
-
-def _columns(page_w: float, gap: float, cells: list[tuple[float, float, float | None, float]]) -> list[tuple]:
-    """Split a row into cells: each holds its measured left and right room around a fixed or weighted box."""
-    rooms = sum(left + right for left, right, _, _ in cells) + gap * (len(cells) - 1)
-    fixed = sum(width for _, _, width, _ in cells if width is not None)
-    unit = (page_w - rooms - fixed) / sum(weight for _, _, width, weight in cells if width is None)
-    placed, cursor = [], 0.0
-    for left, right, width, weight in cells:
-        box_width = width if width is not None else weight * unit
-        placed.append((cursor, cursor + left, box_width))
-        cursor += left + box_width + right + gap
-    return placed
 
 
 def _layout(  # noqa: PLR0915
@@ -475,7 +449,7 @@ def _layout(  # noqa: PLR0915
     row1_h, row3_h = weights["row1"] * unit, weights["row3"] * unit
     top1 = lead + most(top_dec, "sources recovery canonical cterm")
     bottom1 = top1 + row1_h
-    row1 = _columns(
+    row1 = layout.columns(
         page_w,
         gap,
         [
@@ -510,7 +484,7 @@ def _layout(  # noqa: PLR0915
 
     top2 = ink1 + layout.ROW_GAP_PT + lead + most(top_dec, "rna sorting")
     sorting_overhang = max(0.0, sorting["left_pt"] + sorting["size_pt"] + right_dec["sorting"] - schematic_pt[0])
-    row2 = _columns(page_w, gap, [cell("rna", 1.0), (0.0, sorting_overhang, schematic_pt[0], 0.0)])
+    row2 = layout.columns(page_w, gap, [cell("rna", 1.0), (0.0, sorting_overhang, schematic_pt[0], 0.0)])
     (letters["e"], rna_left, rna_width), (letters["f"], schematic_left, _) = row2
     schematic_top = top2 - sorting["top_pt"]
     boxes["rna"] = (rna_left, top2, rna_width, sorting["size_pt"])
@@ -519,7 +493,7 @@ def _layout(  # noqa: PLR0915
     ink2 = max(schematic_top + schematic_pt[1], top2 + sorting["size_pt"] + most(bottom_dec, "rna sorting"))
 
     top3 = ink2 + layout.ROW_GAP_PT + lead + most(top_dec, "pooled ranked replicates motif")
-    row3 = _columns(
+    row3 = layout.columns(
         page_w,
         gap,
         [
@@ -542,7 +516,7 @@ def _layout(  # noqa: PLR0915
 
     top4 = ink3 + layout.ROW_GAP_PT + lead + most(top_dec, "pulsing mirror xic")
     bottom4 = page_h - most(bottom_dec, "pulsing ppm xic")
-    row4 = _columns(
+    row4 = layout.columns(
         page_w,
         gap,
         [
@@ -619,7 +593,7 @@ def render(  # noqa: PLR0913
             axes[name].yaxis.label.set_linespacing(1.3)
         _draw_counts(axes["canonical"], axes["noncanonical"], tables["cell_line_counts"], totals)
         for name in ("sources", "recovery"):
-            _fit_bar_labels(axes[name])
+            layout.fit_bar_labels(axes[name])
         return [value for box in boxes.values() for value in box]
 
     layout.settle_layout(fig, place)

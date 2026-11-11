@@ -1,5 +1,6 @@
 import pytest
 
+from alphanovo.entrapment.panels import SEARCHABLE_MAX_LENGTH
 from experiments.entrapment.dda import load_accepted, sweep_rows
 
 PSM_HEADER = "Peptide\tProbability\tProtein\tMapped Proteins\n"
@@ -43,7 +44,7 @@ def test_load_accepted_drops_reference_shared_and_short_rows(psm_path) -> None:
 
 
 def test_sweep_rows_counts_distinct_peptides_and_pairs(receipt, psm_path) -> None:
-    unfiltered, filtered = sweep_rows(receipt, {0.01: load_accepted(psm_path)})
+    unfiltered, filtered = sweep_rows(receipt, {0.01: load_accepted(psm_path)}, SEARCHABLE_MAX_LENGTH)
     assert (unfiltered["N_T"], unfiltered["N_E"]) == (1, 2)
     assert unfiltered["r"] == 1.0
     assert unfiltered["lower_bound"] == pytest.approx(200 / 3)
@@ -57,5 +58,5 @@ def test_sweep_rows_counts_distinct_peptides_and_pairs(receipt, psm_path) -> Non
 def test_sweep_rows_count_only_whole_panel_members(receipt, psm_path) -> None:
     with psm_path.open("a", encoding="utf-8") as handle:
         handle.write("AVAAGPVEAAEGIK\t0.999\ta|alphanovo_1|alphanovo_1\t\n")
-    unfiltered, _ = sweep_rows(receipt, {0.01: load_accepted(psm_path)})
+    unfiltered, _ = sweep_rows(receipt, {0.01: load_accepted(psm_path)}, SEARCHABLE_MAX_LENGTH)
     assert unfiltered["N_T"] == 1

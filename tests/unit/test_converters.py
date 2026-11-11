@@ -677,7 +677,7 @@ class TestMzMLParser:
         """Test extracting precursor info from spectrum dict."""
         spectrum = _mzml_spectrum()
 
-        info = MzMLParser._extract_precursor_info(spectrum, 0)
+        info = MzMLParser.extract_precursor_info(spectrum, 0)
 
         assert info["precursor_mz"] == 500.0
         assert info["charge"] == 2
@@ -689,7 +689,7 @@ class TestMzMLParser:
         """Test extracting precursor info when values are in lists."""
         spectrum = _mzml_spectrum(scan_id="scan_123")
 
-        info = MzMLParser._extract_precursor_info(spectrum, 5)
+        info = MzMLParser.extract_precursor_info(spectrum, 5)
 
         assert info["precursor_mz"] == 500.0
         assert info["charge"] == 2
@@ -706,7 +706,7 @@ class TestMzMLParser:
             }
         )
 
-        info = MzMLParser._extract_precursor_info(spectrum, 0)
+        info = MzMLParser.extract_precursor_info(spectrum, 0)
 
         assert info["precursor_mz"] == 500.0
         assert info["isolation_window_target_mz"] == 501.0
@@ -720,7 +720,7 @@ class TestMzMLParser:
         """
         spectrum = _mzml_spectrum(isolation_window=None)
 
-        info = MzMLParser._extract_precursor_info(spectrum, 0)
+        info = MzMLParser.extract_precursor_info(spectrum, 0)
 
         assert np.isnan(info["isolation_window_target_mz"])
         assert np.isnan(info["isolation_window_lower_offset"])
@@ -745,7 +745,7 @@ class TestMzMLParser:
         isolation_window[field] = value
         spectrum = _mzml_spectrum(isolation_window=isolation_window)
 
-        info = MzMLParser._extract_precursor_info(spectrum, 0)
+        info = MzMLParser.extract_precursor_info(spectrum, 0)
 
         assert np.isnan(info["isolation_window_target_mz"])
         assert np.isnan(info["isolation_window_lower_offset"])

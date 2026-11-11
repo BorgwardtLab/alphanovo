@@ -1,10 +1,13 @@
 """Draw measured spectrum annotations, mirrors, mass errors and fragment chromatograms."""
 
 import math
+from collections.abc import Sequence
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.artist import Artist
+from matplotlib.text import Annotation
 from matplotlib.transforms import Affine2D, Bbox, ScaledTranslation
 
 from alphanovo.utils.figures.colors import ION_COLORS, MUTED, xic_colors
@@ -36,7 +39,7 @@ def ion_label(series: str, number: int, charge: int) -> str:
     return f"{series}{number}{charge_mark}"
 
 
-def draw_sequence_coverage(ax: plt.Axes, sequence: str, measured: pd.DataFrame) -> None:
+def draw_sequence_coverage(ax: plt.Axes, sequence: str, measured: pd.DataFrame) -> list[Artist]:
     """Mark observed b ions above the sequence and y ions below it.
 
     Parameters
@@ -47,6 +50,11 @@ def draw_sequence_coverage(ax: plt.Axes, sequence: str, measured: pd.DataFrame) 
         Displayed peptide spelling.
     measured : pd.DataFrame
         Observed fragment series and numbers.
+
+    Returns
+    -------
+    list of Artist
+        The letters and their fragment marks.
     """
     transform = (
         Affine2D().scale(1 / PT_PER_INCH) + ax.figure.dpi_scale_trans + ScaledTranslation(0.5, 0.86, ax.transAxes)
@@ -73,6 +81,7 @@ def draw_sequence_coverage(ax: plt.Axes, sequence: str, measured: pd.DataFrame) 
     clearance = FRAGMENT_LABEL_SIZE / 7
     stem = FRAGMENT_LABEL_SIZE / 3
     covered = {(row.series, int(row.number)) for row in measured.itertuples()}
+    marks = []
     for series, sign, base in (("b", 1, top + clearance), ("y", -1, bottom - clearance)):
         for gap in range(1, len(sequence)):
             number = gap if series == "b" else len(sequence) - gap
@@ -80,13 +89,16 @@ def draw_sequence_coverage(ax: plt.Axes, sequence: str, measured: pd.DataFrame) 
                 continue
             x = (xs[gap - 1] + xs[gap]) / 2
             offset = -sign * pitch * 0.4
-            ax.plot(
-                [x, x, x + offset],
-                [base, base + sign * stem, base + sign * stem],
-                transform=transform,
-                color=ION_COLORS[series],
-                clip_on=False,
+            marks.extend(
+                ax.plot(
+                    [x, x, x + offset],
+                    [base, base + sign * stem, base + sign * stem],
+                    transform=transform,
+                    color=ION_COLORS[series],
+                    clip_on=False,
+                )
             )
+    return [*letters, *marks]
 
 
 def draw_fragment_labels(ax: plt.Axes, measured: pd.DataFrame, offsets: dict[str, float]) -> None:
@@ -159,6 +171,65 @@ def draw_mirror(ax: plt.Axes, table: pd.DataFrame, sequence: str, label_offsets:
         va="bottom",
     )
     draw_fragment_labels(ax, table, label_offsets)
+
+
+def draw_spectrum(
+    ax: plt.Axes, peaks: pd.DataFrame, fragments: pd.DataFrame, sequence: str, label_offsets: dict[str, float]
+) -> list[Artist]:
+    """Draw a measured spectrum with its assigned b and y fragments coloured, labelled and marked on the sequence.
+
+    Parameters
+    ----------
+    ax : plt.Axes
+        Spectrum axes.
+    peaks : pd.DataFrame
+        Every measured peak's ``mz`` and ``intensity``, normalized to the tallest peak.
+    fragments : pd.DataFrame
+        Assigned fragments with ``series``, ``number``, ``charge``, ``mz`` and ``intensity``.
+    sequence : str
+        Displayed peptide spelling.
+    label_offsets : dict of str to float
+        Horizontal label offsets in points, keyed by formatted ion label.
+
+    Returns
+    -------
+    list of Artist
+        The sequence-coverage artists, which :func:`fit_spectrum_headroom` keeps clear of the peaks.
+    """
+    ax.vlines(peaks.mz, 0, peaks.intensity, colors=MUTED, linewidth=LW["small"])
+    for series, group in fragments.groupby("series"):
+        ax.vlines(group.mz, 0, group.intensity, colors=ION_COLORS[series], linewidth=LW["large"])
+    ax.set_xlim(0, 1.08 * peaks.mz.max())
+    ax.set_yticks([0, 0.5, 1.0], ["0", "0.5", "1.0"])
+    ax.spines["left"].set_bounds(0, 1)
+    ax.set_xlabel("m/z")
+    ax.set_ylabel("intensity (a.u.)")
+    draw_fragment_labels(ax, fragments, label_offsets)
+    return draw_sequence_coverage(ax, sequence, fragments)
+
+
+def fit_spectrum_headroom(ax: plt.Axes, coverage: Sequence[Artist] = ()) -> None:
+    """Raise the intensity axis until the tallest peak and every peak label fit below a ceiling.
+
+    Parameters
+    ----------
+    ax : plt.Axes
+        Placed spectrum axes with intensities from 0 to 1 and peak labels drawn as annotations.
+    coverage : sequence of Artist
+        Sequence-coverage artists from :func:`draw_spectrum`, whose lowest edge sets the ceiling;
+        without them the ceiling is the top of the axes.
+    """
+    ax.figure.canvas.draw()
+    renderer = ax.figure.canvas.get_renderer()
+    gap = FRAGMENT_LABEL_SIZE / 3 * ax.figure.dpi / PT_PER_INCH
+    ceiling = min((artist.get_window_extent(renderer).y0 - gap for artist in coverage), default=ax.bbox.y1)
+    room = ceiling - ax.bbox.y0
+    rises = [
+        (float(label.xy[1]), label.get_window_extent(renderer).y1 - ax.transData.transform(label.xy)[1])
+        for label in ax.texts
+        if isinstance(label, Annotation)
+    ]
+    ax.set_ylim(0, max(value * ax.bbox.height / (room - rise) for value, rise in [(1.0, 0.0), *rises]))
 
 
 def parse_fragment_label(label: str) -> tuple[str, int, int]:

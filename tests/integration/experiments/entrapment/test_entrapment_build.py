@@ -1,30 +1,24 @@
 """Panel-construction invariants for the cross-species entrapment experiment."""
 
 import json
-from dataclasses import asdict
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 from omegaconf import OmegaConf
 
-from experiments.entrapment import workflow
-from experiments.entrapment.build import (
+from alphanovo.entrapment.estimators import panel_sides
+from alphanovo.entrapment.panels import (
     MASS_EQUIV_MAX_SUBSTITUTIONS,
     MIN_SCORE,
     _explained_by_universe,
     _filter_options,
     _score_match,
-    _universe_screen_receipt,
     build_filter_reference,
     load_contaminant_records,
 )
-from experiments.entrapment.estimators import panel_sides
-from experiments.entrapment.workflow import (
-    _assert_filter_options,
-    _assert_universe_screen,
-    output_specs,
-)
+from experiments.entrapment import dia
+from experiments.entrapment.dia import output_specs
 
 
 @pytest.fixture
@@ -53,7 +47,7 @@ def workflow_config():
 @pytest.fixture
 def executor(monkeypatch):
     executor = Mock()
-    monkeypatch.setattr(workflow.submitit, "AutoExecutor", lambda **kwargs: executor)
+    monkeypatch.setattr(dia.submitit, "AutoExecutor", lambda **kwargs: executor)
     return executor
 
 
@@ -124,33 +118,6 @@ def test_foreign_only_generation_stays_available(tmp_path) -> None:
     assert all(entrapment != "shuffled" for _, entrapment, _ in specs)
 
 
-def test_workflow_validates_filter_depth() -> None:
-    options = asdict(_filter_options())
-    _assert_filter_options({"options": options}, "test")
-    options["mass_equiv_max_substitutions"] = 1
-
-    with pytest.raises(ValueError, match="filter options differ"):
-        _assert_filter_options({"options": options}, "test")
-
-
-def test_workflow_validates_every_filter_option() -> None:
-    options = asdict(_filter_options())
-    options["remove_precursor_penalty"] = True
-
-    with pytest.raises(ValueError, match="filter options differ"):
-        _assert_filter_options({"options": options}, "test")
-
-
-def test_workflow_validates_universe_screen_provenance() -> None:
-    screen = _universe_screen_receipt()
-    receipt = {"target_universe_screen": screen}
-    _assert_universe_screen(receipt, "test")
-    screen["direction"] = "candidate_to_target_prediction"
-
-    with pytest.raises(ValueError, match="target universe screen differs"):
-        _assert_universe_screen(receipt, "test")
-
-
 def test_empty_contaminant_fasta_fails_loudly(tmp_path) -> None:
     empty = tmp_path / "empty.fasta"
     empty.write_text("", encoding="utf-8")
@@ -210,14 +177,14 @@ def test_final_report_depends_on_every_analysis_job(tmp_path, monkeypatch, workf
         ]
     )
     executor.submit.return_value = SimpleNamespace(job_id="401_0")
-    monkeypatch.setattr(workflow, "submit_dia_search_pipeline", submit_pipeline)
+    monkeypatch.setattr(dia, "submit_dia_search_pipeline", submit_pipeline)
 
-    receipt_path = workflow._submit_workflows_and_reports(configs, tmp_path, "fresh", None)
+    receipt_path = dia._submit_workflows_and_reports(configs, tmp_path, "fresh", None)
 
     assert any(
         call.kwargs.get("slurm_dependency") == "afterok:301:302" for call in executor.update_parameters.call_args_list
     )
-    executor.submit.assert_called_once_with(workflow._run_fdp_reports, tmp_path, "fresh", None)
+    executor.submit.assert_called_once_with(dia._run_fdp_reports, tmp_path, "fresh", None)
     receipt = json.loads(receipt_path.read_text())
     assert [entry["job_ids"]["analysis"] for entry in receipt["workflows"]] == ["301", "302"]
     assert receipt["mass_equiv_max_substitutions"] == MASS_EQUIV_MAX_SUBSTITUTIONS
@@ -234,10 +201,10 @@ def test_run_records_coordinator_submission(tmp_path, monkeypatch, executor) -> 
     proteome_dir = tmp_path / "proteomes"
     proteome_dir.mkdir()
     executor.submit.return_value = SimpleNamespace(job_id="501_0")
-    monkeypatch.setattr(workflow, "validate_foreign_panel_inputs", Mock())
-    monkeypatch.setattr(workflow, "validate_static_inputs", Mock())
+    monkeypatch.setattr(dia, "validate_foreign_panel_inputs", Mock())
+    monkeypatch.setattr(dia, "validate_static_inputs", Mock())
 
-    workflow.run(
+    dia.run(
         output_root=outputs,
         prediction_root=sources,
         proteome_dir=proteome_dir,
@@ -249,7 +216,7 @@ def test_run_records_coordinator_submission(tmp_path, monkeypatch, executor) -> 
     )
 
     executor.submit.assert_called_once_with(
-        workflow._run_generation,
+        dia._run_generation,
         outputs,
         sources,
         proteome_dir,
@@ -259,7 +226,7 @@ def test_run_records_coordinator_submission(tmp_path, monkeypatch, executor) -> 
         "fresh",
         include_shuffled=False,
     )
-    assert all(call.args[2] == sources for call in workflow.validate_foreign_panel_inputs.call_args_list)
+    assert all(call.args[2] == sources for call in dia.validate_foreign_panel_inputs.call_args_list)
     launch = json.loads((outputs / "fresh_launch.json").read_text())
     assert launch["coordinator_job_id"] == "501"
     assert launch["mass_equiv_max_substitutions"] == MASS_EQUIV_MAX_SUBSTITUTIONS

@@ -1,6 +1,7 @@
 import pytest
 
-from experiments.entrapment.estimators import (
+from alphanovo.entrapment.accepted_psms import passes_percolator_probability
+from alphanovo.entrapment.estimators import (
     classify_entrapment_proteins,
     combined_fdp,
     lower_bound_fdp,
@@ -41,3 +42,14 @@ def test_panel_sets_drop_peptides_longer_than_the_searchable_length() -> None:
     assert panel_sides(receipt, 9, 30) == ({"AAAAAAAAAK"}, {"KAAAAAAAAA"})
     assert panel_pairs(receipt, 9, 30) == [("AAAAAAAAAK", "KAAAAAAAAA")]
     assert len(panel_sides(receipt, 9, None)[0]) == 2
+
+
+@pytest.mark.parametrize(("probability", "expected"), [("0.989999", False), ("0.99", True), ("0.990001", True)])
+def test_reported_percolator_probability_uses_the_inclusive_entrapment_boundary(probability, expected):
+    assert passes_percolator_probability(probability) is expected
+
+
+@pytest.mark.parametrize("probability", ["nan", "inf", "-0.1", "1.1", ""])
+def test_invalid_reported_percolator_probability_fails_loudly(probability):
+    with pytest.raises(ValueError):
+        passes_percolator_probability(probability)

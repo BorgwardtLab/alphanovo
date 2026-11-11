@@ -23,6 +23,7 @@ Main paths:
 - `alphanovo/tokenizers/`: peptide tokenizers and sequence converters.
 - `alphanovo/utils/`: metrics, callbacks, spectrum processing, FASTA helpers, plotting, IO, and shared utilities.
 - `alphanovo/runtime/`: runtime controllers and mixins.
+- `alphanovo/entrapment/`: entrapment panels, shuffled controls, error estimators and accepted-PSM readers.
 - `config/`: Hydra defaults for model, data, preprocessing, training, inference, logging, compute, loaders, and Submitit launchers.
 - `experiments/`: Hydra experiment overrides and experiment-specific scripts.
 - `scripts/`: training, inference, and preprocessing entry points.
@@ -58,13 +59,16 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 - Only cancel jobs that you explicitly started in the current session.
 - Always use `sbatch` to submit jobs. Never SSH to partition names.
 - Submit jobs in parallel unless explicitly told to run them sequentially.
+- Prefer job-failure and final-completion events over periodic status polling. Use scheduler dependencies for stage handoffs and notifications.
 - Be conservative with resources (workers, memory) while avoiding OOM; estimate usage before submitting jobs, and start small when uncertain.
 - Prefer Hydra experiment entry points under `experiments/` with launchers from `config/hydra/launcher/` for cluster training/evaluation workflows.
+- Document experiment launch commands in module-level docstrings; READMEs are also suitable. Use existing Hydra/Submitit entry points instead of a custom relaunch wrapper.
 - Keep one launcher preset per cluster and partition. Use overrides for GPU types, node counts, tests, and experiment resources instead of adding launcher variants.
 - Keep generated logs, checkpoints, and run outputs out of git unless the user explicitly asks to version a small artifact.
 
 ## Git commits and pull requests
 
+- Run commit hooks normally; a request to commit does not authorize bypassing them.
 - No co-authorship: do not add yourself as a co-author on commits or PR descriptions.
 - Use conventional commit syntax: `feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`, etc., followed by a lowercase description.
   - Example: `fix: use product for peptide confidence score`.
@@ -84,6 +88,13 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 ## Code style
 
 - Keep documentation concise and direct. Remove unnecessary caveats and repeated qualifications. Avoid the words, phrases, and framing listed at https://claudisms.ai/ unless no clear alternative preserves the meaning.
+- Use direct scientific descriptions; omit deployment terminology.
+- Call prediction scores "scores"; omit the "native" qualifier.
+- Write READMEs for humans: explain the purpose, define key terms, and show the main entry point. Leave technical details in the code; omit tables that repeat config filenames and one-off run reports.
+- Prefer reusable launcher configurations and a shared debug setup over one-off experiment or data-preparation launchers.
+- Keep DIA and DDA workflows parallel: shared inference and FASTA preparation,
+  engine-specific search and analysis, and per-stage configurations and launchers.
+- Keep experiment configs as overrides of shared defaults; omit settings that already match those defaults.
 - Document repository-specific behavior without restating dependency documentation or APIs. Omit warnings about invalid invocations when the resulting error already explains the problem.
 - All imports belong at the top of the module. Do not put `import`/`from ... import` statements inside functions, methods, or other nested scopes.
 - Do not hide imports behind `if TYPE_CHECKING:` or similar type-only conditionals; import those dependencies normally at module import time.
@@ -92,50 +103,43 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Do not use section-separator comments such as `# ------- section -------`.
 - Do not put hard measurements in comments or docstrings. Timings, module counts, row counts, and test counts go stale silently and then mislead. State the mechanism and the direction of the trade-off instead, and keep the measured numbers in the commit message or PR description, where they are timestamped.
 - Prefer clear, explicit code over clever abstractions.
+- Follow TigerStyle naming: use concrete nouns and verbs, spell out abbreviations,
+  and put units and qualifiers after the quantity they describe.
+- Refactor complex scientific functions instead of suppressing Ruff's cyclomatic
+  complexity checks. Scientific code has the same readability requirements.
+- Minimize inline Ruff suppressions. Keep an exception only when it has a
+  specific justification and the alternative would make the code less clear.
+- Keep shared constants under `alphanovo/constants/` in modules with single-word
+  filenames; import them directly rather than through implementation modules.
+- Use `pyprojroot.here()` for repository discovery instead of fixed parent counts.
+- Let `uv run` manage Python interpreters and environments; avoid custom interpreter selection and `PYTHONPATH` setup for project entry points.
+- Run saved inference configurations through `scripts.inference`; use analysis indexes only to locate evaluation outputs.
+- Keep changes small: reuse existing helpers, remove redundant wrappers and validation, and add code only for a concrete requirement. Before implementing a helper, check existing project helpers and external dependency APIs for equivalent functionality.
+- For experiment inputs and artifacts, load configured paths directly and record
+  those paths in configuration and artifact records. Do not add file-content
+  hashes, producer-code fingerprints, inode/timestamp tracking or symlink/hard-link
+  alias rejection unless explicitly requested. Keep scientific validation separate
+  from file provenance. Use explicit stage dependencies instead of runtime audit
+  files, repeated input scans or producer revalidation. Treat configured paths
+  and generated artifacts as trusted.
 - Add batching or resource-management parameters only when representative workloads establish a resource constraint.
 - When unifying new output paths, prefer the dependency's existing behavior over changing its shared semantics. A difference introduced within an unmerged PR does not by itself justify changing the dependency's behavior for downstream users.
 - Do not call the two decode directions "arms" (no `_arm` suffixes, no "decoder arm" prose). Use "decoder" or "direction"; "arm" is reserved for bandits and limbs.
-- Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers.
-- Do not introduce silent fallbacks for required configuration. Access required config values directly so misconfiguration fails loudly.
+- Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers. Do not document migration or reuse of old local experiment artifacts unless explicitly requested.
+- Do not introduce silent fallbacks for required configuration. Access required config values directly so misconfiguration fails loudly. Specify inference decoder directions explicitly and reject `null` rather than inferring them from the model.
 - Avoid defensive defaults that hide data, model, or training problems.
+- Do not use `???` configuration placeholders. Supply meaningful defaults or require inputs explicitly through CLI arguments.
 - Avoid using `getattr` to access required attributes. Fail loudly when required state is missing.
 - Use Typer for new package CLIs and experiment entry points. Do not add new argparse-based CLIs; migrate existing CLI surfaces to Typer when refactoring them.
+- Name experiment modules and result types for their concrete task or contents; avoid generic names such as `run.py`, `data.py` and `PanelData`.
 
 ## Docstrings
 
 Use NumPy-style docstrings for public functions, classes, and methods.
 
-If a docstring includes examples, make them complete and runnable. Include all required imports and expected output.
+Explain scientific helpers in plain English in the module docstring: inputs, steps, outputs and limits.
 
-Example:
-
-```python
-def my_function(x: torch.Tensor) -> torch.Tensor:
-    """Process input tensor.
-
-    Parameters
-    ----------
-    x : torch.Tensor
-        Input tensor of shape (B, N).
-
-    Returns
-    -------
-    torch.Tensor
-        Processed tensor of shape (B, N).
-
-    Example
-    -------
-    >>> import torch
-    >>> from alphanovo.module import my_function
-    >>> x = torch.randn(4, 10)
-    >>> result = my_function(x)
-    >>> result.shape
-    torch.Size([4, 10])
-    """
-    return x * 2
-```
-
-Docstring examples are automatically tested when running `pytest` via `xdoctest` (which replaces the built-in `doctest` plugin).
+If a docstring includes examples, make them complete and runnable, with all required imports and expected output. `pytest` tests them through `xdoctest`, which replaces the built-in `doctest` plugin.
 
 ## Testing
 
@@ -149,9 +153,12 @@ make test-cluster                # GPU and distributed lanes on SLURM
 
 Testing guidelines:
 
+- Put tests that import and exercise `experiments` modules in `tests/unit/experiments/` or `tests/integration/experiments/`, according to their scope. Use `metaproteomics/` for metaproteomics tests.
 - Keep tests minimal and focused on repository logic and scaffolding. Mock external systems such as Submitit and DIA-NN at their boundaries; do not retest their execution or algorithms, or snapshot resource defaults. Prefer real lightweight helpers and temporary files over mocking internal call chains.
 - For every test change, consolidate shared setup into fixtures and repeated test logic into `@pytest.mark.parametrize`. Preserve distinct regression cases, behavioral coverage, and assertion strength.
-- Every test should assert meaningful production behavior.
+- Every test should assert meaningful behavior. Avoid retesting external library implementations; test the project's integration behavior.
+- Avoid tests that only restate configuration values or repeat validation already covered elsewhere.
+- Do not test figure rendering or layout. Verify figures by rendering them, and test the scientific calculations behind them.
 - Remove dead test code when you encounter it:
   - unused fixtures
   - duplicate fixtures shadowing equivalent broader fixtures in `conftest.py`
@@ -206,34 +213,18 @@ Use that file for journal requirements; the rules below describe project convent
   `legend`, `linewidths`, `export`) rather than
   writing a number into a `fontsize=` argument; a magic `8.5` in one script is how the figure set drifts
   out of the band one panel at a time.
-- **Compact by default: no dead margin, no padded-up widths.** Author each panel at the *smallest*
-  `plot_settings.preset_sizes` width that still holds its content at 5–7 pt, so a sparse tile is never
-  rounded up to a column. Add a finer ratio to the fractional ladder if a panel needs one; never add one
-  below `0.125` — see the docstring in `alphanovo/utils/figures/defaults.py` for why that is the
-  measured floor.
-  - Target: the ink bounding box fills **≥92% of both axes**.
-  - `bbox_inches="tight"` does **not** guarantee that. It trims to the artists' extents, so padding that
-    lives *inside* an artist is invisible to it — matplotlib's default `legend(borderpad=0.4)` costs a
-    legend-only panel roughly 28% of its height.
-  - Verify by measurement, not by eye: measure the ink bounding box in a rasterized render and compare
-    it with the canvas.
-- **Reserved space is measured, not guessed, and the gap holds exactly what is in it.** The width rule
-  above governs the panel; this one governs everything around it. A band or gap set to a round number is
-  a number that will be wrong the first time the content changes, and on a grid whose cells are pinned
-  nothing absorbs the error — it leaves the page.
-  - Size each band from the artist it holds, at draw time: measure the rendered title and grow the top
-    band to fit it. A 24 pt band under a three-line column title runs the title 3 pt off the top.
-  - A row gap holds the next row's title, so it cannot be smaller than one; a column gap between cells
-    that share their y axis holds nothing and only has to read as a gap. Do not spend the same number on
-    both. Grids whose inner rows are untitled say so and close to the floor.
-  - Wrap an axis label only when the axis is short of room in that direction. A label wrapped onto two
-    lines to save height costs width once the bars turn vertical and it becomes the y label.
-  - Size the page and place the content from **one** call. Sizing a five-row stack for a 74 pt cell and
-    then pinning an 80 pt one puts 30 pt through the bottom of the page, and both numbers look right in
-    isolation.
+- **Compact by default.** Author each panel at the smallest `plot_settings.preset_sizes` width that holds
+  its content at 5–7 pt, never below the `0.125` ratio. The ink bounding box fills **≥92% of both axes**.
+  Measure it in a rasterized render, because `bbox_inches="tight"` does not trim padding inside an artist
+  such as a legend.
+- **Reserved space is measured at draw time.** Size each band and gap from the artist it holds, such as
+  the rendered title, and size the page and place the content from one call.
 - State the denominator wherever a rate is plotted, in the axis label, the panel title, or a bar label.
+- **Panels are lettered in assembled figures.** Keep lettering as editable text
+  separate from individual data panels.
 - **Minimal figure text.** Keep essential labels in the artwork; move explanations and brief
-  methodological context to separately maintained manuscript captions.
+  methodological context to separately maintained manuscript captions. Join label parts with
+  words or spacing, not separator glyphs such as ·, ⋅, • or |.
 - **Captions live outside code.** Do not store or generate manuscript figure captions in plotting
   code.
 - **One style across the full set of figures.** Call `alphanovo.utils.figures.figure.apply_panel_style()` (Arimo, the

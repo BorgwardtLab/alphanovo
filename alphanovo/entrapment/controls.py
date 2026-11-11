@@ -1,0 +1,150 @@
+"""Build shuffled controls for an existing candidate set.
+
+Every original prediction, at every score and beam, excludes its literal
+sequence, mass-equivalent alternatives and complete ambiguity patterns from
+the controls. Every bag pattern is checked by its residue composition and
+resolved positions, including patterns without a usable anchor.
+"""
+
+import shutil
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from pyteomics import fasta
+
+from alphanovo.cli import dda_search
+from alphanovo.constants.search import DECOY_PREFIX
+from alphanovo.entrapment.panels import build_shuffled_pairs, filter_candidates, prediction_frames, result_receipt
+from alphanovo.utils.anchor_bag_matcher import parse_pattern
+from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, PREDICTION_COLUMN_PEPTIDE_UNMODIFIED
+from alphanovo.utils.peptides import normalize_peptide_sequence
+
+
+def _whole_pattern_match(elements: list[str | Counter], sequence: str) -> bool:
+    offset = 0
+    for element in elements:
+        length = len(element) if isinstance(element, str) else element.total()
+        piece = sequence[offset : offset + length]
+        if (piece if isinstance(element, str) else Counter(piece)) != element:
+            return False
+        offset += length
+    return offset == len(sequence)
+
+
+def _group_patterns(patterns: set[str]) -> dict[str, list[list[str | Counter]]]:
+    """Group complete patterns by composition, which every matching sequence must share."""
+    grouped = defaultdict(list)
+    for original in sorted(patterns):
+        pattern = normalize_peptide_sequence(original)
+        sequence = pattern.replace("[", "").replace("]", "")
+        grouped["".join(sorted(sequence))].append(parse_pattern(pattern))
+    return dict(grouped)
+
+
+def _matching_patterns(sequences: set[str], patterns: dict) -> set[str]:
+    return {
+        sequence
+        for sequence in sequences
+        if any(_whole_pattern_match(elements, sequence) for elements in patterns.get("".join(sorted(sequence)), ()))
+    }
+
+
+def prediction_universe(predictions: list[Path]) -> tuple[set[str], set[str]]:
+    """Read predictions at every score and beam, without the candidate selection filters.
+
+    Parameters
+    ----------
+    predictions : list of pathlib.Path
+        Original prediction CSVs.
+
+    Returns
+    -------
+    tuple
+        Every proposed sequence and every proposed bag pattern.
+    """
+    sequences: set[str] = set()
+    patterns: set[str] = set()
+    columns = [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_BAGS]
+    for frame in prediction_frames(predictions, columns):
+        sequences.update(frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].dropna())
+        bags = frame[PREDICTION_COLUMN_BAGS].dropna().astype(str).str.strip().str.upper()
+        patterns.update(bags[bags.str.contains("[", regex=False)].map(normalize_peptide_sequence))
+    return sequences, patterns
+
+
+def shuffled_controls(  # noqa: PLR0913
+    targets: list[str],
+    universe: set[str],
+    patterns: set[str],
+    reference: dict[str, str],
+    candidate_csv: Path,
+    workers: int,
+) -> tuple[list[tuple[str, str]], list[dict[str, object]], list[str]]:
+    """Pair candidates with shuffles that no prediction proposed and the reference does not explain.
+
+    Parameters
+    ----------
+    targets : list of str
+        Distinct I/L-normalized candidates.
+    universe : set of str
+        Every sequence proposed at any score and beam.
+    patterns : set of str
+        Every proposed bag pattern.
+    reference : dict of str to str
+        Reference proteins the controls are screened against.
+    candidate_csv : pathlib.Path
+        Scratch prediction CSV rewritten for each screened batch of shuffles.
+    workers : int
+        Processes scanning the reference.
+
+    Returns
+    -------
+    tuple
+        Sorted (candidate, control) pairs, one screening record per pass and the dropped candidates.
+    """
+    ambiguity = _group_patterns(patterns)
+
+    def screen(candidates: list[tuple[str, str]]) -> tuple[set[str], dict]:
+        rejected = _matching_patterns({sequence for _, sequence in candidates}, ambiguity)
+        remaining = [(target, sequence) for target, sequence in candidates if sequence not in rejected]
+        record = {"ambiguity_rejected": len(rejected)}
+        if not remaining:
+            return set(), record
+        result = filter_candidates([sequence for _, sequence in remaining], reference, candidate_csv, workers=workers)
+        return set(result.novel_peptides), {**record, **result_receipt(result)}
+
+    return build_shuffled_pairs(targets, universe, screen)
+
+
+def write_interleaved_database(source_targets: Path, reference_decoys: Path, pairs: list, destination: Path) -> None:
+    """Place each candidate beside its control, followed by their search decoys.
+
+    Parameters
+    ----------
+    source_targets : pathlib.Path
+        Frozen candidate FASTA, preserving the original headers and order.
+    reference_decoys : pathlib.Path
+        Existing reference target/decoy FASTA, copied unchanged.
+    pairs : list of tuple
+        Complete candidate/control pairing.
+    destination : pathlib.Path
+        New search database. Temporary appended FASTAs are written beside it.
+    """
+    records = list(fasta.read(str(source_targets)))
+    controls = dict(pairs)
+    appended = destination.with_name("appended.faa")
+    with appended.open("x") as handle:
+        for header, sequence in records:
+            control = controls[normalize_peptide_sequence(sequence)]
+            handle.write(f">{header}\n{sequence}\n>a|entrap_pooled_{sequence}\n{control}\n")
+    decoys = destination.with_name("appended_target_decoy.faa")
+    dda_search.prepare_target_decoys(appended, decoys)
+    appended_records = dict(fasta.read(str(decoys)))
+    with destination.open("xb") as output, reference_decoys.open("rb") as reference:
+        shutil.copyfileobj(reference, output, 8 * 1024 * 1024)
+        output.write(b"\n")
+        for header, sequence in records:
+            control_header = f"a|entrap_pooled_{sequence}"
+            for accession in (header, control_header, f"{DECOY_PREFIX}{header}", f"{DECOY_PREFIX}{control_header}"):
+                if accession in appended_records:
+                    output.write(f">{accession}\n{appended_records[accession]}\n".encode())

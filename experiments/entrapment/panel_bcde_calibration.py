@@ -29,8 +29,9 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS, SEARCHABLE_MAX_LENGTH
-from experiments.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
+from alphanovo.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
+from alphanovo.entrapment.panels import SEARCHABLE_MAX_LENGTH
+from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS
 
 DEFAULT_PANEL_ROOT = PATHS["panel_root"]
 OUT_DIR = PATHS["calibration_dir"]

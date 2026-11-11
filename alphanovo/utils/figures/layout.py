@@ -8,13 +8,20 @@ ticks, labels and titles take, and resizing the axes until those decorations fit
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
+import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
-from matplotlib.axis import Axis
+from matplotlib.axis import Axis, Tick
+from matplotlib.collections import Collection
+from matplotlib.colors import to_rgba_array
 from matplotlib.figure import Figure
 from matplotlib.font_manager import FontProperties
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
+from matplotlib.spines import Spine
 from matplotlib.text import Text
 from matplotlib.textpath import text_to_path
+from matplotlib.transforms import Bbox, ScaledTranslation, Transform
 
 from alphanovo.utils.figures.defaults import MAX_FONT_PT, MIN_FONT_PT, plot_settings
 from alphanovo.utils.figures.units import PT_PER_INCH
@@ -22,6 +29,7 @@ from alphanovo.utils.figures.units import PT_PER_INCH
 ROW_GAP_PT = 8.0
 LEGEND_GAP_PT = 4.0
 TILE_GAP_PT = 12.0
+BAR_LABEL_PAD_PT = plot_settings.font_sizes["medium"] / 3
 LAYOUT_TOLERANCE_PT = 0.01
 LAYOUT_PASSES = 8
 
@@ -178,7 +186,7 @@ def extent_pt(fig: Figure, artists: Sequence[Artist]) -> tuple[float, float, flo
 
 
 def decorations_pt(ax: Axes) -> tuple[float, float, float, float]:
-    """Return the room a drawn axes' ticks, labels, title and texts take beyond its box.
+    """Return the room a drawn axes' ticks, labels, title, texts and spine strokes take beyond its box.
 
     Parameters
     ----------
@@ -206,7 +214,14 @@ def decorations_pt(ax: Axes) -> tuple[float, float, float, float]:
     left, top, right, bottom = extent_pt(ax.figure, [ax])
     x0, y0, x1, y1 = (float(value) for value in ax.get_position().extents)
     page_w, page_h = page_size_pt(ax.figure)
-    return x0 * page_w - left, (1 - y1) * page_h - top, right - x1 * page_w, bottom - (1 - y0) * page_h
+    spines = [spine.get_linewidth() / 2 for spine in ax.spines.values() if ax.axison and spine.get_visible()]
+    stroke = max(spines, default=0.0)
+    return (
+        max(x0 * page_w - left, stroke),
+        max((1 - y1) * page_h - top, stroke),
+        max(right - x1 * page_w, stroke),
+        max(bottom - (1 - y0) * page_h, stroke),
+    )
 
 
 def line_ascent(fig: Figure, size: float) -> float:
@@ -292,6 +307,33 @@ def letter_lead(fig: Figure) -> float:
     return line_ascent(fig, plot_settings.panel_label["size"]) - line_ascent(fig, plot_settings.font_sizes["medium"])
 
 
+def key_transform(ax: Axes) -> Transform:
+    """Return axes coordinates shifted one legend gap right, so a key anchored at x = 0 clears the y axis.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes whose key is anchored in axes coordinates.
+
+    Returns
+    -------
+    Transform
+        Pass as ``bbox_transform`` with ``bbox_to_anchor=(0, 1)`` and ``loc="upper left"``.
+
+    Example
+    -------
+    >>> import matplotlib.pyplot as plt
+    >>> from alphanovo.utils.figures.layout import LEGEND_GAP_PT, key_transform
+    >>> fig = plt.figure(figsize=(2.0, 1.0), dpi=72)
+    >>> ax = fig.add_axes([0.25, 0.25, 0.5, 0.5])
+    >>> x, _ = key_transform(ax).transform((0, 1))
+    >>> round(float(x - ax.bbox.x0), 6) == LEGEND_GAP_PT
+    True
+    >>> plt.close(fig)
+    """
+    return ax.transAxes + ScaledTranslation(LEGEND_GAP_PT / PT_PER_INCH, 0, ax.figure.dpi_scale_trans)
+
+
 def panel_letter(fig: Figure, left: float, baseline: float, letter: str) -> Text:
     """Write a panel letter in the shared panel-label style.
 
@@ -322,6 +364,103 @@ def panel_letter(fig: Figure, left: float, baseline: float, letter: str) -> Text
     >>> plt.close(fig)
     """
     return fig.text(*page_point(fig, left, baseline), letter, ha="left", va="baseline", **plot_settings.panel_label)
+
+
+def columns(
+    width: float, gap: float, cells: Sequence[tuple[float, float, float | None, float]]
+) -> list[tuple[float, float, float]]:
+    """Split a row into cells that each hold their measured room around a fixed or weighted box.
+
+    Parameters
+    ----------
+    width : float
+        Row width in points.
+    gap : float
+        Points between neighbouring cells.
+    cells : sequence of tuple
+        For each cell: the room its decorations take left and right of its box, a fixed box
+        width or ``None``, and the weight that shares the remaining width among unfixed boxes.
+
+    Returns
+    -------
+    list of tuple of (float, float, float)
+        For each cell: its left edge, its box's left edge and its box width, in points.
+
+    Example
+    -------
+    >>> from alphanovo.utils.figures.layout import columns
+    >>> columns(100.0, 10.0, [(5.0, 0.0, None, 1.0), (0.0, 0.0, 20.0, 0.0)])
+    [(0.0, 5.0, 65.0), (80.0, 80.0, 20.0)]
+    """
+    rooms = sum(left + right for left, right, _, _ in cells) + gap * (len(cells) - 1)
+    fixed = sum(box for _, _, box, _ in cells if box is not None)
+    unit = (width - rooms - fixed) / sum(weight for _, _, box, weight in cells if box is None)
+    placed, cursor = [], 0.0
+    for left, right, box, weight in cells:
+        box_width = box if box is not None else weight * unit
+        placed.append((cursor, cursor + left, box_width))
+        cursor += left + box_width + right + gap
+    return placed
+
+
+def label_room_limit(ax: Axes, end: float, label: Text) -> float:
+    """Return the x-axis upper limit from zero that leaves room for a label after a bar end.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes at its final size.
+    end : float
+        Bar end in data units.
+    label : Text
+        Label drawn after the bar end, padded by ``BAR_LABEL_PAD_PT`` on both sides.
+
+    Returns
+    -------
+    float
+        Upper x limit at which the padded label ends at the right edge of the axes.
+
+    Example
+    -------
+    >>> import matplotlib.pyplot as plt
+    >>> from alphanovo.utils.figures.layout import label_room_limit
+    >>> fig = plt.figure(figsize=(2.0, 1.0))
+    >>> ax = fig.add_axes([0.1, 0.1, 0.8, 0.8])
+    >>> label = ax.text(40, 0, "40")
+    >>> fig.canvas.draw()
+    >>> bool(label_room_limit(ax, 40, label) > 40)
+    True
+    >>> plt.close(fig)
+    """
+    padding = BAR_LABEL_PAD_PT * ax.figure.dpi / PT_PER_INCH
+    width = label.get_window_extent(ax.figure.canvas.get_renderer()).width
+    return end / (1 - (width + 2 * padding) / ax.bbox.width)
+
+
+def fit_bar_labels(ax: Axes) -> None:
+    """Widen a horizontal bar chart from zero until every bar-end label fits inside the axes.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes at its final size whose patches are the bars and whose texts are their labels,
+        in the same order, as ``Axes.bar_label`` with ``BAR_LABEL_PAD_PT`` padding leaves them.
+
+    Example
+    -------
+    >>> import matplotlib.pyplot as plt
+    >>> from alphanovo.utils.figures.layout import BAR_LABEL_PAD_PT, fit_bar_labels
+    >>> fig = plt.figure(figsize=(2.0, 1.0))
+    >>> ax = fig.add_axes([0.1, 0.1, 0.8, 0.8])
+    >>> _ = ax.bar_label(ax.barh([0, 1], [10, 40]), fmt="%d", padding=BAR_LABEL_PAD_PT)
+    >>> fit_bar_labels(ax)
+    >>> bool(ax.get_xlim()[1] > 40)
+    True
+    >>> plt.close(fig)
+    """
+    ax.figure.canvas.draw()
+    right = max(label_room_limit(ax, bar.get_width(), label) for bar, label in zip(ax.patches, ax.texts, strict=True))
+    ax.set_xlim(0, right)
 
 
 def settle_layout(fig: Figure, place: Callable[[], Sequence[float]]) -> None:
@@ -370,47 +509,104 @@ def settle_layout(fig: Figure, place: Callable[[], Sequence[float]]) -> None:
     raise RuntimeError(f"the layout did not settle in {LAYOUT_PASSES} passes")
 
 
-def _drawn_texts(artist: Artist) -> Iterator[Text]:
+def _drawn(artist: Artist) -> Iterator[Artist]:
+    """Yield ``artist`` and its drawn descendants.
+
+    Axes turned off draw no axis or spines, and an axis draws only the ticks inside its view interval.
+    """
     if not artist.get_visible():
         return
-    if isinstance(artist, Text) and artist.get_text().strip():
-        yield artist
+    yield artist
+    if isinstance(artist, Axis):
+        low, high = sorted(artist.get_view_interval())
     for child in artist.get_children():
-        if isinstance(artist, Axes) and not artist.axison and isinstance(child, Axis):
+        if isinstance(artist, Axes) and not artist.axison and isinstance(child, Axis | Spine):
             continue
-        yield from _drawn_texts(child)
+        if isinstance(artist, Axis) and isinstance(child, Tick) and not low <= child.get_loc() <= high:
+            continue
+        yield from _drawn(child)
+
+
+def _stroke_width(artist: Artist) -> float:
+    """Widest stroke an artist draws, in points; 0 for fills, invisible edges and unstroked artists."""
+    if isinstance(artist, Line2D):
+        line = artist.get_linewidth() if artist.get_linestyle() not in {"None", "none", "", " "} else 0.0
+        marker = artist.get_markeredgewidth() if artist.get_marker() not in {"None", "none", "", " ", None} else 0.0
+        return max(line, marker)
+    if isinstance(artist, Patch | Collection):
+        edges = to_rgba_array(artist.get_edgecolor())
+        widths = np.atleast_1d(artist.get_linewidth())
+        if not len(edges) or not edges[:, 3].any():
+            return 0.0
+        return float(widths.max(initial=0.0))
+    return 0.0
+
+
+def _strokes(fig: Figure) -> list[tuple[float, Bbox]]:
+    """Draw the figure and return each stroked artist's widest line and its clipped extent, in pixels.
+
+    Bounding boxes measure patches, lines and collections by their paths, so a border centred on the
+    page edge measures as inside while half of its width is cut. Each extent is therefore padded by
+    half the artist's widest stroke.
+    """
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    strokes = []
+    for artist in _drawn(fig):
+        width = _stroke_width(artist)
+        if width <= 0:
+            continue
+        extent = artist.get_tightbbox(renderer)
+        if extent is not None:
+            strokes.append((width, extent.padded(renderer.points_to_pixels(width) / 2)))
+    return strokes
 
 
 def check_artwork(fig: Figure) -> None:
-    """Raise when drawn text leaves the 5-7 pt band or any ink leaves the page.
+    """Draw a figure and raise when text leaves the 5-7 pt band or any ink or stroke leaves the page.
 
     Parameters
     ----------
     fig : Figure
-        Figure whose canvas has been drawn.
+        Figure to draw and check.
 
     Raises
     ------
     ValueError
         If the figure draws no text, a drawn text is outside ``MIN_FONT_PT``-``MAX_FONT_PT``,
-        or the ink extends beyond the page by more than half a pixel.
+        the ink extends beyond the page by more than half a pixel, or a stroke, including half
+        its line width, runs past the page edge.
 
     Example
     -------
     >>> import matplotlib.pyplot as plt
+    >>> from matplotlib.patches import Rectangle
     >>> from alphanovo.utils.figures.layout import check_artwork
     >>> fig = plt.figure(figsize=(2.0, 1.0))
     >>> _ = fig.text(0.5, 0.5, "label", fontsize=6)
-    >>> fig.canvas.draw()
     >>> check_artwork(fig)
     >>> _ = fig.text(0.5, 0.2, "large", fontsize=9)
-    >>> fig.canvas.draw()
     >>> check_artwork(fig)
     Traceback (most recent call last):
     ValueError: text sizes [6.0, 9.0] leave the 5-7 pt band
     >>> plt.close(fig)
+    >>> fig = plt.figure(figsize=(2.0, 1.0))
+    >>> _ = fig.text(0.5, 0.5, "label", fontsize=6)
+    >>> border = Rectangle((0, 0), 0.5, 0.5, fill=False, edgecolor="black", linewidth=0.5, transform=fig.transFigure)
+    >>> _ = fig.add_artist(border)
+    >>> check_artwork(fig)
+    Traceback (most recent call last):
+    ValueError: a 0.50 pt stroke spans x -0.25 to 72.25 and y -0.25 to 36.25 pt on a 144.00 x 72.00 pt page
+    >>> plt.close(fig)
     """
-    sizes = sorted({float(text.get_fontsize()) for text in _drawn_texts(fig)})
+    strokes = _strokes(fig)
+    sizes = sorted(
+        {
+            float(artist.get_fontsize())
+            for artist in _drawn(fig)
+            if isinstance(artist, Text) and artist.get_text().strip()
+        }
+    )
     if not sizes:
         raise ValueError("the figure draws no text")
     if sizes[0] < MIN_FONT_PT or sizes[-1] > MAX_FONT_PT:
@@ -424,6 +620,17 @@ def check_artwork(fig: Figure) -> None:
             f"ink spans x {left:.2f} to {right:.2f} and y {bottom:.2f} to {top:.2f} pt "
             f"on a {page_w:.2f} x {page_h:.2f} pt page"
         )
+    for width, extent in strokes:
+        left, bottom, right, top = (value * PT_PER_INCH / fig.dpi for value in extent.extents)
+        if (
+            min(left, bottom) < -LAYOUT_TOLERANCE_PT
+            or right > page_w + LAYOUT_TOLERANCE_PT
+            or top > page_h + LAYOUT_TOLERANCE_PT
+        ):
+            raise ValueError(
+                f"a {width:.2f} pt stroke spans x {left:.2f} to {right:.2f} and y {bottom:.2f} to {top:.2f} pt "
+                f"on a {page_w:.2f} x {page_h:.2f} pt page"
+            )
 
 
 def save_artwork(fig: Figure, pdf_path: Path) -> None:
@@ -450,7 +657,6 @@ def save_artwork(fig: Figure, pdf_path: Path) -> None:
     ['panel.pdf', 'panel.png']
     >>> plt.close(fig)
     """
-    fig.canvas.draw()
     check_artwork(fig)
     pdf_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(pdf_path, metadata={"CreationDate": None, "ModDate": None})

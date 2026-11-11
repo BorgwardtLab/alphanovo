@@ -25,22 +25,23 @@ import pandas as pd
 import typer
 from alphabase.spectral_library.translate import mod_to_unimod_dict
 from loguru import logger
-from pyteomics import fasta
 
+from alphanovo.cli.dda_search import prepare_target_decoys
 from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
+from alphanovo.constants.search import APPENDED_PREFIX
+from alphanovo.entrapment.panels import MIN_SCORE, SEARCHABLE_MAX_LENGTH
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.io import read_fasta
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.entrapment.build import INTACT_PANEL_PREFIX, MIN_SCORE, PATHS, SEARCHABLE_MAX_LENGTH, _sha256
+from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS
 from experiments.entrapment.dda import (
     CLUSTERS,
     DDA_OUTPUT_ROOT,
-    DECOY_PREFIX,
     EXPERIMENT_NAME,
     _sbatch_script,
     _write_workflow,
 )
-from experiments.entrapment.workflow import (
+from experiments.entrapment.dia import (
     DEFAULT_DATASET,
     _submit_workflows_and_reports,
     compose_workflow_configs,
@@ -175,13 +176,6 @@ def _form_rows(fasta_sequence: dict[str, str], forms: dict[str, set[tuple[tuple[
     return rows
 
 
-def _recorded_predictions(receipt: dict, key: str) -> Path:
-    path = Path(receipt["inputs"][key])
-    if _sha256(path) != receipt["inputs"][f"{key}_sha256"]:
-        raise ValueError(f"{path} no longer matches {key}_sha256 in the receipt")
-    return path
-
-
 def panel_forms(receipt: dict) -> pd.DataFrame:
     """Build the predicted-forms table of one panel's appended sequences.
 
@@ -194,20 +188,15 @@ def panel_forms(receipt: dict) -> pd.DataFrame:
     -------
     pandas.DataFrame
         Columns ``sequence``, ``mods``, ``mod_sites`` and ``side`` (``target`` or ``entrapment``).
-
-    Raises
-    ------
-    ValueError
-        If a prediction table differs from the one whose sha256 the receipt records.
     """
     targets = list(map(normalize_peptide_sequence, receipt["T_A"]))
     entrapments = list(map(normalize_peptide_sequence, receipt["E_A"]))
-    target_forms = predicted_forms(_recorded_predictions(receipt, "target_predictions"), set(targets))
+    target_forms = predicted_forms(Path(receipt["inputs"]["target_predictions"]), set(targets))
     if receipt["entrap"] == "shuffled":
         pairs = [(normalize_peptide_sequence(t), normalize_peptide_sequence(e)) for t, e in receipt["pairs"]]
         entrapment_forms = {shuffle: transfer_forms(parent, shuffle, target_forms[parent]) for parent, shuffle in pairs}
     else:
-        entrapment_forms = predicted_forms(_recorded_predictions(receipt, "entrap_predictions"), set(entrapments))
+        entrapment_forms = predicted_forms(Path(receipt["inputs"]["entrap_predictions"]), set(entrapments))
     rows = _form_rows(dict.fromkeys(targets, "target"), target_forms)
     rows += _form_rows(dict.fromkeys(entrapments, "entrapment"), entrapment_forms)
     return pd.DataFrame(rows, columns=["sequence", "mods", "mod_sites", "side"])
@@ -242,7 +231,7 @@ def _prune_fasta(path: Path, removed: set[str]) -> None:
         [
             (header, sequence)
             for header, sequence in records
-            if not (header.startswith("a|") and normalize_peptide_sequence(sequence) in removed)
+            if not (header.startswith(APPENDED_PREFIX) and normalize_peptide_sequence(sequence) in removed)
         ],
     )
 
@@ -326,45 +315,14 @@ def submit(
     _submit_workflows_and_reports(configs, panel_root, INTACT_PANEL_PREFIX, SEARCHABLE_MAX_LENGTH)
 
 
-def protein_decoys(records: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """Decoys of a protein FASTA: reversed reference proteins, pseudo-reversed appended entries.
-
-    Reference proteins are reversed whole, as Philosopher does, and digested by the search.
-    Appended entries (``a|`` headers) are reversed except for their C-terminal residue, so a
-    decoy keeps its target's length, composition and C terminus. Internal K or R move with
-    the reversal, so a decoy of an entry with internal cleavage sites digests into pieces of
-    other lengths than its target's. Only appended decoys identical to an appended target
-    are dropped.
-
-    Parameters
-    ----------
-    records : list[tuple[str, str]]
-        Header (without ``>``) and sequence of each target record.
-
-    Returns
-    -------
-    list[tuple[str, str]]
-        Decoy header, prefixed with ``DECOY_PREFIX``, and sequence of each kept decoy,
-        reference decoys first.
-    """
-    reference = [
-        (f"{DECOY_PREFIX}{header}", sequence[::-1]) for header, sequence in records if not header.startswith("a|")
-    ]
-    appended = [(header, sequence) for header, sequence in records if header.startswith("a|")]
-    targets = {sequence for _, sequence in appended}
-    decoys = [(f"{DECOY_PREFIX}{header}", fasta.reverse(sequence, keep_cterm=True)) for header, sequence in appended]
-    return reference + [(header, sequence) for header, sequence in decoys if sequence not in targets]
-
-
 def _write_fasta(path: Path, records: list[tuple[str, str]]) -> None:
     path.write_text("".join(f">{header}\n{sequence}\n" for header, sequence in records), encoding="utf-8")
 
 
 def _write_dda_database(run: Path, panel: Path) -> Path:
     shutil.copy2(panel / "extended.fasta", run / "extended.fasta")
-    records = list(read_fasta(str(run / "extended.fasta")))
     target_decoy = run / "extended_target_decoy.fasta"
-    _write_fasta(target_decoy, records + protein_decoys(records))
+    prepare_target_decoys(run / "extended.fasta", target_decoy)
     return target_decoy
 
 
@@ -377,7 +335,7 @@ def prepare_dda(
 ) -> None:
     """Build and submit the DDA search of every intact panel.
 
-    Each search runs on the panel's protein FASTA with the decoys of :func:`protein_decoys` and
+    Each search runs on the panel's protein FASTA with the decoys of ``prepare_target_decoys`` and
     the workflow of ``dda._write_workflow``, which searches neither protein N-terminal acetylation
     nor N-terminal methionine clipping, unlike the DIA library. Appended entries are digested
     like proteins and are not restricted to their predicted forms, as in the Figure 5

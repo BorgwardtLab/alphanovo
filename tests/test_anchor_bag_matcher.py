@@ -14,6 +14,7 @@ from alphanovo.utils.anchor_bag_matcher import (
     SINGLE_TO_BAG,
     _compute_element_lengths,
     _select_seed_anchors_spaced,
+    anchor_bag_matches,
     anchor_bag_search,
     build_flat_proteome,
     expand_pattern_variants,
@@ -451,6 +452,34 @@ class TestSpacedAnchorMatching:
 class TestAnchorBagSearch:
     """Test anchor_bag_search() high-level API."""
 
+    @pytest.mark.parametrize("find_any", [False, True])
+    def test_reference_chunks_preserve_variant_owners_and_protein_boundaries(self, find_any):
+        fasta = {
+            "exact_first": "XXPENTIDEXX",
+            "equivalent": "XXPEGGTIDEXX",
+            "exact_later": "XXPENTIDEXX",
+            "boundary_left": "AAAAPE",
+            "boundary_right": "PTIDEAAAA",
+        }
+        patterns = ["PENTIDE", "PE[GG]TIDE", "PEPTIDE", "NOTFOUND"]
+        options = {"expand_mass_equivalents": True, "find_any": find_any}
+        expected = anchor_bag_search(patterns, fasta, max_reference_residues=1000, **options)
+        chunked = anchor_bag_search(patterns, fasta, max_reference_residues=14, **options)
+
+        assert chunked == expected
+        not_found, peptide_to_protein, _ = chunked
+        owners = {"exact_first", "equivalent"} | (set() if find_any else {"exact_later"})
+        assert peptide_to_protein["PENTIDE"] == owners
+        assert peptide_to_protein["PE[GG]TIDE"] == owners
+        assert not_found == {"PEPTIDE", "NOTFOUND"}
+
+    def test_reference_chunk_budget_includes_protein_separator(self):
+        with pytest.raises(ValueError):
+            anchor_bag_search(["PEPTIDE"], {"protein": "PEPTIDE"}, max_reference_residues=7)
+        assert anchor_bag_search(["PEPTIDE"], {"protein": "PEPTIDE"}, max_reference_residues=8)[1] == {
+            "PEPTIDE": {"protein"}
+        }
+
     def test_anchor_bag_search_basic(self, tmp_path):
         """Basic search with mixed patterns."""
         fasta_path = tmp_path / "test.fasta"
@@ -788,3 +817,17 @@ class TestMassEquivalenceExpansion:
         )
 
         assert "PENTLDE" in p2prot
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_anchor_bag_matches_agrees_with_anchor_bag_search(workers):
+    fasta = {
+        "P1": "MPEPTIDEKAAAA",
+        "P2": "GGGWAWKLLLL",
+        "P3": "MKTAYIAKQRQISFVK",
+        "P4": "QQQQPEPTLDE",
+        "P5": "HHHHHHHH",
+    }
+    patterns = ["P[EP]TIDE", "W[AW]K", "[KM]TAYIAK", "Q[QR]QI", "[ST]FVK", "C[CW]C"]
+    not_found, _, _ = anchor_bag_search(patterns, fasta, find_any=True)
+    assert anchor_bag_matches(patterns, fasta, workers=workers) == set(patterns) - not_found

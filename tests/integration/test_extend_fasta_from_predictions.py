@@ -191,6 +191,32 @@ class TestHasSearchableAnchor:
 class TestIndependentPeptideFiltering:
     """Overlapping predictions are filtered independently against the reference."""
 
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_repeated_peptide_searches_every_observed_bag(self, extend_fasta_paths, reverse):
+        fasta_path, predictions_path, output_path = extend_fasta_paths
+        write_fasta(fasta_path, {"prot1": "XXXACDEFHGIXXX"})
+        bags = ["ACDEF[GH]I", "ACDEFGHI"]
+        if reverse:
+            bags.reverse()
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": ["ACDEFGHI"] * 2,
+                "sequence_with_bags": bags,
+                "score": [0.95] * 2,
+            }
+        ).to_csv(predictions_path, index=False)
+
+        invoke_extend_fasta(
+            predictions_path,
+            fasta_path,
+            output_path,
+            score_min="0.9",
+            use_anchor_bags=True,
+            mass_equiv=False,
+        )
+
+        assert read_fasta_entries(output_path) == {"prot1": "XXXACDEFHGIXXX"}
+
     def test_overlapping_peptides_keep_independent_samples(self, extend_fasta_paths):
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "AAAAAKGGGGGR"})
@@ -628,11 +654,11 @@ class TestPerformAnchorBagSearch:
 
         not_found_exact = {"PEPTIDE", "SHORT"}
         peptide_to_bag = {
-            "PEPTIDE": "PE[IPT]DE",  # Has no anchor >= 4
-            "SHORT": "[SHORT]",  # All bag, no anchors
+            "PEPTIDE": {"PE[IPT]DE"},  # Has no anchor >= 4
+            "SHORT": {"[SHORT]"},  # All bag, no anchors
         }
 
-        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
+        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta, 1)
 
         assert "PEPTIDE" in unsearchable  # No anchor >= 4
         assert "SHORT" in unsearchable  # No anchors at all
@@ -646,10 +672,10 @@ class TestPerformAnchorBagSearch:
 
         not_found_exact = {"TESTPEPTIDE"}
         peptide_to_bag = {
-            "TESTPEPTIDE": "[AB]LONGANCHOR[CD]",  # "LONGANCHOR" is 10 chars
+            "TESTPEPTIDE": {"[AB]LONGANCHOR[CD]"},  # "LONGANCHOR" is 10 chars
         }
 
-        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
+        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta, 1)
 
         assert "TESTPEPTIDE" not in unsearchable
         assert searched == 1
@@ -662,12 +688,27 @@ class TestPerformAnchorBagSearch:
 
         not_found_exact = {"SEARCHABLE", "UNSEARCHABLE"}
         peptide_to_bag = {
-            "SEARCHABLE": "[AB]LONGANCHOR[CD]",  # Anchor >= 4
-            "UNSEARCHABLE": "[ABC]DE[FGH]",  # No anchor >= 4
+            "SEARCHABLE": {"[AB]LONGANCHOR[CD]"},  # Anchor >= 4
+            "UNSEARCHABLE": {"[ABC]DE[FGH]"},  # No anchor >= 4
         }
 
-        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
+        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta, 1)
 
         assert "UNSEARCHABLE" in unsearchable
         assert "SEARCHABLE" not in unsearchable
+        assert searched == 1
+
+    @pytest.mark.parametrize(("protein", "found"), [("XYZACDEFGHIKXYZ", {"ACDEFGHIK"}), ("XYZMMMMMMMMXYZ", set())])
+    def test_peptide_with_any_searchable_bag_is_searched(self, tmp_path, protein, found):
+        """A peptide is unsearchable only when all its bags are; otherwise its searchable bags decide."""
+        fasta_path = tmp_path / "test.fasta"
+        write_fasta(fasta_path, {"prot1": protein})
+        peptide_to_bag = {"ACDEFGHIK": {"ACDEF[GH]IK", "[ACD]EF[GHI]K"}}
+
+        found_by_bags, unsearchable, searched = _perform_anchor_bag_search(
+            {"ACDEFGHIK"}, peptide_to_bag, parse_fasta(fasta_path), 1
+        )
+
+        assert found_by_bags == found
+        assert unsearchable == set()
         assert searched == 1

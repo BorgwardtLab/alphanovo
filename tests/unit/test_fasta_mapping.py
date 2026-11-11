@@ -1,9 +1,19 @@
+import os
+import signal
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 import pytest
 from pyprojroot import here
 
-from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search, validate_fasta_format
+from alphanovo.utils.fasta_mapping import (
+    matched_peptides,
+    parse_fasta,
+    peptide_search,
+    scan_protein_slices,
+    validate_fasta_format,
+)
+from alphanovo.utils.peptides import normalize_peptide_sequence
 
 
 def write_fasta(path: Path, entries: dict[str, str]) -> None:
@@ -157,3 +167,22 @@ class TestValidateFastaFormat:
         is_valid, msg = validate_fasta_format(fasta_path)
         assert is_valid is False
         assert "no sequence" in msg.lower()
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_matched_peptides_agrees_with_peptide_search(toy_fasta_sequences, workers) -> None:
+    peptides = ["ACD", "PEPTLDE", "TTT", "MNP", "XYZ", "QQQQ", "ILT", "LIT"]
+    not_found, _, _ = peptide_search(peptides, toy_fasta_sequences, normalizer=normalize_peptide_sequence)
+    matched = matched_peptides(peptides, toy_fasta_sequences, normalize_peptide_sequence, workers)
+    assert matched == set(peptides) - not_found
+
+
+def _kill_worker(proteins: list) -> int:
+    if "KILLED" in proteins:
+        os.kill(os.getpid(), signal.SIGKILL)
+    return len(proteins)
+
+
+def test_scan_fails_when_a_worker_is_killed() -> None:
+    with pytest.raises(BrokenProcessPool):
+        scan_protein_slices(_kill_worker, ["ACDE"] * 8 + ["KILLED"] + ["ACDE"] * 8, workers=2)

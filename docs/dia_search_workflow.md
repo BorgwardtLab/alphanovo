@@ -10,7 +10,7 @@ flowchart LR
     S --> A[Analyze report]
 ```
 
-[`config/dia_search.yaml`](../config/dia_search.yaml) defines stage resources and workflow settings.
+[`config/search_stages/shared.yaml`](../config/search_stages/shared.yaml) holds the inference and FASTA-extension settings and stages shared with the [DDA workflow](dda_search_workflow.md); [`config/dia_search.yaml`](../config/dia_search.yaml) adds the spectral-library, search and analysis stages. [`alphanovo/cli/search.py`](../alphanovo/cli/search.py) selects and submits the stages of both workflows.
 
 The workflow submits one DIA-NN search job. DIA-NN selects mass accuracy and scan windows automatically when their configured values are zero.
 
@@ -53,7 +53,7 @@ uv run python scripts/dia_search.py \
 Inference arrays are capped at 10 GPUs. `p.hpcl8` and `p.hpcl93` share the CoC's combined co-tenant limit; check availability and leave headroom before using either profile during working hours.
 
 The command validates static inputs before submitting anything and prints each stage's SLURM job ID as it is created. Submitit logs are written below `paths.output_dir/logs/submitit/`.
-The latest submission chain is also written atomically to `paths.output_dir/dia_search_submission.json`; a partial submission retains every accepted job ID if a later submission fails.
+Once every stage is submitted, the job IDs are also written to `paths.output_dir/dia_search_submission.json`. The file records what was queued and no stage reads it.
 
 The `humanp1`, `humanp2`, and `mouse` profiles set HDF-loading overrides and batch size. The workflow supplies checkpoint, input, and output paths; model and inference settings use the standard defaults.
 

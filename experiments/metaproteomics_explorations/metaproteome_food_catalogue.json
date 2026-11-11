@@ -1,0 +1,15 @@
+{
+  "catalogue_kind": "finite manually reviewed explicit FoodOn-backed species catalogue, not a universal edible-species census",
+  "sources": [
+    {
+      "name": "FoodOn",
+      "path": "/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/source_inputs/food/foodon-v2025-02-01.owl"
+    }
+  ],
+  "inputs": {
+    "reviewed_selection": "/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/source_inputs/food/food_catalogue_selection.csv"
+  },
+  "outputs": {
+    "food_catalogue.csv": "/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/source_inputs/food/food_catalogue.csv"
+  }
+}

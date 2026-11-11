@@ -39,12 +39,16 @@ import pandas as pd
 import typer
 from loguru import logger
 
+from alphanovo.constants.search import ACCEPT_PROBABILITY, DECOY_PREFIX
+from alphanovo.entrapment.accepted_psms import passes_percolator_probability, target_proteins
+from alphanovo.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
+from alphanovo.entrapment.panels import SEARCHABLE_MAX_LENGTH
 from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.units import PT_PER_INCH, PT_PER_MM
 from alphanovo.utils.logging import configure_logging
-from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS, SEARCHABLE_MAX_LENGTH
+from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS
 from experiments.entrapment.calibration import (
     CALIBRATION_TILES,
     WORKING_LEVEL,
@@ -54,12 +58,12 @@ from experiments.entrapment.calibration import (
     place_grid,
     tile_title,
 )
-from experiments.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
-from experiments.entrapment.workflow import REPOSITORY_ROOT
+from experiments.entrapment.dia import REPOSITORY_ROOT
 
 FRAGPIPE_ROOT = PATHS["fragpipe_root"]
 FRAGPIPE_BIN = FRAGPIPE_ROOT / "bin" / "fragpipe"
-PHILOSOPHER_BIN = FRAGPIPE_ROOT / "tools" / "Philosopher" / "philosopher-v5.1.1"
+PHILOSOPHER_TOOL = Path("Philosopher") / "philosopher-v5.1.1"
+PHILOSOPHER_BIN = FRAGPIPE_ROOT / "tools" / PHILOSOPHER_TOOL
 WORKFLOW_TEMPLATE = FRAGPIPE_ROOT / "workflows" / "Default.workflow"
 VARIABLE_MODS = (
     "15.9949,M,true,3; 42.0106,[^,false,1; 79.96633,STY,false,3; -17.0265,nQnC,false,1; -18.0106,nE,false,1; "
@@ -74,12 +78,10 @@ CPUS = 32
 JOB_MEM_GB = 64
 HEAP_GB = 48
 TIME_LIMIT = "04:00:00"
-DECOY_PREFIX = "rev_"
 EXPERIMENT_NAME = "dda"
 DDA_OUTPUT_ROOT = PATHS["dda_output_root"]
 FDR_LEVELS = (0.001, 0.002, 0.003, 0.005, 0.0075, 0.01, 0.0125, 0.015, 0.02, 0.03, 0.05)
 MIN_LENGTH = 9
-ACCEPT_PROBABILITY = 0.99
 PSM_COLUMNS = ["Peptide", "Probability", "Protein", "Mapped Proteins"]
 DEFAULT_PANEL_DIR = REPOSITORY_ROOT / "results" / "entrapment_dda"
 PAGE_W_PT = plot_settings.preset_sizes["single"] * PT_PER_MM
@@ -87,8 +89,8 @@ PAGE_W_PT = plot_settings.preset_sizes["single"] * PT_PER_MM
 app = typer.Typer(add_completion=False, help=__doc__)
 
 
-def _philosopher(arguments: list[str], cwd: Path) -> None:
-    subprocess.run([str(PHILOSOPHER_BIN), *arguments], cwd=cwd, check=True)  # noqa: S603
+def _philosopher(arguments: list[str], cwd: Path, executable: Path = PHILOSOPHER_BIN) -> None:
+    subprocess.run([str(executable), *arguments], cwd=cwd, check=True)  # noqa: S603
 
 
 def _filter_arguments(level: float) -> list[str]:
@@ -156,18 +158,25 @@ def _target_decoy_fasta(run_dir: Path) -> Path:
     return Path(db_path)
 
 
-def _filter_level(run_dir: Path, target_decoy_fasta: Path, level: float) -> None:
+def filter_level(
+    run_dir: Path,
+    target_decoy_fasta: Path,
+    level: float,
+    experiment_name: str = EXPERIMENT_NAME,
+    executable: Path = PHILOSOPHER_BIN,
+) -> None:
     """Rerun Philosopher's filter and report at one FDR level in its own workspace."""
     level_dir = run_dir / "sweep" / f"fdr_{level:g}"
     level_dir.mkdir(parents=True)
-    _philosopher(["workspace", "--init", "--nocheck"], level_dir)
-    _philosopher(["database", "--annotate", str(target_decoy_fasta), "--prefix", DECOY_PREFIX], level_dir)
+    _philosopher(["workspace", "--init", "--nocheck"], level_dir, executable)
+    _philosopher(["database", "--annotate", str(target_decoy_fasta), "--prefix", DECOY_PREFIX], level_dir, executable)
     _philosopher(
-        ["filter", *_filter_arguments(level), "--tag", DECOY_PREFIX, "--pepxml", str(run_dir / EXPERIMENT_NAME)],
+        ["filter", *_filter_arguments(level), "--tag", DECOY_PREFIX, "--pepxml", str(run_dir / experiment_name)],
         level_dir,
+        executable,
     )
-    _philosopher(["report"], level_dir)
-    _philosopher(["workspace", "--clean", "--nocheck"], level_dir)
+    _philosopher(["report"], level_dir, executable)
+    _philosopher(["workspace", "--clean", "--nocheck"], level_dir, executable)
     if not (level_dir / "psm.tsv").is_file():
         raise RuntimeError(f"philosopher wrote no psm.tsv in {level_dir}")
 
@@ -194,49 +203,77 @@ def search(run_dir: Path = typer.Option(..., help="A directory written by intact
         raise RuntimeError(f"FragPipe wrote no psm.tsv in {run_dir / EXPERIMENT_NAME}")
     target_decoy_fasta = _target_decoy_fasta(run_dir)
     for level in FDR_LEVELS:
-        _filter_level(run_dir, target_decoy_fasta, level)
+        filter_level(run_dir, target_decoy_fasta, level)
 
 
-def _sweep_psm(run_dir: Path, level: float) -> Path:
+def sweep_psm(run_dir: Path, level: float) -> Path:
     return run_dir / "sweep" / f"fdr_{level:g}" / "psm.tsv"
 
 
-def load_accepted(psm_path: Path) -> pd.DataFrame:
-    """Accepted PSM rows on appended or entrapment entries only, with normalized peptides.
+def load_accepted(psm_path: Path, runs: set[str] | None = None) -> pd.DataFrame:
+    """Read appended/control PSMs, excluding search decoys and reference assignments.
 
-    Razor and mapped proteins are joined the way the DIA reports list protein identifiers.
+    Parameters
+    ----------
+    psm_path : pathlib.Path
+        Philosopher PSM report after threshold filtering.
+    runs : set of str, optional
+        Expected acquisition names. When supplied, extract and validate them
+        from Spectrum identifiers for per-acquisition counts.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Accepted rows with normalized peptides and optional acquisition names.
     """
-    frame = pd.read_csv(psm_path, sep="\t", usecols=PSM_COLUMNS, dtype={"Mapped Proteins": str})
-    mapped = frame["Mapped Proteins"].fillna("").str.replace(", ", ";", regex=False)
-    protein_ids = frame["Protein"].str.cat(mapped, sep=";").str.strip(";")
-    return flag_entrapment_hits(frame, protein_ids, frame["Peptide"], MIN_LENGTH)
+    columns = [*PSM_COLUMNS, "Spectrum"] if runs is not None else PSM_COLUMNS
+    frame = pd.read_csv(psm_path, sep="\t", usecols=columns, keep_default_na=False)
+    proteins = frame[["Protein", "Mapped Proteins"]].apply(lambda row: target_proteins(row.to_dict()), axis=1)
+    frame = frame.loc[proteins.map(bool)].copy()
+    if runs is not None:
+        frame["run"] = frame["Spectrum"].str.rsplit(".", n=3).str[0]
+        if set(frame["run"]) - runs:
+            raise ValueError(f"Unexpected acquisitions in {psm_path}")
+    return flag_entrapment_hits(frame, proteins.loc[frame.index].map(";".join), frame["Peptide"], MIN_LENGTH)
 
 
-def sweep_rows(receipt: dict, accepted_by_level: dict[float, pd.DataFrame]) -> list[dict]:
+def sweep_rows(
+    receipt: dict,
+    accepted_by_level: dict[float, pd.DataFrame],
+    max_length: int | None,
+    runs: list[str] | None = None,
+) -> list[dict]:
     """Evaluate every estimator at every FDR level and evidence filter for one panel.
 
-    Panel members longer than ``SEARCHABLE_MAX_LENGTH``, the search's digest bound, cannot be
-    identified whole and are not counted. The paired estimator ranks by the best Percolator
-    probability of each peptide, the DDA counterpart of ranking by PEP.
+    Panel members longer than ``max_length``, the search's digest bound, cannot be identified
+    whole and are not counted. The paired estimator ranks by the best Percolator
+    probability of each peptide, the DDA counterpart of ranking by PEP. If ``runs`` is
+    supplied, count each acquisition separately using the pooled-filtered rows, including
+    empty runs.
     """
-    target_panel, entrap_panel = panel_sides(receipt, MIN_LENGTH, SEARCHABLE_MAX_LENGTH)
-    pairs = panel_pairs(receipt, MIN_LENGTH, SEARCHABLE_MAX_LENGTH)
+    target_panel, entrap_panel = panel_sides(receipt, MIN_LENGTH, max_length)
+    pairs = panel_pairs(receipt, MIN_LENGTH, max_length)
     rows = []
     for level, accepted in sorted(accepted_by_level.items()):
-        for evidence_filter, subset in (
-            ("none", accepted),
-            ("accept_list", accepted[accepted["Probability"] >= ACCEPT_PROBABILITY]),
-        ):
-            rows.append(
-                {
-                    "target": receipt["target"],
-                    "donor": receipt["entrap"],
-                    "arm": "shuffled" if pairs is not None else "foreign",
-                    "evidence_filter": evidence_filter,
-                    "fdr_level": level,
-                    **estimate_panel(subset, target_panel, entrap_panel, pairs, "Probability", higher_is_better=True),
-                }
-            )
+        populations = [(None, accepted)] if runs is None else [(run, accepted.loc[accepted.run == run]) for run in runs]
+        for run, population in populations:
+            for evidence_filter, subset in (
+                ("none", population),
+                ("accept_list", population[population["Probability"].map(passes_percolator_probability).astype(bool)]),
+            ):
+                rows.append(
+                    {
+                        **({"run": run} if run is not None else {}),
+                        "target": receipt["target"],
+                        "donor": receipt["entrap"],
+                        "arm": "shuffled" if pairs is not None else "foreign",
+                        "evidence_filter": evidence_filter,
+                        "fdr_level": level,
+                        **estimate_panel(
+                            subset, target_panel, entrap_panel, pairs, "Probability", higher_is_better=True
+                        ),
+                    }
+                )
     return rows
 
 
@@ -249,11 +286,17 @@ def analyze(
     configure_logging()
     rows = []
     for run_dir in sorted(output_root.glob(f"*/dda_{panel_prefix}_*")):
-        if not all(_sweep_psm(run_dir, level).is_file() for level in FDR_LEVELS):
+        if not all(sweep_psm(run_dir, level).is_file() for level in FDR_LEVELS):
             logger.warning("{}: sweep incomplete, skipped", run_dir)
             continue
         receipt = json.loads((run_dir / "entrapment_sets.json").read_text(encoding="utf-8"))
-        rows.extend(sweep_rows(receipt, {level: load_accepted(_sweep_psm(run_dir, level)) for level in FDR_LEVELS}))
+        rows.extend(
+            sweep_rows(
+                receipt,
+                {level: load_accepted(sweep_psm(run_dir, level)) for level in FDR_LEVELS},
+                SEARCHABLE_MAX_LENGTH,
+            )
+        )
         logger.info("swept {}", run_dir)
     if not rows:
         raise RuntimeError(f"no completed DDA searches under {output_root}")

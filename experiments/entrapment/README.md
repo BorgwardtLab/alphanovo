@@ -36,7 +36,7 @@ general FASTA-extension and DIA-search code.
 Run from the repository root:
 
 ```bash
-uv run python -m experiments.entrapment.workflow run
+uv run python -m experiments.entrapment.dia run
 ```
 
 The command immediately submits a CPU coordinator and writes
@@ -44,7 +44,7 @@ The command immediately submits a CPU coordinator and writes
 
 1. builds nine foreign panels and nine shuffled controls with two composed
    mass-equivalent substitutions;
-2. validates every receipt, FASTA, panel source, raw file, executable, and search configuration;
+2. checks peptide-set counts, shuffled pairs, entrapment ratios and required search inputs;
 3. submits the independent `speclib -> search -> analysis` chains; and
 4. submits one final job with an `afterok` dependency on every analysis job.
 
@@ -52,13 +52,16 @@ The final job writes `entrapment_fdp_stack.csv` under the output root. Its job I
 complete search job graph are recorded in `entrapment_submissions.json`. DIA-NN receives a valid C
 locale from the shared runner, so no shell environment setup is required.
 
+Configured input paths and generated panels are trusted. The workflow records
+their paths and filtering settings without hashing or rechecking their origin.
+
 Shuffled controls are enabled by default; pass `--no-include-shuffled` for foreign panels
 only. Each generation requires unused panel directories and receipts. Pass a new
 `--panel-prefix` for another generation. After inspecting a failed or interrupted search
 chain, restart incomplete stages and regenerate the result tables with:
 
 ```bash
-uv run python -m experiments.entrapment.workflow resubmit-incomplete
+uv run python -m experiments.entrapment.dia resubmit-incomplete
 ```
 
 To use a different proteome directory, run
@@ -98,8 +101,8 @@ uv run python -m experiments.entrapment.intact prepare --species E_coli ...
 uv run python -m experiments.entrapment.intact submit --species E_coli ...
 ```
 
-`prepare` checks each prediction file against the hash in the panel receipt and writes the forms
-to `appended_forms.tsv`. `DIANN_KNOWN_UNIMOD` lists the modifications DIA-NN 2.3.2 recognises in a
+`prepare` reads the prediction files recorded in the panel receipt and writes the forms to
+`appended_forms.tsv`. `DIANN_KNOWN_UNIMOD` lists the modifications DIA-NN 2.3.2 recognises in a
 library without `unimod.obo` in its installation folder, found by loading a library containing each
 accession the panels' predictions use. Forms with any other modification are left out, and
 sequences left without a form are removed from the panel, together with their shuffle partner,
@@ -145,7 +148,8 @@ uv run python -m experiments.entrapment.dda panels
 and submits its search through the cluster's login node. The search runs on the panel's protein
 FASTA, so appended entries are digested like proteins and are not restricted to their predicted
 forms. Reference decoys reverse each protein; decoys of appended entries reverse each sequence
-except its C-terminal residue, and appended decoys identical to an appended target are dropped.
+except its C-terminal residue, and appended decoys equal to an appended target after I/L
+normalization are dropped.
 
 `dda._write_workflow` writes the FragPipe 22.0 `Default.workflow` with the settings of the
 metaproteome searches: strict trypsin, fixed carbamidomethylation, one missed cleavage, 7–30
@@ -166,8 +170,11 @@ choose another destination.
 
 ## Shared estimators and calibration plots
 
-`estimators.py` contains the shared FDP estimators, hit classification, and panel scoring
-used by the DIA and DDA analyses. `calibration.py` draws their calibration tiles.
+The reusable parts live in the `alphanovo/entrapment/` package: `panels.py` builds foreign and
+shuffled panels, `controls.py` builds shuffled controls for an existing candidate set,
+`estimators.py` holds the FDP estimators, hit classification and panel scoring used by the DIA
+and DDA analyses, and `accepted_psms.py` reads accepted FragPipe matches. This directory keeps the
+configured paths and the entry points. `calibration.py` draws the calibration tiles.
 The manuscript DIA sweep of Figure 3b-e runs from the repository root with:
 
 ```bash

@@ -16,7 +16,7 @@ from itertools import product
 from alphabase.constants.aa import calc_AA_masses
 
 from alphanovo.constants import INSTRUMENT_MASS_TOL_DA
-from alphanovo.utils.fasta_mapping import peptide_search
+from alphanovo.utils.fasta_mapping import matched_peptides
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 STANDARD_AMINO_ACIDS = "GAVLIPFWMSTCYHDENQKR"
@@ -272,6 +272,7 @@ def find_mass_equivalent_matches(
     fasta: dict[str, str],
     peptide_to_modified: dict[str, set[str]] | None = None,
     options: MassEquivalentSearchOptions | None = None,
+    workers: int = 1,
 ) -> set[str]:
     """Find peptides explained by exact or mass-equivalent FASTA matches.
 
@@ -286,6 +287,8 @@ def find_mass_equivalent_matches(
         mass-equivalent variants.
     options : MassEquivalentSearchOptions | None, optional
         Variant generation and batching settings.
+    workers : int, optional
+        Processes scanning disjoint slices of the reference.
 
     Returns
     -------
@@ -311,7 +314,6 @@ def find_mass_equivalent_matches(
         )
         if not variant_to_peptides:
             continue
-        not_found, _, _ = peptide_search(variant_to_peptides, fasta, normalizer=normalize_peptide_sequence)
-        for variant in set(variant_to_peptides) - not_found:
+        for variant in matched_peptides(variant_to_peptides, fasta, normalize_peptide_sequence, workers):
             explained.update(variant_to_peptides[variant])
     return explained

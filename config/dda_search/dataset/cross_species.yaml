@@ -1,0 +1,42 @@
+# @package _global_
+cross_species:
+  species: E_coli
+  accessions:
+    D_radiodurans: UP000002524
+    D_rerio: UP000000437
+    Drosophila: UP000000803
+    E_coli: UP000000625
+    G_gallus: UP000000539
+    G_max: UP000008827
+    G_tundricola: UP000000343
+    Halobacterium_sp: UP000000554
+    O_cuniculus: UP000001811
+    P_tricornutum: UP000000759
+  dda_files:
+    D_radiodurans: /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/D_radiodurans/mzML/20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_D_radiodurans_DDA.mzML
+    D_rerio: /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/D_rerio/mzML/20260413-185031-623164-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_D_rerio_DDA.mzML
+    Drosophila: /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/Drosophila/mzML/20260413-160616-708781-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_Drosophila_DDA.mzML
+    E_coli: /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/E_coli/mzML/20260413-204023-959016-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_E_coli_DDA.mzML
+    G_gallus: /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/G_gallus/mzML/20260413-175605-499522-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_G_gallus_DDA.mzML
+    G_max: /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/G_max/mzML/20260413-151150-062833-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_G_max_DDA.mzML
+    G_tundricola: /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/G_tundricola/mzML/20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_G_tundricola_DDA.mzML
+    Halobacterium_sp: /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/Halobacterium_sp/mzML/20260413-194458-290409-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_Halobacterium_sp_DDA.mzML
+    O_cuniculus: /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/O_cuniculus/mzML/20260413-170039-850347-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_O_cuniculus_DDA.mzML
+    P_tricornutum: /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/P_tricornutum/mzML/20260413-141726-060819-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_P_tricornutum_DDA.mzML
+
+paths:
+  checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/ms9_pp2_comp02_pd_retr/model-epoch12-step058020-peprecall0.5156.ckpt
+  reference_fastas:
+    - /fs/pool/pool-mann-projects/Lebedev/dark/databases/proteomes/jbmr/${cross_species.species}_${cross_species.accessions.${cross_species.species}}.fasta
+  hdf_dir: /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/${cross_species.species}/hdf
+  predictions:
+    - ${paths.output_dir}/predictions/*_predictions.csv
+  output_dir: /fs/pool/pool-mann-borgwardt/alphanovo/dda/cross_species/${cross_species.species}
+  dda_files:
+    - ${cross_species.dda_files.${cross_species.species}}
+
+inference:
+  hydra_overrides:
+    - data.dataset_type=in_memory
+    - loaders.val_batch_size=32
+    - model.varlen=false

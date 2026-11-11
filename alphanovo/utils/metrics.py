@@ -32,7 +32,6 @@ Some metrics (MassAUC, MassPrecisionRecall, MassRecallAtFDR) cannot be computed
 in batches; call compute_unbatched() with the full dataset instead of update()/compute().
 """
 
-import bisect
 import inspect
 import warnings
 from abc import ABC, abstractmethod
@@ -816,12 +815,8 @@ class MassMetrics(AbstractPeptideMetric):
             pred = preds[i].unsqueeze(0) if preds[i].dim() == 0 else preds[i]
             conf_i = conf[i]
 
-            masses_targ = [
-                self.alphabet.idx_to_mass[x.item()] for x in targ if x.item() not in self.alphabet.special_indices
-            ]
-            masses_pred = [
-                self.alphabet.idx_to_mass[x.item()] for x in pred if x.item() not in self.alphabet.special_indices
-            ]
+            masses_targ = self._token_masses(targ)
+            masses_pred = self._token_masses(pred)
 
             n_targ_aa += len(masses_targ)
             if conf_i >= threshold and len(masses_pred) > 0:
@@ -867,6 +862,14 @@ class MassMetrics(AbstractPeptideMetric):
             aa_prec = n_match_aa / n_pred_aa
 
         return aa_prec, aa_recall, pep_recall, pep_precision
+
+    def _token_masses(self, sequence: torch.Tensor) -> list[float]:
+        """Convert a sequence to token masses, excluding metric special tokens."""
+        return [
+            self.alphabet.idx_to_mass[token]
+            for token in sequence.tolist()
+            if token not in self.alphabet.special_indices
+        ]
 
     def _novor_match(
         self,
@@ -1031,48 +1034,64 @@ class MassRecallAtFDR(MassMetrics):
 
     def find_recall_at_fdr(
         self,
-        targs: torch.Tensor | list[torch.Tensor],
-        preds: torch.Tensor | list[torch.Tensor],
-        conf: list[float],
-        fdr: float = 0.05,
+        matches: list[bool] | np.ndarray,
+        scores: list[float] | np.ndarray | torch.Tensor,
     ) -> tuple[float, float]:
-        """Get model recall and threshold for specified FDR."""
-        conf_arr = np.array(conf)
-        order = conf_arr.argsort()[::-1]
-        matches = np.array(self._get_peptide_matches(targs, preds))
-        matches = matches[order]
-        conf_arr = conf_arr[order]
+        """Find an inclusive score cutoff from precomputed peptide matches.
 
-        csum = np.cumsum(matches)
-        precision = csum / (np.arange(len(matches)) + 1)
-        recall = csum / len(matches)
+        Parameters
+        ----------
+        matches, scores : array-like
+            Match flags and scores for the same labelled spectra.
 
-        # if precision never greater than FDR
-        if all(precision < (1 - fdr)):
-            # recall = 0, threshold = 1
-            return 0.0, 1.0
+        Returns
+        -------
+        tuple of float
+            Recall and lowest cutoff satisfying the configured FDR; infinity accepts nothing.
+        """
+        scores = np.asarray(scores)
+        if not len(scores):
+            return 0.0, float("inf")
+        order = scores.argsort()[::-1]
+        scores = scores[order]
+        true_positives = np.cumsum(np.asarray(matches)[order])
 
-        # bisect requires ascending order
-        idx = len(precision) - bisect.bisect_right(precision[::-1], 1 - fdr) - 1
-        return recall[idx], conf_arr[idx]
+        # Equal scores must be accepted together; cumulative precision can recover.
+        score_changes = np.flatnonzero(scores[:-1] != scores[1:])
+        threshold_indices = np.append(score_changes, len(scores) - 1)
+        precision = true_positives[threshold_indices] / (threshold_indices + 1)
+        valid_indices = threshold_indices[precision >= 1 - self.fdr]
+        if not len(valid_indices):
+            return 0.0, float("inf")
+        index = valid_indices[-1]
+        recall = true_positives[index] / len(scores)
+        return float(recall), float(scores[index])
 
-    def _get_peptide_matches(
+    def get_peptide_matches(
         self,
-        targets: torch.Tensor,
-        predictions: torch.Tensor,
+        targets: torch.Tensor | list[torch.Tensor],
+        predictions: torch.Tensor | list[torch.Tensor],
     ) -> list[bool]:
+        """Compare modified peptides using the existing residue-mass tolerances.
+
+        Parameters
+        ----------
+        targets, predictions : torch.Tensor or list of torch.Tensor
+            Label and prediction tokens for the same spectra.
+
+        Returns
+        -------
+        list of bool
+            Full peptide matches, reusable across pooled and group calculations.
+        """
+        predictions, targets = self.pad_and_stack_sequences(predictions, targets)
         matches: list[bool] = []
         for i in range(targets.shape[0]):
             targ = targets[i]
             pred = predictions[i]
 
-            # Convert to masses
-            masses_targ = [
-                self.alphabet.idx_to_mass[x.item()] for x in targ if x.item() not in self.alphabet.special_indices
-            ]
-            masses_pred = [
-                self.alphabet.idx_to_mass[x.item()] for x in pred if x.item() not in self.alphabet.special_indices
-            ]
+            masses_targ = self._token_masses(targ)
+            masses_pred = self._token_masses(pred)
 
             if len(masses_pred) == 0 or len(masses_targ) == 0:
                 matches.append(False)
@@ -1104,8 +1123,15 @@ class MassRecallAtFDR(MassMetrics):
         prec_charge: torch.Tensor | None,
         conf: torch.Tensor | None,
     ) -> dict[str, float]:
-        preds, targets = self.pad_and_stack_sequences(preds, targets)
-        recall, threshold = self.find_recall_at_fdr(targets, preds, conf, fdr=self.fdr)
+        """Match the complete labelled population at the configured FDR.
+
+        Returns
+        -------
+        dict of str to float
+            Recall and inclusive score threshold for all supplied spectra.
+        """
+        matches = self.get_peptide_matches(targets, preds)
+        recall, threshold = self.find_recall_at_fdr(matches, conf)
         return {"recall": recall, "threshold": threshold}
 
     def reset(self) -> None:

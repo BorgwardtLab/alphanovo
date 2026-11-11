@@ -28,7 +28,24 @@ RESIDUE_CLASS_HEX = {
 
 
 def xic_colors(count: int) -> list[str]:
-    """Sample the blue-to-orange fragment palette in m/z order."""
+    """Sample the blue-to-orange fragment palette in m/z order.
+
+    Parameters
+    ----------
+    count : int
+        Number of fragments.
+
+    Returns
+    -------
+    list of str
+        Hex colours from blue to orange.
+
+    Example
+    -------
+    >>> from alphanovo.utils.figures.colors import xic_colors
+    >>> xic_colors(2)
+    ['#5b8cbc', '#df7a5f']
+    """
     palette = (
         "#5B8CBC",
         "#64A7BA",
@@ -47,3 +64,28 @@ def xic_colors(count: int) -> list[str]:
     positions = np.linspace(0, 1, len(stops))
     channels = [np.interp(np.linspace(0, 1, count), positions, stops[:, channel]) for channel in range(3)]
     return [to_hex(color) for color in np.column_stack(channels)]
+
+
+def tint(color: str, fraction: float) -> str:
+    """Mix a colour toward white without changing its hue family.
+
+    Parameters
+    ----------
+    color : str
+        Matplotlib colour.
+    fraction : float
+        Share of white, from 0 up to but excluding 1.
+
+    Returns
+    -------
+    str
+        Hex colour.
+
+    Example
+    -------
+    >>> from alphanovo.utils.figures.colors import tint
+    >>> tint("#000000", 0.5)
+    '#808080'
+    """
+    assert 0.0 <= fraction < 1.0
+    return to_hex(tuple(channel + (1.0 - channel) * fraction for channel in to_rgb(color)))

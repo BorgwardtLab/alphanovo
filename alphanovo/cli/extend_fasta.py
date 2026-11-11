@@ -22,7 +22,7 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.anchor_bag_matcher import (
-    anchor_bag_search,
+    anchor_bag_matches,
     is_searchable_pattern,
 )
 from alphanovo.utils.data import (
@@ -31,7 +31,7 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
     PREDICTION_COLUMN_SCORE,
 )
-from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search, validate_fasta_format
+from alphanovo.utils.fasta_mapping import matched_peptides, parse_fasta, validate_fasta_format
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import (
     MassEquivalentSearchOptions,
@@ -108,8 +108,8 @@ class FilterOptions:
 
     Parameters
     ----------
-    score_min : float
-        Minimum prediction score threshold.
+    score_min : float or None
+        Minimum prediction score. None applies no cutoff, for predictions already filtered by score.
     use_anchor_bags : bool
         Search partial sequence anchor bags against the reference FASTA.
     use_mass_equiv : bool
@@ -125,7 +125,7 @@ class FilterOptions:
         Remove the negative precursor-mass penalty before score filtering.
     """
 
-    score_min: float
+    score_min: float | None = None
     use_anchor_bags: bool = True
     use_mass_equiv: bool = True
     mass_equiv_max_substitutions: int = 2
@@ -155,7 +155,8 @@ def _load_filtered_peptides(
     rows_total = len(df)
     if options.remove_precursor_penalty:
         scores = scores.where(scores >= 0, scores + 1)
-    df = df[scores >= options.score_min]
+    if options.score_min is not None:
+        df = df[scores >= options.score_min]
     rows_passed_score = len(df)
 
     if options.require_full_coverage:
@@ -259,35 +260,38 @@ def build_summary_line(
 
 def _perform_anchor_bag_search(
     not_found_exact: set[str],
-    peptide_to_bag: dict[str, str],
+    peptide_to_bags: dict[str, set[str]],
     fasta: dict[str, str],
+    workers: int,
 ) -> tuple[set[str], set[str], int]:
     """Perform anchor-bag search for peptides not found by exact match.
+
+    A peptide is unsearchable only when every one of its ambiguity patterns is
+    too short to search; a peptide with any searchable pattern is searched, so
+    the found and unsearchable sets are disjoint.
 
     Returns
     -------
     tuple[set[str], set[str], int]
         (found_by_bags, unsearchable_peptides, patterns_searched_count)
     """
-    patterns_to_search: list[str] = []
     pattern_to_peptides: dict[str, set[str]] = defaultdict(set)
     unsearchable: set[str] = set()
 
     for peptide in not_found_exact:
-        bag = peptide_to_bag.get(peptide)
-        if bag and "[" in bag:
-            if is_searchable_pattern(bag):
-                patterns_to_search.append(bag)
-                pattern_to_peptides[bag].add(peptide)
-            else:
-                unsearchable.add(peptide)
+        ambiguous = [bag for bag in peptide_to_bags.get(peptide, set()) if "[" in bag]
+        searchable = [bag for bag in ambiguous if is_searchable_pattern(bag)]
+        for bag in searchable:
+            pattern_to_peptides[bag].add(peptide)
+        if ambiguous and not searchable:
+            unsearchable.add(peptide)
 
-    if not patterns_to_search:
+    if not pattern_to_peptides:
         return set(), unsearchable, 0
 
-    _, pattern_to_proteins, _ = anchor_bag_search(patterns_to_search, fasta, find_any=True)
+    patterns_to_search = sorted(pattern_to_peptides)
     found_by_bags: set[str] = set()
-    for pattern in pattern_to_proteins:
+    for pattern in anchor_bag_matches(patterns_to_search, fasta, workers=workers):
         found_by_bags.update(pattern_to_peptides.get(pattern, set()))
     return found_by_bags, unsearchable, len(patterns_to_search)
 
@@ -393,18 +397,23 @@ class FilterResult:
     options: FilterOptions
 
 
-def _build_peptide_bag_map(peptides: list[str], bags: list[str]) -> dict[str, str]:
-    """Build peptide -> bag mapping if bags are available."""
+def _build_peptide_bag_map(peptides: list[str], bags: list[str]) -> dict[str, set[str]]:
+    """Keep every observed ambiguity pattern for each normalized peptide."""
     if not bags:
         return {}
     assert len(bags) == len(peptides)
-    return {pep: bag for pep, bag in zip(peptides, bags, strict=True) if bag and bag != "nan"}
+    patterns: dict[str, set[str]] = defaultdict(set)
+    for peptide, bag in zip(peptides, bags, strict=True):
+        if bag and bag != "nan":
+            patterns[peptide].add(bag)
+    return dict(patterns)
 
 
 def filter_novel_peptides(
     prediction_paths: list[Path],
     fasta: dict[str, str],
     options: FilterOptions,
+    workers: int = 1,
 ) -> FilterResult:
     """Run the full peptide filtering pipeline.
 
@@ -421,6 +430,8 @@ def filter_novel_peptides(
     options : FilterOptions
         Filtering options controlling the score threshold and anchor-bag,
         mass-equivalent, coverage, and precursor penalty behavior.
+    workers : int, optional
+        Processes scanning disjoint slices of the reference in each search.
 
     Returns
     -------
@@ -454,11 +465,13 @@ def filter_novel_peptides(
 
     unique_peptides = [p for p in dict.fromkeys(data.peptides) if p]
 
-    not_found_exact, _, _ = peptide_search(unique_peptides, fasta, normalizer=normalize_peptide_sequence)
+    not_found_exact = set(unique_peptides) - matched_peptides(
+        unique_peptides, fasta, normalize_peptide_sequence, workers
+    )
     found_exact = set(unique_peptides) - not_found_exact
 
     found_bag, unsearchable, bag_patterns_searched = (
-        _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
+        _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta, workers)
         if options.use_anchor_bags and peptide_to_bag
         else (set(), set(), 0)
     )
@@ -472,6 +485,7 @@ def filter_novel_peptides(
             options=MassEquivalentSearchOptions(
                 max_substitutions=options.mass_equiv_max_substitutions,
             ),
+            workers=workers,
         )
         if options.use_mass_equiv
         else set()
@@ -535,12 +549,44 @@ def _log_filter_summary(result: FilterResult, output_path: Path) -> None:
     logger.info(f"Wrote augmented FASTA to {output_path}")
 
 
-def extend_fasta(
+def load_reference_fasta(input_fasta_paths: list[Path]) -> dict[str, str]:
+    """Load validated reference proteins, rejecting conflicting accessions.
+
+    Parameters
+    ----------
+    input_fasta_paths : list of Path
+        Plain or gzip-compressed reference FASTAs.
+
+    Returns
+    -------
+    dict of str to str
+        Protein accessions and sequences from every supplied reference.
+    """
+    if not input_fasta_paths:
+        raise ValueError("At least one reference FASTA is required.")
+
+    reference: dict[str, str] = {}
+    for path in input_fasta_paths:
+        if not path.is_file():
+            raise FileNotFoundError(f"Reference FASTA not found: {path}")
+        is_valid, message = validate_fasta_format(path)
+        if not is_valid:
+            raise ValueError(f"Reference FASTA validation failed for {path}: {message}")
+        for protein_id, sequence in parse_fasta(path).items():
+            if protein_id in reference and reference[protein_id] != sequence:
+                raise ValueError(f"Conflicting sequences for protein ID {protein_id!r} in {path}")
+            reference[protein_id] = sequence
+
+    return reference
+
+
+def extend_fasta(  # noqa: PLR0913
     prediction_patterns: Iterable[str],
     input_fasta_paths: list[Path],
     output_fasta_path: Path,
     options: FilterOptions,
     prefix: str = "alphanovo",
+    workers: int = 1,
 ) -> FilterResult:
     """Combine reference FASTAs and append filtered novel peptide predictions.
 
@@ -557,6 +603,8 @@ def extend_fasta(
         Controls for filtering and reference matching.
     prefix : str
         Prefix used in synthetic FASTA headers.
+    workers : int, optional
+        Processes scanning disjoint slices of the reference in each search.
 
     Returns
     -------
@@ -575,25 +623,14 @@ def extend_fasta(
     prediction_paths = resolve_prediction_paths(prediction_patterns)
     if not prediction_paths:
         raise ValueError("No prediction files matched the supplied paths or glob patterns.")
-    if not input_fasta_paths:
-        raise ValueError("At least one reference FASTA is required.")
-    reference: dict[str, str] = {}
     for input_fasta_path in input_fasta_paths:
-        if not input_fasta_path.is_file():
-            raise FileNotFoundError(f"Reference FASTA not found: {input_fasta_path}")
         if output_fasta_path.resolve() == input_fasta_path.resolve() or (
             output_fasta_path.exists() and output_fasta_path.samefile(input_fasta_path)
         ):
             raise ValueError(f"Output FASTA must not overwrite a reference: {input_fasta_path}")
-        is_valid, validation_message = validate_fasta_format(input_fasta_path)
-        if not is_valid:
-            raise ValueError(f"Reference FASTA validation failed for {input_fasta_path}: {validation_message}")
-        for protein_id, sequence in parse_fasta(input_fasta_path).items():
-            if protein_id in reference and reference[protein_id] != sequence:
-                raise ValueError(f"Conflicting sequences for protein ID {protein_id!r} in {input_fasta_path}")
-            reference[protein_id] = sequence
 
-    result = filter_novel_peptides(prediction_paths, reference, options)
+    reference = load_reference_fasta(input_fasta_paths)
+    result = filter_novel_peptides(prediction_paths, reference, options, workers)
     _append_to_fasta(
         input_fasta_paths,
         output_fasta_path,
@@ -653,6 +690,7 @@ def main(  # noqa: PLR0913
         None,
         help="Log file destination. Defaults to <output-fasta> with an .extend_fasta.log suffix.",
     ),
+    workers: int = typer.Option(1, min=1, help="Processes scanning disjoint slices of the reference."),
 ) -> None:
     """Filter high-confidence peptides independently and append novel sequences to a FASTA."""
     output_fasta_path = output_fasta.resolve()
@@ -669,7 +707,7 @@ def main(  # noqa: PLR0913
 
     try:
         result = extend_fasta(
-            predictions, [path.resolve() for path in fasta], output_fasta_path, options, prefix=prefix
+            predictions, [path.resolve() for path in fasta], output_fasta_path, options, prefix=prefix, workers=workers
         )
     except (FileNotFoundError, ValueError) as error:
         logger.error(str(error))

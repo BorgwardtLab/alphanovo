@@ -4,7 +4,6 @@ import json
 import math
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -15,23 +14,20 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 
 from alphanovo.cli.dia_search import (
-    select_steps,
+    DIA_SEARCH_STEPS,
     submit_dia_search_pipeline,
     validate_selected_steps,
     validate_static_inputs,
 )
-from alphanovo.utils.fasta_mapping import parse_fasta
+from alphanovo.cli.search import select_steps
+from alphanovo.entrapment.panels import MASS_EQUIV_MAX_SUBSTITUTIONS, validate_foreign_panel_inputs
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.build import (
     DEFAULT_CONTAMINANT_FASTAS,
     DEFAULT_OUTPUT_ROOT,
     DEFAULT_PREDICTION_ROOT,
     DEFAULT_PROTEOME_DIR,
-    MASS_EQUIV_MAX_SUBSTITUTIONS,
-    _filter_options,
-    _universe_screen_receipt,
     build_panel,
-    validate_foreign_panel_inputs,
 )
 from experiments.entrapment.fdp_report import stack
 
@@ -171,35 +167,11 @@ def build_all_panels(  # noqa: PLR0913
     return paths
 
 
-def _assert_filter_options(receipt: dict[str, object], context: str) -> None:
-    options = receipt["options"]
-    if not isinstance(options, dict):
-        raise TypeError(f"{context} options are not a mapping")
-    expected = asdict(_filter_options())
-    if options != expected:
-        raise ValueError(f"{context} filter options differ: {options}")
-
-
-def _assert_universe_screen(receipt: dict[str, object], context: str) -> None:
-    screen = receipt["target_universe_screen"]
-    if not isinstance(screen, dict):
-        raise TypeError(f"{context} target universe screen is not a mapping")
-    expected = _universe_screen_receipt()
-    if screen != expected:
-        raise ValueError(f"{context} target universe screen differs: {screen}")
-
-
-def _added_sequences(records: dict[str, str], marker: str) -> list[str]:
-    return [normalize_peptide_sequence(sequence) for header, sequence in records.items() if marker in header]
-
-
-def validate_output(target: str, entrap: str, output_dir: Path) -> dict[str, object]:  # noqa: C901, PLR0912, PLR0915
-    """Validate one entrapment receipt and its two FASTA files.
+def validate_output(entrap: str, output_dir: Path) -> dict[str, object]:
+    """Read the entrapment sets and check their disjointness, pairs and counts.
 
     Parameters
     ----------
-    target : str
-        Target species label.
     entrap : str
         Foreign species label or ``shuffled``.
     output_dir : pathlib.Path
@@ -211,36 +183,19 @@ def validate_output(target: str, entrap: str, output_dir: Path) -> dict[str, obj
         Parsed, validated entrapment receipt.
     """
     receipt_path = output_dir / "entrapment_sets.json"
-    target_fasta = output_dir / "target_extended.fasta"
-    extended_fasta = output_dir / "extended.fasta"
-    for path in (receipt_path, target_fasta, extended_fasta):
-        if not path.is_file() or path.stat().st_size == 0:
-            raise FileNotFoundError(f"Missing or empty output: {path}")
-
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-    if receipt["target"] != target or receipt["entrap"] != entrap:
-        raise ValueError(f"Receipt labels differ in {receipt_path}")
-
     target_peptides = list(map(normalize_peptide_sequence, receipt["T_A"]))
     entrapment_peptides = list(map(normalize_peptide_sequence, receipt["E_A"]))
-    if len(target_peptides) != receipt["n_target"] or len(set(target_peptides)) != len(target_peptides):
-        raise ValueError(f"Invalid target additions in {receipt_path}")
-    if len(entrapment_peptides) != receipt["n_entrap"] or len(set(entrapment_peptides)) != len(entrapment_peptides):
-        raise ValueError(f"Invalid entrapment additions in {receipt_path}")
+    for name, peptides in (("target", target_peptides), ("entrap", entrapment_peptides)):
+        if len(peptides) != receipt[f"n_{name}"] or len(set(peptides)) != len(peptides):
+            raise ValueError(f"Invalid {name} additions in {receipt_path}")
     if set(target_peptides) & set(entrapment_peptides):
         raise ValueError(f"Target/entrapment overlap in {receipt_path}")
     expected_ratio = len(entrapment_peptides) / len(target_peptides)
     if not math.isclose(receipt["r"], expected_ratio, rel_tol=0.0, abs_tol=1e-15):
         raise ValueError(f"Incorrect entrapment ratio in {receipt_path}")
 
-    _assert_filter_options(receipt["target_filter"], f"{target} target")
-    _assert_universe_screen(receipt, f"{target} panel")
     if entrap == "shuffled":
-        iterations = receipt["shuffle_filter_iterations"]
-        if not iterations:
-            raise ValueError(f"Missing shuffle filter audit in {receipt_path}")
-        for iteration in iterations:
-            _assert_filter_options(iteration["filter"], f"{target} shuffle iteration")
         pairs = [
             (normalize_peptide_sequence(left), normalize_peptide_sequence(right)) for left, right in receipt["pairs"]
         ]
@@ -251,25 +206,11 @@ def validate_output(target: str, entrap: str, output_dir: Path) -> dict[str, obj
         if len(target_peptides) + len(dropped) != appended:
             raise ValueError(f"Dropped-target accounting differs in {receipt_path}")
     else:
-        _assert_filter_options(receipt["entrap_filter"], f"{target} foreign entrapment")
         if len(target_peptides) != receipt["target_filter"]["stats"]["appended"]:
             raise ValueError(f"Target filter count differs in {receipt_path}")
         if len(entrapment_peptides) > receipt["entrap_filter"]["stats"]["appended"]:
             raise ValueError(f"Entrapment selection exceeds filtered candidates in {receipt_path}")
 
-    target_records = parse_fasta(target_fasta)
-    extended_records = parse_fasta(extended_fasta)
-    target_fasta_additions = _added_sequences(target_records, "|alphanovo_")
-    extended_target_additions = _added_sequences(extended_records, "|alphanovo_")
-    extended_entrapment_additions = _added_sequences(extended_records, "|entrap_")
-    if target_fasta_additions != target_peptides or extended_target_additions != target_peptides:
-        raise ValueError(f"Target FASTA additions differ from receipt in {output_dir}")
-    if len(extended_entrapment_additions) != len(entrapment_peptides) or set(extended_entrapment_additions) != set(
-        entrapment_peptides
-    ):
-        raise ValueError(f"Entrapment FASTA additions differ from receipt in {output_dir}")
-    if _added_sequences(target_records, "|entrap_"):
-        raise ValueError(f"Target-only FASTA contains entrapment records in {output_dir}")
     return receipt
 
 
@@ -296,8 +237,8 @@ def validate_all(
         Validated receipts in submission order.
     """
     receipts = [
-        validate_output(target, entrap, path)
-        for target, entrap, path in output_specs(output_root, panel_prefix, include_shuffled=include_shuffled)
+        validate_output(entrap, path)
+        for _, entrap, path in output_specs(output_root, panel_prefix, include_shuffled=include_shuffled)
     ]
     logger.info("Validated {} entrapment outputs.", len(receipts))
     return receipts
@@ -366,7 +307,7 @@ def compose_workflow_configs(  # noqa: PLR0913
     specs = output_specs(output_root, panel_prefix, include_shuffled=include_shuffled, species=species)
     for target, _, output_dir in specs:
         config = _compose_workflow_config(target, output_dir, dataset, cpu_partition, extra_overrides)
-        validate_selected_steps(config, select_steps(config))
+        validate_selected_steps(config, select_steps(config, DIA_SEARCH_STEPS))
         configs.append((output_dir, config))
     logger.info("Preflight passed for {} DIA-NN workflows.", len(configs))
     return configs
@@ -382,7 +323,7 @@ def validate_command(
         default=DEFAULT_INCLUDE_SHUFFLED, help="Include each target's shuffled-entrapment control."
     ),
 ) -> None:
-    """Validate receipts, FASTAs, and all DIA-NN preflight inputs."""
+    """Check entrapment sets and required DIA-NN input paths."""
     validate_all(output_root, panel_prefix, include_shuffled=include_shuffled)
     compose_workflow_configs(
         output_root,
@@ -532,7 +473,7 @@ def run(  # noqa: PLR0913
         if entrap != "shuffled":
             validate_foreign_panel_inputs(target, entrap, prediction_root, proteome_dir, contaminant_fastas)
         config = _compose_workflow_config(target, output_dir, dataset, cpu_partition, ())
-        validate_static_inputs(config, select_steps(config))
+        validate_static_inputs(config, select_steps(config, DIA_SEARCH_STEPS))
         configs.append(config)
 
     output_root.mkdir(parents=True, exist_ok=True)

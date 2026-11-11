@@ -39,7 +39,21 @@ class MzMLParser(BaseSpectrumConverter):
     )
 
     @staticmethod
-    def _parse_scan_number(scan_number: str, index: int) -> int:
+    def parse_scan_number(scan_number: str, index: int) -> int:
+        """Read the scan number from an mzML spectrum identifier.
+
+        Parameters
+        ----------
+        scan_number : str
+            Spectrum identifier, either digits or a native ID containing ``scan=``.
+        index : int
+            Value returned when the identifier holds no scan number.
+
+        Returns
+        -------
+        int
+            Scan number, or ``index``.
+        """
         if scan_number.isdigit():
             return int(scan_number)
 
@@ -97,7 +111,7 @@ class MzMLParser(BaseSpectrumConverter):
         return window
 
     @staticmethod
-    def _extract_precursor_info(spectrum: dict, spectrum_index: int) -> dict:
+    def extract_precursor_info(spectrum: dict, spectrum_index: int) -> dict:
         """
         Extract precursor information from spectrum.
 
@@ -148,9 +162,9 @@ class MzMLParser(BaseSpectrumConverter):
             "precursor_mz": precursor_mz,
             "charge": charge,
             "rt": rt,
-            "spec_idx": MzMLParser._parse_scan_number(spectrum.get("id", f"scan_{spectrum_index}"), spectrum_index),
+            "spec_idx": MzMLParser.parse_scan_number(spectrum.get("id", f"scan_{spectrum_index}"), spectrum_index),
             "ms_level": ms_level,
-            "scan_id": MzMLParser._parse_scan_number(spectrum.get("id", f"scan_{spectrum_index}"), spectrum_index),
+            "scan_id": MzMLParser.parse_scan_number(spectrum.get("id", f"scan_{spectrum_index}"), spectrum_index),
             **isolation_window_data,
         }
 
@@ -183,7 +197,7 @@ class MzMLParser(BaseSpectrumConverter):
                     if spectrum.get("ms level", None) != 2:
                         continue
 
-                    precursor_data = cls._extract_precursor_info(spectrum, spectrum_index)
+                    precursor_data = cls.extract_precursor_info(spectrum, spectrum_index)
 
                     precursor_data["source_file"] = file_path.name
 
