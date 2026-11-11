@@ -90,6 +90,9 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
     skip_unavailable_charge : bool
         Skip spectra with missing or zero charge before preprocessing, preserving
         stored spectrum identities. Skip counts describe each worker's iteration.
+    use_trailer_mono_mz : bool
+        Use the instrument-reported monoisotopic m/z in ``trailer_mono_mz`` as the observed
+        precursor m/z. Rows whose ``trailer_mono_mz`` is NaN keep ``precursor_mz_observed``.
     """
 
     def __init__(  # noqa: PLR0913
@@ -113,6 +116,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         alphabet: Alphabet | None = None,
         max_length: int | None = None,
         skip_unavailable_charge: bool = False,
+        use_trailer_mono_mz: bool = False,
     ) -> None:
         super().__init__()
         self.root_dir = Path(root_dir)
@@ -123,6 +127,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         self._alphabet = alphabet
         self._max_length = max_length
         self._skip_unavailable_charge = skip_unavailable_charge
+        self._use_trailer_mono_mz = use_trailer_mono_mz
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
         self._peak_field_columns = peak_field_columns
         self._preprocessing = preprocessing
@@ -160,6 +165,8 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         self._append_isolation_window_columns(available, where="materialized HF dataset")
 
         required = set(self._columns) | {"mzs", "intensities"} | set(self._peak_field_columns)
+        if self._use_trailer_mono_mz:
+            required |= {"trailer_mono_mz", "precursor_mz_observed"}
         missing = sorted(required - available)
         if missing:
             raise ValueError(f"Columns {missing} not found in materialized HF dataset.")
@@ -248,6 +255,8 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         Raw precursor m/z fields are rounded to float32 to match the in-memory HDF
         path before the per-item model precursor value is built.
         """
+        if self._use_trailer_mono_mz and not np.isnan(row["trailer_mono_mz"]):
+            row = {**row, "precursor_mz_observed": row["trailer_mono_mz"]}
         mzs = np.asarray(row["mzs"], dtype=np.float32)
         intensities = np.asarray(row["intensities"], dtype=np.float32)
         peak_fields = {col: np.asarray(row[col], dtype=np.int64) for col in self._peak_field_columns}

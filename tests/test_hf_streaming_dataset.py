@@ -289,6 +289,47 @@ def test_hf_streaming_dataset_uses_observed_precursor_mz_when_present(hf_split_w
     assert float(item["model_precursor_mz"]) == float(np.float32(500.2))
 
 
+@pytest.fixture
+def hf_split_with_trailer_mono_mz(tmp_path: Path) -> Path:
+    data = _sample_shard_data()
+    data["trailer_mono_mz"] = [499.7, float("nan")]
+    return _make_hf_split(tmp_path, "hf_trailer", [data])
+
+
+@pytest.mark.parametrize(
+    ("use_trailer_mono_mz", "precursor_mz_observed_expected"),
+    [(True, [499.7, 599.8]), (False, [500.2, 599.8])],
+)
+def test_hf_streaming_dataset_uses_trailer_mono_mz_where_present(
+    hf_split_with_trailer_mono_mz: Path,
+    use_trailer_mono_mz: bool,  # noqa: FBT001
+    precursor_mz_observed_expected: list[float],
+) -> None:
+    dataset = StreamingDataset(
+        root_dir=hf_split_with_trailer_mono_mz,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+        use_trailer_mono_mz=use_trailer_mono_mz,
+    )
+
+    items = list(dataset)
+    expected = [float(np.float32(value)) for value in precursor_mz_observed_expected]
+    assert [float(item["precursor_mz_observed"]) for item in items] == expected
+    assert [float(item["model_precursor_mz"]) for item in items] == expected
+
+
+def test_hf_streaming_dataset_trailer_mono_mz_requires_column(hf_split_with_metadata: Path) -> None:
+    with pytest.raises(ValueError, match="trailer_mono_mz"):
+        StreamingDataset(
+            root_dir=hf_split_with_metadata,
+            is_preprocessed=True,
+            shuffle_buffer_size=100,
+            seed=42,
+            use_trailer_mono_mz=True,
+        )
+
+
 def test_hf_streaming_dataset_max_length_filter(hf_split_with_metadata: Path, caplog) -> None:
     """Over-length peptides are skipped while streaming and the drop is logged.
 
