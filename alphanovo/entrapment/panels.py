@@ -55,7 +55,7 @@ def _prediction_path(species: str, prediction_root: Path) -> Path:
 
 
 def read_selection(species: str, prediction_root: Path) -> tuple[Path, float]:
-    """Return a species' selected predictions and the score cutoff that selected them.
+    """Return a species' accepted predictions and the score cutoff that selected them.
 
     Parameters
     ----------
@@ -67,14 +67,11 @@ def read_selection(species: str, prediction_root: Path) -> tuple[Path, float]:
     Returns
     -------
     tuple[pathlib.Path, float]
-        Selected prediction CSV and the pseudo-FDR score cutoff.
+        Accepted prediction CSV written by ``alphanovo.cli.pseudo_fdr`` and its score cutoff.
     """
-    directory = prediction_root / species / SELECTION_DIRECTORY
-    matches = sorted((directory / "predictions").glob("*_predictions.csv"))
-    if len(matches) != 1:
-        raise ValueError(f"Expected one selected prediction CSV for {species}, found {len(matches)}")
-    thresholds = pd.read_csv(directory / "pseudo_fdr" / "thresholds.csv", index_col="group")
-    return matches[0], float(thresholds.loc["pooled", "threshold"])
+    directory = prediction_root / species / SELECTION_DIRECTORY / "pseudo_fdr"
+    thresholds = pd.read_csv(directory / "thresholds.csv", index_col="group")
+    return directory / "accepted_predictions.csv", float(thresholds.loc["pooled", "threshold"])
 
 
 def validate_foreign_panel_inputs(

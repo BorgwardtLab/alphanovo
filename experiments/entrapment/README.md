@@ -34,18 +34,17 @@ general FASTA-extension and DIA-search code.
 ## Candidate selection
 
 Candidates are each target species' AlphaNovo predictions at a 5% pseudo-FDR, as in the Figure 5
-metaproteome. `selection.py label` searches the species' DDA run against its proteome and the
-contaminant FASTAs with the DDA search defaults, then runs `alphanovo.cli.pseudo_fdr`. The score
+metaproteome. `selection.py` runs `alphanovo.cli.pseudo_fdr`, which searches the species' DDA
+run against its proteome and the contaminant FASTAs with the DDA search defaults. The score
 cutoff is the lowest score at which at least 95% of the predictions for spectra identified by the
 search agree with the identified peptide, and predictions above it that disagree are dropped.
-`selection.py export` writes the kept prediction rows, which the panel build reads:
+The panel build reads the kept predictions from `pseudo_fdr/accepted_predictions.csv`:
 
 ```bash
-uv run python -m experiments.entrapment.selection label
-uv run python -m experiments.entrapment.selection export
+uv run python -m experiments.entrapment.selection
 ```
 
-Both commands write to `<species>/pseudo_fdr_selection/` under
+The selection is written to `<species>/pseudo_fdr_selection/` under
 `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR/`. Foreign entrapment peptides are drawn from the
 donor's predictions at or above the target's cutoff and matched to the target's score histogram in
 40 bins between that cutoff and 1.

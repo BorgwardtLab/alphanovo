@@ -1,51 +1,31 @@
-"""Hand-off of the pseudo-FDR selection to the panel build."""
+"""Pseudo-FDR selection configuration of each target species."""
 
-from pathlib import Path
+from unittest.mock import Mock
 
-import pandas as pd
-import pytest
-
-from alphanovo.entrapment.panels import SELECTION_DIRECTORY, read_selection
+from alphanovo.cli import pseudo_fdr
+from alphanovo.entrapment.panels import SELECTION_DIRECTORY
 from experiments.entrapment import selection
 
 SPECIES = "E_coli"
 
 
-@pytest.fixture
-def panel_root(tmp_path: Path) -> Path:
-    predictions = tmp_path / SPECIES / "tryptic" / "predictions"
-    predictions.mkdir(parents=True)
-    pd.DataFrame(
-        {
-            "spec_idx": [1, 2, 3, 4],
-            "peptide_prediction_detokenized_unmodified": ["PEPTIDEK", "AAAK", "LLLK", "MMMR"],
-            "score": [0.99, 0.97, 0.5, 0.98],
-        }
-    ).to_csv(predictions / "run_predictions.csv", index=False)
-    pseudo_fdr = tmp_path / SPECIES / SELECTION_DIRECTORY / "pseudo_fdr"
-    pseudo_fdr.mkdir(parents=True)
-    pd.DataFrame({"group": ["pooled"], "threshold": [0.96]}).to_csv(pseudo_fdr / "thresholds.csv", index=False)
-    return tmp_path
+def test_selection_searches_the_species_run_against_its_references(tmp_path, monkeypatch):
+    mzml = tmp_path / SPECIES / "mzML" / "run_DDA.mzML"
+    predictions = tmp_path / SPECIES / "tryptic" / "predictions" / "run_DDA_predictions.csv"
+    proteome = tmp_path / "proteomes" / f"{SPECIES}_UP000000625.fasta"
+    contaminant = tmp_path / "contaminants.fasta"
+    for path in (mzml, predictions, proteome, contaminant):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    submit = Mock()
+    monkeypatch.setattr(pseudo_fdr, "submit_stages", submit)
 
+    selection.main([SPECIES], tmp_path, proteome.parent, [contaminant], "cpu")
 
-def accept(panel_root: Path, spec_idx: list[int]) -> None:
-    path = panel_root / SPECIES / SELECTION_DIRECTORY / "pseudo_fdr" / "accepted_predictions.csv"
-    pd.DataFrame({"spec_idx": spec_idx, "raw_name": "run"}).to_csv(path, index=False)
-
-
-def test_export_writes_the_accepted_rows_the_panel_build_reads(panel_root: Path) -> None:
-    accept(panel_root, [1, 4])
-
-    selection.export(species=[SPECIES], panel_root=panel_root)
-    path, score_min = read_selection(SPECIES, panel_root)
-
-    assert path.name == "run_predictions.csv"
-    assert pd.read_csv(path)["peptide_prediction_detokenized_unmodified"].tolist() == ["PEPTIDEK", "MMMR"]
-    assert score_min == 0.96
-
-
-def test_export_rejects_accepted_scans_missing_from_the_predictions(panel_root: Path) -> None:
-    accept(panel_root, [1, 9])
-
-    with pytest.raises(ValueError, match="2 accepted predictions match 1 rows"):
-        selection.export(species=[SPECIES], panel_root=panel_root)
+    submitted = submit.call_args.args[0]
+    directory = tmp_path / SPECIES / SELECTION_DIRECTORY
+    assert submitted.acquisitions == {"run_DDA": str(predictions)}
+    assert submitted.search.reference_fastas == [str(proteome), str(contaminant)]
+    assert submitted.search.spectra == [str(mzml)]
+    assert submitted.search.config.paths.output_dir == str(directory / "reference_search")
+    assert submitted.paths.output_dir == str(directory / "pseudo_fdr")

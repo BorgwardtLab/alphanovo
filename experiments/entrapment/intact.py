@@ -32,6 +32,7 @@ from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
 from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.entrapment.panels import SEARCHABLE_MAX_LENGTH
 from alphanovo.tokenizers.tokenizers import Alphabet
+from alphanovo.utils.fragpipe import write_fragpipe_manifest
 from alphanovo.utils.io import read_fasta
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS, SCREENED_PANEL_PREFIX
@@ -355,7 +356,7 @@ def prepare_dda(
         shutil.copy2(panel / "entrapment_sets.json", run / "entrapment_sets.json")
         (mzml,) = (panel_root / target / "mzML").glob("*_DDA.mzML")
         (run / mzml.name).symlink_to(mzml)
-        (run / "search.fp-manifest").write_text(f"{run / mzml.name}\t{EXPERIMENT_NAME}\t\tDDA\n", encoding="utf-8")
+        write_fragpipe_manifest([run / mzml.name], EXPERIMENT_NAME, run / "search.fp-manifest")
         _write_workflow(target_decoy, run / "search.workflow")
         script = run / "run.sbatch"
         script.write_text(_sbatch_script(run, CLUSTERS[cluster]), encoding="utf-8")
