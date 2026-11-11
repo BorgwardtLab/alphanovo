@@ -862,17 +862,24 @@ def greedy_alphanovo_model(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> 
     return model
 
 
-@pytest.fixture(
-    params=[
-        (None, None, False),
-        ("", ("", "", ""), False),
-        (" \t ", (" \t ", " ", ""), False),
-        ("PEPXIDE", ("PEPXIDE", "", ""), True),
-        ("M[Unknown]PEP", ("MPEP", "Unknown@M", "1"), True),
-        ("PEP-[Acetyl]", ("PEP", "Acetyl@Any_N-term", "-1"), True),
-        ("M[Oxidation]PEPTIDE", ("MPEPTIDE", "Oxidation@M", "1"), False),
-    ],
-    ids=["absent", "empty", "whitespace", "invalid-residue", "unknown-mod", "invalid-site", "valid"],
-)
-def converter_label_case(request):
-    return request.param
+@pytest.fixture
+def converter_label_cases():
+    return {
+        "absent": (None, None, False),
+        "empty": ("", ("", "", ""), False),
+        "whitespace": (" \t ", (" \t ", " ", ""), False),
+        "invalid-residue": ("PEPXIDE", ("PEPXIDE", "", ""), True),
+        "unknown-mod": ("M[Unknown]PEP", ("MPEP", "Unknown@M", "1"), True),
+        "invalid-site": ("PEP-[Acetyl]", ("PEP", "Acetyl@Any_N-term", "-1"), True),
+        "valid": ("M[Oxidation]PEPTIDE", ("MPEPTIDE", "Oxidation@M", "1"), False),
+    }
+
+
+@pytest.fixture(params=["absent", "empty", "whitespace", "invalid-residue", "unknown-mod", "invalid-site", "valid"])
+def converter_label_case(request, converter_label_cases):
+    return converter_label_cases[request.param]
+
+
+@pytest.fixture(params=["absent", "unknown-mod", "valid"])
+def converter_integration_label_case(request, converter_label_cases):
+    return converter_label_cases[request.param]

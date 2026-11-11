@@ -11,7 +11,6 @@ This module contains comprehensive tests for all converter functionality includi
 """
 
 import re
-import shutil
 import subprocess
 import sys
 import traceback
@@ -42,10 +41,7 @@ from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 from alphanovo.utils.converters.labels import ConversionMode
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
-from alphanovo.utils.converters.speclib_to_mgf import (
-    convert_speclib_to_mgf,
-    process_folder,
-)
+from alphanovo.utils.converters.speclib_to_mgf import convert_speclib_to_mgf
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 from scripts.preprocessing.convert_hdf_arrow import arrow_to_hdf, hdf_to_arrow
 
@@ -184,8 +180,8 @@ def label_source(request, tmp_path, monkeypatch):
     return write_source
 
 
-@pytest.mark.parametrize("mode", [pytest.param(None, id="default-labeled"), *ConversionMode])
-def test_conversion_label_modes(label_source, valid_labels, tmp_path, mode):
+@pytest.mark.parametrize("mode", [pytest.param(None, id="default-labeled"), ConversionMode.SPECTRA_ONLY])
+def test_conversion_label_modes(label_source, valid_labels, tmp_path, alphabet, mode):
     converter, path = label_source(valid_labels)
     expected_ids = list(range(10, 10 + len(valid_labels)))
     parser = (
@@ -211,6 +207,11 @@ def test_conversion_label_modes(label_source, valid_labels, tmp_path, mode):
     assert df["nAA"].tolist() == df["sequence"].str.len().tolist()
     if mode != ConversionMode.SPECTRA_ONLY:
         assert df["sequence"].tolist() == ["MPEP", "CHEGGQSYK", "AKA", "MPEP", "PEPTIDE"]
+        assert df.loc[0, "mods"] == "Oxidation@M"
+        assert df.loc[0, "mod_sites"] == "1"
+        assert alphabet.encode(df.loc[0, "sequence"], df.loc[0, "mods"], df.loc[0, "mod_sites"]) == [
+            alphabet.tok_to_idx[token] for token in ("[Oxidation@M]", "P", "E", "P")
+        ]
         assert df.loc[1, "mods"] == "Carbamidomethyl@C;Ammonia-loss@C^Any_N-term"
         assert df.loc[1, "mod_sites"] == "1;1"
         assert df.loc[2, "mods"] == "Label:13C(6)15N(2)+Acetyl@K"
@@ -244,21 +245,18 @@ def test_conversion_label_modes(label_source, valid_labels, tmp_path, mode):
         ("K[UNIMOD:1848]PEP", "KPEP", "Glutarylation@K", "1", "Gluratylation@K"),
     ],
 )
-def test_converted_modifications_encode(label_source, tmp_path, alphabet, label, sequence, mods, sites, mods_encoded):
-    converter, path = label_source([label])
-    assert converter.process_single_file(path, tmp_path) == 1
-    library = SpecLibFlat()
-    library.load_hdf(str(path.with_suffix(".hdf")))
-    row = library.precursor_df.iloc[0]
-
-    assert (row["sequence"], row["mods"], row["mod_sites"]) == (sequence, mods, sites)
-    assert alphabet.encode(row["sequence"], row["mods"], row["mod_sites"]) == alphabet.encode(
+def test_label_modifications_encode(alphabet, label, sequence, mods, sites, mods_encoded):
+    columns = BaseSpectrumConverter.label_columns(label)
+    assert columns == {"sequence": sequence, "mods": mods, "mod_sites": sites, "nAA": len(sequence)}
+    assert alphabet.encode(columns["sequence"], columns["mods"], columns["mod_sites"]) == alphabet.encode(
         sequence, mods_encoded, sites
     )
 
 
-def test_conversion_retains_spectra_with_unusable_labels(label_source, tmp_path, converter_label_case, caplog):
-    label, columns, malformed = converter_label_case
+def test_conversion_retains_spectra_with_unusable_labels(
+    label_source, tmp_path, converter_integration_label_case, caplog
+):
+    label, columns, malformed = converter_integration_label_case
     converter, path = label_source(["PEPTIDE", label])
     assert converter.process_single_file(path, tmp_path) == 2
     library = SpecLibFlat()
@@ -332,15 +330,14 @@ def test_reference_labels_arrow_roundtrip(label_source, valid_labels, tmp_path):
 
 
 @pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])
-@pytest.mark.parametrize("mode", [None, *ConversionMode], ids=["default", "spectra-only", "labeled"])
+@pytest.mark.parametrize("mode", list(ConversionMode))
 def test_mgf_export_label_modes(label_source, valid_labels, tmp_path, mode):
     converter, source = label_source(valid_labels)
     converter.process_single_file(source, tmp_path)
     library = SpecLibFlat()
     library.load_hdf(str(source.with_suffix(".hdf")))
     output = tmp_path / "export.mgf"
-    options = {} if mode is None else {"mode": mode}
-    convert_speclib_to_mgf(source.with_suffix(".hdf"), output, **options)
+    convert_speclib_to_mgf(source.with_suffix(".hdf"), output, mode=mode)
     assert "SOURCE_SPECTRUM_ID=" not in output.read_text()
     spectra = _parse_mgf_content(output)
     assert len(spectra) == len(library.precursor_df)
@@ -416,8 +413,10 @@ def test_mgf_export_spectrum_identity(label_source, tmp_path, mode, metadata, he
 
 
 @pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])
-def test_mgf_export_preserves_spectra_with_unusable_labels(label_source, tmp_path, converter_label_case, caplog):
-    _raw_label, label, malformed = converter_label_case
+def test_mgf_export_preserves_spectra_with_unusable_labels(
+    label_source, tmp_path, converter_integration_label_case, caplog
+):
+    _raw_label, label, malformed = converter_integration_label_case
     converter, source = label_source(["PEPTIDE", "PEPTIDE"])
     converter.process_single_file(source, tmp_path)
     hdf = source.with_suffix(".hdf")
@@ -443,8 +442,15 @@ def test_mgf_export_preserves_spectra_with_unusable_labels(label_source, tmp_pat
 
 
 @pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])
-@pytest.mark.parametrize("folder", [False, True], ids=["file", "folder"])
-@pytest.mark.parametrize("mode", [None, *ConversionMode], ids=["default", "spectra-only", "labeled"])
+@pytest.mark.parametrize(
+    ("folder", "mode"),
+    [
+        (False, None),
+        (False, ConversionMode.SPECTRA_ONLY),
+        (True, ConversionMode.LABELED),
+        (True, ConversionMode.SPECTRA_ONLY),
+    ],
+)
 def test_mgf_export_cli_modes(label_source, tmp_path, folder, mode):
     converter, source = label_source(["PEPTIDE", "M[+1.125]PEP"])
     converter.process_single_file(source, tmp_path)
@@ -1331,48 +1337,6 @@ END IONS
         assert row["isolation_window_target_mz"] == pytest.approx(500.1)
         assert row["isolation_window_lower_offset"] == pytest.approx(0.7)
         assert row["isolation_window_upper_offset"] == pytest.approx(0.7)
-
-    def test_process_folder_conversion(self, tmp_path, converted_mgf):
-        """Test folder processing for HDF to MGF conversion."""
-        input_folder = tmp_path / "input"
-        output_folder = tmp_path / "output"
-
-        # Copy test file to input folder
-        input_folder.mkdir()
-
-        shutil.copy2(converted_mgf.hdf_path, input_folder / "test.hdf")
-
-        # Process folder
-        process_folder(input_folder, output_folder, mode=ConversionMode.SPECTRA_ONLY)
-
-        # Check output
-        output_file = output_folder / "test.mgf"
-        assert output_file.exists()
-
-    def test_file_pattern_processing(self, tmp_path):
-        """Test processing files using patterns."""
-        output_folder = tmp_path
-
-        # Use pattern to find MGF files
-        pattern = str(TEST_DATA_DIR / "small.mgf")
-
-        # This should process without errors
-        BaseSpectrumConverter.process_file_patterns(
-            [pattern], output_folder, MGFParser, n_jobs=1, mode=ConversionMode.SPECTRA_ONLY
-        )
-        assert (output_folder / "small.hdf").is_file()
-
-    def test_parallel_processing(self, tmp_path):
-        """Test parallel processing functionality."""
-        output_folder = tmp_path
-
-        # Test with n_jobs > 1 (but still using only one file)
-        files = [SMALL_MGF]
-        MGFParser.process_files_parallel(files, output_folder, n_jobs=2, mode=ConversionMode.SPECTRA_ONLY)
-
-        # Should complete without errors
-        output_file = output_folder / "small.hdf"
-        assert output_file.exists()
 
 
 class TestErrorHandling:

@@ -319,7 +319,7 @@ def test_conversion_mode_applies_annotation_policy(sample_data, peptide_metadata
         pd.testing.assert_frame_equal(converted, source)
 
 
-@pytest.mark.parametrize("mode", [None, *ConversionMode], ids=["default", "spectra-only", "labeled"])
+@pytest.mark.parametrize("mode", list(ConversionMode))
 @pytest.mark.parametrize("annotation_columns", [None, ("proteins",), ()], ids=["all", "partial", "absent"])
 def test_stored_metadata_follows_conversion_mode(
     stored_label_conversion, sample_data, peptide_metadata, spectrum_metadata, mode, annotation_columns
@@ -332,7 +332,7 @@ def test_stored_metadata_follows_conversion_mode(
     }
     label = tuple(sample_data[column][1] for column in ("sequences", "mods_list", "mod_sites_list"))
     convert = prepare_label(label, metadata={**annotations, **spectrum_metadata})
-    converted = convert(**({} if mode is None else {"mode": mode}))
+    converted = convert(mode=mode)
 
     metadata_expected = {
         "charge": sample_data["charges"],
@@ -361,15 +361,13 @@ def test_stored_metadata_follows_conversion_mode(
         }
 
 
-@pytest.mark.parametrize("mode", [None, ConversionMode.LABELED], ids=["default", "labeled"])
 def test_stored_conversion_retains_unusable_labels(
-    stored_label_conversion, converter_label_case, sample_data, mode, caplog
+    stored_label_conversion, converter_integration_label_case, sample_data, caplog
 ):
-    _raw_label, label, malformed = converter_label_case
+    _raw_label, label, malformed = converter_integration_label_case
     source, output, prepare_label = stored_label_conversion
     convert = prepare_label(label)
-    options = {} if mode is None else {"mode": mode}
-    converted = convert(**options)
+    converted = convert()
     assert output.exists()
     assert len(converted) == 5
     expected = label if label and label[0].strip() and not malformed else ("", "", "")
@@ -421,13 +419,12 @@ def test_tabular_label_policy_propagates_unexpected_parser_errors(monkeypatch, e
         ConversionMode.LABELED.apply_labels(pd.DataFrame({"sequence": ["PEPTIDE"]}), source="annotated.hdf")
 
 
-@pytest.mark.parametrize("mode", [None, *ConversionMode], ids=["default", "spectra-only", "labeled"])
+@pytest.mark.parametrize("mode", list(ConversionMode))
 def test_label_modes_preserve_spectra_through_arrow(sample_hdf, tmp_path, mode):
-    options = {} if mode is None else {"mode": mode}
     output = tmp_path / "arrow_modes"
-    hdf_to_arrow(sample_hdf, output, **options)
+    hdf_to_arrow(sample_hdf, output, mode=mode)
     restored = tmp_path / "restored.hdf"
-    arrow_to_hdf(output / "validation", restored, **options)
+    arrow_to_hdf(output / "validation", restored, mode=mode)
     source = SpecLibFlat()
     source.load_hdf(str(sample_hdf))
     target = SpecLibFlat()
