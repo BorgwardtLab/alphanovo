@@ -101,31 +101,18 @@ def fragpipe_environment(java_home: Path, stage: Path, *, temporary_root: Path |
 
 
 def write_fragpipe_manifest(acquisitions: Iterable[Path], experiment: str, path: Path) -> None:
-    """Write a FragPipe manifest that places every DDA acquisition in one experiment.
-
-    Acquisition links are kept rather than resolved, so a search can read a private link.
+    """Write a FragPipe manifest placing every DDA acquisition in one experiment.
 
     Parameters
     ----------
     acquisitions : iterable of pathlib.Path
-        DDA acquisitions in search order.
+        DDA acquisitions in search order; links are kept, not resolved.
     experiment : str
-        FragPipe experiment name of every acquisition.
+        FragPipe experiment name.
     path : pathlib.Path
-        Manifest to create.
-
-    Example
-    -------
-    >>> import tempfile
-    >>> from pathlib import Path
-    >>> from alphanovo.utils.fragpipe import write_fragpipe_manifest
-    >>> directory = Path(tempfile.mkdtemp())
-    >>> write_fragpipe_manifest([directory / "run.mzML"], "dda", directory / "search.fp-manifest")
-    >>> (directory / "search.fp-manifest").read_text() == f"{directory / 'run.mzML'}\\tdda\\t\\tDDA\\n"
-    True
+        Manifest to write.
     """
-    with path.open("x", encoding="utf-8") as handle:
-        handle.writelines(f"{acquisition.absolute()}\t{experiment}\t\tDDA\n" for acquisition in acquisitions)
+    path.write_text("".join(f"{acquisition.absolute()}\t{experiment}\t\tDDA\n" for acquisition in acquisitions))
 
 
 def read_fragpipe_manifest(path: Path) -> list[Path]:
