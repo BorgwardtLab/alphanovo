@@ -8,6 +8,7 @@ scratch directory is available, and links to the originals otherwise.
 import os
 import shutil
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -97,6 +98,34 @@ def fragpipe_environment(java_home: Path, stage: Path, *, temporary_root: Path |
     environment["JDK_JAVA_OPTIONS"] = f'{jdk_options} -Djava.io.tmpdir="{temporary}"'.strip()
     environment["TMPDIR"] = str(temporary)
     return environment
+
+
+def write_fragpipe_manifest(acquisitions: Iterable[Path], experiment: str, path: Path) -> None:
+    """Write a FragPipe manifest that places every DDA acquisition in one experiment.
+
+    Acquisition links are kept rather than resolved, so a search can read a private link.
+
+    Parameters
+    ----------
+    acquisitions : iterable of pathlib.Path
+        DDA acquisitions in search order.
+    experiment : str
+        FragPipe experiment name of every acquisition.
+    path : pathlib.Path
+        Manifest to create.
+
+    Example
+    -------
+    >>> import tempfile
+    >>> from pathlib import Path
+    >>> from alphanovo.utils.fragpipe import write_fragpipe_manifest
+    >>> directory = Path(tempfile.mkdtemp())
+    >>> write_fragpipe_manifest([directory / "run.mzML"], "dda", directory / "search.fp-manifest")
+    >>> (directory / "search.fp-manifest").read_text() == f"{directory / 'run.mzML'}\\tdda\\t\\tDDA\\n"
+    True
+    """
+    with path.open("x", encoding="utf-8") as handle:
+        handle.writelines(f"{acquisition.absolute()}\t{experiment}\t\tDDA\n" for acquisition in acquisitions)
 
 
 def read_fragpipe_manifest(path: Path) -> list[Path]:

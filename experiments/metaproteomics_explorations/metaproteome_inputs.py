@@ -2,7 +2,6 @@
 
 import csv
 import json
-import shutil
 from pathlib import Path
 
 import pandas as pd
@@ -18,6 +17,8 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
     PREDICTION_COLUMN_SCORE,
 )
+from alphanovo.utils.fragpipe import write_fragpipe_manifest
+from alphanovo.utils.io import concatenate_files
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 CANDIDATE_SCOPES = ("pooled", "A", "B", "C", "all12")
@@ -328,14 +329,6 @@ def _search_config(config: dict, database: Path, workflow: Path, manifest: Path,
         )
 
 
-def _concatenate(paths: list[Path], destination: Path) -> None:
-    with destination.open("xb") as output:
-        for path in paths:
-            with path.open("rb") as source:
-                shutil.copyfileobj(source, output, 8 * 1024 * 1024)
-            output.write(b"\n")
-
-
 def _search_config_path(config: dict, name: str) -> Path:
     return Path(config["output_root"]) / "search_inputs" / f"{name}.yaml"
 
@@ -345,9 +338,9 @@ def _prepare_search(config: dict, population: dict, runs: list[dict], database: 
     name = population["name"]
     mzml = {run["sample"]: run["mzml"] for run in runs}
     manifest = destination / f"{name}.fp-manifest"
-    with manifest.open("x") as handle:
-        for sample in population["run_stems"]:
-            handle.write(f"{mzml[sample]}\t{config['search']['experiment']}\t\tDDA\n")
+    write_fragpipe_manifest(
+        [Path(mzml[sample]) for sample in population["run_stems"]], config["search"]["experiment"], manifest
+    )
 
     workflow = destination / f"{name}.workflow"
     search_config = _search_config(config, database, workflow, manifest, name)
@@ -384,7 +377,7 @@ def prepare_reference_searches(config: dict) -> Path:
     rows = read_cohort(Path(config["cohort"]))
 
     targets = destination / "reference_targets.faa"
-    _concatenate([Path(config["references"][name]) for name in ("microbial", "human", "contaminant")], targets)
+    concatenate_files([Path(config["references"][name]) for name in ("microbial", "human", "contaminant")], targets)
     with targets.open("rb") as handle:
         for line in handle:
             if line.startswith((b">rev_", b">a|alphanovo")):
@@ -431,7 +424,7 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
         additions = destination / f"{scope}_additions.faa"
         dda_search.prepare_target_decoys(Path(candidates[scope]["targets"]), additions)
         databases[scope] = destination / f"{scope}.faa"
-        _concatenate([Path(reference["database"]), additions], databases[scope])
+        concatenate_files([Path(reference["database"]), additions], databases[scope])
         additions.unlink()
 
     record = {

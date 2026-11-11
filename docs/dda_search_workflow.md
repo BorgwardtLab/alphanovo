@@ -72,7 +72,16 @@ psm_reports: [/path/to/psm.tsv]
 groups: {condition_a: [sample.a], condition_b: [sample.b]}
 ```
 
-Acquisition keys are the basenames in FragPipe's `Spectrum` column, each with its own prediction CSV. Labels are PSMs from reference-only `psm.tsv` reports with `Probability >= 0.99` and a target protein. Set `search` to a prepared DDA YAML to run the reference search first, and omit `psm_reports`.
+Acquisition keys are the basenames in FragPipe's `Spectrum` column, each with its own prediction CSV. Labels are PSMs from reference-only `psm.tsv` reports with `Probability >= 0.99` and a target protein. To run the reference-only search first, replace `psm_reports` with:
+
+```yaml
+search:
+  config: /path/to/dda_search.yaml
+  reference_fastas: [/path/to/proteome.fasta, /path/to/contaminants.fasta]
+  spectra: [/path/to/sample.a.mzML, /path/to/sample.b.mzML]
+```
+
+`config` is a resolved DDA search configuration with its tools, MSFragger settings, resources and `paths.output_dir`. One SLURM job writes the reference FASTAs to `reference.fasta` in that directory, adds decoys, searches the spectra and then selects the cutoffs.
 
 The cutoff is the lowest score with at least `1 - fdr` agreement between top predictions and labels (default `fdr: 0.05`). Residue order inside a prediction's anchor bags is not compared with the label. With `mass_equiv_max_substitutions` above its default of 0, a prediction also agrees when its unmodified sequence reaches the label's through up to that many isobaric substitutions, as `extend_fasta` matches candidates to a reference. A prediction with the label's sequence and different modifications still disagrees. `filtering: pooled`, the default, applies one cutoff, and `filtering: group` applies each group's own. Predictions at or above the cutoff go to `accepted_predictions.csv`, except those that contradict their label. `thresholds.csv` reports cutoffs and counts.
 

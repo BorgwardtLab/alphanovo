@@ -32,6 +32,7 @@ from alphanovo.utils.fragpipe import (
     fragpipe_environment,
     prepare_acquisitions,
     read_fragpipe_manifest,
+    write_fragpipe_manifest,
 )
 from alphanovo.utils.io import dict2json
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -423,15 +424,17 @@ def prepare_fragpipe_workflow(config: DictConfig, database: Path, workflow: Path
     return settings
 
 
-def prepare_search_inputs(config: DictConfig, acquisitions: list[Path]) -> DictConfig:
+def prepare_search_inputs(config: DictConfig, acquisitions: list[Path], targets: Path) -> DictConfig:
     """Prepare decoys, workflow and acquisition manifest for the search stage.
 
     Parameters
     ----------
     config : DictConfig
-        Extended FASTA location, entrapment-style FragPipe defaults and tools.
+        Output directory, FragPipe workflow settings and tools.
     acquisitions : list of Path
         DDA files belonging to this independent search batch.
+    targets : Path
+        Target FASTA to search, such as the extended FASTA or a reference-only FASTA.
 
     Returns
     -------
@@ -442,11 +445,11 @@ def prepare_search_inputs(config: DictConfig, acquisitions: list[Path]) -> DictC
     directory = root / "search_inputs"
     directory.mkdir(parents=True, exist_ok=False)
     database = directory / "target_decoy.faa"
-    prepare_target_decoys(root / "extended.fasta", database)
+    prepare_target_decoys(targets, database)
     workflow = directory / "search.workflow"
     prepare_fragpipe_workflow(config, database, workflow)
     manifest = directory / "search.fp-manifest"
-    manifest.write_text("".join(f"{path.resolve()}\t{config.msfragger.experiment}\t\tDDA\n" for path in acquisitions))
+    write_fragpipe_manifest(acquisitions, config.msfragger.experiment, manifest)
     prepared = cast("DictConfig", OmegaConf.create(OmegaConf.to_container(config, resolve=True)))
     prepared.paths.target_decoy_fasta = str(database.resolve())
     prepared.paths.fragpipe_workflow = str(workflow.resolve())
@@ -456,7 +459,7 @@ def prepare_search_inputs(config: DictConfig, acquisitions: list[Path]) -> DictC
 
 
 def _run_search_job(config: DictConfig, acquisitions: list[Path]) -> None:
-    prepared = prepare_search_inputs(config, acquisitions)
+    prepared = prepare_search_inputs(config, acquisitions, Path(config.paths.output_dir) / "extended.fasta")
     scratch_root = None if config.paths.scratch_root is None else Path(config.paths.scratch_root)
     run_dda_search(prepared, scratch_root=scratch_root)
 

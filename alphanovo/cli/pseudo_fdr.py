@@ -15,7 +15,7 @@ from alphabase.psm_reader.msfragger_reader import MSFraggerModificationTranslato
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 
-from alphanovo.cli.dda_search import DDASearchStep, find_psm_reports, run_dda_search
+from alphanovo.cli.dda_search import DDASearchStep, find_psm_reports, prepare_search_inputs, run_dda_search
 from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta
 from alphanovo.cli.search import submit_stages
 from alphanovo.constants import METAPTCM_MODIFICATIONS, MODIFICATION_ALIASES, normalize_mod_names
@@ -30,6 +30,7 @@ from alphanovo.utils.data import (
     canonicalize_predictions,
 )
 from alphanovo.utils.data_tensors import coerce_token_sequences
+from alphanovo.utils.io import concatenate_files
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 from alphanovo.utils.metrics import MassRecallAtFDR
@@ -254,17 +255,23 @@ def _validate_config(config: DictConfig) -> None:
     if config.search is not None:
         if "psm_reports" in config:
             raise ValueError("Reports come from the configured search; remove psm_reports")
-        if Path(config.search.paths.output_dir).resolve() == Path(config.paths.output_dir).resolve():
+        if Path(config.search.config.paths.output_dir).resolve() == Path(config.paths.output_dir).resolve():
             raise ValueError("The search and pseudo-FDR output directories must differ")
 
 
 def _label_reports(config: DictConfig) -> Iterable[str | Path]:
-    """Return the configured reports, or run the configured search and return its reports."""
+    """Return the configured reports, or search the spectra against the reference FASTAs and return its reports."""
     if config.search is None:
         return config.psm_reports
-    scratch_root = config.search.paths.scratch_root
-    run_dda_search(config.search, scratch_root=None if scratch_root is None else Path(scratch_root))
-    return find_psm_reports(Path(config.search.paths.output_dir))
+    search_config = config.search.config
+    root = Path(search_config.paths.output_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    references = root / "reference.fasta"
+    concatenate_files([Path(path) for path in config.search.reference_fastas], references)
+    prepared = prepare_search_inputs(search_config, [Path(path) for path in config.search.spectra], references)
+    scratch_root = search_config.paths.scratch_root
+    run_dda_search(prepared, scratch_root=None if scratch_root is None else Path(scratch_root))
+    return find_psm_reports(Path(prepared.paths.output_dir))
 
 
 def _run_pseudo_fdr(config: DictConfig) -> None:
@@ -308,7 +315,7 @@ def main(config: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> 
     Parameters
     ----------
     config : pathlib.Path
-        YAML specifying acquisitions, PSM reports, groups and output directory.
+        YAML specifying acquisitions, PSM reports or a reference-only search, groups and output directory.
     """
     defaults = {
         "fdr": 0.05,
@@ -319,12 +326,12 @@ def main(config: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> 
     }
     configuration = OmegaConf.merge(defaults, OmegaConf.load(config))
     if configuration.search is not None:
-        configuration.search = OmegaConf.to_container(OmegaConf.load(configuration.search), resolve=True)
+        configuration.search.config = OmegaConf.to_container(OmegaConf.load(configuration.search.config), resolve=True)
     _validate_config(configuration)
     if configuration.search is None:
         _run_pseudo_fdr(configuration)
     else:
-        configuration.workflow = configuration.search.workflow
+        configuration.workflow = configuration.search.config.workflow
         submit_stages(
             configuration,
             (DDASearchStep.SEARCH,),

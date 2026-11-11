@@ -1,4 +1,3 @@
-from pathlib import Path
 from unittest.mock import Mock
 
 import pandas as pd
@@ -124,10 +123,30 @@ def pseudo_fdr_fasta_config(pseudo_fdr_config):
     return config, path
 
 
+@pytest.fixture
+def reference_search(hydra_config, tmp_path):
+    """Write a DDA search configuration, two reference FASTAs and the spectra of each acquisition."""
+    template = tmp_path / "template.workflow"
+    template.write_text("database.decoy-tag=rev_\nmsfragger.run-msfragger=true\n")
+    search_config = hydra_config(
+        config_name="dda_search",
+        overrides=[f"msfragger.workflow_template={template}", f"paths.output_dir={tmp_path / 'reference_search'}"],
+    )
+    OmegaConf.save(search_config, tmp_path / "search.yaml", resolve=True)
+    fastas = [tmp_path / "proteome.fasta", tmp_path / "contaminants.fasta"]
+    fastas[0].write_text(">sp|P1|ONE\nMPEPTIDEK")
+    fastas[1].write_text(">sp|C1|TWO\nACDEFK\n")
+    return {
+        "config": str(tmp_path / "search.yaml"),
+        "reference_fastas": [str(path) for path in fastas],
+        "spectra": [str(tmp_path / f"{name}.mzML") for name in ("run.a", "run.b", "run.c")],
+    }
+
+
 @pytest.mark.parametrize(("filtering", "count"), [("pooled", 22), ("group", 20)])
 @pytest.mark.parametrize("search", [False, True])
-def test_pseudo_fdr_groups_and_search(pseudo_fdr_config, monkeypatch, filtering, count, search):
-    """Apply pooled or group cutoffs, with or without a preceding search."""
+def test_pseudo_fdr_groups_and_search(pseudo_fdr_config, reference_search, monkeypatch, filtering, count, search):
+    """Apply pooled or group cutoffs, with or without a preceding reference-only search."""
     config, path = pseudo_fdr_config
     config.filtering = filtering
     report = config.psm_reports[0]
@@ -135,11 +154,7 @@ def test_pseudo_fdr_groups_and_search(pseudo_fdr_config, monkeypatch, filtering,
     monkeypatch.setattr(pseudo_fdr, "submit_stages", submit)
     monkeypatch.setattr(pseudo_fdr, "run_dda_search", worker)
     if search:
-        search_path = path.with_name("search.yaml")
-        OmegaConf.save(
-            OmegaConf.create({"paths": {"output_dir": "search", "scratch_root": None}, "workflow": {}}), search_path
-        )
-        config.search = str(search_path)
+        config.search = reference_search
         del config.psm_reports
         finder = Mock(return_value=[report])
         monkeypatch.setattr(pseudo_fdr, "find_psm_reports", finder)
@@ -150,8 +165,20 @@ def test_pseudo_fdr_groups_and_search(pseudo_fdr_config, monkeypatch, filtering,
         assert steps == (pseudo_fdr.DDASearchStep.SEARCH,)
         function, arguments = calls["search"]
         function(submitted, *arguments)
-        worker.assert_called_once_with(submitted.search, scratch_root=None)
-        finder.assert_called_once_with(Path("search"))
+        inputs = path.with_name("reference_search") / "search_inputs"
+        prepared = worker.call_args.args[0]
+        assert worker.call_args.kwargs == {"scratch_root": None}
+        assert prepared.paths.target_decoy_fasta == str(inputs / "target_decoy.faa")
+        assert list(parse_fasta(inputs / "target_decoy.faa")) == [
+            "sp|P1|ONE",
+            "rev_sp|P1|ONE",
+            "sp|C1|TWO",
+            "rev_sp|C1|TWO",
+        ]
+        assert (inputs / "search.fp-manifest").read_text().splitlines() == [
+            f"{spectra}\tdda\t\tDDA" for spectra in reference_search["spectra"]
+        ]
+        finder.assert_called_once_with(path.with_name("reference_search") / "search")
     else:
         submit.assert_not_called()
         worker.assert_not_called()
@@ -258,7 +285,7 @@ def test_search_settings_fail_before_submission(pseudo_fdr_config, monkeypatch, 
     OmegaConf.save(
         OmegaConf.create({"paths": {"output_dir": output, "scratch_root": None}, "workflow": {}}), search_path
     )
-    config.search = str(search_path)
+    config.search = {"config": str(search_path), "reference_fastas": [], "spectra": []}
     if not keep_reports:
         del config.psm_reports
     OmegaConf.save(config, path)
