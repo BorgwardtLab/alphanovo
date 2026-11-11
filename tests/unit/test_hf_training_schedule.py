@@ -167,7 +167,16 @@ def test_model_controller_resolves_planned_world_size_from_device_shapes(
     assert controller._resolve_planned_world_size() == expected_world_size
 
 
-def test_model_controller_initializes_hf_schedule_from_world_size(test_config, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("train_examples", "max_steps_expected"),
+    [(47_828_470, 116_760), (47_828_992, 116_760)],
+)
+def test_model_controller_initializes_hf_schedule_from_world_size(
+    test_config,
+    monkeypatch: pytest.MonkeyPatch,
+    train_examples: int,
+    max_steps_expected: int,
+) -> None:
     config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
     config.compute.accelerator = "gpu"
     config.compute.devices = 4
@@ -184,7 +193,7 @@ def test_model_controller_initializes_hf_schedule_from_world_size(test_config, m
     monkeypatch.delenv("SLURM_NNODES", raising=False)
     monkeypatch.delenv("SLURM_JOB_ID", raising=False)
 
-    monkeypatch.setattr("alphanovo.runtime.controller.read_hf_split_num_examples", lambda _path: 47_828_470)
+    monkeypatch.setattr("alphanovo.runtime.controller.read_hf_split_num_examples", lambda _path: train_examples)
 
     captured_kwargs: dict = {}
 
@@ -200,8 +209,10 @@ def test_model_controller_initializes_hf_schedule_from_world_size(test_config, m
 
     assert config.training.val_check_interval == 0.25
     assert config.training.max_steps == -1
-    assert int(captured_kwargs["max_epochs"]) == 10
+    assert captured_kwargs["max_epochs"] == -1
+    assert captured_kwargs["check_val_every_n_epoch"] is None
     assert int(captured_kwargs["val_check_interval"]) == 23_352
+    assert captured_kwargs["max_steps"] == max_steps_expected
 
 
 def test_model_controller_hf_initialize_trainer_is_idempotent(test_config, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -341,7 +352,7 @@ def test_model_controller_hf_schedule_uses_devices_and_num_nodes(test_config, mo
     controller = ModelController(config)
     controller._initialize_training_trainer()
 
-    assert int(captured_kwargs["val_check_interval"]) == 11_676
+    assert int(captured_kwargs["val_check_interval"]) == 11_680
 
 
 def test_model_controller_hf_schedule_ignores_slurm_ntasks_for_planning(
@@ -378,8 +389,8 @@ def test_model_controller_hf_schedule_ignores_slurm_ntasks_for_planning(
     controller = ModelController(config)
     controller._initialize_training_trainer()
 
-    # world_size=8 => train_batches_per_epoch=46_704 => 0.25 interval => 11_676
-    assert int(captured_kwargs["val_check_interval"]) == 11_676
+    # world_size=8 => train_batches_per_epoch=46_704 => 0.25 interval => 1_460 optimizer steps of 8 batches
+    assert int(captured_kwargs["val_check_interval"]) == 11_680
 
 
 def test_planned_world_size_guard_raises_on_runtime_mismatch() -> None:
