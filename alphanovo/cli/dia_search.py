@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 from collections import Counter
+from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
 
@@ -50,6 +51,7 @@ class DIASearchStep(StrEnum):
 
 
 DIA_SEARCH_STEPS = tuple(DIASearchStep)
+SPECLIB_SCRIPT = Path("scripts") / "dia_search" / "generate_speclib.py"
 
 
 def diann_environment(config: DictConfig, environ: dict[str, str] | None = None) -> dict[str, str]:
@@ -428,16 +430,34 @@ def validate_selected_steps(config: DictConfig, steps: tuple[DIASearchStep, ...]
     return hdf_files, raw_files
 
 
-def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
+def prepare_speclib_environment(repository_root: Path) -> Path:
+    """Build the spectral-library script environment and return its interpreter.
+
+    The script declares its own Python and peptdeep environment in a PEP 723 header. Building it
+    before submission lets every speclib job run the same interpreter directly, instead of each
+    job asking uv to create the environment in the shared cache at the same time.
+
+    Parameters
+    ----------
+    repository_root : pathlib.Path
+        Repository containing the spectral-library script.
+
+    Returns
+    -------
+    pathlib.Path
+        Python interpreter of the script environment.
+    """
+    script = str(repository_root / SPECLIB_SCRIPT)
+    subprocess.run(["uv", "sync", "--script", script], check=True)  # noqa: S603, S607
+    found = subprocess.run(["uv", "python", "find", "--script", script], check=True, capture_output=True, text=True)  # noqa: S603, S607
+    return Path(found.stdout.strip())
+
+
+def _run_speclib_job(config: DictConfig, repository_root: Path, python: Path) -> None:
     """Generate a library with reference-only digestion and intact AlphaNovo additions."""
-    script = repository_root / "scripts" / "dia_search" / "generate_speclib.py"
     command = [
-        "uv",
-        "run",
-        "--python",
-        "3.11",
-        "--script",
-        str(script),
+        str(python),
+        str(repository_root / SPECLIB_SCRIPT),
         "--fasta",
         str(Path(config.paths.output_dir) / "extended.fasta"),
         "--output-dir",
@@ -467,8 +487,7 @@ def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
         command.extend(("--binding-model", str(config.speclib.binding_model)))
     if config.speclib.appended_forms is not None:
         command.extend(("--appended-forms", str(config.speclib.appended_forms)))
-    environment = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
-    subprocess.run(command, cwd=repository_root, check=True, env=environment)  # noqa: S603
+    subprocess.run(command, cwd=repository_root, check=True)  # noqa: S603
 
 
 def _run_search_job(config: DictConfig, raw_files: list[Path]) -> None:
@@ -547,11 +566,13 @@ def submit_dia_search_pipeline(config: DictConfig, repository_root: Path) -> dic
     """
     steps = search.select_steps(config, DIA_SEARCH_STEPS)
     hdf_files, raw_files = validate_selected_steps(config, steps)
-    stage_calls = {
+    stage_calls: dict[str, tuple[Callable[..., None], tuple]] = {
         DIASearchStep.INFERENCE: (search.run_inference_job, (repository_root, hdf_files)),
         DIASearchStep.EXTEND_FASTA: (search.run_extend_fasta_job, ()),
-        DIASearchStep.SPECLIB: (_run_speclib_job, (repository_root,)),
         DIASearchStep.SEARCH: (_run_search_job, (raw_files,)),
         DIASearchStep.ANALYSIS: (_run_analysis_job, ()),
     }
+    if DIASearchStep.SPECLIB in steps:
+        python = prepare_speclib_environment(repository_root)
+        stage_calls[DIASearchStep.SPECLIB] = (_run_speclib_job, (repository_root, python))
     return search.submit_stages(config, steps, stage_calls, "dia_search_submission.json")
