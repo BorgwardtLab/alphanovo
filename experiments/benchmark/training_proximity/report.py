@@ -294,20 +294,32 @@ def _attach_intervals(points: pd.DataFrame, intervals: pd.DataFrame) -> pd.DataF
 
 
 def _place_count_labels(figure: plt.Figure, regions: dict[plt.Axes, list[np.ndarray]]) -> None:
-    """Place count labels in measured gaps between both models' intervals."""
+    """Place count labels in measured gaps between both models' intervals and connecting lines."""
     figure.canvas.draw()
     renderer = figure.canvas.get_renderer()
     clearance_px = (
         (np.sqrt(plot_settings.marker_areas["small"]) / 2 + plot_settings.axes["label_pad"]) * figure.dpi / 72
     )
     for axis, intervals in regions.items():
-        bounds = np.concatenate(intervals)
-        lower_px = axis.transData.transform(bounds[:, :2])
-        upper_px = axis.transData.transform(bounds[:, [0, 2]])
+        curves = [
+            (*axis.transData.transform(bounds[:, :2]).T, axis.transData.transform(bounds[:, [0, 2]])[:, 1])
+            for bounds in intervals
+        ]
         for label in axis.texts:
             box = label.get_window_extent(renderer)
-            nearby = (lower_px[:, 0] >= box.x0 - clearance_px) & (lower_px[:, 0] <= box.x1 + clearance_px)
-            low, high = lower_px[nearby, 1], upper_px[nearby, 1]
+            edges_px = np.array([box.x0 - clearance_px, box.x1 + clearance_px])
+            low = np.concatenate(
+                [
+                    [*lower[(x >= edges_px[0]) & (x <= edges_px[1])], *np.interp(edges_px, x, lower)]
+                    for x, lower, _ in curves
+                ]
+            )
+            high = np.concatenate(
+                [
+                    [*upper[(x >= edges_px[0]) & (x <= edges_px[1])], *np.interp(edges_px, x, upper)]
+                    for x, _, upper in curves
+                ]
+            )
             candidates = [box.y0, *(high + clearance_px), *(low - clearance_px - box.height)]
             for bottom in sorted(candidates, key=lambda value: abs(value - box.y0)):
                 if bottom < axis.bbox.y0 or bottom + box.height > axis.bbox.y1:

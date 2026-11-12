@@ -60,7 +60,7 @@ app = typer.Typer(add_completion=False, help=__doc__)
 
 def _draw(ax: plt.Axes, frames: dict[str, pd.DataFrame], metric_col: str, title: str, counts: pd.Series) -> None:
     """Plot one metric against length bin, one line per model, over the bin-population backdrop."""
-    count_backdrop(ax, counts.to_numpy())
+    count_backdrop(ax, counts.to_numpy(), label_rotation=90)
     xs = range(len(counts))
     # AlphaNovo paints last so it stays legible where the top models converge.
     for model_key in draw_order(frames):
