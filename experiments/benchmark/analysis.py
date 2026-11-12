@@ -60,15 +60,14 @@ def load_scoring_inputs(config_path: Path) -> tuple[dict[str, Any], pd.DataFrame
 
 
 def _write_uncertainty(root: Path, frames: dict[str, pd.DataFrame], settings: dict[str, object]) -> None:
-    options = {name: settings[name] for name in ("num_replicates", "seed", "resampling_unit")}
     first = next(iter(frames.values()))
     for dataset in first["dataset"].unique():
         selected = {model: frame.loc[frame["dataset"].eq(dataset)] for model, frame in frames.items()}
         directory = root / "bootstrap" / "results" / _safe_name(dataset)
         for species in first.loc[first["dataset"].eq(dataset), "species"].unique():
             group = {model: frame.loc[frame["species"].eq(species)] for model, frame in selected.items()}
-            bootstrap_group(group, directory / _safe_name(species) / "bootstrap", **options)
-        bootstrap_group(selected, directory / "macro" / "bootstrap", macro=True, **options)
+            bootstrap_group(group, directory / _safe_name(species) / "bootstrap", **settings)
+        bootstrap_group(selected, directory / "macro" / "bootstrap", macro=True, **settings)
 
 
 def _selected_groups(
@@ -90,7 +89,6 @@ def _selected_groups(
 def _write_pooled_groups(
     root: Path, frames: dict[str, pd.DataFrame], settings: dict[str, object], groups: dict[str, dict[str, list[str]]]
 ) -> None:
-    options = {name: settings[name] for name in ("num_replicates", "seed", "resampling_unit")}
     for dataset, dataset_groups in groups.items():
         for name, species in dataset_groups.items():
             selected = {
@@ -98,7 +96,7 @@ def _write_pooled_groups(
                 for model, frame in frames.items()
             }
             prefix = root / "bootstrap" / "regimes" / _safe_name(dataset) / _safe_name(name) / "bootstrap"
-            bootstrap_group(selected, prefix, group_name=name, **options)
+            bootstrap_group(selected, prefix, group_name=name, **settings)
 
 
 def _write_curves(
