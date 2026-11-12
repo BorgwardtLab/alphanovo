@@ -527,9 +527,7 @@ def _summarize_hla_novor_metrics(
         else:
             bin_name = "len_bin"
             bins = pd.CategoricalIndex(hla2.LEN_ORDER, categories=hla2.LEN_ORDER, ordered=True, name=bin_name)
-            length_bins = pd.cut(frame["nAA"], bins=[0, 12, 15, 18, 21, 25, np.inf], labels=hla2.LEN_ORDER).rename(
-                bin_name
-            )
+            length_bins = pd.cut(frame["nAA"], bins=hla2.LEN_EDGES, labels=hla2.LEN_ORDER).rename(bin_name)
             groups = frame.groupby(length_bins, observed=False)
         summaries = {key: novor.summarize(group) for key, group in groups}
         empty_summary = novor.summarize(frame.iloc[:0])

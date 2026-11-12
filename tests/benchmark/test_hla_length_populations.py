@@ -47,7 +47,7 @@ def test_length_panel_recomputes_current_metrics_despite_stale_table(tmp_path, m
 
     counts, recovery, metrics = make_pxd6939_length_recall._load_scored_frames("current_reference", ["AlphaNovo"])
 
-    assert counts.to_dict() == {"<=12": 3, ">25": 1}
+    assert counts.to_dict() == {"<=12": 3, ">=22": 1}
     current = metrics["AlphaNovo"].set_index("len_bin")
     assert current.loc["<=12", "peptide_recall"] == pytest.approx(1 / 3)
     assert current.loc["<=12", "peptide_precision"] == 0.5

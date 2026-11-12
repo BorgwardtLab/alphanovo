@@ -47,7 +47,8 @@ from experiments.immunopeptidomics.shared.search_recovery import (
     save_recovery_panel,
 )
 
-LEN_ORDER = ["<=12", "13-15", "16-18", "19-21", "22-25", ">25"]
+LEN_ORDER = ["<=12", "13-15", "16-18", "19-21", ">=22"]
+LEN_EDGES = [0, 12, 15, 18, 21, float("inf")]
 
 
 def panel_models() -> list[str]:
@@ -89,7 +90,7 @@ def _load_scored_frames(gt: str, keys: list[str]) -> tuple[pd.Series, pd.DataFra
     counts = None
     metric_frames = {}
     for key, spectra in scored_by_model.items():
-        length_bins = pd.cut(spectra["nAA"], [0, 12, 15, 18, 21, 25, float("inf")], labels=LEN_ORDER)
+        length_bins = pd.cut(spectra["nAA"], LEN_EDGES, labels=LEN_ORDER)
         summaries = [
             {"len_bin": length_bin, **novor.summarize(group)}
             for length_bin, group in spectra.groupby(length_bins, observed=True)
