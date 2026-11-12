@@ -47,7 +47,10 @@ from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search, validate_
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import (
     CAM_MODIFICATION,
-    build_swap_table,
+    DEAMIDATION_COLLAPSE,
+    build_same_mass_table,
+    collapse_deamidation,
+    count_deamidation_reversions,
     generate_modified_mass_equivalent_variants,
     generate_variants,
 )
@@ -60,6 +63,7 @@ CAM_MARKER = f"[{CAM_MODIFICATION}]"
 UNKNOWN_MARKER = "<"
 DEFAULT_CANONICAL_PREFIXES = ("sp|", "tr|", "NP_")
 MASS_EQUIV_CHUNK_SIZE = 150_000
+MAX_DEAMIDATION_REVERSIONS = 3
 MAX_HEADER_PROTEINS = 5
 LAYERS = ("exact", "anchor_bag", "mass_equiv")
 
@@ -157,9 +161,10 @@ class FilterOptions:
     mass_equiv : bool
         Match candidates through mass-equivalent reference sequences.
     mass_equiv_max_substitutions : int
-        Substitutions that may be composed when generating mass-equivalent
+        Same-mass rewritings that may be composed when generating mass-equivalent
         variants. Raising it reaches reference peptides differing by several
-        independent confusions, at a steeply higher variant count.
+        independent confusions, at a steeply higher variant count. Deamidation
+        reversions are matched on top and do not count against it.
     require_full_coverage : CoverageScope
         Classes whose appended candidate must carry no unresolved anchor bag; see
         :class:`CoverageScope`.
@@ -437,6 +442,36 @@ def _search_anchor_bags(patterns: Sequence[str], reference: Mapping[str, str]) -
     return dict(pattern_to_proteins), len(searchable)
 
 
+def _match_allowing_deamidation(
+    variant: str,
+    proteins: Iterable[str],
+    reference: Mapping[str, str],
+    normalized_cache: dict[str, tuple[str, str]],
+) -> dict[str, set[str]]:
+    """Reference spellings that ``variant`` reaches through deamidation reversions alone.
+
+    ``proteins`` hold ``variant`` once N/D and Q/E are collapsed. A site counts when
+    every differing residue is a written D at a reference N or a written E at a
+    reference Q, and at most ``MAX_DEAMIDATION_REVERSIONS`` residues differ.
+    """
+    collapsed_variant = variant.translate(DEAMIDATION_COLLAPSE)
+    spellings: dict[str, set[str]] = defaultdict(set)
+    for protein in proteins:
+        cached = normalized_cache.get(protein)
+        if cached is None:
+            normalized = normalize_peptide_sequence(reference[protein])
+            cached = normalized_cache[protein] = (normalized, normalized.translate(DEAMIDATION_COLLAPSE))
+        normalized, collapsed = cached
+        index = collapsed.find(collapsed_variant)
+        while index >= 0:
+            spelling = normalized[index : index + len(variant)]
+            reversions = count_deamidation_reversions(variant, spelling)
+            if reversions is not None and reversions <= MAX_DEAMIDATION_REVERSIONS:
+                spellings[spelling].add(protein)
+            index = collapsed.find(collapsed_variant, index + 1)
+    return spellings
+
+
 def _search_mass_equivalents(
     forms: Sequence[tuple[int, str, str]],
     reference: Mapping[str, str],
@@ -445,10 +480,15 @@ def _search_mass_equivalents(
 ) -> dict[int, dict[str, set[str]]]:
     """Find peptides whose mass-equivalent variants occur in the reference.
 
-    Two kinds of variants are generated: swap-table variants (GG/N, AG/Q, deamidation
-    reversions, ...) of the unmodified peptide, and CG/GC expansions of carbamidomethylated
-    cysteines from the modified prediction strings. Variants are generated and searched
-    in chunks so the variant table never holds the whole panel at once.
+    Two kinds of variants are generated: same-mass rewritings (GG/N, AG/Q, ...) of the
+    unmodified peptide, and CG/GC expansions of carbamidomethylated cysteines from the
+    modified prediction strings. Every variant, and the peptide itself, may in addition
+    differ from the reference by deamidation: a written D at a reference N or a written
+    E at a reference Q, at up to ``MAX_DEAMIDATION_REVERSIONS`` residues. These
+    reversions do not count against ``max_substitutions``. They are found by searching
+    with N/D and Q/E collapsed and checking each hit against the reference residues,
+    which adds no variants. Variants are generated and searched in chunks so the variant
+    table never holds the whole panel at once.
 
     Parameters
     ----------
@@ -458,7 +498,7 @@ def _search_mass_equivalents(
     reference : Mapping[str, str]
         Parsed FASTA as ``{protein_id: sequence}``.
     max_substitutions : int
-        Maximum swap-table substitutions or carbamidomethyl-site conversions
+        Maximum same-mass rewritings or carbamidomethyl-site conversions
         per variant. The two variant families are generated separately.
     chunk_size : int
         Peptides whose variants are searched together.
@@ -466,31 +506,37 @@ def _search_mass_equivalents(
     Returns
     -------
     dict[int, dict[str, set[str]]]
-        Matched mass-form code -> matched variant -> protein IDs containing that variant.
+        Matched mass-form code -> I/L-normalised reference spelling of the match ->
+        protein IDs containing that spelling.
     """
-    swap_table = build_swap_table()
+    swap_table = build_same_mass_table()
     hits: dict[int, dict[str, set[str]]] = defaultdict(dict)
+    normalized_cache: dict[str, tuple[str, str]] = {}
     for start in range(0, len(forms), chunk_size):
         block = forms[start : start + chunk_size]
         variant_to_forms: dict[str, set[int]] = defaultdict(set)
+        peptides: dict[int, str] = {}
         for form, peptide, modified in block:
+            peptides[form] = peptide
+            variant_to_forms[peptide].add(form)
             for variant in generate_variants(peptide, swap_table, max_substitutions):
                 variant_to_forms[variant].add(form)
             if modified:
                 for variant in generate_modified_mass_equivalent_variants(modified, max_substitutions):
                     variant_to_forms[normalize_peptide_sequence(variant)].add(form)
-        if not variant_to_forms:
-            continue
         logger.info(
             f"Mass-equivalent chunk {start // chunk_size + 1}: {len(block):,} candidate forms, "
             f"{len(variant_to_forms):,} variants"
         )
         _, variant_to_proteins, _ = peptide_search(
-            list(variant_to_forms), dict(reference), normalizer=normalize_peptide_sequence
+            list(variant_to_forms), dict(reference), normalizer=collapse_deamidation
         )
         for variant, proteins in variant_to_proteins.items():
-            for form in variant_to_forms[variant]:
-                hits[form][variant] = set(proteins)
+            spellings = _match_allowing_deamidation(variant, proteins, reference, normalized_cache)
+            for spelling, matched in spellings.items():
+                for form in variant_to_forms[variant]:
+                    if spelling != peptides[form]:
+                        hits[form].setdefault(spelling, set()).update(matched)
     return dict(hits)
 
 
@@ -987,7 +1033,7 @@ def _matched_proteins(
     def leading(protein_id: str) -> bool:
         return protein_id.startswith(options.canonical_prefixes) or protein_id in contaminant_ids
 
-    cache: dict[tuple[int, int, int], str] = {}
+    cache: dict[tuple[int, ...], str] = {}
     text = np.full(len(matches.kind), "", dtype=object)
     for index in np.flatnonzero(matches.kind > UNMATCHED):
         key = tuple(int(codes[index]) for codes in matches.codes)
@@ -1574,9 +1620,9 @@ def main(  # noqa: PLR0913
     ),
     mass_equiv_max_substitutions: int = typer.Option(
         2,
-        help="Substitutions composed per mass-equivalent variant. 2 also catches reference peptides "
-        "differing by two confusions, such as doubly deamidated peptidoforms, at a steeply higher "
-        "variant count.",
+        help="Same-mass rewritings composed per mass-equivalent variant. 2 also catches reference peptides "
+        "differing by two confusions, such as two N/GG rewritings, at a steeply higher variant count. "
+        "Deamidation reversions (written D or E at a reference N or Q) are matched on top and do not count.",
     ),
     remove_precursor_penalty: bool = typer.Option(  # noqa: FBT001
         default=False,

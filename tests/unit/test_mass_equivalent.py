@@ -1,7 +1,10 @@
 import pytest
 
 from alphanovo.utils.mass_equivalent import (
+    build_same_mass_table,
     build_swap_table,
+    collapse_deamidation,
+    count_deamidation_reversions,
     generate_modified_mass_equivalent_variants,
     generate_variants,
 )
@@ -46,6 +49,33 @@ def test_deamidation_reversion_is_directional() -> None:
     variants = generate_variants("VEIIANDQGNR", build_swap_table())
 
     assert "VEIIANDQGDR" not in variants
+
+
+def test_same_mass_table_holds_no_deamidation_reversion() -> None:
+    table = build_same_mass_table()
+
+    assert "VEIIANDQGNR" not in generate_variants("VEIIANDQGDR", table)
+    assert "VEIIAGGDQGDR" in generate_variants("VEIIANDQGDR", table)
+
+
+def test_collapse_deamidation_merges_amides_with_acids_and_leucine_with_isoleucine() -> None:
+    assert collapse_deamidation("VELIANDQGNR") == collapse_deamidation("VEIIADDEGDR") == "VEIIADDEGDR"
+
+
+@pytest.mark.parametrize(
+    ("written", "reference", "expected"),
+    [
+        ("VEIIANDQGNR", "VEIIANDQGNR", 0),
+        ("VEIIADDEGDR", "VEIIANDQGNR", 3),
+        ("VEIIANDQGNR", "VEIIADDQGNR", None),
+        ("VEIIANDQGNR", "VEIIANDEGNR", None),
+        ("VEIIANDQGNR", "VEIIANDQGNK", None),
+    ],
+)
+def test_reversions_count_only_written_acids_at_reference_amides(
+    written: str, reference: str, expected: int | None
+) -> None:
+    assert count_deamidation_reversions(written, reference) == expected
 
 
 def test_double_deamidation_needs_two_substitutions() -> None:

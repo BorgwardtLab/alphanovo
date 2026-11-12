@@ -179,6 +179,55 @@ def test_cam_mass_equivalence_stays_with_its_modified_candidate(run_extend, refe
     assert (result.stats.explained_noncanonical, result.stats.unexplained) == (1, 1)
 
 
+def test_deamidation_reversion_does_not_spend_the_substitution_depth(run_extend, reference_fasta: Path):
+    write_fasta(reference_fasta, [(f"{NUORF_ID} Nuorf translation", "GRRNQWNLFHYTKVMPS")])
+
+    result, records, manifest = run_extend(
+        {"HumanP1_A1": [row(1, 0, "GGAGWDIFHYTKV", 0.95)]},
+        options=FilterOptions(mass_equiv_max_substitutions=2),
+    )
+
+    assert appended_sequences(records) == ["NQWNLFHYTKV"]
+    assert manifest["alphanovo_nc_1"]["noncanonical_layer"] == "mass_equiv"
+    assert result.stats.mass_equiv_match == 1
+
+
+@pytest.mark.parametrize(
+    ("reference", "written", "expected"),
+    [
+        ("WNLNHQTQVKF", "WDIDHETQVKF", "WNLNHQTQVKF"),
+        ("WNLNHQTQVKF", "WDIDHETEVKF", "WDIDHETEVKF"),
+        ("WDLFHYTEVKA", "WNIFHYTEVKA", "WNIFHYTEVKA"),
+        ("WDLFHYTEVKA", "WDIFHYTQVKA", "WDIFHYTQVKA"),
+    ],
+    ids=["three_reversions", "four_reversions", "written_n_at_reference_d", "written_q_at_reference_e"],
+)
+def test_deamidation_matches_written_acids_at_up_to_three_reference_amides(
+    run_extend, reference_fasta: Path, reference: str, written: str, expected: str
+):
+    write_fasta(reference_fasta, [(f"{NUORF_ID} Nuorf translation", f"GRR{reference}MPS")])
+
+    result, records, _ = run_extend({"HumanP1_A1": [row(1, 0, written, 0.95)]})
+
+    assert appended_sequences(records) == [expected]
+    assert result.stats.mass_equiv_match == int(expected == reference)
+
+
+def test_exact_noncanonical_match_yields_to_a_canonical_entry_reached_by_deamidation(run_extend, reference_fasta: Path):
+    write_fasta(
+        reference_fasta,
+        [
+            (f"{NUORF_ID} Nuorf translation", f"GRR{NUORF_REFERENCE}MPS"),
+            (f"{CANONICAL_ID} Canonical protein", "MSTNQWNLFHYTKVAAQ"),
+        ],
+    )
+
+    result, records, _ = run_extend({"HumanP1_A1": [row(1, 0, NUORF_PREDICTED, 0.95)]})
+
+    assert appended(records) == []
+    assert result.stats.discarded_canonical == 1
+
+
 def test_noncanonical_entries_get_their_own_accession_counter(run_extend):
     rows = [
         row(1, 0, NUORF_PREDICTED, 0.95),

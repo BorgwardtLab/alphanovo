@@ -7,6 +7,13 @@ pairs (e.g. AD <-> EG), plus one-directional deamidation reversions
 generates the mass-equivalent variants of a peptide, optionally composing
 several substitutions, and can check them against a set of known sequences or
 a FASTA proteome.
+
+Deamidation reversions can be handled in two ways. :func:`build_swap_table`
+lists them as substitutions, so each one uses up a step of the substitution
+depth. A caller that matches deamidated peptidoforms without spending depth
+generates variants from :func:`build_same_mass_table`, searches them under
+:func:`collapse_deamidation` and keeps the hits that
+:func:`count_deamidation_reversions` accepts.
 """
 
 from collections import defaultdict
@@ -22,6 +29,8 @@ AA_MASS: dict[str, float] = {
 }
 MASS_TOL = 0.02
 CAM_MODIFICATION = "Carbamidomethyl@C"
+DEAMIDATION_COLLAPSE = str.maketrans("NQ", "DE")
+DEAMIDATION_REVERSIONS = {("D", "N"), ("E", "Q")}
 
 
 def _mass_equivalent_pairs() -> list[tuple[str, str]]:
@@ -54,23 +63,26 @@ def _mass_equivalent_pairs() -> list[tuple[str, str]]:
     return pairs
 
 
-def build_swap_table() -> dict[str, tuple[str, ...]]:
-    """Build the mass-equivalent substitution table.
+def build_same_mass_table() -> dict[str, tuple[str, ...]]:
+    """Build the substitution table of same-mass rewritings.
 
     Maps each 1- or 2-residue fragment to the fragments of equal mass that may
     replace it. Both sides are I/L-normalized, since I and L are indistinguishable
     by mass, so lookups work directly on normalized peptides.
 
-    Deamidation reversions are included one-directionally: a predicted D or E
-    may be a deamidated N or Q (a deamidated residue is mass-identical to its
-    acidic counterpart, so the model transcribes it as D/E), hence D -> N and
-    E -> Q. The reverse direction is excluded - an unmodified N or Q weighs
-    0.984 Da less than D or E, so a predicted N/Q is never a reference D/E.
-
     Returns
     -------
     dict[str, tuple[str, ...]]
-        Fragment to its mass-equivalent replacements.
+        Fragment to its same-mass replacements.
+
+    Example
+    -------
+    >>> from alphanovo.utils.mass_equivalent import build_same_mass_table
+    >>> table = build_same_mass_table()
+    >>> "GG" in table["N"]
+    True
+    >>> "N" in table.get("D", ())
+    False
     """
     table: dict[str, set[str]] = defaultdict(set)
     for original, replacement in _mass_equivalent_pairs():
@@ -78,9 +90,88 @@ def build_swap_table() -> dict[str, tuple[str, ...]]:
         equivalent = normalize_peptide_sequence(replacement)
         if fragment != equivalent:
             table[fragment].add(equivalent)
-    table["D"].add("N")
-    table["E"].add("Q")
     return {fragment: tuple(sorted(values)) for fragment, values in table.items()}
+
+
+def build_swap_table() -> dict[str, tuple[str, ...]]:
+    """Build the mass-equivalent substitution table, deamidation reversions included.
+
+    Extends :func:`build_same_mass_table` with the two deamidation reversions.
+    They are one-directional: a predicted D or E may be a deamidated N or Q (a
+    deamidated residue is mass-identical to its acidic counterpart, so the model
+    transcribes it as D/E), hence D -> N and E -> Q. The reverse direction is
+    excluded - an unmodified N or Q weighs 0.984 Da less than D or E, so a
+    predicted N/Q is never a reference D/E.
+
+    Returns
+    -------
+    dict[str, tuple[str, ...]]
+        Fragment to its mass-equivalent replacements.
+    """
+    table = {fragment: set(values) for fragment, values in build_same_mass_table().items()}
+    for written, reference in DEAMIDATION_REVERSIONS:
+        table.setdefault(written, set()).add(reference)
+    return {fragment: tuple(sorted(values)) for fragment, values in table.items()}
+
+
+def collapse_deamidation(sequence: str) -> str:
+    """Normalize a sequence so that a residue and its deamidated form read the same.
+
+    Applies the I/L normalization, then writes N as D and Q as E. Two sequences
+    with the same collapsed form differ only by N/D and Q/E, in either direction,
+    so a collapsed match still has to pass :func:`count_deamidation_reversions`.
+
+    Parameters
+    ----------
+    sequence : str
+        Peptide or protein sequence.
+
+    Returns
+    -------
+    str
+        Collapsed sequence of the same length.
+
+    Example
+    -------
+    >>> from alphanovo.utils.mass_equivalent import collapse_deamidation
+    >>> collapse_deamidation("VELLANNQGNR")
+    'VEIIADDEGDR'
+    """
+    return normalize_peptide_sequence(sequence).translate(DEAMIDATION_COLLAPSE)
+
+
+def count_deamidation_reversions(written: str, reference: str) -> int | None:
+    """Count the D -> N and E -> Q reversions that turn ``written`` into ``reference``.
+
+    Parameters
+    ----------
+    written : str
+        Predicted sequence, I/L-normalized.
+    reference : str
+        Reference sequence of the same length, I/L-normalized.
+
+    Returns
+    -------
+    int | None
+        Number of reverted residues, or ``None`` when the sequences differ in any
+        other way, including a written N or Q at a reference D or E.
+
+    Example
+    -------
+    >>> from alphanovo.utils.mass_equivalent import count_deamidation_reversions
+    >>> count_deamidation_reversions("VEIIADDQGDR", "VEIIANDQGNR")
+    2
+    >>> count_deamidation_reversions("VEIIANDQGNR", "VEIIADDQGNR") is None
+    True
+    """
+    reversions = 0
+    for pair in zip(written, reference, strict=True):
+        if pair[0] == pair[1]:
+            continue
+        if pair not in DEAMIDATION_REVERSIONS:
+            return None
+        reversions += 1
+    return reversions
 
 
 def _single_substitution_variants(peptide: str, swap_table: dict[str, tuple[str, ...]]) -> set[str]:
