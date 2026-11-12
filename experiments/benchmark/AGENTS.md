@@ -7,3 +7,4 @@
 - Regenerate complete benchmark inputs with supported converters rather than metadata-column backfills or parallel converters.
 - Keep documentation focused on current workflows and the latest campaign results. Use Git history for superseded campaigns and implementations.
 - Use "benchmark" for benchmark datasets and evaluations; avoid the vague term "cell".
+- Shared benchmark recipes must accept the caller's repository paths and use their installed environment. Do not hard-code another user's home paths or account-specific SLURM QoS.

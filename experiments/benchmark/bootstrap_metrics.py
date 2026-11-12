@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from alphanovo.constants import AMINO_ACIDS
 from alphanovo.utils.bootstrap import multinomial_weights, percentile_interval
 from alphanovo.utils.mass_metrics import precision_recall_from_counts
 from experiments.benchmark.evaluation import ACQUISITION_KEYS, ENTRY_KEYS
@@ -124,7 +125,8 @@ def _validate_arrays(arrays: dict[str, np.ndarray]) -> None:
     ):
         raise ValueError("scored counts disagree with their peptide populations")
     backbones = arrays["backbone_id"]
-    if backbones.dtype.kind != "U" or any(not value or set(value) - set("ACDEFGHKLMNPQRSTVWY") for value in backbones):
+    residues = set(AMINO_ACIDS) - {"I"}
+    if backbones.dtype.kind != "U" or any(not value or set(value) - residues for value in backbones):
         raise ValueError("scored backbone identities must be I/L-normalized reference peptides")
 
 

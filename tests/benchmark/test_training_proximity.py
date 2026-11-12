@@ -122,7 +122,9 @@ def test_tail_bin_pools_psms_before_metrics_and_bootstrap(scored_psms):
     assert scored_psms.distance_min.tolist() == [9, 9, 12, 8]
 
 
-def test_model_scores_align_by_psm_identity(scored_psms):
+@pytest.mark.parametrize("backbone", ["ACDE", "ACDU", "ACDO"])
+def test_model_scores_align_by_psm_identity(scored_psms, backbone):
+    scored_psms.loc[:1, "seq_il"] = backbone
     result = align_scores(scored_psms.iloc[::-1], scored_psms, "AlphaNovo")
     pd.testing.assert_frame_equal(result, scored_psms)
 
