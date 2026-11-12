@@ -438,6 +438,30 @@ class TestIndependentPeptideFiltering:
 
         assert "match_mass_equiv=1" in result.stdout
 
+    def test_deamidated_prediction_matches_beside_two_rewritings(self, extend_fasta_paths):
+        fasta_path, predictions_path, output_path = extend_fasta_paths
+        write_fasta(fasta_path, {"prot1": "GRRNQWNLFHYTKVMPSDAAK"})
+
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": ["GGAGWDIFHYTKV", "KVMPSNAAK"],
+                "score": [0.95, 0.95],
+            }
+        ).to_csv(predictions_path, index=False)
+
+        result = invoke_extend_fasta(
+            predictions_path,
+            fasta_path,
+            output_path,
+            score_min="0.9",
+            use_anchor_bags=False,
+        )
+
+        entries = read_fasta_entries(output_path)
+        novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
+        assert list(novel_entries.values()) == ["KVMPSNAAK"]
+        assert "match_mass_equiv=1" in result.stdout
+
     @pytest.mark.parametrize(
         ("reference_peptide", "unmodified", "modified"),
         [

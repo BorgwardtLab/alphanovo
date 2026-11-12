@@ -2,7 +2,10 @@ import pytest
 
 from alphanovo.utils.mass_equivalent import (
     MassEquivalentSearchOptions,
+    build_same_mass_table,
     build_swap_table,
+    collapse_deamidation,
+    count_deamidation_reversions,
     find_mass_equivalent_matches,
     generate_modified_mass_equivalent_variants,
     generate_variants,
@@ -86,6 +89,63 @@ def test_fasta_attribution_reuses_mass_equivalent_search() -> None:
     )
 
     assert explained == {"VEIIANDQGDR"}
+
+
+def test_same_mass_table_holds_no_deamidation_reversion() -> None:
+    table = build_same_mass_table()
+
+    assert "VEIIANDQGNR" not in generate_variants("VEIIANDQGDR", table)
+    assert "VEIIAGGDQGDR" in generate_variants("VEIIANDQGDR", table)
+
+
+def test_collapse_deamidation_merges_amides_with_acids_and_leucine_with_isoleucine() -> None:
+    assert collapse_deamidation("VELIANDQGNR") == collapse_deamidation("VEIIADDEGDR") == "VEIIADDEGDR"
+
+
+@pytest.mark.parametrize(
+    ("written", "reference", "expected"),
+    [
+        ("VEIIANDQGNR", "VEIIANDQGNR", 0),
+        ("VEIIADDEGDR", "VEIIANDQGNR", 3),
+        ("VEIIANDQGNR", "VEIIADDQGNR", None),
+        ("VEIIANDQGNR", "VEIIANDEGNR", None),
+        ("VEIIANDQGNR", "VEIIANDQGNK", None),
+    ],
+)
+def test_reversions_count_only_written_acids_at_reference_amides(
+    written: str, reference: str, expected: int | None
+) -> None:
+    assert count_deamidation_reversions(written, reference) == expected
+
+
+@pytest.mark.parametrize(
+    ("predicted", "max_reversions", "explained"),
+    [
+        ("GGAGWDIFHYTKV", 3, True),
+        ("GGAGWDIFHYTKV", 0, False),
+        ("WDIDHETQVKF", 3, True),
+        ("WDIDHETEVKF", 3, False),
+        ("WNIFHYTEVKA", 3, False),
+    ],
+    ids=[
+        "reversion_beside_two_rewritings",
+        "reversion_spends_depth_when_not_free",
+        "three_reversions",
+        "four_reversions",
+        "written_n_at_reference_d",
+    ],
+)
+def test_free_deamidation_reversions_do_not_spend_substitutions(
+    predicted: str, max_reversions: int, *, explained: bool
+) -> None:
+    found = find_mass_equivalent_matches(
+        {predicted},
+        {"reference": "GRRNQWNLFHYTKVMPSAAWNLNHQTQVKFAAWDLFHYTEVKA"},
+        options=MassEquivalentSearchOptions(max_substitutions=2, max_deamidation_reversions=max_reversions),
+        workers=2,
+    )
+
+    assert found == ({predicted} if explained else set())
 
 
 def test_fasta_attribution_can_include_exact_matches() -> None:

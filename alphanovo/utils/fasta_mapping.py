@@ -290,11 +290,34 @@ def scan_protein_slices(scan: Callable[[list], object], proteins: list, workers:
         return list(pool.map(_scan_slice, bounds))
 
 
+def _accepting_scan(
+    automaton: ahocorasick.Automaton,
+    normalizer: Callable[[str], str],
+    groups: list[list[str]],
+    accept: Callable[[str, str], bool],
+) -> Callable[[list[str]], np.ndarray]:
+    first = np.cumsum([0, *map(len, groups)])
+    widths = [len(group[0]) for group in groups]
+
+    def scan(sequences: list[str]) -> np.ndarray:
+        found: set[int] = set()
+        for sequence in sequences:
+            for end, index in automaton.iter(normalizer(sequence)):
+                segment = sequence[end + 1 - widths[index] : end + 1]
+                found.update(
+                    first[index] + member for member, peptide in enumerate(groups[index]) if accept(peptide, segment)
+                )
+        return np.fromiter(found, dtype=np.int64, count=len(found))
+
+    return scan
+
+
 def matched_peptides(
     peptides: Iterable[str],
     fasta: dict[str, str],
     normalizer: Callable[[str], str] = _identity,
     workers: int = 1,
+    accept: Callable[[str, str], bool] | None = None,
 ) -> set[str]:
     """Return the peptides that occur in any protein sequence.
 
@@ -312,6 +335,10 @@ def matched_peptides(
         Applied to peptides and protein sequences before matching.
     workers : int, optional
         Processes scanning disjoint slices of the reference.
+    accept : Callable[[str, str], bool] | None, optional
+        Called with an input peptide and the protein segment its normalized form
+        occurs at. The peptide then counts only when some occurrence is accepted.
+        The normalizer must keep every residue at its position.
 
     Returns
     -------
@@ -323,6 +350,8 @@ def matched_peptides(
     >>> from alphanovo.utils.fasta_mapping import matched_peptides
     >>> sorted(matched_peptides(["ACD", "XYZ", "LKM"], {"P1": "ACDIKM"}, str.upper, workers=2))
     ['ACD']
+    >>> sorted(matched_peptides(["acd", "ikm"], {"P1": "ACDIKM"}, str.upper, accept=lambda _, segment: "K" in segment))
+    ['ikm']
     """
     normalized_to_original: dict[str, list[str]] = defaultdict(list)
     for peptide in dict.fromkeys(peptides):
@@ -340,6 +369,11 @@ def matched_peptides(
         found = {index for sequence in sequences for _end, index in automaton.iter(normalizer(sequence))}
         return np.fromiter(found, dtype=np.int64, count=len(found))
 
-    parts = scan_protein_slices(matched_indices, list(fasta.values()), workers)
-    matched = np.unique(np.concatenate(parts)) if parts else np.empty(0, dtype=np.int64)
-    return {peptide for index in matched for peptide in normalized_to_original[keys[index]]}
+    groups = [normalized_to_original[key] for key in keys]
+    scan = matched_indices if accept is None else _accepting_scan(automaton, normalizer, groups, accept)
+    parts = scan_protein_slices(scan, list(fasta.values()), workers)
+    found = np.unique(np.concatenate(parts)) if parts else np.empty(0, dtype=np.int64)
+    if accept is None:
+        return {peptide for index in found for peptide in groups[index]}
+    originals = [peptide for group in groups for peptide in group]
+    return {originals[index] for index in found}

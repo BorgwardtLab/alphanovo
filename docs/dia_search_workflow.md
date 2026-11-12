@@ -175,6 +175,8 @@ Regenerate the extended FASTA, spectral library, and DIA search outputs to use t
 
 For HLA mode, CAM-to-CG/GC variants are part of mass-equivalence matching. `filter.mass_equiv=false` disables all mass-equivalent matching.
 
+Mass-equivalence matching also accepts a written D at a reference N and a written E at a reference Q, at up to three residues per peptide and without counting them against `filter.mass_equiv_max_substitutions`, because a deamidated N or Q is the same molecule as D or E. A written N or Q at a reference D or E does not match.
+
 Search preflight requires DIA-NN 2.3.x and a runnable .NET SDK version 8.0.407 or newer. `tools.dotnet_root` configures the .NET runtime used for Thermo RAW input; when it is `null`, preflight resolves `dotnet` from `PATH`. The dataset profiles use the group-readable biochemistry cluster installation at `/fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8`. Override it with an accessible local .NET root in other environments:
 
 ```bash

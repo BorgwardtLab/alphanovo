@@ -40,6 +40,7 @@ from alphanovo.utils.mass_equivalent import (
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 WELL_POSITION_PATTERN = re.compile(r"_([A-H]\d{1,2})(?:_|$)")
+MAX_DEAMIDATION_REVERSIONS = 3
 
 
 def _extract_sample_id(path: Path) -> str:
@@ -115,10 +116,11 @@ class FilterOptions:
     use_mass_equiv : bool
         Exclude peptides with a mass-equivalent reference sequence.
     mass_equiv_max_substitutions : int
-        Substitutions that may be composed when generating mass-equivalent
+        Same-mass rewritings that may be composed when generating mass-equivalent
         variants. Two reaches reference peptides differing by two independent
-        confusions, such as doubly deamidated peptidoforms; every further level
-        multiplies the variant count by roughly an order of magnitude.
+        confusions, such as two N/GG rewritings; every further level multiplies
+        the variant count by roughly an order of magnitude. Deamidation
+        reversions are matched on top and do not count against it.
     require_full_coverage : bool
         Require predictions without unresolved anchor bags.
     remove_precursor_penalty : bool
@@ -484,6 +486,7 @@ def filter_novel_peptides(
             peptide_to_modified=data.peptide_to_modified,
             options=MassEquivalentSearchOptions(
                 max_substitutions=options.mass_equiv_max_substitutions,
+                max_deamidation_reversions=MAX_DEAMIDATION_REVERSIONS,
             ),
             workers=workers,
         )
@@ -677,9 +680,10 @@ def main(  # noqa: PLR0913
     ),
     mass_equiv_max_substitutions: int = typer.Option(
         2,
-        help="Substitutions composed per mass-equivalent variant. Two catches reference peptides differing "
-        "by two confusions, such as doubly deamidated peptidoforms; each further level multiplies the "
-        "variant count by roughly an order of magnitude.",
+        help="Same-mass rewritings composed per mass-equivalent variant. Two catches reference peptides differing "
+        "by two confusions, such as two N/GG rewritings; each further level multiplies the variant count by "
+        "roughly an order of magnitude. Deamidation reversions (written D or E at a reference N or Q) are "
+        "matched on top and do not count.",
     ),
     remove_precursor_penalty: bool = typer.Option(  # noqa: FBT001
         default=False,

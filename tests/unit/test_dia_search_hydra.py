@@ -93,17 +93,21 @@ def test_read_dia_files_accepts_direct_paths(dia_config) -> None:
     assert dia_search._diann_search_dir(dia_config).name == "search_direct_diann"
 
 
-@pytest.mark.parametrize(("substitutions", "appended"), [(1, True), (2, False)])
+@pytest.mark.parametrize(
+    ("prediction", "substitutions", "appended"),
+    [("VEIIAGGNAGGNR", 1, True), ("VEIIAGGNAGGNR", 2, False), ("VEIIANDQGDR", 1, False)],
+    ids=["two_rewritings_beyond_depth", "two_rewritings_within_depth", "two_deamidations_spend_no_depth"],
+)
 def test_extend_fasta_filters_composed_reference_alternatives(
-    dia_config, tmp_path: Path, substitutions: int, *, appended: bool
+    dia_config, tmp_path: Path, prediction: str, substitutions: int, *, appended: bool
 ) -> None:
     reference = tmp_path / "reference.fasta"
     reference.write_text(">reference\nVEIIANNQGNR\n", encoding="utf-8")
     predictions = tmp_path / "predictions.csv"
     pd.DataFrame(
         {
-            "peptide_prediction_detokenized_unmodified": ["VEIIANDQGDR"],
-            "sequence_with_bags": ["VEIIANDQGDR"],
+            "peptide_prediction_detokenized_unmodified": [prediction],
+            "sequence_with_bags": [prediction],
             "score": [0.95],
         }
     ).to_csv(predictions, index=False)
@@ -114,7 +118,7 @@ def test_extend_fasta_filters_composed_reference_alternatives(
     search.run_extend_fasta_job(dia_config)
 
     fasta = (Path(dia_config.paths.output_dir) / "extended.fasta").read_text(encoding="utf-8")
-    assert ("VEIIANDQGDR" in fasta) is appended
+    assert (prediction in fasta) is appended
     assert ">reference\nVEIIANNQGNR\n" in fasta
 
 
