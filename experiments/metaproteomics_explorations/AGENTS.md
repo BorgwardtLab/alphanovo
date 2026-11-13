@@ -57,16 +57,16 @@ with the same rule, so a candidate with internal cleavage sites is searched as i
   reference precedence.
 - Accepted target PSMs require reported `Probability >= 0.99`; FragPipe writes it as one minus the
   Percolator PEP. Peptide-report membership also requires a qualifying PSM.
-- A peptide group (`ambiguity_groups` in the tables) joins observed sequences from all searches
-  together that differ by one mass-equivalent replacement per link; the D→N and E→Q reversions do
-  not link sequences, and unseen intermediates do not connect groups. A group is AlphaNovo-only
-  when no member is credited to the reference in the search being counted.
-- Groups, distinct peptides and PSMs are reported separately.
+- Peptides are counted as unique peptides, distinct sequences after I/L normalization
+  (`peptides` in the tables), with no further merging of mass-equivalent sequences (user,
+  2026-11-11). A unique peptide is AlphaNovo-only when none of its rows is credited to the
+  reference in the search being counted.
+- Unique peptides and PSMs are reported separately.
 
 ## Held-out recovery
 
 Each fold searches its four held-out technical injections with candidates from the other eight,
-and again with candidates from all twelve. Yield is the number of AlphaNovo-only peptide groups
+and again with candidates from all twelve. Yield is the number of AlphaNovo-only unique peptides
 with eight-injection candidates divided by the number with twelve-injection candidates. Candidate
 recovery counts every discovery candidate in the denominator; a candidate is recovered when an
 accepted PSM of the expanded held-out search carries its I/L-normalized sequence or one
@@ -78,7 +78,7 @@ recovered. Technical injections are not biological replicates.
 Taxonomy maps each I/L-normalized peptide accepted in the expanded pooled search. Its queries are
 the peptide, its alternatives with one mass-equivalent replacement, its carbamidomethylated-cysteine
 alternatives and the residue bags of its fragment-annotated PSMs; these are matched against
-UniRef100, UHGP-90, the human proteome and cRAP. Taxonomy, held-out recovery and peptide groups use
+UniRef100, UHGP-90, the human proteome and cRAP. Taxonomy and held-out recovery use
 one mass-equivalent replacement; discovery uses two (`discovery.mass_equiv_max_substitutions`).
 The lowest common ancestor covers every UniRef100 cluster TaxID the queries hit, after following
 `merged.dmp`. A peptide with a bag too short to search, or with a deleted or unplaceable TaxID,

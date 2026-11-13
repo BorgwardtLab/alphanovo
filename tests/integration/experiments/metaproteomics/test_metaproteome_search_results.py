@@ -157,37 +157,28 @@ def test_peptide_report_requires_qualifying_psm_support(search_report):
     assert report.empty
 
 
-def test_mass_groups_require_observed_intermediates_and_exclude_deamidation_reversions():
-    ends = {"ANQK", "AGGAGK", "ADK", "ANK", "AEK", "AQK"}
-    grouped = results.mass_groups(ends).set_index("normalized_sequence").group_id
-    assert grouped["ANQK"] != grouped["AGGAGK"]
-    assert grouped["ADK"] != grouped["ANK"]
-    assert grouped["AEK"] != grouped["AQK"]
-    grouped = results.mass_groups(ends | {"AGGQK"}).set_index("normalized_sequence").group_id
-    assert grouped["ANQK"] == grouped["AGGQK"] == grouped["AGGAGK"]
-
-
 def test_heldout_yields_give_reference_precedence_within_each_search():
     columns = ["fold", "condition", "normalized_sequence", *results.SOURCE_FLAGS]
     rows = [
         ["A", "baseline", "AGGQK", True, False],
         ["A", "heldout_augmented", "ANQK", False, True],
-        ["A", "heldout_augmented", "AGGQK", True, False],
-        ["A", "all_injection_discovery", "AGGAGK", False, True],
+        ["A", "heldout_augmented", "ANQK", True, False],
+        ["A", "heldout_augmented", "AGGQK", False, True],
+        ["A", "all_injection_discovery", "AGGQK", False, True],
+        ["A", "all_injection_discovery", "ANQK", False, True],
         ["B", "heldout_augmented", "ANQK", False, True],
-        ["B", "heldout_augmented", "AGGQK", True, False],
         ["C", "heldout_augmented", "ACDK", False, True],
         ["C", "all_injection_discovery", "ACDK", False, True],
         ["C", "all_injection_discovery", "AGGQK", False, True],
     ]
     yields = {row["fold"]: row for row in results.heldout_yields(pd.DataFrame(rows, columns=columns))}
-    assert (yields["A"]["heldout_an_only_groups"], yields["A"]["all12_an_only_groups"]) == (0, 1)
-    assert yields["A"]["yield_percent"] == 0
+    assert (yields["A"]["heldout_an_only_peptides"], yields["A"]["all12_an_only_peptides"]) == (1, 2)
+    assert yields["A"]["yield_percent"] == 50
     assert yields["B"]["yield_percent"] is None
     assert yields["C"]["yield_percent"] == 50
 
 
-def test_pooled_endpoints_count_psms_and_alphanovo_only_groups(search_report):
+def test_pooled_endpoints_count_psms_and_alphanovo_only_peptides(search_report):
     standard = search_report("pooled_standard", [_psm()], [_peptide("PEPTIDEK"), _peptide("ANQK")])
     augmented = search_report(
         "pooled_augmented",
@@ -207,8 +198,8 @@ def test_pooled_endpoints_count_psms_and_alphanovo_only_groups(search_report):
     )
     minus, plus = results.POOLED_SEARCHES
     assert endpoints["psm"][plus] == {"reference": 3, "appended": 2, "total": 5}
-    assert endpoints["ambiguity_groups"] == {
-        plus: {"reference": 2, "appended_only": 1, "total": 3},
+    assert endpoints["peptides"] == {
+        plus: {"reference": 2, "appended_only": 2, "total": 4},
         minus: {"reference": 1, "appended_only": 0, "total": 1},
     }
     assert normalize_peptide_sequence(PARENT) in set(augmented[0].normalized_sequence)

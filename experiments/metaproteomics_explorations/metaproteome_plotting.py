@@ -36,10 +36,10 @@ FOOD_DISPLAY_LIMIT = 12
 YIELD_SOURCES = (("reference", MUTED), ("AlphaNovo", BLUE))
 YIELD_SEARCHES = ("reference-only", "expanded")
 TAXONOMY_SPECIFICITY_RANKS = ["species", "genus", "family", "order", "class", "phylum", "domain"]
-YIELD_CATEGORIES = {"psm": ("reference", "appended"), "ambiguity_groups": ("reference", "appended_only")}
+YIELD_CATEGORIES = {"psm": ("reference", "appended"), "peptides": ("reference", "appended_only")}
 YIELD_SCALES = {
     "psm": (1e6, "M", "million PSMs", "PSMs"),
-    "ambiguity_groups": (1e3, "k", "thousand peptide groups", "peptide groups"),
+    "peptides": (1e3, "k", "thousand unique peptides", "unique peptides"),
 }
 SCHEMATIC_STAGES = ("donor", "stool", "digest", "LC-MS/MS")
 SCHEMATIC_BRANCH = {"Technical replicates": 3, "Workflow replicates": 2, "Intra-individual": 1, "Inter-individual": 0}
@@ -92,7 +92,7 @@ def rank_assignments(lca: pd.DataFrame) -> pd.DataFrame:
 
 
 def _draw_yield(ax: Axes, rows: dict, key: str) -> list[tuple[Rectangle, Text]]:
-    """Stack each search's PSMs or peptide groups by source and mark the expanded search's change.
+    """Stack each search's PSMs or unique peptides by source and mark the expanded search's change.
 
     Returns each drawn segment with its label, for :func:`_fit_yield`.
     """
@@ -272,7 +272,7 @@ def draw_fold_grid(ax: Axes, width: float, height: float, title: str, folds: dic
 
 
 def _draw_heldout(ax: Axes, yields: dict) -> None:
-    """Bar each fold's additional peptide groups as a share of those from the search of all twelve injections."""
+    """Bar each fold's additional unique peptides as a share of those from the search of all twelve injections."""
     rows = sorted(yields["per_fold"], key=lambda row: row["fold"])
     positions = np.arange(len(rows))[::-1]
     for y, row in zip(positions, rows, strict=True):
@@ -286,7 +286,7 @@ def _draw_heldout(ax: Axes, yields: dict) -> None:
     ax.set_yticks(positions, [f"fold {row['fold']}" for row in rows])
     longest = max(100, *(row["yield_percent"] or 0 for row in rows))
     ax.set(xlim=(0, longest), ylim=(-0.5, len(rows) - 0.5), xticks=[0, 50, 100])
-    ax.set_xlabel("additional peptide groups recovered\n(% of 12-injection search)")
+    ax.set_xlabel("additional unique peptides recovered\n(% of 12-injection search)")
 
 
 def _icon_donor(ax: Axes, x: float, y: float, r: float) -> None:
@@ -479,24 +479,24 @@ def _layout(
     boxes: dict[str, tuple[float, float, float, float]] = {}
     letters: dict[str, float] = {}
     top1 = lead + most(top_dec, "psm design replicates")
-    row1 = layout.columns(page_w, gap, [cell("psm groups"), cell("design heldout"), cell("replicates")])
+    row1 = layout.columns(page_w, gap, [cell("psm peptides"), cell("design heldout"), cell("replicates")])
     (letters["a"], yield_left, yield_width), (letters["b"], held_left, held_width), (letters["c"], *replicates) = row1
     reserved = (key.get_window_extent().height * PT_PER_INCH / fig.dpi) + layout.LEGEND_GAP_PT
-    yield_between = bottom_dec["psm"] + stack_gap + top_dec["groups"]
+    yield_between = bottom_dec["psm"] + stack_gap + top_dec["peptides"]
     design_h = _fold_header_pt(fig, folds) + layout.LEGEND_GAP_PT + len(folds) * labelled_pitch * BAR_HEIGHT
     heldout_between = bottom_dec["design"] + stack_gap + top_dec["heldout"]
     row1_h = max(
         4 * labelled_pitch + reserved + yield_between,
         design_h + heldout_between + len(folds) * labelled_pitch,
     )
-    groups_h = (row1_h - yield_between - reserved) / 2
-    boxes["psm"] = (yield_left, top1, yield_width, groups_h + reserved)
-    boxes["groups"] = (yield_left, top1 + row1_h - groups_h, yield_width, groups_h)
+    peptides_h = (row1_h - yield_between - reserved) / 2
+    boxes["psm"] = (yield_left, top1, yield_width, peptides_h + reserved)
+    boxes["peptides"] = (yield_left, top1 + row1_h - peptides_h, yield_width, peptides_h)
     boxes["design"] = (held_left, top1, held_width, design_h)
     heldout_top = top1 + design_h + heldout_between
     boxes["heldout"] = (held_left, heldout_top, held_width, top1 + row1_h - heldout_top)
     boxes["replicates"] = (replicates[0], top1, replicates[1], row1_h)
-    ink1 = top1 + row1_h + most(bottom_dec, "groups heldout replicates")
+    ink1 = top1 + row1_h + most(bottom_dec, "peptides heldout replicates")
 
     top2 = ink1 + layout.ROW_GAP_PT + lead + most(top_dec, "composition taxonomy")
     side = page_h - top2 - bottom_dec["taxonomy"]
@@ -517,7 +517,7 @@ def _layout(
     resolution_top = top2 + composition_h + before_resolution
     boxes["resolution"] = (column_left, resolution_top, column_width, resolution_h)
     boxes["foods"] = (column_left, resolution_top + resolution_h + before_foods, column_width, foods_h)
-    if min(groups_h, composition_h, column_width) <= 0:
+    if min(peptides_h, composition_h, column_width) <= 0:
         raise ValueError(
             f"Figure 5 does not fit its page: composition {composition_h:.1f} pt, column {column_width:.1f} pt"
         )
@@ -543,7 +543,7 @@ def render(  # noqa: PLR0913
     output : Path
         Directory receiving ``fig5.pdf`` and its 300 dpi ``fig5.png`` preview.
     endpoints, yields : dict
-        Pooled PSM and peptide-group counts per search and source; per-fold additional peptide-group yields.
+        Pooled PSM and unique-peptide counts per search and source; per-fold additional unique-peptide yields.
     folds : dict of str to list of int
         Held-out injection numbers of each fold.
     pairs : pandas.DataFrame
@@ -561,7 +561,7 @@ def render(  # noqa: PLR0913
     """
     fig = plt.figure(figsize=np.array(settings["size_mm"]) / MM_PER_INCH, dpi=plot_settings.export["dpi"])
     page_w, page_h = layout.page_size_pt(fig)
-    names = ("psm", "groups", "design", "heldout", "replicates", "composition", "resolution", "foods", "taxonomy")
+    names = ("psm", "peptides", "design", "heldout", "replicates", "composition", "resolution", "foods", "taxonomy")
     axes = {
         name: fig.add_axes(
             layout.page_rect(fig, 0, 0, page_w / 2, page_h / 2), projection="polar" if name == "taxonomy" else None
@@ -570,7 +570,7 @@ def render(  # noqa: PLR0913
     }
     labelled = {
         name: _draw_yield(axes[name], endpoints[category], category)
-        for name, category in (("psm", "psm"), ("groups", "ambiguity_groups"))
+        for name, category in (("psm", "psm"), ("peptides", "peptides"))
     }
     yield_key = key(axes["psm"], YIELD_SOURCES)
     axes["psm"].set_title("search yield")
@@ -592,7 +592,7 @@ def render(  # noqa: PLR0913
         draw_fold_grid(axes["design"], *boxes["design"][2:], fold_title, folds)
         _draw_replicates(axes["replicates"], *boxes["replicates"][2:])
         draw_taxonomy(axes["taxonomy"], root)
-        for name in ("psm", "groups"):
+        for name in ("psm", "peptides"):
             _fit_yield(axes[name], labelled[name])
         reserve_key(axes["psm"], yield_key, 2)
         for name in ("resolution", "foods"):

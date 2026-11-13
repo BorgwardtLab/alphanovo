@@ -43,7 +43,7 @@ font.
 - **PSM**: a peptide identified in one measured spectrum. A peptide can have several PSMs.
 - **Candidate**: a distinct predicted peptide (I and L treated as equal) considered for appending.
 - **Ambiguity bag**: a stretch of a prediction whose residues are known but not their order.
-- **Peptide group**: observed peptides connected by equal-mass residue replacements.
+- **Unique peptide**: a distinct peptide sequence after I/L normalization.
 - **Cluster representative**: the protein UHGP-90 keeps for a cluster; the other proteins are its
   members.
 

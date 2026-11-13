@@ -1,4 +1,4 @@
-"""Count accepted peptide-spectrum matches and peptide groups from database searches.
+"""Count accepted peptide-spectrum matches and unique peptides from database searches.
 
 Inputs are the FragPipe reports of each search. Reported Probability >= 0.99
 selects target peptide-spectrum matches before aggregation. A match is credited
@@ -12,11 +12,10 @@ reported Probability is kept. Held-out searches also require the match's peptide
 in the peptide report and its peptide, modified form and charge in the ion report.
 
 Outputs include accepted matches, their reference/AlphaNovo assignments and
-peptide groups. A group joins observed peptides from all searches that differ by
-one mass-equivalent replacement per link, excluding the D->N and E->Q
-deamidation reversions. Observed peptides connect groups; unseen intermediate
-sequences do not. Search-level confidence estimates do not establish an error
-rate for an AlphaNovo-only subset."""
+unique peptides. A unique peptide is a distinct sequence after I/L normalization;
+it counts as reference in a search when any of its rows there is credited to the
+reference. Search-level confidence estimates do not establish an error rate for
+an AlphaNovo-only subset."""
 
 import json
 from pathlib import Path
@@ -25,17 +24,14 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 from omegaconf import OmegaConf
-from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import connected_components
 
 from alphanovo.constants.search import ACCEPT_PROBABILITY
 from alphanovo.entrapment.accepted_psms import appended_only, target_proteins
-from alphanovo.utils import mass_equivalent, peptides
+from alphanovo.utils import peptides
 from experiments.metaproteomics_explorations.metaproteome_inputs import read_json, write_json
 
 SOURCE_FLAGS = ("reference_assignment", "appended_assignment")
 POOLED_SEARCHES = {"AN\N{MINUS SIGN}": "pooled_standard", "AN+": "pooled_augmented"}
-DEAMIDATION_REVERSIONS = {"D": "N", "E": "Q"}
 PSM_COLUMNS = {
     "Spectrum": "spectrum",
     "Peptide": "sequence",
@@ -160,62 +156,8 @@ def prepare_search(run_root: Path, search_name: str, output: Path) -> None:
     logger.info("Accepted {} PSMs in {}", len(accepted), search_name)
 
 
-def _grouping_replacements() -> dict[str, tuple[str, ...]]:
-    table = mass_equivalent.build_swap_table()
-    replacements = {
-        fragment: tuple(value for value in values if DEAMIDATION_REVERSIONS.get(fragment) != value)
-        for fragment, values in table.items()
-    }
-    return {fragment: values for fragment, values in replacements.items() if values}
-
-
-def _grouping_edges(ordered: list[str]) -> tuple[list[int], list[int]]:
-    replacements = _grouping_replacements()
-    index = {sequence: offset for offset, sequence in enumerate(ordered)}
-    left, right = [], []
-    for offset, sequence in enumerate(ordered):
-        for variant in mass_equivalent.generate_variants(sequence, replacements, max_substitutions=1):
-            match = index.get(variant)
-            if match is not None and match != offset:
-                left.append(offset)
-                right.append(match)
-    return left, right
-
-
-def mass_groups(sequences: set[str]) -> pd.DataFrame:
-    """Group observed peptides connected by mass-equivalent replacements.
-
-    Two observed sequences are linked when one mass-equivalent replacement turns
-    one into the other. The D->N and E->Q deamidation reversions do not link
-    sequences. Unobserved intermediate sequences do not connect separate groups.
-
-    Parameters
-    ----------
-    sequences : set of str
-        Observed I/L-normalized peptide sequences.
-
-    Returns
-    -------
-    pandas.DataFrame
-        One normalized_sequence/group_id row per observed sequence; a group is
-        named after its alphabetically first member.
-
-    Example
-    -------
-    >>> from experiments.metaproteomics_explorations.metaproteome_search_results import mass_groups
-    >>> mass_groups({"ANQK", "AGGQK", "AQK", "AEK"}).group_id.tolist()
-    ['AEK', 'AGGQK', 'AGGQK', 'AQK']
-    """
-    ordered = sorted(sequences)
-    left, right = _grouping_edges(ordered)
-    graph = coo_matrix((np.ones(len(left), dtype=np.int8), (left, right)), shape=(len(ordered), len(ordered)))
-    _, labels = connected_components(graph, directed=False)
-    first = pd.Series(ordered).groupby(labels).transform("first")
-    return pd.DataFrame({"normalized_sequence": ordered, "group_id": first.to_numpy(dtype=object)})
-
-
 def heldout_yields(observations: pd.DataFrame) -> list[dict]:
-    """Compare each fold's held-out AlphaNovo-only peptide groups with its all-injection search.
+    """Compare each fold's held-out AlphaNovo-only unique peptides with its all-injection search.
 
     Parameters
     ----------
@@ -226,24 +168,22 @@ def heldout_yields(observations: pd.DataFrame) -> list[dict]:
     Returns
     -------
     list of dict
-        Per fold, the AlphaNovo-only groups of the held-out and all-injection searches and
-        their ratio in percent, None when the all-injection search has none.
+        Per fold, the AlphaNovo-only unique peptides of the held-out and all-injection searches
+        and their ratio in percent, None when the all-injection search has none.
     """
-    columns = ["fold", "condition", "normalized_sequence", *SOURCE_FLAGS]
-    groups = mass_groups(set(observations["normalized_sequence"]))
-    member = observations[columns].merge(groups, on="normalized_sequence", validate="many_to_one")
-    grouped = member.groupby(["fold", "condition", "group_id"], as_index=False)[list(SOURCE_FLAGS)].any()
-    grouped["an_only"] = grouped["appended_assignment"] & ~grouped["reference_assignment"]
+    keys = ["fold", "condition", "normalized_sequence"]
+    unique = observations.groupby(keys, as_index=False)[list(SOURCE_FLAGS)].any()
+    an_only = unique.loc[unique["appended_assignment"] & ~unique["reference_assignment"]]
     rows = []
     for fold in "ABC":
-        part = grouped.loc[grouped["fold"].eq(fold) & grouped["an_only"]]
+        part = an_only.loc[an_only["fold"].eq(fold)]
         heldout = int(part["condition"].eq("heldout_augmented").sum())
         all12 = int(part["condition"].eq("all_injection_discovery").sum())
         rows.append(
             {
                 "fold": fold,
-                "heldout_an_only_groups": heldout,
-                "all12_an_only_groups": all12,
+                "heldout_an_only_peptides": heldout,
+                "all12_an_only_peptides": all12,
                 "yield_percent": 100 * (heldout / all12) if all12 else None,
             }
         )
@@ -251,7 +191,7 @@ def heldout_yields(observations: pd.DataFrame) -> list[dict]:
 
 
 def pooled_endpoints(accepted: dict[str, pd.DataFrame], reports: dict[str, pd.DataFrame]) -> dict:
-    """Count reference and AlphaNovo PSMs and peptide groups of the two pooled searches.
+    """Count reference and AlphaNovo PSMs and unique peptides of the two pooled searches.
 
     Parameters
     ----------
@@ -261,11 +201,10 @@ def pooled_endpoints(accepted: dict[str, pd.DataFrame], reports: dict[str, pd.Da
     Returns
     -------
     dict
-        ``psm`` and ``ambiguity_groups`` counts per search; a group is AlphaNovo-only when
-        none of its peptides is credited to the reference.
+        ``psm`` and ``peptides`` counts per search; a unique peptide is AlphaNovo-only when
+        none of its peptide-report rows is credited to the reference.
     """
-    groups = mass_groups(set().union(*(set(frame["normalized_sequence"]) for frame in reports.values())))
-    result = {"psm": {}, "ambiguity_groups": {}}
+    result = {"psm": {}, "peptides": {}}
     for search in POOLED_SEARCHES:
         psms = accepted[search]
         result["psm"][search] = {
@@ -273,10 +212,9 @@ def pooled_endpoints(accepted: dict[str, pd.DataFrame], reports: dict[str, pd.Da
             "appended": int(psms["appended_assignment"].sum()),
             "total": len(psms),
         }
-        frame = reports[search].merge(groups, on="normalized_sequence", validate="many_to_one")
-        flags = frame.groupby("group_id")[list(SOURCE_FLAGS)].any()
+        flags = reports[search].groupby("normalized_sequence")[list(SOURCE_FLAGS)].any()
         reference, appended = flags["reference_assignment"], flags["appended_assignment"]
-        result["ambiguity_groups"][search] = {
+        result["peptides"][search] = {
             "reference": int(reference.sum()),
             "appended_only": int((appended & ~reference).sum()),
             "total": len(flags),
