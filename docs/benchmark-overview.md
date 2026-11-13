@@ -52,7 +52,7 @@ flowchart TD
 | Common cohorts, exclusions, acquisition reconstruction, and input conversion | This repository: [`experiments/benchmark/`](../experiments/benchmark/) |
 | AlphaNovo training and native inference | This repository: [`scripts/inference.py`](../scripts/inference.py), [`alphanovo/runtime/`](../alphanovo/runtime/) |
 | External model source, environments, model-specific preparation, and launchers | Private [`BorgwardtLab/alphanovo_baselines`](https://github.com/BorgwardtLab/alphanovo_baselines) repository |
-| Native prediction adapters, including AlphaNovo's adapter | Private [formatting workflow](https://github.com/BorgwardtLab/alphanovo_baselines/blob/fix/hla-acquisition/integration/experiments/benchmark/FORMATTING.md) |
+| Native prediction adapters, including AlphaNovo's adapter | Private [formatting workflow](https://github.com/BorgwardtLab/alphanovo_baselines/blob/main/integration/experiments/benchmark/FORMATTING.md) |
 | Shared metrics, uncertainty, reports, and figures | This repository: [`evaluation.py`](../experiments/benchmark/evaluation.py), [`analysis.py`](../experiments/benchmark/analysis.py), and [rendering commands](../experiments/benchmark/README.md#figures) |
 
 - The repository split assigns implementation responsibilities. It does not
@@ -257,7 +257,7 @@ Code: [`MGFParser`](../alphanovo/utils/converters/mgf_to_speclib.py),
 - **Model settings remain explicit.** A common format and metric do not imply
   identical decoder settings, vocabulary coverage, or checkpoint training data.
 
-Pointers: private [prediction formatting](https://github.com/BorgwardtLab/alphanovo_baselines/blob/fix/hla-acquisition/integration/experiments/benchmark/FORMATTING.md);
+Pointers: private [prediction formatting](https://github.com/BorgwardtLab/alphanovo_baselines/blob/main/integration/experiments/benchmark/FORMATTING.md);
 public [`evaluation.py`](../experiments/benchmark/evaluation.py),
 `read_table`, `load_references`, and `align_predictions`.
 

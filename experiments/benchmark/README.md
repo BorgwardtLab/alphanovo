@@ -64,14 +64,14 @@ For HLA, select `+immunopeptidomics/hla_1=inference` or
 HDF and output path. Their settings remain in their experiment configurations.
 
 External models consume the equivalent prepared MGF. Follow the private
-[model execution guide](https://github.com/BorgwardtLab/alphanovo_baselines/blob/fix/hla-acquisition/integration/experiments/benchmark/README.md#prepared-populations-and-native-execution)
+[model execution guide](https://github.com/BorgwardtLab/alphanovo_baselines/blob/main/integration/experiments/benchmark/README.md#prepared-populations-and-native-execution)
 and its model-specific commands. Models can run concurrently after preparation;
 AlphaNovo has no dependency on another model finishing.
 
 ## Prediction formatting
 
 Every model, including AlphaNovo, passes through the private
-[formatter](https://github.com/BorgwardtLab/alphanovo_baselines/blob/fix/hla-acquisition/integration/experiments/benchmark/FORMATTING.md).
+[formatter](https://github.com/BorgwardtLab/alphanovo_baselines/blob/main/integration/experiments/benchmark/FORMATTING.md).
 Its `datasets.yaml` selects prepared references and mappings; `models.yaml`
 selects native prediction paths, columns, vocabulary and candidate selection.
 Configure those files under `$CAMPAIGN_ROOT/config/native` so they point to the
@@ -91,7 +91,7 @@ Repeat for each completed model, changing `--model` and its output directory.
 This writes `<output>/five_deleaked/predictions/<model>/` Parquet shards and a
 per-model `scoring.yaml`. For HLA, use the formatter's `hla` command with its
 explicit held-out references and completed binding annotations; the
-[private guide](https://github.com/BorgwardtLab/alphanovo_baselines/blob/fix/hla-acquisition/integration/experiments/benchmark/FORMATTING.md)
+[private guide](https://github.com/BorgwardtLab/alphanovo_baselines/blob/main/integration/experiments/benchmark/FORMATTING.md)
 documents the required configuration and options.
 
 Formatted predictions carry `(dataset, species, input_file, input_entry_id)`,
