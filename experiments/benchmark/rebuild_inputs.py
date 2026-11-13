@@ -96,7 +96,7 @@ def _read_mzml_spectrum(spectrum: dict[str, Any], index: int, *, positive_intens
     assert len(precursors) == 1, "Selected spectrum has multiple precursor assignments"
     ions = precursors[0]["selectedIonList"]["selectedIon"]
     assert len(ions) == 1, "Selected spectrum has multiple selected ions"
-    precursor = MzMLParser._extract_precursor_info(spectrum, index)
+    precursor = MzMLParser.extract_precursor_info(spectrum, index)
     precursor["charge_observed"] = precursor.pop("charge")
     precursor["precursor_mz_observed"] = precursor.pop("precursor_mz")
     time = spectrum["scanList"]["scan"][0]["scan start time"]

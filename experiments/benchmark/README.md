@@ -35,6 +35,12 @@ acquisition reconstruction, Nine Species and PTM construction.
 
 ## Model inference
 
+Inference defaults use ten beams per direction, twenty returned candidates, constrained
+decoding with `model.use_constraints=false`, precursor-window matching, and
+`preprocessing.min_intensity=0`. Formatting selects one prediction per reference
+PSM using the existing candidate-selection rule. Checkpoint vocabulary determines
+token decoding.
+
 AlphaNovo consumes the prepared HDF. Select the checkpoint, one prepared file and
 its native output directory through [`run_alphanovo.yaml`](run_alphanovo.yaml):
 

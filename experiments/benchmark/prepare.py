@@ -2,6 +2,7 @@
 
 import json
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -13,6 +14,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
 from alphanovo.peptides import parse_modified_sequence, peptide_annotations, reference_residue_masses
+from alphanovo.peptides.annotations import RESIDUES
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.speclib_to_mgf import convert_speclib_to_mgf
 from alphanovo.utils.logging import configure_logging
@@ -21,6 +23,28 @@ from experiments.benchmark.spectrum_identity import iter_mgf_metadata, mgf_ident
 app = typer.Typer(add_completion=False)
 ENTRY_KEYS = ["dataset", "species", "input_file", "input_entry_id"]
 PSM_KEYS = ["source_file", "source_spectrum_id", "sequence", "mods", "mod_sites"]
+
+
+@dataclass
+class SelectionCounts:
+    """Accumulate exclusion and deduplication counts for one dataset/species cohort."""
+
+    psms_input: int = 0
+    psms_excluded: int = 0
+    psms_deduplicated: int = 0
+    backbones_excluded: set[str] = field(default_factory=set)
+
+
+def _read_exclusions(path: Path) -> set[str]:
+    backbones = set()
+    for number, line in enumerate(path.read_text().splitlines(), start=1):
+        sequence = line.strip()
+        if not sequence:
+            continue
+        if any(residue not in RESIDUES for residue in sequence):
+            raise ValueError(f"{path}:{number}: exclusion must be a bare residue sequence, got {sequence!r}")
+        backbones.add(sequence.replace("I", "L"))
+    return backbones
 
 
 def _reference_frame(precursors: pd.DataFrame, *, source: str) -> pd.DataFrame:
@@ -89,6 +113,7 @@ def write_prepared_inputs(  # noqa: PLR0913, PLR0915 - assemble one shared cohor
     excluded_backbones: set[str],
     seen_psms: set[tuple],
     source_input_positions: np.ndarray | None = None,
+    selection_counts: SelectionCounts | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Write equivalent labeled HDF/MGF inputs after cohort selection.
 
@@ -112,6 +137,8 @@ def write_prepared_inputs(  # noqa: PLR0913, PLR0915 - assemble one shared cohor
         Original spectrum positions when a reference-defined subset has already
         been selected from the source library. Repeated positions retain
         distinct labels for one acquisition spectrum.
+    selection_counts : SelectionCounts, optional
+        Accumulate exclusions and duplicate PSMs across the cohort's input files.
 
     Returns
     -------
@@ -139,9 +166,17 @@ def write_prepared_inputs(  # noqa: PLR0913, PLR0915 - assemble one shared cohor
     # TODO: User review pending: compare exact peaks and precursor metadata here
     # before assigning entry IDs, retaining distinct reference labels. Review
     # cross-acquisition merging and spectrum counts; see preparation.md.
+    counts = selection_counts if selection_counts is not None else SelectionCounts()
+    counts.psms_input += len(frame)
     retained = []
     for position, psm in enumerate(frame[PSM_KEYS].itertuples(index=False, name=None)):
-        if psm[2].replace("I", "L") in excluded_backbones or psm in seen_psms:
+        backbone = psm[2].replace("I", "L")
+        if backbone in excluded_backbones:
+            counts.psms_excluded += 1
+            counts.backbones_excluded.add(backbone)
+            continue
+        if psm in seen_psms:
+            counts.psms_deduplicated += 1
             continue
         seen_psms.add(psm)
         retained.append(position)
@@ -304,7 +339,8 @@ def prepare(config_path: Path) -> dict:
     Returns
     -------
     dict
-        Retained PSM and unique acquisition-spectrum counts.
+        Retained PSM and unique acquisition-spectrum counts, with per-cohort
+        exclusion and deduplication counts.
     """
     config_path = config_path.resolve()
     config = yaml.safe_load(config_path.read_text())
@@ -318,16 +354,14 @@ def prepare(config_path: Path) -> dict:
     output.parent.mkdir(parents=True, exist_ok=True)
     references_all, mapping_all = [], []
     seen: dict[tuple[str, str], set[tuple]] = {}
+    selection_counts: dict[tuple[str, str], SelectionCounts] = {}
     with tempfile.TemporaryDirectory(prefix=f".{output.name}-", dir=output.parent) as temporary:
         staging = Path(temporary)
         for entry in inputs:
             source = (config_path.parent / entry["path"]).resolve()
             exclusions = set()
             for value in entry["exclusions"]:
-                path = config_path.parent / value
-                exclusions.update(
-                    line.strip().replace("I", "L") for line in path.read_text().splitlines() if line.strip()
-                )
+                exclusions.update(_read_exclusions(config_path.parent / value))
             library = SpecLibFlat()
             if source.suffix.lower() == ".mgf":
                 identifiers = _mgf_identifiers(source)
@@ -354,6 +388,7 @@ def prepare(config_path: Path) -> dict:
                 rt_unit=entry["rt_unit"],
                 excluded_backbones=exclusions,
                 seen_psms=seen.setdefault(cohort, set()),
+                selection_counts=selection_counts.setdefault(cohort, SelectionCounts()),
             )
             references_all.append(references)
             mapping_all.append(mapping)
@@ -366,7 +401,42 @@ def prepare(config_path: Path) -> dict:
                 config_path.parent / config["stratum_manifest"],
                 staging / "manifest.csv",
             )
-        summary = finish_preparation(staging, output, references_all, mapping_all)
+        reference = pd.concat(references_all, ignore_index=True)
+        cohorts = []
+        for (dataset, species), counts in selection_counts.items():
+            retained = len(seen[(dataset, species)])
+            assert counts.psms_input == counts.psms_excluded + counts.psms_deduplicated + retained
+            cohorts.append(
+                {
+                    "dataset": dataset,
+                    "species": species,
+                    "psms_input": counts.psms_input,
+                    "psms_excluded": counts.psms_excluded,
+                    "backbones_excluded": len(counts.backbones_excluded),
+                    "psms_deduplicated": counts.psms_deduplicated,
+                    "psms_retained": retained,
+                }
+            )
+            logger.info(
+                "{}/{}: excluded {} PSMs across {} backbones; deduplicated {} PSMs; retained {} PSMs",
+                dataset,
+                species,
+                counts.psms_excluded,
+                len(counts.backbones_excluded),
+                counts.psms_deduplicated,
+                retained,
+            )
+        summary = finish_preparation(
+            staging,
+            output,
+            references_all,
+            mapping_all,
+            summary={
+                "psms": len(reference),
+                "spectra": len(reference.drop_duplicates(["dataset", *PSM_KEYS[:2]])),
+                "selection": cohorts,
+            },
+        )
     assert isinstance(summary, dict)
     logger.info("Prepared {} PSMs from {} acquisition spectra", summary["psms"], summary["spectra"])
     return summary

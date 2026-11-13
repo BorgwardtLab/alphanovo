@@ -1,8 +1,11 @@
 """Regression coverage for mass-equivalent motifs and retained spectrum populations."""
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
+from typer.testing import CliRunner
 
 from experiments.immunopeptidomics.hla_1 import make_pxd6939_hla1_motif_mirror as hla1
 from experiments.immunopeptidomics.hla_2 import make_pxd6939_hla2_motif_mirror as hla2
@@ -144,3 +147,67 @@ def test_class_two_counts_unsupported_predictor_inputs_as_unscored(prepared_hla_
     assert population.counts["n_search_missing_core"] == 0
     assert population.counts["n_eligible"] == 1
     assert population.counts["n_paired"] == 1
+
+
+@pytest.mark.parametrize(("module", "benchmark_name"), [(hla1, "hla1_pxd6939"), (hla2, "hla2_pxd6939")])
+def test_standalone_motif_command_uses_configured_inference_population(
+    module, benchmark_name, prepared_hla_entries, tmp_path, monkeypatch
+):
+    allele = "A*01:01" if module is hla1 else "DRB1*01:01"
+    peptide = "ACDEFGHIK"
+    labels = prepared_hla_entries(
+        pd.DataFrame(
+            {
+                "rawbase": ["run"],
+                "scan": [1],
+                "sample": ["sample"],
+                "dr": [allele],
+                "peptide_unmod": [peptide],
+                "pep_gt": [peptide],
+                "nAA": [9],
+            }
+        )
+    )
+    predictions = prepared_hla_entries(
+        pd.DataFrame(
+            {
+                "rawbase": ["run"],
+                "scan": [1],
+                "pep_pred": [peptide],
+                "emitted": [True],
+                "valid": [True],
+            }
+        )
+    )
+    ground_truth = tmp_path / "labels.parquet"
+    inputs_path = tmp_path / "inputs.parquet"
+    labels.to_parquet(ground_truth, index=False)
+    labels.to_parquet(inputs_path, index=False)
+    benchmark = replace(
+        module.BENCHMARKS[benchmark_name],
+        gt=str(ground_truth),
+        input_spectra_paths={model: str(inputs_path) for model in module.BENCHMARKS[benchmark_name].pred_dirs},
+    )
+    monkeypatch.setitem(module.BENCHMARKS, benchmark_name, benchmark)
+    monkeypatch.setattr(module, "cohort_labels", lambda *_args: labels)
+    if module is hla1:
+        bindings = pd.DataFrame({"allele": [allele], "peptide": [peptide]})
+        loaded = (labels, predictions, bindings, {"sample": [allele]})
+    else:
+        cores = pd.DataFrame(
+            {
+                "allele": [allele, allele],
+                "set": ["GT", "AlphaNovo"],
+                "peptide": [peptide, peptide],
+                "core": [peptide, peptide],
+                "rank_el": [1.0, 1.0],
+            }
+        )
+        loaded = (labels, predictions, cores)
+    monkeypatch.setattr(module, "load_inputs", lambda *_args, **_kwargs: loaded)
+    rendered = {}
+    monkeypatch.setattr(module, "_save_motif_atlas", lambda populations, *_args: rendered.update(populations))
+    result = CliRunner().invoke(module.app, ["--alleles", allele, "--out-dir", str(tmp_path)])
+    assert result.exit_code == 0, result.exception
+    assert rendered[allele].counts["n_missing_input"] == 0
+    assert rendered[allele].counts["n_paired"] == 1

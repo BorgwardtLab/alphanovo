@@ -15,8 +15,16 @@ from typer.testing import CliRunner
 
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from experiments.benchmark import build_training_exclusions
-from experiments.benchmark.build_ptm_holdout import _stratum_rng, _write_arrow, allocate_cap, prepare_holdout
-from experiments.benchmark.build_training_exclusions import app, peptides_from_mgf
+from experiments.benchmark.build_ptm_holdout import (
+    _stratum_rng,
+    _write_arrow,
+    allocate_cap,
+    parse_psm_tokens,
+    plan_strata,
+    prepare_holdout,
+    stratum_tokens,
+)
+from experiments.benchmark.build_training_exclusions import _record, app, peptides_from_mgf
 from experiments.benchmark.evaluation import load_references
 from experiments.benchmark.labeled_spectra import read_labeled_spectra
 from experiments.benchmark.spectrum_identity import iter_mgf_metadata
@@ -173,3 +181,66 @@ def test_ptm_strata_keep_full_labels_and_write_equivalent_prepared_formats(ptm_s
         )
     with pytest.raises(FileExistsError):
         prepare_holdout(ptm_source, output, dataset="ptm", cap=5000, psms_min=1, seed=42)
+
+
+@pytest.mark.parametrize("counter", ["labels_rejected", "seq_lines_rejected"])
+def test_exclusion_cache_rejects_incomplete_training_sources(tmp_path, counter):
+    output = tmp_path / "exclusions.txt"
+    output.write_text("EXISTING\n")
+    with pytest.raises(ValueError, match="source 'training' rejected 1 training labels"):
+        _record("training", {"models": ["Model"], "note": "fixture"}, {"PEPTLDE"}, {counter: 1}, output)
+    assert output.read_text() == "EXISTING\n"
+
+
+@pytest.fixture
+def stratum_labels():
+    return pa.table(
+        {
+            "sequence": ["AM", "AM", "EP", "QP", "N", "MS"],
+            "mods": [
+                "Acetyl@Protein_N-term",
+                "Acetyl@Any_N-term",
+                "Glu->pyro-Glu@E^Any_N-term",
+                "Gln->pyro-Glu@Q^Any_N-term",
+                "Deamidated@N",
+                "Oxidation@M;Phospho@S",
+            ],
+            "mod_sites": ["0", "0", "1", "1", "1", "1;2"],
+            "metadata_project_name": ["project"] * 6,
+            "charge": [2] * 6,
+        }
+    )
+
+
+def test_ptm_strata_merge_isobaric_labels_without_rewriting_chemistry(stratum_labels):
+    strata, display, returned = plan_strata(stratum_labels)
+    assert strata == {
+        "acetyl_any_n_term": {("project", 2): [0, 1]},
+        "gln_pyro_glu_q_any_n_term": {("project", 2): [2, 3]},
+        "oxidation_m": {("project", 2): [5]},
+        "phospho_s": {("project", 2): [5]},
+    }
+    assert display["acetyl_any_n_term"] == "Acetyl@Any_N-term"
+    assert returned.equals(stratum_labels)
+    pairs = parse_psm_tokens("Acetyl@Protein_N-term", "0", "AM")
+    assert pairs == [("Acetyl@Protein_N-term", 0)]
+    assert stratum_tokens(pairs) == {"Acetyl@Any_N-term"}
+
+
+@pytest.mark.parametrize(
+    ("mods", "sites", "message"),
+    [
+        ("", "", "unmodified PSM"),
+        ("Unknown@M", "1", "unknown modification"),
+        ("Oxidation@M", "3", "outside"),
+        ("Oxidation@M", "-2", "outside"),
+        ("Oxidation@M;Phospho@S", "1", "modifications but"),
+        ("Oxidation@M;Phospho@S", "1;1", "two modifications share site"),
+    ],
+)
+def test_ptm_stratum_assignment_rejects_invalid_labels(mods, sites, message):
+    table = pa.table(
+        {"sequence": ["MS"], "mods": [mods], "mod_sites": [sites], "metadata_project_name": ["project"], "charge": [2]}
+    )
+    with pytest.raises(ValueError, match=message):
+        plan_strata(table)

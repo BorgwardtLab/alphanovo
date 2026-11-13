@@ -60,7 +60,9 @@ def _normalize_into(values: Iterator[object], target: set[str]) -> tuple[int, in
         read += 1
         try:
             bare = _bare(value)
-        except ValueError:
+        except ValueError as error:
+            if rejected == 0:
+                logger.warning("Rejected training label {!r}: {}", value, error)
             rejected += 1
             continue
         if bare:
@@ -205,6 +207,11 @@ def _write_cache(peptides: set[str], out_path: Path) -> None:
 
 
 def _record(name: str, spec: dict, peptides: set[str], provenance: dict, out_path: Path) -> dict:
+    rejected = sum(provenance[key] for key in ("labels_rejected", "seq_lines_rejected") if key in provenance)
+    if rejected:
+        raise ValueError(
+            f"exclusion source {name!r} rejected {rejected} training labels; fix parsing before writing exclusions"
+        )
     if not peptides:
         raise ValueError(
             f"exclusion source {name!r} yielded no peptides: the upstream corpus layout changed and a "

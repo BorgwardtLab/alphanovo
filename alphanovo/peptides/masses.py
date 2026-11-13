@@ -5,7 +5,6 @@ from alphabase.constants.aa import calc_AA_masses
 from alphabase.constants.modification import calc_modification_mass
 from alphabase.peptide.mass_calc import calc_diff_modification_mass
 
-from alphanovo.constants.constants import MODIFICATION_ALIASES
 from alphanovo.peptides.annotations import _parse_mass_delta, peptide_annotations
 
 
@@ -38,7 +37,7 @@ def reference_residue_masses(sequence: str, mods: str = "", sites: str = "") -> 
     for name, site in annotations:
         mass_delta = _parse_mass_delta(name)
         if mass_delta is None:
-            names.append(MODIFICATION_ALIASES.get(name, name))
+            names.append(name)
             name_sites.append(site)
         else:
             mass_deltas.append(mass_delta)

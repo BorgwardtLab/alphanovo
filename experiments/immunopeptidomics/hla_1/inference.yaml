@@ -9,7 +9,6 @@ inference:
   peak_path: ???
   output_path: outputs/benchmark/hla_1/predictions
   compute_metrics: false
-  precursor_match_mode: ppm
 preprocessing:
   min_sequence_coverage: 0
 model:

@@ -441,7 +441,7 @@ def main(  # noqa: PLR0913 - explicit CLI and one paired-population rendering pi
     inputs = (
         pd.read_parquet(input_spectra)
         if input_spectra is not None
-        else BENCHMARKS["hla2_pxd6939"].input_spectra(DENOVO, gt_parquet, cohort)
+        else BENCHMARKS["hla2_pxd6939"].input_spectra(DENOVO, gt_parquet)
     )
     populations = {a: mirror_population(gt, preds, core_lookups, a, input_spectra=inputs) for a in facets}
     fig_w = width_in or plot_settings.preset_sizes[width_preset] / 25.4

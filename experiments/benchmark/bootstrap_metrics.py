@@ -12,7 +12,7 @@ from alphanovo.utils.mass_metrics import precision_recall_from_counts
 from experiments.benchmark.evaluation import ACQUISITION_KEYS, ENTRY_KEYS
 
 RACE_METRICS = ("pep_recall", "pep_precision", "aa_recall", "aa_precision")
-OUTPUT_SCHEMA_VERSION = 6
+OUTPUT_SCHEMA_VERSION = 7
 COUNT_COLUMNS = ("pep_match", "pred_nonempty", "aa_matches", "aa_predicted", "aa_target")
 
 
@@ -382,6 +382,8 @@ def _draw_replicates(
                     [values["pep_recall"], values["pep_precision"], values["aa_recall"], values["aa_prec"]]
                 )
                 metrics[psms == 0] = np.nan
+                metrics[emitted == 0, 1] = np.nan
+                metrics[emitted == 0, 3] = np.nan
                 reductions.append(metrics)
             samples = np.stack(reductions, axis=-1).mean(axis=-1)
             for metric, values in zip(RACE_METRICS, samples.T, strict=True):

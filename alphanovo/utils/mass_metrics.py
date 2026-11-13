@@ -6,6 +6,12 @@ predictions are abstentions; unresolved emitted residues retain NaN masses and
 contribute to precision denominators. NaN cumulative masses cannot match, so
 resolved prefixes can receive partial credit before an unresolved residue.
 
+The default 0.1 Da individual-residue tolerance accepts near-isobaric
+substitutions, including Q/K and oxidized M/F. Folding terminal deltas into
+adjacent residues also permits N-terminal acetyl-A/L (or I) and acetyl-G/V.
+Peptide matches establish residue-mass agreement, not sequence identity or
+modification chemistry.
+
 This module covers amino-acid and peptide precision/recall only. Confidence
 curves, AUC, recall-at-FDR, precursor metrics and token metrics retain their
 existing interfaces in ``alphanovo.utils.metrics``.

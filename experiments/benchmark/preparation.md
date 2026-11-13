@@ -44,6 +44,11 @@ uv run python scripts/preprocessing/convert_hdf_arrow.py arrow-to-hdf \
   --input /shared/curated/arrow --output outputs/curated.hdf
 ```
 
+Exclusion files contain bare residue sequences, normalized for I/L during loading.
+Preparation reports excluded PSMs and distinct backbones separately from duplicate
+PSMs in each dataset/species cohort in `summary.json`. Training exclusion builds
+fail if any selected training label cannot be parsed.
+
 Preparation applies exclusions, then retains the first exact PSM occurrence
 within each dataset/species, keyed by `source_file`, `source_spectrum_id`,
 `sequence`, `mods` and `mod_sites`. Two labels for one spectrum remain two

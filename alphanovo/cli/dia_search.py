@@ -15,7 +15,6 @@ from omegaconf import DictConfig, ListConfig
 
 from alphanovo.cli import search
 from alphanovo.utils.dia_report import read_diann_report
-from alphanovo.utils.slurm_fallback import submission_executor
 
 ALL_20_CUT = "K*,R*,G*,A*,V*,L*,I*,P*,F*,W*,M*,S*,T*,C*,Y*,H*,D*,E*,N*,Q*"
 DIANN_VAR_MOD_VALUES = {

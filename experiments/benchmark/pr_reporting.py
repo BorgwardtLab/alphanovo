@@ -427,7 +427,7 @@ def _band_cache_key(
     key: str,
 ) -> str:
     """Key the bootstrap cache by its in-memory rows, grid, denominators and configuration."""
-    digest = hashlib.sha256(b"pr-band-v1")
+    digest = hashlib.sha256(b"pr-band-v2")
     digest.update(f"\0{key}\0".encode())
     digest.update(f"{config.num_replicates}:{config.confidence_level}:{config.seed}:{len(thresholds)}\0".encode())
     digest.update(thresholds.astype("<f8").tobytes())
@@ -543,11 +543,11 @@ def _interpolated_precision_band(
     interpolated_high = np.full_like(interpolated_low, np.nan)
     for index, (sample_x, sample_precision) in enumerate(zip(x_samples, precision_samples, strict=True)):
         finite = np.isfinite(sample_x) & np.isfinite(sample_precision)
-        anchored_x = np.concatenate(([0.0], sample_x[finite]))
-        anchored_precision = np.concatenate(([1.0], sample_precision[finite]))
-        order = np.argsort(anchored_x, kind="stable")
-        ordered_x = anchored_x[order]
-        ordered_precision = anchored_precision[order]
+        if not finite.any():
+            continue
+        order = np.argsort(sample_x[finite], kind="stable")
+        ordered_x = sample_x[finite][order]
+        ordered_precision = sample_precision[finite][order]
         unique_x, inverse = np.unique(ordered_x, return_inverse=True)
         unique_low = np.full(len(unique_x), np.inf)
         unique_high = np.full(len(unique_x), -np.inf)

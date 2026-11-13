@@ -724,15 +724,17 @@ class TestAlphabetMassCalculations:
         token_a = alphabet.tok_to_idx["A"]
         token_g = alphabet.tok_to_idx["G"]
         sequences = [
-            [token_a, alphabet.eos_idx, token_g, token_g],
+            [token_a, alphabet.eos_idx, token_g, alphabet.mask_idx],
             [],
             [alphabet.cls_idx, alphabet.mask_idx, alphabet.eos_idx, alphabet.padding_idx],
+            [alphabet.cls_idx, alphabet.eos_idx, alphabet.padding_idx],
             [token_a, token_g],
             [token_a, alphabet.padding_idx, token_g],
         ]
         expected = [
             [alphabet.idx_to_mass[token_a]],
             [],
+            [float("nan")],
             [],
             [alphabet.idx_to_mass[token_a], alphabet.idx_to_mass[token_g]],
             [alphabet.idx_to_mass[token_a], alphabet.idx_to_mass[token_g]],

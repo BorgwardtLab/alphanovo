@@ -54,16 +54,13 @@ AA recall         = A / reference residues
 AA precision      = A / predicted residues
 ```
 
-Abstentions remain recall misses. A native AlphaNovo prediction containing
-`<unk>` before EOS is discarded in full before special-token stripping or mass
-conversion. The formatter retains its source identity, native tokens and score,
-marks `discarded_unk`, and reports the discarded count for each affected file.
-Its reference remains a recall miss; the prediction contributes neither a
-peptide nor residues to precision denominators and receives no partial credit.
-Other unresolved annotations remain emitted precision errors; resolved prefixes
-can receive partial amino-acid credit before a NaN residue makes subsequent
-cumulative masses unresolved. Precision is one when
-nothing is emitted. Recall is zero for a nonempty reference denominator with no
+Abstentions remain recall misses. AlphaNovo predictions containing `<unk>` and
+other unresolved emissions remain precision errors. The formatter retains the
+unknown-token diagnostic. Resolved prefixes can receive partial amino-acid
+credit before a NaN residue makes subsequent cumulative masses unresolved.
+Precision is one when
+nothing is emitted for point estimates; precision bootstrap replicates with no
+emissions are undefined and produce incomplete interval support. Recall is zero for a nonempty reference denominator with no
 matches, and NaN for an empty reference denominator. Native
 confidence ranks precision/recall curves without gating raw accuracy. Missing
 confidence is distinct from a low native score.

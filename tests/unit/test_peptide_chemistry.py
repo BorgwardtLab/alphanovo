@@ -239,8 +239,8 @@ def test_fdr_recall_keeps_abstaining_references_in_denominator(alphabet):
     assert MassAUC(alphabet).compute_masses([[], []], [[100.0], [100.0]], torch.ones(2)) == 0.0
 
 
-def test_unknown_emitted_residue_keeps_its_precision_denominator(alphabet):
-    pred = torch.tensor([[alphabet.cls_idx, alphabet.unk_idx, alphabet.eos_idx]])
+def test_mask_emitted_residue_keeps_its_precision_denominator(alphabet):
+    pred = torch.tensor([[alphabet.cls_idx, alphabet.mask_idx, alphabet.eos_idx]])
     masses = alphabet.get_residue_masses(pred)
     assert len(masses) == 1
     assert len(masses[0]) == 1
@@ -303,3 +303,15 @@ def test_numeric_mass_deltas_do_not_modify_global_registry():
     expected[0] += 1.125 - 2.5
     np.testing.assert_array_equal(actual, expected)
     assert set(MOD_MASS) == names
+
+
+@pytest.mark.parametrize(("residue", "mass"), [("U", 150.953635585), ("O", 237.147726925)])
+def test_reference_residues_remain_independent_of_model_vocabulary(alphabet, residue, mass):
+    sequence = f"A{residue}A"
+    assert parse_modified_sequence(sequence) == (sequence, [], [], 3)
+    assert peptide_annotations(sequence, "", "") == []
+    assert format_sequence_with_mods(sequence, "", "") == sequence
+    assert reference_residue_masses(sequence) == pytest.approx([71.037113805, mass, 71.037113805], abs=1e-6)
+    assert residue not in alphabet.tok_to_idx
+    with pytest.raises(UnsupportedPeptideEncodingError, match="vocabulary"):
+        alphabet.encode(sequence, "", "")

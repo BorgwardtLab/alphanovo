@@ -66,7 +66,7 @@ def precursor_match_samples(alphabet, precursor_match_device):
     tokens = torch.tensor(
         [
             [alphabet.cls_idx, a, g, alphabet.eos_idx, alphabet.padding_idx],
-            [alphabet.cls_idx, alphabet.unk_idx, a, alphabet.eos_idx, alphabet.padding_idx],
+            [alphabet.cls_idx, alphabet.mask_idx, a, alphabet.eos_idx, alphabet.padding_idx],
             [alphabet.cls_idx, c, g, alphabet.eos_idx, alphabet.padding_idx],
         ],
         device=precursor_match_device,
@@ -854,13 +854,13 @@ class TestMassPeptideMatch:
 class TestMassPrecisionRecall:
     """Tests for MassPrecisionRecall metric."""
 
-    def test_unknown_emission_counts_as_error_without_changing_model_masses(self) -> None:
+    def test_mask_emission_counts_as_error_without_changing_model_masses(self) -> None:
         residue = alphabet.tok_to_idx["A"]
         targets = torch.tensor([[residue, alphabet.eos_idx]] * 3)
         predictions = torch.tensor(
             [
                 [residue, alphabet.eos_idx],
-                [alphabet.unk_idx, alphabet.eos_idx],
+                [alphabet.mask_idx, alphabet.eos_idx],
                 [alphabet.eos_idx, alphabet.padding_idx],
             ]
         )
@@ -876,7 +876,7 @@ class TestMassPrecisionRecall:
         for name, value in expected.items():
             assert unbatched[name] == pytest.approx(value)
             assert float(batched_result[name]) == pytest.approx(value)
-        assert alphabet.idx_to_mass[alphabet.unk_idx] == 0.0
+        assert alphabet.idx_to_mass[alphabet.mask_idx] == 0.0
         assert torch.equal(alphabet.token_masses, masses_before)
         assert torch.isfinite(alphabet.token_masses).all()
 

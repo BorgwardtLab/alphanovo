@@ -1,5 +1,6 @@
 """Prepared formats preserve entries, chemistry and shared cohort selection."""
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -135,7 +136,21 @@ def test_prepare_maps_declared_hdf_acquisition_columns(fragment_library, source_
     path.write_text(yaml.safe_dump(config))
     summary = prepare(path)
     reference = pd.read_parquet(tmp_path / "prepared/references.parquet")
-    assert summary == {"psms": 3, "spectra": 2}
+    assert summary == {
+        "psms": 3,
+        "spectra": 2,
+        "selection": [
+            {
+                "dataset": "test",
+                "species": "mouse",
+                "psms_input": 3,
+                "psms_excluded": 0,
+                "backbones_excluded": 0,
+                "psms_deduplicated": 0,
+                "psms_retained": 3,
+            }
+        ],
+    }
     assert reference.source_file.tolist() == ["run.raw"] * 3
     assert reference.source_spectrum_id.tolist() == [str(value) for value in source_ids]
     assert reference.input_entry_id.tolist() == ["0", "1", "2"]
@@ -155,7 +170,21 @@ def test_fragment_assembly_rejects_invalid_offsets(offsets):
 
 def test_prepared_formats_preserve_two_labels_and_overlapping_native_ids(prepared_config, tmp_path):
     summary = prepare(prepared_config)
-    assert summary == {"psms": 3, "spectra": 2}
+    assert summary == {
+        "psms": 3,
+        "spectra": 2,
+        "selection": [
+            {
+                "dataset": "test",
+                "species": "mouse",
+                "psms_input": 4,
+                "psms_excluded": 0,
+                "backbones_excluded": 0,
+                "psms_deduplicated": 1,
+                "psms_retained": 3,
+            }
+        ],
+    }
     output = tmp_path / "prepared"
     references = load_references(yaml.safe_load((output / "references.yaml").read_text())["references"], parent=output)
     assert references.sequence.tolist() == ["PEPTIDE", "ACDE", "MPEP"]
@@ -188,14 +217,44 @@ def test_prepared_formats_preserve_two_labels_and_overlapping_native_ids(prepare
     assert scores.backbone_id.tolist() == ["PEPTLDE", "ACDE", "MPEP"]
 
 
-def test_exclusions_are_applied_once_during_preparation(prepared_config, tmp_path):
-    (tmp_path / "exclude.txt").write_text("PEPTLDE\n")
+@pytest.mark.parametrize(
+    ("excluded", "sequences", "psms_excluded", "backbones_excluded", "psms_deduplicated"),
+    [
+        ("PEPTIDE", ["ACDE", "MPEP"], 2, 1, 0),
+        ("MPEP", ["PEPTIDE", "ACDE"], 1, 1, 1),
+        ("AAAA", ["PEPTIDE", "ACDE", "MPEP"], 0, 0, 1),
+    ],
+)
+def test_exclusions_are_applied_once_during_preparation(
+    prepared_config, tmp_path, excluded, sequences, psms_excluded, backbones_excluded, psms_deduplicated
+):
+    (tmp_path / "exclude.txt").write_text(excluded + "\n")
     result = CliRunner().invoke(app, [str(prepared_config)])
     assert result.exit_code == 0, result.exception
     reference = pd.read_parquet(tmp_path / "prepared/references.parquet")
-    assert reference.sequence.tolist() == ["ACDE", "MPEP"]
+    assert reference.sequence.tolist() == sequences
+    summary = json.loads((tmp_path / "prepared/summary.json").read_text())
+    assert summary["selection"] == [
+        {
+            "dataset": "test",
+            "species": "mouse",
+            "psms_input": 4,
+            "psms_excluded": psms_excluded,
+            "backbones_excluded": backbones_excluded,
+            "psms_deduplicated": psms_deduplicated,
+            "psms_retained": len(sequences),
+        }
+    ]
     with pytest.raises(FileExistsError):
         prepare(prepared_config)
+
+
+@pytest.mark.parametrize("sequence", ["M[Oxidation]PEP", "peptide", "PEPTIDE/2", "PEPTIDE\t2"])
+def test_preparation_rejects_non_bare_exclusion_lines(prepared_config, tmp_path, sequence):
+    (tmp_path / "exclude.txt").write_text(sequence + "\n")
+    with pytest.raises(ValueError, match="exclusion must be a bare residue sequence"):
+        prepare(prepared_config)
+    assert not (tmp_path / "prepared").exists()
 
 
 def test_stratum_manifest_uses_prepared_psm_population(prepared_config, tmp_path):
@@ -266,7 +325,10 @@ def test_summary_counts_acquisitions_once_across_overlapping_cohorts(prepared_co
     config = yaml.safe_load(prepared_config.read_text())
     config["inputs"].append({**config["inputs"][0], "species": "overlap"})
     prepared_config.write_text(yaml.safe_dump(config))
-    assert prepare(prepared_config) == {"psms": 5, "spectra": 2}
+    summary = prepare(prepared_config)
+    assert summary["psms"] == 5
+    assert summary["spectra"] == 2
+    assert [entry["psms_retained"] for entry in summary["selection"]] == [3, 2]
     mapping = pd.read_parquet(prepared_config.parent / "prepared/input_mapping.parquet")
     inputs = mapping.loc[mapping.input_format.eq("hdf")]
     assert inputs.native_file.nunique() == 2
@@ -285,7 +347,10 @@ def test_preparation_skips_empty_files_but_requires_a_nonempty_cohort(prepared_c
             prepare(prepared_config)
         assert not (tmp_path / "prepared").exists()
     else:
-        assert prepare(prepared_config) == {"psms": 3, "spectra": 2}
+        summary = prepare(prepared_config)
+        assert summary["psms"] == 3
+        assert summary["spectra"] == 2
+        assert summary["selection"][0]["psms_deduplicated"] == 4
         assert not (tmp_path / "prepared/test/mouse/repeat.hdf").exists()
 
 
@@ -321,3 +386,22 @@ def test_preparation_round_trip_keeps_converted_reference_chemistry(
     np.testing.assert_array_equal(
         reference_residue_masses(precursor.sequence, precursor.mods, precursor.mod_sites), expected
     )
+
+
+@pytest.mark.parametrize("residue", ["U", "O"])
+def test_preparation_preserves_and_excludes_chemically_known_model_unsupported_residues(
+    prepared_config, tmp_path, residue
+):
+    source = tmp_path / "second.mgf"
+    source.write_text(source.read_text().replace("M[Oxidation]PEP", f"A{residue}A"))
+    prepare(prepared_config)
+    reference = pd.read_parquet(tmp_path / "prepared/references.parquet")
+    assert reference.sequence.tolist() == ["PEPTIDE", "ACDE", f"A{residue}A"]
+    settings = yaml.safe_load(prepared_config.read_text())
+    settings["output_dir"] = "excluded"
+    prepared_config.write_text(yaml.safe_dump(settings))
+    (tmp_path / "exclude.txt").write_text(f"A{residue}A\n")
+    summary = prepare(prepared_config)
+    reference = pd.read_parquet(tmp_path / "excluded/references.parquet")
+    assert reference.sequence.tolist() == ["PEPTIDE", "ACDE"]
+    assert summary["selection"][0]["psms_excluded"] == 1

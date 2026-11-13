@@ -157,3 +157,26 @@ def test_full_threshold_curve_rejects_invalid_prediction_flags(scored_spectra, c
     frame.loc[0, column] = value
     with pytest.raises(ValueError, match=message):
         pr_reporting.full_threshold_curve(frame)
+
+
+@pytest.mark.parametrize(
+    ("x", "precision", "support", "low", "high"),
+    [
+        (
+            [[0.25, 0.5], [0.5, 0.75]],
+            [[0.2, 0.4], [0.6, 0.8]],
+            [0, 0.5, 1, 0.5],
+            [np.nan, np.nan, 0.405, np.nan],
+            [np.nan, np.nan, 0.595, np.nan],
+        ),
+        ([[0.5], [0.5]], [[0.2], [0.6]], [0, 0, 1, 0], [np.nan, np.nan, 0.21, np.nan], [np.nan, np.nan, 0.59, np.nan]),
+        ([[0.5], [np.nan]], [[0.2], [np.nan]], [0, 0, 0.5, 0], [np.nan] * 4, [np.nan] * 4),
+    ],
+    ids=["imperfect-top-points", "single-operating-point", "empty-replicate"],
+)
+def test_precision_bands_require_actual_operating_point_support(x, precision, support, low, high):
+    actual = pr_reporting._interpolated_precision_band(
+        np.array(x), np.array(precision), np.array([0, 0.25, 0.5, 0.75]), 0.95
+    )
+    for observed, expected in zip(actual, (low, high, support), strict=True):
+        np.testing.assert_allclose(observed, expected, equal_nan=True)

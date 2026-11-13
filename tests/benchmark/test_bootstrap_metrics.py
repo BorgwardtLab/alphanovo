@@ -76,6 +76,8 @@ def _scalar_draws(parts, *, num_replicates, seed, resampling_unit, macro):
                 for source, indices in zip(sources, memberships, strict=True):
                     selected = weights[indices]
                     values = _reduce(source, selected) if selected.sum() else dict.fromkeys(RACE_METRICS, np.nan)
+                    if not np.dot(selected, source["pred_nonempty"]):
+                        values["pep_precision"] = values["aa_precision"] = np.nan
                     reductions.append(values)
                 for metric in RACE_METRICS:
                     samples[f"{model}__{metric}"].append(np.mean([value[metric] for value in reductions]))
@@ -104,7 +106,7 @@ def test_batched_draws_match_scalar_definition(resampling_parts, resampling_unit
     if macro:
         assert np.isnan(actual["AlphaNovo__pep_recall"]).any()
     else:
-        np.testing.assert_array_equal(actual["Casanovo__pep_precision"], np.ones(settings["num_replicates"]))
+        assert np.isnan(actual["Casanovo__pep_precision"]).all()
 
 
 @pytest.mark.parametrize("overlapping_acquisitions", [False, True])
@@ -161,3 +163,40 @@ def test_bundle_rejects_changed_estimates(paired_scores, tmp_path: Path):
     summary.to_csv(prefix.with_suffix(".csv"), index=False)
     with pytest.raises(ValueError, match="disagrees with scored counts"):
         validate_outputs(prefix)
+
+
+@pytest.mark.parametrize("emissions", [0, 1])
+def test_sparse_emissions_leave_precision_replicates_undefined(paired_scores, tmp_path, emissions):
+    frame = paired_scores["AlphaNovo"].iloc[:2].copy()
+    frame["emitted"] = [bool(emissions), False]
+    frame["is_correct"] = False
+    frame["pep_match"] = 0
+    frame["pred_nonempty"] = [emissions, 0]
+    frame["aa_predicted"] = [emissions, 0]
+    frame["aa_matches"] = 0
+    prefix = tmp_path / "sparse"
+    summary = bootstrap_group({"AlphaNovo": frame}, prefix, num_replicates=64, seed=7)
+    precision = summary.loc[summary.metric.isin(["pep_precision", "aa_precision"])]
+    assert precision.interval_status.eq("incomplete_support").all()
+    assert precision.ci_low.isna().all()
+    assert precision.ci_high.isna().all()
+    with np.load(prefix.with_suffix(".npz"), allow_pickle=False) as samples:
+        for metric in ("pep_precision", "aa_precision"):
+            values = samples[f"AlphaNovo__{metric}"]
+            assert np.isnan(values).any()
+            assert np.all(values[np.isfinite(values)] == 0)
+            assert np.isfinite(values).any() == bool(emissions)
+        np.testing.assert_array_equal(samples["AlphaNovo__pep_recall"], np.zeros(64))
+
+
+def test_two_backbone_intervals_follow_binomial_counts(paired_scores, tmp_path):
+    frame = paired_scores["AlphaNovo"].iloc[:2].copy()
+    frame["pred_nonempty"] = 1
+    frame["emitted"] = True
+    frame["aa_predicted"] = 1
+    summary = bootstrap_group({"AlphaNovo": frame}, tmp_path / "two_backbones", num_replicates=64, seed=7)
+    # Two equally likely backbones give count ratios 0, 1/2, and 1 with probabilities 1/4, 1/2, and 1/4.
+    assert summary.point.eq(0.5).all()
+    assert summary.ci_low.eq(0).all()
+    assert summary.ci_high.eq(1).all()
+    assert summary.interval_status.eq("estimable").all()

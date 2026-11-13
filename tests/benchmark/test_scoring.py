@@ -128,7 +128,7 @@ def metric_comparison_inputs(alphabet):
     predictions = [
         targets[0],
         torch.tensor(alphabet.encode("AC", "", "")),
-        torch.tensor([alphabet.tok_to_idx["A"], alphabet.unk_idx, alphabet.tok_to_idx["D"]]),
+        torch.tensor([alphabet.tok_to_idx["A"], alphabet.mask_idx, alphabet.tok_to_idx["D"]]),
         torch.tensor([], dtype=torch.long),
         torch.tensor(alphabet.encode("K", "", "")),
         targets[-1],
@@ -206,11 +206,11 @@ def test_scores_keep_invalid_emissions_and_negative_confidence(input_tables: tup
 
 
 @pytest.mark.parametrize("confidence", [np.nan, 0.99])
-def test_discarded_unknown_prediction_is_an_abstention_with_identity(input_tables, confidence):
+def test_unknown_emission_remains_an_error_with_identity(input_tables, confidence):
     reference_path, prediction_path = input_tables
     predictions = pd.read_parquet(prediction_path)
     masses = predictions["pred_masses"].tolist()
-    masses[1] = []
+    masses[1] = [np.nan]
     predictions["pred_masses"] = masses
     predictions.loc[1, "score"] = confidence
     predictions["discarded_unk"] = [False, True, False]
@@ -219,19 +219,24 @@ def test_discarded_unknown_prediction_is_an_abstention_with_identity(input_table
     assert scored["source_spectrum_id"].tolist() == ["s:0", "s:1", "s:2"]
     assert scored["discarded_unk"].tolist() == [False, True, False]
     assert scored["aa_target"].tolist() == [1, 1, 1]
-    assert scored["aa_predicted"].tolist() == [1, 0, 0]
+    assert scored["aa_predicted"].tolist() == [1, 1, 0]
     assert scored["aa_matches"].tolist() == [1, 0, 0]
-    assert scored["emitted"].tolist() == [True, False, False]
+    assert scored["emitted"].tolist() == [True, True, False]
     metrics = summarize_scores(scored).set_index("metric")["value"]
     assert set(metrics.index) == set(HEADLINE_METRICS.values())
-    assert metrics[HEADLINE_METRICS["pep_precision"]] == 1.0
-    assert metrics[HEADLINE_METRICS["aa_precision"]] == 1.0
+    assert metrics[HEADLINE_METRICS["pep_precision"]] == 0.5
+    assert metrics[HEADLINE_METRICS["aa_precision"]] == 0.5
     assert metrics[HEADLINE_METRICS["pep_recall"]] == pytest.approx(1 / 3)
     assert metrics[HEADLINE_METRICS["aa_recall"]] == pytest.approx(1 / 3)
     recall, precision, thresholds = pr_curve(scored)
-    assert recall.tolist() == pytest.approx([1 / 3])
-    assert precision.tolist() == [1.0]
-    assert thresholds.tolist() == [-2.0]
+    if np.isnan(confidence):
+        assert recall.tolist() == pytest.approx([1 / 3])
+        assert precision.tolist() == [1.0]
+        assert thresholds.tolist() == [-2.0]
+    else:
+        assert recall.tolist() == pytest.approx([1 / 3, 0.0])
+        assert precision.tolist() == [0.5, 0.0]
+        assert thresholds.tolist() == [-2.0, confidence]
 
 
 def test_predictions_align_by_identity_and_cannot_replace_targets(input_tables: tuple[Path, Path]):

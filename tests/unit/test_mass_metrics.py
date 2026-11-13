@@ -110,7 +110,7 @@ def test_mass_batches_require_equal_lengths(targets, scorer):
 @pytest.fixture
 def metric_inputs(alphabet):
     targets = [torch.tensor(alphabet.encode("ACD", "Acetyl@Any_N-term", "0"))] * 3
-    predictions = [targets[0], torch.tensor([alphabet.unk_idx]), torch.tensor([], dtype=torch.long)]
+    predictions = [targets[0], torch.tensor([alphabet.mask_idx]), torch.tensor([], dtype=torch.long)]
     return targets, predictions
 
 
@@ -139,3 +139,19 @@ def test_batched_updates_invalidate_computed_values_and_reset_counts(alphabet, m
     assert {name: float(value) for name, value in metric.compute().items()} == pytest.approx(empty, nan_ok=True)
     update(predictions, targets)
     assert {name: float(value) for name, value in metric.compute().items()} == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("target", "prediction", "matched"),
+    [
+        ([128.05858], [128.09496], True),  # Q/K
+        ([131.04049 + 15.994915], [147.06841], True),  # oxidized M/F
+        ([71.03711 + 42.010565], [113.08406], True),  # acetyl-A/L
+        ([57.02146 + 42.010565], [99.06841], True),  # acetyl-G/V
+        ([114.04293], [57.02146, 57.02146], False),  # N/GG
+        ([186.07931], [57.02146, 129.04259], False),  # W/GE
+        ([114.04293 + 0.984016], [115.02694], True),  # deamidated N/D
+    ],
+)
+def test_peptide_mass_agreement_does_not_require_sequence_identity(target, prediction, matched):
+    assert mass_peptide_match(target, prediction) is matched

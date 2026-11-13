@@ -943,6 +943,75 @@ class MassRecallAtFDR(MassMetrics):
     def is_batchable(self) -> bool:
         return False
 
+    def find_recall_at_fdr(
+        self,
+        matches: list[bool] | np.ndarray,
+        scores: list[float] | np.ndarray | torch.Tensor,
+    ) -> tuple[float, float]:
+        """Find an inclusive score cutoff from precomputed peptide matches.
+
+        Parameters
+        ----------
+        matches, scores : array-like
+            Match flags and scores for the same labelled spectra.
+
+        Returns
+        -------
+        tuple of float
+            Recall and lowest cutoff satisfying the configured FDR; infinity accepts nothing.
+        """
+        scores = np.asarray(scores)
+        if not len(scores):
+            return 0.0, float("inf")
+        order = scores.argsort()[::-1]
+        scores = scores[order]
+        true_positives = np.cumsum(np.asarray(matches)[order])
+
+        # Equal scores must be accepted together; cumulative precision can recover.
+        score_changes = np.flatnonzero(scores[:-1] != scores[1:])
+        threshold_indices = np.append(score_changes, len(scores) - 1)
+        precision = true_positives[threshold_indices] / (threshold_indices + 1)
+        valid_indices = threshold_indices[precision >= 1 - self.fdr]
+        if not len(valid_indices):
+            return 0.0, float("inf")
+        index = valid_indices[-1]
+        recall = true_positives[index] / len(scores)
+        return float(recall), float(scores[index])
+
+    def get_peptide_matches(
+        self,
+        targets: torch.Tensor | list[torch.Tensor],
+        predictions: torch.Tensor | list[torch.Tensor],
+    ) -> list[bool]:
+        """Compare modified peptides using the existing residue-mass tolerances.
+
+        Parameters
+        ----------
+        targets, predictions : torch.Tensor or list of torch.Tensor
+            Label and prediction tokens for the same spectra.
+
+        Returns
+        -------
+        list of bool
+            Full peptide matches, reusable across pooled and group calculations.
+        """
+        predictions, targets = self.pad_and_stack_sequences(predictions, targets)
+        matches: list[bool] = []
+        for i in range(targets.shape[0]):
+            targ = targets[i]
+            pred = predictions[i]
+
+            masses_targ = self.alphabet.get_residue_masses([targ])[0]
+            masses_pred = self.alphabet.get_residue_masses([pred])[0]
+
+            if len(masses_pred) == 0 or len(masses_targ) == 0:
+                matches.append(False)
+                continue
+
+            n_match = self._mass_aa_match_count(masses_targ, masses_pred)
+            matches.append(len(masses_pred) == len(masses_targ) and len(masses_targ) == n_match)
+        return matches
+
     def update(
         self,
         preds: torch.Tensor | list[torch.Tensor],

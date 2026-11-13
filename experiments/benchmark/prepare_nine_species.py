@@ -149,7 +149,7 @@ def _acquisition_metadata(  # noqa: C901 - compare every released acquisition fi
             seen.add(scan)
             index = selected[scan][0]
             reference = library.precursor_df.iloc[index]
-            acquired = MzMLParser._extract_precursor_info(spectrum, index)
+            acquired = MzMLParser.extract_precursor_info(spectrum, index)
             if acquired["precursor_mz_source"] != "selected_ion":
                 raise ValueError(f"{source}: selected scan {scan} lacks the release producer's selected-ion m/z")
             if np.float32(reference.precursor_mz) != np.float32(acquired["precursor_mz"]):

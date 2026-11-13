@@ -9,11 +9,6 @@ inference:
   peak_path: ???
   output_path: outputs/benchmark/alphanovo
   compute_metrics: false
-  precursor_match_mode: window
-model:
-  n_beams: 10
-  num_return_sequences: 1
-  prediction_method: constrained
 loaders:
   val_batch_size: 32
 data:
