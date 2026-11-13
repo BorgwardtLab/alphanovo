@@ -1,4 +1,11 @@
-"""Recreate Figure 6 tables from the recorded search results and screen measurements."""
+"""Figure 6 tables from the MPNST DIA search, source attribution and the presentation screen.
+
+The DIA detections are split into canonical and noncanonical peptides. Noncanonical peptides
+matching bovine, construct or reagent-bacterial proteins move to the source-match population.
+Unassigned noncanonical peptides are then attributed, in order, to GENCODE phase-1 ORFs, to
+single variants of the cell lines that detected them, and to an exact genome or transcriptome
+frame. The presentation screen is compared with the remaining noncanonical population.
+"""
 
 import sys
 from pathlib import Path
@@ -10,9 +17,10 @@ from loguru import logger
 
 from alphanovo.utils.figures.config import load_config
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.dark_immunopeptidome import data, mpnst_dia, phase1_orfs, rna
+from experiments.dark_immunopeptidome import data, mpnst_dia, phase1_orfs, rna, source_screen, variant_proteome
 
 MAPPED = "Genome/transcriptome-mapped"
+BACTERIA = "bacteria (UHGP-100)"
 app = typer.Typer(add_completion=False)
 
 
@@ -90,18 +98,10 @@ def annotate_variants(matrix: pd.DataFrame, detected: pd.DataFrame) -> pd.DataFr
     return matrix.assign(category=matrix["category"].where(~explained, mpnst_dia.VARIANT))
 
 
-def annotate_genome(matrix: pd.DataFrame, targets: pd.DataFrame) -> pd.DataFrame:
-    """Separate exact I/L genomic or transcriptomic matches without filtering detections."""
-    unknown = matrix.population.eq(mpnst_dia.NONCANONICAL) & matrix.category.eq(mpnst_dia.NOVEL)
-    required = set(matrix.loc[unknown, "peptide"])
-    excluded = set(matrix.loc[matrix.population.eq(mpnst_dia.SOURCE_MATCH), "peptide"])
-    provided = set(targets.peptide)
-    if not required <= provided or provided - required - excluded:
-        raise ValueError(
-            f"Genome scan population differs: missing={sorted(required - provided)}; unexpected={sorted(provided - required - excluded)}"
-        )
-    exact = set(targets.loc[targets.union_min_depth.eq(0), "peptide"])
-    return matrix.assign(category=matrix.category.where(~(unknown & matrix.peptide.isin(exact)), MAPPED))
+def annotate_genome(matrix: pd.DataFrame, mapped: set[str]) -> pd.DataFrame:
+    """Move unassigned noncanonical peptides encoded in the genome or a transcript into the mapped category."""
+    unassigned = matrix.population.eq(mpnst_dia.NONCANONICAL) & matrix.category.eq(mpnst_dia.NOVEL)
+    return matrix.assign(category=matrix.category.where(~(unassigned & matrix.peptide.isin(mapped)), MAPPED))
 
 
 def category_counts(matrix: pd.DataFrame) -> pd.DataFrame:
@@ -173,9 +173,24 @@ def response_screen(
     return selected
 
 
+def line_detections(matrix: pd.DataFrame, cell_line_wells: dict) -> pd.DataFrame:
+    """Unassigned noncanonical peptides and, per cell line, whether either of its wells detected them."""
+    unassigned = matrix.loc[matrix["population"].eq(mpnst_dia.NONCANONICAL) & matrix["category"].eq(mpnst_dia.NOVEL)]
+    lines = {line: unassigned[list(wells)].any(axis=1) for line, wells in cell_line_wells.items()}
+    return pd.DataFrame({"peptide": unassigned["peptide"], **lines}).reset_index(drop=True)
+
+
+def _source_matches(matrix: pd.DataFrame, inputs: dict, settings: dict) -> pd.DataFrame:
+    sources = source_screen.read_sources(inputs["source_fastas"], settings["max_substitutions"])
+    bacteria = source_screen.genus_proteins(inputs["uhgp_proteins"], inputs["uhgp_metadata"], settings["source_genera"])
+    sources[BACTERIA] = (bacteria, settings["bacterial_max_substitutions"])
+    noncanonical = set(matrix.loc[matrix["population"].eq(mpnst_dia.NONCANONICAL), "peptide"])
+    return source_screen.source_matches(noncanonical, sources)
+
+
 @app.command()
 def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False)) -> None:
-    """Rebuild MS/screen tables and the gene map from the configured recorded inputs."""
+    """Classify the DIA detections, attribute their sources and write the Figure 6 tables."""
     cfg = load_config(config)["figure6"]
     inputs, settings = cfg["inputs"], cfg["settings"]
     output_dir = cfg["outputs"]["tables"]
@@ -183,8 +198,6 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     logger.remove()
     logger.add(sys.stdout)
     logger.add(output_dir / "tables.log")
-    logger.info("Reading screen measurements and recorded DIA results")
-    source_exclusions = mpnst_dia.source_matched_sequences(inputs["source_matches"], inputs["source_manifest"])
     screen = data.library_screen(
         inputs["source_data"],
         inputs["contaminant_hits"],
@@ -193,14 +206,18 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
         settings["binder_log2fc_threshold"],
     )
     matrix = mpnst_dia.detection_matrix(
-        source_exclusions=source_exclusions,
         report_path=inputs["report"],
         manifest_path=inputs["manifest"],
         fasta_path=inputs["reference_fasta"],
-        prediction_dir=inputs["predictions"],
+        accepted_predictions=inputs["accepted_predictions"],
         contaminant_fastas=inputs["contaminant_fastas"],
         settings=settings,
     )
+    logger.info("Matching noncanonical peptides to bovine, construct and bacterial sources")
+    sources = _source_matches(matrix, inputs, settings)
+    source_peptides = set(sources["peptide"])
+    excluded = matrix["population"].eq(mpnst_dia.NONCANONICAL) & matrix["peptide"].isin(source_peptides)
+    matrix.loc[excluded, "population"] = mpnst_dia.SOURCE_MATCH
     counts, response = population_tables(matrix, settings["cell_line_wells"])
     class_shift = class_response(matrix, settings["cell_line_wells"])
     orfs = phase1_orfs.orf_table(inputs["phase1_fasta"])
@@ -214,11 +231,28 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     recovery = phase1_orfs.recovery_by_tier(hits, orfs)
     screen = mark_phase1_orfs(screen, hits)
     matrix = annotate_phase1(matrix, hits)
-    matrix = annotate_variants(matrix, pd.read_csv(inputs["variant_hits"]))
-    overlap = screen_overlap(screen, matrix, source_exclusions, settings["max_substitutions"])
+    logger.info("Matching unassigned peptides to the variant proteomes of the detecting lines")
+    variants = variant_proteome.snv_matches(
+        line_detections(matrix, settings["cell_line_wells"]),
+        inputs["variant_calls"],
+        inputs["variant_references"],
+        inputs["bcftools"],
+        settings["max_substitutions"],
+    )
+    matrix = annotate_variants(matrix, variants)
+    logger.info("Mapping the remaining unassigned peptides to the genome and transcriptome")
+    unassigned = matrix.population.eq(mpnst_dia.NONCANONICAL) & matrix.category.eq(mpnst_dia.NOVEL)
+    mapped = variant_proteome.genome_matches(
+        set(matrix.loc[unassigned, "peptide"]), inputs["variant_references"]["genome"], inputs["transcripts"]
+    )
+    matrix = annotate_genome(matrix, mapped)
+    overlap = screen_overlap(screen, matrix, source_peptides, settings["max_substitutions"])
     reidentified = reidentified_screen(overlap)
     outputs = {
         "mpnst_detections": matrix,
+        "source_matches": sources,
+        "variant_matches": variants,
+        "genome_matches": pd.DataFrame({"peptide": sorted(mapped)}),
         "cell_line_counts": counts,
         "orf_categories": category_counts(matrix),
         "c_terminal_response": response,
@@ -237,11 +271,21 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     }
     for name, frame in outputs.items():
         frame.to_csv(output_dir / f"{name}.csv", index=False)
-    sources = rna.RNASources(
-        inputs["report"], inputs["reference_fasta"], inputs["manifest"], inputs["variant_hits"], inputs["phase1_fasta"]
+    rna.extract_orf_gene_map(
+        output_dir / "orf_gene_map.tsv", matrix, output_dir, rna_sources(inputs, output_dir), settings
     )
-    rna.extract_orf_gene_map(output_dir / "orf_gene_map.tsv", matrix, output_dir, sources, settings)
     logger.info("Saved tables and ORF-to-gene map in {}", output_dir)
+
+
+def rna_sources(inputs: dict, tables: Path) -> rna.RNASources:
+    """Search outputs and source tables the RNA comparison reads."""
+    return rna.RNASources(
+        inputs["report"],
+        inputs["reference_fasta"],
+        inputs["manifest"],
+        tables / "variant_matches.csv",
+        inputs["phase1_fasta"],
+    )
 
 
 if __name__ == "__main__":

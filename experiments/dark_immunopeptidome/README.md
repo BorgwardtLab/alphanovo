@@ -1,26 +1,36 @@
 # Figure 6
 
-Run from the repository root:
+Figure 6 shows the noncanonical HLA class I peptides of four MPNST cell lines. The run
+861759 de novo predictions of the DDA runs are accepted at a pseudo-FDR level, appended to the
+reference FASTA, and searched in the 23 DIA runs with DIA-NN. A DIA detection is
+noncanonical when no canonical protein explains it. Noncanonical peptides that match bovine,
+construct or reagent-bacterial proteins form a separate source-match population. The others
+are attributed to annotated ORFs, single genomic variants of the detecting cell line, or an
+exact genome or transcriptome frame, and the remainder are unassigned.
+
+Submit one SLURM chain per pseudo-FDR level from the repository root:
 
 ```bash
 uv sync --extra dev --extra figures
-uv run python -m experiments.dark_immunopeptidome.source_screen
-uv run python -m experiments.dark_immunopeptidome.tables
-uv run python -m experiments.dark_immunopeptidome.render
+uv run python -m experiments.dark_immunopeptidome.figure6_workflow --fdr 0.005 --fdr 0.01
 ```
 
-Each stage accepts `--config` and defaults to `figures.yaml` beside these modules.
-It defines inputs, outputs and scientific settings; relative paths resolve from the
-configuration file. `figure_layouts.yaml` sets the page size, row height and cell width weights, letter rows and
-the schematic and legend offsets; the boxes are fitted to the measured labels and titles. Install Arimo system-wide;
-outputs include scientific tables, editable PDF and 300 dpi PNG.
+The chain runs the prediction selection and FASTA extension, the spectral library, the DIA
+search, the tables, the DIA example of panel f and the figure. `--from-stage` resubmits from a
+later stage. Each level writes to `figure6/fdr_<level>/` under the inference directory named
+in `figures.yaml`. `tables`, `evidence` and `render` read the level from `FIGURE6_FDR` when run
+alone, for example:
 
-Source exclusions cover recorded group members and predicted sequences. Matching uses
-I/L equivalence and up to two directional substitutions from predictions/MS sequences
-toward references. Canonical explanations take precedence over ORF assignments at every
-allowed depth. Required evidence must be present before rebuilding.
+```bash
+FIGURE6_FDR=0.01 uv run python -m experiments.dark_immunopeptidome.render
+```
 
-Retain measured assay responses, exact-spelling binding joins, RNA associations and
-exclusions, flow counts, the signed KL logo and the selected DIA extraction.
-Source flags cover screened DIA-confirmed groups and their recorded alternatives;
-interpret construct / viral protein matches within the cell line supplying the evidence.
+`figures.yaml` holds the inputs, outputs, settings and stage resources. Relative paths resolve
+from the configuration file. `figure_layouts.yaml` sets the page size, row heights, cell
+widths, letter rows and the schematic and legend positions. Install Arimo system-wide. The
+panel f slice runs in the raw-file environment that `experiments/trustability/README.md`
+describes, with the alphadia-validate checkout named in the `mpnst` section.
+
+Peptide comparisons use I/L equivalence and up to two directional mass-equivalent
+substitutions from the observed sequence toward the reference. Bacterial proteins are searched
+to one substitution. Canonical explanations take precedence over ORF assignments.

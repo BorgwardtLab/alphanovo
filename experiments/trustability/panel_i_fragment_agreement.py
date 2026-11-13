@@ -7,7 +7,7 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.figures.config import load_config
-from experiments.trustability.mpnst_inputs import best_precursors, load_report, population_table, predicted_grids
+from experiments.trustability.mpnst_inputs import best_precursors, load_report, predicted_grids
 
 app = typer.Typer(add_completion=False)
 
@@ -59,7 +59,7 @@ def prep(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     cfg = load_config(config)["mpnst"]
     inputs, work = cfg["inputs"], cfg["outputs"]["work"]
     work.mkdir(parents=True, exist_ok=True)
-    accepted = load_report(inputs["report"], population_table(inputs["figure6_config"]), cfg["settings"])
+    accepted = load_report(inputs["report"], inputs["detections"], cfg["settings"])
     best = best_precursors(accepted)
     best.to_parquet(work / "accepted.parquet")
     logger.info("{} precursors over {} runs", len(best), best.Run.nunique())

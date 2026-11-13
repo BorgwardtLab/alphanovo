@@ -1,43 +1,81 @@
 # Run each stage from the repository root. Relative paths are relative to this file.
+# FIGURE6_FDR sets the pseudo-FDR level of the run 861759 predictions and its output directory.
 layout: figure_layouts.yaml
 storage: /fs/pool/pool-mann-projects/Lebedev/dark
-output_root: ${storage}/fig6_mpnst/updates/20261024_pr287_review
+inference: /fs/pool/pool-mann-projects/Lebedev/inference_861759_fig6_beam10_ret20_20261112
+fdr: ${oc.decode:${oc.env:FIGURE6_FDR}}
+output_root: ${inference}/figure6/fdr_${fdr}
+search_dir: ${output_root}/search
+contaminants: ${storage}/fig6_mpnst/inputs/contaminants
+added_reference: ${storage}/shared/beam10_window_bags_novel_blast/added_reference
+sequencing: ${storage}/sequencing
 figure6:
   inputs:
+    predictions: ${inference}/predictions/fig6_mpnst
+    psm_report: ${storage}/HumanP1/fair_rebuild/dda_adjudication/msfragger/humanp1_dda/psm.tsv
+    reference_fastas:
+      - /fs/pool/pool-mann-projects/Maria_Wahle/Projects/deNovo/New_FASTA/combined_human_reference.fasta
+      - ${contaminants}/crap_ccp.fasta
+      - ${contaminants}/haogroup_universal.fasta
+    dia_files: ${storage}/HumanP1/diann_model_cmp/mpnst_dia_files.csv
+    accepted_predictions: ${search_dir}/accepted_predictions.csv
+    reference_fasta: ${search_dir}/extended.fasta
+    manifest: ${search_dir}/extended.extend_manifest.json
+    report: ${search_dir}/search_mpnst_dia_files_diann/report.parquet
+    contaminant_fastas:
+      - ${contaminants}/crap_ccp.fasta
+      - ${contaminants}/haogroup_universal.fasta
+    source_fastas:
+      bovine proteome:
+        - ${added_reference}/UP000009136_9913.fasta
+        - ${added_reference}/UP000009136_9913_additional.fasta
+      construct / viral protein:
+        - ${added_reference}/constructs.fasta
+    uhgp_proteins: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations/expanded_reference_benchmark/catalogs/uhgp100/uhgp-100.faa
+    uhgp_metadata: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations/reference/genomes-all_metadata.tsv
+    phase1_fasta: ${storage}/fig6_mpnst/inputs/gencode_Ribo-seq_ORFs.all.faa
+    variant_calls:
+      ST88-14:
+        wgs: ${sequencing}/20251004_Immunopeptidomics_VCF/germline_MPNST/LIB069856_GEN00328324_WGS-ST88-14_S1.Mutect2.vcf.gz
+      ST88-3:
+        wgs: ${sequencing}/20251004_Immunopeptidomics_VCF/germline_MPNST/LIB069856_GEN00328325_WGS-ST88-3_S2.Mutect2.vcf.gz
+      NF90-8:
+        wgs: ${sequencing}/20251004_Immunopeptidomics_VCF/germline_MPNST/LIB069856_GEN00328326_WGS-NF90-8_S3.Mutect2.vcf.gz
+      S462:
+        wgs: ${sequencing}/20251004_Immunopeptidomics_VCF/germline_MPNST/LIB069856_GEN00328327_WGS-S462_S4.Mutect2.vcf.gz
+        somatic: ${sequencing}/20251004_Immunopeptidomics_VCF/somatic/somatic/S462.vcf.gz
+    variant_references:
+      genome: ${sequencing}/ref/GRCh38.primary_assembly.genome.fa
+      gencode_gtf: ${storage}/pxg/ref/gencode.v42.primary_assembly.annotation.gtf
+      gencode_translations: ${storage}/pxg/ref/gencode.v42.pc_translations.fa
+      phase1_bed: ${sequencing}/ref/Ribo-seq_ORFs.bed
+      nuorf_bed: ${sequencing}/ref/nuORFdb_v1.1.bed
+      nuorf_proteins: ${sequencing}/ref/PA_nuORFdb_v1.1_protein.fasta
+    transcripts: ${sequencing}/ref/gencode.v42.transcripts.fa.gz
+    bcftools: /fs/pool/pool-cox-modules-software/bcftools/1.23/bin/bcftools
     source_data: ${storage}/fig6_mpnst/inputs/Source Data-1.xlsx
     contaminant_hits: ${storage}/fig6_mpnst/inputs/contaminant_hits.tsv
     peptide_origins: ${storage}/fig6_mpnst/inputs/hl2ad_peptide_provenance.tsv
     source_mapping: ${storage}/fig6_mpnst/inputs/universe_mass_equivalent.tsv
-    variant_hits: ${storage}/fig6_mpnst/inputs/detected_matches.csv
-    phase1_fasta: ${storage}/fig6_mpnst/inputs/gencode_Ribo-seq_ORFs.all.faa
-    contaminant_fastas:
-      - ${storage}/fig6_mpnst/inputs/contaminants/crap_ccp.fasta
-      - ${storage}/fig6_mpnst/inputs/contaminants/haogroup_universal.fasta
-    report: ${storage}/HumanP1/mpnst_beam10_window_bags/search_mpnst_dia_files_diann/report.parquet
-    manifest: ${storage}/HumanP1/mpnst_beam10_window_bags/extended.extend_manifest.json
-    reference_fasta: ${storage}/HumanP1/mpnst_beam10_window_bags/extended.fasta
-    predictions: ${storage}/HumanP1/DDA/raw/joint_bidir_eval/inf_unconstrained_window_beam10
-    source_manifest: ${storage}/shared/beam10_window_bags_merged/merged_manifest.json
-    source_matches: ${source_screen.outputs.directory}/source_matches.csv
     binding_predictions: /fs/pool/pool-mann-borgwardt/alphanovo/mpnst/episcan_binding/20261008_20261008T153936Z/binding_predictions.csv
     flow_root: ${storage}/fig6_mpnst/updates/20260923/inputs/dropbox
     flow_samples: ${storage}/fig6_mpnst/updates/20260923/inputs/flow_samples.json
     library_fasta: ${figure6.inputs.flow_root}/Logo/Figure 6j/libHL003_mpnst.fa
-    genome_targets: ${storage}/fig6_mpnst/updates/20260923/inputs/genome/target_summary.csv
     rna_directory: /fs/pool/pool-mann-borgwardt/alphanovo/mpnst/RSEM
     gene_reference: ${storage}/pxg/ref/gencode.v42.primary_assembly.annotation.gtf.gz
-    evidence_directory: ${storage}/fig6_mpnst/inputs/evidence
     schematic: assets/fig6_schematic.pdf
     sorting_display: assets/sorting_display.json
     gating: assets/gating.pdf
   outputs:
+    search: ${search_dir}
     tables: ${output_root}/tables
     figure: ${output_root}/figure6
   settings:
     max_pep: 0.01
     min_length: 9
-    min_score: 0.9
     max_substitutions: 2
+    bacterial_max_substitutions: 1
+    source_genera: [Phyllobacterium, Bradyrhizobium, Afipia, Microvirga, Ralstonia]
     binder_log2fc_threshold: 0.3
     binding_allele: HLA-A02:01
     binding_rank_max: 0.5
@@ -48,13 +86,69 @@ figure6:
       ST88-3: [D1, D2]
       NF90-8: [C7, C8]
       S462: [C9, C10]
-source_screen:
+    # FilterOptions of alphanovo.cli.extend_fasta that differ from its defaults.
+    extension:
+      require_full_coverage: true
+      canonical_prefixes: ["sp|", "tr|", "NP_"]
+    # Hydra overrides of config/dia_search.yaml.
+    search_overrides:
+      - dia_search/dataset=humanp1
+      - diann.mass_acc=7
+      - diann.mass_acc_ms1=20
+      - diann.scan_window=6
+      - diann.use_quant=true
+      - workflow.hardware.cpu_partition=p.hpcl93
+    # Submitit parameters of the stages outside config/dia_search.yaml, and additions to its stages.
+    stages:
+      speclib:
+        slurm_partition: p.hpcl93
+      select:
+        slurm_partition: p.hpcl93
+        timeout_min: 60
+        cpus_per_task: 16
+        mem_gb: 64
+        name: figure6-select
+      tables:
+        slurm_partition: p.hpcl93
+        timeout_min: 240
+        cpus_per_task: 4
+        mem_gb: 64
+        name: figure6-tables
+      evidence:
+        slurm_partition: p.hpcl93
+        timeout_min: 60
+        cpus_per_task: 8
+        mem_gb: 32
+        name: figure6-evidence
+      render:
+        slurm_partition: p.hpcl93
+        timeout_min: 60
+        cpus_per_task: 2
+        mem_gb: 32
+        name: figure6-render
+# The DIA example of panel f, read by experiments.trustability.dia_evidence exemplar.
+mpnst:
   inputs:
-    package: ${storage}/shared/beam10_window_bags_merged
-    analysis: /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dark_immunopeptidome
-    blast_root: ${storage}/shared/beam10_window_bags_novel_blast
-    uhgp_metadata: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations/reference/genomes-all_metadata.tsv
+    report: ${figure6.inputs.report}
+    detections: ${figure6.outputs.tables}/mpnst_detections.csv
+    raw_directory: ${storage}/HumanP1/DIA/raw
+    alphadia_validate: ${inference}/figure6/alphadia-validate/notebooks
+    dotnet_root: /fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8
   outputs:
-    directory: ${output_root}/source_screen
+    work: ${output_root}/evidence
+    exemplar: ${output_root}/evidence/exemplar
   settings:
-    genera: [Phyllobacterium, Bradyrhizobium, Afipia, Microvirga, Ralstonia]
+    max_pep: ${figure6.settings.max_pep}
+    min_length: ${figure6.settings.min_length}
+    exemplar:
+      sequence: ILWPVEITL
+      charge: 2
+    well_lines:
+      C7: 90-8TL
+      C8: 90-8TL +IFN
+      C9: S462
+      C10: S462 +IFN
+      C11: 88-14
+      C12: 88-14 +IFN
+      D1: 88-3T
+      D2: 88-3T +IFN

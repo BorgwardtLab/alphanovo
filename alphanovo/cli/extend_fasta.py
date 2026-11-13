@@ -4,14 +4,24 @@ The script aggregates peptide prediction CSV files, filters entries by a minimum
 score, and appends distinct novel peptides to an existing FASTA while logging a
 summary report. Overlapping predictions remain independent peptide inputs.
 
+A peptide is explained when its I/L-normalised sequence, one of its anchor-bag
+patterns or a mass-equivalent variant occurs in the reference. With canonical
+prefixes, only entries whose ID starts with one of them explain a peptide. A peptide
+that reaches only other entries is appended in the reference's own spelling of the
+matched window under a ``{prefix}_nc_{n}`` accession, so the search scores the
+reference peptide itself; the remaining peptides are appended as novel
+``{prefix}_{n}`` entries. ``<output>.extend_manifest.json`` records each appended
+entry's class, sequence, predicted sequences, matched entries and samples.
+
 Pass multiple prediction files by repeating ``--predictions`` once per file, or by
 giving a single quoted glob pattern (e.g. ``--predictions "results/*/predictions.csv"``)
 which the tool expands internally.
 """
 
 import gzip
+import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from glob import glob
@@ -23,7 +33,9 @@ from loguru import logger
 
 from alphanovo.utils.anchor_bag_matcher import (
     anchor_bag_matches,
+    anchor_bag_search,
     is_searchable_pattern,
+    parse_pattern,
 )
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
@@ -31,11 +43,13 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
     PREDICTION_COLUMN_SCORE,
 )
-from alphanovo.utils.fasta_mapping import matched_peptides, parse_fasta, validate_fasta_format
+from alphanovo.utils.fasta_mapping import matched_peptides, parse_fasta, peptide_search, validate_fasta_format
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import (
     MassEquivalentSearchOptions,
+    build_swap_table,
     find_mass_equivalent_matches,
+    variant_map,
 )
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
@@ -120,9 +134,14 @@ class FilterOptions:
         confusions, such as doubly deamidated peptidoforms; every further level
         multiplies the variant count by roughly an order of magnitude.
     require_full_coverage : bool
-        Require predictions without unresolved anchor bags.
+        Append a novel peptide only when one of its predictions has no unresolved
+        anchor bag. A noncanonical match is written in the reference's spelling,
+        which resolves the bag, so it is appended either way.
     remove_precursor_penalty : bool
         Remove the negative precursor-mass penalty before score filtering.
+    canonical_prefixes : tuple of str or None
+        Protein ID prefixes of the entries that explain a peptide. None lets every
+        reference entry explain it and appends novel peptides only.
     """
 
     score_min: float | None = None
@@ -131,13 +150,34 @@ class FilterOptions:
     mass_equiv_max_substitutions: int = 2
     require_full_coverage: bool = False
     remove_precursor_penalty: bool = False
+    canonical_prefixes: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceMatch:
+    """Noncanonical reference entries that explain a predicted peptide.
+
+    Parameters
+    ----------
+    sequence : str
+        The reference's own spelling of the matched window.
+    protein : str
+        Entry the spelling is taken from: the first matched entry, in sorted order,
+        where a matching query locates.
+    proteins : tuple of str
+        Every noncanonical entry the peptide reaches in its matching layer.
+    """
+
+    sequence: str
+    protein: str
+    proteins: tuple[str, ...]
 
 
 def _load_filtered_peptides(
     path: Path,
     options: FilterOptions,
-) -> tuple[list[str], list[str], list[str], int, int, int]:
-    """Load a prediction CSV and return peptides passing the configured filters."""
+) -> tuple[list[str], list[str], list[str], set[str], int, int, int]:
+    """Load a prediction CSV and return peptides passing the score filter and the fully covered ones."""
     prediction_cols = [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_SCORE]
     prediction_cols_with_bags = [*prediction_cols, PREDICTION_COLUMN_BAGS]
 
@@ -159,24 +199,25 @@ def _load_filtered_peptides(
         df = df[scores >= options.score_min]
     rows_passed_score = len(df)
 
+    peptides = [normalize_peptide_sequence(peptide) for peptide in df[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str)]
+    covered = [True] * len(df)
     if options.require_full_coverage:
         bags_column = df[PREDICTION_COLUMN_BAGS]
         missing_bags = bags_column.isna() | (bags_column.astype(str).str.strip() == "")
         if missing_bags.any():
             logger.warning(
-                f"Dropping {int(missing_bags.sum())} predictions without {PREDICTION_COLUMN_BAGS}; "
+                f"{int(missing_bags.sum())} predictions without {PREDICTION_COLUMN_BAGS} count as not covered; "
                 "coverage cannot be established for them."
             )
-        df = df[~missing_bags & ~bags_column.astype(str).str.contains("[", regex=False)]
-    rows_passed_coverage = len(df)
-
-    peptides = [normalize_peptide_sequence(peptide) for peptide in df[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str)]
+        covered = (~missing_bags & ~bags_column.astype(str).str.contains("[", regex=False)).tolist()
+    rows_passed_coverage = sum(covered)
+    covered_peptides = {peptide for peptide, full in zip(peptides, covered, strict=True) if full}
     bags = df[PREDICTION_COLUMN_BAGS].astype(str).str.strip().tolist() if load_bags else []
     modified = df[PREDICTION_COLUMN_PEPTIDE_MODIFIED].astype(str).str.strip().tolist() if load_modified else []
 
     assert rows_passed_score <= rows_total
     assert rows_passed_coverage <= rows_passed_score
-    return peptides, bags, modified, rows_total, rows_passed_score, rows_passed_coverage
+    return peptides, bags, modified, covered_peptides, rows_total, rows_passed_score, rows_passed_coverage
 
 
 def _format_samples(samples: set[str] | None) -> str:
@@ -186,13 +227,48 @@ def _format_samples(samples: set[str] | None) -> str:
     return ",".join(sorted(samples, key=lambda s: (s[0], int(s[1:]) if s[1:].isdigit() else 0)))
 
 
-def _append_to_fasta(
+def _appended_entries(
+    peptides: list[str],
+    peptide_to_samples: dict[str, set[str]] | None,
+    prefix: str,
+    noncanonical: dict[str, ReferenceMatch],
+) -> dict[str, dict]:
+    """Number novel peptides, then the distinct reference spellings of the noncanonical matches."""
+    samples = peptide_to_samples or {}
+    entries = {
+        f"{prefix}_{index}": {
+            "class": "novel",
+            "sequence": peptide,
+            "predicted_sequences": [peptide],
+            "matched_protein": None,
+            "noncanonical_proteins": [],
+            "samples": sorted(samples.get(peptide, ())),
+        }
+        for index, peptide in enumerate(peptides, start=1)
+    }
+    by_spelling: dict[str, list[str]] = defaultdict(list)
+    for peptide, match in noncanonical.items():
+        by_spelling[match.sequence].append(peptide)
+    for index, (sequence, predicted) in enumerate(by_spelling.items(), start=1):
+        entries[f"{prefix}_nc_{index}"] = {
+            "class": "noncanonical",
+            "sequence": sequence,
+            "predicted_sequences": predicted,
+            "matched_protein": noncanonical[predicted[0]].protein,
+            "noncanonical_proteins": sorted({protein for p in predicted for protein in noncanonical[p].proteins}),
+            "samples": sorted(set().union(*(samples.get(p, set()) for p in predicted))),
+        }
+    return entries
+
+
+def _append_to_fasta(  # noqa: PLR0913
     input_fasta_paths: list[Path],
     output_fasta_path: Path,
     peptides: list[str],
     peptide_to_samples: dict[str, set[str]] | None = None,
     prefix: str = "alphanovo",
-) -> None:
+    noncanonical: dict[str, ReferenceMatch] | None = None,
+) -> dict[str, dict]:
     """Write an augmented FASTA containing the original records and new peptides.
 
     Parameters
@@ -208,7 +284,17 @@ def _append_to_fasta(
         Optional mapping of peptide -> set of sample IDs for header annotation.
     prefix : str
         Prefix for the FASTA header identifiers (default: "alphanovo").
+    noncanonical : dict[str, ReferenceMatch] | None
+        Predicted peptides explained only by noncanonical entries, appended once per
+        reference spelling as ``{prefix}_nc_{n}``.
+
+    Returns
+    -------
+    dict of str to dict
+        Appended accession mapped to its class, sequence, predicted sequences,
+        matched entries and samples.
     """
+    entries = _appended_entries(peptides, peptide_to_samples, prefix, noncanonical or {})
     with output_fasta_path.open("w", encoding="utf-8") as handle:
         for input_fasta_path in input_fasta_paths:
             if str(input_fasta_path).lower().endswith(".gz"):
@@ -219,14 +305,13 @@ def _append_to_fasta(
             handle.write(input_text)
             if not input_text.endswith("\n"):
                 handle.write("\n")
-        for idx, peptide in enumerate(peptides, start=1):
-            samples = peptide_to_samples.get(peptide) if peptide_to_samples else None
-            samples_str = _format_samples(samples)
-            tag = f"{prefix}_{idx}"
+        for tag, entry in entries.items():
+            samples_str = _format_samples(set(entry["samples"]))
             if samples_str:
-                handle.write(f">a|{tag}|{tag} samples={samples_str}\n{peptide}\n")
+                handle.write(f">a|{tag}|{tag} samples={samples_str}\n{entry['sequence']}\n")
             else:
-                handle.write(f">a|{tag}|{tag}\n{peptide}\n")
+                handle.write(f">a|{tag}|{tag}\n{entry['sequence']}\n")
+    return entries
 
 
 def build_summary_line(
@@ -308,6 +393,7 @@ class _AggregatedData:
     rows_passed_coverage: int
     peptide_to_samples: dict[str, set[str]] = field(default_factory=dict)
     peptide_to_modified: dict[str, set[str]] = field(default_factory=dict)
+    covered: set[str] = field(default_factory=set)
 
 
 def _aggregate_predictions(
@@ -320,15 +406,17 @@ def _aggregate_predictions(
     summary_entries: list[str] = []
     peptide_to_samples: dict[str, set[str]] = defaultdict(set)
     peptide_to_modified: dict[str, set[str]] = defaultdict(set)
+    covered: set[str] = set()
     rows_total = 0
     rows_passed_score = 0
     rows_passed_coverage = 0
 
     for path in prediction_paths:
         sample_id = _extract_sample_id(path)
-        file_peptides, file_bags, file_modified, file_rows, file_passed_score, file_passed_coverage = (
+        file_peptides, file_bags, file_modified, file_covered, file_rows, file_passed_score, file_passed_coverage = (
             _load_filtered_peptides(path, options)
         )
+        covered |= file_covered
         for pep in file_peptides:
             if pep:
                 peptide_to_samples[pep].add(sample_id)
@@ -367,6 +455,7 @@ def _aggregate_predictions(
         rows_passed_coverage=rows_passed_coverage,
         peptide_to_samples=dict(peptide_to_samples),
         peptide_to_modified=dict(peptide_to_modified),
+        covered=covered,
     )
 
 
@@ -383,6 +472,7 @@ class FilterStats:
     bag_patterns_searched: int
     unsearchable_skipped: int
     match_mass_equiv: int
+    match_noncanonical: int
     appended: int
 
 
@@ -393,6 +483,7 @@ class FilterResult:
     novel_peptides: list[str]
     peptide_to_samples: dict[str, set[str]]
     stats: FilterStats
+    noncanonical: dict[str, ReferenceMatch]
     summary_entries: list[str]
     options: FilterOptions
 
@@ -407,6 +498,92 @@ def _build_peptide_bag_map(peptides: list[str], bags: list[str]) -> dict[str, se
         if bag and bag != "nan":
             patterns[peptide].add(bag)
     return dict(patterns)
+
+
+def _locate(query: str, normalized_protein: str) -> tuple[int, int] | None:
+    """Offset and length of the first window of a normalised protein that a query matches.
+
+    Peptides and mass-equivalent variants are plain substrings. An anchor-bag pattern
+    matches where its anchors occur verbatim and each bag covers a window with the same
+    residue multiset, so the window gives the reference order inside the bag.
+    """
+    if "[" not in query:
+        index = normalized_protein.find(query)
+        return None if index < 0 else (index, len(query))
+    elements = parse_pattern(query)
+    lengths = [len(element) if isinstance(element, str) else sum(element.values()) for element in elements]
+    for start in range(len(normalized_protein) - sum(lengths) + 1):
+        offset = start
+        for element, length in zip(elements, lengths, strict=True):
+            segment = normalized_protein[offset : offset + length]
+            matched = segment == element if isinstance(element, str) else Counter(segment) == element
+            if not matched:
+                break
+            offset += length
+        else:
+            return start, sum(lengths)
+    return None
+
+
+def _reference_spelling(queries: set[str], proteins: set[str], reference: dict[str, str]) -> ReferenceMatch:
+    """Raw reference window behind a match, from the first sorted entry where a sorted query locates."""
+    for protein in sorted(proteins):
+        normalized = normalize_peptide_sequence(reference[protein])
+        for query in sorted(queries):
+            hit = _locate(query, normalized)
+            if hit is not None:
+                start, length = hit
+                return ReferenceMatch(reference[protein][start : start + length], protein, tuple(sorted(proteins)))
+    raise ValueError(f"Could not locate {sorted(queries)} in {sorted(proteins)}")
+
+
+def _noncanonical_matches(
+    peptides: list[str],
+    peptide_to_bag: dict[str, set[str]],
+    peptide_to_modified: dict[str, set[str]],
+    reference: dict[str, str],
+    options: FilterOptions,
+) -> dict[str, ReferenceMatch]:
+    """Match peptides without a canonical explanation to the noncanonical entries.
+
+    Each peptide takes the first layer that reaches an entry: its I/L-normalised
+    sequence, then its anchor-bag patterns, then its mass-equivalent variants.
+    """
+    queries: dict[str, set[str]] = defaultdict(set)
+    proteins: dict[str, set[str]] = defaultdict(set)
+
+    def record(query_to_proteins: dict[str, set[str]], query_to_peptides: dict[str, set[str]]) -> None:
+        for query, ids in query_to_proteins.items():
+            for peptide in query_to_peptides[query]:
+                queries[peptide].add(query)
+                proteins[peptide].update(ids)
+
+    _, exact, _ = peptide_search(peptides, reference, normalize_peptide_sequence)
+    record(exact, {peptide: {peptide} for peptide in peptides})
+    pending = [peptide for peptide in peptides if peptide not in proteins]
+    if options.use_anchor_bags:
+        pattern_to_peptides: dict[str, set[str]] = defaultdict(set)
+        for peptide in pending:
+            for bag in peptide_to_bag.get(peptide, ()):
+                if "[" in bag and is_searchable_pattern(bag):
+                    pattern_to_peptides[bag].add(peptide)
+        _, by_pattern, _ = anchor_bag_search(pattern_to_peptides, reference)
+        record(by_pattern, pattern_to_peptides)
+        pending = [peptide for peptide in pending if peptide not in proteins]
+    if options.use_mass_equiv:
+        variants = variant_map(
+            pending,
+            build_swap_table(),
+            peptide_to_modified,
+            MassEquivalentSearchOptions(max_substitutions=options.mass_equiv_max_substitutions),
+        )
+        _, by_variant, _ = peptide_search(variants, reference, normalize_peptide_sequence)
+        record(by_variant, variants)
+    return {
+        peptide: _reference_spelling(queries[peptide], proteins[peptide], reference)
+        for peptide in peptides
+        if peptide in proteins
+    }
 
 
 def filter_novel_peptides(
@@ -453,25 +630,29 @@ def filter_novel_peptides(
             bag_patterns_searched=0,
             unsearchable_skipped=0,
             match_mass_equiv=0,
+            match_noncanonical=0,
             appended=0,
         )
         return FilterResult(
             novel_peptides=[],
             peptide_to_samples={},
             stats=empty_stats,
+            noncanonical={},
             summary_entries=data.summary_entries,
             options=options,
         )
 
     unique_peptides = [p for p in dict.fromkeys(data.peptides) if p]
+    prefixes = None if options.canonical_prefixes is None else tuple(options.canonical_prefixes)
+    explaining = fasta if prefixes is None else {key: value for key, value in fasta.items() if key.startswith(prefixes)}
 
     not_found_exact = set(unique_peptides) - matched_peptides(
-        unique_peptides, fasta, normalize_peptide_sequence, workers
+        unique_peptides, explaining, normalize_peptide_sequence, workers
     )
     found_exact = set(unique_peptides) - not_found_exact
 
     found_bag, unsearchable, bag_patterns_searched = (
-        _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta, workers)
+        _perform_anchor_bag_search(not_found_exact, peptide_to_bag, explaining, workers)
         if options.use_anchor_bags and peptide_to_bag
         else (set(), set(), 0)
     )
@@ -480,7 +661,7 @@ def filter_novel_peptides(
     found_mass_equiv = (
         find_mass_equivalent_matches(
             mass_equiv_candidates,
-            fasta,
+            explaining,
             peptide_to_modified=data.peptide_to_modified,
             options=MassEquivalentSearchOptions(
                 max_substitutions=options.mass_equiv_max_substitutions,
@@ -494,8 +675,24 @@ def filter_novel_peptides(
     assert found_bag <= not_found_exact
     assert found_mass_equiv <= mass_equiv_candidates
 
-    novel_peptides = [
+    unexplained = [
         peptide for peptide in unique_peptides if peptide in mass_equiv_candidates and peptide not in found_mass_equiv
+    ]
+    noncanonical = (
+        {}
+        if prefixes is None
+        else _noncanonical_matches(
+            unexplained,
+            peptide_to_bag,
+            data.peptide_to_modified,
+            {key: value for key, value in fasta.items() if not key.startswith(prefixes)},
+            options,
+        )
+    )
+    novel_peptides = [
+        peptide
+        for peptide in unexplained
+        if peptide not in noncanonical and (not options.require_full_coverage or peptide in data.covered)
     ]
 
     stats = FilterStats(
@@ -508,13 +705,15 @@ def filter_novel_peptides(
         bag_patterns_searched=bag_patterns_searched,
         unsearchable_skipped=len(unsearchable),
         match_mass_equiv=len(found_mass_equiv),
-        appended=len(novel_peptides),
+        match_noncanonical=len(noncanonical),
+        appended=len(novel_peptides) + len({match.sequence for match in noncanonical.values()}),
     )
 
     return FilterResult(
         novel_peptides=novel_peptides,
-        peptide_to_samples={peptide: data.peptide_to_samples[peptide] for peptide in novel_peptides},
+        peptide_to_samples={peptide: data.peptide_to_samples[peptide] for peptide in [*novel_peptides, *noncanonical]},
         stats=stats,
+        noncanonical=noncanonical,
         summary_entries=data.summary_entries,
         options=options,
     )
@@ -544,6 +743,8 @@ def _log_filter_summary(result: FilterResult, output_path: Path) -> None:
         parts.append(f"match_bag={stats.match_bag:,} (of {stats.bag_patterns_searched:,} searched)")
         parts.append(f"unsearchable_skipped={stats.unsearchable_skipped:,}")
     parts.append(f"match_mass_equiv={stats.match_mass_equiv:,}")
+    if result.options.canonical_prefixes is not None:
+        parts.append(f"match_noncanonical={stats.match_noncanonical:,}")
     parts.append(f"appended={stats.appended:,}")
     logger.info(" | ".join(parts))
     logger.info(f"Wrote augmented FASTA to {output_path}")
@@ -631,13 +832,15 @@ def extend_fasta(  # noqa: PLR0913
 
     reference = load_reference_fasta(input_fasta_paths)
     result = filter_novel_peptides(prediction_paths, reference, options, workers)
-    _append_to_fasta(
+    entries = _append_to_fasta(
         input_fasta_paths,
         output_fasta_path,
         result.novel_peptides,
         result.peptide_to_samples,
         prefix=prefix,
+        noncanonical=result.noncanonical,
     )
+    output_fasta_path.with_suffix(".extend_manifest.json").write_text(json.dumps(entries, indent=1) + "\n")
     return result
 
 

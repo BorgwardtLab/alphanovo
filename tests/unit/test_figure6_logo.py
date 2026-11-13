@@ -1,4 +1,4 @@
-"""Library-normalized logos and exact genomic source assignment."""
+"""Library-normalized logos."""
 
 import numpy as np
 import pandas as pd
@@ -6,8 +6,6 @@ import pytest
 
 from experiments.dark_immunopeptidome import logo
 from experiments.dark_immunopeptidome.data import AMINO_ACIDS
-from experiments.dark_immunopeptidome.mpnst_dia import NONCANONICAL, NOVEL, VARIANT
-from experiments.dark_immunopeptidome.tables import MAPPED, annotate_genome
 
 
 def test_pooled_background_merges_il_before_counting():
@@ -53,20 +51,3 @@ def test_il_merge_precedes_hobohm_weighting_and_retains_assay_sequences():
     assert frequencies["I"].eq(0).all()
     assert heights["I"].eq(0).all()
     assert np.isfinite(heights.to_numpy()).all()
-
-
-def test_genome_annotation_changes_only_exact_union_matches():
-    matrix = pd.DataFrame(
-        {
-            "peptide": ["AAA", "CCC", "DDD"],
-            "population": NONCANONICAL,
-            "category": [NOVEL, NOVEL, VARIANT],
-            "intensity": [10, 20, 30],
-        }
-    )
-    targets = pd.DataFrame({"peptide": ["AAA", "CCC"], "union_min_depth": [0, 1]})
-    result = annotate_genome(matrix, targets)
-    assert result.category.tolist() == [MAPPED, NOVEL, VARIANT]
-    pd.testing.assert_frame_equal(result.drop(columns="category"), matrix.drop(columns="category"))
-    with pytest.raises(ValueError, match="population differs"):
-        annotate_genome(matrix, targets.iloc[:1])

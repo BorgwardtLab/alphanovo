@@ -1,7 +1,7 @@
 """MPNST population selection shared by the Figure 3 table producers.
 
 Paths and selection settings come from the ``mpnst`` section of ``figures.yaml``; the
-population itself comes from the Figure 6 configuration that section names.
+population itself is the Figure 6 ``mpnst_detections.csv`` that section names.
 """
 
 from pathlib import Path
@@ -11,7 +11,6 @@ import pyarrow.compute as pc
 import pyarrow.dataset as ds
 from loguru import logger
 
-from alphanovo.utils.figures.config import load_config
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 POPULATION_SIDE = {"Canonical": "canonical", "Noncanonical": "appended"}
@@ -25,11 +24,6 @@ REPORT_COLUMNS = [
     "RT",
     "Precursor.Normalised",
 ]
-
-
-def population_table(figure6_config: Path) -> Path:
-    """Path of the ``mpnst_detections.csv`` population table that a Figure 6 configuration writes."""
-    return load_config(figure6_config)["figure6"]["outputs"]["tables"] / "mpnst_detections.csv"
 
 
 def _well(run: str, well_lines: dict[str, str]) -> str | None:

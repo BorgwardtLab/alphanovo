@@ -1,11 +1,12 @@
 import gzip
+import json
 from pathlib import Path
 
 import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
-from alphanovo.cli.extend_fasta import _perform_anchor_bag_search, app
+from alphanovo.cli.extend_fasta import FilterOptions, _perform_anchor_bag_search, app, extend_fasta
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
 from alphanovo.utils.fasta_mapping import parse_fasta
 
@@ -105,6 +106,42 @@ def test_extend_fasta_appends_only_novel_peptides(
     assert len(novel_entries) == 1
     assert next(iter(novel_entries.values())) == "NEWPEP"
     assert len(entries) == 3
+
+
+def test_peptides_reaching_only_noncanonical_entries_are_appended_in_reference_spelling(extend_fasta_paths) -> None:
+    fasta_path, predictions_path, output_path = extend_fasta_paths
+    write_fasta(fasta_path, {"sp|P1|A_HUMAN": "MKPEPTLDEK", "orf_1": "GGKWAILNGKGG", "orf_2": "RRWAILNGKRR"})
+    pd.DataFrame(
+        {
+            "peptide_prediction_detokenized_unmodified": ["PEPTIDE", "WALLNGK", "NEWPEPK", "KKNEWK"],
+            "score": [0.9] * 4,
+            "sequence_with_bags": ["PEPTIDE", "WA[LL]NGK", "NEW[EP]PK", "KKNEWK"],
+        }
+    ).to_csv(predictions_path, index=False)
+    options = FilterOptions(
+        score_min=0.5,
+        use_anchor_bags=False,
+        use_mass_equiv=False,
+        require_full_coverage=True,
+        canonical_prefixes=("sp|",),
+    )
+    extend_fasta([str(predictions_path)], [fasta_path], output_path, options)
+    appended = {
+        header.split()[0]: sequence
+        for header, sequence in read_fasta_entries(output_path).items()
+        if header[:2] == "a|"
+    }
+    assert appended == {"a|alphanovo_1|alphanovo_1": "KKNEWK", "a|alphanovo_nc_1|alphanovo_nc_1": "WAILNGK"}
+    manifest = json.loads(output_path.with_suffix(".extend_manifest.json").read_text())
+    assert manifest["alphanovo_nc_1"] | {"samples": []} == {
+        "class": "noncanonical",
+        "sequence": "WAILNGK",
+        "predicted_sequences": ["WAIINGK"],
+        "matched_protein": "orf_1",
+        "noncanonical_proteins": ["orf_1", "orf_2"],
+        "samples": [],
+    }
+    assert manifest["alphanovo_1"]["class"] == "novel"
 
 
 def test_extend_fasta_no_peptides_pass_filter(extend_fasta_paths: tuple[Path, Path, Path], test_peptide_with_k) -> None:

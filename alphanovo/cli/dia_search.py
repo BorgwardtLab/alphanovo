@@ -428,8 +428,16 @@ def validate_selected_steps(config: DictConfig, steps: tuple[DIASearchStep, ...]
     return hdf_files, raw_files
 
 
-def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
-    """Generate a library with reference-only digestion and intact AlphaNovo additions."""
+def run_speclib_job(config: DictConfig, repository_root: Path) -> None:
+    """Generate a library with reference-only digestion and intact AlphaNovo additions.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        Configuration whose ``paths.output_dir`` holds ``extended.fasta`` and receives ``speclib.tsv``.
+    repository_root : pathlib.Path
+        Repository root holding ``scripts/dia_search/generate_speclib.py``.
+    """
     script = repository_root / "scripts" / "dia_search" / "generate_speclib.py"
     command = [
         "uv",
@@ -471,8 +479,16 @@ def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
     subprocess.run(command, cwd=repository_root, check=True, env=environment)  # noqa: S603
 
 
-def _run_search_job(config: DictConfig, raw_files: list[Path]) -> None:
-    """Run the DIA-NN search over all configured files."""
+def run_search_job(config: DictConfig, raw_files: list[Path]) -> None:
+    """Run the DIA-NN search over all configured files.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        Configuration of the DIA-NN search; the library and FASTA are read from ``paths.output_dir``.
+    raw_files : list of pathlib.Path
+        DIA files to search.
+    """
     search_dir = _diann_search_dir(config)
     if search_dir.exists():
         raise FileExistsError(f"DIA-NN search output directory already exists: {search_dir}")
@@ -550,8 +566,8 @@ def submit_dia_search_pipeline(config: DictConfig, repository_root: Path) -> dic
     stage_calls = {
         DIASearchStep.INFERENCE: (search.run_inference_job, (repository_root, hdf_files)),
         DIASearchStep.EXTEND_FASTA: (search.run_extend_fasta_job, ()),
-        DIASearchStep.SPECLIB: (_run_speclib_job, (repository_root,)),
-        DIASearchStep.SEARCH: (_run_search_job, (raw_files,)),
+        DIASearchStep.SPECLIB: (run_speclib_job, (repository_root,)),
+        DIASearchStep.SEARCH: (run_search_job, (raw_files,)),
         DIASearchStep.ANALYSIS: (_run_analysis_job, ()),
     }
     return search.submit_stages(config, steps, stage_calls, "dia_search_submission.json")

@@ -113,15 +113,14 @@ def slice_runs(
 def exemplar(
     config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False),
 ) -> None:
-    """Fragment XICs, apex mass errors and integrated intensities of one precursor."""
+    """Fragment XICs, apex mass errors and integrated intensities of one precursor in its best-PEP run."""
     cfg = load_config(config)["mpnst"]
     raw_dir, work, out_dir = cfg["inputs"]["raw_directory"], cfg["outputs"]["work"], cfg["outputs"]["exemplar"]
-    run, sequence, charge = (cfg["settings"]["exemplar"][key] for key in ("run", "sequence", "charge"))
+    sequence, charge = (cfg["settings"]["exemplar"][key] for key in ("sequence", "charge"))
     out_dir.mkdir(parents=True, exist_ok=True)
     accepted = pd.read_parquet(work / "accepted.parquet")
-    identification = accepted[
-        (accepted.sequence == sequence) & (accepted.charge == charge) & (accepted.Run == run)
-    ].iloc[0]
+    identification = accepted[(accepted.sequence == sequence) & (accepted.charge == charge)].iloc[0]
+    run = identification.Run
     precursor_df, slicer = load_dia(work / "mini_report.parquet", raw_dir / f"{run}.raw")
     hits = precursor_df[
         (precursor_df.sequence == sequence) & (precursor_df.charge == charge) & (precursor_df.raw_name == run)

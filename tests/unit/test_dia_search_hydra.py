@@ -130,8 +130,8 @@ def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, execut
     assert executors[0].map_array.call_args.args[3] == hdf_files
     assert [executor.submit.call_args.args[0] for executor in executors[1:]] == [
         search.run_extend_fasta_job,
-        dia_search._run_speclib_job,
-        dia_search._run_search_job,
+        dia_search.run_speclib_job,
+        dia_search.run_search_job,
         dia_search._run_analysis_job,
     ]
     for job_id, executor in zip(range(101, 105), executors[1:], strict=True):
@@ -183,7 +183,7 @@ def test_submit_pipeline_can_run_search_only(dia_config, monkeypatch, executors)
     job_ids = dia_search.submit_dia_search_pipeline(dia_config, Path("/repository"))
 
     assert job_ids == {"search": "101"}
-    assert executors[0].submit.call_args.args[0] is dia_search._run_search_job
+    assert executors[0].submit.call_args.args[0] is dia_search.run_search_job
     assert all("slurm_dependency" not in call.kwargs for call in executors[0].update_parameters.call_args_list)
     search.submitit.AutoExecutor.assert_called_once()
 
@@ -235,7 +235,7 @@ def test_speclib_job_passes_appended_forms(cross_species_config, tmp_path: Path,
     run = Mock()
     monkeypatch.setattr(dia_search.subprocess, "run", run)
 
-    dia_search._run_speclib_job(config, tmp_path)
+    dia_search.run_speclib_job(config, tmp_path)
 
     command = run.call_args.args[0]
     assert command[command.index("--appended-forms") + 1] == str(forms)
@@ -266,7 +266,7 @@ def test_run_search_job_refuses_existing_search_directory(
     monkeypatch.setattr(dia_search.subprocess, "run", run)
 
     with pytest.raises(FileExistsError, match=str(search_dir)):
-        dia_search._run_search_job(dia_config, [Path("sample.raw")])
+        dia_search.run_search_job(dia_config, [Path("sample.raw")])
 
     run.assert_not_called()
 

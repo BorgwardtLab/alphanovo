@@ -8,10 +8,12 @@ import pytest
 
 from experiments.dark_immunopeptidome import data, mpnst_dia
 from experiments.dark_immunopeptidome.tables import (
+    MAPPED,
     annotate_genome,
     annotate_phase1,
     annotate_variants,
     category_counts,
+    line_detections,
     mark_phase1_orfs,
     population_tables,
     response_screen,
@@ -151,77 +153,66 @@ def test_response_screen_rejects_duplicate_predictions(binding_screen):
 
 
 @pytest.fixture
-def source_group(tmp_path):
-    manifest = {
-        "groups": {
-            "group1": {
-                "sequence": "KLAELPQGA",
-                "per_track": {
-                    "humanp1": {"members": [{"sequence": "KIAEIPQGA", "predicted_sequence": "KAIEIPQGA"}]},
-                    "humanp2": {"members": [{"sequence": "KIEAIPQGA", "predicted_sequence": "KIEAIPQGA"}]},
-                },
-            }
-        }
-    }
-    manifest_path = tmp_path / "merged_manifest.json"
-    manifest_path.write_text(json.dumps(manifest))
-    sources_path = tmp_path / "source_matches.csv"
-    pd.DataFrame({"accession": ["group1"], "sequence": ["KIAEIPQGA"]}).to_csv(sources_path, index=False)
-    return sources_path, manifest_path
-
-
-def test_source_exclusions_cover_all_plates_and_predicted_members(source_group):
-    excluded = mpnst_dia.source_matched_sequences(*source_group)
-    assert excluded == {"KIAEIPQGA", "KAIEIPQGA", "KIEAIPQGA"}
-
-
-def test_source_exclusions_reject_wrong_group_representative(source_group):
-    sources_path, manifest_path = source_group
-    pd.DataFrame({"accession": ["group1"], "sequence": ["AAWERGDIDA"]}).to_csv(sources_path, index=False)
-    with pytest.raises(ValueError, match="representative differs"):
-        mpnst_dia.source_matched_sequences(sources_path, manifest_path)
-
-
-def test_detections_apply_group_exclusions_before_population_counts(
-    source_group, tmp_path, monkeypatch, figure_settings
-):
-    excluded = mpnst_dia.source_matched_sequences(*source_group) | {"VVVVVVVVV"}
+def search_outputs(tmp_path):
+    """Write a DIA report, extension manifest, searched FASTA and accepted predictions."""
     report = pd.DataFrame(
         {
-            "Run": ["HumanP1_1_C11"] * 4,
-            "Protein.Ids": ["alphanovo_1", "alphanovo_2", "alphanovo_3", "P12345"],
-            "Stripped.Sequence": ["KLAELPQGA", "KAIELPQGA", "ILWPVEITL", "VVVVVVVVV"],
-            "PEP": [0.001] * 4,
+            "Run": ["HumanP1_1_C11", "HumanP1_1_C11", "HumanP1_1_C12", "HumanP1_1_C12", "HumanP1_1_C11"],
+            "Protein.Ids": ["alphanovo_nc_1", "alphanovo_2", "P12345", "ORF_1", "ORF_2"],
+            "Stripped.Sequence": ["KLAELPQGA", "ILWPVEITL", "VVVVVVVVV", "WWWWWWWWW", "YYYYYYYYY"],
+            "PEP": [0.001] * 5,
         }
     )
-    report_path = tmp_path / "report.parquet"
-    report.to_parquet(report_path)
+    report.to_parquet(tmp_path / "report.parquet")
     manifest = {
-        f"alphanovo_{i}": {"class": "novel", "sequence": sequence}
-        for i, sequence in enumerate(["KLAELPQGA", "KAIELPQGA", "ILWPVEITL"], start=1)
+        "alphanovo_nc_1": {"class": "noncanonical", "sequence": "KLAELPQGA", "matched_protein": "ORF_3"},
+        "alphanovo_2": {"class": "novel", "sequence": "ILWPVEITL"},
     }
-    manifest_path = tmp_path / "extended.extend_manifest.json"
-    manifest_path.write_text(json.dumps(manifest))
-    fasta_path = tmp_path / "extended.fasta"
-    fasta_path.write_text(">P12345\nVVVVVVVVV\n")
-    monkeypatch.setattr(mpnst_dia, "contaminant_accessions", lambda paths: set())
-    monkeypatch.setattr(mpnst_dia, "confident_predictions", lambda *args: set())
+    (tmp_path / "extended.extend_manifest.json").write_text(json.dumps(manifest))
+    headers = [
+        "P12345",
+        "ORF_1 GN=X 5' uORF|nuORFdb_human",
+        "ORF_2 GN=Y 5' uORF|nuORFdb_human",
+        "ORF_3 GN=Z 3' dORF|nuORFdb_human",
+    ]
+    (tmp_path / "extended.fasta").write_text("".join(f">{header}\nAAAA\n" for header in headers))
+    predictions = pd.DataFrame({"peptide_prediction_detokenized_unmodified": ["WWWWWWWWW", "KLAELPQGA"]})
+    predictions.to_csv(tmp_path / "accepted_predictions.csv", index=False)
+    return tmp_path
+
+
+def test_detections_split_canonical_appended_and_prediction_reached_reference_rows(search_outputs, figure_settings):
     matrix = mpnst_dia.detection_matrix(
-        source_exclusions=excluded,
-        report_path=report_path,
-        manifest_path=manifest_path,
-        fasta_path=fasta_path,
-        prediction_dir=tmp_path,
+        report_path=search_outputs / "report.parquet",
+        manifest_path=search_outputs / "extended.extend_manifest.json",
+        fasta_path=search_outputs / "extended.fasta",
+        accepted_predictions=search_outputs / "accepted_predictions.csv",
         contaminant_fastas=[],
         settings=figure_settings,
-    )
-    populations = matrix.set_index("peptide").population
-    assert populations["KIAEIPQGA"] == mpnst_dia.SOURCE_MATCH
-    assert populations["KAIEIPQGA"] == mpnst_dia.SOURCE_MATCH
-    assert populations["IIWPVEITI"] == mpnst_dia.NONCANONICAL
-    assert populations["VVVVVVVVV"] == mpnst_dia.CANONICAL
-    counts, _ = population_tables(matrix, figure_settings["cell_line_wells"])
-    assert counts.loc[counts.line.eq("ST88-14") & counts.condition.eq("-"), "Noncanonical"].item() == 1
+    ).set_index("peptide")
+    assert matrix.loc["VVVVVVVVV", ["population", "origin"]].tolist() == [mpnst_dia.CANONICAL, "canonical"]
+    assert matrix.loc["KIAEIPQGA", ["origin", "category"]].tolist() == ["alphanovo", "3' dORF"]
+    assert matrix.loc["IIWPVEITI", ["origin", "category"]].tolist() == ["alphanovo", mpnst_dia.NOVEL]
+    assert matrix.loc["WWWWWWWWW", ["population", "origin", "category"]].tolist() == [
+        mpnst_dia.NONCANONICAL,
+        "folded",
+        "5' uORF",
+    ]
+    assert "YYYYYYYYY" not in matrix.index
+    assert matrix.loc["VVVVVVVVV", ["C11", "C12"]].tolist() == [False, True]
+
+
+@pytest.mark.parametrize(
+    ("max_substitutions", "expected"),
+    [
+        (0, [("KAAAAAA", "KAAAAAA", 0, ("A",))]),
+        (2, [("KAAAAAA", "KAAAAAA", 0, ("A",)), ("PEPTGGE", "PEPTNE", 1, ("A", "B"))]),
+    ],
+)
+def test_earliest_matches_stop_at_the_first_depth_that_reaches_a_protein(max_substitutions, expected):
+    proteins = {"A": "MKAAAAAAPEPTNEK", "B": "PEPTNE", "C": "PEPTGNK"}
+    matches = mpnst_dia.earliest_matches({"KAAAAAA", "PEPTGGE", "WWWWW"}, proteins, max_substitutions)
+    assert [tuple(row) for row in matches.itertuples(index=False)] == expected
 
 
 def test_screen_source_match_cannot_return_through_unexcluded_mass_equivalent():
@@ -247,20 +238,28 @@ def test_response_screen_accepts_predictions_for_pre_exclusion_population(bindin
     assert selected.rank_el_percent.tolist() == [0.1]
 
 
-def test_genome_targets_allow_only_documented_source_exclusions():
+def test_genome_mapping_moves_only_unassigned_noncanonical_peptides():
     matrix = pd.DataFrame(
         {
-            "peptide": ["AAA", "CCC"],
-            "population": [mpnst_dia.NONCANONICAL, mpnst_dia.SOURCE_MATCH],
-            "category": [mpnst_dia.NOVEL, mpnst_dia.NOVEL],
+            "peptide": ["AAA", "CCC", "DDD", "EEE"],
+            "population": [
+                mpnst_dia.NONCANONICAL,
+                mpnst_dia.SOURCE_MATCH,
+                mpnst_dia.NONCANONICAL,
+                mpnst_dia.NONCANONICAL,
+            ],
+            "category": [mpnst_dia.NOVEL, mpnst_dia.NOVEL, "uORF", mpnst_dia.NOVEL],
         }
     )
-    targets = pd.DataFrame({"peptide": ["AAA", "CCC"], "union_min_depth": [0, 0]})
-    result = annotate_genome(matrix, targets)
-    assert result.loc[1, "population"] == mpnst_dia.SOURCE_MATCH
-    assert result.loc[1, "category"] == mpnst_dia.NOVEL
-    with pytest.raises(ValueError, match="population differs"):
-        annotate_genome(matrix, targets.assign(peptide=["AAA", "DDD"]))
+    result = annotate_genome(matrix, {"AAA", "CCC", "DDD"})
+    assert result.category.tolist() == [MAPPED, mpnst_dia.NOVEL, "uORF", mpnst_dia.NOVEL]
+
+
+def test_line_detections_pool_both_wells_of_each_line(matrix, figure_settings):
+    detections = line_detections(matrix, figure_settings["cell_line_wells"]).set_index("peptide")
+    assert detections.index.tolist() == ["DARKA"]
+    assert detections.loc["DARKA", "ST88-14"]
+    assert not detections.loc["DARKA", ["ST88-3", "NF90-8", "S462"]].any()
 
 
 @pytest.mark.parametrize(

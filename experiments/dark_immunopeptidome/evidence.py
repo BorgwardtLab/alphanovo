@@ -1,23 +1,64 @@
-"""Load the recorded Figure 6 DIA example and draw it with shared spectrum utilities."""
+"""Extract the Figure 6 DIA example from the raw data and draw it with shared spectrum utilities.
+
+The example precursor is evaluated in its best-PEP run among the accepted rows of the Figure 6
+population. Its fragments are sliced from that raw file by ``experiments.trustability.dia_evidence
+exemplar``, which runs in the separate raw-file environment pinned by
+``experiments/trustability/raw_requirements.txt``.
+"""
 
 import json
+import os
+import subprocess
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import pandas as pd
+from pyprojroot import here
 
+from alphanovo.utils.figures.config import load_config
 from alphanovo.utils.figures.spectra import draw_evidence as draw_extraction
 from experiments.dark_immunopeptidome.data import EXAMPLE_PEPTIDE
+from experiments.trustability.mpnst_inputs import best_precursors, load_report
 
 
-def load_evidence(evidence_dir: Path) -> dict:
-    """Read the recorded DIA extraction once for the assembled figure."""
-    receipt = json.loads((evidence_dir / "ilwp_dia_receipt.json").read_text())
-    selected = pd.read_parquet(evidence_dir / "selected_report.parquet").iloc[0]
+def extract_evidence(config: Path) -> None:
+    """Select the example's best-PEP run and slice its DIA evidence from the raw file.
+
+    Parameters
+    ----------
+    config : Path
+        Configuration whose ``mpnst`` section names the report, population table, raw
+        directory, slicer and .NET locations, output directories and the example precursor.
+    """
+    cfg = load_config(config)["mpnst"]
+    inputs, work = cfg["inputs"], cfg["outputs"]["work"]
+    work.mkdir(parents=True, exist_ok=True)
+    best = best_precursors(load_report(inputs["report"], inputs["detections"], cfg["settings"]))
+    best.to_parquet(work / "accepted.parquet")
+    example = cfg["settings"]["exemplar"]
+    run = best.loc[(best.sequence == example["sequence"]) & (best.charge == example["charge"]), "Run"].iloc[0]
+    report = pd.read_parquet(inputs["report"])
+    report[report.Run == run].to_parquet(work / "mini_report.parquet")
+    environment = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
+    environment |= {
+        "PYTHONPATH": str(inputs["alphadia_validate"]),
+        "DOTNET_ROOT": str(inputs["dotnet_root"]),
+        "PYTHONNET_RUNTIME": "coreclr",
+        "ALPHARAW_DOTNET_RUNTIME": "coreclr",
+    }
+    requirements = here() / "experiments" / "trustability" / "raw_requirements.txt"
+    command = ["uv", "run", "--no-project", "--python", "3.11", "--with-requirements", str(requirements)]
+    command += ["python", "-m", "experiments.trustability.dia_evidence", "exemplar", "--config", str(config)]
+    subprocess.run(command, cwd=here(), env=environment, check=True)  # noqa: S603
+
+
+def load_evidence(exemplar_dir: Path) -> dict:
+    """Read the DIA extraction that ``experiments.trustability.dia_evidence exemplar`` wrote."""
+    receipt = json.loads((exemplar_dir / "panel_f_dia_evidence_receipt.json").read_text())
     return {
-        "fragments": pd.read_csv(evidence_dir / "ilwp_dia_fragments.csv"),
-        "xic": pd.read_csv(evidence_dir / "ilwp_dia_xic.csv"),
-        "pep": selected.PEP,
+        "fragments": pd.read_csv(exemplar_dir / "panel_f_dia_fragments.csv"),
+        "xic": pd.read_csv(exemplar_dir / "panel_f_dia_xic.csv"),
+        "pep": receipt["pep"],
         "correlation": receipt["mirror_pearson"],
     }
 

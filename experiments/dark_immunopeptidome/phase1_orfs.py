@@ -7,12 +7,7 @@ import pandas as pd
 
 from alphanovo.utils.fasta_mapping import peptide_search
 from alphanovo.utils.io import read_fasta
-from alphanovo.utils.mass_equivalent import (
-    MassEquivalentSearchOptions,
-    build_swap_table,
-    find_mass_equivalent_matches,
-    generate_variants,
-)
+from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, find_mass_equivalent_matches
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.dark_immunopeptidome import mpnst_dia
 
@@ -99,47 +94,14 @@ def match_peptides(
         )
         orf_candidates = peptides - canonical_matches
 
-    swap_table = build_swap_table()
-    orf_sequences = {str(index): sequence for index, sequence in enumerate(orfs.sequence)}
-    variants_by_peptide = {peptide: {peptide} for peptide in sorted(orf_candidates)}
-    seen_variants = {peptide: {peptide} for peptide in variants_by_peptide}
-    rows_by_peptide = {}
-    for substitutions in range(max_substitutions + 1):
-        if not variants_by_peptide:
-            break
-        search_sequences = set().union(*variants_by_peptide.values())
-        _, orf_indices_by_sequence, _ = peptide_search(search_sequences, orf_sequences)
-        next_depth_variants = {}
-        for peptide, variants in variants_by_peptide.items():
-            matching_spellings = sorted(variants & orf_indices_by_sequence.keys())
-            if matching_spellings:
-                selected_spelling = matching_spellings[0]
-                orf_indices = sorted(int(index) for index in orf_indices_by_sequence[selected_spelling])
-                peptide_rows = []
-                for orf_index in orf_indices:
-                    match_row = {
-                        "peptide": peptide,
-                        "orf_spelling": selected_spelling,
-                        "substitutions": substitutions,
-                    }
-                    match_row.update(orfs.iloc[orf_index].to_dict())
-                    peptide_rows.append(match_row)
-                rows_by_peptide[peptide] = peptide_rows
-                continue
-            if substitutions < max_substitutions:
-                next_variants = {
-                    variant for sequence in variants for variant in generate_variants(sequence, swap_table)
-                }
-                next_variants -= seen_variants[peptide]
-                seen_variants[peptide].update(next_variants)
-                if next_variants:
-                    next_depth_variants[peptide] = next_variants
-        variants_by_peptide = next_depth_variants
-
-    rows = []
-    for peptide in sorted(rows_by_peptide):
-        rows.extend(rows_by_peptide[peptide])
-    return pd.DataFrame(rows, columns=["peptide", "orf_spelling", "substitutions", *orfs.columns])
+    hits = mpnst_dia.earliest_matches(
+        orf_candidates, {str(index): sequence for index, sequence in enumerate(orfs.sequence)}, max_substitutions
+    )
+    hits = hits.explode("proteins").rename(columns={"spelling": "orf_spelling"})
+    hits["index"] = hits.pop("proteins").astype(int)
+    hits = hits.sort_values(["peptide", "index"], ignore_index=True)
+    orf_rows = orfs.iloc[hits.pop("index")].reset_index(drop=True)
+    return pd.concat([hits, orf_rows], axis=1)[["peptide", "orf_spelling", "substitutions", *orfs.columns]]
 
 
 def recovery_by_tier(hits: pd.DataFrame, orfs: pd.DataFrame) -> pd.DataFrame:

@@ -241,7 +241,7 @@ def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
     return {"".join(parts) for parts in product(*alternatives)}
 
 
-def _variant_map(
+def variant_map(
     peptides: list[str],
     table: dict[str, tuple[str, ...]],
     peptide_to_modified: dict[str, set[str]] | None,
@@ -251,6 +251,22 @@ def _variant_map(
 
     Includes substitution and modification-derived variants, plus exact sequences
     when requested, so shared variant hits can be attributed to every source peptide.
+
+    Parameters
+    ----------
+    peptides : list of str
+        Peptides to expand.
+    table : dict of str to tuple of str
+        Swap table from :func:`build_swap_table`.
+    peptide_to_modified : dict of str to set of str, or None
+        Modified prediction strings giving modification-specific variants.
+    options : MassEquivalentSearchOptions
+        Substitution depth and whether to include the exact sequence.
+
+    Returns
+    -------
+    dict of str to set of str
+        Variant mapped to the peptides that generate it.
     """
     variant_to_peptides: dict[str, set[str]] = {}
     for peptide in peptides:
@@ -306,7 +322,7 @@ def find_mass_equivalent_matches(
     batch_size = options.chunk_size or len(ordered)
     explained: set[str] = set()
     for start in range(0, len(ordered), batch_size):
-        variant_to_peptides = _variant_map(
+        variant_to_peptides = variant_map(
             ordered[start : start + batch_size],
             table,
             peptide_to_modified,

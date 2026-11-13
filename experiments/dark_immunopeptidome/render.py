@@ -1,4 +1,4 @@
-"""Rebuild Figure 6 from frozen MS results, gated flow events and recorded provenance."""
+"""Render Figure 6 from its tables, gated flow events, RNA expression and the DIA example."""
 
 import json
 import shutil
@@ -47,15 +47,6 @@ def compose(output_dir: Path, schematic_pdf: Path, legends: list[dict], layout: 
         page.get_pixmap(dpi=plot_settings.export["dpi"]).save(output_dir / f"{STEM}.png")
         for layer in legend_documents:
             layer.close()
-
-
-def frozen_ms_tables(ms_results: Path, genome_targets: Path) -> dict[str, pd.DataFrame]:
-    """Read accepted results and change source attribution without rerunning MS searches."""
-    tables = {path.stem: pd.read_csv(path, keep_default_na=False) for path in sorted(ms_results.glob("*.csv"))}
-    matrix = table_source.annotate_genome(tables["mpnst_detections"], pd.read_csv(genome_targets))
-    tables["mpnst_detections"] = matrix
-    tables["orf_categories"] = table_source.category_counts(matrix)
-    return tables
 
 
 def _load_cytometry(flow_root: Path, flow_samples: Path, sorting_display: Path, output_dir: Path) -> dict:
@@ -109,13 +100,8 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     logger.add(output_dir / "render.log")
     plt.switch_backend("Agg")
     apply_panel_style()
-    tables = frozen_ms_tables(ms_results, inputs["genome_targets"])
-    for name, table in tables.items():
-        table.to_csv(output_dir / f"{name}.csv", index=False)
+    tables = {path.stem: pd.read_csv(path, keep_default_na=False) for path in sorted(ms_results.glob("*.csv"))}
     matrix = tables["mpnst_detections"]
-    sources = rna.RNASources(
-        inputs["report"], inputs["reference_fasta"], inputs["manifest"], inputs["variant_hits"], inputs["phase1_fasta"]
-    )
     comparison = rna.prepare_rna(
         rna_dir=inputs["rna_directory"],
         gene_reference=inputs["gene_reference"],
@@ -123,13 +109,13 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
         matrix=matrix,
         ms_results=ms_results,
         output_dir=output_dir / "rna",
-        sources=sources,
+        sources=table_source.rna_sources(inputs, ms_results),
         settings=settings,
     )
     cytometry = _load_cytometry(inputs["flow_root"], inputs["flow_samples"], inputs["sorting_display"], output_dir)
     screen = tables["screen_reidentified"]
     motif = _prepare_logo(screen, inputs["library_fasta"], output_dir, settings["logo_identity_threshold"])
-    evidence = load_evidence(inputs["evidence_directory"])
+    evidence = load_evidence(cfg["mpnst"]["outputs"]["exemplar"])
     legends = figure6.legend_layers(
         tables["c_terminal_class_response"].set_index("class"), layout_settings["legend_geometry"]
     )

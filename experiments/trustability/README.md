@@ -14,7 +14,7 @@ manager.
 
 Every script in this directory reads `figures.yaml` from this directory; `--config`
 selects another file. Its `mpnst` section holds the MPNST search inputs, the Figure 6
-configuration whose `mpnst_detections.csv` defines the population, the evidence, table and
+`mpnst_detections.csv` that defines the population, the evidence, table and
 exemplar directories, and the selection settings, including the panel f exemplar. Its `figure3` section holds the renderer's inputs, output directory and
 per-peptide filter. `figure_layouts.yaml` holds the page size, column and row
 dimensions, letter rows, fragment label offsets, chromatogram legend and the panel j
@@ -47,7 +47,7 @@ Source data are under `/fs/pool/pool-mann-projects/Lebedev/dark/`:
 - `HumanP1/mpnst_beam10_window_bags/`: the MPNST report, spectral library and extension manifest.
 - `HumanP1/DIA/raw/`: the 23 MPNST DIA raw files.
 - `fig6_mpnst/updates/20261024_pr287_review/tables/mpnst_detections.csv`: the Figure 6
-  population table that the configured Figure 6 run wrote.
+  population table of the MPNST search above.
 - `fig6_mpnst/updates/20261024_pr287_review/inputs/figure3/`: the DIA evidence that `prep`,
   `slice` and `merge` recorded, which `tables.py` reads.
 
@@ -95,7 +95,7 @@ uv run --frozen --extra dev --extra dark-immunopeptidome python -m experiments.t
 
 The slicer uses 30 ppm, predicted fragment intensity >0.01 and b/y ions; the precursor
 is evaluated in its best-PEP run. Panel f uses the FSETRTGTY 2+ exemplar
-in run `20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C10`.
+in its best-PEP run, `20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C10`.
 
 ## Populations and summaries
 
@@ -115,9 +115,8 @@ README lists its commands.
 Panels f–j use the Figure 6 MPNST search
 `dark/HumanP1/mpnst_beam10_window_bags/`.
 Acceptance requires PEP <0.01 and stripped length ≥9; q-value is unrestricted.
-The `mpnst_detections.csv` of the Figure 6 configuration defines the canonical and
-noncanonical populations after I/L normalization, so the panels follow a Figure 6 rerun;
-source matches and peptides outside the matrix are excluded. The noncanonical population
+The configured `mpnst_detections.csv` defines the canonical and noncanonical populations
+after I/L normalization. Source matches and peptides outside the matrix are excluded. The noncanonical population
 contains 771 peptides, including 60 reference-resolved predictions. `tables.py` stops and
 lists the missing selections when the recorded evidence lacks a selected precursor.
 

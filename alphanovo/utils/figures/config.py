@@ -16,7 +16,8 @@ def load_config(path: Path) -> dict:
     Returns
     -------
     dict
-        Resolved configuration; input and output paths are absolute ``Path`` objects.
+        Resolved configuration; input and output paths are absolute ``Path`` objects. A path
+        may be a single value, a list, or a mapping of names to either.
     """
     config = OmegaConf.to_container(OmegaConf.load(path), resolve=True, throw_on_missing=True)
     if not isinstance(config, dict):
@@ -26,12 +27,16 @@ def load_config(path: Path) -> dict:
         if not isinstance(section, dict):
             continue
         for name in ("inputs", "outputs"):
-            for key, value in section[name].items():
-                if isinstance(value, list):
-                    section[name][key] = [(directory / item).resolve() for item in value]
-                else:
-                    section[name][key] = (directory / value).resolve()
+            section[name] = {key: _resolve(directory, value) for key, value in section[name].items()}
     config["layout"] = OmegaConf.to_container(
         OmegaConf.load(directory / config["layout"]), resolve=True, throw_on_missing=True
     )
     return config
+
+
+def _resolve(directory: Path, value: str | list | dict) -> Path | list | dict:
+    if isinstance(value, dict):
+        return {key: _resolve(directory, item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_resolve(directory, item) for item in value]
+    return (directory / value).resolve()

@@ -9,7 +9,7 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.figures.config import load_config
-from experiments.trustability.mpnst_inputs import best_precursors, load_report, population_table
+from experiments.trustability.mpnst_inputs import best_precursors, load_report
 from experiments.trustability.panel_g_sequence_coverage import coverage_table
 from experiments.trustability.panel_hj_rt_cv import cv_table, retention_time_table
 from experiments.trustability.panel_i_fragment_agreement import fragment_agreement_table
@@ -49,7 +49,7 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     logger.remove()
     logger.add(sys.stdout)
     logger.add(output / "tables.log")
-    report = load_report(inputs["report"], population_table(inputs["figure6_config"]), settings)
+    report = load_report(inputs["report"], inputs["detections"], settings)
     best = best_precursors(report)
     recorded = pd.read_parquet(work / "accepted.parquet")
     require_coverage(best, recorded, ["Run", "sequence", "charge"], output / "missing_recorded_selections.csv")
