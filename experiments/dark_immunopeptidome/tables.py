@@ -173,6 +173,32 @@ def response_screen(
     return selected
 
 
+def control_summary(targets: int, mapped: set[str], hits: pd.DataFrame) -> pd.DataFrame:
+    """Observed genome or transcriptome matches against the shuffled-control distribution.
+
+    The empirical p value counts control replicates reaching the observed match count, with the
+    observation itself added to numerator and denominator, so it is never reported as zero.
+    """
+    totals = hits.groupby("replicate").hits.sum()
+    observed = len(mapped)
+    return pd.DataFrame(
+        [
+            {
+                "targets": targets,
+                "observed_matches": observed,
+                "observed_rate": observed / targets,
+                "replicates": len(totals),
+                "control_mean": totals.mean(),
+                "control_q025": totals.quantile(0.025),
+                "control_q975": totals.quantile(0.975),
+                "control_max": totals.max(),
+                "replicates_ge_observed": int((totals >= observed).sum()),
+                "empirical_p": (int((totals >= observed).sum()) + 1) / (len(totals) + 1),
+            }
+        ]
+    )
+
+
 def line_detections(matrix: pd.DataFrame, cell_line_wells: dict) -> pd.DataFrame:
     """Unassigned noncanonical peptides and, per cell line, whether either of its wells detected them."""
     unassigned = matrix.loc[matrix["population"].eq(mpnst_dia.NONCANONICAL) & matrix["category"].eq(mpnst_dia.NOVEL)]
@@ -221,11 +247,12 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     counts, response = population_tables(matrix, settings["cell_line_wells"])
     class_shift = class_response(matrix, settings["cell_line_wells"])
     orfs = phase1_orfs.orf_table(inputs["phase1_fasta"])
+    reference_proteins = phase1_orfs.canonical_sequences(inputs["reference_fasta"], inputs["contaminant_fastas"])
     logger.info("Matching accepted noncanonical peptides to the phase-1 ORF catalogue")
     hits = phase1_orfs.match_peptides(
         set(matrix.loc[matrix.population.eq(mpnst_dia.NONCANONICAL), "peptide"]),
         orfs,
-        phase1_orfs.canonical_sequences(inputs["reference_fasta"], inputs["contaminant_fastas"]),
+        reference_proteins,
         settings["max_substitutions"],
     )
     recovery = phase1_orfs.recovery_by_tier(hits, orfs)
@@ -240,11 +267,16 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
         settings["max_substitutions"],
     )
     matrix = annotate_variants(matrix, variants)
-    logger.info("Mapping the remaining unassigned peptides to the genome and transcriptome")
+    logger.info("Drawing reference-excluded shuffled controls for the genome and transcriptome scan")
     unassigned = matrix.population.eq(mpnst_dia.NONCANONICAL) & matrix.category.eq(mpnst_dia.NOVEL)
-    mapped = variant_proteome.genome_matches(
-        set(matrix.loc[unassigned, "peptide"]), inputs["variant_references"]["genome"], inputs["transcripts"]
+    targets = sorted(matrix.loc[unassigned, "peptide"])
+    controls = variant_proteome.shuffled_controls(targets, reference_proteins, settings, settings["control_workers"])
+    logger.info("Mapping the unassigned peptides and their controls to the genome and transcriptome")
+    scanned = variant_proteome.genome_matches(
+        set(targets) | set(controls["query"]), inputs["variant_references"]["genome"], inputs["transcripts"]
     )
+    mapped = scanned & set(targets)
+    hits_per_replicate = variant_proteome.control_hits(controls, scanned)
     matrix = annotate_genome(matrix, mapped)
     overlap = screen_overlap(screen, matrix, source_peptides, settings["max_substitutions"])
     reidentified = reidentified_screen(overlap)
@@ -253,6 +285,8 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
         "source_matches": sources,
         "variant_matches": variants,
         "genome_matches": pd.DataFrame({"peptide": sorted(mapped)}),
+        "genome_control_hits": hits_per_replicate,
+        "genome_control_summary": control_summary(len(targets), mapped, hits_per_replicate),
         "cell_line_counts": counts,
         "orf_categories": category_counts(matrix),
         "c_terminal_response": response,

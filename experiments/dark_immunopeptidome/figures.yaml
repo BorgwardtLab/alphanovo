@@ -81,6 +81,11 @@ figure6:
     binding_rank_max: 0.5
     rna_sample_count: 12
     logo_identity_threshold: 0.63
+    # Shuffled controls of the genome and transcriptome scan.
+    control_replicates: 1000
+    control_seed: 0
+    control_max_rounds: 10
+    control_workers: 32
     cell_line_wells:
       ST88-14: [C11, C12]
       ST88-3: [D1, D2]
@@ -110,9 +115,9 @@ figure6:
         name: figure6-select
       tables:
         slurm_partition: p.hpcl93
-        timeout_min: 240
-        cpus_per_task: 4
-        mem_gb: 64
+        timeout_min: 480
+        cpus_per_task: 32
+        mem_gb: 128
         name: figure6-tables
       evidence:
         slurm_partition: p.hpcl93

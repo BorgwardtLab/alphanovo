@@ -80,3 +80,29 @@ def test_genome_matches_use_six_genome_frames_and_three_forward_transcript_frame
         handle.write(">t1\nGGGGGGGGG\n>t2\nCTGATTAAA\n>t3\nATGTGGTGA\n")
     peptides = {"MAW", "MK", "MWM", "GGG", "IIK", "PPP", "MWW"}
     assert variant_proteome.genome_matches(peptides, genome, transcripts) == {"MAW", "MK", "MWM", "GGG", "IIK"}
+
+
+def test_shuffled_controls_preserve_composition_and_exclude_reference_matches():
+    targets = ["PEPTIDEKK", "AGGWWMKRR"]
+    proteins = {"P1": "MMPEPTIDEKKAA", "P2": "WWAGGMKRRQQ"}
+    settings = {"control_replicates": 4, "control_seed": 7, "control_max_rounds": 10, "max_substitutions": 2}
+    controls = variant_proteome.shuffled_controls(targets, proteins, settings, 1)
+    assert controls.groupby("target").size().to_dict() == dict.fromkeys(targets, 4)
+    assert controls["query"].nunique() == len(controls)
+    assert set(controls["query"]).isdisjoint(targets)
+    assert all(
+        sorted(query) == sorted(target) for query, target in zip(controls["query"], controls.target, strict=True)
+    )
+    assert variant_proteome.reference_matched(set(controls["query"]), proteins, 2, 1) == set()
+
+
+def test_control_hits_count_matched_controls_per_replicate_and_length():
+    controls = pd.DataFrame(
+        {
+            "target": ["PEPTIDEKK", "PEPTIDEKK", "AGGWWMKRRQ", "AGGWWMKRRQ"],
+            "replicate": [0, 1, 0, 1],
+            "query": ["KPEPTIDEK", "EPEPTIDKK", "GAGWWMKRRQ", "GGAWWMKRRQ"],
+        }
+    )
+    hits = variant_proteome.control_hits(controls, {"KPEPTIDEK", "GGAWWMKRRQ"})
+    assert hits.set_index(["replicate", "length"]).hits.to_dict() == {(0, 9): 1, (0, 10): 0, (1, 9): 0, (1, 10): 1}

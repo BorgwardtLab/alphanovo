@@ -28,6 +28,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from itertools import combinations
+from multiprocessing import get_context
 from pathlib import Path
 
 import ahocorasick
@@ -38,6 +39,10 @@ from loguru import logger
 
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.dark_immunopeptidome import mpnst_dia
+
+_REFERENCE_PROTEINS: dict[str, str] = {}
+_REFERENCE_DEPTH = 0
 
 CODON_TABLE = {
     "TTT": "F", "TTC": "F", "TTA": "L", "TTG": "L", "CTT": "L", "CTC": "L", "CTA": "L", "CTG": "L",
@@ -687,3 +692,105 @@ def genome_matches(peptides: set[str], genome: Path, transcripts: Path) -> set[s
                     found.update(peptide for _, peptide in automaton.iter(protein))
         logger.info("{}: {} of {} peptides matched so far", path.name, len(found), len(peptides))
     return found
+
+
+def _screen_chunk(queries: tuple[str, ...]) -> set[str]:
+    return set(mpnst_dia.earliest_matches(set(queries), _REFERENCE_PROTEINS, _REFERENCE_DEPTH).peptide)
+
+
+def reference_matched(queries: set[str], proteins: dict[str, str], max_substitutions: int, workers: int) -> set[str]:
+    """Queries that a reference protein explains within the substitution depth.
+
+    Parameters
+    ----------
+    queries : set of str
+        I/L-normalised sequences to screen.
+    proteins : dict of str to str
+        Reference proteins, as :func:`phase1_orfs.canonical_sequences` returns them.
+    max_substitutions : int
+        Deepest mass-equivalent substitution count searched.
+    workers : int
+        Processes screening chunks in parallel; the proteins are inherited by fork.
+
+    Returns
+    -------
+    set of str
+        The explained queries.
+    """
+    global _REFERENCE_PROTEINS, _REFERENCE_DEPTH
+    _REFERENCE_PROTEINS, _REFERENCE_DEPTH = proteins, max_substitutions
+    ordered = sorted(queries)
+    chunks = [tuple(ordered[start :: workers * 4]) for start in range(workers * 4)]
+    chunks = [chunk for chunk in chunks if chunk]
+    if workers == 1:
+        return set().union(*(_screen_chunk(chunk) for chunk in chunks)) if chunks else set()
+    with get_context("fork").Pool(workers) as pool:
+        return set().union(*pool.map(_screen_chunk, chunks)) if chunks else set()
+
+
+def shuffled_controls(targets: list[str], proteins: dict[str, str], settings: dict, workers: int) -> pd.DataFrame:
+    """Draw reference-excluded shuffled controls, one set of replicates per target.
+
+    Every residue is permuted, so length and composition are preserved and neither terminus is
+    held fixed. A draw that spells a target, repeats a draw of the same target or is explained by
+    a reference protein within the substitution depth is redrawn, so each target keeps the
+    requested replicate count.
+
+    Parameters
+    ----------
+    targets : list of str
+        I/L-normalised target peptides.
+    proteins : dict of str to str
+        Reference proteins the controls are screened against.
+    settings : dict
+        ``control_replicates``, ``control_seed``, ``control_max_rounds`` and
+        ``max_substitutions``.
+    workers : int
+        Processes used by :func:`reference_matched`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        ``target``, ``replicate`` and ``query`` of every retained control.
+    """
+    replicates, depth = settings["control_replicates"], settings["max_substitutions"]
+    rng = np.random.default_rng(settings["control_seed"])
+    residues = {target: np.array(list(target)) for target in targets}
+    excluded, kept = set(targets), {target: [] for target in targets}
+    for round_number in range(settings["control_max_rounds"]):
+        pending = {target: replicates - len(queries) for target, queries in kept.items()}
+        pending = {target: missing for target, missing in pending.items() if missing}
+        if not pending:
+            logger.info("Controls complete after {} rounds", round_number)
+            return pd.DataFrame(
+                [
+                    {"target": target, "replicate": replicate, "query": query}
+                    for target, queries in kept.items()
+                    for replicate, query in enumerate(queries)
+                ]
+            )
+        drawn = {
+            target: {"".join(rng.permutation(residues[target])) for _ in range(missing + max(5, missing // 10))}
+            - excluded
+            for target, missing in pending.items()
+        }
+        matched = reference_matched(set().union(*drawn.values()), proteins, depth, workers)
+        excluded |= matched
+        for target, queries in drawn.items():
+            kept[target].extend(sorted(queries - matched)[: pending[target]])
+            excluded |= set(kept[target])
+        logger.info(
+            "Round {}: {} draws screened, {} reference-explained, {} targets still short",
+            round_number,
+            sum(len(queries) for queries in drawn.values()),
+            len(matched),
+            sum(1 for target, queries in kept.items() if len(queries) < replicates),
+        )
+    short = sorted(target for target, queries in kept.items() if len(queries) < replicates)
+    raise ValueError(f"controls incomplete for {len(short)} targets after the allowed rounds: {short[:5]}")
+
+
+def control_hits(controls: pd.DataFrame, matched: set[str]) -> pd.DataFrame:
+    """Matched controls per replicate, with the target length for per-length summaries."""
+    hits = controls.assign(length=controls.target.str.len(), hit=controls["query"].isin(matched))
+    return hits.groupby(["replicate", "length"]).hit.sum().reset_index(name="hits")
