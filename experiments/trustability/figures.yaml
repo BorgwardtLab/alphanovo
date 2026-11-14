@@ -1,18 +1,17 @@
 # Run each stage from the repository root. Relative paths are relative to this file.
 layout: figure_layouts.yaml
 storage: /fs/pool/pool-mann-projects/Lebedev
-track: ${storage}/dark/HumanP1/mpnst_beam10_window_bags
-fig6_mpnst: ${storage}/dark/fig6_mpnst
+level: ${storage}/inference_861759_fig6_beam10_ret20_20261112/figure6/fdr_0.01
 mpnst:
   inputs:
-    report: ${track}/search_mpnst_dia_files_diann/report.parquet
-    speclib: ${track}/speclib.parquet
-    detections: ${fig6_mpnst}/updates/20261024_pr287_review/tables/mpnst_detections.csv
+    report: ${level}/search/search_mpnst_dia_files_diann/report.parquet
+    speclib: ${level}/search/speclib.tsv
+    detections: ${level}/tables/mpnst_detections.csv
     raw_directory: ${storage}/dark/HumanP1/DIA/raw
   outputs:
-    work: ${fig6_mpnst}/updates/20261024_pr287_review/inputs/figure3
-    tables: ${fig6_mpnst}/updates/20261027_figure3
-    exemplar: ${fig6_mpnst}/updates/20261027_figure3/exemplar
+    work: ${level}/figure3/inputs
+    tables: ${level}/figure3/tables
+    exemplar: ${level}/figure3/tables/exemplar
   settings:
     max_pep: 0.01
     min_length: 9

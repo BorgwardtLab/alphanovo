@@ -7,7 +7,12 @@ import pandas as pd
 import pytest
 
 from alphanovo.utils.figures.config import load_config
-from experiments.trustability.mpnst_inputs import accepted_exemplar, load_report
+from experiments.trustability.mpnst_inputs import (
+    accepted_exemplar,
+    library_retention_times,
+    load_report,
+    predicted_grids,
+)
 from experiments.trustability.panel_g_sequence_coverage import coverage_table
 from experiments.trustability.panel_hj_rt_cv import cv_table, retention_time_table
 from experiments.trustability.panel_i_fragment_agreement import fragment_agreement_table
@@ -233,3 +238,40 @@ def test_the_example_precursor_is_the_first_candidate_the_population_accepts():
     assert accepted_exemplar(accepted, [{"sequence": "GGGGGGGGG", "charge": 2}, *candidates])["sequence"] == "GGGGGGGGG"
     with pytest.raises(ValueError, match="none of the configured examples"):
         accepted_exemplar(accepted, [{"sequence": "AILPEPTIDE", "charge": 3}])
+
+
+def test_library_readers_accept_the_peptdeep_tsv_and_the_converted_parquet(tmp_path):
+    rows = pd.DataFrame(
+        {
+            "ModifiedPeptide": ["_ALLPEPTIDE_"] * 3,
+            "PrecursorCharge": 2,
+            "RT": 0.4,
+            "StrippedPeptide": ["ALLPEPTIDE"] * 3,
+            "FragmentType": ["b", "y", "y"],
+            "RelativeIntensity": [0.5, 1.0, 0.2],
+            "FragmentCharge": 1,
+            "FragmentNumber": [3, 4, 5],
+            "FragmentLossType": ["noloss", "noloss", "H2O"],
+        }
+    )
+    tsv = tmp_path / "speclib.tsv"
+    rows.to_csv(tsv, sep="\t", index=False)
+    parquet = tmp_path / "speclib.parquet"
+    rows.rename(
+        columns={
+            "StrippedPeptide": "Stripped.Sequence",
+            "PrecursorCharge": "Precursor.Charge",
+            "FragmentType": "Fragment.Type",
+            "FragmentCharge": "Fragment.Charge",
+            "FragmentNumber": "Fragment.Series.Number",
+            "RelativeIntensity": "Relative.Intensity",
+            "FragmentLossType": "Fragment.Loss.Type",
+        }
+    ).to_parquet(parquet)
+
+    for library in (tsv, parquet):
+        retention = library_retention_times(library, {"ALLPEPTIDE"})
+        assert retention.to_dict("records") == [{"sequence": "ALLPEPTIDE", "charge": 2, "library_rt": 0.4}]
+        grid = predicted_grids(library, {"ALLPEPTIDE"})
+        assert grid.series.tolist() == ["b", "y"]
+        assert grid.predicted.tolist() == [0.5, 1.0]

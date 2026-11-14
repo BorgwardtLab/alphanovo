@@ -10,10 +10,31 @@ import pandas as pd
 import pyarrow.compute as pc
 import pyarrow.dataset as ds
 from loguru import logger
+from pyarrow import csv
 
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 POPULATION_SIDE = {"Canonical": "canonical", "Noncanonical": "appended"}
+PARQUET_LIBRARY_COLUMNS = {
+    "sequence": "Stripped.Sequence",
+    "precursor_charge": "Precursor.Charge",
+    "library_rt": "RT",
+    "series": "Fragment.Type",
+    "fragment_charge": "Fragment.Charge",
+    "number": "Fragment.Series.Number",
+    "predicted": "Relative.Intensity",
+    "loss": "Fragment.Loss.Type",
+}
+TSV_LIBRARY_COLUMNS = {
+    "sequence": "StrippedPeptide",
+    "precursor_charge": "PrecursorCharge",
+    "library_rt": "RT",
+    "series": "FragmentType",
+    "fragment_charge": "FragmentCharge",
+    "number": "FragmentNumber",
+    "predicted": "RelativeIntensity",
+    "loss": "FragmentLossType",
+}
 REPORT_COLUMNS = [
     "Run",
     "Stripped.Sequence",
@@ -123,6 +144,29 @@ def best_precursors(frame: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+def library_dataset(speclib: Path) -> tuple[ds.Dataset, dict[str, str]]:
+    """The spectral library as a dataset, with the column names its format uses.
+
+    AlphaPeptDeep writes the predicted library as a TSV; the DIA-NN conversion of the same
+    library is a parquet whose column names carry dots. Both hold the predicted retention
+    times and fragment intensities the search space was built from.
+
+    Parameters
+    ----------
+    speclib : pathlib.Path
+        ``speclib.tsv`` or the converted ``speclib.parquet``.
+
+    Returns
+    -------
+    tuple of (pyarrow.dataset.Dataset, dict)
+        The dataset and the map from this module's names to the file's column names.
+    """
+    if speclib.suffix == ".tsv":
+        fmt = ds.CsvFileFormat(parse_options=csv.ParseOptions(delimiter="\t"))
+        return ds.dataset(str(speclib), format=fmt), TSV_LIBRARY_COLUMNS
+    return ds.dataset(str(speclib), format="parquet"), PARQUET_LIBRARY_COLUMNS
+
+
 def library_retention_times(speclib: Path, sequences: set[str]) -> pd.DataFrame:
     """One library retention time per library spelling and charge.
 
@@ -130,44 +174,27 @@ def library_retention_times(speclib: Path, sequences: set[str]) -> pd.DataFrame:
     model's normalised units; the report's ``Predicted.RT`` is that value after DIA-NN
     recalibrates it to each run and cannot test the prediction.
     """
-    rows = (
-        ds.dataset(str(speclib), format="parquet")
-        .to_table(
-            columns=["Stripped.Sequence", "Precursor.Charge", "RT"],
-            filter=pc.field("Stripped.Sequence").isin(sorted(sequences)),
-        )
-        .to_pandas()
-    )
-    rows = rows.drop_duplicates(["Stripped.Sequence", "Precursor.Charge"])
-    return rows.rename(columns={"Stripped.Sequence": "sequence", "Precursor.Charge": "charge", "RT": "library_rt"})
+    dataset, names = library_dataset(speclib)
+    rows = dataset.to_table(
+        columns={
+            "sequence": pc.field(names["sequence"]),
+            "charge": pc.field(names["precursor_charge"]),
+            "library_rt": pc.field(names["library_rt"]),
+        },
+        filter=pc.field(names["sequence"]).isin(sorted(sequences)),
+    ).to_pandas()
+    return rows.drop_duplicates(["sequence", "charge"])
 
 
 def predicted_grids(speclib: Path, sequences: set[str]) -> pd.DataFrame:
     """Library fragment intensities (b/y, no loss) for the wanted spellings, per-precursor normalised."""
-    columns = [
-        "Stripped.Sequence",
-        "Precursor.Charge",
-        "Fragment.Type",
-        "Fragment.Charge",
-        "Fragment.Series.Number",
-        "Relative.Intensity",
-    ]
-    condition = pc.field("Stripped.Sequence").isin(sorted(sequences)) & (pc.field("Fragment.Loss.Type") == "noloss")
-    frame = (
-        ds.dataset(str(speclib), format="parquet")
-        .to_table(columns=columns, filter=condition)
-        .to_pandas()
-        .rename(
-            columns={
-                "Stripped.Sequence": "sequence",
-                "Precursor.Charge": "precursor_charge",
-                "Fragment.Type": "series",
-                "Fragment.Charge": "fragment_charge",
-                "Fragment.Series.Number": "number",
-                "Relative.Intensity": "predicted",
-            }
-        )
-    )
+    dataset, names = library_dataset(speclib)
+    columns = {
+        key: pc.field(names[key])
+        for key in ("sequence", "precursor_charge", "series", "fragment_charge", "number", "predicted")
+    }
+    condition = pc.field(names["sequence"]).isin(sorted(sequences)) & (pc.field(names["loss"]) == "noloss")
+    frame = dataset.to_table(columns=columns, filter=condition).to_pandas()
     frame = frame.drop_duplicates(["sequence", "precursor_charge", "series", "fragment_charge", "number"])
     peak = frame.groupby(["sequence", "precursor_charge"]).predicted.transform("max")
     frame["predicted"] = frame.predicted / peak
