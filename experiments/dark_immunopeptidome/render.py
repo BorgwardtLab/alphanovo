@@ -115,7 +115,7 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     cytometry = _load_cytometry(inputs["flow_root"], inputs["flow_samples"], inputs["sorting_display"], output_dir)
     screen = tables["screen_reidentified"]
     motif = _prepare_logo(screen, inputs["library_fasta"], output_dir, settings["logo_identity_threshold"])
-    evidence = load_evidence(cfg["mpnst"]["outputs"]["exemplar"])
+    evidence = load_evidence(cfg["mpnst"]["outputs"]["exemplar"], cfg["mpnst"]["settings"]["exemplars"])
     legends = figure6.legend_layers(
         tables["c_terminal_class_response"].set_index("class"), layout_settings["legend_geometry"]
     )

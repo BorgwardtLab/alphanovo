@@ -1,9 +1,9 @@
 """Extract the Figure 6 DIA example from the raw data and draw it with shared spectrum utilities.
 
-The example precursor is evaluated in its best-PEP run among the accepted rows of the Figure 6
-population. Its fragments are sliced from that raw file by ``experiments.trustability.dia_evidence
-exemplar``, which runs in the separate raw-file environment pinned by
-``experiments/trustability/raw_requirements.txt``.
+The example precursor is the first configured candidate that the Figure 6 population accepts,
+evaluated in its best-PEP run. Its fragments are sliced from that raw file by
+``experiments.trustability.dia_evidence exemplar``, which runs in the separate raw-file
+environment pinned by ``experiments/trustability/raw_requirements.txt``.
 """
 
 import json
@@ -17,8 +17,7 @@ from pyprojroot import here
 
 from alphanovo.utils.figures.config import load_config
 from alphanovo.utils.figures.spectra import draw_evidence as draw_extraction
-from experiments.dark_immunopeptidome.data import EXAMPLE_PEPTIDE
-from experiments.trustability.mpnst_inputs import best_precursors, load_report
+from experiments.trustability.mpnst_inputs import accepted_exemplar, best_precursors, load_report
 
 
 def extract_evidence(config: Path) -> None:
@@ -35,7 +34,7 @@ def extract_evidence(config: Path) -> None:
     work.mkdir(parents=True, exist_ok=True)
     best = best_precursors(load_report(inputs["report"], inputs["detections"], cfg["settings"]))
     best.to_parquet(work / "accepted.parquet")
-    example = cfg["settings"]["exemplar"]
+    example = accepted_exemplar(best, cfg["settings"]["exemplars"])
     run = best.loc[(best.sequence == example["sequence"]) & (best.charge == example["charge"]), "Run"].iloc[0]
     report = pd.read_parquet(inputs["report"])
     report[report.Run == run].to_parquet(work / "mini_report.parquet")
@@ -52,12 +51,15 @@ def extract_evidence(config: Path) -> None:
     subprocess.run(command, cwd=here(), env=environment, check=True)  # noqa: S603
 
 
-def load_evidence(exemplar_dir: Path) -> dict:
+def load_evidence(exemplar_dir: Path, exemplars: list[dict]) -> dict:
     """Read the DIA extraction that ``experiments.trustability.dia_evidence exemplar`` wrote."""
     receipt = json.loads((exemplar_dir / "panel_f_dia_evidence_receipt.json").read_text())
+    example = next(entry for entry in exemplars if entry["sequence"] == receipt["sequence"])
     return {
         "fragments": pd.read_csv(exemplar_dir / "panel_f_dia_fragments.csv"),
         "xic": pd.read_csv(exemplar_dir / "panel_f_dia_xic.csv"),
+        "sequence": receipt["sequence"],
+        "source": example["source"],
         "pep": receipt["pep"],
         "correlation": receipt["mirror_pearson"],
     }
@@ -69,8 +71,8 @@ def draw_evidence(axes: dict[str, plt.Axes], evidence: dict, layout: dict) -> No
         axes,
         evidence["fragments"],
         evidence["xic"],
-        EXAMPLE_PEPTIDE,
-        f"ABL1 intORF DIA evidence\nPEP {evidence['pep']:.0e}; r = {evidence['correlation']:.2f}",
+        evidence["sequence"],
+        f"{evidence['source']} DIA evidence\nPEP {evidence['pep']:.0e}; r = {evidence['correlation']:.2f}",
         layout,
     )
     axes["xic"].set_title("fragment elution")

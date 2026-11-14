@@ -140,9 +140,14 @@ mpnst:
   settings:
     max_pep: ${figure6.settings.max_pep}
     min_length: ${figure6.settings.min_length}
-    exemplar:
-      sequence: ILWPVEITL
-      charge: 2
+    # Panel l shows the first of these the level's noncanonical population accepts.
+    exemplars:
+      - sequence: ILWPVEITL
+        charge: 2
+        source: ABL1 intORF
+      - sequence: YLDPAQQNL
+        charge: 2
+        source: ZNF731P
     well_lines:
       C7: 90-8TL
       C8: 90-8TL +IFN

@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from alphanovo.utils.figures.config import load_config
-from experiments.trustability.mpnst_inputs import load_report
+from experiments.trustability.mpnst_inputs import accepted_exemplar, load_report
 from experiments.trustability.panel_g_sequence_coverage import coverage_table
 from experiments.trustability.panel_hj_rt_cv import cv_table, retention_time_table
 from experiments.trustability.panel_i_fragment_agreement import fragment_agreement_table
@@ -221,3 +221,15 @@ def test_missing_evidence_reports_exact_run_and_spelling(tmp_path):
     pd.testing.assert_frame_equal(pd.read_csv(output), required.iloc[[1]].reset_index(drop=True))
     require_coverage(required, required, ["Run", "sequence", "charge"], output)
     assert pd.read_csv(output).empty
+
+
+def test_the_example_precursor_is_the_first_candidate_the_population_accepts():
+    accepted = pd.DataFrame({"sequence": ["AILPEPTIDE", "GGGGGGGGG"], "charge": [2, 2]})
+    candidates = [
+        {"sequence": "ALLPEPTIDE", "charge": 2, "source": "first"},
+        {"sequence": "AILPEPTIDE", "charge": 2, "source": "second"},
+    ]
+    assert accepted_exemplar(accepted, candidates)["source"] == "second"
+    assert accepted_exemplar(accepted, [{"sequence": "GGGGGGGGG", "charge": 2}, *candidates])["sequence"] == "GGGGGGGGG"
+    with pytest.raises(ValueError, match="none of the configured examples"):
+        accepted_exemplar(accepted, [{"sequence": "AILPEPTIDE", "charge": 3}])

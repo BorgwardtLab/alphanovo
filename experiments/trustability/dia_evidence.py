@@ -18,6 +18,7 @@ from peptdeep.pretrained_models import ModelManager
 from src.slicer import SpectrumSlicer
 
 from alphanovo.utils.figures.config import load_config
+from experiments.trustability.mpnst_inputs import accepted_exemplar
 
 FRAG_KINDS = ["b", "y", "b_modloss", "y_modloss", "b_H2O", "y_H2O", "b_NH3", "y_NH3"]
 app = typer.Typer(add_completion=False)
@@ -116,9 +117,10 @@ def exemplar(
     """Fragment XICs, apex mass errors and integrated intensities of one precursor in its best-PEP run."""
     cfg = load_config(config)["mpnst"]
     raw_dir, work, out_dir = cfg["inputs"]["raw_directory"], cfg["outputs"]["work"], cfg["outputs"]["exemplar"]
-    sequence, charge = (cfg["settings"]["exemplar"][key] for key in ("sequence", "charge"))
     out_dir.mkdir(parents=True, exist_ok=True)
     accepted = pd.read_parquet(work / "accepted.parquet")
+    example = accepted_exemplar(accepted, cfg["settings"]["exemplars"])
+    sequence, charge = example["sequence"], example["charge"]
     identification = accepted[(accepted.sequence == sequence) & (accepted.charge == charge)].iloc[0]
     run = identification.Run
     precursor_df, slicer = load_dia(work / "mini_report.parquet", raw_dir / f"{run}.raw")

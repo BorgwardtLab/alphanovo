@@ -88,6 +88,29 @@ def load_report(report: Path, detections: Path, settings: dict) -> pd.DataFrame:
     return frame
 
 
+def accepted_exemplar(accepted: pd.DataFrame, exemplars: list[dict]) -> dict:
+    """The first configured example precursor that this population accepts.
+
+    Parameters
+    ----------
+    accepted : pandas.DataFrame
+        Best-PEP precursors of the population, as :func:`best_precursors` returns them.
+    exemplars : list of dict
+        Candidate examples in preference order, each with ``sequence`` and ``charge``.
+
+    Returns
+    -------
+    dict
+        The chosen candidate.
+    """
+    for candidate in exemplars:
+        rows = accepted[(accepted.sequence == candidate["sequence"]) & (accepted.charge == candidate["charge"])]
+        if not rows.empty:
+            logger.info("Example precursor {} {}+", candidate["sequence"], candidate["charge"])
+            return candidate
+    raise ValueError(f"none of the configured examples is in the population: {exemplars}")
+
+
 def best_precursors(frame: pd.DataFrame) -> pd.DataFrame:
     """The best-PEP spelling and run of each I/L-normalised peptide and charge.
 
