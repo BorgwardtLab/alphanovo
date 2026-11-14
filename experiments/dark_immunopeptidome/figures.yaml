@@ -57,7 +57,7 @@ figure6:
     contaminant_hits: ${storage}/fig6_mpnst/inputs/contaminant_hits.tsv
     peptide_origins: ${storage}/fig6_mpnst/inputs/hl2ad_peptide_provenance.tsv
     source_mapping: ${storage}/fig6_mpnst/inputs/universe_mass_equivalent.tsv
-    binding_predictions: /fs/pool/pool-mann-borgwardt/alphanovo/mpnst/episcan_binding/20261008_20261008T153936Z/binding_predictions.csv
+    binding_predictions: ${storage}/fig6_mpnst/episcan_binding_all_screen_20261114/binding_predictions.csv
     flow_root: ${storage}/fig6_mpnst/updates/20260923/inputs/dropbox
     flow_samples: ${storage}/fig6_mpnst/updates/20260923/inputs/flow_samples.json
     library_fasta: ${figure6.inputs.flow_root}/Logo/Figure 6j/libHL003_mpnst.fa
