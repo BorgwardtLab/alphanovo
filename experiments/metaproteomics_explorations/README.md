@@ -14,7 +14,8 @@ prediction CSVs and mzML files. Searches run stock FragPipe through the
 
 From the repository root, submit the stages. Each `submit` prints the
 SLURM job ID; `--after` starts a stage only once the named jobs succeed, and
-`--array-parallelism` limits how many candidate or search array tasks run at once.
+`--array-parallelism` limits how many candidate or search array tasks run at once. Each stage
+requests the CPUs, memory and time listed for it under `resources.stages` in the configuration.
 
 ```bash
 config=experiments/metaproteomics_explorations/metaproteome.yaml

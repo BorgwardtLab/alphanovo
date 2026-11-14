@@ -53,12 +53,20 @@ validation:
     window_fragment: {series: y, number: 2, charge: 1}
 
 resources:
-  cpus: 128
-  memory_gb: 800
   workers: 64
   ram_gb: 400
-  timeout_minutes: 1440
   native_threads: 1
+  stages:
+    reference-prepare: {cpus: 8, memory_gb: 16, timeout_minutes: 30}
+    reference-search: {cpus: 128, memory_gb: 800, timeout_minutes: 1440}
+    inputs: {cpus: 16, memory_gb: 64, timeout_minutes: 120}
+    candidates: {cpus: 64, memory_gb: 320, timeout_minutes: 240}
+    prepare: {cpus: 8, memory_gb: 16, timeout_minutes: 30}
+    search: {cpus: 128, memory_gb: 800, timeout_minutes: 1440}
+    report: {cpus: 16, memory_gb: 32, timeout_minutes: 60}
+    taxonomy: {cpus: 64, memory_gb: 96, timeout_minutes: 360}
+    validation: {cpus: 64, memory_gb: 64, timeout_minutes: 120}
+    render: {cpus: 4, memory_gb: 8, timeout_minutes: 30}
 
 slurm:
   partition: p.hpcl94c

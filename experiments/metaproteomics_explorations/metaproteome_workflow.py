@@ -177,19 +177,21 @@ def run_cli(  # noqa: PLR0913
 @app.command("submit")
 def submit_cli(
     config: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
-    stage: Annotated[Stage, typer.Option()] = Stage.ALL,
+    stage: Annotated[Stage, typer.Option(help="Stage to run; each stage requests its own resources")],
     search_name: Annotated[str | None, typer.Option()] = None,
     array_parallelism: Annotated[int, typer.Option(min=1, help="Array tasks running at once")] = 1,
     after: Annotated[list[str] | None, typer.Option(help="Job ID that must succeed first; repeatable")] = None,
 ) -> None:
-    """Submit the selected processing steps as a CPU SLURM job and print its job ID."""
+    """Submit one processing step as a CPU SLURM job and print its job ID."""
+    if stage == Stage.ALL:
+        raise typer.BadParameter("submit one stage per job and chain them with --after", param_hint="--stage")
     configuration = inputs.load_config(config)
     if search_name is not None and stage not in SEARCH_STAGES:
         raise ValueError("--search-name is valid only for a search stage")
     array = stage == Stage.CANDIDATES or (stage in SEARCH_STAGES and search_name is None)
     if array_parallelism != 1 and not array:
         raise ValueError("--array-parallelism requires stage candidates, or a search stage without --search-name")
-    resources = configuration["resources"]
+    resources = configuration["resources"]["stages"][stage.value]
     logs = Path(configuration["output_root"]) / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     command = [
@@ -208,7 +210,7 @@ def submit_cli(
     if search_name is not None:
         command.extend(["--search-name", search_name])
     thread_environment = ",".join(
-        f"{name}={resources['native_threads']}"
+        f"{name}={configuration['resources']['native_threads']}"
         for name in (
             "OMP_NUM_THREADS",
             "MKL_NUM_THREADS",

@@ -303,15 +303,16 @@ def prepare_inputs(config: dict) -> Path:
     return destination / "COMPLETE.json"
 
 
-def _search_config(config: dict, database: Path, workflow: Path, manifest: Path, name: str) -> DictConfig:
-    resources = config["resources"]
+def _search_config(config: dict, database: Path, name: str, stage: str) -> DictConfig:
+    destination = Path(config["output_root"]) / "search_inputs"
+    resources = config["resources"]["stages"][stage]
     overrides = {
         "paths.target_decoy_fasta": str(database),
-        "paths.fragpipe_workflow": str(workflow),
-        "paths.fragpipe_manifest": str(manifest),
+        "paths.fragpipe_workflow": str(destination / f"{name}.workflow"),
+        "paths.fragpipe_manifest": str(destination / f"{name}.fp-manifest"),
         "paths.output_dir": str(Path(config["output_root"]) / "searches" / name),
         **{f"tools.{key}": config["tools"][key] for key in ("fragpipe", "tools_folder", "java_home")},
-        "msfragger.ram_gb": resources["ram_gb"],
+        "msfragger.ram_gb": config["resources"]["ram_gb"],
         "msfragger.workflow_template": config["search"]["workflow"],
         "msfragger.database_slices": config["search"]["database_slices"],
         "msfragger.experiment": config["search"]["experiment"],
@@ -340,18 +341,16 @@ def _search_config_path(config: dict, name: str) -> Path:
     return Path(config["output_root"]) / "search_inputs" / f"{name}.yaml"
 
 
-def _prepare_search(config: dict, population: dict, runs: list[dict], database: Path) -> dict:
-    destination = Path(config["output_root"]) / "search_inputs"
+def _prepare_search(config: dict, population: dict, runs: list[dict], database: Path, stage: str) -> dict:
     name = population["name"]
+    search_config = _search_config(config, database, name, stage)
     mzml = {run["sample"]: run["mzml"] for run in runs}
-    manifest = destination / f"{name}.fp-manifest"
-    with manifest.open("x") as handle:
-        for sample in population["run_stems"]:
-            handle.write(f"{mzml[sample]}\t{config['search']['experiment']}\t\tDDA\n")
+    with Path(search_config.paths.fragpipe_manifest).open("x") as handle:
+        handle.writelines(
+            f"{mzml[sample]}\t{config['search']['experiment']}\t\tDDA\n" for sample in population["run_stems"]
+        )
 
-    workflow = destination / f"{name}.workflow"
-    search_config = _search_config(config, database, workflow, manifest, name)
-    dda_search.prepare_fragpipe_workflow(search_config, database, workflow)
+    dda_search.prepare_fragpipe_workflow(search_config, database, Path(search_config.paths.fragpipe_workflow))
     config_path = _search_config_path(config, name)
     OmegaConf.save(search_config, config_path, resolve=True)
     return {
@@ -396,7 +395,7 @@ def prepare_reference_searches(config: dict) -> Path:
         "common_reference": str(targets),
         "database": str(standard),
         "searches": [
-            _prepare_search(config, population, rows, standard)
+            _prepare_search(config, population, rows, standard, "reference-search")
             for population in select_searches(search_populations(rows, config["folds"]), expanded=False)
         ],
     }
@@ -440,7 +439,7 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
         "searches": [
             *reference["searches"],
             *(
-                _prepare_search(config, population, inputs["runs"], databases[population["candidates"]])
+                _prepare_search(config, population, inputs["runs"], databases[population["candidates"]], "search")
                 for population in select_searches(inputs["searches"], expanded=True)
             ),
         ],
