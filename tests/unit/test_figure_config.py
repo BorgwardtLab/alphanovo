@@ -26,6 +26,20 @@ def test_config_resolves_paths_from_its_own_directory(tmp_path):
     assert loaded["layout"]["figure6"]["size_mm"] == [180, 170]
 
 
+def test_config_keeps_symbolic_links_so_index_files_beside_them_stay_reachable(tmp_path):
+    (tmp_path / "layout.yaml").write_text("{}\n")
+    (tmp_path / "store").mkdir()
+    (tmp_path / "store/genome.fa").write_text(">chr1\nACGT\n")
+    (tmp_path / "ref").mkdir()
+    (tmp_path / "ref/genome.fa").symlink_to(tmp_path / "store/genome.fa")
+    (tmp_path / "ref/genome.fa.fai").write_text("chr1\t4\t6\t4\t5\n")
+    config = tmp_path / "figures.yaml"
+    config.write_text("layout: layout.yaml\nfigure6:\n  inputs:\n    genome: ref/../ref/genome.fa\n  outputs: {}\n")
+    genome = load_config(config)["figure6"]["inputs"]["genome"]
+    assert genome == tmp_path / "ref/genome.fa"
+    assert Path(f"{genome}.fai").is_file()
+
+
 @pytest.mark.parametrize("value", ["???", "${absent}"])
 def test_config_rejects_unresolved_values(tmp_path, value):
     config = tmp_path / "figures.yaml"

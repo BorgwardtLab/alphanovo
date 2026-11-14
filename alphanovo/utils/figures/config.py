@@ -1,5 +1,6 @@
 """Load figure inputs and settings without implicit configuration fallbacks."""
 
+import os
 from pathlib import Path
 
 from omegaconf import OmegaConf
@@ -17,7 +18,8 @@ def load_config(path: Path) -> dict:
     -------
     dict
         Resolved configuration; input and output paths are absolute ``Path`` objects. A path
-        may be a single value, a list, or a mapping of names to either.
+        may be a single value, a list, or a mapping of names to either. Symbolic links are
+        kept, so files stored beside a link, such as a FASTA index, remain next to its path.
     """
     config = OmegaConf.to_container(OmegaConf.load(path), resolve=True, throw_on_missing=True)
     if not isinstance(config, dict):
@@ -39,4 +41,4 @@ def _resolve(directory: Path, value: str | list | dict) -> Path | list | dict:
         return {key: _resolve(directory, item) for key, item in value.items()}
     if isinstance(value, list):
         return [_resolve(directory, item) for item in value]
-    return (directory / value).resolve()
+    return Path(os.path.normpath(directory / value))
