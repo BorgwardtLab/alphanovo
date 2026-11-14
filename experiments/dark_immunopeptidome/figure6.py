@@ -227,7 +227,8 @@ def _draw_cterm(ax: Axes, classes: pd.DataFrame) -> None:
 
 
 def _draw_recovery(ax: Axes, recovery: pd.DataFrame) -> None:
-    """Count ORFs of each evidence tier with an MPNST noncanonical peptide."""
+    """Count ORFs of each evidence tier with an MPNST noncanonical peptide, empty tiers dropped."""
+    recovery = recovery[recovery["orfs"] > 0]
     _horizontal_counts(ax, recovery["orfs"], [phase1_orfs.TIER_LABELS[tier] for tier in recovery.index])
     ax.tick_params(axis="y", length=0)
     ax.set(xlim=(0, recovery["orfs"].max() * 1.6), xlabel="ORFs with\npeptide")
