@@ -6,7 +6,9 @@ from collections.abc import Mapping, Sequence
 import numpy as np
 import pandas as pd
 
+from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.bootstrap import multinomial_weights
+from alphanovo.utils.metrics import MassRecallAtFDR
 from experiments.benchmark.bootstrap_metrics import _cluster_layout, _interval
 from experiments.benchmark.evaluation import ENTRY_KEYS
 
@@ -266,150 +268,43 @@ def summarize_native_scores(
     ), draws
 
 
-def _score_prefixes(frame: pd.DataFrame) -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
+def _precision_prefix(frame: pd.DataFrame, metric: MassRecallAtFDR) -> tuple[list[dict], np.ndarray, str]:
     scores = _native_scores(frame, log_probability=False)
     eligible = frame["emitted"].to_numpy(dtype=bool) & np.isfinite(scores)
-    scores_eligible = scores[eligible]
-    order = np.argsort(-scores_eligible, kind="stable")
-    scores_sorted = scores_eligible[order]
-    correct = np.cumsum(frame["is_correct"].to_numpy(dtype=bool)[eligible][order])
-    group_ends = (
-        np.flatnonzero(np.r_[scores_sorted[:-1] != scores_sorted[1:], True]) if len(order) else np.array([], dtype=int)
-    )
-    counts = group_ends + 1
-    prefixes = pd.DataFrame(
-        {
-            "native_score_threshold": scores_sorted[group_ends],
-            "retained_predictions": counts,
-            "correct_retained_predictions": correct[group_ends],
-            "precision": correct[group_ends] / counts,
-        }
-    )
-    assert prefixes["retained_predictions"].is_monotonic_increasing
-    assert prefixes.empty or counts[-1] == eligible.sum()
-    return prefixes, scores, eligible
-
-
-def _precision_prefix(frame: pd.DataFrame, precision_target: float) -> tuple[list[dict], np.ndarray, str]:
-    prefixes, scores, eligible = _score_prefixes(frame)
-    if prefixes.empty:
+    if not eligible.any():
         return [], eligible, "no_scored_predictions"
-    precision = prefixes["precision"].to_numpy()
-    qualifying = np.flatnonzero(precision >= precision_target)
-    retained = np.zeros(len(frame), dtype=bool)
-    if not len(qualifying):
-        return [], retained, "no_qualifying_cutoff"
-    group_stop = qualifying[-1]
-    prefix = prefixes.iloc[group_stop]
-    count = int(prefix["retained_predictions"])
-    cutoff = float(prefix["native_score_threshold"])
+    matches = frame["is_correct"].to_numpy(dtype=bool)
+    _, cutoff = metric.find_recall_at_fdr(matches[eligible], scores[eligible])
+    if cutoff == float("inf"):
+        return [], np.zeros(len(frame), dtype=bool), "no_qualifying_cutoff"
+    assert np.isfinite(cutoff)
     retained = eligible & (scores >= cutoff)
+    count = int(retained.sum())
+    assert 0 < count <= eligible.sum()
+    correct = int(matches[retained].sum())
+    precision = correct / count
+    assert precision >= 1 - metric.fdr
+    score_max = float(scores[eligible].max())
     intervals = [
         {
             "score_low": cutoff,
-            "score_high": float(prefixes["native_score_threshold"].iloc[0]),
+            "score_high": score_max,
             "rank_start": 1,
             "rank_stop": count,
             "retained_predictions": count,
-            "correct_retained_predictions": int(prefix["correct_retained_predictions"]),
-            "precision_cumulative_start": float(precision[0]),
-            "precision_cumulative_end": float(precision[group_stop]),
+            "correct_retained_predictions": correct,
+            "precision_cumulative_start": float(matches[eligible & (scores == score_max)].mean()),
+            "precision_cumulative_end": precision,
         }
     ]
     assert not (retained & ~eligible).any()
-    assert retained.sum() == count
-    assert not (precision[group_stop + 1 :] >= precision_target).any()
     return intervals, retained, "selected"
-
-
-def sweep_pseudo_fdr(
-    frames: Mapping[str, pd.DataFrame], fdr_max: float = 0.2, *, fdr_targets: Sequence[float] = (0.1,)
-) -> pd.DataFrame:
-    """Count the largest complete score prefix across empirical error targets.
-
-    Parameters
-    ----------
-    frames : mapping of str to pandas.DataFrame
-        Aligned scored PSMs, with the same contract as ``summarize_native_scores``.
-        Pool species before calling. Only emitted predictions with finite scores
-        enter the descending score ranking; tied scores remain together.
-    fdr_max : float, default=0.2
-        Inclusive upper bound of the sweep, in ``[0, 1]``.
-    fdr_targets : sequence of float, default=(0.1,)
-        Additional targets within ``[0, fdr_max]`` to include explicitly.
-
-    Returns
-    -------
-    pandas.DataFrame
-        One record per model and target, ordered by increasing target within
-        each model. Includes zero, the upper bound, requested targets and every
-        count-changing precision breakpoint. Counts form a nondecreasing step
-        curve: at each target select the last complete score group with original
-        cumulative precision at least ``1 - target``, including earlier dips.
-        Breakpoints use ``1 - precision``, advanced one floating-point value if
-        needed to satisfy that comparison; reported empirical error is the
-        incorrect count divided by the retained count. Empty selections have
-        count zero and undefined precision, error and native cutoff. No
-        bootstrap is needed for these counts. Selection uses reference labels
-        on the same benchmark and does not establish out-of-sample FDR control.
-    """
-    if not np.isfinite(fdr_max) or not 0 <= fdr_max <= 1:
-        raise ValueError("Require a finite pseudo-FDR sweep maximum in [0, 1]")
-    targets_requested = np.asarray(fdr_targets, dtype=float)
-    if (
-        targets_requested.ndim != 1
-        or not np.isfinite(targets_requested).all()
-        or ((targets_requested < 0) | (targets_requested > fdr_max)).any()
-    ):
-        raise ValueError("Pseudo-FDR targets must be finite and within [0, fdr_max]")
-    _validate_frames(frames)
-    summaries = []
-    for model, frame in frames.items():
-        prefixes, _, _ = _score_prefixes(frame)
-        precision = prefixes["precision"].to_numpy()
-        # A later prefix with equal or higher precision always retains more entries.
-        precision_later = np.full_like(precision, -np.inf)
-        precision_later[:-1] = np.maximum.accumulate(precision[::-1])[::-1][1:]
-        frontier = prefixes.loc[precision > precision_later].reset_index(drop=True)
-        precision_frontier = frontier["precision"].to_numpy()
-        assert (np.diff(precision_frontier) < 0).all()
-        breakpoints = 1 - precision_frontier
-        adjust = precision_frontier < 1 - breakpoints
-        breakpoints[adjust] = np.nextafter(breakpoints[adjust], 1.0)
-        assert (precision_frontier >= 1 - breakpoints).all()
-        targets = np.unique(np.r_[0.0, fdr_max, targets_requested, breakpoints[breakpoints <= fdr_max]])
-        positions = np.searchsorted(-precision_frontier, -(1 - targets), side="right") - 1
-        selected = positions >= 0
-        chosen = frontier.reindex(positions).reset_index(drop=True)
-        retained = chosen["retained_predictions"].fillna(0).astype(np.int64)
-        correct = chosen["correct_retained_predictions"].fillna(0).astype(np.int64)
-        assert retained.is_monotonic_increasing
-        assert chosen.loc[selected, "precision"].ge(1 - targets[selected]).all()
-        summaries.append(
-            pd.DataFrame(
-                {
-                    "model": model,
-                    "fdr_target": targets,
-                    "precision_target": 1 - targets,
-                    "reference_entries": len(frame),
-                    "retained_predictions": retained,
-                    "correct_retained_predictions": correct,
-                    "precision": chosen["precision"],
-                    "empirical_fdr": (retained - correct) / retained.where(retained.gt(0)),
-                    "native_score_threshold": chosen["native_score_threshold"],
-                    "selection_status": np.where(
-                        selected, "selected", "no_scored_predictions" if prefixes.empty else "no_qualifying_cutoff"
-                    ),
-                }
-            )
-        )
-    return pd.concat(summaries, ignore_index=True)
 
 
 def summarize_pseudo_fdr(
     frames: Mapping[str, pd.DataFrame], fdr_target: float = 0.05, *, num_replicates: int = 5000, seed: int = 42
 ) -> tuple[pd.DataFrame, dict[str, np.ndarray]]:
-    """Retain the largest scored prefix meeting the cumulative precision target.
+    """Summarize selections from the canonical mass-recall-at-FDR cutoff.
 
     Parameters
     ----------
@@ -445,7 +340,8 @@ def summarize_pseudo_fdr(
         raise ValueError("Require a finite pseudo-FDR target in [0, 1)")
     _validate_frames(frames)
     precision_target = 1 - fdr_target
-    selected = {model: _precision_prefix(frame, precision_target) for model, frame in frames.items()}
+    metric = MassRecallAtFDR(Alphabet(), fdr=fdr_target)
+    selected = {model: _precision_prefix(frame, metric) for model, frame in frames.items()}
     selections = {model: values[1] for model, values in selected.items()}
     summary, draws = _summarize_selections(frames, selections, num_replicates=num_replicates, seed=seed)
     retained, correct = summary["retained_predictions"], summary["correct_retained_predictions"]

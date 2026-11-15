@@ -43,6 +43,8 @@ def _validate_config(config: DictConfig) -> None:
         raise ValueError(
             "Output path is required for inference, add it with python inference.py inference.output_path=..."
         )
+    if config.inference.save_speclib and not config.inference.annotate_predictions:
+        raise ValueError("inference.save_speclib=true requires inference.annotate_predictions=true")
 
 
 def _annotate_block(
@@ -99,6 +101,15 @@ def main(config: DictConfig) -> None:
 
     # Only rank 0 receives predictions; other ranks exit after prediction gathering.
     if not predictions:
+        return
+
+    decoded = decode_prediction_table(results.predictions, model_controller.model.alphabet)
+    results.predictions[PREDICTION_COLUMN_PEPTIDE_MODIFIED] = decoded[PREDICTION_COLUMN_PEPTIDE_MODIFIED]
+    results.predictions[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED] = decoded["sequence"]
+    output_path = Path(config.inference.output_path)
+
+    if not config.inference.annotate_predictions:
+        logger.info("Saved candidates; prediction annotation is disabled.")
         return
 
     if model_controller.datamodule is None or model_controller.datamodule.test_dataset is None:

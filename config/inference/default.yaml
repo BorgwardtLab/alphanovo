@@ -22,6 +22,7 @@ sort_by_precursor_mass: true
 compute_metrics: false
 
 output_path: null
+annotate_predictions: true
 save_speclib: false
 # CPU threads that annotate predicted peptidoforms concurrently after decoding.
 annotation_workers: 1

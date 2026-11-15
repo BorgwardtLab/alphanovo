@@ -6,4 +6,5 @@ precursor_match_mode: window
 min_peptide_len: 4
 compute_metrics: true
 output_path: null
+annotate_predictions: true
 save_speclib: false

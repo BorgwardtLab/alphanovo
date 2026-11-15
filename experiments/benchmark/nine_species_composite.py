@@ -41,6 +41,7 @@ DELEAKED_BENCHMARK = "nine_species_deleaked"
 COMPARISON_BENCHMARKS = (DELEAKED_BENCHMARK, SOURCE_BENCHMARK)
 DEFAULT_CONFIG = Path(__file__).with_name("config") / "nine_species.json"
 DEFAULT_OUTPUT = Path("outputs/benchmark_report/figures/nine_species_composite")
+CANVAS_SIZE_PT = (508.24, 480.88)
 _OUTPUT_STEMS = {
     SOURCE_BENCHMARK: "nine_species_composite_leaked",
     DELEAKED_BENCHMARK: "nine_species_composite_deleaked",
@@ -223,7 +224,7 @@ def _validate_geometry(figure: Figure) -> None:
 
 
 def _fit_outer_gutters(figure: Figure) -> None:
-    """Fit the canvas to drawn content while preserving physical axes boxes."""
+    """Center drawn content on the manuscript canvas without scaling the artwork."""
     figure.set_dpi(plot_settings.resolution["dpi"])
     pad = 2 * plot_settings.linewidths["emphasis"] / 72
     for use_ink in (False, True):
@@ -248,6 +249,12 @@ def _fit_outer_gutters(figure: Figure) -> None:
             legend.get_bbox_to_anchor().get_points().mean(axis=0) / figure.dpi for legend in figure.legends
         ]
         new_width, new_height = content_width + 2 * pad, content_height + 2 * pad
+        if use_ink:
+            canvas_size_in = np.asarray(CANVAS_SIZE_PT) / 72
+            assert np.all(canvas_size_in + 1e-9 >= [new_width, new_height]), "artwork exceeds the manuscript canvas"
+            left += (canvas_size_in[0] - new_width) / 2
+            bottom += (canvas_size_in[1] - new_height) / 2
+            new_width, new_height = canvas_size_in
         figure.set_size_inches(new_width, new_height)
         for ax, (x, y, w, h) in zip(figure.axes, rectangles, strict=True):
             ax.set_position(
@@ -262,6 +269,7 @@ def _fit_outer_gutters(figure: Figure) -> None:
             text.set_position(((x * width + left) / new_width, (y * height + bottom) / new_height))
         for legend, (x, y) in zip(figure.legends, legend_positions, strict=True):
             legend.set_bbox_to_anchor(((x + left) / new_width, (y + bottom) / new_height), figure.transFigure)
+    assert np.allclose(figure.get_size_inches() * 72, CANVAS_SIZE_PT)
 
 
 def _export(figure: Figure, stem: str, output_dir: Path) -> dict[str, Path]:
@@ -289,7 +297,7 @@ def _draw_species_axis(  # noqa: PLR0913 - each axes binds a metric, its validat
             range(len(models)),
             [MODEL_ABBREVIATIONS[model] for model in models],
             rotation=90,
-            ha="center",
+            ha="right",
             va="center",
             rotation_mode="anchor",
             fontsize=plot_settings.axes["tick_size"],

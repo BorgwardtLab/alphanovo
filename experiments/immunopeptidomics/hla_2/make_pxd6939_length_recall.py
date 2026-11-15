@@ -70,6 +70,7 @@ def _draw(ax: plt.Axes, frames: dict[str, pd.DataFrame], metric_col: str, title:
             frames[model_key].set_index("len_bin")[metric_col].reindex(counts.index),
             color=model_color(model_key),
             marker=model_marker(model_key),
+            clip_on=False,
         )
     # Six ragged bin labels collide head-on at single-column width; rotation is cheaper than dropping labels.
     ax.set_xticks(list(xs), [str(v) for v in counts.index], rotation=45, ha="right")

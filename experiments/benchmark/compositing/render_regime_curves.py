@@ -1,4 +1,4 @@
-"""Render all score thresholds for three curve families by benchmark regime."""
+"""Render the supplementary precision-recall, precision-coverage and recall-coverage panels."""
 
 import shlex
 import sys

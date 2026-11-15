@@ -87,6 +87,7 @@ def draw_length_metric(
             frames[model_key].set_index("nAA")[metric_col].reindex(counts.index),
             color=model_color(model_key),
             marker=model_marker(model_key),
+            clip_on=False,
         )
     ax.set_xticks(list(xs), [str(v) for v in counts.index])
     ax.set_title(title)

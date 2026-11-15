@@ -9,6 +9,7 @@ inference:
   peak_path: ???
   output_path: outputs/benchmark/alphanovo
   compute_metrics: false
+  annotate_predictions: false
 loaders:
   val_batch_size: 32
 data:

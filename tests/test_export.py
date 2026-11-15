@@ -1,5 +1,6 @@
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pandas as pd
@@ -9,6 +10,7 @@ from alphabase.peptide.fragment import create_fragment_mz_dataframe, flatten_fra
 from alphabase.spectral_library.annotate import annotate_fragments_flat
 from alphabase.spectral_library.flat import SpecLibFlat
 from alphabase.spectral_library.metrics import apply_precursor_metrics
+from omegaconf import OmegaConf
 
 from alphanovo.constants import CHARGED_FRAG_TYPES, FRAGMENT_MASS_TOL_PPM
 from alphanovo.dataset.dataset import InMemoryDataset
@@ -16,7 +18,7 @@ from alphanovo.utils.anchor_bag import compute_anchor_bag
 from alphanovo.utils.data import PREDICTION_COLUMN_BAGS
 from alphanovo.utils.fragment_annotation import annotate_fragments
 from alphanovo.utils.prediction_speclib_writer import (
-    CANDIDATE_IDENTITY,
+    ANNOTATION_COLUMNS,
     PRECURSOR_METRICS,
     SPECTRUM_IDENTITY,
     SpecLibWriter,
@@ -24,6 +26,7 @@ from alphanovo.utils.prediction_speclib_writer import (
     attach_annotations,
     decode_prediction_table,
 )
+from scripts import inference
 
 TEST_DATA = Path(__file__).resolve().parent / "test_data"
 
@@ -155,6 +158,71 @@ def test_attach_annotations_distinguishes_beams_for_same_spectrum():
         "[AAA]A[GLPPP]",
         "[AA]AAA[PPV]P",
     ]
+
+
+@pytest.fixture
+def inference_output(tmp_path, alphabet, annotation_inputs, monkeypatch):
+    results, library = annotation_inputs
+    library._protein_df = pd.DataFrame()
+    library.precursor_df["sequence"] = "PEPTIDEK"
+    library.precursor_df["mods"] = ""
+    library.precursor_df["mod_sites"] = ""
+    library.precursor_df["nAA"] = 8
+    library.precursor_df["rt"] = 1.0
+    library.precursor_df["rt_norm"] = 0.5
+    source = tmp_path / "run.hdf"
+    library.save_hdf(str(source))
+    dataset = InMemoryDataset(str(source))
+    controller = Mock(
+        model=SimpleNamespace(alphabet=alphabet),
+        datamodule=SimpleNamespace(test_dataset=dataset),
+    )
+    controller.evaluate.side_effect = lambda *args, **kwargs: Results(
+        metrics=None, predictions=results.predictions.copy(deep=True), name=source.stem
+    )
+    monkeypatch.setattr(inference, "ModelController", lambda config: controller)
+    return OmegaConf.create(
+        {
+            "inference": {
+                "model": {"checkpoint": "checkpoint.ckpt"},
+                "peak_path": str(source),
+                "output_path": str(tmp_path / "predictions"),
+                "annotate_predictions": True,
+                "save_speclib": False,
+            }
+        }
+    )
+
+
+@pytest.mark.parametrize("save_speclib", [False, True])
+def test_inference_annotation_preserves_candidate_csv(inference_output, save_speclib, monkeypatch):
+    config = inference_output
+    output = Path(config.inference.output_path)
+    config.inference.save_speclib = save_speclib
+    inference.main.__wrapped__(config)
+    annotated = pd.read_csv(output / "run_predictions.csv")
+    assert set(ANNOTATION_COLUMNS).issubset(annotated.columns)
+    assert (output / "run.hdf").exists() == save_speclib
+
+    config.inference.output_path = str(output / "without_annotation")
+    config.inference.annotate_predictions = False
+    config.inference.save_speclib = False
+    annotate = Mock(side_effect=AssertionError("Annotation must not run"))
+    monkeypatch.setattr(inference, "annotate_predictions", annotate)
+    inference.main.__wrapped__(config)
+    candidates = pd.read_csv(output / "without_annotation/run_predictions.csv")
+    pd.testing.assert_frame_equal(annotated.drop(columns=list(ANNOTATION_COLUMNS)), candidates, check_exact=True)
+    assert not set(ANNOTATION_COLUMNS).intersection(candidates.columns)
+    assert not (output / "without_annotation/run.hdf").exists()
+    annotate.assert_not_called()
+
+
+def test_inference_rejects_speclib_without_annotation(inference_output):
+    inference_output.inference.annotate_predictions = False
+    inference_output.inference.save_speclib = True
+    with pytest.raises(ValueError, match="requires inference.annotate_predictions=true"):
+        inference.main.__wrapped__(inference_output)
+    assert not Path(inference_output.inference.output_path).exists()
 
 
 def _top_candidate(dataset: InMemoryDataset, source_file: str, spec_idx: int, tokens: list[int]) -> dict:

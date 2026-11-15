@@ -24,6 +24,7 @@ from alphanovo.utils.figures.bands import validate_stroke_widths
 from alphanovo.utils.figures.config import MODEL_COLORS, MODEL_MARKERS
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.labels import compact_count
+from alphanovo.utils.figures.layout import check_artwork, extent_pt
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
 
 PANELS_DIR = Path(os.environ.get("ALPHANOVO_HLA_OUTPUT_DIR", "outputs/benchmark/hla"))
@@ -378,7 +379,9 @@ def validate_canvas(fig: plt.Figure) -> None:
                 bounds.x1 <= fig.bbox.width + 0.5,
                 bounds.y1 <= fig.bbox.height + 0.5,
             )
-        ), f"{type(artist).__name__} overflows the {width:.3f} x {height:.3f} in canvas: {bounds.extents / fig.dpi} in"
+        ), (
+            f"{type(artist).__name__} overflows the {width:.3f} x {height:.3f} in canvas: {np.asarray(bounds.extents) / fig.dpi} in"
+        )
 
 
 def save_tile(fig: plt.Figure, name: str, subdir: str = "") -> Path:
@@ -437,7 +440,7 @@ def save_legend_panel(
 
 
 def save_legend_handles(handles: Sequence[Artist], out_dir: Path, name: str, *, ncol: int = 0) -> Path:
-    """Save a compact standalone key matching the data panels' proxy artists.
+    """Save a compact standalone key including the proxies' marker and stroke bounds.
 
     Parameters
     ----------
@@ -472,11 +475,23 @@ def save_legend_handles(handles: Sequence[Artist], out_dir: Path, name: str, *, 
             handleheight=0.6,
         )
         fig.canvas.draw()
-        extent = legend.get_window_extent().transformed(fig.dpi_scale_trans.inverted())
-        width = (math.ceil(extent.width * DPI) + 1) / DPI
+        box_left, box_top, box_right, box_bottom = extent_pt(fig, [legend])
+        ink_left, ink_top, ink_right, ink_bottom = extent_pt(fig, [legend, *legend.legend_handles])
+        padding_pt = plot_settings.linewidths["emphasis"] / 2 + 72 / DPI
+        width = math.ceil((ink_right - ink_left + 2 * padding_pt) * DPI / 72) / DPI
         if width <= budget:
-            fig.set_size_inches(width, (math.ceil(extent.height * DPI) + 1) / DPI)
-            legend.set_bbox_to_anchor((0.5, 0.5), transform=fig.transFigure)
+            height = math.ceil((ink_bottom - ink_top + 2 * padding_pt) * DPI / 72) / DPI
+            assert width > 0
+            assert height > 0
+            fig.set_size_inches(width, height)
+            legend.set_bbox_to_anchor(
+                (
+                    0.5 + (box_left + box_right - ink_left - ink_right) / (2 * width * 72),
+                    0.5 - (box_top + box_bottom - ink_top - ink_bottom) / (2 * height * 72),
+                ),
+                transform=fig.transFigure,
+            )
+            check_artwork(fig)
             path = save_figure_formats(fig, out_dir, name)
             plt.close(fig)
             return path

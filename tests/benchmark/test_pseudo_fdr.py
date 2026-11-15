@@ -4,12 +4,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from alphanovo.utils.metrics import MassRecallAtFDR
 from experiments.benchmark.native_score_threshold import (
     attach_peptide_identities,
     count_unique_peptides,
     summarize_native_scores,
     summarize_pseudo_fdr,
-    sweep_pseudo_fdr,
 )
 
 
@@ -45,10 +45,23 @@ def make_entries():
             [(1, 20, 2, 21, 18, 1.0, 0.9)],
             0.1,
         ),
+        ([True] * 3 + [False] * 7, [1] * 10, [(1, 10, 1, 1, 3, 0.3, 0.3)], np.nextafter(0.7, 1)),
+        ([True, True], [1, 1], [(1, 2, 1, 1, 2, 1.0, 1.0)], 0.0),
     ],
-    ids=["exact-boundary", "initial-failure", "excluded-tail", "include-tie", "reject-tie", "recovered-prefix"],
+    ids=[
+        "exact-boundary",
+        "initial-failure",
+        "excluded-tail",
+        "include-tie",
+        "reject-tie",
+        "recovered-prefix",
+        "complement-rounding-accepted",
+        "zero-fdr",
+    ],
 )
-def test_select_longest_qualifying_complete_tie_prefix(make_entries, correct, scores, ranges_expected, fdr_target):
+def test_select_longest_qualifying_complete_tie_prefix(
+    make_entries, alphabet, correct, scores, ranges_expected, fdr_target
+):
     frame = make_entries(correct, scores).sample(frac=1, random_state=42)
     summary, _ = summarize_pseudo_fdr({"model": frame}, fdr_target, num_replicates=32)
     result = summary.iloc[0]
@@ -80,37 +93,27 @@ def test_select_longest_qualifying_complete_tie_prefix(make_entries, correct, sc
     assert result.precision_target == 1 - fdr_target
     assert result.score_comparison == ">="
     assert result.interval_conditioning == "selected_threshold_fixed"
-    sweep = sweep_pseudo_fdr({"model": frame}, fdr_targets=(fdr_target,))
-    columns = [
-        "model",
-        "fdr_target",
-        "precision_target",
-        "reference_entries",
-        "retained_predictions",
-        "correct_retained_predictions",
-        "precision",
-        "empirical_fdr",
-        "native_score_threshold",
-        "selection_status",
-    ]
-    pd.testing.assert_frame_equal(
-        sweep.loc[sweep.fdr_target.eq(fdr_target), columns].reset_index(drop=True), summary[columns]
+    recall, cutoff = MassRecallAtFDR(alphabet, fdr=fdr_target).find_recall_at_fdr(
+        frame.is_correct.to_numpy(), frame.score.to_numpy()
     )
+    assert result.native_score_threshold == cutoff
+    assert result.correct_retained_predictions / result.reference_entries == recall
 
 
 @pytest.mark.parametrize(
-    ("correct", "scores", "emitted", "status_expected"),
+    ("correct", "scores", "emitted", "status_expected", "fdr_target"),
     [
-        ([False, False], [2, 1], [True, True], "no_qualifying_cutoff"),
-        ([True, False], [1, 1], [True, True], "no_qualifying_cutoff"),
-        ([True, False], [np.nan, np.nan], [True, True], "no_scored_predictions"),
-        ([False, False], [2, 1], [False, False], "no_scored_predictions"),
+        ([False, False], [2, 1], [True, True], "no_qualifying_cutoff", 0.05),
+        ([True, False], [1, 1], [True, True], "no_qualifying_cutoff", 0.05),
+        ([True, False], [np.nan, np.nan], [True, True], "no_scored_predictions", 0.05),
+        ([False, False], [2, 1], [False, False], "no_scored_predictions", 0.05),
+        ([True] * 3 + [False] * 7, [1] * 10, [True] * 10, "no_qualifying_cutoff", 0.7),
     ],
-    ids=["incorrect", "mixed-tie", "missing-scores", "empty-predictions"],
+    ids=["incorrect", "mixed-tie", "missing-scores", "empty-predictions", "complement-rounding-rejected"],
 )
-def test_empty_selection_is_unavailable(make_entries, correct, scores, emitted, status_expected):
+def test_empty_selection_is_unavailable(make_entries, correct, scores, emitted, status_expected, fdr_target):
     frame = make_entries(correct, scores).assign(emitted=emitted)
-    summary, draws = summarize_pseudo_fdr({"model": frame}, num_replicates=32)
+    summary, draws = summarize_pseudo_fdr({"model": frame}, fdr_target, num_replicates=32)
     result = summary.iloc[0]
     assert result.retained_predictions == 0
     assert result.correct_retained_predictions == 0
@@ -123,11 +126,6 @@ def test_empty_selection_is_unavailable(make_entries, correct, scores, emitted, 
     assert np.isnan(result.ci_high)
     assert result.interval_status == "undefined_point"
     assert np.isnan(draws["model"]).all()
-    sweep = sweep_pseudo_fdr({"model": frame})
-    assert sweep.fdr_target.tolist() == [0, 0.1, 0.2]
-    assert sweep.retained_predictions.eq(0).all()
-    assert sweep.selection_status.eq(status_expected).all()
-    assert sweep[["precision", "empirical_fdr", "native_score_threshold"]].isna().all().all()
 
 
 def test_selection_excludes_nonfinite_scores_and_empty_predictions(make_entries):
@@ -146,10 +144,6 @@ def test_selection_excludes_nonfinite_scores_and_empty_predictions(make_entries)
     assert result.native_score_threshold == 6
     assert result.precision == 0.95
     assert result.reference_entries == 25
-    sweep = sweep_pseudo_fdr({"model": frame})
-    assert sweep.retained_predictions.tolist() == [19, 20, 21, 21, 21]
-    assert sweep.correct_retained_predictions.eq(19).all()
-    assert sweep.reference_entries.eq(25).all()
 
 
 def test_pool_species_before_selecting_entry_weighted_precision(make_entries):
@@ -163,9 +157,6 @@ def test_pool_species_before_selecting_entry_weighted_precision(make_entries):
     assert result.reference_backbones == 2
     assert result.precision == 0.95
     assert frame.groupby("species").is_correct.mean().mean() == 0.5
-    sweep = sweep_pseudo_fdr({"model": frame})
-    assert sweep.retained_predictions.tolist() == [0, 20, 20, 20]
-    assert sweep.loc[sweep.retained_predictions.gt(0), "precision"].eq(0.95).all()
 
 
 @pytest.mark.parametrize("transform", ["log", "negative_affine"])
@@ -208,59 +199,10 @@ def test_paired_bootstrap_holds_selected_thresholds_fixed(make_entries):
         np.testing.assert_array_equal(draws_selected[model], draws_fixed[model])
 
 
-@pytest.mark.parametrize(
-    ("correct", "scores", "fdr_max", "targets", "breakpoints", "counts"),
-    [
-        (
-            [True] * 9 + [False] * 2 + [True] * 9 + [False],
-            None,
-            0.2,
-            (0.1,),
-            [1 - 0.9, 1 - 18 / 21],
-            [9, 20, 20, 21, 21],
-        ),
-        ([False] + [True] * 9, None, 0.2, (0.1,), [1 - 0.9], [0, 10, 10, 10]),
-        ([True] * 9 + [False] * 2, [2] * 9 + [1] * 2, 0.2, (0.1,), [1 - 9 / 11], [9, 9, 11, 11]),
-        ([True] * 3 + [False] * 7, [1] * 10, 0.8, (0.7,), [np.nextafter(0.7, 1)], [0, 0, 10, 10]),
-        ([False, False], [2, 1], 1.0, (0.1,), [], [0, 0, 2]),
-        ([True, True], [2, 1], 0.0, (), [], [2]),
-    ],
-    ids=["recovered-dip", "initial-failure", "complete-ties", "complement-rounding", "all-candidates", "zero-only"],
-)
-def test_sweep_exact_steps_match_direct_prefix_scan(
-    make_entries, correct, scores, fdr_max, targets, breakpoints, counts
-):
-    frame = make_entries(correct, scores).sample(frac=1, random_state=42)
-    sweep = sweep_pseudo_fdr({"model": frame}, fdr_max, fdr_targets=targets)
-    np.testing.assert_array_equal(sweep.fdr_target, np.unique([0, fdr_max, *targets, *breakpoints]))
-    assert sweep.retained_predictions.tolist() == counts
-    assert sweep.retained_predictions.is_monotonic_increasing
-    for result in sweep.itertuples():
-        qualifying = []
-        for cutoff in frame.score.unique():
-            selected = frame.loc[frame.score.ge(cutoff)]
-            if selected.is_correct.mean() >= 1 - result.fdr_target:
-                qualifying.append((len(selected), int(selected.is_correct.sum()), cutoff))
-        if qualifying:
-            count, matched, cutoff = max(qualifying)
-            assert result.retained_predictions == count
-            assert result.correct_retained_predictions == matched
-            assert result.native_score_threshold == cutoff
-            assert result.precision == matched / count
-            assert result.empirical_fdr == (count - matched) / count
-            assert result.selection_status == "selected"
-        else:
-            assert result.retained_predictions == result.correct_retained_predictions == 0
-            assert np.isnan(result.precision)
-            assert result.selection_status == "no_qualifying_cutoff"
-
-
-@pytest.mark.parametrize(
-    ("fdr_max", "targets"), [(-0.1, ()), (1.1, ()), (np.nan, ()), (0.2, (-0.1,)), (0.2, (0.3,)), (0.2, (np.nan,))]
-)
-def test_sweep_rejects_invalid_target_ranges(make_entries, fdr_max, targets):
+@pytest.mark.parametrize("fdr_target", [-0.1, 1.0, 1.1, np.nan, np.inf])
+def test_selection_rejects_invalid_target(make_entries, fdr_target):
     with pytest.raises(ValueError, match="pseudo-FDR|Pseudo-FDR"):
-        sweep_pseudo_fdr({"model": make_entries([True])}, fdr_max, fdr_targets=targets)
+        summarize_pseudo_fdr({"model": make_entries([True])}, fdr_target)
 
 
 def test_unique_peptides_preserve_modifications_and_pool_species(make_entries):
