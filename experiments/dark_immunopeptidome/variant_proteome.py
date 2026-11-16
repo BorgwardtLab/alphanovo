@@ -691,10 +691,11 @@ def shuffled_controls(targets: list[str], proteins: dict[str, str], settings: di
     """Draw reference-excluded shuffled controls, one set of replicates per target.
 
     Every residue is permuted, so length and composition are preserved and neither terminus is
-    held fixed. A draw that spells a target, repeats a draw of the same target or is explained by
-    a reference protein within the substitution depth is redrawn, so each target keeps the
-    requested replicate count. The remaining draws are kept in the order they were drawn, so
-    the replicate number is the draw order.
+    held fixed. A draw that spells a target, repeats a control of any target or is explained by
+    a reference protein within the substitution depth is redrawn, so every control sequence is
+    unique and each target keeps the requested replicate count. Targets that share a composition
+    can draw the same shuffle; within a round the target listed first keeps it. The remaining
+    draws are kept in the order they were drawn, so the replicate number is the draw order.
 
     Parameters
     ----------
@@ -731,7 +732,7 @@ def shuffled_controls(targets: list[str], proteins: dict[str, str], settings: di
         matched = find_mass_equivalent_matches(set().union(*drawn.values()), proteins, options=screen, workers=workers)
         excluded |= matched
         for target, queries in drawn.items():
-            kept[target].extend([query for query in queries if query not in matched][: pending[target]])
+            kept[target].extend([query for query in queries if query not in excluded][: pending[target]])
             excluded |= set(kept[target])
         logger.info(
             "Round {}: {} draws screened, {} reference-explained, {} targets still short",

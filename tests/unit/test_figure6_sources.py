@@ -3,6 +3,7 @@
 import gzip
 import subprocess
 from dataclasses import dataclass, field
+from itertools import permutations
 
 import numpy as np
 import pandas as pd
@@ -254,6 +255,19 @@ def test_shuffled_controls_preserve_composition_and_exclude_reference_matches():
     )
     screen = MassEquivalentSearchOptions(max_substitutions=2, include_exact=True)
     assert find_mass_equivalent_matches(set(controls["query"]), proteins, options=screen) == set()
+
+
+def test_shuffled_controls_of_targets_sharing_a_composition_are_unique():
+    settings = {
+        "control_replicates": 5,
+        "control_seed": 3,
+        "control_max_rounds": 50,
+        "control_chunk_size": 2,
+        "max_substitutions": 0,
+    }
+    controls = variant_proteome.shuffled_controls(["AAGK", "KGAA"], {"P1": "MMMM"}, settings, 1)
+    assert controls.groupby("target").size().tolist() == [5, 5]
+    assert sorted(controls["query"]) == sorted({"".join(order) for order in permutations("AAGK")} - {"AAGK", "KGAA"})
 
 
 def test_shuffled_controls_completed_in_the_last_allowed_round_are_returned():
