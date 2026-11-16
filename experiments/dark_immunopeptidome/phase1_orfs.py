@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from alphanovo.utils.fasta_mapping import peptide_search, read_fasta_records
+from alphanovo.utils.fasta_mapping import read_fasta_records
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, find_mass_equivalent_matches
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.dark_immunopeptidome import mpnst_dia
@@ -83,15 +83,11 @@ def match_peptides(
         All ORFs at the earliest depth and lexicographically first spelling for each
         peptide lacking a canonical explanation through the full search depth.
     """
-    if max_substitutions == 0:
-        orf_candidates, _, _ = peptide_search(peptides, canonical, normalizer=normalize_peptide_sequence)
-    else:
-        canonical_matches = find_mass_equivalent_matches(
-            peptides,
-            canonical,
-            options=MassEquivalentSearchOptions(max_substitutions=max_substitutions, include_exact=True),
-        )
-        orf_candidates = peptides - canonical_matches
+    orf_candidates = peptides - find_mass_equivalent_matches(
+        peptides,
+        canonical,
+        options=MassEquivalentSearchOptions(max_substitutions=max_substitutions, include_exact=True),
+    )
 
     hits = mpnst_dia.earliest_matches(
         orf_candidates, {str(index): sequence for index, sequence in enumerate(orfs.sequence)}, max_substitutions

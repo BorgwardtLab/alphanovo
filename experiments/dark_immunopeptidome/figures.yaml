@@ -86,6 +86,7 @@ figure6:
     control_replicates: 1000
     control_seed: 0
     control_max_rounds: 10
+    control_chunk_size: 1000
     control_workers: ${figure6.settings.stages.tables.cpus_per_task}
     cell_line_wells:
       ST88-14: [C11, C12]

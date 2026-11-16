@@ -16,7 +16,7 @@ from itertools import product
 from alphabase.constants.aa import calc_AA_masses
 
 from alphanovo.constants import INSTRUMENT_MASS_TOL_DA
-from alphanovo.utils.fasta_mapping import matched_peptides
+from alphanovo.utils.fasta_mapping import matched_peptides, scan_protein_slices
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 STANDARD_AMINO_ACIDS = "GAVLIPFWMSTCYHDENQKR"
@@ -33,7 +33,9 @@ class MassEquivalentSearchOptions:
     Parameters
     ----------
     max_substitutions : int
-        Swap-table substitutions composed per variant.
+        Swap-table substitutions composed per variant. Zero generates no
+        substitution variants, so only the exact sequence (with ``include_exact``)
+        and modification-derived variants are searched.
     include_exact : bool
         Search the normalized original peptide as well as its variants.
     chunk_size : int | None
@@ -273,8 +275,9 @@ def variant_map(
         normalized = normalize_peptide_sequence(peptide)
         if options.include_exact:
             variant_to_peptides.setdefault(normalized, set()).add(peptide)
-        for variant in generate_variants(normalized, table, options.max_substitutions):
-            variant_to_peptides.setdefault(variant, set()).add(peptide)
+        if options.max_substitutions:
+            for variant in generate_variants(normalized, table, options.max_substitutions):
+                variant_to_peptides.setdefault(variant, set()).add(peptide)
         if peptide_to_modified:
             for modified in peptide_to_modified.get(peptide, ()):
                 for variant in generate_modified_mass_equivalent_variants(modified):
@@ -304,7 +307,10 @@ def find_mass_equivalent_matches(
     options : MassEquivalentSearchOptions | None, optional
         Variant generation and batching settings.
     workers : int, optional
-        Processes scanning disjoint slices of the reference.
+        Forked processes. Without ``chunk_size`` they scan disjoint slices of the
+        reference for one search of every variant. With ``chunk_size`` each one
+        expands and searches whole batches against the full reference, which
+        spreads the variant generation when there are many peptides.
 
     Returns
     -------
@@ -319,17 +325,16 @@ def find_mass_equivalent_matches(
 
     table = build_swap_table()
     ordered = sorted(peptides)
-    batch_size = options.chunk_size or len(ordered)
-    explained: set[str] = set()
-    for start in range(0, len(ordered), batch_size):
-        variant_to_peptides = variant_map(
-            ordered[start : start + batch_size],
-            table,
-            peptide_to_modified,
-            options,
-        )
-        if not variant_to_peptides:
-            continue
-        for variant in matched_peptides(variant_to_peptides, fasta, normalize_peptide_sequence, workers):
-            explained.update(variant_to_peptides[variant])
-    return explained
+
+    def explained(batch: list[str], scan_workers: int) -> set[str]:
+        variant_to_peptides = variant_map(batch, table, peptide_to_modified, options)
+        matched = matched_peptides(variant_to_peptides, fasta, normalize_peptide_sequence, scan_workers)
+        return {peptide for variant in matched for peptide in variant_to_peptides[variant]}
+
+    if options.chunk_size is None:
+        return explained(ordered, workers)
+    batches = [ordered[start : start + options.chunk_size] for start in range(0, len(ordered), options.chunk_size)]
+    parts = scan_protein_slices(
+        lambda slice_: set().union(*(explained(batch, 1) for batch in slice_)), batches, workers
+    )
+    return set().union(*parts)

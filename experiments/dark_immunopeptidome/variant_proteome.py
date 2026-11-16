@@ -26,7 +26,6 @@ import subprocess
 from collections import defaultdict
 from dataclasses import dataclass, field
 from itertools import combinations
-from multiprocessing import get_context
 from pathlib import Path
 
 import ahocorasick
@@ -35,12 +34,13 @@ import pandas as pd
 from loguru import logger
 
 from alphanovo.utils.fasta_mapping import read_fasta_records
-from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
+from alphanovo.utils.mass_equivalent import (
+    MassEquivalentSearchOptions,
+    build_swap_table,
+    find_mass_equivalent_matches,
+    generate_variants,
+)
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.dark_immunopeptidome import mpnst_dia
-
-_REFERENCE_PROTEINS: dict[str, str] = {}
-_REFERENCE_DEPTH = 0
 
 CODON_TABLE = {
     "TTT": "F", "TTC": "F", "TTA": "L", "TTG": "L", "CTT": "L", "CTC": "L", "CTA": "L", "CTG": "L",
@@ -687,40 +687,6 @@ def genome_matches(peptides: set[str], genome: Path, transcripts: Path) -> set[s
     return found
 
 
-def _screen_chunk(queries: tuple[str, ...]) -> set[str]:
-    return set(mpnst_dia.earliest_matches(set(queries), _REFERENCE_PROTEINS, _REFERENCE_DEPTH).peptide)
-
-
-def reference_matched(queries: set[str], proteins: dict[str, str], max_substitutions: int, workers: int) -> set[str]:
-    """Queries that a reference protein explains within the substitution depth.
-
-    Parameters
-    ----------
-    queries : set of str
-        I/L-normalised sequences to screen.
-    proteins : dict of str to str
-        Reference proteins, as :func:`phase1_orfs.canonical_sequences` returns them.
-    max_substitutions : int
-        Deepest mass-equivalent substitution count searched.
-    workers : int
-        Processes screening chunks in parallel; the proteins are inherited by fork.
-
-    Returns
-    -------
-    set of str
-        The explained queries.
-    """
-    global _REFERENCE_PROTEINS, _REFERENCE_DEPTH
-    _REFERENCE_PROTEINS, _REFERENCE_DEPTH = proteins, max_substitutions
-    ordered = sorted(queries)
-    chunks = [tuple(ordered[start :: workers * 4]) for start in range(workers * 4)]
-    chunks = [chunk for chunk in chunks if chunk]
-    if workers == 1:
-        return set().union(*(_screen_chunk(chunk) for chunk in chunks)) if chunks else set()
-    with get_context("fork").Pool(workers) as pool:
-        return set().union(*pool.map(_screen_chunk, chunks)) if chunks else set()
-
-
 def shuffled_controls(targets: list[str], proteins: dict[str, str], settings: dict, workers: int) -> pd.DataFrame:
     """Draw reference-excluded shuffled controls, one set of replicates per target.
 
@@ -736,17 +702,20 @@ def shuffled_controls(targets: list[str], proteins: dict[str, str], settings: di
     proteins : dict of str to str
         Reference proteins the controls are screened against.
     settings : dict
-        ``control_replicates``, ``control_seed``, ``control_max_rounds`` and
-        ``max_substitutions``.
+        ``control_replicates``, ``control_seed``, ``control_max_rounds``, ``control_chunk_size``
+        (draws expanded per batch of the reference screen) and ``max_substitutions``.
     workers : int
-        Processes used by :func:`reference_matched`.
+        Processes screening batches of draws against the reference.
 
     Returns
     -------
     pandas.DataFrame
         ``target``, ``replicate`` and ``query`` of every retained control.
     """
-    replicates, depth = settings["control_replicates"], settings["max_substitutions"]
+    replicates = settings["control_replicates"]
+    screen = MassEquivalentSearchOptions(
+        max_substitutions=settings["max_substitutions"], include_exact=True, chunk_size=settings["control_chunk_size"]
+    )
     rng = np.random.default_rng(settings["control_seed"])
     residues = {target: np.array(list(target)) for target in targets}
     excluded, kept = set(targets), {target: [] for target in targets}
@@ -759,7 +728,7 @@ def shuffled_controls(targets: list[str], proteins: dict[str, str], settings: di
             - excluded
             for target, missing in pending.items()
         }
-        matched = reference_matched(set().union(*drawn.values()), proteins, depth, workers)
+        matched = find_mass_equivalent_matches(set().union(*drawn.values()), proteins, options=screen, workers=workers)
         excluded |= matched
         for target, queries in drawn.items():
             kept[target].extend(sorted(queries - matched)[: pending[target]])

@@ -88,11 +88,24 @@ def test_fasta_attribution_reuses_mass_equivalent_search() -> None:
     assert explained == {"VEIIANDQGDR"}
 
 
-def test_fasta_attribution_can_include_exact_matches() -> None:
+@pytest.mark.parametrize(
+    ("max_substitutions", "chunk_size", "workers", "expected"),
+    [
+        (0, None, 1, {"PEPTIDEK"}),
+        (1, None, 1, {"PEPTIDEK", "VEIIANDQGDR"}),
+        (1, 1, 2, {"PEPTIDEK", "VEIIANDQGDR"}),
+    ],
+)
+def test_exact_matches_join_the_substitution_matches_of_the_requested_depth(
+    max_substitutions: int, chunk_size: int | None, workers: int, expected: set[str]
+) -> None:
     explained = find_mass_equivalent_matches(
-        {"PEPTIDEK"},
-        {"reference": "XXPEPTIDEKXX"},
-        options=MassEquivalentSearchOptions(include_exact=True),
+        {"PEPTIDEK", "VEIIANDQGDR", "WWWWK"},
+        {"first": "XXPEPTIDEKXX", "second": "XXVEIIANDQGNRXX"},
+        options=MassEquivalentSearchOptions(
+            max_substitutions=max_substitutions, include_exact=True, chunk_size=chunk_size
+        ),
+        workers=workers,
     )
 
-    assert explained == {"PEPTIDEK"}
+    assert explained == expected

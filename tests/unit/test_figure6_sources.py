@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import pandas as pd
 import pytest
 
+from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, find_mass_equivalent_matches
 from experiments.dark_immunopeptidome import source_screen, variant_proteome
 from experiments.dark_immunopeptidome.variant_proteome import Genome, Model, Variant
 
@@ -236,7 +237,13 @@ def test_genome_matches_use_six_genome_frames_and_three_forward_transcript_frame
 def test_shuffled_controls_preserve_composition_and_exclude_reference_matches():
     targets = ["PEPTIDEKK", "AGGWWMKRR"]
     proteins = {"P1": "MMPEPTIDEKKAA", "P2": "WWAGGMKRRQQ"}
-    settings = {"control_replicates": 4, "control_seed": 7, "control_max_rounds": 10, "max_substitutions": 2}
+    settings = {
+        "control_replicates": 4,
+        "control_seed": 7,
+        "control_max_rounds": 10,
+        "control_chunk_size": 2,
+        "max_substitutions": 2,
+    }
     controls = variant_proteome.shuffled_controls(targets, proteins, settings, 1)
     assert controls.groupby("target").size().to_dict() == dict.fromkeys(targets, 4)
     assert controls["query"].nunique() == len(controls)
@@ -244,11 +251,18 @@ def test_shuffled_controls_preserve_composition_and_exclude_reference_matches():
     assert all(
         sorted(query) == sorted(target) for query, target in zip(controls["query"], controls.target, strict=True)
     )
-    assert variant_proteome.reference_matched(set(controls["query"]), proteins, 2, 1) == set()
+    screen = MassEquivalentSearchOptions(max_substitutions=2, include_exact=True)
+    assert find_mass_equivalent_matches(set(controls["query"]), proteins, options=screen) == set()
 
 
 def test_shuffled_controls_completed_in_the_last_allowed_round_are_returned():
-    settings = {"control_replicates": 3, "control_seed": 1, "control_max_rounds": 1, "max_substitutions": 0}
+    settings = {
+        "control_replicates": 3,
+        "control_seed": 1,
+        "control_max_rounds": 1,
+        "control_chunk_size": 2,
+        "max_substitutions": 0,
+    }
     controls = variant_proteome.shuffled_controls(["PEPTIDEKK", "AGGWWMKRRQ"], {"P1": "MMAA"}, settings, 1)
     assert controls.groupby("target").size().tolist() == [3, 3]
 
