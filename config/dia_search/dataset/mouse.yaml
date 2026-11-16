@@ -3,7 +3,7 @@ paths:
   checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/ms9_pp2_comp02_pd_retr/model-epoch12-step058020-peprecall0.5156.ckpt
   reference_fastas:
     - /fs/pool/pool-mann-projects/Maria_Wahle/Projects/DARK/FASTA/mouse/UP000000589_10090_additional.fasta
-  hdf_dir: /fs/pool/pool-mann-projects/Maria_Wahle/Projects/DARK/mouse_dda/hdf
+  hdf_dir: /fs/pool/pool-mann-projects/Lebedev/dark/mouse_dda/hdf_isowin
   predictions:
     - /fs/pool/pool-mann-projects/Maria_Wahle/Projects/DARK/mouse_dda/alphanovo/*_predictions.csv
   output_dir: /fs/pool/pool-mann-projects/Lebedev/dark/mouse_dia_search/benchmark
