@@ -329,7 +329,7 @@ def main(config: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> 
             configuration,
             (DDASearchStep.SEARCH,),
             {"search": (_run_pseudo_fdr, ())},
-            "pseudo_fdr_jobs.json",
+            Path(configuration.paths.output_dir) / "pseudo_fdr_jobs.json",
         )
 
 

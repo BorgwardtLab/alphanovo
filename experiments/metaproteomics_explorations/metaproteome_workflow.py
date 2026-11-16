@@ -3,19 +3,17 @@
 The configured steps run the reference-only searches, filter predictions at a
 pseudo-FDR calibrated on their accepted matches, select discovery peptides, run the
 expanded searches, count accepted matches, assign taxonomy, check held-out recovery and
-UHGP-90 clustering omissions, then draw the main figure and supplement. Large steps
-run inside SLURM jobs; the same configuration supplies their paths and resources.
+UHGP-90 clustering omissions, then draw the main figure and supplement. Each step runs
+in its own SLURM job with the resources of its ``workflow.stages`` entry.
 
 Run from the repository root::
 
     uv run python -m experiments.metaproteomics_explorations.metaproteome_workflow --help
 
-``submit`` sends one stage to SLURM and prints its job ID; ``--after`` makes the
-job wait for earlier jobs to succeed, so the stages can be chained in one go.
+``submit`` queues the steps as one chain in which every step waits for the previous one
+to succeed, and prints their job IDs. ``run`` executes one step in the current allocation.
 """
 
-import shlex
-import subprocess
 from enum import StrEnum
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -23,8 +21,9 @@ from typing import Annotated
 
 import typer
 from loguru import logger
-from pyprojroot import here
+from omegaconf import DictConfig, OmegaConf
 
+from alphanovo.cli.search import submit_stages
 from experiments.metaproteomics_explorations import metaproteome_clustering as clustering
 from experiments.metaproteomics_explorations import metaproteome_inputs as inputs
 from experiments.metaproteomics_explorations import metaproteome_render as rendering
@@ -37,9 +36,8 @@ app = typer.Typer(add_completion=False, no_args_is_help=True)
 
 
 class Stage(StrEnum):
-    """Processing steps that can run in separate SLURM jobs."""
+    """Processing steps in execution order, each run in its own SLURM job."""
 
-    ALL = "all"
     REFERENCE_PREPARE = "reference-prepare"
     REFERENCE_SEARCH = "reference-search"
     INPUTS = "inputs"
@@ -117,14 +115,14 @@ def _render(config: dict) -> None:
 
 
 def execute(config: dict, stage: Stage, *, search_name: str | None = None, scope: str | None = None) -> None:
-    """Run the selected processing steps in the current allocation.
+    """Run one processing step in the current allocation.
 
     Parameters
     ----------
     config : dict
         Resolved Figure 5 configuration from ``metaproteome_inputs.load_config``.
     stage : Stage
-        Step to run, or ``Stage.ALL`` for every step in order.
+        Step to run.
     search_name : str or None, optional
         Single search for ``Stage.REFERENCE_SEARCH`` or ``Stage.SEARCH``.
     scope : str or None, optional
@@ -142,116 +140,71 @@ def execute(config: dict, stage: Stage, *, search_name: str | None = None, scope
         Stage.VALIDATION: _validate,
         Stage.RENDER: _render,
     }
-    stages = list(functions) if stage == Stage.ALL else [stage]
     scratch = Path(config["scratch_root"])
     scratch.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="metaproteome-", dir=scratch) as temporary:
-        configuration = {**config, "scratch_root": temporary}
-        for selected in stages:
-            logger.info("Figure 5 stage: {}", selected)
-            functions[selected](configuration)
+        logger.info("Figure 5 stage: {}", stage)
+        functions[stage]({**config, "scratch_root": temporary})
+
+
+def _run_job(config: DictConfig, stage: Stage, search_name: str | None = None, scope: str | None = None) -> None:
+    execute(OmegaConf.to_container(config), stage, search_name=search_name, scope=scope)
+
+
+def _job_arguments(config: dict, stage: Stage, search_name: str | None) -> tuple | list[tuple]:
+    if stage in SEARCH_STAGES:
+        names = [search_name] if search_name is not None else _search_names(config, stage)
+        return [(stage, name) for name in names]
+    if stage == Stage.CANDIDATES:
+        rows = inputs.read_cohort(Path(config["cohort"]))
+        scopes = screening.discovery_scopes({"runs": rows, "folds": inputs.cohort_folds(rows, config["folds"])})
+        return [(stage, None, scope) for scope in scopes]
+    return (stage,)
 
 
 @app.command("run")
-def run_cli(  # noqa: PLR0913
+def run_cli(
     config: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
-    stage: Annotated[Stage, typer.Option()] = Stage.ALL,
+    stage: Annotated[Stage, typer.Option()],
     search_name: Annotated[str | None, typer.Option()] = None,
-    search_index: Annotated[int | None, typer.Option(min=0, hidden=True)] = None,
     scope: Annotated[str | None, typer.Option()] = None,
-    scope_index: Annotated[int | None, typer.Option(min=0, hidden=True)] = None,
 ) -> None:
-    """Run the analysis or one selected processing step."""
-    configuration = inputs.load_config(config)
-    if scope_index is not None:
-        if stage != Stage.CANDIDATES or scope is not None:
-            raise ValueError("An array scope index requires stage candidates without --scope")
-        scope = list(screening.discovery_scopes(_raw(configuration)))[scope_index]
-    if search_index is not None:
-        if stage not in SEARCH_STAGES or search_name is not None:
-            raise ValueError("An array search index requires a search stage without --search-name")
-        search_name = _search_names(configuration, stage)[search_index]
-    execute(configuration, stage, search_name=search_name, scope=scope)
+    """Run one processing step in the current allocation."""
+    execute(inputs.load_config(config), stage, search_name=search_name, scope=scope)
 
 
 @app.command("submit")
 def submit_cli(
     config: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
-    stage: Annotated[Stage, typer.Option(help="Stage to run; each stage requests its own resources")],
-    search_name: Annotated[str | None, typer.Option()] = None,
-    array_parallelism: Annotated[int, typer.Option(min=1, help="Array tasks running at once")] = 1,
-    after: Annotated[list[str] | None, typer.Option(help="Job ID that must succeed first; repeatable")] = None,
+    stage: Annotated[Stage | None, typer.Option(help="Submit only this step, using existing inputs")] = None,
+    search_name: Annotated[str | None, typer.Option(help="Submit only this search of a search step")] = None,
 ) -> None:
-    """Submit one processing step as a CPU SLURM job and print its job ID."""
-    if stage == Stage.ALL:
-        raise typer.BadParameter("submit one stage per job and chain them with --after", param_hint="--stage")
+    """Submit the processing steps as one SLURM chain and print their job IDs.
+
+    Without ``--stage``, every step is queued, except ``reference-search`` when
+    ``reference_searches`` links the reference-only searches of an earlier run. The
+    candidates and search steps run one array task per discovery set or search.
+    """
     configuration = inputs.load_config(config)
     if search_name is not None and stage not in SEARCH_STAGES:
         raise ValueError("--search-name is valid only for a search stage")
-    array = stage == Stage.CANDIDATES or (stage in SEARCH_STAGES and search_name is None)
-    if array_parallelism != 1 and not array:
-        raise ValueError("--array-parallelism requires stage candidates, or a search stage without --search-name")
-    resources = configuration["resources"]["stages"][stage.value]
-    logs = Path(configuration["output_root"]) / "logs"
-    logs.mkdir(parents=True, exist_ok=True)
-    command = [
-        "uv",
-        "run",
-        "--no-sync",
-        "python",
-        "-m",
-        "experiments.metaproteomics_explorations.metaproteome_workflow",
-        "run",
-        "--config",
-        str(config.resolve()),
-        "--stage",
-        stage.value,
-    ]
-    if search_name is not None:
-        command.extend(["--search-name", search_name])
-    thread_environment = ",".join(
-        f"{name}={configuration['resources']['native_threads']}"
-        for name in (
-            "OMP_NUM_THREADS",
-            "MKL_NUM_THREADS",
-            "OPENBLAS_NUM_THREADS",
-            "NUMBA_NUM_THREADS",
-            "NUMEXPR_NUM_THREADS",
-        )
+    root = Path(configuration["output_root"])
+    if stage is not None:
+        steps = (stage,)
+    elif configuration["reference_searches"] is None:
+        steps = tuple(Stage)
+    else:
+        steps = tuple(step for step in Stage if step != Stage.REFERENCE_SEARCH)
+    if Stage.REFERENCE_PREPARE in steps:
+        root.mkdir(parents=True, exist_ok=False)
+    jobs = submit_stages(
+        OmegaConf.create(configuration),
+        steps,
+        {step.value: (_run_job, _job_arguments(configuration, step, search_name)) for step in steps},
+        root / ("submitted_jobs.json" if stage is None else f"submitted_{stage.value}.json"),
     )
-    arguments = [
-        "sbatch",
-        "--parsable",
-        "--nodes=1",
-        "--ntasks=1",
-        f"--cpus-per-task={resources['cpus']}",
-        f"--mem={resources['memory_gb']}G",
-        f"--time={resources['timeout_minutes']}",
-        f"--partition={configuration['slurm']['partition']}",
-        f"--threads-per-core={configuration['slurm']['threads_per_core']}",
-        f"--export=ALL,SLURM_CPU_BIND=none,{thread_environment}",
-        f"--output={logs / '%j.log'}",
-        f"--chdir={here()}",
-        "--job-name=metaproteome",
-    ]
-    if configuration["slurm"]["account"] is not None:
-        arguments.append(f"--account={configuration['slurm']['account']}")
-    if after:
-        arguments.append(f"--dependency=afterok:{':'.join(after)}")
-    wrapped = shlex.join(command)
-    if array:
-        if stage in SEARCH_STAGES:
-            tasks = len(_search_names(configuration, stage))
-            wrapped += ' --search-index "$SLURM_ARRAY_TASK_ID"'
-        else:
-            rows = inputs.read_cohort(Path(configuration["cohort"]))
-            raw = {"runs": rows, "folds": inputs.cohort_folds(rows, configuration["folds"])}
-            tasks = len(screening.discovery_scopes(raw))
-            wrapped += ' --scope-index "$SLURM_ARRAY_TASK_ID"'
-        arguments.append(f"--array=0-{tasks - 1}%{array_parallelism}")
-    arguments.extend(["--wrap", wrapped])
-    result = subprocess.run(arguments, check=True, capture_output=True, text=True)  # noqa: S603
-    typer.echo(result.stdout.strip())
+    for name, job_id in jobs.items():
+        typer.echo(f"{name}={job_id}")
 
 
 if __name__ == "__main__":

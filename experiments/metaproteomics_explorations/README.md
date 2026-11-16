@@ -12,37 +12,27 @@ prediction CSVs and mzML files. Searches run stock FragPipe through the
 [shared DDA workflow](../../docs/dda_search_workflow.md) with the settings in
 `config/dda_search.yaml`. [AGENTS.md](AGENTS.md) records the counting rules.
 
-From the repository root, submit the stages. Each `submit` prints the
-SLURM job ID; `--after` starts a stage only once the named jobs succeed, and
-`--array-parallelism` limits how many candidate or search array tasks run at once. Each stage
-requests the CPUs, memory and time listed for it under `resources.stages` in the configuration.
-The configuration records the run behind the manuscript figure, so a new run needs a new
-`output_root`.
+From the repository root, submit the stages:
 
 ```bash
-config=experiments/metaproteomics_explorations/metaproteome.yaml
-metaproteome() { uv run python -m experiments.metaproteomics_explorations.metaproteome_workflow "$@" --config "$config"; }
-reference=$(metaproteome submit --stage reference-prepare)
-inputs=$(metaproteome submit --stage inputs --after "$reference")
-candidates=$(metaproteome submit --stage candidates --array-parallelism 2 --after "$inputs")
-prepare=$(metaproteome submit --stage prepare --after "$candidates")
-search=$(metaproteome submit --stage search --array-parallelism 4 --after "$prepare")
-report=$(metaproteome submit --stage report --after "$search")
-taxonomy=$(metaproteome submit --stage taxonomy --after "$report")
-validation=$(metaproteome submit --stage validation --after "$report")
-metaproteome submit --stage render --after "$taxonomy" --after "$validation"
+uv run python -m experiments.metaproteomics_explorations.metaproteome_workflow submit \
+  --config experiments/metaproteomics_explorations/metaproteome.yaml
 ```
+
+`submit` queues the stages as one SLURM chain in which each stage starts once the previous one
+succeeds, and prints their job IDs. Each stage requests the CPUs, memory and time of its
+`workflow.stages` entry, and the candidates and search stages run one array task per discovery set
+or search. `--stage` submits a single stage on existing inputs and `--search-name` a single search.
+`run --stage` executes one stage in the current allocation.
 
 The reference-only searches come first because their accepted matches label the spectra on which
 the prediction score cutoffs are calibrated. They do not depend on the predictions, so
-`reference_searches` links those of an earlier run with the same references and acquisitions.
-With `reference_searches: null`, submit
-`metaproteome submit --stage reference-search --array-parallelism 4 --after "$reference"` and start
-`inputs` after it. Then `inputs` keeps the predictions of each acquisition
-at a 5% pseudo-FDR (`selection.fdr`) through the
-[pseudo-FDR filter](../../docs/dda_search_workflow.md#pseudo-fdr-filtering). Candidates run one
-array task per discovery set and each search stage one per search. Rendering requires the Arimo
-font.
+`reference_searches` can name the `searches` directory of an earlier run with the same references
+and acquisitions. `reference-prepare` then links those searches, and `submit` leaves out
+`reference-search`. `inputs` keeps the predictions of each acquisition at a 5% pseudo-FDR
+(`selection.fdr`) through the
+[pseudo-FDR filter](../../docs/dda_search_workflow.md#pseudo-fdr-filtering). Rendering requires the
+Arimo font.
 
 ## Terms
 
@@ -74,7 +64,7 @@ uv run python -m experiments.metaproteomics_explorations.entrapment submit \
 ```
 
 The configuration selects the saved Figure 5 run (`source_root`) and the output directory
-(`paths.output_dir`), which must be new for a new run.
+(`paths.output_dir`).
 The shared search executor chains preparation, one search, analysis and rendering
 on the configured partition. Use `submit --stage prepare` to generate and check inputs without
 submitting a search. Each stage's resources use the shared `workflow.stages` format.

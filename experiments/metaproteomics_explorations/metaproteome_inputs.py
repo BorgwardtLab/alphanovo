@@ -69,7 +69,7 @@ def load_config(path: Path) -> dict:
     Parameters
     ----------
     path : Path
-        Configuration containing cohort, references, search, tools and resources.
+        Configuration containing cohort, references, search, tools, resources and workflow stages.
 
     Returns
     -------
@@ -303,22 +303,22 @@ def prepare_inputs(config: dict) -> Path:
     return destination / "COMPLETE.json"
 
 
-def _search_config(config: dict, database: Path, name: str, stage: str) -> DictConfig:
-    destination = Path(config["output_root"]) / "search_inputs"
-    resources = config["resources"]["stages"][stage]
+def _search_input(config: dict, name: str, suffix: str) -> Path:
+    return Path(config["output_root"]) / "search_inputs" / f"{name}.{suffix}"
+
+
+def _search_config(config: dict, database: Path, name: str, resources: dict) -> DictConfig:
     overrides = {
         "paths.target_decoy_fasta": str(database),
-        "paths.fragpipe_workflow": str(destination / f"{name}.workflow"),
-        "paths.fragpipe_manifest": str(destination / f"{name}.fp-manifest"),
+        "paths.fragpipe_workflow": str(_search_input(config, name, "workflow")),
+        "paths.fragpipe_manifest": str(_search_input(config, name, "fp-manifest")),
         "paths.output_dir": str(Path(config["output_root"]) / "searches" / name),
         **{f"tools.{key}": config["tools"][key] for key in ("fragpipe", "tools_folder", "java_home")},
         "msfragger.ram_gb": config["resources"]["ram_gb"],
         "msfragger.workflow_template": config["search"]["workflow"],
         "msfragger.database_slices": config["search"]["database_slices"],
         "msfragger.experiment": config["search"]["experiment"],
-        "workflow.stages.search.cpus_per_task": resources["cpus"],
-        "workflow.stages.search.mem_gb": resources["memory_gb"],
-        "workflow.stages.search.timeout_min": resources["timeout_minutes"],
+        **{f"workflow.stages.search.{key}": resources[key] for key in ("cpus_per_task", "mem_gb", "timeout_min")},
         "workflow.executor.slurm_max_num_timeout": 0,
         "workflow.executor.folder": str(Path(config["output_root"]) / "logs" / name / "%j"),
     }
@@ -337,21 +337,16 @@ def _concatenate(paths: list[Path], destination: Path) -> None:
             output.write(b"\n")
 
 
-def _search_config_path(config: dict, name: str) -> Path:
-    return Path(config["output_root"]) / "search_inputs" / f"{name}.yaml"
-
-
-def _prepare_search(config: dict, population: dict, runs: list[dict], database: Path, stage: str) -> dict:
+def _prepare_search(config: dict, population: dict, runs: list[dict], database: Path, resources: dict) -> dict:
     name = population["name"]
-    search_config = _search_config(config, database, name, stage)
     mzml = {run["sample"]: run["mzml"] for run in runs}
-    with Path(search_config.paths.fragpipe_manifest).open("x") as handle:
-        handle.writelines(
-            f"{mzml[sample]}\t{config['search']['experiment']}\t\tDDA\n" for sample in population["run_stems"]
-        )
+    with _search_input(config, name, "fp-manifest").open("x") as handle:
+        for sample in population["run_stems"]:
+            handle.write(f"{mzml[sample]}\t{config['search']['experiment']}\t\tDDA\n")
 
-    dda_search.prepare_fragpipe_workflow(search_config, database, Path(search_config.paths.fragpipe_workflow))
-    config_path = _search_config_path(config, name)
+    search_config = _search_config(config, database, name, resources)
+    dda_search.prepare_fragpipe_workflow(search_config, database, _search_input(config, name, "workflow"))
+    config_path = _search_input(config, name, "yaml")
     OmegaConf.save(search_config, config_path, resolve=True)
     return {
         **population,
@@ -367,8 +362,8 @@ def prepare_reference_searches(config: dict) -> Path:
     These searches need no candidates, and their accepted matches label the spectra on which the
     prediction score cutoffs are calibrated, so they are prepared and run first. When
     ``reference_searches`` names the ``searches`` directory of an earlier run with the same
-    references and acquisitions, its reference-only searches are linked under ``searches`` instead,
-    and the ``reference-search`` stage is left out.
+    references and acquisitions, its reference-only searches are linked under ``searches``
+    instead of being searched again.
 
     Parameters
     ----------
@@ -381,24 +376,23 @@ def prepare_reference_searches(config: dict) -> Path:
         ``REFERENCE.json`` listing the reference FASTAs and the prepared reference-only searches.
     """
     root = Path(config["output_root"])
-    destination = root / "search_inputs"
-    destination.mkdir(parents=True, exist_ok=False)
+    targets = _search_input(config, "reference_targets", "faa")
+    targets.parent.mkdir(parents=True, exist_ok=False)
     rows = read_cohort(Path(config["cohort"]))
 
-    targets = destination / "reference_targets.faa"
     _concatenate([Path(config["references"][name]) for name in ("microbial", "human", "contaminant")], targets)
     with targets.open("rb") as handle:
         for line in handle:
             if line.startswith((b">rev_", b">a|alphanovo")):
                 raise ValueError("Reference inputs must contain reference targets without AN entries or decoys")
-    standard = destination / "standard.faa"
+    standard = _search_input(config, "standard", "faa")
     dda_search.prepare_target_decoys(targets, standard)
 
     record = {
         "common_reference": str(targets),
         "database": str(standard),
         "searches": [
-            _prepare_search(config, population, rows, standard, "reference-search")
+            _prepare_search(config, population, rows, standard, config["workflow"]["stages"]["reference-search"])
             for population in select_searches(search_populations(rows, config["folds"]), expanded=False)
         ],
     }
@@ -429,14 +423,13 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
     if set(candidates) != set(CANDIDATE_SCOPES):
         raise ValueError("Candidate construction must cover pooled, A, B, C and all12 independently")
     root = Path(config["output_root"])
-    destination = root / "search_inputs"
     reference = read_json(root / "REFERENCE.json")
 
     databases = {}
     for scope in CANDIDATE_SCOPES:
-        additions = destination / f"{scope}_additions.faa"
+        additions = _search_input(config, f"{scope}_additions", "faa")
         dda_search.prepare_target_decoys(Path(candidates[scope]["targets"]), additions)
-        databases[scope] = destination / f"{scope}.faa"
+        databases[scope] = _search_input(config, scope, "faa")
         _concatenate([Path(reference["database"]), additions], databases[scope])
         additions.unlink()
 
@@ -446,7 +439,13 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
         "searches": [
             *reference["searches"],
             *(
-                _prepare_search(config, population, inputs["runs"], databases[population["candidates"]], "search")
+                _prepare_search(
+                    config,
+                    population,
+                    inputs["runs"],
+                    databases[population["candidates"]],
+                    config["workflow"]["stages"]["search"],
+                )
                 for population in select_searches(inputs["searches"], expanded=True)
             ),
         ],
@@ -474,6 +473,6 @@ def search_one(config: dict, name: str) -> Path:
         The search's ``COMPLETE.json``.
     """
     root = Path(config["output_root"])
-    search_config = OmegaConf.load(_search_config_path(config, name))
+    search_config = OmegaConf.load(_search_input(config, name, "yaml"))
     dda_search.run_dda_search(search_config, scratch_root=Path(config["scratch_root"]))
     return root / "searches" / name / "COMPLETE.json"

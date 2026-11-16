@@ -1,6 +1,6 @@
 """Evaluate the pooled gut search with paired shuffled entrapment controls.
 
-Submit from hpcl11 using the shared search-stage executor. Preparation generates
+Submit with the shared search-stage executor. Preparation generates
 controls from the original predictions, followed by the pooled FragPipe search,
 the Philosopher threshold sweep and rendering.
 """
@@ -268,7 +268,7 @@ def submit(
         Stage | None, typer.Option(help="Submit only this stage, using existing inputs when needed.")
     ] = None,
 ) -> None:
-    """Submit the dependent stages from hpcl11 with the shared SLURM executor."""
+    """Submit the dependent stages with the shared SLURM executor."""
     configuration = OmegaConf.load(config)
     root = Path(configuration.paths.output_dir)
     steps = (stage,) if stage is not None else tuple(Stage)
@@ -279,7 +279,7 @@ def submit(
         configuration,
         steps,
         {step.value: (_run_stage, (step,)) for step in steps},
-        "submitted_jobs.json" if stage is None else f"submitted_{stage.value}.json",
+        root / ("submitted_jobs.json" if stage is None else f"submitted_{stage.value}.json"),
     )
     for name, job_id in jobs.items():
         typer.echo(f"{name}={job_id}")

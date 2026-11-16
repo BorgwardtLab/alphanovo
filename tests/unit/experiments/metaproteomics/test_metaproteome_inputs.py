@@ -1,35 +1,9 @@
 """Scientific candidate cuts and independent Figure 5 search populations."""
 
-from pathlib import Path
-
 import pandas as pd
 import pytest
-from omegaconf import OmegaConf
 
 from experiments.metaproteomics_explorations import metaproteome_inputs as inputs
-
-
-@pytest.fixture(scope="module")
-def metaproteome_config() -> dict:
-    config = OmegaConf.load(Path(inputs.__file__).with_name("metaproteome.yaml"))
-    return OmegaConf.to_container(OmegaConf.masked_copy(config, ["folds", "selection", "discovery"]), resolve=True)
-
-
-@pytest.fixture
-def cohort_path(tmp_path: Path) -> Path:
-    cohort = [
-        {"sample": f"{group}_{number}", "group": group, "injection": str(number) if group == "Technical" else ""}
-        for group, count in (("Technical", 12), ("Workflow", 15), ("Intra", 11), ("Inter", 10))
-        for number in range(1, count + 1)
-    ]
-    for row in cohort:
-        for kind, suffix in (("prediction_csv", "csv"), ("mzml", "mzML")):
-            path = tmp_path / f"{row['sample']}.{suffix}"
-            path.write_text("input\n")
-            row[kind] = str(path)
-    path = tmp_path / "cohort.csv"
-    pd.DataFrame(cohort).to_csv(path, index=False)
-    return path
 
 
 def test_exact_discovery_folds_and_eleven_independent_search_populations(cohort_path, metaproteome_config):
@@ -58,7 +32,7 @@ def test_exact_discovery_folds_and_eleven_independent_search_populations(cohort_
 
 
 @pytest.mark.parametrize("reused", [False, True])
-def test_reference_searches_of_an_earlier_run_are_linked_instead_of_searched(
+def test_reference_prepare_links_the_searches_of_an_earlier_run_when_configured(
     tmp_path, cohort_path, metaproteome_config, reused
 ):
     references = {}
@@ -80,7 +54,8 @@ def test_reference_searches_of_an_earlier_run_are_linked_instead_of_searched(
         "references": {name: str(path) for name, path in references.items()},
         "search": {"workflow": str(template), "database_slices": 1, "experiment": "figure5"},
         "tools": {name: str(tmp_path / name) for name in ("fragpipe", "tools_folder", "java_home")},
-        "resources": {"ram_gb": 4, "stages": {"reference-search": {"cpus": 2, "memory_gb": 4, "timeout_minutes": 5}}},
+        "resources": {"ram_gb": 4},
+        "workflow": {"stages": {"reference-search": {"cpus_per_task": 2, "mem_gb": 4, "timeout_min": 5}}},
     }
 
     record = inputs.read_json(inputs.prepare_reference_searches(config))

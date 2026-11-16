@@ -549,9 +549,11 @@ def submit_dda_search_pipeline(config: DictConfig, repository_root: Path) -> dic
     steps = search.select_steps(config, DDA_SEARCH_STEPS)
     hdf_files, acquisitions = validate_selected_steps(config, steps)
     stage_calls = {
-        DDASearchStep.INFERENCE: (search.run_inference_job, (repository_root, hdf_files)),
+        DDASearchStep.INFERENCE: (search.run_inference_job, [(repository_root, path) for path in hdf_files]),
         DDASearchStep.EXTEND_FASTA: (search.run_extend_fasta_job, ()),
         DDASearchStep.SEARCH: (_run_search_job, (acquisitions,)),
         DDASearchStep.ANALYSIS: (_run_analysis_job, ()),
     }
-    return search.submit_stages(config, steps, stage_calls, "dda_search_submission.json")
+    return search.submit_stages(
+        config, steps, stage_calls, Path(config.paths.output_dir) / "dda_search_submission.json"
+    )
