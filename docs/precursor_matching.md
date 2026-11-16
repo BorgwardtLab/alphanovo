@@ -11,7 +11,8 @@ for that comparison.
 Inference uses `inference.precursor_match_mode=window` and
 `model.use_constraints=false`: beam search runs without AlphaNovo's logits
 processors, and a candidate outside the isolation window stays in the output with a
-confidence penalty of 1.0. `model.use_constraints=true` adds the padding-token,
+confidence penalty of 1.0. `config/inference.yaml` sets 10 beams per decode direction
+and returns the 20 highest-scoring candidates per spectrum. `model.use_constraints=true` adds the padding-token,
 minimum-length, terminal-modification and precursor-mass logits processors to beam
 search. Input without isolation windows needs `inference.precursor_match_mode=ppm`.
 

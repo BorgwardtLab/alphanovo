@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Per-file evaluation of a joint bidirectional checkpoint.
 #
-# Decode settings match the single-direction baselines: greedy uses n_beams=1;
-# constrained uses n_beams=5. min_intensity=0.0 comes from config/inference.yaml
-# and is asserted by evaluate_per_file.py.
+# greedy uses n_beams=1 and returns one sequence; constrained uses the beam search
+# defaults of config/inference.yaml. min_intensity=0.0 also comes from
+# config/inference.yaml and is asserted by evaluate_per_file.py.
 #
-# predict_step returns the fused top-1 (higher-confidence decoder per spectrum).
+# evaluate_per_file.py counts the best fused candidate per spectrum.
 #
 # Usage:
 #   sbatch scripts/slurm_joint_eval.sh \
@@ -40,9 +40,9 @@ DATASET_TYPE="${5:-in_memory}"
 DECODE="${6:-greedy}"
 
 if [ "$DECODE" = "greedy" ]; then
-  DECODE_OVERRIDES=(--override model.prediction_method=greedy --override model.n_beams=1)
+  DECODE_OVERRIDES=(--override model.prediction_method=greedy --override model.n_beams=1 --override model.num_return_sequences=1)
 elif [ "$DECODE" = "constrained" ]; then
-  DECODE_OVERRIDES=(--override model.prediction_method=constrained --override model.n_beams=5)
+  DECODE_OVERRIDES=(--override model.prediction_method=constrained)
 else
   echo "decode must be greedy or constrained, got: $DECODE" >&2
   exit 2

@@ -68,7 +68,8 @@ class TestInferenceConfig:
         with initialize_config_dir(version_base="1.3", config_dir=config_dir):
             cfg = compose(config_name="inference")
 
-        assert cfg.model.n_beams == 5
+        assert cfg.model.n_beams == 10
+        assert cfg.model.num_return_sequences == 20
         assert cfg.model.prediction_method == "constrained"
         assert cfg.model.use_constraints is False
         assert cfg.inference.precursor_match_mode == "window"
@@ -95,9 +96,9 @@ class TestInferenceConfig:
     def test_inference_overrides_yield_to_cli(self):
         config_dir = str(here() / "config")
         with initialize_config_dir(version_base="1.3", config_dir=config_dir):
-            cfg = compose(config_name="inference", overrides=["model.n_beams=10"])
+            cfg = compose(config_name="inference", overrides=["model.n_beams=5"])
 
-        assert cfg.model.n_beams == 10
+        assert cfg.model.n_beams == 5
 
     def test_training_root_is_unaffected(self):
         config_dir = str(here() / "config")
