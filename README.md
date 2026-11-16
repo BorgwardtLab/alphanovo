@@ -56,14 +56,19 @@ The config for the checkpoint is available at `experiments/species_benchmark/nin
 
 ### Inference notes
 
-AlphaNovo inference defaults to `inference.precursor_match_mode=ppm`, which matches
-predicted precursor mass within `inference.precursor_mass_tol` and does not require
-isolation-window metadata. Set `inference.precursor_match_mode=window` to use the
-physical per-spectrum isolation window instead. Window mode requires complete
-`isolation_window_target_mz`, `isolation_window_lower_offset`, and
-`isolation_window_upper_offset` values for every spectrum; missing or invalid rows
-are preserved as `NaN` during conversion and rejected only when AlphaNovo window-mode
-inference uses them.
+AlphaNovo inference defaults to unconstrained beam search
+(`model.use_constraints=false`) with `inference.precursor_match_mode=window`. Beam
+search runs without AlphaNovo's logits processors, and a candidate whose mass falls
+outside the per-spectrum isolation window receives a confidence penalty of 1.0.
+Window mode requires complete `isolation_window_target_mz`,
+`isolation_window_lower_offset`, and `isolation_window_upper_offset` values for
+every spectrum; missing or invalid rows are preserved as `NaN` during conversion and
+rejected only when AlphaNovo window-mode inference uses them. For input without
+isolation windows, set `inference.precursor_match_mode=ppm`, which matches predicted
+precursor mass within `inference.precursor_mass_tol` and does not require
+isolation-window metadata. Set `model.use_constraints=true` to constrain beam search
+to the selected precursor bounds. Training keeps `ppm` and `use_constraints=true`
+through `config/train.yaml`.
 
 See [Precursor matching](docs/precursor_matching.md) for guidance on choosing
 between isolation-window and ppm precursor matching during inference.

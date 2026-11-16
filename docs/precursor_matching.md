@@ -1,8 +1,23 @@
 # Precursor matching
 
-AlphaNovo compares each predicted peptide mass with the observed precursor during
-constrained decoding and when applying beam confidence penalties. The
-`inference.precursor_match_mode` setting selects the bounds used for that comparison.
+AlphaNovo compares each predicted peptide mass with the observed precursor when
+applying confidence penalties and computing precursor-match metrics. With
+`model.use_constraints=true`, beam search is also constrained to peptides that fit
+the precursor. The `inference.precursor_match_mode` setting selects the bounds used
+for that comparison.
+
+## Defaults
+
+Inference uses `inference.precursor_match_mode=window` and
+`model.use_constraints=false`: beam search runs without AlphaNovo's logits
+processors, and a candidate outside the isolation window stays in the output with a
+confidence penalty of 1.0. `model.use_constraints=true` adds the padding-token,
+minimum-length, terminal-modification and precursor-mass logits processors to beam
+search. Input without isolation windows needs `inference.precursor_match_mode=ppm`.
+
+Training keeps `inference.precursor_match_mode=ppm` and `model.use_constraints=true`
+through `config/train.yaml`. Validation during training decodes greedily, and `window`
+mode would require isolation windows in the validation data.
 
 ## Choosing a mode
 
@@ -17,7 +32,7 @@ does not contain isolation windows.
 
 For example, a commonly used isolation window of about ±0.7 Th is considerably
 wider than a tolerance of ±50 ppm, which is approximately ±0.035 Th at m/z 700.
-A predicted beam whose mass falls outside the selected bounds receives a confidence
+A prediction whose mass falls outside the selected bounds receives a confidence
 penalty of 1.0.
 
 Configure the mode in the inference config:
@@ -78,21 +93,22 @@ to width.
 Missing, partial, nonnumeric, nonfinite, or negative-offset MGF metadata becomes
 `NaN` in all three HDF columns. Conversion continues and emits at most one summary
 warning per file. If AlphaNovo inference uses an affected spectrum, select
-`inference.precursor_match_mode=ppm`; AlphaNovo window mode rejects that row. This
+`inference.precursor_match_mode=ppm`; the default window mode rejects that row. This
 restriction does not define how other HDF consumers may process the file.
 
 ## Why `ppm` loses recall
 
-`ppm` mode constrains decoding to the instrument-reported precursor m/z. That value
-can contain a wrong-monoisotope selection of about 1 Da divided by the charge
-(approximately 0.5 Th at charge 2) or pre-calibration drift. When the reported m/z
-is inaccurate, the true peptide can fall outside the tight ppm bound and be
-rejected. A wider isolation window can still contain it, allowing `window` mode to
-reach peptides that `ppm` mode cannot.
+`ppm` mode accepts only peptides close to the instrument-reported precursor m/z:
+constrained beam search cannot generate any other peptide, and unconstrained beam
+search penalizes it. The reported m/z can contain a wrong-monoisotope selection of
+about 1 Da divided by the charge (approximately 0.5 Th at charge 2) or
+pre-calibration drift. When it is inaccurate, the true peptide can fall outside the
+tight ppm bound and be rejected. A wider isolation window can still contain it,
+allowing `window` mode to reach peptides that `ppm` mode cannot.
 
 `isotope_error_range` recovers some +1 monoisotope-selection errors, but it does not
 recover sub-Dalton drift. The recall difference is therefore a property of the
-decoding constraint rather than of a particular reference dataset. It would be
+matching bounds rather than of a particular reference dataset. It would be
 expected to shrink against a reference that itself trusted the reported precursor
 m/z.
 

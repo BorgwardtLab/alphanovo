@@ -1,8 +1,10 @@
 name: alphanovo
 # Select the directional loss published as val/valid_greedy_loss; decoding evaluates and fuses both directions.
 decode_direction: n_to_c
-# Enable Casanovo-style constraints during generation
-use_constraints: true
+# Apply the Casanovo-style logits processors during beam decoding: padding token, minimum
+# length, terminal-modification position and precursor mass. Greedy decoding does not read
+# this. config/train.yaml sets true for training.
+use_constraints: false
 
 # Number of PSMs for each spectrum.
 top_match: 1

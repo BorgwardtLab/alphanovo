@@ -1,4 +1,5 @@
-# Training entry-point root (scripts/train.py).
+# Training entry-point root (scripts/train.py). Overrides below apply via _self_,
+# so they beat the base group defaults but still yield to CLI args.
 defaults:
   - base
   - _self_
@@ -6,3 +7,11 @@ defaults:
 hydra:
   searchpath:
     - file://experiments
+
+# Validation during training decodes greedily with ppm matching: window matching would
+# require isolation windows in the validation data. use_constraints has no effect on greedy
+# decoding and is set so that checkpoint hyperparameters stay as they were.
+inference:
+  precursor_match_mode: ppm
+model:
+  use_constraints: true

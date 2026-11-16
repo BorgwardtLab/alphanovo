@@ -70,6 +70,8 @@ class TestInferenceConfig:
 
         assert cfg.model.n_beams == 5
         assert cfg.model.prediction_method == "constrained"
+        assert cfg.model.use_constraints is False
+        assert cfg.inference.precursor_match_mode == "window"
         assert cfg.preprocessing.min_intensity == 0.0
         assert cfg.training.multi_objective.enabled is False
         assert cfg.logs.wandb.enable is False
@@ -104,6 +106,8 @@ class TestInferenceConfig:
 
         assert cfg.training.multi_objective.enabled is True
         assert cfg.model.prediction_method != "constrained"
+        assert cfg.model.use_constraints is True
+        assert cfg.inference.precursor_match_mode == "ppm"
 
 
 class TestModelControllerInit:
