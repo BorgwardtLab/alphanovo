@@ -4,6 +4,7 @@ import gzip
 import subprocess
 from dataclasses import dataclass, field
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -265,6 +266,21 @@ def test_shuffled_controls_completed_in_the_last_allowed_round_are_returned():
     }
     controls = variant_proteome.shuffled_controls(["PEPTIDEKK", "AGGWWMKRRQ"], {"P1": "MMAA"}, settings, 1)
     assert controls.groupby("target").size().tolist() == [3, 3]
+
+
+def test_shuffled_controls_keep_the_valid_draws_in_draw_order():
+    settings = {
+        "control_replicates": 5,
+        "control_seed": 11,
+        "control_max_rounds": 1,
+        "control_chunk_size": 2,
+        "max_substitutions": 0,
+    }
+    controls = variant_proteome.shuffled_controls(["PEPTIDEKR"], {"P1": "MMMM"}, settings, 1)
+    rng = np.random.default_rng(11)
+    draws = ["".join(rng.permutation(np.array(list("PEPTIDEKR")))) for _ in range(10)]
+    assert controls["query"].tolist() == [query for query in dict.fromkeys(draws) if query != "PEPTIDEKR"][:5]
+    assert controls["replicate"].tolist() == [0, 1, 2, 3, 4]
 
 
 def test_control_hits_count_matched_controls_per_replicate_and_length():

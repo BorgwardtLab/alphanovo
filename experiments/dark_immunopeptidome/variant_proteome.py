@@ -693,7 +693,8 @@ def shuffled_controls(targets: list[str], proteins: dict[str, str], settings: di
     Every residue is permuted, so length and composition are preserved and neither terminus is
     held fixed. A draw that spells a target, repeats a draw of the same target or is explained by
     a reference protein within the substitution depth is redrawn, so each target keeps the
-    requested replicate count.
+    requested replicate count. The remaining draws are kept in the order they were drawn, so
+    the replicate number is the draw order.
 
     Parameters
     ----------
@@ -723,15 +724,14 @@ def shuffled_controls(targets: list[str], proteins: dict[str, str], settings: di
         pending = {target: replicates - len(queries) for target, queries in kept.items() if len(queries) < replicates}
         if not pending:
             break
-        drawn = {
-            target: {"".join(rng.permutation(residues[target])) for _ in range(missing + max(5, missing // 10))}
-            - excluded
-            for target, missing in pending.items()
-        }
+        drawn = {}
+        for target, missing in pending.items():
+            draws = ("".join(rng.permutation(residues[target])) for _ in range(missing + max(5, missing // 10)))
+            drawn[target] = [query for query in dict.fromkeys(draws) if query not in excluded]
         matched = find_mass_equivalent_matches(set().union(*drawn.values()), proteins, options=screen, workers=workers)
         excluded |= matched
         for target, queries in drawn.items():
-            kept[target].extend(sorted(queries - matched)[: pending[target]])
+            kept[target].extend([query for query in queries if query not in matched][: pending[target]])
             excluded |= set(kept[target])
         logger.info(
             "Round {}: {} draws screened, {} reference-explained, {} targets still short",
