@@ -16,13 +16,14 @@ From the repository root, submit the stages. Each `submit` prints the
 SLURM job ID; `--after` starts a stage only once the named jobs succeed, and
 `--array-parallelism` limits how many candidate or search array tasks run at once. Each stage
 requests the CPUs, memory and time listed for it under `resources.stages` in the configuration.
+The configuration records the run behind the manuscript figure, so a new run needs a new
+`output_root`.
 
 ```bash
 config=experiments/metaproteomics_explorations/metaproteome.yaml
 metaproteome() { uv run python -m experiments.metaproteomics_explorations.metaproteome_workflow "$@" --config "$config"; }
 reference=$(metaproteome submit --stage reference-prepare)
-labels=$(metaproteome submit --stage reference-search --array-parallelism 4 --after "$reference")
-inputs=$(metaproteome submit --stage inputs --after "$labels")
+inputs=$(metaproteome submit --stage inputs --after "$reference")
 candidates=$(metaproteome submit --stage candidates --array-parallelism 2 --after "$inputs")
 prepare=$(metaproteome submit --stage prepare --after "$candidates")
 search=$(metaproteome submit --stage search --array-parallelism 4 --after "$prepare")
@@ -32,8 +33,12 @@ validation=$(metaproteome submit --stage validation --after "$report")
 metaproteome submit --stage render --after "$taxonomy" --after "$validation"
 ```
 
-The reference-only searches run first because their accepted matches label the spectra on which
-the prediction score cutoffs are calibrated: `inputs` keeps the predictions of each acquisition
+The reference-only searches come first because their accepted matches label the spectra on which
+the prediction score cutoffs are calibrated. They do not depend on the predictions, so
+`reference_searches` links those of an earlier run with the same references and acquisitions.
+With `reference_searches: null`, submit
+`metaproteome submit --stage reference-search --array-parallelism 4 --after "$reference"` and start
+`inputs` after it. Then `inputs` keeps the predictions of each acquisition
 at a 5% pseudo-FDR (`selection.fdr`) through the
 [pseudo-FDR filter](../../docs/dda_search_workflow.md#pseudo-fdr-filtering). Candidates run one
 array task per discovery set and each search stage one per search. Rendering requires the Arimo
@@ -64,15 +69,14 @@ Its predictions remain in the control exclusion checks. The pairing receipt reco
 dropped candidates.
 
 ```bash
-ssh -F /dev/null hpcl11
-cd /fs/gpfs41/lv07/fileset03/home/b_mann/lebedev/alphanovo/worktrees/pr305-fixes
 uv run python -m experiments.metaproteomics_explorations.entrapment submit \
   --config experiments/metaproteomics_explorations/entrapment.yaml
 ```
 
-The configuration selects the saved pooled search and a fresh `paths.output_dir`.
+The configuration selects the saved Figure 5 run (`source_root`) and the output directory
+(`paths.output_dir`), which must be new for a new run.
 The shared search executor chains preparation, one search, analysis and rendering
-on hpcl11. Use `submit --stage prepare` to generate and check inputs without
+on the configured partition. Use `submit --stage prepare` to generate and check inputs without
 submitting a search. Each stage's resources use the shared `workflow.stages` format.
 The saved FragPipe settings and pooled rescoring population are reused. Each
 candidate sits next to its control in the FASTA, followed by their reversed

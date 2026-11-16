@@ -1,8 +1,9 @@
 # Run from the repository root with:
 # uv run python -m experiments.metaproteomics_explorations.metaproteome_workflow run --config experiments/metaproteomics_explorations/metaproteome.yaml
-cohort: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/source_inputs/figure5_cohort.csv
-output_root: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5
-scratch_root: /scratch/figure5-${oc.env:USER}
+cohort: experiments/metaproteomics_explorations/metaproteome_cohort.csv
+output_root: /fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/figure5
+scratch_root: /fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/figure5_scratch
+reference_searches: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5_20261104/searches
 
 selection:
   fdr: 0.05
@@ -53,22 +54,22 @@ validation:
     window_fragment: {series: y, number: 2, charge: 1}
 
 resources:
-  workers: 64
+  workers: 32
   ram_gb: 400
   native_threads: 1
   stages:
     reference-prepare: {cpus: 8, memory_gb: 16, timeout_minutes: 30}
-    reference-search: {cpus: 128, memory_gb: 800, timeout_minutes: 1440}
+    reference-search: {cpus: 128, memory_gb: 460, timeout_minutes: 1440}
     inputs: {cpus: 16, memory_gb: 64, timeout_minutes: 120}
     candidates: {cpus: 64, memory_gb: 320, timeout_minutes: 240}
     prepare: {cpus: 8, memory_gb: 16, timeout_minutes: 30}
-    search: {cpus: 128, memory_gb: 800, timeout_minutes: 1440}
+    search: {cpus: 128, memory_gb: 460, timeout_minutes: 1440}
     report: {cpus: 16, memory_gb: 32, timeout_minutes: 60}
     taxonomy: {cpus: 64, memory_gb: 96, timeout_minutes: 360}
     validation: {cpus: 64, memory_gb: 64, timeout_minutes: 120}
     render: {cpus: 4, memory_gb: 8, timeout_minutes: 30}
 
 slurm:
-  partition: p.hpcl94c
+  partition: p.hpcl93
   threads_per_core: 2
   account: null

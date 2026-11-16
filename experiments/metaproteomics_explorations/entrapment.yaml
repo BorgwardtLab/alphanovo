@@ -1,6 +1,6 @@
-source_root: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5_20261104
+source_root: /fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/figure5
 paths:
-  output_dir: /fs/pool/pool-mann-projects/Lebedev/entrapment/figure5_20261104/shuffled
+  output_dir: /fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/entrapment_shuffled
 scratch_root: ${paths.output_dir}/scratch
 workflow:
   executor:
@@ -10,8 +10,7 @@ workflow:
   stages:
     prepare: &cpu
       name: metaproteome-entrapment-prepare
-      slurm_partition: p.hpcl10
-      slurm_qos: normal_mann
+      slurm_partition: p.hpcl93
       nodes: 1
       tasks_per_node: 1
       cpus_per_task: 32

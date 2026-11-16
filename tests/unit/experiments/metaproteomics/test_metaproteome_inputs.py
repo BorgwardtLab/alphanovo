@@ -15,7 +15,8 @@ def metaproteome_config() -> dict:
     return OmegaConf.to_container(OmegaConf.masked_copy(config, ["folds", "selection", "discovery"]), resolve=True)
 
 
-def test_exact_discovery_folds_and_eleven_independent_search_populations(tmp_path, metaproteome_config):
+@pytest.fixture
+def cohort_path(tmp_path: Path) -> Path:
     cohort = [
         {"sample": f"{group}_{number}", "group": group, "injection": str(number) if group == "Technical" else ""}
         for group, count in (("Technical", 12), ("Workflow", 15), ("Intra", 11), ("Inter", 10))
@@ -26,9 +27,13 @@ def test_exact_discovery_folds_and_eleven_independent_search_populations(tmp_pat
             path = tmp_path / f"{row['sample']}.{suffix}"
             path.write_text("input\n")
             row[kind] = str(path)
-    manifest = tmp_path / "cohort.csv"
-    pd.DataFrame(cohort).to_csv(manifest, index=False)
-    cohort = inputs.read_cohort(manifest)
+    path = tmp_path / "cohort.csv"
+    pd.DataFrame(cohort).to_csv(path, index=False)
+    return path
+
+
+def test_exact_discovery_folds_and_eleven_independent_search_populations(cohort_path, metaproteome_config):
+    cohort = inputs.read_cohort(cohort_path)
     folds = inputs.cohort_folds(cohort, metaproteome_config["folds"])
     assert folds == {
         fold: {
@@ -50,6 +55,43 @@ def test_exact_discovery_folds_and_eleven_independent_search_populations(tmp_pat
     searches = inputs.search_populations(cohort, metaproteome_config["folds"])
     assert len(searches) == 11
     assert {row["name"]: (row["run_stems"], row["candidates"]) for row in searches} == expected
+
+
+@pytest.mark.parametrize("reused", [False, True])
+def test_reference_searches_of_an_earlier_run_are_linked_instead_of_searched(
+    tmp_path, cohort_path, metaproteome_config, reused
+):
+    references = {}
+    for name in ("microbial", "human", "contaminant"):
+        references[name] = tmp_path / f"{name}.faa"
+        references[name].write_text(f">sp|{name}|PROTEIN\nMPEPTIDEKAAAR\n")
+    template = tmp_path / "Default.workflow"
+    template.write_text("")
+    earlier = tmp_path / "earlier" / "searches"
+    names = ["pooled_standard", "crossfit_A_standard", "crossfit_B_standard", "crossfit_C_standard"]
+    for name in names:
+        (earlier / name).mkdir(parents=True)
+    root = tmp_path / "run"
+    config = {
+        **metaproteome_config,
+        "cohort": str(cohort_path),
+        "output_root": str(root),
+        "reference_searches": str(earlier) if reused else None,
+        "references": {name: str(path) for name, path in references.items()},
+        "search": {"workflow": str(template), "database_slices": 1, "experiment": "figure5"},
+        "tools": {name: str(tmp_path / name) for name in ("fragpipe", "tools_folder", "java_home")},
+        "resources": {"ram_gb": 4, "stages": {"reference-search": {"cpus": 2, "memory_gb": 4, "timeout_minutes": 5}}},
+    }
+
+    record = inputs.read_json(inputs.prepare_reference_searches(config))
+
+    assert [search["name"] for search in record["searches"]] == names
+    if reused:
+        assert {path.name: path.resolve() for path in (root / "searches").iterdir()} == {
+            name: (earlier / name).resolve() for name in names
+        }
+    else:
+        assert not (root / "searches").exists()
 
 
 def test_eligibility_keeps_repeated_predictions_at_length_and_bag_boundaries(metaproteome_config: dict):

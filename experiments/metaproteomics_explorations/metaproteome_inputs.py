@@ -365,7 +365,10 @@ def prepare_reference_searches(config: dict) -> Path:
     """Build the reference target/decoy FASTA and configurations of the reference-only searches.
 
     These searches need no candidates, and their accepted matches label the spectra on which the
-    prediction score cutoffs are calibrated, so they are prepared and run first.
+    prediction score cutoffs are calibrated, so they are prepared and run first. When
+    ``reference_searches`` names the ``searches`` directory of an earlier run with the same
+    references and acquisitions, its reference-only searches are linked under ``searches`` instead,
+    and the ``reference-search`` stage is left out.
 
     Parameters
     ----------
@@ -399,6 +402,10 @@ def prepare_reference_searches(config: dict) -> Path:
             for population in select_searches(search_populations(rows, config["folds"]), expanded=False)
         ],
     }
+    if config["reference_searches"] is not None:
+        (root / "searches").mkdir()
+        for search in record["searches"]:
+            (root / "searches" / search["name"]).symlink_to(Path(config["reference_searches"]) / search["name"])
     write_json(root / "REFERENCE.json", record)
     return root / "REFERENCE.json"
 
