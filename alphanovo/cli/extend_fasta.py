@@ -48,7 +48,6 @@ from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import (
     MassEquivalentSearchOptions,
     build_swap_table,
-    find_mass_equivalent_matches,
     variant_map,
 )
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -364,27 +363,81 @@ def _searchable_patterns(
 
 
 def _perform_anchor_bag_search(
-    not_found_exact: set[str],
+    not_found_exact: Iterable[str],
     peptide_to_bags: dict[str, set[str]],
     fasta: dict[str, str],
     workers: int,
-) -> tuple[set[str], set[str], int]:
+) -> tuple[dict[str, set[str]], set[str], int]:
     """Perform anchor-bag search for peptides not found by exact match.
 
     Returns
     -------
-    tuple[set[str], set[str], int]
-        (found_by_bags, unsearchable_peptides, patterns_searched_count)
+    tuple[dict[str, set[str]], set[str], int]
+        (peptide mapped to its matching patterns, unsearchable_peptides, patterns_searched_count)
     """
     pattern_to_peptides, unsearchable = _searchable_patterns(not_found_exact, peptide_to_bags)
     if not pattern_to_peptides:
-        return set(), unsearchable, 0
+        return {}, unsearchable, 0
 
     patterns_to_search = sorted(pattern_to_peptides)
-    found_by_bags: set[str] = set()
+    found_by_bags: dict[str, set[str]] = defaultdict(set)
     for pattern in anchor_bag_matches(patterns_to_search, fasta, workers=workers):
-        found_by_bags.update(pattern_to_peptides.get(pattern, set()))
-    return found_by_bags, unsearchable, len(patterns_to_search)
+        for peptide in pattern_to_peptides[pattern]:
+            found_by_bags[peptide].add(pattern)
+    return dict(found_by_bags), unsearchable, len(patterns_to_search)
+
+
+@dataclass
+class _ReferenceMatches:
+    """Peptides a reference explains, each with the queries of the first layer that reaches it."""
+
+    queries: dict[str, set[str]]
+    exact: set[str]
+    bag: set[str]
+    mass_equiv: set[str]
+    unsearchable: set[str]
+    bag_patterns_searched: int
+
+
+def _match_reference(  # noqa: PLR0913
+    peptides: list[str],
+    peptide_to_bag: dict[str, set[str]],
+    peptide_to_modified: dict[str, set[str]],
+    reference: dict[str, str],
+    options: FilterOptions,
+    workers: int,
+) -> _ReferenceMatches:
+    """Explain peptides by a reference in three layers, each searching what the earlier ones left.
+
+    The layers are the I/L-normalised sequence, the anchor-bag patterns and the
+    mass-equivalent variants. A peptide whose ambiguity patterns are all too short to
+    search skips the mass-equivalent layer and stays unexplained.
+    """
+    queries = {
+        peptide: {peptide} for peptide in matched_peptides(peptides, reference, normalize_peptide_sequence, workers)
+    }
+    exact = set(queries)
+    pending = [peptide for peptide in peptides if peptide not in queries]
+    by_pattern, unsearchable, bag_patterns_searched = (
+        _perform_anchor_bag_search(pending, peptide_to_bag, reference, workers)
+        if options.use_anchor_bags and peptide_to_bag
+        else ({}, set(), 0)
+    )
+    queries |= by_pattern
+    pending = [peptide for peptide in pending if peptide not in queries and peptide not in unsearchable]
+    by_variant: dict[str, set[str]] = defaultdict(set)
+    if options.use_mass_equiv and pending:
+        variants = variant_map(
+            pending,
+            build_swap_table(),
+            peptide_to_modified,
+            MassEquivalentSearchOptions(max_substitutions=options.mass_equiv_max_substitutions),
+        )
+        for variant in matched_peptides(variants, reference, normalize_peptide_sequence, workers):
+            for peptide in variants[variant]:
+                by_variant[peptide].add(variant)
+    queries |= by_variant
+    return _ReferenceMatches(queries, exact, set(by_pattern), set(by_variant), unsearchable, bag_patterns_searched)
 
 
 @dataclass
@@ -543,48 +596,36 @@ def _reference_spelling(queries: set[str], proteins: set[str], reference: dict[s
     raise ValueError(f"Could not locate {sorted(queries)} in {sorted(proteins)}")
 
 
-def _noncanonical_matches(
+def _noncanonical_matches(  # noqa: PLR0913
     peptides: list[str],
     peptide_to_bag: dict[str, set[str]],
     peptide_to_modified: dict[str, set[str]],
     reference: dict[str, str],
     options: FilterOptions,
+    workers: int,
 ) -> dict[str, ReferenceMatch]:
     """Match peptides without a canonical explanation to the noncanonical entries.
 
-    Each peptide takes the first layer that reaches an entry: its I/L-normalised
-    sequence, then its anchor-bag patterns, then its mass-equivalent variants.
+    The layered search of :func:`_match_reference` decides which queries explain each
+    peptide; only those queries are then located in the entries to name them.
     """
-    queries: dict[str, set[str]] = defaultdict(set)
-    proteins: dict[str, set[str]] = defaultdict(set)
-
-    def record(query_to_proteins: dict[str, set[str]], query_to_peptides: dict[str, set[str]]) -> None:
-        for query, ids in query_to_proteins.items():
-            for peptide in query_to_peptides[query]:
-                queries[peptide].add(query)
-                proteins[peptide].update(ids)
-
-    _, exact, _ = peptide_search(peptides, reference, normalize_peptide_sequence)
-    record(exact, {peptide: {peptide} for peptide in peptides})
-    pending = [peptide for peptide in peptides if peptide not in proteins]
-    if options.use_anchor_bags:
-        pattern_to_peptides, _ = _searchable_patterns(pending, peptide_to_bag)
-        _, by_pattern, _ = anchor_bag_search(pattern_to_peptides, reference)
-        record(by_pattern, pattern_to_peptides)
-        pending = [peptide for peptide in pending if peptide not in proteins]
-    if options.use_mass_equiv:
-        variants = variant_map(
-            pending,
-            build_swap_table(),
-            peptide_to_modified,
-            MassEquivalentSearchOptions(max_substitutions=options.mass_equiv_max_substitutions),
-        )
-        _, by_variant, _ = peptide_search(variants, reference, normalize_peptide_sequence)
-        record(by_variant, variants)
+    queries = _match_reference(peptides, peptide_to_bag, peptide_to_modified, reference, options, workers).queries
+    if not queries:
+        return {}
+    matched = set().union(*queries.values())
+    patterns = {query for query in matched if "[" in query}
+    sequences = matched - patterns
+    _, query_to_proteins, _ = (
+        peptide_search(sequences, reference, normalize_peptide_sequence) if sequences else (set(), {}, {})
+    )
+    _, by_pattern, _ = anchor_bag_search(patterns, reference)
+    query_to_proteins = dict(query_to_proteins) | by_pattern
     return {
-        peptide: _reference_spelling(queries[peptide], proteins[peptide], reference)
+        peptide: _reference_spelling(
+            queries[peptide], set().union(*(query_to_proteins[query] for query in queries[peptide])), reference
+        )
         for peptide in peptides
-        if peptide in proteins
+        if peptide in queries
     }
 
 
@@ -652,42 +693,18 @@ def filter_novel_peptides(
         for key, sequence in fasta.items():
             (explaining if key.startswith(prefixes) else other)[key] = sequence
 
-    not_found_exact = set(unique_peptides) - matched_peptides(
-        unique_peptides, explaining, normalize_peptide_sequence, workers
+    canonical = _match_reference(
+        unique_peptides, peptide_to_bag, data.peptide_to_modified, explaining, options, workers
     )
-    found_exact = set(unique_peptides) - not_found_exact
-
-    found_bag, unsearchable, bag_patterns_searched = (
-        _perform_anchor_bag_search(not_found_exact, peptide_to_bag, explaining, workers)
-        if options.use_anchor_bags and peptide_to_bag
-        else (set(), set(), 0)
-    )
-
-    mass_equiv_candidates = not_found_exact - found_bag - unsearchable
-    found_mass_equiv = (
-        find_mass_equivalent_matches(
-            mass_equiv_candidates,
-            explaining,
-            peptide_to_modified=data.peptide_to_modified,
-            options=MassEquivalentSearchOptions(
-                max_substitutions=options.mass_equiv_max_substitutions,
-            ),
-            workers=workers,
-        )
-        if options.use_mass_equiv
-        else set()
-    )
-
-    assert found_bag <= not_found_exact
-    assert found_mass_equiv <= mass_equiv_candidates
-
     unexplained = [
-        peptide for peptide in unique_peptides if peptide in mass_equiv_candidates and peptide not in found_mass_equiv
+        peptide
+        for peptide in unique_peptides
+        if peptide not in canonical.queries and peptide not in canonical.unsearchable
     ]
     noncanonical = (
         {}
         if prefixes is None
-        else _noncanonical_matches(unexplained, peptide_to_bag, data.peptide_to_modified, other, options)
+        else _noncanonical_matches(unexplained, peptide_to_bag, data.peptide_to_modified, other, options, workers)
     )
     novel_peptides = [
         peptide
@@ -700,11 +717,11 @@ def filter_novel_peptides(
         rows_passed_score=data.rows_passed_score,
         rows_passed_coverage=data.rows_passed_coverage,
         peptide_count_unique=len(unique_peptides),
-        match_exact=len(found_exact),
-        match_bag=len(found_bag),
-        bag_patterns_searched=bag_patterns_searched,
-        unsearchable_skipped=len(unsearchable),
-        match_mass_equiv=len(found_mass_equiv),
+        match_exact=len(canonical.exact),
+        match_bag=len(canonical.bag),
+        bag_patterns_searched=canonical.bag_patterns_searched,
+        unsearchable_skipped=len(canonical.unsearchable),
+        match_mass_equiv=len(canonical.mass_equiv),
         match_noncanonical=len(noncanonical),
         appended=len(novel_peptides) + len({match.sequence for match in noncanonical.values()}),
     )

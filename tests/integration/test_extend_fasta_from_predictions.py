@@ -144,6 +144,21 @@ def test_peptides_reaching_only_noncanonical_entries_are_appended_in_reference_s
     assert manifest["alphanovo_1"]["class"] == "novel"
 
 
+def test_coverage_requirement_keeps_bag_spellings_as_reference_explanations(extend_fasta_paths) -> None:
+    fasta_path, predictions_path, output_path = extend_fasta_paths
+    write_fasta(fasta_path, {"prot1": "MKAAWQMFYHPTIDEKAAGG"})
+    pd.DataFrame(
+        {
+            "peptide_prediction_detokenized_unmodified": ["WQHYFMPTIDEK"] * 2,
+            "score": [0.9] * 2,
+            "sequence_with_bags": ["WQHYFMPTIDEK", "WQ[HYFM]PTIDEK"],
+        }
+    ).to_csv(predictions_path, index=False)
+    options = FilterOptions(score_min=0.5, use_mass_equiv=False, require_full_coverage=True)
+    extend_fasta([str(predictions_path)], [fasta_path], output_path, options)
+    assert read_fasta_entries(output_path) == {"prot1": "MKAAWQMFYHPTIDEKAAGG"}
+
+
 def test_extend_fasta_no_peptides_pass_filter(extend_fasta_paths: tuple[Path, Path, Path], test_peptide_with_k) -> None:
     fasta_path, predictions_path, output_path = extend_fasta_paths
     write_fasta(fasta_path, {"prot1": test_peptide_with_k})
@@ -746,6 +761,6 @@ class TestPerformAnchorBagSearch:
             {"ACDEFGHIK"}, peptide_to_bag, parse_fasta(fasta_path), 1
         )
 
-        assert found_by_bags == found
+        assert set(found_by_bags) == found
         assert unsearchable == set()
         assert searched == 1
