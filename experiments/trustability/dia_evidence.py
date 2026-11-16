@@ -118,11 +118,8 @@ def exemplar(
     cfg = load_config(config)["mpnst"]
     raw_dir, work, out_dir = cfg["inputs"]["raw_directory"], cfg["outputs"]["work"], cfg["outputs"]["exemplar"]
     out_dir.mkdir(parents=True, exist_ok=True)
-    accepted = pd.read_parquet(work / "accepted.parquet")
-    example = accepted_exemplar(accepted, cfg["settings"]["exemplars"])
-    sequence, charge = example["sequence"], example["charge"]
-    identification = accepted[(accepted.sequence == sequence) & (accepted.charge == charge)].iloc[0]
-    run = identification.Run
+    identification = accepted_exemplar(pd.read_parquet(work / "accepted.parquet"), cfg["settings"]["exemplars"])
+    sequence, charge, run = identification.sequence, int(identification.charge), identification.Run
     precursor_df, slicer = load_dia(work / "mini_report.parquet", raw_dir / f"{run}.raw")
     hits = precursor_df[
         (precursor_df.sequence == sequence) & (precursor_df.charge == charge) & (precursor_df.raw_name == run)

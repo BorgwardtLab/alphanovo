@@ -16,7 +16,7 @@ uv run python -m experiments.dark_immunopeptidome.figure6_workflow --fdr 0.005 -
 ```
 
 The chain runs the prediction selection and FASTA extension, the spectral library, the DIA
-search, the tables, the DIA example of panel f and the figure. `--from-stage` resubmits from a
+search, the tables, the DIA example of panel l and the figure. `--from-stage` resubmits from a
 later stage. Each level writes to `figure6/fdr_<level>/` under the inference directory named
 in `figures.yaml`. `tables`, `evidence` and `render` read the level from `FIGURE6_FDR` when run
 alone, for example:
@@ -28,7 +28,7 @@ FIGURE6_FDR=0.01 uv run python -m experiments.dark_immunopeptidome.render
 `figures.yaml` holds the inputs, outputs, settings and stage resources. Relative paths resolve
 from the configuration file. `figure_layouts.yaml` sets the page size, row heights, cell
 widths, letter rows and the schematic and legend positions. Install Arimo system-wide. The
-panel f slice runs in the raw-file environment that `experiments/trustability/README.md`
+panel l slice runs in the raw-file environment that `experiments/trustability/README.md`
 describes, with the alphadia-validate checkout named in the `mpnst` section.
 
 Peptide comparisons use I/L equivalence and up to two directional mass-equivalent

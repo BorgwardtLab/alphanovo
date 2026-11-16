@@ -27,7 +27,7 @@ The function returns three collections:
 import gzip
 import multiprocessing
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ProcessPoolExecutor
 from itertools import pairwise
 from pathlib import Path
@@ -40,6 +40,7 @@ __all__ = [
     "matched_peptides",
     "parse_fasta",
     "peptide_search",
+    "read_fasta_records",
     "scan_protein_slices",
     "validate_fasta_format",
 ]
@@ -122,6 +123,43 @@ def validate_fasta_format(fasta_path: str | Path) -> tuple[bool, str]:
         return _validate_fasta_lines(handle)
 
 
+def read_fasta_records(fasta_path: str | Path) -> Iterator[tuple[str, str]]:
+    """Stream the records of a plain or gzip-compressed FASTA.
+
+    Parameters
+    ----------
+    fasta_path : str | pathlib.Path
+        FASTA file; ``*.gz`` files are decompressed while reading.
+
+    Yields
+    ------
+    tuple of (str, str)
+        The full header without its leading ``>`` and the concatenated sequence.
+
+    Example
+    -------
+    >>> from pyprojroot import here
+    >>> from alphanovo.utils.fasta_mapping import read_fasta_records
+    >>> next(read_fasta_records(here() / "tests/test_data/toy_proteome.fasta"))
+    ('TOY_PROT_ALPHA', 'ACDEFGHIKLM')
+    """
+    header: str | None = None
+    sequence: list[str] = []
+    with _open_fasta(Path(fasta_path)) as handle:
+        for line in handle:
+            line = line.strip()  # noqa: PLW2901
+            if not line:
+                continue
+            if line.startswith(">"):
+                if header is not None:
+                    yield header, "".join(sequence)
+                header, sequence = line[1:], []
+            else:
+                sequence.append(line)
+    if header is not None:
+        yield header, "".join(sequence)
+
+
 def parse_fasta(fasta_path: str | Path) -> dict[str, str]:
     """Parse a FASTA file into a dictionary mapping identifiers to sequences.
 
@@ -137,33 +175,12 @@ def parse_fasta(fasta_path: str | Path) -> dict[str, str]:
         Mapping from protein identifier (the *first* whitespace-delimited token
         after the leading ``>``) to the concatenated amino-acid sequence.
     """
-
     sequences: dict[str, str] = {}
-    current_id: str | None = None
-    current_seq: list[str] = []
-
-    if str(fasta_path).lower().endswith(".gz"):
-        open_fn = gzip.open
-    else:
-        open_fn = open
-
-    with open_fn(fasta_path, "rt", encoding="utf-8") as handle:
-        for line in handle:
-            line = line.strip()  # noqa: PLW2901
-            if not line:
-                continue
-            if line.startswith(">"):
-                if current_id is not None:
-                    sequences[current_id] = "".join(current_seq)
-                current_id = line[1:].split(maxsplit=1)[0]
-                if current_id in sequences:
-                    logger.warning(f"Duplicate protein ID found: {current_id}")
-                current_seq = []
-            else:
-                current_seq.append(line)
-        if current_id is not None:
-            sequences[current_id] = "".join(current_seq)
-
+    for header, sequence in read_fasta_records(fasta_path):
+        identifier = header.split(maxsplit=1)[0]
+        if identifier in sequences:
+            logger.warning(f"Duplicate protein ID found: {identifier}")
+        sequences[identifier] = sequence
     return sequences
 
 

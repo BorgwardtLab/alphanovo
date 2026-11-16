@@ -328,7 +328,7 @@ def build_summary_line(
     rows_passed_score : int
         Number of rows retained after applying the score threshold.
     rows_passed_coverage : int | None
-        Number of rows retained after coverage filter (None if not filtering).
+        Rows whose prediction has no unresolved anchor bag (None when coverage is not required).
 
     Returns
     -------
@@ -343,6 +343,26 @@ def build_summary_line(
     return f"- {label}: rows_total={rows_total:,} | rows_passed_score={rows_passed_score:,}"
 
 
+def _searchable_patterns(
+    peptides: Iterable[str], peptide_to_bags: dict[str, set[str]]
+) -> tuple[dict[str, set[str]], set[str]]:
+    """Searchable ambiguity patterns mapped to their peptides, and the peptides with only unsearchable ones.
+
+    A peptide is unsearchable only when every one of its ambiguity patterns is too short to
+    search; a peptide with any searchable pattern is searched, so the two sets are disjoint.
+    """
+    pattern_to_peptides: dict[str, set[str]] = defaultdict(set)
+    unsearchable: set[str] = set()
+    for peptide in peptides:
+        ambiguous = [bag for bag in peptide_to_bags.get(peptide, set()) if "[" in bag]
+        searchable = [bag for bag in ambiguous if is_searchable_pattern(bag)]
+        for bag in searchable:
+            pattern_to_peptides[bag].add(peptide)
+        if ambiguous and not searchable:
+            unsearchable.add(peptide)
+    return dict(pattern_to_peptides), unsearchable
+
+
 def _perform_anchor_bag_search(
     not_found_exact: set[str],
     peptide_to_bags: dict[str, set[str]],
@@ -351,26 +371,12 @@ def _perform_anchor_bag_search(
 ) -> tuple[set[str], set[str], int]:
     """Perform anchor-bag search for peptides not found by exact match.
 
-    A peptide is unsearchable only when every one of its ambiguity patterns is
-    too short to search; a peptide with any searchable pattern is searched, so
-    the found and unsearchable sets are disjoint.
-
     Returns
     -------
     tuple[set[str], set[str], int]
         (found_by_bags, unsearchable_peptides, patterns_searched_count)
     """
-    pattern_to_peptides: dict[str, set[str]] = defaultdict(set)
-    unsearchable: set[str] = set()
-
-    for peptide in not_found_exact:
-        ambiguous = [bag for bag in peptide_to_bags.get(peptide, set()) if "[" in bag]
-        searchable = [bag for bag in ambiguous if is_searchable_pattern(bag)]
-        for bag in searchable:
-            pattern_to_peptides[bag].add(peptide)
-        if ambiguous and not searchable:
-            unsearchable.add(peptide)
-
+    pattern_to_peptides, unsearchable = _searchable_patterns(not_found_exact, peptide_to_bags)
     if not pattern_to_peptides:
         return set(), unsearchable, 0
 
@@ -562,11 +568,7 @@ def _noncanonical_matches(
     record(exact, {peptide: {peptide} for peptide in peptides})
     pending = [peptide for peptide in peptides if peptide not in proteins]
     if options.use_anchor_bags:
-        pattern_to_peptides: dict[str, set[str]] = defaultdict(set)
-        for peptide in pending:
-            for bag in peptide_to_bag.get(peptide, ()):
-                if "[" in bag and is_searchable_pattern(bag):
-                    pattern_to_peptides[bag].add(peptide)
+        pattern_to_peptides, _ = _searchable_patterns(pending, peptide_to_bag)
         _, by_pattern, _ = anchor_bag_search(pattern_to_peptides, reference)
         record(by_pattern, pattern_to_peptides)
         pending = [peptide for peptide in pending if peptide not in proteins]
@@ -644,7 +646,11 @@ def filter_novel_peptides(
 
     unique_peptides = [p for p in dict.fromkeys(data.peptides) if p]
     prefixes = None if options.canonical_prefixes is None else tuple(options.canonical_prefixes)
-    explaining = fasta if prefixes is None else {key: value for key, value in fasta.items() if key.startswith(prefixes)}
+    explaining, other = fasta, {}
+    if prefixes is not None:
+        explaining = {}
+        for key, sequence in fasta.items():
+            (explaining if key.startswith(prefixes) else other)[key] = sequence
 
     not_found_exact = set(unique_peptides) - matched_peptides(
         unique_peptides, explaining, normalize_peptide_sequence, workers
@@ -681,13 +687,7 @@ def filter_novel_peptides(
     noncanonical = (
         {}
         if prefixes is None
-        else _noncanonical_matches(
-            unexplained,
-            peptide_to_bag,
-            data.peptide_to_modified,
-            {key: value for key, value in fasta.items() if not key.startswith(prefixes)},
-            options,
-        )
+        else _noncanonical_matches(unexplained, peptide_to_bag, data.peptide_to_modified, other, options)
     )
     novel_peptides = [
         peptide

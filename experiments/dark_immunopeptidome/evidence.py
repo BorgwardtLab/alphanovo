@@ -34,8 +34,7 @@ def extract_evidence(config: Path) -> None:
     work.mkdir(parents=True, exist_ok=True)
     best = best_precursors(load_report(inputs["report"], inputs["detections"], cfg["settings"]))
     best.to_parquet(work / "accepted.parquet")
-    example = accepted_exemplar(best, cfg["settings"]["exemplars"])
-    run = best.loc[(best.sequence == example["sequence"]) & (best.charge == example["charge"]), "Run"].iloc[0]
+    run = accepted_exemplar(best, cfg["settings"]["exemplars"]).Run
     report = pd.read_parquet(inputs["report"])
     report[report.Run == run].to_parquet(work / "mini_report.parquet")
     environment = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}

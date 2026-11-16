@@ -5,8 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from alphanovo.utils.fasta_mapping import peptide_search
-from alphanovo.utils.io import read_fasta
+from alphanovo.utils.fasta_mapping import peptide_search, read_fasta_records
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, find_mass_equivalent_matches
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.dark_immunopeptidome import mpnst_dia
@@ -27,7 +26,7 @@ def orf_table(path: Path) -> pd.DataFrame:
     """The catalogue with one row per ORF: ``orf``, ``gene``, ``biotype``, ``peptide_support``,
     ``annotation_decision`` and the I/L-normalised ``sequence``."""
     rows = []
-    for header, seq in read_fasta(path):
+    for header, seq in read_fasta_records(path):
         name, gene, *_ = header.split()[0].split(":")
         attrs = dict(item.split("=", 1) for item in header.split()[1:] if "=" in item)
         rows.append(
@@ -52,7 +51,7 @@ def canonical_sequences(reference_fasta: Path, contaminant_fastas: list[Path]) -
     contaminants = mpnst_dia.contaminant_accessions(contaminant_fastas)
     sequences = [
         normalize_peptide_sequence(seq)
-        for header, seq in read_fasta(reference_fasta)
+        for header, seq in read_fasta_records(reference_fasta)
         if _CANONICAL.match(header.split()[0])
         or header.split()[0] in contaminants
         or "cRAP" in header.split()[0]
@@ -62,7 +61,7 @@ def canonical_sequences(reference_fasta: Path, contaminant_fastas: list[Path]) -
 
 
 def match_peptides(
-    peptides: set[str], orfs: pd.DataFrame, canonical: dict[str, str], max_substitutions: int = 2
+    peptides: set[str], orfs: pd.DataFrame, canonical: dict[str, str], max_substitutions: int
 ) -> pd.DataFrame:
     """Select the earliest ORF match only if no canonical explanation exists at any allowed depth.
 

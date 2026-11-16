@@ -206,10 +206,10 @@ def test_rt_uses_exact_best_pep_spelling_and_median_observed_rt(tmp_path):
             "Run": ["r1", "r2", "r3"],
         }
     )
-    library = tmp_path / "library.parquet"
-    pd.DataFrame(
-        {"Stripped.Sequence": ["ALLPEPTIDE", "AILPEPTIDE"], "Precursor.Charge": 2, "RT": [0.8, 0.4]}
-    ).to_parquet(library)
+    library = tmp_path / "speclib.tsv"
+    pd.DataFrame({"StrippedPeptide": ["ALLPEPTIDE", "AILPEPTIDE"], "PrecursorCharge": 2, "RT": [0.8, 0.4]}).to_csv(
+        library, sep="\t", index=False
+    )
     result = retention_time_table(report, library)
     assert result.sequence.tolist() == ["AILPEPTIDE"]
     assert result.library_rt.iloc[0] == 0.4
@@ -229,18 +229,18 @@ def test_missing_evidence_reports_exact_run_and_spelling(tmp_path):
 
 
 def test_the_example_precursor_is_the_first_candidate_the_population_accepts():
-    accepted = pd.DataFrame({"sequence": ["AILPEPTIDE", "GGGGGGGGG"], "charge": [2, 2]})
+    accepted = pd.DataFrame({"Run": ["r1", "r2"], "sequence": ["AILPEPTIDE", "GGGGGGGGG"], "charge": [2, 2]})
     candidates = [
         {"sequence": "ALLPEPTIDE", "charge": 2, "source": "first"},
         {"sequence": "AILPEPTIDE", "charge": 2, "source": "second"},
     ]
-    assert accepted_exemplar(accepted, candidates)["source"] == "second"
-    assert accepted_exemplar(accepted, [{"sequence": "GGGGGGGGG", "charge": 2}, *candidates])["sequence"] == "GGGGGGGGG"
+    assert accepted_exemplar(accepted, candidates).Run == "r1"
+    assert accepted_exemplar(accepted, [{"sequence": "GGGGGGGGG", "charge": 2}, *candidates]).Run == "r2"
     with pytest.raises(ValueError, match="none of the configured examples"):
         accepted_exemplar(accepted, [{"sequence": "AILPEPTIDE", "charge": 3}])
 
 
-def test_library_readers_accept_the_peptdeep_tsv_and_the_converted_parquet(tmp_path):
+def test_library_readers_take_retention_times_and_unmodified_b_y_fragments(tmp_path):
     rows = pd.DataFrame(
         {
             "ModifiedPeptide": ["_ALLPEPTIDE_"] * 3,
@@ -254,24 +254,10 @@ def test_library_readers_accept_the_peptdeep_tsv_and_the_converted_parquet(tmp_p
             "FragmentLossType": ["noloss", "noloss", "H2O"],
         }
     )
-    tsv = tmp_path / "speclib.tsv"
-    rows.to_csv(tsv, sep="\t", index=False)
-    parquet = tmp_path / "speclib.parquet"
-    rows.rename(
-        columns={
-            "StrippedPeptide": "Stripped.Sequence",
-            "PrecursorCharge": "Precursor.Charge",
-            "FragmentType": "Fragment.Type",
-            "FragmentCharge": "Fragment.Charge",
-            "FragmentNumber": "Fragment.Series.Number",
-            "RelativeIntensity": "Relative.Intensity",
-            "FragmentLossType": "Fragment.Loss.Type",
-        }
-    ).to_parquet(parquet)
-
-    for library in (tsv, parquet):
-        retention = library_retention_times(library, {"ALLPEPTIDE"})
-        assert retention.to_dict("records") == [{"sequence": "ALLPEPTIDE", "charge": 2, "library_rt": 0.4}]
-        grid = predicted_grids(library, {"ALLPEPTIDE"})
-        assert grid.series.tolist() == ["b", "y"]
-        assert grid.predicted.tolist() == [0.5, 1.0]
+    library = tmp_path / "speclib.tsv"
+    rows.to_csv(library, sep="\t", index=False)
+    retention = library_retention_times(library, {"ALLPEPTIDE"})
+    assert retention.to_dict("records") == [{"sequence": "ALLPEPTIDE", "charge": 2, "library_rt": 0.4}]
+    grid = predicted_grids(library, {"ALLPEPTIDE"})
+    assert grid.series.tolist() == ["b", "y"]
+    assert grid.predicted.tolist() == [0.5, 1.0]

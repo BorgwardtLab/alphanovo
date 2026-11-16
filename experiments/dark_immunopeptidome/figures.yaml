@@ -74,6 +74,7 @@ figure6:
     max_pep: 0.01
     min_length: 9
     max_substitutions: 2
+    bacterial_source: bacteria (UHGP-100)
     bacterial_max_substitutions: 1
     source_genera: [Phyllobacterium, Bradyrhizobium, Afipia, Microvirga, Ralstonia]
     binder_log2fc_threshold: 0.3
@@ -85,7 +86,7 @@ figure6:
     control_replicates: 1000
     control_seed: 0
     control_max_rounds: 10
-    control_workers: 32
+    control_workers: ${figure6.settings.stages.tables.cpus_per_task}
     cell_line_wells:
       ST88-14: [C11, C12]
       ST88-3: [D1, D2]
@@ -131,7 +132,7 @@ figure6:
         cpus_per_task: 2
         mem_gb: 32
         name: figure6-render
-# The DIA example of panel f, read by experiments.trustability.dia_evidence exemplar.
+# The DIA example of panel l, read by experiments.trustability.dia_evidence exemplar.
 mpnst:
   inputs:
     report: ${figure6.inputs.report}

@@ -25,7 +25,6 @@ from experiments.dark_immunopeptidome import data, mpnst_dia, phase1_orfs
 from experiments.dark_immunopeptidome.data import EXAMPLE_PEPTIDE
 from experiments.dark_immunopeptidome.evidence import draw_evidence
 from experiments.dark_immunopeptidome.logo import draw_logo
-from experiments.dark_immunopeptidome.tables import MAPPED
 
 IFNG = "IFNγ"  # noqa: RUF001
 
@@ -184,7 +183,7 @@ def _display_category(category: str) -> str:
         mpnst_dia.OTHER_REFERENCE: "other reference",
         mpnst_dia.NOVEL: "unassigned",
         mpnst_dia.VARIANT: "SNV-supported",
-        MAPPED: "genome/transcriptome",
+        mpnst_dia.MAPPED: "genome/transcriptome",
     }.get(category, category)
 
 

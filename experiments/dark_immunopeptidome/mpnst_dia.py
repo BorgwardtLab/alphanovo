@@ -11,8 +11,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from alphanovo.utils.fasta_mapping import peptide_search
-from alphanovo.utils.io import read_fasta
+from alphanovo.utils.fasta_mapping import peptide_search, read_fasta_records
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
@@ -23,6 +22,7 @@ NOVEL = "Novel"
 OTHER_REFERENCE = "Other reference"
 NCRNA = "ncRNA / pseudogene"
 VARIANT = "SNV (WGS)"
+MAPPED = "Genome/transcriptome-mapped"
 CATEGORY_ORDER = (
     "5' uORF",
     "5' Overlap uORF",
@@ -32,6 +32,7 @@ CATEGORY_ORDER = (
     NCRNA,
     OTHER_REFERENCE,
     VARIANT,
+    MAPPED,
     NOVEL,
 )
 
@@ -72,7 +73,7 @@ def contaminant_accessions(paths: list[Path]) -> set[str]:
     """
     accessions = set()
     for path in paths:
-        for header, _ in read_fasta(path):
+        for header, _ in read_fasta_records(path):
             token = header.split()[0]
             parts = token.split("|")
             accessions.add(parts[1] if len(parts) > 2 and parts[0] in ("sp", "tr") else token)
@@ -115,7 +116,7 @@ def reference_category(header: str) -> str:
 
 def read_headers(path: Path) -> dict[str, str]:
     """Map the first token of every FASTA header to the full header."""
-    return {header.split()[0]: header for header, _ in read_fasta(path)}
+    return {header.split()[0]: header for header, _ in read_fasta_records(path)}
 
 
 def accepted_peptides(path: Path) -> set[str]:
@@ -141,10 +142,10 @@ def reached_reference_peptides(observed: set[str], references: set[str], max_sub
     set of str
         Reached reference sequences; substring matches are excluded.
     """
-    swaps = build_swap_table()
     reached = observed & references
-    for peptide in sorted(observed):
-        if max_substitutions:
+    if max_substitutions:
+        swaps = build_swap_table()
+        for peptide in observed:
             reached.update(generate_variants(peptide, swaps, max_substitutions) & references)
     return reached
 

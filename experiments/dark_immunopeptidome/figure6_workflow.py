@@ -8,7 +8,7 @@ Each level is one SLURM chain whose jobs start when the previous one succeeds:
 2. ``speclib`` and ``search``: build the spectral library and search the MPNST DIA runs
    (``alphanovo.cli.dia_search``).
 3. ``tables``: classify the detections and attribute their sources (``tables.py``).
-4. ``evidence``: slice the panel f DIA example from its raw file (``evidence.py``).
+4. ``evidence``: slice the panel l DIA example from its raw file (``evidence.py``).
 5. ``render``: draw the figure (``render.py``).
 
 ``figures.yaml`` holds the paths, settings and stage resources. Each job sets ``FIGURE6_FDR`` to

@@ -11,10 +11,9 @@ earliest depth. Matched peptides leave the noncanonical population of Figure 6.
 from pathlib import Path
 
 import pandas as pd
-from Bio.SeqIO.FastaIO import SimpleFastaParser
 from loguru import logger
 
-from alphanovo.utils.fasta_mapping import parse_fasta
+from alphanovo.utils.fasta_mapping import parse_fasta, read_fasta_records
 from experiments.dark_immunopeptidome import mpnst_dia
 
 
@@ -38,12 +37,11 @@ def genus_proteins(catalogue: Path, metadata: Path, genera: list[str]) -> dict[s
     lineages = pd.read_csv(metadata, sep="\t", usecols=["Genome", "Lineage"])
     genus = lineages["Lineage"].str.extract(r"g__([^;]+)", expand=False)
     genomes = set(lineages.loc[genus.isin(genera), "Genome"])
-    with catalogue.open() as handle:
-        proteins = {
-            title.split()[0]: sequence
-            for title, sequence in SimpleFastaParser(handle)
-            if title.split("_", 1)[0] in genomes
-        }
+    proteins = {
+        header.split()[0]: sequence
+        for header, sequence in read_fasta_records(catalogue)
+        if header.split("_", 1)[0] in genomes
+    }
     logger.info("{} proteins from {} genomes of {}", len(proteins), len(genomes), genera)
     return proteins
 

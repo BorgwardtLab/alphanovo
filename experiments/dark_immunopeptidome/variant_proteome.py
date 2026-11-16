@@ -21,11 +21,9 @@ GENCODE transcript, translated with the standard code.
 """
 
 import bisect
-import gzip
 import re
 import subprocess
 from collections import defaultdict
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 from itertools import combinations
 from multiprocessing import get_context
@@ -34,9 +32,9 @@ from pathlib import Path
 import ahocorasick
 import numpy as np
 import pandas as pd
-from Bio.SeqIO.FastaIO import SimpleFastaParser
 from loguru import logger
 
+from alphanovo.utils.fasta_mapping import read_fasta_records
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.dark_immunopeptidome import mpnst_dia
@@ -136,13 +134,6 @@ def has_stop(cds: str, *, mito: bool = False) -> bool:
 def reverse_complement(sequence: str) -> str:
     """Reverse complement, keeping ambiguous bases."""
     return sequence.translate(COMPLEMENT)[::-1]
-
-
-def read_fasta_records(path: Path) -> Iterator[tuple[str, str]]:
-    """First header token and sequence of each record of a plain or gzipped FASTA."""
-    with gzip.open(path, "rt") if path.suffix == ".gz" else path.open() as handle:
-        for title, sequence in SimpleFastaParser(handle):
-            yield title.split()[0], sequence
 
 
 class Genome:
@@ -348,10 +339,12 @@ def build_models(references: dict[str, Path], genome: Genome) -> list[Model]:
     )
     published = {
         "gencode_canonical": {
-            name.split("|")[1]: sequence for name, sequence in read_fasta_records(references["gencode_translations"])
+            header.split()[0].split("|")[1]: sequence
+            for header, sequence in read_fasta_records(references["gencode_translations"])
         },
         "nuORFdb": {
-            name.split("|")[0]: sequence for name, sequence in read_fasta_records(references["nuorf_proteins"])
+            header.split()[0].split("|")[0]: sequence
+            for header, sequence in read_fasta_records(references["nuorf_proteins"])
         },
     }
     kept, dropped, without_stop = [], defaultdict(int), defaultdict(int)
@@ -683,8 +676,8 @@ def genome_matches(peptides: set[str], genome: Path, transcripts: Path) -> set[s
     automaton.make_automaton()
     found: set[str] = set()
     for path, strands in ((genome, ("+", "-")), (transcripts, ("+",))):
-        for name, sequence in read_fasta_records(path):
-            mito = path == genome and name == "chrM"
+        for header, sequence in read_fasta_records(path):
+            mito = path == genome and header.split()[0] == "chrM"
             for strand in strands:
                 oriented = sequence if strand == "+" else reverse_complement(sequence)
                 for frame in range(3):
