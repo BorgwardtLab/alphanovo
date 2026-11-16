@@ -96,6 +96,12 @@ def test_shuffled_controls_preserve_composition_and_exclude_reference_matches():
     assert variant_proteome.reference_matched(set(controls["query"]), proteins, 2, 1) == set()
 
 
+def test_shuffled_controls_completed_in_the_last_allowed_round_are_returned():
+    settings = {"control_replicates": 3, "control_seed": 1, "control_max_rounds": 1, "max_substitutions": 0}
+    controls = variant_proteome.shuffled_controls(["PEPTIDEKK", "AGGWWMKRRQ"], {"P1": "MMAA"}, settings, 1)
+    assert controls.groupby("target").size().tolist() == [3, 3]
+
+
 def test_control_hits_count_matched_controls_per_replicate_and_length():
     controls = pd.DataFrame(
         {

@@ -751,17 +751,9 @@ def shuffled_controls(targets: list[str], proteins: dict[str, str], settings: di
     residues = {target: np.array(list(target)) for target in targets}
     excluded, kept = set(targets), {target: [] for target in targets}
     for round_number in range(settings["control_max_rounds"]):
-        pending = {target: replicates - len(queries) for target, queries in kept.items()}
-        pending = {target: missing for target, missing in pending.items() if missing}
+        pending = {target: replicates - len(queries) for target, queries in kept.items() if len(queries) < replicates}
         if not pending:
-            logger.info("Controls complete after {} rounds", round_number)
-            return pd.DataFrame(
-                [
-                    {"target": target, "replicate": replicate, "query": query}
-                    for target, queries in kept.items()
-                    for replicate, query in enumerate(queries)
-                ]
-            )
+            break
         drawn = {
             target: {"".join(rng.permutation(residues[target])) for _ in range(missing + max(5, missing // 10))}
             - excluded
@@ -780,7 +772,15 @@ def shuffled_controls(targets: list[str], proteins: dict[str, str], settings: di
             sum(1 for target, queries in kept.items() if len(queries) < replicates),
         )
     short = sorted(target for target, queries in kept.items() if len(queries) < replicates)
-    raise ValueError(f"controls incomplete for {len(short)} targets after the allowed rounds: {short[:5]}")
+    if short:
+        raise ValueError(f"controls incomplete for {len(short)} targets after the allowed rounds: {short[:5]}")
+    return pd.DataFrame(
+        [
+            {"target": target, "replicate": replicate, "query": query}
+            for target, queries in kept.items()
+            for replicate, query in enumerate(queries)
+        ]
+    )
 
 
 def control_hits(controls: pd.DataFrame, matched: set[str]) -> pd.DataFrame:
