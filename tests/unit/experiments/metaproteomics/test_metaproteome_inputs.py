@@ -49,7 +49,7 @@ def test_reference_prepare_links_the_searches_of_an_earlier_run_when_configured(
     config = {
         **metaproteome_config,
         "cohort": str(cohort_path),
-        "output_root": str(root),
+        "paths": {"output_dir": str(root)},
         "reference_searches": str(earlier) if reused else None,
         "references": {name: str(path) for name, path in references.items()},
         "search": {"workflow": str(template), "database_slices": 1, "experiment": "figure5"},
@@ -146,7 +146,7 @@ def test_inputs_filter_each_acquisition_at_its_own_pseudo_fdr_cutoff(tmp_path, m
         **metaproteome_config,
         "cohort": str(tmp_path / "cohort.csv"),
         "configuration": "metaproteome.yaml",
-        "output_root": str(tmp_path / "output"),
+        "paths": {"output_dir": str(tmp_path / "output")},
         "references": {},
         "taxonomy": {},
         "linkage": {},

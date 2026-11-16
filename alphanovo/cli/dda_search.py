@@ -554,6 +554,4 @@ def submit_dda_search_pipeline(config: DictConfig, repository_root: Path) -> dic
         DDASearchStep.SEARCH: (_run_search_job, (acquisitions,)),
         DDASearchStep.ANALYSIS: (_run_analysis_job, ()),
     }
-    return search.submit_stages(
-        config, steps, stage_calls, Path(config.paths.output_dir) / "dda_search_submission.json"
-    )
+    return search.submit_stages(config, steps, stage_calls, "dda_search_submission.json")

@@ -54,11 +54,12 @@ SEARCH_STAGES = (Stage.REFERENCE_SEARCH, Stage.SEARCH)
 
 
 def _raw(config: dict) -> dict:
-    return inputs.read_json(Path(config["output_root"]) / "inputs" / "COMPLETE.json")
+    return inputs.read_json(Path(config["paths"]["output_dir"]) / "inputs" / "COMPLETE.json")
 
 
 def _sequence_preparation(config: dict) -> dict:
-    return {**config, "output_root": str(Path(config["output_root"]) / "sequence_preparation")}
+    output_dir = str(Path(config["paths"]["output_dir"]) / "sequence_preparation")
+    return {**config, "paths": {**config["paths"], "output_dir": output_dir}}
 
 
 def _candidates(config: dict, scope: str | None = None) -> None:
@@ -96,7 +97,7 @@ def _search(config: dict, stage: Stage, name: str | None = None) -> None:
 
 
 def _report(config: dict) -> None:
-    root = Path(config["output_root"])
+    root = Path(config["paths"]["output_dir"])
     prepared = inputs.read_json(root / "PREPARED.json")
     for row in prepared["searches"]:
         reporting.prepare_search(root, row["name"], output=root / "reporting" / "searches" / row["name"])
@@ -104,13 +105,13 @@ def _report(config: dict) -> None:
 
 
 def _validate(config: dict) -> None:
-    root = Path(config["output_root"])
+    root = Path(config["paths"]["output_dir"])
     validation.run_reinjection(root, root / "validation" / "reinjection")
     clustering.run(config, _raw(config), output=root / "validation" / "pooled")
 
 
 def _render(config: dict) -> None:
-    root = Path(config["output_root"])
+    root = Path(config["paths"]["output_dir"])
     rendering.render(root, root / "artwork")
 
 
@@ -136,7 +137,7 @@ def execute(config: dict, stage: Stage, *, search_name: str | None = None, scope
         Stage.PREPARE: _prepare,
         Stage.SEARCH: lambda config: _search(config, Stage.SEARCH, search_name),
         Stage.REPORT: _report,
-        Stage.TAXONOMY: lambda config: taxonomy.run(Path(config["output_root"]), config),
+        Stage.TAXONOMY: lambda config: taxonomy.run(Path(config["paths"]["output_dir"]), config),
         Stage.VALIDATION: _validate,
         Stage.RENDER: _render,
     }
@@ -188,7 +189,7 @@ def submit_cli(
     configuration = inputs.load_config(config)
     if search_name is not None and stage not in SEARCH_STAGES:
         raise ValueError("--search-name is valid only for a search stage")
-    root = Path(configuration["output_root"])
+    root = Path(configuration["paths"]["output_dir"])
     if stage is not None:
         steps = (stage,)
     elif configuration["reference_searches"] is None:
@@ -201,7 +202,7 @@ def submit_cli(
         OmegaConf.create(configuration),
         steps,
         {step.value: (_run_job, _job_arguments(configuration, step, search_name)) for step in steps},
-        root / ("submitted_jobs.json" if stage is None else f"submitted_{stage.value}.json"),
+        "submitted_jobs.json" if stage is None else f"submitted_{stage.value}.json",
     )
     for name, job_id in jobs.items():
         typer.echo(f"{name}={job_id}")

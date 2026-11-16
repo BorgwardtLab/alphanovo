@@ -122,7 +122,7 @@ def run(config: dict, inputs: dict, output: Path | None = None) -> Path:
     Path
         Directory containing peptide matches, clustering evidence and the example.
     """
-    run_root = Path(config["output_root"])
+    run_root = Path(config["paths"]["output_dir"])
     root = run_root / "validation/pooled" if output is None else output
     workers = config["resources"]["workers"]
     prepared = read_json(run_root / "PREPARED.json")

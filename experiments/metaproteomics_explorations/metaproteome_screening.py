@@ -116,7 +116,7 @@ def prepare_scope(config: dict, inputs: dict, scope: str) -> dict:
     dict
         Target FASTA and retention-table paths for this discovery set."""
     selected = discovery_scopes(inputs)[scope]
-    stage = Path(config["output_root"]) / "candidates" / scope
+    stage = Path(config["paths"]["output_dir"]) / "candidates" / scope
     stage.mkdir(parents=True, exist_ok=False)
     options = extend_fasta.FilterOptions(**config["discovery"])
     fasta = extend_fasta.load_reference_fasta(
@@ -168,7 +168,7 @@ def combine_candidates(config: dict, inputs: dict) -> dict:
     -------
     dict
         Target FASTA and retention-table paths for each discovery set."""
-    root = Path(config["output_root"]) / "candidates"
+    root = Path(config["paths"]["output_dir"]) / "candidates"
     options = asdict(extend_fasta.FilterOptions(**config["discovery"]))
     populations = {scope: read_json(root / scope / "COMPLETE.json")["outputs"] for scope in discovery_scopes(inputs)}
     write_json(root / "COMPLETE.json", {"populations": populations, "discovery": options})

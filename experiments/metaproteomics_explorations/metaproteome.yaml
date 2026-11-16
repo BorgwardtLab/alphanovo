@@ -1,5 +1,6 @@
 cohort: experiments/metaproteomics_explorations/metaproteome_cohort.csv
-output_root: /fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/figure5
+paths:
+  output_dir: /fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/figure5
 scratch_root: /fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/figure5_scratch
 reference_searches: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5_20261104/searches
 
@@ -58,7 +59,7 @@ resources:
 workflow:
   executor:
     cluster: slurm
-    folder: ${output_root}/logs/submitit/%j
+    folder: ${paths.output_dir}/logs/submitit/%j
     slurm_max_num_timeout: 0
   stages:
     reference-prepare: &stage

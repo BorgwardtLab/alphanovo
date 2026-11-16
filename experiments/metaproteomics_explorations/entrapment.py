@@ -279,7 +279,7 @@ def submit(
         configuration,
         steps,
         {step.value: (_run_stage, (step,)) for step in steps},
-        root / ("submitted_jobs.json" if stage is None else f"submitted_{stage.value}.json"),
+        "submitted_jobs.json" if stage is None else f"submitted_{stage.value}.json",
     )
     for name, job_id in jobs.items():
         typer.echo(f"{name}={job_id}")

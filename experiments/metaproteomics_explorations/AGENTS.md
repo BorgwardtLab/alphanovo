@@ -90,7 +90,7 @@ b/y fragments at the expanded search's fragment tolerance.
 
 ## Outputs
 
-Under `output_root`: `search_inputs/` and `searches/`, `inputs/` (per-acquisition cutoffs under
+Under `paths.output_dir`: `search_inputs/` and `searches/`, `inputs/` (per-acquisition cutoffs under
 `pseudo_fdr/`, eligible predictions, cohort and folds), `sequence_preparation/` (discovery
 filtering), `reporting/summary/` (search yields),
 `taxonomy/`, `validation/{reinjection,pooled}/` (recovery and catalogue omissions) and

@@ -25,8 +25,8 @@ EXPANDED_SEARCHES = [
 def submitted(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     calls = []
 
-    def submit(config, steps, stage_calls, manifest_path):
-        calls.append({"steps": steps, "stage_calls": stage_calls, "manifest_path": manifest_path})
+    def submit(config, steps, stage_calls, manifest_name):
+        calls.append({"steps": steps, "stage_calls": stage_calls, "manifest_name": manifest_name})
         return {step.value: "42" for step in steps}
 
     monkeypatch.setattr(workflow, "submit_stages", submit)
@@ -40,7 +40,7 @@ def write_config(tmp_path, cohort_path, metaproteome_config):
         config = {
             **metaproteome_config,
             "cohort": str(cohort_path),
-            "output_root": str(tmp_path / "run"),
+            "paths": {"output_dir": str(tmp_path / "run")},
             "reference_searches": reference_searches,
         }
         OmegaConf.save(OmegaConf.create(config), path)
@@ -67,7 +67,7 @@ def test_submit_queues_the_chain_with_one_task_per_discovery_set_and_search(tmp_
     }
     assert list(call["steps"]) == steps
     assert call["stage_calls"] == {stage.value: (workflow._run_job, arrays.get(stage, (stage,))) for stage in steps}
-    assert call["manifest_path"] == tmp_path / "run" / "submitted_jobs.json"
+    assert call["manifest_name"] == "submitted_jobs.json"
 
 
 def test_submit_one_search_queues_a_single_task(tmp_path, write_config, submitted):
@@ -76,4 +76,4 @@ def test_submit_one_search_queues_a_single_task(tmp_path, write_config, submitte
     (call,) = submitted
     assert call["steps"] == (Stage.SEARCH,)
     assert call["stage_calls"]["search"][1] == [(Stage.SEARCH, "all12_B")]
-    assert call["manifest_path"] == tmp_path / "run" / "submitted_search.json"
+    assert call["manifest_name"] == "submitted_search.json"

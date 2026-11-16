@@ -570,6 +570,4 @@ def submit_dia_search_pipeline(config: DictConfig, repository_root: Path) -> dic
         DIASearchStep.SEARCH: (run_search_job, (raw_files,)),
         DIASearchStep.ANALYSIS: (_run_analysis_job, ()),
     }
-    return search.submit_stages(
-        config, steps, stage_calls, Path(config.paths.output_dir) / "dia_search_submission.json"
-    )
+    return search.submit_stages(config, steps, stage_calls, "dia_search_submission.json")

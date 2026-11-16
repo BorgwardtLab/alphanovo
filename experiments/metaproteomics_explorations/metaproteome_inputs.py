@@ -243,7 +243,7 @@ def prepare_inputs(config: dict) -> Path:
     Path
         ``inputs/COMPLETE.json`` listing acquisitions, folds, settings and searches.
     """
-    root = Path(config["output_root"])
+    root = Path(config["paths"]["output_dir"])
     destination = root / "inputs"
     rows = read_cohort(Path(config["cohort"]))
     sources = {"cohort": config["cohort"], "configuration": config["configuration"]}
@@ -304,7 +304,7 @@ def prepare_inputs(config: dict) -> Path:
 
 
 def _search_input(config: dict, name: str, suffix: str) -> Path:
-    return Path(config["output_root"]) / "search_inputs" / f"{name}.{suffix}"
+    return Path(config["paths"]["output_dir"]) / "search_inputs" / f"{name}.{suffix}"
 
 
 def _search_config(config: dict, database: Path, name: str, resources: dict) -> DictConfig:
@@ -312,7 +312,7 @@ def _search_config(config: dict, database: Path, name: str, resources: dict) -> 
         "paths.target_decoy_fasta": str(database),
         "paths.fragpipe_workflow": str(_search_input(config, name, "workflow")),
         "paths.fragpipe_manifest": str(_search_input(config, name, "fp-manifest")),
-        "paths.output_dir": str(Path(config["output_root"]) / "searches" / name),
+        "paths.output_dir": str(Path(config["paths"]["output_dir"]) / "searches" / name),
         **{f"tools.{key}": config["tools"][key] for key in ("fragpipe", "tools_folder", "java_home")},
         "msfragger.ram_gb": config["resources"]["ram_gb"],
         "msfragger.workflow_template": config["search"]["workflow"],
@@ -320,7 +320,7 @@ def _search_config(config: dict, database: Path, name: str, resources: dict) -> 
         "msfragger.experiment": config["search"]["experiment"],
         **{f"workflow.stages.search.{key}": resources[key] for key in ("cpus_per_task", "mem_gb", "timeout_min")},
         "workflow.executor.slurm_max_num_timeout": 0,
-        "workflow.executor.folder": str(Path(config["output_root"]) / "logs" / name / "%j"),
+        "workflow.executor.folder": str(Path(config["paths"]["output_dir"]) / "logs" / name / "%j"),
     }
     config_dir = here() / "config"
     with initialize_config_dir(version_base="1.3", config_dir=str(config_dir)):
@@ -375,7 +375,7 @@ def prepare_reference_searches(config: dict) -> Path:
     Path
         ``REFERENCE.json`` listing the reference FASTAs and the prepared reference-only searches.
     """
-    root = Path(config["output_root"])
+    root = Path(config["paths"]["output_dir"])
     targets = _search_input(config, "reference_targets", "faa")
     targets.parent.mkdir(parents=True, exist_ok=False)
     rows = read_cohort(Path(config["cohort"]))
@@ -422,7 +422,7 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
     """
     if set(candidates) != set(CANDIDATE_SCOPES):
         raise ValueError("Candidate construction must cover pooled, A, B, C and all12 independently")
-    root = Path(config["output_root"])
+    root = Path(config["paths"]["output_dir"])
     reference = read_json(root / "REFERENCE.json")
 
     databases = {}
@@ -472,7 +472,7 @@ def search_one(config: dict, name: str) -> Path:
     Path
         The search's ``COMPLETE.json``.
     """
-    root = Path(config["output_root"])
+    root = Path(config["paths"]["output_dir"])
     search_config = OmegaConf.load(_search_input(config, name, "yaml"))
     dda_search.run_dda_search(search_config, scratch_root=Path(config["scratch_root"]))
     return root / "searches" / name / "COMPLETE.json"
