@@ -47,9 +47,6 @@ PHASE1_CATEGORIES = {
     "lncRNA": NCRNA,
     "processed_transcript": NCRNA,
 }
-_NCRNA_FAMILY = frozenset(
-    ("lincRNA", "ncRNA Processed Transcript", "ncRNA Retained Intron", "snRNA", "Antisense", "TEC", "Pseudogene")
-)
 _SMORF_TYPES = {
     "uORF": "5' uORF",
     "overlapping.uORF": "5' Overlap uORF",
@@ -95,17 +92,26 @@ def identifier_kind(identifier: str, contaminants: set[str]) -> str:
 
 
 def reference_category(header: str) -> str:
-    """ORF category of a reference FASTA header."""
+    """ORF category of a reference FASTA header.
+
+    nuORFdb records keep their ORF position when it is one of the five panel positions;
+    every other nuORFdb transcript category, such as lincRNA, TUCP or nonsense-mediated
+    decay, counts as ncRNA / pseudogene.
+
+    Example
+    -------
+    >>> from experiments.dark_immunopeptidome.mpnst_dia import reference_category
+    >>> reference_category("ORF_1 GN=X 5' uORF|nuORFdb_human")
+    "5' uORF"
+    >>> reference_category("ORF_2 GN=nan TUCP|nuORFdb_human")
+    'ncRNA / pseudogene'
+    """
     if "nuORFdb_human" in header:
         match = _NUORFDB.search(header)
         if match is None:
             raise ValueError(f"cannot parse nuORFdb category from {header!r}")
         category = match.group(1)
-        if category in _ORF_CATEGORIES:
-            return category
-        if category in _NCRNA_FAMILY:
-            return NCRNA
-        raise ValueError(f"nuORFdb category {category!r} has no panel category ({header!r})")
+        return category if category in _ORF_CATEGORIES else NCRNA
     if "|smORF_v4|" in header:
         orf_type = header.split("|smORF_v4|", maxsplit=1)[1].split("|", maxsplit=1)[0]
         if orf_type not in _SMORF_TYPES:
