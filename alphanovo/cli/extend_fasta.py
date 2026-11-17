@@ -21,7 +21,7 @@ which the tool expands internally.
 import gzip
 import json
 import re
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from glob import glob
@@ -32,10 +32,9 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.anchor_bag_matcher import (
+    anchor_bag_locations,
     anchor_bag_matches,
-    anchor_bag_search,
     is_searchable_pattern,
-    parse_pattern,
 )
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
@@ -342,26 +341,6 @@ def build_summary_line(
     return f"- {label}: rows_total={rows_total:,} | rows_passed_score={rows_passed_score:,}"
 
 
-def _searchable_patterns(
-    peptides: Iterable[str], peptide_to_bags: dict[str, set[str]]
-) -> tuple[dict[str, set[str]], set[str]]:
-    """Searchable ambiguity patterns mapped to their peptides, and the peptides with only unsearchable ones.
-
-    A peptide is unsearchable only when every one of its ambiguity patterns is too short to
-    search; a peptide with any searchable pattern is searched, so the two sets are disjoint.
-    """
-    pattern_to_peptides: dict[str, set[str]] = defaultdict(set)
-    unsearchable: set[str] = set()
-    for peptide in peptides:
-        ambiguous = [bag for bag in peptide_to_bags.get(peptide, set()) if "[" in bag]
-        searchable = [bag for bag in ambiguous if is_searchable_pattern(bag)]
-        for bag in searchable:
-            pattern_to_peptides[bag].add(peptide)
-        if ambiguous and not searchable:
-            unsearchable.add(peptide)
-    return dict(pattern_to_peptides), unsearchable
-
-
 def _perform_anchor_bag_search(
     not_found_exact: Iterable[str],
     peptide_to_bags: dict[str, set[str]],
@@ -370,12 +349,24 @@ def _perform_anchor_bag_search(
 ) -> tuple[dict[str, set[str]], set[str], int]:
     """Perform anchor-bag search for peptides not found by exact match.
 
+    A peptide is unsearchable only when every one of its ambiguity patterns is too short to
+    search; a peptide with any searchable pattern is searched, so the found and unsearchable
+    peptides are disjoint.
+
     Returns
     -------
     tuple[dict[str, set[str]], set[str], int]
         (peptide mapped to its matching patterns, unsearchable_peptides, patterns_searched_count)
     """
-    pattern_to_peptides, unsearchable = _searchable_patterns(not_found_exact, peptide_to_bags)
+    pattern_to_peptides: dict[str, set[str]] = defaultdict(set)
+    unsearchable: set[str] = set()
+    for peptide in not_found_exact:
+        ambiguous = [bag for bag in peptide_to_bags.get(peptide, set()) if "[" in bag]
+        searchable = [bag for bag in ambiguous if is_searchable_pattern(bag)]
+        for bag in searchable:
+            pattern_to_peptides[bag].add(peptide)
+        if ambiguous and not searchable:
+            unsearchable.add(peptide)
     if not pattern_to_peptides:
         return {}, unsearchable, 0
 
@@ -559,41 +550,37 @@ def _build_peptide_bag_map(peptides: list[str], bags: list[str]) -> dict[str, se
     return dict(patterns)
 
 
-def _locate(query: str, normalized_protein: str) -> tuple[int, int] | None:
-    """Offset and length of the first window of a normalised protein that a query matches.
+def _query_windows(queries: set[str], reference: dict[str, str]) -> dict[str, dict[str, tuple[int, int]]]:
+    """First window of each query in every entry that contains it, as start and end.
 
-    Peptides and mass-equivalent variants are plain substrings. An anchor-bag pattern
-    matches where its anchors occur verbatim and each bag covers a window with the same
-    residue multiset, so the window gives the reference order inside the bag.
+    Peptides and mass-equivalent variants are I/L-normalised substrings. An anchor-bag
+    pattern's window comes from :func:`anchor_bag_locations` and gives the reference order
+    inside each bag.
     """
-    if "[" not in query:
-        index = normalized_protein.find(query)
-        return None if index < 0 else (index, len(query))
-    elements = parse_pattern(query)
-    lengths = [len(element) if isinstance(element, str) else sum(element.values()) for element in elements]
-    for start in range(len(normalized_protein) - sum(lengths) + 1):
-        offset = start
-        for element, length in zip(elements, lengths, strict=True):
-            segment = normalized_protein[offset : offset + length]
-            matched = segment == element if isinstance(element, str) else Counter(segment) == element
-            if not matched:
-                break
-            offset += length
-        else:
-            return start, sum(lengths)
-    return None
+    patterns = {query for query in queries if "[" in query}
+    sequences = queries - patterns
+    _, sequence_proteins, _ = (
+        peptide_search(sequences, reference, normalize_peptide_sequence) if sequences else (set(), {}, {})
+    )
+    windows: dict[str, dict[str, tuple[int, int]]] = defaultdict(dict)
+    for query, proteins in sequence_proteins.items():
+        for protein in proteins:
+            start = normalize_peptide_sequence(reference[protein]).find(query)
+            windows[query][protein] = (start, start + len(query))
+    for pattern, matches in anchor_bag_locations(patterns, reference).items():
+        for match in matches:
+            windows[pattern].setdefault(match.protein_id, (match.start, match.end))
+    return dict(windows)
 
 
-def _reference_spelling(queries: set[str], proteins: set[str], reference: dict[str, str]) -> ReferenceMatch:
-    """Raw reference window behind a match, from the first sorted entry where a sorted query locates."""
-    for protein in sorted(proteins):
-        normalized = normalize_peptide_sequence(reference[protein])
-        for query in sorted(queries):
-            hit = _locate(query, normalized)
-            if hit is not None:
-                start, length = hit
-                return ReferenceMatch(reference[protein][start : start + length], protein, tuple(sorted(proteins)))
-    raise ValueError(f"Could not locate {sorted(queries)} in {sorted(proteins)}")
+def _reference_spelling(
+    queries: set[str], windows: dict[str, dict[str, tuple[int, int]]], reference: dict[str, str]
+) -> ReferenceMatch:
+    """Raw reference window behind a match, from the first sorted entry and its first sorted query."""
+    proteins = sorted(set().union(*(windows[query] for query in queries)))
+    protein = proteins[0]
+    start, end = windows[min(query for query in queries if protein in windows[query])][protein]
+    return ReferenceMatch(reference[protein][start:end], protein, tuple(proteins))
 
 
 def _noncanonical_matches(  # noqa: PLR0913
@@ -607,25 +594,15 @@ def _noncanonical_matches(  # noqa: PLR0913
     """Match peptides without a canonical explanation to the noncanonical entries.
 
     The layered search of :func:`_match_reference` decides which queries explain each
-    peptide; only those queries are then located in the entries to name them.
+    peptide. Only those queries are then located in the entries, once, to name the entries
+    and take the reference spelling.
     """
     queries = _match_reference(peptides, peptide_to_bag, peptide_to_modified, reference, options, workers).queries
     if not queries:
         return {}
-    matched = set().union(*queries.values())
-    patterns = {query for query in matched if "[" in query}
-    sequences = matched - patterns
-    _, query_to_proteins, _ = (
-        peptide_search(sequences, reference, normalize_peptide_sequence) if sequences else (set(), {}, {})
-    )
-    _, by_pattern, _ = anchor_bag_search(patterns, reference)
-    query_to_proteins = dict(query_to_proteins) | by_pattern
+    windows = _query_windows(set().union(*queries.values()), reference)
     return {
-        peptide: _reference_spelling(
-            queries[peptide], set().union(*(query_to_proteins[query] for query in queries[peptide])), reference
-        )
-        for peptide in peptides
-        if peptide in queries
+        peptide: _reference_spelling(queries[peptide], windows, reference) for peptide in peptides if peptide in queries
     }
 
 
