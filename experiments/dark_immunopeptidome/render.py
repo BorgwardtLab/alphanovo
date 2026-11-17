@@ -12,11 +12,11 @@ import pymupdf
 import typer
 from loguru import logger
 
+from alphanovo.utils.fasta_mapping import read_fasta_records
 from alphanovo.utils.figures.config import load_config
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.units import PT_PER_MM
-from alphanovo.utils.io import read_fasta
 from experiments.dark_immunopeptidome import data, figure6, flow, flow_display, logo, rna
 from experiments.dark_immunopeptidome import tables as table_source
 from experiments.dark_immunopeptidome.evidence import load_evidence
@@ -73,7 +73,7 @@ def _load_cytometry(flow_root: Path, flow_samples: Path, sorting_display: Path, 
 def _prepare_logo(
     screen: pd.DataFrame, library_fasta: Path, output_dir: Path, identity_threshold: float
 ) -> pd.DataFrame:
-    encoded = {sequence for _, sequence in read_fasta(library_fasta)}
+    encoded = {sequence for _, sequence in read_fasta_records(library_fasta)}
     if not set(screen.peptide).issubset(encoded):
         raise ValueError("Tested sequences differ from the assay-encoded library")
     background = logo.pooled_background(screen.peptide.tolist())

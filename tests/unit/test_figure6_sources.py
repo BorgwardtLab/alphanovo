@@ -236,16 +236,24 @@ def test_genome_matches_use_six_genome_frames_and_three_forward_transcript_frame
     assert variant_proteome.genome_matches(peptides, genome, transcripts) == {"MAW", "MK", "MWM", "GGG", "IIK"}
 
 
-def test_shuffled_controls_preserve_composition_and_exclude_reference_matches():
+@pytest.fixture
+def control_settings():
+    def build(replicates: int, seed: int, max_rounds: int, max_substitutions: int = 0) -> dict:
+        return {
+            "control_replicates": replicates,
+            "control_seed": seed,
+            "control_max_rounds": max_rounds,
+            "control_chunk_size": 2,
+            "max_substitutions": max_substitutions,
+        }
+
+    return build
+
+
+def test_shuffled_controls_preserve_composition_and_exclude_reference_matches(control_settings):
     targets = ["PEPTIDEKK", "AGGWWMKRR"]
     proteins = {"P1": "MMPEPTIDEKKAA", "P2": "WWAGGMKRRQQ"}
-    settings = {
-        "control_replicates": 4,
-        "control_seed": 7,
-        "control_max_rounds": 10,
-        "control_chunk_size": 2,
-        "max_substitutions": 2,
-    }
+    settings = control_settings(replicates=4, seed=7, max_rounds=10, max_substitutions=2)
     controls = variant_proteome.shuffled_controls(targets, proteins, settings, 1)
     assert controls.groupby("target").size().to_dict() == dict.fromkeys(targets, 4)
     assert controls["query"].nunique() == len(controls)
@@ -257,39 +265,21 @@ def test_shuffled_controls_preserve_composition_and_exclude_reference_matches():
     assert find_mass_equivalent_matches(set(controls["query"]), proteins, options=screen) == set()
 
 
-def test_shuffled_controls_of_targets_sharing_a_composition_are_unique():
-    settings = {
-        "control_replicates": 5,
-        "control_seed": 3,
-        "control_max_rounds": 50,
-        "control_chunk_size": 2,
-        "max_substitutions": 0,
-    }
+def test_shuffled_controls_of_targets_sharing_a_composition_are_unique(control_settings):
+    settings = control_settings(replicates=5, seed=3, max_rounds=50)
     controls = variant_proteome.shuffled_controls(["AAGK", "KGAA"], {"P1": "MMMM"}, settings, 1)
     assert controls.groupby("target").size().tolist() == [5, 5]
     assert sorted(controls["query"]) == sorted({"".join(order) for order in permutations("AAGK")} - {"AAGK", "KGAA"})
 
 
-def test_shuffled_controls_completed_in_the_last_allowed_round_are_returned():
-    settings = {
-        "control_replicates": 3,
-        "control_seed": 1,
-        "control_max_rounds": 1,
-        "control_chunk_size": 2,
-        "max_substitutions": 0,
-    }
+def test_shuffled_controls_completed_in_the_last_allowed_round_are_returned(control_settings):
+    settings = control_settings(replicates=3, seed=1, max_rounds=1)
     controls = variant_proteome.shuffled_controls(["PEPTIDEKK", "AGGWWMKRRQ"], {"P1": "MMAA"}, settings, 1)
     assert controls.groupby("target").size().tolist() == [3, 3]
 
 
-def test_shuffled_controls_keep_the_valid_draws_in_draw_order():
-    settings = {
-        "control_replicates": 5,
-        "control_seed": 11,
-        "control_max_rounds": 1,
-        "control_chunk_size": 2,
-        "max_substitutions": 0,
-    }
+def test_shuffled_controls_keep_the_valid_draws_in_draw_order(control_settings):
+    settings = control_settings(replicates=5, seed=11, max_rounds=1)
     controls = variant_proteome.shuffled_controls(["PEPTIDEKR"], {"P1": "MMMM"}, settings, 1)
     rng = np.random.default_rng(11)
     draws = ["".join(rng.permutation(np.array(list("PEPTIDEKR")))) for _ in range(10)]

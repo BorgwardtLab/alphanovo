@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from alphanovo.utils.io import read_fasta
+from alphanovo.utils.fasta_mapping import read_fasta_records
 from experiments.dark_immunopeptidome import mpnst_dia
 
 GROUP_ORDER = ("All expressed", "Canonical", "Noncanonical")
@@ -98,7 +98,7 @@ def _header_rows(path: Path, ids: set[str]) -> list[dict]:
     assert path.is_file()
     source_reference = str(path.resolve())
     rows = []
-    for header, _ in read_fasta(path):
+    for header, _ in read_fasta_records(path):
         token = header.split()[0]
         aliases = {token}
         if token.startswith(("sp|", "tr|")):
