@@ -10,6 +10,7 @@ a FASTA proteome.
 """
 
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import product
 
@@ -170,17 +171,50 @@ def generate_variants(
     """
     if max_substitutions < 1:
         raise ValueError(f"max_substitutions must be at least 1, got {max_substitutions}")
+    return set().union(*variants_by_depth(peptide, swap_table, max_substitutions))
+
+
+def variants_by_depth(
+    peptide: str,
+    swap_table: dict[str, tuple[str, ...]],
+    max_substitutions: int,
+) -> Iterator[set[str]]:
+    """Yield the mass-equivalent variants of a peptide by the fewest substitutions that reach them.
+
+    The first set holds the variants one substitution away, the next those first reached with
+    two, and so on up to ``max_substitutions``. Each depth is generated only when the caller asks
+    for it, and the iteration stops early when a depth adds nothing new.
+
+    Parameters
+    ----------
+    peptide : str
+        Peptide sequence (upper-case, I/L-normalized).
+    swap_table : dict[str, tuple[str, ...]]
+        Swap table from :func:`build_swap_table`.
+    max_substitutions : int
+        Deepest substitution count; zero yields nothing.
+
+    Yields
+    ------
+    set[str]
+        Variants first reached at the next substitution count, excluding the original.
+
+    Example
+    -------
+    >>> from alphanovo.utils.mass_equivalent import build_swap_table, variants_by_depth
+    >>> one, two = variants_by_depth("VEIIANDQGDR", build_swap_table(), 2)
+    >>> "VEIIANDQGNR" in one, "VEIIANNQGNR" in one, "VEIIANNQGNR" in two
+    (True, False, True)
+    """
     assert "L" not in peptide, f"peptide not I/L-normalized: {peptide}"
-    variants: set[str] = set()
     seen = {peptide}
     frontier = {peptide}
     for _ in range(max_substitutions):
         frontier = {v for current in frontier for v in _single_substitution_variants(current, swap_table)} - seen
         if not frontier:
-            break
+            return
         seen |= frontier
-        variants |= frontier
-    return variants
+        yield frontier
 
 
 def _modified_token_residue(token: str) -> str:

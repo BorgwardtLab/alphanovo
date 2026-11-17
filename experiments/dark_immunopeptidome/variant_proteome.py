@@ -38,7 +38,7 @@ from alphanovo.utils.mass_equivalent import (
     MassEquivalentSearchOptions,
     build_swap_table,
     find_mass_equivalent_matches,
-    generate_variants,
+    variants_by_depth,
 )
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
@@ -512,12 +512,9 @@ def query_automaton(peptides: list[str], max_substitutions: int) -> ahocorasick.
     spellings: dict[str, dict[str, int]] = defaultdict(dict)
     for peptide in peptides:
         query = normalize_peptide_sequence(peptide)
-        frontier, seen = {query}, {query}
         spellings[query][peptide] = 0
-        for depth in range(1, max_substitutions + 1):
-            frontier = set().union(*(generate_variants(v, swaps) for v in frontier)) - seen
-            seen |= frontier
-            for spelling in frontier:
+        for depth, variants in enumerate(variants_by_depth(query, swaps, max_substitutions), start=1):
+            for spelling in variants:
                 spellings[spelling].setdefault(peptide, depth)
     automaton = ahocorasick.Automaton()
     for spelling, reached in spellings.items():

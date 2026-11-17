@@ -12,7 +12,7 @@ from pathlib import Path
 import pandas as pd
 
 from alphanovo.utils.fasta_mapping import peptide_search, read_fasta_records
-from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
+from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants, variants_by_depth
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 CANONICAL = "Canonical"
@@ -186,7 +186,7 @@ def earliest_matches(peptides: set[str], proteins: dict[str, str], max_substitut
     """
     swap_table = build_swap_table()
     spellings = {peptide: {peptide} for peptide in sorted(peptides)}
-    seen = {peptide: {peptide} for peptide in spellings}
+    depths = {peptide: variants_by_depth(peptide, swap_table, max_substitutions) for peptide in spellings}
     rows = []
     for substitutions in range(max_substitutions + 1):
         if not spellings:
@@ -204,12 +204,8 @@ def earliest_matches(peptides: set[str], proteins: dict[str, str], max_substitut
                         "proteins": tuple(sorted(found[matching[0]])),
                     }
                 )
-            elif substitutions < max_substitutions:
-                variants = {variant for spelling in current for variant in generate_variants(spelling, swap_table)}
-                variants -= seen[peptide]
-                seen[peptide] |= variants
-                if variants:
-                    deeper[peptide] = variants
+            elif variants := next(depths[peptide], None):
+                deeper[peptide] = variants
         spellings = deeper
     return pd.DataFrame(rows, columns=["peptide", "spelling", "substitutions", "proteins"])
 
