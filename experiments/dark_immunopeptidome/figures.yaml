@@ -1,9 +1,9 @@
 # Run each stage from the repository root. Relative paths are relative to this file.
-# FIGURE6_FDR sets the pseudo-FDR level of the run 861759 predictions and its output directory.
+# Each stage receives the pseudo-FDR level of the run 861759 predictions as `fdr`, which names its
+# output directory.
 layout: figure_layouts.yaml
 storage: /fs/pool/pool-mann-projects/Lebedev/dark
 inference: /fs/pool/pool-mann-projects/Lebedev/inference_861759_fig6_beam10_ret20_20261112
-fdr: ${oc.decode:${oc.env:FIGURE6_FDR}}
 output_root: ${inference}/figure6/fdr_${fdr}
 search_dir: ${output_root}/search
 contaminants: ${storage}/fig6_mpnst/inputs/contaminants

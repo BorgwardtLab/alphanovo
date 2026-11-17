@@ -204,9 +204,12 @@ def _source_matches(matrix: pd.DataFrame, inputs: dict, settings: dict) -> pd.Da
 
 
 @app.command()
-def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False)) -> None:
+def main(
+    config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False),
+    fdr: float = typer.Option(..., help="Pseudo-FDR level of the predictions"),
+) -> None:
     """Classify the DIA detections, attribute their sources and write the Figure 6 tables."""
-    cfg = load_config(config)["figure6"]
+    cfg = load_config(config, {"fdr": fdr})["figure6"]
     inputs, settings = cfg["inputs"], cfg["settings"]
     output_dir = cfg["outputs"]["tables"]
     output_dir.mkdir(parents=True, exist_ok=True)

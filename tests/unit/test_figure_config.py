@@ -48,9 +48,11 @@ def test_config_rejects_unresolved_values(tmp_path, value):
         load_config(config)
 
 
-def test_repository_config_chains_each_level_from_selection_to_figure(monkeypatch):
-    monkeypatch.setenv("FIGURE6_FDR", "0.005")
-    config = load_config(Path(__file__).parents[2] / "experiments/dark_immunopeptidome/figures.yaml")
+def test_repository_config_chains_each_level_from_selection_to_figure():
+    figures = Path(__file__).parents[2] / "experiments/dark_immunopeptidome/figures.yaml"
+    with pytest.raises(InterpolationKeyError):
+        load_config(figures)
+    config = load_config(figures, {"fdr": 0.005})
     inputs, outputs = config["figure6"]["inputs"], config["figure6"]["outputs"]
     assert {path.parent.name for path in outputs.values()} == {"fdr_0.005"}
     assert len(set(outputs.values())) == len(outputs)
@@ -74,8 +76,7 @@ def test_figure3_reads_the_tables_its_producers_write():
     assert config["layout"]["figure3"]["width"] in plot_settings.preset_sizes
 
 
-def test_figure6_workflow_adds_its_stages_and_selection_to_the_dia_search(monkeypatch):
-    monkeypatch.delenv("FIGURE6_FDR", raising=False)
+def test_figure6_workflow_adds_its_stages_and_selection_to_the_dia_search():
     config = figure6_workflow.workflow_config(0.005)
     output_dir = Path(config.paths.output_dir)
     assert output_dir.parent.name == "fdr_0.005"

@@ -113,9 +113,10 @@ def slice_runs(
 @app.command()
 def exemplar(
     config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False),
+    fdr: float | None = typer.Option(None, help="Pseudo-FDR level, for a configuration whose paths name one"),
 ) -> None:
     """Fragment XICs, apex mass errors and integrated intensities of one precursor in its best-PEP run."""
-    cfg = load_config(config)["mpnst"]
+    cfg = load_config(config, None if fdr is None else {"fdr": fdr})["mpnst"]
     raw_dir, work, out_dir = cfg["inputs"]["raw_directory"], cfg["outputs"]["work"], cfg["outputs"]["exemplar"]
     out_dir.mkdir(parents=True, exist_ok=True)
     identification = accepted_exemplar(pd.read_parquet(work / "accepted.parquet"), cfg["settings"]["exemplars"])

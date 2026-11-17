@@ -11,16 +11,14 @@ Each level is one SLURM chain whose jobs start when the previous one succeeds:
 4. ``evidence``: slice the panel l DIA example from its raw file (``evidence.py``).
 5. ``render``: draw the figure (``render.py``).
 
-``figures.yaml`` holds the paths, settings and stage resources. Each job sets ``FIGURE6_FDR`` to
-its level, which selects the level's output directory in that file. Run from the repository
-root::
+``figures.yaml`` holds the paths, settings and stage resources. Each job passes its level to
+that file as ``fdr``, which names the level's output directory. Run from the repository root::
 
     uv run python -m experiments.dark_immunopeptidome.figure6_workflow --fdr 0.005 --fdr 0.01
 
 ``--from-stage`` resubmits a chain from a later stage and reuses the outputs before it.
 """
 
-import os
 from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
@@ -65,7 +63,7 @@ def select_predictions(config: DictConfig) -> None:
     pseudo_fdr.main(path)
 
 
-def run_stage(config: DictConfig, stage: Callable[[Path], None]) -> None:
+def run_stage(config: DictConfig, stage: Callable[[Path, float], None]) -> None:
     """Run a Figure 6 stage that reads ``figures.yaml`` on the outputs of the configured level.
 
     Parameters
@@ -73,10 +71,9 @@ def run_stage(config: DictConfig, stage: Callable[[Path], None]) -> None:
     config : omegaconf.DictConfig
         Workflow configuration whose ``selection.fdr`` is the pseudo-FDR level.
     stage : callable
-        Stage entry point taking the path of ``figures.yaml``.
+        Stage entry point taking the path of ``figures.yaml`` and the level.
     """
-    os.environ["FIGURE6_FDR"] = str(config.selection.fdr)
-    stage(CONFIG)
+    stage(CONFIG, config.selection.fdr)
 
 
 def _selection(figure: dict, fdr: float) -> dict:
@@ -105,15 +102,14 @@ def workflow_config(fdr: float) -> DictConfig:
     Parameters
     ----------
     fdr : float
-        Pseudo-FDR level; ``FIGURE6_FDR`` is set to it for this process and the jobs it submits.
+        Pseudo-FDR level, which names the output directory.
 
     Returns
     -------
     omegaconf.DictConfig
         ``config/dia_search.yaml`` with the Figure 6 overrides, stage resources and selection.
     """
-    os.environ["FIGURE6_FDR"] = str(fdr)
-    figure = load_config(CONFIG)["figure6"]
+    figure = load_config(CONFIG, {"fdr": fdr})["figure6"]
     overrides = [
         *figure["settings"]["search_overrides"],
         f"paths.output_dir={figure['outputs']['search']}",

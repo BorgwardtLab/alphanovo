@@ -18,11 +18,10 @@ uv run python -m experiments.dark_immunopeptidome.figure6_workflow --fdr 0.005 -
 The chain runs the prediction selection and FASTA extension, the spectral library, the DIA
 search, the tables, the DIA example of panel l and the figure. `--from-stage` resubmits from a
 later stage. Each level writes to `figure6/fdr_<level>/` under the inference directory named
-in `figures.yaml`. `tables`, `evidence` and `render` read the level from `FIGURE6_FDR` when run
-alone, for example:
+in `figures.yaml`. `tables` and `render` take the level as `--fdr` when run alone, for example:
 
 ```bash
-FIGURE6_FDR=0.01 uv run python -m experiments.dark_immunopeptidome.render
+uv run python -m experiments.dark_immunopeptidome.render --fdr 0.01
 ```
 
 `figures.yaml` holds the inputs, outputs, settings and stage resources. Relative paths resolve

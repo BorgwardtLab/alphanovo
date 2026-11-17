@@ -20,7 +20,7 @@ from alphanovo.utils.figures.spectra import draw_evidence as draw_extraction
 from experiments.trustability.mpnst_inputs import accepted_exemplar, best_precursors, load_report
 
 
-def extract_evidence(config: Path) -> None:
+def extract_evidence(config: Path, fdr: float) -> None:
     """Select the example's best-PEP run and slice its DIA evidence from the raw file.
 
     Parameters
@@ -28,8 +28,10 @@ def extract_evidence(config: Path) -> None:
     config : Path
         Configuration whose ``mpnst`` section names the report, population table, raw
         directory, slicer and .NET locations, output directories and the example precursor.
+    fdr : float
+        Pseudo-FDR level of the predictions, which names the output directory.
     """
-    cfg = load_config(config)["mpnst"]
+    cfg = load_config(config, {"fdr": fdr})["mpnst"]
     inputs, work = cfg["inputs"], cfg["outputs"]["work"]
     work.mkdir(parents=True, exist_ok=True)
     best = best_precursors(load_report(inputs["report"], inputs["detections"], cfg["settings"]))
@@ -47,6 +49,7 @@ def extract_evidence(config: Path) -> None:
     requirements = here() / "experiments" / "trustability" / "raw_requirements.txt"
     command = ["uv", "run", "--no-project", "--python", "3.11", "--with-requirements", str(requirements)]
     command += ["python", "-m", "experiments.trustability.dia_evidence", "exemplar", "--config", str(config)]
+    command += ["--fdr", str(fdr)]
     subprocess.run(command, cwd=here(), env=environment, check=True)  # noqa: S603
 
 

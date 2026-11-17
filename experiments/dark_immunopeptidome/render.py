@@ -88,9 +88,12 @@ def _prepare_logo(
 
 
 @app.command()
-def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False)) -> None:
+def main(
+    config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False),
+    fdr: float = typer.Option(..., help="Pseudo-FDR level of the predictions"),
+) -> None:
     """Render configured MS tables, measured flow events, RNA and the selected DIA example."""
-    cfg = load_config(config)
+    cfg = load_config(config, {"fdr": fdr})
     layout_settings = cfg["layout"]["figure6"]
     inputs, settings, outputs = (cfg["figure6"][key] for key in ("inputs", "settings", "outputs"))
     ms_results, output_dir = outputs["tables"], outputs["figure"]

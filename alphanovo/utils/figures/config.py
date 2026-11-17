@@ -6,13 +6,15 @@ from pathlib import Path
 from omegaconf import OmegaConf
 
 
-def load_config(path: Path) -> dict:
+def load_config(path: Path, overrides: dict | None = None) -> dict:
     """Resolve interpolation and paths relative to the configuration file.
 
     Parameters
     ----------
     path : Path
         YAML configuration with explicit inputs, outputs and scientific settings.
+    overrides : dict, optional
+        Values merged over the file before interpolation, such as a level that its paths name.
 
     Returns
     -------
@@ -21,7 +23,8 @@ def load_config(path: Path) -> dict:
         may be a single value, a list, or a mapping of names to either. Symbolic links are
         kept, so files stored beside a link, such as a FASTA index, remain next to its path.
     """
-    config = OmegaConf.to_container(OmegaConf.load(path), resolve=True, throw_on_missing=True)
+    merged = OmegaConf.merge(OmegaConf.load(path), overrides or {})
+    config = OmegaConf.to_container(merged, resolve=True, throw_on_missing=True)
     if not isinstance(config, dict):
         raise TypeError(f"Figure configuration must be a mapping: {path}")
     directory = path.resolve().parent
