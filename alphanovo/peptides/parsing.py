@@ -4,9 +4,10 @@ from functools import cache
 
 from alphabase.constants.modification import MOD_DF, ModificationKeys
 
-from alphanovo.constants.constants import AMINO_ACIDS, MODIFICATION_ALIASES
+from alphanovo.constants.constants import MODIFICATION_ALIASES
 from alphanovo.peptides.annotations import (
     _MASS_NUMBER,
+    RESIDUES,
     Modification,
     modification_metadata,
     normalize_modification_site,
@@ -55,7 +56,7 @@ class _PeptideParser:
     def parse(self) -> tuple[str, list[str], list[int], int]:
         while self.cursor < self.stop:
             character = self.text[self.cursor]
-            character_is_residue = character in AMINO_ACIDS
+            character_is_residue = character in RESIDUES
             character_starts_annotation = character in "[+-"
             separator_is_terminal = character == "-" and self.is_terminal_separator()
 

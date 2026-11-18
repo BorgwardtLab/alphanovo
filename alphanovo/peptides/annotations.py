@@ -1,13 +1,20 @@
-"""AlphaBase annotation metadata and peptide-site validation."""
+"""AlphaBase annotation metadata and peptide-site validation.
+
+Reference residues follow the chemical catalogue independently of the model
+vocabulary, including selenocysteine and pyrrolysine.
+"""
 
 import re
 from dataclasses import dataclass, replace
 from functools import cache
 from typing import Literal
 
+from alphabase.constants.aa import aa_formula
 from alphabase.constants.modification import MOD_INFO_DICT, ModificationKeys
 
-from alphanovo.constants.constants import AMINO_ACIDS, MODIFICATION_ALIASES
+from alphanovo.constants.constants import MODIFICATION_ALIASES
+
+RESIDUES = frozenset(aa_formula.index[aa_formula["smiles"].notna()])
 
 _MASS_NUMBER = re.compile(r"[+-](?:\d+(?:\.\d*)?|\.\d+)")
 
@@ -73,7 +80,7 @@ def peptide_annotations(
     ValueError
         If the backbone, modification identities, or sites are invalid.
     """
-    if not sequence or any(residue not in AMINO_ACIDS for residue in sequence):
+    if not sequence or any(residue not in RESIDUES for residue in sequence):
         raise ValueError(f"Unresolved reference residue sequence {sequence!r}")
     if not mods and not sites:
         return []

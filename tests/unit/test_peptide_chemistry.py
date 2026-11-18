@@ -39,6 +39,13 @@ def test_metaptcm_aliases_preserve_catalogue_chemistry(sequence, mods, sites, in
     assert list(zip(names, positions, strict=True)) == sorted(annotations, key=lambda entry: entry[1])
 
 
+@pytest.mark.parametrize("sequence", ["AUA", "AOA"])
+def test_reference_chemistry_accepts_rare_residues(sequence):
+    assert parse_modified_sequence(sequence) == (sequence, [], [], len(sequence))
+    assert peptide_annotations(sequence, "", "") == []
+    assert format_sequence_with_mods(sequence, "", "") == sequence
+
+
 @pytest.mark.parametrize(
     ("sequence", "mods", "sites"),
     [("", "", ""), ("PEPXIDE", "", ""), ("MPEPXIDE", "Oxidation@M", "1")],
