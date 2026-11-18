@@ -289,6 +289,32 @@ def test_hf_streaming_dataset_uses_observed_precursor_mz_when_present(hf_split_w
     assert float(item["model_precursor_mz"]) == float(np.float32(500.2))
 
 
+@pytest.mark.parametrize("observed_first", [False, True])
+def test_stream_resolves_mz_before_aligning_shard_schemas(tmp_path, observed_first) -> None:
+    observed = _sample_shard_data()
+    observed["precursor_mz"] = [467.243893, 467.735074]
+    observed["precursor_mz_observed"] = [467.2445, 467.2445]
+    fallback = _sample_shard_data()
+    fallback.pop("precursor_mz_observed")
+    shards = [observed, fallback] if observed_first else [fallback, observed]
+    root = _make_hf_split(tmp_path, "mixed", shards)
+    with pytest.warns(UserWarning, match=r"\.arrow: precursor_mz_observed is absent") as warnings:
+        dataset = StreamingDataset(root, is_preprocessed=True, shuffle_buffer_size=10, seed=42)
+    assert sum("precursor_mz_observed is absent" in str(w.message) for w in warnings) == 1
+    expected = [467.2445, 467.2445, 500.0, 600.0] if observed_first else [500.0, 600.0, 467.2445, 467.2445]
+    np.testing.assert_array_equal([item["model_precursor_mz"] for item in dataset], np.asarray(expected, dtype="f4"))
+
+
+def test_invalid_observed_arrow_precursor_identifies_spectrum(tmp_path) -> None:
+    observed = _sample_shard_data()
+    observed["precursor_mz_observed"][0] = None
+    observed["source_file"] = ["run.raw"] * 2
+    root = _make_hf_split(tmp_path, "invalid", [observed])
+    dataset = StreamingDataset(root, is_preprocessed=True, shuffle_buffer_size=10, seed=42)
+    with pytest.raises(ValueError, match=r"run\.raw, spectrum 0: expected a finite positive precursor m/z"):
+        next(iter(dataset))
+
+
 def test_hf_streaming_dataset_max_length_filter(hf_split_with_metadata: Path, caplog) -> None:
     """Over-length peptides are skipped while streaming and the drop is logged.
 

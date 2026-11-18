@@ -235,6 +235,28 @@ def test_collate_prefers_model_precursor_mz_for_precursor_tensor(test_data) -> N
     assert precursors[0, 3] == pytest.approx(0.1)
 
 
+@pytest.mark.parametrize("observed_first", [True, False])
+def test_model_precursor_is_selected_per_hdf(tmp_path, alphabet, observed_first) -> None:
+    observed = tmp_path / ("a.hdf" if observed_first else "z.hdf")
+    fallback = tmp_path / "plain.hdf"
+    _write_minimal_hdf(observed, {"precursor_mz": [467.735074], "precursor_mz_observed": [467.2445]})
+    _write_minimal_hdf(fallback, {"precursor_mz": [520.0]})
+    with pytest.warns(UserWarning, match=r"plain\.hdf: precursor_mz_observed is absent") as warnings:
+        dataset = InMemoryDataset(tmp_path, is_preprocessed=True, include_labels=False)
+    assert sum("precursor_mz_observed is absent" in str(w.message) for w in warnings) == 1
+    items = list(dataset)
+    precursors = Collator(alphabet, include_labels=False)(items)["precursors"]
+    expected = [467.2445, 520.0] if observed_first else [520.0, 467.2445]
+    torch.testing.assert_close(precursors[:, 2], torch.tensor(expected), rtol=0, atol=0)
+
+
+def test_invalid_observed_hdf_precursor_identifies_spectrum(tmp_path) -> None:
+    _write_minimal_hdf(tmp_path / "observed.hdf", {"precursor_mz_observed": [np.nan], "spec_idx": [79]})
+    dataset = InMemoryDataset(tmp_path, is_preprocessed=True)
+    with pytest.raises(ValueError, match=r"observed\.hdf, spectrum 79: expected a finite positive precursor m/z"):
+        dataset[0]
+
+
 def _minimal_collator_item(sequence: str) -> dict:
     return {
         "charge": 2,

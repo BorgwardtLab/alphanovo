@@ -111,6 +111,16 @@ class BaseSpectraDataset(Dataset):
         item["context"] = self._lookup_context(item)
         return item
 
+    def _reported_precursor_mz(self, row: pd.Series | dict[str, Any]) -> float:
+        """Read the selected precursor before peak filtering or training noise."""
+        mz = row[self._precursor_mz_column]
+        if mz is None or not np.isfinite(mz) or mz <= 0:
+            source = row.get("source_file", self.root_dir)
+            raise ValueError(
+                f"{source}, spectrum {row['spec_idx']}: expected a finite positive precursor m/z, got {mz}."
+            )
+        return float(mz)
+
     def _preprocess_if_needed(
         self,
         mzs: np.ndarray,
@@ -230,28 +240,33 @@ class InMemoryDataset(BaseSpectraDataset):
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
 
         files = resolve_hdf_paths(root_dir, limit=limit_loaded_files)
-        self._precursor_mz_column = ColumnConfig.resolve_precursor_mz_column(
-            sorted(available_precursor_columns(files[0]))
-        )
+        schemas = {path: available_precursor_columns(path) for path in files}
+        mz_columns = {
+            path: ColumnConfig.resolve_precursor_mz_column(schema, source=path) for path, schema in schemas.items()
+        }
+        self._precursor_mz_column = "model_precursor_mz"
         self._columns = ColumnConfig.build_precursor_columns(
             columns,
-            precursor_mz_column=self._precursor_mz_column,
             include_sequence_coverage=min_sequence_coverage > 0,
             include_context_metadata=context_path is not None,
         )
         if not include_labels:
             self._columns = [column for column in self._columns if column not in LABEL_COLUMNS]
 
-        self._append_isolation_window_columns(set(available_precursor_columns(files[0])), where=str(files[0]))
-        self._columns = list(dict.fromkeys([*self._columns, "source_file"]))
+        self._append_isolation_window_columns(schemas[files[0]], where=files[0])
+        self._columns = list(dict.fromkeys([*self._columns, *mz_columns.values(), "source_file"]))
+        if columns is None and not any("precursor_mz" in schema for schema in schemas.values()):
+            self._columns.remove("precursor_mz")
         fragment_columns = ColumnConfig.build_fragment_columns()
         accumulated_precursors, accumulated_fragments = load_speclibs(
             files,
             self._columns,
             fragment_columns,
             min_sequence_coverage=min_sequence_coverage,
-            optional_columns=set(),
+            optional_columns={"precursor_mz", "precursor_mz_observed"},
+            model_mz_columns=mz_columns,
         )
+        self._columns.append(self._precursor_mz_column)
         self.speclib_flat = SpecLibFlat()
         self.speclib_flat._precursor_df = accumulated_precursors
         self.speclib_flat._fragment_df = accumulated_fragments
@@ -354,7 +369,7 @@ class InMemoryDataset(BaseSpectraDataset):
         mzs, intensities, peak_fields = self._preprocess_if_needed(
             mzs,
             intensities,
-            precursor[self._precursor_mz_column],
+            self._reported_precursor_mz(precursor),
             precursor["charge"],
         )
 

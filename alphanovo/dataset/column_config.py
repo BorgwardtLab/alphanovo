@@ -1,4 +1,6 @@
-from collections.abc import Sequence
+import warnings
+from collections.abc import Collection, Sequence
+from pathlib import Path
 
 
 class ColumnConfig:
@@ -95,10 +97,23 @@ class ColumnConfig:
         return list(custom) if custom is not None else list(cls.default_fragment)
 
     @classmethod
-    def resolve_precursor_mz_column(cls, available_columns: Sequence[str]) -> str:
-        """Return the precursor m/z column to feed the model.
+    def resolve_precursor_mz_column(
+        cls, available_columns: Collection[str], *, source: str | Path = "spectral library"
+    ) -> str:
+        """Select the reported precursor m/z once for a spectral library or Arrow shard.
 
-        Uses the observed precursor m/z when the data provides it, otherwise
-        falls back to the theoretical ``precursor_mz``.
+        AlphaBase's raw-spectrum annotation adds the optional ``precursor_mz_observed``
+        column. A library's ``precursor_mz`` can be reported or peptide-derived.
+        See `AlphaBase v1.10.2 <https://github.com/MannLabs/alphabase/blob/d3deb8886d15e51021a8d3610369d30f6db1b70c/alphabase/spectral_library/annotate.py#L97-L110>`_.
         """
-        return "precursor_mz_observed" if "precursor_mz_observed" in available_columns else "precursor_mz"
+        if "precursor_mz_observed" in available_columns:
+            return "precursor_mz_observed"
+        if "precursor_mz" in available_columns:
+            warnings.warn(
+                f"{source}: precursor_mz_observed is absent. Using precursor_mz as the model input. "
+                "Verify that it contains the acquisition-reported m/z.",
+                UserWarning,
+                stacklevel=2,
+            )
+            return "precursor_mz"
+        raise ValueError(f"{source}: expected precursor_mz_observed or precursor_mz for the model input.")

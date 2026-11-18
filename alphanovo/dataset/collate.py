@@ -149,7 +149,7 @@ class Collator:
             List of dictionaries, each containing data for a single spectrum.
             Keys include:
             - 'charge': Peptide charge state
-            - 'precursor_mz': Precursor mass-to-charge ratio
+            - 'model_precursor_mz': Reported precursor m/z after optional training noise
             - 'rt_norm': Normalized retention time (optional)
             - 'mods': Peptide modifications
             - 'mod_sites': Modification sites

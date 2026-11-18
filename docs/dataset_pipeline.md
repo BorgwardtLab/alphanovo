@@ -81,6 +81,7 @@ uv run python scripts/preprocessing/filter_validation_arrow.py \
 - **`--mode labeled` (default):** preserve valid peptide labels, including chemistry outside the training alphabet. Missing labels remain absent with `nAA=0`. Invalid supplied labels fail the affected file before replacing its output, with source and spectrum context.
 - **`--mode spectra-only`:** discard labels without parsing and remove derived annotations. Omit MGF `SEQ`; clear HDF/Arrow `sequence`, `mods`, `mod_sites`; set `nAA=0`. Preserve peaks, acquisition metadata and provenance; HDF regenerates empty-label hashes.
 - **Charges:** preserve supplied values (`NaN` if missing); omit missing/zero MGF `CHARGE`.
+- Both HDF-to-MGF modes write the library's `precursor_mz` to `PEPMASS`, even when `precursor_mz_observed` is present. If `precursor_mz` is theoretical, the MGF carries that theoretical value.
 - **MGF spectrum identity:** HDF export writes stored `spectrum_title` as `TITLE`, `spec_idx` as `SCANS`, and `source_file` as `SOURCE_FILE`. Missing title or source metadata uses a generated title or the HDF filename.
 - **Batch errors:** attempt all files before reporting conversion failures together.
 
@@ -91,6 +92,7 @@ uv run python scripts/preprocessing/filter_validation_arrow.py \
 
 ### Loading
 
+- Model inputs use the optional `precursor_mz_observed` from AlphaBase raw-spectrum annotation. Each HDF file or Arrow shard that supplies only `precursor_mz` emits a warning and uses that value. It can be acquisition-reported or calculated from a peptide, depending on the producer. [AlphaBase v1.10.2 annotation](https://github.com/MannLabs/alphabase/blob/d3deb8886d15e51021a8d3610369d30f6db1b70c/alphabase/spectral_library/annotate.py#L97-L110)
 - **Inference:** test/prediction loaders skip and log missing/zero charges; no usable charges means no prediction file. Keep skipped benchmark references as recall misses. Output metrics cover retained entries; training/validation remain strict.
 - **Prediction labels:** ignore supplied peptide labels during loading and collation, including label-derived length and coverage filters. Stored inputs remain unchanged. Explicit metric evaluation uses strict labeled loading.
 - **Training:** encoding/length filtering use stored `mod_sites`, even if catalogue terminal positions differ. Check residues and bounds; parsing/conversion enforce terminal specificity.
