@@ -3,6 +3,7 @@
 import pandas as pd
 import pytest
 
+from alphanovo.utils.io import json2dict
 from experiments.metaproteomics_explorations import metaproteome_inputs as inputs
 
 
@@ -58,7 +59,7 @@ def test_reference_prepare_links_the_searches_of_an_earlier_run_when_configured(
         "workflow": {"stages": {"reference-search": {"cpus_per_task": 2, "mem_gb": 4, "timeout_min": 5}}},
     }
 
-    record = inputs.read_json(inputs.prepare_reference_searches(config))
+    record = json2dict(inputs.prepare_reference_searches(config))
 
     assert [search["name"] for search in record["searches"]] == names
     if reused:
@@ -153,7 +154,7 @@ def test_inputs_filter_each_acquisition_at_its_own_pseudo_fdr_cutoff(tmp_path, m
         "food_catalogue": "food.json",
         "search": {"workflow": "Default.workflow"},
     }
-    complete = inputs.read_json(inputs.prepare_inputs(config))
+    complete = json2dict(inputs.prepare_inputs(config))
     thresholds = pd.read_csv(tmp_path / "output" / "inputs" / "pseudo_fdr" / "thresholds.csv", index_col="group")
     assert thresholds.threshold[list(predictions)].tolist() == [0.6, 0.9]
     observations = {run["sample"]: pd.read_parquet(run["observations"]) for run in complete["runs"]}

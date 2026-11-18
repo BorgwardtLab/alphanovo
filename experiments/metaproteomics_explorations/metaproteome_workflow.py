@@ -25,6 +25,7 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 
 from alphanovo.cli.search import submit_stages
+from alphanovo.utils.io import json2dict
 from experiments.metaproteomics_explorations import metaproteome_clustering as clustering
 from experiments.metaproteomics_explorations import metaproteome_inputs as inputs
 from experiments.metaproteomics_explorations import metaproteome_render as rendering
@@ -55,7 +56,7 @@ SEARCH_STAGES = (Stage.REFERENCE_SEARCH, Stage.SEARCH)
 
 
 def _raw(config: dict) -> dict:
-    return inputs.read_json(Path(config["paths"]["output_dir"]) / "inputs" / "COMPLETE.json")
+    return json2dict(Path(config["paths"]["output_dir"]) / "inputs" / "COMPLETE.json")
 
 
 def _sequence_preparation(config: dict) -> dict:
@@ -99,7 +100,7 @@ def _search(config: dict, stage: Stage, name: str | None = None) -> None:
 
 def _report(config: dict) -> None:
     root = Path(config["paths"]["output_dir"])
-    prepared = inputs.read_json(root / "PREPARED.json")
+    prepared = json2dict(root / "PREPARED.json")
     for row in prepared["searches"]:
         reporting.prepare_search(root, row["name"], output=root / "reporting" / "searches" / row["name"])
     reporting.aggregate_results(root, root / "reporting" / "summary")

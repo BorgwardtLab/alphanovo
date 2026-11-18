@@ -6,9 +6,10 @@ import json
 import pandas as pd
 import pytest
 
+from alphanovo.utils.io import json2dict
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations import metaproteome_search_results as results
-from experiments.metaproteomics_explorations.metaproteome_inputs import read_json, write_json
+from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
 
 PARENT = "MPEPTIDEKPEPTIDEK"
 AN = "a|alphanovo_1"
@@ -81,7 +82,7 @@ def search_report(tmp_path):
         config = tmp_path / f"{name}.yaml"
         write_json(config, {"paths": {"output_dir": str(reports.parent)}})
         prepared = tmp_path / "PREPARED.json"
-        searches = read_json(prepared)["searches"] if prepared.exists() else []
+        searches = json2dict(prepared)["searches"] if prepared.exists() else []
         prepared.write_text(json.dumps({"searches": [*searches, {"name": name, "config": str(config)}]}))
         output = tmp_path / "reporting" / "searches" / name
         results.prepare_search(tmp_path, name, output)

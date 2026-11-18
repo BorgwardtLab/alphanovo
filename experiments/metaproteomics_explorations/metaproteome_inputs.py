@@ -18,7 +18,7 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_SCORE,
 )
 from alphanovo.utils.fragpipe import write_fragpipe_manifest
-from alphanovo.utils.io import concatenate_files
+from alphanovo.utils.io import concatenate_files, json2dict
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 CANDIDATE_SCOPES = ("pooled", "A", "B", "C", "all12")
@@ -30,22 +30,6 @@ PREDICTION_COLUMNS = frozenset(
         PREDICTION_COLUMN_SCORE,
     }
 )
-
-
-def read_json(path: Path) -> dict:
-    """Read a required JSON object.
-
-    Parameters
-    ----------
-    path : Path
-        JSON file holding one object.
-
-    Returns
-    -------
-    dict
-        The decoded object.
-    """
-    return json.loads(path.read_text())
 
 
 def write_json(path: Path, value: dict) -> None:
@@ -400,7 +384,7 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
     if set(candidates) != set(CANDIDATE_SCOPES):
         raise ValueError("Candidate construction must cover pooled, A, B, C and all12 independently")
     root = Path(config["paths"]["output_dir"])
-    reference = read_json(root / "REFERENCE.json")
+    reference = json2dict(root / "REFERENCE.json")
 
     databases = {}
     for scope in CANDIDATE_SCOPES:

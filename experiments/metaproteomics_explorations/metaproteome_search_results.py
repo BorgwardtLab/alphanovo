@@ -28,7 +28,8 @@ from omegaconf import OmegaConf
 from alphanovo.constants.search import ACCEPT_PROBABILITY
 from alphanovo.entrapment.accepted_psms import appended_only, target_proteins
 from alphanovo.utils import peptides
-from experiments.metaproteomics_explorations.metaproteome_inputs import read_json, write_json
+from alphanovo.utils.io import json2dict
+from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
 
 SOURCE_FLAGS = ("reference_assignment", "appended_assignment")
 POOLED_SEARCHES = {"AN\N{MINUS SIGN}": "pooled_standard", "AN+": "pooled_augmented"}
@@ -93,7 +94,7 @@ def prepare_search(run_root: Path, search_name: str, output: Path) -> None:
     output : pathlib.Path
         Directory receiving ``accepted.parquet`` and ``peptide_report.parquet``.
     """
-    row = next(row for row in read_json(run_root / "PREPARED.json")["searches"] if row["name"] == search_name)
+    row = next(row for row in json2dict(run_root / "PREPARED.json")["searches"] if row["name"] == search_name)
     reports = Path(OmegaConf.load(Path(row["config"])).paths.output_dir)
     psm_path, ion_path, peptide_path = (next(reports.rglob(f"{label}.tsv")) for label in ("psm", "ion", "peptide"))
     psms = _read_report(psm_path, list(PSM_COLUMNS)).rename(columns=PSM_COLUMNS)
@@ -233,7 +234,7 @@ def aggregate_results(run_root: Path, output: Path) -> None:
         New summary directory.
     """
     searches = run_root / "reporting" / "searches"
-    names = [row["name"] for row in read_json(run_root / "PREPARED.json")["searches"]]
+    names = [row["name"] for row in json2dict(run_root / "PREPARED.json")["searches"]]
     output.mkdir(parents=True)
     reinjection = pd.concat(
         [pd.read_parquet(searches / name / "accepted.parquet") for name in names if not name.startswith("pooled_")],

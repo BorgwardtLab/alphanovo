@@ -18,11 +18,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from alphanovo.utils.io import json2dict
 from experiments.metaproteomics_explorations import uhgp_clustering_align as alignment
 from experiments.metaproteomics_explorations import uhgp_clustering_links as linkage
 from experiments.metaproteomics_explorations import uhgp_clustering_mapping as mapping
 from experiments.metaproteomics_explorations import uhgp_clustering_report as report
-from experiments.metaproteomics_explorations.metaproteome_inputs import read_json
 
 SEARCH_LABELS = {"augmented": "AN+", "standard": "AN-"}
 FLAGS = (
@@ -125,7 +125,7 @@ def run(config: dict, inputs: dict, output: Path | None = None) -> Path:
     run_root = Path(config["paths"]["output_dir"])
     root = run_root / "validation/pooled" if output is None else output
     workers = config["resources"]["workers"]
-    prepared = read_json(run_root / "PREPARED.json")
+    prepared = json2dict(run_root / "PREPARED.json")
     candidates = pd.read_parquet(prepared["candidate_populations"]["pooled"]["retention"])
     (root / "population").mkdir(parents=True)
     pooled_population(run_root / "reporting/summary/pooled_observations.parquet", candidates, root / "population")

@@ -33,6 +33,7 @@ from loguru import logger
 
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern, parse_pattern
+from alphanovo.utils.io import json2dict
 from alphanovo.utils.mass_equivalent import (
     CAM_MODIFICATION,
     MassEquivalentSearchOptions,
@@ -42,7 +43,6 @@ from alphanovo.utils.mass_equivalent import (
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations import mapping_evidence as evidence
 from experiments.metaproteomics_explorations import reference_scan
-from experiments.metaproteomics_explorations.metaproteome_inputs import read_json
 from experiments.metaproteomics_explorations.ncbi_taxonomy import (
     HUMAN_TAXID,
     TAXONOMY_RANKS,
@@ -236,7 +236,7 @@ def prepare(run_root: Path, output: Path, workers: int, batch_size: int = 256) -
     batch_size : int
         PSMs annotated together.
     """
-    search = next(row for row in read_json(run_root / "PREPARED.json")["searches"] if row["name"] == SEARCH_NAME)
+    search = next(row for row in json2dict(run_root / "PREPARED.json")["searches"] if row["name"] == SEARCH_NAME)
     mzml = {Path(path).stem: path for name, path in search["inputs"].items() if name.startswith("acquisition_")}
     psms = annotate_spectra(accepted_psms(run_root), mzml, workers, batch_size)
     psms["bag"] = psms["pattern"].map(residue_bag)
@@ -482,7 +482,7 @@ def food_counts(species: pd.DataFrame, food_catalogue: Path) -> tuple[pd.DataFra
         Food-species peptide counts, zero for species without peptides, and the
         reviewed catalogue file.
     """
-    catalogue = Path(read_json(food_catalogue)["outputs"]["food_catalogue.csv"])
+    catalogue = Path(json2dict(food_catalogue)["outputs"]["food_catalogue.csv"])
     foods = pd.read_csv(catalogue)[["food_group", "food_name", "species_taxid", "species"]]
     counted = ["catalogue_peptides", "appended_peptides", "total_peptides"]
     counts = foods.merge(species[["species_taxid", *counted]], on="species_taxid", how="left", validate="1:1")

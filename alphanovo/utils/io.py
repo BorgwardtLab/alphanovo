@@ -107,12 +107,12 @@ def dict2json(data: dict, file_path: str) -> None:
         json.dump(data, f)
 
 
-def json2dict(file_path: str) -> dict:
+def json2dict(file_path: str | Path) -> dict:
     """Read a JSON file and return a Python dictionary.
 
     Parameters
     ----------
-    file_path : str
+    file_path : str or pathlib.Path
         The file path of the JSON file to be read.
 
     Returns

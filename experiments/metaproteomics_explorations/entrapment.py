@@ -28,11 +28,11 @@ from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.units import PT_PER_INCH, PT_PER_MM
-from alphanovo.utils.io import read_fasta_records
+from alphanovo.utils.io import json2dict, read_fasta_records
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment import calibration, dda
-from experiments.metaproteomics_explorations.metaproteome_inputs import read_json, write_json
+from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
 
 DEFAULT_CONFIG = Path(__file__).with_suffix(".yaml")
 app = typer.Typer(add_completion=False, no_args_is_help=True)
@@ -69,7 +69,7 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
     source_targets = {normalize_peptide_sequence(sequence) for _, sequence in records}
     if len(source_targets) != len(records):
         raise ValueError("Frozen candidate FASTA contains repeated I/L-equivalent sequences")
-    runs = read_json(source / "inputs" / "COMPLETE.json")["runs"]
+    runs = json2dict(source / "inputs" / "COMPLETE.json")["runs"]
     universe, patterns = prediction_universe([Path(run["prediction"]) for run in runs])
     logger.info("Screening against {} proposed sequences and {} bag patterns", len(universe), len(patterns))
     pairs, iterations, dropped = shuffled_controls(
@@ -108,7 +108,7 @@ def _prepare(config: DictConfig) -> None:
     root = Path(config.paths.output_dir)
     inputs = root / "inputs"
     inputs.mkdir(exist_ok=False)
-    prepared = read_json(Path(config.source_root) / "PREPARED.json")
+    prepared = json2dict(Path(config.source_root) / "PREPARED.json")
     receipt = prepare_controls(config, prepared)
     original = next(row for row in prepared["searches"] if row["name"] == "pooled_augmented")
     standard = next(row for row in prepared["searches"] if row["name"] == "pooled_standard")
@@ -141,17 +141,17 @@ def _prepare(config: DictConfig) -> None:
 
 def _search(config: DictConfig) -> None:
     root = Path(config.paths.output_dir)
-    search_config = OmegaConf.load(read_json(root / "PREPARED.json")["config"])
+    search_config = OmegaConf.load(json2dict(root / "PREPARED.json")["config"])
     dda_search.run_dda_search(search_config, scratch_root=Path(config.scratch_root))
 
 
 def _analyze(config: DictConfig) -> None:
     root = Path(config.paths.output_dir)
-    prepared = read_json(root / "PREPARED.json")
+    prepared = json2dict(root / "PREPARED.json")
     search_config = OmegaConf.load(prepared["config"])
     settings = dda_search.workflow_fields(Path(search_config.paths.fragpipe_workflow).read_text())
     max_length = int(settings["msfragger.digest_max_length"])
-    receipt = read_json(root / "entrapment_sets.json")
+    receipt = json2dict(root / "entrapment_sets.json")
     executable = Path(search_config.tools.tools_folder) / dda.PHILOSOPHER_TOOL
     pooled, by_run = [], []
     for level in dda.FDR_LEVELS:

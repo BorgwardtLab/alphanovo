@@ -8,14 +8,14 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 from alphanovo.utils.figures.figure import apply_panel_style
+from alphanovo.utils.io import json2dict
 from experiments.metaproteomics_explorations import metaproteome_plotting as plotting
 from experiments.metaproteomics_explorations import metaproteome_taxonomy as taxonomy
 from experiments.metaproteomics_explorations import metaproteome_validation_plotting as validation
 from experiments.metaproteomics_explorations.metaproteome_composition import genus_psm_braycurtis
-from experiments.metaproteomics_explorations.metaproteome_inputs import read_json
 from experiments.metaproteomics_explorations.metaproteome_taxonomy_wheel import build_taxonomy_tree
 
-LAYOUT = read_json(Path(__file__).with_name("metaproteome_layout.json"))
+LAYOUT = json2dict(Path(__file__).with_name("metaproteome_layout.json"))
 
 
 def render_main(root: Path, output: Path) -> None:
@@ -36,14 +36,14 @@ def render_main(root: Path, output: Path) -> None:
     injections = cohort.set_index("sample").injection
     folds = {
         fold: sorted(int(injections[sample]) for sample in split["heldout"])
-        for fold, split in read_json(root / "inputs" / "COMPLETE.json")["folds"].items()
+        for fold, split in json2dict(root / "inputs" / "COMPLETE.json")["folds"].items()
     }
     pairs, coverage = genus_psm_braycurtis(summary / "pooled_observations.parquet", lca, cohort[["sample", "group"]])
     output.mkdir(parents=True)
     plotting.render(
         output,
-        read_json(summary / "pooled_endpoints.json"),
-        read_json(summary / "reinjection_yields.json"),
+        json2dict(summary / "pooled_endpoints.json"),
+        json2dict(summary / "reinjection_yields.json"),
         folds,
         pairs,
         plotting.rank_assignments(micro),
@@ -79,7 +79,7 @@ def render_validation(root: Path, output: Path) -> None:
     shutil.copyfile(example_data, data / "example_data.json")
     source_counts.to_csv(data / "source_assignments.csv", index=False)
     mapping_counts.to_csv(data / "mapping_coverage.csv", index=False)
-    selected = read_json(example_data)
+    selected = json2dict(example_data)
     example = selected["example"]
     validation.render(
         output / "artwork",

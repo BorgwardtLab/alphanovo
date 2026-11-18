@@ -18,7 +18,8 @@ import pandas as pd
 from loguru import logger
 
 from alphanovo.cli import extend_fasta
-from experiments.metaproteomics_explorations.metaproteome_inputs import PREDICTION_COLUMNS, read_json, write_json
+from alphanovo.utils.io import json2dict
+from experiments.metaproteomics_explorations.metaproteome_inputs import PREDICTION_COLUMNS, write_json
 
 
 def population_candidates(  # noqa: PLR0913
@@ -170,6 +171,6 @@ def combine_candidates(config: dict, inputs: dict) -> dict:
         Target FASTA and retention-table paths for each discovery set."""
     root = Path(config["paths"]["output_dir"]) / "candidates"
     options = asdict(extend_fasta.FilterOptions(**config["discovery"]))
-    populations = {scope: read_json(root / scope / "COMPLETE.json")["outputs"] for scope in discovery_scopes(inputs)}
+    populations = {scope: json2dict(root / scope / "COMPLETE.json")["outputs"] for scope in discovery_scopes(inputs)}
     write_json(root / "COMPLETE.json", {"populations": populations, "discovery": options})
     return populations

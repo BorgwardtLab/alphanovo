@@ -12,8 +12,9 @@ from pathlib import Path
 
 import pandas as pd
 
+from alphanovo.utils.io import json2dict
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
-from experiments.metaproteomics_explorations.metaproteome_inputs import read_json, write_json
+from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
 
 SEARCH_NAMES = {f"crossfit_{fold}_{mode}" for fold in "ABC" for mode in ("standard", "augmented")}
 
@@ -31,7 +32,7 @@ def prepare_validation_inputs(run_root: Path) -> tuple[pd.DataFrame, pd.DataFram
     tuple of pandas.DataFrame
         Accepted held-out matches and retained discovery candidates with ``fold``.
     """
-    prepared = read_json(run_root / "PREPARED.json")
+    prepared = json2dict(run_root / "PREPARED.json")
     observations = pd.read_parquet(run_root / "reporting/summary/reinjection_observations.parquet")
     observations = observations.loc[observations.search_name.isin(SEARCH_NAMES)]
     candidates = []
