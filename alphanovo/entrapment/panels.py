@@ -320,13 +320,33 @@ def _write_augmented_fastas(
         peptide_to_samples=target_samples,
         prefix="alphanovo",
     )
-    extended = out_dir / "extended.fasta"
     _append_to_fasta(
         [target_extended],
-        extended,
+        out_dir / "extended.fasta",
         entrapment_peptides,
         peptide_to_samples=None,
         prefix="entrap",
+    )
+
+
+def _write_panel(
+    out_dir: Path,
+    target_proteome: Path,
+    entrapment_peptides: list[str],
+    target_samples: dict[str, set[str]],
+    receipt: dict,
+) -> None:
+    """Write the augmented FASTAs and the receipt; entrapment entries keep the order they were drawn in."""
+    out_dir.mkdir(parents=True, exist_ok=False)
+    _write_augmented_fastas(target_proteome, out_dir, receipt["T_A"], entrapment_peptides, target_samples)
+    (out_dir / "entrapment_sets.json").write_text(json.dumps(receipt, indent=1))
+    logger.info(
+        "Built {} <- {}: T={} E={} r={:.4f}",
+        receipt["target"],
+        receipt["entrap"],
+        receipt["n_target"],
+        receipt["n_entrap"],
+        receipt["r"],
     )
 
 
@@ -418,15 +438,6 @@ def build_foreign_panel(  # noqa: PLR0913
         peptide: entrap_scores_all[peptide] for peptide in entrapment_candidates if peptide in entrap_scores_all
     }
     entrapment_peptides = _score_match(target_scores, entrap_scores, len(target_peptides))
-
-    out_dir.mkdir(parents=True, exist_ok=False)
-    _write_augmented_fastas(
-        target_proteome,
-        out_dir,
-        target_peptides,
-        entrapment_peptides,
-        target_result.peptide_to_samples,
-    )
     receipt = {
         "target": target,
         "entrap": entrap,
@@ -448,15 +459,7 @@ def build_foreign_panel(  # noqa: PLR0913
             "target_universe_peptides": len(target_prediction_universe),
         },
     }
-    (out_dir / "entrapment_sets.json").write_text(json.dumps(receipt, indent=1))
-    logger.info(
-        "Built {} <- {}: T={} E={} r={:.4f}",
-        target,
-        entrap,
-        len(target_peptides),
-        len(entrapment_peptides),
-        receipt["r"],
-    )
+    _write_panel(out_dir, target_proteome, entrapment_peptides, target_result.peptide_to_samples, receipt)
 
 
 def _shuffle(
@@ -676,20 +679,4 @@ def build_shuffled_panel(  # noqa: PLR0913
             "target_universe_peptides": len(target_prediction_universe),
         },
     }
-
-    out_dir.mkdir(parents=True, exist_ok=False)
-    _write_augmented_fastas(
-        target_proteome,
-        out_dir,
-        receipt["T_A"],
-        receipt["E_A"],
-        target_result.peptide_to_samples,
-    )
-    (out_dir / "entrapment_sets.json").write_text(json.dumps(receipt, indent=1))
-    logger.info(
-        "Built {} shuffled: T={} E={} r={:.4f}",
-        target,
-        receipt["n_target"],
-        receipt["n_entrap"],
-        receipt["r"],
-    )
+    _write_panel(out_dir, target_proteome, receipt["E_A"], target_result.peptide_to_samples, receipt)
