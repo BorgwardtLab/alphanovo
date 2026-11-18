@@ -153,6 +153,9 @@ peptide, missing score, and missing predicted m/z. The reference still counts to
 recall. Precision, score ranking, peptide annotation, and spectral-library export
 exclude abstentions.
 
+The nine-species benchmark omits recall at FDR. Run explicit pseudo-FDR analysis with
+`uv run python -m alphanovo.cli.pseudo_fdr --config path/to/config.yaml`.
+
 ## Debugging
 
 For debugging the training process, you can use the following command:

@@ -620,7 +620,7 @@ class InferenceMixin:
 
         return predictions_df.map(_tensor_to_list)
 
-    def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, float]:
+    def _compute_dataset_metrics(self, predictions_df: pd.DataFrame, *, include_fdr: bool = True) -> dict[str, float]:
         """Compute metrics for the dataset predictions."""
         if "beam_rank" in predictions_df.columns:
             predictions_df = predictions_df[predictions_df["beam_rank"] == 0].reset_index(drop=True)
@@ -636,7 +636,7 @@ class InferenceMixin:
                 int(self.config.inference.isotope_error_range[1]),
             ),
         )
-        unbatchable_metrics = get_unbatchable_metrics("test", self.alphabet)
+        unbatchable_metrics = get_unbatchable_metrics("test", self.alphabet, include_fdr=include_fdr)
 
         pred_sequences = coerce_token_sequences(predictions_df["peptide_prediction"].tolist())
         target_sequences = coerce_token_sequences(predictions_df["truth"].tolist())

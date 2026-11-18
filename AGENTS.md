@@ -23,6 +23,11 @@ entry points, or major data/model flow.
 
 External baseline formatting and scoring belong in `alphanovo-baselines`.
 Do not require baseline annotations to fit AlphaNovo's training alphabet.
+Prediction loading ignores supplied peptide labels; supervised evaluation remains strict.
+Labeled conversion fails the affected file on invalid supplied labels; spectra-only
+conversion explicitly discards all labels. Treat predictions containing `<unk>` before
+EOS as abstentions, retaining references in recall denominators. Keep the FDR metric
+available, but do not use it in benchmarking.
 Planning and review documents under `docs/` remain local unless explicitly requested for versioning.
 
 ## Environment

@@ -351,7 +351,9 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         )
         log_rank_zero("info", "Wrapped up training loop.")
 
-    def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results | None:
+    def evaluate(
+        self, peak_path: Iterable[str | Path], name: str | None = None, *, include_fdr: bool = True
+    ) -> Results | None:
         """Evaluate peptide sequence predictions from a trained model.
 
         When ``inference.compute_metrics`` is enabled, annotated data is required
@@ -370,6 +372,8 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             Ground truth annotations are required only when computing metrics.
         name : str, optional
             Name for this evaluation run, used in the returned Results object.
+        include_fdr : bool
+            Compute recall at FDR as part of labeled evaluation.
 
         Returns
         -------
@@ -388,7 +392,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             without reloading the checkpoint each time.
         """
         self.prepare_inference()
-        return self.evaluate_prepared(peak_path, name=name)
+        return self.evaluate_prepared(peak_path, name=name, include_fdr=include_fdr)
 
     def prepare_inference(self) -> None:
         """Initialize the inference trainer and load model weights once.
@@ -399,7 +403,9 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self._initialize_inference_trainer()
         self.initialize_model(load_weights=True)
 
-    def evaluate_prepared(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results | None:
+    def evaluate_prepared(
+        self, peak_path: Iterable[str | Path], name: str | None = None, *, include_fdr: bool = True
+    ) -> Results | None:
         """Run one evaluation pass with an already-prepared trainer and model.
 
         Rebuilds the data module for ``peak_path`` and runs the same
@@ -412,6 +418,8 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             The path with MS data files for predicting peptide sequences.
         name : str, optional
             Name for this evaluation run, used in the returned Results object.
+        include_fdr : bool
+            Compute recall at FDR as part of labeled evaluation.
 
         Returns
         -------
@@ -437,7 +445,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
 
         metrics = None
         if "truth" in predictions_df.columns and self.config.inference.compute_metrics:
-            metrics = self._compute_dataset_metrics(predictions_df)
+            metrics = self._compute_dataset_metrics(predictions_df, include_fdr=include_fdr)
         return Results(
             metrics=metrics,
             predictions=predictions_df,

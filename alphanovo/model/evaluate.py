@@ -109,7 +109,9 @@ def get_batchable_metrics(  # noqa: PLR0913
     return metrics
 
 
-def get_unbatchable_metrics(prefix: str, alphabet: Alphabet, max_len: int = 100) -> dict[str, torchmetrics.Metric]:
+def get_unbatchable_metrics(
+    prefix: str, alphabet: Alphabet, max_len: int = 100, *, include_fdr: bool = True
+) -> dict[str, torchmetrics.Metric]:
     """Get a dictionary of metrics for evaluating peptide sequence predictions.
 
     Parameters
@@ -118,15 +120,20 @@ def get_unbatchable_metrics(prefix: str, alphabet: Alphabet, max_len: int = 100)
         Prefix to add to metric names to distinguish between training/validation/test.
     alphabet : Alphabet
         The alphabet object containing the mapping between tokens and indices.
+    max_len : int
+        Sequence length used to pad predictions and targets.
+    include_fdr : bool
+        Include the recall-at-FDR metric.
 
     Returns
     -------
     Dict[str, torchmetrics.Metric]
-        Dictionary mapping metric names to metric objects. Includes all metrics
-        that are not batchable.
+        Selected unbatchable metrics keyed by name.
     """
-    return {
+    metrics: dict[str, torchmetrics.Metric] = {
         f"{prefix}/mass_auc": MassAUC(alphabet=alphabet, max_len=max_len),
         f"{prefix}/mass_precision_recall": MassPrecisionRecall(alphabet=alphabet, max_len=max_len),
-        f"{prefix}/mass_recall_at_fdr": MassRecallAtFDR(alphabet=alphabet, max_len=max_len),
     }
+    if include_fdr:
+        metrics[f"{prefix}/mass_recall_at_fdr"] = MassRecallAtFDR(alphabet=alphabet, max_len=max_len)
+    return metrics
