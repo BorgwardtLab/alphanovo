@@ -85,7 +85,8 @@ The lowest common ancestor covers every UniRef100 cluster TaxID the queries hit,
 keeps an `incomplete_*` status and no taxon, and is counted in the supplementary mapping summary. Genus composition counts accepted AN+ PSMs
 with named-genus assignments, divided by each acquisition's total of such PSMs. A catalogue
 omission is a peptide that occurs in UHGP-100, is absent from every searched reference, and whose
-UHGP-90 representative lacks it. The supplementary example spectrum is annotated with alphabase
+UHGP-90 representative lacks it. Absence from the searched references is read from the taxonomy
+stage's exact-sequence scan of UHGP-90, the human proteome and cRAP, so validation runs after taxonomy. The supplementary example spectrum is annotated with alphabase
 b/y fragments at the expanded search's fragment tolerance.
 
 ## Outputs

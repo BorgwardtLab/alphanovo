@@ -2,7 +2,8 @@
 
 Accepted peptide-spectrum matches of both pooled searches are collected into
 ``population/``. Peptides credited only to appended AlphaNovo entries are
-searched exactly in the baseline and UHGP-100 protein FASTAs (``mapping/``).
+searched exactly in the UHGP-100 protein FASTA, and their presence in the
+searched baseline is read from the taxonomy stage (``mapping/``).
 UHGP-100 proteins that carry a peptide absent from the baseline are linked to
 their UHGP-90 representatives through the membership TSVs (``linkage/``), the
 two proteins are aligned (``alignments/``) and the peptide's location is
@@ -129,8 +130,9 @@ def run(config: dict, inputs: dict, output: Path | None = None) -> Path:
     candidates = pd.read_parquet(prepared["candidate_populations"]["pooled"]["retention"])
     (root / "population").mkdir(parents=True)
     pooled_population(run_root / "reporting/summary/pooled_observations.parquet", candidates, root / "population")
-    baseline = Path(prepared["common_reference"])
-    mapping.run(root=root, baseline=baseline, uhgp100=Path(config["references"]["uhgp100"]), workers=workers)
+    mapping.run(
+        root=root, taxonomy=run_root / "taxonomy", uhgp100=Path(config["references"]["uhgp100"]), workers=workers
+    )
     linkage.extract_links(
         hits=root / "mapping/uhgp100_hits.parquet",
         eligible=root / "mapping/eligible.parquet",
