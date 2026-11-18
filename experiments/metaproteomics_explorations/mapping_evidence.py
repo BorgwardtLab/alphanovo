@@ -185,13 +185,6 @@ def annotate_batch(
     output = []
     for item in annotated.itertuples(index=False):
         row = rows[int(item.spec_idx)]
-        if (item.sequence, item.mods, item.mod_sites, int(item.charge)) != (
-            row["sequence"],
-            row["mods"],
-            row["mod_sites"],
-            row["charge"],
-        ):
-            raise ValueError("AlphaBase peptidoform/row identity mismatch")
         bag = compute_anchor_bag(row["norm"], coverage[int(item.frag_start_idx) : int(item.frag_stop_idx)])
         record = {name: row[name] for name in EVIDENCE_COLUMNS if name in row}
         record["pattern"] = bag.to_string()

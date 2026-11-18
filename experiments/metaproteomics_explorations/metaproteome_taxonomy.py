@@ -30,7 +30,7 @@ from alphabase.peptide.fragment import get_charged_frag_types
 from loguru import logger
 
 from alphanovo.tokenizers.tokenizers import Alphabet
-from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern, parse_pattern
+from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
 from alphanovo.utils.io import json2dict
 from alphanovo.utils.mass_equivalent import (
     CAM_MODIFICATION,
@@ -151,34 +151,6 @@ def annotate_spectra(psms: pd.DataFrame, mzml: dict[str, str], workers: int) -> 
         return pd.concat(list(annotated), ignore_index=True)
 
 
-def residue_bag(pattern: str) -> str | None:
-    """Return the canonical residue-bag query of a fragment-resolved pattern.
-
-    Parameters
-    ----------
-    pattern : str
-        Anchor-bag pattern of one PSM.
-
-    Returns
-    -------
-    str or None
-        I/L-normalized pattern with each bag's residues sorted, or None when the
-        fragments resolve the full residue order.
-
-    Example
-    -------
-    >>> from experiments.metaproteomics_explorations.metaproteome_taxonomy import residue_bag
-    >>> residue_bag("PEP[TL]IDEK"), residue_bag("PEPTIDEK")
-    ('PEP[IT]IDEK', None)
-    """
-    elements = parse_pattern(pattern, normalizer=normalize_peptide_sequence)
-    if all(isinstance(element, str) for element in elements):
-        return None
-    return "".join(
-        element if isinstance(element, str) else "[" + "".join(sorted(element.elements())) + "]" for element in elements
-    )
-
-
 def _modified_sequence(alphabet: Alphabet, sequence: str, mods: str, mod_sites: str) -> str:
     return "".join(alphabet.apply_modifications(sequence, mods, mod_sites)) if mods else sequence
 
@@ -228,7 +200,7 @@ def prepare(run_root: Path, output: Path, workers: int) -> None:
     search = next(row for row in json2dict(run_root / "PREPARED.json")["searches"] if row["name"] == SEARCH_NAME)
     mzml = {Path(path).stem: path for name, path in search["inputs"].items() if name.startswith("acquisition_")}
     psms = annotate_spectra(accepted_psms(run_root), mzml, workers)
-    psms["bag"] = psms["pattern"].map(residue_bag)
+    psms["bag"] = [pattern if "[" in pattern else None for pattern in psms["pattern"]]
     psms["bag_searchable"] = psms["bag"].map(lambda bag: bag is None or is_searchable_pattern(bag))
     output.mkdir(parents=True)
     psms.to_parquet(output / "psms.parquet", index=False)
