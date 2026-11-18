@@ -586,22 +586,18 @@ def render(  # noqa: PLR0913
 
     def place() -> list[float]:
         boxes, _ = _layout(fig, axes, layout_settings, schematic_pt, legend_pt)
-        for name, ax in axes.items():
-            ax.set_position(layout.page_rect(fig, *boxes[name]))
+        coordinates = layout.place_axes(fig, axes, boxes)
         for name in ("canonical", "noncanonical"):
             axes[name].cla()
             axes[name].yaxis.label.set_linespacing(1.3)
         _draw_counts(axes["canonical"], axes["noncanonical"], tables["cell_line_counts"], totals)
         for name in ("sources", "recovery"):
             layout.fit_bar_labels(axes[name])
-        return [value for box in boxes.values() for value in box]
+        return coordinates
 
     layout.settle_layout(fig, place)
     boxes, letters = _layout(fig, axes, layout_settings, schematic_pt, legend_pt)
-    for row, reference in layout_settings["letter_rows"]:
-        baseline = layout.title_baseline_pt(axes[reference])
-        for letter in row:
-            layout.panel_letter(fig, letters[letter], baseline, letter)
+    layout.write_panel_letters(fig, axes, letters, layout_settings["letter_rows"])
     page_w, page_h = layout.page_size_pt(fig)
 
     def box_mm(name: str) -> list[float]:

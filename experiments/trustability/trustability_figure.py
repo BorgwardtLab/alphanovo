@@ -1,7 +1,6 @@
 """Render the manuscript entrapment and MPNST evidence with shared drawing and styling."""
 
 import json
-from itertools import chain
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -432,10 +431,7 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     axes["e"].legend(handles=estimator_handles(), loc="lower right", bbox_to_anchor=(1, 0.1))
 
     def place() -> list[float]:
-        boxes, _ = _layout(fig, axes, layout_settings)
-        for name, box in boxes.items():
-            axes[name].set_position(layout.page_rect(fig, *box))
-        return list(chain.from_iterable(boxes.values()))
+        return layout.place_axes(fig, axes, _layout(fig, axes, layout_settings)[0])
 
     layout.settle_layout(fig, place)
     _, letters = _layout(fig, axes, layout_settings)
@@ -444,10 +440,7 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
         raise ValueError(f"the b-d and c-e tiles are only {tile_gap:.1f} pt apart")
     panel_a_entrapment(axes["a"], layout_settings["left_column_pt"], layout_settings["row1_pt"])
     fig.canvas.draw()
-    for row, reference in layout_settings["letter_rows"]:
-        baseline = layout.title_baseline_pt(axes[reference])
-        for letter in row:
-            layout.panel_letter(fig, letters[letter], baseline, letter)
+    layout.write_panel_letters(fig, axes, letters, layout_settings["letter_rows"])
     layout.save_artwork(fig, cfg["figure3"]["outputs"]["figure"] / "trustability_figure.pdf")
     plt.close(fig)
 
