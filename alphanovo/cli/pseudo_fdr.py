@@ -302,13 +302,13 @@ def _run_pseudo_fdr(config: DictConfig) -> None:
         logger.info("Appended {} peptides to {}", result.stats.appended, output / "extended.fasta")
 
 
-def main(config: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
+def run(config: DictConfig | dict) -> None:
     """Run pseudo-FDR filtering and optional FASTA extension.
 
     Parameters
     ----------
-    config : pathlib.Path
-        YAML specifying acquisitions, PSM reports, groups and output directory.
+    config : omegaconf.DictConfig or dict
+        Acquisitions, PSM reports or search, groups and output directory.
     """
     defaults = {
         "fdr": 0.05,
@@ -317,7 +317,7 @@ def main(config: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> 
         "search": None,
         "mass_equiv_max_substitutions": 0,
     }
-    configuration = OmegaConf.merge(defaults, OmegaConf.load(config))
+    configuration = OmegaConf.merge(defaults, config)
     if configuration.search is not None:
         configuration.search = OmegaConf.to_container(OmegaConf.load(configuration.search), resolve=True)
     _validate_config(configuration)
@@ -331,6 +331,11 @@ def main(config: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> 
             {"search": (_run_pseudo_fdr, ())},
             "pseudo_fdr_jobs.json",
         )
+
+
+def main(config: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
+    """Run pseudo-FDR filtering on the settings of a YAML file; see :func:`run`."""
+    run(OmegaConf.load(config))
 
 
 if __name__ == "__main__":

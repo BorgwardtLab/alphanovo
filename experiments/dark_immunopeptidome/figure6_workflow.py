@@ -50,17 +50,14 @@ class Stage(StrEnum):
 
 
 def select_predictions(config: DictConfig) -> None:
-    """Write the level's pseudo-FDR configuration and run the selection and FASTA extension.
+    """Run the level's pseudo-FDR selection and FASTA extension.
 
     Parameters
     ----------
     config : omegaconf.DictConfig
         Workflow configuration with the ``selection`` section built by :func:`workflow_config`.
     """
-    path = Path(config.paths.output_dir) / "selection.yaml"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    OmegaConf.save(config.selection, path)
-    pseudo_fdr.main(path)
+    pseudo_fdr.run(config.selection)
 
 
 def run_stage(config: DictConfig, stage: Callable[[Path, float], None]) -> None:
