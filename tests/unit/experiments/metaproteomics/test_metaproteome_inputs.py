@@ -18,18 +18,22 @@ def test_exact_discovery_folds_and_eleven_independent_search_populations(cohort_
         for fold, heldout in {"A": (1, 4, 7, 10), "B": (2, 5, 8, 11), "C": (3, 6, 9, 12)}.items()
     }
     all_samples = [row["sample"] for row in cohort]
-    expected = {"pooled_standard": (all_samples, None), "pooled_augmented": (all_samples, "pooled")}
+    expected = {
+        "pooled_standard": (all_samples, None, "pooled", "pooled_standard", "standard"),
+        "pooled_augmented": (all_samples, "pooled", "pooled", "pooled_augmented", "augmented"),
+    }
     for fold, split in folds.items():
         expected.update(
             {
-                f"crossfit_{fold}_standard": (split["heldout"], None),
-                f"crossfit_{fold}_augmented": (split["heldout"], fold),
-                f"all12_{fold}": (split["heldout"], "all12"),
+                f"crossfit_{fold}_standard": (split["heldout"], None, fold, "baseline", "standard"),
+                f"crossfit_{fold}_augmented": (split["heldout"], fold, fold, "heldout_augmented", "augmented"),
+                f"all12_{fold}": (split["heldout"], "all12", fold, "all_injection_discovery", "augmented"),
             }
         )
     searches = inputs.search_populations(cohort, metaproteome_config["folds"])
     assert len(searches) == 11
-    assert {row["name"]: (row["run_stems"], row["candidates"]) for row in searches} == expected
+    keys = ("run_stems", "candidates", "fold", "condition", "search")
+    assert {row["name"]: tuple(row[key] for key in keys) for row in searches} == expected
 
 
 @pytest.mark.parametrize("reused", [False, True])

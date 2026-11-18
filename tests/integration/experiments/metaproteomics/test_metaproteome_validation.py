@@ -26,8 +26,8 @@ def validation_workspace(tmp_path):
         populations[fold] = {"retention": str(retention_path)}
         observations.extend(
             {
-                "search_name": f"crossfit_{fold}_{search}",
                 "fold": fold,
+                "condition": "baseline" if search == "standard" else "heldout_augmented",
                 "search": search,
                 "run": heldout[0],
                 "normalized_sequence": "PEPTIDEK",

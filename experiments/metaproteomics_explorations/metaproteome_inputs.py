@@ -111,30 +111,46 @@ def search_populations(rows: list[dict], folds: dict[str, list[int]]) -> list[di
     Returns
     -------
     list of dict
-        Search ``name``, searched ``run_stems`` and the ``candidates`` set appended to
-        the reference (None for a reference-only search), in submission order.
+        Search ``name``, searched ``run_stems``, the ``candidates`` set appended to
+        the reference (None for a reference-only search), and the ``fold``,
+        ``condition`` and ``search`` (``standard`` or ``augmented``) the reports
+        are labelled with, in submission order.
     """
     all_runs = [row["sample"] for row in rows]
     folds = cohort_folds(rows, folds)
     searches = [
         {
-            "name": f"pooled_{condition}",
+            "name": f"pooled_{search}",
             "run_stems": all_runs,
-            "candidates": None if condition == "standard" else "pooled",
+            "candidates": None if search == "standard" else "pooled",
+            "fold": "pooled",
+            "condition": f"pooled_{search}",
+            "search": search,
         }
-        for condition in ("standard", "augmented")
+        for search in ("standard", "augmented")
     ]
     searches.extend(
         {
-            "name": f"crossfit_{fold}_{condition}",
+            "name": f"crossfit_{fold}_{search}",
             "run_stems": split["heldout"],
-            "candidates": None if condition == "standard" else fold,
+            "candidates": None if search == "standard" else fold,
+            "fold": fold,
+            "condition": "baseline" if search == "standard" else "heldout_augmented",
+            "search": search,
         }
         for fold, split in folds.items()
-        for condition in ("standard", "augmented")
+        for search in ("standard", "augmented")
     )
     searches.extend(
-        {"name": f"all12_{fold}", "run_stems": split["heldout"], "candidates": "all12"} for fold, split in folds.items()
+        {
+            "name": f"all12_{fold}",
+            "run_stems": split["heldout"],
+            "candidates": "all12",
+            "fold": fold,
+            "condition": "all_injection_discovery",
+            "search": "augmented",
+        }
+        for fold, split in folds.items()
     )
     return searches
 

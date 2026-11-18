@@ -25,7 +25,6 @@ from experiments.metaproteomics_explorations import uhgp_clustering_links as lin
 from experiments.metaproteomics_explorations import uhgp_clustering_mapping as mapping
 from experiments.metaproteomics_explorations import uhgp_clustering_report as report
 
-SEARCH_LABELS = {"augmented": "AN+", "standard": "AN-"}
 FLAGS = (
     "appended_assignment",
     "full_length_appended_literal",
@@ -62,7 +61,6 @@ def pooled_population(source: Path, candidates: pd.DataFrame, output: Path) -> N
         source, columns=["search", "sequence", "normalized_sequence", "appended_assignment", "protein_ids"]
     )
     rows = rows.rename(columns={"normalized_sequence": "norm"})
-    rows["search"] = rows["search"].map(SEARCH_LABELS)
     rows["protein_ids"] = rows["protein_ids"].map(json.loads)
     appended = rows.loc[rows["appended_assignment"], ["sequence", "norm", "protein_ids"]].explode("protein_ids")
     parents = candidates.set_index("protein_id")["sequence"].loc[appended["protein_ids"]].to_numpy()
@@ -71,7 +69,7 @@ def pooled_population(source: Path, candidates: pd.DataFrame, output: Path) -> N
     rows["full_length_appended_literal"] = literal.groupby(level=0).any().reindex(rows.index, fill_value=False)
     rows["full_length_appended_normalized"] = normalized.groupby(level=0).any().reindex(rows.index, fill_value=False)
     rows["appended_subsequence"] = rows["appended_assignment"] & ~rows["full_length_appended_normalized"]
-    plus = rows["search"].eq("AN+")
+    plus = rows["search"].eq("augmented")
     grouped = rows.assign(
         plus=plus.astype(np.int64),
         minus=(~plus).astype(np.int64),

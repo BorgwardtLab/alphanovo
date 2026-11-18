@@ -15,7 +15,7 @@ import pandas as pd
 from alphanovo.utils.io import json2dict
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 
-SEARCH_NAMES = {f"crossfit_{fold}_{mode}" for fold in "ABC" for mode in ("standard", "augmented")}
+HELDOUT_CONDITIONS = ("baseline", "heldout_augmented")
 
 
 def prepare_validation_inputs(run_root: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -33,7 +33,7 @@ def prepare_validation_inputs(run_root: Path) -> tuple[pd.DataFrame, pd.DataFram
     """
     prepared = json2dict(run_root / "PREPARED.json")
     observations = pd.read_parquet(run_root / "reporting/summary/reinjection_observations.parquet")
-    observations = observations.loc[observations.search_name.isin(SEARCH_NAMES)]
+    observations = observations.loc[observations.condition.isin(HELDOUT_CONDITIONS)]
     candidates = []
     for fold in "ABC":
         retained = pd.read_parquet(Path(prepared["candidate_populations"][fold]["retention"]))

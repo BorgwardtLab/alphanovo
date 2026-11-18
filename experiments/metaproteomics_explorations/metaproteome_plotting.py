@@ -24,13 +24,13 @@ from alphanovo.utils.figures.colors import BLUE, INK, LIGHT_GREY, MUTED
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH
 from experiments.metaproteomics_explorations.metaproteome_composition import COHORT_GROUPS
+from experiments.metaproteomics_explorations.metaproteome_search_results import POOLED_SEARCHES
 from experiments.metaproteomics_explorations.metaproteome_taxonomy_wheel import TaxonNode, clear_polar, draw_taxonomy
 
 TEXT_PT = plot_settings.font_sizes["medium"]
 LW = plot_settings.linewidths
 COMPACT = plot_settings.legend["compact"]
 TICK_OFFSET_PT = plot_settings.ticks["major"]["size"] + plot_settings.ticks["major"]["pad"]
-MINUS = "AN\u2212"
 BAR_HEIGHT = 0.6
 FOOD_DISPLAY_LIMIT = 12
 YIELD_SOURCES = (("reference", MUTED), ("AlphaNovo", BLUE))
@@ -98,7 +98,7 @@ def _draw_yield(ax: Axes, rows: dict, key: str) -> list[tuple[Rectangle, Text]]:
     """
     unit, suffix, xlabel, ylabel = YIELD_SCALES[key]
     labelled = []
-    for y, search in ((1, MINUS), (0, "AN+")):
+    for y, search in zip((1, 0), POOLED_SEARCHES, strict=True):
         left = 0.0
         for category, (_, color) in zip(YIELD_CATEGORIES[key], YIELD_SOURCES, strict=True):
             value = rows[search][category] / unit
@@ -115,7 +115,7 @@ def _draw_yield(ax: Axes, rows: dict, key: str) -> list[tuple[Rectangle, Text]]:
             )
             labelled.append((bar, label))
             left += value
-    before, after = (sum(rows[search][category] for category in YIELD_CATEGORIES[key]) for search in (MINUS, "AN+"))
+    before, after = (sum(rows[search][category] for category in YIELD_CATEGORIES[key]) for search in POOLED_SEARCHES)
     change = "undefined" if before == 0 else f"{100 * (after / before - 1):+.1f}%"
     ax.annotate(change, (after / unit, 0), xytext=(layout.BAR_LABEL_PAD_PT, 0), textcoords="offset points", va="center")
     longest = max(before, after) / unit

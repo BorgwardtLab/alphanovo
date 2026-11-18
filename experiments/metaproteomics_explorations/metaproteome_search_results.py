@@ -66,16 +66,6 @@ def _credit(targets: pd.Series) -> dict[str, pd.Series]:
     return {"reference_assignment": ~appended, "appended_assignment": appended, "protein_ids": targets.map(json.dumps)}
 
 
-def _search_labels(name: str) -> dict[str, str]:
-    """Name the fold, condition and search of one Figure 5 search."""
-    if name.startswith("pooled_"):
-        return {"fold": "pooled", "condition": name, "search": name.removeprefix("pooled_")}
-    if name.startswith("all12_"):
-        return {"fold": name[-1], "condition": "all_injection_discovery", "search": "augmented"}
-    _, fold, search = name.split("_")
-    return {"fold": fold, "condition": "baseline" if search == "standard" else "heldout_augmented", "search": search}
-
-
 def _with_modified(sequence: pd.Series, modified: pd.Series) -> pd.Series:
     return modified.where(modified != "", sequence)
 
@@ -99,7 +89,7 @@ def prepare_search(run_root: Path, search_name: str, output: Path) -> None:
     psms = psms.loc[psms["probability"] >= ACCEPT_PROBABILITY]
     report = _read_report(peptide_path, ["Peptide"])
     report = report.loc[report["Peptide"].isin(set(psms["sequence"]))]
-    if not search_name.startswith("pooled_"):
+    if row["fold"] != "pooled":
         ions = _read_report(ion_path, ["Peptide Sequence", "Modified Sequence", "Charge"])
         ion_keys = set(
             zip(
@@ -131,7 +121,7 @@ def prepare_search(run_root: Path, search_name: str, output: Path) -> None:
         {
             "observation_id": search_name + ":" + best["run"] + ":" + best["scan"].astype(str),
             "search_name": search_name,
-            **_search_labels(search_name),
+            **{key: row[key] for key in ("fold", "condition", "search")},
             **{
                 column: best[column]
                 for column in (
@@ -230,10 +220,10 @@ def aggregate_results(run_root: Path, output: Path) -> None:
         New summary directory.
     """
     searches = run_root / "reporting" / "searches"
-    names = [row["name"] for row in json2dict(run_root / "PREPARED.json")["searches"]]
+    rows = json2dict(run_root / "PREPARED.json")["searches"]
     output.mkdir(parents=True)
     reinjection = pd.concat(
-        [pd.read_parquet(searches / name / "accepted.parquet") for name in names if not name.startswith("pooled_")],
+        [pd.read_parquet(searches / row["name"] / "accepted.parquet") for row in rows if row["fold"] != "pooled"],
         ignore_index=True,
     )
     reinjection.to_parquet(output / "reinjection_observations.parquet", index=False)
