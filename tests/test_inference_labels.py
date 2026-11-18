@@ -1,0 +1,204 @@
+"""Prediction uses spectra independently of stored peptide annotations."""
+
+from types import SimpleNamespace
+
+import h5py
+import numpy as np
+import pyarrow as pa
+import pytest
+import torch
+from datasets import DatasetInfo
+from pyarrow import ipc
+
+from alphanovo.model.alphanovo import AlphaNovo
+from alphanovo.model.datamodule import DeNovoDataModule
+from alphanovo.runtime.controller import ModelController
+
+
+@pytest.fixture(params=["in_memory", "streaming"])
+def inference_input(tmp_path_factory, alphabet, request):
+    def create(labels, *, min_sequence_coverage=0.0):
+        tmp_path = tmp_path_factory.mktemp("spectra")
+        data = {
+            "charge": [2, 3],
+            "precursor_mz": [500.0, 600.0],
+            "rt": [10.0, 20.0],
+            "rt_norm": [0.5, 1.0],
+            "source_file": ["spectra.raw", "spectra.raw"],
+            "spec_idx": [17, 29],
+            "sequence_coverage": [0.1, 1.0],
+            "mzs": [[100.0, 200.0], [300.0, 400.0]],
+            "intensities": [[10.0, 20.0], [30.0, 40.0]],
+        }
+        if labels is not None:
+            data.update(
+                sequence=[row[0] for row in labels],
+                mods=[row[1] for row in labels],
+                mod_sites=[row[2] for row in labels],
+                nAA=[len(row[0]) for row in labels],
+            )
+        if request.param == "in_memory":
+            path = tmp_path / "spectra.hdf"
+            with h5py.File(path, "w") as handle:
+                precursor = handle.create_group("library/precursor_df")
+                for column, values in data.items():
+                    if column not in {"mzs", "intensities"}:
+                        precursor[column] = values
+                precursor["flat_frag_start_idx"] = [0, 2]
+                precursor["flat_frag_stop_idx"] = [2, 4]
+                handle["library/fragment_df/mz"] = np.asarray(data["mzs"]).flatten()
+                handle["library/fragment_df/intensity"] = np.asarray(data["intensities"]).flatten()
+            source_paths = [path]
+        else:
+            path = tmp_path / "arrow" / "test"
+            path.mkdir(parents=True)
+            shard = path / "data-00000-of-00001.arrow"
+            table = pa.Table.from_pydict(data)
+            with shard.open("wb") as handle, ipc.new_stream(handle, table.schema) as writer:
+                writer.write_table(table)
+            DatasetInfo(splits={"test": {"name": "test", "num_examples": 2, "num_bytes": 0}}).write_to_directory(
+                str(path.parent)
+            )
+            source_paths = [shard, path.parent / "dataset_info.json"]
+        datamodule = DeNovoDataModule(
+            train_paths=str(path),
+            valid_paths=str(path),
+            test_paths=str(path),
+            dataset_type=request.param,
+            alphabet=alphabet,
+            n_workers=0,
+            is_preprocessed=True,
+            precursor_match_mode="ppm",
+            hf_shuffle_buffer_size=1,
+            shuffle_train=False,
+            train_batch_size=2,
+            eval_batch_size=2,
+            max_length=10,
+            min_sequence_coverage=min_sequence_coverage,
+        )
+        return datamodule, source_paths
+
+    return create
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        ("PEPTIDE", "MassShift:+12.3456789@P", "1"),
+        ("PEPTIDE", "not-a-modification", "invalid-site"),
+        ("PEPTIDE" * 20, "", ""),
+        None,
+    ],
+    ids=["unsupported-chemistry", "malformed", "over-length", "no-label-columns"],
+)
+def test_prediction_ignores_labels_and_label_filters(inference_input, label):
+    labels = [label, ("PEPTIDE", "", "")] if label is not None else None
+    datamodule, paths = inference_input(labels, min_sequence_coverage=0.9)
+    source_bytes = {path: path.read_bytes() for path in paths}
+
+    datamodule.setup("predict")
+    batch = next(iter(datamodule.predict_dataloader()))
+
+    assert batch["gt_tokens"] is None
+    assert batch["spectra"][:, :, 0].tolist() == [[100.0, 200.0], [300.0, 400.0]]
+    assert batch["precursors"][:, 1].tolist() == [2.0, 3.0]
+    positions = batch["spec_idx"].numpy()
+    target_columns = {"sequence", "mods", "mod_sites", "nAA", "sequence_coverage"}
+    if datamodule.dataset_type == "in_memory":
+        assert target_columns.isdisjoint(datamodule.test_dataset.speclib_flat.precursor_df.columns)
+        identities = datamodule.test_dataset.spectrum_identity(positions)
+        assert identities["source_file"].tolist() == ["spectra.raw", "spectra.raw"]
+        assert identities["spec_idx"].tolist() == [17, 29]
+    else:
+        assert target_columns.isdisjoint(datamodule.test_dataset._base_iterable.column_names)
+        assert positions.tolist() == [17, 29]
+    assert {path: path.read_bytes() for path in paths} == source_bytes
+
+
+@pytest.mark.parametrize("method", ["greedy", "constrained"])
+def test_decoding_is_independent_of_stored_targets(inference_input, tiny_model_kwargs, mock_trainer, method):
+    kwargs = tiny_model_kwargs | {"max_length": 7, "n_beams": 2, "num_return_sequences": 2, "prediction_method": method}
+    model = AlphaNovo(**kwargs).eval()
+    model._trainer = mock_trainer
+    outputs = []
+    for labels in (None, [("A" * 150, "", ""), ("PEP", "MassShift:+12.3456789@P", "1")]):
+        datamodule, _ = inference_input(labels, min_sequence_coverage=0.9)
+        datamodule.setup("predict")
+        batch = next(iter(datamodule.predict_dataloader()))
+        with torch.inference_mode():
+            output = model.predict_step(batch, 0)
+        assert output.gt_tokens is None
+        assert output.prediction.shape[0] == 2
+        outputs.append(output)
+    unlabeled, labeled = outputs
+    torch.testing.assert_close(unlabeled.prediction, labeled.prediction, rtol=0, atol=0)
+    torch.testing.assert_close(unlabeled.conf, labeled.conf, rtol=0, atol=0, equal_nan=True)
+
+
+@pytest.mark.parametrize("stage", ["fit", "validate", "test"])
+@pytest.mark.parametrize(
+    ("label", "message"),
+    [
+        (("PEPTIDE", "MassShift:+12.3456789@P", "1"), "fixed vocabulary"),
+        (("PEPTIDE", "not-a-modification", "1"), "Unknown modification"),
+    ],
+    ids=["unsupported-chemistry", "malformed"],
+)
+def test_labeled_stages_remain_strict_after_prediction(inference_input, stage, label, message):
+    datamodule, _ = inference_input([label, ("PEPTIDE", "", "")])
+    datamodule.setup("predict")
+    assert next(iter(datamodule.predict_dataloader()))["gt_tokens"] is None
+
+    datamodule.max_length = None
+    datamodule.setup(stage)
+    loader = {
+        "fit": datamodule.train_dataloader,
+        "validate": datamodule.val_dataloader,
+        "test": datamodule.test_dataloader,
+    }
+    with pytest.raises(ValueError, match=message):
+        list(loader[stage]())
+
+
+def test_prediction_reloads_spectra_after_labeled_filtering(inference_input):
+    datamodule, _ = inference_input([("PEPTIDE" * 20, "", ""), ("PEPTIDE", "", "")])
+    datamodule.setup("test")
+    assert next(iter(datamodule.test_dataloader()))["spectra"].shape[0] == 1
+
+    datamodule.setup("predict")
+    batch = next(iter(datamodule.predict_dataloader()))
+    assert batch["spectra"].shape[0] == 2
+    assert batch["gt_tokens"] is None
+
+    datamodule.setup()
+    batch = next(iter(datamodule.test_dataloader()))
+    assert batch["spectra"].shape[0] == 1
+    assert batch["gt_tokens"] is not None
+
+
+@pytest.mark.parametrize("compute_metrics", [False, True])
+def test_controller_only_loads_targets_for_requested_metrics(inference_input, test_config, alphabet, compute_metrics):
+    datamodule, paths = inference_input([("PEPTIDE", "", ""), ("PEPTIDE", "", "")])
+    config = test_config()
+    config.data.dataset_type = datamodule.dataset_type
+    config.inference.compute_metrics = compute_metrics
+    config.compute.n_workers = 0
+    config.model.context_conditioning.enabled = False
+    config.loaders.is_preprocessed = True
+    config.inference.precursor_match_mode = "ppm"
+    controller = ModelController(config)
+    controller.model = SimpleNamespace(alphabet=alphabet)
+    observed = []
+
+    class PredictionTrainer:
+        def predict(self, model, *, dataloaders):
+            observed.extend(list(dataloaders))
+            return []
+
+    controller.trainer = PredictionTrainer()
+    input_path = paths[0] if datamodule.dataset_type == "in_memory" else paths[0].parent
+
+    assert controller.evaluate_prepared([input_path]) is None
+
+    assert observed
+    assert all((batch["gt_tokens"] is not None) == compute_metrics for batch in observed)

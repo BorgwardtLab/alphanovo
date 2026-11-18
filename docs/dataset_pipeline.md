@@ -92,6 +92,7 @@ uv run python scripts/preprocessing/filter_validation_arrow.py \
 ### Loading
 
 - **Inference:** test/prediction loaders skip and log missing/zero charges; no usable charges means no prediction file. Keep skipped benchmark references as recall misses. Output metrics cover retained entries; training/validation remain strict.
+- **Prediction labels:** ignore supplied peptide labels during loading and collation, including label-derived length and coverage filters. Stored inputs remain unchanged. Explicit metric evaluation uses strict labeled loading.
 - **Training:** encoding/length filtering use stored `mod_sites`, even if catalogue terminal positions differ. Check residues and bounds; parsing/conversion enforce terminal specificity.
 
 ## Validation

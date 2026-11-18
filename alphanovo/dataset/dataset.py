@@ -21,6 +21,7 @@ from alphanovo.dataset.spectra_utils import (
 from alphanovo.dataset.transforms import SpectrumTransform, get_worker_rng
 from alphanovo.errors import IsolationWindowMissing
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.converters.labels import LABEL_COLUMNS
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
 
@@ -182,6 +183,9 @@ class InMemoryDataset(BaseSpectraDataset):
     skip_unavailable_charge : bool
         Skip spectra with missing or zero charge while preserving stored spectrum
         identities, fragment offsets and retention-time normalization.
+    include_labels : bool
+        Load peptide annotations and apply label-based filters. Disable for
+        prediction so supplied labels cannot restrict the input spectra.
 
     Attributes
     ----------
@@ -212,8 +216,11 @@ class InMemoryDataset(BaseSpectraDataset):
         alphabet: Alphabet | None = None,
         max_length: int | None = None,
         skip_unavailable_charge: bool = False,
+        include_labels: bool = True,
     ) -> None:
         super().__init__()
+        if not include_labels:
+            min_sequence_coverage = 0.0
         self.root_dir = root_dir
         self._augmentation = augmentation
         self._precursor_mz_noise_ppm = precursor_mz_noise_ppm
@@ -232,6 +239,8 @@ class InMemoryDataset(BaseSpectraDataset):
             include_sequence_coverage=min_sequence_coverage > 0,
             include_context_metadata=context_path is not None,
         )
+        if not include_labels:
+            self._columns = [column for column in self._columns if column not in LABEL_COLUMNS]
 
         self._append_isolation_window_columns(set(available_precursor_columns(files[0])), where=str(files[0]))
         self._columns = list(dict.fromkeys([*self._columns, "source_file"]))
@@ -250,7 +259,7 @@ class InMemoryDataset(BaseSpectraDataset):
         self._validate_columns(self.speclib_flat.precursor_df.columns)
         if skip_unavailable_charge:
             self._filter_unavailable_charge()
-        if alphabet is not None and max_length is not None:
+        if include_labels and alphabet is not None and max_length is not None:
             self._filter_by_max_length(alphabet, max_length)
         self._preprocessing = preprocessing
         logger.trace(f"InMemoryDataset initialized with {len(self)} items")

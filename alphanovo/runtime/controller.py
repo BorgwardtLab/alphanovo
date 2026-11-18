@@ -354,9 +354,9 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
     def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results | None:
         """Evaluate peptide sequence predictions from a trained model.
 
-        This method requires annotated data (ground truth peptide sequences) to compute
-        performance metrics. Use `predict()` instead for unannotated data where no
-        ground truth is available.
+        When ``inference.compute_metrics`` is enabled, annotated data is required
+        and target encoding remains strict. Otherwise prediction ignores supplied
+        labels and does not filter spectra by peptide annotations.
 
         In DDP, each rank only holds predictions for its own data shard. This
         method gathers predictions from all ranks so that rank 0 can build the
@@ -367,7 +367,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         ----------
         peak_path : iterable of str or Path
             The path with MS data files for predicting peptide sequences.
-            The data must include ground truth peptide sequence annotations.
+            Ground truth annotations are required only when computing metrics.
         name : str, optional
             Name for this evaluation run, used in the returned Results object.
 
@@ -416,15 +416,17 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         Returns
         -------
         Results | None
-            Metrics (when ground truth is present and ``inference.compute_metrics``
-            is set), predictions, name, and runtime on rank 0; ``None`` on
+            Metrics (when ``inference.compute_metrics`` is set), predictions,
+            name, and runtime on rank 0; ``None`` on
             non-rank-0 processes in distributed settings.
         """
         self.initialize_data_module(test_paths=peak_path)
 
-        self.datamodule.setup(stage="test")
+        stage = "test" if self.config.inference.compute_metrics else "predict"
+        self.datamodule.setup(stage=stage)
+        loader = self.datamodule.predict_dataloader(include_labels=self.config.inference.compute_metrics)
         tic = time.time()
-        predictions = self.trainer.predict(self.model, self.datamodule)
+        predictions = self.trainer.predict(self.model, dataloaders=loader)
         toc = time.time()
 
         predictions = gather_all_predictions(predictions)
@@ -468,8 +470,8 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         """
         self.prepare_inference()
         self.initialize_data_module(test_paths=peak_path)
-        self.datamodule.setup(stage="test")
-        predictions = self.trainer.predict(self.model, self.datamodule)
+        self.datamodule.setup(stage="predict")
+        predictions = self.trainer.predict(self.model, dataloaders=self.datamodule.predict_dataloader())
 
         # Gather from all DDP ranks; see comment in evaluate().
         predictions = gather_all_predictions(predictions)

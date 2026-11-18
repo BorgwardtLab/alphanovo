@@ -19,6 +19,7 @@ from alphanovo.dataset.dataset import BaseSpectraDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.transforms import SpectrumTransform
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.converters.labels import LABEL_COLUMNS
 
 
 def _discover_shards(root: Path) -> list[str]:
@@ -90,6 +91,9 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
     skip_unavailable_charge : bool
         Skip spectra with missing or zero charge before preprocessing, preserving
         stored spectrum identities. Skip counts describe each worker's iteration.
+    include_labels : bool
+        Load peptide annotations and apply label-based filters. Disable for
+        prediction so supplied labels cannot restrict the input spectra.
     """
 
     def __init__(  # noqa: PLR0913
@@ -113,8 +117,12 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         alphabet: Alphabet | None = None,
         max_length: int | None = None,
         skip_unavailable_charge: bool = False,
+        include_labels: bool = True,
     ) -> None:
         super().__init__()
+        if not include_labels:
+            min_sequence_coverage = 0.0
+            max_length = None
         self.root_dir = Path(root_dir)
         self._augmentation = augmentation
         self._precursor_mz_noise_ppm = precursor_mz_noise_ppm
@@ -150,8 +158,13 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
             include_context_metadata=context_path is not None,
             include_fragment_indices=False,
         )
+        if not include_labels:
+            self._columns = [column for column in self._columns if column not in LABEL_COLUMNS]
 
         self._validate_schema()
+        self._base_iterable = self._base_iterable.select_columns(
+            list(dict.fromkeys([*self._columns, "mzs", "intensities", *self._peak_field_columns]))
+        )
 
     def _validate_schema(self) -> None:
         available = set(self._base_iterable.column_names)
