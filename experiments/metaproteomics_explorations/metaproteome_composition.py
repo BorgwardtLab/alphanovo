@@ -33,7 +33,7 @@ def genus_psm_braycurtis(
         Accepted target peptide-spectrum matches from the pooled search,
         passing the configured reported-probability threshold.
     lca : pandas.DataFrame
-        One entry per distinct normalized peptide, with its accepted-match count
+        One entry per distinct normalized peptide, with its taxonomy search ``status``
         and genus assignment from the shared ancestor of all protein hits.
     cohort : pandas.DataFrame
         Acquisition names in ``sample`` and replicate-series labels in ``group``.

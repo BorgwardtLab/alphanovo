@@ -111,7 +111,7 @@ beams of all input predictions. Do not restrict this exclusion to eligible or
 retained candidates. Patterns without a searchable anchor must still be checked.
 
 Use one shuffle routine for every figure: `build_shuffled_pairs` in
-`experiments/entrapment/build.py`, with the draws that produced the Figure 3
+`alphanovo/entrapment/panels.py`, with the draws that produced the Figure 3
 controls. It draws one random shuffle per candidate per pass and drops a
 candidate after 20 rejected shuffles, recording it under
 `dropped_unshufflable_targets`. Do not add extra retries, exhaustive
