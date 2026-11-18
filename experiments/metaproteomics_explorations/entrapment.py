@@ -23,7 +23,7 @@ from pyteomics import fasta
 from alphanovo.cli import dda_search, extend_fasta
 from alphanovo.cli.search import submit_stages
 from alphanovo.entrapment.controls import prediction_universe, shuffled_controls, write_interleaved_database
-from alphanovo.entrapment.panels import SHUFFLED_SEED, universe_screen_receipt
+from alphanovo.entrapment.panels import shuffled_panel_sets
 from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
@@ -86,18 +86,8 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
             output=handle,
         )
     receipt = {
-        "target": "pooled",
-        "entrap": "shuffled",
-        "r": len(pairs) / len(targets),
-        "n_target": len(targets),
+        **shuffled_panel_sets("pooled", pairs, iterations, dropped),
         "n_source_target": len(source_targets),
-        "dropped_unshufflable_targets": dropped,
-        "n_entrap": len(pairs),
-        "T_A": [parent for parent, _ in pairs],
-        "E_A": [control for _, control in pairs],
-        "pairs": pairs,
-        "shuffle_seed": SHUFFLED_SEED,
-        "target_universe_screen": universe_screen_receipt(),
         "inputs": {
             "targets": str(target_path),
             "source_targets": original["targets"],
@@ -108,7 +98,6 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
         "prediction_universe_sequences": len(universe),
         "prediction_universe_bag_patterns": len(patterns),
         "selection": prepared["selection"],
-        "shuffle_filter_iterations": iterations,
     }
     write_json(root / "entrapment_sets.json", receipt)
     return receipt

@@ -298,14 +298,7 @@ def result_receipt(result: FilterResult) -> dict[str, object]:
     }
 
 
-def universe_screen_receipt() -> dict[str, object]:
-    """Describe how shuffles are screened against the predictions.
-
-    Returns
-    -------
-    dict
-        Match direction and maximum number of mass-equivalent substitutions.
-    """
+def _universe_screen_receipt() -> dict[str, object]:
     return {
         "direction": UNIVERSE_MATCH_DIRECTION,
         "max_substitutions": MASS_EQUIV_MAX_SUBSTITUTIONS,
@@ -444,7 +437,7 @@ def build_foreign_panel(  # noqa: PLR0913
         "E_A": sorted(entrapment_peptides),
         "target_filter": result_receipt(target_result),
         "entrap_filter": result_receipt(entrap_result),
-        "target_universe_screen": universe_screen_receipt(),
+        "target_universe_screen": _universe_screen_receipt(),
         "removed_target_predicted": len(target_predicted),
         "removed_target_predicted_exact": len(all_entrapment_candidates & target_prediction_universe),
         "score_match_seed": FOREIGN_SEED,
@@ -590,6 +583,48 @@ def build_shuffled_pairs(
     raise RuntimeError("Shuffled entrapment filtering did not converge after 100 iterations")
 
 
+def shuffled_panel_sets(
+    target: str,
+    pairs: list[tuple[str, str]],
+    iterations: list[dict[str, object]],
+    dropped: list[str],
+) -> dict[str, object]:
+    """Describe a shuffled panel with the receipt keys the FDP estimators read.
+
+    Parameters
+    ----------
+    target : str
+        Name of the target side.
+    pairs : list of tuple
+        Sorted (target, control) pairs from :func:`build_shuffled_pairs`.
+    iterations : list of dict
+        One record per screening pass from :func:`build_shuffled_pairs`.
+    dropped : list of str
+        Targets left without a control.
+
+    Returns
+    -------
+    dict
+        Panel sides, pairing, ratio, dropped targets, screen settings and shuffle seed.
+    """
+    targets = [peptide for peptide, _ in pairs]
+    controls = [control for _, control in pairs]
+    return {
+        "target": target,
+        "entrap": "shuffled",
+        "r": len(controls) / len(targets),
+        "n_target": len(targets),
+        "n_entrap": len(controls),
+        "T_A": targets,
+        "E_A": controls,
+        "pairs": pairs,
+        "dropped_unshufflable_targets": dropped,
+        "target_universe_screen": _universe_screen_receipt(),
+        "shuffle_filter_iterations": iterations,
+        "shuffle_seed": SHUFFLED_SEED,
+    }
+
+
 def build_shuffled_panel(  # noqa: PLR0913
     target: str,
     out_dir: Path,
@@ -632,42 +667,29 @@ def build_shuffled_panel(  # noqa: PLR0913
         target_prediction_universe,
         lambda drawn: unexplained_by_reference({sequence for _, sequence in drawn}, filter_reference),
     )
-    paired_targets = [target_peptide for target_peptide, _ in pairs]
-    entrapment_peptides = [entrapment_peptide for _, entrapment_peptide in pairs]
-
-    out_dir.mkdir(parents=True, exist_ok=False)
-    _write_augmented_fastas(
-        target_proteome,
-        out_dir,
-        paired_targets,
-        entrapment_peptides,
-        target_result.peptide_to_samples,
-    )
     receipt = {
-        "target": target,
-        "entrap": "shuffled",
-        "r": len(entrapment_peptides) / len(paired_targets),
-        "n_target": len(paired_targets),
-        "n_entrap": len(entrapment_peptides),
-        "T_A": paired_targets,
-        "E_A": entrapment_peptides,
-        "pairs": pairs,
-        "dropped_unshufflable_targets": dropped_targets,
+        **shuffled_panel_sets(target, pairs, shuffle_iterations, dropped_targets),
         "target_filter": result_receipt(target_result),
-        "target_universe_screen": universe_screen_receipt(),
-        "shuffle_filter_iterations": shuffle_iterations,
-        "shuffle_seed": SHUFFLED_SEED,
         "inputs": {
             **_receipt_inputs(target_proteome, target_predictions, contaminant_fastas),
             "target_universe_predictions": [str(path) for path in universe_paths],
             "target_universe_peptides": len(target_prediction_universe),
         },
     }
+
+    out_dir.mkdir(parents=True, exist_ok=False)
+    _write_augmented_fastas(
+        target_proteome,
+        out_dir,
+        receipt["T_A"],
+        receipt["E_A"],
+        target_result.peptide_to_samples,
+    )
     (out_dir / "entrapment_sets.json").write_text(json.dumps(receipt, indent=1))
     logger.info(
         "Built {} shuffled: T={} E={} r={:.4f}",
         target,
-        len(paired_targets),
-        len(entrapment_peptides),
+        receipt["n_target"],
+        receipt["n_entrap"],
         receipt["r"],
     )
