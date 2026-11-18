@@ -483,7 +483,10 @@ def find_psm_reports(search_dir: Path) -> list[Path]:
 
 
 def analyze_dda_reports(search_dir: Path, output_path: Path) -> None:
-    """Count accepted target PSMs and those assigned only to appended AlphaNovo entries.
+    """Count accepted target PSMs and peptides, and those credited to AlphaNovo alone.
+
+    A PSM is AlphaNovo-only when every target protein it maps to is appended. A peptide sequence
+    is AlphaNovo-only when none of its accepted PSMs is credited to the reference.
 
     Parameters
     ----------
@@ -500,14 +503,15 @@ def analyze_dda_reports(search_dir: Path, output_path: Path) -> None:
     """
     reports = find_psm_reports(search_dir)
     psm_count = alphanovo_psm_count = 0
-    peptides, alphanovo_peptides = set(), set()
+    peptides, reference_peptides = set(), set()
     for match, targets in iter_accepted_psms(reports, ["Peptide"]):
         sequence = normalize_peptide_sequence(match["Peptide"])
         psm_count += 1
         peptides.add(sequence)
         if appended_only(targets):
             alphanovo_psm_count += 1
-            alphanovo_peptides.add(sequence)
+        else:
+            reference_peptides.add(sequence)
     output_path.write_text(
         "\n".join(
             (
@@ -516,7 +520,8 @@ def analyze_dda_reports(search_dir: Path, output_path: Path) -> None:
                 f"Accepted target PSMs (reported probability >= {ACCEPT_PROBABILITY}): {psm_count:,}",
                 f"Distinct peptide sequences (I/L equivalent): {len(peptides):,}",
                 f"AlphaNovo-only PSMs (every target protein appended): {alphanovo_psm_count:,}",
-                f"Distinct AlphaNovo-only peptide sequences (I/L equivalent): {len(alphanovo_peptides):,}",
+                "Distinct AlphaNovo-only peptide sequences (I/L equivalent, no accepted PSM credited to the "
+                f"reference): {len(peptides - reference_peptides):,}",
             )
         )
         + "\n"

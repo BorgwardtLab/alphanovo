@@ -82,6 +82,7 @@ def test_report_counts_accepted_target_psms_and_alphanovo_only_assignments(tmp_p
         ("PEPTIDELK", "0.99", "rev_reference", "reference"),
         ("DECOYPEPTIDEK", "1", "rev_reference", ""),
         ("LOWERPEPTIDEK", "0.989", "a|alphanovo_2", ""),
+        ("APPENDEDPEPTIDEK", "0.995", "a|alphanovo_3", ""),
     ]
     with (search / "psm.tsv").open("w", newline="") as stream:
         writer = csv.writer(stream, delimiter="\t")
@@ -90,10 +91,13 @@ def test_report_counts_accepted_target_psms_and_alphanovo_only_assignments(tmp_p
     destination = tmp_path / "dda_search_report.txt"
     dda_search.analyze_dda_reports(search.parent, destination)
     report = destination.read_text()
-    assert "Accepted target PSMs (reported probability >= 0.99): 4" in report
-    assert "Distinct peptide sequences (I/L equivalent): 1" in report
-    assert "AlphaNovo-only PSMs (every target protein appended): 1" in report
-    assert "Distinct AlphaNovo-only peptide sequences (I/L equivalent): 1" in report
+    assert "Accepted target PSMs (reported probability >= 0.99): 5" in report
+    assert "Distinct peptide sequences (I/L equivalent): 2" in report
+    assert "AlphaNovo-only PSMs (every target protein appended): 2" in report
+    assert (
+        "Distinct AlphaNovo-only peptide sequences (I/L equivalent, no accepted PSM credited to the reference): 1"
+        in report
+    )
     with (search / "psm.tsv").open("a", newline="") as stream:
         csv.writer(stream, delimiter="\t").writerow(("INVALIDPEPTIDEK", "nan", "reference", ""))
     with pytest.raises(ValueError, match="Invalid reported Percolator probability"):
