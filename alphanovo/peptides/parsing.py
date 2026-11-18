@@ -294,7 +294,9 @@ def _site_matches(modification: Modification, residue: str | None, boundary: str
 
 @cache
 def _catalogue_names() -> dict[str, str]:
-    return {name.casefold(): name for name in (*MOD_DF.index, *MODIFICATION_ALIASES)}
+    return {name.casefold(): name for name in MOD_DF.index} | {
+        alias.casefold(): name for alias, name in MODIFICATION_ALIASES.items()
+    }
 
 
 def _syntax_error(text: str, position: int, message: str) -> ValueError:

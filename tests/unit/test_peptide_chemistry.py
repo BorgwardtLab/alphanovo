@@ -17,6 +17,29 @@ from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 
 
 @pytest.mark.parametrize(
+    ("sequence", "mods", "sites", "inline", "annotations", "accession"),
+    [
+        ("VISKTFR", "GlyGly@K", "4", "VISK[GlyGly]TFR", [("GG@K", 4)], 121),
+        (
+            "HELQANCYEEVKDR",
+            "Gluratylation@K;Carbamidomethyl@C",
+            "12;7",
+            "HELQANC[Carbamidomethyl]YEEVK[Gluratylation]DR",
+            [("Glutarylation@K", 12), ("Carbamidomethyl@C", 7)],
+            1848,
+        ),
+    ],
+)
+def test_metaptcm_aliases_preserve_catalogue_chemistry(sequence, mods, sites, inline, annotations, accession):
+    assert peptide_annotations(sequence, mods, sites) == annotations
+    metadata = modification_metadata(mods.split(";")[0])
+    assert (metadata.name, metadata.unimod_id) == (annotations[0][0], accession)
+    parsed, names, positions, length = parse_modified_sequence(inline)
+    assert (parsed, length) == (sequence, len(sequence))
+    assert list(zip(names, positions, strict=True)) == sorted(annotations, key=lambda entry: entry[1])
+
+
+@pytest.mark.parametrize(
     ("sequence", "mods", "sites"),
     [("", "", ""), ("PEPXIDE", "", ""), ("MPEPXIDE", "Oxidation@M", "1")],
 )

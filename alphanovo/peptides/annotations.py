@@ -66,7 +66,7 @@ def peptide_annotations(
     Returns
     -------
     list[tuple[str, int]]
-        Supplied identities and normalized sites, in input order.
+        Catalogue names or literal mass shifts and normalized sites, in input order.
 
     Raises
     ------
@@ -79,7 +79,8 @@ def peptide_annotations(
         return []
     if not mods or not sites:
         raise ValueError("Modification names and sites must both be supplied")
-    names, raw_sites = mods.split(";"), sites.split(";")
+    names = [MODIFICATION_ALIASES.get(name, name) for name in mods.split(";")]
+    raw_sites = sites.split(";")
     if len(names) != len(raw_sites):
         raise ValueError("Modification/site count differs")
     return [
@@ -164,7 +165,7 @@ def modification_metadata(name: str) -> Modification:
     if catalogue_name not in MOD_INFO_DICT:
         raise ValueError(f"Unknown modification '{name}'")
     row = MOD_INFO_DICT[catalogue_name]
-    site = _modification_from_alphabase(name, float(row["mass"]))
+    site = _modification_from_alphabase(catalogue_name, float(row["mass"]))
     unimod_id = int(row["unimod_id"])
     if unimod_id == 0:
         return site

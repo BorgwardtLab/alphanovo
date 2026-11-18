@@ -403,7 +403,7 @@ class TestAlphabetTokenization:
             ("Glutarylation@K", "[Gluratylation@K]"),
             ("Gluratylation@K", "[Gluratylation@K]"),
             ("GG@K", "[GG@K]"),
-            ("GlyGly@K", "[GlyGly@K]"),
+            ("GlyGly@K", "[GG@K]"),
         ],
     )
     def test_catalogue_aliases_use_existing_tokens(self, alphabet, modification, token_expected):
