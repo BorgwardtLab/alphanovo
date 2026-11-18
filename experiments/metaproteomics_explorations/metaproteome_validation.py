@@ -51,7 +51,7 @@ def candidate_recovery(candidates: pd.DataFrame, observations: pd.DataFrame) -> 
     Parameters
     ----------
     candidates : pandas.DataFrame
-        Retained peptides with ``fold`` and I/L-normalized ``sequence``.
+        Retained peptides with ``fold`` and ``normalized_sequence``.
     observations : pandas.DataFrame
         Held-out matches with ``fold``, ``search``, ``run`` and ``normalized_sequence``.
 
@@ -64,7 +64,7 @@ def candidate_recovery(candidates: pd.DataFrame, observations: pd.DataFrame) -> 
     -------
     >>> import pandas as pd
     >>> from experiments.metaproteomics_explorations.metaproteome_validation import candidate_recovery
-    >>> candidates = pd.DataFrame({"fold": ["A", "A", "A"], "sequence": ["PEPTIDEK", "ACDEFGK", "PEPGGK"]})
+    >>> candidates = pd.DataFrame({"fold": ["A", "A", "A"], "normalized_sequence": ["PEPTIDEK", "ACDEFGK", "PEPGGK"]})
     >>> observations = pd.DataFrame(
     ...     {
     ...         "fold": ["A", "A", "A"],
@@ -73,7 +73,8 @@ def candidate_recovery(candidates: pd.DataFrame, observations: pd.DataFrame) -> 
     ...         "normalized_sequence": ["PEPTIDEK", "ACDEFGK", "PEPNK"],
     ...     }
     ... )
-    >>> candidate_recovery(candidates, observations)[["sequence", "recovered", "recovered_runs"]].values.tolist()
+    >>> recovery = candidate_recovery(candidates, observations)
+    >>> recovery[["normalized_sequence", "recovered", "recovered_runs"]].values.tolist()
     [['PEPTIDEK', True, ['run1']], ['ACDEFGK', False, []], ['PEPGGK', True, ['run3']]]
     """
     accepted = observations.loc[observations.search.eq("augmented")]
@@ -88,7 +89,7 @@ def candidate_recovery(candidates: pd.DataFrame, observations: pd.DataFrame) -> 
                 )
             )
         )
-        for fold, sequence in zip(candidates.fold, candidates.sequence, strict=True)
+        for fold, sequence in zip(candidates.fold, candidates.normalized_sequence, strict=True)
     ]
     return candidates.assign(recovered=[bool(value) for value in recovered_runs], recovered_runs=recovered_runs)
 
@@ -107,5 +108,5 @@ def run_reinjection(run_root: Path, output: Path) -> None:
     recovery = candidate_recovery(candidates, observations)
     output.mkdir(parents=True)
     recovery.to_parquet(output / "candidate_recovery.parquet", index=False)
-    per_fold = recovery.groupby("fold").agg(candidates=("sequence", "size"), recovered=("recovered", "sum"))
+    per_fold = recovery.groupby("fold").agg(candidates=("normalized_sequence", "size"), recovered=("recovered", "sum"))
     per_fold.reset_index().to_csv(output / "per_fold.csv", index=False)

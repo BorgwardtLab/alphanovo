@@ -51,7 +51,7 @@ def pooled_population(source: Path, candidates: pd.DataFrame, output: Path) -> N
     source : Path
         Accepted target PSMs of both pooled searches, from the search report tables.
     candidates : pandas.DataFrame
-        Appended AlphaNovo entries with ``protein_id`` and ``sequence``.
+        Appended AlphaNovo entries with ``protein_id`` and ``normalized_sequence``.
     output : Path
         Directory receiving ``peptides.parquet``.
         A PSM is a full-length recovery when an appended entry it maps to equals
@@ -63,7 +63,7 @@ def pooled_population(source: Path, candidates: pd.DataFrame, output: Path) -> N
     rows = rows.rename(columns={"normalized_sequence": "norm"})
     rows["protein_ids"] = rows["protein_ids"].map(json.loads)
     appended = rows.loc[rows["appended_assignment"], ["sequence", "norm", "protein_ids"]].explode("protein_ids")
-    parents = candidates.set_index("protein_id")["sequence"].loc[appended["protein_ids"]].to_numpy()
+    parents = candidates.set_index("protein_id")["normalized_sequence"].loc[appended["protein_ids"]].to_numpy()
     literal = pd.Series(parents == appended["sequence"].to_numpy(), index=appended.index)
     normalized = pd.Series(parents == appended["norm"].to_numpy(), index=appended.index)
     rows["full_length_appended_literal"] = literal.groupby(level=0).any().reindex(rows.index, fill_value=False)

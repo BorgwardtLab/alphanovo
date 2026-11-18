@@ -188,7 +188,7 @@ def extract_observations(predictions: pd.DataFrame, selection: dict) -> pd.DataF
     Returns
     -------
     pandas.DataFrame
-        Eligible predictions with ``sequence``, ``normalized_sequence`` and ``candidate_id``.
+        Eligible predictions with ``sequence`` and ``normalized_sequence``.
     """
     normalized = predictions[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str).map(normalize_peptide_sequence)
     resolved = (
@@ -204,7 +204,6 @@ def extract_observations(predictions: pd.DataFrame, selection: dict) -> pd.DataF
     frame = predictions.loc[eligible].copy()
     frame["sequence"] = frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED]
     frame["normalized_sequence"] = normalized.loc[eligible]
-    frame["candidate_id"] = frame["normalized_sequence"]
     return frame
 
 

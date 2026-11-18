@@ -55,17 +55,17 @@ def population_candidates(  # noqa: PLR0913
     result = extend_fasta.filter_novel_peptides(
         [predictions[run["run"]] for run in discovery], fasta, options, workers=workers
     )
-    columns = ["candidate_id", "normalized_sequence", "sequence"]
+    columns = ["normalized_sequence", "sequence"]
     frames = [pd.read_parquet(run["observations"], columns=columns) for run in discovery]
     if not frames:
-        return pd.DataFrame(columns=[*columns, "literal_sequences", "retained", "observation_count"]), result.stats
+        empty = ["normalized_sequence", "literal_sequences", "observation_count", "retained"]
+        return pd.DataFrame(columns=empty), result.stats
 
     observations = pd.concat(frames, ignore_index=True)
-    candidates = observations.groupby(["candidate_id", "normalized_sequence"], as_index=False).agg(
+    candidates = observations.groupby("normalized_sequence", as_index=False).agg(
         literal_sequences=("sequence", lambda values: json.dumps(sorted(set(values)))),
         observation_count=("sequence", "size"),
     )
-    candidates["sequence"] = candidates.normalized_sequence
     candidates["retained"] = candidates.normalized_sequence.isin(result.novel_peptides)
     logger.info(
         "Shared FASTA screening: {} candidates from {} discovery predictions; {} retained",
@@ -134,11 +134,11 @@ def prepare_scope(config: dict, inputs: dict, scope: str) -> None:
         )
     del fasta
 
-    retention["protein_id"] = retention["candidate_id"].map(lambda value: f"a|alphanovo_{scope}_{value}")
+    retention["protein_id"] = retention["normalized_sequence"].map(lambda value: f"a|alphanovo_{scope}_{value}")
     retention.to_parquet(stage / "retention.parquet", index=False)
     with (stage / "targets.faa").open("x") as handle:
         for row in retention.loc[retention["retained"]].itertuples():
-            handle.write(f">{row.protein_id}\n{row.sequence}\n")
+            handle.write(f">{row.protein_id}\n{row.normalized_sequence}\n")
     outputs = {"targets": str(stage / "targets.faa"), "retention": str(stage / "retention.parquet")}
     write_json(stage / "COMPLETE.json", {"outputs": outputs})
 

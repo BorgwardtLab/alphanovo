@@ -31,7 +31,7 @@ def test_shared_discovery_screen_preserves_bags_chemistry_and_heldout_split(tmp_
         ("discovery", records),
         ("heldout", [("shared", "ACDEFGHIMNPQRST", "ACDEFGHIMNPQRST", "ACDEF[GHIMNP]QRST")]),
     ]:
-        frame = pd.DataFrame(values, columns=["candidate_id", "sequence", "modified", "bags"])
+        frame = pd.DataFrame(values, columns=["label", "sequence", "modified", "bags"])
         frame["normalized_sequence"] = frame["sequence"].str.replace("L", "I")
         frame[extend_fasta.PREDICTION_COLUMN_PEPTIDE_UNMODIFIED] = frame["sequence"]
         frame[extend_fasta.PREDICTION_COLUMN_PEPTIDE_MODIFIED] = frame["modified"]
@@ -49,8 +49,9 @@ def test_shared_discovery_screen_preserves_bags_chemistry_and_heldout_split(tmp_
         "cam": "PEPCGIDE",
     }
     options = extend_fasta.FilterOptions(score_min=0.9)
+    normalized = {label: sequence.replace("L", "I") for label, sequence, _, _ in records}
     selected, stats = discovery.population_candidates(runs, predictions, {"discovery"}, fasta, options, 1)
-    selected = selected.set_index("candidate_id")
+    selected = selected.set_index("normalized_sequence").rename(index={value: key for key, value in normalized.items()})
     assert stats.rows_total == len(records) == selected.observation_count.sum()
     assert (stats.match_exact, stats.match_bag, stats.match_mass_equiv, stats.appended) == (0, 1, 2, 2)
     assert stats.appended == selected.retained.sum()
@@ -62,7 +63,7 @@ def test_shared_discovery_screen_preserves_bags_chemistry_and_heldout_split(tmp_
     pooled, pooled_stats = discovery.population_candidates(
         runs, predictions, {"discovery", "heldout"}, fasta, options, 2
     )
-    pooled = pooled.set_index("candidate_id")
+    pooled = pooled.set_index("normalized_sequence").rename(index={value: key for key, value in normalized.items()})
     assert pooled_stats.rows_total == len(records) + 1 == pooled.observation_count.sum()
     assert pooled_stats.appended == pooled.retained.sum() == 1
     assert not pooled.loc["shared", "retained"]
@@ -85,7 +86,9 @@ def _population(tmp_path, rows, parent="PEPTIDEK"):
     source = tmp_path / "source.parquet"
     table = pa.Table.from_pylist(rows or [_pooled_row()])
     pq.write_table(table if rows else table.slice(0, 0), source)
-    candidates = pd.DataFrame({"protein_id": ["a|alphanovo_parent", "a|alphanovo_other"], "sequence": [parent, "AAAK"]})
+    candidates = pd.DataFrame(
+        {"protein_id": ["a|alphanovo_parent", "a|alphanovo_other"], "normalized_sequence": [parent, "AAAK"]}
+    )
     output = tmp_path / "population"
     output.mkdir()
     clustering.pooled_population(source, candidates, output)

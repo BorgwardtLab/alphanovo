@@ -97,7 +97,6 @@ def test_eligibility_keeps_repeated_predictions_at_length_and_bag_boundaries(met
     actual = inputs.extract_observations(pd.DataFrame(rows), metaproteome_config["selection"])
     assert actual.index.tolist() == [0, 1, 6]
     assert actual.normalized_sequence.tolist() == ["PEPTIDEIK"] * 2 + ["PEPTIDEIKK"]
-    assert actual.candidate_id.tolist() == actual.normalized_sequence.tolist()
     assert actual.sequence.tolist() == ["PEPTIDELK"] * 2 + ["PEPTIDELKK"]
 
 
