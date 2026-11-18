@@ -354,9 +354,9 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
     def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results | None:
         """Evaluate peptide sequence predictions from a trained model.
 
-        When ``inference.compute_metrics`` is enabled, annotated data is required
-        and target encoding remains strict. Otherwise prediction ignores supplied
-        labels and does not filter spectra by peptide annotations.
+        This method requires annotated data (ground truth peptide sequences) to compute
+        performance metrics. Use `predict()` instead for unannotated data where no
+        ground truth is available.
 
         In DDP, each rank only holds predictions for its own data shard. This
         method gathers predictions from all ranks so that rank 0 can build the
@@ -367,7 +367,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         ----------
         peak_path : iterable of str or Path
             The path with MS data files for predicting peptide sequences.
-            Ground truth annotations are required only when computing metrics.
+            The data must include ground truth peptide sequence annotations.
         name : str, optional
             Name for this evaluation run, used in the returned Results object.
 
