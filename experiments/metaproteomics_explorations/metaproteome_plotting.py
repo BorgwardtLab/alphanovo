@@ -11,7 +11,6 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import seaborn as sns
 from matplotlib.axes import Axes
 from matplotlib.font_manager import FontProperties
 from matplotlib.legend import Legend
@@ -22,6 +21,7 @@ from matplotlib.ticker import MaxNLocator, MultipleLocator, StrMethodFormatter
 from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.colors import BLUE, INK, LIGHT_GREY, MUTED
 from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.figure import draw_violins
 from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH
 from experiments.metaproteomics_explorations.metaproteome_composition import COHORT_GROUPS
 from experiments.metaproteomics_explorations.metaproteome_search_results import POOLED_SEARCHES
@@ -371,31 +371,8 @@ def _draw_replicates(ax: Axes, width: float, height: float) -> None:
 def _draw_composition(ax: Axes, pairs: pd.DataFrame) -> None:
     """Draw within-series genus composition distances as violins, pairs and boxes."""
     order = [label for _, label in COHORT_GROUPS]
-    common = {"data": pairs, "x": "group", "y": "braycurtis", "order": order, "orient": "v", "ax": ax, "color": BLUE}
-    sns.violinplot(
-        **common,
-        saturation=1,
-        alpha=0.18,
-        inner=None,
-        cut=0,
-        density_norm="width",
-        bw_adjust=0.7,
-        linewidth=LW["small"],
-        zorder=1,
-    )
-    sns.swarmplot(**common, size=1.5, alpha=0.55, linewidth=0, warn_thresh=1.0, zorder=2)
-    lines = {"color": INK, "linewidth": LW["medium"], "zorder": 3}
-    ax.boxplot(
-        [pairs.loc[pairs["group"].eq(group), "braycurtis"].to_numpy() for group in order],
-        positions=np.arange(len(order)),
-        widths=0.42,
-        manage_ticks=False,
-        showfliers=False,
-        boxprops=lines,
-        whiskerprops=lines,
-        capprops=lines,
-        medianprops={**lines, "linewidth": LW["large"], "zorder": 4},
-    )
+    groups = {group: pairs.loc[pairs["group"].eq(group), "braycurtis"].to_numpy() for group in order}
+    draw_violins(ax, groups, [BLUE] * len(order), swarm=True)
     ax.set_ylim(0, 1)
     ax.yaxis.set_major_locator(MultipleLocator(0.2))
     ax.yaxis.set_major_formatter(StrMethodFormatter("{x:.1f}"))
