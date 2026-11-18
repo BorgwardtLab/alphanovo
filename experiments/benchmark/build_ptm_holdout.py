@@ -22,6 +22,7 @@ import yaml
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
+from alphanovo.peptides import modification_metadata
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.logging import configure_logging
 from experiments.benchmark.prepare import write_prepared_inputs
@@ -107,11 +108,10 @@ def stratum_slug(token: str) -> str:
 
 
 def parse_psm_tokens(mods: str, mod_sites: str, sequence: str) -> list[tuple[str, int]]:
-    """Return a PSM's original ``(token, site)`` pairs.
+    """Return a PSM's ``(token, site)`` pairs with AlphaBase spellings.
 
     Reject missing or unknown modifications, invalid sites and multiple modifications
-    at one site. Preserve token names here; :func:`canonical_token` handles stratum
-    grouping separately.
+    at one site. :func:`canonical_token` groups isobaric tokens into strata.
     """
     if not mods:
         raise ValueError(f"unmodified PSM in a PTM holdout: {sequence!r}")
@@ -122,7 +122,8 @@ def parse_psm_tokens(mods: str, mod_sites: str, sequence: str) -> list[tuple[str
 
     resolved: list[tuple[str, int]] = []
     seen: set[int] = set()
-    for token, site_text in zip(tokens, sites, strict=True):
+    for name, site_text in zip(tokens, sites, strict=True):
+        token = modification_metadata(name).name
         if f"[{token}]" not in _MODIFICATION_MASSES:
             raise ValueError(f"{sequence!r}: unknown modification {token!r}")
         site = int(site_text)
@@ -258,7 +259,7 @@ def plan_strata(
     -------
     tuple[dict, dict, pyarrow.Table]
         Per-stratum project/charge memberships, display-token names and the
-        original table with complete reference annotations.
+        source table with AlphaBase spellings for reference modifications.
     """
     sequences = table.column("sequence").to_pylist()
     mods = table.column("mods").to_pylist()
@@ -270,6 +271,7 @@ def plan_strata(
     display: dict[str, str] = {}
     for row in range(table.num_rows):
         pairs = parse_psm_tokens(mods[row], mod_sites[row], sequences[row])
+        mods[row] = ";".join(token for token, _ in pairs)
         group = (projects[row], 0 if pd.isna(charges[row]) else int(charges[row]))
         for token in stratum_tokens(pairs):
             slug = stratum_slug(token)
@@ -280,6 +282,8 @@ def plan_strata(
         f"planned {len(strata)} strata over {table.num_rows:,} PSMs; "
         f"{len(UNMEASURABLE_TOKENS)} tokens excluded as mass-identical to a bare residue"
     )
+    field = table.schema.field("mods")
+    table = table.set_column(table.schema.get_field_index("mods"), field, pa.array(mods, type=field.type))
     return dict(strata), display, table
 
 

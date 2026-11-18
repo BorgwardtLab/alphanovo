@@ -126,9 +126,14 @@ def test_ptm_cap_retains_proportional_project_charge_sampling(cap, group_counts)
 def ptm_source(tmp_path, request):
     table = pa.table(
         {
-            "sequence": ["MS", "MS", "MS", "N"],
-            "mods": ["Oxidation@M;Phospho@S", "Oxidation@M", "Oxidation@M;Phospho@S", "Deamidated@N"],
-            "mod_sites": ["1;2", "1", "1;2", "1"],
+            "sequence": ["MSKK", "MS", "MSKK", "N"],
+            "mods": [
+                "Oxidation@M;Phospho@S;GlyGly@K;Gluratylation@K",
+                "Oxidation@M",
+                "Oxidation@M;Phospho@S;GG@K;Glutarylation@K",
+                "Deamidated@N",
+            ],
+            "mod_sites": ["1;2;3;4", "1", "1;2;3;4", "1"],
             "source_file": ["acquisition.raw"] * 4,
             "source_spectrum_id": ["1", "2", "1", "3"],
             "metadata_project_name": ["project_a", "project_b", "project_a", "project_a"],
@@ -151,16 +156,23 @@ def ptm_source(tmp_path, request):
 def test_ptm_strata_keep_full_labels_and_write_equivalent_prepared_formats(ptm_source, tmp_path):
     output = tmp_path / "prepared"
     manifest = prepare_holdout(ptm_source, output, dataset="ptm", cap=5000, psms_min=1, seed=42).set_index("stratum")
-    assert manifest.psm_entries_available.to_dict() == {"oxidation_m": 3, "phospho_s": 2}
-    assert manifest.psms_emitted.to_dict() == {"oxidation_m": 2, "phospho_s": 1}
+    assert manifest.psm_entries_available.to_dict() == {
+        "oxidation_m": 3,
+        "phospho_s": 2,
+        "gg_k": 2,
+        "glutarylation_k": 2,
+    }
+    assert manifest.psms_emitted.to_dict() == {"oxidation_m": 2, "phospho_s": 1, "gg_k": 1, "glutarylation_k": 1}
     entries = yaml.safe_load((output / "references.yaml").read_text())["references"]
     references = load_references(entries, parent=output)
-    assert len(references) == 3
-    assert references.mods.tolist().count("Oxidation@M;Phospho@S") == 2
+    assert len(references) == 5
+    modified = references.loc[references.sequence.eq("MSKK")]
+    assert modified.mods.tolist() == ["Oxidation@M;Phospho@S;GG@K;Glutarylation@K"] * 4
+    assert modified.mod_sites.tolist() == ["1;2;3;4"] * 4
     assert not references.backbone_id.eq("N").any()
     mapping = pd.read_parquet(output / "input_mapping.parquet")
     assert all(Path(path).is_file() for path in mapping.native_path)
-    assert mapping.groupby("input_format").size().to_dict() == {"hdf": 3, "mgf": 3}
+    assert mapping.groupby("input_format").size().to_dict() == {"hdf": 5, "mgf": 5}
     for stratum in manifest.index:
         path = output / "ptm" / stratum / stratum
         hdf, mgf = read_labeled_spectra(path.with_suffix(".hdf")), read_labeled_spectra(path.with_suffix(".mgf"))
@@ -231,7 +243,7 @@ def test_ptm_strata_merge_isobaric_labels_without_rewriting_chemistry(stratum_la
     ("mods", "sites", "message"),
     [
         ("", "", "unmodified PSM"),
-        ("Unknown@M", "1", "unknown modification"),
+        ("Unknown@M", "1", "Unknown modification"),
         ("Oxidation@M", "3", "outside"),
         ("Oxidation@M", "-2", "outside"),
         ("Oxidation@M;Phospho@S", "1", "modifications but"),
