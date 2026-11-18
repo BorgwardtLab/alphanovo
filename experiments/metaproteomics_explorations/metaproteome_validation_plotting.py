@@ -456,25 +456,21 @@ def render(  # noqa: PLR0913
 
     def place() -> list[float]:
         boxes, _ = _layout(fig, axes, settings, row_counts, window_width)
-        for name, ax in axes.items():
-            ax.set_position(layout.page_rect(fig, *boxes[name]))
+        coordinates = layout.place_axes(fig, axes, boxes)
         _draw_alignment(axes["alignment"], *boxes["alignment"][2:], spellings)
         spectra.fit_spectrum_headroom(axes["spectrum"], coverage)
         spectra.fit_spectrum_headroom(axes["window"])
         plotting.reserve_key(axes["attribution"], attribution_key, len(attribution))
         for name in ("mapping", "clustering", "attribution"):
             layout.fit_bar_labels(axes[name])
-        return [value for box in boxes.values() for value in box]
+        return coordinates
 
     layout.settle_layout(fig, place)
     _, letters = _layout(fig, axes, settings, row_counts, window_width)
     start, cell = _alignment_grid()
     if start + len(alignment["member_sequence"]) * cell > axes["alignment"].bbox.width * PT_PER_INCH / fig.dpi:
         raise ValueError("The Figure 5 supplement alignment does not fit its column")
-    for row, reference in settings["letter_rows"]:
-        baseline = layout.title_baseline_pt(axes[reference])
-        for letter in row:
-            layout.panel_letter(fig, letters[letter], baseline, letter)
+    layout.write_panel_letters(fig, axes, letters, settings["letter_rows"])
     layout.save_artwork(fig, output / "figure5_supplementary.pdf")
     plt.close(fig)
 

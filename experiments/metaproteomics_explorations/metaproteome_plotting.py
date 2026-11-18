@@ -587,8 +587,7 @@ def render(  # noqa: PLR0913
 
     def place() -> list[float]:
         boxes, _ = _layout(fig, axes, settings, yield_key, folds)
-        for name, ax in axes.items():
-            ax.set_position(layout.page_rect(fig, *boxes[name]))
+        coordinates = layout.place_axes(fig, axes, boxes)
         draw_fold_grid(axes["design"], *boxes["design"][2:], fold_title, folds)
         _draw_replicates(axes["replicates"], *boxes["replicates"][2:])
         draw_taxonomy(axes["taxonomy"], root)
@@ -597,13 +596,10 @@ def render(  # noqa: PLR0913
         reserve_key(axes["psm"], yield_key, 2)
         for name in ("resolution", "foods"):
             layout.fit_bar_labels(axes[name])
-        return [value for box in boxes.values() for value in box]
+        return coordinates
 
     layout.settle_layout(fig, place)
     _, letters = _layout(fig, axes, settings, yield_key, folds)
-    for row, reference in settings["letter_rows"]:
-        baseline = layout.title_baseline_pt(axes[reference])
-        for letter in row:
-            layout.panel_letter(fig, letters[letter], baseline, letter)
+    layout.write_panel_letters(fig, axes, letters, settings["letter_rows"])
     layout.save_artwork(fig, output / "fig5.pdf")
     plt.close(fig)
