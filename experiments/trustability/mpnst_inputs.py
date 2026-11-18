@@ -52,7 +52,7 @@ def load_report(report: Path, detections: Path, settings: dict) -> pd.DataFrame:
     detections : pathlib.Path
         Figure 6 ``mpnst_detections.csv`` (peptide, population, origin, wells).
     settings : dict
-        ``max_pep`` (exclusive), ``min_length`` and ``well_lines`` (well to cell line and
+        ``max_pep`` (inclusive), ``min_length`` and ``well_lines`` (well to cell line and
         IFNg condition) of the ``mpnst`` configuration section.
 
     Returns
@@ -67,7 +67,7 @@ def load_report(report: Path, detections: Path, settings: dict) -> pd.DataFrame:
     frame["well"] = frame.Run.map(lambda run: _well(run, well_lines))
     if frame.well.isna().any():
         raise ValueError(f"runs outside the MPNST wells: {sorted(frame.loc[frame.well.isna(), 'Run'].unique())}")
-    gate = (frame["PEP"] < max_pep) & (frame["Stripped.Sequence"].str.len() >= min_length)
+    gate = (frame["PEP"] <= max_pep) & (frame["Stripped.Sequence"].str.len() >= min_length)
     frame = frame[gate].copy()
     frame["sequence"] = frame["Stripped.Sequence"]
     frame["peptide"] = frame["Stripped.Sequence"].map(normalize_peptide_sequence)
@@ -77,7 +77,7 @@ def load_report(report: Path, detections: Path, settings: dict) -> pd.DataFrame:
     frame = frame.merge(matrix, on="peptide", how="left", validate="many_to_one")
     excluded = ~frame.population.isin(POPULATION_SIDE)
     logger.info(
-        "Gate PEP<{} len>={}: {} rows; excluded {} rows ({} source-match rows, {} rows of peptides outside the matrix)",
+        "Gate PEP<={} len>={}: {} rows; excluded {} rows ({} source-match rows, {} rows of peptides outside the matrix)",
         max_pep,
         min_length,
         len(frame),

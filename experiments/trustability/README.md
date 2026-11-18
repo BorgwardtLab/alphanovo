@@ -114,7 +114,7 @@ README lists its commands.
 
 Panels f–j use the Figure 6 MPNST search
 `dark/HumanP1/mpnst_beam10_window_bags/`.
-Acceptance requires PEP <0.01 and stripped length ≥9; q-value is unrestricted.
+Acceptance requires PEP ≤0.01 and stripped length ≥9; q-value is unrestricted.
 The configured `mpnst_detections.csv` defines the canonical and noncanonical populations
 after I/L normalization. Source matches and peptides outside the matrix are excluded. The noncanonical population
 contains 771 peptides, including 60 reference-resolved predictions. `tables.py` stops and

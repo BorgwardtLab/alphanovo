@@ -150,8 +150,8 @@ def test_accepted_sources_respect_wells_pep_and_il(tmp_path, figure_settings):
     report.to_parquet(path, index=False)
     assert rna.mpnst_dia.read_report(path, figure_settings["max_pep"], figure_settings["min_length"])[
         "Protein.Ids"
-    ].tolist() == ["P12345", "P99999", "P12345"]
-    assert rna.accepted_report(matrix, path, figure_settings)["Protein.Ids"].tolist() == ["P12345"]
+    ].tolist() == ["P12345", "P99999", "BOUNDARY_PEP", "P12345"]
+    assert rna.accepted_report(matrix, path, figure_settings)["Protein.Ids"].tolist() == ["P12345", "BOUNDARY_PEP"]
 
 
 def test_manifest_and_cds_sources_preserve_all_genes_and_population(cpm, reference):

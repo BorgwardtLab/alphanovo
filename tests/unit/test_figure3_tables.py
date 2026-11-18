@@ -33,6 +33,7 @@ def report_paths(tmp_path):
         ("GGGGGGGGG", 0.001),
         ("WWWWWWWWW", 0.001),
         ("ALLPEPTIDE", 0.01),
+        ("AILPEPTIDE", 0.02),
         ("SHORT", 0.001),
     ):
         rows.append(
@@ -60,13 +61,13 @@ def report_paths(tmp_path):
     return report, detections
 
 
-def test_report_uses_matrix_population_and_strict_pep_without_qvalue_cut(report_paths, settings):
+def test_report_uses_matrix_population_and_inclusive_pep_without_qvalue_cut(report_paths, settings):
     table = load_report(*report_paths, settings)
-    assert table.sequence.tolist() == ["ALLPEPTIDE", "AILPEPTIDE"]
-    assert table.peptide.tolist() == ["AIIPEPTIDE", "AIIPEPTIDE"]
-    assert table.side.tolist() == ["appended", "appended"]
-    assert table.origin.tolist() == ["folded", "folded"]
-    assert table.well.tolist() == ["C7", "C7"]
+    assert table.sequence.tolist() == ["ALLPEPTIDE", "AILPEPTIDE", "ALLPEPTIDE"]
+    assert table.peptide.tolist() == ["AIIPEPTIDE"] * 3
+    assert table.side.tolist() == ["appended"] * 3
+    assert table.origin.tolist() == ["folded"] * 3
+    assert table.well.tolist() == ["C7"] * 3
     assert table["Q.Value"].eq(0.5).all()
 
 

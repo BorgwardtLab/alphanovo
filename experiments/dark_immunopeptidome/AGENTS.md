@@ -23,6 +23,7 @@ whole-sequence peptide comparisons and substring protein searches. Any canonical
 explanation at an allowed depth rejects an ORF assignment; otherwise select earliest
 depth, then deterministic spelling. Binding predictions join exact assay spellings.
 Stop an affected rebuild when required evidence is missing and report coverage.
+Accept DIA detections at PEP ≤ 0.01, the rule of the entrapment panels and Figure 3.
 
 Keep ORF recovery as absolute counts. Keep flow condition legends beside their data,
 all biological replicates and their measured counts in the scientific outputs.

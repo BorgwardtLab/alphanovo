@@ -211,7 +211,7 @@ def _other_category(identifiers: list[str], headers: dict[str, str]) -> str:
 def read_report(path: Path, max_pep: float, min_length: int) -> pd.DataFrame:
     """Read DIA rows passing the PEP and length gates, with shared peptide normalization."""
     report = pd.read_parquet(path, columns=["Run", "Protein.Ids", "Stripped.Sequence", "PEP"])
-    report = report.loc[report.PEP.lt(max_pep) & report["Stripped.Sequence"].str.len().ge(min_length)].copy()
+    report = report.loc[report.PEP.le(max_pep) & report["Stripped.Sequence"].str.len().ge(min_length)].copy()
     report["well"] = report.Run.str.extract(r"HumanP1_\d_([A-H]\d+)")[0]
     report["peptide"] = report["Stripped.Sequence"].map(normalize_peptide_sequence)
     return report
