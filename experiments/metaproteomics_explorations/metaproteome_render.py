@@ -30,7 +30,7 @@ def render_main(root: Path, output: Path) -> None:
     """
     summary = root / "reporting" / "summary"
     lca = pd.read_parquet(root / "taxonomy" / "data" / "fig5_peptide_lca.parquet")
-    micro = plotting.complete_uniref_hits(lca)
+    micro = lca.loc[lca["status"].eq("complete_hit")]
     foods = _food_display(pd.read_csv(root / "taxonomy" / "data" / "food_counts.csv"), LAYOUT["food_named"])
     cohort = pd.read_csv(root / "inputs" / "cohort.csv", usecols=["sample", "group", "injection"])
     injections = cohort.set_index("sample").injection

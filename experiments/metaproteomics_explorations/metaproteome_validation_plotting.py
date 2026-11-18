@@ -203,17 +203,9 @@ def differing_residues(alignment: dict, window: dict) -> tuple[str, str]:
 
 def _draw_recovery(ax: Axes, rows: list[dict]) -> None:
     """Bar the share of each fold's candidates whose sequence the held-out search reports."""
-    positions = np.arange(len(rows))[::-1]
-    bars = ax.barh(positions, [row["percent"] for row in rows], height=plotting.BAR_HEIGHT, color=BLUE)
     labels = [f"{row['percent']:.1f}% of {row['candidates']:,}" for row in rows]
-    ax.bar_label(bars, labels=labels, padding=layout.BAR_LABEL_PAD_PT)
-    ax.set_yticks(positions, [f"fold {row['fold']}" for row in rows])
-    ax.set(
-        xlim=(0, 100),
-        ylim=(-0.5, len(rows) - 0.5),
-        xticks=[0, 50, 100],
-        xlabel="% of candidates from discovery injections",
-    )
+    plotting.labelled_bars(ax, [row["percent"] for row in rows], labels, [f"fold {row['fold']}" for row in rows])
+    ax.set(xlim=(0, 100), xticks=[0, 50, 100], xlabel="% of candidates from discovery injections")
     ax.set_title("candidates recovered in held-out injections")
 
 
@@ -309,35 +301,25 @@ def _draw_window(ax: Axes, peaks: pd.DataFrame, window: dict, residues: tuple[st
 def _draw_omissions(ax: Axes, values: dict) -> None:
     """Bar the nested AlphaNovo peptide sets found in UHGP-100, labelled with shares of the first."""
     eligible = values["eligible"]
-    positions = np.arange(len(CLUSTERING_ROWS))[::-1]
     counts = [values[key] for key, _ in CLUSTERING_ROWS]
-    bars = ax.barh(positions, counts, height=plotting.BAR_HEIGHT, color=BLUE)
     labels = [f"{counts[0]:,}", *(f"{count:,} ({100 * count / eligible:.1f}%)" for count in counts[1:])]
-    ax.bar_label(bars, labels=labels, padding=layout.BAR_LABEL_PAD_PT)
-    ax.set_yticks(positions, [label for _, label in CLUSTERING_ROWS])
-    ax.set(ylim=(-0.5, len(CLUSTERING_ROWS) - 0.5), xlabel=f"peptides (% of {eligible:,})")
+    plotting.labelled_bars(ax, counts, labels, [label for _, label in CLUSTERING_ROWS])
+    ax.set_xlabel(f"peptides (% of {eligible:,})")
     ax.xaxis.set_major_locator(MaxNLocator(3, integer=True))
     ax.xaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
     ax.set_title("AlphaNovo peptides found in UHGP-100")
 
 
-def _share(count: int, denominator: int) -> str:
-    percent = 100 * count / denominator
-    return f"{percent:.1f}%" if percent == 0 or percent >= 0.1 else f"{percent:.2g}%"
-
-
 def _draw_census(ax: Axes, rows: list[dict], series: tuple[tuple[str, str], ...], denominator: int, title: str) -> None:
     """Bar each category's distinct peptides per series, labelled with counts and shares of the population."""
-    positions = np.arange(len(rows))[::-1]
     height = plotting.BAR_HEIGHT if len(series) == 1 else PAIRED_BAR_HEIGHT
     for index, (name, color) in enumerate(series):
         offset = ((len(series) - 1) / 2 - index) * height * 1.1
         values = [row[name] for row in rows]
-        bars = ax.barh(positions + offset, values, height=height, color=color)
-        labels = [f"{value:,} ({_share(value, denominator)})" for value in values]
-        ax.bar_label(bars, labels=labels, padding=layout.BAR_LABEL_PAD_PT)
-    ax.set_yticks(positions, [row["display"] for row in rows])
-    ax.set(ylim=(-0.5, len(rows) - 0.5), xlabel=f"{POPULATION} (% of {denominator:,})")
+        labels = [f"{value:,} ({plotting.share(value, denominator)})" for value in values]
+        ticks = [row["display"] for row in rows]
+        plotting.labelled_bars(ax, values, labels, ticks, offset, height=height, color=color)
+    ax.set_xlabel(f"{POPULATION} (% of {denominator:,})")
     ax.xaxis.set_major_locator(MaxNLocator(3, integer=True))
     ax.xaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
     ax.set_title(title)

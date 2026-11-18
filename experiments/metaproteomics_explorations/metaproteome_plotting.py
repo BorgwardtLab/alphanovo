@@ -26,6 +26,7 @@ from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH
 from experiments.metaproteomics_explorations.metaproteome_composition import COHORT_GROUPS
 from experiments.metaproteomics_explorations.metaproteome_search_results import POOLED_SEARCHES
 from experiments.metaproteomics_explorations.metaproteome_taxonomy_wheel import TaxonNode, clear_polar, draw_taxonomy
+from experiments.metaproteomics_explorations.ncbi_taxonomy import TAXONOMY_RANKS
 
 TEXT_PT = plot_settings.font_sizes["medium"]
 LW = plot_settings.linewidths
@@ -35,7 +36,6 @@ BAR_HEIGHT = 0.6
 FOOD_DISPLAY_LIMIT = 12
 YIELD_SOURCES = (("reference", MUTED), ("AlphaNovo", BLUE))
 YIELD_SEARCHES = ("reference-only", "expanded")
-TAXONOMY_SPECIFICITY_RANKS = ["species", "genus", "family", "order", "class", "phylum", "domain"]
 YIELD_CATEGORIES = {"psm": ("reference", "appended"), "peptides": ("reference", "appended_only")}
 YIELD_SCALES = {
     "psm": (1e6, "M", "million PSMs", "PSMs"),
@@ -51,22 +51,6 @@ COMPOSITION_TICKS = {
     "Intra-individual": "intra",
     "Inter-individual": "inter",
 }
-
-
-def complete_uniref_hits(lca: pd.DataFrame) -> pd.DataFrame:
-    """Select peptides whose UniRef100 taxonomy search completed with a hit.
-
-    Parameters
-    ----------
-    lca : pandas.DataFrame
-        One row per I/L-normalized peptide with its taxonomy search ``status``.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Rows whose status is ``complete_hit``.
-    """
-    return lca.loc[lca["status"].eq("complete_hit")]
 
 
 def rank_assignments(lca: pd.DataFrame) -> pd.DataFrame:
@@ -85,8 +69,8 @@ def rank_assignments(lca: pd.DataFrame) -> pd.DataFrame:
     unique_lca = lca.drop_duplicates("norm")
     return pd.DataFrame(
         {
-            "rank": TAXONOMY_SPECIFICITY_RANKS[::-1],
-            "resolved": [int(unique_lca[rank].notna().sum()) for rank in TAXONOMY_SPECIFICITY_RANKS[::-1]],
+            "rank": TAXONOMY_RANKS,
+            "resolved": [int(unique_lca[rank].notna().sum()) for rank in TAXONOMY_RANKS],
         }
     )
 
@@ -204,11 +188,6 @@ def labelled_bar_pitch_pt(fig: plt.Figure) -> float:
         Points from one bar row to the next, at ``BAR_HEIGHT`` of the pitch per bar.
     """
     return (_line_height_pt(fig) + 2 * layout.BAR_LABEL_PAD_PT) / BAR_HEIGHT
-
-
-def _ticked_bar_pitch_pt(fig: plt.Figure) -> float:
-    """Row pitch of bars labelled at their ends: one tick-label line and one label padding."""
-    return _line_height_pt(fig) + layout.BAR_LABEL_PAD_PT
 
 
 def _fold_headers(folds: dict[str, list[int]]) -> list[str]:
@@ -425,18 +404,52 @@ def _draw_composition(ax: Axes, pairs: pd.DataFrame) -> None:
     ax.set_title("genus PSM composition")
 
 
-def _percent(value: float) -> str:
-    return f"{value:.1f}%" if value >= 0.1 or value == 0 else f"{value:.3f}%"
+def share(count: float, denominator: float) -> str:
+    """Format ``count`` as a percentage of ``denominator``, with two significant digits below 0.1%.
+
+    Parameters
+    ----------
+    count, denominator : float
+        Part and whole.
+
+    Returns
+    -------
+    str
+        The percentage with its sign.
+    """
+    percent = 100 * count / denominator
+    return f"{percent:.1f}%" if percent == 0 or percent >= 0.1 else f"{percent:.2g}%"
+
+
+def labelled_bars(
+    ax: Axes, values: Sequence[float], labels: Sequence[str], ticks: Sequence[str], offset: float = 0.0, **bars: object
+) -> None:
+    """Draw one horizontal bar per row from the top down, label each at its end and name each row.
+
+    Parameters
+    ----------
+    ax : Axes
+        Chart to draw on.
+    values, labels, ticks : sequence
+        Bar length, end label and row name of each row, top row first.
+    offset : float, optional
+        Shift of the bars from their row centres, for series drawn side by side.
+    **bars
+        Bar properties replacing the default ``BAR_HEIGHT`` and blue fill.
+    """
+    positions = np.arange(len(values))[::-1]
+    drawn = ax.barh(positions + offset, values, **({"height": BAR_HEIGHT, "color": BLUE} | bars))
+    ax.bar_label(drawn, labels=labels, padding=layout.BAR_LABEL_PAD_PT)
+    ax.set_yticks(positions, ticks)
+    ax.set_ylim(-0.5, len(values) - 0.5)
 
 
 def _draw_resolution(ax: Axes, ranks: pd.DataFrame, denominator: int) -> None:
     """Bar the share of peptides with UniRef hits that each named rank resolves."""
-    values = 100 * ranks["resolved"].to_numpy() / denominator
-    positions = np.arange(len(ranks))[::-1]
-    bars = ax.barh(positions, values, height=BAR_HEIGHT, color=BLUE)
-    ax.bar_label(bars, labels=[_percent(value) for value in values], padding=layout.BAR_LABEL_PAD_PT)
-    ax.set_yticks(positions, ranks["rank"])
-    ax.set(ylim=(-0.5, len(ranks) - 0.5), xlabel="% of peptides with UniRef hits")
+    resolved = ranks["resolved"].to_numpy()
+    labels = [share(count, denominator) for count in resolved]
+    labelled_bars(ax, 100 * resolved / denominator, labels, ranks["rank"])
+    ax.set_xlabel("% of peptides with UniRef hits")
     ax.xaxis.set_major_locator(MultipleLocator(50))
     ax.set_title("taxonomic resolution")
 
@@ -444,11 +457,9 @@ def _draw_resolution(ax: Axes, ranks: pd.DataFrame, denominator: int) -> None:
 def _draw_foods(ax: Axes, foods: list[dict]) -> None:
     """Bar the reviewed named food species with the most appended peptides."""
     selected = sorted(foods, key=lambda row: (-row["appended_peptides"], row["food_name"]))[:FOOD_DISPLAY_LIMIT]
-    positions = np.arange(len(selected))[::-1]
-    bars = ax.barh(positions, [row["appended_peptides"] for row in selected], height=BAR_HEIGHT, color=BLUE)
-    ax.bar_label(bars, fmt="{:,.0f}", padding=layout.BAR_LABEL_PAD_PT)
-    ax.set_yticks(positions, [row["food_name"] for row in selected])
-    ax.set(ylim=(-0.5, len(selected) - 0.5), xlabel="peptides")
+    counts = [row["appended_peptides"] for row in selected]
+    labelled_bars(ax, counts, [f"{count:,.0f}" for count in counts], [row["food_name"] for row in selected])
+    ax.set_xlabel("peptides")
     ax.xaxis.set_major_locator(MaxNLocator(3, integer=True))
     ax.xaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
     ax.set_title("food-associated AlphaNovo hits")
@@ -508,7 +519,7 @@ def _layout(
     (letters["d"], column_left, column_width), (letters["g"], wheel_left, _) = row2
     letters["e"] = letters["f"] = letters["d"]
     boxes["taxonomy"] = (wheel_left, top2, side, side)
-    ticked_pitch = _ticked_bar_pitch_pt(fig)
+    ticked_pitch = _line_height_pt(fig) + layout.BAR_LABEL_PAD_PT
     resolution_h, foods_h = (len(axes[name].patches) * ticked_pitch for name in ("resolution", "foods"))
     before_resolution = bottom_dec["composition"] + layout.ROW_GAP_PT + lead + top_dec["resolution"]
     before_foods = bottom_dec["resolution"] + layout.ROW_GAP_PT + lead + top_dec["foods"]
