@@ -33,8 +33,6 @@ EVIDENCE_COLUMNS = (
     "sequence",
     "mods",
     "mod_sites",
-    "observed_neutral_mass",
-    "calculated_neutral_mass",
 )
 
 

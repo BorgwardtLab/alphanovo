@@ -32,23 +32,6 @@ FLAGS = (
     "full_length_appended_normalized",
     "appended_subsequence",
 )
-OBSERVATION_COLUMNS = [
-    "observation_id",
-    "search",
-    "run",
-    "scan",
-    "charge",
-    "spectrum",
-    "norm",
-    "sequence",
-    "assigned_modifications",
-    "calculated_mass",
-    "observed_mass",
-    "precursor_mz",
-    "retention",
-    *FLAGS,
-    "protein_ids",
-]
 PEPTIDE_COLUMNS = [
     "norm",
     "accepted_an_minus",
@@ -62,7 +45,7 @@ PEPTIDE_COLUMNS = [
 
 
 def pooled_population(source: Path, candidates: pd.DataFrame, output: Path) -> None:
-    """Write the accepted pooled observations and their distinct peptides.
+    """Write the distinct peptides of the accepted pooled observations.
 
     Parameters
     ----------
@@ -71,12 +54,13 @@ def pooled_population(source: Path, candidates: pd.DataFrame, output: Path) -> N
     candidates : pandas.DataFrame
         Appended AlphaNovo entries with ``protein_id`` and ``sequence``.
     output : Path
-        Directory receiving ``observations.parquet`` and ``peptides.parquet``.
+        Directory receiving ``peptides.parquet``.
         A PSM is a full-length recovery when an appended entry it maps to equals
         its literal or I/L-normalized sequence, and a subsequence otherwise.
     """
-    columns = [name for name in OBSERVATION_COLUMNS if name not in (*FLAGS, "norm")]
-    rows = pd.read_parquet(source, columns=[*columns, "normalized_sequence", "appended_assignment"])
+    rows = pd.read_parquet(
+        source, columns=["search", "sequence", "normalized_sequence", "appended_assignment", "protein_ids"]
+    )
     rows = rows.rename(columns={"normalized_sequence": "norm"})
     rows["search"] = rows["search"].map(SEARCH_LABELS)
     rows["protein_ids"] = rows["protein_ids"].map(json.loads)
@@ -87,7 +71,6 @@ def pooled_population(source: Path, candidates: pd.DataFrame, output: Path) -> N
     rows["full_length_appended_literal"] = literal.groupby(level=0).any().reindex(rows.index, fill_value=False)
     rows["full_length_appended_normalized"] = normalized.groupby(level=0).any().reindex(rows.index, fill_value=False)
     rows["appended_subsequence"] = rows["appended_assignment"] & ~rows["full_length_appended_normalized"]
-    rows[OBSERVATION_COLUMNS].to_parquet(output / "observations.parquet", index=False)
     plus = rows["search"].eq("AN+")
     grouped = rows.assign(
         plus=plus.astype(np.int64),
@@ -122,8 +105,9 @@ def run(config: dict, inputs: dict) -> None:
     workers = config["workflow"]["stages"]["validation"]["cpus_per_task"]
     prepared = json2dict(run_root / "PREPARED.json")
     candidates = pd.read_parquet(prepared["candidate_populations"]["pooled"]["retention"])
+    observations = run_root / "reporting/summary/pooled_observations.parquet"
     (root / "population").mkdir(parents=True)
-    pooled_population(run_root / "reporting/summary/pooled_observations.parquet", candidates, root / "population")
+    pooled_population(observations, candidates, root / "population")
     mapping.run(
         root=root, taxonomy=run_root / "taxonomy", uhgp100=Path(config["references"]["uhgp100"]), workers=workers
     )
@@ -139,6 +123,7 @@ def run(config: dict, inputs: dict) -> None:
     report.run(
         root,
         config["validation"]["example"],
+        observations=observations,
         mzml={row["run"]: Path(row["mzml"]) for row in inputs["runs"]},
         fragger_params=run_root / "searches/pooled_augmented/fragger.params",
     )

@@ -47,8 +47,6 @@ def test_annotation_keeps_each_peptidoform_of_one_scan_and_orders_modifications_
             "norm": sequence,
             "charge": 2,
             "_tmp_mods": assigned,
-            "observed_neutral_mass": 1000.0,
-            "calculated_neutral_mass": 1000.0,
             "precursor_mz": 501.007276,
             "rt": 1.0,
         }

@@ -94,8 +94,6 @@ def accepted_psms(run_root: Path) -> pd.DataFrame:
             "spectrum",
             "sequence",
             "assigned_modifications",
-            "calculated_mass",
-            "observed_mass",
             "precursor_mz",
             "retention",
             "appended_assignment",
@@ -112,8 +110,6 @@ def accepted_psms(run_root: Path) -> pd.DataFrame:
             "sequence": psms["sequence"],
             "norm": psms["sequence"].map(normalize_peptide_sequence),
             "_tmp_mods": psms["assigned_modifications"].fillna(""),
-            "observed_neutral_mass": psms["observed_mass"],
-            "calculated_neutral_mass": psms["calculated_mass"],
             "precursor_mz": psms["precursor_mz"],
             "rt": psms["retention"] / 60,
         }
@@ -344,9 +340,6 @@ def peptide_taxonomy(output: Path, hits: dict[str, list[str]], taxonomy: Taxonom
     peptides["all_hit_lca"] = peptides["known_hit_lca"].where(
         peptides["search_complete"] & peptides["taxonomy_complete"]
     )
-    lca = peptides["known_hit_lca"]
-    peptides["known_hit_name"] = lca.map(taxonomy.name.get, na_action="ignore").astype("string")
-    peptides["known_hit_rank"] = lca.map(taxonomy.reported_rank, na_action="ignore").astype("string")
     matched = {
         reference: set(links.merge(_read_hits(hits[reference]), on="query_id")["norm"])
         for reference in ("uhgp90", "human", "crap")
@@ -451,10 +444,7 @@ def species_contributions(table: pd.DataFrame) -> pd.DataFrame:
     counts = resolved.groupby(["species_taxid", *TAXONOMY_RANKS, "source_group"], as_index=False, dropna=False).agg(
         catalogue_peptides=("catalogue", "sum"),
         appended_peptides=("appended_only", "sum"),
-        shared_assignments_peptides=("shared_assignments", "sum"),
-        beyond_uhgp90_peptides=("beyond_uhgp90", "sum"),
         total_peptides=("norm", "size"),
-        outside_catalogue_peptides=("outside_catalogue", "sum"),
     )
     return counts.sort_values("total_peptides", ascending=False, kind="stable", ignore_index=True)
 

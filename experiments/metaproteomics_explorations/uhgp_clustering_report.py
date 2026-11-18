@@ -99,18 +99,22 @@ def _spectrum(mzml: Path, scan: int) -> dict:
     }
 
 
-def example_data(root: Path, example: dict, loci: pd.DataFrame, *, mzml: dict[str, Path], fragger_params: Path) -> dict:
+def example_data(  # noqa: PLR0913 -- observations, spectra, search parameters and alignments are separate files
+    root: Path, example: dict, loci: pd.DataFrame, *, observations: Path, mzml: dict[str, Path], fragger_params: Path
+) -> dict:
     """Read the named example's spectrum and alignment and annotate its fragments.
 
     Parameters
     ----------
     root : Path
-        Clustering directory with population and alignment results.
+        Clustering directory with alignment results.
     example : dict
         ``observation_id``, ``locus_id`` and the ``window_fragment`` (``series``, ``number``, ``charge``)
         compared between the identified peptide and the UHGP-90 representative.
     loci : pandas.DataFrame
         Assessed loci with their alignment coordinates.
+    observations : Path
+        Accepted pooled observations with their ``observation_id``.
     mzml : dict of str to Path
         mzML file of each acquisition.
     fragger_params : Path
@@ -131,9 +135,7 @@ def example_data(root: Path, example: dict, loci: pd.DataFrame, *, mzml: dict[st
         for series in settings["fragment_ion_series"].split(",")
         for charge in range(1, int(settings["max_fragment_charge"]) + 1)
     ]
-    observation = pd.read_parquet(
-        root / "population/observations.parquet", filters=[("observation_id", "==", example["observation_id"])]
-    ).iloc[0]
+    observation = pd.read_parquet(observations, filters=[("observation_id", "==", example["observation_id"])]).iloc[0]
     translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATIONS), 0.0001, {})
     source = next(
         evidence.translate_batch(
@@ -142,8 +144,6 @@ def example_data(root: Path, example: dict, loci: pd.DataFrame, *, mzml: dict[st
                     "sequence": observation.sequence,
                     "_tmp_mods": observation.assigned_modifications,
                     "spectrum": observation.spectrum,
-                    "observed_neutral_mass": observation.observed_mass,
-                    "calculated_neutral_mass": observation.calculated_mass,
                     "precursor_mz": observation.precursor_mz,
                     "rt": observation.retention / 60,
                 }
@@ -180,7 +180,7 @@ def example_data(root: Path, example: dict, loci: pd.DataFrame, *, mzml: dict[st
             "observation_id": example["observation_id"],
             "locus_id": example["locus_id"],
             "pair_id": locus.pair_id,
-            "norm": observation.norm,
+            "norm": observation.normalized_sequence,
             "source_sequence": observation.sequence,
             "source_mods": source["mods"],
             "source_mod_sites": source["mod_sites"],
@@ -278,7 +278,7 @@ def _write_summary_tables(
     pd.DataFrame(flow).to_csv(output / "population_flow.csv", index=False)
 
 
-def run(root: Path, example: dict, *, mzml: dict[str, Path], fragger_params: Path) -> None:
+def run(root: Path, example: dict, *, observations: Path, mzml: dict[str, Path], fragger_params: Path) -> None:
     """Write peptide tables from the assessed loci and the named example's annotated spectrum.
 
     Parameters
@@ -287,6 +287,8 @@ def run(root: Path, example: dict, *, mzml: dict[str, Path], fragger_params: Pat
         Clustering directory with population, mapping and alignment results.
     example : dict
         ``observation_id``, ``locus_id`` and ``window_fragment`` of the displayed example.
+    observations : Path
+        Accepted pooled observations with their ``observation_id``.
     mzml : dict of str to Path
         mzML file of each acquisition.
     fragger_params : Path
@@ -322,5 +324,5 @@ def run(root: Path, example: dict, *, mzml: dict[str, Path], fragger_params: Pat
     _write_summary_tables(exact=exact, output=output, peptides=peptides, population=population)
     write_json(
         output / "example_data.json",
-        example_data(root, example, loci, mzml=mzml, fragger_params=fragger_params),
+        example_data(root, example, loci, observations=observations, mzml=mzml, fragger_params=fragger_params),
     )

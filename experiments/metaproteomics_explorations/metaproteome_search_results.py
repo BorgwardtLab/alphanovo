@@ -40,8 +40,6 @@ PSM_COLUMNS = {
     "Charge": "charge",
     "Probability": "probability",
     "Assigned Modifications": "assigned_modifications",
-    "Calculated Peptide Mass": "calculated_mass",
-    "Calibrated Observed Mass": "observed_mass",
     "Observed M/Z": "precursor_mz",
     "Retention": "retention",
 }
@@ -143,8 +141,6 @@ def prepare_search(run_root: Path, search_name: str, output: Path) -> None:
                     "spectrum",
                     "sequence",
                     "assigned_modifications",
-                    "calculated_mass",
-                    "observed_mass",
                     "precursor_mz",
                     "retention",
                 )

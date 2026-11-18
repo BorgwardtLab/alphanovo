@@ -97,21 +97,6 @@ class Taxonomy:
             return None
         return self.lineage(taxid)
 
-    def reported_rank(self, taxid: int) -> str:
-        """Return ``root``, a reported rank, or ``unranked`` for other nodes.
-
-        Parameters
-        ----------
-        taxid : int
-            Current NCBI TaxID.
-
-        Returns
-        -------
-        str
-            Rank label of the node.
-        """
-        return "root" if taxid == 1 else self.rank.get(taxid, "unranked")
-
     def source_group(self, taxid: int) -> str:
         """Name the source group whose root lies in a TaxID's lineage.
 

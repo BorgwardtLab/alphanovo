@@ -69,23 +69,13 @@ def test_shared_discovery_screen_preserves_bags_chemistry_and_heldout_split(tmp_
     assert pooled.loc["shared", "observation_count"] == 3
 
 
-def _pooled_row(search="augmented", *, scan=1, appended=None):
+def _pooled_row(search="augmented", *, appended=None):
     appended = search == "augmented" if appended is None else appended
     protein = "a|alphanovo_parent" if appended else "reference"
     return {
-        "observation_id": f"pooled_{search}:run:{scan}",
         "search": search,
-        "run": "run",
-        "scan": scan,
-        "charge": 2,
-        "spectrum": f"run.{scan}.{scan}.2",
         "sequence": "PEPTLDEK",
         "normalized_sequence": "PEPTIDEK",
-        "assigned_modifications": "",
-        "calculated_mass": 927.4549,
-        "observed_mass": 927.4549,
-        "precursor_mz": 464.7347,
-        "retention": 1200.25,
         "protein_ids": json.dumps([protein]),
         "appended_assignment": appended,
     }
@@ -99,27 +89,20 @@ def _population(tmp_path, rows, parent="PEPTIDEK"):
     output = tmp_path / "population"
     output.mkdir()
     clustering.pooled_population(source, candidates, output)
-    return pd.read_parquet(output / "observations.parquet"), pd.read_parquet(output / "peptides.parquet")
+    return pd.read_parquet(output / "peptides.parquet")
 
 
 def test_pooled_population_of_no_matches_is_empty(tmp_path):
-    observations, peptides = _population(tmp_path, [])
-    assert observations.empty
-    assert peptides.empty
+    assert _population(tmp_path, []).empty
 
 
 @pytest.mark.parametrize("subsequence", [False, True])
 def test_pooled_population_classifies_appended_recovery(tmp_path, subsequence):
-    rows = [_pooled_row(), _pooled_row("standard", scan=2)]
-    observations, peptides = _population(tmp_path, rows, "PEPTIDEKAAK" if subsequence else "PEPTIDEK")
-    assert observations["search"].tolist() == ["AN+", "AN-"]
-    assert observations["retention"].tolist() == [row["retention"] for row in rows]
-    assert observations["protein_ids"].map(list).tolist() == [["a|alphanovo_parent"], ["reference"]]
-    assert bool(observations.iloc[0]["full_length_appended_normalized"]) is not subsequence
-    assert bool(observations.iloc[0]["appended_subsequence"]) is subsequence
-    assert not observations.iloc[0]["full_length_appended_literal"]
-    assert not observations.iloc[1][list(clustering.FLAGS)].any()
-    (peptide,) = peptides.to_dict("records")
+    rows = [_pooled_row(), _pooled_row("standard")]
+    (peptide,) = _population(tmp_path, rows, "PEPTIDEKAAK" if subsequence else "PEPTIDEK").to_dict("records")
+    assert peptide["full_length_appended_normalized"] is not subsequence
+    assert peptide["appended_subsequence"] is subsequence
+    assert not peptide["full_length_appended_literal"]
     assert peptide["norm"] == "PEPTIDEK"
     assert peptide["accepted_psms_an_plus"] == peptide["accepted_psms_an_minus"] == 1
     assert peptide["accepted_an_plus"]
@@ -130,10 +113,10 @@ def test_pooled_population_classifies_appended_recovery(tmp_path, subsequence):
 
 @pytest.mark.parametrize("reference_in_expanded", [False, True])
 def test_pooled_population_gives_reference_matches_precedence(tmp_path, reference_in_expanded):
-    rows = [_pooled_row(), _pooled_row("standard", scan=2)]
+    rows = [_pooled_row(), _pooled_row("standard")]
     if reference_in_expanded:
-        rows.append(_pooled_row(scan=3, appended=False))
-    _, peptides = _population(tmp_path, rows)
+        rows.append(_pooled_row(appended=False))
+    peptides = _population(tmp_path, rows)
     assert bool(peptides.iloc[0]["appended_assignment"]) is not reference_in_expanded
 
 

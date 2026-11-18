@@ -22,8 +22,6 @@ PSM_FIELDS = (
     "Mapped Proteins",
     "Probability",
     "Assigned Modifications",
-    "Calculated Peptide Mass",
-    "Calibrated Observed Mass",
     "Observed M/Z",
     "Retention",
 )
@@ -48,8 +46,6 @@ def _psm(sequence="PEPTIDEK", scan=1, protein="reference", mapped="", modified="
         "Mapped Proteins": mapped,
         "Assigned Modifications": "",
         "Probability": "0.99",
-        "Calculated Peptide Mass": "927.4549",
-        "Calibrated Observed Mass": "927.4549",
         "Observed M/Z": "464.7347",
         "Retention": "1200.25",
     }
