@@ -157,8 +157,6 @@ def align_predictions(
     if "score" in predictions:
         predictions["score"] = pd.to_numeric(predictions["score"].replace("", np.nan), errors="raise")
         columns.append("score")
-    if "discarded_unk" in predictions:
-        columns.append("discarded_unk")
     columns.extend(prediction_columns)
     if set(columns).intersection(references) - set(ENTRY_KEYS):
         raise ValueError("prediction fields must not overwrite reference annotations")

@@ -35,10 +35,10 @@ Precursor calculations use the float32 token-mass tensor on the input device,
 including water and charge contributions; scalar calls use the batch arithmetic.
 The tensor derives from the precise `idx_to_mass` mapping. Residue-mass scoring
 uses that precise mapping directly, folds terminal shifts into adjacent residues,
-and retains unknown or misplaced tokens as NaN. Empty or framing-only emissions
-return empty residue lists; terminal-only emissions return one NaN. Reference
-residue masses remain float64 AlphaBase calculations independent of the model
-vocabulary.
+and retains mask tokens and misplaced terminal tokens as NaN. Empty or
+framing-only emissions return empty residue lists. Terminal-only emissions
+return one NaN. Reference residue masses remain float64 AlphaBase calculations
+independent of the model vocabulary.
 
 All public token-mass methods ignore tokens after the first EOS. Without EOS,
 they use every supplied token. A single peptide uses a batch of one for residue
@@ -54,16 +54,14 @@ AA recall         = A / reference residues
 AA precision      = A / predicted residues
 ```
 
-Abstentions remain recall misses. AlphaNovo predictions containing `<unk>` and
-other unresolved emissions remain precision errors. The formatter retains the
-unknown-token diagnostic. Resolved prefixes can receive partial amino-acid
+Abstentions remain recall misses. Predictions with unresolved residues count
+toward precision denominators. Resolved prefixes can receive partial amino-acid
 credit before a NaN residue makes subsequent cumulative masses unresolved.
-Precision is one when
-nothing is emitted for point estimates; precision bootstrap replicates with no
-emissions are undefined and produce incomplete interval support. Recall is zero for a nonempty reference denominator with no
-matches, and NaN for an empty reference denominator. Native
-confidence ranks precision/recall curves without gating raw accuracy. Missing
-confidence is distinct from a low native score.
+When nothing is emitted, the precision point estimate is one and bootstrap
+replicates without emissions have undefined precision, reducing interval support.
+Recall is zero for a nonempty reference denominator with no matches, and NaN for
+an empty reference denominator. Native confidence ranks precision/recall curves.
+Predictions with missing confidence still contribute to raw accuracy.
 
 ## Uncertainty and aggregation
 

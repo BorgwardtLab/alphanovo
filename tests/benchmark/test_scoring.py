@@ -206,18 +206,16 @@ def test_scores_keep_invalid_emissions_and_negative_confidence(input_tables: tup
 
 
 @pytest.mark.parametrize("confidence", [np.nan, 0.99])
-def test_unknown_emission_remains_an_error_with_identity(input_tables, confidence):
+def test_unresolved_emission_remains_an_error_with_identity(input_tables, confidence):
     reference_path, prediction_path = input_tables
     predictions = pd.read_parquet(prediction_path)
     masses = predictions["pred_masses"].tolist()
     masses[1] = [np.nan]
     predictions["pred_masses"] = masses
     predictions.loc[1, "score"] = confidence
-    predictions["discarded_unk"] = [False, True, False]
     references = load_references(_entries(reference_path))
     scored = score_predictions(align_predictions(predictions, references), "AlphaNovo")
     assert scored["source_spectrum_id"].tolist() == ["s:0", "s:1", "s:2"]
-    assert scored["discarded_unk"].tolist() == [False, True, False]
     assert scored["aa_target"].tolist() == [1, 1, 1]
     assert scored["aa_predicted"].tolist() == [1, 1, 0]
     assert scored["aa_matches"].tolist() == [1, 0, 0]
