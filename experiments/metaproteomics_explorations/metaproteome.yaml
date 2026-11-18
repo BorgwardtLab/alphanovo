@@ -53,7 +53,7 @@ validation:
     window_fragment: {series: y, number: 2, charge: 1}
 
 resources:
-  workers: 32
+  workers: 64
   ram_gb: 400
 
 workflow:
