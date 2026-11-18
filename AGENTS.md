@@ -21,7 +21,7 @@ Keep reasoning focused on constraints, failure modes, evidence, and next steps.
 Update relevant documentation when changing repository organization, public workflows,
 entry points, or major data/model flow.
 
-External baseline formatting and scoring belong in `alphanovo-baselines`.
+`alphanovo-baselines` formats external model predictions and invokes AlphaNovo’s shared benchmark scorer.
 Do not require baseline annotations to fit AlphaNovo's training alphabet.
 Prediction loading ignores supplied peptide labels; supervised evaluation remains strict.
 Labeled conversion fails the affected file on invalid supplied labels; spectra-only
