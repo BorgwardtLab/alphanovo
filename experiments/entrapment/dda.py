@@ -41,7 +41,7 @@ from omegaconf import DictConfig
 
 from alphanovo.cli.dda_search import prepare_search_inputs, run_dda_search
 from alphanovo.constants.search import ACCEPT_PROBABILITY, DECOY_PREFIX
-from alphanovo.entrapment.accepted_psms import passes_percolator_probability, target_proteins
+from alphanovo.entrapment.accepted_psms import passes_percolator_probability, read_target_rows
 from alphanovo.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
 from alphanovo.entrapment.panels import SEARCHABLE_MAX_LENGTH
 from alphanovo.utils.figures import layout
@@ -65,7 +65,6 @@ PHILOSOPHER_TOOL = Path("Philosopher") / "philosopher-v5.1.1"
 DDA_OUTPUT_ROOT = PATHS["dda_output_root"]
 FDR_LEVELS = (0.001, 0.002, 0.003, 0.005, 0.0075, 0.01, 0.0125, 0.015, 0.02, 0.03, 0.05)
 MIN_LENGTH = 9
-PSM_COLUMNS = ["Peptide", "Probability", "Protein", "Mapped Proteins"]
 DEFAULT_PANEL_DIR = REPOSITORY_ROOT / "results" / "entrapment_dda"
 PAGE_W_PT = plot_settings.preset_sizes["single"] * PT_PER_MM
 
@@ -132,15 +131,12 @@ def load_accepted(psm_path: Path, runs: set[str] | None = None) -> pd.DataFrame:
     pandas.DataFrame
         Accepted rows with normalized peptides and optional acquisition names.
     """
-    columns = [*PSM_COLUMNS, "Spectrum"] if runs is not None else PSM_COLUMNS
-    frame = pd.read_csv(psm_path, sep="\t", usecols=columns, keep_default_na=False)
-    proteins = frame[["Protein", "Mapped Proteins"]].apply(lambda row: target_proteins(row.to_dict()), axis=1)
-    frame = frame.loc[proteins.map(bool)].copy()
+    frame = read_target_rows(psm_path, ["Peptide", "Probability", *(["Spectrum"] if runs is not None else [])])
     if runs is not None:
         frame["run"] = frame["Spectrum"].str.rsplit(".", n=3).str[0]
         if set(frame["run"]) - runs:
             raise ValueError(f"Unexpected acquisitions in {psm_path}")
-    return flag_entrapment_hits(frame, proteins.loc[frame.index].map(";".join), frame["Peptide"], MIN_LENGTH)
+    return flag_entrapment_hits(frame, frame["targets"].map(";".join), frame["Peptide"], MIN_LENGTH)
 
 
 def sweep_rows(
