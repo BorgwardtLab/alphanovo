@@ -19,6 +19,8 @@ import pyarrow.compute as pc
 import pyarrow.csv as pacsv
 import pyarrow.parquet as pq
 
+from alphanovo.utils.io import read_fasta_records
+
 MEMBERSHIP_COLUMNS = ["representative_id", "original_member_id"]
 LINK_SCHEMA = pa.schema([(name, pa.string()) for name in ("member_id", "representative_id", "original_member_id")])
 COVERAGE_SCHEMA = pa.schema(
@@ -51,21 +53,15 @@ def _membership(path: Path, column: str, values: pd.Series) -> pd.DataFrame:
 
 
 def _extract_fasta(source: Path, wanted: set[str], destination: Path) -> None:
-    found = set()
-    selected = False
-    with source.open() as handle, destination.open("w") as output:
-        for line in handle:
-            if line.startswith(">"):
-                identifier = line[1:].split()[0]
-                selected = identifier in wanted
-                if selected:
-                    if identifier in found:
-                        raise ValueError(f"Multiple protein records for linked ID {identifier!r}: {source}")
-                    found.add(identifier)
-            if selected:
-                output.write(line)
-    if missing := wanted - found:
+    records = {}
+    for header, sequence in read_fasta_records(source):
+        if (identifier := header.split()[0]) in wanted:
+            if identifier in records:
+                raise ValueError(f"Multiple protein records for linked ID {identifier!r}: {source}")
+            records[identifier] = f">{header}\n{sequence}\n"
+    if missing := wanted - set(records):
         raise ValueError(f"Missing linked protein IDs in {source}: {sorted(missing)[:5]}")
+    destination.write_text("".join(records.values()))
 
 
 def _coverage(queries: pd.Series, originals: pd.DataFrame, links: pd.DataFrame) -> pd.DataFrame:
