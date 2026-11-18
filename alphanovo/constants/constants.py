@@ -201,6 +201,8 @@ MODIFICATIONS = generate_modifications()
 
 # Chemical equivalences based on molecular structure
 # These represent tokens that are chemically equivalent
+# TODO: Give Acetyl@Protein_N-term and Acetyl@Any_N-term one model token in the
+# next vocabulary revision. Existing checkpoints use separate decoder IDs for them.
 SMILES_EQUIVALENCES = {
     "[Deamidated@N]": "D",  # Deamidated asparagine → aspartic acid
     "[Deamidated@Q]": "E",  # Deamidated glutamine → glutamic acid
