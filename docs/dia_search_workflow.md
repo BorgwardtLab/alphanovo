@@ -204,5 +204,5 @@ The workflow writes its main artifacts below `paths.output_dir`:
 - `predictions/`: AlphaNovo inference outputs.
 - `extended.fasta`: reference FASTA plus accepted AlphaNovo peptides.
 - `speclib.tsv`: predicted spectral library.
-- `search_<dia-file-list-stem>_diann/`: DIA-NN report, generated library, matrices, and related search outputs.
+- `search_<name>_diann/`: DIA-NN report, generated library, matrices, and related search outputs. `<name>` is `paths.dia_name`, or the stem of the `paths.dia_files` list when that is unset.
 - `dia_search_report.txt`: concise analysis summary.

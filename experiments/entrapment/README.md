@@ -161,7 +161,7 @@ alone.
 
 `analyze` and `panels` default to the runs under
 `/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes/vanilla_pseudo_dia/` and count
-only panel members of at most `build.SEARCHABLE_MAX_LENGTH` residues, the length limit of both
+only panel members of at most `alphanovo.entrapment.panels.SEARCHABLE_MAX_LENGTH` residues, the length limit of both
 searches, as the DIA calibration does. `analyze` writes
 `dda_qsweep.csv` under the output root, and `panels` renders the four calibration tiles through
 `experiments/entrapment/calibration.py`, using the shared Figure 6 style and measured layout.
@@ -183,7 +183,7 @@ uv run python -m experiments.entrapment.panel_bcde_calibration
 
 This reads the `intact_screened_*` searches that `intact.py` ran under
 `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR/`, counts peptides of at most
-`build.SEARCHABLE_MAX_LENGTH` residues, and writes `panel_bcde_calibration.csv` to
+`alphanovo.entrapment.panels.SEARCHABLE_MAX_LENGTH` residues, and writes `panel_bcde_calibration.csv` to
 `/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/intact_screened/`; it does not
 submit searches. The supplementary retention figure plots that table's combined FDP against
 the retained additional targets:
