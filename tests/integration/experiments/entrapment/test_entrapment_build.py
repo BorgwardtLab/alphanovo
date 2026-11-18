@@ -1,6 +1,5 @@
 """Panel-construction invariants for the cross-species entrapment experiment."""
 
-import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -9,7 +8,6 @@ from omegaconf import OmegaConf
 
 from alphanovo.entrapment.estimators import panel_sides
 from alphanovo.entrapment.panels import (
-    MASS_EQUIV_MAX_SUBSTITUTIONS,
     MIN_SCORE,
     _explained_by_universe,
     _score_match,
@@ -146,20 +144,16 @@ def test_final_report_depends_on_every_analysis_job(tmp_path, monkeypatch, workf
     executor.submit.return_value = SimpleNamespace(job_id="401_0")
     monkeypatch.setattr(dia, "submit_dia_search_pipeline", submit_pipeline)
 
-    receipt_path = dia._submit_workflows_and_reports(configs, tmp_path, "fresh", None)
+    report_job_id = dia._submit_workflows_and_reports(configs, tmp_path, "fresh", None)
 
     assert any(
         call.kwargs.get("slurm_dependency") == "afterok:301:302" for call in executor.update_parameters.call_args_list
     )
     executor.submit.assert_called_once_with(dia._run_fdp_reports, tmp_path, "fresh", None)
-    receipt = json.loads(receipt_path.read_text())
-    assert [entry["job_ids"]["analysis"] for entry in receipt["workflows"]] == ["301", "302"]
-    assert receipt["mass_equiv_max_substitutions"] == MASS_EQUIV_MAX_SUBSTITUTIONS
-    assert receipt["fdp_report_job_id"] == "401"
-    assert receipt["result"] == str(tmp_path / "fresh_fdp_stack.csv")
+    assert report_job_id == "401"
 
 
-def test_run_records_coordinator_submission(tmp_path, monkeypatch, executor) -> None:
+def test_run_submits_the_generation_coordinator(tmp_path, monkeypatch, executor) -> None:
     sources = tmp_path / "sources"
     sources.mkdir()
     outputs = tmp_path / "outputs"
@@ -194,6 +188,3 @@ def test_run_records_coordinator_submission(tmp_path, monkeypatch, executor) -> 
         include_shuffled=False,
     )
     assert all(call.args[2] == sources for call in dia.validate_foreign_panel_inputs.call_args_list)
-    launch = json.loads((outputs / "fresh_launch.json").read_text())
-    assert launch["coordinator_job_id"] == "501"
-    assert launch["mass_equiv_max_substitutions"] == MASS_EQUIV_MAX_SUBSTITUTIONS

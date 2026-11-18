@@ -39,8 +39,7 @@ Run from the repository root:
 uv run python -m experiments.entrapment.dia run
 ```
 
-The command immediately submits a CPU coordinator and writes
-`<output-root>/entrapment_launch.json` with its job ID. The coordinator:
+The command immediately submits a CPU coordinator. The coordinator:
 
 1. builds nine foreign panels and nine shuffled controls with two composed
    mass-equivalent substitutions;
@@ -48,15 +47,15 @@ The command immediately submits a CPU coordinator and writes
 3. submits the independent `speclib -> search -> analysis` chains; and
 4. submits one final job with an `afterok` dependency on every analysis job.
 
-The final job writes `entrapment_fdp_stack.csv` under the output root. Its job ID and the
-complete search job graph are recorded in `entrapment_submissions.json`. DIA-NN receives a valid C
+The final job writes `entrapment_fdp_stack.csv` under the output root. Each panel directory
+records its chain's job IDs in `dia_search_submission.json`. DIA-NN receives a valid C
 locale from the shared runner, so no shell environment setup is required.
 
 Configured input paths and generated panels are trusted. The workflow records
 their paths and filtering settings without hashing or rechecking their origin.
 
 Shuffled controls are enabled by default; pass `--no-include-shuffled` for foreign panels
-only. Each generation requires unused panel directories and receipts. Pass a new
+only. Each generation requires unused panel directories and an unused result table. Pass a new
 `--panel-prefix` for another generation. After inspecting a failed or interrupted search
 chain, restart incomplete stages and regenerate the result tables with:
 
