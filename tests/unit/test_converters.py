@@ -587,17 +587,10 @@ class TestBaseSpectrumConverter:
     def test_label_columns_use_alphabase_modification_names(self, seq, expected):
         assert BaseSpectrumConverter.label_columns(seq, mode=ConversionMode.LABELED) == expected
 
-    def test_numeric_import_is_independent_of_model_vocabulary(self, monkeypatch):
-        name = "Carbamyl@Any_N-term"
-        monkeypatch.setitem(MODIFICATIONS, f"[{name}]", modification_metadata(name).mass_shift)
-
-        columns = BaseSpectrumConverter.label_columns("+43.006GQ+0.984QQQNPPTVSPK")
-        assert columns["mods"] == "MassShift:+43.006@Any_N-term;Deamidated@Q"
-        assert columns["mod_sites"] == "0;2"
-
     @pytest.mark.parametrize(
         ("label", "mods", "sites"),
         [
+            ("+43.006GQ+0.984QQQNPPTVSPK", "MassShift:+43.006@Any_N-term;Deamidated@Q", "0;2"),
             ("M[+1.12500]PEP", "MassShift:+1.12500@M", "1"),
             ("C+57.05PEP", "MassShift:+57.05@C", "1"),
             ("A+57.021PEP", "MassShift:+57.021@A", "1"),
@@ -608,8 +601,10 @@ class TestBaseSpectrumConverter:
             ("-17.027C+57.021HEGGQSYK", "Ammonia-loss@C^Any_N-term;Carbamidomethyl@C", "1;1"),
         ],
     )
-    def test_mass_matching_preserves_unmatched_and_stacked_annotations(self, label, mods, sites):
-        columns = BaseSpectrumConverter.label_columns(label)
+    def test_numeric_import_is_independent_of_model_vocabulary(self, label, mods, sites):
+        carbamyl = modification_metadata("Carbamyl@Any_N-term")
+        with patch.dict(MODIFICATIONS, {f"[{carbamyl.name}]": carbamyl.mass_shift}, clear=True):
+            columns = BaseSpectrumConverter.label_columns(label)
         assert (columns["mods"], columns["mod_sites"]) == (mods, sites)
 
     def test_label_columns_clear_unusable_annotations(self, converter_label_case, caplog):
