@@ -296,14 +296,18 @@ def test_evaluate_does_not_resolve_hf_training_schedule(
         raise AssertionError("Inference should not read the HF training split metadata.")
 
     class _TrainerStub:
-        def predict(self, model, datamodule):
+        def predict(self, model, *, dataloaders):
             return ["batch"]
 
     class _DataModuleStub:
         test_dataset = None
 
         def setup(self, stage: str | None = None) -> None:
-            assert stage == "test"
+            assert stage == ("test" if compute_metrics else "predict")
+
+        def predict_dataloader(self, *, include_labels):
+            assert include_labels is compute_metrics
+            return []
 
     def _trainer_stub(**kwargs):
         return _TrainerStub()
@@ -314,9 +318,8 @@ def test_evaluate_does_not_resolve_hf_training_schedule(
     controller = ModelController(config)
     controller.initialize_model = lambda *, load_weights: setattr(controller, "model", object())
 
-    def initialize_data_module(test_paths, *, include_targets):
+    def initialize_data_module(test_paths):
         assert test_paths == ["/test/split"]
-        assert include_targets is compute_metrics
         controller.datamodule = _DataModuleStub()
 
     controller.initialize_data_module = initialize_data_module

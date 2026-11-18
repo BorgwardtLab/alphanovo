@@ -137,15 +137,20 @@ def test_prediction_ignores_labels_and_label_filters(inference_input, label):
 
 
 @pytest.mark.parametrize("method", ["greedy", "constrained"])
-def test_decoding_is_independent_of_stored_targets(inference_input, tiny_model_kwargs, mock_trainer, method):
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"))],
+)
+def test_decoding_is_independent_of_stored_targets(inference_input, tiny_model_kwargs, mock_trainer, method, device):
     kwargs = tiny_model_kwargs | {"max_length": 7, "n_beams": 2, "num_return_sequences": 2, "prediction_method": method}
-    model = AlphaNovo(**kwargs).eval()
+    model = AlphaNovo(**kwargs).to(device).eval()
     model._trainer = mock_trainer
     outputs = []
     for labels in (None, [("A" * 150, "", ""), ("PEP", "MassShift:+12.3456789@P", "1")]):
         datamodule, _ = inference_input(labels, min_sequence_coverage=0.9)
         datamodule.setup("predict")
         batch = next(iter(datamodule.predict_dataloader()))
+        batch = {key: value.to(device) if isinstance(value, torch.Tensor) else value for key, value in batch.items()}
         with torch.inference_mode():
             output = model.predict_step(batch, 0)
         assert output.gt_tokens is None
@@ -195,6 +200,26 @@ def test_prediction_reloads_spectra_after_labeled_filtering(inference_input):
     batch = next(iter(datamodule.test_dataloader()))
     assert batch["spectra"].shape[0] == 1
     assert batch["gt_tokens"] is not None
+
+
+@pytest.mark.parametrize("stage", ["fit", "test"])
+@pytest.mark.parametrize(("first_sequence", "min_coverage"), [("A" * 150, 0.0), ("PEP", 0.5)])
+def test_targets_apply_label_filters(inference_input, stage, first_sequence, min_coverage):
+    datamodule, _ = inference_input([(first_sequence, "", ""), ("PEP", "", "")], min_sequence_coverage=min_coverage)
+    datamodule.train_batch_size = 1
+    datamodule.setup(stage)
+    loader = datamodule.train_dataloader() if stage == "fit" else datamodule.test_dataloader()
+    batches = list(loader)
+    assert len(batches) == 1
+    assert batches[0]["spectra"][:, :, 0].tolist() == [[300.0, 400.0]]
+    assert batches[0]["gt_tokens"] is not None
+
+
+@pytest.mark.parametrize("stage", ["fit", "test"])
+def test_targets_require_label_columns(inference_input, stage):
+    datamodule, _ = inference_input(None)
+    with pytest.raises(ValueError, match="sequence"):
+        datamodule.setup(stage)
 
 
 @pytest.mark.parametrize("compute_metrics", [False, True])

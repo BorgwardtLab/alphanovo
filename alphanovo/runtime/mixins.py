@@ -333,8 +333,6 @@ class TrainingMixin:
         train_paths: str | None = None,
         valid_paths: str | None = None,
         test_paths: str | None = None,
-        *,
-        include_targets: bool = True,
     ) -> None:
         """Initialize the data module.
 
@@ -346,8 +344,6 @@ class TrainingMixin:
             A spectrum index for validation.
         test_paths : str, optional
             A spectrum index for evaluation or inference.
-        include_targets : bool
-            Whether peptide labels are loaded, filtered and tokenized.
         """
         streaming = self.config.data.dataset_type == "streaming"
         hf_shuffle_buffer_size = int(self.config.data.hf_streaming.shuffle_buffer_size) if streaming else 1
@@ -404,7 +400,6 @@ class TrainingMixin:
             train_peak_field_columns=train_peak_field_columns,
             enable_peak_features=self.config.model.enable_peak_features,
             max_length=self.config.model.max_length,
-            include_targets=include_targets,
         )
 
     def _get_strategy(self) -> str | DDPStrategy:

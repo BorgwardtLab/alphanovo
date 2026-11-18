@@ -880,8 +880,6 @@ def test_controller_selects_target_loading(controller, tmp_path, operation, comp
             controller.predict(paths, str(tmp_path / "predictions.csv"))
     else:
         assert controller.evaluate_prepared(paths) is None
-    assert controller.datamodule.include_targets is include_targets
-    record = controller.datamodule.test_dataset[0]
-    assert ("sequence" in record) is include_targets
-    batch = controller.datamodule.collate_fn([record])
-    assert (batch["gt_tokens"] is not None) is include_targets
+    loader = controller.trainer.predict.call_args.kwargs["dataloaders"]
+    assert ("sequence" in loader.dataset[0]) is include_targets
+    assert (next(iter(loader))["gt_tokens"] is not None) is include_targets

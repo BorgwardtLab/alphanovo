@@ -138,8 +138,8 @@ Configuration examples: [shared preparation](../experiments/benchmark/preparatio
   and stored HDF/Arrow annotations retain their supplied precision. MGF export
   uses UniMod accessions or signed deltas and retains repeated annotations.
   Producer predictions always retain their own exact masses.
-- **AlphaNovo prediction excludes targets from loading.** `predict()` uses
-  `include_targets=False`; evaluation does the same when
+- **AlphaNovo prediction excludes targets from loading.** `predict()` loads spectra
+  without target columns. Evaluation does the same when
   `inference.compute_metrics=false`, as in the benchmark preset. Target
   tokenization, target-length filtering, and target-coverage selection are
   bypassed. The collator returns `gt_tokens=None`; the decoder's length limit
