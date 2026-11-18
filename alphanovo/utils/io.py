@@ -8,8 +8,9 @@ import importlib.util
 import json
 import os
 import pickle
+import shutil
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -54,6 +55,42 @@ def retry(func: Any, max_retries: int = 3, delay: int = 2) -> Any:
         raise Exception(f"Still failed after {max_retries} attempts.")  # noqa: TRY002
 
     return wrapper
+
+
+def concatenate_files(paths: Iterable[Path], destination: Path) -> None:
+    """Copy files one after another into a new file, ending each with a newline.
+
+    The newline keeps a FASTA without a final line break from merging its last sequence with
+    the next file's first header.
+
+    Parameters
+    ----------
+    paths : iterable of pathlib.Path
+        Files to copy, in order.
+    destination : pathlib.Path
+        File to create.
+
+    Example
+    -------
+    >>> import tempfile
+    >>> from pathlib import Path
+    >>> from alphanovo.utils.io import concatenate_files
+    >>> directory = Path(tempfile.mkdtemp())
+    >>> _ = (directory / "a.fasta").write_text(">a\\nPEPTIDEK")
+    >>> _ = (directory / "b.fasta").write_text(">b\\nACDEK\\n")
+    >>> concatenate_files([directory / "a.fasta", directory / "b.fasta"], directory / "ab.fasta")
+    >>> print((directory / "ab.fasta").read_text(), end="")
+    >a
+    PEPTIDEK
+    >b
+    ACDEK
+    <BLANKLINE>
+    """
+    with destination.open("xb") as output:
+        for path in paths:
+            with path.open("rb") as source:
+                shutil.copyfileobj(source, output, 8 * 1024 * 1024)
+            output.write(b"\n")
 
 
 def dict2json(data: dict, file_path: str) -> None:
