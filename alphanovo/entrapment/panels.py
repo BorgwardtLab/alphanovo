@@ -30,6 +30,7 @@ MASS_EQUIV_MAX_SUBSTITUTIONS = 2
 FOREIGN_SEED = 1234
 SHUFFLED_SEED = 20260722
 SCORE_BINS = 40
+SHUFFLE_ATTEMPTS = 100
 MAX_SHUFFLE_FILTER_ATTEMPTS = 20
 UNIVERSE_MATCH_DIRECTION = "target_prediction_to_candidate"
 SEARCHABLE_MAX_LENGTH = 30
@@ -55,8 +56,8 @@ def validate_foreign_panel_inputs(
     prediction_root: Path,
     proteome_dir: Path,
     contaminant_fastas: Sequence[Path],
-) -> tuple[Path, Path, Path]:
-    """Validate and resolve one foreign panel's source files.
+) -> None:
+    """Validate one foreign panel's source files.
 
     Parameters
     ----------
@@ -71,17 +72,11 @@ def validate_foreign_panel_inputs(
     contaminant_fastas : Sequence[pathlib.Path]
         Contaminant FASTAs screened against during filtering.
 
-    Returns
-    -------
-    tuple[pathlib.Path, pathlib.Path, pathlib.Path]
-        Target proteome, target predictions, and entrapment predictions.
     """
     load_contaminant_records(contaminant_fastas)
-    return (
-        _proteome_path(target, proteome_dir),
-        _prediction_path(target, prediction_root),
-        _prediction_path(entrap, prediction_root),
-    )
+    _proteome_path(target, proteome_dir)
+    _prediction_path(target, prediction_root)
+    _prediction_path(entrap, prediction_root)
 
 
 def _universe_paths(
@@ -239,7 +234,6 @@ def _score_match(
     target_scores: dict[str, float],
     candidate_scores: dict[str, float],
     requested: int,
-    seed: int = FOREIGN_SEED,
 ) -> list[str]:
     """Draw candidates reproducing the target side's score histogram.
 
@@ -248,7 +242,7 @@ def _score_match(
     the interpreter's hash seed, and the seeded shuffle below would then permute a differently
     ordered list in every process and select a different entrapment side each build.
     """
-    rng = random.Random(seed)  # noqa: S311 - deterministic experiment sampling
+    rng = random.Random(FOREIGN_SEED)  # noqa: S311 - deterministic experiment sampling
     width = (1.0 - MIN_SCORE) / SCORE_BINS
 
     def bin_index(score: float) -> int:
@@ -473,7 +467,6 @@ def _shuffle(
     rng: random.Random,
     forbidden: set[str],
     universe_lookup_table: dict[str, tuple[str, ...]],
-    max_tries: int = 100,
 ) -> str | None:
     """Draw a shuffle of one peptide that the target never proposed.
 
@@ -485,7 +478,7 @@ def _shuffle(
         return None
     head = list(peptide[:-1])
     tail = peptide[-1]
-    for _ in range(max_tries):
+    for _ in range(SHUFFLE_ATTEMPTS):
         rng.shuffle(head)
         candidate = "".join(head) + tail
         if candidate == peptide or candidate in forbidden:

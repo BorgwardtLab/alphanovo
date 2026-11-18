@@ -223,7 +223,7 @@ def _execute_search(config: DictConfig, *, scratch_root: Path | None = None) -> 
         )
         workflow = _search_workflow(config, stage)
         command = fragpipe_command(runtime, workflow, Path(manifest), stage)
-        environment = fragpipe_environment(Path(config.tools.java_home), stage, temporary_root=execution_root)
+        environment = fragpipe_environment(Path(config.tools.java_home), stage, execution_root)
         with (stage / "fragpipe.log").open("x", encoding="utf-8") as log:
             subprocess.run(command, cwd=stage, env=environment, stdout=log, stderr=subprocess.STDOUT, check=True)  # noqa: S603
         completed = {
@@ -401,7 +401,7 @@ def fragpipe_workflow_settings(config: DictConfig, database: Path) -> dict[str, 
     return settings
 
 
-def prepare_fragpipe_workflow(config: DictConfig, database: Path, workflow: Path) -> dict[str, str]:
+def prepare_fragpipe_workflow(config: DictConfig, database: Path, workflow: Path) -> None:
     """Write the search settings with this batch's database and slice count.
 
     Parameters
@@ -412,15 +412,9 @@ def prepare_fragpipe_workflow(config: DictConfig, database: Path, workflow: Path
         Target/decoy FASTA for this search batch.
     workflow : Path
         FragPipe workflow to create.
-
-    Returns
-    -------
-    dict of str to str
-        Scientific and reporting settings written to the workflow.
     """
     settings = fragpipe_workflow_settings(config, database)
     workflow.write_text("".join(f"{key}={value}\n" for key, value in settings.items()))
-    return settings
 
 
 def prepare_search_inputs(config: DictConfig, acquisitions: list[Path]) -> DictConfig:
