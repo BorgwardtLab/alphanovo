@@ -574,10 +574,10 @@ def run(run_root: Path, config: dict) -> None:
         Figure 5 output root; results go to ``run_root / "taxonomy"``.
     config : dict
         Resolved Figure 5 configuration with ``references``, ``taxonomy``,
-        ``food_catalogue`` and ``resources``.
+        ``food_catalogue`` and ``workflow.stages``.
     """
     output = run_root / "taxonomy"
-    workers = config["resources"]["workers"]
+    workers = config["workflow"]["stages"]["taxonomy"]["cpus_per_task"]
     prepare(run_root, output, workers)
     references = {name: config["references"][key.split(".")[1]] for name, key in REFERENCES.items()}
     hits = reference_scan.scan(output / "queries.parquet", references, output / "scan", workers)

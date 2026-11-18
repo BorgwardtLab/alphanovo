@@ -131,7 +131,12 @@ def prepare_scope(config: dict, inputs: dict, scope: str) -> dict:
                 pd.read_parquet(run["observations"], columns=sorted(PREDICTION_COLUMNS)).to_csv(path, index=False)
                 predictions[run["run"]] = path
         retention, stats = population_candidates(
-            inputs["runs"], predictions, selected, fasta, options, config["resources"]["workers"]
+            inputs["runs"],
+            predictions,
+            selected,
+            fasta,
+            options,
+            config["workflow"]["stages"]["candidates"]["cpus_per_task"],
         )
     del fasta
 

@@ -213,11 +213,6 @@ def prepare_inputs(config: dict) -> Path:
     root = Path(config["paths"]["output_dir"])
     destination = root / "inputs"
     rows = read_cohort(Path(config["cohort"]))
-    sources = {"cohort": config["cohort"], "configuration": config["configuration"]}
-    for group in ("references", "taxonomy", "linkage"):
-        sources.update({f"{group}.{name}": path for name, path in config[group].items()})
-    sources["food_catalogue"] = config["food_catalogue"]
-    sources.update({f"search.{name}": config["search"][name] for name in ("workflow",)})
 
     destination.mkdir(parents=True, exist_ok=False)
     (destination / "observations").mkdir()
@@ -258,7 +253,6 @@ def prepare_inputs(config: dict) -> Path:
     )
 
     value = {
-        "sources": sources,
         "runs": rows,
         "folds": cohort_folds(rows, config["folds"]),
         "selection": config["selection"],
@@ -280,14 +274,8 @@ def _search_config(config: dict, database: Path, name: str, resources: dict) -> 
         "paths.fragpipe_workflow": str(_search_input(config, name, "workflow")),
         "paths.fragpipe_manifest": str(_search_input(config, name, "fp-manifest")),
         "paths.output_dir": str(Path(config["paths"]["output_dir"]) / "searches" / name),
-        **{f"tools.{key}": config["tools"][key] for key in ("fragpipe", "tools_folder", "java_home")},
-        "msfragger.ram_gb": config["resources"]["ram_gb"],
-        "msfragger.workflow_template": config["search"]["workflow"],
-        "msfragger.database_slices": config["search"]["database_slices"],
-        "msfragger.experiment": config["search"]["experiment"],
-        **{f"workflow.stages.search.{key}": resources[key] for key in ("cpus_per_task", "mem_gb", "timeout_min")},
-        "workflow.executor.slurm_max_num_timeout": 0,
-        "workflow.executor.folder": str(Path(config["paths"]["output_dir"]) / "logs" / name / "%j"),
+        **{f"msfragger.{key}": value for key, value in config["msfragger"].items()},
+        **{f"workflow.stages.search.{key}": resources[key] for key in ("cpus_per_task", "mem_gb")},
     }
     config_dir = here() / "config"
     with initialize_config_dir(version_base="1.3", config_dir=str(config_dir)):
@@ -301,7 +289,7 @@ def _prepare_search(config: dict, population: dict, runs: list[dict], database: 
     mzml = {run["sample"]: run["mzml"] for run in runs}
     write_fragpipe_manifest(
         [Path(mzml[sample]) for sample in population["run_stems"]],
-        config["search"]["experiment"],
+        config["msfragger"]["experiment"],
         _search_input(config, name, "fp-manifest"),
     )
 

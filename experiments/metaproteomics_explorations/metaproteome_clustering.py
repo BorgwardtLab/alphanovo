@@ -124,7 +124,7 @@ def run(config: dict, inputs: dict, output: Path | None = None) -> Path:
     """
     run_root = Path(config["paths"]["output_dir"])
     root = run_root / "validation/pooled" if output is None else output
-    workers = config["resources"]["workers"]
+    workers = config["workflow"]["stages"]["validation"]["cpus_per_task"]
     prepared = json2dict(run_root / "PREPARED.json")
     candidates = pd.read_parquet(prepared["candidate_populations"]["pooled"]["retention"])
     (root / "population").mkdir(parents=True)

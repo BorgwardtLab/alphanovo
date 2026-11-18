@@ -53,10 +53,8 @@ def test_reference_prepare_links_the_searches_of_an_earlier_run_when_configured(
         "paths": {"output_dir": str(root)},
         "reference_searches": str(earlier) if reused else None,
         "references": {name: str(path) for name, path in references.items()},
-        "search": {"workflow": str(template), "database_slices": 1, "experiment": "figure5"},
-        "tools": {name: str(tmp_path / name) for name in ("fragpipe", "tools_folder", "java_home")},
-        "resources": {"ram_gb": 4},
-        "workflow": {"stages": {"reference-search": {"cpus_per_task": 2, "mem_gb": 4, "timeout_min": 5}}},
+        "msfragger": {"workflow_template": str(template), "database_slices": 1, "experiment": "figure5", "ram_gb": 2},
+        "workflow": {"stages": {"reference-search": {"cpus_per_task": 2, "mem_gb": 4}}},
     }
 
     record = json2dict(inputs.prepare_reference_searches(config))
