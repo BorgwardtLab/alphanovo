@@ -94,7 +94,11 @@ class InferenceOutput(ModelOutput):
         )
 
     def discard_unknown_predictions(self, alphabet: Alphabet) -> Self:
-        """Turn unknown-residue candidates into abstentions, retaining references.
+        """Mark candidates containing ``<unk>`` before EOS as abstentions.
+
+        During supervised evaluation, ``gt_tokens`` holds the known peptide for
+        each spectrum, so an abstention still counts as a miss for recall.
+        For unlabeled prediction, ``gt_tokens`` is ``None``.
 
         Parameters
         ----------
@@ -105,8 +109,7 @@ class InferenceOutput(ModelOutput):
         -------
         Self
             This output with affected predictions padded, confidence set to NaN,
-            and token scores cleared. Candidate slots, references, logits and
-            spectrum identities are retained, without promoting another beam.
+            and token scores cleared. Each candidate keeps its spectrum and beam rank.
         """
         if self.prediction is None:
             return self

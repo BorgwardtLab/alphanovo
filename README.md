@@ -146,14 +146,14 @@ Labeled MGF exports use ProForma with UniMod IDs, such as `M[UNIMOD:35]`.
 Annotations without an accession use signed mass deltas, such as `M[+15.995]`.
 See [the dataset pipeline](docs/dataset_pipeline.md).
 
-Prediction loading ignores stored peptide labels and their lengths. Explicit metric
-evaluation requires encodable references. A prediction containing `<unk>` before EOS
-becomes an abstention and keeps its candidate slot and reference. It has an empty
-peptide, missing score, and missing predicted m/z. The reference still counts toward
-recall. Precision, score ranking, peptide annotation, and spectral-library export
-exclude abstentions.
+Prediction loading ignores stored peptide labels and their lengths. Supervised
+evaluation requires a known peptide that the model alphabet can encode. A prediction
+containing `<unk>` before EOS is an abstention. It keeps its candidate slot with an
+empty peptide, missing score, and missing predicted m/z. In supervised evaluation,
+the known peptide still counts toward recall. Precision, score ranking, peptide
+annotation, and spectral-library export exclude abstentions.
 
-The nine-species benchmark omits recall at FDR. Run explicit pseudo-FDR analysis with
+To select a score cutoff from labeled spectra, run
 `uv run python -m alphanovo.cli.pseudo_fdr --config path/to/config.yaml`.
 
 ## Debugging
