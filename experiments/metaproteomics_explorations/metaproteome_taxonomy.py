@@ -35,9 +35,9 @@ from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern, parse_pattern
 from alphanovo.utils.mass_equivalent import (
     CAM_MODIFICATION,
+    MassEquivalentSearchOptions,
     build_swap_table,
-    generate_modified_mass_equivalent_variants,
-    generate_variants,
+    variant_map,
 )
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations import mapping_evidence as evidence
@@ -205,19 +205,17 @@ def peptide_queries(psms: pd.DataFrame) -> pd.DataFrame:
     pandas.DataFrame
         Distinct ``norm``, ``kind`` (``sequence`` or ``bag``) and ``value`` rows.
     """
-    swaps = build_swap_table()
-    rows = [
-        (norm, value) for norm in psms["norm"].unique() for value in [norm, *sorted(generate_variants(norm, swaps))]
-    ]
     alphabet = Alphabet()
     forms = psms.loc[
         psms["mods"].str.contains(CAM_MODIFICATION, regex=False), ["norm", "sequence", "mods", "mod_sites"]
     ]
+    modified: dict[str, set[str]] = {}
     for norm, sequence, mods, mod_sites in forms.drop_duplicates().itertuples(index=False):
-        modified = _modified_sequence(alphabet, sequence, mods, mod_sites)
-        rows.extend(
-            (norm, normalize_peptide_sequence(value)) for value in generate_modified_mass_equivalent_variants(modified)
-        )
+        modified.setdefault(norm, set()).add(_modified_sequence(alphabet, sequence, mods, mod_sites))
+    variants = variant_map(
+        psms["norm"].unique().tolist(), build_swap_table(), modified, MassEquivalentSearchOptions(include_exact=True)
+    )
+    rows = [(norm, value) for value, norms in variants.items() for norm in norms]
     sequences = pd.DataFrame(rows, columns=["norm", "value"]).assign(kind="sequence")
     bags = psms.loc[psms["bag"].notna(), ["norm", "bag"]].rename(columns={"bag": "value"}).assign(kind="bag")
     return pd.concat([sequences, bags], ignore_index=True).drop_duplicates(ignore_index=True)
