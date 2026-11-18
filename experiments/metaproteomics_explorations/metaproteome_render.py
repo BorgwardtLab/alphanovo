@@ -2,7 +2,6 @@
 
 import shutil
 from pathlib import Path
-from types import SimpleNamespace
 
 import matplotlib.pyplot as plt
 import pandas as pd
@@ -80,12 +79,18 @@ def render_validation(root: Path, output: Path) -> None:
     source_counts.to_csv(data / "source_assignments.csv", index=False)
     mapping_counts.to_csv(data / "mapping_coverage.csv", index=False)
     selected = json2dict(example_data)
-    example = selected["example"]
+    example, pair = selected["example"], selected["pairs"]
+    start, end = int(selected["loci"]["alignment_start0"]), int(selected["loci"]["alignment_end0"])
+    alignment = {
+        "accepted_sequence": example["source_sequence"],
+        "member_sequence": pair["member_alignment"][start:end],
+        "representative_sequence": pair["representative_alignment"][start:end],
+    }
     validation.render(
         output / "artwork",
         validation.recovery_rows(pd.read_csv(per_fold)),
         example,
-        validation.alignment_record(example, SimpleNamespace(**selected["pairs"]), SimpleNamespace(**selected["loci"])),
+        alignment,
         validation.clustering_values(pd.read_csv(population_flow)),
         validation.attribution_rows(source_counts),
         validation.mapping_rows(mapping_counts),

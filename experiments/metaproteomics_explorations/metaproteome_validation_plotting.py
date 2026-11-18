@@ -6,7 +6,6 @@ their left edge. The sequence alignment is drawn in points and redrawn at every 
 """
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -20,8 +19,6 @@ from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH
 from experiments.metaproteomics_explorations import metaproteome_plotting as plotting
 
-TEXT_PT = plot_settings.font_sizes["medium"]
-LW = plot_settings.linewidths
 PAIRED_BAR_HEIGHT = 0.38
 WINDOW_MARGIN = 0.6
 ALIGNMENT_LABELS = ("identified peptide", "UHGP-100 member", "UHGP-90 representative")
@@ -211,8 +208,8 @@ def _draw_recovery(ax: Axes, rows: list[dict]) -> None:
 
 def _alignment_grid() -> tuple[float, float]:
     """Width of the label column and pitch of one residue in the sequence alignment, in points."""
-    start = max(layout.text_width(label, TEXT_PT) for label in ALIGNMENT_LABELS) + TEXT_PT
-    return start, 1.2 * layout.text_width("W", TEXT_PT)
+    start = max(layout.text_width(label, plotting.TEXT_PT) for label in ALIGNMENT_LABELS) + plotting.TEXT_PT
+    return start, 1.2 * layout.text_width("W", plotting.TEXT_PT)
 
 
 def _draw_alignment(ax: Axes, width: float, height: float, spellings: tuple[str, str, str]) -> None:
@@ -276,9 +273,9 @@ def _draw_window(ax: Axes, peaks: pd.DataFrame, window: dict, residues: tuple[st
     margin = WINDOW_MARGIN * (high - low)
     inside = peaks.loc[peaks.mz.between(low - margin, high + margin)]
     scale = float(peaks.loc[peaks.mz.eq(observed), "intensity"].max())
-    ax.vlines(inside.mz, 0, inside.intensity / scale, colors=MUTED, linewidth=LW["small"])
-    ax.vlines(observed, 0, 1, colors=ION_COLORS[series], linewidth=LW["large"])
-    ax.vlines(alternative, 0, 1, colors=INK, linestyles="dashed", linewidth=LW["medium"])
+    ax.vlines(inside.mz, 0, inside.intensity / scale, colors=MUTED, linewidth=plotting.LW["small"])
+    ax.vlines(observed, 0, 1, colors=ION_COLORS[series], linewidth=plotting.LW["large"])
+    ax.vlines(alternative, 0, 1, colors=INK, linestyles="dashed", linewidth=plotting.LW["medium"])
     observed_label, expected_label = _window_labels(window, residues)
     for x, text, color in ((observed, observed_label, ION_COLORS[series]), (alternative, expected_label, INK)):
         ax.annotate(
@@ -455,28 +452,3 @@ def render(  # noqa: PLR0913
     layout.write_panel_letters(fig, axes, letters, settings["letter_rows"])
     layout.save_artwork(fig, output / "figure5_supplementary.pdf")
     plt.close(fig)
-
-
-def alignment_record(example: dict, pair: SimpleNamespace, locus: SimpleNamespace) -> dict[str, str]:
-    """Cut the selected locus from the member and representative alignment.
-
-    Parameters
-    ----------
-    example : dict
-        Selected example with its accepted ``source_sequence``.
-    pair : SimpleNamespace
-        Member and representative alignment of the selected pair.
-    locus : SimpleNamespace
-        Alignment coordinates of the selected locus.
-
-    Returns
-    -------
-    dict of str to str
-        Accepted, member and representative spellings of the locus.
-    """
-    start, end = int(locus.alignment_start0), int(locus.alignment_end0)
-    return {
-        "accepted_sequence": example["source_sequence"],
-        "member_sequence": pair.member_alignment[start:end],
-        "representative_sequence": pair.representative_alignment[start:end],
-    }
