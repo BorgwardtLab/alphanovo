@@ -134,7 +134,7 @@ Configuration examples: [shared preparation](../experiments/benchmark/preparatio
   reference modification can remain in the benchmark even if a model cannot
   encode it as a training target.
 - **Source import has an explicit normalization policy:** MGF/mzML numeric deltas
-  resolve to compatible default modifications within 0.02 Da. Unmatched deltas
+  resolve to compatible MetaPTCM modifications within 0.02 Da. Unmatched deltas
   and stored HDF/Arrow annotations retain their supplied precision. MGF export
   uses UniMod accessions or signed deltas and retains repeated annotations.
   Producer predictions always retain their own exact masses.
