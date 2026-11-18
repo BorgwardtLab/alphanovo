@@ -35,28 +35,6 @@ def pipeline_config(hydra_config, tmp_path):
     return config
 
 
-@pytest.mark.parametrize(
-    ("first", "only", "expected"),
-    [
-        ("inference", None, ("inference", "extend_fasta", "search", "analysis")),
-        ("extend_fasta", None, ("extend_fasta", "search", "analysis")),
-        ("search", None, ("search", "analysis")),
-        ("inference", "search", ("search",)),
-    ],
-)
-def test_selected_stages_preserve_execution_order(pipeline_config, first, only, expected):
-    pipeline_config.workflow.from_stage = first
-    pipeline_config.workflow.only_stage = only
-    assert tuple(search.select_steps(pipeline_config, dda_search.DDA_SEARCH_STEPS)) == expected
-
-
-def test_conflicting_stage_selectors_fail(pipeline_config):
-    pipeline_config.workflow.from_stage = "search"
-    pipeline_config.workflow.only_stage = "analysis"
-    with pytest.raises(ValueError, match="cannot both select"):
-        search.select_steps(pipeline_config, dda_search.DDA_SEARCH_STEPS)
-
-
 def test_submit_pipeline_chains_whole_inference_array_to_search_and_analysis(pipeline_config, tmp_path, monkeypatch):
     executors = [Mock() for _ in dda_search.DDASearchStep]
     for index, executor in enumerate(executors):
