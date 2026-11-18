@@ -9,10 +9,6 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 
-import matplotlib as mpl
-
-mpl.use("Agg")
-import matplotlib.pyplot as plt
 import pandas as pd
 import typer
 from loguru import logger
@@ -23,10 +19,6 @@ from alphanovo.cli import dda_search, extend_fasta
 from alphanovo.cli.search import submit_stages
 from alphanovo.entrapment.controls import prediction_universe, shuffled_controls, write_interleaved_database
 from alphanovo.entrapment.panels import shuffled_panel_sets
-from alphanovo.utils.figures import layout
-from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import apply_panel_style
-from alphanovo.utils.figures.units import PT_PER_INCH, PT_PER_MM
 from alphanovo.utils.io import json2dict, read_fasta_records
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -173,58 +165,15 @@ def _analyze(config: DictConfig) -> None:
     )
 
 
-def render_calibration(root: Path) -> None:
-    """Draw the two pooled shuffled-control comparisons using Figure 3 styling.
-
-    Parameters
-    ----------
-    root : pathlib.Path
-        Directory containing ``dda_qsweep.csv`` and receiving PDF/PNG artwork.
-    """
-    sweep = pd.read_csv(root / "dda_qsweep.csv")
-    apply_panel_style()
-    width = plot_settings.preset_sizes["single"] * PT_PER_MM
-    fig = plt.figure(figsize=(width / PT_PER_INCH, width / PT_PER_INCH), dpi=plot_settings.export["dpi"])
-    axes = [fig.add_axes([0, 0, 0.1, 0.1]) for _ in range(2)]
-    for ax, evidence in zip(axes, ("none", "accept_list"), strict=True):
-        calibration.calibration_tile(
-            ax, sweep, "shuffled", list(calibration.ESTIMATOR_STYLE), evidence, "fdr_level", annotation_format=".4f"
-        )
-        ax.set_title(calibration.tile_title("shuffled", evidence, "PSM probability ≥ 0.99", wrap=True))
-    legend = calibration.estimator_legend(fig)
-    note = fig.text(
-        0,
-        0,
-        "denominator: accepted candidate + entrapment peptides",
-        ha="center",
-        va="top",
-        fontsize=plot_settings.font_sizes["small"],
-    )
-
-    def place() -> list[float]:
-        grid = calibration.calibration_grid(fig, axes, legend, 0, 0, width)
-        note_top = grid.bottom + layout.LEGEND_GAP_PT
-        note_extent = layout.extent_pt(fig, [note])
-        height = note_top + note_extent[3] - note_extent[1]
-        fig.set_size_inches(width / PT_PER_INCH, height / PT_PER_INCH)
-        calibration.place_grid(fig, axes, legend, grid)
-        note.set_position(layout.page_point(fig, width / 2, note_top))
-        return [height, *grid.boxes[0]]
-
-    layout.settle_layout(fig, place)
-    for ax, letter in zip(axes, "ab", strict=True):
-        left = ax.get_position().x0 * width - layout.decorations_pt(ax)[0]
-        layout.panel_letter(fig, left, layout.title_baseline_pt(ax), letter)
-    layout.save_artwork(fig, root / "entrapment_calibration.pdf")
-    plt.close(fig)
-
-
 def _run_stage(config: DictConfig, stage: Stage) -> None:
     OmegaConf.resolve(config)
     root = Path(config.paths.output_dir)
     configure_logging(root / f"{stage.value}.log")
     if stage == Stage.RENDER:
-        render_calibration(root)
+        tiles = [("shuffled", list(calibration.ESTIMATOR_STYLE), evidence) for evidence in ("none", "accept_list")]
+        note = "denominator: accepted candidate + entrapment peptides"
+        sweep = pd.read_csv(root / "dda_qsweep.csv")
+        dda.render_calibration(sweep, tiles, root / "entrapment_calibration.pdf", note, ".4f")
     else:
         {Stage.PREPARE: _prepare, Stage.SEARCH: _search, Stage.ANALYZE: _analyze}[stage](config)
 
