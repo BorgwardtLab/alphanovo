@@ -149,9 +149,6 @@ See [the dataset pipeline](docs/dataset_pipeline.md).
 Prediction loading ignores stored peptide labels and their lengths. Supervised
 evaluation requires a known peptide that the model alphabet can encode.
 
-To select a score cutoff from labeled spectra, run
-`uv run python -m alphanovo.cli.pseudo_fdr --config path/to/config.yaml`.
-
 ## Debugging
 
 For debugging the training process, you can use the following command:

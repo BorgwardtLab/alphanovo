@@ -1040,8 +1040,7 @@ class MassRecallAtFDR(MassMetrics):
         Parameters
         ----------
         matches, scores : array-like
-            Match flags and scores for the same labelled spectra. Nonfinite
-            scores are excluded from ranking while their references remain in recall.
+            Match flags and scores for the same labelled spectra.
 
         Returns
         -------
@@ -1049,11 +1048,9 @@ class MassRecallAtFDR(MassMetrics):
             Recall and lowest cutoff satisfying the configured FDR; infinity accepts nothing.
         """
         scores = np.asarray(scores)
-        n_references = len(scores)
-        present = np.flatnonzero(np.isfinite(scores))
-        if not len(present):
+        if not len(scores):
             return 0.0, float("inf")
-        order = present[scores[present].argsort()[::-1]]
+        order = scores.argsort()[::-1]
         scores = scores[order]
         true_positives = np.cumsum(np.asarray(matches)[order])
 
@@ -1065,7 +1062,7 @@ class MassRecallAtFDR(MassMetrics):
         if not len(valid_indices):
             return 0.0, float("inf")
         index = valid_indices[-1]
-        recall = true_positives[index] / n_references
+        recall = true_positives[index] / len(scores)
         return float(recall), float(scores[index])
 
     def get_peptide_matches(

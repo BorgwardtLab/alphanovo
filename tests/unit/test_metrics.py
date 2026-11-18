@@ -801,15 +801,6 @@ class TestMassRecallAtFDR:
         assert result["recall"] == pytest.approx(0.4, abs=1e-4)
         assert result["threshold"] == pytest.approx(0.9, abs=1e-4)
 
-    @pytest.mark.parametrize(("score", "expected"), [(0.9, (0.25, 0.9)), (float("nan"), (0.0, float("inf")))])
-    def test_nonfinite_scores_are_excluded_from_ranking(self, score: float, expected: tuple[float, float]) -> None:
-        metric = MassRecallAtFDR(alphabet, fdr=0.0)
-        recall, threshold = metric.find_recall_at_fdr(
-            [True, False, False, False], [score, float("nan"), float("inf"), float("-inf")]
-        )
-
-        assert (recall, threshold) == pytest.approx(expected)
-
 
 class TestMassMatchesPrecursor:
     """Tests for MassMatchesPrecursor metric."""

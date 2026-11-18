@@ -41,7 +41,7 @@ def evaluate_species(
         logger.warning(f"Data path not found for {species_name}: {species_data_path}")
         return {"path_not_found": species_data_path}
 
-    results = model_controller.evaluate(species_data_path, name=species_name, include_fdr=False)
+    results = model_controller.evaluate(species_data_path, name=species_name)
     results.log_results()
 
     results.save(Path(config.inference.results.path) / species_name)
@@ -53,7 +53,7 @@ def evaluate_species(
 def save_results(results_by_species: list[Results], config: DictConfig) -> None:
     df_all = pd.DataFrame()
     for result in results_by_species:
-        df = result.metrics_df.reset_index()
+        df = result.metrics.reset_index()
         df["name"] = result.name
         df["runtime"] = result.runtime
         df["timestamp"] = result.timestamp
