@@ -587,6 +587,14 @@ class TestBaseSpectrumConverter:
     def test_label_columns_use_alphabase_modification_names(self, seq, expected):
         assert BaseSpectrumConverter.label_columns(seq, mode=ConversionMode.LABELED) == expected
 
+    def test_numeric_import_is_independent_of_model_vocabulary(self, monkeypatch):
+        name = "Carbamyl@Any_N-term"
+        monkeypatch.setitem(MODIFICATIONS, f"[{name}]", modification_metadata(name).mass_shift)
+
+        columns = BaseSpectrumConverter.label_columns("+43.006GQ+0.984QQQNPPTVSPK")
+        assert columns["mods"] == "MassShift:+43.006@Any_N-term;Deamidated@Q"
+        assert columns["mod_sites"] == "0;2"
+
     @pytest.mark.parametrize(
         ("label", "mods", "sites"),
         [

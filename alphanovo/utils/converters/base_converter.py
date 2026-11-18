@@ -12,12 +12,19 @@ import typer
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
-from alphanovo.constants import INSTRUMENT_MASS_TOL_DA, MODIFICATION_ALIASES, MODIFICATIONS, normalize_mod_names
+from alphanovo.constants import (
+    INSTRUMENT_MASS_TOL_DA,
+    METAPTCM_MODIFICATIONS,
+    MODIFICATION_ALIASES,
+    normalize_mod_names,
+)
 from alphanovo.peptides.annotations import modification_metadata, normalize_modification_site
 from alphanovo.peptides.parsing import parse_modified_sequence
 from alphanovo.utils.converters.labels import ConversionMode
 from alphanovo.utils.data import distribute_function, make_chunks
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
+
+_MASS_SHIFT_CANDIDATES = tuple(modification_metadata(name) for name in METAPTCM_MODIFICATIONS)
 
 
 class BaseSpectrumConverter(ABC):
@@ -115,7 +122,7 @@ class BaseSpectrumConverter(ABC):
         dict[str, str | int]
             ``sequence``, semicolon-separated ``mods`` and ``mod_sites``, and ``nAA``. Modification
             names use alphabase spellings (``MODIFICATION_ALIASES``). Numeric deltas
-            resolve to the closest site-compatible default-vocabulary modification
+            resolve to the closest site-compatible MetaPTCM modification
             within ``INSTRUMENT_MASS_TOL_DA``; unmatched deltas retain their supplied text. Spectra-only
             conversion returns empty strings and ``nAA`` 0 without parsing the label.
             Missing or malformed labels also produce empty label columns; only malformed
@@ -515,15 +522,14 @@ def _resolve_mass_shift(sequence: str, name: str, site: int) -> tuple[str, int]:
 
     annotation_closest = (name, site)
     mass_error_da_min = math.inf
-    for token, mass_shift in MODIFICATIONS.items():
-        mass_error_da = abs(mass_shift - annotation.mass_shift)
+    for candidate in _MASS_SHIFT_CANDIDATES:
+        mass_error_da = abs(candidate.mass_shift - annotation.mass_shift)
         if mass_error_da > INSTRUMENT_MASS_TOL_DA or mass_error_da >= mass_error_da_min:
             continue
-        name_candidate = token[1:-1]
         try:
-            site_candidate = normalize_modification_site(sequence, name_candidate, site)
+            site_candidate = normalize_modification_site(sequence, candidate.name, site)
         except ValueError:
             continue
-        annotation_closest = (name_candidate, site_candidate)
+        annotation_closest = (candidate.name, site_candidate)
         mass_error_da_min = mass_error_da
     return annotation_closest
