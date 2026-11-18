@@ -591,7 +591,10 @@ class AlphaNovo(
             for direction, output in decoder_outputs.items()
         }
         ce_loss = torch.stack(tuple(ce_losses.values())).mean()
-        self._log_encoder_gradient_cosine(ce_losses)
+        metrics: dict[str, torch.Tensor | None] = {}
+        cosine = self._encoder_gradient_cosine(ce_losses)
+        if cosine is not None:
+            metrics["encoder_gradient_cosine"] = cosine
 
         if self._multi_objective_enabled:
             aux_losses, mo_metrics = self._compute_multi_objective_losses(
@@ -604,24 +607,15 @@ class AlphaNovo(
                 {direction: output.aux for direction, output in decoder_outputs.items()},
             )
             loss = self._combine_losses(ce_loss, aux_losses)
-            for name, val in {**aux_losses, **mo_metrics}.items():
-                self.log(f"train/{name}", val.detach(), on_step=True, sync_dist=True)
-            self.log("train/ce_loss", ce_loss.detach(), on_step=True, sync_dist=True)
+            metrics.update(aux_losses)
+            metrics.update(mo_metrics)
+            metrics["ce_loss"] = ce_loss
         else:
             loss = ce_loss
 
-        for direction, direction_loss in ce_losses.items():
-            self.log(f"train/ce_loss_{direction}", direction_loss.detach(), on_step=True, sync_dist=True)
-
-        self.log(
-            "train/train_teacher_forcing_loss",
-            loss.detach(),
-            on_step=True,
-            on_epoch=False,
-            sync_dist=True,
-            prog_bar=True,
-        )
-
+        metrics.update({f"ce_loss_{direction}": value for direction, value in ce_losses.items()})
+        metrics["train_teacher_forcing_loss"] = loss
+        self._log_training_metrics(metrics)
         self._log_step_counters(batch_size=spectra.size(0))
 
         return loss

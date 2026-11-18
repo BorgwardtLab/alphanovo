@@ -1,15 +1,20 @@
 """Tests for multi-objective training integration."""
 
+import os
+from datetime import timedelta
+from statistics import mean
 from unittest.mock import MagicMock, patch
 
 import pytest
 import torch
+import torch.distributed as dist
 
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.losses.composition import build_remaining_composition_targets
 from alphanovo.model.peptide_corruptions import PeptideCorruptionResult
 from alphanovo.model.pooling import MaskedMeanPooler, QueryPooler
 from alphanovo.tokenizers import reverse_peptide_token_tensors
+from tests.unit.distributed_utils import run_spawn_workers
 
 
 def _tokens_by_direction(model: AlphaNovo, tokens: torch.Tensor) -> dict[str, torch.Tensor]:
@@ -111,6 +116,126 @@ def mo_model(tiny_model_kwargs, mock_trainer):
     model.trainer.estimated_stepping_batches = 1000
     model.trainer.global_step = 0
     return model
+
+
+@pytest.fixture
+def training_log_inputs(tiny_model_kwargs, create_annotated_test_batch):
+    config = _mo_config(contrastive=False, composition=True)
+    config["fragment_annotation"]["retrieval_enabled"] = True
+    return {**tiny_model_kwargs, "multi_objective_config": config}, create_annotated_test_batch(n_peaks=12)
+
+
+def _training_log_step(model, batch, expected_reductions):
+    local = {}
+    logged = {}
+    progress = {}
+    log_metrics = model._log_training_metrics
+
+    def capture_local(metrics):
+        local.update({f"train/{key}": value.detach().item() for key, value in metrics.items() if value is not None})
+        log_metrics(metrics)
+
+    def capture_log(name, value, *, prog_bar=False, sync_dist=False, on_step, on_epoch, **_kwargs):
+        assert on_step
+        assert not on_epoch
+        assert not sync_dist
+        if isinstance(value, torch.Tensor):
+            assert not value.requires_grad
+            logged[name] = value.item()
+            if prog_bar:
+                progress[name] = value.item()
+
+    with (
+        patch.object(model, "_log_training_metrics", side_effect=capture_local),
+        patch.object(model, "log", side_effect=capture_log),
+        patch.object(dist, "all_reduce", wraps=dist.all_reduce) as reduce,
+    ):
+        loss = model.training_step(batch)
+
+    assert reduce.call_count == expected_reductions
+    assert local["train/train_teacher_forcing_loss"] == loss.detach().item()
+    assert progress == {"train/train_teacher_forcing_loss": logged["train/train_teacher_forcing_loss"]}
+    loss.backward()
+    assert any(p.grad is not None for p in model.encoder.parameters())
+    return local, logged
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA"))],
+)
+def test_training_log_scalar_means(training_log_inputs, mock_trainer, device):
+    kwargs, batch = training_log_inputs
+    model = AlphaNovo(**kwargs).to(device)
+    model._trainer = mock_trainer
+    batch = {name: value.to(device) for name, value in batch.items() if isinstance(value, torch.Tensor)}
+    local, logged = _training_log_step(model, batch, expected_reductions=0)
+    assert logged == local
+    assert logged.keys() == {
+        "train/ce_loss",
+        "train/ce_loss_n_to_c",
+        "train/ce_loss_c_to_n",
+        "train/train_teacher_forcing_loss",
+        "train/fragment_ion",
+        "train/fragment_charge",
+        "train/fragment_open_set",
+        "train/fragment_retrieval",
+        "train/fragment/ion_accuracy",
+        "train/fragment/charge_accuracy",
+        "train/fragment/open_set_support_gap",
+        "train/fragment/retrieval_n_to_c",
+        "train/fragment/retrieval_c_to_n",
+        "train/composition",
+        "train/composition/encoder",
+        "train/composition/decoder_n_to_c",
+        "train/composition/decoder_c_to_n",
+    }
+
+
+def _distributed_training_log_worker(rank, world_size, init_method, inputs, queue):
+    kwargs, batch = inputs
+    torch.cuda.set_device(rank)
+    device = torch.device("cuda", rank)
+    torch.manual_seed(42)
+    model = AlphaNovo(**kwargs).to(device)
+    model._trainer = MagicMock(world_size=world_size, global_step=0)
+    batch = {
+        name: value[rank : rank + 1].to(device) for name, value in batch.items() if isinstance(value, torch.Tensor)
+    }
+    dist.init_process_group(
+        "nccl",
+        rank=rank,
+        world_size=world_size,
+        init_method=init_method,
+        timeout=timedelta(seconds=int(os.environ.get("DDP_TIMEOUT_SECONDS", "120"))),
+    )
+    try:
+        fields = ("fragment_types", "fragment_charges", "fragment_numbers")
+        for labeled_ranks, gap_ranks in ((2, 1), (1, 1), (0, 0)):
+            step_batch = batch.copy()
+            if rank >= gap_ranks:
+                codes = (98, 1, 1) if rank < labeled_ranks else (255, 255, 255)
+                for field, code in zip(fields, codes, strict=True):
+                    step_batch[field] = torch.full_like(batch[field], code)
+            local, logged = _training_log_step(model, step_batch, expected_reductions=1)
+            references = [None] * world_size
+            dist.all_gather_object(references, local)
+            assert sum("train/fragment/ion_accuracy" in ref for ref in references) == labeled_ranks
+            assert sum("train/fragment/open_set_support_gap" in ref for ref in references) == gap_ranks
+            expected = {key: mean(ref[key] for ref in references if key in ref) for key in set().union(*references)}
+            assert logged == pytest.approx(expected)
+        queue.put(rank)
+    finally:
+        dist.destroy_process_group()
+
+
+@pytest.mark.skipif(
+    torch.cuda.device_count() < 2 or not dist.is_available() or not dist.is_nccl_available(),
+    reason="needs two GPUs and NCCL",
+)
+def test_distributed_training_log_scalar_means(training_log_inputs):
+    ranks = run_spawn_workers(_distributed_training_log_worker, extra_args=(training_log_inputs,), timeout=180)
+    assert sorted(ranks) == [0, 1]
 
 
 @pytest.fixture

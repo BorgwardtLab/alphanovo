@@ -1,5 +1,7 @@
-"""Mixin class providing custom step counter logging for training."""
+"""Training metric and step counter logging."""
 
+import torch
+import torch.distributed as dist
 from lightning.pytorch import Trainer
 
 
@@ -35,6 +37,36 @@ class TrainingStepLoggingMixin:
     In W&B, change the X-axis from "Step" to "backward_step" to compare
     runs with different gradient accumulation settings on the same scale.
     """
+
+    @torch.no_grad()
+    def _log_training_metrics(self, metrics: dict[str, torch.Tensor | None]) -> None:
+        """Log step means over the ranks that produced each metric, using one collective."""
+        if dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1:
+            zero = torch.zeros((), device=self.device, dtype=torch.float32)
+            one = torch.ones_like(zero)
+            present = [value is not None for value in metrics.values()]
+            values = [zero if value is None else value.reshape(()) for value in metrics.values()]
+            counts = [one if included else zero for included in present]
+            packed = torch.stack(values + counts).view(2, -1)
+            dist.all_reduce(packed)
+            sums, contributing = packed.unbind()
+            means = sums / contributing.clamp_min(1)
+            # A locally present metric is present globally. Read counts only if a local value is missing.
+            if not all(present):
+                present = contributing.tolist()
+            metrics = {
+                name: value for name, value, included in zip(metrics, means.unbind(), present, strict=True) if included
+            }
+
+        for name, value in metrics.items():
+            if value is not None:
+                self.log(
+                    f"train/{name}",
+                    value.detach(),
+                    on_step=True,
+                    on_epoch=False,
+                    prog_bar=name == "train_teacher_forcing_loss",
+                )
 
     def _log_step_counters(self, batch_size: int) -> None:
         """Log custom step counters for training comparison.

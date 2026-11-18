@@ -151,7 +151,7 @@ class MultiObjectiveMixin:
         tokens_by_direction: dict[DecodeDirection, Tensor],
         precursors: Tensor,
         decoder_aux_caches: dict[DecodeDirection, DecoderAuxCache | None],
-    ) -> tuple[dict[str, Tensor], dict[str, Tensor]]:
+    ) -> tuple[dict[str, Tensor], dict[str, Tensor | None]]:
         """Compute all enabled auxiliary losses.
 
         Parameters
@@ -173,13 +173,14 @@ class MultiObjectiveMixin:
 
         Returns
         -------
-        tuple[dict[str, Tensor], dict[str, Tensor]]
+        tuple[dict[str, Tensor], dict[str, Tensor | None]]
             Mapping of loss name to scalar tensor, and a dict of per-step
-            metrics namespaced as ``<loss>/<metric>``.
+            metrics namespaced as ``<loss>/<metric>``. A missing peak population
+            has a ``None`` diagnostic.
         """
         config = self._multi_objective_config
         losses: dict[str, Tensor] = {}
-        metrics: dict[str, Tensor] = {}
+        metrics: dict[str, Tensor | None] = {}
         spectrum_embed = memories[:, 0]
         peak_memory, peak_mask, _peak_mz = self._real_peak_memory(memories, mem_masks, encoder_mz)
 
@@ -229,6 +230,9 @@ class MultiObjectiveMixin:
                 retrieval_inputs=retrieval_inputs,
             )
             losses.update(fragment_losses)
+            # Reserve the same reduction slots on ranks without labeled or open-set peaks.
+            for name in ("ion_accuracy", "charge_accuracy", "open_set_support_gap"):
+                metrics[f"fragment/{name}"] = None
             metrics.update({f"fragment/{k}": v for k, v in fragment_metrics.items()})
 
         if config["composition"]["enabled"]:

@@ -530,21 +530,7 @@ class TestMultiGPUTraining:
         tiny_datamodule_config: dict,
         tmp_path: Path,
     ) -> None:
-        """Gradient-cosine diagnostic must survive real DDP and log a finite value.
-
-        This needs real hardware because none of its failure modes exist on CPU
-        with a mocked trainer:
-
-        - `_log_encoder_gradient_cosine` runs two extra
-          ``autograd.grad(retain_graph=True)`` traversals inside ``training_step``.
-          Under DDP the reducer attaches autograd hooks to the same graph, and a
-          premature traversal can trip "marking a variable ready twice"-style
-          errors that single-process runs never hit.
-        - The ``self.log(..., sync_dist=True)`` call is an NCCL collective: if any
-          rank skips it (e.g. the no-shared-gradient RuntimeError fires on one
-          rank only), the job deadlocks instead of failing — observable only with
-          a real process group and a timeout.
-        """
+        """Exercise the auxiliary encoder gradient traversals under DDP and log their cosine."""
         model = create_tiny_model(
             {**tiny_alphanovo_config, "gradient_cosine_interval": 1},
             integration_alphabet,

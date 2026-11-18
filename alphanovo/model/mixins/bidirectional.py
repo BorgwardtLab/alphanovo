@@ -197,15 +197,15 @@ class BidirectionalDecodingMixin:
             self._directional_inference_step(batch, prediction_method=prediction_method)
         )
 
-    def _log_encoder_gradient_cosine(self, ce_losses: dict[DecodeDirection, torch.Tensor]) -> None:
+    def _encoder_gradient_cosine(self, ce_losses: dict[DecodeDirection, torch.Tensor]) -> torch.Tensor | None:
         """Sample exact encoder-parameter gradient agreement without host synchronization."""
         interval = self.gradient_cosine_interval
         if interval is None:
-            return
+            return None
 
         step = self.global_step
         if step % interval != 0 or self._last_gradient_cosine_step == step:
-            return
+            return None
         self._last_gradient_cosine_step = step
 
         parameters = tuple(parameter for parameter in self.encoder.parameters() if parameter.requires_grad)
@@ -233,8 +233,7 @@ class BidirectionalDecodingMixin:
         forward_norm_sq = torch.stack([torch.sum(forward.square()) for forward, _ in gradient_pairs]).sum()
         reverse_norm_sq = torch.stack([torch.sum(reverse.square()) for _, reverse in gradient_pairs]).sum()
         denominator = torch.sqrt(forward_norm_sq * reverse_norm_sq).clamp_min(torch.finfo(dot.dtype).tiny)
-        cosine = dot / denominator
-        self.log("train/encoder_gradient_cosine", cosine.detach(), on_step=True, sync_dist=True)
+        return dot / denominator
 
     def validate_checkpoint_decoder_directions(
         self,
