@@ -88,7 +88,7 @@ def render_validation(root: Path, output: Path) -> None:
         validation.alignment_record(example, SimpleNamespace(**selected["pairs"]), SimpleNamespace(**selected["loci"])),
         validation.clustering_values(pd.read_csv(population_flow)),
         validation.attribution_rows(source_counts),
-        validation.mapping_rows(mapping_counts, "any_reference"),
+        validation.mapping_rows(mapping_counts),
         len(lca),
         LAYOUT["supplement"],
     )

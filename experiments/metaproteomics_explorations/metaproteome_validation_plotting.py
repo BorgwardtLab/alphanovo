@@ -118,22 +118,20 @@ def attribution_rows(source_counts: pd.DataFrame) -> list[dict]:
     ]
 
 
-def mapping_rows(mapping_counts: pd.DataFrame, definition: str) -> list[dict]:
-    """Count mapped, unmapped and incompletely searched peptides under one reference definition.
+def mapping_rows(mapping_counts: pd.DataFrame) -> list[dict]:
+    """Count mapped, unmapped and incompletely searched peptides found in any reference.
 
     Parameters
     ----------
     mapping_counts : pandas.DataFrame
         Counts with ``definition``, ``state`` and ``distinct_peptides``.
-    definition : str
-        ``any_reference`` or ``uniref100``.
 
     Returns
     -------
     list of dict
         One row per mapping state.
     """
-    mapping = mapping_counts.loc[mapping_counts.definition.eq(definition)].set_index("state")
+    mapping = mapping_counts.loc[mapping_counts.definition.eq("any_reference")].set_index("state")
     return [
         {"category": state, "display": label, "Peptides": int(mapping.loc[state, "distinct_peptides"])}
         for state, label in MAPPING_STATES

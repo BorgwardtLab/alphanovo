@@ -74,9 +74,8 @@ def test_annotation_keeps_each_peptidoform_of_one_scan_and_orders_modifications_
                 "precursorList": {"precursor": [{"selectedIonList": {"selectedIon": [{"charge state": 2}]}}]},
             }
 
-    records, reads, _ = evidence.annotate_batch(translated, Reader(), {7: "scan=7"}, fragments)
+    records = evidence.annotate_batch(translated, Reader(), {7: "scan=7"}, fragments)
     by_sequence = {row["sequence"]: row for row in records}
-    assert reads == 1
     assert {row["pattern"] for row in records} == set(sequences)
     assert (by_sequence["MACKRKR"]["mods"], by_sequence["MACKRKR"]["mod_sites"]) == (
         "Oxidation@M;Carbamidomethyl@C",

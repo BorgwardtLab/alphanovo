@@ -484,8 +484,9 @@ def clear_polar(ax: Axes) -> None:
     ax.set_axis_off()
 
 
-def _draw_taxonomy_tree(ax: Axes, root: TaxonNode, size: float, hub_text: str) -> None:
+def _draw_taxonomy_tree(ax: Axes, root: TaxonNode) -> None:
     """Draw radial taxonomic containment bands in a polar axes, sized to fill it."""
+    size = TREE_RIM_FONT_PT
     leaves = _tree_leaves(root)
     colors = _tree_node_colors(root)
     max_rows = max(1, *(max(leaf.n_catalogue, leaf.n_appended) for leaf in leaves))
@@ -507,7 +508,7 @@ def _draw_taxonomy_tree(ax: Axes, root: TaxonNode, size: float, hub_text: str) -
         _draw_tree_bars(ax, leaves, geometry, slot, color_of, max_rows)
         _label_tree_leaves(ax, leaves, geometry, size, widths)
         _annotate_tree_ranks(ax, geometry, size)
-        _annotate_tree_hub(ax, geometry, hub_text)
+        _annotate_tree_hub(ax, geometry, f"phylum identified\n{root.n_peptides:,} peptides")
         headroom = _tree_ink_headroom(ax)
         if headroom <= 1.0 + TREE_FIT_TOLERANCE:
             break
@@ -516,7 +517,7 @@ def _draw_taxonomy_tree(ax: Axes, root: TaxonNode, size: float, hub_text: str) -
 
 def draw_taxonomy(ax: Axes, root: TaxonNode) -> None:
     """Draw the wheel at its box size, then its phylum and contribution keys in the box corners."""
-    _draw_taxonomy_tree(ax, root, TREE_RIM_FONT_PT, f"phylum identified\n{root.n_peptides:,} peptides")
+    _draw_taxonomy_tree(ax, root)
     colors = _tree_phylum_colors(root)
     phyla = [
         Patch(facecolor=colors[node.name], label=_display_taxon(node.name)) for node in root.children if not node.pooled

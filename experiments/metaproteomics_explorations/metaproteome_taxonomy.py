@@ -20,7 +20,6 @@ food-species counts drawn in Figure 5.
 """
 
 from concurrent.futures import ProcessPoolExecutor
-from functools import partial
 from itertools import batched
 from multiprocessing import get_context
 from pathlib import Path
@@ -51,6 +50,7 @@ from experiments.metaproteomics_explorations.ncbi_taxonomy import (
 )
 
 SEARCH_NAME = "pooled_augmented"
+ANNOTATION_BATCH_SIZE = 256
 FRAGMENT_TYPES = get_charged_frag_types(
     ["a", "x", "b", "y", "c", "z", "b_NH3", "y_NH3", "b_H2O", "y_H2O", "c_lossH", "z_addH"], 2
 )
@@ -120,19 +120,19 @@ def accepted_psms(run_root: Path) -> pd.DataFrame:
     )
 
 
-def _annotate_run(mzml: str, psms: pd.DataFrame, batch_size: int) -> pd.DataFrame:
+def _annotate_run(mzml: str, psms: pd.DataFrame) -> pd.DataFrame:
     translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATIONS), 0.0001, {})
     records = []
     with evidence.PreIndexedMzML(mzml, use_index=True, read_schema=False, iterative=True) as reader:
         scans = evidence.native_index(reader)
-        for batch in batched(psms.to_dict("records"), batch_size, strict=False):
+        for batch in batched(psms.to_dict("records"), ANNOTATION_BATCH_SIZE, strict=False):
             translated = list(evidence.translate_batch(list(batch), translator))
-            records.extend(evidence.annotate_batch(translated, reader, scans, FRAGMENT_TYPES)[0])
+            records.extend(evidence.annotate_batch(translated, reader, scans, FRAGMENT_TYPES))
     logger.info("Annotated {:,} accepted PSMs of {}", len(records), Path(mzml).stem)
     return pd.DataFrame(records)
 
 
-def annotate_spectra(psms: pd.DataFrame, mzml: dict[str, str], workers: int, batch_size: int) -> pd.DataFrame:
+def annotate_spectra(psms: pd.DataFrame, mzml: dict[str, str], workers: int) -> pd.DataFrame:
     """Add each PSM's AlphaBase modifications and its fragment-resolved residue bag.
 
     Parameters
@@ -143,8 +143,6 @@ def annotate_spectra(psms: pd.DataFrame, mzml: dict[str, str], workers: int, bat
         mzML path per acquisition.
     workers : int
         Acquisitions annotated in parallel.
-    batch_size : int
-        PSMs annotated together.
 
     Returns
     -------
@@ -153,9 +151,7 @@ def annotate_spectra(psms: pd.DataFrame, mzml: dict[str, str], workers: int, bat
     """
     groups = dict(tuple(psms.groupby("sample", sort=True)))
     with ProcessPoolExecutor(workers, mp_context=get_context("spawn")) as pool:
-        annotated = pool.map(
-            partial(_annotate_run, batch_size=batch_size), [mzml[run] for run in groups], groups.values()
-        )
+        annotated = pool.map(_annotate_run, [mzml[run] for run in groups], groups.values())
         return pd.concat(list(annotated), ignore_index=True)
 
 
@@ -220,7 +216,7 @@ def peptide_queries(psms: pd.DataFrame) -> pd.DataFrame:
     return pd.concat([sequences, bags], ignore_index=True).drop_duplicates(ignore_index=True)
 
 
-def prepare(run_root: Path, output: Path, workers: int, batch_size: int = 256) -> None:
+def prepare(run_root: Path, output: Path, workers: int) -> None:
     """Annotate accepted PSMs and write the peptide queries for the reference scan.
 
     Parameters
@@ -232,12 +228,10 @@ def prepare(run_root: Path, output: Path, workers: int, batch_size: int = 256) -
         and ``queries.parquet``.
     workers : int
         Acquisitions annotated in parallel.
-    batch_size : int
-        PSMs annotated together.
     """
     search = next(row for row in json2dict(run_root / "PREPARED.json")["searches"] if row["name"] == SEARCH_NAME)
     mzml = {Path(path).stem: path for name, path in search["inputs"].items() if name.startswith("acquisition_")}
-    psms = annotate_spectra(accepted_psms(run_root), mzml, workers, batch_size)
+    psms = annotate_spectra(accepted_psms(run_root), mzml, workers)
     psms["bag"] = psms["pattern"].map(residue_bag)
     psms["bag_searchable"] = psms["bag"].map(lambda bag: bag is None or is_searchable_pattern(bag))
     output.mkdir(parents=True)

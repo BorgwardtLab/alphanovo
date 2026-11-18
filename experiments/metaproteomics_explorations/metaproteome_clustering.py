@@ -106,7 +106,7 @@ def pooled_population(source: Path, candidates: pd.DataFrame, output: Path) -> N
     peptides.reset_index()[PEPTIDE_COLUMNS].to_parquet(output / "peptides.parquet", index=False)
 
 
-def run(config: dict, inputs: dict, output: Path | None = None) -> Path:
+def run(config: dict, inputs: dict) -> None:
     """Locate peptide sequences absent from the searched UHGP90 proteins.
 
     Parameters
@@ -114,17 +114,11 @@ def run(config: dict, inputs: dict, output: Path | None = None) -> Path:
     config : dict
         Input paths, UHGP membership TSVs, worker settings and the supplement's example.
     inputs : dict
-        Acquisition records linking each sample to its mzML file.
-    output : Path, optional
-        Destination; ``validation/pooled`` under the analysis directory by default.
-
-    Returns
-    -------
-    Path
-        Directory containing peptide matches, clustering evidence and the example.
+        Acquisition records linking each sample to its mzML file; results go to
+        ``validation/pooled`` under the analysis directory.
     """
     run_root = Path(config["paths"]["output_dir"])
-    root = run_root / "validation/pooled" if output is None else output
+    root = run_root / "validation/pooled"
     workers = config["workflow"]["stages"]["validation"]["cpus_per_task"]
     prepared = json2dict(run_root / "PREPARED.json")
     candidates = pd.read_parquet(prepared["candidate_populations"]["pooled"]["retention"])
@@ -141,11 +135,10 @@ def run(config: dict, inputs: dict, output: Path | None = None) -> Path:
         fasta90=Path(config["references"]["microbial"]),
         output=root / "linkage/extracted",
     )
-    alignment.run(root, workers=workers, max_alignment_cells=25_000_000)
+    alignment.run(root, workers=workers)
     report.run(
         root,
         config["validation"]["example"],
         mzml={row["run"]: Path(row["mzml"]) for row in inputs["runs"]},
         fragger_params=run_root / "searches/pooled_augmented/fragger.params",
     )
-    return root

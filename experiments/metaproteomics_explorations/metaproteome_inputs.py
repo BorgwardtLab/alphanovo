@@ -350,7 +350,7 @@ def prepare_reference_searches(config: dict) -> Path:
     return root / "REFERENCE.json"
 
 
-def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
+def prepare_searches(config: dict, inputs: dict, candidates: dict) -> None:
     """Build target/decoy FASTAs and configurations for the expanded MSFragger searches.
 
     Parameters
@@ -360,11 +360,6 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
     candidates : dict
         Separate pooled, A/B/C discovery and all12 populations, each containing
         ``targets`` and complete ``retention`` paths.
-
-    Returns
-    -------
-    Path
-        ``PREPARED.json`` listing FASTAs, settings and paths of all eleven searches.
     """
     if set(candidates) != set(CANDIDATE_SCOPES):
         raise ValueError("Candidate construction must cover pooled, A, B, C and all12 independently")
@@ -399,10 +394,9 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
     }
 
     write_json(root / "PREPARED.json", record)
-    return root / "PREPARED.json"
 
 
-def search_one(config: dict, name: str) -> Path:
+def search_one(config: dict, name: str) -> None:
     """Run one MSFragger search with the configured digestion and modification settings.
 
     Parameters
@@ -411,13 +405,6 @@ def search_one(config: dict, name: str) -> Path:
         Resolved Figure 5 configuration.
     name : str
         Search prepared under ``search_inputs``.
-
-    Returns
-    -------
-    Path
-        The search's ``COMPLETE.json``.
     """
-    root = Path(config["paths"]["output_dir"])
     search_config = OmegaConf.load(_search_input(config, name, "yaml"))
     dda_search.run_dda_search(search_config, scratch_root=Path(config["scratch_root"]))
-    return root / "searches" / name / "COMPLETE.json"

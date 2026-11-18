@@ -97,7 +97,7 @@ def discovery_scopes(inputs: dict) -> dict[str, set[str]]:
     }
 
 
-def prepare_scope(config: dict, inputs: dict, scope: str) -> dict:
+def prepare_scope(config: dict, inputs: dict, scope: str) -> None:
     """Write the candidate FASTA and retention table for one discovery set.
 
     Discovery sets are independent, so each can run in its own allocation.
@@ -109,12 +109,7 @@ def prepare_scope(config: dict, inputs: dict, scope: str) -> dict:
     inputs : dict
         Prediction table paths and discovery/held-out injection splits.
     scope : str
-        Discovery set named by ``discovery_scopes``.
-
-    Returns
-    -------
-    dict
-        Target FASTA and retention-table paths for this discovery set."""
+        Discovery set named by ``discovery_scopes``."""
     selected = discovery_scopes(inputs)[scope]
     stage = Path(config["paths"]["output_dir"]) / "candidates" / scope
     stage.mkdir(parents=True, exist_ok=False)
@@ -146,7 +141,6 @@ def prepare_scope(config: dict, inputs: dict, scope: str) -> dict:
             handle.write(f">{row.protein_id}\n{row.sequence}\n")
     outputs = {"targets": str(stage / "targets.faa"), "retention": str(stage / "retention.parquet")}
     write_json(stage / "COMPLETE.json", {"outputs": outputs})
-    return outputs
 
 
 def combine_candidates(config: dict, inputs: dict) -> dict:

@@ -109,7 +109,7 @@ def _report(config: dict) -> None:
 def _validate(config: dict) -> None:
     root = Path(config["paths"]["output_dir"])
     validation.run_reinjection(root, root / "validation" / "reinjection")
-    clustering.run(config, _raw(config), output=root / "validation" / "pooled")
+    clustering.run(config, _raw(config))
 
 
 def _render(config: dict) -> None:

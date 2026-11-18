@@ -38,6 +38,7 @@ ALIGNER = {
 MINIMUM_PAIRED_IDENTITY = 0.8
 MINIMUM_SHORTER_PAIRED_COVERAGE = 0.8
 ANCHOR_RESIDUES = 5
+MAX_ALIGNMENT_CELLS = 25_000_000
 
 PAIR_SCHEMA = pa.schema(
     [
@@ -102,7 +103,7 @@ def _fasta(path: Path, requested_ids: set[str]) -> tuple[dict[str, str], dict[st
     return sequences, conflicts
 
 
-def _align(member: str, representative: str, aligner: PairwiseAligner, max_cells: int) -> dict:
+def _align(member: str, representative: str, aligner: PairwiseAligner) -> dict:
     result = {
         "member_sequence": member,
         "representative_sequence": representative,
@@ -120,7 +121,7 @@ def _align(member: str, representative: str, aligner: PairwiseAligner, max_cells
     if not member or not representative:
         result["reason"] = "empty_protein_sequence"
         return result
-    if len(member) * len(representative) > max_cells:
+    if len(member) * len(representative) > MAX_ALIGNMENT_CELLS:
         result["reason"] = "alignment_cell_limit_unresolved"
         return result
     normalized_member = normalize_peptide_sequence(member)
@@ -166,7 +167,7 @@ def _exact_flank_anchor(indices: np.ndarray, member: str, representative: str, l
 
 
 def assess_locus(
-    hit: dict, pair: dict, representative_id: str | None, pair_id: str | None, unresolved_reason: str = ""
+    hit: dict, pair: dict, representative_id: str | None, pair_id: str | None, unresolved_reason: str
 ) -> dict:
     """Check whether a peptide location differs from the linked cluster representative.
 
@@ -280,7 +281,7 @@ def _compare_task(task: dict) -> tuple[dict | None, list[dict]]:
     pair, pair_id, pair_row = {}, None, None
     if task["can_align"]:
         pair_id = json.dumps([protein_id, representative_id], separators=(",", ":"))
-        pair = _align(task["member"], task["representative"], _aligner(), task["max_cells"])
+        pair = _align(task["member"], task["representative"], _aligner())
         pair_row = {key: value for key, value in pair.items() if key != "indices"}
         pair_row.update(
             pair_id=pair_id,
@@ -331,7 +332,7 @@ def _linkage_caveat(protein_id: str, representative_id: str, lookups: dict) -> s
     return ""
 
 
-def _tasks(root: Path, hits: pd.DataFrame, max_alignment_cells: int) -> list[dict]:
+def _tasks(root: Path, hits: pd.DataFrame) -> list[dict]:
     members, member_conflicts = _fasta(root / "mapping/members.fasta", set(hits["protein_id"]))
     linkage = root / "linkage/extracted"
     representatives = parse_fasta(linkage / "representatives.fasta")
@@ -368,7 +369,6 @@ def _tasks(root: Path, hits: pd.DataFrame, max_alignment_cells: int) -> list[dic
                     "representative": representatives.get(representative_id),
                     "can_align": can_align,
                     "reason": reason,
-                    "max_cells": max_alignment_cells,
                     "original_member_ids": lookups["original_members"].get((protein_id, representative_id), []),
                     "searched_protein_ids": [representative_id] if representative_id in representatives else [],
                 }
@@ -376,7 +376,7 @@ def _tasks(root: Path, hits: pd.DataFrame, max_alignment_cells: int) -> list[dic
     return tasks
 
 
-def run(root: Path, *, workers: int, max_alignment_cells: int) -> None:
+def run(root: Path, *, workers: int) -> None:
     """Compare each peptide location with its linked UHGP90 representatives.
 
     Parameters
@@ -385,15 +385,13 @@ def run(root: Path, *, workers: int, max_alignment_cells: int) -> None:
         Clustering directory with ``mapping/`` and ``linkage/extracted/`` results.
     workers : int
         Alignment processes.
-    max_alignment_cells : int
-        Largest member-by-representative length product aligned; larger pairs stay unresolved.
     """
     destination = root / "alignments"
     destination.mkdir()
     eligible = set(pd.read_parquet(root / "mapping/eligible.parquet", columns=["norm"])["norm"])
     hits = pd.read_parquet(root / "mapping/uhgp100_hits.parquet")
     hits = hits[hits["norm"].isin(eligible)]
-    tasks = _tasks(root, hits, max_alignment_cells)
+    tasks = _tasks(root, hits)
     logger.info("Aligning {} member/representative tasks for {} loci", len(tasks), len(hits))
     with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
         results = list(pool.map(_compare_task, tasks, chunksize=8))

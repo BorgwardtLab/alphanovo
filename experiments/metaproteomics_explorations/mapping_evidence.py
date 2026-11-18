@@ -122,7 +122,7 @@ def _native_spectrum(
 
 def annotate_batch(
     rows: list[dict], reader: PreIndexedMzML, scans: dict[int, str], charged_types: list[str] | tuple[str, ...]
-) -> tuple[list[dict], int, int]:
+) -> list[dict]:
     """Annotate PSM spectra and record the residue order their fragments resolve.
 
     Parameters
@@ -139,9 +139,8 @@ def annotate_batch(
 
     Returns
     -------
-    tuple[list[dict], int, int]
-        Evidence records with an anchor-bag ``pattern``, the number of
-        spectra read and the number of peaks read.
+    list of dict
+        Evidence records with an anchor-bag ``pattern``.
     """
     ranges, spectra, blocks = {}, {}, []
     cursor = 0
@@ -199,4 +198,4 @@ def annotate_batch(
         record = {name: row[name] for name in EVIDENCE_COLUMNS if name in row}
         record["pattern"] = bag.to_string()
         output.append(record)
-    return output, len(ranges), cursor
+    return output
