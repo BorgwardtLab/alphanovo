@@ -133,7 +133,7 @@ def _analyze(config: DictConfig) -> None:
     max_length = int(settings["msfragger.digest_max_length"])
     receipt = json2dict(root / "entrapment_sets.json")
     executable = Path(search_config.tools.tools_folder) / dda.PHILOSOPHER_TOOL
-    pooled, by_run = [], []
+    pooled = []
     for level in dda.FDR_LEVELS:
         dda.filter_level(
             root / "search",
@@ -143,26 +143,10 @@ def _analyze(config: DictConfig) -> None:
             executable,
         )
         hits = dda.load_accepted(dda.sweep_psm(root / "search", level), set(prepared["runs"]))
-        combined = dda.sweep_rows(receipt, {level: hits}, max_length=max_length)
-        pooled.extend(combined)
-        by_run.extend(dda.sweep_rows(receipt, {level: hits}, max_length=max_length, runs=prepared["runs"]))
-        logger.info("FDR {}: {}", level, combined)
+        rows = dda.sweep_rows(receipt, {level: hits}, max_length=max_length)
+        pooled.extend(rows)
+        logger.info("FDR {}: {}", level, rows)
     pd.DataFrame(pooled).to_csv(root / "dda_qsweep.csv", index=False)
-    pd.DataFrame(by_run).to_csv(root / "dda_qsweep_per_run.csv", index=False)
-    working = [row for row in pooled if row["fdr_level"] == calibration.WORKING_LEVEL]
-    before, after = working
-    write_json(
-        root / "entrapment_summary.json",
-        {
-            "counting_unit": "distinct I/L-equivalent complete candidate and shuffled-control sequences",
-            "denominator": "accepted candidate plus entrapment peptides, excluding reference-shared assignments",
-            "min_length": dda.MIN_LENGTH,
-            "max_length": max_length,
-            "working_level": calibration.WORKING_LEVEL,
-            "estimates": working,
-            "retained_candidates_fraction": after["N_T"] / before["N_T"],
-        },
-    )
 
 
 def _run_stage(config: DictConfig, stage: Stage) -> None:

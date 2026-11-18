@@ -144,39 +144,31 @@ def sweep_rows(
     receipt: dict,
     accepted_by_level: dict[float, pd.DataFrame],
     max_length: int | None,
-    runs: list[str] | None = None,
 ) -> list[dict]:
     """Evaluate every estimator at every FDR level and evidence filter for one panel.
 
     Panel members longer than ``max_length``, the search's digest bound, cannot be identified
     whole and are not counted. The paired estimator ranks by the best Percolator
-    probability of each peptide, the DDA counterpart of ranking by PEP. If ``runs`` is
-    supplied, count each acquisition separately using the pooled-filtered rows, including
-    empty runs.
+    probability of each peptide, the DDA counterpart of ranking by PEP.
     """
     target_panel, entrap_panel = panel_sides(receipt, MIN_LENGTH, max_length)
     pairs = panel_pairs(receipt, MIN_LENGTH, max_length)
     rows = []
     for level, accepted in sorted(accepted_by_level.items()):
-        populations = [(None, accepted)] if runs is None else [(run, accepted.loc[accepted.run == run]) for run in runs]
-        for run, population in populations:
-            for evidence_filter, subset in (
-                ("none", population),
-                ("accept_list", population[population["Probability"].map(passes_percolator_probability).astype(bool)]),
-            ):
-                rows.append(
-                    {
-                        **({"run": run} if run is not None else {}),
-                        "target": receipt["target"],
-                        "donor": receipt["entrap"],
-                        "arm": "shuffled" if pairs is not None else "foreign",
-                        "evidence_filter": evidence_filter,
-                        "fdr_level": level,
-                        **estimate_panel(
-                            subset, target_panel, entrap_panel, pairs, "Probability", higher_is_better=True
-                        ),
-                    }
-                )
+        for evidence_filter, subset in (
+            ("none", accepted),
+            ("accept_list", accepted[accepted["Probability"].map(passes_percolator_probability).astype(bool)]),
+        ):
+            rows.append(
+                {
+                    "target": receipt["target"],
+                    "donor": receipt["entrap"],
+                    "arm": "shuffled" if pairs is not None else "foreign",
+                    "evidence_filter": evidence_filter,
+                    "fdr_level": level,
+                    **estimate_panel(subset, target_panel, entrap_panel, pairs, "Probability", higher_is_better=True),
+                }
+            )
     return rows
 
 
