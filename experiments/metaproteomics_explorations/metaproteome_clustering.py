@@ -123,5 +123,5 @@ def run(config: dict, inputs: dict) -> None:
         config["validation"]["example"],
         observations=observations,
         mzml={row["run"]: Path(row["mzml"]) for row in inputs["runs"]},
-        fragger_params=run_root / "searches/pooled_augmented/fragger.params",
+        workflow=run_root / "searches/pooled_augmented/search.workflow",
     )

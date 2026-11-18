@@ -10,7 +10,6 @@ bags) in the ``pattern`` column.
 """
 
 from collections.abc import Iterator
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -34,31 +33,6 @@ EVIDENCE_COLUMNS = (
     "mods",
     "mod_sites",
 )
-
-
-def read_settings(path: Path | str) -> dict[str, str]:
-    """Read a ``fragger.params`` file.
-
-    Parameters
-    ----------
-    path : Path or str
-        MSFragger parameter file.
-
-    Returns
-    -------
-    dict of str to str
-        Setting names and whitespace-normalized values, without comments.
-    """
-    settings = {}
-    for raw_line in Path(path).read_text().splitlines():
-        line = raw_line.partition("#")[0].strip()
-        if not line or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        if key.strip() in settings:
-            raise ValueError(f"Duplicate setting in {path}: {key}")
-        settings[key.strip()] = " ".join(value.split())
-    return settings
 
 
 def translate_batch(rows: list[dict], translator: MSFraggerModificationTranslator) -> Iterator[dict]:

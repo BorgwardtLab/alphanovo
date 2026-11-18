@@ -12,6 +12,7 @@ import pandas as pd
 from alphabase.peptide.fragment import FRAGMENT_TYPES, create_fragment_mz_dataframe, flatten_fragments
 from alphabase.spectral_library.annotate import annotate_spectrum
 
+from alphanovo.cli import dda_search
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 from experiments.metaproteomics_explorations import mapping_evidence as evidence
 from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
@@ -100,7 +101,7 @@ def _spectrum(mzml: Path, scan: int) -> dict:
 
 
 def example_data(  # noqa: PLR0913 -- observations, spectra, search parameters and alignments are separate files
-    root: Path, example: dict, loci: pd.DataFrame, *, observations: Path, mzml: dict[str, Path], fragger_params: Path
+    root: Path, example: dict, loci: pd.DataFrame, *, observations: Path, mzml: dict[str, Path], workflow: Path
 ) -> dict:
     """Read the named example's spectrum and alignment and annotate its fragments.
 
@@ -117,8 +118,8 @@ def example_data(  # noqa: PLR0913 -- observations, spectra, search parameters a
         Accepted pooled observations with their ``observation_id``.
     mzml : dict of str to Path
         mzML file of each acquisition.
-    fragger_params : Path
-        MSFragger parameters of the expanded search, supplying fragment types and tolerance.
+    workflow : Path
+        FragPipe workflow of the expanded search, supplying fragment types and tolerance.
 
     Returns
     -------
@@ -126,14 +127,14 @@ def example_data(  # noqa: PLR0913 -- observations, spectra, search parameters a
         ``example`` with peaks, annotated fragments and the window fragment's observed and representative
         m/z; ``pairs`` and ``loci`` rows of the selected locus.
     """
-    settings = evidence.read_settings(fragger_params)
-    if settings["fragment_mass_units"] != "1":
+    settings = dda_search.workflow_fields(workflow.read_text())
+    if settings["msfragger.fragment_mass_units"] != "1":
         raise ValueError("Fragment tolerance must be in ppm")
-    ppm = float(settings["fragment_mass_tolerance"])
+    ppm = float(settings["msfragger.fragment_mass_tolerance"])
     fragment_types = [
         f"{series}_z{charge}"
-        for series in settings["fragment_ion_series"].split(",")
-        for charge in range(1, int(settings["max_fragment_charge"]) + 1)
+        for series in settings["msfragger.fragment_ion_series"].split(",")
+        for charge in range(1, int(settings["msfragger.max_fragment_charge"]) + 1)
     ]
     observation = pd.read_parquet(observations, filters=[("observation_id", "==", example["observation_id"])]).iloc[0]
     translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATIONS), 0.0001, {})
@@ -278,7 +279,7 @@ def _write_summary_tables(
     pd.DataFrame(flow).to_csv(output / "population_flow.csv", index=False)
 
 
-def run(root: Path, example: dict, *, observations: Path, mzml: dict[str, Path], fragger_params: Path) -> None:
+def run(root: Path, example: dict, *, observations: Path, mzml: dict[str, Path], workflow: Path) -> None:
     """Write peptide tables from the assessed loci and the named example's annotated spectrum.
 
     Parameters
@@ -291,8 +292,8 @@ def run(root: Path, example: dict, *, observations: Path, mzml: dict[str, Path],
         Accepted pooled observations with their ``observation_id``.
     mzml : dict of str to Path
         mzML file of each acquisition.
-    fragger_params : Path
-        MSFragger parameters of the expanded search.
+    workflow : Path
+        FragPipe workflow of the expanded search.
     """
     output = root / "summary"
     output.mkdir()
@@ -324,5 +325,5 @@ def run(root: Path, example: dict, *, observations: Path, mzml: dict[str, Path],
     _write_summary_tables(exact=exact, output=output, peptides=peptides, population=population)
     write_json(
         output / "example_data.json",
-        example_data(root, example, loci, observations=observations, mzml=mzml, fragger_params=fragger_params),
+        example_data(root, example, loci, observations=observations, mzml=mzml, workflow=workflow),
     )
