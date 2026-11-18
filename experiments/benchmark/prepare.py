@@ -13,6 +13,7 @@ import yaml
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
+from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.peptides import parse_modified_sequence, peptide_annotations, reference_residue_masses
 from alphanovo.peptides.annotations import RESIDUES
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
@@ -84,6 +85,31 @@ def _count_values(values: np.ndarray, dtype: np.dtype) -> np.ndarray:
     """Preserve the existing count dtype when it represents every new value exactly."""
     converted = values.astype(dtype)
     return converted if np.array_equal(converted, values) else values
+
+
+def set_model_precursor_mz(frame: pd.DataFrame, *, source: str | Path) -> None:
+    """Set the native model input and retain the original library m/z.
+
+    Parameters
+    ----------
+    frame : pandas.DataFrame
+        Preparation copy with acquisition identities. Updated in place.
+    source : str or pathlib.Path
+        Input name for reporting a missing precursor column.
+    """
+    column = ColumnConfig.resolve_precursor_mz_column(frame.columns, source=source)
+    values = frame[column].to_numpy(dtype=np.float64, na_value=np.nan)
+    invalid = np.flatnonzero(~np.isfinite(values) | (values <= 0))
+    if invalid.size:
+        index = invalid[0]
+        raise ValueError(
+            f"{frame.source_file.iloc[index]}, spectrum {frame.source_spectrum_id.iloc[index]}: "
+            f"invalid {column} {values[index]}."
+        )
+    if column == "precursor_mz_observed":
+        if "precursor_mz" in frame and "precursor_mz_reference" not in frame:
+            frame["precursor_mz_reference"] = frame["precursor_mz"]
+        frame["precursor_mz"] = frame[column]
 
 
 def _fragment_indices(frame: pd.DataFrame, fragments_count: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -163,6 +189,7 @@ def write_prepared_inputs(  # noqa: PLR0913, PLR0915 - assemble one shared cohor
         frame["source_spectrum_id"] if "source_spectrum_id" in frame else frame["spec_idx"].astype(str)
     )
     validate_spectrum_identity(frame, where=name, require_unique=False)
+    set_model_precursor_mz(frame, source=name)
     # TODO: User review pending: compare exact peaks and precursor metadata here
     # before assigning entry IDs, retaining distinct reference labels. Review
     # cross-acquisition merging and spectrum counts; see preparation.md.
@@ -222,7 +249,11 @@ def write_prepared_inputs(  # noqa: PLR0913, PLR0915 - assemble one shared cohor
             convert_speclib_to_mgf(export, path_mgf)
     else:
         convert_speclib_to_mgf(path_hdf, path_mgf)
-    annotations = [column for column in ("rawbase", "scan", "sample", "peptide_unmod", "hla", "dr") if column in frame]
+    annotations = [
+        column
+        for column in ("rawbase", "scan", "sample", "peptide_unmod", "hla", "dr", "precursor_mz_reference")
+        if column in frame
+    ]
     references = frame[[*PSM_KEYS, *annotations, "source_input_entry_id", "source_input_position"]].assign(
         dataset=dataset,
         species=species,

@@ -15,6 +15,7 @@ from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from experiments.benchmark.evaluation import ENTRY_KEYS, align_predictions, load_references
 from experiments.benchmark.prepare import _fragment_indices, app, prepare, write_prepared_inputs
 from experiments.benchmark.scoring import score_predictions
+from experiments.benchmark.spectrum_identity import iter_mgf_metadata
 
 
 @pytest.fixture
@@ -80,6 +81,8 @@ def fragment_library(request):
 
 
 def test_fragment_assembly_preserves_reordered_and_repeated_spectra(fragment_library, tmp_path):
+    fragment_library.precursor_df["precursor_mz"] = [467.243893, 500.0, 467.735074]
+    fragment_library.precursor_df["precursor_mz_observed"] = [467.2445, 500.125, 467.2445]
     original = fragment_library.precursor_df.copy()
     references, mapping = write_prepared_inputs(
         fragment_library,
@@ -101,6 +104,11 @@ def test_fragment_assembly_preserves_reordered_and_repeated_spectra(fragment_lib
     pd.testing.assert_frame_equal(prepared.precursor_df[expected.columns], expected)
     assert references.source_spectrum_id.tolist() == ["2", "0", "2"]
     assert references.sequence.tolist() == ["ACDE", "PEPTIDE", "MPEP"]
+    expected_mz = original.precursor_mz_observed.tolist()
+    assert prepared.precursor_df.precursor_mz.tolist() == expected_mz
+    assert [float(params["pepmass"]) for params in iter_mgf_metadata(tmp_path / "selected.mgf")] == expected_mz
+    assert references.precursor_mz_reference.tolist() == original.precursor_mz.tolist()
+    assert prepared.precursor_df.precursor_mz_reference.tolist() == original.precursor_mz.tolist()
     assert mapping.groupby("input_format").size().to_dict() == {"hdf": 3, "mgf": 3}
     pd.testing.assert_frame_equal(fragment_library.precursor_df, original)
 
@@ -169,7 +177,10 @@ def test_fragment_assembly_rejects_invalid_offsets(offsets):
 
 
 def test_prepared_formats_preserve_two_labels_and_overlapping_native_ids(prepared_config, tmp_path):
-    summary = prepare(prepared_config)
+    with pytest.warns(UserWarning, match="precursor_mz_observed is absent") as warnings:
+        summary = prepare(prepared_config)
+    fallbacks = [str(w.message) for w in warnings if "precursor_mz_observed is absent" in str(w.message)]
+    assert [message.partition(":")[0] for message in fallbacks] == ["first", "second"]
     assert summary == {
         "psms": 3,
         "spectra": 2,

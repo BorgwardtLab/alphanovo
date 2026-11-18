@@ -26,7 +26,13 @@ from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 from experiments.benchmark.curated_inputs import validate_hdf
-from experiments.benchmark.prepare import PSM_KEYS, _count_values, finish_preparation, write_prepared_inputs
+from experiments.benchmark.prepare import (
+    PSM_KEYS,
+    _count_values,
+    finish_preparation,
+    set_model_precursor_mz,
+    write_prepared_inputs,
+)
 
 app = typer.Typer(add_completion=False)
 
@@ -289,12 +295,9 @@ def _prepare_reference(
     result[columns_added] = metadata[columns_added]
     result.loc[:, columns_existing] = metadata[columns_existing]
     result["charge"] = result.charge_observed
-    if "precursor_mz_reference" not in result:
-        result["precursor_mz_reference"] = frame.precursor_mz
-    result["precursor_mz"] = result.precursor_mz_observed
+    set_model_precursor_mz(result, source=directory)
     result = result.drop(columns=["mod_seq_charge_hash"], errors="ignore")
     assert result.spec_idx.tolist() == frame.spec_idx.tolist(), "Reference order changed"
-    assert (result.precursor_mz_observed > 0).all(), "Acquisition m/z must be positive"
     lengths = acquired_spectra.mzs.map(len).to_numpy(dtype=np.int64)
     stops = np.cumsum(lengths, dtype=np.int64)
     result["flat_frag_start_idx"] = _count_values(np.concatenate(([0], stops[:-1])), result.flat_frag_start_idx.dtype)
