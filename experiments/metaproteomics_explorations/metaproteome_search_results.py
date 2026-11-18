@@ -25,8 +25,7 @@ import pandas as pd
 from loguru import logger
 from omegaconf import OmegaConf
 
-from alphanovo.constants.search import ACCEPT_PROBABILITY
-from alphanovo.entrapment.accepted_psms import appended_only, target_proteins
+from alphanovo.entrapment.accepted_psms import appended_only, passes_percolator_probability, read_target_rows
 from alphanovo.utils import peptides
 from alphanovo.utils.io import json2dict
 from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
@@ -43,22 +42,6 @@ PSM_COLUMNS = {
     "Observed M/Z": "precursor_mz",
     "Retention": "retention",
 }
-
-
-def _read_report(path: Path, columns: list[str]) -> pd.DataFrame:
-    """Read FragPipe report columns, keeping rows with a target protein and listing those proteins."""
-    frame = pd.read_csv(
-        path,
-        sep="\t",
-        usecols=[*columns, "Protein", "Mapped Proteins"],
-        keep_default_na=False,
-        float_precision="round_trip",
-    )
-    frame["targets"] = [
-        target_proteins({"Protein": protein, "Mapped Proteins": mapped})
-        for protein, mapped in zip(frame["Protein"], frame["Mapped Proteins"], strict=True)
-    ]
-    return frame.loc[frame["targets"].map(bool)]
 
 
 def _credit(targets: pd.Series) -> dict[str, pd.Series]:
@@ -85,12 +68,12 @@ def prepare_search(run_root: Path, search_name: str, output: Path) -> None:
     row = next(row for row in json2dict(run_root / "PREPARED.json")["searches"] if row["name"] == search_name)
     reports = Path(OmegaConf.load(Path(row["config"])).paths.output_dir)
     psm_path, ion_path, peptide_path = (next(reports.rglob(f"{label}.tsv")) for label in ("psm", "ion", "peptide"))
-    psms = _read_report(psm_path, list(PSM_COLUMNS)).rename(columns=PSM_COLUMNS)
-    psms = psms.loc[psms["probability"] >= ACCEPT_PROBABILITY]
-    report = _read_report(peptide_path, ["Peptide"])
+    psms = read_target_rows(psm_path, list(PSM_COLUMNS)).rename(columns=PSM_COLUMNS)
+    psms = psms.loc[psms["probability"].map(passes_percolator_probability).astype(bool)]
+    report = read_target_rows(peptide_path, ["Peptide"])
     report = report.loc[report["Peptide"].isin(set(psms["sequence"]))]
     if row["fold"] != "pooled":
-        ions = _read_report(ion_path, ["Peptide Sequence", "Modified Sequence", "Charge"])
+        ions = read_target_rows(ion_path, ["Peptide Sequence", "Modified Sequence", "Charge"])
         ion_keys = set(
             zip(
                 ions["Peptide Sequence"],
