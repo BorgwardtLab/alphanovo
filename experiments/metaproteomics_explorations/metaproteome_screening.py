@@ -134,7 +134,9 @@ def prepare_scope(config: dict, inputs: dict, scope: str) -> None:
         )
     del fasta
 
-    retention["protein_id"] = retention["normalized_sequence"].map(lambda value: f"a|alphanovo_{scope}_{value}")
+    retention["protein_id"] = retention["normalized_sequence"].map(
+        lambda value: extend_fasta.appended_accession(f"alphanovo_{scope}_{value}")
+    )
     retention.to_parquet(stage / "retention.parquet", index=False)
     with (stage / "targets.faa").open("x") as handle:
         for row in retention.loc[retention["retained"]].itertuples():

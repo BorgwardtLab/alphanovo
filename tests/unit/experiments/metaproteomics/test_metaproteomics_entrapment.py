@@ -165,21 +165,21 @@ def test_database_interleaves_controls_and_uses_shared_decoy_exclusions(tmp_path
     target = tmp_path / "targets.faa"
     reference = tmp_path / "reference.faa"
     database = tmp_path / "search.faa"
-    target.write_text(">a|alphanovo_pooled_ACDEFGHIK\nACDEFGHIK\n")
+    target.write_text(">a|alphanovo_pooled_ACDEFGHIK|alphanovo_pooled_ACDEFGHIK\nACDEFGHIK\n")
     reference.write_text(">reference\nMPEPTIDEK\n>rev_reference\nKEDITPEPM\n")
     write_interleaved_database(target, reference, [("ACDEFGHIK", control)], database)
     records = list(fasta.read(str(database)))
     assert records[:2] == [("reference", "MPEPTIDEK"), ("rev_reference", "KEDITPEPM")]
     assert records[2:4] == [
-        ("a|alphanovo_pooled_ACDEFGHIK", "ACDEFGHIK"),
-        ("a|entrap_pooled_ACDEFGHIK", control),
+        ("a|alphanovo_pooled_ACDEFGHIK|alphanovo_pooled_ACDEFGHIK", "ACDEFGHIK"),
+        ("a|entrap_pooled_ACDEFGHIK|entrap_pooled_ACDEFGHIK", control),
     ]
     if control == "IHGFEDCAK":
         assert len(records) == 4
     else:
         assert records[4:] == [
-            ("rev_a|alphanovo_pooled_ACDEFGHIK", "IHGFEDCAK"),
-            ("rev_a|entrap_pooled_ACDEFGHIK", control[-2::-1] + control[-1]),
+            ("rev_a|alphanovo_pooled_ACDEFGHIK|alphanovo_pooled_ACDEFGHIK", "IHGFEDCAK"),
+            ("rev_a|entrap_pooled_ACDEFGHIK|entrap_pooled_ACDEFGHIK", control[-2::-1] + control[-1]),
         ]
 
 

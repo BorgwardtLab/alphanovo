@@ -11,6 +11,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from alphanovo.cli import dda_search
+from alphanovo.cli.extend_fasta import appended_accession
 from alphanovo.constants.search import DECOY_PREFIX
 from alphanovo.entrapment.panels import build_shuffled_pairs, prediction_frames, unexplained_by_reference
 from alphanovo.utils.anchor_bag_matcher import parse_pattern
@@ -127,7 +128,7 @@ def write_interleaved_database(source_targets: Path, reference_decoys: Path, pai
     with appended.open("x") as handle:
         for header, sequence in records:
             control = controls[normalize_peptide_sequence(sequence)]
-            handle.write(f">{header}\n{sequence}\n>a|entrap_pooled_{sequence}\n{control}\n")
+            handle.write(f">{header}\n{sequence}\n>{appended_accession(f'entrap_pooled_{sequence}')}\n{control}\n")
     decoys = destination.with_name("appended_target_decoy.faa")
     dda_search.prepare_target_decoys(appended, decoys)
     appended_records = dict(read_fasta_records(decoys))
@@ -135,7 +136,7 @@ def write_interleaved_database(source_targets: Path, reference_decoys: Path, pai
         shutil.copyfileobj(reference, output, 8 * 1024 * 1024)
         output.write(b"\n")
         for header, sequence in records:
-            control_header = f"a|entrap_pooled_{sequence}"
+            control_header = appended_accession(f"entrap_pooled_{sequence}")
             for accession in (header, control_header, f"{DECOY_PREFIX}{header}", f"{DECOY_PREFIX}{control_header}"):
                 if accession in appended_records:
                     output.write(f">{accession}\n{appended_records[accession]}\n".encode())

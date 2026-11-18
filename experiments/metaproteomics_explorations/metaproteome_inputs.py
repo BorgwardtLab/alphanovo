@@ -11,6 +11,7 @@ from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
 from alphanovo.cli import dda_search, pseudo_fdr
+from alphanovo.constants.search import APPENDED_PREFIX, DECOY_PREFIX
 from alphanovo.utils.anchor_bag_matcher import parse_pattern
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
@@ -336,7 +337,7 @@ def prepare_reference_searches(config: dict) -> Path:
     concatenate_files([Path(config["references"][name]) for name in ("microbial", "human", "contaminant")], targets)
     with targets.open("rb") as handle:
         for line in handle:
-            if line.startswith((b">rev_", b">a|alphanovo")):
+            if line.startswith((f">{DECOY_PREFIX}".encode(), f">{APPENDED_PREFIX}".encode())):
                 raise ValueError("Reference inputs must contain reference targets without AN entries or decoys")
     standard = _search_input(config, "standard", "faa")
     dda_search.prepare_target_decoys(targets, standard)
