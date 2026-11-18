@@ -18,7 +18,7 @@ Example
 """
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -736,7 +736,7 @@ def _build_patterns_to_match(
     return patterns_to_match
 
 
-def _collect_seed_anchors(patterns_to_match: list[tuple[str, list]]) -> set[str]:
+def _collect_seed_anchors(patterns_to_match: Iterable[tuple[object, list]]) -> set[str]:
     """The anchors needing indexed positions: one seed per searchable pattern.
 
     Only seeds are indexed. Every other resolved residue is a known byte at a
@@ -749,6 +749,50 @@ def _collect_seed_anchors(patterns_to_match: list[tuple[str, list]]) -> set[str]
         if seed is not None:
             seeds.add(seed[1])
     return seeds
+
+
+def prepare_pattern_search[K](
+    patterns: Sequence[tuple[K, list[str | Counter]]], *, find_any: bool = False
+) -> Callable[[dict[str, str]], Iterator[tuple[K, list[PatternMatch]]]]:
+    """Prepare parsed patterns once for searching several reference chunks.
+
+    Seed anchors and the buffer padding depend only on the patterns, so they are
+    derived here and reused for every chunk, including chunks searched by forked
+    worker processes.
+
+    Parameters
+    ----------
+    patterns : Sequence[tuple[K, list[str | Counter]]]
+        A caller-chosen key and the elements from :func:`parse_pattern` per pattern.
+    find_any : bool, optional
+        Stop at the first match of each pattern in a chunk.
+
+    Returns
+    -------
+    Callable
+        Takes the proteins of one chunk, IDs mapped to normalized sequences, and
+        yields ``(key, matches)`` for every pattern in input order. ``matches`` is
+        empty when the chunk does not contain the pattern.
+
+    Example
+    -------
+    >>> from alphanovo.utils.anchor_bag_matcher import parse_pattern, prepare_pattern_search
+    >>> search = prepare_pattern_search([(7, parse_pattern("P[EP]TIDE"))])
+    >>> [(key, [match.protein_id for match in matches]) for key, matches in search({"P1": "MPEPTIDEK"})]
+    [(7, ['P1'])]
+    >>> list(search({"P2": "MKWWWK"}))
+    [(7, [])]
+    """
+    seeds = sorted(_collect_seed_anchors(patterns))
+    pad = max((sum(_compute_element_lengths(elements)) for _key, elements in patterns), default=0)
+
+    def search(proteins: dict[str, str]) -> Iterator[tuple[K, list[PatternMatch]]]:
+        flat = build_flat_proteome(proteins, str, pad=pad)
+        positions = find_anchor_positions(seeds, flat)
+        for key, elements in patterns:
+            yield key, match_pattern(elements, positions, flat, find_any=find_any)
+
+    return search
 
 
 def _reference_chunks(
@@ -889,19 +933,15 @@ def _pattern_matches(  # noqa: PLR0913 -- the matching options of anchor_bag_sea
         raise ValueError("Reference chunk size and pattern padding exceed the int32 position index")
 
     for chunk in _reference_chunks(fasta, max_reference_residues, normalizer):
-        flat = build_flat_proteome(chunk, str, pad=pattern_length_max)
-        positions = find_anchor_positions(sorted(_collect_seed_anchors(patterns_to_match)), flat)
-
+        search = prepare_pattern_search(patterns_to_match, find_any=find_any)
         pending = []
-        for original_pattern, elements in patterns_to_match:
-            matches = match_pattern(elements, positions, flat, find_any=find_any)
+        for (original_pattern, elements), (_, matches) in zip(patterns_to_match, search(chunk), strict=True):
             if not matches or not find_any:
                 pending.append((original_pattern, elements))
             if matches:
                 yield original_pattern, matches
 
         patterns_to_match = pending
-        del flat, positions
         if not patterns_to_match:
             break
 

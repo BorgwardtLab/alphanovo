@@ -10,18 +10,13 @@ keep the cluster TaxID and whether the cluster representative is a human
 protein.
 """
 
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import ahocorasick
 import pandas as pd
 
-from alphanovo.utils.anchor_bag_matcher import (
-    _collect_seed_anchors,
-    build_flat_proteome,
-    find_anchor_positions,
-    match_pattern,
-    parse_pattern,
-)
+from alphanovo.utils.anchor_bag_matcher import PatternMatch, parse_pattern, prepare_pattern_search
 from alphanovo.utils.fasta_mapping import scan_protein_slices
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations.fasta_partitions import partition_count, read_fasta_partition
@@ -35,10 +30,9 @@ def _scan_partition(
     task: tuple[str, Path, int],
     output: Path,
     automaton: ahocorasick.Automaton,
-    bags: tuple[list[tuple[int, list]], list[str], int],
+    search_bags: Callable[[dict], Iterator[tuple[int, list[PatternMatch]]]],
 ) -> str:
     reference, fasta, partition = task
-    patterns, seeds, pattern_length_max = bags
     headers, proteins = [], {}
     for header, sequence in read_fasta_partition(fasta, partition):
         proteins[len(headers)] = normalize_peptide_sequence(sequence)
@@ -48,12 +42,10 @@ def _scan_partition(
         for record, sequence in proteins.items()
         for query_id in {query_id for _, query_id in automaton.iter(sequence)}
     ]
-    flat = build_flat_proteome(proteins, str, pad=pattern_length_max)
-    positions = find_anchor_positions(seeds, flat)
     rows.extend(
         (query_id, record)
-        for query_id, elements in patterns
-        for record in {match.protein_id for match in match_pattern(elements, positions, flat)}
+        for query_id, matches in search_bags(proteins)
+        for record in {match.protein_id for match in matches}
     )
     hits = pd.DataFrame(rows, columns=["query_id", "record"], dtype="int64")
     if reference == "uniref100":
@@ -95,11 +87,11 @@ def scan(queries: Path, references: dict[str, str], output: Path, workers: int) 
     for query_id, value in zip(sequences["query_id"].tolist(), sequences["value"].tolist(), strict=True):
         automaton.add_word(value, query_id)
     automaton.make_automaton()
-    parsed = {value: parse_pattern(value, str) for value in bags["value"].tolist()}
-    bag_patterns = (
-        list(zip(bags["query_id"].tolist(), parsed.values(), strict=True)),
-        sorted(_collect_seed_anchors(list(parsed.items()))),
-        max(map(len, parsed), default=0),
+    search_bags = prepare_pattern_search(
+        [
+            (query_id, parse_pattern(value, str))
+            for query_id, value in zip(bags["query_id"].tolist(), bags["value"].tolist(), strict=True)
+        ]
     )
     tasks = [
         (name, Path(references[name]), partition)
@@ -108,7 +100,7 @@ def scan(queries: Path, references: dict[str, str], output: Path, workers: int) 
     ]
 
     def scan_tasks(selected: list[tuple[str, Path, int]]) -> list[str]:
-        return [_scan_partition(task, Path(output), automaton, bag_patterns) for task in selected]
+        return [_scan_partition(task, Path(output), automaton, search_bags) for task in selected]
 
     paths = [path for part in scan_protein_slices(scan_tasks, tasks, workers) for path in part]
     return {
