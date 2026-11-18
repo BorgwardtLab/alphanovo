@@ -545,7 +545,6 @@ class InferenceMixin:
         """
         if self.config.model.name == "alphanovo":
             output = InferenceOutput.concat(predictions, self.model.alphabet)
-            output.discard_unknown_predictions(self.model.alphabet)
             if output.prediction.dim() == 2:
                 output.prediction = output.prediction.unsqueeze(1)
             if output.conf is not None and output.conf.dim() == 1:
@@ -609,8 +608,6 @@ class InferenceMixin:
             predictions_df = canonicalize_predictions(predictions_df, beam_zero_only=False)
             predictions_df["predicted_mz"] = [
                 self.alphabet.get_sequence_mass(seq, int(charge))
-                if any(token not in self.alphabet.special_indices for token in seq)
-                else float("nan")
                 for seq, charge in zip(
                     predictions_df["peptide_prediction"], predictions_df["prec_charge"], strict=False
                 )

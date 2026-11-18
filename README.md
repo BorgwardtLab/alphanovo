@@ -147,11 +147,7 @@ Annotations without an accession use signed mass deltas, such as `M[+15.995]`.
 See [the dataset pipeline](docs/dataset_pipeline.md).
 
 Prediction loading ignores stored peptide labels and their lengths. Supervised
-evaluation requires a known peptide that the model alphabet can encode. A prediction
-containing `<unk>` before EOS is an abstention. It keeps its candidate slot with an
-empty peptide, missing score, and missing predicted m/z. In supervised evaluation,
-the known peptide still counts toward recall. Precision, score ranking, peptide
-annotation, and spectral-library export exclude abstentions.
+evaluation requires a known peptide that the model alphabet can encode.
 
 To select a score cutoff from labeled spectra, run
 `uv run python -m alphanovo.cli.pseudo_fdr --config path/to/config.yaml`.

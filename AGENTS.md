@@ -25,9 +25,8 @@ External baseline formatting and scoring belong in `alphanovo-baselines`.
 Do not require baseline annotations to fit AlphaNovo's training alphabet.
 Prediction loading ignores supplied peptide labels; supervised evaluation remains strict.
 Labeled conversion fails the affected file on invalid supplied labels; spectra-only
-conversion explicitly discards all labels. Treat predictions containing `<unk>` before
-EOS as abstentions, retaining labeled peptides in recall denominators. The benchmark
-campaign uses the shared pseudo-FDR cutoff to count accepted PSMs.
+conversion explicitly discards all labels. The benchmark campaign uses the shared
+pseudo-FDR cutoff to count accepted PSMs.
 Planning and review documents under `docs/` remain local unless explicitly requested for versioning.
 
 ## Environment

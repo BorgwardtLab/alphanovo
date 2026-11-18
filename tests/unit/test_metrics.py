@@ -96,12 +96,11 @@ def compute_amino_acid_metric_reference_sum_count(
 
     metric_values = []
     for pred, tgt in zip(clean_preds, clean_targets, strict=False):
-        if tgt.numel() == 0:
+        if pred.numel() == 0 or tgt.numel() == 0:
             continue
-        pred_valid = pred[:0] if alphabet.unk_idx in pred else pred
 
-        pair_max_len = max(pred_valid.shape[0], tgt.shape[0])
-        pred_padded = alphabet.pad_to_length([pred_valid], pair_max_len)[0]
+        pair_max_len = max(pred.shape[0], tgt.shape[0])
+        pred_padded = alphabet.pad_to_length([pred], pair_max_len)[0]
         tgt_padded = alphabet.pad_to_length([tgt], pair_max_len)[0]
 
         metric = metric_class(
@@ -147,7 +146,7 @@ def _apply_tricky_pattern_to_row(
         return
 
     if pattern == 1:
-        # A missing reference is excluded from supervised aggregation.
+        # One side empty, should be skipped by legacy aggregation.
         target_row.fill_(alphabet.padding_idx)
         target_row[0] = alphabet.cls_idx
         target_row[1] = alphabet.eos_idx
@@ -515,8 +514,8 @@ def test_amino_acid_metric_aggregation_across_multiple_updates_matches_single_up
     assert metric_split_update.compute().item() == pytest.approx(metric_single_update.compute().item(), abs=1e-6)
 
 
-def test_amino_acid_metric_aggregation_matches_reference_on_generated_edge_case_batches() -> None:
-    """Compare per-reference aggregation on randomly generated edge cases."""
+def test_amino_acid_metric_aggregation_matches_legacy_on_generated_edge_case_batches() -> None:
+    """Use legacy aggregation as oracle on randomly-generated tricky edge cases."""
     metric = AminoAcidMetric(
         MulticlassF1Score,
         alphabet=alphabet,
@@ -749,6 +748,12 @@ class TestMassAUC:
 
         assert auc_score == pytest.approx(0.2, abs=1e-4)
 
+    def test_mass_auc_all_missing_scores(self, request) -> None:
+        truth, pred, confidences, _, _, _data = prepare_mass_peptides("peptides_with_confidence", request)
+        missing_scores = torch.full_like(confidences, float("nan"))
+
+        assert compute_mass_metrics(truth, pred, MassAUC, confidences=missing_scores) == 0.0
+
 
 class TestMassPrecisionRecall:
     """Tests for MassPrecisionRecall metric."""
@@ -795,6 +800,15 @@ class TestMassRecallAtFDR:
 
         assert result["recall"] == pytest.approx(0.4, abs=1e-4)
         assert result["threshold"] == pytest.approx(0.9, abs=1e-4)
+
+    @pytest.mark.parametrize(("score", "expected"), [(0.9, (0.25, 0.9)), (float("nan"), (0.0, float("inf")))])
+    def test_nonfinite_scores_are_excluded_from_ranking(self, score: float, expected: tuple[float, float]) -> None:
+        metric = MassRecallAtFDR(alphabet, fdr=0.0)
+        recall, threshold = metric.find_recall_at_fdr(
+            [True, False, False, False], [score, float("nan"), float("inf"), float("-inf")]
+        )
+
+        assert (recall, threshold) == pytest.approx(expected)
 
 
 class TestMassMatchesPrecursor:

@@ -110,8 +110,6 @@ class BidirectionalDecodingMixin:
         Greedy (2-D) inputs yield the single higher-scoring direction's
         prediction; beam (3-D) inputs yield the ``num_return_sequences``
         best candidates across both directions, sorted by descending score.
-        Selected candidates containing unknown residues become empty, unscored
-        abstentions in their original slots; another candidate is not promoted.
         """
         n_output = outputs["n_to_c"]
         c_output = outputs["c_to_n"]
@@ -164,7 +162,7 @@ class BidirectionalDecodingMixin:
             isolation_windows=n_output.isolation_windows,
             gen_config=n_output.gen_config,
             token_scores=token_scores,
-        ).discard_unknown_predictions(self.alphabet)
+        )
 
     def inference_step(
         self,
@@ -191,7 +189,6 @@ class BidirectionalDecodingMixin:
             Canonical predictions and confidence scores in descending score
             order: shapes (B, L)/(B,) for greedy decoding, or (B, N, L)/(B, N)
             with N = ``num_return_sequences`` for constrained decoding.
-            Abstentions retain their slots with empty tokens and NaN scores.
             Direction-specific greedy logits remain available only from the
             directional inference method because fused rows may come from
             different decoder coordinate systems.

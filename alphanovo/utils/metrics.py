@@ -133,10 +133,6 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
         if preds_is_list != targets_is_list:
             raise ValueError("Both preds and targets must be either tensors or lists, not a mix")
 
-        if isinstance(preds, list):
-            preds = [self.alphabet.mask_unknown_predictions(pred)[0] for pred in preds]
-        else:
-            preds, _ = self.alphabet.mask_unknown_predictions(preds)
         padded_preds = _prepare(preds)
         padded_targets = _prepare(targets)
         return padded_preds, padded_targets
@@ -638,13 +634,11 @@ class AminoAcidMetric(AbstractPeptideMetric):
         clean_preds = self.alphabet.remove_special_tokens(preds)
         clean_target = self.alphabet.remove_special_tokens(targets)
 
-        # Precision averages emitted candidates; recall keeps abstained references.
+        # Skip sequence pairs that become empty after removing special tokens.
         non_empty_preds: list[torch.Tensor] = []
         non_empty_targets: list[torch.Tensor] = []
         for pred, tgt in zip(clean_preds, clean_target, strict=False):
-            if tgt.numel() == 0:
-                continue
-            if pred.numel() == 0 and isinstance(self.metric, torchmetrics.classification.MulticlassPrecision):
+            if pred.numel() == 0 or tgt.numel() == 0:
                 continue
             non_empty_preds.append(pred)
             non_empty_targets.append(tgt)
@@ -819,7 +813,6 @@ class MassMetrics(AbstractPeptideMetric):
         for i in range(len(targets)):
             targ = targets[i]
             pred = preds[i].unsqueeze(0) if preds[i].dim() == 0 else preds[i]
-            pred, _ = self.alphabet.mask_unknown_predictions(pred)
             conf_i = conf[i]
 
             masses_targ = self._token_masses(targ)
@@ -965,10 +958,7 @@ class MassAUC(MassMetrics):
         """
         recall_values, precision_values = [], []
 
-        predictions, _ = self.alphabet.mask_unknown_predictions(preds)
-        special_indices = predictions.new_tensor(sorted(self.alphabet.special_indices))
-        emitted = (~torch.isin(predictions, special_indices)).any(dim=-1)
-        ranked_indices = torch.where(emitted & ~conf.isnan())[0]
+        ranked_indices = torch.where(~conf.isnan())[0]
         sorted_idx = ranked_indices[conf[ranked_indices].argsort()]
 
         # Sample N evenly-spaced thresholds plus the maximum
@@ -1050,8 +1040,8 @@ class MassRecallAtFDR(MassMetrics):
         Parameters
         ----------
         matches, scores : array-like
-            Match flags and scores for the same labelled spectra. Missing scores
-            are excluded from ranking while their references remain in recall.
+            Match flags and scores for the same labelled spectra. Nonfinite
+            scores are excluded from ranking while their references remain in recall.
 
         Returns
         -------
@@ -1141,11 +1131,8 @@ class MassRecallAtFDR(MassMetrics):
         dict of str to float
             Recall and inclusive score threshold for all supplied spectra.
         """
-        predictions, targets = self.pad_and_stack_sequences(preds, targets)
-        matches = self.get_peptide_matches(targets, predictions)
-        scores = np.asarray(conf, dtype=float).copy()
-        scores[[not self._token_masses(prediction) for prediction in predictions]] = np.nan
-        recall, threshold = self.find_recall_at_fdr(matches, scores)
+        matches = self.get_peptide_matches(targets, preds)
+        recall, threshold = self.find_recall_at_fdr(matches, conf)
         return {"recall": recall, "threshold": threshold}
 
     def reset(self) -> None:

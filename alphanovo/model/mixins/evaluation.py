@@ -84,7 +84,6 @@ class DistributedEvalMixin:
             reused across the directional and fused records of one batch.
         """
         assert output.prediction is not None, "prediction required for validation/test outputs"
-        output.discard_unknown_predictions(self.alphabet)
         prediction = output.prediction[:, 0] if output.prediction.dim() == 3 else output.prediction
         confidence = output.conf[:, 0] if output.conf is not None and output.conf.dim() == 2 else output.conf
         n_spectra = metadata["gt_tokens"].shape[0]

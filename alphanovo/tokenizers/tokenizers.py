@@ -666,26 +666,6 @@ class Alphabet:
             return trimmed[keep]
         return [seq[mask] for seq, mask in zip(trimmed, keep, strict=True)]
 
-    def mask_unknown_predictions(self, tokens: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Replace predictions containing an unknown residue with empty token rows.
-
-        Parameters
-        ----------
-        tokens : torch.Tensor
-            Predicted tokens with shape ``(length,)``, ``(batch, length)``, or
-            ``(batch, beams, length)``. Content after the first EOS is ignored.
-
-        Returns
-        -------
-        tuple[torch.Tensor, torch.Tensor]
-            Tokens with abstentions filled with padding, and a boolean mask
-            identifying those predictions. Shapes and devices are preserved;
-            the mask omits the length dimension. The input is not modified.
-        """
-        trimmed, _ = self.trim_after_eos(tokens)
-        unknown = (trimmed == self.unk_idx).any(dim=-1)
-        return trimmed.masked_fill(unknown.unsqueeze(-1), self.padding_idx), unknown
-
     def pad_to_length(
         self,
         tokens: torch.Tensor | list[torch.Tensor],

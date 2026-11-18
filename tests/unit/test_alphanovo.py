@@ -736,7 +736,7 @@ def test_reverse_greedy_inference_returns_canonical_tokens(tiny_model_kwargs: di
 def test_inference_step_with_generation(
     alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
 ) -> None:
-    """Constrained public inference returns ranked candidates and retains abstention slots."""
+    """Constrained public inference returns merged candidates sorted by score."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
     num_return_sequences = alphanovo_model.num_return_sequences
     output = alphanovo_model.inference_step(batch, prediction_method="constrained")
@@ -748,10 +748,7 @@ def test_inference_step_with_generation(
     assert output.gen_config is not None
     assert output.conf is not None
     assert output.conf.shape == (batch["spectra"].shape[0], num_return_sequences)
-    assert torch.equal(output.conf.isnan(), (output.prediction == alphanovo_model.alphabet.padding_idx).all(dim=-1))
-    for scores in output.conf:
-        emitted_scores = scores[~scores.isnan()]
-        assert torch.all(emitted_scores[:-1] >= emitted_scores[1:])
+    assert torch.all(output.conf[:, :-1] >= output.conf[:, 1:])
 
 
 def test_inference_step_token_scores_reproduce_confidence(
@@ -781,9 +778,7 @@ def test_inference_step_token_scores_reproduce_confidence(
     depenalized = torch.where(output.conf < 0, output.conf + 1, output.conf)
     log_probs = torch.where(scored, output.token_scores, torch.ones_like(output.token_scores)).log()
     geometric = torch.exp(log_probs.sum(dim=-1) / scored.sum(dim=-1).clamp_min(1))
-    emitted = scored.any(dim=-1)
-    assert output.conf[~emitted].isnan().all()
-    torch.testing.assert_close(geometric[emitted], depenalized[emitted], atol=1e-4, rtol=1e-4)
+    torch.testing.assert_close(geometric, depenalized, atol=1e-4, rtol=1e-4)
 
 
 def test_greedy_inference_token_scores_are_arithmetic_mean(
@@ -946,10 +941,7 @@ def test_directional_beam_scores_and_fused_merged_candidates(
     fused = alphanovo_model._fuse_direction_outputs(outputs)
     assert fused.conf.shape == (2, num_return_sequences)
     assert fused.prediction.shape[:2] == (2, num_return_sequences)
-    assert torch.equal(fused.conf.isnan(), (fused.prediction == alphanovo_model.alphabet.padding_idx).all(dim=-1))
-    for scores in fused.conf:
-        emitted_scores = scores[~scores.isnan()]
-        assert torch.all(emitted_scores[:-1] >= emitted_scores[1:])
+    assert torch.all(fused.conf[:, :-1] >= fused.conf[:, 1:])
 
 
 def test_beam_inference_draws_candidates_from_both_directions(
@@ -969,10 +961,7 @@ def test_beam_inference_draws_candidates_from_both_directions(
     assert output.conf is not None
     assert output.conf.shape == (2, 3)
     assert output.prediction.shape[:2] == (2, 3)
-    assert torch.equal(output.conf.isnan(), (output.prediction == model.alphabet.padding_idx).all(dim=-1))
-    for scores in output.conf:
-        emitted_scores = scores[~scores.isnan()]
-        assert torch.all(emitted_scores[:-1] >= emitted_scores[1:])
+    assert torch.all(output.conf[:, :-1] >= output.conf[:, 1:])
 
 
 def test_num_return_sequences_capped_at_twice_n_beams(tiny_model_kwargs: dict) -> None:
