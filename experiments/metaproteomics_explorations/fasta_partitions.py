@@ -6,8 +6,10 @@ yields the same partitions, whatever the number of workers reading them.
 """
 
 import math
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+
+from alphanovo.utils.fasta_mapping import scan_protein_slices
 
 PARTITION_BYTES = 64 * 1024**2
 
@@ -84,3 +86,55 @@ def read_fasta_partition(
                 chunks.append(line.decode("utf-8").strip())
         if header is not None:
             yield header, "".join(chunks)
+
+
+def scan_partitions[Result](
+    fastas: dict[str, Path],
+    scan_partition: Callable[[tuple[str, Path, int]], Result],
+    workers: int,
+    partition_bytes: int = PARTITION_BYTES,
+) -> dict[str, list[Result]]:
+    """Apply a scan to every byte partition of each FASTA in forked worker processes.
+
+    Parameters
+    ----------
+    fastas : dict of str to Path
+        Uncompressed FASTA file per name.
+    scan_partition : Callable[[tuple[str, Path, int]], Result]
+        Called with the name, the FASTA and the partition index of one task; a closure over
+        large read-only state such as a peptide automaton is shared with the workers.
+    workers : int
+        Worker processes, see :func:`alphanovo.utils.fasta_mapping.scan_protein_slices`.
+    partition_bytes : int
+        Bytes per partition.
+
+    Returns
+    -------
+    dict of str to list
+        The results of each FASTA in partition order.
+
+    Example
+    -------
+    >>> from pathlib import Path
+    >>> from tempfile import TemporaryDirectory
+    >>> from experiments.metaproteomics_explorations.fasta_partitions import read_fasta_partition, scan_partitions
+    >>> with TemporaryDirectory(dir=".") as directory:
+    ...     fasta = Path(directory) / "toy.fasta"
+    ...     _ = fasta.write_text(">a\\nPEP\\nTIDE\\n>b\\nKK\\n")
+    ...     scan_partitions({"toy": fasta}, lambda task: len(list(read_fasta_partition(*task[1:], 8))), 1, 8)
+    {'toy': [1, 1, 0]}
+    """
+    tasks = [
+        (name, Path(path), partition)
+        for name, path in fastas.items()
+        for partition in range(partition_count(Path(path), partition_bytes))
+    ]
+
+    def scan_tasks(selected: list[tuple[str, Path, int]]) -> list[Result]:
+        return [scan_partition(task) for task in selected]
+
+    results = [result for part in scan_protein_slices(scan_tasks, tasks, workers) for result in part]
+    return {
+        name: [result for (task_name, _, _), result in zip(tasks, results, strict=True) if task_name == name]
+        for name in fastas
+    }

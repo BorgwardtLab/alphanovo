@@ -17,9 +17,8 @@ import ahocorasick
 import pandas as pd
 
 from alphanovo.utils.anchor_bag_matcher import PatternMatch, parse_pattern, prepare_pattern_search
-from alphanovo.utils.fasta_mapping import scan_protein_slices
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.metaproteomics_explorations.fasta_partitions import partition_count, read_fasta_partition
+from experiments.metaproteomics_explorations.fasta_partitions import read_fasta_partition, scan_partitions
 from experiments.metaproteomics_explorations.ncbi_taxonomy import uniref_taxonomy_id
 
 REFERENCES = ("uniref100", "uhgp90", "human", "crap")
@@ -93,17 +92,8 @@ def scan(queries: Path, references: dict[str, str], output: Path, workers: int) 
             for query_id, value in zip(bags["query_id"].tolist(), bags["value"].tolist(), strict=True)
         ]
     )
-    tasks = [
-        (name, Path(references[name]), partition)
-        for name in REFERENCES
-        for partition in range(partition_count(Path(references[name])))
-    ]
-
-    def scan_tasks(selected: list[tuple[str, Path, int]]) -> list[str]:
-        return [_scan_partition(task, Path(output), automaton, search_bags) for task in selected]
-
-    paths = [path for part in scan_protein_slices(scan_tasks, tasks, workers) for path in part]
-    return {
-        name: [path for (reference, _, _), path in zip(tasks, paths, strict=True) if reference == name]
-        for name in REFERENCES
-    }
+    return scan_partitions(
+        {name: Path(references[name]) for name in REFERENCES},
+        lambda task: _scan_partition(task, Path(output), automaton, search_bags),
+        workers,
+    )

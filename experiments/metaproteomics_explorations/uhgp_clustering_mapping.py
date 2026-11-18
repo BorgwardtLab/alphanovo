@@ -19,12 +19,11 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from loguru import logger
 
-from alphanovo.utils.fasta_mapping import scan_protein_slices
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations.fasta_partitions import (
     PARTITION_BYTES,
-    partition_count,
     read_fasta_partition,
+    scan_partitions,
 )
 
 SOURCES = ("baseline", "uhgp100")
@@ -106,22 +105,13 @@ def run(*, root: Path, baseline: Path, uhgp100: Path, workers: int, partition_by
         automaton.add_word(norm, position)
     if norms:
         automaton.make_automaton()
-    tasks = [
-        (source, fasta, partition)
-        for source, fasta in zip(SOURCES, (baseline, uhgp100), strict=True)
-        for partition in range(partition_count(fasta, partition_bytes))
-    ]
-
-    def scan_tasks(selected: list[tuple[str, Path, int]]) -> list[dict]:
-        return [_scan_partition(task, partition_bytes, output / "parts", norms, automaton) for task in selected]
-
-    results = [result for part in scan_protein_slices(scan_tasks, tasks, workers) for result in part]
-    found = {
-        source: _merge(
-            source, output, [result for (name, _, _), result in zip(tasks, results, strict=True) if name == source]
-        )
-        for source in SOURCES
-    }
+    results = scan_partitions(
+        dict(zip(SOURCES, (baseline, uhgp100), strict=True)),
+        lambda task: _scan_partition(task, partition_bytes, output / "parts", norms, automaton),
+        workers,
+        partition_bytes,
+    )
+    found = {source: _merge(source, output, results[source]) for source in SOURCES}
     candidates["exact_baseline_present"] = candidates.norm.isin(found["baseline"])
     candidates["exact_uhgp100_supported"] = candidates.norm.isin(found["uhgp100"])
     candidates["eligible"] = candidates.exact_uhgp100_supported & ~candidates.exact_baseline_present
