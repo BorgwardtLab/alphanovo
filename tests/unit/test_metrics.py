@@ -96,11 +96,12 @@ def compute_amino_acid_metric_reference_sum_count(
 
     metric_values = []
     for pred, tgt in zip(clean_preds, clean_targets, strict=False):
-        if pred.numel() == 0 or tgt.numel() == 0:
+        if tgt.numel() == 0:
             continue
+        pred_valid = pred[:0] if alphabet.unk_idx in pred else pred
 
-        pair_max_len = max(pred.shape[0], tgt.shape[0])
-        pred_padded = alphabet.pad_to_length([pred], pair_max_len)[0]
+        pair_max_len = max(pred_valid.shape[0], tgt.shape[0])
+        pred_padded = alphabet.pad_to_length([pred_valid], pair_max_len)[0]
         tgt_padded = alphabet.pad_to_length([tgt], pair_max_len)[0]
 
         metric = metric_class(
@@ -146,7 +147,7 @@ def _apply_tricky_pattern_to_row(
         return
 
     if pattern == 1:
-        # One side empty, should be skipped by legacy aggregation.
+        # A missing reference is excluded from supervised aggregation.
         target_row.fill_(alphabet.padding_idx)
         target_row[0] = alphabet.cls_idx
         target_row[1] = alphabet.eos_idx
@@ -514,8 +515,8 @@ def test_amino_acid_metric_aggregation_across_multiple_updates_matches_single_up
     assert metric_split_update.compute().item() == pytest.approx(metric_single_update.compute().item(), abs=1e-6)
 
 
-def test_amino_acid_metric_aggregation_matches_legacy_on_generated_edge_case_batches() -> None:
-    """Use legacy aggregation as oracle on randomly-generated tricky edge cases."""
+def test_amino_acid_metric_aggregation_matches_reference_on_generated_edge_case_batches() -> None:
+    """Compare per-reference aggregation on randomly generated edge cases."""
     metric = AminoAcidMetric(
         MulticlassF1Score,
         alphabet=alphabet,

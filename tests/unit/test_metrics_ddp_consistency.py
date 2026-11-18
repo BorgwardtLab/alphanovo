@@ -13,7 +13,7 @@ from datetime import timedelta
 import pytest
 import torch
 import torch.distributed as dist
-from torchmetrics.classification import MulticlassF1Score
+from torchmetrics.classification import MulticlassF1Score, MulticlassPrecision, MulticlassRecall
 
 from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.metrics import (
@@ -69,6 +69,13 @@ def _pr_batched_inputs() -> dict[str, torch.Tensor | None]:
     return {**_seq_inputs(), "prec_mz": None, "prec_charge": None, "conf": None}
 
 
+def _abstention_inputs() -> dict[str, torch.Tensor | None]:
+    inputs = _pr_batched_inputs()
+    inputs["preds"][1, 1] = alphabet.unk_idx
+    inputs["preds"][4, 2] = alphabet.unk_idx
+    return inputs
+
+
 @dataclass(frozen=True)
 class _MetricSpec:
     build: Callable[[], AbstractPeptideMetric]
@@ -92,6 +99,27 @@ _METRIC_SPECS: dict[str, _MetricSpec] = {
         _seq_inputs,
     ),
     "mass_precision_recall_batched": _MetricSpec(lambda: MassPrecisionRecallBatched(alphabet), _pr_batched_inputs),
+    "mass_precision_recall_abstentions": _MetricSpec(lambda: MassPrecisionRecallBatched(alphabet), _abstention_inputs),
+    "amino_acid_precision_abstentions": _MetricSpec(
+        lambda: AminoAcidMetric(
+            MulticlassPrecision,
+            alphabet=alphabet,
+            num_classes=len(alphabet.tokens),
+            ignore_index=alphabet.padding_idx,
+            average="micro",
+        ),
+        _abstention_inputs,
+    ),
+    "amino_acid_recall_abstentions": _MetricSpec(
+        lambda: AminoAcidMetric(
+            MulticlassRecall,
+            alphabet=alphabet,
+            num_classes=len(alphabet.tokens),
+            ignore_index=alphabet.padding_idx,
+            average="micro",
+        ),
+        _abstention_inputs,
+    ),
     "mass_matches_precursor": _MetricSpec(lambda: MassMatchesPrecursor(alphabet), _mass_inputs),
     "precursor_match_rate_ppm": _MetricSpec(
         lambda: PrecursorMatchRate(alphabet, match_mode="ppm", precursor_mass_tol=50.0, isotope_error_range=(0, 1)),

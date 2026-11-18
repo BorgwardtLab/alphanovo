@@ -133,6 +133,10 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
         if preds_is_list != targets_is_list:
             raise ValueError("Both preds and targets must be either tensors or lists, not a mix")
 
+        if isinstance(preds, list):
+            preds = [self.alphabet.mask_unknown_predictions(pred)[0] for pred in preds]
+        else:
+            preds, _ = self.alphabet.mask_unknown_predictions(preds)
         padded_preds = _prepare(preds)
         padded_targets = _prepare(targets)
         return padded_preds, padded_targets
@@ -634,11 +638,13 @@ class AminoAcidMetric(AbstractPeptideMetric):
         clean_preds = self.alphabet.remove_special_tokens(preds)
         clean_target = self.alphabet.remove_special_tokens(targets)
 
-        # Skip sequence pairs that become empty after removing special tokens.
+        # Precision averages emitted candidates; recall keeps abstained references.
         non_empty_preds: list[torch.Tensor] = []
         non_empty_targets: list[torch.Tensor] = []
         for pred, tgt in zip(clean_preds, clean_target, strict=False):
-            if pred.numel() == 0 or tgt.numel() == 0:
+            if tgt.numel() == 0:
+                continue
+            if pred.numel() == 0 and isinstance(self.metric, torchmetrics.classification.MulticlassPrecision):
                 continue
             non_empty_preds.append(pred)
             non_empty_targets.append(tgt)
@@ -813,6 +819,7 @@ class MassMetrics(AbstractPeptideMetric):
         for i in range(len(targets)):
             targ = targets[i]
             pred = preds[i].unsqueeze(0) if preds[i].dim() == 0 else preds[i]
+            pred, _ = self.alphabet.mask_unknown_predictions(pred)
             conf_i = conf[i]
 
             masses_targ = self._token_masses(targ)
@@ -958,15 +965,16 @@ class MassAUC(MassMetrics):
         """
         recall_values, precision_values = [], []
 
-        # Sort indices by confidence (ascending)
-        sorted_idx = np.argsort(np.array(conf))
-
-        # Remove NaN confidence values
-        valid_mask = ~conf[sorted_idx].isnan()
-        sorted_idx = sorted_idx[valid_mask]
+        predictions, _ = self.alphabet.mask_unknown_predictions(preds)
+        special_indices = predictions.new_tensor(sorted(self.alphabet.special_indices))
+        emitted = (~torch.isin(predictions, special_indices)).any(dim=-1)
+        ranked_indices = torch.where(emitted & ~conf.isnan())[0]
+        sorted_idx = ranked_indices[conf[ranked_indices].argsort()]
 
         # Sample N evenly-spaced thresholds plus the maximum
         n_samples = sorted_idx.shape[0]
+        if n_samples == 0:
+            return [0.0], [1.0]
         sample_positions = (n_samples * np.arange(N) / N).astype(int)
         sampled_idx = [*sorted_idx[sample_positions], sorted_idx[-1]]
 
@@ -1042,7 +1050,8 @@ class MassRecallAtFDR(MassMetrics):
         Parameters
         ----------
         matches, scores : array-like
-            Match flags and scores for the same labelled spectra.
+            Match flags and scores for the same labelled spectra. Missing scores
+            are excluded from ranking while their references remain in recall.
 
         Returns
         -------
@@ -1050,9 +1059,11 @@ class MassRecallAtFDR(MassMetrics):
             Recall and lowest cutoff satisfying the configured FDR; infinity accepts nothing.
         """
         scores = np.asarray(scores)
-        if not len(scores):
+        n_references = len(scores)
+        present = np.flatnonzero(np.isfinite(scores))
+        if not len(present):
             return 0.0, float("inf")
-        order = scores.argsort()[::-1]
+        order = present[scores[present].argsort()[::-1]]
         scores = scores[order]
         true_positives = np.cumsum(np.asarray(matches)[order])
 
@@ -1064,7 +1075,7 @@ class MassRecallAtFDR(MassMetrics):
         if not len(valid_indices):
             return 0.0, float("inf")
         index = valid_indices[-1]
-        recall = true_positives[index] / len(scores)
+        recall = true_positives[index] / n_references
         return float(recall), float(scores[index])
 
     def get_peptide_matches(
@@ -1130,8 +1141,11 @@ class MassRecallAtFDR(MassMetrics):
         dict of str to float
             Recall and inclusive score threshold for all supplied spectra.
         """
-        matches = self.get_peptide_matches(targets, preds)
-        recall, threshold = self.find_recall_at_fdr(matches, conf)
+        predictions, targets = self.pad_and_stack_sequences(preds, targets)
+        matches = self.get_peptide_matches(targets, predictions)
+        scores = np.asarray(conf, dtype=float).copy()
+        scores[[not self._token_masses(prediction) for prediction in predictions]] = np.nan
+        recall, threshold = self.find_recall_at_fdr(matches, scores)
         return {"recall": recall, "threshold": threshold}
 
     def reset(self) -> None:

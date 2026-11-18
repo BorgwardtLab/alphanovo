@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import torch
 from alphabase.peptide.fragment import flatten_fragments
 from alphabase.spectral_library.annotate import annotate_fragments_flat
 from alphabase.spectral_library.flat import SpecLibFlat
@@ -32,7 +33,10 @@ def _prepare_predictions_table(results: Results, alphabet: Alphabet) -> pd.DataF
     """Decode candidate sequences, retaining AlphaNovo's peptide-length restriction."""
     predictions = results.predictions
     decoded = pd.DataFrame(
-        predictions["peptide_prediction"].map(alphabet.tokens_to_mod_annotations).tolist(),
+        predictions["peptide_prediction"]
+        .map(lambda tokens: alphabet.mask_unknown_predictions(torch.as_tensor(tokens, dtype=torch.long))[0])
+        .map(alphabet.tokens_to_mod_annotations)
+        .tolist(),
         columns=["sequence", "mods", "mod_sites"],
         index=predictions.index,
     )
@@ -41,7 +45,7 @@ def _prepare_predictions_table(results: Results, alphabet: Alphabet) -> pd.DataF
     valid = decoded["nAA"].between(1, 50)
     if not valid.all():
         logger.warning(
-            f"Dropping {int((~valid).sum())} candidates outside AlphaNovo's peptide-length range of 1 to 50."
+            f"Skipping {int((~valid).sum())} absent predictions or candidates outside the peptide-length range of 1 to 50."
         )
     return predictions[CANDIDATE_IDENTITY].join(decoded).loc[valid].reset_index(drop=True)
 

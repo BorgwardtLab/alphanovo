@@ -118,7 +118,9 @@ def test_process_epoch_end_updates_when_owned_samples_exist() -> None:
 @pytest.mark.parametrize("num_beams", [1, 2])
 def test_store_eval_outputs_selects_top_constrained_beam(num_beams: int) -> None:
     module = _DummyEvalModule(owned_any=True)
-    prediction = torch.arange(2 * num_beams * 3).reshape(2, num_beams, 3)
+    prediction = torch.tensor(module.alphabet.encode("ACDEFGHIKLMN", "", "")[: 2 * num_beams * 3]).reshape(
+        2, num_beams, 3
+    )
     confidence = torch.arange(2 * num_beams, dtype=torch.float32).reshape(2, num_beams)
     output = InferenceOutput(
         prediction=prediction,

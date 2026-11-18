@@ -223,21 +223,26 @@ def _isobaric_agreement(predictions: pd.DataFrame, max_substitutions: int) -> np
 def _select_thresholds(
     predictions: pd.DataFrame, metric: MassRecallAtFDR, groups: DictConfig, max_substitutions: int
 ) -> tuple[pd.DataFrame, np.ndarray]:
-    """Match labelled spectra once, then calculate pooled and group cutoffs and counts."""
+    """Match scored predictions and retain abstained spectra in the labelled population."""
     scores = predictions.score.to_numpy()
     labelled = predictions.target.notna().to_numpy()
+    scored_labels = labelled & np.isfinite(scores)
     matches = np.zeros(len(predictions), dtype=bool)
-    if labelled.any():
-        targets = predictions.target[labelled].tolist()
-        encoded = _encode_predictions(predictions[PREDICTION_COLUMN_PEPTIDE_MODIFIED][labelled], metric.alphabet)
-        bags = predictions[PREDICTION_COLUMN_BAGS][labelled]
+    if scored_labels.any():
+        targets = predictions.loc[scored_labels, "target"].tolist()
+        encoded = _encode_predictions(
+            predictions.loc[scored_labels, PREDICTION_COLUMN_PEPTIDE_MODIFIED], metric.alphabet
+        )
+        bags = predictions.loc[scored_labels, PREDICTION_COLUMN_BAGS]
         for index in np.flatnonzero(bags.str.contains("[", regex=False, na=False)):
             targets[index], encoded[index] = _sort_bag_tokens(
                 targets[index], encoded[index], bags.iloc[index], metric.alphabet
             )
-        matches[labelled] = metric.get_peptide_matches(coerce_token_sequences(targets), coerce_token_sequences(encoded))
+        matches[scored_labels] = metric.get_peptide_matches(
+            coerce_token_sequences(targets), coerce_token_sequences(encoded)
+        )
         if max_substitutions:
-            disagreeing = labelled & ~matches
+            disagreeing = scored_labels & ~matches
             matches[disagreeing] = _isobaric_agreement(predictions[disagreeing], max_substitutions)
     group_indices = predictions.groupby("group", sort=False).indices
     rows = []

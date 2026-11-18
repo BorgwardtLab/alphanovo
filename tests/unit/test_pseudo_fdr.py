@@ -189,6 +189,30 @@ def test_pseudo_fdr_groups_and_search(pseudo_fdr_config, monkeypatch, filtering,
     assert summary.agreement["pooled"] == pytest.approx(20 / 21)
 
 
+@pytest.mark.parametrize("max_substitutions", [0, 1])
+def test_pseudo_fdr_keeps_abstained_spectra_in_labelled_counts(pseudo_fdr_config, max_substitutions):
+    config, path = pseudo_fdr_config
+    config.fdr = 0
+    config.mass_equiv_max_substitutions = max_substitutions
+    prediction_path = config.acquisitions["run.a"]
+    predictions = pd.read_csv(prediction_path)
+    abstained = predictions.spec_idx.eq(1) & predictions.beam_rank.eq(0)
+    predictions.loc[abstained, "score"] = float("nan")
+    predictions.loc[
+        abstained, ["peptide_prediction_detokenized", "peptide_prediction_detokenized_unmodified", "sequence_with_bags"]
+    ] = ""
+    predictions.to_csv(prediction_path, index=False)
+    OmegaConf.save(config, path)
+
+    pseudo_fdr.main(path)
+
+    summary = pd.read_csv(f"{config.paths.output_dir}/thresholds.csv", index_col="group")
+    assert summary.loc["a", ["total", "labelled", "accepted_labelled"]].tolist() == [20, 19, 18]
+    assert summary.loc["a", "threshold"] == pytest.approx(0.9)
+    accepted = pd.read_csv(f"{config.paths.output_dir}/accepted_predictions.csv")
+    assert set(accepted.loc[accepted.raw_name.eq("run.a"), "spec_idx"]) == set(range(2, 20))
+
+
 @pytest.mark.parametrize(
     ("filtering", "fdr", "full_coverage", "score_offset", "expected"),
     [

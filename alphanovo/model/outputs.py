@@ -5,6 +5,7 @@ from typing import Any, Self
 
 import pandas as pd
 import torch
+from loguru import logger
 from transformers.utils.generic import ModelOutput
 
 from alphanovo.tokenizers import DECODER_DIRECTIONS, Alphabet, DecodeDirection, validate_decode_direction
@@ -91,6 +92,33 @@ class InferenceOutput(ModelOutput):
             chosen_direction=_cpu(self.chosen_direction),
             token_scores=_cpu(self.token_scores),
         )
+
+    def discard_unknown_predictions(self, alphabet: Alphabet) -> Self:
+        """Turn unknown-residue candidates into abstentions, retaining references.
+
+        Parameters
+        ----------
+        alphabet : Alphabet
+            Token alphabet used to identify unknown residues before EOS.
+
+        Returns
+        -------
+        Self
+            This output with affected predictions padded, confidence set to NaN,
+            and token scores cleared. Candidate slots, references, logits and
+            spectrum identities are retained, without promoting another beam.
+        """
+        if self.prediction is None:
+            return self
+        self.prediction, unknown = alphabet.mask_unknown_predictions(self.prediction)
+        if self.conf is not None:
+            self.conf = self.conf.masked_fill(unknown, float("nan"))
+        if self.token_scores is not None:
+            self.token_scores = self.token_scores.masked_fill(unknown.unsqueeze(-1), 0.0)
+        count = int(unknown.sum())
+        if count:
+            logger.warning("Discarding {} predictions containing <unk> as abstentions", count)
+        return self
 
     @classmethod
     def _gather_attribute(cls, outputs_cpu: list[Self], attr: str) -> torch.Tensor | None:

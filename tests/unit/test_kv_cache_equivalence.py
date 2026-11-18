@@ -65,7 +65,8 @@ def test_kv_cache_does_not_change_inference(
     with_cache = model.inference_step(batch, prediction_method=prediction_method)
 
     assert torch.equal(without_cache.prediction, with_cache.prediction)
-    torch.testing.assert_close(without_cache.conf, with_cache.conf, atol=1e-5, rtol=0.0)
+    assert torch.equal(without_cache.conf.isnan(), (without_cache.prediction == model.alphabet.padding_idx).all(dim=-1))
+    torch.testing.assert_close(without_cache.conf, with_cache.conf, atol=1e-5, rtol=0.0, equal_nan=True)
     assert canonicalization_directions == ["n_to_c", "c_to_n", "n_to_c", "c_to_n"]
     assert len(generation_caches) == 2
 

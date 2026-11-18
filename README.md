@@ -146,6 +146,13 @@ Labeled MGF exports use ProForma with UniMod IDs, such as `M[UNIMOD:35]`.
 Annotations without an accession use signed mass deltas, such as `M[+15.995]`.
 See [the dataset pipeline](docs/dataset_pipeline.md).
 
+Prediction loading ignores stored peptide labels and their lengths. Explicit metric
+evaluation requires encodable references. A prediction containing `<unk>` before EOS
+becomes an abstention and keeps its candidate slot and reference. It has an empty
+peptide, missing score, and missing predicted m/z. The reference still counts toward
+recall. Precision, score ranking, peptide annotation, and spectral-library export
+exclude abstentions.
+
 ## Debugging
 
 For debugging the training process, you can use the following command:
