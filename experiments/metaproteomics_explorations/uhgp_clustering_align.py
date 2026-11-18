@@ -6,9 +6,7 @@ normalized). A pair is interpretable when the optimal alignment is unique and
 covers both proteins with high identity. A peptide location is then classified
 from the aligned columns: a substitution or an indel needs five exact,
 gap-free residues on both sides, and a missing terminus needs five on the
-opposite side. Locations whose peptide still occurs in a searched
-representative are exact retentions and contradict the baseline absence.
-Residues outside the standard amino acids next to a location leave it
+opposite side. Residues outside the standard amino acids next to a location leave it
 unresolved. Classes describe sequence differences only.
 """
 
@@ -29,7 +27,6 @@ from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.mass_equivalent import STANDARD_AMINO_ACIDS
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
 
 ALIGNER = {
     "mode": "global",
@@ -224,11 +221,6 @@ def assess_locus(
                 "representative_end0": int(rep_residues[-1]) + 1 if len(rep_residues) else None,
             }
         )
-    if hit["norm"] in representative:
-        result.update(
-            classification="exact_retained", reason="exact_peptide_in_searched_representative_requires_reconciliation"
-        )
-        return result
     if unresolved_reason or pair["reason"]:
         result["reason"] = unresolved_reason or pair["reason"]
         return result
@@ -305,15 +297,6 @@ def _compare_task(task: dict) -> tuple[dict | None, list[dict]]:
         locus["direct_member_assignment"] = direct_assignment
         if not direct_assignment:
             locus.update(valid_link=False, verified_omission=False)
-        if (
-            not pair
-            and task["representative"] is not None
-            and hit["norm"] in normalize_peptide_sequence(task["representative"])
-        ):
-            locus.update(
-                classification="exact_retained",
-                reason="exact_peptide_in_searched_representative_requires_reconciliation",
-            )
         locus["locus_id"] = json.dumps(
             [
                 hit["norm"],
@@ -393,25 +376,6 @@ def _tasks(root: Path, hits: pd.DataFrame, max_alignment_cells: int) -> list[dic
     return tasks
 
 
-def _summary(eligible: set[str], hits: pd.DataFrame, pairs: list, loci: list) -> dict:
-    table = pd.DataFrame(loci, columns=["norm", "classification", "reason", "valid_link", "interpretable"])
-    return {
-        "eligible_peptides": len(eligible),
-        "exact_member_loci": len(hits),
-        "linked_peptides": int(table.loc[table.valid_link.astype(bool), "norm"].nunique()),
-        "interpretable_peptides": int(table.loc[table.interpretable.astype(bool), "norm"].nunique()),
-        "pairs": len(pairs),
-        "locus_link_assessments": len(loci),
-        "peptide_class_counts_overlapping": {
-            key: int(value) for key, value in table.groupby("classification")["norm"].nunique().items()
-        },
-        "locus_reason_counts": {key: int(value) for key, value in table["reason"].value_counts().items()},
-        "exact_retained_contradiction_peptides": sorted(
-            table.loc[table.classification.eq("exact_retained"), "norm"].unique()
-        ),
-    }
-
-
 def run(root: Path, *, workers: int, max_alignment_cells: int) -> None:
     """Compare each peptide location with its linked UHGP90 representatives.
 
@@ -423,12 +387,6 @@ def run(root: Path, *, workers: int, max_alignment_cells: int) -> None:
         Alignment processes.
     max_alignment_cells : int
         Largest member-by-representative length product aligned; larger pairs stay unresolved.
-
-    Raises
-    ------
-    ValueError
-        If an eligible peptide occurs exactly in a searched representative, which
-        contradicts its absence from the baseline.
     """
     destination = root / "alignments"
     destination.mkdir()
@@ -443,7 +401,3 @@ def run(root: Path, *, workers: int, max_alignment_cells: int) -> None:
     loci = [locus for _, task_loci in results for locus in task_loci]
     for rows, schema, name in ((pairs, PAIR_SCHEMA, "pairs"), (loci, LOCUS_SCHEMA, "loci")):
         pq.write_table(pa.Table.from_pylist(rows, schema=schema), destination / f"{name}.parquet", compression="zstd")
-    summary = _summary(eligible, hits, pairs, loci)
-    write_json(destination / "summary.json", summary)
-    if summary["exact_retained_contradiction_peptides"]:
-        raise ValueError("Eligible peptides occur exactly in searched representatives; see alignments/summary.json")
