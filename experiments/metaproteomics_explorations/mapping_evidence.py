@@ -9,11 +9,8 @@ the peptide is resolved; unresolved stretches become residue groups (anchor
 bags) in the ``pattern`` column.
 """
 
-from collections.abc import Iterator
-
 import numpy as np
 import pandas as pd
-from alphabase.psm_reader.msfragger_reader import MSFraggerModificationTranslator
 from alphabase.spectral_library.annotate import add_dense_lib
 from alphabase.spectral_library.flat import SpecLibFlat
 from pyteomics.mzml import PreIndexedMzML
@@ -21,7 +18,6 @@ from pyteomics.mzml import PreIndexedMzML
 from alphanovo.utils.anchor_bag import compute_anchor_bag
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 
-MODIFICATIONS = ("Carbamidomethyl@C", "Oxidation@M", "Acetyl@Any_N-term")
 EVIDENCE_COLUMNS = (
     "sample",
     "source",
@@ -33,31 +29,6 @@ EVIDENCE_COLUMNS = (
     "mods",
     "mod_sites",
 )
-
-
-def translate_batch(rows: list[dict], translator: MSFraggerModificationTranslator) -> Iterator[dict]:
-    """Translate FragPipe modifications into AlphaBase names and sites.
-
-    Parameters
-    ----------
-    rows : list of dict
-        PSMs with ``sequence``, ``spectrum`` and FragPipe ``_tmp_mods``.
-    translator : MSFraggerModificationTranslator
-        AlphaBase translator for the searched modifications.
-
-    Yields
-    ------
-    dict
-        Each row with ``mods`` and ``mod_sites`` ordered by site.
-    """
-    frame = translator.translate(pd.DataFrame(rows))
-    for row in frame.to_dict("records"):
-        mods = row["mods"].split(";") if row["mods"] else []
-        sites = [int(site) for site in row["mod_sites"].split(";")] if row["mod_sites"] else []
-        ordered = sorted(zip(sites, mods, strict=True))
-        row["mods"] = ";".join(mod for _, mod in ordered)
-        row["mod_sites"] = ";".join(str(site) for site, _ in ordered)
-        yield row
 
 
 def native_index(reader: PreIndexedMzML) -> dict[int, str]:

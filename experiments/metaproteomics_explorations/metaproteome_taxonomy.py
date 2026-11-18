@@ -28,6 +28,7 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 
+from alphanovo.cli.pseudo_fdr import translate_modifications
 from alphanovo.constants import CHARGED_FRAG_TYPES
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
@@ -97,6 +98,7 @@ def accepted_psms(run_root: Path) -> pd.DataFrame:
         ],
         filters=[("search_name", "==", SEARCH_NAME)],
     )
+    modifications = translate_modifications(psms["assigned_modifications"]).set_index("Assigned Modifications")
     return pd.DataFrame(
         {
             "sample": psms["run"],
@@ -106,7 +108,8 @@ def accepted_psms(run_root: Path) -> pd.DataFrame:
             "charge": psms["charge"],
             "sequence": psms["sequence"],
             "norm": psms["sequence"].map(normalize_peptide_sequence),
-            "_tmp_mods": psms["assigned_modifications"].fillna(""),
+            "mods": psms["assigned_modifications"].map(modifications["mods"]),
+            "mod_sites": psms["assigned_modifications"].map(modifications["mod_sites"]),
             "precursor_mz": psms["precursor_mz"],
             "rt": psms["retention"] / 60,
         }
@@ -114,13 +117,11 @@ def accepted_psms(run_root: Path) -> pd.DataFrame:
 
 
 def _annotate_run(mzml: str, psms: pd.DataFrame) -> pd.DataFrame:
-    translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATIONS), 0.0001, {})
     records = []
     with evidence.PreIndexedMzML(mzml, use_index=True, read_schema=False, iterative=True) as reader:
         scans = evidence.native_index(reader)
         for batch in batched(psms.to_dict("records"), ANNOTATION_BATCH_SIZE, strict=False):
-            translated = list(evidence.translate_batch(list(batch), translator))
-            records.extend(evidence.annotate_batch(translated, reader, scans, CHARGED_FRAG_TYPES))
+            records.extend(evidence.annotate_batch(list(batch), reader, scans, CHARGED_FRAG_TYPES))
     logger.info("Annotated {:,} accepted PSMs of {}", len(records), Path(mzml).stem)
     return pd.DataFrame(records)
 

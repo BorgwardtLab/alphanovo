@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 from alphabase.peptide.fragment import create_fragment_mz_dataframe
 
+from alphanovo.cli.pseudo_fdr import translate_modifications
 from experiments.metaproteomics_explorations import mapping_evidence as evidence
 from experiments.metaproteomics_explorations import metaproteome_taxonomy as taxonomy
 from experiments.metaproteomics_explorations.ncbi_taxonomy import load_taxonomy
@@ -37,6 +38,8 @@ def test_retired_taxids_resolve_through_merges_and_deletions_stay_unplaced(ncbi)
 
 def test_annotation_keeps_each_peptidoform_of_one_scan_and_orders_modifications_by_site():
     sequences = ["PEPTIDEK", "MACKRKR"]
+    assigned = pd.Series(["", "3C(57.0214), 1M(15.9949)"])
+    modifications = translate_modifications(assigned).set_index("Assigned Modifications")
     psms = [
         {
             "sample": "run",
@@ -46,15 +49,14 @@ def test_annotation_keeps_each_peptidoform_of_one_scan_and_orders_modifications_
             "sequence": sequence,
             "norm": sequence,
             "charge": 2,
-            "_tmp_mods": assigned,
+            "mods": modifications.loc[assignment, "mods"],
+            "mod_sites": modifications.loc[assignment, "mod_sites"],
             "precursor_mz": 501.007276,
             "rt": 1.0,
         }
-        for sequence, assigned in zip(sequences, ["", "3C(57.0214), 1M(15.9949)"], strict=True)
+        for sequence, assignment in zip(sequences, assigned, strict=True)
     ]
-    translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATIONS), 0.0001, {})
-    translated = list(evidence.translate_batch(psms, translator))
-    frame = pd.DataFrame(translated).assign(nAA=lambda value: value.sequence.str.len())
+    frame = pd.DataFrame(psms).assign(nAA=lambda value: value.sequence.str.len())
     fragments = ["b_z1", "y_z1"]
     measured = create_fragment_mz_dataframe(frame, fragments).to_numpy().ravel()
     measured = np.unique(measured[measured > 0])
@@ -67,7 +69,7 @@ def test_annotation_keeps_each_peptidoform_of_one_scan_and_orders_modifications_
                 "precursorList": {"precursor": [{"selectedIonList": {"selectedIon": [{"charge state": 2}]}}]},
             }
 
-    records = evidence.annotate_batch(translated, Reader(), {7: "scan=7"}, fragments)
+    records = evidence.annotate_batch(psms, Reader(), {7: "scan=7"}, fragments)
     by_sequence = {row["sequence"]: row for row in records}
     assert {row["pattern"] for row in records} == set(sequences)
     assert (by_sequence["MACKRKR"]["mods"], by_sequence["MACKRKR"]["mod_sites"]) == (

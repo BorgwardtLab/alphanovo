@@ -13,6 +13,7 @@ from alphabase.peptide.fragment import FRAGMENT_TYPES, create_fragment_mz_datafr
 from alphabase.spectral_library.annotate import annotate_spectrum
 
 from alphanovo.cli import dda_search
+from alphanovo.cli.pseudo_fdr import translate_modifications
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 from experiments.metaproteomics_explorations import mapping_evidence as evidence
 from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
@@ -137,21 +138,7 @@ def example_data(  # noqa: PLR0913 -- observations, spectra, search parameters a
         for charge in range(1, int(settings["msfragger.max_fragment_charge"]) + 1)
     ]
     observation = pd.read_parquet(observations, filters=[("observation_id", "==", example["observation_id"])]).iloc[0]
-    translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATIONS), 0.0001, {})
-    source = next(
-        evidence.translate_batch(
-            [
-                {
-                    "sequence": observation.sequence,
-                    "_tmp_mods": observation.assigned_modifications,
-                    "spectrum": observation.spectrum,
-                    "precursor_mz": observation.precursor_mz,
-                    "rt": observation.retention / 60,
-                }
-            ],
-            translator,
-        )
-    )
+    source = translate_modifications(pd.Series([observation.assigned_modifications])).iloc[0]
     spectrum = _spectrum(mzml[observation.run], int(observation.scan))
     locus = loci.loc[loci.locus_id.eq(example["locus_id"])].iloc[0]
     pair = pd.read_parquet(root / "alignments/pairs.parquet", filters=[("pair_id", "==", locus.pair_id)]).iloc[0]
