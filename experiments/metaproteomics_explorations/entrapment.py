@@ -5,7 +5,6 @@ controls from the original predictions, followed by the pooled FragPipe search,
 the Philosopher threshold sweep and rendering.
 """
 
-import shutil
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
@@ -117,21 +116,10 @@ def _prepare(config: DictConfig) -> None:
         Path(receipt["inputs"]["targets"]), Path(standard["database"]), receipt["pairs"], database
     )
     search_config = OmegaConf.load(original["config"])
-    workflow = inputs / "pooled_shuffled.workflow"
-    manifest = inputs / "pooled_shuffled.fp-manifest"
-    shutil.copyfile(search_config.paths.fragpipe_manifest, manifest)
-    contents = dda_search.read_workflow(Path(search_config.paths.fragpipe_workflow))
-    contents, replacements = dda_search.DATABASE_LINE.subn(lambda match: match[1] + str(database), contents)
-    if replacements != 1:
-        raise ValueError("The saved workflow must have exactly one database path")
-    workflow.write_text(contents)
     search_config.paths.target_decoy_fasta = str(database)
-    search_config.paths.fragpipe_workflow = str(workflow)
-    search_config.paths.fragpipe_manifest = str(manifest)
     search_config.paths.output_dir = str(root / "search")
     search_config.paths.scratch_root = config.scratch_root
     search_config.workflow.stages.search = config.workflow.stages.search
-    search_config.workflow.executor = config.workflow.executor
     OmegaConf.save(search_config, inputs / "search.yaml", resolve=True)
     write_json(
         root / "PREPARED.json",
