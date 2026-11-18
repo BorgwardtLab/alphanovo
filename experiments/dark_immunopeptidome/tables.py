@@ -16,6 +16,7 @@ from loguru import logger
 
 from alphanovo.utils.figures.config import load_config
 from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, build_swap_table, variant_map
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.dark_immunopeptidome import data, mpnst_dia, phase1_orfs, rna, source_screen, variant_proteome
 
@@ -118,8 +119,9 @@ def screen_overlap(
         for name in (mpnst_dia.CANONICAL, mpnst_dia.NONCANONICAL)
     }
     source_match = normalized.isin(source_exclusions)
+    options = MassEquivalentSearchOptions(max_substitutions=max_substitutions, include_exact=True)
     reached = {
-        name: mpnst_dia.reached_reference_peptides(peptides, set(normalized), max_substitutions)
+        name: set(normalized) & variant_map(list(peptides), build_swap_table(), None, options).keys()
         for name, peptides in populations.items()
     }
     return screen.assign(

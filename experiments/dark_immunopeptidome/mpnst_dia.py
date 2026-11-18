@@ -12,7 +12,12 @@ from pathlib import Path
 import pandas as pd
 
 from alphanovo.utils.fasta_mapping import peptide_search, read_fasta_records
-from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants, variants_by_depth
+from alphanovo.utils.mass_equivalent import (
+    MassEquivalentSearchOptions,
+    build_swap_table,
+    variant_map,
+    variants_by_depth,
+)
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 CANONICAL = "Canonical"
@@ -131,31 +136,6 @@ def accepted_peptides(path: Path) -> set[str]:
     return set(frame["peptide_prediction_detokenized_unmodified"].map(normalize_peptide_sequence))
 
 
-def reached_reference_peptides(observed: set[str], references: set[str], max_substitutions: int) -> set[str]:
-    """Return whole reference peptides explained by directional observed-sequence variants.
-
-    Parameters
-    ----------
-    observed : set of str
-        MS or predicted sequences, normalized for I/L equivalence.
-    references : set of str
-        Searched or assay sequences, normalized for I/L equivalence.
-    max_substitutions : int
-        Maximum number of substitutions from an observed sequence toward a reference.
-
-    Returns
-    -------
-    set of str
-        Reached reference sequences; substring matches are excluded.
-    """
-    reached = observed & references
-    if max_substitutions:
-        swaps = build_swap_table()
-        for peptide in observed:
-            reached.update(generate_variants(peptide, swaps, max_substitutions) & references)
-    return reached
-
-
 def earliest_matches(peptides: set[str], proteins: dict[str, str], max_substitutions: int) -> pd.DataFrame:
     """Earliest substitution depth at which each peptide occurs in a protein.
 
@@ -265,7 +245,8 @@ def detection_matrix(  # noqa: PLR0913
 
     other = set(report.loc[report["kind"] == "other", "peptide"])
     predicted = accepted_peptides(accepted_predictions)
-    folded = reached_reference_peptides(predicted, other, settings["max_substitutions"])
+    options = MassEquivalentSearchOptions(max_substitutions=settings["max_substitutions"], include_exact=True)
+    folded = other & variant_map(list(predicted), build_swap_table(), None, options).keys()
     report.loc[report["peptide"].isin(folded), "kind"] = "folded"
 
     manifest = json.loads(manifest_path.read_text())

@@ -241,20 +241,6 @@ def test_line_detections_pool_both_wells_of_each_line(matrix, figure_settings):
     assert not detections.loc["DARKA", ["ST88-3", "NF90-8", "S462"]].any()
 
 
-@pytest.mark.parametrize(
-    ("observed", "reference", "matched"),
-    [
-        ("DDPEPTIDE", "NNPEPTIDE", True),
-        ("NNPEPTIDE", "DDPEPTIDE", False),
-        ("EEPEPTIDE", "QQPEPTIDE", True),
-        ("QQPEPTIDE", "EEPEPTIDE", False),
-        ("PEPTIDE", "XPEPTIDEX", False),
-    ],
-)
-def test_directional_whole_peptide_matching(observed, reference, matched):
-    assert bool(mpnst_dia.reached_reference_peptides({observed}, {reference}, 2)) is matched
-
-
 def test_epi_scan_matching_runs_from_ms_to_assay():
     screen = pd.DataFrame({"peptide": ["NNPEPTIDE", "DDPEPTIDE"], "is_binder": [True, True]})
     matrix = pd.DataFrame({"peptide": ["DDPEPTIDE"], "population": [mpnst_dia.NONCANONICAL]})
