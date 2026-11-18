@@ -11,6 +11,7 @@ from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
 from alphanovo.cli import dda_search, pseudo_fdr
+from alphanovo.utils.anchor_bag_matcher import parse_pattern
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
@@ -191,11 +192,9 @@ def extract_observations(predictions: pd.DataFrame, selection: dict) -> pd.DataF
         Eligible predictions with ``sequence`` and ``normalized_sequence``.
     """
     normalized = predictions[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str).map(normalize_peptide_sequence)
-    resolved = (
-        predictions[PREDICTION_COLUMN_BAGS]
-        .astype("string")
-        .str.replace(r"\[[^\]]*\]", "", regex=True)
-        .str.count(r"[A-Z]")
+    resolved = predictions[PREDICTION_COLUMN_BAGS].map(
+        lambda pattern: sum(len(element) for element in parse_pattern(pattern) if isinstance(element, str)),
+        na_action="ignore",
     )
     eligible = predictions[[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_BAGS]].notna().all(axis=1)
     eligible &= normalized.str.fullmatch(r"[A-Z]+", na=False) & normalized.str.len().ge(selection["min_length"])
