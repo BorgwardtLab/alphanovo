@@ -1,7 +1,6 @@
 """Write the panel g to j tables from the recorded DIA evidence and the Figure 6 population."""
 
 import json
-import sys
 from pathlib import Path
 
 import pandas as pd
@@ -9,6 +8,7 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.figures.config import load_config
+from alphanovo.utils.logging import configure_logging
 from experiments.trustability.mpnst_inputs import best_precursors, load_report
 from experiments.trustability.panel_g_sequence_coverage import coverage_table
 from experiments.trustability.panel_hj_rt_cv import cv_table, retention_time_table
@@ -46,9 +46,7 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     inputs, settings = cfg["inputs"], cfg["settings"]
     work, output = cfg["outputs"]["work"], cfg["outputs"]["tables"]
     output.mkdir(parents=True, exist_ok=True)
-    logger.remove()
-    logger.add(sys.stdout)
-    logger.add(output / "tables.log")
+    configure_logging(output / "tables.log")
     report = load_report(inputs["report"], inputs["detections"], settings)
     best = best_precursors(report)
     recorded = pd.read_parquet(work / "accepted.parquet")

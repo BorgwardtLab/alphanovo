@@ -2,7 +2,6 @@
 
 import json
 import shutil
-import sys
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -17,6 +16,7 @@ from alphanovo.utils.figures.config import load_config
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.units import PT_PER_MM
+from alphanovo.utils.logging import configure_logging
 from experiments.dark_immunopeptidome import data, figure6, flow, flow_display, logo, rna
 from experiments.dark_immunopeptidome import tables as table_source
 from experiments.dark_immunopeptidome.evidence import load_evidence
@@ -98,9 +98,7 @@ def main(
     inputs, settings, outputs = (cfg["figure6"][key] for key in ("inputs", "settings", "outputs"))
     ms_results, output_dir = outputs["tables"], outputs["figure"]
     output_dir.mkdir(parents=True, exist_ok=True)
-    logger.remove()
-    logger.add(sys.stdout)
-    logger.add(output_dir / "render.log")
+    configure_logging(output_dir / "render.log")
     plt.switch_backend("Agg")
     apply_panel_style()
     tables = {path.stem: pd.read_csv(path, keep_default_na=False) for path in sorted(ms_results.glob("*.csv"))}

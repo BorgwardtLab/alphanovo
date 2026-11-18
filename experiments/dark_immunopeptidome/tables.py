@@ -7,7 +7,6 @@ single variants of the cell lines that detected them, and to an exact genome or 
 frame. The presentation screen is compared with the remaining noncanonical population.
 """
 
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +15,7 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.figures.config import load_config
+from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.dark_immunopeptidome import data, mpnst_dia, phase1_orfs, rna, source_screen, variant_proteome
 
@@ -213,9 +213,7 @@ def main(
     inputs, settings = cfg["inputs"], cfg["settings"]
     output_dir = cfg["outputs"]["tables"]
     output_dir.mkdir(parents=True, exist_ok=True)
-    logger.remove()
-    logger.add(sys.stdout)
-    logger.add(output_dir / "tables.log")
+    configure_logging(output_dir / "tables.log")
     screen = data.library_screen(
         inputs["source_data"],
         inputs["contaminant_hits"],
