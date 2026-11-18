@@ -76,7 +76,6 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
         universe,
         patterns,
         extend_fasta.load_reference_fasta([Path(prepared["common_reference"])]),
-        Path(config["scratch_root"]) / "shuffle_candidates.csv",
         workers=config["workflow"]["stages"]["prepare"]["cpus_per_task"],
     )
     targets = {parent for parent, _ in pairs}

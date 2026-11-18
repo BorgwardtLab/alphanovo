@@ -54,7 +54,7 @@ def test_shuffle_redraw_is_deterministic_and_keeps_all_targets():
     targets = ["ACDEFGHIK", "PEPTAGIDEK"]
 
     def accept(candidates):
-        return {sequence for _, sequence in candidates}, {}
+        return {sequence for _, sequence in candidates}
 
     first, _, _ = build_shuffled_pairs(targets, set(targets), accept)
     control = first[0][1]
@@ -63,7 +63,7 @@ def test_shuffle_redraw_is_deterministic_and_keeps_all_targets():
 
     def reject_compatible(candidates):
         sequences = {sequence for _, sequence in candidates}
-        return sequences - _matching_patterns(sequences, patterns), {}
+        return sequences - _matching_patterns(sequences, patterns)
 
     pairs, iterations, dropped = build_shuffled_pairs(targets, set(targets), reject_compatible)
     assert pairs == build_shuffled_pairs(list(reversed(targets)), set(targets), reject_compatible)[0]
@@ -131,7 +131,7 @@ def test_retries_screen_only_new_controls():
         assert not sequences & checked
         checked.update(sequences)
         passes.append(len(candidates))
-        return {sequence for target, sequence in candidates if target == "ACDEFGHIK" or len(passes) > 1}, {}
+        return {sequence for target, sequence in candidates if target == "ACDEFGHIK" or len(passes) > 1}
 
     targets = {"ACDEFGHIK", "PEPTAGIDEK"}
     pairs, _, missing = build_shuffled_pairs(sorted(targets), targets, screen)
@@ -145,7 +145,7 @@ def test_target_is_dropped_after_the_rejection_limit():
 
     def reject(candidates):
         passes.append(candidates)
-        return set(), {}
+        return set()
 
     pairs, iterations, dropped = build_shuffled_pairs(["ACDEFGHIK"], {"ACDEFGHIK"}, reject)
     assert pairs == []
