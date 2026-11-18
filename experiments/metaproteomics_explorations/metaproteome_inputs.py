@@ -233,25 +233,18 @@ def prepare_inputs(config: dict) -> Path:
     for row in rows:
         row["prediction"] = row.pop("prediction_csv")
 
-    filtering = destination / "pseudo_fdr.yaml"
     filtered = destination / "pseudo_fdr"
-    OmegaConf.save(
-        OmegaConf.create(
-            {
-                "paths": {"output_dir": str(filtered)},
-                "acquisitions": {row["sample"]: row["prediction"] for row in rows},
-                "psm_reports": [
-                    str(path) for path in dda_search.find_psm_reports(root / "searches" / "pooled_standard")
-                ],
-                "groups": {row["sample"]: [row["sample"]] for row in rows},
-                "filtering": "group",
-                "fdr": config["selection"]["fdr"],
-                "mass_equiv_max_substitutions": config["discovery"]["mass_equiv_max_substitutions"],
-            }
-        ),
-        filtering,
+    pseudo_fdr.run(
+        {
+            "paths": {"output_dir": str(filtered)},
+            "acquisitions": {row["sample"]: row["prediction"] for row in rows},
+            "psm_reports": [str(path) for path in dda_search.find_psm_reports(root / "searches" / "pooled_standard")],
+            "groups": {row["sample"]: [row["sample"]] for row in rows},
+            "filtering": "group",
+            "fdr": config["selection"]["fdr"],
+            "mass_equiv_max_substitutions": config["discovery"]["mass_equiv_max_substitutions"],
+        }
     )
-    pseudo_fdr.main(filtering)
     accepted = pd.read_csv(filtered / "accepted_predictions.csv")
 
     for row in rows:
