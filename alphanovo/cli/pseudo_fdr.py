@@ -55,18 +55,40 @@ class Filtering(StrEnum):
     GROUP = "group"
 
 
-def _translate_modifications(assigned: pd.Series) -> pd.DataFrame:
-    """Translate each distinct MSFragger modification string once into AlphaBase names and sites."""
+def translate_modifications(assigned: pd.Series) -> pd.DataFrame:
+    """Translate each distinct MSFragger modification string once into repository names and sites.
+
+    Parameters
+    ----------
+    assigned : pandas.Series
+        FragPipe ``Assigned Modifications`` strings.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per distinct string with ``Assigned Modifications``, ``mods`` and ``mod_sites``,
+        the modifications ordered by site.
+
+    Raises
+    ------
+    ValueError
+        If a string places several modifications on one residue.
+    """
     modification_mapping = {MODIFICATION_ALIASES.get(name, name): name for name in METAPTCM_MODIFICATIONS}
     translator = MSFraggerModificationTranslator(
         mass_mapped_mods=list(modification_mapping), mod_mass_tol=0.0001, rev_mod_mapping={}
     )
     modifications = translator.translate(pd.DataFrame({"_tmp_mods": assigned.unique()}))
-    for assignment, mod_sites in modifications[["_tmp_mods", "mod_sites"]].itertuples(index=False, name=None):
-        sites = mod_sites.split(";") if mod_sites else []
-        if len(sites) != len(set(sites)):
+    ordered = []
+    for assignment, mods, mod_sites in modifications[["_tmp_mods", "mods", "mod_sites"]].itertuples(index=False):
+        pairs = sorted(zip(map(int, mod_sites.split(";")), mods.split(";"), strict=True)) if mod_sites else []
+        if len({site for site, _ in pairs}) != len(pairs):
             raise ValueError(f"Several modifications on one residue are not supported: {assignment}")
-    modifications["mods"] = modifications.mods.map(lambda mods: normalize_mod_names(mods, modification_mapping))
+        names = ";".join(normalize_mod_names(mod, modification_mapping) for _, mod in pairs)
+        ordered.append((names, ";".join(str(site) for site, _ in pairs)))
+    modifications[["mods", "mod_sites"]] = pd.DataFrame(
+        ordered, index=modifications.index, columns=["mods", "mod_sites"]
+    )
     return modifications.rename(columns={"_tmp_mods": "Assigned Modifications"})
 
 
@@ -86,7 +108,7 @@ def _read_labels(reports: Iterable[str | Path], alphabet: Alphabet) -> pd.DataFr
             )
         rows.append([match[column] for column in columns])
     labels = pd.DataFrame(rows, columns=columns)
-    labels = labels.merge(_translate_modifications(labels["Assigned Modifications"]), on="Assigned Modifications")
+    labels = labels.merge(translate_modifications(labels["Assigned Modifications"]), on="Assigned Modifications")
 
     peptidoform_columns = ["Peptide", "mods", "mod_sites"]
     encoded = {}
