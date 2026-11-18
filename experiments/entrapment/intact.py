@@ -17,16 +17,18 @@ searches of the same panels, which digest the appended entries like proteins for
 
 import json
 import shutil
-import subprocess
 from collections import defaultdict
 from pathlib import Path
 
 import pandas as pd
 import typer
 from alphabase.spectral_library.translate import mod_to_unimod_dict
+from hydra import compose, initialize_config_dir
 from loguru import logger
+from pyprojroot import here
 
-from alphanovo.cli.dda_search import prepare_target_decoys
+from alphanovo.cli.dda_search import DDASearchStep, read_dda_files
+from alphanovo.cli.search import submit_stages
 from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
 from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.entrapment.panels import MIN_SCORE, SEARCHABLE_MAX_LENGTH
@@ -34,13 +36,7 @@ from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.fasta_mapping import read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS
-from experiments.entrapment.dda import (
-    CLUSTERS,
-    DDA_OUTPUT_ROOT,
-    EXPERIMENT_NAME,
-    _sbatch_script,
-    _write_workflow,
-)
+from experiments.entrapment.dda import DDA_OUTPUT_ROOT, search_panel
 from experiments.entrapment.dia import (
     DEFAULT_DATASET,
     _submit_workflows_and_reports,
@@ -319,43 +315,38 @@ def _write_fasta(path: Path, records: list[tuple[str, str]]) -> None:
     path.write_text("".join(f">{header}\n{sequence}\n" for header, sequence in records), encoding="utf-8")
 
 
-def _write_dda_database(run: Path, panel: Path) -> Path:
-    shutil.copy2(panel / "extended.fasta", run / "extended.fasta")
-    target_decoy = run / "extended_target_decoy.fasta"
-    prepare_target_decoys(run / "extended.fasta", target_decoy)
-    return target_decoy
-
-
 @app.command("prepare-dda")
 def prepare_dda(
     species: list[str] = typer.Option(..., help="Target species to prepare, foreign and shuffled panels."),
     panel_root: Path = typer.Option(DEFAULT_PANEL_ROOT),
     output_root: Path = typer.Option(DDA_OUTPUT_ROOT),
-    cluster: str = typer.Option("hpcl10", help=f"One of {sorted(CLUSTERS)}."),
+    cpu_partition: str = typer.Option("p.hpcl93"),
 ) -> None:
-    """Build and submit the DDA search of every intact panel.
+    """Submit the DDA search of every intact panel.
 
-    Each search runs on the panel's protein FASTA with the decoys of ``prepare_target_decoys`` and
-    the workflow of ``dda._write_workflow``, which searches neither protein N-terminal acetylation
-    nor N-terminal methionine clipping, unlike the DIA library. Appended entries are digested
-    like proteins and are not restricted to their predicted forms, as in the Figure 5
-    metaproteome search.
+    Each search runs ``dda.search_panel`` on the panel's protein FASTA and the target's DDA run
+    from the ``cross_species`` profile of ``config/dda_search.yaml``, which searches neither
+    protein N-terminal acetylation nor N-terminal methionine clipping, unlike the DIA library.
+    Appended entries are digested like proteins and are not restricted to their predicted forms,
+    as in the Figure 5 metaproteome search.
     """
     for target, entrap, panel in output_specs(panel_root, INTACT_PANEL_PREFIX, species=species):
         run = output_root / target / f"dda_{INTACT_PANEL_PREFIX}_{entrap}"
         run.mkdir(parents=True)
-        target_decoy = _write_dda_database(run, panel)
         shutil.copy2(panel / "entrapment_sets.json", run / "entrapment_sets.json")
-        (mzml,) = (panel_root / target / "mzML").glob("*_DDA.mzML")
-        (run / mzml.name).symlink_to(mzml)
-        (run / "search.fp-manifest").write_text(f"{run / mzml.name}\t{EXPERIMENT_NAME}\t\tDDA\n", encoding="utf-8")
-        _write_workflow(target_decoy, run / "search.workflow")
-        script = run / "run.sbatch"
-        script.write_text(_sbatch_script(run, CLUSTERS[cluster]), encoding="utf-8")
-        login = CLUSTERS[cluster]["login_host"]
-        command = ["ssh", "-F", "/dev/null", "-o", "BatchMode=yes", login, f"sbatch --parsable {script}"]
-        submitted = subprocess.run(command, check=True, capture_output=True, text=True)  # noqa: S603
-        logger.info("{}: job {}", run, submitted.stdout.strip())
+        with initialize_config_dir(version_base="1.3", config_dir=str(here() / "config")):
+            config = compose(
+                config_name="dda_search",
+                overrides=[
+                    "dda_search/dataset=cross_species",
+                    f"cross_species.species={target}",
+                    f"paths.output_dir={run}",
+                    f"workflow.hardware.cpu_partition={cpu_partition}",
+                ],
+            )
+        stage_calls = {DDASearchStep.SEARCH.value: (search_panel, (panel / "extended.fasta", read_dda_files(config)))}
+        job_ids = submit_stages(config, (DDASearchStep.SEARCH,), stage_calls, "dda_entrapment_submission.json")
+        logger.info("{}: job {}", run, job_ids[DDASearchStep.SEARCH.value])
 
 
 if __name__ == "__main__":

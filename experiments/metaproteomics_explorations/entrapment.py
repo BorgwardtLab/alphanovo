@@ -168,9 +168,9 @@ def _analyze(config: DictConfig) -> None:
     for level in dda.FDR_LEVELS:
         dda.filter_level(
             root / "search",
+            root / "search" / search_config.msfragger.experiment,
             Path(search_config.paths.target_decoy_fasta),
             level,
-            search_config.msfragger.experiment,
             executable,
         )
         hits = dda.load_accepted(dda.sweep_psm(root / "search", level), set(prepared["runs"]))

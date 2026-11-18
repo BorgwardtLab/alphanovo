@@ -143,21 +143,17 @@ uv run python -m experiments.entrapment.dda analyze
 uv run python -m experiments.entrapment.dda panels
 ```
 
-`prepare-dda` writes one run directory per panel,
+`prepare-dda` creates one run directory per panel,
 `/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes/vanilla_pseudo_dia/<target>/dda_intact_screened_<donor>/`,
-and submits its search through the cluster's login node. The search runs on the panel's protein
-FASTA, so appended entries are digested like proteins and are not restricted to their predicted
-forms. Reference decoys reverse each protein; decoys of appended entries reverse each sequence
-except its C-terminal residue, and appended decoys equal to an appended target after I/L
-normalization are dropped.
-
-`dda._write_workflow` writes the FragPipe 22.0 `Default.workflow` with the settings of the
-metaproteome searches: strict trypsin, fixed carbamidomethylation, one missed cleavage, 7–30
-residues and at most one variable modification, methionine oxidation. Protein N-terminal
+and submits `dda.search_panel` there on `--cpu-partition`. The search is the shared DDA search of
+`config/dda_search.yaml` (`docs/dda_search_workflow.md`) on the target's DDA run from the
+`cross_species` profile. It runs on the panel's protein FASTA, so appended entries are digested
+like proteins and are not restricted to their predicted forms. Strict trypsin, fixed
+carbamidomethylation, one missed cleavage, 7–30 residues and at most one variable modification,
+methionine oxidation, are the settings of the metaproteome searches. Protein N-terminal
 acetylation and N-terminal methionine clipping, both of which the DIA library includes, are off.
-Each run directory contains the panel FASTA and receipt, the target+decoy database, the mzML
-symlink, the workflow, manifest and sbatch script, so the search reproduces from the directory
-alone.
+The search inputs go to `search_inputs/` and the FragPipe output to `search/`. Philosopher's
+filter sweep writes `sweep/`, beside the panel receipt `entrapment_sets.json`.
 
 `analyze` and `panels` default to the runs under
 `/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes/vanilla_pseudo_dia/` and count
