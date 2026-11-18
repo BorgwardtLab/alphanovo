@@ -24,6 +24,7 @@ from alphanovo.cli import dda_search, extend_fasta
 from alphanovo.cli.search import submit_stages
 from alphanovo.entrapment.controls import prediction_universe, shuffled_controls, write_interleaved_database
 from alphanovo.entrapment.panels import SHUFFLED_SEED, universe_screen_receipt
+from alphanovo.utils.fasta_mapping import read_fasta_records
 from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
@@ -64,7 +65,7 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
     root = Path(config["paths"]["output_dir"])
     source = Path(config["source_root"])
     original = prepared["candidate_populations"]["pooled"]
-    records = list(fasta.read(original["targets"]))
+    records = list(read_fasta_records(original["targets"]))
     source_targets = {normalize_peptide_sequence(sequence) for _, sequence in records}
     if len(source_targets) != len(records):
         raise ValueError("Frozen candidate FASTA contains repeated I/L-equivalent sequences")

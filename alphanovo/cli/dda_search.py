@@ -26,6 +26,7 @@ from pyteomics import fasta
 from alphanovo.cli import search
 from alphanovo.constants.search import ACCEPT_PROBABILITY, APPENDED_PREFIX, DECOY_PREFIX
 from alphanovo.entrapment.accepted_psms import appended_only, iter_accepted_psms
+from alphanovo.utils.fasta_mapping import read_fasta_records
 from alphanovo.utils.fragpipe import (
     FragPipeRuntime,
     fragpipe_command,
@@ -366,11 +367,11 @@ def prepare_target_decoys(source: Path, destination: Path) -> None:
     """
     appended = {
         normalize_peptide_sequence(sequence)
-        for header, sequence in fasta.read(str(source))
+        for header, sequence in read_fasta_records(source)
         if header.startswith(APPENDED_PREFIX)
     }
     with destination.open("x", encoding="utf-8") as handle:
-        for header, sequence in fasta.read(str(source)):
+        for header, sequence in read_fasta_records(source):
             handle.write(f">{header}\n{sequence}\n")
             is_appended = header.startswith(APPENDED_PREFIX)
             decoy = fasta.reverse(sequence, keep_cterm=is_appended)
