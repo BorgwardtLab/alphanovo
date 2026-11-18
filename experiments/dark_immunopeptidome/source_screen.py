@@ -13,7 +13,8 @@ from pathlib import Path
 import pandas as pd
 from loguru import logger
 
-from alphanovo.utils.fasta_mapping import parse_fasta, read_fasta_records
+from alphanovo.cli.extend_fasta import load_reference_fasta
+from alphanovo.utils.fasta_mapping import read_fasta_records
 from experiments.dark_immunopeptidome import mpnst_dia
 
 
@@ -80,7 +81,4 @@ def source_matches(peptides: set[str], sources: dict[str, tuple[dict[str, str], 
 
 def read_sources(fastas: dict[str, list[Path]], depth: int) -> dict[str, tuple[dict[str, str], int]]:
     """Proteins of each named source FASTA set, searched to ``depth`` substitutions."""
-    return {
-        name: ({identifier: sequence for path in paths for identifier, sequence in parse_fasta(path).items()}, depth)
-        for name, paths in fastas.items()
-    }
+    return {name: (load_reference_fasta([Path(path) for path in paths]), depth) for name, paths in fastas.items()}

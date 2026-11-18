@@ -12,19 +12,9 @@ from alphanovo.entrapment.panels import (
     _explained_by_universe,
     _score_match,
     build_filter_reference,
-    load_contaminant_records,
 )
 from experiments.entrapment import dia
 from experiments.entrapment.dia import output_specs
-
-
-@pytest.fixture
-def contaminant_records(tmp_path) -> dict[str, str]:
-    first = tmp_path / "first.fasta"
-    second = tmp_path / "second.fasta"
-    first.write_text(">sp|P1|SHARED\nACDEFGHK\n", encoding="utf-8")
-    second.write_text(">sp|P1|SHARED\nWYVTMHFNQ\n", encoding="utf-8")
-    return load_contaminant_records([first, second])
 
 
 @pytest.fixture
@@ -83,21 +73,12 @@ def test_foreign_only_generation_stays_available(tmp_path) -> None:
     assert all(entrapment != "shuffled" for _, entrapment, _ in specs)
 
 
-def test_empty_contaminant_fasta_fails_loudly(tmp_path) -> None:
-    empty = tmp_path / "empty.fasta"
-    empty.write_text("", encoding="utf-8")
-
-    with pytest.raises(ValueError, match="Empty contaminant FASTA"):
-        load_contaminant_records([empty])
-
-
-def test_filter_reference_namespaces_both_sources(contaminant_records: dict[str, str]) -> None:
-    reference = build_filter_reference({"sp|P1|SHARED": "PEPTIDEK"}, contaminant_records)
+def test_filter_reference_namespaces_both_sources() -> None:
+    reference = build_filter_reference({"sp|P1|SHARED": "PEPTIDEK"}, {"sp|P1|SHARED": "ACDEFGHK"})
 
     assert reference == {
         "target::sp|P1|SHARED": "PEPTIDEK",
-        "contaminant::first::sp|P1|SHARED": "ACDEFGHK",
-        "contaminant::second::sp|P1|SHARED": "WYVTMHFNQ",
+        "contaminant::sp|P1|SHARED": "ACDEFGHK",
     }
 
 

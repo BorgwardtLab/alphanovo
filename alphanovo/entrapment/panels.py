@@ -18,7 +18,13 @@ from pathlib import Path
 import pandas as pd
 from loguru import logger
 
-from alphanovo.cli.extend_fasta import FilterOptions, FilterResult, _append_to_fasta, filter_novel_peptides
+from alphanovo.cli.extend_fasta import (
+    FilterOptions,
+    FilterResult,
+    _append_to_fasta,
+    filter_novel_peptides,
+    load_reference_fasta,
+)
 from alphanovo.utils.data import PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_SCORE
 from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.mass_equivalent import (
@@ -77,7 +83,7 @@ def validate_foreign_panel_inputs(
         Contaminant FASTAs screened against during filtering.
 
     """
-    load_contaminant_records(contaminant_fastas)
+    load_reference_fasta(list(contaminant_fastas))
     _proteome_path(target, proteome_dir)
     _prediction_path(target, prediction_root)
     _prediction_path(entrap, prediction_root)
@@ -164,30 +170,6 @@ def _explained_by_universe(candidates: set[str], universe: set[str]) -> set[str]
     }
 
 
-def load_contaminant_records(contaminant_fastas: Sequence[Path]) -> dict[str, str]:
-    """Load every contaminant record, keyed by source file and original header.
-
-    Parameters
-    ----------
-    contaminant_fastas : Sequence[pathlib.Path]
-        Contaminant FASTA files.
-
-    Returns
-    -------
-    dict[str, str]
-        FASTA records keyed as ``{file stem}::{header}``.
-    """
-    records: dict[str, str] = {}
-    for fasta in contaminant_fastas:
-        parsed = parse_fasta(fasta)
-        if not parsed:
-            raise ValueError(f"Empty contaminant FASTA: {fasta}")
-        records.update({f"{fasta.stem}::{header}": sequence for header, sequence in parsed.items()})
-    if not records:
-        raise ValueError("No contaminant FASTAs given")
-    return records
-
-
 def build_filter_reference(target_records: dict[str, str], contaminant_records: dict[str, str]) -> dict[str, str]:
     """Combine target and contaminant proteins into a filter-only reference.
 
@@ -196,7 +178,7 @@ def build_filter_reference(target_records: dict[str, str], contaminant_records: 
     target_records : dict[str, str]
         Target-proteome FASTA records.
     contaminant_records : dict[str, str]
-        Contaminant FASTA records from :func:`load_contaminant_records`.
+        Contaminant FASTA records from :func:`alphanovo.cli.extend_fasta.load_reference_fasta`.
 
     Returns
     -------
@@ -359,7 +341,7 @@ def _base_context(
     target_proteome = _proteome_path(target, proteome_dir)
     target_predictions = _prediction_path(target, prediction_root)
     target_records = parse_fasta(target_proteome)
-    contaminant_records = load_contaminant_records(contaminant_fastas)
+    contaminant_records = load_reference_fasta(list(contaminant_fastas))
     filter_reference = build_filter_reference(target_records, contaminant_records)
     target_result = filter_novel_peptides(
         [target_predictions],
