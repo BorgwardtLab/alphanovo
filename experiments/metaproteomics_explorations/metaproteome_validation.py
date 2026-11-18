@@ -13,7 +13,7 @@ from pathlib import Path
 import pandas as pd
 
 from alphanovo.utils.io import json2dict
-from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
+from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, build_swap_table, variant_map
 
 HELDOUT_CONDITIONS = ("baseline", "heldout_augmented")
 
@@ -78,19 +78,14 @@ def candidate_recovery(candidates: pd.DataFrame, observations: pd.DataFrame) -> 
     [['PEPTIDEK', True, ['run1']], ['ACDEFGK', False, []], ['PEPGGK', True, ['run3']]]
     """
     accepted = observations.loc[observations.search.eq("augmented")]
-    runs = accepted.groupby(["fold", "normalized_sequence"]).run.agg(set).to_dict()
-    replacements = build_swap_table()
-    recovered_runs = [
-        sorted(
-            set().union(
-                *(
-                    runs.get((fold, observed), set())
-                    for observed in {sequence} | generate_variants(sequence, replacements, max_substitutions=1)
-                )
-            )
-        )
-        for fold, sequence in zip(candidates.fold, candidates.normalized_sequence, strict=True)
-    ]
+    options = MassEquivalentSearchOptions(max_substitutions=1, include_exact=True)
+    reach = variant_map(candidates.normalized_sequence.unique().tolist(), build_swap_table(), None, options)
+    recovered = {}
+    for (fold, observed), runs in accepted.groupby(["fold", "normalized_sequence"]).run.agg(set).items():
+        for sequence in reach.get(observed, ()):
+            recovered.setdefault((fold, sequence), set()).update(runs)
+    keys = zip(candidates.fold, candidates.normalized_sequence, strict=True)
+    recovered_runs = [sorted(recovered.get(key, ())) for key in keys]
     return candidates.assign(recovered=[bool(value) for value in recovered_runs], recovered_runs=recovered_runs)
 
 
