@@ -173,7 +173,7 @@ class MGFParser(BaseSpectrumConverter):
         output_folder : Path
             The folder to save the output files
         mode : ConversionMode, optional
-            Preserve valid labels and clear unusable labels in the default
+            Preserve valid labels and reject invalid labels in the default
             ``labeled`` mode; discard all labels in ``spectra-only`` mode.
 
         Returns
@@ -184,7 +184,8 @@ class MGFParser(BaseSpectrumConverter):
         Notes
         -----
         Invalid spectrum data stops conversion before writing the output file in either
-        mode. Missing or invalid peptide labels leave the spectrum unlabeled.
+        mode. Missing peptide labels leave the spectrum unlabeled; invalid supplied
+        labels stop labeled conversion before writing the output file.
 
         Supply acquisition charge upstream in the MGF's ``CHARGE`` field;
         search-engine assignments can differ. Conversion preserves ``CHARGE``

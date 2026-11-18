@@ -30,7 +30,7 @@ def convert_speclib_to_mgf(
     output_mgf : Path
         Path for the output MGF file.
     mode : ConversionMode, optional
-        Preserve usable labels by default, or omit all peptide
+        Preserve valid labels and reject invalid labels by default, or omit all peptide
         annotations in ``spectra-only`` mode.
 
     Notes
@@ -115,17 +115,36 @@ def process_folder(
     output_folder : Path
         Output directory for MGF files
     mode : ConversionMode, optional
-        Preserve usable labels by default, or discard all labels.
+        Preserve valid labels and reject invalid labels by default, or discard all labels.
+
+    Raises
+    ------
+    ValueError
+        If the input folder contains no HDF files.
+    ExceptionGroup
+        If any conversions fail, after all input files have been attempted.
     """
-    hdf_files = list(input_folder.glob("*.hdf"))
+    hdf_files = sorted(input_folder.glob("*.hdf"))
     if not hdf_files:
         raise ValueError(f"No HDF files found in {input_folder}")
 
     logger.info(f"Found {len(hdf_files)} HDF files to process")
 
+    failures = []
     for hdf_file in tqdm(hdf_files, desc="Converting HDF files to MGF"):
         output_mgf = output_folder / f"{hdf_file.stem}.mgf"
-        convert_speclib_to_mgf(hdf_file, output_mgf, mode=mode)
+        try:
+            convert_speclib_to_mgf(hdf_file, output_mgf, mode=mode)
+        except Exception as error:  # noqa: BLE001 # Report per-file failures after all conversions finish.
+            error.add_note(f"Input file: {hdf_file}")
+            failures.append((hdf_file, error))
+
+    if failures:
+        paths_failed = "\n".join(str(path) for path, _ in failures)
+        raise ExceptionGroup(
+            f"Failed to convert {len(failures)} file(s):\n{paths_failed}",
+            [error for _, error in failures],
+        )
 
 
 def main() -> None:
@@ -152,7 +171,7 @@ def main() -> None:
         ],
         mode: Annotated[
             ConversionMode,
-            typer.Option("--mode", help="Preserve usable peptide labels or discard all labels"),
+            typer.Option("--mode", help="Validate and preserve peptide labels or discard all labels"),
         ] = ConversionMode.LABELED,
     ) -> None:
         """Converts HDF spectral library file(s) to MGF format."""

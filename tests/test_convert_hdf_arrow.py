@@ -361,19 +361,28 @@ def test_stored_metadata_follows_conversion_mode(
         }
 
 
-def test_stored_conversion_retains_unusable_labels(
-    stored_label_conversion, converter_integration_label_case, sample_data, caplog
+@pytest.mark.parametrize("mode", list(ConversionMode))
+def test_stored_conversion_validates_labels_before_writing(
+    stored_label_conversion, converter_integration_label_case, sample_data, mode
 ):
     _raw_label, label, malformed = converter_integration_label_case
     source, output, prepare_label = stored_label_conversion
     convert = prepare_label(label)
-    converted = convert()
+    if malformed and mode == ConversionMode.LABELED:
+        with pytest.raises(ValueError, match="Invalid peptide label") as caught:
+            convert(mode=mode)
+        assert str(source) in str(caught.value)
+        assert "index 1" in str(caught.value)
+        assert "spec_idx=" in str(caught.value)
+        assert not output.exists()
+        return
+    converted = convert(mode=mode)
     assert output.exists()
     assert len(converted) == 5
-    expected = label if label and label[0].strip() and not malformed else ("", "", "")
+    expected = label if mode.preserves_labels and label and label[0].strip() else ("", "", "")
     assert tuple(converted.loc[1, list(LABEL_COLUMNS[:3])]) == expected
     assert converted.loc[1, "nAA"] == len(expected[0])
-    if label is None:
+    if label is None or not mode.preserves_labels:
         assert converted[list(LABEL_COLUMNS[:3])].eq("").all().all()
         assert converted["nAA"].eq(0).all()
     else:
@@ -382,31 +391,44 @@ def test_stored_conversion_retains_unusable_labels(
     assert converted["precursor_mz"].tolist() == sample_data["precursor_mzs"]
     assert converted["charge"].tolist() == sample_data["charges"]
     assert converted["rt"].tolist() == sample_data["rts"]
-    warnings = [record.message for record in caplog.records if record.levelname == "WARNING"]
-    assert bool(warnings) == malformed
-    if malformed:
-        assert str(source) in warnings[0]
-        assert "index 1" in warnings[0]
 
 
-def test_tabular_label_policy_preserves_order_and_warns_once(converter_label_case, caplog):
+def test_invalid_stored_label_preserves_existing_output(stored_label_conversion):
+    _source, output, prepare_label = stored_label_conversion
+    convert = prepare_label(("MPEP", "Oxidation@M", "1"))
+    convert()
+    paths = list(output.rglob("*")) if output.is_dir() else [output]
+    original = {path: path.read_bytes() for path in paths if path.is_file()}
+
+    convert = prepare_label(("MPEP", "Unknown@M", "1"))
+    with pytest.raises(ValueError, match="Invalid peptide label"):
+        convert(overwrite=True)
+
+    assert {path: path.read_bytes() for path in original} == original
+
+
+def test_tabular_label_policy_preserves_order_or_rejects_invalid_input(converter_label_case):
     _raw_label, annotation, malformed = converter_label_case
     source = pd.DataFrame({"spec_idx": [10, 11], "precursor_mz": [500.0, 600.0]}, index=[4, 2])
     if annotation is not None:
         for column, value in zip(LABEL_COLUMNS[:3], annotation, strict=True):
             source[column] = value
     original = source.copy(deep=True)
+    if malformed:
+        with pytest.raises(ValueError, match="Invalid peptide label") as caught:
+            ConversionMode.LABELED.apply_labels(source, source="annotated.hdf")
+        assert "annotated.hdf" in str(caught.value)
+        assert "index 0" in str(caught.value)
+        assert "spec_idx=" in str(caught.value)
+        assert "10" in str(caught.value)
+        pd.testing.assert_frame_equal(source, original)
+        return
     converted = ConversionMode.LABELED.apply_labels(source, source="annotated.hdf")
-    expected = annotation if annotation and annotation[0].strip() and not malformed else ("", "", "")
+    expected = annotation if annotation and annotation[0].strip() else ("", "", "")
     assert converted[list(LABEL_COLUMNS[:3])].to_numpy().tolist() == [list(expected)] * 2
     assert converted["nAA"].tolist() == [len(expected[0])] * 2
     pd.testing.assert_frame_equal(converted[["spec_idx", "precursor_mz"]], original[["spec_idx", "precursor_mz"]])
     pd.testing.assert_frame_equal(source, original)
-    warnings = [record.message for record in caplog.records if record.levelname == "WARNING"]
-    assert len(warnings) == int(malformed)
-    if malformed:
-        assert "annotated.hdf" in warnings[0]
-        assert "index 0" in warnings[0]
 
 
 @pytest.mark.parametrize("error_type", [AttributeError, TypeError, RuntimeError])

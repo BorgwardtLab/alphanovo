@@ -133,8 +133,9 @@ uv run python scripts/preprocessing/convert_hdf_arrow.py arrow-to-hdf --input ou
 ```
 
 Every converter accepts `--mode labeled` (the default) and `--mode spectra-only`.
-Labeled conversion preserves valid labels and retains spectra with missing or invalid
-labels by clearing their label fields. Spectra-only conversion discards all labels without
+Labeled conversion preserves valid labels, including chemistry outside the training
+alphabet. Missing labels remain absent; invalid supplied labels fail the affected file
+before replacing its output. Spectra-only conversion discards all labels without
 parsing them; MGF output omits `SEQ`, while HDF/Arrow output has empty label
 columns and `nAA=0`.
 Spectra-only conversion also removes protein/gene assignments, peptide hashes,
