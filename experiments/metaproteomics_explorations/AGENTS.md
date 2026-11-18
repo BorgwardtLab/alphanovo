@@ -10,7 +10,7 @@ implements, so changes keep the manuscript numbers reproducible.
 (`validation.example`), compute limits and tools. FragPipe search settings
 come from `config/dda_search.yaml`, which the search stage composes on top of FragPipe's
 `Default.workflow`. Configured paths and stage outputs are trusted: stages whose outputs later
-stages locate write a `COMPLETE.json` with those paths, settings and counts, and stage order is enforced
+stages locate write a `COMPLETE.json` with those paths, and stage order is enforced
 by the `afterok` chain that `submit` queues through `submit_stages`, not by re-reading or re-validating
 earlier outputs. Stage outputs are written
 once; a rerun of a stage writes to a new directory.

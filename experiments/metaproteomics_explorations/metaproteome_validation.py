@@ -14,7 +14,6 @@ import pandas as pd
 
 from alphanovo.utils.io import json2dict
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
-from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
 
 SEARCH_NAMES = {f"crossfit_{fold}_{mode}" for fold in "ABC" for mode in ("standard", "augmented")}
 
@@ -94,7 +93,7 @@ def candidate_recovery(candidates: pd.DataFrame, observations: pd.DataFrame) -> 
     return candidates.assign(recovered=[bool(value) for value in recovered_runs], recovered_runs=recovered_runs)
 
 
-def run_reinjection(run_root: Path, output: Path) -> Path:
+def run_reinjection(run_root: Path, output: Path) -> None:
     """Measure recovery of discovery peptides in each held-out fold.
 
     Parameters
@@ -102,12 +101,7 @@ def run_reinjection(run_root: Path, output: Path) -> Path:
     run_root : Path
         Analysis directory with search reports and retained discovery peptides.
     output : Path
-        New directory for the recovery tables.
-
-    Returns
-    -------
-    Path
-        The completion record listing the per-fold summary and candidate table.
+        New directory receiving ``candidate_recovery.parquet`` and ``per_fold.csv``.
     """
     observations, candidates = prepare_validation_inputs(run_root)
     recovery = candidate_recovery(candidates, observations)
@@ -115,6 +109,3 @@ def run_reinjection(run_root: Path, output: Path) -> Path:
     recovery.to_parquet(output / "candidate_recovery.parquet", index=False)
     per_fold = recovery.groupby("fold").agg(candidates=("sequence", "size"), recovered=("recovered", "sum"))
     per_fold.reset_index().to_csv(output / "per_fold.csv", index=False)
-    outputs = {"candidate_recovery": output / "candidate_recovery.parquet", "per_fold": output / "per_fold.csv"}
-    write_json(output / "COMPLETE.json", {"outputs": {name: str(path) for name, path in outputs.items()}})
-    return output / "COMPLETE.json"

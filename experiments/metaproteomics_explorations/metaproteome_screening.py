@@ -10,7 +10,6 @@ peptide. Held-out predictions do not affect discovery selection.
 Outputs are the retained peptide FASTAs, retention tables and filter counts."""
 
 import json
-from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -130,7 +129,7 @@ def prepare_scope(config: dict, inputs: dict, scope: str) -> dict:
                 path = Path(temporary) / f"{run['run']}.csv"
                 pd.read_parquet(run["observations"], columns=sorted(PREDICTION_COLUMNS)).to_csv(path, index=False)
                 predictions[run["run"]] = path
-        retention, stats = population_candidates(
+        retention, _ = population_candidates(
             inputs["runs"],
             predictions,
             selected,
@@ -146,27 +145,17 @@ def prepare_scope(config: dict, inputs: dict, scope: str) -> dict:
         for row in retention.loc[retention["retained"]].itertuples():
             handle.write(f">{row.protein_id}\n{row.sequence}\n")
     outputs = {"targets": str(stage / "targets.faa"), "retention": str(stage / "retention.parquet")}
-    write_json(
-        stage / "COMPLETE.json",
-        {
-            "status": "complete",
-            "scope": scope,
-            "runs": sorted(selected),
-            "outputs": outputs,
-            "discovery": asdict(options),
-            "filter_counts": asdict(stats),
-        },
-    )
+    write_json(stage / "COMPLETE.json", {"outputs": outputs})
     return outputs
 
 
 def combine_candidates(config: dict, inputs: dict) -> dict:
-    """Record the completed candidate sets of every discovery set.
+    """Collect the completed candidate sets of every discovery set.
 
     Parameters
     ----------
     config : dict
-        Output paths and shared discovery filters.
+        Output paths.
     inputs : dict
         Prediction table paths and discovery/held-out injection splits.
 
@@ -175,7 +164,4 @@ def combine_candidates(config: dict, inputs: dict) -> dict:
     dict
         Target FASTA and retention-table paths for each discovery set."""
     root = Path(config["paths"]["output_dir"]) / "candidates"
-    options = asdict(extend_fasta.FilterOptions(**config["discovery"]))
-    populations = {scope: json2dict(root / scope / "COMPLETE.json")["outputs"] for scope in discovery_scopes(inputs)}
-    write_json(root / "COMPLETE.json", {"populations": populations, "discovery": options})
-    return populations
+    return {scope: json2dict(root / scope / "COMPLETE.json")["outputs"] for scope in discovery_scopes(inputs)}

@@ -19,7 +19,6 @@ reference protein, and toward AlphaNovo only otherwise. Outputs under
 food-species counts drawn in Figure 5.
 """
 
-import shutil
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
 from itertools import batched
@@ -466,7 +465,7 @@ def species_contributions(table: pd.DataFrame) -> pd.DataFrame:
     return counts.sort_values("total_peptides", ascending=False, kind="stable", ignore_index=True)
 
 
-def food_counts(species: pd.DataFrame, food_catalogue: Path) -> tuple[pd.DataFrame, Path]:
+def food_counts(species: pd.DataFrame, food_catalogue: Path) -> pd.DataFrame:
     """Count peptides of the reviewed food species.
 
     Parameters
@@ -478,16 +477,15 @@ def food_counts(species: pd.DataFrame, food_catalogue: Path) -> tuple[pd.DataFra
 
     Returns
     -------
-    tuple[pandas.DataFrame, Path]
-        Food-species peptide counts, zero for species without peptides, and the
-        reviewed catalogue file.
+    pandas.DataFrame
+        Food-species peptide counts, zero for species without peptides.
     """
     catalogue = Path(json2dict(food_catalogue)["outputs"]["food_catalogue.csv"])
     foods = pd.read_csv(catalogue)[["food_group", "food_name", "species_taxid", "species"]]
     counted = ["catalogue_peptides", "appended_peptides", "total_peptides"]
     counts = foods.merge(species[["species_taxid", *counted]], on="species_taxid", how="left", validate="1:1")
     counts[counted] = counts[counted].fillna(0).astype("int64")
-    return counts[FOOD_COLUMNS], catalogue
+    return counts[FOOD_COLUMNS]
 
 
 def mapping_summary(table: pd.DataFrame) -> pd.DataFrame:
@@ -587,9 +585,7 @@ def run(run_root: Path, config: dict) -> None:
     data = output / "data"
     data.mkdir()
     table.to_parquet(data / "fig5_peptide_lca.parquet", index=False)
-    species = species_contributions(table)
-    species.to_csv(data / "fig5_species_contributions.csv", index=False)
-    foods, catalogue = food_counts(species, Path(config["food_catalogue"]))
-    foods.to_csv(data / "food_counts.csv", index=False)
-    shutil.copyfile(catalogue, data / "food_catalogue.csv")
+    food_counts(species_contributions(table), Path(config["food_catalogue"])).to_csv(
+        data / "food_counts.csv", index=False
+    )
     logger.info("Wrote taxonomy for {:,} peptides", len(table))

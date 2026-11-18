@@ -208,7 +208,7 @@ def prepare_inputs(config: dict) -> Path:
     Returns
     -------
     Path
-        ``inputs/COMPLETE.json`` listing acquisitions, folds, settings and searches.
+        ``inputs/COMPLETE.json`` listing acquisitions, folds and searches.
     """
     root = Path(config["paths"]["output_dir"])
     destination = root / "inputs"
@@ -245,7 +245,6 @@ def prepare_inputs(config: dict) -> Path:
         target = destination / "observations" / (row["sample"] + ".parquet")
         frame.to_parquet(target, index=False)
         row["observations"] = str(target)
-        row["eligible_observations"] = len(frame)
         logger.info("Prepared {}: {} eligible predictions", row["sample"], len(frame))
 
     pd.DataFrame([{key: row[key] for key in ("sample", "group", "injection")} for row in rows]).to_csv(
@@ -255,8 +254,6 @@ def prepare_inputs(config: dict) -> Path:
     value = {
         "runs": rows,
         "folds": cohort_folds(rows, config["folds"]),
-        "selection": config["selection"],
-        "discovery": config["discovery"],
         "searches": search_populations(rows, config["folds"]),
     }
 
@@ -383,7 +380,6 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
         additions.unlink()
 
     record = {
-        "raw_inputs": str(root / "inputs" / "COMPLETE.json"),
         "common_reference": reference["common_reference"],
         "searches": [
             *reference["searches"],

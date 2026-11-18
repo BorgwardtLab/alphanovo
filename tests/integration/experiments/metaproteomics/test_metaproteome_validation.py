@@ -3,7 +3,6 @@
 import pandas as pd
 import pytest
 
-from alphanovo.utils.io import json2dict
 from experiments.metaproteomics_explorations import metaproteome_validation as validation
 from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
 
@@ -44,11 +43,11 @@ def validation_workspace(tmp_path):
 
 def test_recovery_counts_every_retained_candidate_and_only_expanded_matches(validation_workspace, tmp_path):
     run_root, folds = validation_workspace
-    record = json2dict(validation.run_reinjection(run_root, tmp_path / "validation"))
-    per_fold = pd.read_csv(record["outputs"]["per_fold"]).set_index("fold")
+    validation.run_reinjection(run_root, tmp_path / "validation")
+    per_fold = pd.read_csv(tmp_path / "validation" / "per_fold.csv").set_index("fold")
     assert per_fold.candidates.to_dict() == dict.fromkeys("ABC", 2)
     assert per_fold.recovered.to_dict() == dict.fromkeys("ABC", 1)
-    recovery = pd.read_parquet(record["outputs"]["candidate_recovery"]).set_index("candidate_id")
+    recovery = pd.read_parquet(tmp_path / "validation" / "candidate_recovery.parquet").set_index("candidate_id")
     assert recovery.loc["B-observed", "recovered_runs"].tolist() == [folds["B"][0]]
     assert not recovery.loc["B-unobserved", "recovered"]
 

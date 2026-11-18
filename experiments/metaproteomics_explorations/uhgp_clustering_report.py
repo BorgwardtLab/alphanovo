@@ -276,21 +276,6 @@ def _write_summary_tables(
     ]:
         add(label, peptides[flag].sum(), denominator, "all eligible mechanism-analysis peptides, including unresolved")
     pd.DataFrame(flow).to_csv(output / "population_flow.csv", index=False)
-    mechanism_rows = [
-        {
-            "mechanism": flag,
-            "at_least_one_locus": int(peptides[f"any_{flag}"].sum()),
-            "all_assessed_loci": int(peptides[f"all_{flag}"].sum()),
-            "denominator": denominator,
-            "denominator_population": "all eligible peptides; classes overlap",
-        }
-        for flag in MECHANISMS
-    ]
-    pd.DataFrame(mechanism_rows).to_csv(output / "mechanisms.csv", index=False)
-    flags = [f"any_{flag}" for flag in MECHANISMS]
-    overlaps = peptides.groupby(flags, dropna=False).size().rename("peptides").reset_index()
-    overlaps["denominator"] = denominator
-    overlaps.to_csv(output / "overlapping_memberships.csv", index=False)
 
 
 def run(root: Path, example: dict, *, mzml: dict[str, Path], fragger_params: Path) -> None:
@@ -334,7 +319,6 @@ def run(root: Path, example: dict, *, mzml: dict[str, Path], fragger_params: Pat
         ],
     )
     peptides = summarize_peptides(eligible, loci)
-    peptides.reset_index().to_parquet(output / "peptides.parquet", index=False)
     _write_summary_tables(exact=exact, output=output, peptides=peptides, population=population)
     write_json(
         output / "example_data.json",
