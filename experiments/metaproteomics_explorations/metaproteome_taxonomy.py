@@ -26,9 +26,9 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from alphabase.peptide.fragment import get_charged_frag_types
 from loguru import logger
 
+from alphanovo.constants import CHARGED_FRAG_TYPES
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
 from alphanovo.utils.io import json2dict
@@ -51,9 +51,6 @@ from experiments.metaproteomics_explorations.ncbi_taxonomy import (
 
 SEARCH_NAME = "pooled_augmented"
 ANNOTATION_BATCH_SIZE = 256
-FRAGMENT_TYPES = get_charged_frag_types(
-    ["a", "x", "b", "y", "c", "z", "b_NH3", "y_NH3", "b_H2O", "y_H2O", "c_lossH", "z_addH"], 2
-)
 REFERENCES = {
     "uniref100": "references.uniref100",
     "uhgp90": "references.microbial",
@@ -123,7 +120,7 @@ def _annotate_run(mzml: str, psms: pd.DataFrame) -> pd.DataFrame:
         scans = evidence.native_index(reader)
         for batch in batched(psms.to_dict("records"), ANNOTATION_BATCH_SIZE, strict=False):
             translated = list(evidence.translate_batch(list(batch), translator))
-            records.extend(evidence.annotate_batch(translated, reader, scans, FRAGMENT_TYPES))
+            records.extend(evidence.annotate_batch(translated, reader, scans, CHARGED_FRAG_TYPES))
     logger.info("Annotated {:,} accepted PSMs of {}", len(records), Path(mzml).stem)
     return pd.DataFrame(records)
 

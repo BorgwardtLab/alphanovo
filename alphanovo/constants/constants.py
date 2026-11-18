@@ -6,6 +6,7 @@ from collections.abc import Mapping
 import yaml
 from alphabase.constants.aa import aa_formula
 from alphabase.constants.modification import MOD_DF
+from alphabase.peptide.fragment import filter_valid_charged_frag_types, get_charged_frag_types
 
 # Load vocabulary configuration
 VOCABULARY = {}
@@ -211,8 +212,16 @@ SMILES_EQUIVALENCES = {
 # Residue combinations whose masses differ by less than this are indistinguishable at instrument resolution
 INSTRUMENT_MASS_TOL_DA = 0.02
 
+CHARGED_FRAG_TYPES = filter_valid_charged_frag_types(
+    get_charged_frag_types(
+        ["a", "x", "b", "y", "c", "z", "b_NH3", "y_NH3", "b_H2O", "y_H2O", "c_lossH", "z_addH"],
+        max_frag_charge=2,
+    )
+)
+
 __all__ = [
     "AMINO_ACIDS",
+    "CHARGED_FRAG_TYPES",
     "INSTRUMENT_MASS_TOL_DA",
     "METAPTCM_MODIFICATIONS",
     "MODIFICATIONS",
