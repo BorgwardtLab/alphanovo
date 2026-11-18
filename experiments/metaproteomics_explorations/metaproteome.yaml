@@ -65,6 +65,7 @@ workflow:
     reference-prepare: &stage
       name: metaproteome-reference-prepare
       slurm_partition: p.hpcl93
+      tasks_per_node: 1
       cpus_per_task: 8
       mem_gb: 16
       timeout_min: 30
