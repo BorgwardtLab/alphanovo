@@ -9,16 +9,6 @@ from typer.testing import CliRunner
 from experiments.metaproteomics_explorations import metaproteome_workflow as workflow
 
 Stage = workflow.Stage
-REFERENCE_SEARCHES = ["pooled_standard", "crossfit_A_standard", "crossfit_B_standard", "crossfit_C_standard"]
-EXPANDED_SEARCHES = [
-    "pooled_augmented",
-    "crossfit_A_augmented",
-    "crossfit_B_augmented",
-    "crossfit_C_augmented",
-    "all12_A",
-    "all12_B",
-    "all12_C",
-]
 
 
 @pytest.fixture
@@ -55,15 +45,17 @@ def invoke_submit(config: Path, *arguments: str) -> None:
 
 
 @pytest.mark.parametrize("reused", [False, True])
-def test_submit_queues_the_chain_with_one_task_per_discovery_set_and_search(tmp_path, write_config, submitted, reused):
+def test_submit_queues_the_chain_with_one_task_per_discovery_set_and_search(
+    tmp_path, write_config, submitted, search_names, reused
+):
     invoke_submit(write_config(str(tmp_path / "earlier") if reused else None))
 
     (call,) = submitted
     steps = [stage for stage in Stage if not (reused and stage == Stage.REFERENCE_SEARCH)]
     arrays = {
-        Stage.REFERENCE_SEARCH: [(Stage.REFERENCE_SEARCH, name) for name in REFERENCE_SEARCHES],
+        Stage.REFERENCE_SEARCH: [(Stage.REFERENCE_SEARCH, name) for name in search_names[False]],
         Stage.CANDIDATES: [(Stage.CANDIDATES, None, scope) for scope in ("pooled", "all12", "A", "B", "C")],
-        Stage.SEARCH: [(Stage.SEARCH, name) for name in EXPANDED_SEARCHES],
+        Stage.SEARCH: [(Stage.SEARCH, name) for name in search_names[True]],
     }
     assert list(call["steps"]) == steps
     assert call["stage_calls"] == {stage.value: (workflow._run_job, arrays.get(stage, (stage,))) for stage in steps}

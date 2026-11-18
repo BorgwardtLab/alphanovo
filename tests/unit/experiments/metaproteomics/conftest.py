@@ -30,3 +30,12 @@ def cohort_path(tmp_path: Path) -> Path:
     path = tmp_path / "cohort.csv"
     pd.DataFrame(cohort).to_csv(path, index=False)
     return path
+
+
+@pytest.fixture
+def search_names(cohort_path: Path, metaproteome_config: dict) -> dict[bool, list[str]]:
+    populations = inputs.search_populations(inputs.read_cohort(cohort_path), metaproteome_config["folds"])
+    return {
+        expanded: [row["name"] for row in inputs.select_searches(populations, expanded=expanded)]
+        for expanded in (False, True)
+    }

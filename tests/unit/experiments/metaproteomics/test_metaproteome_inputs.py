@@ -15,7 +15,7 @@ def test_exact_discovery_folds_and_eleven_independent_search_populations(cohort_
             "heldout": [f"Technical_{number}" for number in heldout],
             "discovery": [f"Technical_{number}" for number in range(1, 13) if number not in heldout],
         }
-        for fold, heldout in {"A": (1, 4, 7, 10), "B": (2, 5, 8, 11), "C": (3, 6, 9, 12)}.items()
+        for fold, heldout in metaproteome_config["folds"].items()
     }
     all_samples = [row["sample"] for row in cohort]
     expected = {
@@ -38,7 +38,7 @@ def test_exact_discovery_folds_and_eleven_independent_search_populations(cohort_
 
 @pytest.mark.parametrize("reused", [False, True])
 def test_reference_prepare_links_the_searches_of_an_earlier_run_when_configured(
-    tmp_path, cohort_path, metaproteome_config, reused
+    tmp_path, cohort_path, metaproteome_config, search_names, reused
 ):
     references = {}
     for name in ("microbial", "human", "contaminant"):
@@ -47,7 +47,7 @@ def test_reference_prepare_links_the_searches_of_an_earlier_run_when_configured(
     template = tmp_path / "Default.workflow"
     template.write_text("")
     earlier = tmp_path / "earlier" / "searches"
-    names = ["pooled_standard", "crossfit_A_standard", "crossfit_B_standard", "crossfit_C_standard"]
+    names = search_names[False]
     for name in names:
         (earlier / name).mkdir(parents=True)
     root = tmp_path / "run"

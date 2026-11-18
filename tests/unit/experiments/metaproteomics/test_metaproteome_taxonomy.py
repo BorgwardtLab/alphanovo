@@ -60,13 +60,8 @@ def test_annotation_keeps_each_peptidoform_of_one_scan_and_orders_modifications_
     measured = np.unique(measured[measured > 0])
 
     class Reader:
-        def __init__(self):
-            self.default_index = {"scan=7": 1}
-
         def get_by_id(self, native_id):
             return {
-                "id": native_id,
-                "ms level": 2,
                 "m/z array": measured,
                 "intensity array": np.ones_like(measured),
                 "precursorList": {"precursor": [{"selectedIonList": {"selectedIon": [{"charge state": 2}]}}]},
