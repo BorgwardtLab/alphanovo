@@ -9,14 +9,12 @@ import os
 import pickle
 import random
 import time
-from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import torch
 from loguru import logger
-from rich.progress import Progress, track
 
 _numpy_generators: dict[int, np.random.Generator] = {}
 
@@ -165,46 +163,6 @@ def json2dict(file_path: str) -> dict:
     """
     with open(file_path) as f:
         return json.load(f)
-
-
-def read_fasta(
-    file_path: str,
-    total_lines: int | None = None,
-) -> Generator[tuple[str, str]]:
-    """Read a FASTA file and yield sequences with progress tracking.
-
-    Parameters
-    ----------
-    file_path : str
-        The path to the FASTA file.
-    total_lines : int, optional
-        The total number of lines in the file for progress tracking.
-
-    Yields
-    ------
-    tuple[str, str]
-        A tuple of (sequence_identifier, sequence).
-    """
-    if not total_lines:
-        total_lines = sum(1 for _ in track(open(file_path), description="[green]Getting total..."))  # noqa: SIM115
-    with Progress() as progress:
-        task = progress.add_task("[green]Reading...", total=total_lines)
-
-        with open(file_path) as f:
-            seq_id, seq_data = None, []
-            for line_ in f:
-                progress.update(task, advance=1)
-                line = line_.strip()
-
-                if line.startswith(">"):
-                    if seq_id:
-                        yield seq_id, "".join(seq_data)
-                    seq_id, seq_data = line[1:], []
-                else:
-                    seq_data.append(line)
-
-            if seq_id:
-                yield seq_id, "".join(seq_data)
 
 
 def make_dir(

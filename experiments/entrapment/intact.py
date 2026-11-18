@@ -31,7 +31,7 @@ from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
 from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.entrapment.panels import MIN_SCORE, SEARCHABLE_MAX_LENGTH
 from alphanovo.tokenizers.tokenizers import Alphabet
-from alphanovo.utils.io import read_fasta
+from alphanovo.utils.fasta_mapping import read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS
 from experiments.entrapment.dda import (
@@ -225,7 +225,7 @@ def searchable_forms(forms: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
 
 
 def _prune_fasta(path: Path, removed: set[str]) -> None:
-    records = list(read_fasta(str(path)))
+    records = list(read_fasta_records(path))
     _write_fasta(
         path,
         [
