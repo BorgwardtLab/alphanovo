@@ -37,6 +37,7 @@ from alphanovo.utils.anchor_bag_matcher import (
     is_searchable_pattern,
 )
 from alphanovo.utils.data import (
+    PREDICTION_COLUMN_ACQUISITION,
     PREDICTION_COLUMN_BAGS,
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
@@ -68,15 +69,12 @@ def _extract_sample_id(path: Path) -> str:
         .../alphanovo/Mouse_A10_predictions.csv -> "A10"
         .../unknown_dir/... -> "unknown_dir"
     """
-    parent_name = path.parent.name
-    match = WELL_POSITION_PATTERN.search(parent_name)
-    if match:
-        return match.group(1)
-    file_stem = path.stem.replace("_predictions", "")
-    match = WELL_POSITION_PATTERN.search(file_stem)
-    if match:
-        return match.group(1)
-    return parent_name
+    return _well_position(path.parent.name) or _well_position(path.stem.replace("_predictions", "")) or path.parent.name
+
+
+def _well_position(name: str) -> str | None:
+    match = WELL_POSITION_PATTERN.search(name)
+    return match.group(1) if match else None
 
 
 def resolve_prediction_paths(patterns: Iterable[str]) -> list[Path]:
@@ -174,8 +172,12 @@ class ReferenceMatch:
 def _load_filtered_peptides(
     path: Path,
     options: FilterOptions,
-) -> tuple[list[str], list[str], list[str], set[str], int, int, int]:
-    """Load a prediction CSV and return peptides passing the score filter and the fully covered ones."""
+) -> tuple[list[str], list[str], list[str], list[str], set[str], int, int, int]:
+    """Load a prediction CSV and return peptides passing the score filter and the fully covered ones.
+
+    The sample of each row is the well of its ``raw_name`` acquisition when the file pools
+    acquisitions, and the sample of the file otherwise.
+    """
     prediction_cols = [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_SCORE]
     prediction_cols_with_bags = [*prediction_cols, PREDICTION_COLUMN_BAGS]
 
@@ -185,6 +187,9 @@ def _load_filtered_peptides(
     load_modified = options.use_mass_equiv and PREDICTION_COLUMN_PEPTIDE_MODIFIED in available_columns
     if load_modified:
         columns = [*columns, PREDICTION_COLUMN_PEPTIDE_MODIFIED]
+    pooled = PREDICTION_COLUMN_ACQUISITION in available_columns
+    if pooled:
+        columns = [*columns, PREDICTION_COLUMN_ACQUISITION]
 
     df = pd.read_csv(path, usecols=columns)
     df = df.dropna(subset=prediction_cols)
@@ -198,6 +203,11 @@ def _load_filtered_peptides(
     rows_passed_score = len(df)
 
     peptides = [normalize_peptide_sequence(peptide) for peptide in df[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str)]
+    samples = (
+        [_well_position(name) or name for name in df[PREDICTION_COLUMN_ACQUISITION].astype(str)]
+        if pooled
+        else [_extract_sample_id(path)] * len(df)
+    )
     covered = [True] * len(df)
     if options.require_full_coverage:
         bags_column = df[PREDICTION_COLUMN_BAGS]
@@ -215,7 +225,7 @@ def _load_filtered_peptides(
 
     assert rows_passed_score <= rows_total
     assert rows_passed_coverage <= rows_passed_score
-    return peptides, bags, modified, covered_peptides, rows_total, rows_passed_score, rows_passed_coverage
+    return peptides, samples, bags, modified, covered_peptides, rows_total, rows_passed_score, rows_passed_coverage
 
 
 def _format_samples(samples: set[str] | None) -> str:
@@ -464,14 +474,20 @@ def _aggregate_predictions(
     rows_passed_coverage = 0
 
     for path in prediction_paths:
-        sample_id = _extract_sample_id(path)
-        file_peptides, file_bags, file_modified, file_covered, file_rows, file_passed_score, file_passed_coverage = (
-            _load_filtered_peptides(path, options)
-        )
+        (
+            file_peptides,
+            file_samples,
+            file_bags,
+            file_modified,
+            file_covered,
+            file_rows,
+            file_passed_score,
+            file_passed_coverage,
+        ) = _load_filtered_peptides(path, options)
         covered |= file_covered
-        for pep in file_peptides:
+        for pep, sample in zip(file_peptides, file_samples, strict=True):
             if pep:
-                peptide_to_samples[pep].add(sample_id)
+                peptide_to_samples[pep].add(sample)
         if file_modified:
             for unmodified, modified in zip(file_peptides, file_modified, strict=True):
                 if unmodified and "[Carbamidomethyl@C]" in modified:

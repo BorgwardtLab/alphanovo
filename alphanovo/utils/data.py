@@ -20,6 +20,7 @@ PREDICTION_COLUMN_SCORE = "score"
 PREDICTION_COLUMN_PEPTIDE_UNMODIFIED = "peptide_prediction_detokenized_unmodified"
 PREDICTION_COLUMN_PEPTIDE_MODIFIED = "peptide_prediction_detokenized"
 PREDICTION_COLUMN_BAGS = "sequence_with_bags"
+PREDICTION_COLUMN_ACQUISITION = "raw_name"
 
 
 def canonicalize_predictions(

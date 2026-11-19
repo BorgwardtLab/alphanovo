@@ -269,20 +269,29 @@ class TestIndependentPeptideFiltering:
 
         assert read_fasta_entries(output_path) == {"prot1": "XXXACDEFHGIXXX"}
 
-    def test_overlapping_peptides_keep_independent_samples(self, extend_fasta_paths):
+    @pytest.mark.parametrize("pooled", [False, True])
+    def test_overlapping_peptides_keep_independent_samples(self, extend_fasta_paths, pooled):
+        """Samples come from each file's name, or from each row's acquisition in a pooled file."""
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "AAAAAKGGGGGR"})
-        args = []
-        for sample, peptides in (
-            ("A1", ["PEPTIDEK", "PEPTIDEK"]),
-            ("B2", ["MPEPTIDEK"]),
-            ("C3", ["PEPTLDEK"]),
-        ):
-            path = predictions_path.with_name(f"sample_{sample}_predictions.csv")
-            pd.DataFrame(
-                {"peptide_prediction_detokenized_unmodified": peptides, "score": [0.95] * len(peptides)}
-            ).to_csv(path, index=False)
-            args.extend(["--predictions", str(path)])
+        frames = {
+            sample: pd.DataFrame(
+                {
+                    "peptide_prediction_detokenized_unmodified": peptides,
+                    "score": [0.95] * len(peptides),
+                    "raw_name": f"20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_{sample}",
+                }
+            )
+            for sample, peptides in (("A1", ["PEPTIDEK", "PEPTIDEK"]), ("B2", ["MPEPTIDEK"]), ("C3", ["PEPTLDEK"]))
+        }
+        if pooled:
+            paths = [predictions_path.with_name("accepted_predictions.csv")]
+            pd.concat(frames.values()).to_csv(paths[0], index=False)
+        else:
+            paths = [predictions_path.with_name(f"sample_{sample}_predictions.csv") for sample in frames]
+            for path, frame in zip(paths, frames.values(), strict=True):
+                frame.drop(columns="raw_name").to_csv(path, index=False)
+        args = [argument for path in paths for argument in ("--predictions", str(path))]
 
         result = runner.invoke(
             app,
