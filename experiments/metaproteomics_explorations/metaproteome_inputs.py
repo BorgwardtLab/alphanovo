@@ -63,24 +63,6 @@ def write_json(path: Path, value: dict) -> None:
         handle.write("\n")
 
 
-def load_config(path: Path) -> dict:
-    """Read a Figure 5 YAML file.
-
-    Parameters
-    ----------
-    path : Path
-        Configuration containing cohort, references, search, tools, resources and workflow stages.
-
-    Returns
-    -------
-    dict
-        Configuration with interpolations resolved and its own path under ``configuration``.
-    """
-    value = OmegaConf.to_container(OmegaConf.load(path), resolve=True, throw_on_missing=True)
-    value["configuration"] = str(path.resolve())
-    return value
-
-
 def read_cohort(path: Path) -> list[dict]:
     """Read acquisition paths and technical injection numbers.
 
@@ -236,7 +218,7 @@ def prepare_inputs(config: dict) -> Path:
     Parameters
     ----------
     config : dict
-        Resolved configuration from :func:`load_config`.
+        Resolved Figure 5 configuration.
 
     Returns
     -------
@@ -368,7 +350,7 @@ def prepare_reference_searches(config: dict) -> Path:
     Parameters
     ----------
     config : dict
-        Resolved configuration from :func:`load_config`.
+        Resolved Figure 5 configuration.
 
     Returns
     -------
@@ -463,7 +445,7 @@ def search_one(config: dict, name: str) -> Path:
     Parameters
     ----------
     config : dict
-        Resolved configuration from :func:`load_config`.
+        Resolved Figure 5 configuration.
     name : str
         Search prepared under ``search_inputs``.
 

@@ -17,9 +17,10 @@ to succeed, and prints their job IDs. ``run`` executes one step in the current a
 from enum import StrEnum
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Annotated
+from typing import Annotated, cast
 
 import typer
+from hydra import compose, initialize_config_dir
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 
@@ -121,7 +122,7 @@ def execute(config: dict, stage: Stage, *, search_name: str | None = None, scope
     Parameters
     ----------
     config : dict
-        Resolved Figure 5 configuration from ``metaproteome_inputs.load_config``.
+        Resolved Figure 5 configuration with its own path under ``configuration``.
     stage : Stage
         Step to run.
     search_name : str or None, optional
@@ -171,7 +172,11 @@ def run_cli(
     scope: Annotated[str | None, typer.Option()] = None,
 ) -> None:
     """Run one processing step in the current allocation."""
-    execute(inputs.load_config(config), stage, search_name=search_name, scope=scope)
+    with initialize_config_dir(version_base="1.3", config_dir=str(config.parent.resolve())):
+        composed = compose(config.stem)
+    configuration = cast("dict", OmegaConf.to_container(composed, resolve=True))
+    configuration["configuration"] = str(config.resolve())
+    execute(configuration, stage, search_name=search_name, scope=scope)
 
 
 @app.command("submit")
@@ -186,7 +191,10 @@ def submit_cli(
     ``reference_searches`` links the reference-only searches of an earlier run. The
     candidates and search steps run one array task per discovery set or search.
     """
-    configuration = inputs.load_config(config)
+    with initialize_config_dir(version_base="1.3", config_dir=str(config.parent.resolve())):
+        composed = compose(config.stem)
+    configuration = cast("dict", OmegaConf.to_container(composed, resolve=True))
+    configuration["configuration"] = str(config.resolve())
     if search_name is not None and stage not in SEARCH_STAGES:
         raise ValueError("--search-name is valid only for a search stage")
     root = Path(configuration["paths"]["output_dir"])
