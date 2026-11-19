@@ -9,13 +9,15 @@ frame. The presentation screen is compared with the remaining noncanonical popul
 
 import json
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import pandas as pd
 import typer
+from hydra import compose, initialize_config_dir
 from loguru import logger
+from omegaconf import OmegaConf
 
-from alphanovo.utils.figures.config import load_config
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, build_swap_table, variant_map
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -220,7 +222,9 @@ def recorded_spellings(peptides: set[str], manifest: dict) -> set[str]:
 
 def _source_matches(matrix: pd.DataFrame, inputs: dict, settings: dict) -> pd.DataFrame:
     sources = source_screen.read_sources(inputs["source_fastas"], settings["max_substitutions"])
-    bacteria = source_screen.genus_proteins(inputs["uhgp_proteins"], inputs["uhgp_metadata"], settings["source_genera"])
+    bacteria = source_screen.genus_proteins(
+        Path(inputs["uhgp_proteins"]), Path(inputs["uhgp_metadata"]), settings["source_genera"]
+    )
     sources[settings["bacterial_source"]] = (bacteria, settings["bacterial_max_substitutions"])
     noncanonical = set(matrix.loc[matrix["population"].eq(mpnst_dia.NONCANONICAL), "peptide"])
     return source_screen.source_matches(noncanonical, sources)
@@ -232,35 +236,42 @@ def main(
     fdr: float = typer.Option(..., help="Pseudo-FDR level of the predictions"),
 ) -> None:
     """Classify the DIA detections, attribute their sources and write the Figure 6 tables."""
-    cfg = load_config(config, {"fdr": fdr})["figure6"]
+    with initialize_config_dir(version_base="1.3", config_dir=str(config.parent.resolve())):
+        figures = compose(config.stem, overrides=[f"+fdr={fdr}"])
+    cfg = cast("dict", OmegaConf.to_container(figures.figure6, resolve=True))
     inputs, settings = cfg["inputs"], cfg["settings"]
-    output_dir = cfg["outputs"]["tables"]
+    output_dir = Path(cfg["outputs"]["tables"])
+    manifest = Path(inputs["manifest"])
+    reference_fasta = Path(inputs["reference_fasta"])
+    phase1_fasta = Path(inputs["phase1_fasta"])
+    contaminant_fastas = [Path(path) for path in inputs["contaminant_fastas"]]
+    variant_references = {name: Path(path) for name, path in inputs["variant_references"].items()}
     output_dir.mkdir(parents=True, exist_ok=True)
     configure_logging(output_dir / "tables.log")
     screen = data.library_screen(
-        inputs["source_data"],
-        inputs["contaminant_hits"],
-        inputs["peptide_origins"],
-        inputs["source_mapping"],
+        Path(inputs["source_data"]),
+        Path(inputs["contaminant_hits"]),
+        Path(inputs["peptide_origins"]),
+        Path(inputs["source_mapping"]),
         settings["binder_log2fc_threshold"],
     )
     matrix = mpnst_dia.detection_matrix(
-        report_path=inputs["report"],
-        manifest_path=inputs["manifest"],
-        fasta_path=inputs["reference_fasta"],
-        accepted_predictions=inputs["accepted_predictions"],
-        contaminant_fastas=inputs["contaminant_fastas"],
+        report_path=Path(inputs["report"]),
+        manifest_path=manifest,
+        fasta_path=reference_fasta,
+        accepted_predictions=Path(inputs["accepted_predictions"]),
+        contaminant_fastas=contaminant_fastas,
         settings=settings,
     )
     logger.info("Matching noncanonical peptides to bovine, construct and bacterial sources")
     sources = _source_matches(matrix, inputs, settings)
-    source_peptides = recorded_spellings(set(sources["peptide"]), json.loads(inputs["manifest"].read_text()))
+    source_peptides = recorded_spellings(set(sources["peptide"]), json.loads(manifest.read_text()))
     excluded = matrix["population"].eq(mpnst_dia.NONCANONICAL) & matrix["peptide"].isin(source_peptides)
     matrix.loc[excluded, "population"] = mpnst_dia.SOURCE_MATCH
     counts, response = population_tables(matrix, settings["cell_line_wells"])
     class_shift = class_response(matrix, settings["cell_line_wells"])
-    orfs = phase1_orfs.orf_table(inputs["phase1_fasta"])
-    reference_proteins = phase1_orfs.canonical_sequences(inputs["reference_fasta"], inputs["contaminant_fastas"])
+    orfs = phase1_orfs.orf_table(phase1_fasta)
+    reference_proteins = phase1_orfs.canonical_sequences(reference_fasta, contaminant_fastas)
     logger.info("Matching accepted noncanonical peptides to the phase-1 ORF catalogue")
     hits = phase1_orfs.match_peptides(
         set(matrix.loc[matrix["population"].eq(mpnst_dia.NONCANONICAL), "peptide"]),
@@ -274,9 +285,9 @@ def main(
     logger.info("Matching unassigned peptides to the variant proteomes of the detecting lines")
     variants = variant_proteome.snv_matches(
         line_detections(matrix, settings["cell_line_wells"]),
-        inputs["variant_calls"],
-        inputs["variant_references"],
-        inputs["bcftools"],
+        {line: {kind: Path(path) for kind, path in calls.items()} for line, calls in inputs["variant_calls"].items()},
+        variant_references,
+        Path(inputs["bcftools"]),
         settings["max_substitutions"],
     )
     matrix = assign_sources(matrix, dict.fromkeys(variants["peptide"], mpnst_dia.VARIANT))
@@ -285,7 +296,7 @@ def main(
     controls = variant_proteome.shuffled_controls(targets, reference_proteins, settings, settings["control_workers"])
     logger.info("Mapping the unassigned peptides and their controls to the genome and transcriptome")
     scanned = variant_proteome.genome_matches(
-        set(targets) | set(controls["query"]), inputs["variant_references"]["genome"], inputs["transcripts"]
+        set(targets) | set(controls["query"]), variant_references["genome"], Path(inputs["transcripts"])
     )
     mapped = scanned & set(targets)
     hits_per_replicate = variant_proteome.control_hits(controls, scanned)
@@ -326,11 +337,11 @@ def main(
 def rna_sources(inputs: dict, tables: Path) -> rna.RNASources:
     """Search outputs and source tables the RNA comparison reads."""
     return rna.RNASources(
-        inputs["report"],
-        inputs["reference_fasta"],
-        inputs["manifest"],
+        Path(inputs["report"]),
+        Path(inputs["reference_fasta"]),
+        Path(inputs["manifest"]),
         tables / "variant_matches.csv",
-        inputs["phase1_fasta"],
+        Path(inputs["phase1_fasta"]),
     )
 
 

@@ -25,7 +25,7 @@ uv run python -m experiments.dark_immunopeptidome.render --fdr 0.01
 ```
 
 `figures.yaml` holds the inputs, outputs, settings and stage resources. Relative paths resolve
-from the configuration file. `figure_layouts.yaml` sets the page size, row heights, cell
+from the repository root. `figure_layouts.yaml` sets the page size, row heights, cell
 widths, letter rows and the schematic and legend positions. Install Arimo system-wide. The
 panel l slice runs in the raw-file environment that `experiments/trustability/README.md`
 describes, with the alphadia-validate checkout named in the `mpnst` section.

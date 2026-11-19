@@ -5,8 +5,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from hydra import compose, initialize_config_dir
+from omegaconf import OmegaConf
 
-from alphanovo.utils.figures.config import load_config
 from experiments.trustability.mpnst_inputs import (
     accepted_exemplar,
     library_retention_times,
@@ -21,7 +22,11 @@ from experiments.trustability.tables import require_coverage
 
 @pytest.fixture(scope="module")
 def settings():
-    return load_config(Path(__file__).parents[2] / "experiments/trustability/figures.yaml")["mpnst"]["settings"]
+    with initialize_config_dir(
+        version_base="1.3", config_dir=str(Path(__file__).parents[2] / "experiments/trustability")
+    ):
+        figures = compose("figures")
+    return OmegaConf.to_container(figures.mpnst.settings, resolve=True)
 
 
 @pytest.fixture

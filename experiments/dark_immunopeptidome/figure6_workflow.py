@@ -22,7 +22,7 @@ that file as ``fdr``, which names the level's output directory. Run from the rep
 from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, cast
 
 import typer
 from hydra import compose, initialize_config_dir
@@ -31,7 +31,6 @@ from omegaconf import DictConfig, OmegaConf, open_dict
 from pyprojroot import here
 
 from alphanovo.cli import dia_search, pseudo_fdr, search
-from alphanovo.utils.figures.config import load_config
 from experiments.dark_immunopeptidome import evidence, render, tables
 
 CONFIG = Path(__file__).with_name("figures.yaml")
@@ -77,17 +76,17 @@ def _selection(figure: dict, fdr: float) -> dict:
     inputs, settings = figure["inputs"], figure["settings"]
     wells = [well for pair in settings["cell_line_wells"].values() for well in pair]
     names = sorted(settings["dda_acquisition"].format(well=well) for well in wells)
-    acquisitions = {name: str(inputs["predictions"] / f"{name}_predictions.csv") for name in names}
+    acquisitions = {name: str(Path(inputs["predictions"]) / f"{name}_predictions.csv") for name in names}
     return {
         "fdr": fdr,
         "filtering": "group",
         "groups": {name: [name] for name in acquisitions},
         "mass_equiv_max_substitutions": settings["max_substitutions"],
-        "paths": {"output_dir": str(figure["outputs"]["search"])},
-        "psm_reports": [str(inputs["psm_report"])],
+        "paths": {"output_dir": figure["outputs"]["search"]},
+        "psm_reports": [inputs["psm_report"]],
         "acquisitions": acquisitions,
         "extend_fasta": {
-            "reference_fastas": [str(path) for path in inputs["reference_fastas"]],
+            "reference_fastas": inputs["reference_fastas"],
             "options": settings["extension"],
             "workers": settings["stages"]["select"]["cpus_per_task"],
         },
@@ -107,7 +106,9 @@ def workflow_config(fdr: float) -> DictConfig:
     omegaconf.DictConfig
         ``config/dia_search.yaml`` with the Figure 6 overrides, stage resources and selection.
     """
-    figure = load_config(CONFIG, {"fdr": fdr})["figure6"]
+    with initialize_config_dir(version_base="1.3", config_dir=str(CONFIG.parent)):
+        figures = compose(CONFIG.stem, overrides=[f"+fdr={fdr}"])
+    figure = cast("dict", OmegaConf.to_container(figures.figure6, resolve=True))
     overrides = [
         *figure["settings"]["search_overrides"],
         f"paths.output_dir={figure['outputs']['search']}",

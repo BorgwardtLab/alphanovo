@@ -3,15 +3,18 @@
 import json
 import shutil
 from pathlib import Path
+from typing import cast
 
+import hydra
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pymupdf
 import typer
 from loguru import logger
+from omegaconf import OmegaConf
+from pyprojroot import here
 
-from alphanovo.utils.figures.config import load_config
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.units import PT_PER_MM
@@ -93,10 +96,13 @@ def main(
     fdr: float = typer.Option(..., help="Pseudo-FDR level of the predictions"),
 ) -> None:
     """Render configured MS tables, measured flow events, RNA and the selected DIA example."""
-    cfg = load_config(config, {"fdr": fdr})
+    with hydra.initialize_config_dir(version_base="1.3", config_dir=str(config.parent.resolve())):
+        figures = hydra.compose(config.stem, overrides=[f"+fdr={fdr}"])
+    cfg = cast("dict", OmegaConf.to_container(figures, resolve=True))
     layout_settings = cfg["layout"]["figure6"]
     inputs, settings, outputs = (cfg["figure6"][key] for key in ("inputs", "settings", "outputs"))
-    ms_results, output_dir = outputs["tables"], outputs["figure"]
+    ms_results, output_dir = Path(outputs["tables"]), Path(outputs["figure"])
+    schematic_path, gating = here() / inputs["schematic"], here() / inputs["gating"]
     output_dir.mkdir(parents=True, exist_ok=True)
     configure_logging(output_dir / "render.log")
     plt.switch_backend("Agg")
@@ -104,8 +110,8 @@ def main(
     tables = {path.stem: pd.read_csv(path, keep_default_na=False) for path in sorted(ms_results.glob("*.csv"))}
     matrix = tables["mpnst_detections"]
     comparison = rna.prepare_rna(
-        rna_dir=inputs["rna_directory"],
-        gene_reference=inputs["gene_reference"],
+        rna_dir=Path(inputs["rna_directory"]),
+        gene_reference=Path(inputs["gene_reference"]),
         orf_gene_map=ms_results / "orf_gene_map.tsv",
         matrix=matrix,
         ms_results=ms_results,
@@ -113,14 +119,16 @@ def main(
         sources=table_source.rna_sources(inputs, ms_results),
         settings=settings,
     )
-    cytometry = _load_cytometry(inputs["flow_root"], inputs["flow_samples"], inputs["sorting_display"], output_dir)
+    cytometry = _load_cytometry(
+        Path(inputs["flow_root"]), Path(inputs["flow_samples"]), here() / inputs["sorting_display"], output_dir
+    )
     screen = tables["screen_reidentified"]
-    motif = _prepare_logo(screen, inputs["library_fasta"], output_dir, settings["logo_identity_threshold"])
-    evidence = load_evidence(cfg["mpnst"]["outputs"]["exemplar"], cfg["mpnst"]["settings"]["exemplars"])
+    motif = _prepare_logo(screen, Path(inputs["library_fasta"]), output_dir, settings["logo_identity_threshold"])
+    evidence = load_evidence(Path(cfg["mpnst"]["outputs"]["exemplar"]), cfg["mpnst"]["settings"]["exemplars"])
     legends = figure6.legend_layers(
         tables["c_terminal_class_response"].set_index("class"), layout_settings["legend_geometry"]
     )
-    with pymupdf.open(inputs["schematic"]) as schematic:
+    with pymupdf.open(schematic_path) as schematic:
         schematic_pt = (schematic[0].rect.width, schematic[0].rect.height)
     layout = figure6.render(
         output_dir,
@@ -133,11 +141,11 @@ def main(
         settings["binder_log2fc_threshold"],
         schematic_pt,
     )
-    compose(output_dir, inputs["schematic"], legends, layout)
+    compose(output_dir, schematic_path, legends, layout)
     gating_dir = output_dir / "gating"
     gating_dir.mkdir(exist_ok=True)
-    shutil.copyfile(inputs["gating"], gating_dir / "gating.pdf")
-    with pymupdf.open(inputs["gating"]) as document:
+    shutil.copyfile(gating, gating_dir / "gating.pdf")
+    with pymupdf.open(gating) as document:
         document[0].get_pixmap(dpi=plot_settings.export["dpi"]).save(gating_dir / "gating.png")
     logger.info("Saved {}", output_dir / f"{STEM}.pdf")
 

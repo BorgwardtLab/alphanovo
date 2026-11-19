@@ -2,12 +2,14 @@
 
 import json
 from pathlib import Path
+from typing import cast
 
 import pandas as pd
 import typer
+from hydra import compose, initialize_config_dir
 from loguru import logger
+from omegaconf import OmegaConf
 
-from alphanovo.utils.figures.config import load_config
 from alphanovo.utils.logging import configure_logging
 from experiments.trustability.mpnst_inputs import best_precursors, load_report
 from experiments.trustability.panel_g_sequence_coverage import coverage_table
@@ -42,12 +44,14 @@ def require_coverage(required: pd.DataFrame, available: pd.DataFrame, keys: list
 
 def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False)) -> None:
     """Write the tables from the evidence that ``prep``, ``slice`` and ``merge`` recorded in the work directory."""
-    cfg = load_config(config)["mpnst"]
+    with initialize_config_dir(version_base="1.3", config_dir=str(config.parent.resolve())):
+        figures = compose(config.stem)
+    cfg = cast("dict", OmegaConf.to_container(figures.mpnst, resolve=True))
     inputs, settings = cfg["inputs"], cfg["settings"]
-    work, output = cfg["outputs"]["work"], cfg["outputs"]["tables"]
+    work, output = Path(cfg["outputs"]["work"]), Path(cfg["outputs"]["tables"])
     output.mkdir(parents=True, exist_ok=True)
     configure_logging(output / "tables.log")
-    report = load_report(inputs["report"], inputs["detections"], settings)
+    report = load_report(Path(inputs["report"]), Path(inputs["detections"]), settings)
     best = best_precursors(report)
     recorded = pd.read_parquet(work / "accepted.parquet")
     require_coverage(best, recorded, ["Run", "sequence", "charge"], output / "missing_recorded_selections.csv")
@@ -58,7 +62,7 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     observed = observed.merge(selected[keys], on=keys, how="inner", validate="many_to_one")
     predicted = pd.read_parquet(work / "predicted_grid.parquet")
     require_coverage(selected, predicted, ["sequence", "precursor_charge"], output / "missing_library_fragments.csv")
-    rt = retention_time_table(report, inputs["speclib"])
+    rt = retention_time_table(report, Path(inputs["speclib"]))
     require_coverage(rt, rt.loc[rt.library_rt.notna()], ["sequence", "charge"], output / "missing_library_rt.csv")
     outputs = {
         "panel_g_sequence_coverage": coverage_table(best, observed),

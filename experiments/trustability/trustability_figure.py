@@ -2,17 +2,20 @@
 
 import json
 from pathlib import Path
+from typing import cast
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import typer
+from hydra import compose, initialize_config_dir
 from matplotlib.patches import FancyBboxPatch, Rectangle
+from omegaconf import OmegaConf
+from pyprojroot import here
 from scipy.stats import gaussian_kde
 
 from alphanovo.utils.figures import layout, spectra
 from alphanovo.utils.figures.colors import BLUE, INK, MUTED, MUTED_CMAP, RED
-from alphanovo.utils.figures.config import load_config
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style, draw_violins, percent_ticks
 from alphanovo.utils.figures.units import PT_PER_INCH, PT_PER_MM
@@ -383,10 +386,12 @@ def _layout(fig: plt.Figure, axes: dict[str, plt.Axes], layout_settings: dict) -
 
 def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False)) -> None:
     """Write trustability_figure.pdf and its 300 dpi PNG preview."""
-    cfg = load_config(config)
+    with initialize_config_dir(version_base="1.3", config_dir=str(config.parent.resolve())):
+        figures = compose(config.stem)
+    cfg = cast("dict", OmegaConf.to_container(figures, resolve=True))
     inputs = cfg["figure3"]["inputs"]
     layout_settings = cfg["layout"]["figure3"]
-    tables, exemplar = inputs["tables"], inputs["exemplar"]
+    tables, exemplar = Path(inputs["tables"]), Path(inputs["exemplar"])
     apply_panel_style()
     sweep = pd.read_csv(inputs["calibration"])
     fragments = pd.read_csv(exemplar / "panel_f_dia_fragments.csv")
@@ -425,7 +430,7 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     panel_a_entrapment(axes["a"], layout_settings["left_column_pt"], layout_settings["row1_pt"])
     fig.canvas.draw()
     layout.write_panel_letters(fig, axes, letters, layout_settings["letter_rows"])
-    layout.save_artwork(fig, cfg["figure3"]["outputs"]["figure"] / "trustability_figure.pdf")
+    layout.save_artwork(fig, here() / cfg["figure3"]["outputs"]["figure"] / "trustability_figure.pdf")
     plt.close(fig)
 
 
