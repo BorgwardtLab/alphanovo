@@ -243,9 +243,6 @@ Use that file for journal requirements; the rules below describe project convent
   with `alphanovo/utils/figures/layout.py`, which measures ticks, labels and titles and sizes
   the boxes around them. Prefer deleting duplicate implementations to adding a plotting
   framework, and count shared code once when reporting reductions.
-- **Violins take the Figure 5 look** (user decision, 2026-11-18). Every violin is drawn with
-  `draw_violins` in `alphanovo/utils/figures/figure.py`: 18% fill, a black quartile box,
-  whiskers at the 5th and 95th percentiles and an optional swarm.
 - Export editable PDFs and 300 dpi PNG previews; do not generate SVG outputs.
 - **Keep vector text editable.** `pdf.fonttype: 42` and `ps.fonttype: 42` so labels stay selectable
   text in Illustrator.
