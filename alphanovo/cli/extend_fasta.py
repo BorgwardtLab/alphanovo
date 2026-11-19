@@ -1,26 +1,15 @@
-"""CLI to extend a FASTA file with high-confidence peptide predictions.
+"""Append peptide predictions that the reference does not explain to a FASTA.
 
-The script aggregates peptide prediction CSV files, filters entries by a minimum
-score, and appends distinct novel peptides to an existing FASTA while logging a
-summary report. Overlapping predictions remain independent peptide inputs.
+A prediction is explained when its I/L-normalised sequence, one of its anchor-bag patterns or a
+mass-equivalent variant occurs in the reference. Unexplained predictions above the score cutoff
+are appended as ``{prefix}_{n}`` entries. ``<output>.extend_manifest.json`` maps every appended
+entry to the predicted sequences and samples behind it.
 
-A peptide is explained when its I/L-normalised sequence, one of its anchor-bag
-patterns or a mass-equivalent variant occurs in the reference. With canonical
-prefixes, only entries whose ID starts with one of them explain a peptide. A peptide
-that reaches only other entries is appended in the reference's own spelling of the
-matched window under a ``{prefix}_nc_{n}`` accession, so the search scores the
-reference peptide itself; the remaining peptides are appended as novel
-``{prefix}_{n}`` entries. ``<output>.extend_manifest.json`` records each appended
-entry's class, sequence, predicted sequences, matched entries and samples.
-
-Pass multiple prediction files by repeating ``--predictions`` once per file, or by
-giving a single quoted glob pattern (e.g. ``--predictions "results/*/predictions.csv"``)
-which the tool expands internally.
+Pass several prediction files by repeating ``--predictions`` or by one quoted glob pattern.
 """
 
 import gzip
 import json
-import re
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -51,30 +40,7 @@ from alphanovo.utils.mass_equivalent import (
     variant_map,
 )
 from alphanovo.utils.peptides import normalize_peptide_sequence
-
-WELL_POSITION_PATTERN = re.compile(r"_([A-H]\d{1,2})(?:_|$)")
-
-
-def _extract_sample_id(path: Path) -> str:
-    """Extract sample ID (well position) from prediction file path.
-
-    Looks for well position pattern (A1-H12) first in the parent directory
-    name, then in the filename stem (before ``_predictions``).  Falls back
-    to the parent directory name if no well position is found in either.
-
-    Examples:
-        .../HumanP1_B3/predictions.csv -> "B3"
-        .../20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_B3/... -> "B3"
-        .../sample_A12/... -> "A12"
-        .../alphanovo/Mouse_A10_predictions.csv -> "A10"
-        .../unknown_dir/... -> "unknown_dir"
-    """
-    return _well_position(path.parent.name) or _well_position(path.stem.replace("_predictions", "")) or path.parent.name
-
-
-def _well_position(name: str) -> str | None:
-    match = WELL_POSITION_PATTERN.search(name)
-    return match.group(1) if match else None
+from alphanovo.utils.plate_wells import row_samples
 
 
 def resolve_prediction_paths(patterns: Iterable[str]) -> list[Path]:
@@ -203,11 +169,7 @@ def _load_filtered_peptides(
     rows_passed_score = len(df)
 
     peptides = [normalize_peptide_sequence(peptide) for peptide in df[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str)]
-    samples = (
-        [_well_position(name) or name for name in df[PREDICTION_COLUMN_ACQUISITION].astype(str)]
-        if pooled
-        else [_extract_sample_id(path)] * len(df)
-    )
+    samples = row_samples(df, path)
     covered = [True] * len(df)
     if options.require_full_coverage:
         bags_column = df[PREDICTION_COLUMN_BAGS]
@@ -802,6 +764,10 @@ def extend_fasta(  # noqa: PLR0913
     workers: int = 1,
 ) -> FilterResult:
     """Combine reference FASTAs and append filtered novel peptide predictions.
+
+    With canonical prefixes, only entries whose ID starts with one of them explain a peptide. A
+    peptide that reaches only other entries is appended once per reference spelling of the matched
+    window as ``{prefix}_nc_{n}``, so the search scores the reference peptide itself.
 
     Parameters
     ----------
