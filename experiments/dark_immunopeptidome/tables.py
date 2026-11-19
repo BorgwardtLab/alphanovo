@@ -7,6 +7,7 @@ single variants of the cell lines that detected them, and to an exact genome or 
 frame. The presentation screen is compared with the remaining noncanonical population.
 """
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -197,6 +198,26 @@ def line_detections(matrix: pd.DataFrame, cell_line_wells: dict) -> pd.DataFrame
     return pd.DataFrame({"peptide": peptides["peptide"], **lines}).reset_index(drop=True)
 
 
+def recorded_spellings(peptides: set[str], manifest: dict) -> set[str]:
+    """Add the sequence and predicted sequences of every appended entry that records one of ``peptides``.
+
+    Example
+    -------
+    >>> from experiments.dark_immunopeptidome.tables import recorded_spellings
+    >>> manifest = {"alphanovo_nc_1": {"sequence": "YVGPTRLEL", "predicted_sequences": ["YVGPTREII"]}}
+    >>> sorted(recorded_spellings({"YVGPTRIEI"}, manifest))
+    ['YVGPTREII', 'YVGPTRIEI']
+    """
+    expanded = set(peptides)
+    for entry in manifest.values():
+        members = {
+            normalize_peptide_sequence(sequence) for sequence in (entry["sequence"], *entry["predicted_sequences"])
+        }
+        if members & peptides:
+            expanded |= members
+    return expanded
+
+
 def _source_matches(matrix: pd.DataFrame, inputs: dict, settings: dict) -> pd.DataFrame:
     sources = source_screen.read_sources(inputs["source_fastas"], settings["max_substitutions"])
     bacteria = source_screen.genus_proteins(inputs["uhgp_proteins"], inputs["uhgp_metadata"], settings["source_genera"])
@@ -233,7 +254,7 @@ def main(
     )
     logger.info("Matching noncanonical peptides to bovine, construct and bacterial sources")
     sources = _source_matches(matrix, inputs, settings)
-    source_peptides = set(sources["peptide"])
+    source_peptides = recorded_spellings(set(sources["peptide"]), json.loads(inputs["manifest"].read_text()))
     excluded = matrix["population"].eq(mpnst_dia.NONCANONICAL) & matrix["peptide"].isin(source_peptides)
     matrix.loc[excluded, "population"] = mpnst_dia.SOURCE_MATCH
     counts, response = population_tables(matrix, settings["cell_line_wells"])
