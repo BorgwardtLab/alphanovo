@@ -11,7 +11,7 @@ Pass several prediction files by repeating ``--predictions`` or by one quoted gl
 import gzip
 import json
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from glob import glob
 from pathlib import Path
@@ -35,11 +35,7 @@ from alphanovo.utils.data import (
 )
 from alphanovo.utils.fasta_mapping import matched_peptides, parse_fasta, peptide_search, validate_fasta_format
 from alphanovo.utils.logging import configure_logging
-from alphanovo.utils.mass_equivalent import (
-    MassEquivalentSearchOptions,
-    build_swap_table,
-    variant_map,
-)
+from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, matching_mass_equivalent_variants
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from alphanovo.utils.plate_wells import row_samples
 
@@ -96,6 +92,12 @@ class FilterOptions:
         variants. Two reaches reference peptides differing by two independent
         confusions, such as doubly deamidated peptidoforms; every further level
         multiplies the variant count by roughly an order of magnitude.
+    mass_equiv_chunk_size : int or None
+        Peptides per mass-equivalent search batch. None searches all candidates
+        together; smaller batches limit memory use without changing matches.
+    mass_equiv_batch_workers : int
+        Concurrent mass-equivalent candidate batches, each scanning the complete
+        reference with one process. One retains reference-slice parallelism.
     carbamidomethyl_amines : bool
         The sample is alkylated with iodoacetamide or chloroacetamide. Exclude peptides that
         are a reference sequence plus one glycine at the start or beside a lysine, histidine or
@@ -118,6 +120,8 @@ class FilterOptions:
     use_anchor_bags: bool = True
     use_mass_equiv: bool = True
     mass_equiv_max_substitutions: int = 2
+    mass_equiv_chunk_size: int | None = None
+    mass_equiv_batch_workers: int = 1
     carbamidomethyl_amines: bool = True
     require_full_coverage: bool = False
     remove_precursor_penalty: bool = False
@@ -144,15 +148,8 @@ class ReferenceMatch:
     proteins: tuple[str, ...]
 
 
-def _load_filtered_peptides(
-    path: Path,
-    options: FilterOptions,
-) -> tuple[list[str], list[str], list[str], list[str], set[str], int, int, int]:
-    """Load a prediction CSV and return peptides passing the score filter and the fully covered ones.
-
-    The sample of each row is the well of its ``raw_name`` acquisition when the file pools
-    acquisitions, and the sample of the file otherwise.
-    """
+def _scored_prediction_rows(path: Path, options: FilterOptions) -> tuple[pd.DataFrame, int, pd.Series]:
+    """Read rows passing the score filter and mark the fully covered observations."""
     prediction_cols = [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_SCORE]
     prediction_cols_with_bags = [*prediction_cols, PREDICTION_COLUMN_BAGS]
 
@@ -175,11 +172,7 @@ def _load_filtered_peptides(
         scores = scores.where(scores >= 0, scores + 1)
     if options.score_min is not None:
         df = df[scores >= options.score_min]
-    rows_passed_score = len(df)
-
-    peptides = [normalize_peptide_sequence(peptide) for peptide in df[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str)]
-    samples = row_samples(df, path)
-    covered = [True] * len(df)
+    covered = pd.Series(data=True, index=df.index)
     if options.require_full_coverage:
         bags_column = df[PREDICTION_COLUMN_BAGS]
         missing_bags = bags_column.isna() | (bags_column.astype(str).str.strip() == "")
@@ -188,15 +181,47 @@ def _load_filtered_peptides(
                 f"{int(missing_bags.sum())} predictions without {PREDICTION_COLUMN_BAGS} count as not covered; "
                 "coverage cannot be established for them."
             )
-        covered = (~missing_bags & ~bags_column.astype(str).str.contains("[", regex=False)).tolist()
-    rows_passed_coverage = sum(covered)
-    covered_peptides = {peptide for peptide, full in zip(peptides, covered, strict=True) if full}
-    bags = df[PREDICTION_COLUMN_BAGS].astype(str).str.strip().tolist() if load_bags else []
-    modified = df[PREDICTION_COLUMN_PEPTIDE_MODIFIED].astype(str).str.strip().tolist() if load_modified else []
+        covered = ~missing_bags & ~bags_column.astype(str).str.contains("[", regex=False)
+    return df, rows_total, covered
 
-    assert rows_passed_score <= rows_total
-    assert rows_passed_coverage <= rows_passed_score
-    return peptides, samples, bags, modified, covered_peptides, rows_total, rows_passed_score, rows_passed_coverage
+
+def _prediction_sequences(df: pd.DataFrame, normalizer: Callable[[str], str]) -> tuple[list[str], list[str], list[str]]:
+    """Return aligned normalized sequences, observed anchor bags and modified peptides."""
+    peptides = [normalizer(peptide) for peptide in df[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str)]
+    bags = df[PREDICTION_COLUMN_BAGS].astype(str).str.strip().tolist() if PREDICTION_COLUMN_BAGS in df else []
+    modified = (
+        df[PREDICTION_COLUMN_PEPTIDE_MODIFIED].astype(str).str.strip().tolist()
+        if PREDICTION_COLUMN_PEPTIDE_MODIFIED in df
+        else []
+    )
+    return peptides, bags, modified
+
+
+def load_filtered_peptides(
+    path: Path,
+    options: FilterOptions,
+    normalizer: Callable[[str], str],
+) -> tuple[list[str], list[str], list[str], int, int, int]:
+    """Load prediction rows that pass the configured filters.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        Prediction CSV.
+    options : FilterOptions
+        Score, anchor-bag, mass-equivalence, and coverage settings.
+    normalizer : collections.abc.Callable[[str], str]
+        Normalization applied to each accepted unmodified peptide.
+
+    Returns
+    -------
+    tuple[list[str], list[str], list[str], int, int, int]
+        Normalized peptides, anchor-bag patterns, modified peptides, total
+        rows, rows passing score, and rows passing coverage.
+    """
+    frame, total, covered = _scored_prediction_rows(path, options)
+    selected = frame[covered]
+    return *_prediction_sequences(selected, normalizer), total, len(frame), len(selected)
 
 
 def _format_samples(samples: set[str] | None) -> str:
@@ -344,6 +369,35 @@ def build_summary_line(
     return f"- {label}: rows_total={rows_total:,} | rows_passed_score={rows_passed_score:,}"
 
 
+def build_searchable_bag_map(
+    peptide_to_bags: Mapping[str, Iterable[str]],
+) -> tuple[dict[str, set[str]], set[str]]:
+    """Group searchable anchor-bag patterns by their source peptides.
+
+    Parameters
+    ----------
+    peptide_to_bags : collections.abc.Mapping[str, collections.abc.Iterable[str]]
+        Peptides mapped to one or more anchor-bag patterns.
+
+    Returns
+    -------
+    tuple[dict[str, set[str]], set[str]]
+        Searchable pattern-to-peptide mapping and peptides with an unsearchable
+        bag pattern.
+    """
+    pattern_to_peptides: dict[str, set[str]] = defaultdict(set)
+    unsearchable: set[str] = set()
+    for peptide, bags in peptide_to_bags.items():
+        for bag in bags:
+            if not bag or "[" not in bag:
+                continue
+            if is_searchable_pattern(bag):
+                pattern_to_peptides[bag].add(peptide)
+            else:
+                unsearchable.add(peptide)
+    return dict(pattern_to_peptides), unsearchable
+
+
 def _perform_anchor_bag_search(
     not_found_exact: Iterable[str],
     peptide_to_bags: dict[str, set[str]],
@@ -421,20 +475,22 @@ def _match_reference(  # noqa: PLR0913
     )
     queries |= by_pattern
     pending = [peptide for peptide in pending if peptide not in queries and peptide not in unsearchable]
-    by_variant: dict[str, set[str]] = defaultdict(set)
-    if options.use_mass_equiv and pending:
-        variants = variant_map(
+    by_variant = (
+        matching_mass_equivalent_variants(
             pending,
-            build_swap_table(),
-            peptide_to_modified,
-            MassEquivalentSearchOptions(
+            reference,
+            peptide_to_modified=peptide_to_modified,
+            options=MassEquivalentSearchOptions(
                 max_substitutions=options.mass_equiv_max_substitutions,
+                chunk_size=options.mass_equiv_chunk_size,
+                batch_workers=options.mass_equiv_batch_workers,
                 carbamidomethyl_amines=options.carbamidomethyl_amines,
             ),
+            workers=workers,
         )
-        for variant in matched_peptides(variants, reference, normalize_peptide_sequence, workers):
-            for peptide in variants[variant]:
-                by_variant[peptide].add(variant)
+        if options.use_mass_equiv and pending
+        else {}
+    )
     queries |= by_variant
     return _ReferenceMatches(queries, exact, set(by_pattern), set(by_variant), unsearchable, bag_patterns_searched)
 
@@ -470,17 +526,12 @@ def _aggregate_predictions(
     rows_passed_coverage = 0
 
     for path in prediction_paths:
-        (
-            file_peptides,
-            file_samples,
-            file_bags,
-            file_modified,
-            file_covered,
-            file_rows,
-            file_passed_score,
-            file_passed_coverage,
-        ) = _load_filtered_peptides(path, options)
-        covered |= file_covered
+        frame, file_rows, coverage = _scored_prediction_rows(path, options)
+        file_peptides, file_bags, file_modified = _prediction_sequences(frame, normalize_peptide_sequence)
+        file_samples = row_samples(frame, path)
+        file_passed_score = len(frame)
+        file_passed_coverage = int(coverage.sum())
+        covered.update(peptide for peptide, full in zip(file_peptides, coverage, strict=True) if full)
         for pep, sample in zip(file_peptides, file_samples, strict=True):
             if pep:
                 peptide_to_samples[pep].add(sample)

@@ -11,9 +11,11 @@ which every stage waits for the previous one to succeed.
 
 import csv
 import json
+import os
 import subprocess
 from collections.abc import Callable, Iterable
 from enum import StrEnum
+from glob import glob, has_magic
 from pathlib import Path
 
 import submitit
@@ -28,6 +30,7 @@ EXTEND_FASTA = "extend_fasta"
 __all__ = [
     "EXTEND_FASTA",
     "INFERENCE",
+    "engine_thread_count",
     "inference_inputs",
     "read_acquisition_files",
     "require_files",
@@ -37,6 +40,14 @@ __all__ = [
     "shared_stage_inputs",
     "submit_stages",
 ]
+
+
+def engine_thread_count(config: DictConfig) -> int:
+    """Limit search threads to the configured, allocated and available logical CPUs."""
+    requested = int(config.workflow.stages.search.cpus_per_task)
+    allocated = int(os.environ.get("SLURM_CPUS_PER_TASK", requested))
+    available = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else requested
+    return min(requested, allocated, available)
 
 
 def _parse_stage[Step: StrEnum](steps: tuple[Step, ...], value: object, context: str) -> Step:
@@ -77,7 +88,7 @@ def read_acquisition_files(source: str | list[str] | ListConfig) -> list[Path]:
     ----------
     source : str, list of str or omegaconf.ListConfig
         Acquisition paths, or the path of a CSV whose rows hold a sample name
-        and an acquisition path. Blank rows are skipped.
+        and an acquisition path, or a glob matching acquisitions in filename order.
 
     Returns
     -------
@@ -86,6 +97,8 @@ def read_acquisition_files(source: str | list[str] | ListConfig) -> list[Path]:
     """
     if isinstance(source, (list, ListConfig)):
         files = [Path(path) for path in source if path]
+    elif has_magic(source):
+        files = sorted(map(Path, glob(source)))
     else:
         with Path(source).open(newline="", encoding="utf-8") as handle:
             rows = csv.reader(handle)

@@ -1,0 +1,58 @@
+defaults:
+  - /dda_search
+  - _self_
+
+hydra:
+  searchpath:
+    - file://config
+
+plasma:
+  prediction_dir: ${oc.env:PLASMA_PREDICTIONS,/fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/predictions/fig4_plasma}
+  prediction_pattern: '*_predictions.csv'
+  acquisition_dir: /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA/mzML
+
+acquisitions: {}
+
+paths:
+  output_dir: ${oc.env:PLASMA_DDA_ROOT,output/plasma/dda}
+  scratch_root: /scratch
+  reference_fastas:
+    - /fs/pool/pool-mann-borgwardt/alphanovo/plasma/references/UP000005640.fasta
+    - /fs/pool/pool-mann-borgwardt/alphanovo/plasma/references/contaminants/crap_ccp.fasta
+    - /fs/pool/pool-mann-borgwardt/alphanovo/plasma/references/contaminants/haogroup_universal.fasta
+
+selection:
+  fdr: 0.01
+  filtering: group
+  mass_equiv_max_substitutions: 2
+  options:
+    score_min: null
+    use_anchor_bags: true
+    use_mass_equiv: true
+    mass_equiv_max_substitutions: ${selection.mass_equiv_max_substitutions}
+    mass_equiv_chunk_size: 10000
+    require_full_coverage: false
+    remove_precursor_penalty: false
+
+msfragger:
+  experiment: LabCohort_Neat
+  workflow_overrides:
+    msfragger.misc.fragger.enzyme-dropdown-1: stricttrypsin
+    msfragger.search_enzyme_name_1: stricttrypsin
+    msfragger.search_enzyme_cut_1: KR
+    msfragger.search_enzyme_nocut_1: ''
+    msfragger.search_enzyme_sense_1: C
+
+workflow:
+  stages:
+    search:
+      cpus_per_task: 20
+      slurm_additional_parameters:
+        threads-per-core: 2
+    extend_fasta:
+      cpus_per_task: 8
+      mem_gb: 64
+      timeout_min: 120
+    reference: ${workflow.stages.search}
+    selection: ${workflow.stages.analysis}
+    fasta: ${workflow.stages.extend_fasta}

@@ -63,8 +63,9 @@ ALPHABET = Alphabet()
 app = typer.Typer(add_completion=False)
 
 
-def _prediction_form(tokens: str) -> tuple[str, tuple[tuple[int, str], ...]]:
-    sequence, mods, sites = ALPHABET.tokens_to_mod_annotations(json.loads(tokens))
+def prediction_form(tokens: list[int]) -> tuple[str, tuple[tuple[int, str], ...]]:
+    """Decode token IDs in the current alphabet into a peptide and AlphaBase modification sites."""
+    sequence, mods, sites = ALPHABET.tokens_to_mod_annotations(tokens)
     names = [name for name in mods.split(";") if name]
     positions = [int(site) for site in sites.split(";") if site]
     return sequence, tuple(sorted(zip(positions, names, strict=True)))
@@ -95,7 +96,7 @@ def predicted_forms(prediction_csv: Path, sequences: set[str]) -> dict[str, set[
     for sequence, tokens in zip(normalized, frame["peptide_prediction"], strict=True):
         if sequence not in sequences:
             continue
-        parsed_sequence, modifications = _prediction_form(tokens)
+        parsed_sequence, modifications = prediction_form(json.loads(tokens))
         if normalize_peptide_sequence(parsed_sequence) != sequence:
             raise ValueError(f"Prediction {tokens} does not spell {sequence}")
         forms[sequence].add(modifications)

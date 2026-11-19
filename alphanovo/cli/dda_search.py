@@ -8,7 +8,6 @@ appended peptides get decoys reversed except for their C-terminal residue.
 Experiments can also call the prepared-search worker directly.
 """
 
-import os
 import re
 import subprocess
 import sys
@@ -214,11 +213,8 @@ def _execute_search(config: DictConfig, *, scratch_root: Path | None = None) -> 
             acquisition_dir=execution_root / "inputs",
             copy=scratch_root is not None,
         )
-        ram_gb, threads_configured = _search_resources(config)
-        threads = min(
-            len(os.sched_getaffinity(0)) if "SLURM_JOB_ID" in os.environ else threads_configured,
-            PERCOLATOR_MAX_THREADS,
-        )
+        ram_gb, _ = _search_resources(config)
+        threads = min(search.engine_thread_count(config), PERCOLATOR_MAX_THREADS)
         runtime = FragPipeRuntime(
             Path(config.tools.fragpipe), Path(config.tools.tools_folder), Path(config.tools.java_home), ram_gb, threads
         )

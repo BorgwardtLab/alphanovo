@@ -1,0 +1,153 @@
+# @package _global_
+defaults:
+  - override /dia_search/dataset: plasma_lab_cohort
+  - _self_
+
+roots:
+  analysis: ${oc.env:PLASMA_ROOT,/fs/pool/pool-mann-borgwardt/alphanovo/plasma}
+  paper_searches: ${oc.env:PLASMA_PAPER_SEARCHES,output/plasma}
+  cohort: /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort
+
+results: ${roots.analysis}/results
+
+predictions:
+  directory: ${oc.env:PLASMA_PREDICTIONS,/fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/predictions/fig4_plasma}
+  pattern: "*_predictions.csv"
+
+references:
+  root: ${roots.analysis}/references
+  ncbi:
+    # txid9606[Organism:noexp] protein records; chunks concatenate into fasta
+    fasta: ${references.root}/human_ncbi_protein.fasta
+
+mass_spectrometry:
+  dda:
+    hdf_directory: ${roots.cohort}/02_raw_data/DDA/hdf
+  dia:
+    directory: ${roots.cohort}/02_raw_data/DIA
+    neat:
+      raw: "*_DIA_Neat_*.raw"
+
+bcr:
+  fasta:
+    root: ${roots.analysis}/inputs/bcr_fasta
+    sequence_alignment_aa: ${bcr.fasta.root}/sequence_alignment_aa/current
+    sequence_aa: ${bcr.fasta.root}/sequence_aa/current
+
+workflow:
+  output_root: output/plasma
+  paper_dia: ${roots.paper_searches}/dia_861759_beam10_ret20_20261113
+  ncbi_coverage: ${roots.analysis}/data/review_fixes_20261020/ncbi_coverage
+  framework_pairs: ${roots.analysis}/data/framework_pairs.tsv
+  extended_report: ${figure4_inputs}/report/report.parquet
+  mmseqs: ${results}/combined_provenance_20260910T051100Z/tools/mmseqs/bin/mmseqs
+  mmseqs_database: ${results}/plasma_analysis/mmseqs_cache/targets/fe4ff26fadd1a6498f03fb4357bcab353d8871ce87e638505f97ca41558cdaef/target
+
+projection:
+  report_path: ${workflow.extended_report}
+  output_dir: ${workflow.output_root}/canonical
+  source: uniprot
+  project: LabCohort_Neat
+  q_value_max: 0.01
+  pep_value_max: 0.01
+  min_peptide_length: 9
+  workers: 32
+  prediction_evidence:
+    prediction_dir: ${workflow.paper_dia}/inputs/predictions
+    prediction_pattern: ${predictions.pattern}
+    fasta_path: ${workflow.paper_dia}/target/uniprot_contaminants_an_shuffled.fasta
+    score_min: null
+    mass_equiv_max_substitutions: 2
+
+provenance:
+  stage1_dir: ${projection.output_dir}
+  output_dir: ${workflow.output_root}/cascade
+  reference_fasta: ${roots.paper_searches}/dda_861759_beam10_ret20_20261113/reference.fasta
+  ncbi_fasta: ${references.ncbi.fasta}
+  airr_directories:
+    sequence_alignment_aa: ${bcr.fasta.sequence_alignment_aa}
+    sequence_aa: ${bcr.fasta.sequence_aa}
+  airr_matching_dir: ${workflow.output_root}/airr/matching
+  framework_pairs: ${workflow.framework_pairs}
+  ncbi_framework:
+    reference_fasta: ${references.ncbi.fasta}
+    reference_accessions_path: ${workflow.ncbi_coverage}/reference_accessions.tsv.gz
+    numbering_files:
+      - ${workflow.ncbi_coverage}/shards/0/numbered_domains.jsonl.gz
+      - ${workflow.ncbi_coverage}/shards/1/numbered_domains.jsonl.gz
+      - ${workflow.ncbi_coverage}/shards/2/numbered_domains.jsonl.gz
+      - ${workflow.ncbi_coverage}/shards/3/numbered_domains.jsonl.gz
+  workers: 128
+  threads: 128
+  framework_workers: 32
+  min_total_framework_overlap: 5
+  min_overlap_per_bridge_side: 2
+  mmseqs: ${workflow.mmseqs}
+  mmseqs_database: ${workflow.mmseqs_database}
+  mmseqs_accepted_hits: null
+  mmseqs_target_scratch_dir: /scratch/${oc.env:USER}
+  mmseqs_query_policy: complete_original_predicted_order
+  mmseqs_acceptance:
+    name: identity95_cov90
+    identity_percent_min: 95
+    query_coverage_percent_min: 90
+    ungapped: true
+    il_equivalent: true
+    identity_denominator: alignment_columns
+    coverage_denominator: complete_original_prediction_length
+    additional_evalue_filter: null
+    retrieval_evalue_max: 10000
+    calibrated_mapping_fdr: false
+    unique_origin_claim: false
+  mmseqs_target_memory_gib: 702
+  memory_limit: 112G
+  scratch_dir: /scratch/${oc.env:USER}
+
+analysis_population:
+  reports:
+    - workflow: uniprot
+      search: extended
+      path: ${figure4.extended_report}
+  donors: [Ind1, Ind2, Ind3, Ind4, Ind5, Ind6, Ind7, Ind8, Ind9, Ind10, Ind11, Ind12, Ind13, Ind14, Ind15, Ind16, Ind17, Ind18]
+  acceptance_policy:
+    q_value_max: 0.01
+    global_q_value_max: null
+    pep_value_max: 0.01
+    min_peptide_length: 9
+    lib_q_value_max: null
+    lib_peptidoform_q_value_max: null
+
+framework_null:
+  population: ${analysis_population}
+  peptides_path: ${provenance.output_dir}/inferred_airr/input.tsv
+  evidence_path: ${projection.output_dir}/01_peptide_mapping_evidence.tsv
+  airr_framework_pairs_path: ${workflow.framework_pairs}
+  minimum_threshold: 5
+  minimum_bridge_side: 2
+  replicates: 200
+  seed: 20261104
+  output_dir: ${workflow.output_root}/framework_null
+
+figure4_inputs: ${oc.env:PLASMA_PAPER_INPUTS,${roots.analysis}/data/plasma_20261117}
+
+figure4:
+  project: LabCohort_Neat
+  cascade_dir: ${figure4_inputs}/cascade
+  ig_input_dir: ${figure4_inputs}/airr/matching
+  imgt_placements: ${figure4_inputs}/airr/numbering/imgt_schematic_peptide_placements.tsv
+  search_yield_counts: ${figure4_inputs}/figure_inputs/search_yield/search_yield_counts.tsv
+  peptide_search_assignments: ${figure4_inputs}/figure_inputs/search_yield/peptide_search_assignments.tsv
+  extended_report: ${workflow.extended_report}
+  output_dir: ${workflow.output_root}/figure4
+
+figure4_layout:
+  source_dir: ${figure4.output_dir}
+  output_dir: ${workflow.output_root}/figure4_composite
+  cdr_evidence_dir: ${figure4_inputs}/figure_inputs/selected_evidence
+  pep_distribution_dir: ${figure4_inputs}/figure_inputs/pep_distribution
+  framework_null_summary: ${figure4_inputs}/framework_null/threshold_summary.tsv
+
+supplementary_data:
+  framework_match_rates: ${figure4_inputs}/framework_null/framework_match_rates.tsv
+  framework_library_by_donor: ${figure4_inputs}/framework_null/framework_library_by_donor.tsv
+  entrapment_counts: ${figure4_inputs}/fdp/fdp.tsv

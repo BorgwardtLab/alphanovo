@@ -1,0 +1,70 @@
+# @package _global_
+defaults:
+  - analysis
+  - _self_
+
+predictions:
+  directory: ${oc.env:PLASMA_PREDICTIONS,/fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/predictions/fig4_plasma}
+
+pseudo_fdr:
+  root: ${oc.env:PLASMA_DIA_ROOT,output/plasma/dia}
+  dda_root: ${oc.env:PLASMA_DDA_ROOT,output/plasma/dda}
+
+paths:
+  target_space: uniprot_contaminants_an_shuffled
+  extended_fasta: ${shuffled_entrapment.fasta}
+  search_root: ${pseudo_fdr.root}/search
+  output_dir: ${shuffled_entrapment.search_dir}
+
+workflow:
+  output_root: ${pseudo_fdr.root}/analysis
+  extended_report: ${shuffled_entrapment.report}
+  stages:
+    speclib:
+      mem_gb: 64
+    search:
+      mem_gb: 64
+
+speclib:
+  appended_forms: ${shuffled_entrapment.appended_forms}
+
+shuffled_entrapment:
+  root: ${pseudo_fdr.root}
+  source_fasta: ${pseudo_fdr.dda_root}/selection/extended.fasta
+  prediction_dir: ${predictions.directory}
+  prediction_pattern: ${predictions.pattern}
+  selected_predictions_csv: ${pseudo_fdr.dda_root}/selection/fasta_candidates.csv
+  form_prediction_dir: ${pseudo_fdr.root}/inputs/predictions
+  library_min_length: ${speclib.min_len}
+  library_max_length: ${speclib.max_len}
+  mass_equiv_chunk_size: 5000
+  mass_equiv_batch_workers: 32
+  workers: 32
+  target_dir: ${shuffled_entrapment.root}/target
+  fasta: ${shuffled_entrapment.target_dir}/uniprot_contaminants_an_shuffled.fasta
+  receipt: ${shuffled_entrapment.target_dir}/entrapment_sets.json
+  appended_forms: ${shuffled_entrapment.target_dir}/appended_forms.tsv
+  search_dir: ${shuffled_entrapment.root}/search/uniprot_contaminants_an_shuffled
+  report: ${shuffled_entrapment.search_dir}/search_LabCohort_Neat_diann/report.parquet
+  analysis_dir: ${shuffled_entrapment.root}/fdp
+  q_value_max: 0.01
+  pep_value_max: 0.01
+  min_peptide_length: 9
+  max_peptide_length: 30
+
+projection:
+  prediction_evidence:
+    prediction_dir: ${shuffled_entrapment.form_prediction_dir}
+    fasta_path: ${shuffled_entrapment.fasta}
+    score_min: null
+
+provenance:
+  reference_fasta: ${pseudo_fdr.dda_root}/reference.fasta
+
+figure4_inputs: ${workflow.output_root}
+
+figure4:
+  extended_report: ${workflow.extended_report}
+
+supplementary_data:
+  entrapment_counts: ${shuffled_entrapment.analysis_dir}/fdp.tsv

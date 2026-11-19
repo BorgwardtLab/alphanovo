@@ -7,6 +7,8 @@ configuration. DIA generates a spectral library and searches with DIA-NN; DDA
 uses stock FragPipe with the same digestion of added AlphaNovo entries.
 See the [DDA workflow](docs/dda_search_workflow.md) for configuration and commands.
 
+The plasma application includes checkpoint inference, the paired DDA/DIA searches, and the analysis behind Figure 4 and its supplementary results. [Plasma workflow](experiments/plasma/README.md)
+
 ## Development - to get started
 
 Here're the instructions for getting this project to run for now:

@@ -8,13 +8,15 @@ import tempfile
 from collections import Counter
 from collections.abc import Callable
 from enum import StrEnum
+from glob import has_magic
 from pathlib import Path
 
+import pyarrow.parquet as pq
 from loguru import logger
 from omegaconf import DictConfig, ListConfig
 
 from alphanovo.cli import search
-from alphanovo.utils.dia_report import read_diann_report
+from alphanovo.utils.dia_report import DIAReportPolicy, filter_accepted_report, read_diann_report
 
 ALL_20_CUT = "K*,R*,G*,A*,V*,L*,I*,P*,F*,W*,M*,S*,T*,C*,Y*,H*,D*,E*,N*,Q*"
 DIANN_VAR_MOD_VALUES = {
@@ -96,7 +98,7 @@ def diann_environment(config: DictConfig, environ: dict[str, str] | None = None)
 
 def _dia_manifest_path(config: DictConfig) -> Path | None:
     source = config.paths.dia_files
-    return None if isinstance(source, (list, ListConfig)) else Path(source)
+    return None if isinstance(source, (list, ListConfig)) or has_magic(source) else Path(source)
 
 
 def _diann_search_dir(config: DictConfig) -> Path:
@@ -166,17 +168,24 @@ def build_diann_command(
     if not raw_files:
         raise ValueError("DIA-NN search requires at least one DIA file.")
 
+    match config.diann.protein_inference:
+        case "relaxed":
+            protein_inference = "--relaxed-prot-inf"
+        case "disabled":
+            protein_inference = "--no-prot-inf"
+        case value:
+            raise ValueError(f"Unknown DIA-NN protein inference setting {value!r}")
+
     search_dir = _diann_search_dir(config)
     command = [
         str(config.tools.diann_exe),
         "--qvalue",
         str(config.diann.qvalue),
         "--threads",
-        # SLURM_CPU_BIND=none lets the affinity mask include both threads per core.
-        str(len(os.sched_getaffinity(0))),
+        str(search.engine_thread_count(config)),
         "--verbose",
         "1",
-        "--relaxed-prot-inf",
+        protein_inference,
         "--matrices",
         "--out",
         str(search_dir / "report.tsv"),
@@ -185,7 +194,7 @@ def build_diann_command(
         "--out-lib",
         str(search_dir / "report_lib.tsv"),
         "--lib",
-        str(Path(config.paths.output_dir) / "speclib.tsv"),
+        str(config.paths.spectral_library),
     ]
     for flag, value in (
         ("--mass-acc", config.diann.mass_acc),
@@ -221,7 +230,7 @@ def build_diann_command(
     command.extend(_diann_digest_args(config))
     command.extend(_diann_search_args(config))
     if config.diann.reannotate:
-        command.extend(("--reannotate", "--fasta", str(Path(config.paths.output_dir) / "extended.fasta")))
+        command.extend(("--reannotate", "--fasta", str(config.paths.extended_fasta)))
     for raw_file in raw_files:
         command.extend(("--f", str(raw_file)))
     return command
@@ -370,17 +379,16 @@ def _static_inputs(
 
 
 def _restart_inputs(config: DictConfig, first: DIASearchStep) -> tuple[tuple[str, Path], ...]:
-    output_dir = Path(config.paths.output_dir)
     if first is DIASearchStep.SPECLIB:
-        return (("extended FASTA", output_dir / "extended.fasta"),)
+        return (("extended FASTA", Path(config.paths.extended_fasta)),)
     if first is DIASearchStep.SEARCH:
         return (
-            ("extended FASTA", output_dir / "extended.fasta"),
-            ("spectral library", output_dir / "speclib.tsv"),
+            ("extended FASTA", Path(config.paths.extended_fasta)),
+            ("spectral library", Path(config.paths.spectral_library)),
         )
     if first is DIASearchStep.ANALYSIS:
         return (
-            ("extended FASTA", output_dir / "extended.fasta"),
+            ("extended FASTA", Path(config.paths.extended_fasta)),
             ("DIA-NN report", _diann_search_dir(config) / "report.parquet"),
         )
     return ()
@@ -459,21 +467,22 @@ def run_speclib_job(config: DictConfig, repository_root: Path, python: Path) -> 
     Parameters
     ----------
     config : omegaconf.DictConfig
-        Configuration whose ``paths.output_dir`` holds ``extended.fasta`` and receives ``speclib.tsv``.
+        Configuration with the extended FASTA input and spectral library destination.
     repository_root : pathlib.Path
         Repository root holding the spectral-library script.
     python : pathlib.Path
         Interpreter of the script environment built by :func:`prepare_speclib_environment`.
     """
+    library = Path(config.paths.spectral_library)
     command = [
         str(python),
         str(repository_root / SPECLIB_SCRIPT),
         "--fasta",
-        str(Path(config.paths.output_dir) / "extended.fasta"),
+        str(config.paths.extended_fasta),
         "--output-dir",
-        str(config.paths.output_dir),
+        str(library.parent),
         "--output-name",
-        "speclib.tsv",
+        library.name,
         "--mode",
         str(config.speclib.mode),
         "--hla-threshold",
@@ -493,6 +502,8 @@ def run_speclib_job(config: DictConfig, repository_root: Path, python: Path) -> 
         "--charge-max",
         str(config.speclib.charge_max),
     ]
+    command.extend(("--batch-size-ms2", str(config.speclib.batch_size_ms2)))
+    command.extend(("--batch-size-rt-ccs", str(config.speclib.batch_size_rt_ccs)))
     if config.speclib.binding_model is not None:
         command.extend(("--binding-model", str(config.speclib.binding_model)))
     if config.speclib.appended_forms is not None:
@@ -506,7 +517,7 @@ def run_search_job(config: DictConfig, raw_files: list[Path]) -> None:
     Parameters
     ----------
     config : omegaconf.DictConfig
-        Configuration of the DIA-NN search; the library and FASTA are read from ``paths.output_dir``.
+        DIA-NN settings and paths to the spectral library and extended FASTA.
     raw_files : list of pathlib.Path
         DIA files to search.
     """
@@ -521,7 +532,9 @@ def run_search_job(config: DictConfig, raw_files: list[Path]) -> None:
     )
 
 
-def analyze_diann_report(search_dir: Path, extended_fasta: Path, output_path: Path) -> None:
+def analyze_diann_report(
+    search_dir: Path, extended_fasta: Path, output_path: Path, policy: DIAReportPolicy | None = None
+) -> None:
     """Write a concise 1% FDR DIA search summary.
 
     Parameters
@@ -532,15 +545,34 @@ def analyze_diann_report(search_dir: Path, extended_fasta: Path, output_path: Pa
         FASTA containing reference and AlphaNovo entries.
     output_path : pathlib.Path
         Text report destination.
+    policy : DIAReportPolicy or None
+        Optional observation-level thresholds for the configured experiment.
     """
+    fasta_entries = novel_entries = 0
+    with extended_fasta.open() as fasta:
+        for line in fasta:
+            if line.startswith(">"):
+                fasta_entries += 1
+                novel_entries += int("alphanovo" in line.lower())
+
     report_path = search_dir / "report.parquet"
-    frame, fdr_column = read_diann_report(report_path, {"Stripped.Sequence", "Protein.Ids"})
-    accepted = frame[frame[fdr_column] <= 0.01]
-    novel = accepted["Protein.Ids"].str.contains("alphanovo", case=False, na=False)
-    fasta_lines = extended_fasta.read_text(encoding="utf-8").splitlines()
-    fasta_entries = sum(line.startswith(">") for line in fasta_lines)
-    novel_entries = sum(line.startswith(">") and "alphanovo" in line for line in fasta_lines)
-    novel_peptides = accepted.loc[novel, "Stripped.Sequence"].nunique()
+    columns = {"Stripped.Sequence"}
+    # Shared BCR peptides can have megabytes of assignments per row.
+    if novel_entries:
+        columns.add("Protein.Ids")
+    if policy is None:
+        frame, fdr_column = read_diann_report(report_path, columns)
+        accepted = frame[frame[fdr_column] <= 0.01]
+    else:
+        columns.update(policy.enabled_thresholds)
+        if "Decoy" in pq.read_schema(report_path).names:
+            columns.add("Decoy")
+        frame, _ = read_diann_report(report_path, columns)
+        accepted = filter_accepted_report(frame, policy)
+    novel_peptides = 0
+    if novel_entries:
+        novel = accepted["Protein.Ids"].str.contains("alphanovo", case=False, na=False)
+        novel_peptides = accepted.loc[novel, "Stripped.Sequence"].nunique()
     text = "\n".join(
         (
             "DIA Search Report",
@@ -562,8 +594,9 @@ def _run_analysis_job(config: DictConfig) -> None:
     output_dir = Path(config.paths.output_dir)
     analyze_diann_report(
         _diann_search_dir(config),
-        output_dir / "extended.fasta",
+        Path(config.paths.extended_fasta),
         output_dir / "dia_search_report.txt",
+        DIAReportPolicy(**config.analysis) if config.analysis is not None else None,
     )
 
 

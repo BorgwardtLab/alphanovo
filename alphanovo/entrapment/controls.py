@@ -31,22 +31,30 @@ def _whole_pattern_match(elements: list[str | Counter], sequence: str) -> bool:
     return offset == len(sequence)
 
 
-def _group_patterns(patterns: set[str]) -> dict[str, list[list[str | Counter]]]:
+def _group_patterns(patterns: set[str]) -> dict[str, list[tuple[str, list[str | Counter]]]]:
     """Group complete patterns by composition, which every matching sequence must share."""
     grouped = defaultdict(list)
     for original in sorted(patterns):
         pattern = normalize_peptide_sequence(original)
+        elements = parse_pattern(pattern)
+        if not elements:
+            raise ValueError("Empty prediction bag pattern cannot establish disjointness")
         sequence = pattern.replace("[", "").replace("]", "")
-        grouped["".join(sorted(sequence))].append(parse_pattern(pattern))
+        grouped["".join(sorted(sequence))].append((pattern, elements))
     return dict(grouped)
 
 
-def _matching_patterns(sequences: set[str], patterns: dict) -> set[str]:
-    return {
-        sequence
-        for sequence in sequences
-        if any(_whole_pattern_match(elements, sequence) for elements in patterns.get("".join(sorted(sequence)), ()))
-    }
+def _matching_patterns(sequences: set[str], patterns: dict, witnesses: dict[str, str] | None = None) -> set[str]:
+    matches = set()
+    for sequence in sequences:
+        normalized = normalize_peptide_sequence(sequence)
+        for pattern, elements in patterns.get("".join(sorted(normalized)), ()):
+            if _whole_pattern_match(elements, normalized):
+                matches.add(sequence)
+                if witnesses is not None:
+                    witnesses[sequence] = pattern
+                break
+    return matches
 
 
 def prediction_universe(predictions: list[Path]) -> tuple[set[str], set[str]]:
@@ -72,19 +80,23 @@ def prediction_universe(predictions: list[Path]) -> tuple[set[str], set[str]]:
     return sequences, patterns
 
 
-def shuffled_controls(
+def shuffled_controls(  # noqa: PLR0913
     targets: list[str],
     universe: set[str],
     patterns: set[str],
     reference: dict[str, str],
     workers: int,
+    mass_equiv_chunk_size: int | None = None,
+    mass_equiv_batch_workers: int = 1,
+    *,
+    exclude_previous_draw_variants: bool = True,
 ) -> tuple[list[tuple[str, str]], list[dict[str, object]], list[str]]:
     """Pair candidates with shuffles that no prediction proposed and the reference does not explain.
 
     Parameters
     ----------
     targets : list of str
-        Distinct I/L-normalized candidates.
+        Literal candidates with distinct I/L-normalized identities.
     universe : set of str
         Every sequence proposed at any score and beam.
     patterns : set of str
@@ -93,6 +105,13 @@ def shuffled_controls(
         Reference proteins the controls are screened against.
     workers : int
         Processes scanning the reference.
+    mass_equiv_chunk_size : int or None
+        Candidate batch size for the reference mass-equivalence screen.
+    mass_equiv_batch_workers : int
+        Concurrent mass-equivalent batches, each scanning the complete reference
+        with one process. One retains reference-slice parallelism.
+    exclude_previous_draw_variants : bool
+        Include earlier shuffle attempts in the mass-equivalent exclusion set.
 
     Returns
     -------
@@ -100,12 +119,37 @@ def shuffled_controls(
         Sorted (candidate, control) pairs, one screening record per pass and the dropped candidates.
     """
     ambiguity = _group_patterns(patterns)
+    records = []
 
     def screen(candidates: list[tuple[str, str]]) -> set[str]:
         sequences = {sequence for _, sequence in candidates}
-        return unexplained_by_reference(sequences - _matching_patterns(sequences, ambiguity), reference, workers)
+        witnesses = {}
+        rejected = _matching_patterns(sequences, ambiguity, witnesses)
+        records.append(
+            {
+                "ambiguity_rejected": len(rejected),
+                "prediction_bag_collisions": {
+                    target: {"shuffle": sequence, "pattern": witnesses[sequence]}
+                    for target, sequence in candidates
+                    if sequence in rejected
+                },
+            }
+        )
+        return unexplained_by_reference(
+            sequences - rejected,
+            reference,
+            workers,
+            mass_equiv_chunk_size=mass_equiv_chunk_size,
+            mass_equiv_batch_workers=mass_equiv_batch_workers,
+        )
 
-    return build_shuffled_pairs(targets, universe, screen)
+    pairs, iterations, dropped = build_shuffled_pairs(
+        targets, universe, screen, exclude_previous_draw_variants=exclude_previous_draw_variants
+    )
+    screened_passes = iter(records)
+    for iteration in iterations:
+        iteration["filter"] = next(screened_passes) if iteration["screened_candidate_count"] else {}
+    return pairs, iterations, dropped
 
 
 def write_interleaved_database(source_targets: Path, reference_decoys: Path, pairs: list, destination: Path) -> None:

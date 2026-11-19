@@ -4,6 +4,7 @@ logs/
 runs
 !config/logs/
 outputs/*
+/output/
 data.bkp/
 data
 !config/data/

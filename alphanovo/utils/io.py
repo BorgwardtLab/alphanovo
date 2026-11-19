@@ -9,11 +9,14 @@ import json
 import os
 import pickle
 import shutil
+import tempfile
 import time
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, TextIO
 
+import pandas as pd
 from loguru import logger
 
 
@@ -122,6 +125,47 @@ def json2dict(file_path: str | Path) -> dict:
     """
     with open(file_path) as f:
         return json.load(f)
+
+
+def write_json_atomic(value: dict[str, object], path: Path) -> None:
+    """Atomically replace a UTF-8 JSON file.
+
+    Parameters
+    ----------
+    value : dict[str, object]
+        Object to serialize with sorted keys and two-space indentation.
+    path : pathlib.Path
+        Destination file.
+    """
+    with _atomic_output_path(path) as temporary:
+        temporary.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def write_tsv_atomic(frame: pd.DataFrame, path: Path) -> None:
+    """Atomically replace a tab-separated table with column headers.
+
+    Parameters
+    ----------
+    frame : pandas.DataFrame
+        Table to write without its index.
+    path : pathlib.Path
+        Destination file.
+    """
+    with _atomic_output_path(path) as temporary:
+        frame.to_csv(temporary, sep="\t", index=False)
+
+
+@contextmanager
+def _atomic_output_path(path: Path) -> Iterator[Path]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    os.close(descriptor)
+    temporary_path = Path(temporary)
+    try:
+        yield temporary_path
+        temporary_path.replace(path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
 
 
 def make_dir(
