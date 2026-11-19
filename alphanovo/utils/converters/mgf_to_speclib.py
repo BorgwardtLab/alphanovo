@@ -6,6 +6,7 @@ import subprocess
 from array import array
 from pathlib import Path
 
+from loguru import logger
 from pyteomics import mgf
 from tqdm import tqdm
 
@@ -40,21 +41,40 @@ class MGFParser(BaseSpectrumConverter):
         return index
 
     @staticmethod
-    def _extract_charge(params: dict) -> int | float:
-        """
-        Extract charge from spectrum params.
+    def _extract_charge(charges: list[int] | None, *, file_path: Path, scan_id: int) -> int | float:
+        """Select the first charge candidate parsed by Pyteomics.
+
+        MGF can list multiple candidates in ``CHARGE``. mzML can repeat
+        ``possible charge state`` (MS:1000633). AlphaBase's ``SpecLibFlat``
+        requires one scalar charge per precursor row.
 
         Parameters
         ----------
-        params : dict
-            Dictionary containing spectrum parameters
+        charges : list of int or None
+            Charge candidates in the order listed in the MGF.
+        file_path : Path
+            Input file reported in warnings.
+        scan_id : int
+            Spectrum identifier reported in warnings.
 
         Returns
         -------
         int | float
-            The supplied charge state, or ``NaN`` when absent.
+            Magnitude of the first listed charge, or ``NaN`` when absent.
         """
-        return int(re.sub(r"\D", "", str(params["charge"]))) if "charge" in params else math.nan
+        if charges is None:
+            return math.nan
+
+        charge = abs(charges[0])
+        if len(charges) > 1:
+            logger.warning(
+                "{}: spectrum {} lists multiple precursor charges ({}). Using the first charge ({}).",
+                file_path,
+                scan_id,
+                charges,
+                charge,
+            )
+        return charge
 
     @staticmethod
     def _extract_retention_time(params: dict) -> float:
@@ -187,10 +207,10 @@ class MGFParser(BaseSpectrumConverter):
         mode. Missing peptide labels leave the spectrum unlabeled; invalid supplied
         labels stop labeled conversion before writing the output file.
 
-        Supply acquisition charge upstream in the MGF's ``CHARGE`` field;
-        search-engine assignments can differ. Conversion preserves ``CHARGE``
-        as ``charge`` and ``PEPMASS`` as ``precursor_mz``. An absent ``CHARGE``
-        remains missing as ``NaN`` in HDF.
+        Supply acquisition charge in the MGF's ``CHARGE`` field because
+        search-engine assignments can differ. Conversion stores ``PEPMASS``
+        as ``precursor_mz`` and warns when selecting the first of multiple
+        listed charge candidates. An absent ``CHARGE`` remains ``NaN`` in HDF.
         """
         mode = ConversionMode(mode)
         precursor_list = []
@@ -214,7 +234,7 @@ class MGFParser(BaseSpectrumConverter):
             try:
                 isolation_window = cls._extract_isolation_window_info(params)
 
-                charge = cls._extract_charge(params)
+                charge = cls._extract_charge(params.get("charge"), file_path=file_path, scan_id=scan_id)
                 precursor_mz = float(params["pepmass"][0])
                 rt = cls._extract_retention_time(params)
                 mz_array = spectrum.get("m/z array", [])

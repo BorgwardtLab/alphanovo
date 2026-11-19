@@ -901,9 +901,22 @@ class TestMGFParser:
         library.load_hdf(str(input_mgf.with_suffix(".hdf")))
         assert library.precursor_df["spec_idx"].tolist() == [scan_expected]
 
-    @pytest.mark.parametrize(("charge", "expected"), [("2+", 2), ("10+", 10)])
-    def test_extract_charge(self, charge, expected):
-        assert MGFParser._extract_charge({"charge": charge}) == expected
+    @pytest.mark.parametrize(
+        ("charge", "expected", "multiple_candidates"), [("2+", 2, False), ("10+", 10, False), ("3+ and 2+", 3, True)]
+    )
+    def test_process_single_file_uses_first_listed_charge(
+        self, tmp_path, caplog, charge, expected, multiple_candidates
+    ):
+        source = tmp_path / "charge_candidates.mgf"
+        source.write_text(
+            f"BEGIN IONS\nSCANS=17\nPEPMASS=500.0\nCHARGE={charge}\nRTINSECONDS=100\n100.0 10.0\nEND IONS\n"
+        )
+
+        assert MGFParser.process_single_file(source, tmp_path) == 1
+        library = SpecLibFlat()
+        library.load_hdf(str(source.with_suffix(".hdf")))
+        assert library.precursor_df["charge"].tolist() == [expected]
+        assert (f"{source}: spectrum 17 lists multiple precursor charges" in caplog.text) == multiple_candidates
 
     @pytest.mark.parametrize("mode", list(ConversionMode))
     def test_missing_charge_survives_conversion_without_inventing_a_value(self, tmp_path, mode):

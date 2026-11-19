@@ -80,7 +80,7 @@ uv run python scripts/preprocessing/filter_validation_arrow.py \
 
 - **`--mode labeled` (default):** preserve valid peptide labels, including chemistry outside the training alphabet. Missing labels remain absent with `nAA=0`. Invalid supplied labels fail the affected file before replacing its output, with source and spectrum context.
 - **`--mode spectra-only`:** discard labels without parsing and remove derived annotations. Omit MGF `SEQ`; clear HDF/Arrow `sequence`, `mods`, `mod_sites`; set `nAA=0`. Preserve peaks, acquisition metadata and provenance; HDF regenerates empty-label hashes.
-- **Charges:** preserve supplied values (`NaN` if missing); omit missing/zero MGF `CHARGE`.
+- MGF import warns when multiple charges are listed and keeps the first. Missing charges remain `NaN`. MGF export omits missing or zero charges.
 - Both HDF-to-MGF modes write the library's `precursor_mz` to `PEPMASS`, even when `precursor_mz_observed` is present. If `precursor_mz` is theoretical, the MGF carries that theoretical value.
 - **MGF spectrum identity:** HDF export writes stored `spectrum_title` as `TITLE`, `spec_idx` as `SCANS`, and `source_file` as `SOURCE_FILE`. Missing title or source metadata uses a generated title or the HDF filename.
 - **Batch errors:** attempt all files before reporting conversion failures together.
