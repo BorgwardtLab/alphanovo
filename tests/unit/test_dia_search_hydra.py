@@ -52,6 +52,13 @@ def executors(monkeypatch):
     return executors
 
 
+@pytest.fixture
+def speclib_python(monkeypatch) -> Path:
+    python = Path("/uv/environments/generate-speclib/bin/python3")
+    monkeypatch.setattr(dia_search, "prepare_speclib_environment", Mock(return_value=python))
+    return python
+
+
 def test_select_steps_contract(dia_config) -> None:
     assert search.select_steps(dia_config, dia_search.DIA_SEARCH_STEPS) == dia_search.DIA_SEARCH_STEPS
 
@@ -118,7 +125,7 @@ def test_extend_fasta_filters_composed_reference_alternatives(
     assert ">reference\nVEIIANNQGNR\n" in fasta
 
 
-def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, executors) -> None:
+def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, executors, speclib_python) -> None:
     hdf_files = [Path("a.hdf"), Path("b.hdf")]
     raw_files = [Path("a.raw"), Path("b.raw")]
     monkeypatch.setattr(dia_search, "validate_selected_steps", lambda config, steps: (hdf_files, raw_files))
@@ -139,12 +146,13 @@ def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, execut
             call.kwargs.get("slurm_dependency") == f"afterok:{job_id}"
             for call in executor.update_parameters.call_args_list
         )
+    assert executors[2].submit.call_args.args[3] == speclib_python
     assert executors[3].submit.call_args.args[2] == raw_files
     manifest = json.loads((Path(dia_config.paths.output_dir) / "dia_search_submission.json").read_text())
     assert manifest["job_ids"] == job_ids
 
 
-def test_submit_pipeline_stops_at_failed_submission(dia_config, monkeypatch, executors) -> None:
+def test_submit_pipeline_stops_at_failed_submission(dia_config, monkeypatch, executors, speclib_python) -> None:
     executors[2].submit.side_effect = RuntimeError("submission failed")
     monkeypatch.setattr(
         dia_search,
@@ -157,6 +165,28 @@ def test_submit_pipeline_stops_at_failed_submission(dia_config, monkeypatch, exe
 
     assert not (Path(dia_config.paths.output_dir) / "dia_search_submission.json").exists()
     executors[3].submit.assert_not_called()
+
+
+def test_submit_pipeline_prepares_speclib_environment_only_for_speclib(dia_config, monkeypatch, executors) -> None:
+    dia_config.workflow.from_stage = "search"
+    monkeypatch.setattr(dia_search, "validate_selected_steps", lambda config, steps: ([], [Path("a.raw")]))
+    monkeypatch.setattr(dia_search, "prepare_speclib_environment", Mock(side_effect=AssertionError))
+
+    assert tuple(dia_search.submit_dia_search_pipeline(dia_config, Path("/repository"))) == ("search", "analysis")
+
+
+def test_prepare_speclib_environment_builds_before_resolving_the_interpreter(monkeypatch) -> None:
+    run = Mock(return_value=SimpleNamespace(stdout="/uv/environments/generate-speclib/bin/python3\n"))
+    monkeypatch.setattr(dia_search.subprocess, "run", run)
+
+    python = dia_search.prepare_speclib_environment(Path("/repository"))
+
+    script = "/repository/scripts/dia_search/generate_speclib.py"
+    assert [call.args[0] for call in run.call_args_list] == [
+        ["uv", "sync", "--script", script],
+        ["uv", "python", "find", "--script", script],
+    ]
+    assert python == Path("/uv/environments/generate-speclib/bin/python3")
 
 
 def test_build_diann_command_for_hla_search(dia_config, monkeypatch) -> None:
@@ -235,9 +265,10 @@ def test_speclib_job_passes_appended_forms(cross_species_config, tmp_path: Path,
     run = Mock()
     monkeypatch.setattr(dia_search.subprocess, "run", run)
 
-    dia_search.run_speclib_job(config, tmp_path)
+    dia_search.run_speclib_job(config, tmp_path, Path("/uv/environments/generate-speclib/bin/python3"))
 
     command = run.call_args.args[0]
+    assert command[:2] == ["/uv/environments/generate-speclib/bin/python3", str(tmp_path / dia_search.SPECLIB_SCRIPT)]
     assert command[command.index("--appended-forms") + 1] == str(forms)
 
 

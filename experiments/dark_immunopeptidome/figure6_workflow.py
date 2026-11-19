@@ -132,12 +132,14 @@ def submit(fdr: float, from_stage: Stage) -> dict[str, str]:
         _, raw_files = dia_search.validate_static_inputs(config, (dia_search.DIASearchStep.SEARCH,))
     stage_calls = {
         Stage.SELECT: (select_predictions, ()),
-        Stage.SPECLIB: (dia_search.run_speclib_job, (here(),)),
         Stage.SEARCH: (dia_search.run_search_job, (raw_files,)),
         Stage.TABLES: (run_stage, (tables.main,)),
         Stage.EVIDENCE: (run_stage, (evidence.extract_evidence,)),
         Stage.RENDER: (run_stage, (render.main,)),
     }
+    if Stage.SPECLIB in steps:
+        python = dia_search.prepare_speclib_environment(here())
+        stage_calls[Stage.SPECLIB] = (dia_search.run_speclib_job, (here(), python))
     return search.submit_stages(config, steps, stage_calls, "figure6_submission.json")
 
 
