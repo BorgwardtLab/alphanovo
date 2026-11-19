@@ -32,6 +32,7 @@ from alphanovo.utils.fragpipe import (
     fragpipe_environment,
     prepare_acquisitions,
     read_fragpipe_manifest,
+    write_fragpipe_manifest,
 )
 from alphanovo.utils.io import dict2json, read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -442,9 +443,7 @@ def prepare_search_inputs(config: DictConfig, acquisitions: list[Path], targets:
     workflow = directory / "search.workflow"
     prepare_fragpipe_workflow(config, database, workflow)
     manifest = directory / "search.fp-manifest"
-    manifest.write_text(
-        "".join(f"{acquisition.absolute()}\t{config.msfragger.experiment}\t\tDDA\n" for acquisition in acquisitions)
-    )
+    write_fragpipe_manifest(acquisitions, config.msfragger.experiment, manifest)
     prepared = cast("DictConfig", OmegaConf.create(OmegaConf.to_container(config, resolve=True)))
     prepared.paths.target_decoy_fasta = str(database.resolve())
     prepared.paths.fragpipe_workflow = str(workflow.resolve())
