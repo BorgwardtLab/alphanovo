@@ -17,7 +17,7 @@ from alphanovo.dataset.augmentation import AugmentationConfig, build_augmentatio
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
-from alphanovo.dataset.worker_random import seed_worker
+from alphanovo.dataset.transforms import seed_worker
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.window_metadata import validate_precursor_match_mode
 
