@@ -148,39 +148,73 @@ def search_outputs(tmp_path):
     """Write a DIA report, extension manifest, searched FASTA and accepted predictions."""
     report = pd.DataFrame(
         {
-            "Run": ["HumanP1_1_C11", "HumanP1_1_C11", "HumanP1_1_C12", "HumanP1_1_C12", "HumanP1_1_C11"],
-            "Protein.Ids": ["alphanovo_nc_1", "alphanovo_2", "P12345", "ORF_1", "ORF_2"],
-            "Stripped.Sequence": ["KLAELPQGA", "ILWPVEITL", "VVVVVVVVV", "WWWWWWWWW", "YYYYYYYYY"],
-            "PEP": [0.001] * 5,
+            "Run": ["HumanP1_1_C11", "HumanP1_1_C11", "HumanP1_1_C12", "HumanP1_1_C12", "HumanP1_1_C11"]
+            + ["HumanP1_1_C11"] * 3,
+            "Protein.Ids": [
+                "alphanovo_nc_1",
+                "alphanovo_2",
+                "P12345",
+                "ORF_1",
+                "ORF_2",
+                "ORF_4",
+                "alphanovo_nc_5",
+                "alphanovo_6",
+            ],
+            "Stripped.Sequence": [
+                "KLAELPQGA",
+                "ILWPVEITL",
+                "VVVVVVVVV",
+                "WWWWWWWWW",
+                "YYYYYYYYY",
+                "IAYDGKDYI",
+                "AECPPARAP",
+                "GGGGHHHHH",
+            ],
+            "PEP": [0.001] * 8,
         }
     )
     report.to_parquet(tmp_path / "report.parquet")
     manifest = {
         "alphanovo_nc_1": {"class": "noncanonical", "sequence": "KLAELPQGA", "matched_protein": "ORF_3"},
         "alphanovo_2": {"class": "novel", "sequence": "ILWPVEITL"},
+        "alphanovo_nc_5": {"class": "noncanonical", "sequence": "AECPPARAP", "matched_protein": "ORF_3"},
+        "alphanovo_6": {"class": "novel", "sequence": "GGGGHHHHH"},
     }
     (tmp_path / "extended.extend_manifest.json").write_text(json.dumps(manifest))
-    headers = [
-        "P12345",
-        "ORF_1 GN=X 5' uORF|nuORFdb_human",
-        "ORF_2 GN=Y 5' uORF|nuORFdb_human",
-        "ORF_3 GN=Z 3' dORF|nuORFdb_human",
-    ]
-    (tmp_path / "extended.fasta").write_text("".join(f">{header}\nAAAA\n" for header in headers))
-    predictions = pd.DataFrame({"peptide_prediction_detokenized_unmodified": ["WWWWWWWWW", "KLAELPQGA"]})
+    records = {
+        "P12345": "AAAA",
+        "ORF_1 GN=X 5' uORF|nuORFdb_human": "AAAA",
+        "ORF_2 GN=Y 5' uORF|nuORFdb_human": "AAAA",
+        "ORF_3 GN=Z 3' dORF|nuORFdb_human": "AAAA",
+        "ORF_4 GN=W 5' uORF|nuORFdb_human": "MIAYDGKDYIK",
+        "sp|P30461|1B13_HUMAN": "MLAYDGKDYIK",
+        "sp|Q8NBB4|ZSCA1_HUMAN": "MAEAEAPRAPK",
+        "sp|P00761|TRYP_PIG": "MGGGGHHHHHK",
+    }
+    (tmp_path / "extended.fasta").write_text(
+        "".join(f">{header}\n{sequence}\n" for header, sequence in records.items())
+    )
+    (tmp_path / "contaminants.fasta").write_text(">sp|P00761|TRYP_PIG\nMGGGGHHHHHK\n")
+    predictions = pd.DataFrame({"peptide_prediction_detokenized_unmodified": ["WWWWWWWWW", "KLAELPQGA", "IAYDGKDYI"]})
     predictions.to_csv(tmp_path / "accepted_predictions.csv", index=False)
     return tmp_path
 
 
-def test_detections_split_canonical_appended_and_prediction_reached_reference_rows(search_outputs, figure_settings):
-    matrix = mpnst_dia.detection_matrix(
+@pytest.fixture
+def detections(search_outputs, figure_settings):
+    """Classify the written search outputs."""
+    return mpnst_dia.detection_matrix(
         report_path=search_outputs / "report.parquet",
         manifest_path=search_outputs / "extended.extend_manifest.json",
         fasta_path=search_outputs / "extended.fasta",
         accepted_predictions=search_outputs / "accepted_predictions.csv",
-        contaminant_fastas=[],
+        contaminant_fastas=[search_outputs / "contaminants.fasta"],
         settings=figure_settings,
     ).set_index("peptide")
+
+
+def test_detections_split_canonical_appended_and_prediction_reached_reference_rows(detections):
+    matrix = detections
     assert matrix.loc["VVVVVVVVV", ["population", "origin"]].tolist() == [mpnst_dia.CANONICAL, "canonical"]
     assert matrix.loc["KIAEIPQGA", ["origin", "category"]].tolist() == ["alphanovo", "3' dORF"]
     assert matrix.loc["IIWPVEITI", ["origin", "category"]].tolist() == ["alphanovo", mpnst_dia.NOVEL]
@@ -191,6 +225,24 @@ def test_detections_split_canonical_appended_and_prediction_reached_reference_ro
     ]
     assert "YYYYYYYYY" not in matrix.index
     assert matrix.loc["VVVVVVVVV", ["C11", "C12"]].tolist() == [False, True]
+
+
+@pytest.mark.parametrize(
+    ("peptide", "population"),
+    [
+        ("IAYDGKDYI", mpnst_dia.CANONICAL),
+        ("AECPPARAP", mpnst_dia.CANONICAL),
+        ("GGGGHHHHH", None),
+    ],
+)
+def test_scored_sequences_with_a_reference_explanation_leave_the_noncanonical_population(
+    detections, peptide, population
+):
+    """A canonical protein explains the scored spelling, exactly after I/L or within two substitutions."""
+    if population is None:
+        assert peptide not in detections.index
+    else:
+        assert detections.loc[peptide, ["population", "origin"]].tolist() == [population, "canonical"]
 
 
 @pytest.mark.parametrize(

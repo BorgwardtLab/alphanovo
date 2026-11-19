@@ -28,6 +28,10 @@ Keep the source order canonical, contaminant, appended entry, other database ent
 peptide found only on noncanonical database entries is credited to AlphaNovo when accepted
 predictions reach it: AlphaNovo found it in the database, not only beyond the FASTA. The
 reference-first AlphaNovo-only rule of the DDA search summary and Figure 5 does not apply here.
+A DIA-scored sequence that a canonical protein explains (I/L, up to two mass-equivalent
+substitutions) is canonical whatever proteins DIA-NN names for it. One that only a contaminant
+explains is excluded. Screen shuffled controls against canonical proteins and contaminants only
+(user, 2026-11-18).
 
 Keep ORF recovery as absolute counts. Keep flow condition legends beside their data,
 all biological replicates and their measured counts in the scientific outputs.

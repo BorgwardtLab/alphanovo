@@ -1,8 +1,12 @@
 """Classify the MPNST DIA detections for Figure 6.
 
-Canonical matches take priority; a reference-only peptide counts as noncanonical when
-a de novo prediction accepted at the pseudo-FDR level reaches it. Contaminant-only
-detections are excluded and source matches are reported separately.
+Canonical matches take priority. DIA-NN names the proteins of the spelling it scored, so
+every sequence it did not place on a canonical or contaminant protein is also searched in
+those proteins, after I/L collapse and within the allowed mass-equivalent substitutions; a
+match makes it canonical, or excludes it when only a contaminant explains it. A
+reference-only peptide counts as noncanonical when a de novo prediction accepted at the
+pseudo-FDR level reaches it. Contaminant-only detections are excluded and source matches
+are reported separately.
 """
 
 import json
@@ -15,6 +19,7 @@ from alphanovo.utils.fasta_mapping import peptide_search, read_fasta_records
 from alphanovo.utils.mass_equivalent import (
     MassEquivalentSearchOptions,
     build_swap_table,
+    find_mass_equivalent_matches,
     variant_map,
     variants_by_depth,
 )
@@ -73,13 +78,14 @@ def contaminant_accessions(paths: list[Path]) -> set[str]:
     set of str
         Bare accessions for ``sp|``/``tr|`` headers, the first header token otherwise.
     """
-    accessions = set()
-    for path in paths:
-        for header, _ in read_fasta_records(path):
-            token = header.split()[0]
-            parts = token.split("|")
-            accessions.add(parts[1] if len(parts) > 2 and parts[0] in ("sp", "tr") else token)
-    return accessions
+    return {_dia_identifier(header) for path in paths for header, _ in read_fasta_records(path)}
+
+
+def _dia_identifier(header: str) -> str:
+    """Protein identifier as DIA-NN writes it for a FASTA header."""
+    token = header.split(maxsplit=1)[0]
+    parts = token.split("|")
+    return parts[1] if len(parts) > 2 and parts[0] in ("sp", "tr") else token
 
 
 def identifier_kind(identifier: str, contaminants: set[str]) -> str:
@@ -190,6 +196,40 @@ def earliest_matches(peptides: set[str], proteins: dict[str, str], max_substitut
     return pd.DataFrame(rows, columns=["peptide", "spelling", "substitutions", "proteins"])
 
 
+def reference_explanations(
+    peptides: set[str], fasta_path: Path, contaminants: set[str], max_substitutions: int
+) -> dict[str, str]:
+    """Kind of protein that explains each peptide, canonical before contaminant.
+
+    Parameters
+    ----------
+    peptides : set of str
+        I/L-normalised peptides.
+    fasta_path : Path
+        Searched FASTA, whose canonical and contaminant records are the explanations.
+    contaminants : set of str
+        Contaminant identifiers as DIA-NN writes them.
+    max_substitutions : int
+        Mass-equivalent substitutions allowed between a peptide and a protein.
+
+    Returns
+    -------
+    dict of str to str
+        ``"canonical"`` or ``"contaminant"`` for every explained peptide.
+    """
+    proteins: dict[str, dict[str, str]] = {"canonical": {}, "contaminant": {}}
+    for header, sequence in read_fasta_records(fasta_path):
+        identifier = _dia_identifier(header)
+        kind = identifier_kind(identifier, contaminants)
+        if kind in proteins:
+            proteins[kind][identifier] = sequence
+    options = MassEquivalentSearchOptions(max_substitutions=max_substitutions, include_exact=True)
+    kinds: dict[str, str] = {}
+    for kind, reference in proteins.items():
+        kinds |= dict.fromkeys(find_mass_equivalent_matches(peptides - kinds.keys(), reference, options=options), kind)
+    return kinds
+
+
 def _alphanovo_category(identifiers: list[str], sequence: str, manifest: dict, headers: dict[str, str]) -> str:
     """Category of the appended entry a row maps to; the entry spelling the row's sequence wins."""
     accessions = [_ALPHANOVO.search(identifier).group(0) for identifier in identifiers]
@@ -243,11 +283,15 @@ def detection_matrix(  # noqa: PLR0913
     peptide_kind = report.assign(rank=rank).groupby("peptide")["rank"].min().map(_KIND_PRIORITY.__getitem__)
     report["kind"] = report["peptide"].map(peptide_kind)
 
-    other = set(report.loc[report["kind"] == "other", "peptide"])
     predicted = accepted_peptides(accepted_predictions)
     options = MassEquivalentSearchOptions(max_substitutions=settings["max_substitutions"], include_exact=True)
-    folded = other & variant_map(list(predicted), build_swap_table(), None, options).keys()
-    report.loc[report["peptide"].isin(folded), "kind"] = "folded"
+    reached = report["peptide"].isin(set(variant_map(list(predicted), build_swap_table(), None, options)))
+    candidates = report["kind"].eq("alphanovo") | (report["kind"].eq("other") & reached)
+    explained = reference_explanations(
+        set(report.loc[candidates, "peptide"]), fasta_path, contaminants, settings["max_substitutions"]
+    )
+    report["kind"] = report["peptide"].map(explained).fillna(report["kind"])
+    report.loc[report["kind"].eq("other") & reached, "kind"] = "folded"
 
     manifest = json.loads(manifest_path.read_text())
     headers = read_headers(fasta_path)
