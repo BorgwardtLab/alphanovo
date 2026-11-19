@@ -4,7 +4,7 @@
 layout: figure_layouts.yaml
 storage: /fs/pool/pool-mann-projects/Lebedev/dark
 inference: /fs/pool/pool-mann-projects/Lebedev/inference_861759_fig6_beam10_ret20_20261112
-output_root: ${inference}/figure6/fdr_${fdr}
+output_root: ${inference}/figure6_20261119/fdr_${fdr}
 search_dir: ${output_root}/search
 contaminants: ${storage}/fig6_mpnst/inputs/contaminants
 added_reference: ${storage}/shared/beam10_window_bags_novel_blast/added_reference

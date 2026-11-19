@@ -1,7 +1,7 @@
 # Run each stage from the repository root. Relative paths are relative to this file.
 layout: figure_layouts.yaml
 storage: /fs/pool/pool-mann-projects/Lebedev
-level: ${storage}/inference_861759_fig6_beam10_ret20_20261112/figure6/fdr_0.01
+level: ${storage}/inference_861759_fig6_beam10_ret20_20261112/figure6_20261119/fdr_0.01
 mpnst:
   inputs:
     report: ${level}/search/search_mpnst_dia_files_diann/report.parquet
