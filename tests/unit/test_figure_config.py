@@ -83,3 +83,6 @@ def test_figure6_workflow_adds_its_stages_and_selection_to_the_dia_search():
     assert set(figure6_workflow.Stage) <= set(config.workflow.stages)
     assert config.selection.fdr == 0.005
     assert Path(config.selection.paths.output_dir) == output_dir
+    cell_line_wells = load_config(figure6_workflow.CONFIG, {"fdr": 0.005})["figure6"]["settings"]["cell_line_wells"]
+    wells = {name.rsplit("_", 1)[1] for name in config.selection.acquisitions}
+    assert wells == {well for pair in cell_line_wells.values() for well in pair}

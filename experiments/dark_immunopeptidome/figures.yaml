@@ -88,6 +88,8 @@ figure6:
     control_max_rounds: 10
     control_chunk_size: 1000
     control_workers: ${figure6.settings.stages.tables.cpus_per_task}
+    # DDA acquisition of each well; its predictions are <acquisition>_predictions.csv.
+    dda_acquisition: 20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_{well}
     cell_line_wells:
       ST88-14: [C11, C12]
       ST88-3: [D1, D2]

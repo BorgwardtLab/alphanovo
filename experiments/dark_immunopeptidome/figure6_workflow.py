@@ -75,8 +75,9 @@ def run_stage(config: DictConfig, stage: Callable[[Path, float], None]) -> None:
 
 def _selection(figure: dict, fdr: float) -> dict:
     inputs, settings = figure["inputs"], figure["settings"]
-    predictions = sorted(inputs["predictions"].glob("*_predictions.csv"))
-    acquisitions = {path.name.removesuffix("_predictions.csv"): str(path) for path in predictions}
+    wells = [well for pair in settings["cell_line_wells"].values() for well in pair]
+    names = sorted(settings["dda_acquisition"].format(well=well) for well in wells)
+    acquisitions = {name: str(inputs["predictions"] / f"{name}_predictions.csv") for name in names}
     return {
         "fdr": fdr,
         "filtering": "group",
