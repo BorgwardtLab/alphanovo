@@ -51,6 +51,10 @@ class Alphabet:
 
         self.tokens = tokens
         self.tok_to_idx = self._create_tok_to_idx(tokens, smiles_equivalences)
+        self._modification_tokens = {modification.name: token for token, modification in parsed_modifications.items()}
+        for alias, canonical in MODIFICATION_ALIASES.items():
+            if alias in self._modification_tokens:
+                self._modification_tokens.setdefault(canonical, self._modification_tokens[alias])
         self.padding_idx = self.tok_to_idx["<pad>"]
         self.cls_idx = self.tok_to_idx["<cls>"]
         self.eos_idx = self.tok_to_idx["<eos>"]
@@ -403,13 +407,7 @@ class Alphabet:
         modified_sites: set[int] = set()
 
         for mod, index in peptide_annotations(sequence, mods, positions, validate_terminal=False):
-            mod_token = f"[{mod}]"
-            if mod_token not in self.tok_to_idx:
-                for alias, canonical in MODIFICATION_ALIASES.items():
-                    alias_token = f"[{alias}]"
-                    if mod == canonical and alias_token in self.tok_to_idx:
-                        mod_token = alias_token
-                        break
+            mod_token = self._modification_tokens.get(mod, f"[{mod}]")
 
             if index < 0:
                 c_term_mods.append(mod_token)
