@@ -10,8 +10,8 @@ inside a model is applied alone, with every other variant of the model within on
 and once with all variants of the model. A lost stop reads on through the transcript's
 downstream exons (GENCODE models) or the genome (BED models) until a stop appears; a lost start
 restarts at the next in-frame ATG. A peptide is explained in a line when one of its spellings,
-I/L-collapsed and within the configured mass-equivalent substitutions, covers an altered residue
-of a variant protein of that line and the line detected the peptide. The simplest explanation,
+I/L-collapsed and within the configured mass-equivalent substitutions, occurs in a variant protein
+of that line but not in the unaltered protein, and the line detected the peptide. The simplest explanation,
 the fewest variants and then the fewest substitutions, is kept, and only single-variant
 explanations count.
 
@@ -490,18 +490,6 @@ def apply_variants(model: Model, variants: list[Variant], genome: Genome) -> tup
     return protein, _consequence(shift, read_on=read_on, shortened=len(protein) < len(model.protein))
 
 
-def changed_span(reference: str, variant: str) -> tuple[int, int]:
-    """Half-open index range of ``variant`` that differs from ``reference``."""
-    start = 0
-    while start < min(len(reference), len(variant)) and reference[start] == variant[start]:
-        start += 1
-    end_reference, end_variant = len(reference), len(variant)
-    while end_reference > start and end_variant > start and reference[end_reference - 1] == variant[end_variant - 1]:
-        end_reference -= 1
-        end_variant -= 1
-    return start, max(end_variant, start + 1)
-
-
 def query_automaton(peptides: list[str], max_substitutions: int) -> ahocorasick.Automaton:
     """Aho-Corasick automaton over every I/L-collapsed spelling of the peptides within ``max_substitutions``.
 
@@ -524,13 +512,17 @@ def query_automaton(peptides: list[str], max_substitutions: int) -> ahocorasick.
     return automaton
 
 
-def scan(protein: str, automaton: ahocorasick.Automaton, span: tuple[int, int]) -> list[tuple[str, int, str, int]]:
-    """``(peptide, depth, spelling, start)`` for every matching window that covers ``span``."""
+def scan(protein: str, automaton: ahocorasick.Automaton, unaltered: str) -> list[tuple[str, int, str, int]]:
+    """``(peptide, depth, spelling, start)`` for every matching window of ``protein`` absent from ``unaltered``.
+
+    A window the unaltered protein also contains, such as one beside a deletion or inside a
+    repeat the variant shortened, explains nothing.
+    """
+    reference = normalize_peptide_sequence(unaltered)
     hits = []
     for end, (spelling, reached) in automaton.iter(normalize_peptide_sequence(protein)):
-        start = end - len(spelling) + 1
-        if start < span[1] and end + 1 > span[0]:
-            hits.extend((peptide, depth, spelling, start) for peptide, depth in reached.items())
+        if spelling not in reference:
+            hits.extend((peptide, depth, spelling, end - len(spelling) + 1) for peptide, depth in reached.items())
     return hits
 
 
@@ -599,7 +591,7 @@ def _line_matches(
                     tag,
                     len(group),
                 )
-                for peptide, depth, spelling, position in scan(protein, automaton, changed_span(model.protein, protein))
+                for peptide, depth, spelling, position in scan(protein, automaton, model.protein)
             )
     logger.info("{}: {} variant matches; attempts skipped: {}", line, len(rows), dict(skipped))
     return rows
