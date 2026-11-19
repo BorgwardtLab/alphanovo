@@ -40,13 +40,10 @@ def test_genus_psm_composition_collapses_peptides_and_normalizes_assigned_counts
         with pytest.raises(ValueError, match="zero assigned PSMs"):
             genus_psm_braycurtis(observations, lca, cohort)
         return
-    pairs, qc = genus_psm_braycurtis(observations, lca, cohort)
+    pairs = genus_psm_braycurtis(observations, lca, cohort)
     assert pairs["group"].eq("Technical replicates").all()
     assert pairs.set_index(["sample_a", "sample_b"])["braycurtis"].to_dict() == {
         ("a", "b"): 0.25,
         ("a", "c"): 0.0,
         ("b", "c"): 0.25,
     }
-    assert qc["accepted_psms"].tolist() == [12, 8, 8]
-    assert qc["genus_assigned_psms"].tolist() == [4, 4, 8]
-    assert qc["genus_assigned_psm_fraction"].tolist() == [1 / 3, 1 / 2, 1]

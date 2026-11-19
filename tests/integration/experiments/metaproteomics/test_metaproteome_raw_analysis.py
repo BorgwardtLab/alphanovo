@@ -10,7 +10,6 @@ import pytest
 from alphanovo.cli import extend_fasta
 from experiments.metaproteomics_explorations import metaproteome_clustering as clustering
 from experiments.metaproteomics_explorations import metaproteome_screening as discovery
-from experiments.metaproteomics_explorations import uhgp_clustering_report as clustering_report
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -121,29 +120,3 @@ def test_pooled_population_gives_reference_matches_precedence(tmp_path, referenc
         rows.append(_pooled_row(appended=False))
     peptides = _population(tmp_path, rows)
     assert bool(peptides.iloc[0]["appended_assignment"]) is not reference_in_expanded
-
-
-def test_peptide_flags_count_mechanisms_only_on_verified_omissions():
-    loci = pd.DataFrame(
-        [
-            {"norm": "ACDEFGK", "verified_omission": True},
-            {"norm": "ACDEFGK", "verified_omission": False},
-            {"norm": "VCDEFGK", "verified_omission": False},
-        ]
-    ).assign(
-        valid_link=True,
-        direct_member_assignment=True,
-        interpretable=True,
-        local_substitution=True,
-        local_indel=False,
-        terminal_missing=False,
-    )
-    peptides = pd.DataFrame(index=pd.Index(["ACDEFGK", "VCDEFGK", "WCDEFGK"], name="norm"))
-    flags = clustering_report.summarize_peptides(peptides, loci)
-    assert flags.locus_count.to_dict() == {"ACDEFGK": 2, "VCDEFGK": 1, "WCDEFGK": 0}
-    assert flags.valid_cluster_link.to_dict() == {"ACDEFGK": True, "VCDEFGK": True, "WCDEFGK": False}
-    assert flags.any_verified_omission.to_dict() == {"ACDEFGK": True, "VCDEFGK": False, "WCDEFGK": False}
-    assert not flags.all_verified_omission.any()
-    assert flags.any_local_substitution.to_dict() == {"ACDEFGK": True, "VCDEFGK": False, "WCDEFGK": False}
-    assert not flags.all_local_substitution.any()
-    assert loci.local_substitution.all()

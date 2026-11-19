@@ -121,14 +121,14 @@ def mapping_rows(mapping_counts: pd.DataFrame) -> list[dict]:
     Parameters
     ----------
     mapping_counts : pandas.DataFrame
-        Counts with ``definition``, ``state`` and ``distinct_peptides``.
+        Counts with ``state`` and ``distinct_peptides``.
 
     Returns
     -------
     list of dict
         One row per mapping state.
     """
-    mapping = mapping_counts.loc[mapping_counts.definition.eq("any_reference")].set_index("state")
+    mapping = mapping_counts.set_index("state")
     return [
         {"category": state, "display": label, "Peptides": int(mapping.loc[state, "distinct_peptides"])}
         for state, label in MAPPING_STATES

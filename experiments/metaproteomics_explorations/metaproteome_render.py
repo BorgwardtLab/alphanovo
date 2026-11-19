@@ -18,7 +18,7 @@ LAYOUT = json2dict(Path(__file__).with_name("metaproteome_layout.json"))
 
 
 def render_main(root: Path, output: Path) -> None:
-    """Render the lettered main figure and its composition tables.
+    """Render the lettered main figure and its composition table.
 
     Parameters
     ----------
@@ -37,7 +37,7 @@ def render_main(root: Path, output: Path) -> None:
         fold: sorted(int(injections[sample]) for sample in split["heldout"])
         for fold, split in json2dict(root / "inputs" / "COMPLETE.json")["folds"].items()
     }
-    pairs, coverage = genus_psm_braycurtis(summary / "pooled_observations.parquet", lca, cohort[["sample", "group"]])
+    pairs = genus_psm_braycurtis(summary / "pooled_observations.parquet", lca, cohort[["sample", "group"]])
     output.mkdir(parents=True)
     plotting.render(
         output,
@@ -52,7 +52,6 @@ def render_main(root: Path, output: Path) -> None:
         LAYOUT["main"],
     )
     pairs.to_csv(output / "genus_braycurtis_pairs.csv", index=False, float_format="%.17g")
-    coverage.to_csv(output / "genus_psm_coverage.csv", index=False, float_format="%.17g")
 
 
 def render_validation(root: Path, output: Path) -> None:
@@ -79,13 +78,8 @@ def render_validation(root: Path, output: Path) -> None:
     source_counts.to_csv(data / "source_assignments.csv", index=False)
     mapping_counts.to_csv(data / "mapping_coverage.csv", index=False)
     selected = json2dict(example_data)
-    example, pair = selected["example"], selected["pairs"]
-    start, end = int(selected["loci"]["alignment_start0"]), int(selected["loci"]["alignment_end0"])
-    alignment = {
-        "accepted_sequence": example["source_sequence"],
-        "member_sequence": pair["member_alignment"][start:end],
-        "representative_sequence": pair["representative_alignment"][start:end],
-    }
+    example = selected["example"]
+    alignment = {"accepted_sequence": example["source_sequence"], **selected["alignment"]}
     validation.render(
         output / "artwork",
         validation.recovery_rows(pd.read_csv(per_fold)),

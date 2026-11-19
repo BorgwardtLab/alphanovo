@@ -453,28 +453,20 @@ def mapping_summary(table: pd.DataFrame) -> pd.DataFrame:
     Returns
     -------
     pandas.DataFrame
-        Distinct-peptide counts for any reference and for UniRef100.
+        Distinct peptides per ``state`` for a match in UHGP-90, human, cRAP or UniRef100.
     """
+    present = table["uniref_hit"] | table["uhgp90_hit"] | table["host_crap_present"]
     complete = table["search_complete"]
-    records = []
-    for definition, present in (
-        ("any_reference", table["uniref_hit"] | table["uhgp90_hit"] | table["host_crap_present"]),
-        ("uniref100", table["uniref_hit"]),
-    ):
-        for state, selected in (
-            ("mapped", present),
-            ("unmapped", ~present & complete),
-            ("incomplete_search", ~present & ~complete),
-        ):
-            records.append(
-                {
-                    "definition": definition,
-                    "state": state,
-                    "distinct_peptides": int(selected.sum()),
-                    "incomplete_search_peptides": int((selected & ~complete).sum()),
-                }
-            )
-    return pd.DataFrame(records)
+    return pd.DataFrame(
+        {
+            "state": ["mapped", "unmapped", "incomplete_search"],
+            "distinct_peptides": [
+                int(present.sum()),
+                int((~present & complete).sum()),
+                int((~present & ~complete).sum()),
+            ],
+        }
+    )
 
 
 def source_counts(table: pd.DataFrame) -> pd.DataFrame:
