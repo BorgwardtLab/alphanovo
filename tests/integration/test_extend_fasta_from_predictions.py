@@ -716,6 +716,19 @@ class TestPerformAnchorBagSearch:
         assert "SHORT" in unsearchable  # No anchors at all
         assert searched == 0  # Nothing was actually searched
 
+    def test_fully_covered_observation_keeps_peptide_searchable(self, tmp_path):
+        """A too-short pattern of one observation does not discard a fully covered observation."""
+        fasta_path = tmp_path / "test.fasta"
+        write_fasta(fasta_path, {"prot1": "XYZPEPTIDEXYZ"})
+        peptide_to_bag = {"RMEPDFDVA": {"RMEPDFDVA", "R[EM][DP][DF]VA"}}
+
+        _, unsearchable, searched = _perform_anchor_bag_search(
+            {"RMEPDFDVA"}, peptide_to_bag, parse_fasta(fasta_path), 1
+        )
+
+        assert unsearchable == set()
+        assert searched == 0
+
     def test_searchable_pattern_not_in_unsearchable(self, tmp_path):
         """Peptides with anchor >= 4 should be searched, not marked unsearchable."""
         fasta_path = tmp_path / "test.fasta"

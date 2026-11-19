@@ -349,9 +349,10 @@ def _perform_anchor_bag_search(
 ) -> tuple[dict[str, set[str]], set[str], int]:
     """Perform anchor-bag search for peptides not found by exact match.
 
-    A peptide is unsearchable only when every one of its ambiguity patterns is too short to
-    search; a peptide with any searchable pattern is searched, so the found and unsearchable
-    peptides are disjoint.
+    A peptide is unsearchable only when it has no fully covered observation and every one of
+    its ambiguity patterns is too short to search. A fully covered observation fixes the
+    residue order, so its exact and mass-equivalent checks decide; a peptide with any
+    searchable pattern is searched, so the found and unsearchable peptides are disjoint.
 
     Returns
     -------
@@ -361,11 +362,12 @@ def _perform_anchor_bag_search(
     pattern_to_peptides: dict[str, set[str]] = defaultdict(set)
     unsearchable: set[str] = set()
     for peptide in not_found_exact:
-        ambiguous = [bag for bag in peptide_to_bags.get(peptide, set()) if "[" in bag]
+        bags = peptide_to_bags.get(peptide, set())
+        ambiguous = [bag for bag in bags if "[" in bag]
         searchable = [bag for bag in ambiguous if is_searchable_pattern(bag)]
         for bag in searchable:
             pattern_to_peptides[bag].add(peptide)
-        if ambiguous and not searchable:
+        if ambiguous and not searchable and len(ambiguous) == len(bags):
             unsearchable.add(peptide)
     if not pattern_to_peptides:
         return {}, unsearchable, 0
