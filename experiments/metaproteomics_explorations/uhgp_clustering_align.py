@@ -25,7 +25,8 @@ import pyarrow.parquet as pq
 from Bio.Align import PairwiseAligner
 from loguru import logger
 
-from alphanovo.utils.fasta_mapping import parse_fasta, read_fasta_records
+from alphanovo.utils.fasta_mapping import parse_fasta
+from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.mass_equivalent import STANDARD_AMINO_ACIDS
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations.metaproteome_inputs import write_json

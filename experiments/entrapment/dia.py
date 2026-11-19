@@ -2,9 +2,8 @@
 
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from datetime import UTC, datetime
 from pathlib import Path
 
 import submitit
@@ -95,6 +94,22 @@ def output_specs(
     return specs
 
 
+def _check_generation_inputs(
+    specs: list[tuple[str, str, Path]], prediction_root: Path, proteome_dir: Path, contaminant_fastas: Sequence[Path]
+) -> None:
+    existing = [output_dir for _, _, output_dir in specs if output_dir.exists()]
+    if existing:
+        raise FileExistsError(f"Panel generation already exists: {', '.join(map(str, existing))}")
+    missing = [path for path in contaminant_fastas if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"Missing contaminant FASTAs: {', '.join(map(str, missing))}")
+    if not proteome_dir.is_dir():
+        raise FileNotFoundError(f"Missing proteome directory: {proteome_dir}")
+    for target, entrap, _ in specs:
+        if entrap != "shuffled":
+            validate_foreign_panel_inputs(target, entrap, prediction_root, proteome_dir, contaminant_fastas)
+
+
 def build_all_panels(  # noqa: PLR0913
     output_root: Path = DEFAULT_OUTPUT_ROOT,
     proteome_dir: Path = DEFAULT_PROTEOME_DIR,
@@ -127,19 +142,7 @@ def build_all_panels(  # noqa: PLR0913
         Newly built panel directories in submission order.
     """
     specs = output_specs(output_root, panel_prefix, include_shuffled=include_shuffled)
-    existing = [output_dir for _, _, output_dir in specs if output_dir.exists()]
-    if existing:
-        raise FileExistsError(f"Panel generation already exists: {', '.join(map(str, existing))}")
-    missing = [path for path in contaminant_fastas if not path.is_file()]
-    if missing:
-        raise FileNotFoundError(f"Missing contaminant FASTAs: {', '.join(map(str, missing))}")
-    if not proteome_dir.is_dir():
-        raise FileNotFoundError(f"Missing proteome directory: {proteome_dir}")
-
-    for target, entrap, _ in specs:
-        if entrap != "shuffled":
-            validate_foreign_panel_inputs(target, entrap, prediction_root, proteome_dir, contaminant_fastas)
-
+    _check_generation_inputs(specs, prediction_root, proteome_dir, contaminant_fastas)
     ordered = sorted(specs, key=lambda spec: spec[1] != "shuffled")
     with ProcessPoolExecutor(max_workers=PANEL_BUILD_WORKERS) as pool:
         futures = {
@@ -350,25 +353,36 @@ def _run_fdp_reports(output_root: Path, panel_prefix: str, max_length: int | Non
     )
 
 
-def _submit_fdp_reports(
+def _submit_job(
     config: DictConfig,
-    dependencies: tuple[str, ...],
-    output_root: Path,
-    panel_prefix: str,
-    max_length: int | None,
+    folder: Path,
+    parameters: dict[str, object],
+    function: Callable[..., None],
+    *arguments: object,
+    dependencies: Sequence[str] = (),
+    **keywords: object,
 ) -> str:
-    executor_options = OmegaConf.to_container(config.workflow.executor, resolve=True)
-    executor_options["folder"] = str(output_root / f"{panel_prefix}_fdp_logs" / "%j")
-    executor = submitit.AutoExecutor(**executor_options)
-    parameters = OmegaConf.to_container(config.workflow.stages.analysis, resolve=True)
-    parameters.update(name="entrapment-fdp-report", timeout_min=360, cpus_per_task=4, mem_gb=32)
-    executor.update_parameters(**parameters)
+    executor = submitit.AutoExecutor(
+        **{**OmegaConf.to_container(config.workflow.executor, resolve=True), "folder": str(folder / "%j")}
+    )
+    executor.update_parameters(
+        **{**OmegaConf.to_container(config.workflow.stages.analysis, resolve=True), **parameters}
+    )
     if dependencies:
         executor.update_parameters(slurm_dependency=f"afterok:{':'.join(dependencies)}")
-    job = executor.submit(_run_fdp_reports, output_root, panel_prefix, max_length)
-    job_id = str(job.job_id).split("_", maxsplit=1)[0]
-    logger.info("Submitted final FDP reports as SLURM job {}.", job_id)
+    job_id = str(executor.submit(function, *arguments, **keywords).job_id).split("_", maxsplit=1)[0]
+    logger.info("Submitted {} as SLURM job {}.", parameters["name"], job_id)
     return job_id
+
+
+def _submit_fdp_reports(
+    config: DictConfig, dependencies: Sequence[str], output_root: Path, panel_prefix: str, max_length: int | None
+) -> str:
+    parameters = {"name": "entrapment-fdp-report", "timeout_min": 360, "cpus_per_task": 4, "mem_gb": 32}
+    folder = output_root / f"{panel_prefix}_fdp_logs"
+    return _submit_job(
+        config, folder, parameters, _run_fdp_reports, output_root, panel_prefix, max_length, dependencies=dependencies
+    )
 
 
 def _submit_workflows_and_reports(
@@ -376,35 +390,12 @@ def _submit_workflows_and_reports(
     output_root: Path,
     panel_prefix: str,
     max_length: int | None,
-) -> Path:
+) -> str:
     existing = [output_dir for output_dir, _ in configs if (output_dir / "dia_search_submission.json").exists()]
     if existing:
         raise FileExistsError(f"Submission manifests already exist: {', '.join(map(str, existing))}")
-
-    submissions: list[dict[str, object]] = []
-    analysis_job_ids: list[str] = []
-    for output_dir, config in configs:
-        job_ids = submit_dia_search_pipeline(config, REPOSITORY_ROOT)
-        submissions.append({"output_dir": str(output_dir), "job_ids": job_ids})
-        analysis_job_ids.append(job_ids["analysis"])
-    report_job_id = _submit_fdp_reports(
-        configs[0][1],
-        tuple(analysis_job_ids),
-        output_root,
-        panel_prefix,
-        max_length,
-    )
-    receipt_path = output_root / f"{panel_prefix}_submissions.json"
-    payload = {
-        "panel_prefix": panel_prefix,
-        "mass_equiv_max_substitutions": MASS_EQUIV_MAX_SUBSTITUTIONS,
-        "workflows": submissions,
-        "fdp_report_job_id": report_job_id,
-        "result": str(_result_path(output_root, panel_prefix)),
-    }
-    receipt_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    logger.info("Wrote experiment submission receipt to {}.", receipt_path)
-    return receipt_path
+    analysis_job_ids = [submit_dia_search_pipeline(config, REPOSITORY_ROOT)["analysis"] for _, config in configs]
+    return _submit_fdp_reports(configs[0][1], analysis_job_ids, output_root, panel_prefix, max_length)
 
 
 def _run_generation(  # noqa: PLR0913
@@ -452,41 +443,26 @@ def run(  # noqa: PLR0913
 ) -> None:
     """Build all panels, submit every search, and schedule the final FDP tables."""
     specs = output_specs(output_root, panel_prefix, include_shuffled=include_shuffled)
-    existing_panels = [output_dir for _, _, output_dir in specs if output_dir.exists()]
-    receipt_path = output_root / f"{panel_prefix}_submissions.json"
-    launch_path = output_root / f"{panel_prefix}_launch.json"
-    existing = [
-        path
-        for path in (*existing_panels, _result_path(output_root, panel_prefix), receipt_path, launch_path)
-        if path.exists()
+    _check_generation_inputs(specs, prediction_root, proteome_dir, contaminant_fastas)
+    if _result_path(output_root, panel_prefix).exists():
+        raise FileExistsError(f"Generation already exists: {_result_path(output_root, panel_prefix)}")
+    configs = [
+        _compose_workflow_config(target, output_dir, dataset, cpu_partition, ()) for target, _, output_dir in specs
     ]
-    if existing:
-        raise FileExistsError(f"Generation already exists: {', '.join(map(str, existing))}")
-    missing = [path for path in contaminant_fastas if not path.is_file()]
-    if missing:
-        raise FileNotFoundError(f"Missing contaminant FASTAs: {', '.join(map(str, missing))}")
-    if not proteome_dir.is_dir():
-        raise FileNotFoundError(f"Missing proteome directory: {proteome_dir}")
-
-    configs: list[DictConfig] = []
-    for target, entrap, output_dir in specs:
-        if entrap != "shuffled":
-            validate_foreign_panel_inputs(target, entrap, prediction_root, proteome_dir, contaminant_fastas)
-        config = _compose_workflow_config(target, output_dir, dataset, cpu_partition, ())
+    for config in configs:
         validate_static_inputs(config, select_steps(config, DIA_SEARCH_STEPS))
-        configs.append(config)
 
     output_root.mkdir(parents=True, exist_ok=True)
-    config = configs[0]
-    executor_options = OmegaConf.to_container(config.workflow.executor, resolve=True)
-    executor_options["folder"] = str(output_root / f"{panel_prefix}_coordinator_logs" / "%j")
-    executor = submitit.AutoExecutor(**executor_options)
-    parameters = OmegaConf.to_container(config.workflow.stages.analysis, resolve=True)
-    parameters.update(
-        name="entrapment-build-submit", timeout_min=1440, cpus_per_task=PANEL_BUILD_CPUS, mem_gb=PANEL_BUILD_MEM_GB
-    )
-    executor.update_parameters(**parameters)
-    job = executor.submit(
+    parameters = {
+        "name": "entrapment-build-submit",
+        "timeout_min": 1440,
+        "cpus_per_task": PANEL_BUILD_CPUS,
+        "mem_gb": PANEL_BUILD_MEM_GB,
+    }
+    _submit_job(
+        configs[0],
+        output_root / f"{panel_prefix}_coordinator_logs",
+        parameters,
         _run_generation,
         output_root,
         prediction_root,
@@ -497,32 +473,6 @@ def run(  # noqa: PLR0913
         panel_prefix,
         include_shuffled=include_shuffled,
     )
-    job_id = str(job.job_id).split("_", maxsplit=1)[0]
-    payload = {
-        "status": "submitted",
-        "coordinator_job_id": job_id,
-        "panel_prefix": panel_prefix,
-        "mass_equiv_max_substitutions": MASS_EQUIV_MAX_SUBSTITUTIONS,
-        "submission_receipt": str(receipt_path),
-        "result": str(_result_path(output_root, panel_prefix)),
-    }
-    launch_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    logger.info("Submitted fire-and-forget coordinator as SLURM job {}; receipt: {}.", job_id, launch_path)
-
-
-def _archive_submission_manifest(output_dir: Path) -> None:
-    manifest_path = output_dir / "dia_search_submission.json"
-    if not manifest_path.is_file():
-        return
-    history_path = output_dir / "dia_search_submission_history.json"
-    history = json.loads(history_path.read_text(encoding="utf-8")) if history_path.is_file() else []
-    history.append(
-        {
-            "archived_at": datetime.now(UTC).isoformat(),
-            "submission": json.loads(manifest_path.read_text(encoding="utf-8")),
-        }
-    )
-    history_path.write_text(json.dumps(history, indent=2) + "\n", encoding="utf-8")
 
 
 @app.command("resubmit-incomplete")
@@ -544,7 +494,6 @@ def resubmit_incomplete(
         panel_prefix,
         include_shuffled=include_shuffled,
     )
-    submissions: list[dict[str, object]] = []
     analysis_job_ids: list[str] = []
     for output_dir, config in configs:
         search_dirs = sorted(output_dir.glob("search_*_diann"))
@@ -560,31 +509,9 @@ def resubmit_incomplete(
         else:
             restart_stage = "speclib"
         config.workflow.from_stage = restart_stage
-        _archive_submission_manifest(output_dir)
-        job_ids = submit_dia_search_pipeline(config, REPOSITORY_ROOT)
-        analysis_job_ids.append(job_ids["analysis"])
-        submissions.append(
-            {
-                "output_dir": str(output_dir),
-                "restart_stage": restart_stage,
-                "job_ids": job_ids,
-            }
-        )
-    report_job_id = _submit_fdp_reports(
-        configs[0][1],
-        tuple(analysis_job_ids),
-        output_root,
-        panel_prefix,
-        max_length=None,
-    )
-    receipt_path = output_root / f"{panel_prefix}_resubmissions.json"
-    payload = {
-        "workflows": submissions,
-        "fdp_report_job_id": report_job_id,
-        "result": str(_result_path(output_root, panel_prefix)),
-    }
-    receipt_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    logger.info("Resubmitted {} incomplete workflows; receipt: {}.", len(submissions), receipt_path)
+        logger.info("Resubmitting {} from {}.", output_dir, restart_stage)
+        analysis_job_ids.append(submit_dia_search_pipeline(config, REPOSITORY_ROOT)["analysis"])
+    _submit_fdp_reports(configs[0][1], analysis_job_ids, output_root, panel_prefix, max_length=None)
 
 
 if __name__ == "__main__":

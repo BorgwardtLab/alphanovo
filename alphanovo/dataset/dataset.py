@@ -19,9 +19,9 @@ from alphanovo.dataset.spectra_utils import (
     select_peak_indices,
 )
 from alphanovo.dataset.transforms import SpectrumTransform
+from alphanovo.dataset.worker_random import get_worker_rng
 from alphanovo.errors import IsolationWindowMissing
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.io import get_worker_rng
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
 

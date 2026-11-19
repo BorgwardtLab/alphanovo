@@ -39,8 +39,7 @@ Run from the repository root:
 uv run python -m experiments.entrapment.dia run
 ```
 
-The command immediately submits a CPU coordinator and writes
-`<output-root>/entrapment_launch.json` with its job ID. The coordinator:
+The command immediately submits a CPU coordinator. The coordinator:
 
 1. builds nine foreign panels and nine shuffled controls with two composed
    mass-equivalent substitutions;
@@ -48,15 +47,15 @@ The command immediately submits a CPU coordinator and writes
 3. submits the independent `speclib -> search -> analysis` chains; and
 4. submits one final job with an `afterok` dependency on every analysis job.
 
-The final job writes `entrapment_fdp_stack.csv` under the output root. Its job ID and the
-complete search job graph are recorded in `entrapment_submissions.json`. DIA-NN receives a valid C
+The final job writes `entrapment_fdp_stack.csv` under the output root. Each panel directory
+records its chain's job IDs in `dia_search_submission.json`. DIA-NN receives a valid C
 locale from the shared runner, so no shell environment setup is required.
 
 Configured input paths and generated panels are trusted. The workflow records
 their paths and filtering settings without hashing or rechecking their origin.
 
 Shuffled controls are enabled by default; pass `--no-include-shuffled` for foreign panels
-only. Each generation requires unused panel directories and receipts. Pass a new
+only. Each generation requires unused panel directories and an unused result table. Pass a new
 `--panel-prefix` for another generation. After inspecting a failed or interrupted search
 chain, restart incomplete stages and regenerate the result tables with:
 
@@ -143,25 +142,21 @@ uv run python -m experiments.entrapment.dda analyze
 uv run python -m experiments.entrapment.dda panels
 ```
 
-`prepare-dda` writes one run directory per panel,
+`prepare-dda` creates one run directory per panel,
 `/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes/vanilla_pseudo_dia/<target>/dda_intact_screened_<donor>/`,
-and submits its search through the cluster's login node. The search runs on the panel's protein
-FASTA, so appended entries are digested like proteins and are not restricted to their predicted
-forms. Reference decoys reverse each protein; decoys of appended entries reverse each sequence
-except its C-terminal residue, and appended decoys equal to an appended target after I/L
-normalization are dropped.
-
-`dda._write_workflow` writes the FragPipe 22.0 `Default.workflow` with the settings of the
-metaproteome searches: strict trypsin, fixed carbamidomethylation, one missed cleavage, 7–30
-residues and at most one variable modification, methionine oxidation. Protein N-terminal
+and submits `dda.search_panel` there on `--cpu-partition`. The search is the shared DDA search of
+`config/dda_search.yaml` (`docs/dda_search_workflow.md`) on the target's DDA run from the
+`cross_species` profile. It runs on the panel's protein FASTA, so appended entries are digested
+like proteins and are not restricted to their predicted forms. Strict trypsin, fixed
+carbamidomethylation, one missed cleavage, 7–30 residues and at most one variable modification,
+methionine oxidation, are the settings of the metaproteome searches. Protein N-terminal
 acetylation and N-terminal methionine clipping, both of which the DIA library includes, are off.
-Each run directory contains the panel FASTA and receipt, the target+decoy database, the mzML
-symlink, the workflow, manifest and sbatch script, so the search reproduces from the directory
-alone.
+The search inputs go to `search_inputs/` and the FragPipe output to `search/`. Philosopher's
+filter sweep writes `sweep/`, beside the panel receipt `entrapment_sets.json`.
 
 `analyze` and `panels` default to the runs under
 `/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes/vanilla_pseudo_dia/` and count
-only panel members of at most `build.SEARCHABLE_MAX_LENGTH` residues, the length limit of both
+only panel members of at most `alphanovo.entrapment.panels.SEARCHABLE_MAX_LENGTH` residues, the length limit of both
 searches, as the DIA calibration does. `analyze` writes
 `dda_qsweep.csv` under the output root, and `panels` renders the four calibration tiles through
 `experiments/entrapment/calibration.py`, using the shared Figure 6 style and measured layout.
@@ -183,7 +178,7 @@ uv run python -m experiments.entrapment.panel_bcde_calibration
 
 This reads the `intact_screened_*` searches that `intact.py` ran under
 `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR/`, counts peptides of at most
-`build.SEARCHABLE_MAX_LENGTH` residues, and writes `panel_bcde_calibration.csv` to
+`alphanovo.entrapment.panels.SEARCHABLE_MAX_LENGTH` residues, and writes `panel_bcde_calibration.csv` to
 `/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/intact_screened/`; it does not
 submit searches. The supplementary retention figure plots that table's combined FDP against
 the retained additional targets:

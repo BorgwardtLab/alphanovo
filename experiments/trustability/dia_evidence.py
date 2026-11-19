@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import pandas as pd
@@ -13,11 +14,12 @@ from alphabase.psm_reader.dia_psm_reader import register_readers
 from alphabase.spectral_library.base import SpecLibBase
 from alphabase.spectral_library.flat import SpecLibFlat
 from alphadia.raw_data.alpharaw_wrapper import Thermo
+from hydra import compose, initialize_config_dir
 from loguru import logger
+from omegaconf import OmegaConf
 from peptdeep.pretrained_models import ModelManager
 from src.slicer import SpectrumSlicer
 
-from alphanovo.utils.figures.config import load_config
 from experiments.trustability.mpnst_inputs import accepted_exemplar
 
 FRAG_KINDS = ["b", "y", "b_modloss", "y_modloss", "b_H2O", "y_H2O", "b_NH3", "y_NH3"]
@@ -68,8 +70,10 @@ def slice_runs(
     config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False),
 ) -> None:
     """Slice the accepted precursors of every ``part``-th run and write a partial table."""
-    cfg = load_config(config)["mpnst"]
-    raw_dir, work = cfg["inputs"]["raw_directory"], cfg["outputs"]["work"]
+    with initialize_config_dir(version_base="1.3", config_dir=str(config.parent.resolve())):
+        figures = compose(config.stem)
+    cfg = cast("dict", OmegaConf.to_container(figures.mpnst, resolve=True))
+    raw_dir, work = Path(cfg["inputs"]["raw_directory"]), Path(cfg["outputs"]["work"])
     best = pd.read_parquet(work / "accepted.parquet")
     runs = sorted(best.Run.unique())[part::n_parts]
 
@@ -116,8 +120,12 @@ def exemplar(
     fdr: float | None = typer.Option(None, help="Pseudo-FDR level, for a configuration whose paths name one"),
 ) -> None:
     """Fragment XICs, apex mass errors and integrated intensities of one precursor in its best-PEP run."""
-    cfg = load_config(config, None if fdr is None else {"fdr": fdr})["mpnst"]
-    raw_dir, work, out_dir = cfg["inputs"]["raw_directory"], cfg["outputs"]["work"], cfg["outputs"]["exemplar"]
+    overrides = [] if fdr is None else [f"+fdr={fdr}"]
+    with initialize_config_dir(version_base="1.3", config_dir=str(config.parent.resolve())):
+        figures = compose(config.stem, overrides=overrides)
+    cfg = cast("dict", OmegaConf.to_container(figures.mpnst, resolve=True))
+    raw_dir, work = Path(cfg["inputs"]["raw_directory"]), Path(cfg["outputs"]["work"])
+    out_dir = Path(cfg["outputs"]["exemplar"])
     out_dir.mkdir(parents=True, exist_ok=True)
     identification = accepted_exemplar(pd.read_parquet(work / "accepted.parquet"), cfg["settings"]["exemplars"])
     sequence, charge, run = identification.sequence, int(identification.charge), identification.Run

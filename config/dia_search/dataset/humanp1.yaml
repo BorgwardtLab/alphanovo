@@ -20,9 +20,7 @@ inference:
     - loaders.val_batch_size=32
 
 filter:
-  min_score: 0.9
   require_full_coverage: true
-  mass_equiv: true
 
 speclib:
   mode: hla

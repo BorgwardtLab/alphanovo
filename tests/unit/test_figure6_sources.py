@@ -202,17 +202,29 @@ def test_a_failing_bcftools_step_stops_with_its_message(bcftools, tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("reference", "variant", "span"),
-    [("MAWK", "MDWK", (1, 2)), ("MAWK", "MAKWK", (2, 3)), ("MAWK", "MWK", (1, 2)), ("MAW", "MA", (2, 3))],
+    ("unaltered", "hits"),
+    [
+        ("MKAAGLLLK", [("AANLLK", 1, "AAGGIIK", 2)]),
+        ("MKAAGGLLK", []),
+    ],
 )
-def test_changed_span_covers_the_altered_residues_or_the_deletion_junction(reference, variant, span):
-    assert variant_proteome.changed_span(reference, variant) == span
-
-
-@pytest.mark.parametrize(("span", "hits"), [((3, 4), [("AANLLK", 1, "AAGGIIK", 2)]), ((0, 2), [])])
-def test_scan_reports_substituted_spellings_only_across_the_changed_span(span, hits):
+def test_scan_reports_substituted_spellings_absent_from_the_unaltered_protein(unaltered, hits):
     automaton = variant_proteome.query_automaton(["AANLLK"], 1)
-    assert variant_proteome.scan("MKAAGGLLK", automaton, span) == hits
+    assert variant_proteome.scan("MKAAGGLLK", automaton, unaltered) == hits
+
+
+@pytest.mark.parametrize(
+    ("unaltered", "variant", "credited"),
+    [
+        ("MQAPEPTIDEKF", "MQPEPTIDEKF", {"QPEPTIDEK"}),
+        ("MQAAPEPTIDEK", "MQAPEPTIDEK", {"QAPEPTIDEK"}),
+        ("MAWKPEPTIDEK", "MAW", set()),
+    ],
+)
+def test_scan_credits_only_windows_across_a_deletion(unaltered, variant, credited):
+    """Deleting a residue, also from a repeat, credits only peptides that span the new junction."""
+    automaton = variant_proteome.query_automaton(["PEPTIDEKF", "QPEPTIDEK", "QAPEPTIDEK", "APEPTIDEK", "MAW"], 0)
+    assert {peptide for peptide, *_ in variant_proteome.scan(variant, automaton, unaltered)} == credited
 
 
 def test_variant_groups_pair_only_variants_within_one_peptide_span():

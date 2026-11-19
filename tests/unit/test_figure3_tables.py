@@ -5,8 +5,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from hydra import compose, initialize_config_dir
+from omegaconf import OmegaConf
 
-from alphanovo.utils.figures.config import load_config
 from experiments.trustability.mpnst_inputs import (
     accepted_exemplar,
     library_retention_times,
@@ -21,7 +22,11 @@ from experiments.trustability.tables import require_coverage
 
 @pytest.fixture(scope="module")
 def settings():
-    return load_config(Path(__file__).parents[2] / "experiments/trustability/figures.yaml")["mpnst"]["settings"]
+    with initialize_config_dir(
+        version_base="1.3", config_dir=str(Path(__file__).parents[2] / "experiments/trustability")
+    ):
+        figures = compose("figures")
+    return OmegaConf.to_container(figures.mpnst.settings, resolve=True)
 
 
 @pytest.fixture
@@ -33,6 +38,7 @@ def report_paths(tmp_path):
         ("GGGGGGGGG", 0.001),
         ("WWWWWWWWW", 0.001),
         ("ALLPEPTIDE", 0.01),
+        ("AILPEPTIDE", 0.02),
         ("SHORT", 0.001),
     ):
         rows.append(
@@ -60,13 +66,13 @@ def report_paths(tmp_path):
     return report, detections
 
 
-def test_report_uses_matrix_population_and_strict_pep_without_qvalue_cut(report_paths, settings):
+def test_report_uses_matrix_population_and_inclusive_pep_without_qvalue_cut(report_paths, settings):
     table = load_report(*report_paths, settings)
-    assert table.sequence.tolist() == ["ALLPEPTIDE", "AILPEPTIDE"]
-    assert table.peptide.tolist() == ["AIIPEPTIDE", "AIIPEPTIDE"]
-    assert table.side.tolist() == ["appended", "appended"]
-    assert table.origin.tolist() == ["folded", "folded"]
-    assert table.well.tolist() == ["C7", "C7"]
+    assert table.sequence.tolist() == ["ALLPEPTIDE", "AILPEPTIDE", "ALLPEPTIDE"]
+    assert table.peptide.tolist() == ["AIIPEPTIDE"] * 3
+    assert table.side.tolist() == ["appended"] * 3
+    assert table.origin.tolist() == ["folded"] * 3
+    assert table.well.tolist() == ["C7"] * 3
     assert table["Q.Value"].eq(0.5).all()
 
 

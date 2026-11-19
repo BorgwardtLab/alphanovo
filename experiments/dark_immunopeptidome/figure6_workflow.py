@@ -22,7 +22,7 @@ that file as ``fdr``, which names the level's output directory. Run from the rep
 from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, cast
 
 import typer
 from hydra import compose, initialize_config_dir
@@ -31,7 +31,6 @@ from omegaconf import DictConfig, OmegaConf, open_dict
 from pyprojroot import here
 
 from alphanovo.cli import dia_search, pseudo_fdr, search
-from alphanovo.utils.figures.config import load_config
 from experiments.dark_immunopeptidome import evidence, render, tables
 
 CONFIG = Path(__file__).with_name("figures.yaml")
@@ -50,17 +49,14 @@ class Stage(StrEnum):
 
 
 def select_predictions(config: DictConfig) -> None:
-    """Write the level's pseudo-FDR configuration and run the selection and FASTA extension.
+    """Run the level's pseudo-FDR selection and FASTA extension.
 
     Parameters
     ----------
     config : omegaconf.DictConfig
         Workflow configuration with the ``selection`` section built by :func:`workflow_config`.
     """
-    path = Path(config.paths.output_dir) / "selection.yaml"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    OmegaConf.save(config.selection, path)
-    pseudo_fdr.main(path)
+    pseudo_fdr.run(config.selection)
 
 
 def run_stage(config: DictConfig, stage: Callable[[Path, float], None]) -> None:
@@ -78,18 +74,19 @@ def run_stage(config: DictConfig, stage: Callable[[Path, float], None]) -> None:
 
 def _selection(figure: dict, fdr: float) -> dict:
     inputs, settings = figure["inputs"], figure["settings"]
-    predictions = sorted(inputs["predictions"].glob("*_predictions.csv"))
-    acquisitions = {path.name.removesuffix("_predictions.csv"): str(path) for path in predictions}
+    wells = [well for pair in settings["cell_line_wells"].values() for well in pair]
+    names = sorted(settings["dda_acquisition"].format(well=well) for well in wells)
+    acquisitions = {name: str(Path(inputs["predictions"]) / f"{name}_predictions.csv") for name in names}
     return {
         "fdr": fdr,
         "filtering": "group",
         "groups": {name: [name] for name in acquisitions},
         "mass_equiv_max_substitutions": settings["max_substitutions"],
-        "paths": {"output_dir": str(figure["outputs"]["search"])},
-        "psm_reports": [str(inputs["psm_report"])],
+        "paths": {"output_dir": figure["outputs"]["search"]},
+        "psm_reports": [inputs["psm_report"]],
         "acquisitions": acquisitions,
         "extend_fasta": {
-            "reference_fastas": [str(path) for path in inputs["reference_fastas"]],
+            "reference_fastas": inputs["reference_fastas"],
             "options": settings["extension"],
             "workers": settings["stages"]["select"]["cpus_per_task"],
         },
@@ -109,7 +106,9 @@ def workflow_config(fdr: float) -> DictConfig:
     omegaconf.DictConfig
         ``config/dia_search.yaml`` with the Figure 6 overrides, stage resources and selection.
     """
-    figure = load_config(CONFIG, {"fdr": fdr})["figure6"]
+    with initialize_config_dir(version_base="1.3", config_dir=str(CONFIG.parent)):
+        figures = compose(CONFIG.stem, overrides=[f"+fdr={fdr}"])
+    figure = cast("dict", OmegaConf.to_container(figures.figure6, resolve=True))
     overrides = [
         *figure["settings"]["search_overrides"],
         f"paths.output_dir={figure['outputs']['search']}",
@@ -134,12 +133,14 @@ def submit(fdr: float, from_stage: Stage) -> dict[str, str]:
         _, raw_files = dia_search.validate_static_inputs(config, (dia_search.DIASearchStep.SEARCH,))
     stage_calls = {
         Stage.SELECT: (select_predictions, ()),
-        Stage.SPECLIB: (dia_search.run_speclib_job, (here(),)),
         Stage.SEARCH: (dia_search.run_search_job, (raw_files,)),
         Stage.TABLES: (run_stage, (tables.main,)),
         Stage.EVIDENCE: (run_stage, (evidence.extract_evidence,)),
         Stage.RENDER: (run_stage, (render.main,)),
     }
+    if Stage.SPECLIB in steps:
+        python = dia_search.prepare_speclib_environment(here())
+        stage_calls[Stage.SPECLIB] = (dia_search.run_speclib_job, (here(), python))
     return search.submit_stages(config, steps, stage_calls, "figure6_submission.json")
 
 

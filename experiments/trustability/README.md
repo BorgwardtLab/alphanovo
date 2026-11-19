@@ -18,9 +18,10 @@ selects another file. Its `mpnst` section holds the MPNST search inputs, the Fig
 exemplar directories, and the selection settings, including the panel f exemplar. Its `figure3` section holds the renderer's inputs, output directory and
 per-peptide filter. `figure_layouts.yaml` holds the page size, column and row
 dimensions, letter rows, fragment label offsets, chromatogram legend and the panel j
-axis maximum; panel a's diagram dimensions stay in `trustability_figure.py`. Relative
-paths resolve from the configuration file's directory, so a copy kept elsewhere sets
-`layout:` to the absolute path of this directory's `figure_layouts.yaml`.
+axis maximum; panel a's diagram dimensions stay in `trustability_figure.py`. Each script
+loads the configuration with Hydra's compose, which takes `figure_layouts.yaml` from the
+configuration file's directory, so a copy kept elsewhere needs a copy of that file beside
+it. Relative paths resolve from the repository root.
 
 As configured, the renderer reads `panel_bcde_calibration.csv` from
 `/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/intact_screened/`, the panel g–j tables from
@@ -114,7 +115,7 @@ README lists its commands.
 
 Panels f–j use the Figure 6 MPNST search
 `dark/HumanP1/mpnst_beam10_window_bags/`.
-Acceptance requires PEP <0.01 and stripped length ≥9; q-value is unrestricted.
+Acceptance requires PEP ≤0.01 and stripped length ≥9; q-value is unrestricted.
 The configured `mpnst_detections.csv` defines the canonical and noncanonical populations
 after I/L normalization. Source matches and peptides outside the matrix are excluded. The noncanonical population
 contains 771 peptides, including 60 reference-resolved predictions. `tables.py` stops and

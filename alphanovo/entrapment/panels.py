@@ -10,7 +10,6 @@ with a record of its peptide sets.
 
 import json
 import random
-import tempfile
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict, replace
@@ -19,10 +18,21 @@ from pathlib import Path
 import pandas as pd
 from loguru import logger
 
-from alphanovo.cli.extend_fasta import FilterOptions, FilterResult, _append_to_fasta, filter_novel_peptides
+from alphanovo.cli.extend_fasta import (
+    FilterOptions,
+    FilterResult,
+    _append_to_fasta,
+    filter_novel_peptides,
+    load_reference_fasta,
+)
 from alphanovo.utils.data import PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_SCORE
 from alphanovo.utils.fasta_mapping import parse_fasta
-from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
+from alphanovo.utils.mass_equivalent import (
+    MassEquivalentSearchOptions,
+    build_swap_table,
+    find_mass_equivalent_matches,
+    generate_variants,
+)
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 MIN_SCORE = 0.9
@@ -30,6 +40,7 @@ MASS_EQUIV_MAX_SUBSTITUTIONS = 2
 FOREIGN_SEED = 1234
 SHUFFLED_SEED = 20260722
 SCORE_BINS = 40
+SHUFFLE_ATTEMPTS = 100
 MAX_SHUFFLE_FILTER_ATTEMPTS = 20
 UNIVERSE_MATCH_DIRECTION = "target_prediction_to_candidate"
 SEARCHABLE_MAX_LENGTH = 30
@@ -55,8 +66,8 @@ def validate_foreign_panel_inputs(
     prediction_root: Path,
     proteome_dir: Path,
     contaminant_fastas: Sequence[Path],
-) -> tuple[Path, Path, Path]:
-    """Validate and resolve one foreign panel's source files.
+) -> None:
+    """Validate one foreign panel's source files.
 
     Parameters
     ----------
@@ -71,17 +82,11 @@ def validate_foreign_panel_inputs(
     contaminant_fastas : Sequence[pathlib.Path]
         Contaminant FASTAs screened against during filtering.
 
-    Returns
-    -------
-    tuple[pathlib.Path, pathlib.Path, pathlib.Path]
-        Target proteome, target predictions, and entrapment predictions.
     """
-    load_contaminant_records(contaminant_fastas)
-    return (
-        _proteome_path(target, proteome_dir),
-        _prediction_path(target, prediction_root),
-        _prediction_path(entrap, prediction_root),
-    )
+    load_reference_fasta(list(contaminant_fastas))
+    _proteome_path(target, proteome_dir)
+    _prediction_path(target, prediction_root)
+    _prediction_path(entrap, prediction_root)
 
 
 def _universe_paths(
@@ -165,30 +170,6 @@ def _explained_by_universe(candidates: set[str], universe: set[str]) -> set[str]
     }
 
 
-def load_contaminant_records(contaminant_fastas: Sequence[Path]) -> dict[str, str]:
-    """Load every contaminant record, keyed by source file and original header.
-
-    Parameters
-    ----------
-    contaminant_fastas : Sequence[pathlib.Path]
-        Contaminant FASTA files.
-
-    Returns
-    -------
-    dict[str, str]
-        FASTA records keyed as ``{file stem}::{header}``.
-    """
-    records: dict[str, str] = {}
-    for fasta in contaminant_fastas:
-        parsed = parse_fasta(fasta)
-        if not parsed:
-            raise ValueError(f"Empty contaminant FASTA: {fasta}")
-        records.update({f"{fasta.stem}::{header}": sequence for header, sequence in parsed.items()})
-    if not records:
-        raise ValueError("No contaminant FASTAs given")
-    return records
-
-
 def build_filter_reference(target_records: dict[str, str], contaminant_records: dict[str, str]) -> dict[str, str]:
     """Combine target and contaminant proteins into a filter-only reference.
 
@@ -197,7 +178,7 @@ def build_filter_reference(target_records: dict[str, str], contaminant_records: 
     target_records : dict[str, str]
         Target-proteome FASTA records.
     contaminant_records : dict[str, str]
-        Contaminant FASTA records from :func:`load_contaminant_records`.
+        Contaminant FASTA records from :func:`alphanovo.cli.extend_fasta.load_reference_fasta`.
 
     Returns
     -------
@@ -239,7 +220,6 @@ def _score_match(
     target_scores: dict[str, float],
     candidate_scores: dict[str, float],
     requested: int,
-    seed: int = FOREIGN_SEED,
 ) -> list[str]:
     """Draw candidates reproducing the target side's score histogram.
 
@@ -248,7 +228,7 @@ def _score_match(
     the interpreter's hash seed, and the seeded shuffle below would then permute a differently
     ordered list in every process and select a different entrapment side each build.
     """
-    rng = random.Random(seed)  # noqa: S311 - deterministic experiment sampling
+    rng = random.Random(FOREIGN_SEED)  # noqa: S311 - deterministic experiment sampling
     width = (1.0 - MIN_SCORE) / SCORE_BINS
 
     def bin_index(score: float) -> int:
@@ -300,14 +280,7 @@ def result_receipt(result: FilterResult) -> dict[str, object]:
     }
 
 
-def universe_screen_receipt() -> dict[str, object]:
-    """Describe how shuffles are screened against the predictions.
-
-    Returns
-    -------
-    dict
-        Match direction and maximum number of mass-equivalent substitutions.
-    """
+def _universe_screen_receipt() -> dict[str, object]:
     return {
         "direction": UNIVERSE_MATCH_DIRECTION,
         "max_substitutions": MASS_EQUIV_MAX_SUBSTITUTIONS,
@@ -329,13 +302,33 @@ def _write_augmented_fastas(
         peptide_to_samples=target_samples,
         prefix="alphanovo",
     )
-    extended = out_dir / "extended.fasta"
     _append_to_fasta(
         [target_extended],
-        extended,
+        out_dir / "extended.fasta",
         entrapment_peptides,
         peptide_to_samples=None,
         prefix="entrap",
+    )
+
+
+def _write_panel(
+    out_dir: Path,
+    target_proteome: Path,
+    entrapment_peptides: list[str],
+    target_samples: dict[str, set[str]],
+    receipt: dict,
+) -> None:
+    """Write the augmented FASTAs and the receipt; entrapment entries keep the order they were drawn in."""
+    out_dir.mkdir(parents=True, exist_ok=False)
+    _write_augmented_fastas(target_proteome, out_dir, receipt["T_A"], entrapment_peptides, target_samples)
+    (out_dir / "entrapment_sets.json").write_text(json.dumps(receipt, indent=1))
+    logger.info(
+        "Built {} <- {}: T={} E={} r={:.4f}",
+        receipt["target"],
+        receipt["entrap"],
+        receipt["n_target"],
+        receipt["n_entrap"],
+        receipt["r"],
     )
 
 
@@ -348,7 +341,7 @@ def _base_context(
     target_proteome = _proteome_path(target, proteome_dir)
     target_predictions = _prediction_path(target, prediction_root)
     target_records = parse_fasta(target_proteome)
-    contaminant_records = load_contaminant_records(contaminant_fastas)
+    contaminant_records = load_reference_fasta(list(contaminant_fastas))
     filter_reference = build_filter_reference(target_records, contaminant_records)
     target_result = filter_novel_peptides(
         [target_predictions],
@@ -427,15 +420,6 @@ def build_foreign_panel(  # noqa: PLR0913
         peptide: entrap_scores_all[peptide] for peptide in entrapment_candidates if peptide in entrap_scores_all
     }
     entrapment_peptides = _score_match(target_scores, entrap_scores, len(target_peptides))
-
-    out_dir.mkdir(parents=True, exist_ok=False)
-    _write_augmented_fastas(
-        target_proteome,
-        out_dir,
-        target_peptides,
-        entrapment_peptides,
-        target_result.peptide_to_samples,
-    )
     receipt = {
         "target": target,
         "entrap": entrap,
@@ -446,7 +430,7 @@ def build_foreign_panel(  # noqa: PLR0913
         "E_A": sorted(entrapment_peptides),
         "target_filter": result_receipt(target_result),
         "entrap_filter": result_receipt(entrap_result),
-        "target_universe_screen": universe_screen_receipt(),
+        "target_universe_screen": _universe_screen_receipt(),
         "removed_target_predicted": len(target_predicted),
         "removed_target_predicted_exact": len(all_entrapment_candidates & target_prediction_universe),
         "score_match_seed": FOREIGN_SEED,
@@ -457,15 +441,7 @@ def build_foreign_panel(  # noqa: PLR0913
             "target_universe_peptides": len(target_prediction_universe),
         },
     }
-    (out_dir / "entrapment_sets.json").write_text(json.dumps(receipt, indent=1))
-    logger.info(
-        "Built {} <- {}: T={} E={} r={:.4f}",
-        target,
-        entrap,
-        len(target_peptides),
-        len(entrapment_peptides),
-        receipt["r"],
-    )
+    _write_panel(out_dir, target_proteome, entrapment_peptides, target_result.peptide_to_samples, receipt)
 
 
 def _shuffle(
@@ -473,7 +449,6 @@ def _shuffle(
     rng: random.Random,
     forbidden: set[str],
     universe_lookup_table: dict[str, tuple[str, ...]],
-    max_tries: int = 100,
 ) -> str | None:
     """Draw a shuffle of one peptide that the target never proposed.
 
@@ -485,7 +460,7 @@ def _shuffle(
         return None
     head = list(peptide[:-1])
     tail = peptide[-1]
-    for _ in range(max_tries):
+    for _ in range(SHUFFLE_ATTEMPTS):
         rng.shuffle(head)
         candidate = "".join(head) + tail
         if candidate == peptide or candidate in forbidden:
@@ -496,57 +471,34 @@ def _shuffle(
     return None
 
 
-def filter_candidates(
-    peptides: Sequence[str],
-    filter_reference: dict[str, str],
-    prediction_path: Path,
-    workers: int = 1,
-) -> FilterResult:
-    """Screen candidate sequences against the reference through the production novelty filter.
+def unexplained_by_reference(sequences: set[str], reference: dict[str, str], workers: int = 1) -> set[str]:
+    """Keep the sequences the reference explains neither exactly nor by mass-equivalent substitutions.
 
-    The filter reads prediction CSVs, so sequences that did not come from a decoder are
-    written in that form to be held to exactly the same reference screen as the de novo sides.
-    They have no score of their own and pass no score cutoff.
+    A shuffle has no anchor bag and no modification, so the reference screen of the predictions
+    reduces to the exact search and the variant search up to ``MASS_EQUIV_MAX_SUBSTITUTIONS``.
+
+    Parameters
+    ----------
+    sequences : set of str
+        I/L-normalized candidate sequences.
+    reference : dict of str to str
+        Reference proteins by header.
+    workers : int
+        Processes scanning the reference.
+
+    Returns
+    -------
+    set of str
+        The sequences no reference protein contains, exactly or as a variant.
     """
-    pd.DataFrame(
-        {
-            "peptide_prediction_detokenized_unmodified": list(peptides),
-            "peptide_prediction_detokenized": list(peptides),
-            "sequence_with_bags": list(peptides),
-            PREDICTION_COLUMN_SCORE: 1.0,
-        }
-    ).to_csv(prediction_path, index=False)
-    return filter_novel_peptides(
-        [prediction_path],
-        filter_reference,
-        _filter_options(),
-        workers=workers,
-    )
-
-
-def _build_filtered_shuffles(
-    target_peptides: list[str],
-    all_target_predictions: set[str],
-    filter_reference: dict[str, str],
-) -> tuple[list[tuple[str, str]], list[dict[str, object]], list[str]]:
-    with tempfile.TemporaryDirectory(prefix="entrapment-shuffle-filter-") as temp_dir:
-        directory = Path(temp_dir)
-
-        def screen(candidates: list[tuple[str, str]]) -> tuple[set[str], dict[str, object]]:
-            result = filter_candidates(
-                [sequence for _, sequence in candidates],
-                filter_reference,
-                directory / "shuffle_candidates.csv",
-            )
-            return set(result.novel_peptides), result_receipt(result)
-
-        return build_shuffled_pairs(target_peptides, all_target_predictions, screen)
+    options = MassEquivalentSearchOptions(max_substitutions=MASS_EQUIV_MAX_SUBSTITUTIONS, include_exact=True)
+    return sequences - find_mass_equivalent_matches(sequences, reference, options=options, workers=workers)
 
 
 def build_shuffled_pairs(
     target_peptides: list[str],
     all_target_predictions: set[str],
-    screen: Callable[[list[tuple[str, str]]], tuple[set[str], dict[str, object]]],
+    screen: Callable[[list[tuple[str, str]]], set[str]],
 ) -> tuple[list[tuple[str, str]], list[dict[str, object]], list[str]]:
     """Pair targets with screened, C-terminus-preserving shuffled controls.
 
@@ -564,7 +516,7 @@ def build_shuffled_pairs(
         Predictions excluded exactly and by mass-equivalent alternatives.
     screen : callable
         Screen newly drawn (target, control) pairs and return the accepted
-        control sequences and a screening record.
+        control sequences.
 
     Returns
     -------
@@ -591,7 +543,7 @@ def build_shuffled_pairs(
                 continue
             drawn.append((target, candidate))
             forbidden.add(candidate)
-        accepted, record = screen(drawn) if drawn else (set(), {})
+        accepted = screen(drawn) if drawn else set()
         rejected_targets = {target for target, candidate in drawn if candidate not in accepted}
         pairs.update((target, candidate) for target, candidate in drawn if candidate in accepted)
         for target in rejected_targets:
@@ -607,7 +559,6 @@ def build_shuffled_pairs(
                 "rejected_count": len(rejected_targets),
                 "rejected_targets": sorted(rejected_targets),
                 "exhausted_targets": sorted(exhausted_targets),
-                "filter": record,
             }
         )
         active_targets.difference_update(exhausted_targets)
@@ -615,6 +566,48 @@ def build_shuffled_pairs(
         if not (rejected_targets - exhausted_targets):
             return sorted(pairs.items()), iterations, sorted(dropped_targets)
     raise RuntimeError("Shuffled entrapment filtering did not converge after 100 iterations")
+
+
+def shuffled_panel_sets(
+    target: str,
+    pairs: list[tuple[str, str]],
+    iterations: list[dict[str, object]],
+    dropped: list[str],
+) -> dict[str, object]:
+    """Describe a shuffled panel with the receipt keys the FDP estimators read.
+
+    Parameters
+    ----------
+    target : str
+        Name of the target side.
+    pairs : list of tuple
+        Sorted (target, control) pairs from :func:`build_shuffled_pairs`.
+    iterations : list of dict
+        One record per screening pass from :func:`build_shuffled_pairs`.
+    dropped : list of str
+        Targets left without a control.
+
+    Returns
+    -------
+    dict
+        Panel sides, pairing, ratio, dropped targets, screen settings and shuffle seed.
+    """
+    targets = [peptide for peptide, _ in pairs]
+    controls = [control for _, control in pairs]
+    return {
+        "target": target,
+        "entrap": "shuffled",
+        "r": len(controls) / len(targets),
+        "n_target": len(targets),
+        "n_entrap": len(controls),
+        "T_A": targets,
+        "E_A": controls,
+        "pairs": pairs,
+        "dropped_unshufflable_targets": dropped,
+        "target_universe_screen": _universe_screen_receipt(),
+        "shuffle_filter_iterations": iterations,
+        "shuffle_seed": SHUFFLED_SEED,
+    }
 
 
 def build_shuffled_panel(  # noqa: PLR0913
@@ -654,47 +647,18 @@ def build_shuffled_panel(  # noqa: PLR0913
     target_peptides = sorted({normalize_peptide_sequence(peptide) for peptide in target_result.novel_peptides})
     universe_paths = _universe_paths(target, universe_root, prediction_root, universe_subdir)
     target_prediction_universe = _peptide_universe(universe_paths)
-    pairs, shuffle_iterations, dropped_targets = _build_filtered_shuffles(
+    pairs, shuffle_iterations, dropped_targets = build_shuffled_pairs(
         target_peptides,
         target_prediction_universe,
-        filter_reference,
-    )
-    paired_targets = [target_peptide for target_peptide, _ in pairs]
-    entrapment_peptides = [entrapment_peptide for _, entrapment_peptide in pairs]
-
-    out_dir.mkdir(parents=True, exist_ok=False)
-    _write_augmented_fastas(
-        target_proteome,
-        out_dir,
-        paired_targets,
-        entrapment_peptides,
-        target_result.peptide_to_samples,
+        lambda drawn: unexplained_by_reference({sequence for _, sequence in drawn}, filter_reference),
     )
     receipt = {
-        "target": target,
-        "entrap": "shuffled",
-        "r": len(entrapment_peptides) / len(paired_targets),
-        "n_target": len(paired_targets),
-        "n_entrap": len(entrapment_peptides),
-        "T_A": paired_targets,
-        "E_A": entrapment_peptides,
-        "pairs": pairs,
-        "dropped_unshufflable_targets": dropped_targets,
+        **shuffled_panel_sets(target, pairs, shuffle_iterations, dropped_targets),
         "target_filter": result_receipt(target_result),
-        "target_universe_screen": universe_screen_receipt(),
-        "shuffle_filter_iterations": shuffle_iterations,
-        "shuffle_seed": SHUFFLED_SEED,
         "inputs": {
             **_receipt_inputs(target_proteome, target_predictions, contaminant_fastas),
             "target_universe_predictions": [str(path) for path in universe_paths],
             "target_universe_peptides": len(target_prediction_universe),
         },
     }
-    (out_dir / "entrapment_sets.json").write_text(json.dumps(receipt, indent=1))
-    logger.info(
-        "Built {} shuffled: T={} E={} r={:.4f}",
-        target,
-        len(paired_targets),
-        len(entrapment_peptides),
-        receipt["r"],
-    )
+    _write_panel(out_dir, target_proteome, receipt["E_A"], target_result.peptide_to_samples, receipt)

@@ -20,8 +20,9 @@ import pandas as pd
 import typer
 from loguru import logger
 
+from alphanovo.cli.extend_fasta import load_reference_fasta
 from alphanovo.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
-from alphanovo.entrapment.panels import MASS_EQUIV_MAX_SUBSTITUTIONS, load_contaminant_records
+from alphanovo.entrapment.panels import MASS_EQUIV_MAX_SUBSTITUTIONS
 from alphanovo.utils.dia_report import read_diann_report
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, find_mass_equivalent_matches
 from experiments.entrapment.build import DEFAULT_CONTAMINANT_FASTAS, DEFAULT_OUTPUT_ROOT
@@ -71,7 +72,7 @@ def stack(  # noqa: PLR0913
     chunk: int = typer.Option(1200, help="Panel members expanded per search batch."),
 ) -> None:
     """Report FDP for the panel, the contaminant screen, and the accept-list."""
-    contaminants = load_contaminant_records(DEFAULT_CONTAMINANT_FASTAS)
+    contaminants = load_reference_fasta(list(DEFAULT_CONTAMINANT_FASTAS))
     rows = []
 
     for receipt, report_path in _panels(output_root, panel_glob):

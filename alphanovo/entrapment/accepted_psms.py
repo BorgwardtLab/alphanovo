@@ -68,6 +68,36 @@ def target_proteins(row: dict[str, str]) -> list[str]:
     return [protein for protein in proteins if not protein.startswith(DECOY_PREFIX)]
 
 
+def read_target_rows(path: Path, columns: list[str]) -> pd.DataFrame:
+    """Read FragPipe report columns, keeping the rows with a target protein.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        Tab-separated FragPipe report such as ``psm.tsv``, ``ion.tsv`` or ``peptide.tsv``.
+    columns : list of str
+        Report columns to read besides ``Protein`` and ``Mapped Proteins``.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Rows with at least one target protein, with their accessions from :func:`target_proteins`
+        in ``targets``.
+    """
+    frame = pd.read_csv(
+        path,
+        sep="\t",
+        usecols=[*columns, "Protein", "Mapped Proteins"],
+        keep_default_na=False,
+        float_precision="round_trip",
+    )
+    frame["targets"] = [
+        target_proteins({"Protein": protein, "Mapped Proteins": mapped})
+        for protein, mapped in zip(frame["Protein"], frame["Mapped Proteins"], strict=True)
+    ]
+    return frame.loc[frame["targets"].map(bool)]
+
+
 def iter_accepted_psms(
     reports: Iterable[str | Path], columns: Iterable[str]
 ) -> Iterator[tuple[dict[str, str], list[str]]]:

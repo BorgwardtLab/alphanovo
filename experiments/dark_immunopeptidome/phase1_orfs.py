@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from alphanovo.utils.fasta_mapping import read_fasta_records
+from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, find_mass_equivalent_matches
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.dark_immunopeptidome import mpnst_dia

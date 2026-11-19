@@ -1,21 +1,23 @@
 """Render the manuscript entrapment and MPNST evidence with shared drawing and styling."""
 
 import json
-from itertools import chain
 from pathlib import Path
+from typing import cast
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import typer
+from hydra import compose, initialize_config_dir
 from matplotlib.patches import FancyBboxPatch, Rectangle
+from omegaconf import OmegaConf
+from pyprojroot import here
 from scipy.stats import gaussian_kde
 
 from alphanovo.utils.figures import layout, spectra
 from alphanovo.utils.figures.colors import BLUE, INK, MUTED, MUTED_CMAP, RED
-from alphanovo.utils.figures.config import load_config
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import apply_panel_style, percent_ticks
+from alphanovo.utils.figures.figure import apply_panel_style, draw_violins, percent_ticks
 from alphanovo.utils.figures.units import PT_PER_INCH, PT_PER_MM
 from experiments.entrapment.calibration import (
     CALIBRATION_TILES,
@@ -291,32 +293,16 @@ def panel_i_fragment_agreement(ax: plt.Axes, data_dir: Path) -> None:
 def panel_j_cv(ax: plt.Axes, data_dir: Path, axis_max: float) -> None:
     """Quantification CV across repeat injections of each MPNST well.
 
-    Styled after alphaDIA figure 2j: violin with an inner quartile box, percent ticks, the
-    median and n stated above each violin.
+    The shared violin with percent ticks, and the median and n below each violin.
     """
     table = pd.read_csv(data_dir / "panel_j_cv.csv.gz")
-    groups = [table.loc[table.side == side, "cv_pct"].dropna().to_numpy() for side in ("canonical", "appended")]
-    parts = ax.violinplot(groups, showmedians=False, showextrema=False, widths=0.7)
-    for body, color in zip(parts["bodies"], (MUTED, BLUE), strict=True):
-        body.set_facecolor(color)
-        body.set_alpha(0.6)
-    ax.boxplot(
-        groups,
-        positions=[1, 2],
-        widths=0.06,
-        showfliers=False,
-        whis=(5, 95),
-        patch_artist=True,
-        boxprops={"facecolor": "white", "linewidth": WIDTHS["small"], "edgecolor": INK},
-        whiskerprops={"linewidth": WIDTHS["small"], "color": INK},
-        capprops={"linewidth": 0},
-        medianprops={"linewidth": WIDTHS["small"], "color": INK},
-    )
-    ax.set_xticks([1, 2])
-    ax.set_xticklabels(
+    groups = {side: table.loc[table.side == side, "cv_pct"].dropna().to_numpy() for side in ("canonical", "appended")}
+    draw_violins(ax, groups, [MUTED, BLUE])
+    ax.set_xticks(
+        [0, 1],
         [
             f"{label}\nmedian {np.median(values):.0f}%, n = {len(values):,}"
-            for label, values in zip(("canonical", "noncanonical"), groups, strict=True)
+            for label, values in zip(("canonical", "noncanonical"), groups.values(), strict=True)
         ],
     )
     ax.set_ylabel("CV (%)")
@@ -400,10 +386,12 @@ def _layout(fig: plt.Figure, axes: dict[str, plt.Axes], layout_settings: dict) -
 
 def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False)) -> None:
     """Write trustability_figure.pdf and its 300 dpi PNG preview."""
-    cfg = load_config(config)
+    with initialize_config_dir(version_base="1.3", config_dir=str(config.parent.resolve())):
+        figures = compose(config.stem)
+    cfg = cast("dict", OmegaConf.to_container(figures, resolve=True))
     inputs = cfg["figure3"]["inputs"]
     layout_settings = cfg["layout"]["figure3"]
-    tables, exemplar = inputs["tables"], inputs["exemplar"]
+    tables, exemplar = Path(inputs["tables"]), Path(inputs["exemplar"])
     apply_panel_style()
     sweep = pd.read_csv(inputs["calibration"])
     fragments = pd.read_csv(exemplar / "panel_f_dia_fragments.csv")
@@ -432,10 +420,7 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     axes["e"].legend(handles=estimator_handles(), loc="lower right", bbox_to_anchor=(1, 0.1))
 
     def place() -> list[float]:
-        boxes, _ = _layout(fig, axes, layout_settings)
-        for name, box in boxes.items():
-            axes[name].set_position(layout.page_rect(fig, *box))
-        return list(chain.from_iterable(boxes.values()))
+        return layout.place_axes(fig, axes, _layout(fig, axes, layout_settings)[0])
 
     layout.settle_layout(fig, place)
     _, letters = _layout(fig, axes, layout_settings)
@@ -444,11 +429,8 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
         raise ValueError(f"the b-d and c-e tiles are only {tile_gap:.1f} pt apart")
     panel_a_entrapment(axes["a"], layout_settings["left_column_pt"], layout_settings["row1_pt"])
     fig.canvas.draw()
-    for row, reference in layout_settings["letter_rows"]:
-        baseline = layout.title_baseline_pt(axes[reference])
-        for letter in row:
-            layout.panel_letter(fig, letters[letter], baseline, letter)
-    layout.save_artwork(fig, cfg["figure3"]["outputs"]["figure"] / "trustability_figure.pdf")
+    layout.write_panel_letters(fig, axes, letters, layout_settings["letter_rows"])
+    layout.save_artwork(fig, here() / cfg["figure3"]["outputs"]["figure"] / "trustability_figure.pdf")
     plt.close(fig)
 
 

@@ -1,26 +1,15 @@
-"""CLI to extend a FASTA file with high-confidence peptide predictions.
+"""Append peptide predictions that the reference does not explain to a FASTA.
 
-The script aggregates peptide prediction CSV files, filters entries by a minimum
-score, and appends distinct novel peptides to an existing FASTA while logging a
-summary report. Overlapping predictions remain independent peptide inputs.
+A prediction is explained when its I/L-normalised sequence, one of its anchor-bag patterns or a
+mass-equivalent variant occurs in the reference. Unexplained predictions above the score cutoff
+are appended as ``{prefix}_{n}`` entries. ``<output>.extend_manifest.json`` maps every appended
+entry to the predicted sequences and samples behind it.
 
-A peptide is explained when its I/L-normalised sequence, one of its anchor-bag
-patterns or a mass-equivalent variant occurs in the reference. With canonical
-prefixes, only entries whose ID starts with one of them explain a peptide. A peptide
-that reaches only other entries is appended in the reference's own spelling of the
-matched window under a ``{prefix}_nc_{n}`` accession, so the search scores the
-reference peptide itself; the remaining peptides are appended as novel
-``{prefix}_{n}`` entries. ``<output>.extend_manifest.json`` records each appended
-entry's class, sequence, predicted sequences, matched entries and samples.
-
-Pass multiple prediction files by repeating ``--predictions`` once per file, or by
-giving a single quoted glob pattern (e.g. ``--predictions "results/*/predictions.csv"``)
-which the tool expands internally.
+Pass several prediction files by repeating ``--predictions`` or by one quoted glob pattern.
 """
 
 import gzip
 import json
-import re
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -37,6 +26,7 @@ from alphanovo.utils.anchor_bag_matcher import (
     is_searchable_pattern,
 )
 from alphanovo.utils.data import (
+    PREDICTION_COLUMN_ACQUISITION,
     PREDICTION_COLUMN_BAGS,
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
@@ -50,33 +40,7 @@ from alphanovo.utils.mass_equivalent import (
     variant_map,
 )
 from alphanovo.utils.peptides import normalize_peptide_sequence
-
-WELL_POSITION_PATTERN = re.compile(r"_([A-H]\d{1,2})(?:_|$)")
-
-
-def _extract_sample_id(path: Path) -> str:
-    """Extract sample ID (well position) from prediction file path.
-
-    Looks for well position pattern (A1-H12) first in the parent directory
-    name, then in the filename stem (before ``_predictions``).  Falls back
-    to the parent directory name if no well position is found in either.
-
-    Examples:
-        .../HumanP1_B3/predictions.csv -> "B3"
-        .../20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_B3/... -> "B3"
-        .../sample_A12/... -> "A12"
-        .../alphanovo/Mouse_A10_predictions.csv -> "A10"
-        .../unknown_dir/... -> "unknown_dir"
-    """
-    parent_name = path.parent.name
-    match = WELL_POSITION_PATTERN.search(parent_name)
-    if match:
-        return match.group(1)
-    file_stem = path.stem.replace("_predictions", "")
-    match = WELL_POSITION_PATTERN.search(file_stem)
-    if match:
-        return match.group(1)
-    return parent_name
+from alphanovo.utils.plate_wells import row_samples
 
 
 def resolve_prediction_paths(patterns: Iterable[str]) -> list[Path]:
@@ -174,8 +138,12 @@ class ReferenceMatch:
 def _load_filtered_peptides(
     path: Path,
     options: FilterOptions,
-) -> tuple[list[str], list[str], list[str], set[str], int, int, int]:
-    """Load a prediction CSV and return peptides passing the score filter and the fully covered ones."""
+) -> tuple[list[str], list[str], list[str], list[str], set[str], int, int, int]:
+    """Load a prediction CSV and return peptides passing the score filter and the fully covered ones.
+
+    The sample of each row is the well of its ``raw_name`` acquisition when the file pools
+    acquisitions, and the sample of the file otherwise.
+    """
     prediction_cols = [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_SCORE]
     prediction_cols_with_bags = [*prediction_cols, PREDICTION_COLUMN_BAGS]
 
@@ -185,6 +153,9 @@ def _load_filtered_peptides(
     load_modified = options.use_mass_equiv and PREDICTION_COLUMN_PEPTIDE_MODIFIED in available_columns
     if load_modified:
         columns = [*columns, PREDICTION_COLUMN_PEPTIDE_MODIFIED]
+    pooled = PREDICTION_COLUMN_ACQUISITION in available_columns
+    if pooled:
+        columns = [*columns, PREDICTION_COLUMN_ACQUISITION]
 
     df = pd.read_csv(path, usecols=columns)
     df = df.dropna(subset=prediction_cols)
@@ -198,6 +169,7 @@ def _load_filtered_peptides(
     rows_passed_score = len(df)
 
     peptides = [normalize_peptide_sequence(peptide) for peptide in df[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str)]
+    samples = row_samples(df, path)
     covered = [True] * len(df)
     if options.require_full_coverage:
         bags_column = df[PREDICTION_COLUMN_BAGS]
@@ -215,7 +187,7 @@ def _load_filtered_peptides(
 
     assert rows_passed_score <= rows_total
     assert rows_passed_coverage <= rows_passed_score
-    return peptides, bags, modified, covered_peptides, rows_total, rows_passed_score, rows_passed_coverage
+    return peptides, samples, bags, modified, covered_peptides, rows_total, rows_passed_score, rows_passed_coverage
 
 
 def _format_samples(samples: set[str] | None) -> str:
@@ -349,9 +321,10 @@ def _perform_anchor_bag_search(
 ) -> tuple[dict[str, set[str]], set[str], int]:
     """Perform anchor-bag search for peptides not found by exact match.
 
-    A peptide is unsearchable only when every one of its ambiguity patterns is too short to
-    search; a peptide with any searchable pattern is searched, so the found and unsearchable
-    peptides are disjoint.
+    A peptide is unsearchable only when it has no fully covered observation and every one of
+    its ambiguity patterns is too short to search. A fully covered observation fixes the
+    residue order, so its exact and mass-equivalent checks decide; a peptide with any
+    searchable pattern is searched, so the found and unsearchable peptides are disjoint.
 
     Returns
     -------
@@ -361,11 +334,12 @@ def _perform_anchor_bag_search(
     pattern_to_peptides: dict[str, set[str]] = defaultdict(set)
     unsearchable: set[str] = set()
     for peptide in not_found_exact:
-        ambiguous = [bag for bag in peptide_to_bags.get(peptide, set()) if "[" in bag]
+        bags = peptide_to_bags.get(peptide, set())
+        ambiguous = [bag for bag in bags if "[" in bag]
         searchable = [bag for bag in ambiguous if is_searchable_pattern(bag)]
         for bag in searchable:
             pattern_to_peptides[bag].add(peptide)
-        if ambiguous and not searchable:
+        if ambiguous and not searchable and len(ambiguous) == len(bags):
             unsearchable.add(peptide)
     if not pattern_to_peptides:
         return {}, unsearchable, 0
@@ -462,14 +436,20 @@ def _aggregate_predictions(
     rows_passed_coverage = 0
 
     for path in prediction_paths:
-        sample_id = _extract_sample_id(path)
-        file_peptides, file_bags, file_modified, file_covered, file_rows, file_passed_score, file_passed_coverage = (
-            _load_filtered_peptides(path, options)
-        )
+        (
+            file_peptides,
+            file_samples,
+            file_bags,
+            file_modified,
+            file_covered,
+            file_rows,
+            file_passed_score,
+            file_passed_coverage,
+        ) = _load_filtered_peptides(path, options)
         covered |= file_covered
-        for pep in file_peptides:
+        for pep, sample in zip(file_peptides, file_samples, strict=True):
             if pep:
-                peptide_to_samples[pep].add(sample_id)
+                peptide_to_samples[pep].add(sample)
         if file_modified:
             for unmodified, modified in zip(file_peptides, file_modified, strict=True):
                 if unmodified and "[Carbamidomethyl@C]" in modified:
@@ -784,6 +764,10 @@ def extend_fasta(  # noqa: PLR0913
     workers: int = 1,
 ) -> FilterResult:
     """Combine reference FASTAs and append filtered novel peptide predictions.
+
+    With canonical prefixes, only entries whose ID starts with one of them explain a peptide. A
+    peptide that reaches only other entries is appended once per reference spelling of the matched
+    window as ``{prefix}_nc_{n}``, so the search scores the reference peptide itself.
 
     Parameters
     ----------

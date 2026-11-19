@@ -26,7 +26,6 @@ from pyteomics import fasta
 from alphanovo.cli import search
 from alphanovo.constants.search import ACCEPT_PROBABILITY, APPENDED_PREFIX, DECOY_PREFIX
 from alphanovo.entrapment.accepted_psms import appended_only, iter_accepted_psms
-from alphanovo.utils.fasta_mapping import read_fasta_records
 from alphanovo.utils.fragpipe import (
     FragPipeRuntime,
     fragpipe_command,
@@ -34,7 +33,7 @@ from alphanovo.utils.fragpipe import (
     prepare_acquisitions,
     read_fragpipe_manifest,
 )
-from alphanovo.utils.io import dict2json
+from alphanovo.utils.io import dict2json, read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 # Replaces only the FASTA path of a FragPipe workflow and leaves every other byte of the template as written.
@@ -224,7 +223,7 @@ def _execute_search(config: DictConfig, *, scratch_root: Path | None = None) -> 
         )
         workflow = _search_workflow(config, stage)
         command = fragpipe_command(runtime, workflow, Path(manifest), stage)
-        environment = fragpipe_environment(Path(config.tools.java_home), stage, temporary_root=execution_root)
+        environment = fragpipe_environment(Path(config.tools.java_home), stage, execution_root)
         with (stage / "fragpipe.log").open("x", encoding="utf-8") as log:
             subprocess.run(command, cwd=stage, env=environment, stdout=log, stderr=subprocess.STDOUT, check=True)  # noqa: S603
         completed = {
@@ -402,7 +401,7 @@ def fragpipe_workflow_settings(config: DictConfig, database: Path) -> dict[str, 
     return settings
 
 
-def prepare_fragpipe_workflow(config: DictConfig, database: Path, workflow: Path) -> dict[str, str]:
+def prepare_fragpipe_workflow(config: DictConfig, database: Path, workflow: Path) -> None:
     """Write the search settings with this batch's database and slice count.
 
     Parameters
@@ -413,26 +412,22 @@ def prepare_fragpipe_workflow(config: DictConfig, database: Path, workflow: Path
         Target/decoy FASTA for this search batch.
     workflow : Path
         FragPipe workflow to create.
-
-    Returns
-    -------
-    dict of str to str
-        Scientific and reporting settings written to the workflow.
     """
     settings = fragpipe_workflow_settings(config, database)
     workflow.write_text("".join(f"{key}={value}\n" for key, value in settings.items()))
-    return settings
 
 
-def prepare_search_inputs(config: DictConfig, acquisitions: list[Path]) -> DictConfig:
+def prepare_search_inputs(config: DictConfig, acquisitions: list[Path], targets: Path) -> DictConfig:
     """Prepare decoys, workflow and acquisition manifest for the search stage.
 
     Parameters
     ----------
     config : DictConfig
-        Extended FASTA location, entrapment-style FragPipe defaults and tools.
+        Output directory, FragPipe workflow settings and tools.
     acquisitions : list of Path
         DDA files belonging to this independent search batch.
+    targets : Path
+        Target FASTA to search, such as the extended FASTA or a reference-only FASTA.
 
     Returns
     -------
@@ -443,11 +438,13 @@ def prepare_search_inputs(config: DictConfig, acquisitions: list[Path]) -> DictC
     directory = root / "search_inputs"
     directory.mkdir(parents=True, exist_ok=False)
     database = directory / "target_decoy.faa"
-    prepare_target_decoys(root / "extended.fasta", database)
+    prepare_target_decoys(targets, database)
     workflow = directory / "search.workflow"
     prepare_fragpipe_workflow(config, database, workflow)
     manifest = directory / "search.fp-manifest"
-    manifest.write_text("".join(f"{path.resolve()}\t{config.msfragger.experiment}\t\tDDA\n" for path in acquisitions))
+    manifest.write_text(
+        "".join(f"{acquisition.absolute()}\t{config.msfragger.experiment}\t\tDDA\n" for acquisition in acquisitions)
+    )
     prepared = cast("DictConfig", OmegaConf.create(OmegaConf.to_container(config, resolve=True)))
     prepared.paths.target_decoy_fasta = str(database.resolve())
     prepared.paths.fragpipe_workflow = str(workflow.resolve())
@@ -457,7 +454,7 @@ def prepare_search_inputs(config: DictConfig, acquisitions: list[Path]) -> DictC
 
 
 def _run_search_job(config: DictConfig, acquisitions: list[Path]) -> None:
-    prepared = prepare_search_inputs(config, acquisitions)
+    prepared = prepare_search_inputs(config, acquisitions, Path(config.paths.output_dir) / "extended.fasta")
     scratch_root = None if config.paths.scratch_root is None else Path(config.paths.scratch_root)
     run_dda_search(prepared, scratch_root=scratch_root)
 
@@ -487,7 +484,10 @@ def find_psm_reports(search_dir: Path) -> list[Path]:
 
 
 def analyze_dda_reports(search_dir: Path, output_path: Path) -> None:
-    """Count accepted target PSMs and those assigned only to appended AlphaNovo entries.
+    """Count accepted target PSMs and peptides, and those credited to AlphaNovo alone.
+
+    A PSM is AlphaNovo-only when every target protein it maps to is appended. A peptide sequence
+    is AlphaNovo-only when none of its accepted PSMs is credited to the reference.
 
     Parameters
     ----------
@@ -504,14 +504,15 @@ def analyze_dda_reports(search_dir: Path, output_path: Path) -> None:
     """
     reports = find_psm_reports(search_dir)
     psm_count = alphanovo_psm_count = 0
-    peptides, alphanovo_peptides = set(), set()
+    peptides, reference_peptides = set(), set()
     for match, targets in iter_accepted_psms(reports, ["Peptide"]):
         sequence = normalize_peptide_sequence(match["Peptide"])
         psm_count += 1
         peptides.add(sequence)
         if appended_only(targets):
             alphanovo_psm_count += 1
-            alphanovo_peptides.add(sequence)
+        else:
+            reference_peptides.add(sequence)
     output_path.write_text(
         "\n".join(
             (
@@ -520,7 +521,8 @@ def analyze_dda_reports(search_dir: Path, output_path: Path) -> None:
                 f"Accepted target PSMs (reported probability >= {ACCEPT_PROBABILITY}): {psm_count:,}",
                 f"Distinct peptide sequences (I/L equivalent): {len(peptides):,}",
                 f"AlphaNovo-only PSMs (every target protein appended): {alphanovo_psm_count:,}",
-                f"Distinct AlphaNovo-only peptide sequences (I/L equivalent): {len(alphanovo_peptides):,}",
+                "Distinct AlphaNovo-only peptide sequences (I/L equivalent, no accepted PSM credited to the "
+                f"reference): {len(peptides - reference_peptides):,}",
             )
         )
         + "\n"

@@ -23,12 +23,12 @@ from pyteomics import fasta
 from alphanovo.cli import dda_search, extend_fasta
 from alphanovo.cli.search import submit_stages
 from alphanovo.entrapment.controls import prediction_universe, shuffled_controls, write_interleaved_database
-from alphanovo.entrapment.panels import SHUFFLED_SEED, universe_screen_receipt
-from alphanovo.utils.fasta_mapping import read_fasta_records
+from alphanovo.entrapment.panels import shuffled_panel_sets
 from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.units import PT_PER_INCH, PT_PER_MM
+from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment import calibration, dda
@@ -77,7 +77,6 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
         universe,
         patterns,
         extend_fasta.load_reference_fasta([Path(prepared["common_reference"])]),
-        Path(config["scratch_root"]) / "shuffle_candidates.csv",
         workers=config["workflow"]["stages"]["prepare"]["cpus_per_task"],
     )
     targets = {parent for parent, _ in pairs}
@@ -88,18 +87,8 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
             output=handle,
         )
     receipt = {
-        "target": "pooled",
-        "entrap": "shuffled",
-        "r": len(pairs) / len(targets),
-        "n_target": len(targets),
+        **shuffled_panel_sets("pooled", pairs, iterations, dropped),
         "n_source_target": len(source_targets),
-        "dropped_unshufflable_targets": dropped,
-        "n_entrap": len(pairs),
-        "T_A": [parent for parent, _ in pairs],
-        "E_A": [control for _, control in pairs],
-        "pairs": pairs,
-        "shuffle_seed": SHUFFLED_SEED,
-        "target_universe_screen": universe_screen_receipt(),
         "inputs": {
             "targets": str(target_path),
             "source_targets": original["targets"],
@@ -110,7 +99,6 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
         "prediction_universe_sequences": len(universe),
         "prediction_universe_bag_patterns": len(patterns),
         "selection": prepared["selection"],
-        "shuffle_filter_iterations": iterations,
     }
     write_json(root / "entrapment_sets.json", receipt)
     return receipt
@@ -169,9 +157,9 @@ def _analyze(config: DictConfig) -> None:
     for level in dda.FDR_LEVELS:
         dda.filter_level(
             root / "search",
+            root / "search" / search_config.msfragger.experiment,
             Path(search_config.paths.target_decoy_fasta),
             level,
-            search_config.msfragger.experiment,
             executable,
         )
         hits = dda.load_accepted(dda.sweep_psm(root / "search", level), set(prepared["runs"]))

@@ -1,10 +1,12 @@
-# Run each stage from the repository root. Relative paths are relative to this file.
+# Run each stage from the repository root. Relative paths are relative to the repository root.
 # Each stage receives the pseudo-FDR level of the run 861759 predictions as `fdr`, which names its
 # output directory.
-layout: figure_layouts.yaml
+defaults:
+  - figure_layouts@layout
+  - _self_
 storage: /fs/pool/pool-mann-projects/Lebedev/dark
 inference: /fs/pool/pool-mann-projects/Lebedev/inference_861759_fig6_beam10_ret20_20261112
-output_root: ${inference}/figure6/fdr_${fdr}
+output_root: ${inference}/figure6_20261119/fdr_${fdr}
 search_dir: ${output_root}/search
 contaminants: ${storage}/fig6_mpnst/inputs/contaminants
 added_reference: ${storage}/shared/beam10_window_bags_novel_blast/added_reference
@@ -63,9 +65,9 @@ figure6:
     library_fasta: ${figure6.inputs.flow_root}/Logo/Figure 6j/libHL003_mpnst.fa
     rna_directory: /fs/pool/pool-mann-borgwardt/alphanovo/mpnst/RSEM
     gene_reference: ${storage}/pxg/ref/gencode.v42.primary_assembly.annotation.gtf.gz
-    schematic: assets/fig6_schematic.pdf
-    sorting_display: assets/sorting_display.json
-    gating: assets/gating.pdf
+    schematic: experiments/dark_immunopeptidome/assets/fig6_schematic.pdf
+    sorting_display: experiments/dark_immunopeptidome/assets/sorting_display.json
+    gating: experiments/dark_immunopeptidome/assets/gating.pdf
   outputs:
     search: ${search_dir}
     tables: ${output_root}/tables
@@ -88,6 +90,8 @@ figure6:
     control_max_rounds: 10
     control_chunk_size: 1000
     control_workers: ${figure6.settings.stages.tables.cpus_per_task}
+    # DDA acquisition of each well; its predictions are <acquisition>_predictions.csv.
+    dda_acquisition: 20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_{well}
     cell_line_wells:
       ST88-14: [C11, C12]
       ST88-3: [D1, D2]

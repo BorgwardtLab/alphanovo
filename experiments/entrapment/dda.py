@@ -15,18 +15,17 @@ entries intact would need substantial changes to the search engine or to the wor
 
 Commands
 --------
-search    run inside the job: FragPipe headless, then the Philosopher filter sweep
 analyze   evaluate lower, combined and paired estimates per run, level and evidence filter
 panels    render the four calibration tiles as one lettered supplementary figure
 
-``intact.py prepare-dda`` writes the run directories, one per panel under
-``<output-root>/<target>/dda_<prefix>_<donor>``, and submits the searches. A run directory
-contains the panel FASTA, target+decoy database and receipt, the mzML symlink, the FragPipe
-workflow and manifest, the sbatch script and the logs, so the search reruns from the directory.
+``intact.py prepare-dda`` creates one run directory per panel under
+``<output-root>/<target>/dda_<prefix>_<donor>`` with the panel's receipt and submits
+``search_panel`` there. The search uses ``config/dda_search.yaml`` through ``run_dda_search``:
+its inputs go to ``search_inputs/``, FragPipe writes ``search/``, and the filter sweep writes
+``sweep/``, which ``analyze`` reads.
 """
 
 import json
-import os
 import subprocess
 from itertools import chain
 from pathlib import Path
@@ -38,9 +37,11 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import typer
 from loguru import logger
+from omegaconf import DictConfig
 
+from alphanovo.cli.dda_search import prepare_search_inputs, run_dda_search
 from alphanovo.constants.search import ACCEPT_PROBABILITY, DECOY_PREFIX
-from alphanovo.entrapment.accepted_psms import passes_percolator_probability, target_proteins
+from alphanovo.entrapment.accepted_psms import passes_percolator_probability, read_target_rows
 from alphanovo.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
 from alphanovo.entrapment.panels import SEARCHABLE_MAX_LENGTH
 from alphanovo.utils.figures import layout
@@ -60,150 +61,54 @@ from experiments.entrapment.calibration import (
 )
 from experiments.entrapment.dia import REPOSITORY_ROOT
 
-FRAGPIPE_ROOT = PATHS["fragpipe_root"]
-FRAGPIPE_BIN = FRAGPIPE_ROOT / "bin" / "fragpipe"
 PHILOSOPHER_TOOL = Path("Philosopher") / "philosopher-v5.1.1"
-PHILOSOPHER_BIN = FRAGPIPE_ROOT / "tools" / PHILOSOPHER_TOOL
-WORKFLOW_TEMPLATE = FRAGPIPE_ROOT / "workflows" / "Default.workflow"
-VARIABLE_MODS = (
-    "15.9949,M,true,3; 42.0106,[^,false,1; 79.96633,STY,false,3; -17.0265,nQnC,false,1; -18.0106,nE,false,1; "
-    "4.025107,K,false,2; 6.020129,R,false,2; 8.014199,K,false,2; 10.008269,R,false,2; 0.0,site_10,false,1; "
-    "0.0,site_11,false,1; 0.0,site_12,false,1; 0.0,site_13,false,1; 0.0,site_14,false,1; 0.0,site_15,false,1; "
-    "0.0,site_16,false,1"
-)
-# The compute nodes have no system Java; this shared JDK is reachable from every node.
-JAVA_HOME = PATHS["java_home"]
-CLUSTERS = {"hpcl10": {"partition": "p.hpcl10", "qos": "normal_mann", "login_host": "hpcl11"}}
-CPUS = 32
-JOB_MEM_GB = 64
-HEAP_GB = 48
-TIME_LIMIT = "04:00:00"
-EXPERIMENT_NAME = "dda"
 DDA_OUTPUT_ROOT = PATHS["dda_output_root"]
 FDR_LEVELS = (0.001, 0.002, 0.003, 0.005, 0.0075, 0.01, 0.0125, 0.015, 0.02, 0.03, 0.05)
 MIN_LENGTH = 9
-PSM_COLUMNS = ["Peptide", "Probability", "Protein", "Mapped Proteins"]
 DEFAULT_PANEL_DIR = REPOSITORY_ROOT / "results" / "entrapment_dda"
 PAGE_W_PT = plot_settings.preset_sizes["single"] * PT_PER_MM
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
 
-def _philosopher(arguments: list[str], cwd: Path, executable: Path = PHILOSOPHER_BIN) -> None:
+def _philosopher(arguments: list[str], cwd: Path, executable: Path) -> None:
     subprocess.run([str(executable), *arguments], cwd=cwd, check=True)  # noqa: S603
 
 
-def _filter_arguments(level: float) -> list[str]:
-    return ["--psm", f"{level:g}", "--pep", f"{level:g}", "--ion", f"{level:g}"]
-
-
-def _write_workflow(target_decoy_fasta: Path, destination: Path) -> None:
-    """Default FragPipe workflow with the settings of the metaproteome searches.
-
-    Strict trypsin allows one missed cleavage and up to ``SEARCHABLE_MAX_LENGTH`` residues with
-    at most one variable modification, methionine oxidation; protein N-terminal acetylation and
-    N-terminal methionine clipping are off. ProteinProphet is off and the report filters at PSM,
-    ion and peptide level, so the appended and entrapment entries, each a one-peptide protein,
-    are judged by the same FDR method as the metaproteome searches.
-    """
-    overrides = {
-        "database.db-path": str(target_decoy_fasta),
-        "msfragger.misc.slice-db": "1",
-        "msfragger.calibrate_mass": "0",
-        "msfragger.allowed_missed_cleavage_1": "1",
-        "msfragger.digest_max_length": str(SEARCHABLE_MAX_LENGTH),
-        "msfragger.max_variable_mods_per_peptide": "1",
-        "msfragger.clip_nTerm_M": "false",
-        "msfragger.table.var-mods": VARIABLE_MODS,
-        "protein-prophet.run-protein-prophet": "false",
-        "phi-report.dont-use-prot-proph-file": "true",
-        "phi-report.filter": " ".join(_filter_arguments(WORKING_LEVEL)),
-    }
-    lines = [
-        line
-        for line in WORKFLOW_TEMPLATE.read_text(encoding="utf-8").splitlines()
-        if line.split("=", 1)[0] not in overrides
-    ]
-    lines.extend(f"{key}={value}" for key, value in overrides.items())
-    destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
-def _sbatch_script(run_dir: Path, cluster: dict[str, str]) -> str:
-    return "\n".join(
-        [
-            "#!/bin/bash",
-            f"#SBATCH --job-name=dda_entrap_{run_dir.parent.name}_{run_dir.name}",
-            f"#SBATCH --partition={cluster['partition']}",
-            f"#SBATCH --qos={cluster['qos']}",
-            f"#SBATCH --cpus-per-task={CPUS}",
-            f"#SBATCH --mem={JOB_MEM_GB}G",
-            f"#SBATCH --time={TIME_LIMIT}",
-            f"#SBATCH --output={run_dir}/slurm_%j.log",
-            "set -euo pipefail",
-            f"export JAVA_HOME={JAVA_HOME}",
-            'export PATH="$JAVA_HOME/bin:$PATH"',
-            f"cd {REPOSITORY_ROOT}",
-            f".venv/bin/python -m experiments.entrapment.dda search --run-dir {run_dir}",
-            "",
-        ]
-    )
-
-
-def _target_decoy_fasta(run_dir: Path) -> Path:
-    (db_path,) = [
-        line.split("=", 1)[1]
-        for line in (run_dir / "search.workflow").read_text(encoding="utf-8").splitlines()
-        if line.startswith("database.db-path=")
-    ]
-    return Path(db_path)
-
-
-def filter_level(
-    run_dir: Path,
-    target_decoy_fasta: Path,
-    level: float,
-    experiment_name: str = EXPERIMENT_NAME,
-    executable: Path = PHILOSOPHER_BIN,
-) -> None:
-    """Rerun Philosopher's filter and report at one FDR level in its own workspace."""
+def filter_level(run_dir: Path, pepxml_dir: Path, target_decoy_fasta: Path, level: float, executable: Path) -> None:
+    """Rerun Philosopher's filter and report at one FDR level in its own workspace under ``run_dir``."""
     level_dir = run_dir / "sweep" / f"fdr_{level:g}"
     level_dir.mkdir(parents=True)
     _philosopher(["workspace", "--init", "--nocheck"], level_dir, executable)
     _philosopher(["database", "--annotate", str(target_decoy_fasta), "--prefix", DECOY_PREFIX], level_dir, executable)
-    _philosopher(
-        ["filter", *_filter_arguments(level), "--tag", DECOY_PREFIX, "--pepxml", str(run_dir / experiment_name)],
-        level_dir,
-        executable,
-    )
+    thresholds = ["--psm", f"{level:g}", "--pep", f"{level:g}", "--ion", f"{level:g}"]
+    _philosopher(["filter", *thresholds, "--tag", DECOY_PREFIX, "--pepxml", str(pepxml_dir)], level_dir, executable)
     _philosopher(["report"], level_dir, executable)
     _philosopher(["workspace", "--clean", "--nocheck"], level_dir, executable)
     if not (level_dir / "psm.tsv").is_file():
         raise RuntimeError(f"philosopher wrote no psm.tsv in {level_dir}")
 
 
-@app.command()
-def search(run_dir: Path = typer.Option(..., help="A directory written by intact.py prepare-dda.")) -> None:
-    """Run FragPipe on one prepared panel, then the Philosopher filter sweep."""
-    configure_logging(run_dir / "dda.log")
-    fragpipe_home = run_dir / "fragpipe_home"
-    fragpipe_home.mkdir(exist_ok=True)
-    environment = {**os.environ, "JAVA_OPTS": f"{os.environ.get('JAVA_OPTS', '')} -Duser.home={fragpipe_home}".strip()}
-    command = [
-        str(FRAGPIPE_BIN),
-        "--headless",
-        *("--workflow", str(run_dir / "search.workflow")),
-        *("--manifest", str(run_dir / "search.fp-manifest")),
-        *("--workdir", str(run_dir)),
-        *("--config-tools-folder", str(FRAGPIPE_ROOT / "tools")),
-        *("--ram", str(HEAP_GB)),
-        *("--threads", str(CPUS)),
-    ]
-    subprocess.run(command, cwd=run_dir, env=environment, check=True)  # noqa: S603
-    if not (run_dir / EXPERIMENT_NAME / "psm.tsv").is_file():
-        raise RuntimeError(f"FragPipe wrote no psm.tsv in {run_dir / EXPERIMENT_NAME}")
-    target_decoy_fasta = _target_decoy_fasta(run_dir)
+def search_panel(config: DictConfig, targets: Path, acquisitions: list[Path]) -> None:
+    """Search one panel with the shared DDA workflow, then rerun Philosopher's filter at every FDR level.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        ``config/dda_search.yaml`` whose ``paths.output_dir`` is the panel's run directory.
+    targets : pathlib.Path
+        The panel's protein FASTA.
+    acquisitions : list of pathlib.Path
+        The DDA run the target's candidates were predicted from.
+    """
+    prepared = prepare_search_inputs(config, acquisitions, targets)
+    run_dda_search(prepared)
+    pepxml_dir = Path(prepared.paths.output_dir) / prepared.msfragger.experiment
+    executable = Path(prepared.tools.tools_folder) / PHILOSOPHER_TOOL
     for level in FDR_LEVELS:
-        filter_level(run_dir, target_decoy_fasta, level)
+        filter_level(
+            Path(config.paths.output_dir), pepxml_dir, Path(prepared.paths.target_decoy_fasta), level, executable
+        )
 
 
 def sweep_psm(run_dir: Path, level: float) -> Path:
@@ -226,15 +131,12 @@ def load_accepted(psm_path: Path, runs: set[str] | None = None) -> pd.DataFrame:
     pandas.DataFrame
         Accepted rows with normalized peptides and optional acquisition names.
     """
-    columns = [*PSM_COLUMNS, "Spectrum"] if runs is not None else PSM_COLUMNS
-    frame = pd.read_csv(psm_path, sep="\t", usecols=columns, keep_default_na=False)
-    proteins = frame[["Protein", "Mapped Proteins"]].apply(lambda row: target_proteins(row.to_dict()), axis=1)
-    frame = frame.loc[proteins.map(bool)].copy()
+    frame = read_target_rows(psm_path, ["Peptide", "Probability", *(["Spectrum"] if runs is not None else [])])
     if runs is not None:
         frame["run"] = frame["Spectrum"].str.rsplit(".", n=3).str[0]
         if set(frame["run"]) - runs:
             raise ValueError(f"Unexpected acquisitions in {psm_path}")
-    return flag_entrapment_hits(frame, proteins.loc[frame.index].map(";".join), frame["Peptide"], MIN_LENGTH)
+    return flag_entrapment_hits(frame, frame["targets"].map(";".join), frame["Peptide"], MIN_LENGTH)
 
 
 def sweep_rows(

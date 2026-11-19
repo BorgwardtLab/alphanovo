@@ -3,97 +3,17 @@
 I/O utilities.
 """
 
+import gzip
 import importlib.util
 import json
 import os
 import pickle
-import random
 import time
-from collections.abc import Generator
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
-import numpy as np
-import torch
 from loguru import logger
-from rich.progress import Progress, track
-
-_numpy_generators: dict[int, np.random.Generator] = {}
-
-
-def seed_worker(worker_id: int) -> None:
-    """Initialize random number generators for a DataLoader worker.
-
-    This function is intended to be used as the ``worker_init_fn`` argument
-    to a PyTorch DataLoader. It seeds both a numpy Generator (stored in a
-    module-level dict for later retrieval) and Python's ``random`` module.
-
-    Parameters
-    ----------
-    worker_id : int
-        The worker ID assigned by PyTorch's DataLoader.
-
-    See Also
-    --------
-    get_worker_rng : Retrieve the seeded numpy Generator for the current worker.
-
-    Example
-    -------
-    >>> import torch
-    >>> from torch.utils.data import DataLoader, TensorDataset
-    >>> from alphanovo.utils.io import seed_worker
-    >>> dataset = TensorDataset(torch.arange(8))
-    >>> loader = DataLoader(dataset, worker_init_fn=seed_worker, num_workers=0)
-    >>> isinstance(loader, DataLoader)
-    True
-    """
-    worker_seed = torch.initial_seed() % 2**32
-    _numpy_generators[worker_id] = np.random.default_rng(worker_seed)
-    random.seed(worker_seed)
-
-
-def get_worker_rng() -> np.random.Generator:
-    """Retrieve the seeded numpy Generator for the current DataLoader worker.
-
-    This function returns the numpy random Generator that was initialized
-    by :func:`seed_worker` for the current worker process. If called from
-    the main process (i.e., outside a DataLoader worker), it returns the
-    generator for worker ID 0.
-
-    Returns
-    -------
-    np.random.Generator
-        The seeded numpy random Generator for the current worker.
-
-    Raises
-    ------
-    RuntimeError
-        If called from a DataLoader worker whose ``worker_init_fn`` was not
-        set to :func:`seed_worker`.
-
-    See Also
-    --------
-    seed_worker : Initialize the random generators for a worker.
-
-    Example
-    -------
-    >>> import numpy as np
-    >>> from alphanovo.utils.io import get_worker_rng
-    >>> rng = get_worker_rng()
-    >>> isinstance(rng, np.random.Generator)
-    True
-    >>> rng.random(3).shape
-    (3,)
-    """
-    worker_info = torch.utils.data.get_worker_info()
-    if worker_info is not None:
-        wid = worker_info.id
-        if wid not in _numpy_generators:
-            raise RuntimeError(f"No RNG for worker {wid}. Pass worker_init_fn=seed_worker to your DataLoader.")
-        return _numpy_generators[wid]
-    if 0 not in _numpy_generators:
-        _numpy_generators[0] = np.random.default_rng(torch.initial_seed() % 2**32)
-    return _numpy_generators[0]
 
 
 def retrieve_first_n_files(directory: str, n: int) -> list[str]:
@@ -165,46 +85,6 @@ def json2dict(file_path: str) -> dict:
     """
     with open(file_path) as f:
         return json.load(f)
-
-
-def read_fasta(
-    file_path: str,
-    total_lines: int | None = None,
-) -> Generator[tuple[str, str]]:
-    """Read a FASTA file and yield sequences with progress tracking.
-
-    Parameters
-    ----------
-    file_path : str
-        The path to the FASTA file.
-    total_lines : int, optional
-        The total number of lines in the file for progress tracking.
-
-    Yields
-    ------
-    tuple[str, str]
-        A tuple of (sequence_identifier, sequence).
-    """
-    if not total_lines:
-        total_lines = sum(1 for _ in track(open(file_path), description="[green]Getting total..."))  # noqa: SIM115
-    with Progress() as progress:
-        task = progress.add_task("[green]Reading...", total=total_lines)
-
-        with open(file_path) as f:
-            seq_id, seq_data = None, []
-            for line_ in f:
-                progress.update(task, advance=1)
-                line = line_.strip()
-
-                if line.startswith(">"):
-                    if seq_id:
-                        yield seq_id, "".join(seq_data)
-                    seq_id, seq_data = line[1:], []
-                else:
-                    seq_data.append(line)
-
-            if seq_id:
-                yield seq_id, "".join(seq_data)
 
 
 def make_dir(
@@ -393,3 +273,58 @@ def import_from_path(name: str, path: str) -> Any:
     spec.loader.exec_module(module)
 
     return module
+
+
+def open_fasta(fasta_path: Path) -> TextIO:
+    """Open a plain or gzip-compressed FASTA for reading text.
+
+    Parameters
+    ----------
+    fasta_path : pathlib.Path
+        FASTA file; ``*.gz`` files are decompressed while reading.
+
+    Returns
+    -------
+    typing.TextIO
+        Text handle to the file.
+    """
+    if str(fasta_path).lower().endswith(".gz"):
+        return gzip.open(fasta_path, "rt", encoding="utf-8")
+    return open(fasta_path, encoding="utf-8")
+
+
+def read_fasta_records(fasta_path: str | Path) -> Iterator[tuple[str, str]]:
+    """Stream the records of a plain or gzip-compressed FASTA.
+
+    Parameters
+    ----------
+    fasta_path : str | pathlib.Path
+        FASTA file; ``*.gz`` files are decompressed while reading.
+
+    Yields
+    ------
+    tuple of (str, str)
+        The full header without its leading ``>`` and the concatenated sequence.
+
+    Example
+    -------
+    >>> from pyprojroot import here
+    >>> from alphanovo.utils.io import read_fasta_records
+    >>> next(read_fasta_records(here() / "tests/test_data/toy_proteome.fasta"))
+    ('TOY_PROT_ALPHA', 'ACDEFGHIKLM')
+    """
+    header: str | None = None
+    sequence: list[str] = []
+    with open_fasta(Path(fasta_path)) as handle:
+        for line in handle:
+            line = line.strip()  # noqa: PLW2901
+            if not line:
+                continue
+            if line.startswith(">"):
+                if header is not None:
+                    yield header, "".join(sequence)
+                header, sequence = line[1:], []
+            else:
+                sequence.append(line)
+    if header is not None:
+        yield header, "".join(sequence)

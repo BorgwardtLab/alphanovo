@@ -68,16 +68,15 @@ def fragpipe_command(runtime: FragPipeRuntime, workflow: Path, manifest: Path, s
     ]
 
 
-def fragpipe_environment(java_home: Path, stage: Path, *, temporary_root: Path | None = None) -> dict[str, str]:
+def fragpipe_environment(java_home: Path, stage: Path, temporary_root: Path) -> dict[str, str]:
     """Configure Java and temporary files for a FragPipe search.
 
     Parameters
     ----------
     java_home, stage : pathlib.Path
         Installed JDK root and existing private search workspace.
-    temporary_root : pathlib.Path or None, optional
-        Private execution directory for temporary files. Defaults to the search
-        workspace.
+    temporary_root : pathlib.Path
+        Private execution directory for temporary files.
 
     Returns
     -------
@@ -85,7 +84,7 @@ def fragpipe_environment(java_home: Path, stage: Path, *, temporary_root: Path |
         Process environment for FragPipe.
     """
     home = stage / "fragpipe_home"
-    temporary = (stage if temporary_root is None else temporary_root) / "tmp"
+    temporary = temporary_root / "tmp"
     home.mkdir(mode=0o700, exist_ok=False)
     temporary.mkdir(mode=0o700, exist_ok=False)
     environment = os.environ.copy()

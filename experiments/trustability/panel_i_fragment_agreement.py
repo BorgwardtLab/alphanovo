@@ -1,12 +1,14 @@
 """Record the DIA fragment evidence for panels g and i, and correlate it with the library."""
 
 from pathlib import Path
+from typing import cast
 
 import pandas as pd
 import typer
+from hydra import compose, initialize_config_dir
 from loguru import logger
+from omegaconf import OmegaConf
 
-from alphanovo.utils.figures.config import load_config
 from experiments.trustability.mpnst_inputs import best_precursors, load_report, predicted_grids
 
 app = typer.Typer(add_completion=False)
@@ -56,10 +58,12 @@ def fragment_agreement_table(
 @app.command()
 def prep(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False)) -> None:
     """Write the accepted-precursor list, a run-filtered report copy, and the predicted grid."""
-    cfg = load_config(config)["mpnst"]
-    inputs, work = cfg["inputs"], cfg["outputs"]["work"]
+    with initialize_config_dir(version_base="1.3", config_dir=str(config.parent.resolve())):
+        figures = compose(config.stem)
+    cfg = cast("dict", OmegaConf.to_container(figures.mpnst, resolve=True))
+    inputs, work = cfg["inputs"], Path(cfg["outputs"]["work"])
     work.mkdir(parents=True, exist_ok=True)
-    accepted = load_report(inputs["report"], inputs["detections"], cfg["settings"])
+    accepted = load_report(Path(inputs["report"]), Path(inputs["detections"]), cfg["settings"])
     best = best_precursors(accepted)
     best.to_parquet(work / "accepted.parquet")
     logger.info("{} precursors over {} runs", len(best), best.Run.nunique())
@@ -69,7 +73,7 @@ def prep(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     mini.to_parquet(work / "mini_report.parquet")
     logger.info("Mini report: {} rows", len(mini))
 
-    predicted = predicted_grids(inputs["speclib"], set(best.sequence.unique()))
+    predicted = predicted_grids(Path(inputs["speclib"]), set(best.sequence.unique()))
     predicted.to_parquet(work / "predicted_grid.parquet")
     logger.info("Predicted grid: {} rows", len(predicted))
 
@@ -77,7 +81,8 @@ def prep(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
 @app.command()
 def merge(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False)) -> None:
     """Combine the sliced parts into observed_all.parquet."""
-    work = load_config(config)["mpnst"]["outputs"]["work"]
+    with initialize_config_dir(version_base="1.3", config_dir=str(config.parent.resolve())):
+        work = Path(compose(config.stem).mpnst.outputs.work)
     best = pd.read_parquet(work / "accepted.parquet")
     parts = sorted(work.glob("observed_part_*.parquet"))
     observed = pd.concat([pd.read_parquet(path) for path in parts], ignore_index=True).drop_duplicates(
