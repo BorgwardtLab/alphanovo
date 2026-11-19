@@ -189,7 +189,7 @@ The workflow stores .NET CLI state in a mode-`0700`, per-user directory below `T
 
 [`scripts/dia_search/generate_speclib.py`](../scripts/dia_search/generate_speclib.py) is an isolated PEP 723 entry point with a sibling `peptide_inputs.py` helper. It pins Python 3.11 and declares `peptdeep[hla]`, CUDA PyTorch, pandas, Typer, and Loguru independently of the repository's Python 3.13 environment; it does not require installing the `alphanovo` package.
 
-The `speclib` stage launches it with `uv run --python 3.11 --script`. The first run provisions the environment; later runs reuse uv's cache. The workflow requests a GPU for peptdeep prediction; the standalone generator also accepts `--device cpu` for small smoke runs.
+Before submitting the `speclib` stage, the workflow builds this environment with `uv sync --script`, and each job runs the environment's interpreter. Parallel searches therefore share one prepared environment instead of each creating it in the uv cache. After a change to the script header, the first submission downloads the new dependencies on the submitting machine. The workflow requests a GPU for peptdeep prediction; the standalone generator also accepts `--device cpu` for small smoke runs.
 
 In HLA mode, `speclib.binding_model=null` uses peptdeep's built-in human pretrained HLA model. To use another peptdeep-compatible HLA classifier checkpoint, pass `speclib.binding_model=/path/to/model`; the workflow loads that path with peptdeep's `HLA1_Binding_Classifier.load` method.
 
