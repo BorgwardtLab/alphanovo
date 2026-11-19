@@ -1,7 +1,7 @@
 """MPNST population selection shared by the Figure 3 table producers.
 
 Paths and selection settings come from the ``mpnst`` section of ``figures.yaml``; the
-population itself comes from the Figure 6 configuration that section names.
+population itself is the Figure 6 ``mpnst_detections.csv`` that section names.
 """
 
 from pathlib import Path
@@ -10,11 +10,21 @@ import pandas as pd
 import pyarrow.compute as pc
 import pyarrow.dataset as ds
 from loguru import logger
+from pyarrow import csv
 
-from alphanovo.utils.figures.config import load_config
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 POPULATION_SIDE = {"Canonical": "canonical", "Noncanonical": "appended"}
+LIBRARY_COLUMNS = {
+    "sequence": "StrippedPeptide",
+    "precursor_charge": "PrecursorCharge",
+    "library_rt": "RT",
+    "series": "FragmentType",
+    "fragment_charge": "FragmentCharge",
+    "number": "FragmentNumber",
+    "predicted": "RelativeIntensity",
+    "loss": "FragmentLossType",
+}
 REPORT_COLUMNS = [
     "Run",
     "Stripped.Sequence",
@@ -25,11 +35,6 @@ REPORT_COLUMNS = [
     "RT",
     "Precursor.Normalised",
 ]
-
-
-def population_table(figure6_config: Path) -> Path:
-    """Path of the ``mpnst_detections.csv`` population table that a Figure 6 configuration writes."""
-    return load_config(figure6_config)["figure6"]["outputs"]["tables"] / "mpnst_detections.csv"
 
 
 def _well(run: str, well_lines: dict[str, str]) -> str | None:
@@ -47,7 +52,7 @@ def load_report(report: Path, detections: Path, settings: dict) -> pd.DataFrame:
     detections : pathlib.Path
         Figure 6 ``mpnst_detections.csv`` (peptide, population, origin, wells).
     settings : dict
-        ``max_pep`` (exclusive), ``min_length`` and ``well_lines`` (well to cell line and
+        ``max_pep`` (inclusive), ``min_length`` and ``well_lines`` (well to cell line and
         IFNg condition) of the ``mpnst`` configuration section.
 
     Returns
@@ -62,7 +67,7 @@ def load_report(report: Path, detections: Path, settings: dict) -> pd.DataFrame:
     frame["well"] = frame.Run.map(lambda run: _well(run, well_lines))
     if frame.well.isna().any():
         raise ValueError(f"runs outside the MPNST wells: {sorted(frame.loc[frame.well.isna(), 'Run'].unique())}")
-    gate = (frame["PEP"] < max_pep) & (frame["Stripped.Sequence"].str.len() >= min_length)
+    gate = (frame["PEP"] <= max_pep) & (frame["Stripped.Sequence"].str.len() >= min_length)
     frame = frame[gate].copy()
     frame["sequence"] = frame["Stripped.Sequence"]
     frame["peptide"] = frame["Stripped.Sequence"].map(normalize_peptide_sequence)
@@ -72,7 +77,7 @@ def load_report(report: Path, detections: Path, settings: dict) -> pd.DataFrame:
     frame = frame.merge(matrix, on="peptide", how="left", validate="many_to_one")
     excluded = ~frame.population.isin(POPULATION_SIDE)
     logger.info(
-        "Gate PEP<{} len>={}: {} rows; excluded {} rows ({} source-match rows, {} rows of peptides outside the matrix)",
+        "Gate PEP<={} len>={}: {} rows; excluded {} rows ({} source-match rows, {} rows of peptides outside the matrix)",
         max_pep,
         min_length,
         len(frame),
@@ -94,6 +99,29 @@ def load_report(report: Path, detections: Path, settings: dict) -> pd.DataFrame:
     return frame
 
 
+def accepted_exemplar(accepted: pd.DataFrame, exemplars: list[dict]) -> pd.Series:
+    """The accepted row of the first configured example precursor that this population accepts.
+
+    Parameters
+    ----------
+    accepted : pandas.DataFrame
+        Best-PEP precursors of the population, as :func:`best_precursors` returns them.
+    exemplars : list of dict
+        Candidate examples in preference order, each with ``sequence`` and ``charge``.
+
+    Returns
+    -------
+    pandas.Series
+        The chosen precursor's row, with its best-PEP ``Run`` and its ``PEP``.
+    """
+    for candidate in exemplars:
+        rows = accepted[(accepted.sequence == candidate["sequence"]) & (accepted.charge == candidate["charge"])]
+        if not rows.empty:
+            logger.info("Example precursor {} {}+", candidate["sequence"], candidate["charge"])
+            return rows.iloc[0]
+    raise ValueError(f"none of the configured examples is in the population: {exemplars}")
+
+
 def best_precursors(frame: pd.DataFrame) -> pd.DataFrame:
     """The best-PEP spelling and run of each I/L-normalised peptide and charge.
 
@@ -106,6 +134,11 @@ def best_precursors(frame: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+def library_dataset(speclib: Path) -> ds.Dataset:
+    """The AlphaPeptDeep spectral library TSV that the search space was built from, as a dataset."""
+    return ds.dataset(str(speclib), format=ds.CsvFileFormat(parse_options=csv.ParseOptions(delimiter="\t")))
+
+
 def library_retention_times(speclib: Path, sequences: set[str]) -> pd.DataFrame:
     """One library retention time per library spelling and charge.
 
@@ -114,43 +147,30 @@ def library_retention_times(speclib: Path, sequences: set[str]) -> pd.DataFrame:
     recalibrates it to each run and cannot test the prediction.
     """
     rows = (
-        ds.dataset(str(speclib), format="parquet")
+        library_dataset(speclib)
         .to_table(
-            columns=["Stripped.Sequence", "Precursor.Charge", "RT"],
-            filter=pc.field("Stripped.Sequence").isin(sorted(sequences)),
+            columns={
+                "sequence": pc.field(LIBRARY_COLUMNS["sequence"]),
+                "charge": pc.field(LIBRARY_COLUMNS["precursor_charge"]),
+                "library_rt": pc.field(LIBRARY_COLUMNS["library_rt"]),
+            },
+            filter=pc.field(LIBRARY_COLUMNS["sequence"]).isin(sorted(sequences)),
         )
         .to_pandas()
     )
-    rows = rows.drop_duplicates(["Stripped.Sequence", "Precursor.Charge"])
-    return rows.rename(columns={"Stripped.Sequence": "sequence", "Precursor.Charge": "charge", "RT": "library_rt"})
+    return rows.drop_duplicates(["sequence", "charge"])
 
 
 def predicted_grids(speclib: Path, sequences: set[str]) -> pd.DataFrame:
     """Library fragment intensities (b/y, no loss) for the wanted spellings, per-precursor normalised."""
-    columns = [
-        "Stripped.Sequence",
-        "Precursor.Charge",
-        "Fragment.Type",
-        "Fragment.Charge",
-        "Fragment.Series.Number",
-        "Relative.Intensity",
-    ]
-    condition = pc.field("Stripped.Sequence").isin(sorted(sequences)) & (pc.field("Fragment.Loss.Type") == "noloss")
-    frame = (
-        ds.dataset(str(speclib), format="parquet")
-        .to_table(columns=columns, filter=condition)
-        .to_pandas()
-        .rename(
-            columns={
-                "Stripped.Sequence": "sequence",
-                "Precursor.Charge": "precursor_charge",
-                "Fragment.Type": "series",
-                "Fragment.Charge": "fragment_charge",
-                "Fragment.Series.Number": "number",
-                "Relative.Intensity": "predicted",
-            }
-        )
+    columns = {
+        key: pc.field(LIBRARY_COLUMNS[key])
+        for key in ("sequence", "precursor_charge", "series", "fragment_charge", "number", "predicted")
+    }
+    condition = pc.field(LIBRARY_COLUMNS["sequence"]).isin(sorted(sequences)) & (
+        pc.field(LIBRARY_COLUMNS["loss"]) == "noloss"
     )
+    frame = library_dataset(speclib).to_table(columns=columns, filter=condition).to_pandas()
     frame = frame.drop_duplicates(["sequence", "precursor_charge", "series", "fragment_charge", "number"])
     peak = frame.groupby(["sequence", "precursor_charge"]).predicted.transform("max")
     frame["predicted"] = frame.predicted / peak

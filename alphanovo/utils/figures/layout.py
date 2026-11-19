@@ -5,7 +5,7 @@ letters and rows are stacked. A figure is placed by drawing it, measuring the ro
 ticks, labels and titles take, and resizing the axes until those decorations fit.
 """
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -364,6 +364,67 @@ def panel_letter(fig: Figure, left: float, baseline: float, letter: str) -> Text
     >>> plt.close(fig)
     """
     return fig.text(*page_point(fig, left, baseline), letter, ha="left", va="baseline", **plot_settings.panel_label)
+
+
+def write_panel_letters(
+    fig: Figure,
+    axes: Mapping[str, Axes],
+    letters: Mapping[str, float],
+    rows: Sequence[tuple[str, str]],
+) -> None:
+    """Write each row of panel letters on the title baseline of the row's reference axes.
+
+    Parameters
+    ----------
+    fig : Figure
+        Figure to write on.
+    axes : mapping of str to Axes
+        Axes by panel name.
+    letters : mapping of str to float
+        Points from the page's left edge to each letter.
+    rows : sequence of tuple
+        The letters of one row and the name of the axes whose title sets their baseline.
+
+    Example
+    -------
+    >>> import matplotlib.pyplot as plt
+    >>> from alphanovo.utils.figures.layout import write_panel_letters
+    >>> fig = plt.figure(figsize=(2.0, 1.0))
+    >>> ax = fig.add_axes([0.2, 0.2, 0.6, 0.5])
+    >>> _ = ax.set_title("title")
+    >>> fig.canvas.draw()
+    >>> write_panel_letters(fig, {"left": ax}, {"a": 0.0, "b": 72.0}, [("ab", "left")])
+    >>> sorted(text.get_text() for text in fig.texts)
+    ['a', 'b']
+    >>> plt.close(fig)
+    """
+    for row, reference in rows:
+        baseline = title_baseline_pt(axes[reference])
+        for letter in row:
+            panel_letter(fig, letters[letter], baseline, letter)
+
+
+def place_axes(fig: Figure, axes: Mapping[str, Axes], boxes: Mapping[str, Sequence[float]]) -> list[float]:
+    """Move every axes into its box and return the coordinates of all boxes for :func:`settle_layout`.
+
+    Parameters
+    ----------
+    fig : Figure
+        Figure holding the axes.
+    axes : mapping of str to Axes
+        Axes by panel name. Every axes needs a box.
+    boxes : mapping of str to sequence of float
+        Left, top, width and height in points by panel name. A box without axes, such as room
+        kept for a schematic placed later, is returned but not filled.
+
+    Returns
+    -------
+    list of float
+        The coordinates of every box, in box order.
+    """
+    for name, ax in axes.items():
+        ax.set_position(page_rect(fig, *boxes[name]))
+    return [value for box in boxes.values() for value in box]
 
 
 def columns(

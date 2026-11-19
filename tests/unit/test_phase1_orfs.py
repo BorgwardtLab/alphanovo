@@ -33,7 +33,7 @@ def test_orf_table_normalises_and_reads_tiers(catalogue):
 
 def test_match_peptides_exact_and_mass_equivalent(catalogue, canonical):
     # GG and N share a residue mass, so the second peptide reaches ORF 1 in one substitution.
-    hits = phase1_orfs.match_peptides({"APEPTIDEGGKII", "APEPTIDENKII"}, catalogue, canonical)
+    hits = phase1_orfs.match_peptides({"APEPTIDEGGKII", "APEPTIDENKII"}, catalogue, canonical, 2)
     by_peptide = hits.set_index("peptide")
     assert by_peptide.loc["APEPTIDEGGKII", "substitutions"] == 0
     assert by_peptide.loc["APEPTIDEGGKII", "orf"] == "c1riboseqorf1"
@@ -55,12 +55,12 @@ def test_zero_substitutions_uses_only_exact_orf_and_canonical_matches(catalogue,
 
 
 def test_match_peptides_skips_canonical_peptides(catalogue, canonical):
-    hits = phase1_orfs.match_peptides({"NAGGQFSTVR", "SNAGGQFST"}, catalogue, canonical)
+    hits = phase1_orfs.match_peptides({"NAGGQFSTVR", "SNAGGQFST"}, catalogue, canonical, 2)
     assert hits.empty
 
 
 def test_recovery_by_tier_counts_orfs_and_peptides(catalogue, canonical):
-    hits = phase1_orfs.match_peptides({"APEPTIDEGGKII", "KAPEPTIDEGGK"}, catalogue, canonical)
+    hits = phase1_orfs.match_peptides({"APEPTIDEGGKII", "KAPEPTIDEGGK"}, catalogue, canonical, 2)
     recovery = phase1_orfs.recovery_by_tier(hits, catalogue)
     assert recovery.index.tolist() == list(phase1_orfs.TIER_ORDER)
     assert recovery.loc["hla_tier1b", ["catalogue", "orfs", "peptides"]].tolist() == [1, 1, 2]
@@ -70,9 +70,9 @@ def test_recovery_by_tier_counts_orfs_and_peptides(catalogue, canonical):
 
 def test_two_substitutions_and_same_depth_canonical_precedence(catalogue):
     orfs = catalogue.iloc[[0]].assign(sequence="AGGGGKII")
-    hits = phase1_orfs.match_peptides({"ANNKII"}, orfs, {})
+    hits = phase1_orfs.match_peptides({"ANNKII"}, orfs, {}, 2)
     assert hits[["orf_spelling", "substitutions"]].values.tolist() == [["AGGGGKII", 2]]
-    assert phase1_orfs.match_peptides({"ANNKII"}, orfs, {"canonical": "AGGGGKII"}).empty
+    assert phase1_orfs.match_peptides({"ANNKII"}, orfs, {"canonical": "AGGGGKII"}, 2).empty
     assert phase1_orfs.match_peptides({"ANNKII"}, orfs, {}, max_substitutions=1).empty
 
 
@@ -81,12 +81,12 @@ def test_two_substitutions_and_same_depth_canonical_precedence(catalogue):
 )
 def test_canonical_precedence_across_all_depths(catalogue, orf, canonical):
     orfs = catalogue.iloc[[0]].assign(sequence="X" + orf + "X")
-    assert phase1_orfs.match_peptides({"DDPEPTIDE"}, orfs, {"canonical": "X" + canonical + "X"}).empty
+    assert phase1_orfs.match_peptides({"DDPEPTIDE"}, orfs, {"canonical": "X" + canonical + "X"}, 2).empty
 
 
 def test_orf_selection_keeps_earliest_depth_then_sorted_spelling(catalogue):
     orfs = catalogue.iloc[:2].assign(sequence=["XNDPEPTIDEX", "XDNPEPTIDEX"])
-    hits = phase1_orfs.match_peptides({"DDPEPTIDE"}, orfs, {})
+    hits = phase1_orfs.match_peptides({"DDPEPTIDE"}, orfs, {}, 2)
     assert hits.orf_spelling.tolist() == ["DNPEPTIDE"]
     assert hits.substitutions.tolist() == [1]
 

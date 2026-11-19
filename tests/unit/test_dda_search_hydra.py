@@ -35,28 +35,6 @@ def pipeline_config(hydra_config, tmp_path):
     return config
 
 
-@pytest.mark.parametrize(
-    ("first", "only", "expected"),
-    [
-        ("inference", None, ("inference", "extend_fasta", "search", "analysis")),
-        ("extend_fasta", None, ("extend_fasta", "search", "analysis")),
-        ("search", None, ("search", "analysis")),
-        ("inference", "search", ("search",)),
-    ],
-)
-def test_selected_stages_preserve_execution_order(pipeline_config, first, only, expected):
-    pipeline_config.workflow.from_stage = first
-    pipeline_config.workflow.only_stage = only
-    assert tuple(search.select_steps(pipeline_config, dda_search.DDA_SEARCH_STEPS)) == expected
-
-
-def test_conflicting_stage_selectors_fail(pipeline_config):
-    pipeline_config.workflow.from_stage = "search"
-    pipeline_config.workflow.only_stage = "analysis"
-    with pytest.raises(ValueError, match="cannot both select"):
-        search.select_steps(pipeline_config, dda_search.DDA_SEARCH_STEPS)
-
-
 def test_submit_pipeline_chains_whole_inference_array_to_search_and_analysis(pipeline_config, tmp_path, monkeypatch):
     executors = [Mock() for _ in dda_search.DDASearchStep]
     for index, executor in enumerate(executors):
@@ -104,6 +82,7 @@ def test_report_counts_accepted_target_psms_and_alphanovo_only_assignments(tmp_p
         ("PEPTIDELK", "0.99", "rev_reference", "reference"),
         ("DECOYPEPTIDEK", "1", "rev_reference", ""),
         ("LOWERPEPTIDEK", "0.989", "a|alphanovo_2", ""),
+        ("APPENDEDPEPTIDEK", "0.995", "a|alphanovo_3", ""),
     ]
     with (search / "psm.tsv").open("w", newline="") as stream:
         writer = csv.writer(stream, delimiter="\t")
@@ -112,10 +91,13 @@ def test_report_counts_accepted_target_psms_and_alphanovo_only_assignments(tmp_p
     destination = tmp_path / "dda_search_report.txt"
     dda_search.analyze_dda_reports(search.parent, destination)
     report = destination.read_text()
-    assert "Accepted target PSMs (reported probability >= 0.99): 4" in report
-    assert "Distinct peptide sequences (I/L equivalent): 1" in report
-    assert "AlphaNovo-only PSMs (every target protein appended): 1" in report
-    assert "Distinct AlphaNovo-only peptide sequences (I/L equivalent): 1" in report
+    assert "Accepted target PSMs (reported probability >= 0.99): 5" in report
+    assert "Distinct peptide sequences (I/L equivalent): 2" in report
+    assert "AlphaNovo-only PSMs (every target protein appended): 2" in report
+    assert (
+        "Distinct AlphaNovo-only peptide sequences (I/L equivalent, no accepted PSM credited to the reference): 1"
+        in report
+    )
     with (search / "psm.tsv").open("a", newline="") as stream:
         csv.writer(stream, delimiter="\t").writerow(("INVALIDPEPTIDEK", "nan", "reference", ""))
     with pytest.raises(ValueError, match="Invalid reported Percolator probability"):

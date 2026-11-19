@@ -14,7 +14,7 @@ from pyteomics import fasta
 
 from alphanovo.cli import dda_search
 from alphanovo.constants.search import DECOY_PREFIX
-from alphanovo.entrapment.panels import build_shuffled_pairs, filter_candidates, prediction_frames, result_receipt
+from alphanovo.entrapment.panels import build_shuffled_pairs, prediction_frames, unexplained_by_reference
 from alphanovo.utils.anchor_bag_matcher import parse_pattern
 from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, PREDICTION_COLUMN_PEPTIDE_UNMODIFIED
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -72,12 +72,11 @@ def prediction_universe(predictions: list[Path]) -> tuple[set[str], set[str]]:
     return sequences, patterns
 
 
-def shuffled_controls(  # noqa: PLR0913
+def shuffled_controls(
     targets: list[str],
     universe: set[str],
     patterns: set[str],
     reference: dict[str, str],
-    candidate_csv: Path,
     workers: int,
 ) -> tuple[list[tuple[str, str]], list[dict[str, object]], list[str]]:
     """Pair candidates with shuffles that no prediction proposed and the reference does not explain.
@@ -92,8 +91,6 @@ def shuffled_controls(  # noqa: PLR0913
         Every proposed bag pattern.
     reference : dict of str to str
         Reference proteins the controls are screened against.
-    candidate_csv : pathlib.Path
-        Scratch prediction CSV rewritten for each screened batch of shuffles.
     workers : int
         Processes scanning the reference.
 
@@ -104,14 +101,9 @@ def shuffled_controls(  # noqa: PLR0913
     """
     ambiguity = _group_patterns(patterns)
 
-    def screen(candidates: list[tuple[str, str]]) -> tuple[set[str], dict]:
-        rejected = _matching_patterns({sequence for _, sequence in candidates}, ambiguity)
-        remaining = [(target, sequence) for target, sequence in candidates if sequence not in rejected]
-        record = {"ambiguity_rejected": len(rejected)}
-        if not remaining:
-            return set(), record
-        result = filter_candidates([sequence for _, sequence in remaining], reference, candidate_csv, workers=workers)
-        return set(result.novel_peptides), {**record, **result_receipt(result)}
+    def screen(candidates: list[tuple[str, str]]) -> set[str]:
+        sequences = {sequence for _, sequence in candidates}
+        return unexplained_by_reference(sequences - _matching_patterns(sequences, ambiguity), reference, workers)
 
     return build_shuffled_pairs(targets, universe, screen)
 

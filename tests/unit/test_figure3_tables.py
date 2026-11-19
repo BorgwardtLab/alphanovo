@@ -5,9 +5,15 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from hydra import compose, initialize_config_dir
+from omegaconf import OmegaConf
 
-from alphanovo.utils.figures.config import load_config
-from experiments.trustability.mpnst_inputs import load_report
+from experiments.trustability.mpnst_inputs import (
+    accepted_exemplar,
+    library_retention_times,
+    load_report,
+    predicted_grids,
+)
 from experiments.trustability.panel_g_sequence_coverage import coverage_table
 from experiments.trustability.panel_hj_rt_cv import cv_table, retention_time_table
 from experiments.trustability.panel_i_fragment_agreement import fragment_agreement_table
@@ -16,7 +22,11 @@ from experiments.trustability.tables import require_coverage
 
 @pytest.fixture(scope="module")
 def settings():
-    return load_config(Path(__file__).parents[2] / "experiments/trustability/figures.yaml")["mpnst"]["settings"]
+    with initialize_config_dir(
+        version_base="1.3", config_dir=str(Path(__file__).parents[2] / "experiments/trustability")
+    ):
+        figures = compose("figures")
+    return OmegaConf.to_container(figures.mpnst.settings, resolve=True)
 
 
 @pytest.fixture
@@ -28,6 +38,7 @@ def report_paths(tmp_path):
         ("GGGGGGGGG", 0.001),
         ("WWWWWWWWW", 0.001),
         ("ALLPEPTIDE", 0.01),
+        ("AILPEPTIDE", 0.02),
         ("SHORT", 0.001),
     ):
         rows.append(
@@ -55,13 +66,13 @@ def report_paths(tmp_path):
     return report, detections
 
 
-def test_report_uses_matrix_population_and_strict_pep_without_qvalue_cut(report_paths, settings):
+def test_report_uses_matrix_population_and_inclusive_pep_without_qvalue_cut(report_paths, settings):
     table = load_report(*report_paths, settings)
-    assert table.sequence.tolist() == ["ALLPEPTIDE", "AILPEPTIDE"]
-    assert table.peptide.tolist() == ["AIIPEPTIDE", "AIIPEPTIDE"]
-    assert table.side.tolist() == ["appended", "appended"]
-    assert table.origin.tolist() == ["folded", "folded"]
-    assert table.well.tolist() == ["C7", "C7"]
+    assert table.sequence.tolist() == ["ALLPEPTIDE", "AILPEPTIDE", "ALLPEPTIDE"]
+    assert table.peptide.tolist() == ["AIIPEPTIDE"] * 3
+    assert table.side.tolist() == ["appended"] * 3
+    assert table.origin.tolist() == ["folded"] * 3
+    assert table.well.tolist() == ["C7"] * 3
     assert table["Q.Value"].eq(0.5).all()
 
 
@@ -201,10 +212,10 @@ def test_rt_uses_exact_best_pep_spelling_and_median_observed_rt(tmp_path):
             "Run": ["r1", "r2", "r3"],
         }
     )
-    library = tmp_path / "library.parquet"
-    pd.DataFrame(
-        {"Stripped.Sequence": ["ALLPEPTIDE", "AILPEPTIDE"], "Precursor.Charge": 2, "RT": [0.8, 0.4]}
-    ).to_parquet(library)
+    library = tmp_path / "speclib.tsv"
+    pd.DataFrame({"StrippedPeptide": ["ALLPEPTIDE", "AILPEPTIDE"], "PrecursorCharge": 2, "RT": [0.8, 0.4]}).to_csv(
+        library, sep="\t", index=False
+    )
     result = retention_time_table(report, library)
     assert result.sequence.tolist() == ["AILPEPTIDE"]
     assert result.library_rt.iloc[0] == 0.4
@@ -221,3 +232,38 @@ def test_missing_evidence_reports_exact_run_and_spelling(tmp_path):
     pd.testing.assert_frame_equal(pd.read_csv(output), required.iloc[[1]].reset_index(drop=True))
     require_coverage(required, required, ["Run", "sequence", "charge"], output)
     assert pd.read_csv(output).empty
+
+
+def test_the_example_precursor_is_the_first_candidate_the_population_accepts():
+    accepted = pd.DataFrame({"Run": ["r1", "r2"], "sequence": ["AILPEPTIDE", "GGGGGGGGG"], "charge": [2, 2]})
+    candidates = [
+        {"sequence": "ALLPEPTIDE", "charge": 2, "source": "first"},
+        {"sequence": "AILPEPTIDE", "charge": 2, "source": "second"},
+    ]
+    assert accepted_exemplar(accepted, candidates).Run == "r1"
+    assert accepted_exemplar(accepted, [{"sequence": "GGGGGGGGG", "charge": 2}, *candidates]).Run == "r2"
+    with pytest.raises(ValueError, match="none of the configured examples"):
+        accepted_exemplar(accepted, [{"sequence": "AILPEPTIDE", "charge": 3}])
+
+
+def test_library_readers_take_retention_times_and_unmodified_b_y_fragments(tmp_path):
+    rows = pd.DataFrame(
+        {
+            "ModifiedPeptide": ["_ALLPEPTIDE_"] * 3,
+            "PrecursorCharge": 2,
+            "RT": 0.4,
+            "StrippedPeptide": ["ALLPEPTIDE"] * 3,
+            "FragmentType": ["b", "y", "y"],
+            "RelativeIntensity": [0.5, 1.0, 0.2],
+            "FragmentCharge": 1,
+            "FragmentNumber": [3, 4, 5],
+            "FragmentLossType": ["noloss", "noloss", "H2O"],
+        }
+    )
+    library = tmp_path / "speclib.tsv"
+    rows.to_csv(library, sep="\t", index=False)
+    retention = library_retention_times(library, {"ALLPEPTIDE"})
+    assert retention.to_dict("records") == [{"sequence": "ALLPEPTIDE", "charge": 2, "library_rt": 0.4}]
+    grid = predicted_grids(library, {"ALLPEPTIDE"})
+    assert grid.series.tolist() == ["b", "y"]
+    assert grid.predicted.tolist() == [0.5, 1.0]

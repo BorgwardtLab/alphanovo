@@ -453,8 +453,18 @@ def prepare_speclib_environment(repository_root: Path) -> Path:
     return Path(found.stdout.strip())
 
 
-def _run_speclib_job(config: DictConfig, repository_root: Path, python: Path) -> None:
-    """Generate a library with reference-only digestion and intact AlphaNovo additions."""
+def run_speclib_job(config: DictConfig, repository_root: Path, python: Path) -> None:
+    """Generate a library with reference-only digestion and intact AlphaNovo additions.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        Configuration whose ``paths.output_dir`` holds ``extended.fasta`` and receives ``speclib.tsv``.
+    repository_root : pathlib.Path
+        Repository root holding the spectral-library script.
+    python : pathlib.Path
+        Interpreter of the script environment built by :func:`prepare_speclib_environment`.
+    """
     command = [
         str(python),
         str(repository_root / SPECLIB_SCRIPT),
@@ -490,8 +500,16 @@ def _run_speclib_job(config: DictConfig, repository_root: Path, python: Path) ->
     subprocess.run(command, cwd=repository_root, check=True)  # noqa: S603
 
 
-def _run_search_job(config: DictConfig, raw_files: list[Path]) -> None:
-    """Run the DIA-NN search over all configured files."""
+def run_search_job(config: DictConfig, raw_files: list[Path]) -> None:
+    """Run the DIA-NN search over all configured files.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        Configuration of the DIA-NN search; the library and FASTA are read from ``paths.output_dir``.
+    raw_files : list of pathlib.Path
+        DIA files to search.
+    """
     search_dir = _diann_search_dir(config)
     if search_dir.exists():
         raise FileExistsError(f"DIA-NN search output directory already exists: {search_dir}")
@@ -569,10 +587,10 @@ def submit_dia_search_pipeline(config: DictConfig, repository_root: Path) -> dic
     stage_calls: dict[str, tuple[Callable[..., None], tuple]] = {
         DIASearchStep.INFERENCE: (search.run_inference_job, (repository_root, hdf_files)),
         DIASearchStep.EXTEND_FASTA: (search.run_extend_fasta_job, ()),
-        DIASearchStep.SEARCH: (_run_search_job, (raw_files,)),
+        DIASearchStep.SEARCH: (run_search_job, (raw_files,)),
         DIASearchStep.ANALYSIS: (_run_analysis_job, ()),
     }
     if DIASearchStep.SPECLIB in steps:
         python = prepare_speclib_environment(repository_root)
-        stage_calls[DIASearchStep.SPECLIB] = (_run_speclib_job, (repository_root, python))
+        stage_calls[DIASearchStep.SPECLIB] = (run_speclib_job, (repository_root, python))
     return search.submit_stages(config, steps, stage_calls, "dia_search_submission.json")

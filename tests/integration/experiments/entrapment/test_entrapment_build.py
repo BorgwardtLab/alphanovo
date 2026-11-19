@@ -1,6 +1,5 @@
 """Panel-construction invariants for the cross-species entrapment experiment."""
 
-import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -9,25 +8,13 @@ from omegaconf import OmegaConf
 
 from alphanovo.entrapment.estimators import panel_sides
 from alphanovo.entrapment.panels import (
-    MASS_EQUIV_MAX_SUBSTITUTIONS,
     MIN_SCORE,
     _explained_by_universe,
-    _filter_options,
     _score_match,
     build_filter_reference,
-    load_contaminant_records,
 )
 from experiments.entrapment import dia
 from experiments.entrapment.dia import output_specs
-
-
-@pytest.fixture
-def contaminant_records(tmp_path) -> dict[str, str]:
-    first = tmp_path / "first.fasta"
-    second = tmp_path / "second.fasta"
-    first.write_text(">sp|P1|SHARED\nACDEFGHK\n", encoding="utf-8")
-    second.write_text(">sp|P1|SHARED\nWYVTMHFNQ\n", encoding="utf-8")
-    return load_contaminant_records([first, second])
 
 
 @pytest.fixture
@@ -51,53 +38,21 @@ def executor(monkeypatch):
     return executor
 
 
-def test_entrapment_excludes_exact_target_predictions() -> None:
-    universe = {"PEPTIDEK", "ACDEFGHKR"}
-
-    assert _explained_by_universe({"PEPTIDEK", "WYVTMHFNQ"}, universe) == {"PEPTIDEK"}
-
-
-def test_entrapment_excludes_mass_equivalent_target_predictions() -> None:
-    """A candidate one equal-mass substitution from a target prediction is unusable.
-
-    The model resolves N against GG by prior rather than evidence, so the candidate carries
-    the same mass hypothesis as the target's own peptide and a hit on it is not a false
-    discovery.
-    """
-    universe = {"SAMPIERGGK"}
-
-    assert _explained_by_universe({"SAMPIERNK"}, universe) == {"SAMPIERNK"}
-
-
-def test_entrapment_excludes_reference_form_of_deamidated_target_prediction() -> None:
-    """A target prediction D may encode a deamidated candidate N, so the candidate cannot entrap."""
-    universe = {"VEIIANDQGDR"}
-
-    assert _explained_by_universe({"VEIIANDQGNR"}, universe) == {"VEIIANDQGNR"}
-
-
-def test_entrapment_universe_screen_composes_two_substitutions() -> None:
-    """Two deamidation reversions still carry the target prediction's mass hypothesis."""
-    universe = {"VEIIANDQGDR"}
-
-    assert _explained_by_universe({"VEIIANNQGNR"}, universe) == {"VEIIANNQGNR"}
-
-
-def test_entrapment_universe_deamidation_is_directional() -> None:
-    """An unmodified target N does not explain an acidic candidate D."""
-    universe = {"VEIIANDQGNR"}
-
-    assert _explained_by_universe({"VEIIANDQGDR"}, universe) == set()
-
-
-def test_foreign_peptides_survive_the_universe_screen() -> None:
-    assert _explained_by_universe({"WYVTMHFNQ"}, {"PEPTIDEK"}) == set()
-    assert _explained_by_universe({"WYVTMHFNQ"}, set()) == set()
-
-
-def test_panel_filter_composes_two_substitutions() -> None:
-    """Doubly deamidated peptidoforms must be attributed to the reference, not called novel."""
-    assert _filter_options().mass_equiv_max_substitutions == MASS_EQUIV_MAX_SUBSTITUTIONS
+@pytest.mark.parametrize(
+    ("candidates", "universe", "explained"),
+    [
+        pytest.param({"PEPTIDEK", "WYVTMHFNQ"}, {"PEPTIDEK", "ACDEFGHKR"}, {"PEPTIDEK"}, id="exact"),
+        pytest.param({"SAMPIERNK"}, {"SAMPIERGGK"}, {"SAMPIERNK"}, id="mass-equivalent-N-GG"),
+        pytest.param({"VEIIANDQGNR"}, {"VEIIANDQGDR"}, {"VEIIANDQGNR"}, id="deamidated-target"),
+        pytest.param({"VEIIANNQGNR"}, {"VEIIANDQGDR"}, {"VEIIANNQGNR"}, id="two-substitutions"),
+        pytest.param({"VEIIANDQGDR"}, {"VEIIANDQGNR"}, set(), id="deamidation-directional"),
+        pytest.param({"WYVTMHFNQ"}, {"PEPTIDEK"}, set(), id="foreign"),
+        pytest.param({"WYVTMHFNQ"}, set(), set(), id="empty-universe"),
+    ],
+)
+def test_universe_screen_removes_candidates_a_target_prediction_explains(candidates, universe, explained) -> None:
+    """A candidate carrying a target prediction's mass hypothesis cannot entrap."""
+    assert _explained_by_universe(candidates, universe) == explained
 
 
 def test_default_workflow_builds_both_entrapment_arms(tmp_path) -> None:
@@ -118,21 +73,12 @@ def test_foreign_only_generation_stays_available(tmp_path) -> None:
     assert all(entrapment != "shuffled" for _, entrapment, _ in specs)
 
 
-def test_empty_contaminant_fasta_fails_loudly(tmp_path) -> None:
-    empty = tmp_path / "empty.fasta"
-    empty.write_text("", encoding="utf-8")
-
-    with pytest.raises(ValueError, match="Empty contaminant FASTA"):
-        load_contaminant_records([empty])
-
-
-def test_filter_reference_namespaces_both_sources(contaminant_records: dict[str, str]) -> None:
-    reference = build_filter_reference({"sp|P1|SHARED": "PEPTIDEK"}, contaminant_records)
+def test_filter_reference_namespaces_both_sources() -> None:
+    reference = build_filter_reference({"sp|P1|SHARED": "PEPTIDEK"}, {"sp|P1|SHARED": "ACDEFGHK"})
 
     assert reference == {
         "target::sp|P1|SHARED": "PEPTIDEK",
-        "contaminant::first::sp|P1|SHARED": "ACDEFGHK",
-        "contaminant::second::sp|P1|SHARED": "WYVTMHFNQ",
+        "contaminant::sp|P1|SHARED": "ACDEFGHK",
     }
 
 
@@ -179,20 +125,16 @@ def test_final_report_depends_on_every_analysis_job(tmp_path, monkeypatch, workf
     executor.submit.return_value = SimpleNamespace(job_id="401_0")
     monkeypatch.setattr(dia, "submit_dia_search_pipeline", submit_pipeline)
 
-    receipt_path = dia._submit_workflows_and_reports(configs, tmp_path, "fresh", None)
+    report_job_id = dia._submit_workflows_and_reports(configs, tmp_path, "fresh", None)
 
     assert any(
         call.kwargs.get("slurm_dependency") == "afterok:301:302" for call in executor.update_parameters.call_args_list
     )
     executor.submit.assert_called_once_with(dia._run_fdp_reports, tmp_path, "fresh", None)
-    receipt = json.loads(receipt_path.read_text())
-    assert [entry["job_ids"]["analysis"] for entry in receipt["workflows"]] == ["301", "302"]
-    assert receipt["mass_equiv_max_substitutions"] == MASS_EQUIV_MAX_SUBSTITUTIONS
-    assert receipt["fdp_report_job_id"] == "401"
-    assert receipt["result"] == str(tmp_path / "fresh_fdp_stack.csv")
+    assert report_job_id == "401"
 
 
-def test_run_records_coordinator_submission(tmp_path, monkeypatch, executor) -> None:
+def test_run_submits_the_generation_coordinator(tmp_path, monkeypatch, executor) -> None:
     sources = tmp_path / "sources"
     sources.mkdir()
     outputs = tmp_path / "outputs"
@@ -227,6 +169,3 @@ def test_run_records_coordinator_submission(tmp_path, monkeypatch, executor) -> 
         include_shuffled=False,
     )
     assert all(call.args[2] == sources for call in dia.validate_foreign_panel_inputs.call_args_list)
-    launch = json.loads((outputs / "fresh_launch.json").read_text())
-    assert launch["coordinator_job_id"] == "501"
-    assert launch["mass_equiv_max_substitutions"] == MASS_EQUIV_MAX_SUBSTITUTIONS

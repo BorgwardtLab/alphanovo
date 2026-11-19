@@ -24,7 +24,6 @@ The function returns three collections:
 3. ``prot_to_pep`` - reverse mapping [protein identifier -> set of peptides].
 """
 
-import gzip
 import multiprocessing
 from collections import defaultdict
 from collections.abc import Callable, Iterable
@@ -35,6 +34,8 @@ from pathlib import Path
 import ahocorasick
 import numpy as np
 from loguru import logger
+
+from alphanovo.utils.io import open_fasta, read_fasta_records
 
 __all__ = [
     "matched_peptides",
@@ -49,13 +50,6 @@ _WORKER_SCAN: tuple = ()
 
 def _identity(value: str) -> str:
     return value
-
-
-def _open_fasta(fasta_path: Path):  # noqa: ANN202
-    """Return appropriate open function for fasta file (handles .gz)."""
-    if str(fasta_path).lower().endswith(".gz"):
-        return gzip.open(fasta_path, "rt", encoding="utf-8")
-    return open(fasta_path, encoding="utf-8")
 
 
 def _validate_fasta_lines(handle) -> tuple[bool, str]:  # noqa: ANN001
@@ -118,7 +112,7 @@ def validate_fasta_format(fasta_path: str | Path) -> tuple[bool, str]:
     >>> "3 sequence" in msg
     True
     """
-    with _open_fasta(Path(fasta_path)) as handle:
+    with open_fasta(Path(fasta_path)) as handle:
         return _validate_fasta_lines(handle)
 
 
@@ -137,33 +131,12 @@ def parse_fasta(fasta_path: str | Path) -> dict[str, str]:
         Mapping from protein identifier (the *first* whitespace-delimited token
         after the leading ``>``) to the concatenated amino-acid sequence.
     """
-
     sequences: dict[str, str] = {}
-    current_id: str | None = None
-    current_seq: list[str] = []
-
-    if str(fasta_path).lower().endswith(".gz"):
-        open_fn = gzip.open
-    else:
-        open_fn = open
-
-    with open_fn(fasta_path, "rt", encoding="utf-8") as handle:
-        for line in handle:
-            line = line.strip()  # noqa: PLW2901
-            if not line:
-                continue
-            if line.startswith(">"):
-                if current_id is not None:
-                    sequences[current_id] = "".join(current_seq)
-                current_id = line[1:].split(maxsplit=1)[0]
-                if current_id in sequences:
-                    logger.warning(f"Duplicate protein ID found: {current_id}")
-                current_seq = []
-            else:
-                current_seq.append(line)
-        if current_id is not None:
-            sequences[current_id] = "".join(current_seq)
-
+    for header, sequence in read_fasta_records(fasta_path):
+        identifier = header.split(maxsplit=1)[0]
+        if identifier in sequences:
+            logger.warning(f"Duplicate protein ID found: {identifier}")
+        sequences[identifier] = sequence
     return sequences
 
 

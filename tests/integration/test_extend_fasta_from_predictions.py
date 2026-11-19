@@ -1,11 +1,12 @@
 import gzip
+import json
 from pathlib import Path
 
 import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
-from alphanovo.cli.extend_fasta import _perform_anchor_bag_search, app
+from alphanovo.cli.extend_fasta import FilterOptions, _perform_anchor_bag_search, app, extend_fasta
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
 from alphanovo.utils.fasta_mapping import parse_fasta
 
@@ -105,6 +106,57 @@ def test_extend_fasta_appends_only_novel_peptides(
     assert len(novel_entries) == 1
     assert next(iter(novel_entries.values())) == "NEWPEP"
     assert len(entries) == 3
+
+
+def test_peptides_reaching_only_noncanonical_entries_are_appended_in_reference_spelling(extend_fasta_paths) -> None:
+    fasta_path, predictions_path, output_path = extend_fasta_paths
+    write_fasta(fasta_path, {"sp|P1|A_HUMAN": "MKPEPTLDEK", "orf_1": "GGKWAILNGKGG", "orf_2": "RRWAILNGKRR"})
+    pd.DataFrame(
+        {
+            "peptide_prediction_detokenized_unmodified": ["PEPTIDE", "WALLNGK", "NEWPEPK", "KKNEWK"],
+            "score": [0.9] * 4,
+            "sequence_with_bags": ["PEPTIDE", "WA[LL]NGK", "NEW[EP]PK", "KKNEWK"],
+        }
+    ).to_csv(predictions_path, index=False)
+    options = FilterOptions(
+        score_min=0.5,
+        use_anchor_bags=False,
+        use_mass_equiv=False,
+        require_full_coverage=True,
+        canonical_prefixes=("sp|",),
+    )
+    extend_fasta([str(predictions_path)], [fasta_path], output_path, options)
+    appended = {
+        header.split()[0]: sequence
+        for header, sequence in read_fasta_entries(output_path).items()
+        if header[:2] == "a|"
+    }
+    assert appended == {"a|alphanovo_1|alphanovo_1": "KKNEWK", "a|alphanovo_nc_1|alphanovo_nc_1": "WAILNGK"}
+    manifest = json.loads(output_path.with_suffix(".extend_manifest.json").read_text())
+    assert manifest["alphanovo_nc_1"] | {"samples": []} == {
+        "class": "noncanonical",
+        "sequence": "WAILNGK",
+        "predicted_sequences": ["WAIINGK"],
+        "matched_protein": "orf_1",
+        "noncanonical_proteins": ["orf_1", "orf_2"],
+        "samples": [],
+    }
+    assert manifest["alphanovo_1"]["class"] == "novel"
+
+
+def test_coverage_requirement_keeps_bag_spellings_as_reference_explanations(extend_fasta_paths) -> None:
+    fasta_path, predictions_path, output_path = extend_fasta_paths
+    write_fasta(fasta_path, {"prot1": "MKAAWQMFYHPTIDEKAAGG"})
+    pd.DataFrame(
+        {
+            "peptide_prediction_detokenized_unmodified": ["WQHYFMPTIDEK"] * 2,
+            "score": [0.9] * 2,
+            "sequence_with_bags": ["WQHYFMPTIDEK", "WQ[HYFM]PTIDEK"],
+        }
+    ).to_csv(predictions_path, index=False)
+    options = FilterOptions(score_min=0.5, use_mass_equiv=False, require_full_coverage=True)
+    extend_fasta([str(predictions_path)], [fasta_path], output_path, options)
+    assert read_fasta_entries(output_path) == {"prot1": "MKAAWQMFYHPTIDEKAAGG"}
 
 
 def test_extend_fasta_no_peptides_pass_filter(extend_fasta_paths: tuple[Path, Path, Path], test_peptide_with_k) -> None:
@@ -217,20 +269,29 @@ class TestIndependentPeptideFiltering:
 
         assert read_fasta_entries(output_path) == {"prot1": "XXXACDEFHGIXXX"}
 
-    def test_overlapping_peptides_keep_independent_samples(self, extend_fasta_paths):
+    @pytest.mark.parametrize("pooled", [False, True])
+    def test_overlapping_peptides_keep_independent_samples(self, extend_fasta_paths, pooled):
+        """Samples come from each file's name, or from each row's acquisition in a pooled file."""
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "AAAAAKGGGGGR"})
-        args = []
-        for sample, peptides in (
-            ("A1", ["PEPTIDEK", "PEPTIDEK"]),
-            ("B2", ["MPEPTIDEK"]),
-            ("C3", ["PEPTLDEK"]),
-        ):
-            path = predictions_path.with_name(f"sample_{sample}_predictions.csv")
-            pd.DataFrame(
-                {"peptide_prediction_detokenized_unmodified": peptides, "score": [0.95] * len(peptides)}
-            ).to_csv(path, index=False)
-            args.extend(["--predictions", str(path)])
+        frames = {
+            sample: pd.DataFrame(
+                {
+                    "peptide_prediction_detokenized_unmodified": peptides,
+                    "score": [0.95] * len(peptides),
+                    "raw_name": f"20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_{sample}",
+                }
+            )
+            for sample, peptides in (("A1", ["PEPTIDEK", "PEPTIDEK"]), ("B2", ["MPEPTIDEK"]), ("C3", ["PEPTLDEK"]))
+        }
+        if pooled:
+            paths = [predictions_path.with_name("accepted_predictions.csv")]
+            pd.concat(frames.values()).to_csv(paths[0], index=False)
+        else:
+            paths = [predictions_path.with_name(f"sample_{sample}_predictions.csv") for sample in frames]
+            for path, frame in zip(paths, frames.values(), strict=True):
+                frame.drop(columns="raw_name").to_csv(path, index=False)
+        args = [argument for path in paths for argument in ("--predictions", str(path))]
 
         result = runner.invoke(
             app,
@@ -664,6 +725,19 @@ class TestPerformAnchorBagSearch:
         assert "SHORT" in unsearchable  # No anchors at all
         assert searched == 0  # Nothing was actually searched
 
+    def test_fully_covered_observation_keeps_peptide_searchable(self, tmp_path):
+        """A too-short pattern of one observation does not discard a fully covered observation."""
+        fasta_path = tmp_path / "test.fasta"
+        write_fasta(fasta_path, {"prot1": "XYZPEPTIDEXYZ"})
+        peptide_to_bag = {"RMEPDFDVA": {"RMEPDFDVA", "R[EM][DP][DF]VA"}}
+
+        _, unsearchable, searched = _perform_anchor_bag_search(
+            {"RMEPDFDVA"}, peptide_to_bag, parse_fasta(fasta_path), 1
+        )
+
+        assert unsearchable == set()
+        assert searched == 0
+
     def test_searchable_pattern_not_in_unsearchable(self, tmp_path):
         """Peptides with anchor >= 4 should be searched, not marked unsearchable."""
         fasta_path = tmp_path / "test.fasta"
@@ -709,6 +783,6 @@ class TestPerformAnchorBagSearch:
             {"ACDEFGHIK"}, peptide_to_bag, parse_fasta(fasta_path), 1
         )
 
-        assert found_by_bags == found
+        assert set(found_by_bags) == found
         assert unsearchable == set()
         assert searched == 1

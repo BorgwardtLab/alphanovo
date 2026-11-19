@@ -1,8 +1,12 @@
-"""Classify the recorded MPNST DIA detections for Figure 6.
+"""Classify the MPNST DIA detections for Figure 6.
 
-Canonical matches take priority; reference-only peptides need a confident de novo
-prediction. Contaminant-only detections are excluded and source matches are reported
-separately. The shared provenance records the search and selection rules.
+Canonical matches take priority. DIA-NN names the proteins of the spelling it scored, so
+every sequence it did not place on a canonical or contaminant protein is also searched in
+those proteins, after I/L collapse and within the allowed mass-equivalent substitutions; a
+match makes it canonical, or excludes it when only a contaminant explains it. A
+reference-only peptide counts as noncanonical when a de novo prediction accepted at the
+pseudo-FDR level reaches it. Contaminant-only detections are excluded and source matches
+are reported separately.
 """
 
 import json
@@ -11,8 +15,15 @@ from pathlib import Path
 
 import pandas as pd
 
-from alphanovo.utils.io import read_fasta
-from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
+from alphanovo.utils.fasta_mapping import peptide_search
+from alphanovo.utils.io import read_fasta_records
+from alphanovo.utils.mass_equivalent import (
+    MassEquivalentSearchOptions,
+    build_swap_table,
+    find_mass_equivalent_matches,
+    variant_map,
+    variants_by_depth,
+)
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 CANONICAL = "Canonical"
@@ -22,6 +33,7 @@ NOVEL = "Novel"
 OTHER_REFERENCE = "Other reference"
 NCRNA = "ncRNA / pseudogene"
 VARIANT = "SNV (WGS)"
+MAPPED = "Genome/transcriptome-mapped"
 CATEGORY_ORDER = (
     "5' uORF",
     "5' Overlap uORF",
@@ -31,6 +43,7 @@ CATEGORY_ORDER = (
     NCRNA,
     OTHER_REFERENCE,
     VARIANT,
+    MAPPED,
     NOVEL,
 )
 
@@ -45,9 +58,6 @@ PHASE1_CATEGORIES = {
     "lncRNA": NCRNA,
     "processed_transcript": NCRNA,
 }
-_NCRNA_FAMILY = frozenset(
-    ("lincRNA", "ncRNA Processed Transcript", "ncRNA Retained Intron", "snRNA", "Antisense", "TEC", "Pseudogene")
-)
 _SMORF_TYPES = {
     "uORF": "5' uORF",
     "overlapping.uORF": "5' Overlap uORF",
@@ -69,13 +79,14 @@ def contaminant_accessions(paths: list[Path]) -> set[str]:
     set of str
         Bare accessions for ``sp|``/``tr|`` headers, the first header token otherwise.
     """
-    accessions = set()
-    for path in paths:
-        for header, _ in read_fasta(path):
-            token = header.split()[0]
-            parts = token.split("|")
-            accessions.add(parts[1] if len(parts) > 2 and parts[0] in ("sp", "tr") else token)
-    return accessions
+    return {_dia_identifier(header) for path in paths for header, _ in read_fasta_records(path)}
+
+
+def _dia_identifier(header: str) -> str:
+    """Protein identifier as DIA-NN writes it for a FASTA header."""
+    token = header.split(maxsplit=1)[0]
+    parts = token.split("|")
+    return parts[1] if len(parts) > 2 and parts[0] in ("sp", "tr") else token
 
 
 def identifier_kind(identifier: str, contaminants: set[str]) -> str:
@@ -93,17 +104,26 @@ def identifier_kind(identifier: str, contaminants: set[str]) -> str:
 
 
 def reference_category(header: str) -> str:
-    """ORF category of a reference FASTA header."""
+    """ORF category of a reference FASTA header.
+
+    nuORFdb records keep their ORF position when it is one of the five panel positions;
+    every other nuORFdb transcript category, such as lincRNA, TUCP or nonsense-mediated
+    decay, counts as ncRNA / pseudogene.
+
+    Example
+    -------
+    >>> from experiments.dark_immunopeptidome.mpnst_dia import reference_category
+    >>> reference_category("ORF_1 GN=X 5' uORF|nuORFdb_human")
+    "5' uORF"
+    >>> reference_category("ORF_2 GN=nan TUCP|nuORFdb_human")
+    'ncRNA / pseudogene'
+    """
     if "nuORFdb_human" in header:
         match = _NUORFDB.search(header)
         if match is None:
             raise ValueError(f"cannot parse nuORFdb category from {header!r}")
         category = match.group(1)
-        if category in _ORF_CATEGORIES:
-            return category
-        if category in _NCRNA_FAMILY:
-            return NCRNA
-        raise ValueError(f"nuORFdb category {category!r} has no panel category ({header!r})")
+        return category if category in _ORF_CATEGORIES else NCRNA
     if "|smORF_v4|" in header:
         orf_type = header.split("|smORF_v4|", maxsplit=1)[1].split("|", maxsplit=1)[0]
         if orf_type not in _SMORF_TYPES:
@@ -114,51 +134,101 @@ def reference_category(header: str) -> str:
 
 def read_headers(path: Path) -> dict[str, str]:
     """Map the first token of every FASTA header to the full header."""
-    return {header.split()[0]: header for header, _ in read_fasta(path)}
+    return {header.split()[0]: header for header, _ in read_fasta_records(path)}
 
 
-def confident_predictions(prediction_dir: Path, wells: tuple[str, ...], min_score: float) -> set[str]:
-    """I/L-normalised top-beam predictions at or above the score gate."""
-    peptides: set[str] = set()
-    for well in wells:
-        matches = list(prediction_dir.glob(f"*_{well}_predictions.csv"))
-        if len(matches) != 1:
-            raise FileNotFoundError(
-                f"expected one prediction file for well {well} under {prediction_dir}, found {matches}"
-            )
-        frame = pd.read_csv(
-            matches[0], usecols=["peptide_prediction_detokenized_unmodified", "score", "beam_rank"], low_memory=False
-        ).dropna()
-        kept = frame.loc[
-            (frame["beam_rank"] == 0) & (frame["score"] >= min_score), "peptide_prediction_detokenized_unmodified"
-        ]
-        peptides.update(kept.map(normalize_peptide_sequence))
-    return peptides
+def accepted_peptides(path: Path) -> set[str]:
+    """I/L-normalised sequences of the predictions accepted at the pseudo-FDR level."""
+    frame = pd.read_csv(path, usecols=["peptide_prediction_detokenized_unmodified"])
+    return set(frame["peptide_prediction_detokenized_unmodified"].map(normalize_peptide_sequence))
 
 
-def reached_reference_peptides(observed: set[str], references: set[str], max_substitutions: int) -> set[str]:
-    """Return whole reference peptides explained by directional observed-sequence variants.
+def earliest_matches(peptides: set[str], proteins: dict[str, str], max_substitutions: int) -> pd.DataFrame:
+    """Earliest substitution depth at which each peptide occurs in a protein.
+
+    Depth zero searches the I/L-normalised peptide; each further depth adds the
+    directional mass-equivalent variants one substitution beyond the previous one.
 
     Parameters
     ----------
-    observed : set of str
-        MS or predicted sequences, normalized for I/L equivalence.
-    references : set of str
-        Searched or assay sequences, normalized for I/L equivalence.
+    peptides : set of str
+        I/L-normalised peptides.
+    proteins : dict of str to str
+        Protein IDs mapped to sequences, normalised for I/L before matching.
     max_substitutions : int
-        Maximum number of substitutions from an observed sequence toward a reference.
+        Deepest substitution count searched.
 
     Returns
     -------
-    set of str
-        Reached reference sequences; substring matches are excluded.
+    pd.DataFrame
+        One row per matched peptide: ``peptide``, the lexicographically first matching
+        ``spelling`` at the earliest depth, ``substitutions`` and every protein
+        containing that spelling as a sorted tuple in ``proteins``.
+
+    Example
+    -------
+    >>> from experiments.dark_immunopeptidome.mpnst_dia import earliest_matches
+    >>> earliest_matches({"PEPTGGE", "WWWWW"}, {"P1": "MPEPTNEK", "P2": "PEPTNE"}, 2).to_dict("records")
+    [{'peptide': 'PEPTGGE', 'spelling': 'PEPTNE', 'substitutions': 1, 'proteins': ('P1', 'P2')}]
     """
-    swaps = build_swap_table()
-    reached = observed & references
-    for peptide in sorted(observed):
-        if max_substitutions:
-            reached.update(generate_variants(peptide, swaps, max_substitutions) & references)
-    return reached
+    swap_table = build_swap_table()
+    spellings = {peptide: {peptide} for peptide in sorted(peptides)}
+    depths = {peptide: variants_by_depth(peptide, swap_table, max_substitutions) for peptide in spellings}
+    rows = []
+    for substitutions in range(max_substitutions + 1):
+        if not spellings:
+            break
+        _, found, _ = peptide_search(set().union(*spellings.values()), proteins, normalize_peptide_sequence)
+        deeper = {}
+        for peptide, current in spellings.items():
+            matching = sorted(current & found.keys())
+            if matching:
+                rows.append(
+                    {
+                        "peptide": peptide,
+                        "spelling": matching[0],
+                        "substitutions": substitutions,
+                        "proteins": tuple(sorted(found[matching[0]])),
+                    }
+                )
+            elif variants := next(depths[peptide], None):
+                deeper[peptide] = variants
+        spellings = deeper
+    return pd.DataFrame(rows, columns=["peptide", "spelling", "substitutions", "proteins"])
+
+
+def reference_explanations(
+    peptides: set[str], fasta_path: Path, contaminants: set[str], max_substitutions: int
+) -> dict[str, str]:
+    """Kind of protein that explains each peptide, canonical before contaminant.
+
+    Parameters
+    ----------
+    peptides : set of str
+        I/L-normalised peptides.
+    fasta_path : Path
+        Searched FASTA, whose canonical and contaminant records are the explanations.
+    contaminants : set of str
+        Contaminant identifiers as DIA-NN writes them.
+    max_substitutions : int
+        Mass-equivalent substitutions allowed between a peptide and a protein.
+
+    Returns
+    -------
+    dict of str to str
+        ``"canonical"`` or ``"contaminant"`` for every explained peptide.
+    """
+    proteins: dict[str, dict[str, str]] = {"canonical": {}, "contaminant": {}}
+    for header, sequence in read_fasta_records(fasta_path):
+        identifier = _dia_identifier(header)
+        kind = identifier_kind(identifier, contaminants)
+        if kind in proteins:
+            proteins[kind][identifier] = sequence
+    options = MassEquivalentSearchOptions(max_substitutions=max_substitutions, include_exact=True)
+    kinds: dict[str, str] = {}
+    for kind, reference in proteins.items():
+        kinds |= dict.fromkeys(find_mass_equivalent_matches(peptides - kinds.keys(), reference, options=options), kind)
+    return kinds
 
 
 def _alphanovo_category(identifiers: list[str], sequence: str, manifest: dict, headers: dict[str, str]) -> str:
@@ -182,49 +252,18 @@ def _other_category(identifiers: list[str], headers: dict[str, str]) -> str:
 def read_report(path: Path, max_pep: float, min_length: int) -> pd.DataFrame:
     """Read DIA rows passing the PEP and length gates, with shared peptide normalization."""
     report = pd.read_parquet(path, columns=["Run", "Protein.Ids", "Stripped.Sequence", "PEP"])
-    report = report.loc[report.PEP.lt(max_pep) & report["Stripped.Sequence"].str.len().ge(min_length)].copy()
+    report = report.loc[report.PEP.le(max_pep) & report["Stripped.Sequence"].str.len().ge(min_length)].copy()
     report["well"] = report.Run.str.extract(r"HumanP1_\d_([A-H]\d+)")[0]
     report["peptide"] = report["Stripped.Sequence"].map(normalize_peptide_sequence)
     return report
 
 
-def source_matched_sequences(source_matches_path: Path, source_manifest_path: Path) -> set[str]:
-    """Expand excluded source groups to their recorded I/L-equivalent sequences.
-
-    Parameters
-    ----------
-    source_matches_path : Path
-        Source evidence keyed by merged group accession.
-    source_manifest_path : Path
-        The corresponding merged manifest, including all plate members.
-
-    Returns
-    -------
-    set of str
-        Normalized representatives, member sequences and predicted sequences.
-    """
-    sources = pd.read_csv(source_matches_path)
-    groups = json.loads(source_manifest_path.read_text())["groups"]
-    sequences = set()
-    for row in sources.itertuples(index=False):
-        group = groups[row.accession]
-        if normalize_peptide_sequence(group["sequence"]) != normalize_peptide_sequence(row.sequence):
-            raise ValueError(f"Source representative differs from merged group {row.accession}")
-        sequences.add(normalize_peptide_sequence(group["sequence"]))
-        for track in group["per_track"].values():
-            for member in track["members"]:
-                sequences.add(normalize_peptide_sequence(member["sequence"]))
-                sequences.add(normalize_peptide_sequence(member["predicted_sequence"]))
-    return sequences
-
-
 def detection_matrix(  # noqa: PLR0913
     *,
-    source_exclusions: set[str],
     report_path: Path,
     manifest_path: Path,
     fasta_path: Path,
-    prediction_dir: Path,
+    accepted_predictions: Path,
     contaminant_fastas: list[Path],
     settings: dict,
 ) -> pd.DataFrame:
@@ -245,10 +284,15 @@ def detection_matrix(  # noqa: PLR0913
     peptide_kind = report.assign(rank=rank).groupby("peptide")["rank"].min().map(_KIND_PRIORITY.__getitem__)
     report["kind"] = report["peptide"].map(peptide_kind)
 
-    other = set(report.loc[report["kind"] == "other", "peptide"])
-    predicted = confident_predictions(prediction_dir, wells, settings["min_score"])
-    folded = reached_reference_peptides(predicted, other, settings["max_substitutions"])
-    report.loc[report["peptide"].isin(folded), "kind"] = "folded"
+    predicted = accepted_peptides(accepted_predictions)
+    options = MassEquivalentSearchOptions(max_substitutions=settings["max_substitutions"], include_exact=True)
+    reached = report["peptide"].isin(set(variant_map(list(predicted), build_swap_table(), None, options)))
+    candidates = report["kind"].eq("alphanovo") | (report["kind"].eq("other") & reached)
+    explained = reference_explanations(
+        set(report.loc[candidates, "peptide"]), fasta_path, contaminants, settings["max_substitutions"]
+    )
+    report["kind"] = report["peptide"].map(explained).fillna(report["kind"])
+    report.loc[report["kind"].eq("other") & reached, "kind"] = "folded"
 
     manifest = json.loads(manifest_path.read_text())
     headers = read_headers(fasta_path)
@@ -274,7 +318,4 @@ def detection_matrix(  # noqa: PLR0913
                     **{w: w in detected for w in wells},
                 }
             )
-    matrix = pd.DataFrame(rows)
-    listed = matrix["peptide"].isin(source_exclusions)
-    matrix.loc[listed & matrix["population"].eq(NONCANONICAL), "population"] = SOURCE_MATCH
-    return matrix
+    return pd.DataFrame(rows)

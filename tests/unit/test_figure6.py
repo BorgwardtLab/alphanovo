@@ -8,11 +8,11 @@ import pytest
 
 from experiments.dark_immunopeptidome import data, mpnst_dia
 from experiments.dark_immunopeptidome.tables import (
-    annotate_genome,
-    annotate_phase1,
-    annotate_variants,
+    assign_sources,
     category_counts,
+    line_detections,
     mark_phase1_orfs,
+    phase1_categories,
     population_tables,
     response_screen,
     screen_overlap,
@@ -67,7 +67,7 @@ def test_category_counts_follow_panel_order(matrix):
 def test_screen_overlap_reaches_il_and_two_substitutions(matrix):
     matrix = pd.concat([matrix, matrix.iloc[[2]].assign(peptide="AGGGG")], ignore_index=True)
     screen = pd.DataFrame({"peptide": ["DARKL", "CANA", "ANN", "OTHER"], "is_binder": [True, False, True, False]})
-    overlap = screen_overlap(screen, matrix, set())
+    overlap = screen_overlap(screen, matrix, set(), 2)
     assert overlap.in_noncanonical.tolist() == [True, False, True, False]
     assert overlap.in_canonical.tolist() == [False, True, False, False]
 
@@ -86,25 +86,18 @@ def test_mark_phase1_orfs_names_only_binding_peptideins():
     assert marked["peptidein"].tolist() == ["PSMB8-AS1", "", ""]
 
 
-def test_annotate_phase1_moves_only_novel_peptides(matrix):
-    novel = matrix.loc[
-        matrix["population"].eq(mpnst_dia.NONCANONICAL) & matrix["category"].eq(mpnst_dia.NOVEL), "peptide"
-    ]
-    annotated = matrix.loc[matrix["category"].eq("5' uORF"), "peptide"]
-    hits = pd.DataFrame({"peptide": [novel.iloc[0], annotated.iloc[0]], "biotype": ["uoORF", "dORF"]})
-    result = annotate_phase1(matrix, hits)
-    assert result.loc[result["peptide"].eq(novel.iloc[0]), "category"].item() == "5' Overlap uORF"
-    assert result.loc[result["peptide"].eq(annotated.iloc[0]), "category"].item() == "5' uORF"
-    assert result["category"].eq(mpnst_dia.NOVEL).sum() == matrix["category"].eq(mpnst_dia.NOVEL).sum() - 1
+def test_phase1_categories_name_the_panel_category_of_each_orf_biotype():
+    hits = pd.DataFrame({"peptide": ["AAA", "AAA", "CCC"], "biotype": ["uoORF", "dORF", "lncRNA"]})
+    assert phase1_categories(hits) == {"AAA": "5' Overlap uORF", "CCC": mpnst_dia.NCRNA}
+    with pytest.raises(ValueError, match="without a panel category"):
+        phase1_categories(hits.assign(biotype="unknown"))
 
 
-def test_annotate_variants_moves_explained_novel_peptides(matrix):
-    novel = matrix.loc[matrix["category"].eq(mpnst_dia.NOVEL), "peptide"].iloc[0]
-    annotated = matrix.loc[matrix["category"].eq("5' uORF"), "peptide"].iloc[0]
-    detected = pd.DataFrame({"peptide": [novel, annotated], "line": ["ST88-14", "ST88-14"]})
-    result = annotate_variants(matrix, detected)
-    assert result.loc[result["peptide"].eq(novel), "category"].item() == mpnst_dia.VARIANT
-    assert result.loc[result["peptide"].eq(annotated), "category"].item() == "5' uORF"
+@pytest.mark.parametrize("category", ["5' Overlap uORF", mpnst_dia.VARIANT, mpnst_dia.MAPPED])
+def test_sources_claim_only_unassigned_noncanonical_peptides(matrix, category):
+    claimed = dict.fromkeys(["DARKA", "DARKI", "CANA"], category)
+    result = assign_sources(matrix, claimed).set_index("peptide").category
+    assert result.to_dict() == {"CANA": "", "CANI": "", "DARKA": category, "DARKI": "5' uORF"}
 
 
 @pytest.fixture
@@ -125,7 +118,7 @@ def binding_screen():
 
 def test_response_screen_preserves_exact_spelling_response_and_rank(binding_screen):
     screen, predictions = binding_screen
-    selected = response_screen(screen, predictions)
+    selected = response_screen(screen, predictions, "HLA-A02:01", 0.5)
     pd.testing.assert_frame_equal(
         selected[screen.columns].reset_index(drop=True),
         screen.iloc[[0, 2]].assign(rank=[1, 2]).reset_index(drop=True),
@@ -141,148 +134,171 @@ def test_response_screen_rejects_mismatched_or_invalid_predictions(binding_scree
     screen, predictions = binding_screen
     predictions.loc[0, column] = value
     with pytest.raises(ValueError):
-        response_screen(screen, predictions)
+        response_screen(screen, predictions, "HLA-A02:01", 0.5)
 
 
 def test_response_screen_rejects_duplicate_predictions(binding_screen):
     screen, predictions = binding_screen
     with pytest.raises(ValueError):
-        response_screen(screen, pd.concat([predictions, predictions.iloc[[0]]]))
+        response_screen(screen, pd.concat([predictions, predictions.iloc[[0]]]), "HLA-A02:01", 0.5)
 
 
 @pytest.fixture
-def source_group(tmp_path):
-    manifest = {
-        "groups": {
-            "group1": {
-                "sequence": "KLAELPQGA",
-                "per_track": {
-                    "humanp1": {"members": [{"sequence": "KIAEIPQGA", "predicted_sequence": "KAIEIPQGA"}]},
-                    "humanp2": {"members": [{"sequence": "KIEAIPQGA", "predicted_sequence": "KIEAIPQGA"}]},
-                },
-            }
-        }
-    }
-    manifest_path = tmp_path / "merged_manifest.json"
-    manifest_path.write_text(json.dumps(manifest))
-    sources_path = tmp_path / "source_matches.csv"
-    pd.DataFrame({"accession": ["group1"], "sequence": ["KIAEIPQGA"]}).to_csv(sources_path, index=False)
-    return sources_path, manifest_path
-
-
-def test_source_exclusions_cover_all_plates_and_predicted_members(source_group):
-    excluded = mpnst_dia.source_matched_sequences(*source_group)
-    assert excluded == {"KIAEIPQGA", "KAIEIPQGA", "KIEAIPQGA"}
-
-
-def test_source_exclusions_reject_wrong_group_representative(source_group):
-    sources_path, manifest_path = source_group
-    pd.DataFrame({"accession": ["group1"], "sequence": ["AAWERGDIDA"]}).to_csv(sources_path, index=False)
-    with pytest.raises(ValueError, match="representative differs"):
-        mpnst_dia.source_matched_sequences(sources_path, manifest_path)
-
-
-def test_detections_apply_group_exclusions_before_population_counts(
-    source_group, tmp_path, monkeypatch, figure_settings
-):
-    excluded = mpnst_dia.source_matched_sequences(*source_group) | {"VVVVVVVVV"}
+def search_outputs(tmp_path):
+    """Write a DIA report, extension manifest, searched FASTA and accepted predictions."""
     report = pd.DataFrame(
         {
-            "Run": ["HumanP1_1_C11"] * 4,
-            "Protein.Ids": ["alphanovo_1", "alphanovo_2", "alphanovo_3", "P12345"],
-            "Stripped.Sequence": ["KLAELPQGA", "KAIELPQGA", "ILWPVEITL", "VVVVVVVVV"],
-            "PEP": [0.001] * 4,
+            "Run": ["HumanP1_1_C11", "HumanP1_1_C11", "HumanP1_1_C12", "HumanP1_1_C12", "HumanP1_1_C11"]
+            + ["HumanP1_1_C11"] * 3,
+            "Protein.Ids": [
+                "alphanovo_nc_1",
+                "alphanovo_2",
+                "P12345",
+                "ORF_1",
+                "ORF_2",
+                "ORF_4",
+                "alphanovo_nc_5",
+                "alphanovo_6",
+            ],
+            "Stripped.Sequence": [
+                "KLAELPQGA",
+                "ILWPVEITL",
+                "VVVVVVVVV",
+                "WWWWWWWWW",
+                "YYYYYYYYY",
+                "IAYDGKDYI",
+                "AECPPARAP",
+                "GGGGHHHHH",
+            ],
+            "PEP": [0.001] * 8,
         }
     )
-    report_path = tmp_path / "report.parquet"
-    report.to_parquet(report_path)
+    report.to_parquet(tmp_path / "report.parquet")
     manifest = {
-        f"alphanovo_{i}": {"class": "novel", "sequence": sequence}
-        for i, sequence in enumerate(["KLAELPQGA", "KAIELPQGA", "ILWPVEITL"], start=1)
+        "alphanovo_nc_1": {"class": "noncanonical", "sequence": "KLAELPQGA", "matched_protein": "ORF_3"},
+        "alphanovo_2": {"class": "novel", "sequence": "ILWPVEITL"},
+        "alphanovo_nc_5": {"class": "noncanonical", "sequence": "AECPPARAP", "matched_protein": "ORF_3"},
+        "alphanovo_6": {"class": "novel", "sequence": "GGGGHHHHH"},
     }
-    manifest_path = tmp_path / "extended.extend_manifest.json"
-    manifest_path.write_text(json.dumps(manifest))
-    fasta_path = tmp_path / "extended.fasta"
-    fasta_path.write_text(">P12345\nVVVVVVVVV\n")
-    monkeypatch.setattr(mpnst_dia, "contaminant_accessions", lambda paths: set())
-    monkeypatch.setattr(mpnst_dia, "confident_predictions", lambda *args: set())
-    matrix = mpnst_dia.detection_matrix(
-        source_exclusions=excluded,
-        report_path=report_path,
-        manifest_path=manifest_path,
-        fasta_path=fasta_path,
-        prediction_dir=tmp_path,
-        contaminant_fastas=[],
-        settings=figure_settings,
+    (tmp_path / "extended.extend_manifest.json").write_text(json.dumps(manifest))
+    records = {
+        "P12345": "AAAA",
+        "ORF_1 GN=X 5' uORF|nuORFdb_human": "AAAA",
+        "ORF_2 GN=Y 5' uORF|nuORFdb_human": "AAAA",
+        "ORF_3 GN=Z 3' dORF|nuORFdb_human": "AAAA",
+        "ORF_4 GN=W 5' uORF|nuORFdb_human": "MIAYDGKDYIK",
+        "sp|P30461|1B13_HUMAN": "MLAYDGKDYIK",
+        "sp|Q8NBB4|ZSCA1_HUMAN": "MAEAEAPRAPK",
+        "sp|P00761|TRYP_PIG": "MGGGGHHHHHK",
+    }
+    (tmp_path / "extended.fasta").write_text(
+        "".join(f">{header}\n{sequence}\n" for header, sequence in records.items())
     )
-    populations = matrix.set_index("peptide").population
-    assert populations["KIAEIPQGA"] == mpnst_dia.SOURCE_MATCH
-    assert populations["KAIEIPQGA"] == mpnst_dia.SOURCE_MATCH
-    assert populations["IIWPVEITI"] == mpnst_dia.NONCANONICAL
-    assert populations["VVVVVVVVV"] == mpnst_dia.CANONICAL
-    counts, _ = population_tables(matrix, figure_settings["cell_line_wells"])
-    assert counts.loc[counts.line.eq("ST88-14") & counts.condition.eq("-"), "Noncanonical"].item() == 1
+    (tmp_path / "contaminants.fasta").write_text(">sp|P00761|TRYP_PIG\nMGGGGHHHHHK\n")
+    predictions = pd.DataFrame({"peptide_prediction_detokenized_unmodified": ["WWWWWWWWW", "KLAELPQGA", "IAYDGKDYI"]})
+    predictions.to_csv(tmp_path / "accepted_predictions.csv", index=False)
+    return tmp_path
+
+
+@pytest.fixture
+def detections(search_outputs, figure_settings):
+    """Classify the written search outputs."""
+    return mpnst_dia.detection_matrix(
+        report_path=search_outputs / "report.parquet",
+        manifest_path=search_outputs / "extended.extend_manifest.json",
+        fasta_path=search_outputs / "extended.fasta",
+        accepted_predictions=search_outputs / "accepted_predictions.csv",
+        contaminant_fastas=[search_outputs / "contaminants.fasta"],
+        settings=figure_settings,
+    ).set_index("peptide")
+
+
+def test_detections_split_canonical_appended_and_prediction_reached_reference_rows(detections):
+    matrix = detections
+    assert matrix.loc["VVVVVVVVV", ["population", "origin"]].tolist() == [mpnst_dia.CANONICAL, "canonical"]
+    assert matrix.loc["KIAEIPQGA", ["origin", "category"]].tolist() == ["alphanovo", "3' dORF"]
+    assert matrix.loc["IIWPVEITI", ["origin", "category"]].tolist() == ["alphanovo", mpnst_dia.NOVEL]
+    assert matrix.loc["WWWWWWWWW", ["population", "origin", "category"]].tolist() == [
+        mpnst_dia.NONCANONICAL,
+        "folded",
+        "5' uORF",
+    ]
+    assert "YYYYYYYYY" not in matrix.index
+    assert matrix.loc["VVVVVVVVV", ["C11", "C12"]].tolist() == [False, True]
+
+
+@pytest.mark.parametrize(
+    ("peptide", "population"),
+    [
+        ("IAYDGKDYI", mpnst_dia.CANONICAL),
+        ("AECPPARAP", mpnst_dia.CANONICAL),
+        ("GGGGHHHHH", None),
+    ],
+)
+def test_scored_sequences_with_a_reference_explanation_leave_the_noncanonical_population(
+    detections, peptide, population
+):
+    """A canonical protein explains the scored spelling, exactly after I/L or within two substitutions."""
+    if population is None:
+        assert peptide not in detections.index
+    else:
+        assert detections.loc[peptide, ["population", "origin"]].tolist() == [population, "canonical"]
+
+
+@pytest.mark.parametrize(
+    ("max_substitutions", "expected"),
+    [
+        (0, [("KAAAAAA", "KAAAAAA", 0, ("A",))]),
+        (2, [("KAAAAAA", "KAAAAAA", 0, ("A",)), ("PEPTGGE", "PEPTNE", 1, ("A", "B"))]),
+    ],
+)
+def test_earliest_matches_stop_at_the_first_depth_that_reaches_a_protein(max_substitutions, expected):
+    proteins = {"A": "MKAAAAAAPEPTNEK", "B": "PEPTNE", "C": "PEPTGNK"}
+    matches = mpnst_dia.earliest_matches({"KAAAAAA", "PEPTGGE", "WWWWW"}, proteins, max_substitutions)
+    assert [tuple(row) for row in matches.itertuples(index=False)] == expected
 
 
 def test_screen_source_match_cannot_return_through_unexcluded_mass_equivalent():
     screen = pd.DataFrame({"peptide": ["KLAELPQGA", "ILWPVEITL"], "is_binder": [True, True]})
     matrix = pd.DataFrame({"peptide": ["KAIEIPQGA", "IIWPVEITI"], "population": mpnst_dia.NONCANONICAL})
-    overlap = screen_overlap(screen, matrix, {"KIAEIPQGA"})
+    overlap = screen_overlap(screen, matrix, {"KIAEIPQGA"}, 2)
     assert overlap.source_match.tolist() == [True, False]
     assert overlap.in_noncanonical.tolist() == [False, True]
     assert overlap.is_binder.tolist() == [True, True]
 
 
-def test_screen_overlap_excludes_recorded_members_even_with_old_matrix():
-    screen = pd.DataFrame({"peptide": ["KAIELPQGA"], "is_binder": [True]})
-    matrix = pd.DataFrame({"peptide": ["KAIEIPQGA"], "population": mpnst_dia.NONCANONICAL})
-    overlap = screen_overlap(screen, matrix, {"KAIEIPQGA"})
-    assert not overlap.in_noncanonical.item()
-
-
 def test_response_screen_accepts_predictions_for_pre_exclusion_population(binding_screen):
     screen, predictions = binding_screen
-    selected = response_screen(screen.iloc[[2]], predictions)
+    selected = response_screen(screen.iloc[[2]], predictions, "HLA-A02:01", 0.5)
     assert selected.peptide.tolist() == ["VVVVVVVVV"]
     assert selected.rank_el_percent.tolist() == [0.1]
 
 
-def test_genome_targets_allow_only_documented_source_exclusions():
+def test_sources_leave_source_matched_peptides_alone():
     matrix = pd.DataFrame(
         {
-            "peptide": ["AAA", "CCC"],
-            "population": [mpnst_dia.NONCANONICAL, mpnst_dia.SOURCE_MATCH],
-            "category": [mpnst_dia.NOVEL, mpnst_dia.NOVEL],
+            "peptide": ["AAA", "CCC", "EEE"],
+            "population": [mpnst_dia.NONCANONICAL, mpnst_dia.SOURCE_MATCH, mpnst_dia.NONCANONICAL],
+            "category": [mpnst_dia.NOVEL, mpnst_dia.NOVEL, mpnst_dia.NOVEL],
         }
     )
-    targets = pd.DataFrame({"peptide": ["AAA", "CCC"], "union_min_depth": [0, 0]})
-    result = annotate_genome(matrix, targets)
-    assert result.loc[1, "population"] == mpnst_dia.SOURCE_MATCH
-    assert result.loc[1, "category"] == mpnst_dia.NOVEL
-    with pytest.raises(ValueError, match="population differs"):
-        annotate_genome(matrix, targets.assign(peptide=["AAA", "DDD"]))
+    result = assign_sources(matrix, dict.fromkeys(["AAA", "CCC"], mpnst_dia.MAPPED))
+    assert result.category.tolist() == [mpnst_dia.MAPPED, mpnst_dia.NOVEL, mpnst_dia.NOVEL]
 
 
-@pytest.mark.parametrize(
-    ("observed", "reference", "matched"),
-    [
-        ("DDPEPTIDE", "NNPEPTIDE", True),
-        ("NNPEPTIDE", "DDPEPTIDE", False),
-        ("EEPEPTIDE", "QQPEPTIDE", True),
-        ("QQPEPTIDE", "EEPEPTIDE", False),
-        ("PEPTIDE", "XPEPTIDEX", False),
-    ],
-)
-def test_directional_whole_peptide_matching(observed, reference, matched):
-    assert bool(mpnst_dia.reached_reference_peptides({observed}, {reference}, 2)) is matched
+def test_line_detections_pool_both_wells_of_each_line(matrix, figure_settings):
+    detections = line_detections(matrix, figure_settings["cell_line_wells"]).set_index("peptide")
+    assert detections.index.tolist() == ["DARKA"]
+    assert detections.loc["DARKA", "ST88-14"]
+    assert not detections.loc["DARKA", ["ST88-3", "NF90-8", "S462"]].any()
 
 
 def test_epi_scan_matching_runs_from_ms_to_assay():
     screen = pd.DataFrame({"peptide": ["NNPEPTIDE", "DDPEPTIDE"], "is_binder": [True, True]})
     matrix = pd.DataFrame({"peptide": ["DDPEPTIDE"], "population": [mpnst_dia.NONCANONICAL]})
-    assert screen_overlap(screen, matrix, set()).in_noncanonical.tolist() == [True, True]
+    assert screen_overlap(screen, matrix, set(), 2).in_noncanonical.tolist() == [True, True]
     matrix["peptide"] = "NNPEPTIDE"
-    assert screen_overlap(screen, matrix, set()).in_noncanonical.tolist() == [True, False]
+    assert screen_overlap(screen, matrix, set(), 2).in_noncanonical.tolist() == [True, False]
 
 
 @pytest.fixture

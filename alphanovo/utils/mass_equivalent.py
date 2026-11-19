@@ -10,13 +10,14 @@ a FASTA proteome.
 """
 
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import product
 
 from alphabase.constants.aa import calc_AA_masses
 
 from alphanovo.constants import INSTRUMENT_MASS_TOL_DA
-from alphanovo.utils.fasta_mapping import matched_peptides
+from alphanovo.utils.fasta_mapping import matched_peptides, scan_protein_slices
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 STANDARD_AMINO_ACIDS = "GAVLIPFWMSTCYHDENQKR"
@@ -33,7 +34,9 @@ class MassEquivalentSearchOptions:
     Parameters
     ----------
     max_substitutions : int
-        Swap-table substitutions composed per variant.
+        Swap-table substitutions composed per variant. Zero generates no
+        substitution variants, so only the exact sequence (with ``include_exact``)
+        and modification-derived variants are searched.
     include_exact : bool
         Search the normalized original peptide as well as its variants.
     chunk_size : int | None
@@ -168,17 +171,50 @@ def generate_variants(
     """
     if max_substitutions < 1:
         raise ValueError(f"max_substitutions must be at least 1, got {max_substitutions}")
+    return set().union(*variants_by_depth(peptide, swap_table, max_substitutions))
+
+
+def variants_by_depth(
+    peptide: str,
+    swap_table: dict[str, tuple[str, ...]],
+    max_substitutions: int,
+) -> Iterator[set[str]]:
+    """Yield the mass-equivalent variants of a peptide by the fewest substitutions that reach them.
+
+    The first set holds the variants one substitution away, the next those first reached with
+    two, and so on up to ``max_substitutions``. Each depth is generated only when the caller asks
+    for it, and the iteration stops early when a depth adds nothing new.
+
+    Parameters
+    ----------
+    peptide : str
+        Peptide sequence (upper-case, I/L-normalized).
+    swap_table : dict[str, tuple[str, ...]]
+        Swap table from :func:`build_swap_table`.
+    max_substitutions : int
+        Deepest substitution count; zero yields nothing.
+
+    Yields
+    ------
+    set[str]
+        Variants first reached at the next substitution count, excluding the original.
+
+    Example
+    -------
+    >>> from alphanovo.utils.mass_equivalent import build_swap_table, variants_by_depth
+    >>> one, two = variants_by_depth("VEIIANDQGDR", build_swap_table(), 2)
+    >>> "VEIIANDQGNR" in one, "VEIIANNQGNR" in one, "VEIIANNQGNR" in two
+    (True, False, True)
+    """
     assert "L" not in peptide, f"peptide not I/L-normalized: {peptide}"
-    variants: set[str] = set()
     seen = {peptide}
     frontier = {peptide}
     for _ in range(max_substitutions):
         frontier = {v for current in frontier for v in _single_substitution_variants(current, swap_table)} - seen
         if not frontier:
-            break
+            return
         seen |= frontier
-        variants |= frontier
-    return variants
+        yield frontier
 
 
 def _modified_token_residue(token: str) -> str:
@@ -241,7 +277,7 @@ def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
     return {"".join(parts) for parts in product(*alternatives)}
 
 
-def _variant_map(
+def variant_map(
     peptides: list[str],
     table: dict[str, tuple[str, ...]],
     peptide_to_modified: dict[str, set[str]] | None,
@@ -251,14 +287,31 @@ def _variant_map(
 
     Includes substitution and modification-derived variants, plus exact sequences
     when requested, so shared variant hits can be attributed to every source peptide.
+
+    Parameters
+    ----------
+    peptides : list of str
+        Peptides to expand.
+    table : dict of str to tuple of str
+        Swap table from :func:`build_swap_table`.
+    peptide_to_modified : dict of str to set of str, or None
+        Modified prediction strings giving modification-specific variants.
+    options : MassEquivalentSearchOptions
+        Substitution depth and whether to include the exact sequence.
+
+    Returns
+    -------
+    dict of str to set of str
+        Variant mapped to the peptides that generate it.
     """
     variant_to_peptides: dict[str, set[str]] = {}
     for peptide in peptides:
         normalized = normalize_peptide_sequence(peptide)
         if options.include_exact:
             variant_to_peptides.setdefault(normalized, set()).add(peptide)
-        for variant in generate_variants(normalized, table, options.max_substitutions):
-            variant_to_peptides.setdefault(variant, set()).add(peptide)
+        if options.max_substitutions:
+            for variant in generate_variants(normalized, table, options.max_substitutions):
+                variant_to_peptides.setdefault(variant, set()).add(peptide)
         if peptide_to_modified:
             for modified in peptide_to_modified.get(peptide, ()):
                 for variant in generate_modified_mass_equivalent_variants(modified):
@@ -288,7 +341,10 @@ def find_mass_equivalent_matches(
     options : MassEquivalentSearchOptions | None, optional
         Variant generation and batching settings.
     workers : int, optional
-        Processes scanning disjoint slices of the reference.
+        Forked processes. Without ``chunk_size`` they scan disjoint slices of the
+        reference for one search of every variant. With ``chunk_size`` each one
+        expands and searches whole batches against the full reference, which
+        spreads the variant generation when there are many peptides.
 
     Returns
     -------
@@ -303,17 +359,16 @@ def find_mass_equivalent_matches(
 
     table = build_swap_table()
     ordered = sorted(peptides)
-    batch_size = options.chunk_size or len(ordered)
-    explained: set[str] = set()
-    for start in range(0, len(ordered), batch_size):
-        variant_to_peptides = _variant_map(
-            ordered[start : start + batch_size],
-            table,
-            peptide_to_modified,
-            options,
-        )
-        if not variant_to_peptides:
-            continue
-        for variant in matched_peptides(variant_to_peptides, fasta, normalize_peptide_sequence, workers):
-            explained.update(variant_to_peptides[variant])
-    return explained
+
+    def explained(batch: list[str], scan_workers: int) -> set[str]:
+        variant_to_peptides = variant_map(batch, table, peptide_to_modified, options)
+        matched = matched_peptides(variant_to_peptides, fasta, normalize_peptide_sequence, scan_workers)
+        return {peptide for variant in matched for peptide in variant_to_peptides[variant]}
+
+    if options.chunk_size is None:
+        return explained(ordered, workers)
+    batches = [ordered[start : start + options.chunk_size] for start in range(0, len(ordered), options.chunk_size)]
+    parts = scan_protein_slices(
+        lambda slice_: set().union(*(explained(batch, 1) for batch in slice_)), batches, workers
+    )
+    return set().union(*parts)

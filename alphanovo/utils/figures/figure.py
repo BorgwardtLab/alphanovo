@@ -1,11 +1,13 @@
 """Fixed-canvas publication figures using the shared project settings."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from io import BytesIO
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
+import seaborn as sns
 from cycler import cycler
 from matplotlib import font_manager
 from matplotlib.artist import Artist
@@ -19,6 +21,7 @@ __all__ = [
     "AxisManager",
     "apply_panel_style",
     "create_figure",
+    "draw_violins",
     "label_axes",
     "legend_layer",
     "percent_ticks",
@@ -28,6 +31,12 @@ __all__ = [
 
 MANUSCRIPT_FONT_FAMILY = "Arimo"
 MANUSCRIPT_FONT_URL = "https://fonts.google.com/specimen/Arimo"
+VIOLIN_ALPHA = 0.18
+VIOLIN_BANDWIDTH_ADJUST = 0.7
+VIOLIN_BOX_WIDTH = 0.42
+VIOLIN_WHISKER_PERCENTILES = (5, 95)
+SWARM_MARKER_PT = 1.5
+SWARM_ALPHA = 0.55
 
 
 def assert_manuscript_font() -> None:
@@ -412,6 +421,83 @@ def percent_ticks(*axes: Axis) -> None:
     """
     for axis in axes:
         axis.set_major_formatter(lambda value, _: f"{value:g}%")
+
+
+def draw_violins(ax: Axes, groups: Mapping[str, np.ndarray], colors: Sequence[str], *, swarm: bool = False) -> None:
+    """Draw one violin per group with a black quartile box and percentile whiskers.
+
+    Each violin is a width-normalized kernel density cut at the group's extremes, filled at
+    ``VIOLIN_ALPHA``. The box spans the quartiles with the median drawn heavier. Each whisker ends
+    at the most extreme value inside the 5th to 95th percentile range. Outliers are not drawn, and
+    the optional swarm shows every value instead.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes to draw on; the groups sit at x positions 0, 1, ... in the given order.
+    groups : mapping of str to numpy.ndarray
+        Values of each group, in drawing order.
+    colors : sequence of str
+        Fill colour of each group.
+    swarm : bool
+        Overlay every value as a point.
+
+    Example
+    -------
+    >>> import matplotlib.pyplot as plt
+    >>> import numpy as np
+    >>> from alphanovo.utils.figures.colors import BLUE, MUTED
+    >>> from alphanovo.utils.figures.figure import draw_violins
+    >>> fig, ax = plt.subplots()
+    >>> draw_violins(ax, {"a": np.arange(10.0), "b": np.arange(5.0, 25.0)}, [MUTED, BLUE])
+    >>> [float(line.get_ydata()[1]) for line in ax.lines[1:3]]
+    [1.0, 8.0]
+    >>> plt.close(fig)
+    """
+    frame = pd.DataFrame(
+        {
+            "group": np.repeat(list(groups), [len(values) for values in groups.values()]),
+            "value": np.concatenate([np.asarray(values, dtype=float) for values in groups.values()]),
+        }
+    )
+    common = {
+        "data": frame,
+        "x": "group",
+        "y": "value",
+        "order": list(groups),
+        "hue": "group",
+        "palette": list(colors),
+        "legend": False,
+        "orient": "v",
+        "ax": ax,
+    }
+    sns.violinplot(
+        **common,
+        saturation=1,
+        alpha=VIOLIN_ALPHA,
+        inner=None,
+        cut=0,
+        density_norm="width",
+        bw_adjust=VIOLIN_BANDWIDTH_ADJUST,
+        linewidth=plot_settings.linewidths["small"],
+        zorder=1,
+    )
+    if swarm:
+        sns.swarmplot(**common, size=SWARM_MARKER_PT, alpha=SWARM_ALPHA, linewidth=0, warn_thresh=1.0, zorder=2)
+    lines = {"color": INK, "linewidth": plot_settings.linewidths["medium"], "zorder": 3}
+    ax.boxplot(
+        list(groups.values()),
+        positions=np.arange(len(groups)),
+        widths=VIOLIN_BOX_WIDTH,
+        manage_ticks=False,
+        showfliers=False,
+        whis=VIOLIN_WHISKER_PERCENTILES,
+        boxprops=lines,
+        whiskerprops=lines,
+        capprops=lines,
+        medianprops={**lines, "linewidth": plot_settings.linewidths["large"], "zorder": 4},
+    )
+    ax.set(xlabel="", ylabel="")
 
 
 def legend_layer(

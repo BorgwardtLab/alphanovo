@@ -39,6 +39,26 @@ def test_empty_population_has_no_cutoff(alphabet):
     assert MassRecallAtFDR(alphabet).find_recall_at_fdr([], []) == (0, float("inf"))
 
 
+def run_pseudo_fdr(config, path) -> pd.DataFrame:
+    """Save the configuration, run it and return the cutoff of every group."""
+    OmegaConf.save(config, path)
+    pseudo_fdr.main(path)
+    return pd.read_csv(f"{config.paths.output_dir}/thresholds.csv", index_col="group")
+
+
+def read_labels(config) -> pd.DataFrame:
+    return pd.read_csv(config.psm_reports[0], sep="\t", keep_default_na=False)
+
+
+def write_labels(config, labels: pd.DataFrame) -> None:
+    labels.to_csv(config.psm_reports[0], sep="\t", index=False)
+
+
+def rewrite_predictions(config, acquisition: str, **columns) -> None:
+    path = config.acquisitions[acquisition]
+    pd.read_csv(path).assign(**columns).to_csv(path, index=False)
+
+
 @pytest.fixture
 def pseudo_fdr_config(tmp_path):
     """Write one prediction CSV per acquisition, with modified, wrong and missing labels."""
@@ -188,8 +208,7 @@ def test_pseudo_fdr_extends_one_fasta(pseudo_fdr_fasta_config, filtering, fdr, f
         predictions = pd.read_csv(prediction_path)
         predictions["score"] += score_offset
         predictions.to_csv(prediction_path, index=False)
-    OmegaConf.save(config, path)
-    pseudo_fdr.main(path)
+    run_pseudo_fdr(config, path)
     reference = parse_fasta(config.extend_fasta.reference_fastas[0])
     extended = parse_fasta(f"{config.paths.output_dir}/extended.fasta")
     assert {header: extended[header] for header in reference} == reference
@@ -214,36 +233,27 @@ def test_pseudo_fdr_extends_one_fasta(pseudo_fdr_fasta_config, filtering, fdr, f
 def test_invalid_labels_and_groups_fail(pseudo_fdr_config, invalid_input, message):
     """Reject ambiguous or unsupported labels, unknown prediction tokens and inconsistent groups."""
     config, path = pseudo_fdr_config
+    labels = read_labels(config)
     if invalid_input == "group":
         config.groups.b.append("run.a")
     elif invalid_input == "unknown_token":
-        predictions = pd.read_csv(config.acquisitions["run.b"])
-        predictions.assign(peptide_prediction_detokenized="PEPTIDE[Unknown@M]").to_csv(
-            config.acquisitions["run.b"], index=False
-        )
+        rewrite_predictions(config, "run.b", peptide_prediction_detokenized="PEPTIDE[Unknown@M]")
     elif invalid_input in ("appended", "precursor", "same_site"):
-        labels = pd.read_csv(config.psm_reports[0], sep="\t", keep_default_na=False)
-        row = labels.Spectrum == "run.b.1.1.2"
         column, value = {
             "appended": ("Protein", "a|alphanovo_1"),
             "precursor": ("Observed M/Z", 502.0),
             "same_site": ("Assigned Modifications", "8M(15.9949), 8M(15.9949)"),
         }[invalid_input]
-        labels.loc[row, column] = value
-        labels.to_csv(config.psm_reports[0], sep="\t", index=False)
+        labels.loc[labels.Spectrum == "run.b.1.1.2", column] = value
     elif invalid_input == "rejected_report":
-        labels = pd.read_csv(config.psm_reports[0], sep="\t", keep_default_na=False)
-        labels.assign(Probability=0.98).to_csv(config.psm_reports[0], sep="\t", index=False)
+        labels["Probability"] = 0.98
+    elif invalid_input == "unknown_residue":
+        labels["Peptide"] = "PEPTXDEM"
     else:
-        labels = pd.read_csv(config.psm_reports[0], sep="\t", keep_default_na=False)
-        if invalid_input == "unknown_residue":
-            labels["Peptide"] = "PEPTXDEM"
-        else:
-            labels = pd.concat([labels, labels.iloc[[0]].assign(Peptide="AAAAAAAA")])
-        labels.to_csv(config.psm_reports[0], sep="\t", index=False)
-    OmegaConf.save(config, path)
+        labels = pd.concat([labels, labels.iloc[[0]].assign(Peptide="AAAAAAAA")])
+    write_labels(config, labels)
     with pytest.raises(ValueError, match=message):
-        pseudo_fdr.main(path)
+        run_pseudo_fdr(config, path)
 
 
 @pytest.mark.parametrize(
@@ -261,11 +271,10 @@ def test_search_settings_fail_before_submission(pseudo_fdr_config, monkeypatch, 
     config.search = str(search_path)
     if not keep_reports:
         del config.psm_reports
-    OmegaConf.save(config, path)
     submit = Mock()
     monkeypatch.setattr(pseudo_fdr, "submit_stages", submit)
     with pytest.raises(ValueError, match=message):
-        pseudo_fdr.main(path)
+        run_pseudo_fdr(config, path)
     submit.assert_not_called()
 
 
@@ -283,17 +292,11 @@ def test_search_settings_fail_before_submission(pseudo_fdr_config, monkeypatch, 
 def test_residue_order_inside_bags_is_not_compared(pseudo_fdr_config, assigned, prediction, bags, threshold):
     """Agree with a label when the prediction differs from it only by residue order inside its own bags."""
     config, path = pseudo_fdr_config
-    labels = pd.read_csv(config.psm_reports[0], sep="\t", keep_default_na=False)
+    labels = read_labels(config)
     labels.loc[labels.Spectrum == "run.b.1.1.2", "Assigned Modifications"] = assigned
-    labels.to_csv(config.psm_reports[0], sep="\t", index=False)
-    predictions = pd.read_csv(config.acquisitions["run.b"])
-    predictions.assign(peptide_prediction_detokenized=prediction, sequence_with_bags=bags).to_csv(
-        config.acquisitions["run.b"], index=False
-    )
-    OmegaConf.save(config, path)
-    pseudo_fdr.main(path)
-    summary = pd.read_csv(f"{config.paths.output_dir}/thresholds.csv", index_col="group")
-    assert summary.threshold["b"] == threshold
+    write_labels(config, labels)
+    rewrite_predictions(config, "run.b", peptide_prediction_detokenized=prediction, sequence_with_bags=bags)
+    assert run_pseudo_fdr(config, path).threshold["b"] == threshold
 
 
 @pytest.mark.parametrize(
@@ -313,16 +316,14 @@ def test_isobaric_substitutions_agree_with_the_label(pseudo_fdr_config, predicti
     config, path = pseudo_fdr_config
     config.mass_equiv_max_substitutions = substitutions
     unmodified = prediction.replace("[Oxidation@M]", "M")
-    predictions = pd.read_csv(config.acquisitions["run.b"])
-    predictions.assign(
+    rewrite_predictions(
+        config,
+        "run.b",
         peptide_prediction_detokenized=prediction,
         peptide_prediction_detokenized_unmodified=unmodified,
         sequence_with_bags=unmodified,
-    ).to_csv(config.acquisitions["run.b"], index=False)
-    OmegaConf.save(config, path)
-    pseudo_fdr.main(path)
-    summary = pd.read_csv(f"{config.paths.output_dir}/thresholds.csv", index_col="group")
-    assert summary.threshold["b"] == threshold
+    )
+    assert run_pseudo_fdr(config, path).threshold["b"] == threshold
     accepted = pd.read_csv(f"{config.paths.output_dir}/accepted_predictions.csv")
     assert "label_sequence" not in accepted.columns
 
@@ -330,12 +331,8 @@ def test_isobaric_substitutions_agree_with_the_label(pseudo_fdr_config, predicti
 def test_no_valid_cutoff_keeps_reference_fasta(pseudo_fdr_fasta_config):
     """Labels that never agree accept no predictions and leave the reference FASTA unchanged."""
     config, path = pseudo_fdr_fasta_config
-    labels = pd.read_csv(config.psm_reports[0], sep="\t", keep_default_na=False)
-    labels.assign(Peptide="AAAAAAAA", **{"Assigned Modifications": ""}).to_csv(
-        config.psm_reports[0], sep="\t", index=False
-    )
-    OmegaConf.save(config, path)
-    pseudo_fdr.main(path)
+    write_labels(config, read_labels(config).assign(Peptide="AAAAAAAA", **{"Assigned Modifications": ""}))
+    run_pseudo_fdr(config, path)
     assert pd.read_csv(f"{config.paths.output_dir}/accepted_predictions.csv").empty
     assert parse_fasta(f"{config.paths.output_dir}/extended.fasta") == parse_fasta(
         config.extend_fasta.reference_fastas[0]

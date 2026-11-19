@@ -42,6 +42,7 @@ MIN_SPACED_ANCHOR_LENGTH = 3
 
 SEPARATOR = "|"
 VERIFY_CHUNK_SIZE = 1 << 16
+MAX_REFERENCE_RESIDUES = 100_000_000
 
 
 type ExpansionType = Literal["original", "bag_collapsed", "anchor_expanded"]
@@ -779,7 +780,7 @@ def anchor_bag_search(  # noqa: PLR0913 -- separate matching options from the re
     *,
     expand_mass_equivalents: bool = False,
     find_any: bool = False,
-    max_reference_residues: int = 100_000_000,
+    max_reference_residues: int = MAX_REFERENCE_RESIDUES,
 ) -> tuple[set[str], dict[str, set[str]], dict[str, set[str]]]:
     """Search anchor-bag patterns in a FASTA.
 
@@ -811,14 +812,81 @@ def anchor_bag_search(  # noqa: PLR0913 -- separate matching options from the re
     if not patterns_list:
         return set(), {}, {}
 
-    parsed = {p: parse_pattern(p, normalizer) for p in patterns_list}
-    patterns_to_match = _build_patterns_to_match(parsed, expand=expand_mass_equivalents)
+    pattern_to_proteins: dict[str, set[str]] = {}
+    protein_to_patterns: dict[str, set[str]] = {}
+    for original_pattern, matches in _pattern_matches(
+        patterns_list,
+        fasta,
+        normalizer,
+        expand=expand_mass_equivalents,
+        find_any=find_any,
+        max_reference_residues=max_reference_residues,
+    ):
+        matched_proteins = {m.protein_id for m in matches}
+        pattern_to_proteins.setdefault(original_pattern, set()).update(matched_proteins)
+        for prot_id in matched_proteins:
+            protein_to_patterns.setdefault(prot_id, set()).add(original_pattern)
+
+    not_found = set(patterns_list) - set(pattern_to_proteins)
+    return not_found, pattern_to_proteins, protein_to_patterns
+
+
+def anchor_bag_locations(
+    patterns: Iterable[str],
+    fasta: dict[str, str],
+    normalizer: Callable[[str], str] = normalize_peptide_sequence,
+) -> dict[str, list[PatternMatch]]:
+    """Every match of each anchor-bag pattern, with its protein and position.
+
+    Answers where :func:`anchor_bag_search` finds each pattern. Positions index the
+    protein sequence, so the normalizer must keep sequence lengths.
+
+    Parameters
+    ----------
+    patterns : Iterable[str]
+        Anchor-bag patterns such as ``[FL]ELIQQ[AM]``.
+    fasta : dict[str, str]
+        Protein IDs mapped to sequences, in reference order.
+    normalizer : Callable[[str], str], optional
+        Applied to patterns and proteins; default collapses I/L.
+
+    Returns
+    -------
+    dict[str, list[PatternMatch]]
+        Matched patterns mapped to their matches in reference order, then by position.
+
+    Example
+    -------
+    >>> from alphanovo.utils.anchor_bag_matcher import anchor_bag_locations
+    >>> anchor_bag_locations(["P[EP]TIDE", "W[AW]W"], {"P1": "MPEPTIDEK", "P2": "MKPPETIDE"})
+    {'P[EP]TIDE': [PatternMatch(protein_id='P1', start=1, end=8), PatternMatch(protein_id='P2', start=2, end=9)]}
+    """
+    patterns_list = list(dict.fromkeys(patterns))
+    if not patterns_list:
+        return {}
+    locations: dict[str, list[PatternMatch]] = {}
+    for original_pattern, matches in _pattern_matches(
+        patterns_list, fasta, normalizer, expand=False, find_any=False, max_reference_residues=MAX_REFERENCE_RESIDUES
+    ):
+        locations.setdefault(original_pattern, []).extend(matches)
+    return locations
+
+
+def _pattern_matches(  # noqa: PLR0913 -- the matching options of anchor_bag_search
+    patterns: list[str],
+    fasta: dict[str, str],
+    normalizer: Callable[[str], str],
+    *,
+    expand: bool,
+    find_any: bool,
+    max_reference_residues: int,
+) -> Iterator[tuple[str, list[PatternMatch]]]:
+    """Yield each pattern's matches per reference chunk; with ``find_any`` a matched pattern leaves the search."""
+    parsed = {p: parse_pattern(p, normalizer) for p in patterns}
+    patterns_to_match = _build_patterns_to_match(parsed, expand=expand)
     pattern_length_max = max(sum(_compute_element_lengths(elements)) for _pattern, elements in patterns_to_match)
     if max_reference_residues + pattern_length_max > np.iinfo(np.int32).max:
         raise ValueError("Reference chunk size and pattern padding exceed the int32 position index")
-
-    pattern_to_proteins: dict[str, set[str]] = {}
-    protein_to_patterns: dict[str, set[str]] = {}
 
     for chunk in _reference_chunks(fasta, max_reference_residues, normalizer):
         flat = build_flat_proteome(chunk, str, pad=pattern_length_max)
@@ -830,18 +898,12 @@ def anchor_bag_search(  # noqa: PLR0913 -- separate matching options from the re
             if not matches or not find_any:
                 pending.append((original_pattern, elements))
             if matches:
-                matched_proteins = {m.protein_id for m in matches}
-                pattern_to_proteins.setdefault(original_pattern, set()).update(matched_proteins)
-                for prot_id in matched_proteins:
-                    protein_to_patterns.setdefault(prot_id, set()).add(original_pattern)
+                yield original_pattern, matches
 
         patterns_to_match = pending
         del flat, positions
         if not patterns_to_match:
             break
-
-    not_found = set(patterns_list) - set(pattern_to_proteins)
-    return not_found, pattern_to_proteins, protein_to_patterns
 
 
 def anchor_bag_matches(
