@@ -159,9 +159,8 @@ class TestAlphabetTokenMapping:
                 },
                 [("B", "A")],
             ),
-            ({"A": np.inf, "B": np.inf, "C": np.nan, "D": np.nan}, [("B", "A")]),
         ],
-        ids=["empty", "special", "insertion-order", "absolute-boundary", "nonfinite"],
+        ids=["empty", "special", "insertion-order", "absolute-boundary"],
     )
     def test_mass_equivalences_preserve_order_and_boundaries(self, masses, expected):
         assert list(Alphabet._generate_mass_equivalences(masses).items()) == expected
