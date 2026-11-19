@@ -43,23 +43,8 @@ MAX_ALIGNMENT_CELLS = 25_000_000
 PAIR_SCHEMA = pa.schema(
     [
         ("pair_id", pa.string()),
-        ("protein_id", pa.string()),
-        ("representative_id", pa.string()),
-        ("original_member_ids", pa.list_(pa.string())),
-        ("searched_protein_ids", pa.list_(pa.string())),
-        ("direct_member_assignment", pa.bool_()),
-        ("linkage_route", pa.string()),
-        ("member_sequence", pa.string()),
-        ("representative_sequence", pa.string()),
         ("member_alignment", pa.string()),
         ("representative_alignment", pa.string()),
-        ("coordinates_json", pa.string()),
-        ("alternative_coordinates_json", pa.string()),
-        ("score", pa.float64()),
-        ("unique_optimum", pa.bool_()),
-        ("paired_identity", pa.float64()),
-        ("shorter_paired_coverage", pa.float64()),
-        ("reason", pa.string()),
     ]
 )
 LOCUS_SCHEMA = pa.schema(
@@ -71,8 +56,6 @@ LOCUS_SCHEMA = pa.schema(
         ("representative_id", pa.string()),
         ("pair_id", pa.string()),
         ("locus_id", pa.string()),
-        ("classification", pa.string()),
-        ("reason", pa.string()),
         ("valid_link", pa.bool_()),
         ("direct_member_assignment", pa.bool_()),
         ("interpretable", pa.bool_()),
@@ -109,52 +92,32 @@ def _align(member: str, representative: str, aligner: PairwiseAligner) -> dict:
         "representative_sequence": representative,
         "member_alignment": None,
         "representative_alignment": None,
-        "coordinates_json": None,
-        "alternative_coordinates_json": None,
-        "score": None,
-        "unique_optimum": False,
-        "paired_identity": None,
-        "shorter_paired_coverage": None,
-        "reason": "",
         "indices": None,
+        "interpretable": False,
     }
-    if not member or not representative:
-        result["reason"] = "empty_protein_sequence"
-        return result
-    if len(member) * len(representative) > MAX_ALIGNMENT_CELLS:
-        result["reason"] = "alignment_cell_limit_unresolved"
+    if not member or not representative or len(member) * len(representative) > MAX_ALIGNMENT_CELLS:
         return result
     normalized_member = normalize_peptide_sequence(member)
     normalized_representative = normalize_peptide_sequence(representative)
     alignments = iter(aligner.align(normalized_member, normalized_representative))
     alignment = next(alignments)
-    alternative = next(alignments, None)
+    unique_optimum = next(alignments, None) is None
     indices = alignment.indices
     paired = (indices[0] >= 0) & (indices[1] >= 0)
     identity = sum(normalized_member[a] == normalized_representative[b] for a, b in indices[:, paired].T) / max(
         1, int(paired.sum())
     )
+    shorter_paired_coverage = float(paired.sum()) / min(len(member), len(representative))
     result.update(
         {
-            "score": float(alignment.score),
-            "unique_optimum": alternative is None,
-            "coordinates_json": json.dumps(alignment.coordinates.tolist()),
-            "alternative_coordinates_json": None
-            if alternative is None
-            else json.dumps(alternative.coordinates.tolist()),
             "member_alignment": "".join(member[i] if i >= 0 else "-" for i in indices[0]),
             "representative_alignment": "".join(representative[i] if i >= 0 else "-" for i in indices[1]),
-            "paired_identity": identity,
-            "shorter_paired_coverage": float(paired.sum()) / min(len(member), len(representative)),
             "indices": indices,
+            "interpretable": unique_optimum
+            and identity >= MINIMUM_PAIRED_IDENTITY
+            and shorter_paired_coverage >= MINIMUM_SHORTER_PAIRED_COVERAGE,
         }
     )
-    if alternative is not None:
-        result["reason"] = "multiple_optimal_alignments"
-    elif identity < MINIMUM_PAIRED_IDENTITY:
-        result["reason"] = "low_paired_identity"
-    elif result["shorter_paired_coverage"] < MINIMUM_SHORTER_PAIRED_COVERAGE:
-        result["reason"] = "low_shorter_protein_paired_coverage"
     return result
 
 
@@ -166,9 +129,7 @@ def _exact_flank_anchor(indices: np.ndarray, member: str, representative: str, l
     )
 
 
-def assess_locus(
-    hit: dict, pair: dict, representative_id: str | None, pair_id: str | None, unresolved_reason: str
-) -> dict:
+def assess_locus(hit: dict, pair: dict, representative_id: str | None, pair_id: str | None, *, resolved: bool) -> dict:
     """Check whether a peptide location differs from the linked cluster representative.
 
     Parameters
@@ -179,8 +140,8 @@ def assess_locus(
         Full-protein comparison from the configured established aligner.
     representative_id, pair_id : str or None
         Representative from the UHGP membership table and saved alignment identifier.
-    unresolved_reason : str
-        Reason a missing link or sequence prevents comparison.
+    resolved : bool
+        Whether the link and both sequences allow a comparison.
 
     Returns
     -------
@@ -193,9 +154,7 @@ def assess_locus(
         {
             "representative_id": representative_id,
             "pair_id": pair_id,
-            "classification": "unresolved",
-            "reason": unresolved_reason,
-            "valid_link": representative_id is not None and not unresolved_reason,
+            "valid_link": resolved,
             "interpretable": False,
             "verified_omission": False,
             "local_substitution": False,
@@ -222,8 +181,7 @@ def assess_locus(
                 "representative_end0": int(rep_residues[-1]) + 1 if len(rep_residues) else None,
             }
         )
-    if unresolved_reason or pair["reason"]:
-        result["reason"] = unresolved_reason or pair["reason"]
+    if not resolved or not pair["interpretable"]:
         return result
     anchor = ANCHOR_RESIDUES
     context = indices[:, max(0, lo - anchor) : min(indices.shape[1], hi + anchor)]
@@ -231,7 +189,6 @@ def assess_locus(
         (a >= 0 and member[a] not in STANDARD_AMINO_ACIDS) or (b >= 0 and representative[b] not in STANDARD_AMINO_ACIDS)
         for a, b in context.T
     ):
-        result["reason"] = "noncanonical_residue_in_locus_or_flanking_context"
         return result
 
     left_anchor, right_anchor = (
@@ -244,26 +201,12 @@ def assess_locus(
     substitutions = any(a >= 0 and b >= 0 and member[a] != representative[b] for a, b in indices[:, lo:hi].T)
     indel = bool(np.any(indices[:, lo:hi] < 0))
     if (missing_left and right_anchor) or (missing_right and left_anchor):
-        result.update(
-            classification="terminal_missing",
-            terminal_missing=True,
-            reason="terminal_representative_gap_with_opposite_exact_anchor",
-        )
+        result["terminal_missing"] = True
     elif left_anchor and right_anchor and indel:
-        result.update(
-            classification="local_indel",
-            local_indel=True,
-            local_substitution=substitutions,
-            reason="internal_gap_with_bilateral_exact_anchors",
-        )
+        result.update(local_indel=True, local_substitution=substitutions)
     elif left_anchor and right_anchor and substitutions:
-        result.update(
-            classification="local_substitution",
-            local_substitution=True,
-            reason="substitutions_with_bilateral_exact_anchors",
-        )
+        result["local_substitution"] = True
     else:
-        result["reason"] = "insufficient_flank_anchors_or_unresolved_local_difference"
         return result
     result.update(interpretable=True, verified_omission=True)
     return result
@@ -277,24 +220,18 @@ def _aligner() -> PairwiseAligner:
 def _compare_task(task: dict) -> tuple[dict | None, list[dict]]:
     protein_id, representative_id = task["protein_id"], task["representative_id"]
     direct_assignment = protein_id in task["original_member_ids"]
-    route = "direct_member_assignment" if direct_assignment else "via_uhgp100_original_member"
     pair, pair_id, pair_row = {}, None, None
     if task["can_align"]:
         pair_id = json.dumps([protein_id, representative_id], separators=(",", ":"))
         pair = _align(task["member"], task["representative"], _aligner())
-        pair_row = {key: value for key, value in pair.items() if key != "indices"}
-        pair_row.update(
-            pair_id=pair_id,
-            protein_id=protein_id,
-            representative_id=representative_id,
-            original_member_ids=task["original_member_ids"],
-            searched_protein_ids=task["searched_protein_ids"],
-            direct_member_assignment=direct_assignment,
-            linkage_route=route,
-        )
+        pair_row = {
+            "pair_id": pair_id,
+            "member_alignment": pair["member_alignment"],
+            "representative_alignment": pair["representative_alignment"],
+        }
     loci = []
     for hit in task["witnesses"]:
-        locus = assess_locus(hit, pair, representative_id, pair_id, task["reason"])
+        locus = assess_locus(hit, pair, representative_id, pair_id, resolved=task["resolved"])
         locus["direct_member_assignment"] = direct_assignment
         if not direct_assignment:
             locus.update(valid_link=False, verified_omission=False)
@@ -313,23 +250,18 @@ def _compare_task(task: dict) -> tuple[dict | None, list[dict]]:
     return pair_row, loci
 
 
-def _unalignable_reason(protein_id: str, representative_id: str | None, lookups: dict) -> str | None:
-    if representative_id is None:
-        return "authoritative_link_missing"
-    if protein_id in lookups["member_conflicts"]:
-        return "conflicting_member_sequences"
-    if representative_id not in lookups["representatives"]:
-        return "searched_representative_sequence_missing"
-    return None
+def _can_align(protein_id: str, representative_id: str | None, lookups: dict) -> bool:
+    return (
+        representative_id is not None
+        and protein_id not in lookups["member_conflicts"]
+        and representative_id in lookups["representatives"]
+    )
 
 
-def _linkage_caveat(protein_id: str, representative_id: str, lookups: dict) -> str:
-    status = lookups["member_status"][protein_id]
-    if status != "complete":
-        return "linkage_" + status
-    if lookups["conflicts"].intersection(lookups["original_members"][protein_id, representative_id]):
-        return "conflicting_original_member_membership"
-    return ""
+def _complete_linkage(protein_id: str, representative_id: str, lookups: dict) -> bool:
+    return lookups["member_status"][protein_id] == "complete" and not lookups["conflicts"].intersection(
+        lookups["original_members"][protein_id, representative_id]
+    )
 
 
 def _tasks(root: Path, hits: pd.DataFrame) -> list[dict]:
@@ -356,10 +288,7 @@ def _tasks(root: Path, hits: pd.DataFrame) -> list[dict]:
     tasks = []
     for protein_id, indices in hits.groupby("protein_id", sort=True).indices.items():
         for representative_id in links_by_member.get(protein_id, [None]):
-            reason = _unalignable_reason(protein_id, representative_id, lookups)
-            can_align = reason is None
-            if can_align:
-                reason = _linkage_caveat(protein_id, representative_id, lookups)
+            can_align = _can_align(protein_id, representative_id, lookups)
             tasks.append(
                 {
                     "protein_id": protein_id,
@@ -368,9 +297,8 @@ def _tasks(root: Path, hits: pd.DataFrame) -> list[dict]:
                     "member": members[protein_id],
                     "representative": representatives.get(representative_id),
                     "can_align": can_align,
-                    "reason": reason,
+                    "resolved": can_align and _complete_linkage(protein_id, representative_id, lookups),
                     "original_member_ids": lookups["original_members"].get((protein_id, representative_id), []),
-                    "searched_protein_ids": [representative_id] if representative_id in representatives else [],
                 }
             )
     return tasks
