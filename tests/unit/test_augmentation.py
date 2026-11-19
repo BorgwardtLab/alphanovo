@@ -16,8 +16,8 @@ from alphanovo.dataset.transforms import (
     MzJitter,
     PeakMask,
 )
+from alphanovo.dataset.worker_random import _numpy_generators, get_worker_rng, seed_worker
 from alphanovo.model.datamodule import DeNovoDataModule
-from alphanovo.utils.io import _numpy_generators, get_worker_rng, seed_worker
 
 
 @pytest.fixture(autouse=True)

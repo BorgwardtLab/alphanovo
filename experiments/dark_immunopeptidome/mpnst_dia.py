@@ -15,7 +15,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from alphanovo.utils.fasta_mapping import peptide_search, read_fasta_records
+from alphanovo.utils.fasta_mapping import peptide_search
+from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.mass_equivalent import (
     MassEquivalentSearchOptions,
     build_swap_table,

@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from alphanovo.utils.fasta_mapping import read_fasta_records
+from alphanovo.utils.io import read_fasta_records
 from experiments.dark_immunopeptidome import mpnst_dia
 
 GROUP_ORDER = ("All expressed", "Canonical", "Noncanonical")

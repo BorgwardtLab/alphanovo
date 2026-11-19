@@ -33,7 +33,7 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 
-from alphanovo.utils.fasta_mapping import read_fasta_records
+from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.mass_equivalent import (
     MassEquivalentSearchOptions,
     build_swap_table,

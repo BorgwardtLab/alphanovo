@@ -2,7 +2,7 @@ from typing import Protocol, runtime_checkable
 
 import numpy as np
 
-from alphanovo.utils.io import get_worker_rng
+from alphanovo.dataset.worker_random import get_worker_rng
 
 PeakFields = dict[str, np.ndarray]
 

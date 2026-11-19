@@ -11,11 +11,11 @@ import pymupdf
 import typer
 from loguru import logger
 
-from alphanovo.utils.fasta_mapping import read_fasta_records
 from alphanovo.utils.figures.config import load_config
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.units import PT_PER_MM
+from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.logging import configure_logging
 from experiments.dark_immunopeptidome import data, figure6, flow, flow_display, logo, rna
 from experiments.dark_immunopeptidome import tables as table_source

@@ -24,10 +24,9 @@ The function returns three collections:
 3. ``prot_to_pep`` - reverse mapping [protein identifier -> set of peptides].
 """
 
-import gzip
 import multiprocessing
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
 from concurrent.futures import ProcessPoolExecutor
 from itertools import pairwise
 from pathlib import Path
@@ -36,11 +35,12 @@ import ahocorasick
 import numpy as np
 from loguru import logger
 
+from alphanovo.utils.io import open_fasta, read_fasta_records
+
 __all__ = [
     "matched_peptides",
     "parse_fasta",
     "peptide_search",
-    "read_fasta_records",
     "scan_protein_slices",
     "validate_fasta_format",
 ]
@@ -50,13 +50,6 @@ _WORKER_SCAN: tuple = ()
 
 def _identity(value: str) -> str:
     return value
-
-
-def _open_fasta(fasta_path: Path):  # noqa: ANN202
-    """Return appropriate open function for fasta file (handles .gz)."""
-    if str(fasta_path).lower().endswith(".gz"):
-        return gzip.open(fasta_path, "rt", encoding="utf-8")
-    return open(fasta_path, encoding="utf-8")
 
 
 def _validate_fasta_lines(handle) -> tuple[bool, str]:  # noqa: ANN001
@@ -119,45 +112,8 @@ def validate_fasta_format(fasta_path: str | Path) -> tuple[bool, str]:
     >>> "3 sequence" in msg
     True
     """
-    with _open_fasta(Path(fasta_path)) as handle:
+    with open_fasta(Path(fasta_path)) as handle:
         return _validate_fasta_lines(handle)
-
-
-def read_fasta_records(fasta_path: str | Path) -> Iterator[tuple[str, str]]:
-    """Stream the records of a plain or gzip-compressed FASTA.
-
-    Parameters
-    ----------
-    fasta_path : str | pathlib.Path
-        FASTA file; ``*.gz`` files are decompressed while reading.
-
-    Yields
-    ------
-    tuple of (str, str)
-        The full header without its leading ``>`` and the concatenated sequence.
-
-    Example
-    -------
-    >>> from pyprojroot import here
-    >>> from alphanovo.utils.fasta_mapping import read_fasta_records
-    >>> next(read_fasta_records(here() / "tests/test_data/toy_proteome.fasta"))
-    ('TOY_PROT_ALPHA', 'ACDEFGHIKLM')
-    """
-    header: str | None = None
-    sequence: list[str] = []
-    with _open_fasta(Path(fasta_path)) as handle:
-        for line in handle:
-            line = line.strip()  # noqa: PLW2901
-            if not line:
-                continue
-            if line.startswith(">"):
-                if header is not None:
-                    yield header, "".join(sequence)
-                header, sequence = line[1:], []
-            else:
-                sequence.append(line)
-    if header is not None:
-        yield header, "".join(sequence)
 
 
 def parse_fasta(fasta_path: str | Path) -> dict[str, str]:
