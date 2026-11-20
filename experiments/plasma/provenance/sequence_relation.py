@@ -6,12 +6,8 @@ fixes no residue keeps its exact, I/L-equivalent and mass-equivalent searches.
 """
 
 import csv
-import gc
-import hashlib
-import multiprocessing
 from collections import defaultdict
 from collections.abc import Iterator
-from concurrent.futures import ProcessPoolExecutor
 from itertools import islice
 from pathlib import Path
 
@@ -29,8 +25,9 @@ from alphanovo.utils.anchor_bag_matcher import (
     parse_pattern,
     select_seed,
 )
+from alphanovo.utils.fasta_mapping import fork_pool
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence
+from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, sequence_id
 
 RESIDUES_PER_CHUNK = 5_000_000
 
@@ -118,10 +115,11 @@ def _bag_hits(sequences: list[str], patterns: tuple) -> Iterator[tuple]:
         return
     lengths = [_compute_element_lengths(elements) for _, _, elements in patterns]
     flat = build_flat_proteome({str(i): sequence for i, sequence in enumerate(sequences)}, pad=max(map(sum, lengths)))
-    seeds = {
-        select_seed(elements, element_lengths)[1]
-        for (_, _, elements), element_lengths in zip(patterns, lengths, strict=True)
-    }
+    seeds = set()
+    for (_, _, elements), element_lengths in zip(patterns, lengths, strict=True):
+        seed = select_seed(elements, element_lengths)
+        assert seed is not None
+        seeds.add(seed[1])
     positions = find_anchor_positions(sorted(seeds), flat)
     for pattern, peptides, elements in patterns:
         for match in match_pattern(elements, positions, flat):
@@ -176,7 +174,7 @@ def _scan(records: list) -> list[dict]:
                 "source_fasta": source,
                 "accession": accession,
                 "description": description,
-                "sequence_id": hashlib.sha256(sequence.encode()).hexdigest(),
+                "sequence_id": sequence_id(sequence),
                 "start": start,
                 "stop": stop,
                 "matched_sequence": sequence[start:stop],
@@ -219,8 +217,6 @@ def scan_fastas(evidence: dict[str, PeptideMappingEvidence], fastas: list[Path],
     workers : int
         Forked CPU workers; queued chunks are bounded by this count.
     """
-    if workers < 1:
-        raise ValueError("workers must be positive")
     fields = [
         "peptide",
         "source_fasta",
@@ -241,16 +237,9 @@ def scan_fastas(evidence: dict[str, PeptideMappingEvidence], fastas: list[Path],
             if not evidence:
                 return
             chunks = iter(_chunks(fastas))
-            if workers == 1:
-                for chunk in chunks:
-                    writer.writerows(_scan(chunk))
-                return
-            gc.collect()
-            gc.freeze()
-            with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("fork")) as pool:
+            with fork_pool(workers) as pool:
                 while batch := list(islice(chunks, workers * 2)):
-                    for rows in pool.map(_scan, batch, chunksize=1):
+                    for rows in map(_scan, batch) if pool is None else pool.map(_scan, batch):
                         writer.writerows(rows)
     finally:
         _WorkerState.automaton, _WorkerState.patterns = None, ()
-        gc.unfreeze()

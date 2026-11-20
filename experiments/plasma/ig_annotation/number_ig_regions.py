@@ -4,16 +4,13 @@ Coordinates are ANARCII IMGT assignments, not a consensus over candidate AIRR
 sequences. Homology support never establishes the donor of origin.
 """
 
-import hashlib
 import json
-import sqlite3
-from importlib.metadata import version
-from pathlib import Path
+from itertools import batched
 
 from anarcii import Anarcii
-from loguru import logger
 
 from alphanovo.constants.imgt import REGIONS
+from experiments.plasma.provenance.provenance_common import sequence_id
 
 CACHE_SCHEMA = 1
 
@@ -21,11 +18,6 @@ CACHE_SCHEMA = 1
 def region(position: int) -> str:
     """Return the IMGT region containing a numeric insertion anchor."""
     return next((name for name, start, end in REGIONS if start <= position <= end), "outside_imgt")
-
-
-def sequence_id(sequence: str) -> str:
-    """Hash the exact ungapped sequence used for model inference."""
-    return hashlib.sha256(sequence.encode("ascii")).hexdigest()
 
 
 def validate_numbering(sequence: str, result: dict) -> dict:
@@ -122,103 +114,18 @@ def _schematic_positions(alignment: list[dict]) -> dict[int, tuple[int, ...]]:
     return result
 
 
-def _prepare_cache(cache: sqlite3.Connection, cache_path: Path, metadata: dict) -> None:
-    cache.execute("CREATE TABLE IF NOT EXISTS metadata (value TEXT NOT NULL)")
-    cache.execute(
-        "CREATE TABLE IF NOT EXISTS numbering (id TEXT PRIMARY KEY, sequence TEXT NOT NULL, result TEXT NOT NULL)"
-    )
-    previous = cache.execute("SELECT value FROM metadata").fetchone()
-    if previous is not None and json.loads(previous[0]) != metadata:
-        raise ValueError(
-            f"{cache_path}: incompatible model metadata; use a new output directory without --cache-source"
-        )
-    if previous is None:
-        cache.execute("INSERT INTO metadata VALUES (?)", (json.dumps(metadata, sort_keys=True),))
-        cache.commit()
-
-
-def number_sequences(
-    sequences: dict[str, str],
-    output_dir: Path,
-    *,
-    batch_size: int,
-    cpu: bool,
-    workers: int,
-) -> tuple[dict, dict]:
-    """Number unique sequences with versioned, identity-checked persistent caching.
-
-    Parameters
-    ----------
-    sequences : dict[str, str]
-        SHA256 identifiers mapped to exact ungapped sequences.
-    output_dir : pathlib.Path
-        Directory containing the versioned numbering cache.
-    batch_size : int
-        Maximum sequences per model call and inference batch.
-    cpu : bool
-        Force CPU inference rather than automatic device selection.
-    workers : int
-        ANARCII CPU worker count.
-
-    Returns
-    -------
-    tuple[dict, dict]
-        Validated numbering records and cache provenance.
-    """
-    metadata = {
-        "schema": CACHE_SCHEMA,
-        "anarcii_version": version("anarcii"),
-        "seq_type": "antibody",
-        "mode": "accuracy",
-        "scheme": "imgt",
-    }
-    cache_path = output_dir / "anarcii_imgt_cache.sqlite3"
+def number_sequences(sequences: dict[str, str], *, batch_size: int, cpu: bool, workers: int) -> dict:
+    """Number each distinct representative and validate its alignment against the input sequence."""
+    if not sequences:
+        return {}
+    model = Anarcii(seq_type="antibody", mode="accuracy", batch_size=batch_size, cpu=cpu, ncpu=workers)
     numbered = {}
-    pending = []
-    with sqlite3.connect(cache_path) as cache:
-        _prepare_cache(cache, cache_path, metadata)
-        for key, sequence in sorted(sequences.items()):
-            record = cache.execute("SELECT sequence, result FROM numbering WHERE id = ?", (key,)).fetchone()
-            if record is None:
-                pending.append((key, sequence))
-            elif record[0] != sequence or sequence_id(record[0]) != key:
-                raise ValueError(f"{cache_path}: sequence identity mismatch for {key}")
-            else:
-                numbered[key] = validate_numbering(sequence, json.loads(record[1]))
-        logger.info("Unique sequences: {}; cached: {}; to number: {}", len(sequences), len(numbered), len(pending))
-        if not pending:
-            return numbered, metadata
-        model = Anarcii(
-            seq_type="antibody",
-            mode="accuracy",
-            batch_size=batch_size,
-            cpu=cpu,
-            ncpu=workers,
-            max_seqs_len=max(102400, max(len(sequence) for _, sequence in pending) * batch_size + 1),
-        )
-        for offset in range(0, len(pending), batch_size):
-            batch = pending[offset : offset + batch_size]
-            results = model.number(batch)
-            if not isinstance(results, dict):
-                raise TypeError("ANARCII did not return named numbering records")
-            for key, sequence in batch:
-                if key not in results:
-                    raise RuntimeError(f"ANARCII omitted sequence {key}")
-                raw = results[key]
-                serializable = {
-                    "numbering": raw["numbering"],
-                    "chain_type": raw["chain_type"],
-                    "score": float(raw["score"] or 0),
-                    "query_start": int(raw["query_start"]) if raw["query_start"] is not None else None,
-                    "query_end": int(raw["query_end"]) if raw["query_end"] is not None else None,
-                    "error": str(raw["error"] or ""),
-                    "scheme": raw["scheme"],
-                }
-                numbered[key] = validate_numbering(sequence, serializable)
-                cache.execute("INSERT INTO numbering VALUES (?, ?, ?)", (key, sequence, json.dumps(serializable)))
-            cache.commit()
-            logger.info("Numbered {}/{} uncached sequences", min(offset + batch_size, len(pending)), len(pending))
-    return numbered, metadata
+    for batch in batched(sequences.items(), batch_size, strict=False):
+        results = model.number(list(batch))
+        if not isinstance(results, dict):
+            raise TypeError("ANARCII did not return named numbering records")
+        numbered.update((key, validate_numbering(sequence, results[key])) for key, sequence in batch)
+    return numbered
 
 
 def peptide_letters(row: dict) -> tuple[dict[int, str], str]:

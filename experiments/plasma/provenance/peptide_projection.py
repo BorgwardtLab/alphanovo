@@ -11,6 +11,7 @@ from alphanovo.utils.anchor_bag_matcher import (
     BAG_TO_SINGLE,
     SINGLE_TO_BAG,
     parse_pattern,
+    render_pattern,
 )
 from alphanovo.utils.mass_equivalent import (
     _modified_token_residue,
@@ -57,7 +58,7 @@ class ProjectionResult:
     rejected: tuple[RejectedProjection, ...]
 
 
-def _placements(needle: str, sequence: str) -> Iterable[int]:
+def placements(needle: str, sequence: str) -> Iterable[int]:
     offset = sequence.find(needle)
     while offset >= 0:
         yield offset
@@ -272,7 +273,7 @@ def _mass_projections(  # noqa: PLR0913
     rejected: set[RejectedProjection] = set()
     for witness in variants:
         for left, witness_profile in (
-            (left, profile) for left in _placements(witness, parent) for profile in profiles[witness]
+            (left, profile) for left in placements(witness, parent) for profile in profiles[witness]
         ):
             right = left + len(witness)
             lo, hi = max(start, left), min(stop, right)
@@ -347,12 +348,6 @@ def _profiled_segments(  # noqa: PLR0913
     ]
 
 
-def _pattern_text(elements: Iterable[str | Counter[str]]) -> str:
-    return "".join(
-        element if isinstance(element, str) else "[" + "".join(sorted(element.elements())) + "]" for element in elements
-    )
-
-
 def _pattern_matches(elements: tuple, parent: str) -> Iterable[tuple[int, int]]:
     length = sum(len(element) if isinstance(element, str) else element.total() for element in elements)
     for start in range(len(parent) - length + 1):
@@ -424,7 +419,7 @@ def _target_bag_segments(slices: tuple[_BagSlice, ...], target: tuple) -> tuple[
     for retained in slices:
         unit = target[retained.unit_index]
         if retained.whole:
-            parts.append(_pattern_text((unit,)))
+            parts.append(render_pattern((unit,)))
         elif isinstance(unit, str):
             return None
         else:
@@ -433,7 +428,7 @@ def _target_bag_segments(slices: tuple[_BagSlice, ...], target: tuple) -> tuple[
             part = unit - retained.outside
             if part.total() != retained.retained:
                 return None
-            parts.append(_pattern_text((part,)))
+            parts.append(render_pattern((part,)))
     return ("".join(parts),)
 
 
@@ -469,7 +464,7 @@ def _bag_projections(
                                 left,
                                 right,
                                 original,
-                                _pattern_text(target),
+                                render_pattern(target),
                                 "alternative_boundary_cuts_collapsed_bag",
                             )
                         )
@@ -486,7 +481,7 @@ def _bag_projections(
                                 right,
                                 original,
                                 pattern,
-                                _pattern_text(witness),
+                                render_pattern(witness),
                             )
                         )
     return result, rejected
@@ -561,7 +556,7 @@ def project_peptide_evidence(  # noqa: PLR0913
     peptide, parent, original = map(normalize_peptide_sequence, (peptide, parent, original))
     if not all((peptide, parent, original)) or max_substitutions < 1:
         raise ValueError("Nonempty sequences and positive substitution budget required")
-    starts = tuple(_placements(peptide, parent))
+    starts = tuple(placements(peptide, parent))
     if not starts:
         raise ValueError("Reported peptide is absent from its named parent")
     variants = tuple(sorted({original, *(normalize_peptide_sequence(value) for value in mass_variants)}))

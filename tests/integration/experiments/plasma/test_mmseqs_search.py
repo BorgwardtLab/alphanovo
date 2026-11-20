@@ -8,8 +8,7 @@ import pandas as pd
 import pytest
 from Bio.SeqIO.FastaIO import SimpleFastaParser
 
-from experiments.plasma.provenance import mmseqs_search, mmseqs_target, summarize_partial_alignments
-from experiments.plasma.provenance import search_residual_mmseqs as native
+from experiments.plasma.provenance import mmseqs, summarize_partial_alignments
 
 
 @pytest.fixture
@@ -63,32 +62,44 @@ def native_search(tmp_path, monkeypatch, alignment):
             alignment(sequence[:8], sequence[:8], sequence=sequence, accession="low_coverage", evalue=0.001),
         ]
         with Path(command[4]).open("w") as handle:
-            csv.DictWriter(handle, fieldnames=native.FIELDS, delimiter="\t", lineterminator="\n").writerows(rows)
+            csv.DictWriter(handle, fieldnames=mmseqs.FIELDS, delimiter="\t", lineterminator="\n").writerows(rows)
 
-    monkeypatch.setattr(mmseqs_search.subprocess, "run", run)
-    target = mmseqs_target.prepare_target(database, binary)
-    return target, query, scratch, calls
+    monkeypatch.setattr(mmseqs.subprocess, "run", run)
+    config = {
+        "mmseqs_database": str(database),
+        "mmseqs": str(binary),
+        "threads": 4,
+        "memory_limit": "1G",
+        "scratch_dir": str(scratch),
+        "mmseqs_target_scratch_dir": str(scratch),
+        "mmseqs_acceptance": {
+            "identity_percent_min": 95,
+            "query_coverage_percent_min": 90,
+            "retrieval_evalue_max": 7654,
+        },
+    }
+    return config, query, scratch, calls
 
 
 @pytest.mark.parametrize("stage_locally", [False, True])
 def test_native_search_writes_only_passing_hits_from_configured_target(tmp_path, native_search, stage_locally):
-    target, query, scratch, calls = native_search
+    config, query, scratch, calls = native_search
     accepted = tmp_path / "accepted_hits.tsv.gz"
-    target_scratch = scratch if stage_locally else None
+    config["mmseqs_target_scratch_dir"] = str(scratch) if stage_locally else None
     unrelated = scratch / "other-work"
     unrelated.mkdir()
     (unrelated / "keep").write_text("keep")
-    mmseqs_search.search(query, target, accepted, scratch, 4, "1G", target_scratch)
+    mmseqs.search(query, accepted, config)
     assert list(scratch.iterdir()) == [unrelated]
     assert (Path(calls[0][3]).parent.parent == scratch) is stage_locally
     if not stage_locally:
-        assert calls[0][3] == str(target.database)
+        assert calls[0][3] == config["mmseqs_database"]
     assert calls[0][-2:] == ["--db-load-mode", "2"]
     assert calls[0][10:22] == [
         "-s",
         "7",
         "-e",
-        "10000",
+        "7654",
         "--min-seq-id",
         "0",
         "-c",
@@ -104,7 +115,7 @@ def test_native_search_writes_only_passing_hits_from_configured_target(tmp_path,
 
 @pytest.mark.parametrize("failure", ["copy", "search"])
 def test_failed_target_staging_or_search_preserves_task_files(tmp_path, native_search, monkeypatch, failure):
-    target, query, scratch, _calls = native_search
+    config, query, scratch, _calls = native_search
 
     def fail_copy(source, destination):
         Path(destination).write_text("incomplete copy")
@@ -115,25 +126,25 @@ def test_failed_target_staging_or_search_preserves_task_files(tmp_path, native_s
         raise subprocess.CalledProcessError(1, command)
 
     if failure == "copy":
-        monkeypatch.setattr(mmseqs_target.shutil, "copyfile", fail_copy)
+        monkeypatch.setattr(mmseqs.shutil, "copyfile", fail_copy)
     else:
-        monkeypatch.setattr(mmseqs_search.subprocess, "run", fail_search)
+        monkeypatch.setattr(mmseqs.subprocess, "run", fail_search)
     accepted = tmp_path / "accepted_hits.tsv.gz"
     with pytest.raises((OSError, subprocess.CalledProcessError)):
-        mmseqs_search.search(query, target, accepted, scratch, 4, "1G", scratch)
+        mmseqs.search(query, accepted, config)
     directories = list(scratch.glob("plasma-mmseqs-target-*"))
     assert len(directories) == 1
     assert (directories[0] / "target").is_file()
-    assert target.database.read_text() == "sequences"
+    assert Path(config["mmseqs_database"]).read_text() == "sequences"
     if failure == "search":
         assert (tmp_path / "mmseqs.log").read_text() == "search failed\n"
     assert not accepted.exists()
 
 
 def test_target_staging_checks_capacity_before_copying(native_search, monkeypatch):
-    target, _query, scratch, _calls = native_search
-    monkeypatch.setattr(mmseqs_target.shutil, "disk_usage", lambda _path: SimpleNamespace(free=1))
-    with pytest.raises(OSError, match="scratch bytes"), mmseqs_target.stage_target(target, scratch):
+    config, _query, scratch, _calls = native_search
+    monkeypatch.setattr(mmseqs.shutil, "disk_usage", lambda _path: SimpleNamespace(free=1))
+    with pytest.raises(OSError, match="scratch bytes"), mmseqs._stage_target(Path(config["mmseqs_database"]), scratch):
         pytest.fail("An undersized disk must not receive the target")
     assert not list(scratch.iterdir())
 
@@ -153,27 +164,17 @@ def test_acceptance_uses_il_alignment_columns_complete_length_and_no_extra_evalu
     alignment, sequence, query, target, start, expected_identity, expected_coverage, accepted
 ):
     row = alignment(query, target, sequence=sequence, start=start)
-    identity, coverage, keep = native._accept(row, {"q1": sequence})
+    identity, coverage, keep = mmseqs._accept(row, 95, 90)
     assert identity == expected_identity
     assert coverage == expected_coverage
     assert keep is accepted
 
 
-@pytest.mark.parametrize(
-    "change",
-    [
-        {"qlen": "21"},
-        {"qaln": "A" * 20},
-        {"tend": "19"},
-        {"alnlen": "19"},
-        {"evalue": "nan"},
-        {"evalue": "-1"},
-    ],
-)
-def test_alignment_validation_preserves_query_and_target_coordinates(alignment, change):
-    row = alignment("I" * 20, "L" * 20)
-    with pytest.raises(ValueError):
-        native._accept(row | change, {"q1": "I" * 20})
+def test_configured_cutoffs_change_partial_alignment_acceptance(alignment):
+    row = alignment("I" * 18, "L" * 17 + "A", sequence="I" * 20)
+    assert mmseqs._accept(row, 94, 90)[2]
+    assert not mmseqs._accept(row, 95, 90)[2]
+    assert not mmseqs._accept(row, 94, 91)[2]
 
 
 def test_longest_ncbi_alignment_counts_each_peptide_once(tmp_path, alignment):

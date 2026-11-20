@@ -1,78 +1,53 @@
 """Own-donor membership and counting units for the shuffled-query framework null."""
 
+from itertools import chain
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.plasma.provenance.framework_matching import framework_pairs, ncbi_framework_pairs
 
 REGION_COLUMNS = ["pair_id", "donors", "left_framework_region", "right_framework_region"]
 
 
-def full_pair_library(path: Path, donors: list[str]) -> tuple:
-    """Deduplicate complete normalized pairs while retaining donor and annotation rows.
+def full_pair_library(airr_path: Path, ncbi_path: Path, donors: list[str]) -> tuple:
+    """Deduplicate normalized sequence pairs and union their donor memberships.
 
-    Parameters
-    ----------
-    path : Path
-        AIRR paired-framework table. NCBI is deliberately not an input.
-    donors : list of str
-        Complete cohort donor labels, including donors without matches.
-
-    Returns
-    -------
-    tuple
-        Sequences, pair codes, donor-index memberships, original annotated rows,
-        and library counts. Pair identity ignores locus/region annotations.
+    AIRR rows contribute the donors supporting that record. NCBI domains are
+    shared by all donors, including when an identical pair also occurs in AIRR.
     """
-    frame = pd.read_csv(path, sep="\t", keep_default_na=False)
-    required = [
-        "left_sequence_aa",
-        "right_sequence_aa",
-        "donors",
-        "donor_count",
-        "locus",
-        "left_framework_region",
-        "right_framework_region",
-        "cdr",
-    ]
-    if missing := set(required) - set(frame):
-        raise ValueError(f"Framework table lacks {sorted(missing)}")
-    normalized = []
-    for column in ("left_sequence_aa", "right_sequence_aa"):
-        if not frame[column].str.fullmatch("[A-Z]+").all():
-            raise ValueError(f"Invalid complete framework sequence: {column}")
-        normalized.append(frame[column].map(normalize_peptide_sequence))
+    rows = (
+        (
+            pair.left_sequence,
+            pair.right_sequence,
+            ",".join(pair.donors) if pair.source_kind == "airr" else ",".join(donors),
+            pair.left_framework_region,
+            pair.right_framework_region,
+            pair.source_kind,
+        )
+        for pair in chain(framework_pairs(airr_path), ncbi_framework_pairs(ncbi_path))
+    )
+    frame = pd.DataFrame.from_records(
+        rows, columns=["left", "right", "donors", "left_framework_region", "right_framework_region", "source"]
+    )
+    normalized = [frame.pop(side).map(normalize_peptide_sequence) for side in ("left", "right")]
     codes, sequences = pd.factorize(pd.concat(normalized, ignore_index=True), sort=True)
     pair_index = pd.MultiIndex.from_arrays([codes[: len(frame)], codes[len(frame) :]])
     pair_ids, unique_pairs = pd.factorize(pair_index, sort=True)
     pairs = np.asarray(unique_pairs.tolist(), dtype=np.int32).reshape(-1, 2)
+    frame.insert(0, "pair_id", pair_ids)
     memberships = [set() for _ in pairs]
     donor_index = {donor: i for i, donor in enumerate(donors)}
-    for pair_id, raw_labels, count in zip(pair_ids, frame.donors, frame.donor_count, strict=True):
-        labels = raw_labels.split(",")
-        if len(labels) != count or len(set(labels)) != count or not set(labels) <= donor_index.keys():
-            raise ValueError(f"Invalid framework donor membership: {labels}")
-        memberships[pair_id].update(donor_index[label] for label in labels)
-    frame.insert(0, "pair_id", pair_ids)
-    frame.insert(1, "source", "airr")
-    return (
-        tuple(sequences),
-        pairs,
-        tuple(tuple(sorted(x)) for x in memberships),
-        frame,
-        {
-            "source": "airr",
-            "source_rows": len(frame),
-            "unique_full_pairs": len(pairs),
-            "unique_full_sequences": len(sequences),
-        },
-    )
+    labels = {group: tuple(donor_index[donor] for donor in group.split(",")) for group in frame.donors.unique()}
+    for pair_id, group in zip(pair_ids, frame.donors, strict=True):
+        memberships[pair_id].update(labels[group])
+    return tuple(sequences), pairs, tuple(tuple(sorted(ids)) for ids in memberships), frame
 
 
 def population_membership(peptides: tuple[str, ...], occurrences: pd.DataFrame, donors: list[str]) -> np.ndarray:
-    """Return a peptide by sample-donor presence matrix, pooling workflow duplicates."""
+    """Return a peptide by sample-donor presence matrix, pooling repeat observations."""
     selected = occurrences[occurrences.peptide.isin(peptides) & occurrences.sample_donor.ne("")]
     membership = np.zeros((len(peptides), len(donors)), dtype=bool)
     membership[
@@ -98,13 +73,17 @@ def donor_library_sizes(annotations: pd.DataFrame, pairs: pd.DataFrame, donors: 
     pandas.DataFrame
         Counts by framework region, across all regions, and of ordered flank pairs.
     """
-    annotated = annotations[REGION_COLUMNS].merge(pairs[["pair_id", "left_id", "right_id"]], on="pair_id")
+    annotated = annotations[[*REGION_COLUMNS, "source"]].merge(pairs[["pair_id", "left_id", "right_id"]], on="pair_id")
     memberships = pd.Index(annotated.donors.unique()).union(pairs.donors.unique())
     members = memberships.to_series().str.split(",").explode()
     rows = []
-    for donor in donors:
+    for donor in [*donors, "NCBI"]:
         groups = members.index[members.eq(donor)]
-        selected = annotated.loc[annotated.donors.isin(groups)]
+        selected = (
+            annotated[annotated.source.eq("ncbi")]
+            if donor == "NCBI"
+            else annotated[annotated.source.eq("airr") & annotated.donors.isin(groups)]
+        )
         regions = pd.concat(
             [
                 selected[[f"{side}_framework_region", f"{side}_id"]].set_axis(["region", "sequence_id"], axis=1)
@@ -116,9 +95,9 @@ def donor_library_sizes(annotations: pd.DataFrame, pairs: pd.DataFrame, donors: 
         rows.append(
             {
                 "plasma_donor": donor,
-                **{f"fr{i}_sequences": int(region_counts.get(f"FWR{i}", 0)) for i in range(1, 5)},
+                **{f"fr{i}_sequences": int(region_counts.get(f"FR{i}", 0)) for i in range(1, 5)},
                 "distinct_framework_sequences": regions.sequence_id.nunique(),
-                "distinct_flank_pairs": pairs.donors.isin(groups).sum(),
+                "distinct_flank_pairs": selected.pair_id.nunique(),
             }
         )
     return pd.DataFrame(rows)

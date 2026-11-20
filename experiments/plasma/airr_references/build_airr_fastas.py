@@ -5,7 +5,6 @@ sequence. Ambiguous ``X`` residues remain because removing them would join unrel
 Each protein column produces its own donor FASTAs and record tables.
 """
 
-import hashlib
 import json
 import multiprocessing
 import os
@@ -20,6 +19,9 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import typer
 from loguru import logger
+
+from experiments.plasma.provenance.airr_inputs import DONORS
+from experiments.plasma.provenance.provenance_common import sequence_id
 
 app = typer.Typer(add_completion=False)
 
@@ -46,12 +48,6 @@ SEQUENCE_FIELDS = ("sequence_alignment_aa", "sequence_aa")
 WORKER_COUNT_DEFAULT = int(os.environ.get("SLURM_CPUS_PER_TASK", "1"))
 # AIRR ``sample_S01`` through ``sample_S18`` map by index to plasma ``Ind1`` through ``Ind18``.
 SAMPLE_DIR_PREFIX = "sample_S"
-DONOR_LABELS = tuple(f"Ind{index}" for index in range(1, 19))
-
-
-def _check_sequence_field(sequence_field: str) -> None:
-    if sequence_field not in SEQUENCE_FIELDS:
-        raise ValueError(f"sequence_field must be one of {SEQUENCE_FIELDS}, not {sequence_field!r}")
 
 
 @dataclass(frozen=True)
@@ -114,7 +110,7 @@ def fasta_entry_name(locus: str, sequence: str) -> str:
     'IGH_0b0a800c1af13a5b'
     """
     # A 64-bit digest prefix; ``write_fasta`` detects collisions.
-    digest = hashlib.sha256(sequence.encode()).hexdigest()
+    digest = sequence_id(sequence)
     return f"{locus}_{digest[:16]}"
 
 
@@ -281,37 +277,6 @@ def write_fasta(entries: Mapping[str, _SequenceEntry], path: Path) -> None:
             handle.write(f">{name} locus={locus} copies={copy_count}\n{sequence}\n")
 
 
-def donor_label(sample_dir: str) -> str:
-    """Return the plasma donor label for an AIRR sample directory.
-
-    Parameters
-    ----------
-    sample_dir : str
-        Directory name such as ``sample_S07``.
-
-    Returns
-    -------
-    str
-        Donor label such as ``Ind7``.
-
-    Raises
-    ------
-    ValueError
-        If the directory does not follow the demultiplexing convention.
-
-    Example
-    -------
-    >>> donor_label("sample_S07")
-    'Ind7'
-    """
-    if not sample_dir.startswith(SAMPLE_DIR_PREFIX):
-        raise ValueError(f"not an AIRR sample directory: {sample_dir}")
-    donor_number = sample_dir.removeprefix(SAMPLE_DIR_PREFIX)
-    if not donor_number.isdigit():
-        raise ValueError(f"sample directory has no numeric index: {sample_dir}")
-    return f"Ind{int(donor_number)}"
-
-
 def records_path(fasta: Path) -> Path:
     return fasta.with_suffix(".records.parquet")
 
@@ -324,21 +289,9 @@ def selection_path(fasta: Path) -> Path:
     return fasta.with_suffix(".selection.json")
 
 
-def sample_dirs(airr_dir: Path) -> list[Path]:
-    samples = sorted(path for path in airr_dir.iterdir() if path.is_dir() and path.name.startswith(SAMPLE_DIR_PREFIX))
-    if not samples:
-        raise FileNotFoundError(f"no {SAMPLE_DIR_PREFIX}* directories under {airr_dir}")
-    return samples
-
-
 def _build_states(fastas: dict[str, Path]) -> dict[str, _BuildState]:
-    if not fastas:
-        raise ValueError("at least one AIRR sequence field is required")
-    if len(set(fastas.values())) != len(fastas):
-        raise ValueError("each AIRR sequence field needs a distinct FASTA path")
     states = {}
     for sequence_field, fasta in fastas.items():
-        _check_sequence_field(sequence_field)
         fasta.parent.mkdir(parents=True, exist_ok=True)
         raw_records = records_path(fasta).with_name(f".{records_path(fasta).name}.raw")
         raw_records.unlink(missing_ok=True)
@@ -410,28 +363,10 @@ def _build_donor_ig_fastas(
             state.raw_records.unlink(missing_ok=True)
 
 
-def _donor_samples(airr_dir: Path) -> list[Path]:
-    """Return one sample directory per donor, in donor label order."""
-    samples_by_donor: dict[str, Path] = {}
-    for path in sample_dirs(airr_dir):
-        donor = donor_label(path.name)
-        if donor in samples_by_donor:
-            raise ValueError(f"{airr_dir} names {donor} more than once: {samples_by_donor[donor].name}, {path.name}")
-        samples_by_donor[donor] = path
-    donors_missing = set(DONOR_LABELS) - set(samples_by_donor)
-    donors_unexpected = set(samples_by_donor) - set(DONOR_LABELS)
-    if donors_missing or donors_unexpected:
-        raise ValueError(
-            f"{airr_dir} must hold the complete {len(DONOR_LABELS)}-donor AIRR roster; "
-            f"missing={sorted(donors_missing)}, unexpected={sorted(donors_unexpected)}"
-        )
-    return [samples_by_donor[donor] for donor in DONOR_LABELS]
-
-
 def _run_donor_jobs(samples: list[Path], staging: Path, workers: int) -> None:
     jobs = []
     for sample in sorted(samples, key=lambda path: (path / "airr.tsv").stat().st_size, reverse=True):
-        donor = donor_label(sample.name)
+        donor = f"Ind{int(sample.name.removeprefix(SAMPLE_DIR_PREFIX))}"
         fastas = {field: donor_fasta_path(staging / field, donor) for field in SEQUENCE_FIELDS}
         jobs.append((sample / "airr.tsv", fastas))
     if workers == 1:
@@ -450,7 +385,7 @@ def main(
     workers: int = typer.Option(WORKER_COUNT_DEFAULT, min=1),
 ) -> None:
     """Write per-donor FASTAs and matching AIRR record tables for the complete cohort."""
-    samples = _donor_samples(airr_dir)
+    samples = [airr_dir / f"{SAMPLE_DIR_PREFIX}{index:02d}" for index in range(1, len(DONORS) + 1)]
     if out_dir.exists():
         raise FileExistsError(f"Choose a fresh AIRR output directory: {out_dir}")
     out_dir.parent.mkdir(parents=True, exist_ok=True)

@@ -1,39 +1,122 @@
 """Recover framework-support coordinates without resolving original unordered bags."""
 
-import gc
 import json
-import multiprocessing
-import os
 from collections import Counter, defaultdict
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from functools import lru_cache
-from itertools import islice
+from itertools import batched, islice
 from pathlib import Path
-from time import monotonic
 from typing import ClassVar
 
 from loguru import logger
 
+from alphanovo.cli.extend_fasta import FilterOptions, load_filtered_peptides
+from alphanovo.entrapment.controls import whole_pattern_match
+from alphanovo.utils.anchor_bag_matcher import parse_pattern, render_pattern
+from alphanovo.utils.fasta_mapping import fork_pool
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.provenance.peptide_projection import (
     _bag_slices,
     _bag_units,
+    _build_coordinate_graph,
+    _cam_sites,
     _candidate_variants,
     _coordinate_graph,
     _pattern_matches,
-    _pattern_text,
+    _profile_steps,
+    _steps,
     _target_bag_segments,
     _unit_variants,
+    placements,
 )
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence
-from experiments.plasma.provenance.resolved_query_evidence import (
-    _load_links,
-    _peptide_starts,
-    _placements,
-    _raw_sources,
-    _resolved_mask,
-)
 from experiments.plasma.provenance.sequence_relation import resolved_bag_variants
+
+
+def _normalized_pattern(pattern: str) -> str:
+    elements = parse_pattern(pattern, normalizer=normalize_peptide_sequence)
+    if not elements or any(not element for element in elements):
+        raise ValueError(f"Invalid raw model pattern: {pattern}")
+    return render_pattern(elements)
+
+
+def _raw_sources(manifest: dict, wanted: set[str]) -> tuple[dict, dict, list[str]]:
+    options = FilterOptions(score_min=manifest["score_min"], use_anchor_bags=True, use_mass_equiv=True)
+    patterns, modified = defaultdict(set), defaultdict(set)
+    paths = sorted(Path(path) for path in manifest["inputs"] if path.endswith("_predictions.csv"))
+    if not paths:
+        raise ValueError("Canonical configuration contains no raw prediction CSV inputs")
+    for path in paths:
+        originals, bags, modifications, *_counts = load_filtered_peptides(path, options)
+        for index, (original, pattern) in enumerate(zip(originals, bags, strict=True)):
+            if original not in wanted:
+                continue
+            if modifications and "[Carbamidomethyl@C]" in modifications[index]:
+                modified[original].add(_cam_sites(original, modifications[index]))
+            if pattern in {"", "nan"}:
+                continue
+            normalized = _normalized_pattern(pattern)
+            _resolved_mask(normalized, original)
+            patterns[original].add(normalized)
+        logger.info("Loaded raw resolved-source evidence from {}", path)
+    return dict(patterns), dict(modified), [str(path) for path in paths]
+
+
+def _resolved_mask(pattern: str, original: str) -> tuple[bool, ...]:
+    elements = parse_pattern(pattern, normalizer=str)
+    if not whole_pattern_match(elements, original):
+        raise ValueError(f"Raw model pattern does not describe its original sequence: {pattern}")
+    return tuple(
+        value
+        for element in elements
+        for value in ([True] * len(element) if isinstance(element, str) else [False] * element.total())
+    )
+
+
+def _source_steps(original: str, target: str, state: tuple, sites: frozenset) -> set:
+    if sites:
+        return _profile_steps(original, target, state, sites)
+    return _steps(original, target, *state)
+
+
+def _ordered_windows(original: str, parent: str, budget: int, sites: frozenset) -> tuple:
+    matches = set()
+    for left in range(len(parent)):
+        pending = [(0, left, budget)]
+        seen = set(pending)
+        while pending:
+            i, j, remaining = pending.pop()
+            if i == len(original):
+                matches.add((left, j))
+                continue
+            for successor in _source_steps(original, parent, (i, j, remaining), sites):
+                if successor not in seen:
+                    seen.add(successor)
+                    pending.append(successor)
+    return tuple(sorted(matches))
+
+
+def _bag_walks(patterns: set[str], parent: str) -> tuple:
+    result = []
+    for pattern in sorted(patterns):
+        if "[" not in pattern:
+            continue
+        base = _bag_units(pattern)
+        for witness in _unit_variants(base):
+            for left, right in _pattern_matches(witness, parent):
+                result.append((base, witness, left, right))
+    return tuple(result)
+
+
+def _source_placements(original: str, parent: str, patterns: set[str], budget: int, profiles: set) -> tuple:
+    graphs = []
+    for profile in [None, *sorted(profiles, key=lambda values: tuple(sorted(values)))]:
+        sites = profile or frozenset()
+        for left, right in _ordered_windows(original, parent, budget, sites):
+            graph = _build_coordinate_graph(
+                original, parent[left:right], budget, cam_sites=sites, modified_profile=bool(sites)
+            )
+            graphs.append((left, right, graph, profile))
+    return tuple(graphs), _bag_walks(patterns, parent)
 
 
 def _width(unit: str | Counter) -> int:
@@ -139,31 +222,6 @@ def _map_ordered_masks(
     return result
 
 
-def _raw_support(peptide: str, evidence: PeptideMappingEvidence) -> dict[str, set[int]]:
-    queries = _ordered_queries(peptide, evidence)
-    result = defaultdict(set)
-    if not evidence.anchor_bags:
-        for query in queries:
-            result[query].add((1 << len(query)) - 1)
-        return result
-    seeds = defaultdict(set)
-    for pattern in evidence.anchor_bags:
-        base = _bag_units(pattern)
-        for target in _unit_variants(base):
-            mask = _unit_mask(base, target)
-            result[_pattern_text(target)].add(mask)
-            length = sum(map(_width, target))
-            for query in queries:
-                if (0, len(query)) in _pattern_matches(target, query):
-                    seeds[query].add(mask)
-            if length == 0:
-                raise ValueError(f"Empty raw framework evidence for {peptide}")
-    for source, masks in seeds.items():
-        for query, mapped in _map_ordered_masks(source, queries, masks, 2).items():
-            result[query].update(mapped)
-    return result
-
-
 def _projected_bag_masks(parent: str, start: int, stop: int, patterns: set[str], wanted: set[str]) -> dict:  # noqa: C901
     result = defaultdict(set)
     for pattern in patterns:
@@ -196,7 +254,7 @@ def _projected_bag_masks(parent: str, start: int, stop: int, patterns: set[str],
 
 
 def _parent_masks(original: str, parent: str, patterns: set[str], modified: set, budget: int) -> tuple:
-    graphs, walks = _placements(original, parent, patterns, budget, modified)
+    graphs, walks = _source_placements(original, parent, patterns, budget, modified)
     masks = {
         sum(int(value) << index for index, value in enumerate(_resolved_mask(pattern, original)))
         for pattern in patterns
@@ -245,7 +303,6 @@ def _bag_peptide_masks(start: int, stop: int, walks: tuple) -> set[int]:
 
 class _SupportState:
     evidence: ClassVar[dict[str, PeptideMappingEvidence]] = {}
-    links: ClassVar[dict] = {}
     raw: ClassVar[dict] = {}
     modified: ClassVar[dict] = {}
     budget = 0
@@ -265,7 +322,7 @@ def _cached_parent_masks(original: str, parent: str) -> tuple:
 def _freeze_support(peptide: str, item: PeptideMappingEvidence, support: dict) -> dict:
     queries = set(_ordered_queries(peptide, item))
     queries.update(
-        _pattern_text(variant.elements)
+        render_pattern(variant.elements)
         for pattern in item.anchor_bags
         for variant in resolved_bag_variants(item, pattern)
     )
@@ -278,22 +335,21 @@ def _recover_peptide(peptide: str) -> dict:
     normalized = normalize_peptide_sequence(peptide)
     queries = _ordered_queries(peptide, item)
     bags = {
-        _pattern_text(variant.elements)
+        render_pattern(variant.elements)
         for pattern in item.anchor_bags
         for variant in resolved_bag_variants(item, pattern)
     }
     support, ordered_masks = defaultdict(set), defaultdict(set)
-    for parent, originals in _SupportState.links[peptide].items():
-        for original in originals:
-            patterns = _SupportState.raw[original]
-            modified = _SupportState.modified.get(original, set())
-            placement = _cached_parent_masks(original, parent)
-            for start in _peptide_starts(normalized, parent):
-                stop = start + len(normalized)
-                for sites, masks in _peptide_masks(start, stop, placement, modified, parent).items():
-                    ordered_masks[sites].update(masks)
-                for query, mapped in _projected_bag_masks(parent, start, stop, patterns, bags).items():
-                    support[query].update(mapped)
+    for parent in item.alpha_representatives:
+        patterns = _SupportState.raw[parent]
+        modified = _SupportState.modified.get(parent, set())
+        placement = _cached_parent_masks(parent, parent)
+        for start in placements(normalized, parent):
+            stop = start + len(normalized)
+            for sites, masks in _peptide_masks(start, stop, placement, modified, parent).items():
+                ordered_masks[sites].update(masks)
+            for query, mapped in _projected_bag_masks(parent, start, stop, patterns, bags).items():
+                support[query].update(mapped)
     for sites, masks in ordered_masks.items():
         for query, mapped in _map_ordered_masks(
             normalized, queries, masks, _SupportState.budget, cam_sites=sites
@@ -302,157 +358,32 @@ def _recover_peptide(peptide: str) -> dict:
     return _freeze_support(peptide, item, support)
 
 
-def _recover_chunk(peptides: tuple[str, ...]) -> tuple:
-    return os.getpid(), [(peptide, _recover_peptide(peptide)) for peptide in peptides]
+def _recover_chunk(peptides: tuple[str, ...]) -> dict:
+    return {peptide: _recover_peptide(peptide) for peptide in peptides}
 
 
-def _canonical_support(path: Path, evidence: dict, manifest: dict, *, workers: int) -> tuple[dict, dict]:  # noqa: C901, PLR0912, PLR0915
-    links = _load_links(path, set(evidence))
-    for peptide, parents in links.items():
-        if not parents or any(not originals for originals in parents.values()):
-            raise ValueError(f"Framework non-bagged provenance missing full parent_prediction_links for {peptide}")
-    wanted = {original for parents in links.values() for originals in parents.values() for original in originals}
-    raw, modified, _inputs = _raw_sources(manifest, wanted)
-    missing = sorted(wanted - raw.keys())
-    if missing:
-        raise ValueError(
-            f"Framework non-bagged provenance missing raw model patterns for {len(missing)} originals: {missing[:5]}"
-        )
-    result, pids = {}, set()
-    started = last_log = monotonic()
-    chunk_size = max(1, min(4, len(evidence) // (workers * 8)))
-    peptides = iter(evidence)
-    chunks = iter(lambda: tuple(islice(peptides, chunk_size)), ())
-    _cached_parent_masks.cache_clear()
-    _SupportState.evidence, _SupportState.links = evidence, links
-    _SupportState.raw, _SupportState.modified = raw, modified
-    _SupportState.budget = manifest["mass_equiv_max_substitutions"]
-    froze = False
-    logger.info("recovering non-bagged support for {:,} peptides with {} workers", len(links), workers)
-
-    def accept(completed: tuple) -> None:
-        nonlocal last_log
-        pid, rows = completed
-        pids.add(pid)
-        result.update(rows)
-        now = monotonic()
-        if now - last_log >= 60:
-            logger.info(
-                "support recovery: {:,}/{:,} peptides, {} executing processes, {:.1f}s elapsed",
-                len(result),
-                len(evidence),
-                len(pids),
-                now - started,
-            )
-            last_log = now
-
-    try:
-        if workers == 1:
-            for chunk in chunks:
-                accept(_recover_chunk(chunk))
-        else:
-            gc.collect()
-            if not gc.get_freeze_count():
-                gc.freeze()
-                froze = True
-            with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("fork")) as pool:
-                pending = {pool.submit(_recover_chunk, chunk) for chunk in islice(chunks, workers * 2)}
-                while pending:
-                    done, pending = wait(pending, timeout=60, return_when=FIRST_COMPLETED)
-                    now = monotonic()
-                    if not done and now - last_log >= 60:
-                        logger.info(
-                            "support recovery: {:,}/{:,} peptides, {:,} chunks pending, {:.1f}s elapsed",
-                            len(result),
-                            len(evidence),
-                            len(pending),
-                            now - started,
-                        )
-                        last_log = now
-                    for future in done:
-                        accept(future.result())
-                    done.clear()
-                    for chunk in islice(chunks, workers * 2 - len(pending)):
-                        pending.add(pool.submit(_recover_chunk, chunk))
-    finally:
-        _cached_parent_masks.cache_clear()
-        _SupportState.evidence = {}
-        _SupportState.links = {}
-        _SupportState.raw = {}
-        _SupportState.modified = {}
-        _SupportState.budget = 0
-        if froze:
-            gc.unfreeze()
-    elapsed = monotonic() - started
-    logger.info("support recovery complete: {:,} peptides in {:.1f}s", len(result), elapsed)
-    return result, {
-        "mode": "serial" if workers == 1 else "fork",
-        "requested_workers": workers,
-        "worker_pids": sorted(pids),
-        "executing_processes": len(pids),
-        "peptides": len(result),
-        "chunk_size": chunk_size,
-        "max_pending_chunks": workers * 2 if workers > 1 else 1,
-        "elapsed_seconds": elapsed,
-    }
-
-
-def _support_inputs(path: Path, *, projected: bool) -> tuple[list[str], dict]:
-    if not projected:
-        return [str(path.resolve())], {}
-    manifest_path = path.parent / "01_provenance_manifest.json"
-    manifest = json.loads(manifest_path.read_text())
-    raw = [name for name in manifest["inputs"] if name.endswith("_predictions.csv")]
-    if not raw:
-        raise ValueError("Canonical configuration contains no raw prediction CSV inputs")
-    return [str(path.resolve()), str(manifest_path.resolve()), *raw], manifest
-
-
-def framework_support(path: Path, evidence: dict[str, PeptideMappingEvidence], *, workers: int) -> tuple[dict, dict]:
+def framework_support(path: Path, evidence: dict[str, PeptideMappingEvidence], *, workers: int) -> dict:
     """Return coherent alternative source masks and their configured input paths.
 
     Multiple workers share the read-only canonical inputs. Coherent alternative
     masks remain separate during framework matching.
     """
-    if workers < 1:
-        raise ValueError("workers must be positive")
-    projected = {
-        peptide: item for peptide, item in evidence.items() if item.anchor_bag_representation == "projected_complete"
-    }
-    inputs, manifest = _support_inputs(path, projected=bool(projected))
-    if projected:
-        support, recovery = _canonical_support(path, projected, manifest, workers=workers)
-    else:
-        support, recovery = (
-            {},
-            {
-                "mode": "serial",
-                "requested_workers": workers,
-                "executing_processes": int(bool(evidence)),
-                "worker_pids": [os.getpid()] if evidence else [],
-                "peptides": len(evidence),
-            },
-        )
-    for peptide, item in evidence.items():
-        if item.anchor_bag_representation == "raw":
-            support[peptide] = _freeze_support(peptide, item, _raw_support(peptide, item))
-    unsupported = [
-        {"peptide": peptide, "query": query}
-        for peptide in sorted(support)
-        for query, masks in sorted(support[peptide].items())
-        if not masks
-    ]
-    if unsupported:
-        logger.warning(
-            "{} framework queries have no recoverable non-bagged source support; examples: {}",
-            len(unsupported),
-            unsupported[:5],
-        )
-    logger.info("framework support ready: {:,} peptides, {:,} unsupported queries", len(support), len(unsupported))
-    return support, {
-        "inputs": inputs,
-        "queries_without_source_support": len(unsupported),
-        "unsupported_queries": unsupported,
-        "alternative_source_masks": "kept_separate_not_residuewise_unioned",
-        "execution": recovery,
-    }
+    manifest = json.loads((path.parent / "01_provenance_manifest.json").read_text())
+    wanted = {parent for item in evidence.values() for parent in item.alpha_representatives}
+    raw, modified, _ = _raw_sources(manifest, wanted)
+    if missing := wanted - raw.keys():
+        raise ValueError(f"Missing raw patterns for framework support: {sorted(missing)[:5]}")
+    _SupportState.evidence, _SupportState.raw, _SupportState.modified = evidence, raw, modified
+    _SupportState.budget = manifest["mass_equiv_max_substitutions"]
+    _cached_parent_masks.cache_clear()
+    try:
+        result = {}
+        chunks = batched(evidence, max(1, min(4, len(evidence) // (8 * workers))), strict=False)
+        with fork_pool(workers) as pool:
+            while batch := list(islice(chunks, workers * 2)):
+                for rows in map(_recover_chunk, batch) if pool is None else pool.map(_recover_chunk, batch):
+                    result.update(rows)
+        return result
+    finally:
+        _SupportState.evidence, _SupportState.raw, _SupportState.modified = {}, {}, {}
+        _cached_parent_masks.cache_clear()

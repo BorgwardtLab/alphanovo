@@ -7,19 +7,15 @@ retains every peptide and literal original; no mass variants are generated.
 """
 
 import csv
-import hashlib
 import re
 from collections import defaultdict
 from collections.abc import Mapping
 from pathlib import Path
 
-from alphanovo.utils.io import write_json_atomic
-from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence
+from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, sequence_id
 
 
-def prepare_predicted_query_plan(
-    directory: Path, evidence: Mapping[str, PeptideMappingEvidence], workflow: str
-) -> dict:
+def prepare_predicted_query_plan(directory: Path, evidence: Mapping[str, PeptideMappingEvidence]) -> dict:
     """Write deduplicated complete queries with every original-to-peptide link.
 
     Parameters
@@ -28,8 +24,6 @@ def prepare_predicted_query_plan(
         New query output directory.
     evidence : Mapping[str, PeptideMappingEvidence]
         Canonical evidence restricted to the current residual peptide population.
-    workflow : str
-        Workflow-local population identifier.
 
     Returns
     -------
@@ -40,16 +34,16 @@ def prepare_predicted_query_plan(
     associations = defaultdict(set)
     peptides = []
     for peptide, item in sorted(evidence.items()):
-        originals = set(item.original_predictions)
+        originals = set(item.alpha_representatives)
         if any(re.fullmatch(r"[A-Z]+", original) is None for original in originals):
             raise ValueError(f"Original predictions must be literal ordered sequences for {peptide}")
         for original in originals:
-            associations[original.replace("L", "I")].add((peptide, original))
+            associations[original].add((peptide, original))
         peptides.append(
             {
                 "peptide": peptide,
                 "original_count": len(originals),
-                "query_count": len({original.replace("L", "I") for original in originals}),
+                "query_count": len(originals),
                 "exclusion_reason": None if originals else "no_original_prediction",
             }
         )
@@ -59,19 +53,18 @@ def prepare_predicted_query_plan(
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
         writer.writerow(("query_id", "peptide", "original_prediction"))
         for sequence, entries in sorted(associations.items()):
-            query_id = "q" + hashlib.sha256(sequence.encode()).hexdigest()[:16]
+            query_id = "q" + sequence_id(sequence)[:16]
             if query_id in query_map:
                 raise ValueError(f"Predicted-query identifier collision: {query_id}")
             query_map[query_id] = {"peptides": sorted({peptide for peptide, _ in entries}), "length": len(sequence)}
             queries.append({"query_id": query_id, "sequence": sequence})
             fasta.write(f">{query_id}\n{sequence}\n")
             writer.writerows((query_id, peptide, original) for peptide, original in sorted(entries))
-    plan = {
-        "workflow": workflow,
+    return {
         "policy": "complete_original_predicted_order",
         "normalization": "L_to_I",
         "residual_peptide_count": len(evidence),
-        "eligible_peptide_count": sum(row["query_count"] > 0 for row in peptides),
+        "eligible_peptide_count": sum(bool(item.alpha_representatives) for item in evidence.values()),
         "query_count": len(queries),
         "association_count": sum(len(entries) for entries in associations.values()),
         "peptides": peptides,
@@ -79,5 +72,3 @@ def prepare_predicted_query_plan(
         "query_map": query_map,
         "outputs": ["queries.fasta", "query_map.tsv"],
     }
-    write_json_atomic(plan, directory / "query_plan.json")
-    return plan

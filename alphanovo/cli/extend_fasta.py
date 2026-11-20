@@ -11,7 +11,7 @@ Pass several prediction files by repeating ``--predictions`` or by one quoted gl
 import gzip
 import json
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from glob import glob
 from pathlib import Path
@@ -148,19 +148,21 @@ class ReferenceMatch:
     proteins: tuple[str, ...]
 
 
-def _scored_prediction_rows(path: Path, options: FilterOptions) -> tuple[pd.DataFrame, int, pd.Series]:
+def _scored_prediction_rows(
+    path: Path, options: FilterOptions, extra_columns: tuple[str, ...] = ()
+) -> tuple[pd.DataFrame, int, pd.Series]:
     """Read rows passing the score filter and mark the fully covered observations."""
     prediction_cols = [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_SCORE]
     prediction_cols_with_bags = [*prediction_cols, PREDICTION_COLUMN_BAGS]
 
     load_bags = options.use_anchor_bags or options.require_full_coverage
-    columns = prediction_cols_with_bags if load_bags else prediction_cols
+    columns = [*(prediction_cols_with_bags if load_bags else prediction_cols), *extra_columns]
     available_columns = set(pd.read_csv(path, nrows=0).columns)
     load_modified = options.use_mass_equiv and PREDICTION_COLUMN_PEPTIDE_MODIFIED in available_columns
     if load_modified:
         columns = [*columns, PREDICTION_COLUMN_PEPTIDE_MODIFIED]
     pooled = PREDICTION_COLUMN_ACQUISITION in available_columns
-    if pooled:
+    if pooled and PREDICTION_COLUMN_ACQUISITION not in columns:
         columns = [*columns, PREDICTION_COLUMN_ACQUISITION]
 
     df = pd.read_csv(path, usecols=columns)
@@ -185,43 +187,31 @@ def _scored_prediction_rows(path: Path, options: FilterOptions) -> tuple[pd.Data
     return df, rows_total, covered
 
 
-def _prediction_sequences(df: pd.DataFrame, normalizer: Callable[[str], str]) -> tuple[list[str], list[str], list[str]]:
-    """Return aligned normalized sequences, observed anchor bags and modified peptides."""
-    peptides = [normalizer(peptide) for peptide in df[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str)]
+def load_filtered_prediction_rows(
+    path: Path, options: FilterOptions, extra_columns: tuple[str, ...] = ()
+) -> tuple[pd.DataFrame, int, int]:
+    """Read score- and coverage-filtered prediction rows with any requested source columns."""
+    frame, total, covered = _scored_prediction_rows(path, options, extra_columns)
+    return frame[covered], total, len(frame)
+
+
+def prediction_sequences(df: pd.DataFrame) -> tuple[list[str], list[str], list[str]]:
+    """Return aligned normalized sequences, recorded anchor bags and modified sequences."""
+    peptides = [normalize_peptide_sequence(peptide) for peptide in df[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str)]
     bags = df[PREDICTION_COLUMN_BAGS].astype(str).str.strip().tolist() if PREDICTION_COLUMN_BAGS in df else []
     modified = (
         df[PREDICTION_COLUMN_PEPTIDE_MODIFIED].astype(str).str.strip().tolist()
         if PREDICTION_COLUMN_PEPTIDE_MODIFIED in df
         else []
     )
+
     return peptides, bags, modified
 
 
-def load_filtered_peptides(
-    path: Path,
-    options: FilterOptions,
-    normalizer: Callable[[str], str],
-) -> tuple[list[str], list[str], list[str], int, int, int]:
-    """Load prediction rows that pass the configured filters.
-
-    Parameters
-    ----------
-    path : pathlib.Path
-        Prediction CSV.
-    options : FilterOptions
-        Score, anchor-bag, mass-equivalence, and coverage settings.
-    normalizer : collections.abc.Callable[[str], str]
-        Normalization applied to each accepted unmodified peptide.
-
-    Returns
-    -------
-    tuple[list[str], list[str], list[str], int, int, int]
-        Normalized peptides, anchor-bag patterns, modified peptides, total
-        rows, rows passing score, and rows passing coverage.
-    """
-    frame, total, covered = _scored_prediction_rows(path, options)
-    selected = frame[covered]
-    return *_prediction_sequences(selected, normalizer), total, len(frame), len(selected)
+def load_filtered_peptides(path: Path, options: FilterOptions) -> tuple[list[str], list[str], list[str], int, int, int]:
+    """Read selected peptide forms and counts before and after score and coverage filtering."""
+    frame, total, passing_score = load_filtered_prediction_rows(path, options)
+    return *prediction_sequences(frame), total, passing_score, len(frame)
 
 
 def _format_samples(samples: set[str] | None) -> str:
@@ -369,35 +359,6 @@ def build_summary_line(
     return f"- {label}: rows_total={rows_total:,} | rows_passed_score={rows_passed_score:,}"
 
 
-def build_searchable_bag_map(
-    peptide_to_bags: Mapping[str, Iterable[str]],
-) -> tuple[dict[str, set[str]], set[str]]:
-    """Group searchable anchor-bag patterns by their source peptides.
-
-    Parameters
-    ----------
-    peptide_to_bags : collections.abc.Mapping[str, collections.abc.Iterable[str]]
-        Peptides mapped to one or more anchor-bag patterns.
-
-    Returns
-    -------
-    tuple[dict[str, set[str]], set[str]]
-        Searchable pattern-to-peptide mapping and peptides with an unsearchable
-        bag pattern.
-    """
-    pattern_to_peptides: dict[str, set[str]] = defaultdict(set)
-    unsearchable: set[str] = set()
-    for peptide, bags in peptide_to_bags.items():
-        for bag in bags:
-            if not bag or "[" not in bag:
-                continue
-            if is_searchable_pattern(bag):
-                pattern_to_peptides[bag].add(peptide)
-            else:
-                unsearchable.add(peptide)
-    return dict(pattern_to_peptides), unsearchable
-
-
 def _perform_anchor_bag_search(
     not_found_exact: Iterable[str],
     peptide_to_bags: dict[str, set[str]],
@@ -527,7 +488,7 @@ def _aggregate_predictions(
 
     for path in prediction_paths:
         frame, file_rows, coverage = _scored_prediction_rows(path, options)
-        file_peptides, file_bags, file_modified = _prediction_sequences(frame, normalize_peptide_sequence)
+        file_peptides, file_bags, file_modified = prediction_sequences(frame)
         file_samples = row_samples(frame, path)
         file_passed_score = len(frame)
         file_passed_coverage = int(coverage.sum())

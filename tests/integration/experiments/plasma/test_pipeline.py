@@ -9,12 +9,12 @@ from omegaconf import OmegaConf
 from typer.testing import CliRunner
 
 from experiments.plasma.ig_annotation import match_and_number_airr
-from experiments.plasma.provenance import assign_canonical, mmseqs_search, run_cascade
-from experiments.plasma.provenance import search_residual_mmseqs as native_mmseqs
+from experiments.plasma.provenance import assign_canonical, mmseqs, run_cascade
+from experiments.plasma.provenance.airr_inputs import DONORS
 
 
 @pytest.fixture
-def configured_pipeline(tmp_path):
+def configured_pipeline(tmp_path, hydra_config):
     report = tmp_path / "report.parquet"
     observations = pd.DataFrame(
         {
@@ -25,9 +25,7 @@ def configured_pipeline(tmp_path):
             "PEP": [0.001, 0.002, 0.001, 0.5, 0.001, 0.002, 0.5],
         }
     ).assign(Run="plasma_Ind1_A1", **{"Precursor.Id": "precursor"})
-    all_donors = pd.concat(
-        [observations.iloc[[0]].assign(Run=f"plasma_{donor}_A1") for donor in match_and_number_airr.DONORS[1:]]
-    )
+    all_donors = pd.concat([observations.iloc[[0]].assign(Run=f"plasma_{donor}_A1") for donor in DONORS[1:]])
     pd.concat([observations, all_donors], ignore_index=True).to_parquet(report)
     for name in ("reference.fasta", "ncbi.fasta", "frameworks.tsv", "mmseqs"):
         (tmp_path / name).write_text("")
@@ -35,63 +33,35 @@ def configured_pipeline(tmp_path):
     targets.mkdir()
     (targets / "searched_panel.fasta").write_text(">P123\nACDEFGHIK\n>a|entrap_1|entrap_1\nAVLPYTFVK\n")
     for field in ("sequence_aa", "sequence_alignment_aa"):
-        directory = tmp_path / "airr" / field / "current"
+        directory = tmp_path / "airr" / field
         directory.mkdir(parents=True)
-        for donor in match_and_number_airr.DONORS:
+        for donor in DONORS:
             (directory / f"{donor}.ig.fasta").write_text(">IGH_read locus=IGH copies=2\nACDEFGHIKASPVYLGTR\n")
     path = tmp_path / "analysis.yaml"
-    OmegaConf.save(
-        OmegaConf.create(
-            {
-                "workspace": str(tmp_path),
-                "projection": {
-                    "report_path": str(report),
-                    "output_dir": "${workspace}/canonical",
-                    "source": "uniprot",
-                    "project": "cohort",
-                    "q_value_max": 0.01,
-                    "pep_value_max": 0.01,
-                    "min_peptide_length": 9,
-                    "workers": 1,
-                    "prediction_evidence": {
-                        "prediction_dir": "${workspace}/predictions",
-                        "prediction_pattern": "*_predictions.csv",
-                        "fasta_path": str(targets / "searched_panel.fasta"),
-                        "score_min": 0.9,
-                        "mass_equiv_max_substitutions": 2,
-                    },
-                },
-                "provenance": {
-                    "stage1_dir": "${projection.output_dir}",
-                    "output_dir": "${workspace}/cascade",
-                    "reference_fasta": "${workspace}/reference.fasta",
-                    "ncbi_fasta": "${workspace}/ncbi.fasta",
-                    "airr_directories": {
-                        field: f"${{workspace}}/airr/{field}/current"
-                        for field in ("sequence_aa", "sequence_alignment_aa")
-                    },
-                    "airr_matching_dir": "${workspace}/matching",
-                    "framework_pairs": "${workspace}/frameworks.tsv",
-                    "ncbi_framework": None,
-                    "workers": 1,
-                    "threads": 1,
-                    "framework_workers": 1,
-                    "min_total_framework_overlap": 5,
-                    "min_overlap_per_bridge_side": 2,
-                    "mmseqs": "${workspace}/mmseqs",
-                    "mmseqs_database": "${workspace}/target",
-                    "mmseqs_accepted_hits": None,
-                    "mmseqs_target_scratch_dir": None,
-                    "mmseqs_query_policy": "complete_original_predicted_order",
-                    "mmseqs_acceptance": native_mmseqs.acceptance_policy(),
-                    "mmseqs_target_memory_gib": 1,
-                    "memory_limit": "1G",
-                    "scratch_dir": "${workspace}",
-                },
-            }
-        ),
-        path,
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=[
+            "+plasma=analysis",
+            f"workflow.output_root={tmp_path}",
+            f"workflow.extended_report={report}",
+            f"predictions.selected_directory={tmp_path / 'predictions'}",
+            f"projection.prediction_evidence.fasta_path={targets / 'searched_panel.fasta'}",
+            f"bcr.fasta.root={tmp_path / 'airr'}",
+            f"provenance.reference_fasta={tmp_path / 'reference.fasta'}",
+            f"references.ncbi.fasta={tmp_path / 'ncbi.fasta'}",
+            f"workflow.framework_pairs={tmp_path / 'frameworks.tsv'}",
+            f"workflow.mmseqs={tmp_path / 'mmseqs'}",
+            f"workflow.mmseqs_database={tmp_path / 'target'}",
+            f"provenance.scratch_dir={tmp_path}",
+            "provenance.mmseqs_target_scratch_dir=null",
+            "provenance.ncbi_framework=null",
+            "projection.workers=1",
+            "provenance.workers=1",
+            "provenance.framework_workers=1",
+            "provenance.threads=1",
+        ],
     )
+    OmegaConf.save(config, path)
     return path
 
 
@@ -110,9 +80,7 @@ def test_configured_pipeline_preserves_accepted_population_and_empty_residual(co
     _run_pipeline(configured_pipeline)
     output = configured_pipeline.parent / "cascade"
     assignments = pd.read_csv(output / "peptide_provenance.tsv", sep="\t")
-    assert assignments.to_dict("records") == [
-        {"workflow": "uniprot", "peptide": "ACDEFGHIK", "provenance": "canonical"}
-    ]
+    assert assignments.to_dict("records") == [{"peptide": "ACDEFGHIK", "provenance": "canonical"}]
     assert pd.read_csv(output / "residual.tsv", sep="\t").empty
     metadata = json.loads((output / "manifest.json").read_text())
     assert metadata["categories"] == {"canonical": 1}
@@ -142,6 +110,7 @@ def framework_and_alignment_pipeline(configured_pipeline):
         {
             "peptide_prediction_detokenized_unmodified": originals,
             "score": [0.99] * 3,
+            "raw_name": ["plasma_Ind1_A1"] * 3,
             "sequence_with_bags": ["MACDEF[GHIK]QG", "MACDEF[GHIK]RG", originals[-1]],
         }
     ).to_csv(predictions / "sample_predictions.csv", index=False)
@@ -212,7 +181,7 @@ def test_mmseqs_precedes_possible_ig_framework_support(framework_and_alignment_p
                     ]
                 )
 
-    monkeypatch.setattr(mmseqs_search.subprocess, "run", run_search)
+    monkeypatch.setattr(mmseqs.subprocess, "run", run_search)
     _run_pipeline(path)
     output = path.parent / "cascade"
     assignments = pd.read_csv(output / "peptide_provenance.tsv", sep="\t").set_index("peptide").provenance.to_dict()
@@ -222,10 +191,10 @@ def test_mmseqs_precedes_possible_ig_framework_support(framework_and_alignment_p
         peptides[1]: "inferred_airr",
         "ASPVYLGTR": "airr",
     }
-    matching = pd.read_csv(path.parent / "matching/airr_support.tsv", sep="\t")
+    matching = pd.read_csv(path.parent / "airr/matching/airr_support.tsv", sep="\t")
     assert set(matching.peptide) == {"ACDEFGHIK", "ASPVYLGTR"}
     assert set(matching.sequence_field) == {"sequence_aa", "sequence_alignment_aa"}
-    assert set(matching.airr_donor) == set(match_and_number_airr.DONORS)
+    assert set(matching.airr_donor) == set(DONORS)
     framework_input = pd.read_csv(output / "inferred_airr/input.tsv", sep="\t").peptide.tolist()
     assert framework_input == list(peptides[1:] if alignment_hit else peptides)
     assert framework_input == pd.read_csv(output / "mmseqs/residual.tsv", sep="\t").peptide.tolist()
@@ -236,7 +205,7 @@ def test_mmseqs_precedes_possible_ig_framework_support(framework_and_alignment_p
     config.provenance.output_dir = str(path.parent / "replayed")
     Path(config.provenance.mmseqs).unlink()
     OmegaConf.save(config, path)
-    monkeypatch.setattr(mmseqs_search.subprocess, "run", lambda *a, **kw: pytest.fail("Replay launched MMseqs"))
+    monkeypatch.setattr(mmseqs.subprocess, "run", lambda *a, **kw: pytest.fail("Replay launched MMseqs"))
     result = CliRunner().invoke(run_cascade.app, ["--config-path", str(path)])
     assert result.exit_code == 0, (result.output, result.exception)
     replay = Path(config.provenance.output_dir)
@@ -261,6 +230,7 @@ def test_projection_uses_configured_retained_fasta_without_control_or_dropped_pa
         {
             "peptide_prediction_detokenized_unmodified": ["ALVPFTYVK", "ALVPFTYVKAAA"],
             "score": [score, score],
+            "raw_name": ["plasma_Ind1_A1"] * 2,
             "sequence_with_bags": ["ALVPF[TY]VK", "ALVP[FTY]VKAAA"],
         }
     ).to_csv(predictions / "sample_predictions.csv", index=False)
@@ -283,8 +253,7 @@ def test_projection_uses_configured_retained_fasta_without_control_or_dropped_pa
     assert evidence.peptide.tolist() == ["ALVPFTYVK"]
     row = evidence.iloc[0]
     assert json.loads(row.alpha_representatives) == ["AIVPFTYVK"]
-    assert json.loads(row.original_predictions) == ["AIVPFTYVK"]
-    assert json.loads(row.parent_prediction_links) == {"AIVPFTYVK": ["AIVPFTYVK"]}
+    assert json.loads(row.prediction_donors) == ["Ind1"]
     assignments = pd.read_csv(stage / "01_canonical_assignments.tsv", sep="\t", keep_default_na=False)
     target_assignment = assignments.set_index("peptide").loc["ALVPFTYVK"]
     assert target_assignment.canonical_protein_ids == ""
@@ -295,20 +264,3 @@ def test_projection_uses_configured_retained_fasta_without_control_or_dropped_pa
     assert canonical_assignment.provenance == "canonical"
     assert canonical_assignment.recovered_protein_ids == "pir||MALFORMED"
     assert canonical_assignment.canonical_protein_ids == "P123"
-
-
-def test_direct_report_accumulation_does_not_make_controls_reference():
-    frame = pd.DataFrame(
-        {
-            "Stripped.Sequence": ["AVLPYTFVK", "ALVPFTYVK", "ACDEFGHIK", "LMNPQRSTV"],
-            "Protein.Ids": ["entrap_1", "entrap_1;alphanovo_1", "ENTRAP_2;P123", "entrap_3;CONT_1"],
-        }
-    )
-    evidence, controls = assign_canonical._expanded_report_evidence(frame, Path("report.parquet"))
-    assert controls["Stripped.Sequence"].tolist() == ["AVLPYTFVK"]
-    assert set(evidence) == {"ALVPFTYVK", "ACDEFGHIK", "LMNPQRSTV"}
-    assert evidence["ALVPFTYVK"].alphanovo_ids == {"alphanovo_1"}
-    assert not evidence["ALVPFTYVK"].expanded_source_ids
-    assert evidence["ACDEFGHIK"].expanded_source_ids == {"P123"}
-    assert evidence["LMNPQRSTV"].expanded_contaminant_ids == {"CONT_1"}
-    assert not evidence["LMNPQRSTV"].expanded_source_ids

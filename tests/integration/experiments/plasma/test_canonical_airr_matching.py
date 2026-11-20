@@ -15,8 +15,8 @@ def _scan_with_pid(job):
 
 def test_process_workers_preserve_bag_spans_and_count_each_source_target_once(tmp_path):
     evidence = {
-        "ACDEFGHIK": PeptideMappingEvidence((), ("ACD[EFG]HIK",), (), (), "projected_complete"),
-        "LMNPQRSTV": PeptideMappingEvidence((), (), (), (), "raw"),
+        "ACDEFGHIK": PeptideMappingEvidence((), ("ACD[EFG]HIK",), (), "projected_complete"),
+        "LMNPQRSTV": PeptideMappingEvidence((), (), (), "raw"),
     }
     jobs = []
     for donor in ("Ind1", "Ind2"):
