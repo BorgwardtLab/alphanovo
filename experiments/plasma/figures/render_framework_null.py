@@ -27,8 +27,8 @@ from alphanovo.utils.figures.layout import (
     TILE_GAP_PT,
     columns,
     decorations_pt,
-    page_rect,
     page_size_pt,
+    place_axes,
     save_artwork,
     settle_layout,
 )
@@ -85,24 +85,23 @@ def main(summary_path: Path, output_dir: Path) -> None:
         axis.set_yticks([0, 1, 10, 100, 1000, 10000], ["0", "1", "10", "100", "1,000", "10,000"])
     axes[0].set_ylabel("Peptide-donor occurrences")
     axes[0].legend(loc="upper right")
-    settle_layout(figure, lambda: _place_axes(figure, list(axes)))
+    settle_layout(figure, lambda: _place_axes(figure, dict(zip(PANELS, axes, strict=True))))
     save_artwork(figure, pdf_path)
     plt.close(figure)
 
 
-def _place_axes(figure: Figure, axes: list[Axes]) -> list[float]:
+def _place_axes(figure: Figure, axes: dict[str, Axes]) -> list[float]:
     width, height = page_size_pt(figure)
     padding = plot_settings.font_sizes["small"] / 5
-    decorations = [decorations_pt(axis) for axis in axes]
+    decorations = [decorations_pt(axis) for axis in axes.values()]
     top = max(values[1] for values in decorations) + padding
     bottom = max(values[3] for values in decorations) + padding
     cells = columns(width - 2 * padding, TILE_GAP_PT, [(left, right, None, 1) for left, _, right, _ in decorations])
-    positions = []
-    for axis, (_, left, plot_width) in zip(axes, cells, strict=True):
-        rectangle = (padding + left, top, plot_width, height - top - bottom)
-        axis.set_position(page_rect(figure, *rectangle))
-        positions.extend(rectangle)
-    return positions
+    boxes = {
+        name: (padding + left, top, plot_width, height - top - bottom)
+        for name, (_, left, plot_width) in zip(axes, cells, strict=True)
+    }
+    return place_axes(figure, axes, boxes)
 
 
 if __name__ == "__main__":

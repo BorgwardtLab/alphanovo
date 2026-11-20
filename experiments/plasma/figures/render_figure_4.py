@@ -255,7 +255,6 @@ def _draw_coverage_lane(axis: plt.Axes, coverage: pd.DataFrame, locus: str, peak
     axis.tick_params(
         labelsize=plot_settings.font_sizes["medium"], pad=1, length=1, width=plot_settings.linewidths["small"]
     )
-    axis.spines[["top", "right"]].set_visible(False)
     for spine in axis.spines.values():
         spine.set_linewidth(plot_settings.linewidths["small"])
     axis.grid(linewidth=plot_settings.linewidths["small"], alpha=0.2)
@@ -326,16 +325,11 @@ def draw_distribution(
             linewidth=plot_settings.linewidths["large"],
             label=f"{label} (n={total:,})",
         )
-    axis.set_xlabel("PEP ↓ (lower is better)", fontsize=plot_settings.font_sizes["medium"])
-    axis.set_ylabel("Accepted hits per category (%)", fontsize=plot_settings.font_sizes["medium"])
+    axis.set_xlabel("PEP ↓ (lower is better)")
+    axis.set_ylabel("Accepted hits per category (%)")
     axis.set_xlim(histogram.left.min(), histogram.right.max())
     axis.set_ylim(bottom=0)
-    axis.tick_params(labelsize=plot_settings.font_sizes["medium"])
-    axis.spines[["top", "right"]].set_visible(False)
-    axis.grid(visible=False)
-    axis.legend(
-        frameon=False, fontsize=plot_settings.font_sizes["medium"], borderpad=0, loc="upper right", handlelength=1.5
-    )
+    axis.legend(loc="upper right", handlelength=1.5)
     if example_pep is not None:
         _mark_example(axis, histogram, example_pep)
 
@@ -502,10 +496,7 @@ def run(config: dict) -> None:
         xic,
         example["dia_sequence"],
         f"PEP {example['dia_pep']:.4g}, r = {receipt['mirror_pearson']:.2f}",
-        {
-            "fragment_label_offsets_pt": settings["fragment_label_offsets_pt"],
-            "xic_legend": {"loc": "upper right", "ncols": 2},
-        },
+        settings,
     )
     _place_panels(figure, axes, caption)
     output = Path(settings["output_dir"])
@@ -633,8 +624,7 @@ def _place_panels(figure: plt.Figure, axes: dict[str, plt.Axes], caption: plt.Te
             coverage=(coverage[1], coverage_top, cov_width, cov_height),
         )
         figure.set_figheight(height / PT_PER_INCH)
-        for name, box in boxes.items():
-            axes[name].set_position(layout.page_rect(figure, *box))
+        coordinates = layout.place_axes(figure, axes, boxes)
         caption.set_position(layout.page_point(figure, provenance[1] + ring_width * ring_center, caption_bottom))
         axes["pep"].get_legend().set_bbox_to_anchor(
             layout.page_point(figure, *legend_anchor), transform=figure.transFigure
@@ -642,7 +632,7 @@ def _place_panels(figure: plt.Figure, axes: dict[str, plt.Axes], caption: plt.Te
         for ax, baseline in zip(first_axes, (title_band, second_baseline), strict=True):
             ax.title.set_position(layout.page_point(figure, 0, baseline))
         row_edges[:] = [[c[0] + gap for c in (search, provenance, coverage)], lower_edges]
-        return [height, *(v for box in boxes.values() for v in box)]
+        return [height, *coordinates]
 
     layout.settle_layout(figure, place)
     for ax, titles, letters, edges in zip(first_axes, headings, ("abc", "def"), row_edges, strict=True):

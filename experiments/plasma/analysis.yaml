@@ -210,6 +210,7 @@ figure4:
 
 figure4_layout:
   fragment_label_offsets_pt: {y3: -3, b4: 3}
+  xic_legend: {loc: upper right, ncols: 2}
   source_dir: ${figure4.output_dir}
   output_dir: ${workflow.output_root}/figure4_composite
   cdr_evidence_dir: ${figure_inputs_dir}/selected_evidence
