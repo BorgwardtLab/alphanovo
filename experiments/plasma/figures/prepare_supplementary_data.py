@@ -46,6 +46,9 @@ def run(config: dict, output_dir: Path) -> None:
     matching = Path(figure["ig_input_dir"])
     copies = _read_tsv(supplement / "inferred_peptide_framework_copy_counts.tsv")
     frameworks = _read_tsv(supplement / "inferred_framework_sequence_distribution.tsv").drop(columns="match_groups")
+    associations = _read_tsv(supplement / "peptide_framework_associations.tsv")
+    for table in (frameworks, associations):
+        table["framework_region"] = table.framework_region.str.replace("FR", "FWR", regex=False)
     peptides = (
         _read_tsv(figure_dir / "peptide_evidence.tsv")[["peptide", "provenance"]]
         .merge(
@@ -82,13 +85,11 @@ def run(config: dict, output_dir: Path) -> None:
         for name, table in (
             ("peptide_results", peptides),
             ("framework_sequences", frameworks),
+            ("peptide_framework_associations", associations),
             ("donor_evidence", donor_evidence),
             ("plasma_entrapment_counts", entrapment),
         ):
             table.to_csv(destination / f"{name}.tsv", sep="\t", index=False)
-        shutil.copyfile(
-            supplement / "peptide_framework_associations.tsv", destination / "peptide_framework_associations.tsv"
-        )
         for name in ("framework_match_rates", "framework_library_by_donor"):
             shutil.copyfile(data[name], destination / f"{name}.tsv")
         (destination / "data_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
