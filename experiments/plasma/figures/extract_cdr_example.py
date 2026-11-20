@@ -14,9 +14,9 @@ def main(evidence_dir: Path) -> None:
     write_exemplar(
         evidence_dir / "mini_report.parquet",
         Path(example["raw"]),
-        example["dia_sequence"],
-        example["dia_charge"],
+        (example["dia_sequence"], example["dia_charge"]),
         evidence_dir,
+        pep=example["dia_pep"],
     )
 
 

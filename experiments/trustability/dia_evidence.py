@@ -128,32 +128,28 @@ def exemplar(
     out_dir = Path(cfg["outputs"]["exemplar"])
     identification = accepted_exemplar(pd.read_parquet(work / "accepted.parquet"), cfg["settings"]["exemplars"])
     sequence, charge, run = identification.sequence, int(identification.charge), identification.Run
-    write_exemplar(work / "mini_report.parquet", raw_dir / f"{run}.raw", sequence, charge, out_dir)
+    write_exemplar(
+        work / "mini_report.parquet", raw_dir / f"{run}.raw", (sequence, charge), out_dir, pep=identification.PEP
+    )
 
 
-def write_exemplar(report: Path, raw: Path, sequence: str, charge: int, out_dir: Path) -> None:
+def write_exemplar(report: Path, raw: Path, precursor: tuple[str, int], out_dir: Path, *, pep: float) -> None:
     """Extract b/y chromatograms and fragment evidence for one selected DIA precursor.
 
     Parameters
     ----------
     report, raw : Path
         DIA-NN mini report and the corresponding Thermo RAW file.
-    sequence, charge : str, int
-        Literal sequence and precursor charge.
+    precursor : tuple[str, int]
+        Literal peptide sequence and precursor charge.
     out_dir : Path
         Destination for both CSV tables and the extraction receipt.
+    pep : float
+        PEP from the selected identification.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     run = raw.stem
-    identifications = pd.read_parquet(
-        report,
-        columns=["PEP"],
-        filters=[
-            ("Run", "==", run),
-            ("Stripped.Sequence", "==", sequence),
-            ("Precursor.Charge", "==", charge),
-        ],
-    )
+    sequence, charge = precursor
     precursor_df, slicer = load_dia(report, raw)
     hits = precursor_df[
         (precursor_df.sequence == sequence) & (precursor_df.charge == charge) & (precursor_df.raw_name == run)
@@ -209,7 +205,7 @@ def write_exemplar(report: Path, raw: Path, sequence: str, charge: int, out_dir:
         "raw": str(raw),
         "raw_name": run,
         "fdr": float(entry.fdr),
-        "pep": float(identifications.PEP.min()),
+        "pep": float(pep),
         "rt_window_min": [round(float(entry.rt_start) / 60, 3), round(float(entry.rt_stop) / 60, 3)],
         "dense_slice_shape": [int(v) for v in spectrum_slice.shape],
         "ion_kinds_kept": ["b", "y"],
