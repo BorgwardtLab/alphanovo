@@ -236,9 +236,9 @@ class TestFullModelEquivalence:
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]
 
-        memories_v, masks_v, enc_mz_v, packed_enc = model.encoder(spectra, precursors)
+        memories_v, masks_v, enc_mz_v, packed_enc = model.encoder(spectra, precursors, mass_basis=model.mass_basis)
         logits_varlen = model.decoder(
-            gt_tokens, precursors, memories_v, masks_v, enc_mz_v, packed_encoder=packed_enc
+            gt_tokens, precursors, memories_v, masks_v, enc_mz_v, packed_encoder=packed_enc, mass_basis=model.mass_basis
         ).logits
         loss_varlen = logits_varlen.sum()
         loss_varlen.backward()
@@ -246,7 +246,9 @@ class TestFullModelEquivalence:
 
         model.zero_grad()
 
-        logits_padded = model.decoder(gt_tokens, precursors, memories_v.detach(), masks_v, enc_mz_v).logits
+        logits_padded = model.decoder(
+            gt_tokens, precursors, memories_v.detach(), masks_v, enc_mz_v, mass_basis=model.mass_basis
+        ).logits
         loss_padded = logits_padded.sum()
         loss_padded.backward()
         grads_padded = {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
@@ -272,10 +274,12 @@ class TestFullModelEquivalence:
         gt_tokens = batch["gt_tokens"]
 
         with torch.no_grad():
-            memories, masks, enc_mz, packed = model.encoder(spectra, precursors)
+            memories, masks, enc_mz, packed = model.encoder(spectra, precursors, mass_basis=model.mass_basis)
 
-            logits_v = model.decoder(gt_tokens, precursors, memories, masks, enc_mz, packed_encoder=packed).logits
-            logits_p = model.decoder(gt_tokens, precursors, memories, masks, enc_mz).logits
+            logits_v = model.decoder(
+                gt_tokens, precursors, memories, masks, enc_mz, packed_encoder=packed, mass_basis=model.mass_basis
+            ).logits
+            logits_p = model.decoder(gt_tokens, precursors, memories, masks, enc_mz, mass_basis=model.mass_basis).logits
 
         loss_v = loss_fn(
             einops.rearrange(logits_v[:, :-1, :], "b t v -> (b t) v"),

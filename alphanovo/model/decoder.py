@@ -112,8 +112,6 @@ class PeptideDecoder(nn.Module):
         Maximum peptide length for learned position embeddings.
     use_context : bool
         If True, accept optional context vectors for conditioning.
-    mass_basis : MassBasis
-        RoPE basis shared with the spectrum encoder.
     decode_direction : DecodeDirection, optional
         Biological token order fixed for this checkpoint.
     """
@@ -130,7 +128,6 @@ class PeptideDecoder(nn.Module):
         max_length: int = 100,
         alphabet: Alphabet | None = None,
         *,
-        mass_basis: MassBasis,
         pos_encoder: bool = True,
         precursor_encoding_mode: PrecursorEncodingMode = "sum",
         include_rt: bool = False,
@@ -143,7 +140,13 @@ class PeptideDecoder(nn.Module):
         decode_direction: DecodeDirection = "n_to_c",
     ) -> None:
         super().__init__()
+        assert 0.0 <= token_dropout <= 1.0, f"token_dropout must be in [0, 1], got {token_dropout}"
+        assert 0.0 <= token_dropout_row_fraction <= 1.0, (
+            f"token_dropout_row_fraction must be in [0, 1], got {token_dropout_row_fraction}"
+        )
+
         self.alphabet = alphabet
+        self.head_dim = dim_model // n_head
         self.token_dropout = token_dropout
         self.token_dropout_row_fraction = token_dropout_row_fraction
         self.use_context = use_context
@@ -199,8 +202,6 @@ class PeptideDecoder(nn.Module):
             dim_model,
             padding_idx=self.alphabet.padding_idx,
         )
-
-        self.mass_basis = mass_basis
 
         self.embed_dropout = nn.Dropout(dropout)
 
@@ -316,6 +317,7 @@ class PeptideDecoder(nn.Module):
         context: torch.Tensor | None = None,
         packed_encoder: PackedEncoderOutput | None = None,
         *,
+        mass_basis: MassBasis,
         return_aux_cache: bool = False,
         past_key_values: EncoderDecoderCache | None = None,
         step_mass_last: torch.Tensor | None = None,
@@ -358,6 +360,8 @@ class PeptideDecoder(nn.Module):
             of padded SDPA. Typically provided during training; ``None``
             during inference (padded path used for HF ``generate()``
             compatibility).
+        mass_basis : MassBasis
+            Shared RoPE basis with a rotary dimension at most the decoder head dimension.
         return_aux_cache : bool, optional
             Whether to return last-layer activations for auxiliary supervision.
             This is not supported on the KV-cache path.
@@ -383,6 +387,10 @@ class PeptideDecoder(nn.Module):
             - ``aux``: a :class:`DecoderAuxCache` when ``return_aux_cache=True``,
               otherwise ``None``.
         """
+        rotary_dim = 2 * mass_basis.log_div_term.numel()
+        if rotary_dim > self.head_dim:
+            raise ValueError(f"mass_basis rotary_dim ({rotary_dim}) exceeds decoder head_dim ({self.head_dim})")
+
         if past_key_values is not None:
             self._validate_cached_forward(
                 return_aux_cache=return_aux_cache,
@@ -397,12 +405,13 @@ class PeptideDecoder(nn.Module):
                 context,
                 past_key_values,
                 step_mass_last,
+                mass_basis=mass_basis,
             )
 
         tokens = self._resolve_input_tokens(sequences, precursors)
 
         embed_tokens = tokens
-        if self.training and self.token_dropout > 0 and sequences is not None:
+        if self.training and self.token_dropout > 0 and self.token_dropout_row_fraction > 0 and sequences is not None:
             embed_tokens = self._apply_token_dropout(tokens)
 
         precursor_embedding = self._encode_precursors(precursors)  # (batch, 1, dim_model)
@@ -424,7 +433,7 @@ class PeptideDecoder(nn.Module):
         else:
             step_mass = torch.zeros(tgt.shape[0], 1, device=self.device)  # (B, 1)
 
-        self_rope_q = self.mass_basis(signed_mass_coordinates(step_mass))
+        self_rope_q = mass_basis(signed_mass_coordinates(step_mass))
         self_rope_k = self_rope_q[:, :, :1]
         cross_query_coordinates = fragment_query_coordinates(step_mass, precursors[:, [0]], self.decode_direction)
 
@@ -439,11 +448,12 @@ class PeptideDecoder(nn.Module):
                 self_rope_k,
                 cross_query_coordinates,
                 tokens,
+                mass_basis=mass_basis,
                 return_aux_cache=return_aux_cache,
             )
         else:
-            cross_rope_q = self.mass_basis(cross_query_coordinates)
-            cross_rope_k = self.mass_basis(peak_key_coordinates(encoder_mz))
+            cross_rope_q = mass_basis(cross_query_coordinates)
+            cross_rope_k = mass_basis(peak_key_coordinates(encoder_mz))
 
             for layer_idx, layer in enumerate(self.layers):
                 if return_aux_cache and layer_idx == len(self.layers) - 1:
@@ -514,6 +524,8 @@ class PeptideDecoder(nn.Module):
         context: torch.Tensor | None,
         past_key_values: EncoderDecoderCache,
         step_mass_last: torch.Tensor | None,
+        *,
+        mass_basis: MassBasis,
     ) -> DecoderOutput:
         """Incremental forward pass backed by an encoder-decoder KV cache.
 
@@ -545,6 +557,8 @@ class PeptideDecoder(nn.Module):
             Cache holding self- and cross-attention states.
         step_mass_last : torch.Tensor or None
             Cumulative mass of the new token, shape ``(B, 1)``. Required on increments.
+        mass_basis : MassBasis
+            Shared RoPE basis for self- and cross-attention.
 
         Returns
         -------
@@ -579,17 +593,17 @@ class PeptideDecoder(nn.Module):
             tgt = self.embed_dropout(tgt)
             step_mass = step_mass_last
 
-        self_rope_q = self.mass_basis(signed_mass_coordinates(step_mass))
+        self_rope_q = mass_basis(signed_mass_coordinates(step_mass))
         needs_cross_rope_k = any(
             not past_key_values.is_updated.get(layer_idx, False) for layer_idx in range(len(self.layers))
         )
         cached_state = CachedDecoderState(
             self_attention_query=self_rope_q,
             self_attention_key=self_rope_q[:, :, :1],
-            cross_attention_query=self.mass_basis(
+            cross_attention_query=mass_basis(
                 fragment_query_coordinates(step_mass, precursors[:, [0]], self.decode_direction)
             ),
-            cross_attention_key=self.mass_basis(peak_key_coordinates(encoder_mz)) if needs_cross_rope_k else None,
+            cross_attention_key=mass_basis(peak_key_coordinates(encoder_mz)) if needs_cross_rope_k else None,
             cache=past_key_values,
         )
 
@@ -622,6 +636,7 @@ class PeptideDecoder(nn.Module):
         cross_query_coordinates: torch.Tensor,
         tokens: torch.Tensor,
         *,
+        mass_basis: MassBasis,
         return_aux_cache: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
         """Run decoder layers with varlen cross-attention.
@@ -641,6 +656,8 @@ class PeptideDecoder(nn.Module):
             shape ``(B, T, 4)``.
         tokens : torch.Tensor
             Token indices, shape ``(B, L)`` where ``T = L + 1``.
+        mass_basis : MassBasis
+            Shared RoPE basis for the packed cross-attention coordinates.
 
         Returns
         -------
@@ -662,8 +679,8 @@ class PeptideDecoder(nn.Module):
             dec_valid,
         )
 
-        cross_rope_q_packed = self.mass_basis(cross_query_coordinates.flatten(0, 1)[indices_q])
-        cross_rope_k_packed = self.mass_basis(peak_key_coordinates(packed_encoder.mz_k_packed))
+        cross_rope_q_packed = mass_basis(cross_query_coordinates.flatten(0, 1)[indices_q])
+        cross_rope_k_packed = mass_basis(peak_key_coordinates(packed_encoder.mz_k_packed))
         aux_cross_tgt = None
         aux_memory = None
         for layer_idx, layer in enumerate(self.layers):

@@ -124,6 +124,7 @@ class EncoderDecoderGenerationMixin:
             precursors,
             context=context,
             peak_features=peak_features,
+            mass_basis=self.mass_basis,
         )
         return (
             BaseModelOutput(last_hidden_state=encoder_output.last_hidden_state),

@@ -1,9 +1,38 @@
+from dataclasses import dataclass
 from typing import Literal
 
 import lightning.pytorch as pl
 import numpy as np
 import torch
 from loguru import logger
+
+
+@dataclass(frozen=True)
+class SchedulerConfig:
+    """Configure a learning rate schedule.
+
+    Parameters
+    ----------
+    schedule_type : {"cosine", "linear", "polynomial", "inverse_sqrt"}
+        Type of learning rate schedule.
+    warmup_iters : float, optional
+        Values below 1.0 specify a fraction of total steps. Values of 1.0 or
+        more specify an absolute number of warmup steps. Defaults to 0.1.
+    polynomial_power : float, optional
+        Power for polynomial decay. Defaults to 1.0 for linear decay.
+    end_lr_factor : float or None, optional
+        Final learning rate as a fraction of the peak. ``None`` selects the
+        schedule's default of 0.1 for cosine and 0.0 for polynomial decay.
+    """
+
+    schedule_type: Literal["cosine", "linear", "polynomial", "inverse_sqrt"]
+    warmup_iters: float = 0.1
+    polynomial_power: float = 1.0
+    end_lr_factor: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.end_lr_factor is not None:
+            assert 0.0 <= self.end_lr_factor <= 1.0, f"end_lr_factor must be in [0, 1], got {self.end_lr_factor}"
 
 
 def compute_schedule_params(
@@ -64,13 +93,10 @@ def compute_schedule_params(
     return warmup, post_warmup_iters
 
 
-def create_lr_scheduler(  # noqa: PLR0913
+def create_lr_scheduler(
     optimizer: torch.optim.Optimizer,
     trainer: pl.Trainer,
-    schedule_type: Literal["cosine", "linear", "polynomial", "inverse_sqrt"],
-    warmup_iters: float,
-    polynomial_power: float = 1.0,
-    cosine_end_lr_factor: float = 0.1,
+    config: SchedulerConfig,
 ) -> torch.optim.lr_scheduler.LRScheduler:
     """Create a learning rate scheduler using trainer's estimated stepping batches.
 
@@ -83,37 +109,36 @@ def create_lr_scheduler(  # noqa: PLR0913
         The optimizer to schedule.
     trainer : pl.Trainer
         The Lightning trainer.
-    schedule_type : {"cosine", "linear", "polynomial", "inverse_sqrt"}
-        Type of learning rate schedule.
-    warmup_iters : float
-        If < 1.0, fraction of total steps for warmup.
-        If >= 1.0, absolute number of warmup steps.
-    polynomial_power : float
-        Power for polynomial decay schedule. Default 1.0 (linear decay).
-        BART uses power=1.0 (linear). Higher values decay faster initially.
-    cosine_end_lr_factor : float
-        Learning rate at the end of the cosine schedule as a fraction of the peak.
+    config : SchedulerConfig
+        Schedule type, warmup duration, and decay settings.
 
     Returns
     -------
     torch.optim.lr_scheduler.LRScheduler
         The configured learning rate scheduler.
     """
-    warmup, post_warmup_iters = compute_schedule_params(trainer, warmup_iters)
+    warmup, post_warmup_iters = compute_schedule_params(trainer, config.warmup_iters)
 
-    if schedule_type == "cosine":
+    if config.schedule_type == "cosine":
         return CosineWarmupScheduler(
-            optimizer, warmup_iters=warmup, decay_iters=post_warmup_iters, end_lr_factor=cosine_end_lr_factor
+            optimizer,
+            warmup_iters=warmup,
+            decay_iters=post_warmup_iters,
+            end_lr_factor=0.1 if config.end_lr_factor is None else config.end_lr_factor,
         )
-    if schedule_type == "linear":
+    if config.schedule_type == "linear":
         return LinearWarmupScheduler(optimizer, warmup_iters=warmup)
-    if schedule_type == "polynomial":
+    if config.schedule_type == "polynomial":
         return PolynomialWarmupScheduler(
-            optimizer, warmup_iters=warmup, decay_iters=post_warmup_iters, power=polynomial_power
+            optimizer,
+            warmup_iters=warmup,
+            decay_iters=post_warmup_iters,
+            power=config.polynomial_power,
+            end_lr_factor=0.0 if config.end_lr_factor is None else config.end_lr_factor,
         )
-    if schedule_type == "inverse_sqrt":
+    if config.schedule_type == "inverse_sqrt":
         return InverseSqrtWarmupScheduler(optimizer, warmup_iters=warmup)
-    raise ValueError(f"Unknown schedule_type: {schedule_type}")
+    raise ValueError(f"Unknown schedule_type: {config.schedule_type}")
 
 
 class LinearWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
@@ -187,6 +212,7 @@ class CosineWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
         decay_iters: int,
         end_lr_factor: float = 0.1,
     ):
+        assert 0.0 <= end_lr_factor <= 1.0, f"end_lr_factor must be in [0, 1], got {end_lr_factor}"
         self.warmup_iters = warmup_iters
         self.decay_iters = decay_iters
         self.end_lr_factor = end_lr_factor
@@ -244,6 +270,7 @@ class PolynomialWarmupScheduler(torch.optim.lr_scheduler._LRScheduler):
         power: float = 1.0,
         end_lr_factor: float = 0.0,
     ):
+        assert 0.0 <= end_lr_factor <= 1.0, f"end_lr_factor must be in [0, 1], got {end_lr_factor}"
         self.warmup_iters = warmup_iters
         self.decay_iters = decay_iters
         self.power = power

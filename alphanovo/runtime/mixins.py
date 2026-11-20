@@ -493,9 +493,9 @@ class TrainingMixin:
         check_point_path = self._get_latest_checkpoint(self.config.inference.model.checkpoint)
         logger.info(f"Loading model from {check_point_path}")
         checkpoint = torch.load(check_point_path, map_location="cpu", weights_only=False)
+        AlphaNovo.validate_checkpoint_decoder_directions(checkpoint, check_point_path)
         self.alphabet = Alphabet.from_checkpoint(checkpoint, check_point_path)
         self.model = self._initialize_alphanovo_model()
-        self.model.validate_checkpoint_decoder_directions(checkpoint, check_point_path)
 
         state_dict = checkpoint["state_dict"]
         if self._is_compiled_checkpoint(checkpoint):

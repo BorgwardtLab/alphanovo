@@ -108,9 +108,9 @@ class Alphabet:
         self.mass_equivalences_idx = {
             self.tok_to_idx[orig]: self.tok_to_idx[equiv] for orig, equiv in mass_equivalences.items()
         }
-        self.amino_acids = amino_acids
-        self.modifications = modifications
-        self.smiles_equivalences = smiles_equivalences
+        self.amino_acids = dict(amino_acids)
+        self.modifications = dict(modifications)
+        self.smiles_equivalences = dict(smiles_equivalences)
         self.masses = masses
         self.idx_to_mass = self._create_idx_to_mass(masses)
         self.idx_to_tok = self._create_idx_to_tok(self.tok_to_idx)
@@ -187,8 +187,8 @@ class Alphabet:
         Raises
         ------
         ValueError
-            If the checkpoint stores no vocabulary, or this code orders the
-            stored vocabulary differently from the code that wrote it.
+            If the checkpoint vocabulary is missing or malformed, or if the
+            rebuilt token indices differ from the stored indices.
         """
         checkpoint_source = f" {str(checkpoint_path)!r}" if checkpoint_path is not None else ""
         if ALPHABET_CHECKPOINT_KEY not in checkpoint:
@@ -197,13 +197,27 @@ class Alphabet:
                 "It was written before checkpoints stored their vocabulary and can only be run from the "
                 "code revision that trained it."
             )
-        state: AlphabetState = checkpoint[ALPHABET_CHECKPOINT_KEY]
-        alphabet = cls(state["amino_acids"], state["modifications"], state["smiles_equivalences"])
-        tokens = alphabet.checkpoint_state()["tokens"]
-        if tokens != state["tokens"]:
+        state = checkpoint[ALPHABET_CHECKPOINT_KEY]
+        match state:
+            case {
+                "tokens": list() as stored_tokens,
+                "amino_acids": dict() as amino_acids,
+                "modifications": dict() as modifications,
+                "smiles_equivalences": dict() as smiles_equivalences,
+            } if isinstance(state, dict):
+                alphabet = cls(amino_acids, modifications, smiles_equivalences)
+            case _:
+                raise ValueError(
+                    f"Checkpoint{checkpoint_source} has malformed vocabulary under {ALPHABET_CHECKPOINT_KEY!r}. "
+                    "Expected a dict with 'tokens' as a list and 'amino_acids', 'modifications', and "
+                    "'smiles_equivalences' as dicts."
+                )
+
+        tokens = [alphabet.idx_to_tok[idx] for idx in range(alphabet.vocab_size)]
+        if tokens != stored_tokens:
             raise ValueError(
                 f"Checkpoint{checkpoint_source} assigns token indices differently from this code: "
-                f"stored {state['tokens']}, rebuilt {tokens}."
+                f"stored {stored_tokens}, rebuilt {tokens}."
             )
         return alphabet
 

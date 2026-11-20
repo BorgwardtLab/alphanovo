@@ -1,5 +1,7 @@
 """Tests for token dropout in the decoder."""
 
+from unittest.mock import patch
+
 import pytest
 import torch
 
@@ -26,7 +28,6 @@ def decoder_factory(alphabet):
             alphabet=alphabet,
             token_dropout=token_dropout,
             token_dropout_row_fraction=token_dropout_row_fraction,
-            mass_basis=MassBasis(4),
         )
 
     return _make
@@ -47,6 +48,13 @@ def sample_tokens_padded(alphabet):
     row_full = [alphabet.cls_idx, *aa_indices, alphabet.eos_idx]
     row_short = [alphabet.cls_idx, *aa_indices[:3], alphabet.eos_idx, alphabet.padding_idx, alphabet.padding_idx]
     return torch.tensor([row_full, row_short])
+
+
+@pytest.mark.parametrize("parameter_name", ["token_dropout", "token_dropout_row_fraction"])
+@pytest.mark.parametrize("value", [-0.1, 1.1, float("nan")])
+def test_rejects_invalid_token_dropout(decoder_factory, parameter_name, value):
+    with pytest.raises(AssertionError, match=rf"{parameter_name} must be in \[0, 1\]"):
+        decoder_factory(**{parameter_name: value})
 
 
 class TestApplyTokenDropout:
@@ -124,7 +132,7 @@ class TestTokenDropoutForward:
         decoder = decoder_factory(token_dropout=0.5)
         decoder.train()
         precursors, memory, memory_mask, encoder_mz = forward_inputs
-        decoder_output = decoder(sample_tokens, precursors, memory, memory_mask, encoder_mz)
+        decoder_output = decoder(sample_tokens, precursors, memory, memory_mask, encoder_mz, mass_basis=MassBasis(4))
         logits, tokens_out = decoder_output.logits, decoder_output.tokens
         b, seq_len = sample_tokens.shape
         v = decoder.alphabet.vocab_size
@@ -135,20 +143,29 @@ class TestTokenDropoutForward:
         decoder = decoder_factory(token_dropout=1.0)
         decoder.eval()
         precursors, memory, memory_mask, encoder_mz = forward_inputs
+        mass_basis = MassBasis(4)
 
         logits_list = []
         for _ in range(3):
-            logits = decoder(sample_tokens, precursors, memory, memory_mask, encoder_mz).logits
+            logits = decoder(sample_tokens, precursors, memory, memory_mask, encoder_mz, mass_basis=mass_basis).logits
             logits_list.append(logits)
 
         assert torch.equal(logits_list[0], logits_list[1])
         assert torch.equal(logits_list[1], logits_list[2])
 
+    def test_skips_dropout_with_zero_row_fraction(self, decoder_factory, sample_tokens, forward_inputs):
+        decoder = decoder_factory(token_dropout=1.0, token_dropout_row_fraction=0.0).train()
+
+        with patch.object(decoder, "_apply_token_dropout", wraps=decoder._apply_token_dropout) as apply_token_dropout:
+            decoder(sample_tokens, *forward_inputs, mass_basis=MassBasis(4))
+
+        apply_token_dropout.assert_not_called()
+
     def test_returned_tokens_are_unmasked(self, decoder_factory, sample_tokens, forward_inputs):
         decoder = decoder_factory(token_dropout=1.0)
         decoder.train()
         precursors, memory, memory_mask, encoder_mz = forward_inputs
-        tokens_out = decoder(sample_tokens, precursors, memory, memory_mask, encoder_mz).tokens
+        tokens_out = decoder(sample_tokens, precursors, memory, memory_mask, encoder_mz, mass_basis=MassBasis(4)).tokens
         assert torch.equal(tokens_out, sample_tokens)
 
 
@@ -160,7 +177,6 @@ class TestTokenDropoutDefault:
             dim_feedforward=32,
             n_layers=1,
             alphabet=alphabet,
-            mass_basis=MassBasis(4),
         )
         assert decoder.token_dropout == 0.0
 

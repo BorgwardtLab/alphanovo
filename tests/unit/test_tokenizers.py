@@ -225,9 +225,41 @@ class TestAlphabetTokenMapping:
         assert torch.equal(rebuilt.token_masses, alphabet_terminal_masses.token_masses)
         assert rebuilt.tok_to_idx != Alphabet().tok_to_idx
 
+    def test_checkpoint_state_is_independent_of_constructor_dicts(self, alphabet):
+        state = alphabet.checkpoint_state()
+        amino_acids = state["amino_acids"]
+        modifications = state["modifications"]
+        smiles_equivalences = state["smiles_equivalences"]
+        rebuilt = Alphabet(amino_acids, modifications, smiles_equivalences)
+        expected_state = rebuilt.checkpoint_state()
+
+        amino_acids.clear()
+        modifications.clear()
+        smiles_equivalences.clear()
+
+        assert rebuilt.checkpoint_state() == expected_state
+
     def test_from_checkpoint_rejects_checkpoint_without_vocabulary(self):
         with pytest.raises(ValueError, match="stores no vocabulary"):
             Alphabet.from_checkpoint({"state_dict": {}}, "old.ckpt")
+
+    @pytest.mark.parametrize(
+        "state",
+        [
+            None,
+            "bad",
+            pytest.param({"amino_acids": {}, "modifications": {}, "smiles_equivalences": {}}, id="missing-tokens"),
+            pytest.param(
+                {"tokens": [], "amino_acids": None, "modifications": {}, "smiles_equivalences": {}},
+                id="invalid-amino-acids",
+            ),
+        ],
+    )
+    def test_from_checkpoint_rejects_malformed_vocabulary(self, state):
+        with pytest.raises(
+            ValueError, match=r"Checkpoint 'invalid\.ckpt' has malformed vocabulary under 'alphanovo_alphabet'"
+        ):
+            Alphabet.from_checkpoint({"alphanovo_alphabet": state}, "invalid.ckpt")
 
     def test_from_checkpoint_rejects_different_token_order(self, alphabet):
         state = alphabet.checkpoint_state()

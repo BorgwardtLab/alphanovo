@@ -213,7 +213,7 @@ class MultiObjectiveMixin:
                             fragment_numbers=batch["fragment_numbers"],
                             gt_tokens=tokens,
                             decoder_layer=decoder.layers[-1],
-                            mass_basis=decoder.mass_basis,
+                            mass_basis=self.mass_basis,
                             peak_token_start_idx=self.encoder.peak_token_start_idx,
                             padding_idx=self.alphabet.padding_idx,
                             cls_idx=self.alphabet.cls_idx,

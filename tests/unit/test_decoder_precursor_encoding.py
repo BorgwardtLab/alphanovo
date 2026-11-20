@@ -18,7 +18,6 @@ class TestPrecursorEncodingInit:
             n_layers=1,
             alphabet=alphabet,
             max_length=100,
-            mass_basis=MassBasis(16),
         )
         # Default should be sum without RT
         assert decoder.precursor_encoding_mode == "sum"
@@ -37,7 +36,6 @@ class TestPrecursorEncodingInit:
             precursor_encoding_mode="sum",
             include_rt=False,
             max_length=100,
-            mass_basis=MassBasis(16),
         )
         assert decoder.precursor_encoding_mode == "sum"
         assert decoder.include_rt is False
@@ -54,7 +52,6 @@ class TestPrecursorEncodingInit:
             precursor_encoding_mode="sum",
             include_rt=True,
             max_length=100,
-            mass_basis=MassBasis(16),
         )
         assert decoder.precursor_encoding_mode == "sum"
         assert decoder.include_rt is True
@@ -72,7 +69,6 @@ class TestPrecursorEncodingInit:
             precursor_encoding_mode="concat",
             include_rt=False,
             max_length=100,
-            mass_basis=MassBasis(16),
         )
         assert decoder.precursor_encoding_mode == "concat"
         assert decoder.include_rt is False
@@ -91,7 +87,6 @@ class TestPrecursorEncodingInit:
             precursor_encoding_mode="concat",
             include_rt=True,
             max_length=100,
-            mass_basis=MassBasis(18),
         )
         assert decoder.precursor_encoding_mode == "concat"
         assert decoder.include_rt is True
@@ -111,7 +106,6 @@ class TestPrecursorEncodingInit:
                 precursor_encoding_mode="concat",
                 include_rt=False,
                 max_length=100,
-                mass_basis=MassBasis(16),
             )
 
     def test_concat_with_rt_indivisible_raises(self, alphabet):
@@ -125,9 +119,6 @@ class TestPrecursorEncodingInit:
                 precursor_encoding_mode="concat",
                 include_rt=True,
                 max_length=100,
-                # Note: even though 64/4=16 is valid for RoPE, the concat
-                # divisibility check fires first
-                mass_basis=MassBasis(16),
             )
 
     def test_invalid_mode_raises(self, alphabet):
@@ -140,7 +131,6 @@ class TestPrecursorEncodingInit:
                 alphabet=alphabet,
                 precursor_encoding_mode="invalid",
                 max_length=100,
-                mass_basis=MassBasis(16),
             )
 
 
@@ -157,7 +147,6 @@ class TestPrecursorEncodingForward:
             precursor_encoding_mode="sum",
             include_rt=False,
             max_length=100,
-            mass_basis=MassBasis(16),
         )
 
         batch_size = 2
@@ -167,7 +156,7 @@ class TestPrecursorEncodingForward:
         memory_mask = torch.zeros(batch_size, 10, dtype=torch.bool)
         encoder_mz = torch.randn(batch_size, 10)
 
-        logits = decoder(None, precursors, memory, memory_mask, encoder_mz).logits
+        logits = decoder(None, precursors, memory, memory_mask, encoder_mz, mass_basis=MassBasis(16)).logits
         assert logits.shape == (batch_size, 1, alphabet.vocab_size)
 
     def test_forward_concat_output_shape(self, alphabet):
@@ -180,7 +169,6 @@ class TestPrecursorEncodingForward:
             precursor_encoding_mode="concat",
             include_rt=False,
             max_length=100,
-            mass_basis=MassBasis(16),
         )
 
         batch_size = 2
@@ -189,7 +177,7 @@ class TestPrecursorEncodingForward:
         memory_mask = torch.zeros(batch_size, 10, dtype=torch.bool)
         encoder_mz = torch.randn(batch_size, 10)
 
-        logits = decoder(None, precursors, memory, memory_mask, encoder_mz).logits
+        logits = decoder(None, precursors, memory, memory_mask, encoder_mz, mass_basis=MassBasis(16)).logits
         assert logits.shape == (batch_size, 1, alphabet.vocab_size)
 
     def test_forward_sum_with_rt(self, alphabet):
@@ -202,7 +190,6 @@ class TestPrecursorEncodingForward:
             precursor_encoding_mode="sum",
             include_rt=True,
             max_length=100,
-            mass_basis=MassBasis(16),
         )
 
         batch_size = 2
@@ -217,7 +204,7 @@ class TestPrecursorEncodingForward:
         memory_mask = torch.zeros(batch_size, 10, dtype=torch.bool)
         encoder_mz = torch.randn(batch_size, 10)
 
-        logits = decoder(None, precursors, memory, memory_mask, encoder_mz).logits
+        logits = decoder(None, precursors, memory, memory_mask, encoder_mz, mass_basis=MassBasis(16)).logits
         assert logits.shape == (batch_size, 1, alphabet.vocab_size)
 
     def test_forward_concat_with_rt(self, alphabet):
@@ -230,7 +217,6 @@ class TestPrecursorEncodingForward:
             precursor_encoding_mode="concat",
             include_rt=True,
             max_length=100,
-            mass_basis=MassBasis(18),
         )
 
         batch_size = 2
@@ -244,7 +230,7 @@ class TestPrecursorEncodingForward:
         memory_mask = torch.zeros(batch_size, 10, dtype=torch.bool)
         encoder_mz = torch.randn(batch_size, 10)
 
-        logits = decoder(None, precursors, memory, memory_mask, encoder_mz).logits
+        logits = decoder(None, precursors, memory, memory_mask, encoder_mz, mass_basis=MassBasis(18)).logits
         assert logits.shape == (batch_size, 1, alphabet.vocab_size)
 
     def test_forward_with_sequences(self, alphabet):
@@ -257,7 +243,6 @@ class TestPrecursorEncodingForward:
             precursor_encoding_mode="sum",
             include_rt=False,
             max_length=100,
-            mass_basis=MassBasis(16),
         )
 
         batch_size = 2
@@ -270,7 +255,7 @@ class TestPrecursorEncodingForward:
         # Create some random token sequences
         sequences = torch.randint(0, alphabet.vocab_size, (batch_size, seq_len))
 
-        logits = decoder(sequences, precursors, memory, memory_mask, encoder_mz).logits
+        logits = decoder(sequences, precursors, memory, memory_mask, encoder_mz, mass_basis=MassBasis(16)).logits
         # Output should be (batch, seq_len + 1, vocab_size) - +1 for precursor position
         assert logits.shape == (batch_size, seq_len + 1, alphabet.vocab_size)
 
@@ -287,7 +272,6 @@ class TestBackwardCompatibility:
             n_layers=1,
             alphabet=alphabet,
             max_length=100,
-            mass_basis=MassBasis(16),
         )
 
         # New decoder with explicit defaults
@@ -299,7 +283,6 @@ class TestBackwardCompatibility:
             precursor_encoding_mode="sum",
             include_rt=False,
             max_length=100,
-            mass_basis=MassBasis(16),
         )
 
         # Count parameters
@@ -315,7 +298,6 @@ class TestBackwardCompatibility:
             n_layers=1,
             alphabet=alphabet,
             max_length=100,
-            mass_basis=MassBasis(16),
         )
 
         batch_size = 2
@@ -324,7 +306,7 @@ class TestBackwardCompatibility:
         memory_mask = torch.zeros(batch_size, 10, dtype=torch.bool)
         encoder_mz = torch.randn(batch_size, 10)
 
-        logits = decoder(None, precursors, memory, memory_mask, encoder_mz).logits
+        logits = decoder(None, precursors, memory, memory_mask, encoder_mz, mass_basis=MassBasis(16)).logits
         assert logits.shape == (batch_size, 1, alphabet.vocab_size)
 
 
@@ -341,7 +323,6 @@ class TestEncodePrecursorsMethod:
             precursor_encoding_mode="sum",
             include_rt=False,
             max_length=100,
-            mass_basis=MassBasis(16),
         )
 
         precursors = torch.tensor([[500.0, 2.0, 250.0], [600.0, 3.0, 200.0]])
@@ -358,7 +339,6 @@ class TestEncodePrecursorsMethod:
             precursor_encoding_mode="concat",
             include_rt=False,
             max_length=100,
-            mass_basis=MassBasis(16),
         )
 
         precursors = torch.tensor([[500.0, 2.0, 250.0], [600.0, 3.0, 200.0]])
@@ -376,7 +356,6 @@ class TestEncodePrecursorsMethod:
             precursor_encoding_mode="concat",
             include_rt=True,
             max_length=100,
-            mass_basis=MassBasis(18),
         )
 
         precursors = torch.tensor(

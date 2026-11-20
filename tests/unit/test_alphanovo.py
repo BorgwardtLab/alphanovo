@@ -316,12 +316,10 @@ def test_validation_step(alphanovo_model: AlphaNovo, create_test_batch: Callable
     )
 
 
-@pytest.mark.parametrize("direction", DECODER_DIRECTIONS)
 def test_validation_teacher_forcing_loss_matches_training_cross_entropy(
     tiny_model_kwargs: dict,
     mock_trainer: MagicMock,
     create_test_batch: Callable[[int, int], BatchDict],
-    direction: str,
 ) -> None:
     """Without label smoothing or dropout, validation scores the true tokens exactly as training does."""
     model = AlphaNovo(**{**tiny_model_kwargs, "train_label_smoothing": 0.0})
@@ -334,10 +332,36 @@ def test_validation_teacher_forcing_loss_matches_training_cross_entropy(
         logged[name] = value
 
     with patch.object(model, "log", side_effect=capture_log):
-        model.training_step(batch, 0)
+        train_loss = model.training_step(batch, 0)
+        model.eval()
+        val_result = model.validation_step(batch, 0)
+
+    direction_losses = []
+    for direction in DECODER_DIRECTIONS:
+        direction_loss = logged[f"val/teacher_forcing_loss_{direction}"]
+        torch.testing.assert_close(direction_loss, logged[f"train/ce_loss_{direction}"])
+        direction_losses.append(direction_loss)
+
+    val_loss = logged["val/teacher_forcing_loss"]
+    torch.testing.assert_close(val_loss, torch.stack(direction_losses).mean())
+    torch.testing.assert_close(val_loss, train_loss.detach())
+    torch.testing.assert_close(val_loss, val_result["val/teacher_forcing_loss"])
+
+
+def test_validation_encodes_spectra_and_gets_context_once(
+    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
+) -> None:
+    model = alphanovo_model.eval()
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+
+    with (
+        patch.object(model.encoder, "forward", wraps=model.encoder.forward) as encoder_forward,
+        patch.object(model, "_get_context", wraps=model._get_context) as get_context,
+    ):
         model.validation_step(batch, 0)
 
-    torch.testing.assert_close(logged[f"val/teacher_forcing_loss_{direction}"], logged[f"train/ce_loss_{direction}"])
+    encoder_forward.assert_called_once()
+    get_context.assert_called_once()
 
 
 def _create_identical_logits(
@@ -1368,16 +1392,25 @@ class TestJointDecoderCheckpoint:
         assert checkpoint["alphanovo_decoder_directions"] == ("n_to_c", "c_to_n")
         assert checkpoint["alphanovo_alphabet"] == model.alphabet.checkpoint_state()
 
-    def test_resume_rejects_checkpoint_with_different_vocabulary(self, tiny_model_kwargs, mock_trainer):
+    @pytest.mark.parametrize(
+        ("checkpoint_path", "message_start"),
+        [(None, "Checkpoint was"), ("resume.ckpt", "Checkpoint 'resume.ckpt' was")],
+    )
+    def test_resume_rejects_checkpoint_with_different_vocabulary(
+        self, tiny_model_kwargs, mock_trainer, checkpoint_path, message_start
+    ):
         model = AlphaNovo(**tiny_model_kwargs)
-        model._trainer = mock_trainer
+        mock_trainer.ckpt_path = checkpoint_path
+        model._trainer = None if checkpoint_path is None else mock_trainer
         checkpoint = {}
         model.on_save_checkpoint(checkpoint)
         del checkpoint["alphanovo_alphabet"]["modifications"]["[Oxidation@M]"]
         checkpoint["alphanovo_alphabet"]["tokens"].remove("[Oxidation@M]")
 
-        with pytest.raises(ValueError, match="different vocabulary"):
+        with pytest.raises(ValueError, match="different vocabulary") as error:
             model.on_load_checkpoint(checkpoint)
+
+        assert str(error.value).startswith(message_start)
 
     def test_single_decoder_checkpoint_is_rejected(self, tiny_model_kwargs):
         model = AlphaNovo(**{**tiny_model_kwargs, "decode_direction": "c_to_n"})

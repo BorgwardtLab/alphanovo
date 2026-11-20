@@ -16,7 +16,6 @@ from alphanovo.model.rope import (
     RoPEEncoderLayer,
     aggregate_grouped_head_scores,
     apply_rope,
-    build_retrieval_group_head_mask,
     compute_cumulative_mass,
     fragment_query_coordinates,
     peak_key_coordinates,
@@ -188,6 +187,23 @@ class TestApplyRope:
         assert torch.equal(out[..., 4:], x[..., 4:])
         assert not torch.allclose(out[..., :4], x[..., :4])
 
+    def test_partial_rotation_preserves_bf16_dtype_and_tail(self):
+        x = torch.tensor([[[[5.0, 3.0, 7.0, 11.0]]]], dtype=torch.bfloat16)
+        sin_cos = torch.tensor([[[[1.0, 0.0]]]], dtype=torch.float32)
+
+        out = apply_rope(x, sin_cos)
+
+        assert out.dtype == torch.bfloat16
+        assert torch.equal(out[..., 2:], x[..., 2:])
+
+    def test_rejects_heads_not_divisible_by_groups(self):
+        with pytest.raises(AssertionError, match=r"n_head \(3\) must be divisible by n_group \(2\)"):
+            apply_rope(torch.zeros(1, 1, 3, 4), torch.zeros(1, 1, 2, 4))
+
+    def test_rejects_rotary_dim_larger_than_head_dim(self):
+        with pytest.raises(AssertionError, match=r"rotary_dim \(6\) exceeds head_dim \(4\)"):
+            apply_rope(torch.zeros(1, 1, 2, 4), torch.zeros(1, 1, 2, 6))
+
     def test_packed_input_matches_padded(self, mass_basis):
         x = torch.randn(2, 3, 4, 4)
         coordinates = torch.rand(2, 3, 2) * 500.0
@@ -292,20 +308,16 @@ class TestRelativePositionProperty:
 
 
 class TestFragmentGroups:
-    def test_retrieval_mask_assigns_heads_cyclically(self):
-        mask = build_retrieval_group_head_mask(8)
-        expected = torch.tensor([[head_idx % 4 == group_idx for head_idx in range(8)] for group_idx in range(4)])
-        assert torch.equal(mask, expected)
-
-    def test_retrieval_mask_rejects_head_count_not_divisible_by_four(self):
+    def test_fragment_groups_reject_head_count_not_divisible_by_four(self):
+        with pytest.raises(AssertionError, match="divisible by 4"):
+            RoPEDecoderLayer(dim_model=24, n_head=6, dim_feedforward=32, dropout=0.0, activation="gelu")
         with pytest.raises(ValueError, match="divisible by 4"):
-            build_retrieval_group_head_mask(6)
+            aggregate_grouped_head_scores(torch.zeros(6))
 
     def test_aggregate_grouped_head_scores_matches_manual_logsumexp(self):
         head_scores = torch.tensor([[[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]]])
-        group_mask = build_retrieval_group_head_mask(8)
 
-        grouped = aggregate_grouped_head_scores(head_scores, group_mask)
+        grouped = aggregate_grouped_head_scores(head_scores)
 
         expected = torch.stack(
             (
@@ -571,18 +583,29 @@ class TestRoPEDecoderLayer:
 
 class TestEncoderIntegration:
     def test_drop_in_shape(self):
-        encoder = SpectrumEncoder(dim_model=32, n_head=4, n_layers=1, dim_feedforward=64, mass_basis=MassBasis(8))
+        encoder = SpectrumEncoder(dim_model=32, n_head=4, n_layers=1, dim_feedforward=64)
         spectra = torch.randn(2, 10, 2).abs()  # positive m/z and intensity
-        latent, mask, mz, _ = encoder(spectra, torch.tensor([[1000.0, 2.0, 501.0]]).expand(2, -1))
+        latent, mask, mz, _ = encoder(
+            spectra, torch.tensor([[1000.0, 2.0, 501.0]]).expand(2, -1), mass_basis=MassBasis(8)
+        )
 
         assert latent.shape == (2, 11, 32), f"Expected (2,11,32) got {latent.shape}"
         assert mask.shape == (2, 11), f"Expected (2,11) got {mask.shape}"
         assert mz.shape == (2, 11), f"Expected (2,11) got {mz.shape}"
 
+    def test_rejects_mass_basis_larger_than_head_dim(self):
+        encoder = SpectrumEncoder(dim_model=32, n_head=4, n_layers=1, dim_feedforward=64)
+        spectra = torch.zeros(1, 1, 2)
+        precursors = torch.tensor([[1000.0, 2.0, 501.0]])
+
+        with pytest.raises(ValueError, match=r"mass_basis rotary_dim \(10\) exceeds encoder head_dim \(8\)"):
+            encoder(spectra, precursors, mass_basis=MassBasis(10))
+
     def test_permutation_sensitivity(self):
         """Swapping peaks changes output ordering (RoPE encodes position via m/z)."""
         torch.manual_seed(42)
-        encoder = SpectrumEncoder(dim_model=32, n_head=4, n_layers=2, dim_feedforward=64, mass_basis=MassBasis(8))
+        encoder = SpectrumEncoder(dim_model=32, n_head=4, n_layers=2, dim_feedforward=64)
+        mass_basis = MassBasis(8)
         precursors = torch.tensor([[1000.0, 2.0, 501.0]])
 
         spectra = torch.tensor([[[100.0, 0.5], [200.0, 0.8], [300.0, 0.3], [0.0, 0.0]]])
@@ -590,8 +613,8 @@ class TestEncoderIntegration:
         # Swap peaks 0 and 2
         spectra_swapped = torch.tensor([[[300.0, 0.3], [200.0, 0.8], [100.0, 0.5], [0.0, 0.0]]])
 
-        out1, _, _, _ = encoder(spectra, precursors)
-        out2, _, _, _ = encoder(spectra_swapped, precursors)
+        out1, _, _, _ = encoder(spectra, precursors, mass_basis=mass_basis)
+        out2, _, _, _ = encoder(spectra_swapped, precursors, mass_basis=mass_basis)
 
         # Peak 1 (index 1 in output) should differ because its RoPE
         # context changes when neighbors have swapped m/z values
@@ -601,6 +624,18 @@ class TestEncoderIntegration:
 
 
 class TestDecoderIntegration:
+    @pytest.mark.parametrize("use_cache", [False, True])
+    def test_rejects_mass_basis_larger_than_head_dim(self, alphabet, use_cache):
+        decoder = PeptideDecoder(dim_model=16, n_head=4, dim_feedforward=32, alphabet=alphabet)
+        precursors = torch.tensor([[1000.0, 2.0, 501.0]])
+        memory = torch.zeros(1, 2, 16)
+        memory_mask = torch.zeros(1, 2, dtype=torch.bool)
+        encoder_mz = torch.zeros(1, 2)
+        cache = AlphaNovo._create_kv_cache() if use_cache else None
+
+        with pytest.raises(ValueError, match=r"mass_basis rotary_dim \(6\) exceeds decoder head_dim \(4\)"):
+            decoder(None, precursors, memory, memory_mask, encoder_mz, mass_basis=MassBasis(6), past_key_values=cache)
+
     def test_real_batch(self, alphabet, create_test_batch):
         """Encoder plus decoder on a real batch: logit shape, finiteness and gradient flow."""
         torch.manual_seed(42)
@@ -608,9 +643,7 @@ class TestDecoderIntegration:
         n_head = 4
 
         mass_basis = MassBasis(dim_model // n_head)
-        encoder = SpectrumEncoder(
-            dim_model=dim_model, n_head=n_head, n_layers=1, dim_feedforward=64, mass_basis=mass_basis
-        )
+        encoder = SpectrumEncoder(dim_model=dim_model, n_head=n_head, n_layers=1, dim_feedforward=64)
         decoder = PeptideDecoder(
             dim_model=dim_model,
             n_head=n_head,
@@ -618,12 +651,13 @@ class TestDecoderIntegration:
             dim_feedforward=64,
             max_length=50,
             alphabet=alphabet,
-            mass_basis=mass_basis,
         )
 
         batch = create_test_batch(batch_size=2, n_peaks=10)
-        memory, mem_mask, enc_mz, _ = encoder(batch["spectra"], batch["precursors"])
-        logits = decoder(batch["gt_tokens"], batch["precursors"], memory, mem_mask, enc_mz).logits
+        memory, mem_mask, enc_mz, _ = encoder(batch["spectra"], batch["precursors"], mass_basis=mass_basis)
+        logits = decoder(
+            batch["gt_tokens"], batch["precursors"], memory, mem_mask, enc_mz, mass_basis=mass_basis
+        ).logits
 
         b = batch["gt_tokens"].shape[0]
         seq_len = batch["gt_tokens"].shape[1]
@@ -638,6 +672,7 @@ class TestDecoderIntegration:
         for name, p in list(encoder.named_parameters()) + list(decoder.named_parameters()):
             if p.requires_grad:
                 assert p.grad is not None, f"No grad for {name}"
+        assert mass_basis.log_div_term.grad is not None
 
 
 class TestEndToEnd:
@@ -689,7 +724,7 @@ class TestEndToEnd:
         model._trainer = mock_trainer
 
         batch = create_test_batch(batch_size=2, n_peaks=10)
-        encoder_output = model.encoder(batch["spectra"], precursors=batch["precursors"])
+        encoder_output = model.encoder(batch["spectra"], precursors=batch["precursors"], mass_basis=model.mass_basis)
         decoder_output = model.decoder(
             batch["gt_tokens"],
             batch["precursors"],
@@ -697,6 +732,7 @@ class TestEndToEnd:
             encoder_output.attention_mask,
             encoder_output.encoder_mz,
             packed_encoder=encoder_output.packed_encoder,
+            mass_basis=model.mass_basis,
             return_aux_cache=True,
         )
         logits = decoder_output.logits
@@ -709,10 +745,14 @@ class TestEndToEnd:
     def test_encoder_and_decoders_share_one_mass_basis(self, tiny_model_kwargs):
         model = AlphaNovo(**tiny_model_kwargs)
 
-        assert model.encoder.mass_basis is model.mass_basis
-        assert all(decoder.mass_basis is model.mass_basis for decoder in model.decoders.values())
-        basis_parameter_names = [name for name, _ in model.named_parameters() if name.endswith("log_div_term")]
-        assert basis_parameter_names == ["mass_basis.log_div_term"]
+        assert [key for key in model.state_dict() if key.endswith("log_div_term")] == ["mass_basis.log_div_term"]
+        assert [name for name, _ in model.named_parameters() if name.endswith("log_div_term")] == [
+            "mass_basis.log_div_term"
+        ]
+        assert model.mass_basis.log_div_term not in set(model.encoder.parameters())
+        assert all(
+            model.mass_basis.log_div_term not in set(decoder.parameters()) for decoder in model.decoders.values()
+        )
 
     def test_first_decoder_position_points_at_precursor_pseudo_peaks(self, tiny_model_kwargs, create_test_batch):
         model = AlphaNovo(
@@ -720,13 +760,14 @@ class TestEndToEnd:
         )
         batch = create_test_batch(batch_size=2, n_peaks=10)
 
-        encoder_output = model.encoder(batch["spectra"], precursors=batch["precursors"])
+        encoder_output = model.encoder(batch["spectra"], precursors=batch["precursors"], mass_basis=model.mass_basis)
         decoder_output = model.decoders["n_to_c"](
             batch["gt_tokens"],
             batch["precursors"],
             encoder_output.last_hidden_state,
             encoder_output.attention_mask,
             encoder_output.encoder_mz,
+            mass_basis=model.mass_basis,
             return_aux_cache=True,
         )
 

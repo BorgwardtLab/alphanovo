@@ -22,7 +22,6 @@ from alphanovo.model.rope import (
     MassBasis,
     aggregate_grouped_head_scores,
     apply_rope,
-    build_retrieval_group_head_mask,
     peak_key_coordinates,
 )
 
@@ -235,16 +234,10 @@ class TestFragmentRetrieval:
                 self.head_dim = dim_model // n_head
                 self.cross_q = nn.Linear(dim_model, dim_model, bias=False)
                 self.cross_k = nn.Linear(dim_model, dim_model, bias=False)
-                self.register_buffer(
-                    "retrieval_group_head_mask",
-                    build_retrieval_group_head_mask(n_head),
-                    persistent=False,
-                )
                 with torch.no_grad():
                     self.cross_q.weight.copy_(torch.eye(dim_model))
                     self.cross_k.weight.copy_(torch.eye(dim_model))
 
-        # TODO: Break the naive reference implementation into helpers so the PLR0915 suppression can be removed.
         def naive_retrieval_loss(
             head: FragmentAnnotationHead,
             *,
@@ -303,7 +296,7 @@ class TestFragmentRetrieval:
                 q_spec = q[batch_idx, query_positions]
                 k_spec = k[batch_idx, candidate_idx]
                 head_scores = torch.einsum("qhd,phd->qph", q_spec, k_spec) / (layer.head_dim**0.5)
-                content_scores = aggregate_grouped_head_scores(head_scores, layer.retrieval_group_head_mask)
+                content_scores = aggregate_grouped_head_scores(head_scores)
 
                 prior_spec = prior_scores[batch_idx, candidate_idx]
                 group_scores = (
@@ -444,11 +437,6 @@ class TestFragmentRetrieval:
                 self.head_dim = dim_model // n_head
                 self.cross_q = nn.Linear(dim_model, dim_model, bias=False)
                 self.cross_k = nn.Linear(dim_model, dim_model, bias=False)
-                self.register_buffer(
-                    "retrieval_group_head_mask",
-                    build_retrieval_group_head_mask(n_head),
-                    persistent=False,
-                )
 
         dim_model = 8
         n_head = 4

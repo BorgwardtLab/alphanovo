@@ -771,6 +771,8 @@ class TestLoadModel:
         self, controller, tmp_path, checkpoint_metadata
     ):
         controller.initialize_model(load_weights=False)
+        original_alphabet = controller.alphabet
+        original_model = controller.model
         checkpoint_path = tmp_path / "single_decoder.ckpt"
         torch.save(
             {
@@ -782,9 +784,17 @@ class TestLoadModel:
         )
         controller.config.inference.model.checkpoint = str(checkpoint_path)
 
-        with pytest.raises(ValueError) as error:
+        with (
+            patch.object(
+                controller, "_initialize_alphanovo_model", wraps=controller._initialize_alphanovo_model
+            ) as initialize_model,
+            pytest.raises(ValueError) as error,
+        ):
             controller._load_model()
 
+        assert controller.alphabet is original_alphabet
+        assert controller.model is original_model
+        initialize_model.assert_not_called()
         message = str(error.value)
         assert str(checkpoint_path) in message
         assert "alphanovo_decoder_directions=('n_to_c',)" in message

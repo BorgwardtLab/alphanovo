@@ -243,11 +243,11 @@ def precursors():
 
 def test_encoder_with_peak_features(precursors):
     batch, n_peaks, dim = 2, 10, 32
-    encoder = SpectrumEncoder(dim_model=dim, n_layers=1, n_head=2, enable_peak_features=True, mass_basis=MassBasis(16))
+    encoder = SpectrumEncoder(dim_model=dim, n_layers=1, n_head=2, enable_peak_features=True)
 
     spectra = torch.rand(batch, n_peaks, 2)
     peak_features = torch.rand(batch, n_peaks, NUM_PEAK_FEATURES)
-    latent, mask, encoder_mz, _ = encoder(spectra, precursors, peak_features=peak_features)
+    latent, mask, encoder_mz, _ = encoder(spectra, precursors, peak_features=peak_features, mass_basis=MassBasis(16))
 
     assert latent.shape == (batch, n_peaks + 1, dim)
     assert mask.shape == (batch, n_peaks + 1)
@@ -256,10 +256,10 @@ def test_encoder_with_peak_features(precursors):
 
 def test_encoder_without_peak_features(precursors):
     batch, n_peaks, dim = 2, 10, 32
-    encoder = SpectrumEncoder(dim_model=dim, n_layers=1, n_head=2, enable_peak_features=False, mass_basis=MassBasis(16))
+    encoder = SpectrumEncoder(dim_model=dim, n_layers=1, n_head=2, enable_peak_features=False)
 
     spectra = torch.rand(batch, n_peaks, 2)
-    latent, _mask, _encoder_mz, _ = encoder(spectra, precursors)
+    latent, _mask, _encoder_mz, _ = encoder(spectra, precursors, mass_basis=MassBasis(16))
 
     assert latent.shape == (batch, n_peaks + 1, dim)
     assert encoder.peak_feature_proj is None
@@ -273,12 +273,11 @@ def test_encoder_with_peak_features_and_precursor_pseudo_peak(precursors):
         n_head=2,
         enable_peak_features=True,
         use_precursor_pseudo_peak=True,
-        mass_basis=MassBasis(16),
     )
 
     spectra = torch.rand(batch, n_peaks, 2)
     peak_features = torch.rand(batch, n_peaks, NUM_PEAK_FEATURES)
-    latent, mask, encoder_mz, _ = encoder(spectra, precursors, peak_features=peak_features)
+    latent, mask, encoder_mz, _ = encoder(spectra, precursors, peak_features=peak_features, mass_basis=MassBasis(16))
 
     assert latent.shape == (batch, n_peaks + 2, dim)
     assert mask.shape == (batch, n_peaks + 2)
@@ -287,15 +286,16 @@ def test_encoder_with_peak_features_and_precursor_pseudo_peak(precursors):
 
 def test_encoder_disabled_ignores_features(precursors):
     batch, n_peaks, dim = 2, 10, 32
-    encoder = SpectrumEncoder(dim_model=dim, n_layers=1, n_head=2, enable_peak_features=False, mass_basis=MassBasis(16))
+    encoder = SpectrumEncoder(dim_model=dim, n_layers=1, n_head=2, enable_peak_features=False)
+    mass_basis = MassBasis(16)
 
     spectra = torch.rand(batch, n_peaks, 2)
     peak_features = torch.rand(batch, n_peaks, NUM_PEAK_FEATURES)
 
     torch.manual_seed(0)
-    out_with, _, _, _ = encoder(spectra, precursors, peak_features=peak_features)
+    out_with, _, _, _ = encoder(spectra, precursors, peak_features=peak_features, mass_basis=mass_basis)
     torch.manual_seed(0)
-    out_without, _, _, _ = encoder(spectra, precursors, peak_features=None)
+    out_without, _, _, _ = encoder(spectra, precursors, peak_features=None, mass_basis=mass_basis)
 
     torch.testing.assert_close(out_with, out_without)
 

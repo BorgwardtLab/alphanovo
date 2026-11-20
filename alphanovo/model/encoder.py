@@ -66,8 +66,6 @@ class SpectrumEncoder(torch.nn.Module):
         If True, use flash-attn varlen packing to eliminate padding waste in
         self-attention. Requires ``flash-attn`` to be installed; raises
         ``ImportError`` at init if missing. Default: False.
-    mass_basis : MassBasis
-        RoPE basis shared with the decoders that cross-attend to this encoder.
 
     Attributes
     ----------
@@ -79,8 +77,6 @@ class SpectrumEncoder(torch.nn.Module):
     layers : torch.nn.ModuleList
         Stack of :class:`RoPEEncoderLayer` operating over the sequence
         [spectrum_token, peak_1, ..., peak_P].
-    mass_basis : MassBasis
-        Computes RoPE sin/cos embeddings from m/z values.
 
     Input
     -----
@@ -92,6 +88,8 @@ class SpectrumEncoder(torch.nn.Module):
     context : torch.Tensor, optional
         Shape (B, D). Projected context vectors to add to the spectrum token.
         Only used if use_context=True.
+    mass_basis : MassBasis
+        RoPE basis shared with the decoders that cross-attend to this encoder.
 
     Output
     ------
@@ -124,8 +122,8 @@ class SpectrumEncoder(torch.nn.Module):
     >>> B, P, D = 8, 150, 128
     >>> spectra = torch.zeros(B, P, 2).float()         # (B, P, 2)
     >>> precursors = torch.tensor([[1000.0, 2.0, 501.0]]).expand(B, -1)
-    >>> encoder = SpectrumEncoder(dim_model=D, n_layers=2, n_head=8, mass_basis=MassBasis(D // 8))
-    >>> latent, mem_mask, encoder_mz, packed = encoder(spectra, precursors)
+    >>> encoder = SpectrumEncoder(dim_model=D, n_layers=2, n_head=8)
+    >>> latent, mem_mask, encoder_mz, packed = encoder(spectra, precursors, mass_basis=MassBasis(D // 8))
     >>> latent.shape, mem_mask.shape, encoder_mz.shape
     (torch.Size([8, 151, 128]), torch.Size([8, 151]), torch.Size([8, 151]))
     """
@@ -142,7 +140,6 @@ class SpectrumEncoder(torch.nn.Module):
         dropout: float = 0,
         dim_intensity: int | None = None,
         *,
-        mass_basis: MassBasis,
         peak_encoder: bool = True,
         use_context: bool = False,
         use_precursor_pseudo_peak: bool = False,
@@ -157,6 +154,7 @@ class SpectrumEncoder(torch.nn.Module):
         if varlen and not _FLASH_ATTN_AVAILABLE:
             raise ImportError("flash-attn is required when varlen=True. Install with: pip install flash-attn")
         self.varlen = varlen
+        self.head_dim = dim_model // n_head
 
         self.use_context = use_context
         self.use_precursor_pseudo_peak = use_precursor_pseudo_peak
@@ -176,8 +174,6 @@ class SpectrumEncoder(torch.nn.Module):
             )
         else:
             self.peak_encoder = torch.nn.Linear(2, dim_model)
-
-        self.mass_basis = mass_basis
 
         self.layers = torch.nn.ModuleList(
             [
@@ -204,6 +200,8 @@ class SpectrumEncoder(torch.nn.Module):
         precursors: torch.Tensor,
         context: torch.Tensor | None = None,
         peak_features: torch.Tensor | None = None,
+        *,
+        mass_basis: MassBasis,
     ) -> EncoderOutput:
         """The forward pass.
 
@@ -223,6 +221,8 @@ class SpectrumEncoder(torch.nn.Module):
         peak_features : torch.Tensor of shape (n_spectra, n_peaks, 8), optional
             Engineered per-peak features. Only used if enable_peak_features=True
             was set during initialization.
+        mass_basis : MassBasis
+            Shared RoPE basis with a rotary dimension at most the encoder head dimension.
 
         Returns
         -------
@@ -238,6 +238,10 @@ class SpectrumEncoder(torch.nn.Module):
             Packed encoder data for varlen cross-attention in the decoder.
             None when flash_attn is not available or packing cannot be used.
         """
+        rotary_dim = 2 * mass_basis.log_div_term.numel()
+        if rotary_dim > self.head_dim:
+            raise ValueError(f"mass_basis rotary_dim ({rotary_dim}) exceeds encoder head_dim ({self.head_dim})")
+
         zeros = ~spectra.sum(dim=2).bool()
         peaks = self.peak_encoder(spectra)
 
@@ -276,13 +280,13 @@ class SpectrumEncoder(torch.nn.Module):
         peaks = torch.cat([*prefix_embeddings, peaks], dim=1)
 
         precursor_mass = precursors[:, [0]].to(device=spectra.device, dtype=spectra.dtype)
-        rope_q = self.mass_basis(spectrum_query_coordinates(encoder_mz, precursor_mass))
-        rope_k = rope_q[:, :, :1]
+        query_coordinates = spectrum_query_coordinates(encoder_mz, precursor_mass)
 
         if self.varlen:
-            peaks, packed_encoder = self._forward_varlen(peaks, mask, encoder_mz, rope_q, rope_k)
+            peaks, packed_encoder = self._forward_varlen(peaks, mask, encoder_mz, query_coordinates, mass_basis)
         else:
-            peaks, packed_encoder = self._forward_padded(peaks, mask, rope_q, rope_k), None
+            rope_q = mass_basis(query_coordinates)
+            peaks, packed_encoder = self._forward_padded(peaks, mask, rope_q), None
 
         return EncoderOutput(peaks, mask, encoder_mz, packed_encoder)
 
@@ -291,8 +295,8 @@ class SpectrumEncoder(torch.nn.Module):
         peaks: torch.Tensor,
         mask: torch.Tensor,
         encoder_mz: torch.Tensor,
-        rope_q: torch.Tensor,
-        rope_k: torch.Tensor,
+        query_coordinates: torch.Tensor,
+        mass_basis: MassBasis,
     ) -> tuple[torch.Tensor, PackedEncoderOutput]:
         valid_mask = ~mask
         b = peaks.shape[0]
@@ -300,8 +304,8 @@ class SpectrumEncoder(torch.nn.Module):
 
         peaks_packed, indices, cu_seqlens, max_seqlen, _ = unpad_input(peaks, valid_mask)
 
-        rope_q_packed = rope_q.flatten(0, 1)[indices]
-        rope_k_packed = rope_k.flatten(0, 1)[indices]
+        rope_q_packed = mass_basis(query_coordinates.flatten(0, 1)[indices])
+        rope_k_packed = rope_q_packed[:, :1]
 
         for layer in self.layers:
             peaks_packed = layer.forward_varlen(peaks_packed, rope_q_packed, rope_k_packed, cu_seqlens, max_seqlen)
@@ -326,8 +330,8 @@ class SpectrumEncoder(torch.nn.Module):
         peaks: torch.Tensor,
         mask: torch.Tensor,
         rope_q: torch.Tensor,
-        rope_k: torch.Tensor,
     ) -> torch.Tensor:
+        rope_k = rope_q[:, :, :1]
         for layer in self.layers:
             peaks = layer(peaks, rope_q, rope_k, padding_mask=mask)
 

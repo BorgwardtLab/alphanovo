@@ -13,9 +13,9 @@ differs between blocks is the mass coordinate a head group points at:
   at the peak's own m/z and scores gaps between peaks, the other points at the
   m/z of the singly charged complementary fragment.
 - Decoder cross-attention (:func:`fragment_query_coordinates` against
-  :func:`peak_key_coordinates`): four groups point at the theoretical m/z of the
-  N- and C-terminal fragments at charge 1 and 2 that end at the decoder
-  position, so a matching peak has the same rotation as its query.
+  :func:`peak_key_coordinates`): four groups point at the charge-scaled theoretical
+  m/z of the N- and C-terminal fragments at charge 1 and 2 that end at the
+  decoder position, so a matching peak has the same rotation as its query.
 - Decoder and peptide-encoder self-attention (:func:`signed_mass_coordinates`):
   one group scores differences and one sums of cumulative residue mass.
 
@@ -130,16 +130,18 @@ def apply_rope(x: Tensor, sin_cos: Tensor) -> Tensor:
     """
     n_head, head_dim = x.shape[-2:]
     n_group, rotary_dim = sin_cos.shape[-2:]
+    assert n_head % n_group == 0, f"n_head ({n_head}) must be divisible by n_group ({n_group})"
+    assert rotary_dim <= head_dim, f"rotary_dim ({rotary_dim}) exceeds head_dim ({head_dim})"
     sin, cos = sin_cos.unsqueeze(-3).chunk(2, dim=-1)
 
     x_grouped = x.unflatten(-2, (n_head // n_group, n_group))
     x0 = x_grouped[..., 0:rotary_dim:2]
     x1 = x_grouped[..., 1:rotary_dim:2]
-    x_rotated = torch.stack([x0 * cos - x1 * sin, x1 * cos + x0 * sin], dim=-1).flatten(-2)
+    x_rotated = torch.stack([x0 * cos - x1 * sin, x1 * cos + x0 * sin], dim=-1).flatten(-2).to(dtype=x.dtype)
 
     if rotary_dim < head_dim:
         x_rotated = torch.cat([x_rotated, x_grouped[..., rotary_dim:]], dim=-1)
-    return x_rotated.flatten(-3, -2).to(dtype=x.dtype)
+    return x_rotated.flatten(-3, -2)
 
 
 def signed_mass_coordinates(mass: Tensor) -> Tensor:
@@ -240,15 +242,15 @@ def fragment_query_coordinates(
     >>> fragment_query_coordinates(step_mass, precursor_mass, "n_to_c").shape
     torch.Size([2, 4])
     """
-    residue_mass_total = precursor_mass - MASS_H2O
     match decode_direction:
         case "n_to_c":
             nterm_mass = step_mass
+            cterm_mass = precursor_mass - step_mass
         case "c_to_n":
-            nterm_mass = residue_mass_total - step_mass
+            nterm_mass = precursor_mass - MASS_H2O - step_mass
+            cterm_mass = step_mass + MASS_H2O
         case _:
             raise ValueError(f"Unknown decode direction: {decode_direction}")
-    cterm_mass = residue_mass_total - nterm_mass + MASS_H2O
     return torch.stack(
         (
             nterm_mass + MASS_PROTON,
@@ -260,39 +262,13 @@ def fragment_query_coordinates(
     )
 
 
-def build_retrieval_group_head_mask(n_head: int) -> Tensor:
-    """Mark the cross-attention heads of each fragment group.
-
-    Parameters
-    ----------
-    n_head : int
-        Number of cross-attention heads.
-
-    Returns
-    -------
-    Tensor
-        Boolean mask of shape ``(4, n_head)``. Row order is
-        ``[nterm_charge1, nterm_charge2, cterm_charge1, cterm_charge2]``.
-
-    Raises
-    ------
-    ValueError
-        If ``n_head`` is not divisible by 4.
-    """
-    if n_head % N_FRAGMENT_GROUPS != 0:
-        raise ValueError(f"cross-attention requires n_head divisible by {N_FRAGMENT_GROUPS}, got {n_head}")
-    return torch.arange(n_head) % N_FRAGMENT_GROUPS == torch.arange(N_FRAGMENT_GROUPS).unsqueeze(1)
-
-
-def aggregate_grouped_head_scores(head_scores: Tensor, group_head_mask: Tensor) -> Tensor:
+def aggregate_grouped_head_scores(head_scores: Tensor) -> Tensor:
     """Aggregate per-head compatibility scores into retrieval group scores.
 
     Parameters
     ----------
     head_scores : Tensor
-        Score tensor of shape ``(..., H)``.
-    group_head_mask : Tensor
-        Boolean tensor of shape ``(4, H)``. Row order is
+        Score tensor of shape ``(..., H)`` with heads assigned cyclically to
         ``[N1, N2, C1, C2]``.
 
     Returns
@@ -300,16 +276,16 @@ def aggregate_grouped_head_scores(head_scores: Tensor, group_head_mask: Tensor) 
     Tensor
         Grouped scores of shape ``(..., 4)`` obtained via ``logsumexp`` over
         the head axis within each group.
-    """
-    if group_head_mask.shape != (4, head_scores.shape[-1]):
-        raise ValueError(
-            f"group_head_mask must have shape (4, {head_scores.shape[-1]}), got {tuple(group_head_mask.shape)}"
-        )
 
-    mask = group_head_mask.to(device=head_scores.device, dtype=torch.bool)
-    view_shape = (1,) * (head_scores.ndim - 1) + mask.shape
-    masked_scores = head_scores.unsqueeze(-2).masked_fill(~mask.view(view_shape), float("-inf"))
-    return torch.logsumexp(masked_scores, dim=-1)
+    Raises
+    ------
+    ValueError
+        If ``H`` is not divisible by 4.
+    """
+    n_head = head_scores.shape[-1]
+    if n_head % N_FRAGMENT_GROUPS != 0:
+        raise ValueError(f"cross-attention requires n_head divisible by {N_FRAGMENT_GROUPS}, got {n_head}")
+    return torch.logsumexp(head_scores.unflatten(-1, (n_head // N_FRAGMENT_GROUPS, N_FRAGMENT_GROUPS)), dim=-2)
 
 
 def compute_cumulative_mass(tokens: Tensor, token_masses: Tensor) -> Tensor:
@@ -610,6 +586,9 @@ class RoPEDecoderLayer(nn.Module):
         activation: str,
     ) -> None:
         super().__init__()
+        assert n_head % N_FRAGMENT_GROUPS == 0, (
+            f"cross-attention requires n_head divisible by {N_FRAGMENT_GROUPS}, got {n_head}"
+        )
         self.n_head = n_head
         self.head_dim = dim_model // n_head
 
@@ -631,11 +610,6 @@ class RoPEDecoderLayer(nn.Module):
         self.attn_dropout_p = dropout
         self.dropout1 = nn.Dropout(dropout)
         self.dropout2 = nn.Dropout(dropout)
-        self.register_buffer(
-            "retrieval_group_head_mask",
-            build_retrieval_group_head_mask(n_head),
-            persistent=False,
-        )
 
     def forward(  # noqa: PLR0913
         self,
