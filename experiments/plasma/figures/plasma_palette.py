@@ -1,12 +1,13 @@
-"""Figure 4 colors coordinated with the AlphaNovo manuscript figures."""
+"""Figure 4 and S10 colours on the shared manuscript palette.
 
-from matplotlib.colors import to_hex
+Reference and AlphaNovo searches take the shared ``MUTED`` and ``BLUE`` that Figures 3, 5 and 6
+use for the same populations. Framework-support tiers are tints of one rose tone, lighter for
+fewer supported residues.
+"""
 
-from alphanovo.utils.figures.baselines import BASELINE_COLORS
-from alphanovo.utils.figures.colors import TEAL
+from alphanovo.utils.figures.colors import BLUE, LIGHT_GREY, MUTED, TEAL, tint
 
 TONES = {
-    "blue": to_hex(BASELINE_COLORS["AlphaNovo"]),
     "teal": TEAL,
     "rose": "#B07D91",
     "mauve": "#8C85BE",
@@ -14,18 +15,19 @@ TONES = {
     "sage": "#9BBEB0",
     "gray": "#D8DADD",
 }
+FRAMEWORK_SUPPORT_TINTS = {5: 0.7, 6: 0.5, 7: 0.3, 8: 0.1}
 
-SEARCH_COLORS = {"reference": "#ABABAB", "alphanovo": TONES["blue"]}
+SEARCH_COLORS = {"reference": MUTED, "alphanovo": BLUE}
 CATEGORY_COLORS = {
     "canonical": SEARCH_COLORS["reference"],
     "reference": SEARCH_COLORS["reference"],
     "airr": TONES["teal"],
     "no_direct": TONES["gray"],
     "inferred_airr": TONES["rose"],
-    "inferred_airr_fwr5": "#E5D5DC",
-    "inferred_airr_fwr6": "#D4BAC5",
-    "inferred_airr_fwr7": "#C49DAE",
-    "inferred_airr_fwr8": "#B98A9E",
+    **{
+        f"inferred_airr_fwr{support}": tint(TONES["rose"], fraction)
+        for support, fraction in FRAMEWORK_SUPPORT_TINTS.items()
+    },
     "inferred_airr_fwr9_plus": TONES["rose"],
     "ncbi_ig": TONES["sage"],
     "ncbi_other": TONES["slate"],
@@ -34,4 +36,4 @@ CATEGORY_COLORS = {
 }
 LOCUS_COLORS = dict.fromkeys(("IGH", "IGL", "IGK"), "#555555")
 CDR_COLORS = dict.fromkeys(("CDR1", "CDR2", "CDR3"), "#C9C9C9")
-FRAMEWORK_COLOR = "#ECEEEF"
+FRAMEWORK_COLOR = LIGHT_GREY

@@ -21,6 +21,7 @@ from scipy.optimize import isotonic_regression
 
 from alphanovo.constants.imgt import REGIONS
 from alphanovo.utils.figures import layout, spectra
+from alphanovo.utils.figures.colors import MUTED
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH, PT_PER_MM
@@ -196,7 +197,7 @@ def _draw_label_connectors(axis: plt.Axes, labels: list, pad: float) -> None:
         axis.plot(
             [anchor[0] * RING_SCALE * 1.02, x - side * 2 * pad, x - side * pad],
             [anchor[1] * RING_SCALE * 1.02, y, y],
-            color="0.4",
+            color=MUTED,
             linewidth=plot_settings.linewidths["small"],
             clip_on=False,
         )
