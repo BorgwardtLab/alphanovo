@@ -32,7 +32,7 @@ def residue_differences(example: dict) -> list[dict]:
     -------
     list of dict
         Literal differing residues with zero-based peptide and AIRR positions.
-        I/L differences are omitted because artwork displays both as L.
+        I/L differences are omitted because I and L are isobaric.
     """
     sequence, dia = example["alignment_sequence"], example["dia_sequence"]
     start, stop = example["peptide_start"], example["peptide_end"]

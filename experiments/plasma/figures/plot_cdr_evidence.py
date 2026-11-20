@@ -82,6 +82,11 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
     start, stop = example["peptide_start"], example["peptide_end"]
     dia = example["dia_sequence"]
     differences = residue_differences(example)
+    isobaric = [
+        {"airr_position": start + offset}
+        for offset, (airr, observed) in enumerate(zip(sequence[start:stop], dia, strict=True))
+        if {airr, observed} == {"I", "L"}
+    ]
     left, right = max(0, start - 4), min(len(sequence), stop + 4)
     for region in example["regions"]:
         lo, hi = max(left, region["start"]), min(right, region["end"])
@@ -120,7 +125,7 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
         ax.text(
             index + 0.5,
             4.30,
-            sequence[index].replace("I", "L"),
+            sequence[index],
             ha="center",
             va="center",
             fontsize=SMALL,
@@ -131,14 +136,14 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
         ax.text(
             start + index + 0.5,
             2.25,
-            letter.replace("I", "L"),
+            letter,
             ha="center",
             va="center",
             fontsize=SMALL,
             color=INK,
             gid="dia_residue",
         )
-    _outline_residue_differences(ax, differences)
+    _outline_residue_differences(ax, [*differences, *isobaric])
     covered = {parse_fragment_label(label)[:2] for label in fragments.fragment}
     bases = {"b": 2.65, "y": 1.85}
     for series, bond, number in fragment_bonds(len(dia), covered):
@@ -164,10 +169,11 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
         )
     for label, y in (("BCR", 4.30), ("DIA", 2.25)):
         ax.text(left - 0.8, y, label, ha="right", va="center", fontsize=SMALL)
+    outlined = " and ".join(relation for relation, rows in (("D/N", differences), ("I/L", isobaric)) if rows)
     ax.text(
         (left + right) / 2,
         0.25,
-        f"BCR {left + 1}-{right}" + ("    D/N outlined" if differences else ""),
+        f"BCR {left + 1}-{right}" + (f"    {outlined} outlined" if outlined else ""),
         ha="center",
         va="top",
         fontsize=SMALL,
