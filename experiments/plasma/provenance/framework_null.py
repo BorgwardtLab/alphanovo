@@ -16,6 +16,7 @@ import pandas as pd
 import typer
 from loguru import logger
 
+from alphanovo.utils.anchor_bag_matcher import render_pattern
 from alphanovo.utils.fasta_mapping import fork_pool
 from alphanovo.utils.io import write_json_atomic, write_tsv_atomic
 from alphanovo.utils.logging import configure_logging
@@ -38,7 +39,6 @@ from experiments.plasma.provenance.framework_matching import (
     element_length,
     framework_library_signatures,
     ordered_boundaries,
-    render_bag,
     reverse_elements,
     validate_config,
 )
@@ -99,7 +99,7 @@ def shuffle_query_indexes(
             elements.append(segment if isinstance(element, str) else Counter(segment))
             offset += length
         elements = tuple(elements)
-        expansion = render_bag(elements, 0, variant.length)
+        expansion = render_pattern(elements)
         randomized_bags.append(
             replace(
                 variant,

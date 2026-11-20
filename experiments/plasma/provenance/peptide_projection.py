@@ -14,10 +14,10 @@ from alphanovo.utils.anchor_bag_matcher import (
     render_pattern,
 )
 from alphanovo.utils.mass_equivalent import (
-    _modified_token_residue,
     build_swap_table,
     generate_modified_mass_equivalent_variants,
     generate_variants,
+    modified_token_residue,
 )
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
@@ -101,7 +101,7 @@ def carbamidomethyl_sites(original: str, modified: str) -> frozenset[int]:
         raise ValueError(f"Invalid recorded modified peptide: {modified}")
     residues, sites = [], set()
     for element in elements:
-        aa = _modified_token_residue(element[1:-1]) if element.startswith("[") else element
+        aa = modified_token_residue(element[1:-1]) if element.startswith("[") else element
         if element == "[Carbamidomethyl@C]":
             sites.add(len(residues))
         residues.extend(aa)

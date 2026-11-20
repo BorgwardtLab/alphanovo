@@ -399,7 +399,7 @@ def render_bag(elements: tuple[str | Counter, ...], start: int, end: int) -> str
             else:
                 if overlap_start != offset or overlap_end != element_end:
                     raise ValueError("cannot render a partial unordered bag")
-                parts.append("[" + "".join(sorted(element.elements())) + "]")
+                parts.append(render_pattern((element,)))
         offset = element_end
     return "".join(parts)
 

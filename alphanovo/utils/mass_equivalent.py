@@ -266,8 +266,19 @@ def variants_by_depth(
         yield frontier
 
 
-def _modified_token_residue(token: str) -> str:
-    """Return the modified residue encoded by an alphabase-style token."""
+def modified_token_residue(token: str) -> str:
+    """Return the modified residue encoded by an alphabase-style token.
+
+    Parameters
+    ----------
+    token : str
+        Modification token without brackets, such as ``Oxidation@M``.
+
+    Returns
+    -------
+    str
+        The modified residue, or an empty string for a terminal modification.
+    """
     if "@" not in token:
         raise ValueError(f"Modified peptide token is missing '@': [{token}]")
     location = token.rsplit("@", maxsplit=1)[1]
@@ -328,7 +339,7 @@ def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
         if token == CAM_MODIFICATION:
             alternatives.append(("CG", "GC"))
         else:
-            alternatives.append((_modified_token_residue(token),))
+            alternatives.append((modified_token_residue(token),))
         index = end + 1
 
     return {"".join(parts) for parts in product(*alternatives)}
