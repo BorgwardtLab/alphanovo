@@ -334,15 +334,6 @@ def _evaluate_replicate(prepared: dict, config: OverlapConfig, seed: int, replic
     return maxima, metadata
 
 
-def _check_counts(frame: pd.DataFrame, population: int) -> None:
-    if (frame[list(CATEGORIES)] < 0).any().any() or (frame[list(CATEGORIES)] > population).any().any():
-        raise ValueError("Counts are outside the peptide population")
-    if not (frame["bridge"] + frame["single_flank_only"]).equals(frame["overall"]):
-        raise ValueError("Bridge and single-flank-only counts must partition overall matches")
-    if (frame[["overall", "bridge"]].diff().iloc[1:] > 0).any().any():
-        raise ValueError("Overall and bridge counts must not increase with threshold")
-
-
 def _settings(config_path: Path, log_name: str) -> tuple[dict, Path]:
     settings = load_config(config_path, "framework_null")
     output = Path(settings["output_dir"])

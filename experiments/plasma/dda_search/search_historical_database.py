@@ -12,7 +12,8 @@ Submit both searches from the repository root::
     search=experiments.plasma.dda_search.search_historical_database
     for database in uniprot_contaminants uniprot_contaminants_an; do
         output=output/plasma/historical_dda/$database
-        sbatch --partition=p.hpcl94c --cpus-per-task=32 --mem=64G --time=08:00:00 \\
+        sbatch --job-name="plasma-dda-$database" --partition=p.hpcl94c \\
+            --cpus-per-task=32 --mem=64G --time=08:00:00 \\
             --wrap="srun --cpu-bind=threads uv run python -m $search $archive/$database $output"
     done
 """

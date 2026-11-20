@@ -36,6 +36,8 @@ bcr:
 
 workflow:
   output_root: output/plasma
+  executor:
+    folder: ${workflow.output_root}/logs/submitit/%j
   stages:
     airr_references: &cpu
       name: plasma-airr-reference-fastas

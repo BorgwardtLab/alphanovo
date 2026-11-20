@@ -23,7 +23,7 @@ from alphanovo.constants.imgt import REGIONS
 from alphanovo.utils.figures import layout, spectra
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
-from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH
+from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH, PT_PER_MM
 from experiments.plasma.figures.plasma_palette import (
     CATEGORY_COLORS,
     CDR_COLORS,
@@ -38,6 +38,15 @@ from experiments.plasma.provenance.provenance_common import load_config
 IMGT_TICKS = (REGIONS[0][1], *(start for label, start, _ in REGIONS if label.startswith("CDR")), REGIONS[-1][2])
 IMGT_LIMITS = (IMGT_TICKS[0] - 0.5, IMGT_TICKS[-1] + 0.5)
 
+
+# Data axes in millimetres on the approved manuscript page (left, top, width, height).
+DATA_PANELS_MM = {
+    "search": (0.353, 3.528, 40.143, 36.675),
+    "ring": (36.392, 3.528, 90.0, 40.809),
+    "coverage": (118.271, 6.011, 59.832, 31.688),
+    "pep": (10.866, 62.784, 49.164, 41.070),
+}
+RING_SCALE = 0.8
 
 CATEGORY_LABELS = {
     "reference": "Reference",
@@ -72,10 +81,10 @@ def _draw_rings(axis: plt.Axes, counts: pd.DataFrame) -> None:
                 axis.add_patch(
                     Wedge(
                         (0, 0),
-                        radius,
+                        radius * RING_SCALE,
                         end,
                         angle,
-                        width=width,
+                        width=width * RING_SCALE,
                         facecolor=CATEGORY_COLORS[category],
                         edgecolor="white" if ring == "inner" else "none",
                         linewidth=plot_settings.linewidths["small"],
@@ -142,19 +151,20 @@ def _place_labels(axis: plt.Axes, labels: list, total: int) -> None:
     if radius <= 0 or gap <= 0:
         raise ValueError("Ring labels do not fit the selected panel width")
     ring_bounds = Bbox.union([patch.get_path().get_extents(patch.get_patch_transform()) for patch in axis.patches])
-    edges = {-1: ring_bounds.x0, 1: ring_bounds.x1}
+    edges = {-1: ring_bounds.x0 / RING_SCALE, 1: ring_bounds.x1 / RING_SCALE}
     extent_y = radius
     for side, group in groups.items():
         column_width = width / 2 - abs(edges[side]) * radius - gap - pad
         for text, _, _ in group:
             _wrap_ring_label(text, column_width, renderer)
         for text, center, height in _compact_label_centers(group, row_gap, renderer, radius):
-            text.set_position((edges[side] + side * gap / radius, center / radius))
+            text.set_position((edges[side] + side * font * figure.dpi / PT_PER_INCH / (2 * radius), center / radius))
             extent_y = max(extent_y, abs(center) + height / 2)
     extent_x = width / (2 * radius)
     axis.set_xlim(-extent_x, extent_x)
     axis.set_ylim(-(extent_y + pad) / radius, (extent_y + pad) / radius)
-    _draw_label_connectors(axis, text_artists, edges, gap / radius, pad / radius)
+    line_pad = plot_settings.font_sizes["small"] * figure.dpi / PT_PER_INCH * 0.2
+    _draw_label_connectors(axis, text_artists, line_pad / radius)
 
 
 def _wrap_ring_label(text: plt.Text, width: float, renderer: RendererBase) -> None:
@@ -187,13 +197,12 @@ def _compact_label_centers(group: list, gap: float, renderer: RendererBase, radi
     return [(text, center, height) for (text, _, _), center, height in zip(group, centers, heights, strict=True)]
 
 
-def _draw_label_connectors(axis: plt.Axes, labels: list, edges: dict, gap: float, pad: float) -> None:
+def _draw_label_connectors(axis: plt.Axes, labels: list, pad: float) -> None:
     for text, anchor, side in labels:
-        line_end = text.get_position()[0] - side * pad
-        elbow = edges[side] + side * (gap - pad) / 2
+        x, y = text.get_position()
         axis.plot(
-            [anchor[0] * 1.02, elbow, line_end],
-            [anchor[1] * 1.02, text.get_position()[1], text.get_position()[1]],
+            [anchor[0] * RING_SCALE * 1.02, x - side * 2 * pad, x - side * pad],
+            [anchor[1] * RING_SCALE * 1.02, y, y],
             color="0.4",
             linewidth=plot_settings.linewidths["small"],
             clip_on=False,
@@ -212,7 +221,6 @@ def _draw_own_coverage(axis: plt.Axes, coverage: pd.DataFrame, lanes: list[plt.A
     axis.spines[:].set_visible(False)
     axis.set_xlabel("Schematic IMGT V-domain position", fontsize=plot_settings.font_sizes["medium"], labelpad=1)
     axis.set_ylabel("Own-repertoire matches (log)", fontsize=plot_settings.font_sizes["medium"], labelpad=14)
-    axis.set_title("Own-donor BCR V-domain coverage", fontsize=plot_settings.font_sizes["medium"], pad=2)
     peak = max(1, int(coverage.donor_peptide_pairs.max())) if len(coverage) else 1
     for lane, locus in zip(lanes, ("IGH", "IGL", "IGK"), strict=True):
         _draw_coverage_lane(lane, coverage, locus, peak)
@@ -327,7 +335,7 @@ def draw_distribution(
         )
     axis.set_xlabel("PEP ↓ (lower is better)", fontsize=plot_settings.font_sizes["medium"])
     axis.set_ylabel("Accepted hits per category (%)", fontsize=plot_settings.font_sizes["medium"])
-    axis.set_xlim(0, 0.01)
+    axis.set_xlim(histogram.left.min(), histogram.right.max())
     axis.set_ylim(bottom=0)
     axis.tick_params(labelsize=plot_settings.font_sizes["medium"])
     axis.spines[["top", "right"]].set_visible(False)
@@ -340,8 +348,6 @@ def draw_distribution(
 
 
 def _mark_example(axis: plt.Axes, histogram: pd.DataFrame, example_pep: float) -> None:
-    if not np.isfinite(example_pep) or not 0 <= example_pep <= 0.01:
-        raise ValueError("Example PEP must lie within the plotted PEP domain")
     direct = histogram.loc[histogram.category.eq("airr")].sort_values("left")
     edges = np.r_[direct.left.to_numpy(), direct.right.iloc[-1]]
     index = min(np.searchsorted(edges, example_pep, side="right") - 1, len(direct) - 1)
@@ -391,7 +397,6 @@ def draw_search_yield(axis: plt.Axes, counts: pd.DataFrame) -> None:
     )
     axis.set(xlim=(-0.18, 1.04), ylim=(0, body_height))
     axis.set_axis_off()
-    axis.set_title("Search yield", fontsize=font)
     top = body_height
     for label, reference_column, novo_column, total_column in endpoints:
         reference = values[reference_column].to_numpy(dtype=float)
@@ -457,24 +462,27 @@ def run(config: dict) -> None:
 
     apply_panel_style()
     figure = plt.figure(
-        figsize=(plot_settings.preset_sizes["double"] / MM_PER_INCH, 116 / MM_PER_INCH), dpi=plot_settings.export["dpi"]
+        figsize=(plot_settings.preset_sizes["double"] / MM_PER_INCH, 113.214 / MM_PER_INCH),
+        dpi=plot_settings.export["dpi"],
     )
     names = ("search", "ring", "coverage", "pep", "mirror", "xic", "track", "zoom")
     axes = {name: figure.add_axes([0.1, 0.1, 0.3, 0.4], label=name) for name in names}
     axes["ppm"] = figure.add_axes([0.1, 0.1, 0.3, 0.1], sharex=axes["mirror"], label="ppm")
-    lanes = [axes["coverage"].inset_axes([0, bottom, 1, 0.17]) for bottom in (0.55, 0.31, 0.07)]
-    # Ring label packing uses the final column width when choosing line breaks.
-    axes["ring"].set_position([0.24, 0.55, 0.38, 0.40])
+    for name, box in DATA_PANELS_MM.items():
+        axes[name].set_position(layout.page_rect(figure, *(length * PT_PER_MM for length in box)))
+    # The three lanes share the IMGT coordinate axis and reserve a gene label above each.
+    lane_gap = 2 * plot_settings.font_sizes["small"] / (DATA_PANELS_MM["coverage"][3] * PT_PER_MM)
+    lane_height = 0.78 / 3 - lane_gap
+    lanes = [axes["coverage"].inset_axes([0, i * (lane_height + lane_gap), 1, lane_height]) for i in (2, 1, 0)]
     _draw_rings(axes["ring"], pd.read_csv(source / "ring_counts.tsv", sep="\t"))
     axes["ring"].set_anchor("N")
-    axes["ring"].text(
-        0.5,
-        -0.02,
-        "Inner: direct mapping   Outer: partial or possible mapping",
-        transform=axes["ring"].transAxes,
+    ring_left, _, ring_width, _ = DATA_PANELS_MM["ring"]
+    figure.text(
+        *layout.page_point(figure, (ring_left + ring_width / 2) * PT_PER_MM, 49.164 * PT_PER_MM),
+        "Inner: direct mapping\nOuter: partial or possible mapping",
         ha="center",
-        va="top",
-        fontsize=plot_settings.font_sizes["small"],
+        va="bottom",
+        fontsize=plot_settings.font_sizes["medium"],
     )
     draw_search_yield(axes["search"], pd.read_csv(config["figure4"]["search_yield_counts"], sep="\t"))
     _draw_own_coverage(axes["coverage"], pd.read_csv(source / "own_airr_imgt_coverage.tsv", sep="\t"), lanes)
@@ -487,10 +495,11 @@ def run(config: dict) -> None:
     draw_region_context(axes["track"], example)
     draw_sequence_zoom(axes["zoom"], example, fragments)
     link_sequence_zoom(axes["track"], axes["zoom"], example)
-    axes["track"].set_title("Peptide evidence")
-    axes["ring"].set_title("Peptide provenance")
-    axes["pep"].set_title("PEP distributions")
-    axes["xic"].set_title("DIA fragments")
+    pep_left, _, pep_width, _ = DATA_PANELS_MM["pep"]
+    axes["pep"].get_legend().set_bbox_to_anchor(
+        layout.page_point(figure, (pep_left + pep_width) * PT_PER_MM, 53.866 * PT_PER_MM),
+        transform=figure.transFigure,
+    )
     spectra.draw_evidence(
         axes,
         fragments,
@@ -514,51 +523,56 @@ def run(config: dict) -> None:
 def _place_panels(figure: plt.Figure, axes: dict[str, plt.Axes]) -> None:
     width, height = layout.page_size_pt(figure)
     gap = plot_settings.axes["title_pad"]
-    top_height = 0.42 * height
-    letters = {}
+    left_edge, top = 64 * PT_PER_MM, 54.4 * PT_PER_MM
+    cells = (("track", "zoom", "mirror", "ppm"), ("xic",))
+    cell_edges = []
 
     def place() -> list[float]:
         positions = []
-        for top, row_height, cells, weights in (
-            (gap, top_height, (("search",), ("ring",), ("coverage",)), (0.23, 0.40, 0.37)),
-            (
-                top_height + 3 * gap,
-                height - top_height - 4 * gap,
-                (("pep",), ("track", "zoom", "mirror", "ppm"), ("xic",)),
-                (0.3, 0.42, 0.28),
-            ),
-        ):
-            margins = {name: layout.decorations_pt(axes[name]) for cell in cells for name in cell}
-            cell_widths = [
-                (max(margins[name][0] for name in cell), max(margins[name][2] for name in cell), None, weight)
-                for cell, weight in zip(cells, weights, strict=True)
-            ]
-            across = layout.columns(width - 2 * gap, 2 * gap, cell_widths)
-            headline = max(margins[cell[0]][1] for cell in cells)
-            for cell, (edge, left, span) in zip(cells, across, strict=True):
-                heights = [1.0] if len(cell) == 1 else [0.11, 0.24, 0.50, 0.15]
-                extra = headline + sum(margins[name][3] for name in cell)
-                extra += sum(margins[name][1] + gap for name in cell[1:])
-                cursor = top + headline
-                for name, fraction in zip(cell, heights, strict=True):
-                    if name != cell[0]:
-                        cursor += margins[name][1] + gap
-                    inner = fraction * (row_height - extra)
-                    box = (gap + left, cursor, span, inner)
-                    axes[name].set_position(layout.page_rect(figure, *box))
-                    positions.extend(box)
-                    cursor += inner + margins[name][3]
-                letters[cell[0]] = edge + gap
+        margins = {name: layout.decorations_pt(axes[name]) for cell in cells for name in cell}
+        widths = [
+            (max(margins[name][0] for name in cell), max(margins[name][2] for name in cell), None, weight)
+            for cell, weight in zip(cells, (0.62, 0.38), strict=True)
+        ]
+        across = layout.columns(width - left_edge - gap, 2 * gap, widths)
+        cell_edges.clear()
+        for cell, (edge, left, span) in zip(cells, across, strict=True):
+            cell_edges.append(left_edge + edge)
+            weights = [0.11, 0.24, 0.50, 0.15] if len(cell) > 1 else [1.0]
+            extra = sum(margins[name][1] + margins[name][3] for name in cell) + (len(cell) - 1) * gap
+            remaining = height - top - gap - extra
+            cursor = top
+            for name, weight in zip(cell, weights, strict=True):
+                cursor += margins[name][1]
+                box = (left_edge + left, cursor, span, remaining * weight)
+                axes[name].set_position(layout.page_rect(figure, *box))
+                positions.extend(box)
+                cursor += remaining * weight + margins[name][3] + gap
         return positions
 
     layout.settle_layout(figure, place)
-    for letter, (name, left) in zip("abcdef", letters.items(), strict=True):
-        axis = axes[name]
-        layout.panel_letter(figure, left, layout.title_baseline_pt(axis), letter)
-        bounds = axis.get_position()
-        axis.title.set_ha("left")
-        title_left = left + layout.text_width(letter, plot_settings.panel_label["size"]) + gap
-        axis.title.set_x((title_left / width - bounds.x0) / bounds.width)
+    titles = (
+        "Search yield",
+        "Peptide provenance",
+        "Own-donor BCR V-domain coverage",
+        "PEP distributions",
+        "Peptide evidence",
+        "DIA fragments",
+    )
+    left = [x * PT_PER_MM for x in (0.706, 43.171, 111.399, 0.706)] + cell_edges
+    for index, (letter, title, x) in enumerate(zip("abcdef", titles, left, strict=True)):
+        baseline = plot_settings.panel_label["size"] if index < 3 else 52.692 * PT_PER_MM
+        mark = layout.panel_letter(figure, x, baseline, letter)
+        renderer = figure.canvas.get_renderer()
+        spacing = renderer.get_text_width_height_descent(" ", mark.get_fontproperties(), ismath=False)[0]
+        offset = (mark.get_window_extent(renderer).width + spacing) * PT_PER_INCH / figure.dpi
+        figure.text(
+            *layout.page_point(figure, x + offset, baseline),
+            title,
+            ha="left",
+            va="baseline",
+            fontsize=plot_settings.font_sizes["medium"],
+        )
 
 
 def main(config_path: Path = typer.Option(Path("experiments/plasma/analysis.yaml"))) -> None:

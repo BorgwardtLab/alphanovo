@@ -22,14 +22,6 @@ BATCH_ROWS_DEFAULT = 250_000
 _GAP_TRANSLATION = str.maketrans("", "", ".-")
 
 
-def normalize_amino_acid(value: object, *, column: str, path: Path) -> str:
-    if value is None or pd.isna(value):
-        return ""
-    if not isinstance(value, str):
-        raise TypeError(f"{path} has a non-string value in {column}: {value!r}")
-    return value.strip().upper().translate(_GAP_TRANSLATION)
-
-
 def _flanks(frame: pd.DataFrame) -> pd.DataFrame:
     clean = frame.apply(lambda col: col.fillna("").str.strip().str.upper().str.translate(_GAP_TRANSLATION))
     if not clean.locus.isin(["IGH", "IGK", "IGL"]).all():

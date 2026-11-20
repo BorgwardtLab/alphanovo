@@ -17,7 +17,6 @@ from dataclasses import dataclass
 from itertools import product
 
 from alphabase.constants.aa import calc_AA_masses
-from loguru import logger
 
 from alphanovo.constants import INSTRUMENT_MASS_TOL_DA
 from alphanovo.utils.fasta_mapping import matched_peptides, scan_protein_slices
@@ -451,54 +450,20 @@ def matching_mass_equivalent_variants(
     table = build_swap_table()
     ordered = sorted(peptides)
     batch_size = options.chunk_size or len(ordered)
-    chunk_count = (len(ordered) + batch_size - 1) // batch_size
     batch_workers = options.batch_workers
     if batch_workers is None:
         batch_workers = workers if options.chunk_size is not None else 1
     reference_workers = 1 if batch_workers > 1 else workers
 
-    def scan_chunk(chunk_index: int, start: int) -> dict[str, set[str]]:
-        chunk = ordered[start : start + batch_size]
-        logger.info(
-            "Mass-equivalence chunk {}/{}: expanding {} original peptides",
-            chunk_index,
-            chunk_count,
-            len(chunk),
-        )
-        variant_to_peptides = variant_map(
-            chunk,
-            table,
-            peptide_to_modified,
-            options,
-        )
+    def scan_chunks(starts: list[int]) -> dict[str, set[str]]:
         explained: dict[str, set[str]] = defaultdict(set)
-        logger.info(
-            "Mass-equivalence chunk {}/{}: scanning {} variants against {} records with {} reference workers",
-            chunk_index,
-            chunk_count,
-            len(variant_to_peptides),
-            len(fasta),
-            reference_workers,
-        )
-        for variant in matched_peptides(variant_to_peptides, fasta, normalize_peptide_sequence, reference_workers):
-            for peptide in variant_to_peptides[variant]:
-                explained[peptide].add(variant)
-        logger.info(
-            "Mass-equivalence chunk {}/{} complete: {} originals, {} explained",
-            chunk_index,
-            chunk_count,
-            len(chunk),
-            len(explained),
-        )
+        for start in starts:
+            variants = variant_map(ordered[start : start + batch_size], table, peptide_to_modified, options)
+            for variant in matched_peptides(variants, fasta, normalize_peptide_sequence, reference_workers):
+                for peptide in variants[variant]:
+                    explained[peptide].add(variant)
         return explained
 
-    def scan_chunks(chunks: list[tuple[int, int]]) -> tuple[int, dict[str, set[str]]]:
-        explained: dict[str, set[str]] = {}
-        for chunk_index, start in chunks:
-            explained.update(scan_chunk(chunk_index, start))
-        return len(chunks), explained
-
-    chunks = list(enumerate(range(0, len(ordered), batch_size), start=1))
-    parts = scan_protein_slices(scan_chunks, chunks, min(batch_workers, chunk_count))
-    logger.info("Mass-equivalence collected {}/{} completed chunks", sum(count for count, _ in parts), chunk_count)
-    return {peptide: variants for _, explained in parts for peptide, variants in explained.items()}
+    starts = list(range(0, len(ordered), batch_size))
+    parts = scan_protein_slices(scan_chunks, starts, min(batch_workers, len(starts)))
+    return {peptide: variants for explained in parts for peptide, variants in explained.items()}

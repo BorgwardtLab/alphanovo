@@ -12,8 +12,6 @@ from anarcii import Anarcii
 from alphanovo.constants.imgt import REGIONS
 from experiments.plasma.provenance.provenance_common import sequence_id
 
-CACHE_SCHEMA = 1
-
 
 def region(position: int) -> str:
     """Return the IMGT region containing a numeric insertion anchor."""

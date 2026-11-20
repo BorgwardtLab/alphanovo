@@ -116,7 +116,6 @@ def main(
         raise typer.BadParameter("The final stage must follow the first stage")
     stages = stages[start:stop]
     settings.paths.output_dir = settings.workflow.output_root
-    settings.workflow.executor.folder = str(Path(settings.paths.output_dir) / "logs/submitit/%j")
     submit_stages(settings, stages, calls, f"{stages[0]}_to_{stages[-1]}_jobs.json")
 
 

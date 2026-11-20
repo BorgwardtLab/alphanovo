@@ -550,8 +550,8 @@ def build_shuffled_pairs(
         raise ValueError("Shuffle targets must have unique I/L-normalized identities")
     rng = random.Random(SHUFFLED_SEED)  # noqa: S311 - deterministic entrapment shuffling
     universe_lookup_table = _invert_swap_table(build_swap_table())
-    forbidden = normalized_targets | {normalize_peptide_sequence(p) for p in all_target_predictions}
-    mass_equiv_exclusions = forbidden if exclude_previous_draw_variants else forbidden.copy()
+    predicted = normalized_targets | {normalize_peptide_sequence(p) for p in all_target_predictions}
+    forbidden = predicted.copy()
     pairs: dict[str, str] = {}
     active_targets = set(target_peptides)
     rejection_counts: defaultdict[str, int] = defaultdict(int)
@@ -562,7 +562,13 @@ def build_shuffled_pairs(
         for target in sorted(active_targets):
             if target in pairs:
                 continue
-            candidate = _shuffle(target, rng, forbidden, mass_equiv_exclusions, universe_lookup_table)
+            candidate = _shuffle(
+                target,
+                rng,
+                forbidden,
+                forbidden if exclude_previous_draw_variants else predicted,
+                universe_lookup_table,
+            )
             if candidate is None:
                 active_targets.remove(target)
                 dropped_targets.add(target)
