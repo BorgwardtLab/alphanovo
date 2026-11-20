@@ -10,7 +10,7 @@ On a CPU allocation, run the redraw from the completed cohort analysis. The outp
 
 ```bash
 export PLASMA_PAPER_INPUTS=/fs/pool/pool-mann-borgwardt/alphanovo/plasma/data/plasma_20261117
-uv run python experiments/plasma/scripts/06_paper_figures/redraw_paper.py \
+uv run python -m experiments.plasma.figures.redraw_paper \
     --output-dir output/plasma/paper_redraw
 ```
 
@@ -39,16 +39,16 @@ bash experiments/plasma/infer_plasma.sh
 
 ## Reproduce the analyses
 
-1. **Select candidates and search the DIA cohort.** Start with the saved predictions or set `PLASMA_PREDICTIONS` to the freshly generated CSV directory. Use accepted reference DDA peptide-spectrum matches to calibrate the top prediction separately for each acquisition at 1% pseudo-FDR. All twenty candidates participate in shuffled-control screening. The reference, AlphaNovo-expanded and pooled BCR searches supply the yield table and first-pass comparisons. [Search commands](scripts/02_dia_search/README.md)
-2. **Assign sources and match donors.** Prepare the donor AIRR reference and CDR-flanking framework sequences, project accepted DIA peptides onto the original predictions, and match them to reference proteins, NCBI/UniRef90 and the donor repertoires. The own-donor framework analysis shuffles query residues across 200 replicates. The resulting support rates, alignments and donor matches supply the paper tables and figures. [Analysis configuration](analysis.yaml) · [Attribution and framework analysis](scripts/04_peptide_provenance/README.md)
-3. **Extract the illustrated observation.** Select the median direct-IG posterior error probability (PEP) observation from the accepted DIA report. Use its donor, precursor, DDA identification and DIA peak interval to regenerate the annotated spectrum and chromatograms before running the redraw. [Spectrum and chromatogram commands](scripts/06_paper_figures/cdr_example/README.md)
-4. **Count historical DDA ladders.** The historical FragPipe comparison used a fixed prediction score cutoff of 0.9 and its archived reference and expanded databases. Compute residue and shifted-control ladders from the mzML files, then join the two accepted PSM reports by acquisition and scan. The table reports minimum lengths of five, six and seven peaks. The searched FASTAs are inputs to this comparison. [Historical searches](scripts/02_dda_search/search_historical_database.py) · [Ladder measurement](scripts/02_dda_search/measure_fragment_ladders.py) · [Table producer](scripts/06_paper_figures/count_ladder_spectra.py)
+1. **Select candidates and search the DIA cohort.** Start with the saved predictions or set `PLASMA_PREDICTIONS` to the freshly generated CSV directory. Use accepted reference DDA peptide-spectrum matches to calibrate the top prediction separately for each acquisition at 1% pseudo-FDR. All twenty candidates participate in shuffled-control screening. The reference, AlphaNovo-expanded and pooled BCR searches supply the yield table and first-pass comparisons. [Search commands](dia_search/README.md)
+2. **Assign sources and match donors.** Prepare the donor AIRR reference and CDR-flanking framework sequences, project accepted DIA peptides onto the original predictions, and match them to reference proteins, NCBI/UniRef90 and the donor repertoires. The own-donor framework analysis shuffles query residues across 200 replicates. The resulting support rates, alignments and donor matches supply the paper tables and figures. [Analysis configuration](analysis.yaml) · [Attribution and framework analysis](provenance/README.md)
+3. **Extract the illustrated observation.** Select the median direct-IG posterior error probability (PEP) observation from the accepted DIA report. Use its donor, precursor, DDA identification and DIA peak interval to regenerate the annotated spectrum and chromatograms before running the redraw. [Spectrum and chromatogram commands](figures/cdr_example/README.md)
+4. **Count historical DDA ladders.** The historical FragPipe comparison used a fixed prediction score cutoff of 0.9 and its archived reference and expanded databases. Compute residue and shifted-control ladders from the mzML files, then join the two accepted PSM reports by acquisition and scan. The table reports minimum lengths of five, six and seven peaks. The searched FASTAs are inputs to this comparison. [Historical searches](dda_search/search_historical_database.py) · [Ladder measurement](dda_search/measure_fragment_ladders.py) · [Table producer](figures/count_ladder_spectra.py)
 
 ## Locate the manuscript numbers
 
 - The plasma column of the screening table comes from `selection/fasta_stats.json`. `target/entrapment_sets.json` gives the subsequent library exclusions, pairings and modification-form counts. `plasma_entrapment_counts.tsv` gives the observed targets and controls with their eligible denominator.
 - `search_yield_counts.tsv` gives the reference and expanded DIA peptide and observation counts. The pooled BCR comparison writes `comparison.tsv`, including the first-pass peptides omitted from the empirical library. The historical ladder command writes the five-, six- and seven-peak DDA table.
-- `peptide_results.tsv` and `donor_evidence.tsv` give peptide assignments and donor overlap. `data_summary.json` beside them gives the source multiplicities quoted in the supplement. The partial-alignment summary reports the number of NCBI and UniRef90 matches missing one terminal residue. [Attribution commands](scripts/04_peptide_provenance/README.md)
+- `peptide_results.tsv` and `donor_evidence.tsv` give peptide assignments and donor overlap. `data_summary.json` beside them gives the source multiplicities quoted in the supplement. The partial-alignment summary reports the number of NCBI and UniRef90 matches missing one terminal residue. [Attribution commands](provenance/README.md)
 - The first ten data rows of `framework_sequences.tsv` are the ranked framework table. `framework_library_by_donor.tsv` supplies the donor library table. `framework_match_rates.tsv` supplies the observed rates, shuffled means and intervals used in the framework figure and its annotation.
 
 ## Rebuild the MMseqs reference

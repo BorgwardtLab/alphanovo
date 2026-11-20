@@ -1,12 +1,10 @@
 import json
 
 import pandas as pd
-import prepare_figure_data
-import prepare_pep_distribution
-import prepare_supplementary_data
 import pytest
 
 from alphanovo.utils.dia_report import DIAReportPolicy
+from experiments.plasma.figures import prepare_figure_data, prepare_pep_distribution, prepare_supplementary_data
 
 
 def test_donor_counts_keep_any_own_and_own_only_repertoire_matches_distinct(tmp_path):

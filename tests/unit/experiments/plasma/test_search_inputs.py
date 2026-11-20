@@ -1,11 +1,9 @@
 """Scientific inputs to the plasma library search and the BCR yield comparison."""
 
-from importlib import import_module
-
 import pandas as pd
 
-controls = import_module("experiments.plasma.scripts.02_dia_search.shuffled_entrapment")
-bcr = import_module("experiments.plasma.scripts.02_dia_search.pooled_bcr_comparison")
+from experiments.plasma.dia_search import pooled_bcr_comparison as bcr
+from experiments.plasma.dia_search import shuffled_entrapment as controls
 
 
 def test_selected_forms_read_exported_residue_names_and_keep_scan_rank(tmp_path):

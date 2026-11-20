@@ -1,9 +1,10 @@
 import json
 
 import pandas as pd
-import prepare_median_candidates as candidates
 import pytest
-from airr_inputs import donor_from_run
+
+from experiments.plasma.figures.cdr_example import prepare_median_candidates as candidates
+from experiments.plasma.provenance.airr_inputs import donor_from_run
 
 
 @pytest.fixture

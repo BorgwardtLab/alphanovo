@@ -2,16 +2,15 @@ import csv
 import json
 from pathlib import Path
 
-import assign_canonical
-import match_and_number_airr
-import mmseqs_search
 import pandas as pd
 import pytest
-import run_cascade
-import search_residual_mmseqs as native_mmseqs
 from Bio.SeqIO.FastaIO import SimpleFastaParser
 from omegaconf import OmegaConf
 from typer.testing import CliRunner
+
+from experiments.plasma.ig_annotation import match_and_number_airr
+from experiments.plasma.provenance import assign_canonical, mmseqs_search, run_cascade
+from experiments.plasma.provenance import search_residual_mmseqs as native_mmseqs
 
 
 @pytest.fixture

@@ -1,19 +1,19 @@
 import json
 import os
 from dataclasses import replace
-from importlib import import_module
 from multiprocessing import get_context
 from pathlib import Path
 
-import assign_canonical as canonical
 import pandas as pd
 import pytest
-from peptide_projection import project_peptide_evidence
-from predicted_query_plan import prepare_predicted_query_plan
-from provenance_common import PeptideMappingEvidence
-from sequence_relation import scan_fastas
 
 from alphanovo.utils.mass_equivalent import generate_modified_mass_equivalent_variants
+from experiments.plasma.provenance import assign_canonical as canonical
+from experiments.plasma.provenance import framework_support as module
+from experiments.plasma.provenance.peptide_projection import project_peptide_evidence
+from experiments.plasma.provenance.predicted_query_plan import prepare_predicted_query_plan
+from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence
+from experiments.plasma.provenance.sequence_relation import scan_fastas
 
 
 def _record_projection_worker(task, projection_task=canonical._projection_task):
@@ -179,7 +179,7 @@ def test_cam_projection_preserves_alternative_site_profiles_without_union():
 
 @pytest.fixture
 def framework_support_module(monkeypatch):
-    module = import_module("framework_support")
+
     module._cached_parent_masks.cache_clear()
     for name in ("evidence", "links", "raw", "modified"):
         monkeypatch.setattr(module._SupportState, name, {})

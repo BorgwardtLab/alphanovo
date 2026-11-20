@@ -1,13 +1,11 @@
 """Verify acquisition-aware ladder counts and their denominators."""
 
-from importlib import import_module
-
 import numpy as np
 import pandas as pd
 import pytest
 
-fragment_ladders = import_module("experiments.plasma.scripts.02_dda_search.measure_fragment_ladders")
-ladder_spectra = import_module("experiments.plasma.scripts.06_paper_figures.count_ladder_spectra")
+from experiments.plasma.dda_search import measure_fragment_ladders as fragment_ladders
+from experiments.plasma.figures import count_ladder_spectra as ladder_spectra
 
 
 def test_ladder_counts_use_each_search_and_the_same_residue_ladder_scans(tmp_path):

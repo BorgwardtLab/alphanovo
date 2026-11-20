@@ -1,6 +1,6 @@
 # @package _global_
 defaults:
-  - override /dia_search/dataset: plasma_lab_cohort
+  - lab_cohort
   - _self_
 
 roots:

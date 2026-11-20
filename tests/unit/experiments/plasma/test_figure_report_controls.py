@@ -1,14 +1,14 @@
 import json
 
-import match_and_number_airr
 import pandas as pd
-import prepare_search_yield
 import pytest
 import typer
-from prepare_pep_distribution import load_canonical_hits
 from typer.testing import CliRunner
 
 from alphanovo.utils.dia_report import DIAReportPolicy
+from experiments.plasma.figures import prepare_search_yield
+from experiments.plasma.figures.prepare_pep_distribution import load_canonical_hits
+from experiments.plasma.ig_annotation import match_and_number_airr
 
 
 @pytest.fixture

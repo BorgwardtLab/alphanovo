@@ -2,10 +2,11 @@ import multiprocessing
 import os
 from concurrent.futures import ProcessPoolExecutor
 
-import match_and_number_airr as matching
 import pandas as pd
-from number_ig_regions import place_representative, validate_numbering
-from provenance_common import PeptideMappingEvidence
+
+from experiments.plasma.ig_annotation import match_and_number_airr as matching
+from experiments.plasma.ig_annotation.number_ig_regions import place_representative, validate_numbering
+from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence
 
 
 def _scan_with_pid(job):

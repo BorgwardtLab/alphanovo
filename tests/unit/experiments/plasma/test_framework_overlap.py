@@ -3,12 +3,12 @@ import gzip
 import hashlib
 import json
 
-import framework_matching as framework
-import framework_ncbi as ncbi
 import pytest
-from framework_support import framework_support
 
 from alphanovo.constants.imgt import REGIONS
+from experiments.plasma.provenance import framework_matching as framework
+from experiments.plasma.provenance import framework_ncbi as ncbi
+from experiments.plasma.provenance.framework_support import framework_support
 
 
 @pytest.fixture

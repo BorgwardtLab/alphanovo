@@ -4,13 +4,12 @@ import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
-import mmseqs_search
-import mmseqs_target
 import pandas as pd
 import pytest
-import search_residual_mmseqs as native
-import summarize_partial_alignments
 from Bio.SeqIO.FastaIO import SimpleFastaParser
+
+from experiments.plasma.provenance import mmseqs_search, mmseqs_target, summarize_partial_alignments
+from experiments.plasma.provenance import search_residual_mmseqs as native
 
 
 @pytest.fixture

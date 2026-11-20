@@ -2,13 +2,14 @@ import gzip
 import hashlib
 import json
 
-import match_ncbi as matching
-import number_ncbi as numbering
 import pandas as pd
 import pytest
-from match_ig_airr import _prepare_matcher
-from provenance_common import PeptideMappingEvidence
-from sequence_relation import scan_fastas
+
+from experiments.plasma.ig_annotation import match_ncbi as matching
+from experiments.plasma.ig_annotation import number_ncbi as numbering
+from experiments.plasma.ig_annotation.match_ig_airr import _prepare_matcher
+from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence
+from experiments.plasma.provenance.sequence_relation import scan_fastas
 
 
 @pytest.fixture

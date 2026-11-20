@@ -1,5 +1,6 @@
-import build_cdr_evidence
 import pytest
+
+from experiments.plasma.figures.cdr_example import build_cdr_evidence
 
 
 @pytest.fixture
