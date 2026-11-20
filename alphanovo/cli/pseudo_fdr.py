@@ -140,7 +140,7 @@ def _read_predictions(acquisitions: DictConfig) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
-def _encode_predictions(sequences: pd.Series, alphabet: Alphabet) -> list[list[int]]:
+def encode_predictions(sequences: pd.Series, alphabet: Alphabet) -> list[list[int]]:
     """Encode detokenized predictions with the current alphabet.
 
     Token IDs stored at inference follow the alphabet of that time, so the token names are read instead.
@@ -228,7 +228,7 @@ def _select_thresholds(
     matches = np.zeros(len(predictions), dtype=bool)
     if labelled.any():
         targets = predictions.target[labelled].tolist()
-        encoded = _encode_predictions(predictions[PREDICTION_COLUMN_PEPTIDE_MODIFIED][labelled], metric.alphabet)
+        encoded = encode_predictions(predictions[PREDICTION_COLUMN_PEPTIDE_MODIFIED][labelled], metric.alphabet)
         bags = predictions[PREDICTION_COLUMN_BAGS][labelled]
         for index in np.flatnonzero(bags.str.contains("[", regex=False, na=False)):
             targets[index], encoded[index] = _sort_bag_tokens(

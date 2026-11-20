@@ -5,17 +5,17 @@ acid spelling, including I/L, and emit the pooled sequences in lexical order.
 The BCR accessions match the identifiers in the archived DIA-NN reports.
 """
 
-import hashlib
-import json
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Annotated
 
 import typer
 from Bio.SeqIO.FastaIO import SimpleFastaParser
 from loguru import logger
 
+from alphanovo.utils.io import atomic_output_path, write_json_atomic
 from alphanovo.utils.logging import configure_logging
+from experiments.plasma.provenance.airr_inputs import DONORS
+from experiments.plasma.provenance.provenance_common import sequence_id
 
 
 def main(
@@ -37,12 +37,11 @@ def main(
     output_dir.mkdir(parents=True, exist_ok=True)
     configure_logging(output_dir / "build_bcr_target.log")
     sequences = set()
-    for donor in range(1, 19):
-        path = airr_dir / f"Ind{donor}.ig.fasta"
+    for donor in DONORS:
+        path = airr_dir / f"{donor}.ig.fasta"
         with path.open() as source:
             sequences.update(sequence for _, sequence in SimpleFastaParser(source))
-    with TemporaryDirectory(dir=output_dir) as temporary:
-        fasta = Path(temporary) / "uniprot_contaminants_bcr.fasta"
+    with atomic_output_path(output_dir / "uniprot_contaminants_bcr.fasta") as fasta:
         reference_count = 0
         with reference_fasta.open("rb") as source, fasta.open("wb") as target:
             last_line = b""
@@ -53,17 +52,16 @@ def main(
             if last_line and not last_line.endswith(b"\n"):
                 target.write(b"\n")
             for sequence in sorted(sequences):
-                identifier = hashlib.sha256(sequence.encode("ascii")).hexdigest()
+                identifier = sequence_id(sequence)
                 target.write(
                     f">BCR_{identifier} source=BCR sequence_field=sequence_alignment_aa\n{sequence}\n".encode()
                 )
-        fasta.replace(output_dir / fasta.name)
     counts = {
         "reference_records": reference_count,
         "bcr_literal_sequences": len(sequences),
         "combined_target_records": reference_count + len(sequences),
     }
-    (output_dir / "database_counts.json").write_text(json.dumps(counts, indent=2) + "\n")
+    write_json_atomic(counts, output_dir / "database_counts.json")
     logger.info("Pooled repertoire search database counts: {}", counts)
 
 

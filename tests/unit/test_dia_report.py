@@ -4,7 +4,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from alphanovo.utils.dia_report import read_diann_report
+from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report, read_diann_report
 
 
 def _write_report(path: Path, **columns: list[object]) -> None:
@@ -34,3 +34,20 @@ def test_report_loader_rejects_missing_required_column(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match=r"Stripped\.Sequence"):
         read_diann_report(report, {"Protein.Ids", "Stripped.Sequence"})
+
+
+@pytest.mark.parametrize("decoys", [None, [0, 1, 0, 0]])
+def test_read_accepted_report_applies_enabled_cutoffs(tmp_path, decoys):
+    path = tmp_path / "report.parquet"
+    columns = {
+        "Run": ["threshold", "duplicate", "high_pep", "short"],
+        "Stripped.Sequence": ["PEPTIDEK", "PEPTIDEK", "PEPTIDEK", "AA"],
+        "Q.Value": [0.01] * 4,
+        "PEP": [0.01, 0.01, 0.02, 0.0],
+    }
+    if decoys is not None:
+        columns["Decoy"] = decoys
+    _write_report(path, **columns)
+    policy = DIAReportPolicy(global_q_value_max=None, pep_value_max=0.01, min_peptide_length=8)
+    accepted = read_accepted_report(path, policy, ["Run"])
+    assert accepted.Run.tolist() == (["threshold", "duplicate"] if decoys is None else ["threshold"])

@@ -5,8 +5,6 @@ repertoire matches and numbered placements supply the donor counts and IMGT cove
 The exported tables keep literal peptide identities and the original assignment methods.
 """
 
-import json
-import sys
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,11 +12,11 @@ from pathlib import Path
 import pandas as pd
 import typer
 from loguru import logger
-from omegaconf import OmegaConf
 
-from alphanovo.utils.dia_report import DIAReportPolicy
+from alphanovo.utils.logging import configure_logging
+from experiments.plasma.figures import prepare_pep_distribution, prepare_search_yield, select_cdr_example
+from experiments.plasma.provenance.provenance_common import load_config
 
-WORKFLOW_LABELS = {"uniprot": "UniProt"}
 PARTIAL_ALIGNMENT_CATEGORIES = ("uniref90", "ncbi_partial_ig", "ncbi_partial_other")
 INNER_ORDER = ("reference", "airr", "ncbi_ig", "ncbi_other", "no_direct")
 OUTER_ORDER = (
@@ -51,95 +49,53 @@ def main(
     config_path: Path = typer.Option(Path("experiments/plasma/analysis.yaml"), exists=True, dir_okay=False),
 ) -> None:
     """Prepare scientific tables from the configured plasma search and repertoire matches."""
-    config = OmegaConf.load(config_path).figure4
-    output_dir = Path(config.output_dir)
+    run(load_config(config_path))
+
+
+def figure_inputs(config: dict) -> None:
+    """Prepare search yields, accepted PEP distributions and the selected CDR alignment."""
+    prepare_search_yield.run(config)
+    prepare_pep_distribution.run(config)
+    select_cdr_example.run(config)
+
+
+def run(config: dict) -> None:
+    """Prepare the provenance, count and coverage tables consumed by the manuscript figures."""
+    settings = config["figure4"]
+    output_dir = Path(settings["output_dir"])
     if output_dir.exists():
         raise typer.BadParameter("Figure output directory must not already exist", param_hint="--output-dir")
     output_dir.mkdir(parents=True)
-    logger.remove()
-    logger.add(sys.stdout)
-    logger.add(output_dir / "figure.log")
-    cascade_dir = Path(config.cascade_dir)
-    annotations, inputs, cascade_manifest, support_analysis = _load_annotations(cascade_dir)
-    policy = DIAReportPolicy(**cascade_manifest["acceptance_policy"])
-    yield_counts, yield_manifest, yield_paths = _load_search_yield(Path(config.search_yield_counts))
-    inputs.update(yield_paths)
-    yield_counts.to_csv(output_dir / "search_yield_counts.tsv", sep="\t", index=False)
+    configure_logging(output_dir / "figure.log")
+    cascade_dir = Path(settings["cascade_dir"])
+    assignments = pd.read_csv(
+        cascade_dir / "peptide_provenance.tsv", sep="\t", usecols=["peptide", "provenance"], keep_default_na=False
+    )
+    support_analysis = _inferred_support_analysis(cascade_dir)
+    annotations = _assign_display_categories(assignments, support_analysis.categories)
     counts = _ring_counts(annotations)
     annotations.to_csv(output_dir / "peptide_evidence.tsv", sep="\t", index=False)
     counts.to_csv(output_dir / "ring_counts.tsv", sep="\t", index=False)
     supplement = output_dir / "supplementary"
     supplement.mkdir(exist_ok=True)
     _write_framework_tables(supplement, support_analysis)
-    observations, support, ig_inputs = _load_ig_inputs(Path(config.ig_input_dir))
-    inputs.update(ig_inputs)
-    imgt_placements = Path(config.imgt_placements)
-    inputs["imgt_placements"] = str(imgt_placements.resolve())
-    assignments_path = Path(config.peptide_search_assignments)
-    inputs["peptide_search_assignments"] = str(assignments_path.resolve())
+    matching = Path(settings["ig_input_dir"])
+    observations = pd.read_csv(matching / "observations.tsv", sep="\t", usecols=["plasma_donor", "peptide"])
+    support = pd.read_csv(matching / "airr_support.tsv", sep="\t", usecols=["airr_donor", "peptide", "evidence"])
+    imgt_placements = Path(settings["imgt_placements"])
+    assignments_path = Path(settings["peptide_search_assignments"])
     assignments = pd.read_csv(
-        assignments_path, sep="\t", dtype={"peptide": str, "alpha_novo_only": bool}, keep_default_na=False
+        assignments_path,
+        sep="\t",
+        usecols=["peptide", "alpha_novo_only"],
+        dtype={"peptide": str, "alpha_novo_only": bool},
+        keep_default_na=False,
     )
     population = _donor_peptide_population(observations, support, annotations, assignments)
     _write_donor_counts(population, output_dir)
-    own_matches = population.loc[population.own_repertoire, ["workflow", "peptide", "plasma_donor"]]
-    eligible, coverage = _own_airr_coverage(own_matches, pd.read_csv(imgt_placements, sep="\t", keep_default_na=False))
+    own_matches = population.loc[population.own_repertoire, ["peptide", "plasma_donor"]]
+    _, coverage = _own_airr_coverage(own_matches, pd.read_csv(imgt_placements, sep="\t", keep_default_na=False))
     coverage.to_csv(output_dir / "own_airr_imgt_coverage.tsv", sep="\t", index=False)
-    receipt = {
-        "project": config.project,
-        "cascade_dir": str(cascade_dir.resolve()),
-        "acceptance_policy": policy.to_dict(),
-        "assignment_order": cascade_manifest["order"],
-        "canonical_categories": cascade_manifest["categories"],
-        "display_category_merges": {
-            "reference": ["canonical", "reference_compatible"],
-            "partial_alignment": list(PARTIAL_ALIGNMENT_CATEGORIES),
-        },
-        "inferred_framework_support_display": {
-            "definition": "Maximum non-bagged model-supported framework residues across retained inference matches.",
-            "bins": {
-                "inferred_airr_fwr5": "exactly 5 residues",
-                "inferred_airr_fwr6": "exactly 6 residues",
-                "inferred_airr_fwr7": "exactly 7 residues",
-                "inferred_airr_fwr8": "exactly 8 residues",
-                "inferred_airr_fwr9_plus": "at least 9 residues",
-            },
-            "counts": {
-                row.category: int(row.peptides)
-                for row in counts.loc[
-                    counts.ring.eq("outer") & counts.category.str.startswith("inferred_airr_fwr")
-                ].itertuples()
-            },
-            "support_distribution": "supplementary/inferred_framework_support_distribution.tsv",
-            "framework_sequence_distribution": "supplementary/inferred_framework_sequence_distribution.tsv",
-            "individual_framework_copy_definition": "Unique framework_source/locus/framework_region/framework_sequence record retained for a peptide; not a raw molecular or read count.",
-            "peptide_framework_copy_counts": "supplementary/inferred_peptide_framework_copy_counts.tsv",
-        },
-        "ring_orientation": {"direction": "clockwise", "start_angle_degrees": 90, "first_category": "reference"},
-        "inputs": list(inputs.values()),
-        "own_airr": "Accepted peptide detected in a plasma donor with own-donor support under the complete projected canonical matching relation, independently of its exclusive provenance category.",
-        "all_peptide_count_inputs": {
-            "definition": "All accepted literal peptide/donor pairs before IG selection",
-            "inputs": list(ig_inputs.values()),
-        },
-        "search_assignment": "Retain a peptide for IG sharing only when every accepted observation is AlphaNovo-only.",
-        "supplementary_private_counts": "supplementary/ig_private_peptides.tsv",
-        "search_yield": yield_manifest,
-        "own_coverage": "Full-relation AIRR matches and representative numbering. Counts deduplicate donor/peptide/locus/position; multilocus pairs can contribute in separate lanes. Pairs without coordinates count toward eligibility.",
-        "coordinate_status": "Canonical accepted population rematched and placed; validated sequence-identical numbering cache entries may be reused.",
-        "coordinate_coverage": {
-            workflow: {"eligible_pairs": len(frame), "placed_pairs": int(frame.placed.sum())}
-            for workflow, frame in eligible.groupby("workflow", sort=False)
-        },
-        "inner": "Reference (explicit Reference/shared hits plus post-search reference-compatible peptides), Direct IG, direct NCBI IG and other sequence evidence.",
-        "outer": "Only the no-direct sector is subdivided into inference, residual partial-alignment evidence and unassigned; angles use the complete accepted-peptide denominator.",
-        "mmseqs": _mmseqs_description(cascade_manifest),
-        "uniref_taxon_caveat": "UniRef90 contains human and non-human proteins; database membership does not assign organism of origin.",
-        "unassigned": "No source after all completed assignment steps within this workflow.",
-        "canonical_caveat": "The displayed Reference category combines explicit accepted DIA reference/shared assignments and post-search reference compatibility. Original provenance and matching evidence remain distinct. PEP and sharing populations retain their explicit-report assignment rules; empty IDs alone do not establish reference assignment.",
-        "direct_airr_caveat": "Includes exact/I-L, recorded mass-equivalent and complete projected anchor-bag evidence against both canonical AIRR sequence fields; consumes the direct-NCBI residual in the provenance cascade.",
-    }
-    (output_dir / "figure_manifest.json").write_text(json.dumps(receipt, indent=2) + "\n")
     logger.info("Prepared figure data for {} peptides in {}", len(annotations), output_dir)
 
 
@@ -160,16 +116,12 @@ def _support_display_category(support: int) -> str:
     return "inferred_airr_fwr9_plus"
 
 
-def _framework_region_label(region: str) -> str:
-    return "FWR" + region[2:] if region.startswith("FR") and not region.startswith("FWR") else region
-
-
-def _inferred_support_analysis(cascade_dir: Path, manifest: dict, inputs: dict) -> FrameworkCounts:
+def _inferred_support_analysis(cascade_dir: Path) -> FrameworkCounts:
     directory = cascade_dir / "inferred_airr"
     matches_path = (directory / "03_inferred_airr_framework_matches.tsv").resolve()
-    inputs["framework_matches"] = str(matches_path)
-    maximum: dict[str, int] = {}
-    match_groups: Counter[tuple[str, str, str, str, str]] = Counter()
+    maxima, counts = [], []
+    record_keys = ["framework_source", "locus", "framework_region", "framework_sequence"]
+    association_keys = ["peptide", *record_keys]
     columns = [
         "peptide",
         "total_non_bagged_support",
@@ -183,21 +135,17 @@ def _inferred_support_analysis(cascade_dir: Path, manifest: dict, inputs: dict) 
         "right_overlap_length",
     ]
     for chunk in pd.read_csv(matches_path, sep="\t", usecols=columns, chunksize=100_000, keep_default_na=False):
-        values = chunk.groupby("peptide", sort=False)["total_non_bagged_support"].max()
-        for peptide, support in values.items():
-            maximum[str(peptide)] = max(maximum.get(str(peptide), 0), int(support))
-        for row in chunk.itertuples(index=False):
-            for overlap, region, sequence in (
-                (row.left_overlap_length, row.left_framework_region, row.left_sequence_aa),
-                (row.right_overlap_length, row.right_framework_region, row.right_sequence_aa),
-            ):
-                if overlap <= 0:
-                    continue
-                key = (row.peptide, row.framework_source, row.locus, _framework_region_label(region), sequence)
-                match_groups[key] += 1
-    minimum = int(manifest["config"]["min_total_framework_overlap"])
-    if any(support < minimum for support in maximum.values()):
-        raise ValueError("Inferred IG support falls below the configured threshold")
+        maxima.append(chunk.groupby("peptide").total_non_bagged_support.max())
+        for side in ("left", "right"):
+            region = f"{side}_framework_region"
+            sequence = f"{side}_sequence_aa"
+            rows = chunk.loc[
+                chunk[f"{side}_overlap_length"].gt(0), ["peptide", "framework_source", "locus", region, sequence]
+            ]
+            rows = rows.rename(columns={region: "framework_region", sequence: "framework_sequence"})
+            rows["framework_region"] = rows.framework_region.str.replace("FWR", "FR")
+            counts.append(rows.groupby(association_keys).size())
+    maximum = pd.concat(maxima).groupby(level=0).max().to_dict()
     support_counts = Counter(maximum.values())
     categories = {peptide: _support_display_category(support) for peptide, support in maximum.items()}
     support_distribution = pd.DataFrame(
@@ -211,11 +159,7 @@ def _inferred_support_analysis(cascade_dir: Path, manifest: dict, inputs: dict) 
             for support in sorted(support_counts)
         ]
     )
-    record_keys = ["framework_source", "locus", "framework_region", "framework_sequence"]
-    association_keys = ["peptide", *record_keys]
-    associations = pd.DataFrame(
-        [(*key, count) for key, count in match_groups.items()], columns=[*association_keys, "match_groups"]
-    ).sort_values(association_keys)
+    associations = pd.concat(counts).groupby(level=association_keys).sum().rename("match_groups").reset_index()
     if set(associations.peptide) != set(maximum):
         raise ValueError("Every inferred peptide must retain at least one framework copy record")
     support = associations.peptide.map(maximum)
@@ -231,7 +175,7 @@ def _inferred_support_analysis(cascade_dir: Path, manifest: dict, inputs: dict) 
     ).sort_values(["distinct_peptides", "match_groups", *record_keys], ascending=[False, False, True, True, True, True])
     record_counts = {
         **{f"{source}_copy_records": associations.framework_source.eq(source) for source in ("airr", "ncbi")},
-        **{f"fwr{level}_copy_records": associations.framework_region.eq(f"FWR{level}") for level in range(1, 5)},
+        **{f"fwr{level}_copy_records": associations.framework_region.eq(f"FR{level}") for level in range(1, 5)},
     }
     peptides = associations.assign(
         framework_support=support, support_tier=associations.peptide.map(categories), **record_counts
@@ -273,86 +217,23 @@ def _assign_display_categories(annotations: pd.DataFrame, support_categories: di
     return annotations
 
 
-def _load_annotations(cascade_dir: Path) -> tuple[pd.DataFrame, dict, dict, FrameworkCounts]:
-    manifest_path = (cascade_dir / "manifest.json").resolve()
-    manifest = json.loads(manifest_path.read_text())
-    inputs = {"cascade_manifest": str(manifest_path)}
-    frames = []
-    for name in ("peptide_provenance.tsv", "residual.tsv"):
-        path = (cascade_dir / name).resolve()
-        inputs[name] = str(path)
-        frames.append(pd.read_csv(path, sep="\t", dtype=str, keep_default_na=False))
-    annotations, residual = frames
-    keys = ["workflow", "peptide"]
-    if annotations.empty or annotations.duplicated(keys).any():
-        raise ValueError("Canonical provenance requires unique workflow-local peptides")
-    if set(annotations.workflow) != set(WORKFLOW_LABELS):
-        raise ValueError("Canonical provenance must contain the selected UniProt workflow only")
-    categories = {
-        "canonical",
-        "reference_compatible",
-        "ncbi_ig",
-        "ncbi_other",
-        "airr",
-        "inferred_airr",
-        "ncbi_partial_ig",
-        "ncbi_partial_other",
-        "uniref90",
-        "unassigned",
-    }
-    if not set(annotations.provenance) <= categories:
-        raise ValueError("Unknown canonical provenance category")
-    expected = set(annotations.loc[annotations.provenance.eq("unassigned"), "peptide"])
-    actual = residual.peptide
-    if actual.duplicated().any() or set(actual) != expected:
-        raise ValueError("Canonical residual must equal the final unassigned category")
-    support_analysis = _inferred_support_analysis(cascade_dir, manifest, inputs)
-    annotations = _assign_display_categories(annotations, support_analysis.categories)
-    return annotations, inputs, manifest, support_analysis
-
-
-def _mmseqs_description(manifest: dict) -> dict:
-    config = manifest["config"]
-    if config["mmseqs_query_policy"] != "complete_original_predicted_order":
-        raise ValueError("Unknown completed MMseqs query policy")
-    return {
-        "query_policy": config["mmseqs_query_policy"],
-        "queries": "Complete original AlphaNovo sequences in predicted residue order, including bag positions.",
-        "acceptance": config["mmseqs_acceptance"],
-    }
-
-
-def _load_ig_inputs(directory: Path) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
-    tables, inputs = [], {}
-    for name in ("observations.tsv", "airr_support.tsv"):
-        path = directory / name
-        inputs[name] = str(path.resolve())
-        frame = pd.read_csv(path, sep="\t", dtype=str, keep_default_na=False)
-        tables.append(frame.loc[frame.workflow.isin(WORKFLOW_LABELS)].copy())
-    return tables[0], tables[1], inputs
-
-
 def _donor_peptide_population(
     observations: pd.DataFrame, support: pd.DataFrame, annotations: pd.DataFrame, assignments: pd.DataFrame
 ) -> pd.DataFrame:
-    keys = ["workflow", "peptide"]
-    donor_keys = [*keys, "plasma_donor"]
+    donor_keys = ["peptide", "plasma_donor"]
     population = observations[donor_keys].copy()
-    if population.isna().any().any() or population.duplicated(donor_keys).any():
-        raise ValueError("Require unique plasma observation triples without missing values")
-    if set(pd.MultiIndex.from_frame(population[keys])) != set(pd.MultiIndex.from_frame(annotations[keys])):
-        raise ValueError("Figure 4 observations and provenance must cover exactly the same accepted peptides")
-    population["private"] = population.groupby(keys).plasma_donor.transform("size").eq(1)
-    population = population.merge(annotations[[*keys, "provenance"]], on=keys, validate="many_to_one")
-    population = population.merge(assignments, on=keys, how="left", validate="many_to_one")
+    if set(population.peptide) != set(annotations.peptide):
+        raise ValueError("Plasma observations and provenance must cover the same accepted peptides")
+    population["private"] = population.groupby("peptide").plasma_donor.transform("size").eq(1)
+    population = population.merge(annotations[["peptide", "provenance"]], on="peptide", validate="many_to_one")
+    population = population.merge(assignments, on="peptide", how="left", validate="many_to_one")
     if population.alpha_novo_only.isna().any():
         raise ValueError("Plasma observations lack accepted extended-search assignments")
 
-    direct_peptides = support.loc[support.evidence.eq("direct"), keys].drop_duplicates()
-    direct = pd.MultiIndex.from_frame(population[keys]).isin(pd.MultiIndex.from_frame(direct_peptides))
+    direct = population.peptide.isin(support.loc[support.evidence.eq("direct"), "peptide"])
     population["ig"] = population.alpha_novo_only & (direct | population.provenance.eq("inferred_airr"))
-    repertoires = support.loc[support.evidence.isin(("direct", "relaxed")), [*keys, "airr_donor"]].drop_duplicates()
-    repertoires["airr_donor_count"] = repertoires.groupby(keys).airr_donor.transform("size")
+    repertoires = support.loc[support.evidence.isin(("direct", "relaxed")), ["peptide", "airr_donor"]].drop_duplicates()
+    repertoires["airr_donor_count"] = repertoires.groupby("peptide").airr_donor.transform("size")
     population = population.merge(
         repertoires.rename(columns={"airr_donor": "plasma_donor"}), on=donor_keys, how="left", validate="one_to_one"
     )
@@ -367,7 +248,7 @@ def _donor_peptide_population(
 
 
 def _write_donor_counts(population: pd.DataFrame, directory: Path) -> None:
-    counts = population.groupby(["workflow", "plasma_donor"], as_index=False).agg(
+    counts = population.groupby(["plasma_donor"], as_index=False).agg(
         all_private_peptides=("private", "sum"),
         private_reference_or_shared_peptides=("private_reference_or_shared", "sum"),
         private_peptides=("private_ig", "sum"),
@@ -381,35 +262,27 @@ def _write_donor_counts(population: pd.DataFrame, directory: Path) -> None:
     )
 
 
-def _load_search_yield(path: Path) -> tuple[pd.DataFrame, dict, dict]:
-    counts = pd.read_csv(path, sep="\t")
-    metadata = {"counts": counts.to_dict("records"), "unit": "Distinct literal peptides"}
-    return counts, metadata, {"search_yield": str(path.resolve())}
-
-
 def _ring_counts(annotations: pd.DataFrame) -> pd.DataFrame:
     rows = []
-    for workflow, frame in annotations.groupby("workflow", sort=False):
-        total = len(frame)
-        for ring, order in (("inner", INNER_ORDER), ("outer", OUTER_ORDER)):
-            counts = frame[f"{ring}_category"].value_counts()
-            for category in order:
-                count = int(counts.get(category, 0))
-                rows.append(
-                    {
-                        "workflow": workflow,
-                        "ring": ring,
-                        "category": category,
-                        "peptides": count,
-                        "denominator": total,
-                        "percent": 100 * count / total,
-                    }
-                )
+    total = len(annotations)
+    for ring, order in (("inner", INNER_ORDER), ("outer", OUTER_ORDER)):
+        counts = annotations[f"{ring}_category"].value_counts()
+        for category in order:
+            count = int(counts.get(category, 0))
+            rows.append(
+                {
+                    "ring": ring,
+                    "category": category,
+                    "peptides": count,
+                    "denominator": total,
+                    "percent": 100 * count / total,
+                }
+            )
     return pd.DataFrame(rows)
 
 
 def _own_airr_coverage(eligible: pd.DataFrame, placements: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-    pair_keys = ["workflow", "peptide", "plasma_donor"]
+    pair_keys = ["peptide", "plasma_donor"]
     selected = placements.loc[placements.view.eq("direct")].merge(eligible, on=pair_keys, validate="many_to_one")
     selected = selected.loc[selected.display_positions.fillna("").ne("")].copy()
     selected["display_position"] = selected.display_positions.str.split(";")
@@ -421,7 +294,7 @@ def _own_airr_coverage(eligible: pd.DataFrame, placements: pd.DataFrame) -> tupl
     mapped = selected[pair_keys].drop_duplicates().assign(placed=True)
     eligible = eligible.merge(mapped, on=pair_keys, how="left", validate="one_to_one")
     eligible["placed"] = eligible.placed.notna()
-    coverage = bins.groupby(["workflow", "locus", "display_position"]).size()
+    coverage = bins.groupby(["locus", "display_position"]).size()
     return eligible, coverage.rename("donor_peptide_pairs").reset_index()
 
 

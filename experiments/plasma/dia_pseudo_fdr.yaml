@@ -4,7 +4,7 @@ defaults:
   - _self_
 
 predictions:
-  directory: ${oc.env:PLASMA_PREDICTIONS,/fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/predictions/fig4_plasma}
+  selected_directory: ${shuffled_entrapment.form_prediction_dir}
 
 pseudo_fdr:
   root: ${oc.env:PLASMA_DIA_ROOT,output/plasma/dia}
@@ -19,6 +19,7 @@ paths:
 workflow:
   output_root: ${pseudo_fdr.root}/analysis
   extended_report: ${shuffled_entrapment.report}
+  reference_report: ${paths.search_root}/uniprot_contaminants/search_LabCohort_Neat_diann/report.parquet
   stages:
     speclib:
       mem_gb: 64
@@ -47,24 +48,16 @@ shuffled_entrapment:
   search_dir: ${shuffled_entrapment.root}/search/uniprot_contaminants_an_shuffled
   report: ${shuffled_entrapment.search_dir}/search_LabCohort_Neat_diann/report.parquet
   analysis_dir: ${shuffled_entrapment.root}/fdp
-  q_value_max: 0.01
-  pep_value_max: 0.01
-  min_peptide_length: 9
-  max_peptide_length: 30
+  max_peptide_length: ${speclib.max_len}
 
 projection:
   prediction_evidence:
-    prediction_dir: ${shuffled_entrapment.form_prediction_dir}
     fasta_path: ${shuffled_entrapment.fasta}
-    score_min: null
 
 provenance:
   reference_fasta: ${pseudo_fdr.dda_root}/reference.fasta
 
 figure4_inputs: ${workflow.output_root}
-
-figure4:
-  extended_report: ${workflow.extended_report}
 
 supplementary_data:
   entrapment_counts: ${shuffled_entrapment.analysis_dir}/fdp.tsv

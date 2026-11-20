@@ -19,18 +19,12 @@ from typing import Annotated
 import pandas as pd
 import typer
 
-from alphanovo.utils.dia_report import DIAReportPolicy, filter_accepted_report
-
-POLICY = DIAReportPolicy(global_q_value_max=None, pep_value_max=0.01, min_peptide_length=9)
-
-
-def _accepted_sequences(path: Path) -> pd.Series:
-    columns = ["Stripped.Sequence", "Q.Value", "PEP", "Decoy"]
-    report = pd.read_parquet(path, columns=columns)
-    return filter_accepted_report(report, POLICY)["Stripped.Sequence"]
+from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
+from alphanovo.utils.io import write_tsv_atomic
+from experiments.plasma.provenance.provenance_common import load_config
 
 
-def search_counts(directory: Path) -> dict[str, int]:
+def search_counts(directory: Path, policy: DIAReportPolicy) -> dict[str, int]:
     """Count accepted peptide sequences, final observations and first-pass omissions.
 
     Parameters
@@ -38,14 +32,20 @@ def search_counts(directory: Path) -> dict[str, int]:
     directory : pathlib.Path
         DIA-NN search directory containing the first-pass and final reports,
         empirical library and search log.
+    policy : DIAReportPolicy
+        Thresholds applied to both reports.
 
     Returns
     -------
     dict[str, int]
         Counts using literal unmodified peptides pooled across all acquisitions.
     """
-    first = set(_accepted_sequences(directory / "report-first-pass.parquet"))
-    final = _accepted_sequences(directory / "report.parquet")
+    first = set(
+        read_accepted_report(directory / "report-first-pass.parquet", policy, ["Stripped.Sequence"])[
+            "Stripped.Sequence"
+        ]
+    )
+    final = read_accepted_report(directory / "report.parquet", policy, ["Stripped.Sequence"])["Stripped.Sequence"]
     library = pd.read_parquet(directory / "report_lib.parquet", columns=["Decoy", "Stripped.Sequence"])
     retained = set(library.loc[library["Decoy"].eq(0), "Stripped.Sequence"])
     log = (directory / "report.log.txt").read_text()
@@ -66,6 +66,7 @@ def main(
     bcr_relaxed: Annotated[Path, typer.Option()],
     bcr_disabled: Annotated[Path, typer.Option()],
     output: Annotated[Path, typer.Option()],
+    config_path: Path = Path("experiments/plasma/analysis.yaml"),
 ) -> None:
     """Write the plasma reference and pooled BCR search comparisons as a TSV.
 
@@ -76,11 +77,13 @@ def main(
         and pooled BCR search with protein inference disabled.
     output : pathlib.Path
         Destination for the comparison table.
+    config_path : Path
+        Analysis configuration supplying the acceptance policy.
     """
     searches = {"uniprot_relaxed": reference, "bcr_relaxed": bcr_relaxed, "bcr_no_prot_inf": bcr_disabled}
-    counts = pd.DataFrame([{"search": label, **search_counts(path)} for label, path in searches.items()])
-    output.parent.mkdir(parents=True, exist_ok=True)
-    counts.to_csv(output, sep="\t", index=False)
+    policy = DIAReportPolicy(**load_config(config_path, "acceptance_policy"))
+    counts = pd.DataFrame([{"search": label, **search_counts(path, policy)} for label, path in searches.items()])
+    write_tsv_atomic(counts, output)
 
 
 if __name__ == "__main__":

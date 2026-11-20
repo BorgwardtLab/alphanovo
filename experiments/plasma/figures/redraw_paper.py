@@ -9,7 +9,6 @@ Run from the repository root with the completed cohort inputs::
 from pathlib import Path
 
 import typer
-from omegaconf import OmegaConf
 
 from experiments.plasma.figures import (
     prepare_figure_data,
@@ -19,6 +18,7 @@ from experiments.plasma.figures import (
     render_s10,
 )
 from experiments.plasma.figures.framework_rate_annotation import write_framework_annotation
+from experiments.plasma.provenance.provenance_common import load_config
 
 
 def main(
@@ -30,29 +30,23 @@ def main(
     Parameters
     ----------
     output_dir : Path
-        New directory for the redraw and its resolved figure settings.
+        Destination for the paper figures and tables.
     config_path : Path
         Plasma analysis configuration selecting the completed cohort inputs.
     """
-    config = OmegaConf.load(config_path)
+    config = load_config(config_path)
     output_dir = output_dir.resolve()
     figure_dir = output_dir / "figure_data"
-    config.figure4.output_dir = str(figure_dir)
-    config.figure4_layout.source_dir = str(figure_dir)
-    config.figure4_layout.output_dir = str(output_dir / "figure4")
-    settings = {
-        key: OmegaConf.to_container(config[key], resolve=True)
-        for key in ("figure4", "figure4_layout", "supplementary_data")
-    }
+    config["figure4"]["output_dir"] = str(figure_dir)
+    config["figure4_layout"]["source_dir"] = str(figure_dir)
+    config["figure4_layout"]["output_dir"] = str(output_dir / "figure4")
     output_dir.mkdir(parents=True, exist_ok=False)
-    settings_path = output_dir / "figure_settings.yaml"
-    OmegaConf.save(OmegaConf.create(settings), settings_path)
-    prepare_figure_data.main(settings_path)
-    render_figure_4.main(settings_path)
+    prepare_figure_data.run(config)
+    render_figure_4.run(config)
     render_s10.render(figure_dir / "supplementary")
-    render_framework_null.main(Path(config.figure4_layout.framework_null_summary), figure_dir / "supplementary")
+    render_framework_null.main(Path(config["figure4_layout"]["framework_null_summary"]), figure_dir / "supplementary")
     tables_dir = output_dir / "supp_data_1"
-    prepare_supplementary_data.main(settings_path, tables_dir)
+    prepare_supplementary_data.run(config, tables_dir)
     write_framework_annotation(
         tables_dir / "framework_match_rates.tsv", figure_dir / "supplementary" / "framework_match_rates.tex"
     )

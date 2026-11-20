@@ -2,7 +2,7 @@
 
 import matplotlib.pyplot as plt
 import pandas as pd
-from matplotlib.patches import Rectangle
+from matplotlib.patches import ConnectionPatch, Rectangle
 
 from alphanovo.utils.figures.colors import BLUE, INK, ION_COLORS, MUTED
 from alphanovo.utils.figures.defaults import plot_settings
@@ -94,7 +94,7 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
         ax.text(
             (lo + hi) / 2,
             4.80,
-            name.replace("FWR", "FR").replace("UNANNOTATED", "Unannotated"),
+            name.replace("UNANNOTATED", "Unannotated"),
             ha="center",
             va="bottom",
             fontsize=SMALL,
@@ -177,3 +177,25 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
     )
     ax.set(xlim=(left - 4.5, right + 0.5), ylim=(-0.6, 5.50))
     ax.set_axis_off()
+
+
+def link_sequence_zoom(track: plt.Axes, zoom: plt.Axes, example: dict) -> None:
+    """Connect the enlarged AIRR region to its location on the donor BCR sequence."""
+    left = max(0, example["peptide_start"] - 4)
+    right = min(len(example["alignment_sequence"]), example["peptide_end"] + 4)
+    for axis, bottom, height in ((track, 0.76, 0.5), (zoom, 3.85, 1.65)):
+        axis.add_patch(
+            Rectangle((left, bottom), right - left, height, fill=False, edgecolor=MUTED, linewidth=LINEWIDTHS["small"])
+        )
+    for x in (left, right):
+        track.figure.add_artist(
+            ConnectionPatch(
+                (x, 0.76),
+                (x, 5.5),
+                track.transData,
+                zoom.transData,
+                color=MUTED,
+                linewidth=LINEWIDTHS["small"],
+                zorder=0,
+            )
+        )

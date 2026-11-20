@@ -31,7 +31,7 @@ from experiments.plasma.figures.plasma_palette import (
     LOCUS_COLORS,
     SEARCH_COLORS,
 )
-from experiments.plasma.figures.plot_cdr_evidence import draw_region_context, draw_sequence_zoom
+from experiments.plasma.figures.plot_cdr_evidence import draw_region_context, draw_sequence_zoom, link_sequence_zoom
 from experiments.plasma.figures.prepare_pep_distribution import GROUPS
 from experiments.plasma.provenance.provenance_common import load_config
 
@@ -43,7 +43,6 @@ CATEGORY_LABELS = {
     "reference": "Reference",
     "airr": "Direct IG",
     "no_direct": "No direct evidence",
-    "inferred_airr": "Possible IG",
     "inferred_airr_fwr5": "FWR: 5",
     "inferred_airr_fwr6": "FWR: 6",
     "inferred_airr_fwr7": "FWR: 7",
@@ -87,7 +86,6 @@ def _draw_rings(axis: plt.Axes, counts: pd.DataFrame) -> None:
                     anchor = (radius * math.cos(middle), radius * math.sin(middle))
                     labels.append((category, int(count), anchor))
             angle = end
-    axis.set_aspect("equal")
     axis.set_axis_off()
     axis.annotate(
         f"{total:,}\nunique\npeptides",
@@ -97,6 +95,7 @@ def _draw_rings(axis: plt.Axes, counts: pd.DataFrame) -> None:
         fontsize=plot_settings.font_sizes["medium"],
     )
     _place_labels(axis, labels, total)
+    axis.set_aspect("equal")
 
 
 def _place_labels(axis: plt.Axes, labels: list, total: int) -> None:
@@ -477,7 +476,7 @@ def run(config: dict) -> None:
         va="top",
         fontsize=plot_settings.font_sizes["small"],
     )
-    draw_search_yield(axes["search"], pd.read_csv(source / "search_yield_counts.tsv", sep="\t"))
+    draw_search_yield(axes["search"], pd.read_csv(config["figure4"]["search_yield_counts"], sep="\t"))
     _draw_own_coverage(axes["coverage"], pd.read_csv(source / "own_airr_imgt_coverage.tsv", sep="\t"), lanes)
     draw_distribution(
         axes["pep"],
@@ -487,6 +486,7 @@ def run(config: dict) -> None:
     )
     draw_region_context(axes["track"], example)
     draw_sequence_zoom(axes["zoom"], example, fragments)
+    link_sequence_zoom(axes["track"], axes["zoom"], example)
     axes["track"].set_title("Peptide evidence")
     axes["ring"].set_title("Peptide provenance")
     axes["pep"].set_title("PEP distributions")
@@ -497,7 +497,10 @@ def run(config: dict) -> None:
         xic,
         example["dia_sequence"],
         f"PEP {example['dia_pep']:.4g}, r = {receipt['mirror_pearson']:.2f}",
-        {"fragment_label_offsets_pt": {}, "xic_legend": {"loc": "upper right", "ncols": 2}},
+        {
+            "fragment_label_offsets_pt": settings["fragment_label_offsets_pt"],
+            "xic_legend": {"loc": "upper right", "ncols": 2},
+        },
     )
     _place_panels(figure, axes)
     output = Path(settings["output_dir"])
@@ -550,7 +553,12 @@ def _place_panels(figure: plt.Figure, axes: dict[str, plt.Axes]) -> None:
 
     layout.settle_layout(figure, place)
     for letter, (name, left) in zip("abcdef", letters.items(), strict=True):
-        layout.panel_letter(figure, left, layout.title_baseline_pt(axes[name]), letter)
+        axis = axes[name]
+        layout.panel_letter(figure, left, layout.title_baseline_pt(axis), letter)
+        bounds = axis.get_position()
+        axis.title.set_ha("left")
+        title_left = left + layout.text_width(letter, plot_settings.panel_label["size"]) + gap
+        axis.title.set_x((title_left / width - bounds.x0) / bounds.width)
 
 
 def main(config_path: Path = typer.Option(Path("experiments/plasma/analysis.yaml"))) -> None:

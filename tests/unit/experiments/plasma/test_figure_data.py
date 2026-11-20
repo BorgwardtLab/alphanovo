@@ -1,5 +1,3 @@
-import json
-
 import pandas as pd
 import pytest
 
@@ -8,7 +6,7 @@ from experiments.plasma.figures import prepare_figure_data, prepare_pep_distribu
 
 
 def test_donor_counts_keep_any_own_and_own_only_repertoire_matches_distinct(tmp_path):
-    keys = ["workflow", "peptide", "plasma_donor"]
+    keys = ["peptide", "plasma_donor"]
     observations = pd.DataFrame(
         [
             ("COMPATIBLE", "Ind1"),
@@ -20,7 +18,7 @@ def test_donor_counts_keep_any_own_and_own_only_repertoire_matches_distinct(tmp_
             ("SHARED_REPERTOIRES", "Ind1"),
         ],
         columns=["peptide", "plasma_donor"],
-    ).assign(workflow="uniprot")
+    )
     annotations = pd.DataFrame(
         [
             ("COMPATIBLE", "reference_compatible"),
@@ -30,8 +28,8 @@ def test_donor_counts_keep_any_own_and_own_only_repertoire_matches_distinct(tmp_
             ("SHARED_REPERTOIRES", "airr"),
         ],
         columns=["peptide", "provenance"],
-    ).assign(workflow="uniprot")
-    assignments = annotations[["workflow", "peptide"]].assign(
+    )
+    assignments = annotations[["peptide"]].assign(
         alpha_novo_only=~annotations.peptide.isin({"PUBLIC_REFERENCE", "REPORT_SHARED"})
     )
     support = pd.DataFrame(
@@ -44,7 +42,7 @@ def test_donor_counts_keep_any_own_and_own_only_repertoire_matches_distinct(tmp_
             ("SHARED_REPERTOIRES", "Ind2", "relaxed"),
         ],
         columns=["peptide", "airr_donor", "evidence"],
-    ).assign(workflow="uniprot")
+    )
     population = prepare_figure_data._donor_peptide_population(observations, support, annotations, assignments)
     placements = pd.DataFrame(
         [
@@ -56,7 +54,7 @@ def test_donor_counts_keep_any_own_and_own_only_repertoire_matches_distinct(tmp_
             ("INFERRED", "Ind1", "direct", "IGL", ""),
         ],
         columns=["peptide", "plasma_donor", "view", "locus", "display_positions"],
-    ).assign(workflow="uniprot")
+    )
     eligible, coverage = prepare_figure_data._own_airr_coverage(
         population.loc[population.own_repertoire, keys], placements
     )
@@ -73,7 +71,7 @@ def test_donor_counts_keep_any_own_and_own_only_repertoire_matches_distinct(tmp_
     (tmp_path / "supplementary").mkdir()
     prepare_figure_data._write_donor_counts(population, tmp_path)
     counts = pd.read_csv(tmp_path / "supplementary/ig_private_peptides.tsv", sep="\t").set_index("plasma_donor")
-    assert counts.drop(columns="workflow").to_dict("list") == {
+    assert counts.to_dict("list") == {
         "all_private_peptides": [2, 0, 1],
         "private_reference_or_shared_peptides": [0, 0, 1],
         "private_peptides": [2, 0, 0],
@@ -112,14 +110,12 @@ def test_framework_associations_count_distinct_records_and_coherent_support(tmp_
         columns=columns,
     )
     matches.to_csv(directory / "03_inferred_airr_framework_matches.tsv", sep="\t", index=False)
-    analysis = prepare_figure_data._inferred_support_analysis(
-        tmp_path, {"config": {"min_total_framework_overlap": 5}}, {}
-    )
+    analysis = prepare_figure_data._inferred_support_analysis(tmp_path)
     assert list(analysis.associations.itertuples(index=False, name=None)) == [
-        ("PEPA", "airr", "IGH", "FWR1", "ONE"),
-        ("PEPA", "airr", "IGH", "FWR2", "TWO"),
-        ("PEPA", "ncbi", "IGH", "FWR1", "ONE"),
-        ("PEPB", "airr", "IGH", "FWR1", "ONE"),
+        ("PEPA", "airr", "IGH", "FR1", "ONE"),
+        ("PEPA", "airr", "IGH", "FR2", "TWO"),
+        ("PEPA", "ncbi", "IGH", "FR1", "ONE"),
+        ("PEPB", "airr", "IGH", "FR1", "ONE"),
     ]
     copies = analysis.peptide_framework_copies.set_index("peptide")
     assert copies.loc[
@@ -131,9 +127,7 @@ def test_framework_associations_count_distinct_records_and_coherent_support(tmp_
 
 
 def test_supplement_donor_evidence_keeps_undetected_matches_and_both_fields():
-    observations = pd.DataFrame(
-        {"workflow": ["uniprot", "uniprot"], "peptide": ["P", "Q"], "plasma_donor": ["Ind1", "Ind1"]}
-    )
+    observations = pd.DataFrame({"peptide": ["P", "Q"], "plasma_donor": ["Ind1", "Ind1"]})
     direct = pd.DataFrame(
         [
             ("P", "Ind1", "sequence_aa", 3),
@@ -141,7 +135,7 @@ def test_supplement_donor_evidence_keeps_undetected_matches_and_both_fields():
             ("P", "Ind2", "sequence_aa", 5),
         ],
         columns=["peptide", "donor", "sequence_field", "supporting_reads"],
-    ).assign(workflow="uniprot", match_methods="exact", candidate_targets=1)
+    ).assign(match_methods="exact", candidate_targets=1)
     donors = prepare_supplementary_data._donor_evidence(observations, direct).set_index(["peptide", "donor"])
     assert donors.detected_in_plasma.to_dict() == {("P", "Ind1"): True, ("P", "Ind2"): False, ("Q", "Ind1"): True}
     assert donors.loc[
@@ -166,10 +160,15 @@ def test_prepared_pep_histogram_retains_repeated_hits_and_includes_endpoints(tmp
     )
     assignments.to_csv(tmp_path / "peptide_provenance.tsv", sep="\t", index=False)
     policy = DIAReportPolicy(global_q_value_max=None, pep_value_max=0.01, min_peptide_length=9)
-    manifest = tmp_path / "manifest.json"
-    manifest.write_text(json.dumps({"acceptance_policy": policy.to_dict(), "peptide_count": len(assignments)}))
-    output = tmp_path / "pep"
-    prepare_pep_distribution.main(report=report, cascade_manifest=manifest, output_dir=output)
+    output = tmp_path / "pep_distribution"
+    prepare_pep_distribution.run(
+        {
+            "acceptance_policy": policy.to_dict(),
+            "projection": {"report_path": str(report)},
+            "provenance": {"output_dir": str(tmp_path)},
+            "figure_inputs_dir": str(tmp_path),
+        }
+    )
     exported = pd.read_csv(output / "histogram.tsv", sep="\t")
     for _, category in exported.groupby("category"):
         assert len(category) == 40

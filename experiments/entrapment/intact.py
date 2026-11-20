@@ -28,10 +28,16 @@ from loguru import logger
 from pyprojroot import here
 
 from alphanovo.cli.dda_search import DDASearchStep, read_dda_files
+from alphanovo.cli.pseudo_fdr import encode_predictions
 from alphanovo.cli.search import submit_stages
 from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.entrapment.panels import MIN_SCORE, SEARCHABLE_MAX_LENGTH
 from alphanovo.tokenizers.tokenizers import Alphabet
+from alphanovo.utils.data import (
+    PREDICTION_COLUMN_PEPTIDE_MODIFIED,
+    PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
+    PREDICTION_COLUMN_SCORE,
+)
 from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS
@@ -71,38 +77,53 @@ def prediction_form(tokens: list[int]) -> tuple[str, tuple[tuple[int, str], ...]
     return sequence, tuple(sorted(zip(positions, names, strict=True)))
 
 
-def predicted_forms(prediction_csv: Path, sequences: set[str]) -> dict[str, set[tuple[tuple[int, str], ...]]]:
-    """Collect every form predicted at ``MIN_SCORE`` or above for each requested sequence.
+def predicted_forms(
+    prediction_paths: list[Path],
+    sequences: set[str],
+    *,
+    min_score: float | None = MIN_SCORE,
+    use_exported_names: bool = False,
+) -> dict[str, set[tuple[tuple[int, str], ...]]]:
+    """Collect the union of predicted modification forms using the requested FASTA spellings.
 
     Parameters
     ----------
-    prediction_csv : pathlib.Path
-        AlphaNovo prediction table.
+    prediction_paths : list[Path]
+        Prediction tables containing the candidate observations.
     sequences : set[str]
-        I/L-normalized sequences whose forms are required.
+        Literal FASTA sequences, unique after I/L normalization.
+    min_score : float or None
+        Inclusive score threshold. Selected prediction tables can omit further filtering.
+    use_exported_names : bool
+        Parse exported token names for checkpoints with a different token order.
 
     Returns
     -------
-    dict[str, set[tuple[tuple[int, str], ...]]]
-        Distinct modification sets per sequence, the union over all qualifying predictions.
+    dict
+        Distinct modification forms keyed by literal FASTA sequence.
     """
-    frame = pd.read_csv(
-        prediction_csv,
-        usecols=["peptide_prediction", "peptide_prediction_detokenized_unmodified", "score"],
-    ).dropna()
-    frame = frame.loc[frame["score"] >= MIN_SCORE]
-    normalized = frame["peptide_prediction_detokenized_unmodified"].map(normalize_peptide_sequence)
-    forms: defaultdict[str, set[tuple[tuple[int, str], ...]]] = defaultdict(set)
-    for sequence, tokens in zip(normalized, frame["peptide_prediction"], strict=True):
-        if sequence not in sequences:
-            continue
-        parsed_sequence, modifications = prediction_form(json.loads(tokens))
-        if normalize_peptide_sequence(parsed_sequence) != sequence:
-            raise ValueError(f"Prediction {tokens} does not spell {sequence}")
-        forms[sequence].add(modifications)
+    targets = {normalize_peptide_sequence(sequence): sequence for sequence in sequences}
+    token_column = PREDICTION_COLUMN_PEPTIDE_MODIFIED if use_exported_names else "peptide_prediction"
+    columns = [token_column, PREDICTION_COLUMN_PEPTIDE_UNMODIFIED]
+    if min_score is not None:
+        columns.append(PREDICTION_COLUMN_SCORE)
+    forms = defaultdict(set)
+    for path in prediction_paths:
+        frame = pd.read_csv(path, usecols=columns, keep_default_na=False, na_values=[""]).dropna()
+        if min_score is not None:
+            frame = frame.loc[frame[PREDICTION_COLUMN_SCORE] >= min_score]
+        normalized = frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].map(normalize_peptide_sequence)
+        selected = normalized.isin(targets)
+        exported = frame.loc[selected, token_column]
+        encoded = encode_predictions(exported, ALPHABET) if use_exported_names else exported.map(json.loads)
+        for sequence, tokens in zip(normalized[selected], encoded, strict=True):
+            parsed, modifications = prediction_form(tokens)
+            if normalize_peptide_sequence(parsed) != sequence:
+                raise ValueError(f"Prediction spells {parsed} but declares {sequence} in {path}")
+            forms[targets[sequence]].add(modifications)
     missing = sequences - forms.keys()
     if missing:
-        raise ValueError(f"{len(missing)} sequences lack a prediction in {prediction_csv}, e.g. {sorted(missing)[:5]}")
+        raise ValueError(f"{len(missing)} sequences lack a prediction, e.g. {sorted(missing)[:5]}")
     return dict(forms)
 
 
@@ -154,7 +175,8 @@ def transfer_forms(
     return transferred
 
 
-def _form_rows(fasta_sequence: dict[str, str], forms: dict[str, set[tuple[tuple[int, str], ...]]]) -> list[dict]:
+def form_rows(fasta_sequence: dict[str, str], forms: dict[str, set[tuple[tuple[int, str], ...]]]) -> list[dict]:
+    """Write one record per peptide form with its panel side and AlphaBase modification sites."""
     rows = []
     for sequence, side in fasta_sequence.items():
         for form in sorted(forms[sequence]):
@@ -187,14 +209,14 @@ def panel_forms(receipt: dict) -> pd.DataFrame:
     """
     targets = list(map(normalize_peptide_sequence, receipt["T_A"]))
     entrapments = list(map(normalize_peptide_sequence, receipt["E_A"]))
-    target_forms = predicted_forms(Path(receipt["inputs"]["target_predictions"]), set(targets))
+    target_forms = predicted_forms([Path(receipt["inputs"]["target_predictions"])], set(targets))
     if receipt["entrap"] == "shuffled":
         pairs = [(normalize_peptide_sequence(t), normalize_peptide_sequence(e)) for t, e in receipt["pairs"]]
         entrapment_forms = {shuffle: transfer_forms(parent, shuffle, target_forms[parent]) for parent, shuffle in pairs}
     else:
-        entrapment_forms = predicted_forms(Path(receipt["inputs"]["entrap_predictions"]), set(entrapments))
-    rows = _form_rows(dict.fromkeys(targets, "target"), target_forms)
-    rows += _form_rows(dict.fromkeys(entrapments, "entrapment"), entrapment_forms)
+        entrapment_forms = predicted_forms([Path(receipt["inputs"]["entrap_predictions"])], set(entrapments))
+    rows = form_rows(dict.fromkeys(targets, "target"), target_forms)
+    rows += form_rows(dict.fromkeys(entrapments, "entrapment"), entrapment_forms)
     return pd.DataFrame(rows, columns=["sequence", "mods", "mod_sites", "side"])
 
 

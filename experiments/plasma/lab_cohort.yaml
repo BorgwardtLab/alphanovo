@@ -4,6 +4,8 @@ defaults:
   - _self_
 
 paths:
+  hdf_dir: ${oc.env:PLASMA_DDA_HDF,/fs/pool/pool-mann-projects/Lebedev/plasma_unconstrained_window_20261112/hdf_isowin}
+  checkpoint: ${oc.env:PLASMA_CHECKPOINT,/fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/861759/model-epoch07-step091472-peprecall0.5983.ckpt}
   target_space: uniprot_contaminants
   extended_fasta: ${provenance.reference_fasta}
   search_root: ${oc.env:PLASMA_SEARCH_ROOT,output/plasma/dia_search}
@@ -15,12 +17,27 @@ speclib:
   batch_size_ms2: 8192
   batch_size_rt_ccs: 16384
 
+inference:
+  hydra_overrides: [+plasma=inference]
+
 workflow:
   from_stage: speclib
   stages:
+    inference:
+      name: plasma-peptide-inference
+      slurm_array_parallelism: 2
+      mem_gb: 416
+      cpus_per_task: 8
+      timeout_min: 240
+    extend_fasta:
+      name: plasma-dia-extend-fasta
     speclib:
+      name: plasma-dia-spectral-library
       slurm_partition: ${workflow.hardware.gpu_partition}
+    analysis:
+      name: plasma-dia-search-summary
     search:
+      name: plasma-dia-cohort-search
       cpus_per_task: 128
       timeout_min: 720
       slurm_additional_parameters:
@@ -32,8 +49,4 @@ diann:
   no_norm: true
   reannotate: false
 
-analysis:
-  q_value_max: 0.01
-  global_q_value_max: null
-  pep_value_max: 0.01
-  min_peptide_length: 9
+analysis: ${acceptance_policy}

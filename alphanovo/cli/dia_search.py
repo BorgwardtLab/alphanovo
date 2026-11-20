@@ -11,12 +11,11 @@ from enum import StrEnum
 from glob import has_magic
 from pathlib import Path
 
-import pyarrow.parquet as pq
 from loguru import logger
 from omegaconf import DictConfig, ListConfig
 
 from alphanovo.cli import search
-from alphanovo.utils.dia_report import DIAReportPolicy, filter_accepted_report, read_diann_report
+from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
 
 ALL_20_CUT = "K*,R*,G*,A*,V*,L*,I*,P*,F*,W*,M*,S*,T*,C*,Y*,H*,D*,E*,N*,Q*"
 DIANN_VAR_MOD_VALUES = {
@@ -532,9 +531,7 @@ def run_search_job(config: DictConfig, raw_files: list[Path]) -> None:
     )
 
 
-def analyze_diann_report(
-    search_dir: Path, extended_fasta: Path, output_path: Path, policy: DIAReportPolicy | None = None
-) -> None:
+def analyze_diann_report(search_dir: Path, extended_fasta: Path, output_path: Path, policy: DIAReportPolicy) -> None:
     """Write a concise 1% FDR DIA search summary.
 
     Parameters
@@ -545,8 +542,8 @@ def analyze_diann_report(
         FASTA containing reference and AlphaNovo entries.
     output_path : pathlib.Path
         Text report destination.
-    policy : DIAReportPolicy or None
-        Optional observation-level thresholds for the configured experiment.
+    policy : DIAReportPolicy
+        Observation-level thresholds for the configured experiment.
     """
     fasta_entries = novel_entries = 0
     with extended_fasta.open() as fasta:
@@ -556,23 +553,9 @@ def analyze_diann_report(
                 novel_entries += int("alphanovo" in line.lower())
 
     report_path = search_dir / "report.parquet"
-    columns = {"Stripped.Sequence"}
-    # Shared BCR peptides can have megabytes of assignments per row.
-    if novel_entries:
-        columns.add("Protein.Ids")
-    if policy is None:
-        frame, fdr_column = read_diann_report(report_path, columns)
-        accepted = frame[frame[fdr_column] <= 0.01]
-    else:
-        columns.update(policy.enabled_thresholds)
-        if "Decoy" in pq.read_schema(report_path).names:
-            columns.add("Decoy")
-        frame, _ = read_diann_report(report_path, columns)
-        accepted = filter_accepted_report(frame, policy)
-    novel_peptides = 0
-    if novel_entries:
-        novel = accepted["Protein.Ids"].str.contains("alphanovo", case=False, na=False)
-        novel_peptides = accepted.loc[novel, "Stripped.Sequence"].nunique()
+    accepted = read_accepted_report(report_path, policy, ["Stripped.Sequence", "Protein.Ids"])
+    novel = accepted["Protein.Ids"].str.contains("alphanovo", case=False, na=False)
+    novel_peptides = accepted.loc[novel, "Stripped.Sequence"].nunique()
     text = "\n".join(
         (
             "DIA Search Report",
@@ -596,7 +579,7 @@ def _run_analysis_job(config: DictConfig) -> None:
         _diann_search_dir(config),
         Path(config.paths.extended_fasta),
         output_dir / "dia_search_report.txt",
-        DIAReportPolicy(**config.analysis) if config.analysis is not None else None,
+        DIAReportPolicy(**config.analysis),
     )
 
 

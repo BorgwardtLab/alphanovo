@@ -145,7 +145,7 @@ def write_exemplar(report: Path, raw: Path, sequence: str, charge: int, out_dir:
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     run = raw.stem
-    rows = pd.read_parquet(
+    identifications = pd.read_parquet(
         report,
         columns=["PEP"],
         filters=[
@@ -209,7 +209,7 @@ def write_exemplar(report: Path, raw: Path, sequence: str, charge: int, out_dir:
         "raw": str(raw),
         "raw_name": run,
         "fdr": float(entry.fdr),
-        "pep": float(rows.PEP.min()),
+        "pep": float(identifications.PEP.min()),
         "rt_window_min": [round(float(entry.rt_start) / 60, 3), round(float(entry.rt_stop) / 60, 3)],
         "dense_slice_shape": [int(v) for v in spectrum_slice.shape],
         "ion_kinds_kept": ["b", "y"],

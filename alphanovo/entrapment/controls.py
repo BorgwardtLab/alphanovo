@@ -20,7 +20,8 @@ from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 
-def _whole_pattern_match(elements: list[str | Counter], sequence: str) -> bool:
+def whole_pattern_match(elements: list[str | Counter], sequence: str) -> bool:
+    """Return whether the entire sequence matches the ordered anchors and bags."""
     offset = 0
     for element in elements:
         length = len(element) if isinstance(element, str) else element.total()
@@ -49,7 +50,7 @@ def _matching_patterns(sequences: set[str], patterns: dict, witnesses: dict[str,
     for sequence in sequences:
         normalized = normalize_peptide_sequence(sequence)
         for pattern, elements in patterns.get("".join(sorted(normalized)), ()):
-            if _whole_pattern_match(elements, normalized):
+            if whole_pattern_match(elements, normalized):
                 matches.add(sequence)
                 if witnesses is not None:
                     witnesses[sequence] = pattern
@@ -57,13 +58,17 @@ def _matching_patterns(sequences: set[str], patterns: dict, witnesses: dict[str,
     return matches
 
 
-def prediction_universe(predictions: list[Path]) -> tuple[set[str], set[str]]:
+def prediction_universe(
+    predictions: list[Path], *, required_bag_lengths: set[int] | None = None
+) -> tuple[set[str], set[str]]:
     """Read predictions at every score and beam, without the candidate selection filters.
 
     Parameters
     ----------
     predictions : list of pathlib.Path
         Original prediction CSVs.
+    required_bag_lengths : set[int] or None
+        For these peptide lengths, require bag evidence on every predicted sequence.
 
     Returns
     -------
@@ -74,8 +79,18 @@ def prediction_universe(predictions: list[Path]) -> tuple[set[str], set[str]]:
     patterns: set[str] = set()
     columns = [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_BAGS]
     for frame in prediction_frames(predictions, columns):
-        sequences.update(frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].dropna())
-        bags = frame[PREDICTION_COLUMN_BAGS].dropna().astype(str).str.strip().str.upper()
+        predicted = frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED]
+        sequences.update(predicted.dropna())
+        bags = frame[PREDICTION_COLUMN_BAGS].astype("string").str.strip().str.upper()
+        if required_bag_lengths is not None:
+            if ((bags.isna() | bags.eq("")) & predicted.str.len().isin(required_bag_lengths)).any():
+                raise ValueError("Missing prediction bags for a target length")
+            # Literal alternatives also constrain plasma shuffles when their spelling differs.
+            literal = bags.loc[bags.notna() & bags.ne("") & ~bags.str.contains("[", regex=False)].map(
+                normalize_peptide_sequence
+            )
+            patterns.update(literal[literal.ne(predicted.loc[literal.index])])
+        bags = bags.dropna()
         patterns.update(bags[bags.str.contains("[", regex=False)].map(normalize_peptide_sequence))
     return sequences, patterns
 

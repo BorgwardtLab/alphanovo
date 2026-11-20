@@ -5,7 +5,6 @@ import pandas as pd
 import pytest
 
 from experiments.plasma.dda_search import measure_fragment_ladders as fragment_ladders
-from experiments.plasma.figures import count_ladder_spectra as ladder_spectra
 
 
 def test_ladder_counts_use_each_search_and_the_same_residue_ladder_scans(tmp_path):
@@ -19,7 +18,7 @@ def test_ladder_counts_use_each_search_and_the_same_residue_ladder_scans(tmp_pat
     pd.DataFrame({"Spectrum": ["run.a.1.1.2", "run.a.1.1.3"]}).to_csv(expanded, sep="\t", index=False)
 
     output = tmp_path / "summary" / "counts.tsv"
-    ladder_spectra.count_ladder_spectra(ladder_table, reference, expanded, output)
+    fragment_ladders.count_ladder_spectra(ladder_table, reference, expanded, output)
 
     expected = pd.DataFrame(
         {

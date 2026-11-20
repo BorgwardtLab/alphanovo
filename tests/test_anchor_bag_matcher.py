@@ -21,6 +21,7 @@ from alphanovo.utils.anchor_bag_matcher import (
     find_anchor_positions,
     match_pattern,
     parse_pattern,
+    render_pattern,
 )
 from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -831,3 +832,9 @@ def test_anchor_bag_matches_agrees_with_anchor_bag_search(workers):
     patterns = ["P[EP]TIDE", "W[AW]K", "[KM]TAYIAK", "Q[QR]QI", "[ST]FVK", "C[CW]C"]
     not_found, _, _ = anchor_bag_search(patterns, fasta, find_any=True)
     assert anchor_bag_matches(patterns, fasta, workers=workers) == set(patterns) - not_found
+
+
+def test_render_pattern_canonicalizes_bag_order_and_keeps_multiplicity():
+    parts = parse_pattern("EL[MLAM]K")
+    assert render_pattern(parts) == "EI[AIMM]K"
+    assert parse_pattern(render_pattern(parts)) == parts

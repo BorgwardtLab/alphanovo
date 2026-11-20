@@ -64,7 +64,13 @@ def _regions(record: dict) -> list[dict]:
         if sequence[offset : offset + len(residues)] != residues:
             return []
         if residues:
-            regions.append({"name": column.removesuffix("_aa"), "start": offset, "end": offset + len(residues)})
+            regions.append(
+                {
+                    "name": column.removesuffix("_aa").upper().replace("FWR", "FR"),
+                    "start": offset,
+                    "end": offset + len(residues),
+                }
+            )
         offset += len(residues)
     return regions if offset == len(sequence) else []
 
@@ -75,7 +81,7 @@ def _cdr_alignment(witness: dict, read: dict, peptide: str) -> dict | None:
     overlaps = {
         r["name"].upper(): min(end, r["end"]) - max(start, r["start"])
         for r in regions
-        if r["name"].startswith("cdr") and start < r["end"] and r["start"] < end
+        if r["name"].startswith("CDR") and start < r["end"] and r["start"] < end
     }
     if not overlaps:
         return None
@@ -131,8 +137,8 @@ def _alignments(directory: Path, donor: str, peptides: set[str]) -> dict[str, di
 
 def run(config: dict) -> None:
     """Write the selected precursor, its alignment and the mini report for raw extraction."""
-    directory = Path(config["figure4_layout"]["cdr_evidence_dir"])
-    pep_dir = Path(config["figure4_layout"]["pep_distribution_dir"])
+    directory = Path(config["figure_inputs_dir"]) / "selected_evidence"
+    pep_dir = Path(config["figure_inputs_dir"]) / "pep_distribution"
     hits = pd.read_csv(
         pep_dir / "accepted_hits.tsv.gz",
         sep="\t",
@@ -141,7 +147,7 @@ def run(config: dict) -> None:
     )
     direct = hits.loc[hits.provenance.eq("airr")]
     ties = direct.loc[direct.PEP.eq(direct.PEP.median()), ["Run", "Precursor.Id"]]
-    report = Path(config["figure4"]["extended_report"])
+    report = Path(config["projection"]["report_path"])
     selected = pd.read_parquet(
         report,
         filters=[
@@ -166,7 +172,7 @@ def run(config: dict) -> None:
         right_on=["peptide", "donor"],
         validate="many_to_one",
     )
-    matching = Path(config["figure4"]["ig_input_dir"])
+    matching = Path(config["provenance"]["airr_matching_dir"])
     alignments = {
         (donor, peptide): alignment
         for donor, group in eligible.groupby("donor")

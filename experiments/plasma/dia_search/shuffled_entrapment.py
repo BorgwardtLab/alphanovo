@@ -6,27 +6,24 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
-import pyarrow.parquet as pq
 import typer
+from Bio.SeqIO.FastaIO import SimpleFastaParser
 from loguru import logger
-from omegaconf import OmegaConf
 
-from alphanovo.cli.pseudo_fdr import _encode_predictions
-from alphanovo.entrapment.controls import shuffled_controls
+from alphanovo.entrapment.controls import prediction_universe, shuffled_controls
 from alphanovo.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
 from alphanovo.entrapment.panels import SHUFFLED_SEED
 from alphanovo.utils.dia_report import DIAReportPolicy, filter_accepted_report, read_diann_report
 from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.logging import configure_logging
-from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.intact import (
-    ALPHABET,
     FORMS_NAME,
-    _form_rows,
-    prediction_form,
+    form_rows,
+    predicted_forms,
     searchable_forms,
     transfer_forms,
 )
+from experiments.plasma.provenance.provenance_common import load_config
 
 FASTA_NAME = "uniprot_contaminants_an_shuffled.fasta"
 app = typer.Typer(add_completion=False)
@@ -74,24 +71,8 @@ def supported_target_forms(
     tuple[dict[str, set[tuple[tuple[int, str], ...]]], pandas.DataFrame]
         Supported target modification sets and targets left without a supported form.
     """
-    targets = {normalize_peptide_sequence(peptide): peptide for peptide in peptides}
-    predicted = defaultdict(set)
-    columns = ["peptide_prediction_detokenized_unmodified", "peptide_prediction_detokenized"]
-    for path in prediction_paths:
-        rows = pd.read_csv(path, usecols=columns, keep_default_na=False, na_values=[""]).dropna()
-        normalized = rows[columns[0]].map(normalize_peptide_sequence)
-        selected = normalized.isin(targets)
-        sequences = normalized.loc[selected]
-        encoded = _encode_predictions(rows.loc[selected, columns[1]], ALPHABET)
-        for sequence, tokens in zip(sequences, encoded, strict=True):
-            parsed, modifications = prediction_form(tokens)
-            if normalize_peptide_sequence(parsed) != sequence:
-                raise ValueError(f"Prediction spells {parsed} but declares {sequence} in {path}")
-            predicted[targets[sequence]].add(modifications)
-    missing = set(peptides).difference(predicted)
-    if missing:
-        raise ValueError(f"Missing prediction forms for {len(missing)} targets, including {sorted(missing)[:3]}")
-    kept, unsearchable = searchable_forms(pd.DataFrame(_form_rows(dict.fromkeys(peptides, "target"), predicted)))
+    predicted = predicted_forms(prediction_paths, set(peptides), min_score=None, use_exported_names=True)
+    kept, unsearchable = searchable_forms(pd.DataFrame(form_rows(dict.fromkeys(peptides, "target"), predicted)))
     supported = defaultdict(set)
     for row in kept.itertuples(index=False):
         names = row.mods.split(";") if row.mods else []
@@ -101,48 +82,12 @@ def supported_target_forms(
 
 
 def _write_augmented_fasta(source_fasta: Path, destination: Path, excluded: set[str], controls: list[str]) -> None:
-    with source_fasta.open("rb") as source, destination.open("xb") as output:
-        keep = True
-        last_byte = b"\n"
-        for line in source:
-            if line.startswith(b">"):
-                keep = line[1:].split(maxsplit=1)[0].decode() not in excluded
-            if keep:
-                output.write(line)
-                last_byte = line[-1:]
-        if last_byte != b"\n":
-            output.write(b"\n")
+    with source_fasta.open() as source, destination.open("x") as output:
+        for header, sequence in SimpleFastaParser(source):
+            if header.split(maxsplit=1)[0] not in excluded:
+                output.write(f">{header}\n{sequence}\n")
         for index, control in enumerate(controls, start=1):
-            output.write(f">a|entrap_{index}|entrap_{index}\n{control}\n".encode())
-
-
-def _prediction_screen(prediction_paths: list[Path], target_lengths: set[int]) -> tuple[set[str], set[str], dict]:
-    universe: set[str] = set()
-    bag_patterns: set[str] = set()
-    missing_bags_outside_target_lengths = 0
-    prediction_rows = 0
-    for path in prediction_paths:
-        frame = pd.read_csv(path, usecols=["peptide_prediction_detokenized_unmodified", "sequence_with_bags"])
-        frame = frame.dropna(subset=["peptide_prediction_detokenized_unmodified"])
-        patterns = frame["sequence_with_bags"].astype("string")
-        missing = patterns.isna() | patterns.str.strip().eq("")
-        if (missing & frame["peptide_prediction_detokenized_unmodified"].str.len().isin(target_lengths)).any():
-            raise ValueError(f"Missing prediction bags in {path}; disjointness cannot be established")
-        universe.update(frame["peptide_prediction_detokenized_unmodified"].map(normalize_peptide_sequence))
-        bag_patterns.update(patterns.loc[~missing].map(normalize_peptide_sequence))
-        missing_bags_outside_target_lengths += int(missing.sum())
-        prediction_rows += len(frame)
-    return (
-        universe,
-        bag_patterns,
-        {
-            "prediction_paths": [str(path) for path in prediction_paths],
-            "prediction_universe_peptides": len(universe),
-            "prediction_bag_patterns": len(bag_patterns),
-            "prediction_rows": prediction_rows,
-            "missing_bags_outside_target_lengths": missing_bags_outside_target_lengths,
-        },
-    )
+            output.write(f">a|entrap_{index}|entrap_{index}\n{control}\n")
 
 
 def prepare_panel(
@@ -153,7 +98,7 @@ def prepare_panel(
     form_prediction_paths: list[Path],
     options: ControlPreparationOptions,
 ) -> dict:
-    """Append controls for supported targets, preserving retained FASTA record bytes.
+    """Append controls for supported targets, preserving retained FASTA identifiers and sequence spelling.
 
     Parameters
     ----------
@@ -191,7 +136,7 @@ def prepare_panel(
         if not options.min_length <= len(sequence) <= options.max_length
     }
     peptides = sorted({sequence for header, sequence in targets.items() if header not in outside_length})
-    universe, prediction_bags, prediction_metadata = _prediction_screen(prediction_paths, set(map(len, peptides)))
+    universe, prediction_bags = prediction_universe(prediction_paths, required_bag_lengths=set(map(len, peptides)))
 
     output_dir.mkdir(parents=True, exist_ok=False)
     configure_logging(output_dir / "prepare.log")
@@ -252,7 +197,9 @@ def prepare_panel(
         "shuffle_filter_iterations": audit,
         "inputs": {
             "source_fasta": str(source_fasta),
-            **prediction_metadata,
+            "prediction_paths": [str(path) for path in prediction_paths],
+            "prediction_universe_peptides": len(universe),
+            "prediction_bag_patterns": len(prediction_bags),
             "reference_records": len(reference),
             "target_records": len(targets),
         },
@@ -265,8 +212,8 @@ def prepare_panel(
 
     controls = {control: transfer_forms(target, control, target_forms[target]) for target, control in pairs}
     forms = pd.DataFrame(
-        _form_rows({target: "target" for target, _ in pairs}, target_forms)
-        + _form_rows(dict.fromkeys(controls, "entrapment"), controls)
+        form_rows({target: "target" for target, _ in pairs}, target_forms)
+        + form_rows(dict.fromkeys(controls, "entrapment"), controls)
     )
     forms.to_csv(output_dir / FORMS_NAME, sep="\t", index=False)
     receipt["appended_forms"] = {
@@ -379,22 +326,22 @@ def summarize_report(frame: pd.DataFrame, receipt: dict, policy: DIAReportPolicy
 @app.command()
 def prepare(config_path: Path = typer.Option(..., exists=True, dir_okay=False)) -> None:
     """Prepare one accepted control per retained plasma target and record all exclusions."""
-    config = OmegaConf.load(config_path).shuffled_entrapment
-    prediction_paths = sorted(Path(config.prediction_dir).glob(config.prediction_pattern))
+    config = load_config(config_path, "shuffled_entrapment")
+    prediction_paths = sorted(Path(config["prediction_dir"]).glob(config["prediction_pattern"]))
     form_paths = write_selected_predictions(
-        Path(config.selected_predictions_csv), prediction_paths, Path(config.form_prediction_dir)
+        Path(config["selected_predictions_csv"]), prediction_paths, Path(config["form_prediction_dir"])
     )
     prepare_panel(
-        Path(config.source_fasta),
+        Path(config["source_fasta"]),
         prediction_paths,
-        Path(config.target_dir),
+        Path(config["target_dir"]),
         form_prediction_paths=form_paths,
         options=ControlPreparationOptions(
-            min_length=config.library_min_length,
-            max_length=config.library_max_length,
-            mass_equiv_chunk_size=config.mass_equiv_chunk_size,
-            mass_equiv_batch_workers=config.mass_equiv_batch_workers,
-            workers=config.workers,
+            min_length=config["library_min_length"],
+            max_length=config["library_max_length"],
+            mass_equiv_chunk_size=config["mass_equiv_chunk_size"],
+            mass_equiv_batch_workers=config["mass_equiv_batch_workers"],
+            workers=config["workers"],
         ),
     )
 
@@ -402,39 +349,18 @@ def prepare(config_path: Path = typer.Option(..., exists=True, dir_okay=False)) 
 @app.command()
 def analyze(config_path: Path = typer.Option(..., exists=True, dir_okay=False)) -> None:
     """Write pooled and per-run FDP percentages and their counted populations."""
-    config = OmegaConf.load(config_path).shuffled_entrapment
-    report_path = Path(config.report)
-    columns = ["Run", "Protein.Ids", "Stripped.Sequence", "PEP"]
-    if "Decoy" in pq.read_schema(report_path).names:
-        columns.append("Decoy")
-    frame, _ = read_diann_report(report_path, columns, fdr_columns=("Q.Value",))
-    receipt = json.loads(Path(config.receipt).read_text())
-    policy = DIAReportPolicy(
-        q_value_max=config.q_value_max,
-        global_q_value_max=None,
-        pep_value_max=config.pep_value_max,
-        min_peptide_length=config.min_peptide_length,
-    )
-    summary = summarize_report(frame, receipt, policy, config.max_peptide_length)
-    output_dir = Path(config.analysis_dir)
+    settings = load_config(config_path)
+    config = settings["shuffled_entrapment"]
+    policy = DIAReportPolicy(**settings["acceptance_policy"])
+    report_path = Path(config["report"])
+    columns = ["Run", "Protein.Ids", "Stripped.Sequence", "PEP", *policy.enabled_thresholds]
+    frame, _ = read_diann_report(report_path, columns)
+    receipt = json.loads(Path(config["receipt"]).read_text())
+    summary = summarize_report(frame, receipt, policy, config["max_peptide_length"])
+    output_dir = Path(config["analysis_dir"])
     output_dir.mkdir(parents=True, exist_ok=False)
     configure_logging(output_dir / "analysis.log")
     summary.to_csv(output_dir / "fdp.tsv", sep="\t", index=False)
-    (output_dir / "analysis.json").write_text(
-        json.dumps(
-            {
-                "report": str(report_path),
-                "receipt": str(config.receipt),
-                "acceptance": policy.to_dict(),
-                "max_peptide_length": config.max_peptide_length,
-                "score": "lowest accepted PEP",
-                "fdp_unit": "percent",
-                "reference_shared_assignments": "excluded per observation",
-            },
-            indent=2,
-        )
-        + "\n"
-    )
     logger.info("Wrote FDP summaries to {}\n{}", output_dir, summary.to_string(index=False))
 
 

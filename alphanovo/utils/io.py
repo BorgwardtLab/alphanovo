@@ -137,7 +137,7 @@ def write_json_atomic(value: dict[str, object], path: Path) -> None:
     path : pathlib.Path
         Destination file.
     """
-    with _atomic_output_path(path) as temporary:
+    with atomic_output_path(path) as temporary:
         temporary.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -151,12 +151,13 @@ def write_tsv_atomic(frame: pd.DataFrame, path: Path) -> None:
     path : pathlib.Path
         Destination file.
     """
-    with _atomic_output_path(path) as temporary:
+    with atomic_output_path(path) as temporary:
         frame.to_csv(temporary, sep="\t", index=False)
 
 
 @contextmanager
-def _atomic_output_path(path: Path) -> Iterator[Path]:
+def atomic_output_path(path: Path) -> Iterator[Path]:
+    """Yield a sibling temporary path and replace the destination after a successful write."""
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     os.close(descriptor)

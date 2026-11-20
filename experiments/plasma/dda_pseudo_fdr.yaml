@@ -1,5 +1,6 @@
 defaults:
   - /dda_search
+  - prediction_inputs
   - _self_
 
 hydra:
@@ -7,8 +8,6 @@ hydra:
     - file://config
 
 plasma:
-  prediction_dir: ${oc.env:PLASMA_PREDICTIONS,/fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/predictions/fig4_plasma}
-  prediction_pattern: '*_predictions.csv'
   acquisition_dir: /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA/mzML
 
 acquisitions: {}
@@ -26,13 +25,8 @@ selection:
   filtering: group
   mass_equiv_max_substitutions: 2
   options:
-    score_min: null
-    use_anchor_bags: true
-    use_mass_equiv: true
-    mass_equiv_max_substitutions: ${selection.mass_equiv_max_substitutions}
     mass_equiv_chunk_size: 10000
-    require_full_coverage: false
-    remove_precursor_penalty: false
+    mass_equiv_max_substitutions: ${selection.mass_equiv_max_substitutions}
 
 msfragger:
   experiment: LabCohort_Neat
@@ -45,11 +39,16 @@ msfragger:
 
 workflow:
   stages:
+    analysis:
+      name: plasma-dda-score-selection
     search:
+      name: plasma-dda-reference-search
+      slurm_array_parallelism: 4
       cpus_per_task: 20
       slurm_additional_parameters:
         threads-per-core: 2
     extend_fasta:
+      name: plasma-dda-extend-fasta
       cpus_per_task: 8
       mem_gb: 64
       timeout_min: 120

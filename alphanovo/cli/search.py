@@ -45,9 +45,7 @@ __all__ = [
 def engine_thread_count(config: DictConfig) -> int:
     """Limit search threads to the configured, allocated and available logical CPUs."""
     requested = int(config.workflow.stages.search.cpus_per_task)
-    allocated = int(os.environ.get("SLURM_CPUS_PER_TASK", requested))
-    available = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else requested
-    return min(requested, allocated, available)
+    return min(requested, len(os.sched_getaffinity(0)))
 
 
 def _parse_stage[Step: StrEnum](steps: tuple[Step, ...], value: object, context: str) -> Step:
@@ -255,12 +253,10 @@ def submit_stages(
     """Submit the selected stages, each depending on the success of the previous one.
 
     Every stage runs ``function(config, *arguments)`` from ``stage_calls`` with
-    the resolved configuration. A list of argument tuples submits the stage as
-    an array with one task per tuple, and the next stage waits for every task.
-    Inference runs this way, one task per HDF input, and later stages read its
-    prediction CSVs. Once every stage is submitted, the job IDs are written to
-    ``paths.output_dir/manifest_name``. The file is a record of what was queued
-    and no stage reads it to decide what to run.
+    the resolved configuration. A tuple supplies one job's arguments. A list
+    of argument tuples supplies one job per array task. The job IDs are saved
+    in ``paths.output_dir/manifest_name`` as a record of what was
+    queued and no stage reads it to decide what to run.
 
     Parameters
     ----------
@@ -292,8 +288,10 @@ def submit_stages(
             executor.update_parameters(slurm_dependency=f"afterok:{previous_job_id}")
         function, arguments = stage_calls[step.value]
         if isinstance(arguments, list):
-            columns = [list(column) for column in zip(*arguments, strict=True)]
-            job_id = _base_job_id(executor.map_array(function, [resolved] * len(arguments), *columns)[0])
+            if not arguments:
+                raise ValueError(f"No array tasks supplied for {step}")
+            jobs = executor.map_array(function, [resolved] * len(arguments), *zip(*arguments, strict=True))
+            job_id = _base_job_id(jobs[0])
         else:
             job_id = _base_job_id(executor.submit(function, resolved, *arguments))
         job_ids[step.value] = job_id

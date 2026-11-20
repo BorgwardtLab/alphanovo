@@ -146,6 +146,16 @@ def parse_pattern(
     return elements
 
 
+def render_pattern(elements: Iterable[str | Counter]) -> str:
+    """Serialize a parsed pattern with the residues of each unordered bag sorted."""
+    return "".join(part if isinstance(part, str) else "[" + "".join(sorted(part.elements())) + "]" for part in elements)
+
+
+def pattern_width(elements: Iterable[str | Counter]) -> int:
+    """Count residues across ordered anchors and unordered bags."""
+    return sum(len(part) if isinstance(part, str) else part.total() for part in elements)
+
+
 def _merge_adjacent_anchors(elements: list) -> list:
     """Merge adjacent string anchors into single anchors.
 

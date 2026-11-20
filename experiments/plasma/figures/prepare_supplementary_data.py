@@ -14,9 +14,9 @@ from tempfile import TemporaryDirectory
 
 import pandas as pd
 import typer
-from omegaconf import OmegaConf
 
 from experiments.plasma.provenance import airr_inputs
+from experiments.plasma.provenance.provenance_common import load_config
 
 
 def main(
@@ -32,18 +32,22 @@ def main(
     output_dir : Path
         New directory for Supplementary Data 1.
     """
+    run(load_config(config_path), output_dir)
+
+
+def run(config: dict, output_dir: Path) -> None:
+    """Export the supplementary tables and manuscript source multiplicities."""
     if output_dir.exists():
         raise typer.BadParameter("Supplementary data directory must not already exist", param_hint="--output-dir")
-    config = OmegaConf.load(config_path)
-    figure = config.figure4
-    data = config.supplementary_data
-    figure_dir = Path(figure.output_dir)
+    figure = config["figure4"]
+    data = config["supplementary_data"]
+    figure_dir = Path(figure["output_dir"])
     supplement = figure_dir / "supplementary"
-    matching = Path(figure.ig_input_dir)
+    matching = Path(figure["ig_input_dir"])
     copies = _read_tsv(supplement / "inferred_peptide_framework_copy_counts.tsv")
     frameworks = _read_tsv(supplement / "inferred_framework_sequence_distribution.tsv").drop(columns="match_groups")
     peptides = (
-        _read_tsv(figure_dir / "peptide_evidence.tsv")[["workflow", "peptide", "provenance"]]
+        _read_tsv(figure_dir / "peptide_evidence.tsv")[["peptide", "provenance"]]
         .merge(
             copies[
                 [
@@ -68,8 +72,8 @@ def main(
     support = _read_tsv(matching / "airr_support.tsv")
     direct = support.loc[support.evidence.eq("direct")].rename(columns={"airr_donor": "donor"})
     donor_evidence = _donor_evidence(observations, direct)
-    entrapment = _pooled_entrapment(Path(data.entrapment_counts), set(observations.plasma_donor))
-    summary = _data_summary(peptides, frameworks, direct, Path(figure.cascade_dir) / "ncbi/matches.tsv")
+    entrapment = _pooled_entrapment(Path(data["entrapment_counts"]), set(observations.plasma_donor))
+    summary = _data_summary(peptides, frameworks, direct, Path(figure["cascade_dir"]) / "ncbi/matches.tsv")
 
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output_dir.parent) as temporary:
@@ -96,7 +100,7 @@ def _read_tsv(path: Path) -> pd.DataFrame:
 
 
 def _donor_evidence(observations: pd.DataFrame, direct: pd.DataFrame) -> pd.DataFrame:
-    keys = ["workflow", "peptide", "donor"]
+    keys = ["peptide", "donor"]
     columns = ["match_methods", "supporting_reads", "candidate_targets"]
     donors = observations.rename(columns={"plasma_donor": "donor"})[keys].assign(detected_in_plasma=True)
     for field in ("sequence_aa", "sequence_alignment_aa"):
@@ -147,7 +151,7 @@ def _data_summary(
         "framework_min": int(copies.min()),
         "framework_max": int(copies.max()),
         "direct_repertoire_peptides": direct.peptide.nunique(),
-        "direct_repertoire_pairs": len(direct[["workflow", "peptide", "donor"]].drop_duplicates()),
+        "direct_repertoire_pairs": len(direct[["peptide", "donor"]].drop_duplicates()),
     }
 
 

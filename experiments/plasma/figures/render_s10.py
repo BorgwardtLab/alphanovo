@@ -8,7 +8,6 @@ import typer
 from matplotlib.axes import Axes
 from matplotlib.ticker import AutoMinorLocator, MaxNLocator, StrMethodFormatter
 from matplotlib.transforms import blended_transform_factory
-from omegaconf import OmegaConf
 
 from alphanovo.utils.figures.colors import INK, LIGHT_GREY, MUTED, tint
 from alphanovo.utils.figures.defaults import plot_settings
@@ -16,16 +15,7 @@ from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.layout import page_point, page_rect, page_size_pt, panel_letter, save_artwork, text_width
 from alphanovo.utils.figures.units import MM_PER_INCH
 from experiments.plasma.figures.plasma_palette import SEARCH_COLORS
-
-PEPTIDE_COUNT_LABELS = {
-    "all_private_peptides": "All plasma-private peptides",
-    "private_reference_or_shared_peptides": "Plasma-private peptides with a reference or shared search assignment",
-    "private_peptides": "Private IG peptides",
-    "private_unique_airr_peptides": "Private IG peptides matching only donor's repertoire",
-    "inferred_private_peptides": "Plasma-private putative IG peptides",
-    "public_peptides": "Public IG peptides",
-    "private_airr_peptides": "Private IG matching own repertoire",
-}
+from experiments.plasma.provenance.provenance_common import load_config
 
 PANELS = (
     (
@@ -64,7 +54,7 @@ def main(
     config_path: Path = typer.Option(Path("experiments/plasma/analysis.yaml"), exists=True, dir_okay=False),
 ) -> None:
     """Render S10 beside its prepared donor count table."""
-    directory = Path(OmegaConf.load(config_path).figure4.output_dir) / "supplementary"
+    directory = Path(load_config(config_path, "figure4")["output_dir"]) / "supplementary"
     render(directory)
 
 

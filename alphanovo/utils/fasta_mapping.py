@@ -24,10 +24,12 @@ The function returns three collections:
 3. ``prot_to_pep`` - reverse mapping [protein identifier -> set of peptides].
 """
 
+import gc
 import multiprocessing
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import contextmanager
 from itertools import pairwise
 from pathlib import Path
 
@@ -217,6 +219,27 @@ def _scan_slice(bounds: tuple[int, int]) -> object:
     return scan(proteins[start:stop])
 
 
+@contextmanager
+def fork_pool(
+    workers: int, *, initializer: Callable | None = None, initargs: tuple = ()
+) -> Iterator[ProcessPoolExecutor | None]:
+    """Share the parent's read-only data with forked workers, or run serially."""
+    if workers == 1:
+        if initializer is not None:
+            initializer(*initargs)
+        yield None
+        return
+    gc.collect()
+    gc.freeze()
+    try:
+        with ProcessPoolExecutor(
+            workers, mp_context=multiprocessing.get_context("fork"), initializer=initializer, initargs=initargs
+        ) as pool:
+            yield pool
+    finally:
+        gc.unfreeze()
+
+
 def scan_protein_slices(scan: Callable[[list], object], proteins: list, workers: int) -> list:
     """Apply a scan to disjoint slices of a protein reference in forked processes.
 
@@ -254,12 +277,12 @@ def scan_protein_slices(scan: Callable[[list], object], proteins: list, workers:
         return [scan(proteins)]
     edges = np.linspace(0, len(proteins), workers * 4 + 1, dtype=np.int64)
     bounds = [(int(start), int(stop)) for start, stop in pairwise(edges) if stop > start]
-    with ProcessPoolExecutor(
+    with fork_pool(
         workers,
-        mp_context=multiprocessing.get_context("fork"),
         initializer=_keep_worker_scan,
         initargs=(scan, proteins),
     ) as pool:
+        assert pool is not None
         return list(pool.map(_scan_slice, bounds))
 
 

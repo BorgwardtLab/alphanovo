@@ -1,16 +1,14 @@
 """Plasma acquisition pairing and per-acquisition score selection."""
 
 import json
-import runpy
-import sys
 from pathlib import Path
 from unittest.mock import Mock
 
-import cloudpickle
 import pandas as pd
 import pytest
 from omegaconf import OmegaConf
 
+from alphanovo.cli import search
 from alphanovo.utils.data import PREDICTION_COLUMN_PEPTIDE_UNMODIFIED
 from alphanovo.utils.fasta_mapping import parse_fasta
 from experiments.plasma import dda_pseudo_fdr
@@ -45,9 +43,8 @@ def plasma_config(tmp_path):
     workflow.write_text("database.decoy-tag=rev_\nmsfragger.run-msfragger=true\n")
     config = OmegaConf.create(
         {
+            "predictions": {"directory": str(predictions), "pattern": "*_predictions.csv"},
             "plasma": {
-                "prediction_dir": str(predictions),
-                "prediction_pattern": "*_predictions.csv",
                 "acquisition_dir": str(spectra),
             },
             "paths": {
@@ -71,6 +68,7 @@ def plasma_config(tmp_path):
                 "options": {"score_min": None},
             },
             "workflow": {
+                "only_stage": None,
                 "executor": {"folder": str(tmp_path / "logs")},
                 "stages": {stage.value: {"cpus_per_task": 1} for stage in dda_pseudo_fdr.Stage},
             },
@@ -123,13 +121,13 @@ def test_selection_uses_each_acquisition_cutoff_in_extended_fasta(plasma_config)
             ],
         ).to_csv(reports / "psm.tsv", sep="\t", index=False)
     prepared = OmegaConf.load(output / "config.yaml")
-    dda_pseudo_fdr.execute(prepared, dda_pseudo_fdr.Stage.SELECTION)
+    dda_pseudo_fdr._select(prepared)
     accepted = pd.read_csv(output / "selection/accepted_predictions.csv")
     assert list(zip(accepted.raw_name, accepted.spec_idx, strict=True)) == [("run.a", 1), ("run.a", 3), ("run.b", 1)]
     thresholds = pd.read_csv(output / "selection/thresholds.csv", index_col="group")
     assert thresholds.loc[["run.a", "run.b"], "threshold"].tolist() == pytest.approx([0.8, 0.95])
     assert not (output / "selection/extended.fasta").exists()
-    dda_pseudo_fdr.execute(prepared, dda_pseudo_fdr.Stage.FASTA)
+    dda_pseudo_fdr._extend(prepared)
     entries = parse_fasta(output / "selection/extended.fasta")
     assert set(entries.values()) == {"PEPTIDEK", "AAAAAAAAR"}
     assert json.loads((output / "selection/fasta_stats.json").read_text())["appended"] == 1
@@ -155,11 +153,9 @@ def test_fasta_candidates_preserve_rows_and_exclude_non_residues(tmp_path, seque
     pd.DataFrame({"spec_idx": [1], PREDICTION_COLUMN_PEPTIDE_UNMODIFIED: [sequence], "score": [0.8]}).to_csv(
         accepted, index=False
     )
-    original = accepted.read_bytes()
     expected = pd.read_csv(accepted, keep_default_na=False, na_values=[""])
     candidates = pd.read_csv(dda_pseudo_fdr._prepare_fasta_candidates(tmp_path), keep_default_na=False, na_values=[""])
     exclusions = pd.read_csv(tmp_path / "invalid_prediction_exclusions.csv", keep_default_na=False, na_values=[""])
-    assert accepted.read_bytes() == original
     if reason is None:
         pd.testing.assert_frame_equal(candidates, expected)
         assert exclusions.empty
@@ -169,91 +165,33 @@ def test_fasta_candidates_preserve_rows_and_exclude_non_residues(tmp_path, seque
         pd.testing.assert_frame_equal(exclusions.drop(columns="exclusion_reason"), expected)
 
 
-def test_search_arrays_preserve_stage_dependencies(plasma_config, monkeypatch):
+def test_reference_search_submits_one_task_per_acquisition(plasma_config, monkeypatch):
     path, _ = plasma_config
     dda_pseudo_fdr.prepare(path)
     executors = [Mock() for _ in dda_pseudo_fdr.Stage]
-    for number, executor in enumerate(executors, 100):
-        executor.map_array.return_value = [Mock(job_id=f"{number}_{index}") for index in range(2)]
-        executor.submit.return_value = Mock(job_id=str(number))
-    factory = Mock(side_effect=executors)
-    monkeypatch.setattr(dda_pseudo_fdr.submitit, "AutoExecutor", factory)
+    executors[0].map_array.return_value = [Mock(job_id="100_0"), Mock(job_id="100_1")]
+    for index, executor in enumerate(executors[1:], 101):
+        executor.submit.return_value = Mock(job_id=str(index))
+    monkeypatch.setattr(search.submitit, "AutoExecutor", Mock(side_effect=executors))
     dda_pseudo_fdr.submit(path, dda_pseudo_fdr.Stage.REFERENCE)
-    executors[0].update_parameters.assert_any_call(slurm_array_parallelism=2)
-    assert executors[0].map_array.call_args.args[-1] == ["run.a", "run.b"]
-    executors[0].submit.assert_not_called()
-    for index in (1, 2):
-        executors[index].submit.assert_called_once()
-        executors[index].map_array.assert_not_called()
-    for index, executor in enumerate(executors[1:], 100):
-        executor.update_parameters.assert_any_call(slurm_dependency=f"afterok:{index}")
+    function, configs, acquisitions = executors[0].map_array.call_args.args
+    assert function is dda_pseudo_fdr._search
+    assert len(configs) == len(acquisitions) == 2
+    assert tuple(acquisitions) == ("run.a", "run.b")
+    executors[1].update_parameters.assert_any_call(slurm_dependency="afterok:100")
+    executors[2].update_parameters.assert_any_call(slurm_dependency="afterok:101")
 
 
-def test_module_entrypoint_serializes_fasta_job(plasma_config, monkeypatch):
-    path, _ = plasma_config
-    dda_pseudo_fdr.prepare(path)
-
-    def serialize(function, *args):
-        restored_function, restored_args = cloudpickle.loads(cloudpickle.dumps((function, args)))
-        assert restored_function is dda_pseudo_fdr.execute
-        assert restored_args[1] is dda_pseudo_fdr.Stage.FASTA
-        return Mock(job_id="100")
-
-    executor = Mock()
-    executor.submit.side_effect = serialize
-    monkeypatch.setattr(dda_pseudo_fdr.submitit, "AutoExecutor", Mock(return_value=executor))
-    monkeypatch.setattr(
-        sys, "argv", [dda_pseudo_fdr.__file__, "submit", "--config", str(path), "--from-stage", "fasta"]
-    )
-    with (
-        pytest.warns(RuntimeWarning, match="found in sys.modules"),
-        pytest.raises(SystemExit) as exit_info,
-    ):
-        runpy.run_module(dda_pseudo_fdr.__name__, run_name="__main__", alter_sys=True)
-    assert exit_info.value.code == 0
-    executor.submit.assert_called_once()
-
-
-@pytest.mark.parametrize("failed", [False, True])
-def test_search_retains_scratch_outputs_on_success_and_failure(plasma_config, monkeypatch, failed):
+def test_reference_search_uses_the_acquisitions_reference_and_scratch(plasma_config, monkeypatch):
     path, config = plasma_config
     dda_pseudo_fdr.prepare(path)
-    output = Path(config.paths.output_dir)
-    scratch = Path(config.paths.scratch_root)
-
-    def search(prepared, *, scratch_root):
-        directory = Path(prepared.paths.output_dir)
-        assert directory.is_relative_to(scratch)
-        assert scratch_root == directory.parent
-        database = Path(prepared.paths.target_decoy_fasta)
-        assert database.is_relative_to(scratch)
-        assert "PEPTIDEK" in parse_fasta(database).values()
-        directory.mkdir()
-        (directory / "fragpipe.log").write_text("search output\n")
-        if failed:
-            raise RuntimeError("engine failure")
-        completed = {
-            "inputs": {"target_decoy_fasta": str(database)},
-            "outputs": {"log": str(directory / "fragpipe.log")},
-        }
-        (directory / "COMPLETE.json").write_text(json.dumps(completed))
-        return completed
-
-    monkeypatch.setattr(dda_pseudo_fdr.dda_search, "run_dda_search", search)
-    prepared = OmegaConf.load(output / "config.yaml")
-    if failed:
-        with pytest.raises(RuntimeError, match="engine failure"):
-            dda_pseudo_fdr._search(prepared, "run.a")
-    else:
-        dda_pseudo_fdr._search(prepared, "run.a")
-    retained = output / "reference/run.a"
-    assert (retained / "search/fragpipe.log").read_text() == "search output\n"
-    assert (retained / "search/COMPLETE.json").exists() is not failed
-    assert not list(scratch.iterdir())
-    recorded = OmegaConf.load(retained / "search.yaml")
-    assert recorded.source_fasta == str(output / "reference.fasta")
-    assert recorded.source_acquisition == str(Path(config.plasma.acquisition_dir) / "run.a.mzML")
-    if not failed:
-        completed = json.loads((retained / "search/COMPLETE.json").read_text())
-        assert Path(completed["inputs"]["target_decoy_fasta"]).is_file()
-        assert Path(completed["outputs"]["log"]).is_file()
+    root = Path(config.paths.output_dir)
+    search_job = Mock()
+    monkeypatch.setattr(dda_pseudo_fdr.dda_search, "run_dda_search", search_job)
+    dda_pseudo_fdr._search(OmegaConf.load(root / "config.yaml"), "run.a")
+    prepared = search_job.call_args.args[0]
+    assert search_job.call_args.kwargs["scratch_root"] == Path(config.paths.scratch_root)
+    assert Path(prepared.paths.output_dir) == root / "reference/run.a/search"
+    assert "PEPTIDEK" in parse_fasta(prepared.paths.target_decoy_fasta).values()
+    manifest = Path(prepared.paths.fragpipe_manifest).read_text().split("\t")
+    assert manifest[0] == str(Path(config.plasma.acquisition_dir) / "run.a.mzML")

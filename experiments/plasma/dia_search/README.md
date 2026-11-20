@@ -15,15 +15,12 @@ uv run python -m experiments.plasma.dda_pseudo_fdr submit
 
 `submit` queues the reference searches, per-acquisition 1% pseudo-FDR selection, and pooled FASTA extension in dependency order. Its final job produces `selection/extended.fasta`. Each acquisition’s threshold measures agreement with its available reference labels. The fixed-score historical DDA ladder comparison has its own search inputs.
 
-On Hyde, the DDA profile requests 20 logical CPUs per acquisition. A cohort run with the same thread limit completed in 183–273 seconds per acquisition and averaged 5.3 CPUs across staging and computation. The archived reference searches used 64 or 128 engine threads. The DIA profile requests 128 logical CPUs for the pooled search. The archived expanded DIA-NN process averaged 57 logical CPUs and reached 128 at the 95th percentile. Both profiles set two threads per core and cap engine threads at the configured request, SLURM allocation and available affinity.
-
 Compose the DIA configuration and run the control preparation after the FASTA job has completed. It recovers the selected prediction rows by acquisition, scan and beam, then writes the searched FASTA, paired modification forms, excluded targets and paired sequences under `$PLASMA_DIA_ROOT/target/`.
 
 ```bash
 mkdir -p "$PLASMA_DIA_ROOT"
 uv run python scripts/dia_search.py +plasma=dia_pseudo_fdr --cfg job --resolve > "$PLASMA_DIA_ROOT/config.yaml"
-sbatch -p p.hpcl94c -c 32 --threads-per-core=2 --mem=96G -t 02:00:00 \
-  --wrap='export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1; uv run python -m experiments.plasma.dia_search.shuffled_entrapment prepare --config-path "$PLASMA_DIA_ROOT/config.yaml"'
+uv run python -m experiments.plasma.stages --group controls --config "$PLASMA_DIA_ROOT/config.yaml"
 ```
 
 ## Search the paired DIA acquisitions
@@ -45,7 +42,7 @@ uv run python -m experiments.plasma.dia_search.shuffled_entrapment analyze \
 
 ## Compare pooled BCR search databases
 
-Pool the annotated aligned V(D)J translations from all 18 donors. The pooled FASTA retains each distinct literal BCR sequence once in addition to the existing reference entries. DIA-NN searches it with relaxed protein inference and with protein inference disabled, using the same predicted library. Run database preparation in a CPU allocation. The example uses the archived donor FASTAs. For FASTAs rebuilt by stage 03, set `AIRR_DIR` to `$PWD/output/plasma/airr/sequence_alignment_aa`.
+Pool the annotated aligned V(D)J translations from all 18 donors. The pooled FASTA retains each distinct literal BCR sequence once in addition to the existing reference entries. DIA-NN searches it with relaxed protein inference and with protein inference disabled, using the same predicted library. Run database preparation in a CPU allocation. The example uses the archived donor FASTAs. For regenerated FASTAs, set `AIRR_DIR` to the configured `bcr.fasta.sequence_alignment_aa` directory.
 
 ```bash
 export BCR_ROOT="$PWD/output/plasma/pooled_bcr"
@@ -67,6 +64,7 @@ uv run python scripts/dia_search.py +plasma=analysis \
   diann.protein_inference=disabled workflow.stages.search.mem_gb=256
 
 uv run python -m experiments.plasma.dia_search.pooled_bcr_comparison \
+  --config-path "$PLASMA_DIA_ROOT/config.yaml" \
   --reference "$PLASMA_DIA_ROOT/search/uniprot_contaminants/search_LabCohort_Neat_diann" \
   --bcr-relaxed "$BCR_ROOT/relaxed/search_LabCohort_Neat_diann" \
   --bcr-disabled "$BCR_ROOT/disabled/search_LabCohort_Neat_diann" \

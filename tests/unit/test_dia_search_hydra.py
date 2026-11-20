@@ -144,7 +144,7 @@ def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, execut
 
     assert tuple(job_ids) == tuple(stage.value for stage in dia_search.DIASearchStep)
     assert executors[0].map_array.call_args.args[0] is search.run_inference_job
-    assert executors[0].map_array.call_args.args[3] == hdf_files
+    assert list(executors[0].map_array.call_args.args[3]) == hdf_files
     assert [executor.submit.call_args.args[0] for executor in executors[1:]] == [
         search.run_extend_fasta_job,
         dia_search.run_speclib_job,

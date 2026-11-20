@@ -5,8 +5,7 @@ reference-only FragPipe search per acquisition supplies accepted spectrum labels
 pseudo-FDR method selects a score cutoff for each acquisition and removes labelled
 disagreements. A separate stage reads these saved predictions and extends the
 human and contaminant FASTA with retained novel predictions for cohort DIA.
-Each acquisition runs entirely in node-local scratch; completed or partial
-search outputs are copied back before its workspace is removed.
+The shared DDA search runner prepares each acquisition and stages its spectra in the configured scratch directory.
 
 Run from the repository root::
 
@@ -20,31 +19,26 @@ Thresholds are written to ``selection/thresholds.csv`` under the output root.
 """
 
 import json
-import shutil
 from dataclasses import asdict
 from enum import StrEnum
-from importlib import import_module
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Annotated
 
 import pandas as pd
-import submitit
 import typer
-from hydra import compose, initialize_config_dir
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
-from pyprojroot import find_root
+from pyprojroot import here
 
 from alphanovo.cli import dda_search, pseudo_fdr
 from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta, load_reference_fasta
-from alphanovo.cli.search import require_files
+from alphanovo.cli.search import require_files, select_steps, submit_stages
 from alphanovo.utils.data import PREDICTION_COLUMN_PEPTIDE_UNMODIFIED
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import STANDARD_AMINO_ACIDS
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.plasma.provenance.provenance_common import load_config
 
-ROOT = find_root("pyproject.toml", start=Path(__file__).parent)
 CONFIG = Path(__file__).with_suffix(".yaml")
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 
@@ -58,9 +52,8 @@ class Stage(StrEnum):
 
 
 def _load_config(path: Path) -> DictConfig:
-    with initialize_config_dir(version_base="1.3", config_dir=str(path.resolve().parent)):
-        config = compose(config_name=path.stem)
-    config.paths.output_dir = str((ROOT / config.paths.output_dir).resolve())
+    config = OmegaConf.create(load_config(path))
+    config.paths.output_dir = str((here() / config.paths.output_dir).resolve())
     return config
 
 
@@ -74,7 +67,7 @@ def prepare(config: Annotated[Path, typer.Option()] = CONFIG) -> None:
         Experiment configuration composed over the shared DDA defaults.
     """
     configuration = _load_config(config)
-    predictions = sorted(Path(configuration.plasma.prediction_dir).glob(configuration.plasma.prediction_pattern))
+    predictions = sorted(Path(configuration.predictions.directory).glob(configuration.predictions.pattern))
     if not predictions:
         raise FileNotFoundError("No plasma prediction files matched the configured pattern")
     acquisitions = {path.name.removesuffix("_predictions.csv"): str(path) for path in predictions}
@@ -105,30 +98,10 @@ def _search(config: DictConfig, acquisition: str) -> None:
     root = Path(config.paths.output_dir)
     directory = root / "reference" / acquisition
     directory.mkdir(parents=True, exist_ok=False)
-    source = root / "reference.fasta"
+    (directory / "extended.fasta").symlink_to((root / "reference.fasta").resolve())
     spectrum = next(Path(path) for path in config.paths.dda_files if Path(path).stem == acquisition)
-    with TemporaryDirectory(prefix="plasma-dda-", dir=config.paths.scratch_root) as temporary:
-        workspace = Path(temporary)
-        try:
-            configure_logging(workspace / "workflow.log")
-            shutil.copy2(source, workspace / "extended.fasta")
-            search_config = OmegaConf.merge(config, {"paths": {"output_dir": str(workspace)}})
-            prepared = dda_search.prepare_search_inputs(search_config, [spectrum], workspace / "extended.fasta")
-            recorded = OmegaConf.merge(prepared, {"source_fasta": str(source), "source_acquisition": str(spectrum)})
-            OmegaConf.save(recorded, workspace / "search.yaml", resolve=True)
-            completed = dda_search.run_dda_search(prepared, scratch_root=workspace)
-            (workspace / "search/COMPLETE.json").unlink()
-        finally:
-            shutil.copytree(workspace, directory, dirs_exist_ok=True)
-        for group in ("inputs", "outputs"):
-            completed[group] = {
-                key: str(directory / Path(path).relative_to(workspace))
-                if Path(path).is_relative_to(workspace)
-                else path
-                for key, path in completed[group].items()
-            }
-        completed["inputs"].update(source_fasta=str(source), acquisition_0=str(spectrum))
-        (directory / "search/COMPLETE.json").write_text(json.dumps(completed, indent=2) + "\n")
+    search_config = OmegaConf.merge(config, {"paths": {"output_dir": str(directory)}})
+    dda_search._run_search_job(search_config, [spectrum])
 
 
 def _select(config: DictConfig) -> None:
@@ -181,26 +154,6 @@ def _extend(config: DictConfig) -> None:
     logger.info("Appended {} peptides to {}", result.stats.appended, target)
 
 
-def execute(config: DictConfig, stage: Stage) -> None:
-    """Run one stage within its CPU allocation.
-
-    Parameters
-    ----------
-    config : DictConfig
-        Resolved configuration saved by ``prepare``.
-    stage : Stage
-        Score selection or FASTA extension.
-    """
-    root = Path(config.paths.output_dir)
-    configure_logging(root / f"{stage.value}.log")
-    if stage is Stage.SELECTION:
-        _select(config)
-    elif stage is Stage.FASTA:
-        _extend(config)
-    else:
-        raise ValueError(f"Search stage {stage} requires an acquisition array")
-
-
 @app.command()
 def submit(
     config: Annotated[Path, typer.Option()] = CONFIG,
@@ -221,30 +174,15 @@ def submit(
     if (root / manifest).exists():
         raise FileExistsError(root / manifest)
     configure_logging(root / "workflow.log")
-    stages = tuple(Stage)
-    selected = stages[stages.index(from_stage) :]
-    acquisitions = list(configuration.acquisitions)
-    job_ids = {}
-    previous = None
-    for stage in selected:
-        executor = submitit.AutoExecutor(**OmegaConf.to_container(configuration.workflow.executor))
-        executor.update_parameters(**OmegaConf.to_container(configuration.workflow.stages[stage.value]))
-        if previous is not None:
-            executor.update_parameters(slurm_dependency=f"afterok:{previous}")
-        if stage is Stage.REFERENCE:
-            executor.update_parameters(slurm_array_parallelism=len(acquisitions))
-            jobs = executor.map_array(_search, [configuration] * len(acquisitions), acquisitions)
-            job = jobs[0]
-        else:
-            job = executor.submit(execute, configuration, stage)
-        previous = str(job.job_id).split("_", maxsplit=1)[0]
-        job_ids[stage.value] = previous
-        (root / manifest).write_text(
-            json.dumps({"selected_stages": list(selected), "job_ids": job_ids}, indent=2) + "\n"
-        )
-        logger.info("Submitted {} as SLURM job {}", stage.value, previous)
+    configuration.workflow.from_stage = from_stage.value
+    steps = select_steps(configuration, tuple(Stage))
+    calls = {
+        Stage.REFERENCE: (_search, [(name,) for name in configuration.acquisitions]),
+        Stage.SELECTION: (_select, ()),
+        Stage.FASTA: (_extend, ()),
+    }
+    submit_stages(configuration, steps, calls, manifest)
 
 
 if __name__ == "__main__":
-    # Keep Submitit workers importable when this module runs with -m.
-    import_module("experiments.plasma.dda_pseudo_fdr").app()
+    app()

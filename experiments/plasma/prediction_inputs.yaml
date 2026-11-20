@@ -1,0 +1,4 @@
+# @package _global_
+predictions:
+  directory: ${oc.env:PLASMA_PREDICTIONS,/fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/predictions/fig4_plasma}
+  pattern: "*_predictions.csv"

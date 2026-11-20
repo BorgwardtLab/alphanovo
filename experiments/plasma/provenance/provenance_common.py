@@ -1,15 +1,18 @@
 """Shared strict peptide-table handling for the plasma provenance stages."""
 
 import csv
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
-from omegaconf import OmegaConf
+from hydra import compose, initialize_config_dir
+from omegaconf import DictConfig, OmegaConf
+from pyprojroot import here
 
 
-def load_config(path: Path, section: str) -> dict:
+def load_config(path: Path | DictConfig, section: str | None = None) -> dict:
     """Read resolved workflow settings from the selected configuration section.
 
     Parameters
@@ -24,7 +27,20 @@ def load_config(path: Path, section: str) -> dict:
     dict
         Resolved settings supplied by the user.
     """
-    return OmegaConf.to_container(OmegaConf.load(path)[section], resolve=True)
+    config = path if isinstance(path, DictConfig) else OmegaConf.load(path)
+    if "defaults" in config:
+        if path.resolve().parent == here() / "experiments/plasma" and path.stem in {"analysis", "dia_pseudo_fdr"}:
+            with initialize_config_dir(version_base="1.3", config_dir=str(here() / "config")):
+                config = compose(config_name="dia_search", overrides=[f"+plasma={path.stem}"])
+        else:
+            with initialize_config_dir(version_base="1.3", config_dir=str(path.resolve().parent)):
+                config = compose(config_name=path.stem)
+    return OmegaConf.to_container(config if section is None else config[section], resolve=True)
+
+
+def sequence_id(sequence: str) -> str:
+    """Hash the exact ungapped sequence used for model inference."""
+    return hashlib.sha256(sequence.encode("ascii")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -35,7 +51,7 @@ class PeptideMappingEvidence:
     ----------
     mass_equivalents, anchor_bags : tuple[str, ...]
         Concrete sequences and patterns supported at peptide coordinates.
-    alpha_representatives, original_predictions : tuple[str, ...]
+    alpha_representatives : tuple[str, ...]
         Linked parents and original predictions, separate from concrete query variants.
     anchor_bag_representation : str
         ``raw`` patterns require one expansion. ``projected_complete`` patterns
@@ -45,7 +61,6 @@ class PeptideMappingEvidence:
     mass_equivalents: tuple[str, ...]
     anchor_bags: tuple[str, ...]
     alpha_representatives: tuple[str, ...]
-    original_predictions: tuple[str, ...]
     anchor_bag_representation: str = "raw"
 
     def __post_init__(self) -> None:
@@ -84,7 +99,6 @@ def read_mapping_evidence(
             "mass_equivalents",
             "anchor_bags",
             "alpha_representatives",
-            "original_predictions",
             "anchor_bag_representation",
         }
         missing = required - set(reader.fieldnames or ())
@@ -103,7 +117,6 @@ def read_mapping_evidence(
                     "mass_equivalents",
                     "anchor_bags",
                     "alpha_representatives",
-                    "original_predictions",
                 )
             }
             if any(not isinstance(value, str) or not value for value in values["mass_equivalents"]):
@@ -115,27 +128,6 @@ def read_mapping_evidence(
     if missing_peptides:
         raise ValueError(f"{path} lacks peptide evidence: {sorted(missing_peptides)[:5]}")
     return evidence
-
-
-def read_json(path: Path) -> dict[str, object]:
-    """Read a required JSON object.
-
-    Parameters
-    ----------
-    path : pathlib.Path
-        JSON file path.
-
-    Returns
-    -------
-    dict[str, object]
-        Parsed object.
-    """
-    if not path.is_file():
-        raise FileNotFoundError(f"provenance manifest not found: {path}")
-    value = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(value, dict):
-        raise TypeError(f"provenance manifest must contain an object: {path}")
-    return value
 
 
 def read_peptides(path: Path) -> tuple[str, ...]:

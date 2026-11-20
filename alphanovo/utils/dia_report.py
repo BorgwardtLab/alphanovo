@@ -2,47 +2,12 @@
 
 from collections.abc import Collection, Sequence
 from dataclasses import asdict, dataclass
-from math import isfinite
-from numbers import Integral, Real
 from pathlib import Path
 
 import pandas as pd
 import pyarrow.parquet as pq
 
 DEFAULT_FDR_COLUMNS = ("Q.Value", "Global.Q.Value")
-
-
-def classify_entrapment_proteins(
-    protein_ids: str,
-    target_marker: str = "alphanovo",
-    entrapment_marker: str = "entrap",
-) -> tuple[bool, bool, bool]:
-    """Classify a semicolon-delimited protein assignment.
-
-    Parameters
-    ----------
-    protein_ids : str
-        Protein identifiers assigned to one discovery.
-    target_marker : str, optional
-        Substring identifying an appended target record.
-    entrapment_marker : str, optional
-        Substring identifying an entrapment record.
-
-    Returns
-    -------
-    tuple[bool, bool, bool]
-        Whether the assignment contains an entrapment, appended target, and
-        original-reference protein, respectively.
-    """
-    accessions = str(protein_ids).split(";")
-    return (
-        any(entrapment_marker in accession for accession in accessions),
-        any(target_marker in accession for accession in accessions),
-        any(
-            accession and entrapment_marker not in accession and target_marker not in accession
-            for accession in accessions
-        ),
-    )
 
 
 @dataclass
@@ -99,11 +64,8 @@ def split_entrapment_observations(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd
     """
     classifications = {}
     for value in frame["Protein.Ids"].dropna().unique():
-        if not isinstance(value, str):
-            raise TypeError("DIA-NN Protein.Ids must contain strings or missing values")
-        identifiers = ";".join(identifier.strip().lower() for identifier in value.split(";") if identifier.strip())
-        entrapment, target, reference = classify_entrapment_proteins(identifiers)
-        classifications[value] = entrapment and not (target or reference)
+        ids = classify_biological_protein_ids(value)
+        classifications[value] = not (ids.origin_missing or ids.reference or ids.contaminants or ids.alphanovo)
     control_only = frame["Protein.Ids"].map(classifications).eq(other=True)
     return frame.loc[~control_only].copy(), frame.loc[control_only].copy()
 
@@ -121,9 +83,6 @@ class DIAReportPolicy:
         ``None`` disables the corresponding requirement.
     min_peptide_length : int | None, optional
         Minimum literal Stripped.Sequence length, applied to individual rows.
-    lib_q_value_max, lib_peptidoform_q_value_max : float | None, optional
-        Inclusive library precursor and peptidoform limits. ``None`` disables
-        the corresponding requirement; both are disabled by default.
 
     Notes
     -----
@@ -134,33 +93,18 @@ class DIAReportPolicy:
 
     q_value_max: float = 0.01
     global_q_value_max: float | None = 0.01
-    lib_q_value_max: float | None = None
-    lib_peptidoform_q_value_max: float | None = None
     pep_value_max: float | None = None
     min_peptide_length: int | None = None
 
     def __post_init__(self) -> None:
-        thresholds = asdict(self)
-        minimum = thresholds.pop("min_peptide_length")
-        if minimum is not None and (isinstance(minimum, bool) or not isinstance(minimum, Integral) or minimum < 1):
-            raise ValueError("min_peptide_length must be a positive integer or None")
-        for name, threshold in thresholds.items():
-            if threshold is None and name != "q_value_max":
-                continue
-            if (
-                isinstance(threshold, bool)
-                or not isinstance(threshold, Real)
-                or not isfinite(threshold)
-                or not 0 <= threshold <= 1
-            ):
-                raise ValueError(f"{name} must be a finite threshold within [0, 1]")
+        if self.min_peptide_length is not None and self.min_peptide_length < 1:
+            raise ValueError("min_peptide_length must be positive")
+        if any(not 0 <= limit <= 1 for limit in self.enabled_thresholds.values()):
+            raise ValueError("Confidence thresholds must lie within [0, 1]")
 
     def to_dict(self) -> dict[str, float | int | None]:
-        """Return manifest-ready configuration, retaining disabled thresholds."""
-        values = asdict(self)
-        minimum = values.pop("min_peptide_length")
-        thresholds = {name: float(value) if value is not None else None for name, value in values.items()}
-        return {**thresholds, "min_peptide_length": int(minimum) if minimum is not None else None}
+        """Return the configured thresholds, including disabled filters."""
+        return asdict(self)
 
     @property
     def enabled_thresholds(self) -> dict[str, float]:
@@ -169,8 +113,6 @@ class DIAReportPolicy:
             "Q.Value": self.q_value_max,
             "Global.Q.Value": self.global_q_value_max,
             "PEP": self.pep_value_max,
-            "Lib.Q.Value": self.lib_q_value_max,
-            "Lib.Peptidoform.Q.Value": self.lib_peptidoform_q_value_max,
         }
         return {column: threshold for column, threshold in thresholds.items() if threshold is not None}
 
@@ -269,4 +211,15 @@ def read_diann_report(
         choices = ", ".join(fdr_columns)
         raise ValueError(f"DIA-NN report is missing an FDR column; expected one of: {choices}")
     columns = list(dict.fromkeys([*required_columns, fdr_column]))
+    if "Decoy" in available and "Decoy" not in columns:
+        columns.append("Decoy")
     return pq.read_table(report_path, columns=columns).to_pandas(), fdr_column
+
+
+def read_accepted_report(path: Path, policy: DIAReportPolicy, columns: Collection[str]) -> pd.DataFrame:
+    """Read the requested DIA-NN columns and select accepted target observations."""
+    required = set(columns).union(policy.enabled_thresholds)
+    if policy.min_peptide_length is not None:
+        required.add("Stripped.Sequence")
+    frame, _ = read_diann_report(path, sorted(required))
+    return filter_accepted_report(frame, policy)

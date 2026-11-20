@@ -43,7 +43,7 @@ def test_predicted_forms_take_the_union_above_the_score_floor(prediction_csv) ->
         ],
     )
 
-    forms = predicted_forms(path, {"IMK"})
+    forms = predicted_forms([path], {"IMK"})
 
     assert forms == {"IMK": {((2, "Oxidation@M"),), ()}}
 
@@ -51,7 +51,7 @@ def test_predicted_forms_take_the_union_above_the_score_floor(prediction_csv) ->
 def test_predicted_forms_require_every_sequence(prediction_csv) -> None:
     path = prediction_csv("predictions.csv", [("IMK", "", "", 0.95)])
     with pytest.raises(ValueError, match="lack a prediction"):
-        predicted_forms(path, {"IMK", "AAAK"})
+        predicted_forms([path], {"IMK", "AAAK"})
 
 
 def test_transfer_keeps_termini_and_follows_repeated_residues() -> None:
