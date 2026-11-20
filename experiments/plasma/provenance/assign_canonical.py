@@ -34,7 +34,7 @@ from experiments.plasma.provenance import peptide_projection
 from experiments.plasma.provenance.airr_inputs import donor_from_run, donor_sort_key
 from experiments.plasma.provenance.peptide_projection import project_peptide_evidence
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, load_config
-from experiments.plasma.provenance.sequence_relation import _bag_hits, _prepare
+from experiments.plasma.provenance.sequence_relation import iter_anchor_bag_matches, prepare_relation_matchers
 
 app = typer.Typer(add_completion=False)
 _worker_inputs: dict
@@ -149,11 +149,11 @@ def _symbolic_bag_matches(
         pattern: PeptideMappingEvidence((), (pattern,), (), anchor_bag_representation="projected_complete")
         for pattern in pattern_to_peptides
     }
-    _unused_strings, prepared = _prepare(evidence)
+    _unused_strings, prepared = prepare_relation_matchers(evidence)
     matches: dict[str, set[str]] = defaultdict(set)
     for batch in batched(records.items(), 1000, strict=False):
         sequences = [normalize_peptide_sequence(sequence) for _, sequence in batch]
-        for index, pattern, *_span in _bag_hits(sequences, prepared):
+        for index, pattern, *_span in iter_anchor_bag_matches(sequences, prepared):
             matches[pattern].add(batch[index][0])
     return dict(matches)
 
@@ -468,9 +468,9 @@ def _projection_task(task: tuple[str, ProjectionShard]) -> tuple[str, Projection
         )
     finally:
         # Shards preserve original-level locality without retaining every shard's graphs.
-        peptide_projection._coordinate_graph.cache_clear()
+        peptide_projection.cached_coordinate_graph.cache_clear()
         peptide_projection._boundary_pairs.cache_clear()
-        peptide_projection._candidate_variants.cache_clear()
+        peptide_projection.ordered_mass_variants.cache_clear()
         peptide_projection._atomic_variants.cache_clear()
 
 
@@ -607,7 +607,6 @@ def _assignment_tables(
         assignments.append(
             {
                 "peptide": peptide,
-                "canonical_source": "uniprot",
                 "provenance": "canonical" if canonical_sources else "noncanonical",
                 "search_identified": True,
                 "alphanovo_identified": bool(evidence.alphanovo_ids),
@@ -626,16 +625,12 @@ def _assignment_tables(
             {
                 "peptide": peptide,
                 "provenance": "canonical" if canonical_sources else "unassigned",
-                "search_sources": "uniprot",
-                "alphanovo_sources": "uniprot" if evidence.alphanovo_ids else "",
-                "origin_missing_sources": "uniprot" if evidence.origin_missing else "",
                 "canonical_sources": ";".join(sorted(canonical_sources)),
                 "canonical_match_methods": match_method,
             }
         )
     columns = (
         "peptide",
-        "canonical_source",
         "provenance",
         "search_identified",
         "alphanovo_identified",
@@ -652,9 +647,6 @@ def _assignment_tables(
     summary_columns = (
         "peptide",
         "provenance",
-        "search_sources",
-        "alphanovo_sources",
-        "origin_missing_sources",
         "canonical_sources",
         "canonical_match_methods",
     )

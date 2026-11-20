@@ -20,9 +20,9 @@ from alphanovo.utils.fasta_mapping import fork_pool
 from alphanovo.utils.io import write_tsv_atomic
 from alphanovo.utils.logging import configure_logging
 from experiments.plasma.ig_annotation.number_ig_regions import (
-    _schematic_positions,
     number_sequences,
     place_representative,
+    schematic_positions,
     sequence_id,
 )
 from experiments.plasma.provenance import sequence_relation
@@ -270,8 +270,8 @@ def match(
     (output_dir / "witnesses").mkdir()
     jobs = _airr_jobs(config, output_dir, chunk_size)
     write_tsv_atomic(observations, output_dir / "observations.tsv")
-    sequence_relation._WorkerState.automaton, sequence_relation._WorkerState.patterns = sequence_relation._prepare(
-        evidence
+    sequence_relation._WorkerState.automaton, sequence_relation._WorkerState.patterns = (
+        sequence_relation.prepare_relation_matchers(evidence)
     )
     del evidence
     support, representatives, witness_counts = [], [], {}
@@ -331,7 +331,7 @@ def number(
     configure_logging(output_dir / "numbering.log")
     sequences = {sequence_id(sequence): sequence for sequence in representatives.sequence.unique()}
     numbered = number_sequences(sequences, batch_size=batch_size, cpu=cpu, workers=workers)
-    projections = {key: _schematic_positions(item["alignment"]) for key, item in numbered.items()}
+    projections = {key: schematic_positions(item["alignment"]) for key, item in numbered.items()}
     donors = observations.groupby("peptide").plasma_donor.agg(set).to_dict()
     rows = []
     for index, row in enumerate(representatives.to_dict("records")):

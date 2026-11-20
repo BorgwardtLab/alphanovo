@@ -24,7 +24,7 @@ def test_process_workers_preserve_bag_spans_and_count_each_source_target_once(tm
         path.write_text(">IGH_one locus=IGH copies=3\nACDGEFHIKACDGEFHIK\n>IGH_two locus=IGH copies=2\nLMNPQRSTV\n")
         jobs.append((donor, "sequence_aa", path, tmp_path / f"{donor}.tsv.gz", 1))
     state = matching.sequence_relation._WorkerState
-    state.automaton, state.patterns = matching.sequence_relation._prepare(evidence)
+    state.automaton, state.patterns = matching.sequence_relation.prepare_relation_matchers(evidence)
     try:
         with ProcessPoolExecutor(max_workers=2, mp_context=multiprocessing.get_context("fork")) as pool:
             results = list(pool.map(_scan_with_pid, jobs))

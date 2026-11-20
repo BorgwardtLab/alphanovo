@@ -298,8 +298,8 @@ class PatternMatch:
     end: int
 
 
-def _compute_element_lengths(elements: list[str | Counter]) -> list[int]:
-    """Compute length of each element (anchor length or bag size)."""
+def pattern_element_lengths(elements: list[str | Counter]) -> list[int]:
+    """Return the residue count of each ordered anchor or unordered bag in a pattern."""
     lengths = []
     for elem in elements:
         if isinstance(elem, str):
@@ -403,7 +403,7 @@ def is_searchable_pattern(
         return True
 
     # Check for spaced matching (multiple anchors with longest >= 3)
-    lengths = _compute_element_lengths(elements)
+    lengths = pattern_element_lengths(elements)
     return _select_seed_anchors_spaced(elements, lengths) is not None
 
 
@@ -619,7 +619,7 @@ def prepare_pattern(elements: list[str | Counter], residue_counts: np.ndarray) -
         ``None`` when the pattern is not searchable (see
         :func:`is_searchable_pattern`).
     """
-    lengths = _compute_element_lengths(elements)
+    lengths = pattern_element_lengths(elements)
     seed = select_seed(elements, lengths)
     if seed is None:
         return None
@@ -755,7 +755,7 @@ def _collect_seed_anchors(patterns_to_match: Iterable[tuple[object, list]]) -> s
     """
     seeds: set[str] = set()
     for _pattern, elements in patterns_to_match:
-        seed = select_seed(elements, _compute_element_lengths(elements))
+        seed = select_seed(elements, pattern_element_lengths(elements))
         if seed is not None:
             seeds.add(seed[1])
     return seeds
@@ -794,7 +794,7 @@ def prepare_pattern_search[K](
     [(7, [])]
     """
     seeds = sorted(_collect_seed_anchors(patterns))
-    pad = max((sum(_compute_element_lengths(elements)) for _key, elements in patterns), default=0)
+    pad = max((sum(pattern_element_lengths(elements)) for _key, elements in patterns), default=0)
 
     def search(proteins: dict[str, str]) -> Iterator[tuple[K, list[PatternMatch]]]:
         flat = build_flat_proteome(proteins, str, pad=pad)
@@ -938,7 +938,7 @@ def _pattern_matches(  # noqa: PLR0913 -- the matching options of anchor_bag_sea
     """Yield each pattern's matches per reference chunk; with ``find_any`` a matched pattern leaves the search."""
     parsed = {p: parse_pattern(p, normalizer) for p in patterns}
     patterns_to_match = _build_patterns_to_match(parsed, expand=expand)
-    pattern_length_max = max(sum(_compute_element_lengths(elements)) for _pattern, elements in patterns_to_match)
+    pattern_length_max = max(sum(pattern_element_lengths(elements)) for _pattern, elements in patterns_to_match)
     if max_reference_residues + pattern_length_max > np.iinfo(np.int32).max:
         raise ValueError("Reference chunk size and pattern padding exceed the int32 position index")
 

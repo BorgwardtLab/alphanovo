@@ -1,16 +1,38 @@
 import csv
 import json
 from pathlib import Path
+from shutil import copyfile
 
 import pandas as pd
 import pytest
 from Bio.SeqIO.FastaIO import SimpleFastaParser
 from omegaconf import OmegaConf
+from pyprojroot import here
 from typer.testing import CliRunner
 
 from experiments.plasma.ig_annotation import match_and_number_airr
 from experiments.plasma.provenance import assign_canonical, mmseqs, run_cascade
 from experiments.plasma.provenance.airr_inputs import DONORS
+from experiments.plasma.provenance.provenance_common import load_config
+
+
+@pytest.mark.parametrize("name", ["dda_pseudo_fdr", "analysis"])
+def test_load_renamed_profile_and_resolved_config(tmp_path, name):
+    source = here() / "experiments/plasma"
+    group = tmp_path / "cohort"
+    group.mkdir()
+    for dependency in ("prediction_inputs.yaml", "lab_cohort.yaml"):
+        copyfile(source / dependency, group / dependency)
+    original = source / f"{name}.yaml"
+    profile = group / "replicate.yaml"
+    copyfile(original, profile)
+    settings = load_config(profile)
+    assert settings == load_config(original)
+
+    composed = OmegaConf.create(settings)
+    saved = tmp_path / "resolved.yaml"
+    OmegaConf.save(composed, saved)
+    assert load_config(composed, "paths") == load_config(saved, "paths") == settings["paths"]
 
 
 @pytest.fixture

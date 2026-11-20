@@ -15,18 +15,18 @@ from alphanovo.utils.anchor_bag_matcher import parse_pattern, render_pattern
 from alphanovo.utils.fasta_mapping import fork_pool
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.provenance.peptide_projection import (
-    _bag_slices,
-    _bag_units,
-    _build_coordinate_graph,
-    _cam_sites,
-    _candidate_variants,
-    _coordinate_graph,
-    _pattern_matches,
-    _profile_steps,
-    _steps,
-    _target_bag_segments,
-    _unit_variants,
+    bag_unit_variants,
+    build_coordinate_graph,
+    cached_coordinate_graph,
+    cam_profile_steps,
+    carbamidomethyl_sites,
+    mass_alignment_steps,
+    match_pattern_spans,
+    ordered_mass_variants,
+    parse_bag_units,
     placements,
+    project_bag_segments,
+    slice_bag_units,
 )
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence
 from experiments.plasma.provenance.sequence_relation import resolved_bag_variants
@@ -51,7 +51,7 @@ def _raw_sources(manifest: dict, wanted: set[str]) -> tuple[dict, dict, list[str
             if original not in wanted:
                 continue
             if modifications and "[Carbamidomethyl@C]" in modifications[index]:
-                modified[original].add(_cam_sites(original, modifications[index]))
+                modified[original].add(carbamidomethyl_sites(original, modifications[index]))
             if pattern in {"", "nan"}:
                 continue
             normalized = _normalized_pattern(pattern)
@@ -74,8 +74,8 @@ def _resolved_mask(pattern: str, original: str) -> tuple[bool, ...]:
 
 def _source_steps(original: str, target: str, state: tuple, sites: frozenset) -> set:
     if sites:
-        return _profile_steps(original, target, state, sites)
-    return _steps(original, target, *state)
+        return cam_profile_steps(original, target, state, sites)
+    return mass_alignment_steps(original, target, *state)
 
 
 def _ordered_windows(original: str, parent: str, budget: int, sites: frozenset) -> tuple:
@@ -100,9 +100,9 @@ def _bag_walks(patterns: set[str], parent: str) -> tuple:
     for pattern in sorted(patterns):
         if "[" not in pattern:
             continue
-        base = _bag_units(pattern)
-        for witness in _unit_variants(base):
-            for left, right in _pattern_matches(witness, parent):
+        base = parse_bag_units(pattern)
+        for witness in bag_unit_variants(base):
+            for left, right in match_pattern_spans(witness, parent):
                 result.append((base, witness, left, right))
     return tuple(result)
 
@@ -112,7 +112,7 @@ def _source_placements(original: str, parent: str, patterns: set[str], budget: i
     for profile in [None, *sorted(profiles, key=lambda values: tuple(sorted(values)))]:
         sites = profile or frozenset()
         for left, right in _ordered_windows(original, parent, budget, sites):
-            graph = _build_coordinate_graph(
+            graph = build_coordinate_graph(
                 original, parent[left:right], budget, cam_sites=sites, modified_profile=bool(sites)
             )
             graphs.append((left, right, graph, profile))
@@ -206,7 +206,7 @@ def _map_ordered_masks(
     if not masks:
         return result
     full_mask = (1 << len(source)) - 1
-    ordinary = _candidate_variants(source, budget) if full_mask in masks else frozenset()
+    ordinary = ordered_mass_variants(source, budget) if full_mask in masks else frozenset()
     for query in queries:
         if query == source:
             result[query].update(masks)
@@ -215,7 +215,7 @@ def _map_ordered_masks(
             result[query].add((1 << len(query)) - 1)
             continue
         try:
-            graph = _coordinate_graph(source, query, budget, cam_sites=cam_sites)
+            graph = cached_coordinate_graph(source, query, budget, cam_sites=cam_sites)
         except ValueError:
             continue
         result[query].update(_whole_graph_masks(graph, masks))
@@ -225,18 +225,18 @@ def _map_ordered_masks(
 def _projected_bag_masks(parent: str, start: int, stop: int, patterns: set[str], wanted: set[str]) -> dict:  # noqa: C901
     result = defaultdict(set)
     for pattern in patterns:
-        base = _bag_units(pattern)
-        variants = _unit_variants(base)
+        base = parse_bag_units(pattern)
+        variants = bag_unit_variants(base)
         for witness in variants:
-            for left, right in _pattern_matches(witness, parent):
+            for left, right in match_pattern_spans(witness, parent):
                 lo, hi = max(start, left), min(stop, right)
                 if lo >= hi:
                     continue
-                slices, failure = _bag_slices(base, witness, parent, left, lo, hi)
+                slices, failure = slice_bag_units(base, witness, parent, left, lo, hi)
                 if failure:
                     continue
                 for target in variants:
-                    segments = _target_bag_segments(slices, target)
+                    segments = project_bag_segments(slices, target)
                     if segments is None:
                         continue
                     projected = parent[start:lo] + segments[0] + parent[hi:stop]

@@ -4,6 +4,8 @@ defaults:
   - prediction_inputs
   - _self_
 
+search_config: dia_search
+
 roots:
   analysis: ${oc.env:PLASMA_ROOT,/fs/pool/pool-mann-borgwardt/alphanovo/plasma}
   paper_searches: ${oc.env:PLASMA_PAPER_SEARCHES,output/plasma}

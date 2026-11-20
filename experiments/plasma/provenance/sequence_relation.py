@@ -16,13 +16,13 @@ from Bio.SeqIO.FastaIO import SimpleFastaParser
 
 from alphanovo.utils.anchor_bag_matcher import (
     PatternVariant,
-    _compute_element_lengths,
     build_flat_proteome,
     expand_pattern_variants,
     find_anchor_positions,
     is_searchable_pattern,
     match_pattern,
     parse_pattern,
+    pattern_element_lengths,
     select_seed,
 )
 from alphanovo.utils.fasta_mapping import fork_pool
@@ -85,7 +85,8 @@ def resolved_bag_patterns(evidence: PeptideMappingEvidence) -> tuple[str, ...]:
     return tuple(sorted(patterns))
 
 
-def _prepare(evidence: dict[str, PeptideMappingEvidence]) -> tuple:
+def prepare_relation_matchers(evidence: dict[str, PeptideMappingEvidence]) -> tuple:
+    """Build the sequence automaton and anchor-bag patterns for the recorded peptide evidence."""
     strings, patterns = defaultdict(set), defaultdict(set)
     for peptide, item in evidence.items():
         strings[normalize_peptide_sequence(peptide)].add((peptide, "exact_il"))
@@ -110,10 +111,11 @@ def _prepare(evidence: dict[str, PeptideMappingEvidence]) -> tuple:
     return automaton if strings else None, tuple(prepared)
 
 
-def _bag_hits(sequences: list[str], patterns: tuple) -> Iterator[tuple]:
+def iter_anchor_bag_matches(sequences: list[str], patterns: tuple) -> Iterator[tuple[int, str, str, int, int, str]]:
+    """Yield target index, peptide, matching method, half-open target span and matched pattern."""
     if not patterns:
         return
-    lengths = [_compute_element_lengths(elements) for _, _, elements in patterns]
+    lengths = [pattern_element_lengths(elements) for _, _, elements in patterns]
     flat = build_flat_proteome({str(i): sequence for i, sequence in enumerate(sequences)}, pad=max(map(sum, lengths)))
     seeds = set()
     for (_, _, elements), element_lengths in zip(patterns, lengths, strict=True):
@@ -148,7 +150,7 @@ def iter_relation_matches(
     tuple[int, str, str, int, int, str]
         Target index, peptide, method, zero-based half-open span and bag pattern.
     """
-    yield from _bag_hits(sequences, patterns)
+    yield from iter_anchor_bag_matches(sequences, patterns)
     if automaton is None:
         return
     for index, sequence in enumerate(sequences):
@@ -229,7 +231,7 @@ def scan_fastas(evidence: dict[str, PeptideMappingEvidence], fastas: list[Path],
         "method",
         "pattern",
     ]
-    _WorkerState.automaton, _WorkerState.patterns = _prepare(evidence)
+    _WorkerState.automaton, _WorkerState.patterns = prepare_relation_matchers(evidence)
     try:
         with output.open("x") as handle:
             writer = csv.DictWriter(handle, fieldnames=fields, delimiter="\t", lineterminator="\n")

@@ -75,9 +75,10 @@ def _atomic_variants(fragment: str, substitutions: int) -> frozenset[str]:
     return frozenset(generate_variants(fragment, _swap_table(), substitutions))
 
 
-def _steps(  # noqa: PLR0913
+def mass_alignment_steps(  # noqa: PLR0913
     original: str, variant: str, i: int, j: int, remaining: int, *, cam_sites: frozenset[int] = frozenset()
 ) -> set[tuple[int, int, int]]:
+    """Return reachable source and target coordinates with their remaining substitution budgets."""
     result = set()
     if i < len(original) and j < len(variant) and original[i] == variant[j]:
         result.add((i + 1, j + 1, remaining))
@@ -93,7 +94,8 @@ def _steps(  # noqa: PLR0913
     return result
 
 
-def _cam_sites(original: str, modified: str) -> frozenset[int]:
+def carbamidomethyl_sites(original: str, modified: str) -> frozenset[int]:
+    """Return zero-based positions of carbamidomethylated cysteines in the recorded prediction."""
     elements = re.findall(r"\[[^\]]+\]|[A-Z]", modified)
     if "".join(elements) != modified:
         raise ValueError(f"Invalid recorded modified peptide: {modified}")
@@ -108,7 +110,8 @@ def _cam_sites(original: str, modified: str) -> frozenset[int]:
     return frozenset(sites)
 
 
-def _profile_steps(original: str, target: str, state: tuple, sites: frozenset[int]) -> set:
+def cam_profile_steps(original: str, target: str, state: tuple, sites: frozenset[int]) -> set:
+    """Advance by a literal residue or a required expansion at a carbamidomethylated site."""
     i, j, remaining = state
     if i in sites:
         return {(i + 1, j + 2, remaining)} if target[j : j + 2] in {"CG", "GC"} else set()
@@ -117,7 +120,7 @@ def _profile_steps(original: str, target: str, state: tuple, sites: frozenset[in
     return set()
 
 
-def _build_coordinate_graph(
+def build_coordinate_graph(
     original: str,
     variant: str,
     budget: int,
@@ -140,9 +143,9 @@ def _build_coordinate_graph(
             if terminal
             else tuple(
                 sorted(
-                    _profile_steps(original, variant, state, cam_sites)
+                    cam_profile_steps(original, variant, state, cam_sites)
                     if modified_profile
-                    else _steps(original, variant, i, j, remaining, cam_sites=cam_sites)
+                    else mass_alignment_steps(original, variant, i, j, remaining, cam_sites=cam_sites)
                 )
             )
         )
@@ -156,7 +159,7 @@ def _build_coordinate_graph(
     return tuple(graph)
 
 
-_coordinate_graph = lru_cache(maxsize=2048)(_build_coordinate_graph)
+cached_coordinate_graph = lru_cache(maxsize=2048)(build_coordinate_graph)
 
 
 @lru_cache(maxsize=2048)
@@ -164,7 +167,7 @@ def _boundary_pairs(  # noqa: PLR0913
     original: str, variant: str, budget: int, lo: int, hi: int, axis: int, *, profile: frozenset[int] | None
 ) -> frozenset[tuple[int, int]]:
     """Propagate only paired cuts that coexist along a complete atomic path."""
-    graph = _coordinate_graph(
+    graph = cached_coordinate_graph(
         original, variant, budget, cam_sites=profile or frozenset(), modified_profile=profile is not None
     )
     labels = {(0, 0, budget): {(-1, -1)}}
@@ -184,16 +187,17 @@ def _boundary_pairs(  # noqa: PLR0913
 
 
 @lru_cache(maxsize=512)
-def _candidate_variants(peptide: str, budget: int) -> frozenset[str]:
+def ordered_mass_variants(peptide: str, budget: int) -> frozenset[str]:
+    """Return the peptide and its ordered mass-equivalent variants within the substitution budget."""
     return frozenset({peptide, *generate_variants(peptide, _swap_table(), budget)})
 
 
 def _compatible_sequence(peptide: str, projected: str, budget: int, profiles: Iterable[frozenset[int]]) -> bool:
-    if projected in _candidate_variants(peptide, budget):
+    if projected in ordered_mass_variants(peptide, budget):
         return True
     for sites in profiles:
         try:
-            _coordinate_graph(peptide, projected, budget, cam_sites=sites)
+            cached_coordinate_graph(peptide, projected, budget, cam_sites=sites)
         except ValueError:
             continue
         return True
@@ -230,7 +234,7 @@ def _local_cam_profiles(  # noqa: PLR0913
     sites: frozenset[int],
 ) -> dict[tuple[int, int], set[frozenset[int]]]:
     """Keep site positions and both cuts correlated along each complete path."""
-    graph = _coordinate_graph(
+    graph = cached_coordinate_graph(
         original,
         witness,
         budget,
@@ -348,7 +352,8 @@ def _profiled_segments(  # noqa: PLR0913
     ]
 
 
-def _pattern_matches(elements: tuple, parent: str) -> Iterable[tuple[int, int]]:
+def match_pattern_spans(elements: tuple, parent: str) -> Iterable[tuple[int, int]]:
+    """Yield half-open parent spans that match every ordered anchor and unordered bag."""
     length = sum(len(element) if isinstance(element, str) else element.total() for element in elements)
     for start in range(len(parent) - length + 1):
         position = start
@@ -362,7 +367,8 @@ def _pattern_matches(elements: tuple, parent: str) -> Iterable[tuple[int, int]]:
             yield start, start + length
 
 
-def _bag_units(pattern: str) -> tuple[str | Counter[str], ...]:
+def parse_bag_units(pattern: str) -> tuple[str | Counter[str], ...]:
+    """Split an anchor-bag pattern into individual anchor residues and unordered bags."""
     return tuple(
         unit
         for element in parse_pattern(pattern)
@@ -370,8 +376,8 @@ def _bag_units(pattern: str) -> tuple[str | Counter[str], ...]:
     )
 
 
-def _unit_variants(units: tuple) -> tuple[tuple, ...]:
-    """Keep source-unit identity across the existing single bag transformation."""
+def bag_unit_variants(units: tuple) -> tuple[tuple, ...]:
+    """Return the original units and each single anchor expansion or bag collapse."""
     variants = [units]
     for index, unit in enumerate(units):
         if isinstance(unit, str):
@@ -391,7 +397,7 @@ class _BagSlice:
     outside: Counter[str]
 
 
-def _bag_slices(  # noqa: PLR0913
+def slice_bag_units(  # noqa: PLR0913
     base: tuple,
     witness: tuple,
     parent: str,
@@ -399,6 +405,7 @@ def _bag_slices(  # noqa: PLR0913
     lo: int,
     hi: int,
 ) -> tuple[tuple[_BagSlice, ...], str | None]:
+    """Intersect a witness with the reported span and flag boundaries that split an expanded anchor."""
     slices = []
     position = left
     for index, unit in enumerate(witness):
@@ -414,7 +421,8 @@ def _bag_slices(  # noqa: PLR0913
     return tuple(slices), None
 
 
-def _target_bag_segments(slices: tuple[_BagSlice, ...], target: tuple) -> tuple[str, ...] | None:
+def project_bag_segments(slices: tuple[_BagSlice, ...], target: tuple) -> tuple[str, ...] | None:
+    """Render the retained slices in a target bag variant when their residue counts are compatible."""
     parts = []
     for retained in slices:
         unit = target[retained.unit_index]
@@ -443,19 +451,19 @@ def _bag_projections(
     result: set[Projection] = set()
     rejected: set[RejectedProjection] = set()
     for pattern in patterns:
-        base = _bag_units(pattern)
-        variants = _unit_variants(base)
+        base = parse_bag_units(pattern)
+        variants = bag_unit_variants(base)
         for witness in variants:
-            for left, right in _pattern_matches(witness, parent):
+            for left, right in match_pattern_spans(witness, parent):
                 lo, hi = max(start, left), min(stop, right)
                 if lo >= hi:
                     continue
-                slices, failure = _bag_slices(base, witness, parent, left, lo, hi)
+                slices, failure = slice_bag_units(base, witness, parent, left, lo, hi)
                 if failure:
                     rejected.add(RejectedProjection(start, stop, left, right, original, pattern, failure))
                     continue
                 for target in variants:
-                    segments = _target_bag_segments(slices, target)
+                    segments = project_bag_segments(slices, target)
                     if segments is None:
                         rejected.add(
                             RejectedProjection(
@@ -490,13 +498,13 @@ def _bag_projections(
 def _variant_profiles(
     original: str, variants: tuple[str, ...], modified_predictions: Iterable[str], budget: int
 ) -> dict[str, tuple[frozenset[int] | None, ...]]:
-    permitted = _candidate_variants(original, budget)
+    permitted = ordered_mass_variants(original, budget)
     profiles: dict[str, set[frozenset[int] | None]] = defaultdict(set)
     for variant in variants:
         if variant in permitted:
             profiles[variant].add(None)
     for modified in modified_predictions:
-        sites = _cam_sites(original, modified)
+        sites = carbamidomethyl_sites(original, modified)
         for variant in generate_modified_mass_equivalent_variants(modified):
             normalized = normalize_peptide_sequence(variant)
             if normalized in variants:

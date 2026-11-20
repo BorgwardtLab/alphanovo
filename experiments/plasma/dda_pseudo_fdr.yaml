@@ -1,11 +1,9 @@
+# @package _global_
 defaults:
-  - /dda_search
   - prediction_inputs
   - _self_
 
-hydra:
-  searchpath:
-    - file://config
+search_config: dda_search
 
 plasma:
   acquisition_dir: /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA/mzML

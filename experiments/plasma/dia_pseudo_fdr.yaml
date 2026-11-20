@@ -3,6 +3,8 @@ defaults:
   - analysis
   - _self_
 
+search_config: dia_search
+
 predictions:
   selected_directory: ${shuffled_entrapment.form_prediction_dir}
 

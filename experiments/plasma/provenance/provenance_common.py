@@ -17,24 +17,28 @@ def load_config(path: Path | DictConfig, section: str | None = None) -> dict:
 
     Parameters
     ----------
-    path : pathlib.Path
-        Plasma workflow configuration.
-    section : str
-        Required section containing paths and scientific settings.
+    path : pathlib.Path or DictConfig
+        Hydra profile, resolved YAML file or composed workflow configuration.
+    section : str, optional
+        Selected workflow section. Omit to return all settings.
 
     Returns
     -------
     dict
         Resolved settings supplied by the user.
     """
-    config = path if isinstance(path, DictConfig) else OmegaConf.load(path)
-    if "defaults" in config:
-        if path.resolve().parent == here() / "experiments/plasma" and path.stem in {"analysis", "dia_pseudo_fdr"}:
+    if isinstance(path, DictConfig):
+        config = path
+    else:
+        config = OmegaConf.load(path)
+        if "defaults" in config:
+            group = path.parent.resolve()
+            search_paths = json.dumps([f"file://{group.parent}"])
             with initialize_config_dir(version_base="1.3", config_dir=str(here() / "config")):
-                config = compose(config_name="dia_search", overrides=[f"+plasma={path.stem}"])
-        else:
-            with initialize_config_dir(version_base="1.3", config_dir=str(path.resolve().parent)):
-                config = compose(config_name=path.stem)
+                config = compose(
+                    config_name=config.search_config,
+                    overrides=[f"hydra.searchpath={search_paths}", f"+{group.name}={path.stem}"],
+                )
     return OmegaConf.to_container(config if section is None else config[section], resolve=True)
 
 

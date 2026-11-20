@@ -84,7 +84,8 @@ def validate_numbering(sequence: str, result: dict) -> dict:
     return output
 
 
-def _schematic_positions(alignment: list[dict]) -> dict[int, tuple[int, ...]]:
+def schematic_positions(alignment: list[dict]) -> dict[int, tuple[int, ...]]:
+    """Map each aligned target residue to display positions in its IMGT region."""
     observed = [item for item in alignment if item["residue"] != "-"]
     if not observed:
         return {}

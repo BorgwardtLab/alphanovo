@@ -4,6 +4,12 @@ The plasma workflow uses paired DDA and DIA acquisitions from 18 donors. AlphaNo
 
 Run commands from the repository root. Install the analysis and figure dependencies with `uv sync --locked --extra dev --extra figures --extra plasma`.
 
+Each plasma workflow profile declares its Hydra primary config in `search_config`. Analysis commands accept either the profile or a resolved YAML saved with overrides. To use the paper analysis profile directly, run
+
+```bash
+uv run python -m experiments.plasma.stages --config experiments/plasma/analysis.yaml --from-stage projection --through-stage cascade
+```
+
 ## Redraw the paper results
 
 On a CPU allocation, run the redraw after preparing the selected DIA evidence and the framework-null summary. The output directory must be new.
