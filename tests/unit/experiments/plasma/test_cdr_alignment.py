@@ -1,6 +1,6 @@
 import pytest
 
-from experiments.plasma.figures.cdr_example import build_cdr_evidence
+from experiments.plasma.figures.select_cdr_example import residue_differences
 
 
 @pytest.fixture
@@ -30,7 +30,7 @@ def test_residue_differences_preserve_source_and_report_ordered_non_il_positions
     example.update(dia_sequence=dia_sequence, match_layer=match_layer)
     original = example.copy()
 
-    assert build_cdr_evidence.residue_differences(example) == [
+    assert residue_differences(example) == [
         {
             "peptide_offset": offset,
             "airr_position": 46 + offset,
@@ -64,7 +64,7 @@ def test_residue_differences_reject_unsupported_changes(example, dia_sequence, m
     )
 
     with pytest.raises(ValueError):
-        build_cdr_evidence.residue_differences(example)
+        residue_differences(example)
 
 
 @pytest.mark.parametrize(
@@ -84,11 +84,11 @@ def test_residue_differences_require_consistent_literal_source_coordinates(examp
     example.update(updates)
 
     with pytest.raises(ValueError):
-        build_cdr_evidence.residue_differences(example)
+        residue_differences(example)
 
 
 def test_residue_differences_require_recorded_method_for_substitution(example):
     del example["match_layer"]
 
     with pytest.raises((KeyError, ValueError)):
-        build_cdr_evidence.residue_differences(example)
+        residue_differences(example)

@@ -25,6 +25,7 @@ from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.layout import (
     TILE_GAP_PT,
+    columns,
     decorations_pt,
     page_rect,
     page_size_pt,
@@ -95,15 +96,12 @@ def _place_axes(figure: Figure, axes: list[Axes]) -> list[float]:
     decorations = [decorations_pt(axis) for axis in axes]
     top = max(values[1] for values in decorations) + padding
     bottom = max(values[3] for values in decorations) + padding
-    decorations_width = sum(before + after for before, _, after, _ in decorations)
-    plot_width = (width - decorations_width - (len(axes) - 1) * TILE_GAP_PT - 2 * padding) / len(axes)
-    left = padding
+    cells = columns(width - 2 * padding, TILE_GAP_PT, [(left, right, None, 1) for left, _, right, _ in decorations])
     positions = []
-    for axis, (before, _, after, _) in zip(axes, decorations, strict=True):
-        rectangle = (left + before, top, plot_width, height - top - bottom)
+    for axis, (_, left, plot_width) in zip(axes, cells, strict=True):
+        rectangle = (padding + left, top, plot_width, height - top - bottom)
         axis.set_position(page_rect(figure, *rectangle))
         positions.extend(rectangle)
-        left += before + plot_width + after + TILE_GAP_PT
     return positions
 
 

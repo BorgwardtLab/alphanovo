@@ -1,24 +1,21 @@
 """Render Supplementary Figure S10 from the prepared plasma donor counts."""
 
-import json
 from pathlib import Path
 
 import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
 import typer
 from matplotlib.axes import Axes
 from matplotlib.ticker import AutoMinorLocator, MaxNLocator, StrMethodFormatter
 from matplotlib.transforms import blended_transform_factory
 from omegaconf import OmegaConf
-from PIL import Image
 
 from alphanovo.utils.figures.colors import INK, LIGHT_GREY, MUTED, tint
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.layout import page_point, page_rect, page_size_pt, panel_letter, save_artwork, text_width
-from alphanovo.utils.figures.plasma_palette import SEARCH_COLORS
 from alphanovo.utils.figures.units import MM_PER_INCH
+from experiments.plasma.figures.plasma_palette import SEARCH_COLORS
 
 PEPTIDE_COUNT_LABELS = {
     "all_private_peptides": "All plasma-private peptides",
@@ -75,32 +72,12 @@ def render(directory: Path) -> None:
     """Draw the donor populations from ig_private_peptides.tsv and save the PDF and PNG."""
     stem = "ig_private_peptides"
     pdf = directory / f"{stem}.pdf"
-    png = pdf.with_suffix(".png")
-    manifest = directory / f"{stem}_manifest.json"
-    for path in (pdf, png, manifest):
-        if path.exists():
-            raise typer.BadParameter(f"S10 output must not already exist: {path}")
     counts = pd.read_csv(directory / f"{stem}.tsv", sep="\t")
     figure = supplement_panel(counts)
     try:
         save_artwork(figure, pdf)
-        _check_ink(png)
     finally:
         plt.close(figure)
-    receipt = {
-        "populations": PEPTIDE_COUNT_LABELS,
-        "definition": (
-            "Plasma-private peptides are detected in one donor and public peptides in at least two. "
-            "The row below All private counts private peptides with reference or shared search assignments by donor. "
-            "Panels a and c and the BCR match or framework support series in panel b require exclusive "
-            "assignment to AlphaNovo entries. Each peptide must directly match a B-cell receptor sequence "
-            "from any of the 18 donors or have a putative immunoglobulin assignment from framework matches. "
-            "Framework support in panel b "
-            "counts plasma-private peptides assigned to putative IG by framework matching. "
-            "Matches only this donor requires a match to exactly one sequenced repertoire."
-        ),
-    }
-    manifest.write_text(json.dumps(receipt, indent=2) + "\n")
 
 
 def supplement_panel(counts: pd.DataFrame) -> plt.Figure:
@@ -116,7 +93,7 @@ def supplement_panel(counts: pd.DataFrame) -> plt.Figure:
     matplotlib.figure.Figure
         Three dot plots with donor-aligned count rows and independent linear axes.
     """
-    values = _private_values(counts)
+    values = counts.set_index("plasma_donor").sort_index(key=lambda donors: donors.str.removeprefix("Ind").astype(int))
     values.index = values.index.str.removeprefix("Ind").astype(int)
     apply_panel_style()
     figure = plt.figure(figsize=(plot_settings.preset_sizes["0.75"] / MM_PER_INCH, 118 / MM_PER_INCH))
@@ -176,26 +153,6 @@ def supplement_panel(counts: pd.DataFrame) -> plt.Figure:
             _draw_donor_axis(strip, values.index, key_left, rows - 1)
         top += strip_height + panel_gap
     return figure
-
-
-def _private_values(counts: pd.DataFrame) -> pd.DataFrame:
-    donors = [f"Ind{index}" for index in range(1, 19)]
-    if len(counts) != len(donors) or set(counts.plasma_donor) != set(donors):
-        raise ValueError("Require exactly one count for every donor Ind1 through Ind18")
-    if not counts.workflow.eq(counts.workflow.iloc[0]).all():
-        raise ValueError("Plasma-peptide panels must contain exactly one workflow")
-    values = counts.set_index("plasma_donor").loc[donors, list(PEPTIDE_COUNT_LABELS)]
-    numbers = values.to_numpy(dtype=float)
-    if not np.isfinite(numbers).all() or (numbers < 0).any() or (numbers != np.floor(numbers)).any():
-        raise ValueError("Peptide counts must be finite nonnegative integers")
-    if (values.private_airr_peptides > values.private_peptides).any():
-        raise ValueError("Private peptides with own-donor AIRR support must be a subset of private peptides")
-    if (values.private_unique_airr_peptides > values.private_airr_peptides).any():
-        raise ValueError("Donor-private AIRR peptides must be a subset of private peptides with own-donor AIRR support")
-    private_subsets = ["private_peptides", "inferred_private_peptides", "private_reference_or_shared_peptides"]
-    if values[private_subsets].gt(values.all_private_peptides, axis=0).any().any():
-        raise ValueError("Private peptide groups must be subsets of all plasma-private peptides")
-    return values
 
 
 def _set_count_axis(axis: Axes, values: pd.DataFrame) -> None:
@@ -263,15 +220,6 @@ def _draw_donor_axis(strip: Axes, donors: pd.Index, key_left: float, row: int) -
     )
     for donor in donors:
         strip.text(donor, row, str(donor), ha="center", **style)
-
-
-def _check_ink(path: Path) -> None:
-    with Image.open(path) as rendered:
-        pixels = np.asarray(rendered.convert("RGB"))
-        rows, columns = np.nonzero(np.any(pixels < 245, axis=2))
-        fill = [(columns.max() - columns.min() + 1) / rendered.width, (rows.max() - rows.min() + 1) / rendered.height]
-    if min(fill) < 0.92:
-        raise ValueError(f"Excess empty margin in {path}: {fill}")
 
 
 if __name__ == "__main__":

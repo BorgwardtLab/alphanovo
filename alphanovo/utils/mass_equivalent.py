@@ -12,7 +12,7 @@ proteome.
 """
 
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import product
 
@@ -378,51 +378,6 @@ def variant_map(
                     normalized_variant = normalize_peptide_sequence(variant)
                     variant_to_peptides.setdefault(normalized_variant, set()).add(peptide)
     return variant_to_peptides
-
-
-def build_mass_equivalent_variant_map(
-    peptides: Iterable[str],
-    peptide_to_modified: Mapping[str, Iterable[str]] | None = None,
-    *,
-    max_substitutions: int = 2,
-    include_exact: bool = False,
-) -> dict[str, set[str]]:
-    """Map mass-equivalent sequence variants to their source peptides.
-
-    Parameters
-    ----------
-    peptides : collections.abc.Iterable[str]
-        Unmodified peptide sequences.
-    peptide_to_modified : collections.abc.Mapping[str, collections.abc.Iterable[str]] | None
-        Optional modified predictions used to expand carbamidomethylated cysteine into ``CG`` and
-        ``GC``.
-    max_substitutions : int, optional
-        Mass-equivalent substitutions composed per generated variant.
-    include_exact : bool, optional
-        Include each normalized original peptide in the returned map.
-
-    Returns
-    -------
-    dict[str, set[str]]
-        I/L-normalized sequence variant mapped to original peptide strings.
-    """
-    if max_substitutions < 1:
-        raise ValueError(f"max_substitutions must be at least 1, got {max_substitutions}")
-    peptide_list = list(peptides)
-    modified = (
-        None
-        if peptide_to_modified is None
-        else {peptide: set(values) for peptide, values in peptide_to_modified.items()}
-    )
-    return variant_map(
-        peptide_list,
-        build_swap_table(),
-        modified,
-        MassEquivalentSearchOptions(
-            max_substitutions=max_substitutions,
-            include_exact=include_exact,
-        ),
-    )
 
 
 def find_mass_equivalent_matches(

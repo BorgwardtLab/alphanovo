@@ -3,12 +3,11 @@
 from matplotlib.colors import to_hex
 
 from alphanovo.utils.figures.baselines import BASELINE_COLORS
-from alphanovo.utils.figures.colors import ORANGE, TEAL
+from alphanovo.utils.figures.colors import TEAL
 
 TONES = {
     "blue": to_hex(BASELINE_COLORS["AlphaNovo"]),
     "teal": TEAL,
-    "coral": ORANGE,
     "rose": "#B07D91",
     "mauve": "#8C85BE",
     "slate": "#8FA9BD",
@@ -17,7 +16,6 @@ TONES = {
 }
 
 SEARCH_COLORS = {"reference": "#ABABAB", "alphanovo": TONES["blue"]}
-PEPTIDE_COLORS = dict.fromkeys(("private", "public"), SEARCH_COLORS["alphanovo"])
 CATEGORY_COLORS = {
     "canonical": SEARCH_COLORS["reference"],
     "reference": SEARCH_COLORS["reference"],
@@ -31,9 +29,6 @@ CATEGORY_COLORS = {
     "inferred_airr_fwr9_plus": TONES["rose"],
     "ncbi_ig": TONES["sage"],
     "ncbi_other": TONES["slate"],
-    "ncbi_partial_ig": TONES["sage"],
-    "ncbi_partial_other": TONES["slate"],
-    "uniref90": TONES["mauve"],
     "partial_alignment": TONES["mauve"],
     "unassigned": TONES["gray"],
 }

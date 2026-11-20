@@ -14,20 +14,6 @@ NA_COLOR = to_rgba("lightgrey")
 BLUE = "#3682BA"
 ORANGE = "#EE6445"
 ION_COLORS = {"b": BLUE, "y": ORANGE}
-XIC_COLORS = (
-    "#5B8CBC",
-    "#64A7BA",
-    "#6AB7B0",
-    "#6AB496",
-    "#6AB27F",
-    "#70B25D",
-    "#98BB62",
-    "#B3C264",
-    "#CBC466",
-    "#D1AF64",
-    "#D89662",
-    "#DF7A5F",
-)
 TEAL = "#5CB7AA"
 RED = "#9E0142"
 MUTED_CMAP = LinearSegmentedColormap.from_list("muted", ["white", MUTED])
@@ -60,7 +46,21 @@ def xic_colors(count: int) -> list[str]:
     >>> xic_colors(2)
     ['#5b8cbc', '#df7a5f']
     """
-    stops = np.array([to_rgb(color) for color in XIC_COLORS])
+    palette = (
+        "#5B8CBC",
+        "#64A7BA",
+        "#6AB7B0",
+        "#6AB496",
+        "#6AB27F",
+        "#70B25D",
+        "#98BB62",
+        "#B3C264",
+        "#CBC466",
+        "#D1AF64",
+        "#D89662",
+        "#DF7A5F",
+    )
+    stops = np.array([to_rgb(color) for color in palette])
     positions = np.linspace(0, 1, len(stops))
     channels = [np.interp(np.linspace(0, 1, count), positions, stops[:, channel]) for channel in range(3)]
     return [to_hex(color) for color in np.column_stack(channels)]

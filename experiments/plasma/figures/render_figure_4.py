@@ -7,45 +7,34 @@ observed and predicted fragment intensities, mass errors and chromatograms.
 
 import json
 import math
-import sys
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import typer
-from cdr_example.select_example import validate_example_selection
-from loguru import logger
 from matplotlib.backend_bases import RendererBase
 from matplotlib.patches import Rectangle, Wedge
+from matplotlib.ticker import MaxNLocator
 from matplotlib.transforms import Bbox
-from omegaconf import OmegaConf
 from scipy.optimize import isotonic_regression
 
 from alphanovo.constants.imgt import REGIONS
+from alphanovo.utils.figures import layout, spectra
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import create_figure
-from alphanovo.utils.figures.layout import panel_letter, save_artwork
-from alphanovo.utils.figures.plasma_palette import (
+from alphanovo.utils.figures.figure import apply_panel_style
+from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH
+from experiments.plasma.figures.plasma_palette import (
     CATEGORY_COLORS,
     CDR_COLORS,
     FRAMEWORK_COLOR,
     LOCUS_COLORS,
     SEARCH_COLORS,
 )
-from experiments.plasma.figures.plot_cdr_evidence import (
-    EXPANDED_EVIDENCE_HEIGHT_MM,
-    CDREvidence,
-    draw_single_example,
-    load_cdr_evidence,
-    render_cdr_evidence,
-)
-from experiments.plasma.figures.plot_pep_distribution import _draw as pep_panel
-from experiments.plasma.figures.plot_pep_distribution import draw_distribution, load_distribution
-from experiments.plasma.figures.search_yield import draw_search_yield, search_yield_panel
+from experiments.plasma.figures.plot_cdr_evidence import draw_region_context, draw_sequence_zoom
+from experiments.plasma.figures.prepare_pep_distribution import GROUPS
+from experiments.plasma.provenance.provenance_common import load_config
 
-COVERAGE_SIZE = ("0.4", "0.2")
-COVERAGE_AXES = (0.14, 0.17, 0.831, 0.73)
 IMGT_TICKS = (REGIONS[0][1], *(start for label, start, _ in REGIONS if label.startswith("CDR")), REGIONS[-1][2])
 IMGT_LIMITS = (IMGT_TICKS[0] - 0.5, IMGT_TICKS[-1] + 0.5)
 
@@ -65,308 +54,6 @@ CATEGORY_LABELS = {
     "partial_alignment": "Partial alignments",
     "unassigned": "Unassigned",
 }
-
-
-PANEL_TITLES = {
-    "a": "Search yield",
-    "b": "Peptide provenance",
-    "c": "Own-donor BCR V-domain coverage",
-    "d": "PEP distributions",
-    "e": "Peptide evidence",
-    "f": "DIA fragments",
-}
-
-
-def main(
-    config_path: Path = typer.Option(Path("experiments/plasma/analysis.yaml"), exists=True, dir_okay=False),
-) -> None:
-    """Render Figure 4 using the configured search, peptide and DIA evidence tables."""
-    config = OmegaConf.load(config_path).figure4_layout
-    render(
-        source_dir=Path(config.source_dir),
-        output_dir=Path(config.output_dir),
-        cdr_evidence_dir=Path(config.cdr_evidence_dir),
-        pep_distribution_dir=Path(config.pep_distribution_dir),
-    )
-
-
-def render(source_dir: Path, output_dir: Path, cdr_evidence_dir: Path, pep_distribution_dir: Path) -> None:
-    """Draw the six paper panels and export editable artwork.
-
-    Parameters
-    ----------
-    source_dir : pathlib.Path
-        Prepared Figure 4 scientific tables.
-    output_dir : pathlib.Path
-        Fresh destination for the assembled figure, panels and manifest.
-    cdr_evidence_dir, pep_distribution_dir : pathlib.Path
-        Selected DIA example with spectra and chromatograms, and the accepted-hit PEP distribution.
-    """
-    if output_dir.exists():
-        raise typer.BadParameter("Figure 4 output directory must not already exist", param_hint="--output-dir")
-    evidence = load_cdr_evidence(cdr_evidence_dir)
-    example = evidence.example
-    selection = validate_example_selection(pep_distribution_dir, example)
-    histogram, summary, pep_paths = load_distribution(pep_distribution_dir)
-    tables = {
-        name: pd.read_csv(source_dir / name, sep="\t")
-        for name in ("ring_counts.tsv", "own_airr_imgt_coverage.tsv", "search_yield_counts.tsv")
-    }
-    project = json.loads((source_dir / "figure_manifest.json").read_text())["project"]
-    output_dir.mkdir(parents=True)
-    logger.remove()
-    logger.add(sys.stdout)
-    logger.add(output_dir / "render.log")
-    panel_dir = output_dir / "panels"
-    workflow = tables["ring_counts.tsv"].workflow.iloc[0]
-    ring = _ring_panel(tables["ring_counts.tsv"])
-    coverage = _coverage_panel(tables["own_airr_imgt_coverage.tsv"])
-    search = search_yield_panel(tables["search_yield_counts.tsv"])
-    pep = pep_panel(histogram, summary, example["dia_pep"])
-    try:
-        panel_exports = []
-        for figure, stem in (
-            (search, "plasma_search_yield"),
-            (pep, "pep_distribution"),
-            (ring, f"{workflow}_{project}_evidence_rings"),
-            (coverage, f"{workflow}_own_airr_imgt_coverage"),
-        ):
-            panel_exports.extend(_save_formats(figure, panel_dir, stem))
-        _compact_ring(ring)
-        layout = _assemble_top_row([ring, coverage, search], tables)
-        _append_cdr_example(ring, layout, evidence, (histogram, summary, pep))
-        exports = _save_formats(ring, output_dir, "fig4")
-    finally:
-        for figure in (ring, coverage, search, pep):
-            plt.close(figure)
-    render_cdr_evidence(evidence, panel_dir)
-    panel_exports.extend(panel_dir / f"cdr_evidence.{suffix}" for suffix in ("pdf", "png"))
-    receipt = {
-        "source_dir": str(source_dir.resolve()),
-        "cdr_evidence_dir": str(cdr_evidence_dir.resolve()),
-        "pep_distribution_dir": str(pep_distribution_dir.resolve()),
-        "selected_pep_example": selection,
-        "outputs": [path.name for path in exports],
-        "standalone_outputs": [str(path.relative_to(output_dir)) for path in panel_exports],
-        "layout": layout,
-        "panel_titles": PANEL_TITLES,
-        "panel_spatial_order": [["a", "b", "c"], ["d", "e", "f"]],
-        "font_pt": plot_settings.font_sizes["medium"],
-        "panel_letter_pt": plot_settings.panel_label["size"],
-        "search_yield": {
-            "observation_unit": "Accepted DIA report rows, retaining repeated run/precursor observations.",
-            "peptide_unit": "Distinct literal Stripped.Sequence",
-            "gain_definition": "100 * (extended_total / reference_total - 1)",
-            "components": ["Explicit reference/shared report assignments", "AlphaNovo-only"],
-        },
-        "pep_histogram": {
-            "inputs": pep_paths,
-            "unit": "Each accepted DIA report hit, retaining repeated run/precursor observations.",
-            "normalization": "100 * bin hits / all accepted hits in the category",
-            "bin_edges": sorted(set(histogram.left) | {float(histogram.right.max())}),
-            "right_endpoint_included": True,
-            "category_denominators": summary.set_index("category").hits.to_dict(),
-            "example_pep": example["dia_pep"],
-            "example_marker_height": "Percentage in the Direct IG bin containing the selected PEP",
-        },
-    }
-    (output_dir / "composite_manifest.json").write_text(json.dumps(receipt, indent=2) + "\n")
-    logger.info("Rendered Figure 4 in {}", output_dir)
-
-
-def _assemble_top_row(figures: list[plt.Figure], tables: dict[str, pd.DataFrame]) -> dict:
-    ring, _, search = figures
-    search.axes[0].set_title("")
-    _tighten_panel(search)
-    sizes = [figure.get_size_inches() * 25.4 for figure in figures]
-    gap = plot_settings.font_sizes["small"] * 25.4 / 72 * 0.4
-    stamp_band = plot_settings.panel_label["size"] * 25.4 / 72 + gap
-    width = plot_settings.preset_sizes["1"]
-    search_width = width - sizes[0][0] - sizes[1][0] - 2 * gap
-    axis = search.axes[0]
-    position = axis.get_position().frozen()
-    left = position.x0 * search.bbox.width
-    right = (1 - position.x1) * search.bbox.width
-    search.set_figwidth(search_width / 25.4)
-    axis.set_position((left / search.bbox.width, position.y0, 1 - (left + right) / search.bbox.width, position.height))
-    sizes[2][0] = search_width
-    row_bottom = EXPANDED_EVIDENCE_HEIGHT_MM + stamp_band + gap
-    top = row_bottom + max(size[1] for size in sizes)
-    page = [width, top + stamp_band]
-    panels = [
-        [search_width + gap, top - sizes[0][1], *sizes[0]],
-        [width - sizes[1][0], top - sizes[1][1], *sizes[1]],
-        [0, top - sizes[2][1], *sizes[2]],
-    ]
-    positions = [[axis.get_position().frozen() for axis in source.axes] for source in figures]
-    texts = [(text, text.get_position()) for text in ring.texts]
-    ring.set_size_inches(width / 25.4, page[1] / 25.4)
-    for axis, position in zip(ring.axes, positions[0], strict=True):
-        axis.set_position(_placed_position(position, panels[0], page))
-    x0, y0, panel_width, panel_height = panels[0]
-    for text, (x, y) in texts:
-        text.set_position(((x0 + x * panel_width) / width, (y0 + y * panel_height) / page[1]))
-    coverage_axes = [ring.add_axes(_placed_position(position, panels[1], page)) for position in positions[1]]
-    _draw_own_coverage(coverage_axes[0], tables["own_airr_imgt_coverage.tsv"], coverage_axes[1:])
-    coverage_axes[0].set_title("")
-    search_axis = ring.add_axes(_placed_position(positions[2][0], panels[2], page))
-    draw_search_yield(search_axis, tables["search_yield_counts.tsv"])
-    search_axis.set_title("")
-    for label, (x, y, _, height) in zip("bca", panels, strict=True):
-        _stamp_panel(ring, label, (x + gap) / width, (y + height + gap) / page[1])
-    return {
-        "page_mm": page,
-        **dict(zip(("ring_panel_mm", "coverage_panel_mm", "search_yield_panel_mm"), panels, strict=True)),
-    }
-
-
-def _append_cdr_example(
-    figure: plt.Figure,
-    layout: dict,
-    evidence: CDREvidence,
-    pep: tuple[pd.DataFrame, pd.DataFrame, plt.Figure],
-) -> None:
-    width, height = layout["page_mm"]
-    gap = plot_settings.font_sizes["small"] * 25.4 / 72 * 0.4
-    evidence_width = plot_settings.preset_sizes["0.625"]
-    pep_width = plot_settings.preset_sizes["0.33"]
-    row_left = (width - evidence_width - gap - pep_width) / 2
-    bounds = (row_left + pep_width + gap, 0, evidence_width, EXPANDED_EVIDENCE_HEIGHT_MM)
-    layout["pep_panel_mm"] = [row_left, 0, pep_width, EXPANDED_EVIDENCE_HEIGHT_MM]
-    _append_pep_distribution(figure, layout, pep, evidence.example["dia_pep"])
-    evidence_axes = draw_single_example(
-        figure,
-        bounds,
-        evidence,
-        locator_above=True,
-        sequence_padding_mm=2 * plot_settings.font_sizes["medium"] * 25.4 / 72,
-    )
-    evidence_axes["xic"].set_title("")
-    title_y = (bounds[1] + bounds[3] + gap) / height
-    _stamp_panel(figure, "e", (bounds[0] + gap) / width, title_y)
-    _stamp_panel(figure, "f", evidence_axes["xic"].get_position().x0 + gap / width, title_y)
-    layout["cdr_panels_mm"] = [list(bounds)]
-
-
-def _append_pep_distribution(
-    figure: plt.Figure,
-    layout: dict,
-    pep: tuple[pd.DataFrame, pd.DataFrame, plt.Figure],
-    example_pep: float,
-) -> None:
-    histogram, summary, source = pep
-    panel, page = layout["pep_panel_mm"], layout["page_mm"]
-    axis = figure.add_axes(_placed_position(source.axes[0].get_position(), panel, page))
-    draw_distribution(axis, histogram, summary, example_pep)
-    gap = plot_settings.font_sizes["small"] * 25.4 / 72 * 0.4
-    figure.canvas.draw()
-    legend = axis.get_legend()
-    position = axis.get_position()
-    legend_bottom = figure.transFigure.inverted().transform(
-        (0, legend.get_window_extent(figure.canvas.get_renderer()).y0)
-    )[1]
-    legend.set_bbox_to_anchor(position, transform=figure.transFigure)
-    axis.set_position([position.x0, position.y0, position.width, legend_bottom - gap / page[1] - position.y0])
-    _stamp_panel(figure, "d", gap / page[0], (panel[1] + panel[3] + gap) / page[1])
-
-
-def _compact_ring(figure: plt.Figure) -> None:
-    axis = figure.axes[0]
-    figure.canvas.draw()
-    renderer = figure.canvas.get_renderer()
-    pixels_per_point = figure.dpi / 72
-    gap = plot_settings.font_sizes["medium"] * pixels_per_point * 0.5
-    patches = Bbox.union([patch.get_window_extent(renderer) for patch in axis.patches])
-    labels = [text for text in axis.texts if (text.get_gid() or "").startswith("ring_label_")]
-    for text in labels:
-        side = -1 if text.get_ha() == "right" else 1
-        original = axis.transData.transform(text.get_position())
-        edge = patches.x0 if side < 0 else patches.x1
-        target = edge + side * gap
-        moved = axis.transData.inverted().transform((target, original[1]))
-        text.set_position(moved)
-    box = Bbox.union([patches, *(text.get_window_extent(renderer) for text in axis.texts)])
-    padding = plot_settings.font_sizes["small"] * pixels_per_point * 0.2
-    left, right = box.x0 - padding, box.x1 + padding
-    width = figure.bbox.width
-    position = axis.get_position().frozen()
-    texts = [(text, text.get_position()) for text in figure.texts]
-    figure.set_figwidth((right - left) / figure.dpi)
-    axis.set_position(
-        (
-            (position.x0 * width - left) / (right - left),
-            position.y0,
-            position.width * width / (right - left),
-            position.height,
-        )
-    )
-    for text, (x, y) in texts:
-        text.set_position(((x * width - left) / (right - left), y))
-    radius_scale = 0.8
-    for patch in axis.patches:
-        patch.set_radius(patch.r * radius_scale)
-        patch.set_width(patch.width * radius_scale)
-    padding_data = padding / axis.transData.get_matrix()[0, 0]
-    for text, line in zip(labels, axis.lines, strict=True):
-        side = -1 if text.get_ha() == "right" else 1
-        target_x, target_y = text.get_position()
-        end = target_x - side * padding_data
-        line.set_data(
-            [line.get_xdata()[0] * radius_scale, end - side * padding_data, end],
-            [line.get_ydata()[0] * radius_scale, target_y, target_y],
-        )
-
-
-def _stamp_panel(figure: plt.Figure, label: str, x: float, y: float) -> None:
-    width, height = figure.get_size_inches() * 72
-    letter = panel_letter(figure, x * width, (1 - y) * height, label)
-    letter.set_gid(f"panel-{label}-letter")
-    renderer = figure.canvas.get_renderer()
-    space, _, _ = renderer.get_text_width_height_descent(" ", letter.get_fontproperties(), ismath=False)
-    offset = (letter.get_window_extent(renderer).width + space) / figure.bbox.width
-    figure.text(
-        x + offset,
-        y,
-        PANEL_TITLES[label],
-        ha="left",
-        va="baseline",
-        fontsize=plot_settings.font_sizes["medium"],
-        fontweight="normal",
-        gid=f"panel-{label}-title",
-    )
-
-
-def _placed_position(position: Bbox, panel: list[float], page: list[float]) -> tuple:
-    x, y, width, height = panel
-    return (
-        (x + position.x0 * width) / page[0],
-        (y + position.y0 * height) / page[1],
-        position.width * width / page[0],
-        position.height * height / page[1],
-    )
-
-
-def _ring_panel(counts: pd.DataFrame) -> plt.Figure:
-    width_mm = plot_settings.preset_sizes["0.5"]
-    figure, axes = create_figure(
-        figsize=(width_mm / 25.4, width_mm / 25.4), subplots_kwargs={"constrained_layout": False}
-    )
-    figure.set_dpi(plot_settings.resolution["dpi"])
-    axis = axes[0]
-    axis.set_position((0, 0, 1, 1))
-    _draw_rings(axis, counts)
-    caption = "Inner: direct mapping\nOuter: partial or possible mapping"
-    subtitle = figure.text(
-        0.5,
-        0.015,
-        caption,
-        ha="center",
-        va="bottom",
-        fontsize=plot_settings.font_sizes["medium"],
-    )
-    _pack_panel(figure, axis, subtitle)
-    _tighten_panel(figure, fixed_width=True)
-    return figure
 
 
 def _draw_rings(axis: plt.Axes, counts: pd.DataFrame) -> None:
@@ -448,11 +135,11 @@ def _place_labels(axis: plt.Axes, labels: list, total: int) -> None:
             minimum_widths.append(text.get_window_extent(renderer).width)
         text.set_text(content)
     width = axis.get_window_extent(renderer).width
-    row_gap = font * figure.dpi / 72 * 0.2
-    pad = font * figure.dpi / 72 * 0.2
+    row_gap = font * figure.dpi / PT_PER_INCH * 0.2
+    pad = font * figure.dpi / PT_PER_INCH * 0.2
     maximum_radius = width / 2 - max(minimum_widths) - pad - 2 * row_gap
     radius = min(width / 5, maximum_radius)
-    gap = min(font * figure.dpi / 72 * 3.2, width / 2 - radius - max(minimum_widths) - pad)
+    gap = min(font * figure.dpi / PT_PER_INCH * 3.2, width / 2 - radius - max(minimum_widths) - pad)
     if radius <= 0 or gap <= 0:
         raise ValueError("Ring labels do not fit the selected panel width")
     ring_bounds = Bbox.union([patch.get_path().get_extents(patch.get_patch_transform()) for patch in axis.patches])
@@ -514,39 +201,6 @@ def _draw_label_connectors(axis: plt.Axes, labels: list, edges: dict, gap: float
         )
 
 
-def _pack_panel(figure: plt.Figure, axis: plt.Axes, subtitle: plt.Text) -> None:
-    figure.canvas.draw()
-    renderer = figure.canvas.get_renderer()
-    pixels_to_mm = 25.4 / figure.dpi
-    width_mm = figure.get_figwidth() * 25.4
-    body = axis.get_window_extent(renderer)
-    subtitle_height = subtitle.get_window_extent(renderer).height * pixels_to_mm
-    padding = plot_settings.font_sizes["small"] * 0.25 * 25.4 / 72
-    body_width = body.width * pixels_to_mm
-    body_height = body.height * pixels_to_mm
-    height_mm = body_height + subtitle_height + 3 * padding
-    figure.set_size_inches(width_mm / 25.4, height_mm / 25.4)
-    axis.set_position(
-        (
-            (width_mm - body_width) / (2 * width_mm),
-            (subtitle_height + 2 * padding) / height_mm,
-            body_width / width_mm,
-            body_height / height_mm,
-        )
-    )
-    subtitle.set_position((0.5, padding / height_mm))
-
-
-def _coverage_panel(coverage: pd.DataFrame) -> plt.Figure:
-    figure, axes = create_figure(figsize=COVERAGE_SIZE, subplots_kwargs={"constrained_layout": False})
-    figure.set_figheight(figure.get_figheight() + 3 * plot_settings.font_sizes["small"] / 72 * 1.4)
-    axes[0].set_position(COVERAGE_AXES)
-    lanes = _coverage_lane_axes(figure, axes[0])
-    _draw_own_coverage(axes[0], coverage, lanes)
-    _tighten_panel(figure)
-    return figure
-
-
 def _draw_own_coverage(axis: plt.Axes, coverage: pd.DataFrame, lanes: list[plt.Axes]) -> None:
     assert len(lanes) == 3
     assert coverage.locus.isin(LOCUS_COLORS).all()
@@ -587,15 +241,6 @@ def _draw_own_coverage(axis: plt.Axes, coverage: pd.DataFrame, lanes: list[plt.A
         )
 
 
-def _coverage_lane_axes(figure: plt.Figure, axis: plt.Axes) -> list[plt.Axes]:
-    bounds = axis.get_position()
-    gap = plot_settings.font_sizes["small"] / 72 / figure.get_figheight() * 2
-    height = (bounds.height * 0.78 - 3 * gap) / 3
-    return [
-        figure.add_axes((bounds.x0, bounds.y0 + index * (height + gap), bounds.width, height)) for index in (2, 1, 0)
-    ]
-
-
 def _draw_coverage_lane(axis: plt.Axes, coverage: pd.DataFrame, locus: str, peak: int) -> None:
     positions = list(range(IMGT_TICKS[0], IMGT_TICKS[-1] + 1))
     counts = coverage.loc[coverage.locus.eq(locus)].set_index("display_position")
@@ -619,7 +264,7 @@ def _draw_coverage_lane(axis: plt.Axes, coverage: pd.DataFrame, locus: str, peak
 
 def _draw_gene_stretches(axis: plt.Axes, locus: str) -> None:
     axis.figure.canvas.draw()
-    strip = plot_settings.font_sizes["small"] * axis.figure.dpi / 72 * 1.4 / axis.bbox.height
+    strip = plot_settings.font_sizes["small"] * axis.figure.dpi / PT_PER_INCH * 1.4 / axis.bbox.height
     _, cdr3_start, cdr3_end = REGIONS[-2]
     regions = (
         (IMGT_TICKS[0], cdr3_start - 1, f"{locus} - V"),
@@ -654,41 +299,263 @@ def _draw_gene_stretches(axis: plt.Axes, locus: str) -> None:
         )
 
 
-def _tighten_panel(figure: plt.Figure, *, fixed_width: bool = False) -> None:
-    bounds = _panel_bounds(figure)
-    padding = plot_settings.font_sizes["small"] * figure.dpi / 72 * 0.2
-    bounds = Bbox.from_extents(bounds.x0 - padding, bounds.y0 - padding, bounds.x1 + padding, bounds.y1 + padding)
-    width, height = figure.bbox.size
-    if fixed_width:
-        bounds = Bbox.from_extents(0, bounds.y0, width, bounds.y1)
-    positions = [axis.get_position().frozen() for axis in figure.axes]
-    texts = [(text, text.get_position()) for text in figure.texts]
-    figure.set_size_inches(bounds.width / figure.dpi, bounds.height / figure.dpi)
-    for axis, position in zip(figure.axes, positions, strict=True):
-        axis.set_position(
-            (
-                (position.x0 * width - bounds.x0) / bounds.width,
-                (position.y0 * height - bounds.y0) / bounds.height,
-                position.width * width / bounds.width,
-                position.height * height / bounds.height,
-            )
+def draw_distribution(
+    axis: plt.Axes, histogram: pd.DataFrame, summary: pd.DataFrame, example_pep: float | None = None
+) -> None:
+    """Draw shared-bin accepted-hit PEP histogram overlays.
+
+    Parameters
+    ----------
+    axis : matplotlib.axes.Axes
+        Destination axis, including one placed in a composite.
+    histogram, summary : pandas.DataFrame
+        Per-category bin counts, percentages and accepted-hit denominators.
+    example_pep : float, optional
+        PEP of the exact accepted DIA hit displayed in panel e.
+    """
+    for category, label in GROUPS.items():
+        values = histogram.loc[histogram.category.eq(category)].sort_values("left")
+        total = int(summary.set_index("category").loc[category, "hits"])
+        color = CATEGORY_COLORS[category]
+        edges = np.r_[values.left.to_numpy(), values.right.iloc[-1]]
+        axis.stairs(values.percent, edges, fill=True, color=color, alpha=0.10, linewidth=0)
+        axis.stairs(
+            values.percent,
+            edges,
+            color=color,
+            linewidth=plot_settings.linewidths["large"],
+            label=f"{label} (n={total:,})",
         )
-    for text, (x, y) in texts:
-        text.set_position(((x * width - bounds.x0) / bounds.width, (y * height - bounds.y0) / bounds.height))
+    axis.set_xlabel("PEP ↓ (lower is better)", fontsize=plot_settings.font_sizes["medium"])
+    axis.set_ylabel("Accepted hits per category (%)", fontsize=plot_settings.font_sizes["medium"])
+    axis.set_xlim(0, 0.01)
+    axis.set_ylim(bottom=0)
+    axis.tick_params(labelsize=plot_settings.font_sizes["medium"])
+    axis.spines[["top", "right"]].set_visible(False)
+    axis.grid(visible=False)
+    axis.legend(
+        frameon=False, fontsize=plot_settings.font_sizes["medium"], borderpad=0, loc="upper right", handlelength=1.5
+    )
+    if example_pep is not None:
+        _mark_example(axis, histogram, example_pep)
 
 
-def _panel_bounds(figure: plt.Figure) -> Bbox:
-    figure.canvas.draw()
-    renderer = figure.canvas.get_renderer()
-    boxes = [axis.get_tightbbox(renderer) for axis in figure.axes if axis.get_visible()]
-    boxes.extend(artist.get_window_extent(renderer) for artist in (*figure.texts, *figure.legends))
-    return Bbox.union([box for box in boxes if box is not None])
+def _mark_example(axis: plt.Axes, histogram: pd.DataFrame, example_pep: float) -> None:
+    if not np.isfinite(example_pep) or not 0 <= example_pep <= 0.01:
+        raise ValueError("Example PEP must lie within the plotted PEP domain")
+    direct = histogram.loc[histogram.category.eq("airr")].sort_values("left")
+    edges = np.r_[direct.left.to_numpy(), direct.right.iloc[-1]]
+    index = min(np.searchsorted(edges, example_pep, side="right") - 1, len(direct) - 1)
+    height = direct.percent.iloc[index]
+    color = CATEGORY_COLORS["airr"]
+    axis.plot(example_pep, height, "o", color=color, markersize=plot_settings.font_sizes["small"] * 0.6)
+    axis.annotate(
+        f"Example e\nPEP = {example_pep:.4g}",
+        xy=(example_pep, height),
+        xytext=(0.62, 0.68),
+        textcoords="axes fraction",
+        ha="left",
+        va="top",
+        fontsize=plot_settings.font_sizes["medium"],
+        color=color,
+        bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.2},
+        arrowprops={"arrowstyle": "-", "color": color, "linewidth": plot_settings.linewidths["small"]},
+    )
 
 
-def _save_formats(figure: plt.Figure, directory: Path, stem: str) -> list[Path]:
-    path = directory / f"{stem}.pdf"
-    save_artwork(figure, path)
-    return [path, path.with_suffix(".png")]
+def draw_search_yield(axis: plt.Axes, counts: pd.DataFrame) -> None:
+    """Draw accepted DIA observations and unique peptides for both searches.
+
+    Parameters
+    ----------
+    axis : matplotlib.axes.Axes
+        Destination for horizontal AN-/AN+ bars with independent endpoint scales.
+    counts : pandas.DataFrame
+        Frozen peptide counts and accepted report-hit counts. Repeated accepted
+        run/precursor observations contribute to the observation endpoint.
+    """
+    values = counts.set_index("search_space").loc[["Reference", "+ AlphaNovo"]]
+    font = plot_settings.font_sizes["medium"]
+    padding = font * 0.2
+    bar_height = font * 0.65
+    bar_gap = font * 0.6
+    header_band = font + 2 * padding
+    label_gap = font * 0.4
+    label_band = font * 1.2 + label_gap
+    tick_band = font + 2 * padding
+    section_gap = font * 0.6
+    endpoint_height = header_band + 2 * (label_band + bar_height) + bar_gap + padding + tick_band
+    body_height = 2 * endpoint_height + section_gap + padding
+    endpoints = (
+        ("DIA observations", "accepted_reference_or_shared_hits", "accepted_alpha_novo_only_hits", "raw_accepted_hits"),
+        ("Peptides", "reference_or_shared", "alpha_novo_only", "total"),
+    )
+    axis.set(xlim=(-0.18, 1.04), ylim=(0, body_height))
+    axis.set_axis_off()
+    axis.set_title("Search yield", fontsize=font)
+    top = body_height
+    for label, reference_column, novo_column, total_column in endpoints:
+        reference = values[reference_column].to_numpy(dtype=float)
+        novo = values[novo_column].to_numpy(dtype=float)
+        total = values[total_column].to_numpy(dtype=float)
+        ticks = MaxNLocator(nbins=2, integer=True).tick_values(0, total.max())
+        scale = ticks[-1]
+        gain = (total[1] / total[0] - 1) * 100
+        axis.text(-0.18, top, f"{label} ({gain:+.2f}%)", fontsize=font, va="top")
+        first_row = top - header_band - label_band - bar_height / 2
+        rows = (first_row, first_row - bar_height - label_band - bar_gap)
+        for index, (name, y) in enumerate(zip(("AN\N{MINUS SIGN}", "AN+"), rows, strict=True)):
+            axis.text(-0.025, y, name, ha="right", va="center", fontsize=font)
+            previous_label = None
+            for column, (count, left, color) in enumerate(
+                (
+                    (reference[index], 0, SEARCH_COLORS["reference"]),
+                    (novo[index], reference[index], SEARCH_COLORS["alphanovo"]),
+                )
+            ):
+                identifier = f"search-count-{reference_column}-{index}-{column}"
+                bar = axis.barh(y, count / scale, left=left / scale, height=bar_height, color=color, linewidth=0)[0]
+                bar.set_gid(identifier + "-bar")
+                text = axis.text(
+                    (left + count / 2) / scale,
+                    y + bar_height / 2 + label_gap,
+                    f"{count:,.0f}",
+                    ha="center",
+                    va="bottom",
+                    fontsize=font,
+                    color=SEARCH_COLORS["alphanovo"] if column == 1 else "black",
+                    gid=identifier,
+                )
+                if count == 0 and previous_label is not None:
+                    renderer = axis.figure.canvas.get_renderer()
+                    previous_box = previous_label.get_window_extent(renderer)
+                    box = text.get_window_extent(renderer)
+                    shift = max(0, previous_box.x1 + padding * axis.figure.dpi / PT_PER_INCH - box.x0)
+                    position = axis.transData.transform(text.get_position())
+                    text.set_x(axis.transData.inverted().transform((position[0] + shift, position[1]))[0])
+                previous_label = text
+        baseline = rows[-1] - bar_height / 2 - padding
+        axis.plot([0, 1], [baseline, baseline], color="black", linewidth=plot_settings.linewidths["small"])
+        for tick in ticks:
+            x = tick / scale
+            axis.plot(
+                [x, x], [baseline, baseline - padding / 2], color="black", linewidth=plot_settings.linewidths["small"]
+            )
+            axis.text(x, baseline - padding, f"{tick / 1000:g}k" if tick else "0", ha="center", va="top", fontsize=font)
+        top = baseline - tick_band - section_gap
+
+
+def run(config: dict) -> None:
+    """Draw Figure 4 from the scientific tables and the selected raw extraction."""
+    settings = config["figure4_layout"]
+    source = Path(settings["source_dir"])
+    pep = Path(settings["pep_distribution_dir"])
+    evidence = Path(settings["cdr_evidence_dir"])
+    example = json.loads((evidence / "example.json").read_text())
+    receipt = json.loads((evidence / "panel_f_dia_evidence_receipt.json").read_text())
+    fragments = pd.read_csv(evidence / "panel_f_dia_fragments.csv")
+    xic = pd.read_csv(evidence / "panel_f_dia_xic.csv")
+
+    apply_panel_style()
+    figure = plt.figure(
+        figsize=(plot_settings.preset_sizes["double"] / MM_PER_INCH, 116 / MM_PER_INCH), dpi=plot_settings.export["dpi"]
+    )
+    names = ("search", "ring", "coverage", "pep", "mirror", "xic", "track", "zoom")
+    axes = {name: figure.add_axes([0.1, 0.1, 0.3, 0.4], label=name) for name in names}
+    axes["ppm"] = figure.add_axes([0.1, 0.1, 0.3, 0.1], sharex=axes["mirror"], label="ppm")
+    lanes = [axes["coverage"].inset_axes([0, bottom, 1, 0.17]) for bottom in (0.55, 0.31, 0.07)]
+    # Ring label packing uses the final column width when choosing line breaks.
+    axes["ring"].set_position([0.24, 0.55, 0.38, 0.40])
+    _draw_rings(axes["ring"], pd.read_csv(source / "ring_counts.tsv", sep="\t"))
+    axes["ring"].set_anchor("N")
+    axes["ring"].text(
+        0.5,
+        -0.02,
+        "Inner: direct mapping   Outer: partial or possible mapping",
+        transform=axes["ring"].transAxes,
+        ha="center",
+        va="top",
+        fontsize=plot_settings.font_sizes["small"],
+    )
+    draw_search_yield(axes["search"], pd.read_csv(source / "search_yield_counts.tsv", sep="\t"))
+    _draw_own_coverage(axes["coverage"], pd.read_csv(source / "own_airr_imgt_coverage.tsv", sep="\t"), lanes)
+    draw_distribution(
+        axes["pep"],
+        pd.read_csv(pep / "histogram.tsv", sep="\t"),
+        pd.read_csv(pep / "summary.tsv", sep="\t"),
+        example["dia_pep"],
+    )
+    draw_region_context(axes["track"], example)
+    draw_sequence_zoom(axes["zoom"], example, fragments)
+    axes["track"].set_title("Peptide evidence")
+    axes["ring"].set_title("Peptide provenance")
+    axes["pep"].set_title("PEP distributions")
+    axes["xic"].set_title("DIA fragments")
+    spectra.draw_evidence(
+        axes,
+        fragments,
+        xic,
+        example["dia_sequence"],
+        f"PEP {example['dia_pep']:.4g}, r = {receipt['mirror_pearson']:.2f}",
+        {"fragment_label_offsets_pt": {}, "xic_legend": {"loc": "upper right", "ncols": 2}},
+    )
+    _place_panels(figure, axes)
+    output = Path(settings["output_dir"])
+    output.mkdir(parents=True, exist_ok=True)
+    try:
+        layout.save_artwork(figure, output / "fig4.pdf")
+    finally:
+        plt.close(figure)
+
+
+def _place_panels(figure: plt.Figure, axes: dict[str, plt.Axes]) -> None:
+    width, height = layout.page_size_pt(figure)
+    gap = plot_settings.axes["title_pad"]
+    top_height = 0.42 * height
+    letters = {}
+
+    def place() -> list[float]:
+        positions = []
+        for top, row_height, cells, weights in (
+            (gap, top_height, (("search",), ("ring",), ("coverage",)), (0.23, 0.40, 0.37)),
+            (
+                top_height + 3 * gap,
+                height - top_height - 4 * gap,
+                (("pep",), ("track", "zoom", "mirror", "ppm"), ("xic",)),
+                (0.3, 0.42, 0.28),
+            ),
+        ):
+            margins = {name: layout.decorations_pt(axes[name]) for cell in cells for name in cell}
+            cell_widths = [
+                (max(margins[name][0] for name in cell), max(margins[name][2] for name in cell), None, weight)
+                for cell, weight in zip(cells, weights, strict=True)
+            ]
+            across = layout.columns(width - 2 * gap, 2 * gap, cell_widths)
+            headline = max(margins[cell[0]][1] for cell in cells)
+            for cell, (edge, left, span) in zip(cells, across, strict=True):
+                heights = [1.0] if len(cell) == 1 else [0.11, 0.24, 0.50, 0.15]
+                extra = headline + sum(margins[name][3] for name in cell)
+                extra += sum(margins[name][1] + gap for name in cell[1:])
+                cursor = top + headline
+                for name, fraction in zip(cell, heights, strict=True):
+                    if name != cell[0]:
+                        cursor += margins[name][1] + gap
+                    inner = fraction * (row_height - extra)
+                    box = (gap + left, cursor, span, inner)
+                    axes[name].set_position(layout.page_rect(figure, *box))
+                    positions.extend(box)
+                    cursor += inner + margins[name][3]
+                letters[cell[0]] = edge + gap
+        return positions
+
+    layout.settle_layout(figure, place)
+    for letter, (name, left) in zip("abcdef", letters.items(), strict=True):
+        layout.panel_letter(figure, left, layout.title_baseline_pt(axes[name]), letter)
+
+
+def main(config_path: Path = typer.Option(Path("experiments/plasma/analysis.yaml"))) -> None:
+    """Render Figure 4 using the configured search, peptide and DIA evidence tables."""
+    run(load_config(config_path))
 
 
 if __name__ == "__main__":
