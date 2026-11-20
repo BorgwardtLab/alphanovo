@@ -22,7 +22,7 @@ from matplotlib.ticker import MaxNLocator
 
 from alphanovo.utils.figures.colors import BLUE, INK
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import apply_panel_style
+from alphanovo.utils.figures.figure import apply_panel_style, thousands_ticks
 from alphanovo.utils.figures.layout import (
     TILE_GAP_PT,
     columns,
@@ -82,7 +82,8 @@ def main(summary_path: Path, output_dir: Path) -> None:
         axis.set_ylim(bottom=0)
         axis.set_xlim(rows.threshold.min(), rows.threshold.max())
         axis.xaxis.set_major_locator(MaxNLocator(nbins=6, integer=True))
-        axis.set_yticks([0, 1, 10, 100, 1000, 10000], ["0", "1", "10", "100", "1,000", "10,000"])
+        axis.set_yticks([0, 1, 10, 100, 1000, 10000])
+        thousands_ticks(axis.yaxis)
     axes[0].set_ylabel("Peptide-donor occurrences")
     axes[0].legend(loc="upper right")
     settle_layout(figure, lambda: _place_axes(figure, dict(zip(PANELS, axes, strict=True))))

@@ -6,12 +6,12 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import typer
 from matplotlib.axes import Axes
-from matplotlib.ticker import AutoMinorLocator, MaxNLocator, StrMethodFormatter
+from matplotlib.ticker import AutoMinorLocator, MaxNLocator
 from matplotlib.transforms import blended_transform_factory
 
 from alphanovo.utils.figures.colors import INK, LIGHT_GREY, MUTED, tint
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import apply_panel_style
+from alphanovo.utils.figures.figure import apply_panel_style, thousands_ticks
 from alphanovo.utils.figures.layout import page_point, page_rect, page_size_pt, panel_letter, save_artwork, text_width
 from alphanovo.utils.figures.units import MM_PER_INCH
 from experiments.plasma.figures.plasma_palette import SEARCH_COLORS
@@ -151,7 +151,7 @@ def _set_count_axis(axis: Axes, values: pd.DataFrame) -> None:
     axis.set_xticks(values.index)
     axis.tick_params(axis="x", labelbottom=False, length=plot_settings.ticks["minor"]["size"])
     axis.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True, steps=(1, 2, 2.5, 5, 10)))
-    axis.yaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
+    thousands_ticks(axis.yaxis)
     axis.yaxis.set_minor_locator(AutoMinorLocator(2))
     axis.set_axisbelow(True)
     axis.grid(axis="y", which="major", color=LIGHT_GREY, linewidth=plot_settings.linewidths["small"])

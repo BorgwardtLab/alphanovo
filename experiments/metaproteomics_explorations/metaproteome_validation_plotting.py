@@ -11,11 +11,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
-from matplotlib.ticker import MaxNLocator, StrMethodFormatter
+from matplotlib.ticker import MaxNLocator
 
 from alphanovo.utils.figures import layout, spectra
 from alphanovo.utils.figures.colors import BLUE, INK, ION_COLORS, MUTED
 from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.figure import thousands_ticks
 from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH
 from experiments.metaproteomics_explorations import metaproteome_plotting as plotting
 
@@ -303,7 +304,7 @@ def _draw_omissions(ax: Axes, values: dict) -> None:
     plotting.labelled_bars(ax, counts, labels, [label for _, label in CLUSTERING_ROWS])
     ax.set_xlabel(f"peptides (% of {eligible:,})")
     ax.xaxis.set_major_locator(MaxNLocator(3, integer=True))
-    ax.xaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
+    thousands_ticks(ax.xaxis)
     ax.set_title("AlphaNovo peptides found in UHGP-100")
 
 
@@ -318,7 +319,7 @@ def _draw_census(ax: Axes, rows: list[dict], series: tuple[tuple[str, str], ...]
         plotting.labelled_bars(ax, values, labels, ticks, offset, height=height, color=color)
     ax.set_xlabel(f"{POPULATION} (% of {denominator:,})")
     ax.xaxis.set_major_locator(MaxNLocator(3, integer=True))
-    ax.xaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
+    thousands_ticks(ax.xaxis)
     ax.set_title(title)
 
 

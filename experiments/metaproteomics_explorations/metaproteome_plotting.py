@@ -21,7 +21,7 @@ from matplotlib.ticker import MaxNLocator, MultipleLocator, StrMethodFormatter
 from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.colors import BLUE, INK, LIGHT_GREY, MUTED
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import draw_violins
+from alphanovo.utils.figures.figure import draw_violins, thousands_ticks
 from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH
 from experiments.metaproteomics_explorations.metaproteome_composition import COHORT_GROUPS
 from experiments.metaproteomics_explorations.metaproteome_search_results import POOLED_SEARCHES
@@ -438,7 +438,7 @@ def _draw_foods(ax: Axes, foods: list[dict]) -> None:
     labelled_bars(ax, counts, [f"{count:,.0f}" for count in counts], [row["food_name"] for row in selected])
     ax.set_xlabel("peptides")
     ax.xaxis.set_major_locator(MaxNLocator(3, integer=True))
-    ax.xaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
+    thousands_ticks(ax.xaxis)
     ax.set_title("food-associated AlphaNovo hits")
 
 
