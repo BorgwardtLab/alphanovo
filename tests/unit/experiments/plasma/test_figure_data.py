@@ -3,6 +3,7 @@ import pytest
 
 from alphanovo.utils.dia_report import DIAReportPolicy
 from experiments.plasma.figures import prepare_figure_data, prepare_pep_distribution, prepare_supplementary_data
+from experiments.plasma.figures.compare_pep_distributions import compare_pep_distributions
 
 
 def test_donor_counts_keep_any_own_and_own_only_repertoire_matches_distinct(tmp_path):
@@ -181,3 +182,31 @@ def test_prepared_pep_histogram_retains_repeated_hits_and_includes_endpoints(tmp
     summary = pd.read_csv(output / "summary.tsv", sep="\t").set_index("category")
     assert summary.hits.to_dict() == {"canonical": 3, "airr": 3, "inferred_airr": 3}
     assert summary.peptides.tolist() == [2, 2, 2]
+
+
+@pytest.mark.parametrize(
+    ("framework", "direct", "rank_biserial"),
+    [
+        ((0.001, 0.002), (0.003, 0.004), 1.0),
+        ((0.003, 0.004), (0.001, 0.002), -1.0),
+        ((0.002, 0.003), (0.002, 0.003), 0.0),
+    ],
+    ids=["framework_lower", "framework_higher", "equal"],
+)
+def test_pep_comparison_signs_effect_and_collapses_repeated_peptides(framework, direct, rank_biserial):
+    peptides = [("F1", "inferred_airr"), ("F2", "inferred_airr"), ("D1", "airr"), ("D2", "airr")]
+    peps = [*framework, *direct]
+    hits = pd.DataFrame(
+        [
+            (peptide, provenance, pep)
+            for (peptide, provenance), pep in zip(peptides, peps, strict=True)
+            for _ in range(2)
+        ],
+        columns=["peptide", "provenance", "PEP"],
+    )
+
+    results = compare_pep_distributions(hits).set_index("level")
+
+    assert results.rank_biserial.tolist() == [rank_biserial, rank_biserial]
+    assert results.loc["observation", ["framework_n", "direct_n"]].tolist() == [4, 4]
+    assert results.loc["peptide", ["framework_n", "direct_n"]].tolist() == [2, 2]
