@@ -1,12 +1,13 @@
 """Draw measured spectrum annotations, mirrors, mass errors and fragment chromatograms."""
 
 import math
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.artist import Artist
+from matplotlib.lines import Line2D
 from matplotlib.text import Annotation
 from matplotlib.transforms import Affine2D, Bbox, ScaledTranslation
 
@@ -16,6 +17,8 @@ from alphanovo.utils.figures.units import PT_PER_INCH
 
 LW = plot_settings.linewidths
 FRAGMENT_LABEL_SIZE = plot_settings.annotation["font_size"]
+# Fragments are marked above the sequence for b ions and below it for y ions.
+FRAGMENT_SIDES = {"b": 1, "y": -1}
 
 
 def ion_label(series: str, number: int, charge: int) -> str:
@@ -37,6 +40,81 @@ def ion_label(series: str, number: int, charge: int) -> str:
     """
     charge_mark = "²⁺" if charge == 2 else ""
     return f"{series}{number}{charge_mark}"
+
+
+def fragment_bonds(length: int, fragments: Collection[tuple[str, int]]) -> list[tuple[str, int, int]]:
+    """List the observed b and y fragments of a peptide with the bond each one cleaves.
+
+    Parameters
+    ----------
+    length : int
+        Peptide length in residues.
+    fragments : collection of tuple of (str, int)
+        Observed fragment series and numbers.
+
+    Returns
+    -------
+    list of tuple of (str, int, int)
+        Series, bond and fragment number, b ions first. Bond ``k`` follows the ``k``-th residue,
+        so b ion ``k`` and y ion ``length - k`` cleave it.
+
+    Example
+    -------
+    >>> from alphanovo.utils.figures.spectra import fragment_bonds
+    >>> fragment_bonds(4, {("b", 1), ("y", 1), ("y", 3)})
+    [('b', 1, 1), ('y', 1, 3), ('y', 3, 1)]
+    """
+    bonds = []
+    for series in FRAGMENT_SIDES:
+        for bond in range(1, length):
+            number = bond if series == "b" else length - bond
+            if (series, number) in fragments:
+                bonds.append((series, bond, number))
+    return bonds
+
+
+def draw_fragment_mark(
+    ax: plt.Axes, series: str, start: tuple[float, float], stem: float, hook: float, **line
+) -> Line2D:
+    """Mark an observed fragment at the bond it cleaves.
+
+    The mark rises from the sequence, above it for b ions and below it for y ions, then turns
+    toward the terminus the fragment contains.
+
+    Parameters
+    ----------
+    ax : plt.Axes
+        Axes to draw on.
+    series : str
+        Ion series, b or y.
+    start : tuple of float
+        Bond position and the sequence edge the mark rises from.
+    stem, hook : float
+        Rise away from the sequence and turn toward the terminus, in the units of ``start``.
+    **line
+        Further line properties, such as ``transform``.
+
+    Returns
+    -------
+    Line2D
+        The mark in the series colour.
+
+    Example
+    -------
+    >>> import matplotlib.pyplot as plt
+    >>> from alphanovo.utils.figures.spectra import draw_fragment_mark
+    >>> fig, ax = plt.subplots()
+    >>> mark = draw_fragment_mark(ax, "y", (2.0, 0.0), 0.5, 0.4)
+    >>> mark.get_xdata().tolist(), mark.get_ydata().tolist()
+    ([2.0, 2.0, 2.4], [0.0, -0.5, -0.5])
+    >>> plt.close(fig)
+    """
+    x, base = start
+    sign = FRAGMENT_SIDES[series]
+    (mark,) = ax.plot(
+        [x, x, x - sign * hook], [base, base + sign * stem, base + sign * stem], color=ION_COLORS[series], **line
+    )
+    return mark
 
 
 def draw_sequence_coverage(ax: plt.Axes, sequence: str, measured: pd.DataFrame) -> list[Artist]:
@@ -81,23 +159,19 @@ def draw_sequence_coverage(ax: plt.Axes, sequence: str, measured: pd.DataFrame) 
     clearance = FRAGMENT_LABEL_SIZE / 7
     stem = FRAGMENT_LABEL_SIZE / 3
     covered = {(row.series, int(row.number)) for row in measured.itertuples()}
-    marks = []
-    for series, sign, base in (("b", 1, top + clearance), ("y", -1, bottom - clearance)):
-        for gap in range(1, len(sequence)):
-            number = gap if series == "b" else len(sequence) - gap
-            if (series, number) not in covered:
-                continue
-            x = (xs[gap - 1] + xs[gap]) / 2
-            offset = -sign * pitch * 0.4
-            marks.extend(
-                ax.plot(
-                    [x, x, x + offset],
-                    [base, base + sign * stem, base + sign * stem],
-                    transform=transform,
-                    color=ION_COLORS[series],
-                    clip_on=False,
-                )
-            )
+    bases = {"b": top + clearance, "y": bottom - clearance}
+    marks = [
+        draw_fragment_mark(
+            ax,
+            series,
+            ((xs[bond - 1] + xs[bond]) / 2, bases[series]),
+            stem,
+            pitch * 0.4,
+            transform=transform,
+            clip_on=False,
+        )
+        for series, bond, _ in fragment_bonds(len(sequence), covered)
+    ]
     return [*letters, *marks]
 
 

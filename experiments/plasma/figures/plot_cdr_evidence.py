@@ -6,7 +6,13 @@ from matplotlib.patches import ConnectionPatch, Rectangle
 
 from alphanovo.utils.figures.colors import BLUE, INK, ION_COLORS, MUTED
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.spectra import ion_label, parse_fragment_label
+from alphanovo.utils.figures.spectra import (
+    FRAGMENT_SIDES,
+    draw_fragment_mark,
+    fragment_bonds,
+    ion_label,
+    parse_fragment_label,
+)
 from alphanovo.utils.figures.units import PT_PER_INCH
 from experiments.plasma.figures.plasma_palette import CDR_COLORS, FRAMEWORK_COLOR
 from experiments.plasma.figures.select_cdr_example import residue_differences
@@ -134,32 +140,23 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
         )
     _outline_residue_differences(ax, differences)
     covered = {parse_fragment_label(label)[:2] for label in fragments.fragment}
-    for series, sign, baseline in (("b", 1, 2.65), ("y", -1, 1.85)):
-        for gap in range(1, len(dia)):
-            number = gap if series == "b" else len(dia) - gap
-            if (series, number) in covered:
-                x = start + gap
-                ax.plot(
-                    [x, x, x - sign * 0.4],
-                    [baseline, baseline + sign * 0.3, baseline + sign * 0.3],
-                    color=ION_COLORS[series],
-                    linewidth=LINEWIDTHS["large"],
-                    gid="fragment_bracket",
-                )
-                ax.text(
-                    x,
-                    baseline + sign * 0.8,
-                    ion_label(series, number, 1),
-                    ha="center",
-                    va="center",
-                    color=ION_COLORS[series],
-                    fontsize=SMALL,
-                    gid="fragment_number",
-                )
+    bases = {"b": 2.65, "y": 1.85}
+    for series, bond, number in fragment_bonds(len(dia), covered):
+        draw_fragment_mark(ax, series, (start + bond, bases[series]), 0.3, 0.4)
+        ax.text(
+            start + bond,
+            bases[series] + FRAGMENT_SIDES[series] * 0.8,
+            ion_label(series, number, 1),
+            ha="center",
+            va="center",
+            color=ION_COLORS[series],
+            fontsize=SMALL,
+        )
+    for series, direction in (("b", "b →"), ("y", "← y")):
         ax.text(
             start - 0.7,
-            baseline + sign * 0.8,
-            "b →" if series == "b" else "← y",
+            bases[series] + FRAGMENT_SIDES[series] * 0.8,
+            direction,
             ha="right",
             va="center",
             color=ION_COLORS[series],
