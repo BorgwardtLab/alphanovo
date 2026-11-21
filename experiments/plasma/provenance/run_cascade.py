@@ -64,14 +64,16 @@ def _inference_stage(directory: Path, peptides: set[str], evidence_path: Path, c
     if not peptides:
         return {}
     framework_matching.main(
-        an_hits_path=directory / "input.tsv",
-        airr_framework_pairs_path=Path(config["framework_pairs"]),
-        ncbi_framework_pairs_path=ncbi_pairs,
-        output_dir=directory,
-        mass_and_bag_evidence_path=evidence_path,
-        min_total_framework_overlap=config["min_total_framework_overlap"],
-        min_overlap_per_bridge_side=config["min_overlap_per_bridge_side"],
-        workers=config["framework_workers"],
+        framework_matching.OverlapConfig(
+            an_hits_path=directory / "input.tsv",
+            mass_and_bag_evidence_path=evidence_path,
+            airr_framework_pairs_path=Path(config["framework_pairs"]),
+            output_dir=directory,
+            min_total_framework_overlap=config["min_total_framework_overlap"],
+            min_overlap_per_bridge_side=config["min_overlap_per_bridge_side"],
+            workers=config["framework_workers"],
+            ncbi_framework_pairs_path=ncbi_pairs,
+        )
     )
     remaining = set(read_peptides(directory / "03_non_inferred_airr_peptides.tsv"))
     return dict.fromkeys(peptides - remaining, "inferred_airr")

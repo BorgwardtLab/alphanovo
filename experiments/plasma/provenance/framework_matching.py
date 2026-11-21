@@ -1,8 +1,26 @@
-"""Match peptide evidence once per equivalent framework boundary group.
+"""Find framework support for peptides that no reference, NCBI or AIRR sequence explains.
 
-Observed AIRR pairs and annotated NCBI domains retain separate source support. Framework residues
-that cannot match any query boundary are excluded from the matching key, not from reported
-coordinates. Original pair counts, donor support and first-row evidence ties survive grouping.
+Inputs are the cascade's residual peptides with their mapping evidence, meaning mass equivalents
+(``alphanovo.utils.mass_equivalent``) and anchor bags (``alphanovo.utils.anchor_bag_matcher``), and
+framework pairs: the two framework regions flanking one CDR, read from the same donor AIRR record
+or the same annotated NCBI domain.
+
+A peptide matches a pair when its start continues the end of the left framework, its end continues
+the start of the right framework, or both. A match on both sides that leaves residues between them
+is a CDR bridge; a match on one side is a single-flank extension. Thresholds count only framework
+residues that the original prediction resolved in order (its support mask, from
+``framework_support``), so bag residues never count and no cut splits a bag.
+
+Steps:
+
+1. Recover the support masks of every ordered variant and anchor-bag query of each peptide.
+2. Index ordered variants in prefix tries, and bag variants by anchor seeds and residue composition.
+3. Group framework pairs whose ends meet the same peptide boundaries, so each group is matched once.
+4. Keep each peptide's best bridge in a group, or otherwise its best extension on each side, then
+   keep the best match per locus, CDR and source and sum the pairs, reads and donors of equal matches.
+
+Outputs are ``03_inferred_airr_framework_matches.tsv``, with coordinates, overlaps and support of each
+match, and ``03_non_inferred_airr_peptides.tsv``, the peptides without one.
 """
 
 import csv
@@ -17,14 +35,14 @@ from dataclasses import dataclass, field
 from itertools import batched, chain, islice
 from pathlib import Path
 from time import monotonic
-from typing import TextIO
+from typing import ClassVar, NamedTuple, TextIO
 
 import ahocorasick
 import pandas as pd
 from loguru import logger
 
 from alphanovo.constants.imgt import PAIR_COLUMNS
-from alphanovo.utils.anchor_bag_matcher import pattern_width, render_pattern
+from alphanovo.utils.anchor_bag_matcher import element_width, pattern_width, render_pattern, whole_pattern_match
 from alphanovo.utils.fasta_mapping import fork_pool
 from alphanovo.utils.io import write_tsv_atomic
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -71,16 +89,41 @@ class FrameworkPair:
 
 @dataclass(frozen=True, slots=True)
 class OrderedVariant:
-    """One normalized, ordered mass-equivalent representation."""
+    """One normalized, ordered mass-equivalent representation of a peptide.
+
+    It exposes the same evidence attributes as :class:`BagVariant`, as a pattern of one anchor.
+    """
 
     peptide: str
     sequence: str
     non_bagged_mask: int
+    mode: ClassVar[str] = "mass_equivalent"
+    expansion_type: ClassVar[str] = ""
 
     @property
     def reversed_sequence(self) -> str:
         """Return the opposite boundary orientation."""
         return self.sequence[::-1]
+
+    @property
+    def elements(self) -> tuple[str]:
+        """Return the sequence as a pattern of one ordered anchor."""
+        return (self.sequence,)
+
+    @property
+    def length(self) -> int:
+        """Return the number of residues."""
+        return len(self.sequence)
+
+    @property
+    def evidence_sequence(self) -> str:
+        """Return the sequence reported as matching evidence."""
+        return self.sequence
+
+    @property
+    def expansion(self) -> str:
+        """Return the sequence, which needs no expansion."""
+        return self.sequence
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +151,18 @@ class BagVariant:
     length: int
     expansion: str
     non_bagged_mask: int
+    mode: ClassVar[str] = "anchor_bag"
+
+    @property
+    def evidence_sequence(self) -> str:
+        """Return the recorded anchor-bag pattern reported as matching evidence."""
+        return self.pattern
+
+
+type EvidenceVariant = OrderedVariant | BagVariant
+type Boundaries = Iterator[tuple[EvidenceVariant, tuple[int, ...], tuple[int, ...]]]
+type BagSignature = tuple[str, tuple[tuple[int, tuple[int, ...]], ...]]
+type FragmentSignature = tuple[str, BagSignature]
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,19 +173,30 @@ class _BagBoundary:
     variant_indexes: tuple[int, ...]
 
 
+class SideAssociations(NamedTuple):
+    """Bag-variant prefixes read from one end, keyed by their longest anchor or by their composition."""
+
+    anchors: dict[tuple[str, int], dict[tuple[int, str], list[int]]]
+    counters: dict[tuple[int, tuple[tuple[str, int], ...]], set[int]]
+
+
+@dataclass(frozen=True, slots=True)
+class BagSideIndex:
+    """Searchable prefixes of bag variants read from one end."""
+
+    automaton: ahocorasick.Automaton | None
+    anchors: dict[tuple[str, int], tuple[_BagBoundary, ...]]
+    counters: dict[tuple[int, tuple[tuple[str, int], ...]], tuple[int, ...]]
+    counter_lengths: tuple[int, ...]
+
+
 @dataclass(frozen=True, slots=True)
 class BagBoundaryIndex:
     """Indexed anchors and unordered boundary signatures for searchable bag variants."""
 
     variants: tuple[BagVariant, ...]
-    left_automaton: ahocorasick.Automaton | None
-    left_anchor_associations: dict[tuple[str, int], tuple[_BagBoundary, ...]]
-    right_automaton: ahocorasick.Automaton | None
-    right_anchor_associations: dict[tuple[str, int], tuple[_BagBoundary, ...]]
-    left_counter_associations: dict[tuple[int, tuple[tuple[str, int], ...]], tuple[int, ...]]
-    right_counter_associations: dict[tuple[int, tuple[tuple[str, int], ...]], tuple[int, ...]]
-    left_counter_lengths: tuple[int, ...]
-    right_counter_lengths: tuple[int, ...]
+    left: BagSideIndex
+    right: BagSideIndex
     entries: int
     seed_length: int
 
@@ -168,6 +234,8 @@ class CandidateMatch:
 
 @dataclass(frozen=True, slots=True)
 class DetailedMatch:
+    """One selected candidate with the pairs, reads, donors and NCBI sources that support it."""
+
     candidate: CandidateMatch
     pair: FrameworkPair
     matching_framework_pairs: int
@@ -225,6 +293,18 @@ def _open_pair_table(path: Path) -> TextIO:
 
 
 def framework_pairs(path: Path) -> Iterator[FrameworkPair]:
+    """Read donor AIRR framework pairs, rejecting nonpositive read counts and inconsistent donors.
+
+    Parameters
+    ----------
+    path : Path
+        Tab-separated pair table, optionally gzipped, with the IMGT pair columns.
+
+    Returns
+    -------
+    iterator of FrameworkPair
+        Pairs in table order with sorted donors and ``FR`` region names.
+    """
     with _open_pair_table(path) as handle:
         reader = csv.DictReader(handle, delimiter="\t")
         missing = set(PAIR_COLUMNS) - set(reader.fieldnames or ())
@@ -254,6 +334,18 @@ def framework_pairs(path: Path) -> Iterator[FrameworkPair]:
 
 
 def ncbi_framework_pairs(path: Path) -> Iterator[FrameworkPair]:
+    """Read framework pairs of annotated NCBI antibody domains with their source identifiers.
+
+    Parameters
+    ----------
+    path : Path
+        Tab-separated pair table with JSON lists of accessions, domain IDs and sequence IDs.
+
+    Returns
+    -------
+    iterator of FrameworkPair
+        Pairs in table order, without reads or donors.
+    """
     with _open_pair_table(path) as handle:
         reader = csv.DictReader(handle, delimiter="\t")
         required = {*PAIR_COLUMNS[:6], "source_accessions", "source_domain_ids", "source_sequence_ids"}
@@ -309,6 +401,20 @@ def _mass_variants(
 
 
 def build_ordered_index(prepared_variants: Iterable[OrderedVariant], seed_length: int) -> OrderedBoundaryIndex:
+    """Index ordered variants in left and right prefix tries, storing each distinct sequence once.
+
+    Parameters
+    ----------
+    prepared_variants : iterable of OrderedVariant
+        Variants in their global order; later duplicates of a sequence link to its first variant.
+    seed_length : int
+        Shortest boundary looked up in the tries; shorter boundaries are checked per candidate.
+
+    Returns
+    -------
+    OrderedBoundaryIndex
+        The variants, both tries and the links between duplicate sequences.
+    """
     variants: list[OrderedVariant] = []
     left = ahocorasick.Automaton(ahocorasick.STORE_INTS)
     right = ahocorasick.Automaton(ahocorasick.STORE_INTS)
@@ -356,13 +462,11 @@ def _ordered_candidate_ids(
 ) -> dict[int, list[int]]:
     """Verify every strong boundary, using the trie or a necessary-seed shortlist."""
     candidates: dict[int, list[int]] = defaultdict(list)
+    boundaries = tuple(
+        fragment[start:]
+        for start in range(max(0, len(fragment) - index.max_evidence_length + 1), len(fragment) - index.seed_length + 1)
+    )
     if candidate_indexes is not None:
-        boundaries = tuple(
-            fragment[start:]
-            for start in range(
-                max(0, len(fragment) - index.max_evidence_length + 1), len(fragment) - index.seed_length + 1
-            )
-        )
         for variant_index in candidate_indexes:
             variant = index.variants[variant_index]
             sequence = variant.reversed_sequence if reverse else variant.sequence
@@ -370,8 +474,7 @@ def _ordered_candidate_ids(
                 if sequence.startswith(boundary):
                     candidates[variant_index].append(len(boundary))
         return candidates
-    for start in range(max(0, len(fragment) - index.max_evidence_length + 1), len(fragment) - index.seed_length + 1):
-        boundary = fragment[start:]
+    for boundary in boundaries:
         for variant_index in trie.values(boundary, "?", ahocorasick.MATCH_AT_LEAST_PREFIX):
             candidates[variant_index].append(len(boundary))
             for duplicate in index.duplicate_associations.get(variant_index, ()):
@@ -379,29 +482,45 @@ def _ordered_candidate_ids(
     return candidates
 
 
-def element_length(element: str | Counter) -> int:
-    return len(element) if isinstance(element, str) else sum(element.values())
+def slice_elements(elements: tuple[str | Counter, ...], start: int, end: int) -> tuple[str | Counter, ...] | None:
+    """Return the anchor pieces and whole bags covering residues ``start`` to ``end``.
 
+    Returns ``None`` when the interval would cut an unordered bag.
 
-def render_bag(elements: tuple[str | Counter, ...], start: int, end: int) -> str:
-    """Render a residue interval whose endpoints never split an unordered bag."""
-    parts: list[str] = []
+    Example
+    -------
+    >>> from collections import Counter
+    >>> from experiments.plasma.provenance.framework_matching import slice_elements
+    >>> elements = ("AC", Counter("DE"), "FG")
+    >>> slice_elements(elements, 1, 5)
+    ('C', Counter({'D': 1, 'E': 1}), 'F')
+    >>> slice_elements(elements, 0, 3) is None
+    True
+    """
+    parts: list[str | Counter] = []
     offset = 0
     for element in elements:
         if offset >= end:
             break
-        element_end = offset + element_length(element)
-        overlap_start = max(start, offset)
-        overlap_end = min(end, element_end)
+        element_end = offset + element_width(element)
+        overlap_start, overlap_end = max(start, offset), min(end, element_end)
         if overlap_start < overlap_end:
             if isinstance(element, str):
                 parts.append(element[overlap_start - offset : overlap_end - offset])
+            elif (overlap_start, overlap_end) != (offset, element_end):
+                return None
             else:
-                if overlap_start != offset or overlap_end != element_end:
-                    raise ValueError("cannot render a partial unordered bag")
-                parts.append(render_pattern((element,)))
+                parts.append(element)
         offset = element_end
-    return "".join(parts)
+    return tuple(parts)
+
+
+def render_bag(elements: tuple[str | Counter, ...], start: int, end: int) -> str:
+    """Render a residue interval whose endpoints never split an unordered bag."""
+    parts = slice_elements(elements, start, end)
+    if parts is None:
+        raise ValueError("cannot render a partial unordered bag")
+    return render_pattern(parts)
 
 
 def _canonical_elements(elements: tuple[str | Counter, ...]) -> tuple[object, ...]:
@@ -445,9 +564,10 @@ def _bag_variants(
 
 
 def allowed_prefix_cuts(elements: tuple[str | Counter, ...]) -> Iterator[int]:
+    """Yield every prefix length that ends inside an anchor or after a whole bag."""
     offset = 0
     for element in elements:
-        length = element_length(element)
+        length = element_width(element)
         if isinstance(element, str):
             yield from range(offset + 1, offset + length + 1)
         else:
@@ -456,27 +576,20 @@ def allowed_prefix_cuts(elements: tuple[str | Counter, ...]) -> Iterator[int]:
 
 
 def _bag_prefix_matches(elements: tuple[str | Counter, ...], observed: str, length: int) -> bool:
-    observed_offset = 0
-    evidence_offset = 0
-    for element in elements:
-        if evidence_offset == length:
-            break
-        width = element_length(element)
-        consumed = min(width, length - evidence_offset)
-        segment = observed[observed_offset : observed_offset + consumed]
-        if len(segment) != consumed:
-            return False
-        if isinstance(element, str):
-            if segment != element[:consumed]:
-                return False
-        elif consumed != width or Counter(segment) != element:
-            return False
-        observed_offset += consumed
-        evidence_offset += consumed
-    return evidence_offset == length and observed_offset == len(observed)
+    prefix = slice_elements(elements, 0, length)
+    return prefix is not None and whole_pattern_match(prefix, observed)
 
 
 def reverse_elements(elements: tuple[str | Counter, ...]) -> tuple[str | Counter, ...]:
+    """Reverse a pattern, reading anchors backwards and keeping bags whole.
+
+    Example
+    -------
+    >>> from collections import Counter
+    >>> from experiments.plasma.provenance.framework_matching import reverse_elements
+    >>> reverse_elements(("AC", Counter("DE"), "FG"))
+    ('GF', Counter({'D': 1, 'E': 1}), 'CA')
+    """
     return tuple(element[::-1] if isinstance(element, str) else element for element in reversed(elements))
 
 
@@ -488,98 +601,77 @@ def _bag_seed_signature(
     anchors: list[tuple[int, str, int]] = []
     unordered = Counter()
     offset = 0
-    for element in elements:
-        if offset == cut:
-            break
-        consumed = min(element_length(element), cut - offset)
+    for element in slice_elements(elements, 0, cut):
         if isinstance(element, str):
-            anchor = element[:consumed]
-            anchors.append((len(anchor), anchor, offset))
+            anchors.append((len(element), element, offset))
         else:
             unordered.update(element)
-        offset += consumed
+        offset += element_width(element)
     if anchors:
         _length, anchor, anchor_offset = max(anchors, key=lambda value: (value[0], value[1]))
         return anchor, anchor_offset, None
     return None, -1, tuple(sorted(unordered.items()))
 
 
-def bag_index_associations(variants: tuple[BagVariant, ...], seed_length: int) -> tuple[dict, dict, dict, dict]:
-    """Prepare symbolic boundaries without constructing any native index."""
-    left_anchors: dict[tuple[str, int], dict[tuple[int, str], list[int]]] = {}
-    right_anchors: dict[tuple[str, int], dict[tuple[int, str], list[int]]] = {}
-    left_counters: dict[tuple[int, tuple[tuple[str, int], ...]], set[int]] = defaultdict(set)
-    right_counters: dict[tuple[int, tuple[tuple[str, int], ...]], set[int]] = defaultdict(set)
+def bag_index_associations(
+    variants: tuple[BagVariant, ...], seed_length: int
+) -> tuple[SideAssociations, SideAssociations]:
+    """Prepare symbolic boundaries of the left and right ends without constructing any native index."""
+    sides = (SideAssociations({}, defaultdict(set)), SideAssociations({}, defaultdict(set)))
     for variant_index, variant in enumerate(variants):
-        for elements, anchors, counters in (
-            (variant.elements, left_anchors, left_counters),
-            (variant.reversed_elements, right_anchors, right_counters),
-        ):
+        for elements, side in zip((variant.elements, variant.reversed_elements), sides, strict=True):
             effective_seed_length = min(seed_length, variant.length - 1)
             for cut in allowed_prefix_cuts(elements):
                 if cut < effective_seed_length or cut >= variant.length:
                     continue
                 anchor, anchor_offset, counter_signature = _bag_seed_signature(elements, cut)
                 if anchor is not None:
-                    prefixes = anchors.setdefault((anchor, cut - anchor_offset), {})
+                    prefixes = side.anchors.setdefault((anchor, cut - anchor_offset), {})
                     prefixes.setdefault((cut, render_bag(elements, 0, cut)), []).append(variant_index)
                 elif counter_signature is not None:
-                    counters[(cut, counter_signature)].add(variant_index)
+                    side.counters[(cut, counter_signature)].add(variant_index)
                 else:
                     raise RuntimeError("bag boundary seed produced neither an anchor nor a signature")
-    return left_anchors, right_anchors, left_counters, right_counters
+    return sides
+
+
+def _build_bag_side(associations: SideAssociations) -> BagSideIndex:
+    anchors = {
+        seed: tuple(_BagBoundary(cut, tuple(links)) for (cut, _pattern), links in prefixes.items())
+        for seed, prefixes in associations.anchors.items()
+    }
+    counters = {signature: tuple(sorted(indexes)) for signature, indexes in associations.counters.items()}
+    return BagSideIndex(
+        automaton=_automaton(anchor for anchor, _distance in anchors),
+        anchors=anchors,
+        counters=counters,
+        counter_lengths=tuple(sorted({length for length, _signature in counters})),
+    )
+
+
+def _side_entries(side: BagSideIndex) -> int:
+    links = sum(len(boundary.variant_indexes) for boundaries in side.anchors.values() for boundary in boundaries)
+    return links + sum(map(len, side.counters.values()))
 
 
 def build_bag_index(
-    variants: tuple[BagVariant, ...], seed_length: int, associations: tuple[dict, dict, dict, dict]
+    variants: tuple[BagVariant, ...], seed_length: int, associations: tuple[SideAssociations, SideAssociations]
 ) -> BagBoundaryIndex:
-    left_anchors, right_anchors, left_counters, right_counters = associations
-    frozen_left_anchors, frozen_right_anchors = (
-        {
-            seed: tuple(_BagBoundary(cut, tuple(links)) for (cut, _pattern), links in prefixes.items())
-            for seed, prefixes in anchors.items()
-        }
-        for anchors in (left_anchors, right_anchors)
-    )
-    frozen_left_counters = {signature: tuple(sorted(indexes)) for signature, indexes in left_counters.items()}
-    frozen_right_counters = {signature: tuple(sorted(indexes)) for signature, indexes in right_counters.items()}
-    return BagBoundaryIndex(
-        variants=variants,
-        left_automaton=_automaton(anchor for anchor, _distance in frozen_left_anchors),
-        left_anchor_associations=frozen_left_anchors,
-        right_automaton=_automaton(anchor for anchor, _distance in frozen_right_anchors),
-        right_anchor_associations=frozen_right_anchors,
-        left_counter_associations=frozen_left_counters,
-        right_counter_associations=frozen_right_counters,
-        left_counter_lengths=tuple(sorted({length for length, _signature in frozen_left_counters})),
-        right_counter_lengths=tuple(sorted({length for length, _signature in frozen_right_counters})),
-        entries=(
-            sum(len(boundary.variant_indexes) for boundaries in frozen_left_anchors.values() for boundary in boundaries)
-            + sum(
-                len(boundary.variant_indexes) for boundaries in frozen_right_anchors.values() for boundary in boundaries
-            )
-            + sum(map(len, frozen_left_counters.values()))
-            + sum(map(len, frozen_right_counters.values()))
-        ),
-        seed_length=seed_length,
-    )
+    """Build the left and right prefix indexes of the bag variants."""
+    left, right = map(_build_bag_side, associations)
+    return BagBoundaryIndex(variants, left, right, _side_entries(left) + _side_entries(right), seed_length)
 
 
 def _anchor_boundary_lengths(
-    fragment: str,
-    automaton: ahocorasick.Automaton | None,
-    associations: dict[tuple[str, int], tuple[_BagBoundary, ...]],
-    variants: tuple[BagVariant, ...],
-    *,
-    reverse_evidence: bool,
+    fragment: str, side: BagSideIndex, variants: tuple[BagVariant, ...], *, reverse_evidence: bool
 ) -> dict[int, tuple[int, ...]]:
-    if automaton is None:
+    if side.automaton is None:
         return {}
     lengths: dict[int, set[int]] = defaultdict(set)
-    for anchor_end, anchor in automaton.iter(fragment):
+    for anchor_end, anchor in side.automaton.iter(fragment):
         anchor_start = anchor_end - len(anchor) + 1
         distance_to_boundary = len(fragment) - anchor_start
-        for boundary in associations.get((anchor, distance_to_boundary), ()):
+        for boundary in side.anchors.get((anchor, distance_to_boundary), ()):
             variant = variants[boundary.variant_indexes[0]]
             cut = boundary.cut
             elements = variant.reversed_elements if reverse_evidence else variant.elements
@@ -590,19 +682,14 @@ def _anchor_boundary_lengths(
 
 
 def _counter_boundary_lengths(
-    fragment: str,
-    lengths: tuple[int, ...],
-    associations: dict[tuple[int, tuple[tuple[str, int], ...]], tuple[int, ...]],
-    variants: tuple[BagVariant, ...],
-    *,
-    reverse_evidence: bool,
+    fragment: str, side: BagSideIndex, variants: tuple[BagVariant, ...], *, reverse_evidence: bool
 ) -> dict[int, tuple[int, ...]]:
     matched: dict[int, set[int]] = defaultdict(set)
-    for length in lengths:
+    for length in side.counter_lengths:
         if length > len(fragment):
             continue
         signature = tuple(sorted(Counter(fragment[-length:]).items()))
-        for variant_index in associations.get((length, signature), ()):
+        for variant_index in side.counters.get((length, signature), ()):
             elements = (
                 variants[variant_index].reversed_elements if reverse_evidence else variants[variant_index].elements
             )
@@ -669,36 +756,29 @@ def bridge_lengths(
                     yield left, right
 
 
-def _make_candidates(  # noqa: PLR0913
-    *,
-    peptide: str,
-    mode: str,
-    evidence_sequence: str,
-    evidence_expansion: str,
-    bag_expansion_type: str,
-    evidence_length: int,
-    left_lengths: Iterable[int],
-    right_lengths: Iterable[int],
-    render_middle: Callable[[int, int], str],
-    config: OverlapConfig,
-    non_bagged_mask: int,
+def _make_candidates(
+    variant: EvidenceVariant, left_lengths: Iterable[int], right_lengths: Iterable[int], config: OverlapConfig
 ) -> tuple[CandidateMatch, ...]:
-    left_support, right_support = boundary_support(non_bagged_mask, evidence_length, left_lengths, right_lengths)
+    """Keep the best bridge of one variant, or otherwise its best extension on each side."""
+    evidence_length = variant.length
+    left_support, right_support = boundary_support(
+        variant.non_bagged_mask, evidence_length, left_lengths, right_lengths
+    )
     bridge = _best_bridge_lengths(left_support, right_support, evidence_length, config)
 
     def candidate(left: int, right: int, side: str) -> CandidateMatch:
         return CandidateMatch(
-            peptide=peptide,
-            mode=mode,
+            peptide=variant.peptide,
+            mode=variant.mode,
             evidence_class="single_flank_extension" if side else "cdr_bridge",
             extension_side=side,
-            evidence_sequence=evidence_sequence,
-            evidence_expansion=evidence_expansion,
-            bag_expansion_type=bag_expansion_type,
+            evidence_sequence=variant.evidence_sequence,
+            evidence_expansion=variant.expansion,
+            bag_expansion_type=variant.expansion_type,
             evidence_length=evidence_length,
             left_overlap_length=left,
             right_overlap_length=right,
-            unmatched_middle_evidence=render_middle(left, evidence_length - right),
+            unmatched_middle_evidence=render_bag(variant.elements, left, evidence_length - right),
             left_non_bagged_support=left_support.get(left, 0),
             right_non_bagged_support=right_support.get(right, 0),
         )
@@ -793,7 +873,7 @@ def ordered_boundaries(
     right_reversed: str,
     *,
     candidate_indexes: tuple[int, ...] | None = None,
-) -> Iterator[tuple[OrderedVariant, tuple[int, ...], tuple[int, ...]]]:
+) -> Boundaries:
     """Discover ordered alternatives before threshold-dependent winner selection."""
     minimum_boundary_length = min(config.min_total_framework_overlap, config.min_overlap_per_bridge_side)
     ordered_left = _ordered_candidate_ids(
@@ -823,37 +903,30 @@ def ordered_boundaries(
         yield variant, left_lengths, right_lengths
 
 
-def _ordered_row_candidates(
-    config: OverlapConfig,
-    ordered_index: OrderedBoundaryIndex,
-    left: str,
-    right_reversed: str,
-) -> list[CandidateMatch]:
-    row_candidates: list[CandidateMatch] = []
-    for variant, left_lengths, right_lengths in ordered_boundaries(config, ordered_index, left, right_reversed):
-        row_candidates.extend(
-            _make_candidates(
-                peptide=variant.peptide,
-                mode="mass_equivalent",
-                evidence_sequence=variant.sequence,
-                evidence_expansion=variant.sequence,
-                bag_expansion_type="",
-                evidence_length=len(variant.sequence),
-                left_lengths=left_lengths,
-                right_lengths=right_lengths,
-                render_middle=lambda start, end, sequence=variant.sequence: sequence[start:end],
-                config=config,
-                non_bagged_mask=variant.non_bagged_mask,
-            )
-        )
-    return row_candidates
+def row_candidates(boundaries: Boundaries, config: OverlapConfig) -> list[CandidateMatch]:
+    """Turn the boundary lengths of ordered or bag variants into their candidate matches.
+
+    Parameters
+    ----------
+    boundaries : iterator of tuple
+        Variants with their left and right boundary lengths, as :func:`ordered_boundaries`
+        and :func:`bag_boundaries` yield them.
+    config : OverlapConfig
+        Framework-support thresholds.
+
+    Returns
+    -------
+    list of CandidateMatch
+        Each variant's best bridge, or otherwise its best extension on each side.
+    """
+    return [
+        candidate
+        for variant, left_lengths, right_lengths in boundaries
+        for candidate in _make_candidates(variant, left_lengths, right_lengths, config)
+    ]
 
 
-def bag_boundaries(
-    bag_index: BagBoundaryIndex,
-    left: tuple[str, tuple[tuple[int, tuple[int, ...]], ...]],
-    right: tuple[str, tuple[tuple[int, tuple[int, ...]], ...]],
-) -> Iterator[tuple[BagVariant, tuple[int, ...], tuple[int, ...]]]:
+def bag_boundaries(bag_index: BagBoundaryIndex, left: BagSignature, right: BagSignature) -> Boundaries:
     """Discover whole-bag boundaries while retaining separate source masks."""
     bag_left, bag_right = dict(left[1]), dict(right[1])
     for variant_index in sorted(bag_left.keys() | bag_right.keys()):
@@ -874,32 +947,6 @@ def bag_boundaries(
         )
 
 
-def _bag_row_candidates(
-    config: OverlapConfig,
-    bag_index: BagBoundaryIndex,
-    left: tuple[str, tuple[tuple[int, tuple[int, ...]], ...]],
-    right: tuple[str, tuple[tuple[int, tuple[int, ...]], ...]],
-) -> list[CandidateMatch]:
-    candidates: list[CandidateMatch] = []
-    for variant, left_lengths, right_lengths in bag_boundaries(bag_index, left, right):
-        candidates.extend(
-            _make_candidates(
-                peptide=variant.peptide,
-                mode="anchor_bag",
-                evidence_sequence=variant.pattern,
-                evidence_expansion=variant.expansion,
-                bag_expansion_type=variant.expansion_type,
-                evidence_length=variant.length,
-                left_lengths=left_lengths,
-                right_lengths=right_lengths,
-                render_middle=lambda start, end, elements=variant.elements: render_bag(elements, start, end),
-                config=config,
-                non_bagged_mask=variant.non_bagged_mask,
-            )
-        )
-    return candidates
-
-
 def _ordered_boundary_signature(fragment: str, trie: ahocorasick.Automaton, minimum: int, maximum: int) -> str:
     for start in range(max(0, len(fragment) - maximum), len(fragment) - minimum + 1):
         suffix = fragment[start:]
@@ -908,24 +955,11 @@ def _ordered_boundary_signature(fragment: str, trie: ahocorasick.Automaton, mini
     return ""
 
 
-def _bag_boundary_signature(
-    fragment: str, index: BagBoundaryIndex, *, reverse: bool
-) -> tuple[str, tuple[tuple[int, tuple[int, ...]], ...]]:
+def _bag_boundary_signature(fragment: str, index: BagBoundaryIndex, *, reverse: bool) -> BagSignature:
+    side = index.right if reverse else index.left
     matched = _merge_boundary_lengths(
-        _anchor_boundary_lengths(
-            fragment,
-            index.right_automaton if reverse else index.left_automaton,
-            index.right_anchor_associations if reverse else index.left_anchor_associations,
-            index.variants,
-            reverse_evidence=reverse,
-        ),
-        _counter_boundary_lengths(
-            fragment,
-            index.right_counter_lengths if reverse else index.left_counter_lengths,
-            index.right_counter_associations if reverse else index.left_counter_associations,
-            index.variants,
-            reverse_evidence=reverse,
-        ),
+        _anchor_boundary_lengths(fragment, side, index.variants, reverse_evidence=reverse),
+        _counter_boundary_lengths(fragment, side, index.variants, reverse_evidence=reverse),
     )
     return fragment[-(index.seed_length - 1) :] if index.seed_length > 1 else "", tuple(sorted(matched.items()))
 
@@ -968,7 +1002,7 @@ class _FrameworkPreparationState:
     inputs: tuple[OverlapConfig, OrderedBoundaryIndex, BagBoundaryIndex] | None = None
 
 
-def _prepare_framework_fragments(fragments: tuple[tuple[bool, str], ...]) -> tuple:
+def _prepare_framework_fragments(fragments: tuple[tuple[bool, str], ...]) -> tuple[FragmentSignature, ...]:
     assert _FrameworkPreparationState.inputs is not None
     config, ordered, bags = _FrameworkPreparationState.inputs
     return tuple(
@@ -979,7 +1013,7 @@ def _prepare_framework_fragments(fragments: tuple[tuple[bool, str], ...]) -> tup
 
 def framework_boundary_signature(
     fragment: str, config: OverlapConfig, ordered: OrderedBoundaryIndex, bags: BagBoundaryIndex, *, reverse: bool
-) -> tuple:
+) -> FragmentSignature:
     """Clip a complete oriented framework only after its sequence is fixed."""
     minimum = min(config.min_total_framework_overlap, config.min_overlap_per_bridge_side)
     return (
@@ -990,7 +1024,9 @@ def framework_boundary_signature(
     )
 
 
-def framework_pair_signature(left: tuple, right: tuple, config: OverlapConfig) -> tuple | None:
+def framework_pair_signature(
+    left: FragmentSignature, right: FragmentSignature, config: OverlapConfig
+) -> tuple[str, str, BagSignature, BagSignature] | None:
     """Group only boundary information that could meet the lowest support threshold."""
     (ordered_left, bag_left), (ordered_right, bag_right) = left, right
     ordered_possible = _can_support_boundary(len(ordered_left), len(ordered_right), config)
@@ -1040,7 +1076,9 @@ def framework_library_signatures(
         _FrameworkPreparationState.inputs = None
 
 
-def _build_framework_library(config: OverlapConfig, ordered: OrderedBoundaryIndex, bags: BagBoundaryIndex) -> tuple:
+def _build_framework_library(
+    config: OverlapConfig, ordered: OrderedBoundaryIndex, bags: BagBoundaryIndex
+) -> tuple[_FrameworkEntry, ...]:
     groups = {}
     sources = [framework_pairs(config.airr_framework_pairs_path)]
     if config.ncbi_framework_pairs_path is not None:
@@ -1063,7 +1101,9 @@ class _QueryPreparationState:
     inputs: tuple[OverlapConfig, dict, tuple[str, ...], dict, int] | None = None
 
 
-def _prepare_query_chunk(bounds: tuple[int, int]) -> tuple:
+def _prepare_query_chunk(
+    bounds: tuple[int, int],
+) -> tuple[tuple[OrderedVariant, ...], tuple[BagVariant, ...], tuple[SideAssociations, SideAssociations]]:
     assert _QueryPreparationState.inputs is not None
     config, evidence, peptides, support, seed_length = _QueryPreparationState.inputs
     start, stop = bounds
@@ -1085,25 +1125,42 @@ def build_query_indexes(
     peptides: tuple[str, ...],
     support: dict,
 ) -> tuple[OrderedBoundaryIndex, BagBoundaryIndex]:
+    """Index the ordered and anchor-bag variants of every peptide that could meet the thresholds.
+
+    Parameters
+    ----------
+    config : OverlapConfig
+        Support thresholds and worker count.
+    evidence : dict of str to PeptideMappingEvidence
+        Mapping evidence of each peptide.
+    peptides : tuple of str
+        Peptides in the order that assigns variant indexes.
+    support : dict
+        Support masks of each peptide's queries, from ``framework_support``.
+
+    Returns
+    -------
+    tuple of OrderedBoundaryIndex and BagBoundaryIndex
+        Indexes of variants longer than the total threshold with enough supported residues.
+    """
     seed_length = max(config.min_overlap_per_bridge_side, math.ceil(config.min_total_framework_overlap / 2))
     bag_seed_length = min(seed_length, config.min_total_framework_overlap)
     chunk_size = min(32, max(1, math.ceil(len(peptides) / (config.workers * 4))))
     chunks = iter((start, min(start + chunk_size, len(peptides))) for start in range(0, len(peptides), chunk_size))
     bag_variants = []
-    associations = ({}, {}, {}, {})
+    associations = (SideAssociations({}, {}), SideAssociations({}, {}))
 
     def prepared_variants(pool: ProcessPoolExecutor | None) -> Iterator[OrderedVariant]:
         for ordered, bags, prepared in bounded_results(pool, _prepare_query_chunk, chunks, config.workers):
             offset = len(bag_variants)
             bag_variants.extend(bags)
-            for destination, source in zip(associations[:2], prepared[:2], strict=True):
-                for seed, prefixes in source.items():
-                    merged = destination.setdefault(seed, {})
+            for destination, source in zip(associations, prepared, strict=True):
+                for seed, prefixes in source.anchors.items():
+                    merged = destination.anchors.setdefault(seed, {})
                     for identity, indexes in prefixes.items():
                         merged.setdefault(identity, []).extend(index + offset for index in indexes)
-            for destination, source in zip(associations[2:], prepared[2:], strict=True):
-                for signature, indexes in source.items():
-                    destination.setdefault(signature, set()).update(index + offset for index in indexes)
+                for signature, indexes in source.counters.items():
+                    destination.counters.setdefault(signature, set()).update(index + offset for index in indexes)
             yield from ordered
 
     _QueryPreparationState.inputs = config, evidence, peptides, support, bag_seed_length
@@ -1123,26 +1180,19 @@ class _MatchWorkerState:
     inputs: tuple[tuple[_FrameworkEntry, ...], OverlapConfig, OrderedBoundaryIndex, BagBoundaryIndex] | None = None
 
 
-def _match_library_range(  # noqa: PLR0913
-    library: tuple[_FrameworkEntry, ...],
-    config: OverlapConfig,
-    ordered: OrderedBoundaryIndex,
-    bags: BagBoundaryIndex,
-    start: int,
-    stop: int,
-) -> Iterator[tuple[int, tuple[CandidateMatch, ...]]]:
-    for index in range(start, stop):
-        entry = library[index]
-        candidates = _ordered_row_candidates(config, ordered, entry.ordered_left, entry.ordered_right)
-        candidates.extend(_bag_row_candidates(config, bags, entry.bag_left, entry.bag_right))
-        selected = _select_row_candidates(candidates)
-        if selected:
-            yield index, selected
-
-
-def _match_library_chunk(bounds: tuple[int, int]) -> tuple:
+def _match_library_chunk(bounds: tuple[int, int]) -> tuple[tuple[int, tuple[CandidateMatch, ...]], ...]:
     assert _MatchWorkerState.inputs is not None
-    return tuple(_match_library_range(*_MatchWorkerState.inputs, *bounds))
+    library, config, ordered, bags = _MatchWorkerState.inputs
+    matched = []
+    for index in range(*bounds):
+        entry = library[index]
+        boundaries = chain(
+            ordered_boundaries(config, ordered, entry.ordered_left, entry.ordered_right),
+            bag_boundaries(bags, entry.bag_left, entry.bag_right),
+        )
+        if selected := _select_row_candidates(row_candidates(boundaries, config)):
+            matched.append((index, selected))
+    return tuple(matched)
 
 
 def _match_library(
@@ -1301,6 +1351,18 @@ def _match_frame(matches: tuple[DetailedMatch, ...]) -> pd.DataFrame:
 
 
 def validate_config(config: OverlapConfig) -> None:
+    """Require positive integer support thresholds.
+
+    Parameters
+    ----------
+    config : OverlapConfig
+        Configuration to check.
+
+    Raises
+    ------
+    ValueError
+        If a threshold is not a positive integer.
+    """
     if (
         isinstance(config.min_total_framework_overlap, bool)
         or not isinstance(config.min_total_framework_overlap, int)
@@ -1328,32 +1390,18 @@ def _infer(
     )
 
 
-def main(  # noqa: PLR0913
-    an_hits_path: Path,
-    airr_framework_pairs_path: Path,
-    output_dir: Path,
-    mass_and_bag_evidence_path: Path,
-    min_total_framework_overlap: int = 7,
-    min_overlap_per_bridge_side: int = 2,
-    ncbi_framework_pairs_path: Path | None = None,
-    workers: int = 4,
-) -> None:
+def main(config: OverlapConfig) -> None:
     """Find inferred IG evidence at paired AIRR or annotated NCBI framework boundaries.
 
     Coordinates in the detailed output are zero-based and half-open. Thresholds count only
     framework residues supported by non-bagged source evidence, including mass equivalents.
     Overlap lengths remain coordinate lengths; cuts never split an unordered bag.
+
+    Parameters
+    ----------
+    config : OverlapConfig
+        Input paths, output directory, support thresholds and worker count.
     """
-    config = OverlapConfig(
-        an_hits_path=an_hits_path,
-        mass_and_bag_evidence_path=mass_and_bag_evidence_path,
-        airr_framework_pairs_path=airr_framework_pairs_path,
-        output_dir=output_dir,
-        min_total_framework_overlap=min_total_framework_overlap,
-        min_overlap_per_bridge_side=min_overlap_per_bridge_side,
-        ncbi_framework_pairs_path=ncbi_framework_pairs_path,
-        workers=workers,
-    )
     validate_config(config)
     peptides = read_peptides(config.an_hits_path)
     evidence = read_mapping_evidence(config.mass_and_bag_evidence_path, peptides)
@@ -1370,6 +1418,6 @@ def main(  # noqa: PLR0913
     )
     matches = _match_frame(_infer(config, peptides, evidence))
     residual = pd.DataFrame({"peptide": sorted(set(peptides) - set(matches.peptide))})
-    output_dir.mkdir(parents=True, exist_ok=True)
-    write_tsv_atomic(matches, output_dir / "03_inferred_airr_framework_matches.tsv")
-    write_tsv_atomic(residual, output_dir / "03_non_inferred_airr_peptides.tsv")
+    config.output_dir.mkdir(parents=True, exist_ok=True)
+    write_tsv_atomic(matches, config.output_dir / "03_inferred_airr_framework_matches.tsv")
+    write_tsv_atomic(residual, config.output_dir / "03_non_inferred_airr_peptides.tsv")

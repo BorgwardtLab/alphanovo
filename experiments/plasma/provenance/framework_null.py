@@ -16,7 +16,7 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from alphanovo.utils.anchor_bag_matcher import render_pattern
+from alphanovo.utils.anchor_bag_matcher import element_width, render_pattern
 from alphanovo.utils.fasta_mapping import fork_pool
 from alphanovo.utils.io import write_json_atomic, write_tsv_atomic
 from alphanovo.utils.logging import configure_logging
@@ -25,7 +25,6 @@ from experiments.plasma.provenance.airr_inputs import DONORS
 from experiments.plasma.provenance.framework_matching import (
     BagBoundaryIndex,
     OrderedBoundaryIndex,
-    OrderedVariant,
     OverlapConfig,
     allowed_prefix_cuts,
     bag_boundaries,
@@ -36,7 +35,6 @@ from experiments.plasma.provenance.framework_matching import (
     build_bag_index,
     build_ordered_index,
     build_query_indexes,
-    element_length,
     framework_library_signatures,
     ordered_boundaries,
     reverse_elements,
@@ -94,7 +92,7 @@ def shuffle_query_indexes(
         sequence = shuffle(variant.peptide, sequence)
         elements, offset = [], 0
         for element in variant.elements:
-            length = element_length(element)
+            length = element_width(element)
             segment = sequence[offset : offset + length]
             elements.append(segment if isinstance(element, str) else Counter(segment))
             offset += length
@@ -231,25 +229,12 @@ def _variant_maxima(
 def _maximum_threshold(ordered: OrderedBoundaryIndex, bags: BagBoundaryIndex, minimum_side: int) -> int:
     """Maximize possible support subject to legal cuts and a nonempty extension."""
     maximum = 0
-    # Ordered masks need only leave one residue out; bridges can leave an internal one.
-    for variant in ordered.variants:
-        mask, length = variant.non_bagged_mask, len(variant.sequence)
-        count = mask.bit_count()
-        if count <= maximum:
+    for variant in chain(ordered.variants, bags.variants):
+        # Support never exceeds the variant's supported residues, so such variants cannot raise the maximum.
+        if variant.non_bagged_mask.bit_count() <= maximum:
             continue
-        left, right = range(1, length), range(1, length)
-        maximum = max(maximum, *_variant_maxima(mask, length, left, right, minimum_side))
-    for variant in bags.variants:
-        maximum = max(
-            maximum,
-            *_variant_maxima(
-                variant.non_bagged_mask,
-                variant.length,
-                allowed_prefix_cuts(variant.elements),
-                allowed_prefix_cuts(variant.reversed_elements),
-                minimum_side,
-            ),
-        )
+        cuts = allowed_prefix_cuts(variant.elements), allowed_prefix_cuts(reverse_elements(variant.elements))
+        maximum = max(maximum, *_variant_maxima(variant.non_bagged_mask, variant.length, *cuts, minimum_side))
     return maximum
 
 
@@ -272,10 +257,9 @@ def _signature_maxima(
             ),
             bag_boundaries(bags, bag_left, bag_right),
         ):
-            length = len(variant.sequence) if isinstance(variant, OrderedVariant) else variant.length
             previous = maxima.get(variant.peptide, (0, 0))
             bridge, extension = _variant_maxima(
-                variant.non_bagged_mask, length, left, right, config.min_overlap_per_bridge_side
+                variant.non_bagged_mask, variant.length, left, right, config.min_overlap_per_bridge_side
             )
             if max(bridge, extension) >= config.min_total_framework_overlap:
                 maxima[variant.peptide] = max(previous[0], bridge), max(previous[1], extension)

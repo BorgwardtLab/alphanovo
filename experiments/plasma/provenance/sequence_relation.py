@@ -23,6 +23,7 @@ from alphanovo.utils.anchor_bag_matcher import (
     match_pattern,
     parse_pattern,
     pattern_element_lengths,
+    render_pattern,
     select_seed,
 )
 from alphanovo.utils.fasta_mapping import fork_pool
@@ -76,12 +77,7 @@ def resolved_bag_patterns(evidence: PeptideMappingEvidence) -> tuple[str, ...]:
     patterns = set()
     for pattern in evidence.anchor_bags:
         for variant in resolved_bag_variants(evidence, pattern):
-            patterns.add(
-                "".join(
-                    element if isinstance(element, str) else "[" + "".join(sorted(element.elements())) + "]"
-                    for element in variant.elements
-                )
-            )
+            patterns.add(render_pattern(variant.elements))
     return tuple(sorted(patterns))
 
 

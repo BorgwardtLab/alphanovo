@@ -151,9 +151,42 @@ def render_pattern(elements: Iterable[str | Counter]) -> str:
     return "".join(part if isinstance(part, str) else "[" + "".join(sorted(part.elements())) + "]" for part in elements)
 
 
+def element_width(element: str | Counter) -> int:
+    """Count the residues of one ordered anchor or unordered bag.
+
+    Example
+    -------
+    >>> from collections import Counter
+    >>> from alphanovo.utils.anchor_bag_matcher import element_width
+    >>> element_width("PEP"), element_width(Counter("GG"))
+    (3, 2)
+    """
+    return len(element) if isinstance(element, str) else element.total()
+
+
 def pattern_width(elements: Iterable[str | Counter]) -> int:
     """Count residues across ordered anchors and unordered bags."""
-    return sum(len(part) if isinstance(part, str) else part.total() for part in elements)
+    return sum(map(element_width, elements))
+
+
+def whole_pattern_match(elements: Iterable[str | Counter], sequence: str) -> bool:
+    """Return whether the entire sequence matches the ordered anchors and bags.
+
+    Example
+    -------
+    >>> from alphanovo.utils.anchor_bag_matcher import parse_pattern, whole_pattern_match
+    >>> elements = parse_pattern("PE[TP]IDE")
+    >>> whole_pattern_match(elements, "PETPIDE"), whole_pattern_match(elements, "PEAPIDE")
+    (True, False)
+    """
+    offset = 0
+    for element in elements:
+        length = element_width(element)
+        piece = sequence[offset : offset + length]
+        if (piece if isinstance(element, str) else Counter(piece)) != element:
+            return False
+        offset += length
+    return offset == len(sequence)
 
 
 def _merge_adjacent_anchors(elements: list) -> list:
@@ -300,13 +333,7 @@ class PatternMatch:
 
 def pattern_element_lengths(elements: list[str | Counter]) -> list[int]:
     """Return the residue count of each ordered anchor or unordered bag in a pattern."""
-    lengths = []
-    for elem in elements:
-        if isinstance(elem, str):
-            lengths.append(len(elem))
-        else:  # Counter
-            lengths.append(sum(elem.values()))
-    return lengths
+    return [element_width(element) for element in elements]
 
 
 def _select_seed_anchor(elements: list[str | Counter]) -> tuple[int, str] | None:

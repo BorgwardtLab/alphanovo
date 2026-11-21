@@ -1,17 +1,33 @@
-"""Project recorded prediction evidence onto reported peptide coordinates."""
+"""Project recorded prediction evidence onto reported peptide coordinates.
+
+A DIA peptide is reported as a stretch of an AlphaNovo FASTA entry, its parent, which comes from one
+or more original predictions. Each prediction carries the evidence recorded when the database was
+extended: ordered mass-equivalent variants (``alphanovo.utils.mass_equivalent``) and anchor-bag
+patterns (``alphanovo.utils.anchor_bag_matcher``). This module cuts that evidence to the peptide's
+span in the parent.
+
+Ordered variants are aligned to the parent through a coordinate graph, so substitutions that change
+length, such as N to GG, keep their residue correspondence. Anchor-bag patterns are placed through
+every single-substitution variant. A projection is rejected, with its reason, when the span would cut
+an anchor that a variant expanded into a bag, or when an alternative variant cannot describe the
+retained residues. Results keep each placement as a coordinate witness.
+"""
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import cache, lru_cache
 from heapq import heappop, heappush
+from typing import NamedTuple
 
 from alphanovo.utils.anchor_bag_matcher import (
-    BAG_TO_SINGLE,
-    SINGLE_TO_BAG,
+    element_width,
+    expand_pattern_variants,
     parse_pattern,
+    pattern_width,
     render_pattern,
+    whole_pattern_match,
 )
 from alphanovo.utils.mass_equivalent import (
     build_swap_table,
@@ -59,6 +75,14 @@ class ProjectionResult:
 
 
 def placements(needle: str, sequence: str) -> Iterable[int]:
+    """Yield every start of the needle in the sequence, including overlapping occurrences.
+
+    Example
+    -------
+    >>> from experiments.plasma.provenance.peptide_projection import placements
+    >>> list(placements("AA", "AAAB"))
+    [0, 1]
+    """
     offset = sequence.find(needle)
     while offset >= 0:
         yield offset
@@ -354,39 +378,52 @@ def _profiled_segments(  # noqa: PLR0913
 
 def match_pattern_spans(elements: tuple, parent: str) -> Iterable[tuple[int, int]]:
     """Yield half-open parent spans that match every ordered anchor and unordered bag."""
-    length = sum(len(element) if isinstance(element, str) else element.total() for element in elements)
+    length = pattern_width(elements)
     for start in range(len(parent) - length + 1):
-        position = start
-        for element in elements:
-            width = len(element) if isinstance(element, str) else element.total()
-            text = parent[position : position + width]
-            if (text != element) if isinstance(element, str) else (Counter(text) != element):
-                break
-            position += width
-        else:
+        if whole_pattern_match(elements, parent[start : start + length]):
             yield start, start + length
+
+
+def _bag_units(elements: Iterable[str | Counter[str]]) -> tuple[str | Counter[str], ...]:
+    return tuple(unit for element in elements for unit in (tuple(element) if isinstance(element, str) else (element,)))
 
 
 def parse_bag_units(pattern: str) -> tuple[str | Counter[str], ...]:
     """Split an anchor-bag pattern into individual anchor residues and unordered bags."""
-    return tuple(
-        unit
-        for element in parse_pattern(pattern)
-        for unit in (tuple(element) if isinstance(element, str) else (element,))
-    )
+    return _bag_units(parse_pattern(pattern))
 
 
 def bag_unit_variants(units: tuple) -> tuple[tuple, ...]:
-    """Return the original units and each single anchor expansion or bag collapse."""
-    variants = [units]
-    for index, unit in enumerate(units):
-        if isinstance(unit, str):
-            replacement = SINGLE_TO_BAG.get(unit)
-        else:
-            replacement = BAG_TO_SINGLE.get(frozenset(unit.items()))
-        if replacement is not None:
-            variants.append((*units[:index], replacement, *units[index + 1 :]))
-    return tuple(variants)
+    """Return the original units and each single anchor expansion or bag collapse.
+
+    Every variant keeps one unit per anchor residue or bag, so unit positions align across variants.
+    """
+    return tuple(_bag_units(variant.elements) for variant in expand_pattern_variants("", list(units)))
+
+
+class PatternWalk(NamedTuple):
+    """One placement of an anchor-bag pattern variant in a parent sequence.
+
+    ``base`` and ``variants`` hold the pattern and its single-substitution variants as aligned units,
+    ``witness`` is the variant found at the half-open parent span ``left`` to ``right``.
+    """
+
+    pattern: str
+    base: tuple
+    variants: tuple[tuple, ...]
+    witness: tuple
+    left: int
+    right: int
+
+
+def pattern_walks(patterns: Iterable[str], parent: str) -> Iterator[PatternWalk]:
+    """Place every single-substitution variant of each anchor-bag pattern in a parent sequence."""
+    for pattern in patterns:
+        base = parse_bag_units(pattern)
+        variants = bag_unit_variants(base)
+        for witness in variants:
+            for left, right in match_pattern_spans(witness, parent):
+                yield PatternWalk(pattern, base, variants, witness, left, right)
 
 
 @dataclass(frozen=True)
@@ -409,7 +446,7 @@ def slice_bag_units(  # noqa: PLR0913
     slices = []
     position = left
     for index, unit in enumerate(witness):
-        width = len(unit) if isinstance(unit, str) else unit.total()
+        width = element_width(unit)
         a, b = max(lo, position), min(hi, position + width)
         if a < b:
             whole = a == position and b == position + width
@@ -450,48 +487,36 @@ def _bag_projections(
     stop = start + len(peptide)
     result: set[Projection] = set()
     rejected: set[RejectedProjection] = set()
-    for pattern in patterns:
-        base = parse_bag_units(pattern)
-        variants = bag_unit_variants(base)
-        for witness in variants:
-            for left, right in match_pattern_spans(witness, parent):
-                lo, hi = max(start, left), min(stop, right)
-                if lo >= hi:
-                    continue
-                slices, failure = slice_bag_units(base, witness, parent, left, lo, hi)
-                if failure:
-                    rejected.add(RejectedProjection(start, stop, left, right, original, pattern, failure))
-                    continue
-                for target in variants:
-                    segments = project_bag_segments(slices, target)
-                    if segments is None:
-                        rejected.add(
-                            RejectedProjection(
-                                start,
-                                stop,
-                                left,
-                                right,
-                                original,
-                                render_pattern(target),
-                                "alternative_boundary_cuts_collapsed_bag",
-                            )
-                        )
-                        continue
-                    for segment in segments:
-                        projected = parent[start:lo] + segment + parent[hi:stop]
-                        result.add(
-                            Projection(
-                                projected,
-                                "anchor_bag",
-                                start,
-                                stop,
-                                left,
-                                right,
-                                original,
-                                pattern,
-                                render_pattern(witness),
-                            )
-                        )
+    for pattern, base, variants, witness, left, right in pattern_walks(patterns, parent):
+        lo, hi = max(start, left), min(stop, right)
+        if lo >= hi:
+            continue
+        slices, failure = slice_bag_units(base, witness, parent, left, lo, hi)
+        if failure:
+            rejected.add(RejectedProjection(start, stop, left, right, original, pattern, failure))
+            continue
+        for target in variants:
+            segments = project_bag_segments(slices, target)
+            if segments is None:
+                rejected.add(
+                    RejectedProjection(
+                        start,
+                        stop,
+                        left,
+                        right,
+                        original,
+                        render_pattern(target),
+                        "alternative_boundary_cuts_collapsed_bag",
+                    )
+                )
+                continue
+            for segment in segments:
+                projected = parent[start:lo] + segment + parent[hi:stop]
+                result.add(
+                    Projection(
+                        projected, "anchor_bag", start, stop, left, right, original, pattern, render_pattern(witness)
+                    )
+                )
     return result, rejected
 
 

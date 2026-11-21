@@ -8,6 +8,10 @@ from experiments.plasma.provenance import framework_matching as framework
 from experiments.plasma.provenance import framework_ncbi as ncbi
 
 
+def _ordered_candidates(config, ordered, left, right_reversed):
+    return framework.row_candidates(framework.ordered_boundaries(config, ordered, left, right_reversed), config)
+
+
 def test_framework_matching_does_not_combine_incompatible_source_masks(overlap_config):
     peptide = "ACDEMMMMFGHK"
     pattern = "ACDEMM[MM]FGHK"
@@ -23,12 +27,12 @@ def test_framework_matching_does_not_combine_incompatible_source_masks(overlap_c
     config = overlap_config(min_total=7, min_per_side=2)
     support = {peptide: {peptide: tuple(masks), pattern: tuple(masks)}}
     ordered, _ = framework.build_query_indexes(config, evidence, (peptide,), support)
-    assert framework._ordered_row_candidates(config, ordered, "ACDE", "KHGF") == []
+    assert _ordered_candidates(config, ordered, "ACDE", "KHGF") == []
 
     masks.append(sum(1 << position for position in (0, 1, 2, 4, 5, 8, 9, 10, 11)))
     support = {peptide: {peptide: tuple(masks), pattern: tuple(masks)}}
     ordered, _ = framework.build_query_indexes(config, evidence, (peptide,), support)
-    candidates = framework._ordered_row_candidates(config, ordered, "ACDE", "KHGF")
+    candidates = _ordered_candidates(config, ordered, "ACDE", "KHGF")
     assert {(item.left_non_bagged_support, item.right_non_bagged_support) for item in candidates} == {(3, 4)}
 
 
@@ -42,13 +46,13 @@ def test_inferred_ig_requires_five_supported_framework_residues(overlap_config):
     config = overlap_config(min_total=5, min_per_side=2)
     support = {peptide: {peptide: ((1 << len(peptide)) - 1,)}}
     ordered, _ = framework.build_query_indexes(config, evidence, (peptide,), support)
-    candidates = framework._ordered_row_candidates(config, ordered, "ACDEM", "")
+    candidates = _ordered_candidates(config, ordered, "ACDEM", "")
     assert {item.evidence_class for item in candidates} == {"single_flank_extension"}
-    assert framework._ordered_row_candidates(config, ordered, "ACDE", "") == []
-    candidates = framework._ordered_row_candidates(config, ordered, "AC", "HGF")
+    assert _ordered_candidates(config, ordered, "ACDE", "") == []
+    candidates = _ordered_candidates(config, ordered, "AC", "HGF")
     assert {(item.left_non_bagged_support, item.right_non_bagged_support) for item in candidates} == {(2, 3)}
-    assert framework._ordered_row_candidates(config, ordered, "AC", "HG") == []
-    assert framework._ordered_row_candidates(config, ordered, "A", "HGFM") == []
+    assert _ordered_candidates(config, ordered, "AC", "HG") == []
+    assert _ordered_candidates(config, ordered, "A", "HGFM") == []
 
 
 def test_framework_support_links_flank_to_its_peptide(overlap_config):
@@ -57,7 +61,7 @@ def test_framework_support_links_flank_to_its_peptide(overlap_config):
     config = overlap_config(min_total=5, min_per_side=2)
     support = {peptide: {peptide: ((1 << len(peptide)) - 1,)} for peptide in peptides}
     ordered, _bags = framework.build_query_indexes(config, evidence, peptides, support)
-    candidates = framework._ordered_row_candidates(config, ordered, "ACDEM", "")
+    candidates = _ordered_candidates(config, ordered, "ACDEM", "")
     assert {item.peptide for item in candidates} == {peptides[0]}
     assert {item.left_non_bagged_support for item in candidates} == {5}
 

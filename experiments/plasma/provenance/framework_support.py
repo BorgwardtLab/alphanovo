@@ -1,7 +1,19 @@
-"""Recover framework-support coordinates without resolving original unordered bags."""
+"""Recover which residues of each peptide query the original prediction resolved in order.
+
+An accepted peptide is a stretch of one or more AlphaNovo predictions, its parents. Each parent
+recorded an anchor-bag pattern (``alphanovo.utils.anchor_bag_matcher``): anchors are residues it
+resolved in order, bags are residues it fixed only by composition. For every ordered variant and
+anchor-bag query of a peptide, this module follows the parent's anchors onto the query and returns
+support masks, integers whose set bits mark resolved query residues. Residues reached through a
+recorded mass-equivalent substitution count when their source residues were resolved.
+
+Alternative masks of one query stay separate, so ``framework_matching`` never combines support from
+incompatible readings of a parent. The inputs are the mapping evidence and the canonical manifest
+that names the raw prediction files; the masks stay in memory.
+"""
 
 import json
-from collections import Counter, defaultdict
+from collections import defaultdict
 from functools import lru_cache
 from itertools import batched, islice
 from pathlib import Path
@@ -10,20 +22,18 @@ from typing import ClassVar
 from loguru import logger
 
 from alphanovo.cli.extend_fasta import FilterOptions, load_filtered_peptides
-from alphanovo.entrapment.controls import whole_pattern_match
-from alphanovo.utils.anchor_bag_matcher import parse_pattern, render_pattern
+from alphanovo.utils.anchor_bag_matcher import element_width, parse_pattern, render_pattern, whole_pattern_match
 from alphanovo.utils.fasta_mapping import fork_pool
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.provenance.peptide_projection import (
-    bag_unit_variants,
+    PatternWalk,
     build_coordinate_graph,
     cached_coordinate_graph,
     cam_profile_steps,
     carbamidomethyl_sites,
     mass_alignment_steps,
-    match_pattern_spans,
     ordered_mass_variants,
-    parse_bag_units,
+    pattern_walks,
     placements,
     project_bag_segments,
     slice_bag_units,
@@ -95,16 +105,8 @@ def _ordered_windows(original: str, parent: str, budget: int, sites: frozenset) 
     return tuple(sorted(matches))
 
 
-def _bag_walks(patterns: set[str], parent: str) -> tuple:
-    result = []
-    for pattern in sorted(patterns):
-        if "[" not in pattern:
-            continue
-        base = parse_bag_units(pattern)
-        for witness in bag_unit_variants(base):
-            for left, right in match_pattern_spans(witness, parent):
-                result.append((base, witness, left, right))
-    return tuple(result)
+def _bag_walks(patterns: set[str], parent: str) -> tuple[PatternWalk, ...]:
+    return tuple(pattern_walks(sorted(pattern for pattern in patterns if "[" in pattern), parent))
 
 
 def _source_placements(original: str, parent: str, patterns: set[str], budget: int, profiles: set) -> tuple:
@@ -119,14 +121,10 @@ def _source_placements(original: str, parent: str, patterns: set[str], budget: i
     return tuple(graphs), _bag_walks(patterns, parent)
 
 
-def _width(unit: str | Counter) -> int:
-    return len(unit) if isinstance(unit, str) else unit.total()
-
-
 def _unit_mask(base: tuple, target: tuple) -> int:
     mask, position = 0, 0
     for source, unit in zip(base, target, strict=True):
-        width = _width(unit)
+        width = element_width(unit)
         if isinstance(source, str):
             mask |= ((1 << width) - 1) << position
         position += width
@@ -222,34 +220,36 @@ def _map_ordered_masks(
     return result
 
 
-def _projected_bag_masks(parent: str, start: int, stop: int, patterns: set[str], wanted: set[str]) -> dict:  # noqa: C901
+def _retained_mask(base: tuple, slices: tuple, target: tuple) -> int:
+    """Mark the retained residues that come from ordered anchors of the original pattern."""
+    mask, position = 0, 0
+    for retained in slices:
+        width = element_width(target[retained.unit_index]) if retained.whole else retained.retained
+        if isinstance(base[retained.unit_index], str):
+            mask |= ((1 << width) - 1) << position
+        position += width
+    return mask
+
+
+def _projected_bag_masks(
+    parent: str, start: int, stop: int, patterns: set[str], wanted: set[str]
+) -> dict[str, set[int]]:
+    """Map each wanted bag query projected from the parent's patterns onto one peptide span to its masks."""
     result = defaultdict(set)
-    for pattern in patterns:
-        base = parse_bag_units(pattern)
-        variants = bag_unit_variants(base)
-        for witness in variants:
-            for left, right in match_pattern_spans(witness, parent):
-                lo, hi = max(start, left), min(stop, right)
-                if lo >= hi:
-                    continue
-                slices, failure = slice_bag_units(base, witness, parent, left, lo, hi)
-                if failure:
-                    continue
-                for target in variants:
-                    segments = project_bag_segments(slices, target)
-                    if segments is None:
-                        continue
-                    projected = parent[start:lo] + segments[0] + parent[hi:stop]
-                    if projected not in wanted:
-                        continue
-                    position, mask = lo - start, 0
-                    for retained in slices:
-                        unit = target[retained.unit_index]
-                        width = _width(unit) if retained.whole else retained.retained
-                        if isinstance(base[retained.unit_index], str):
-                            mask |= ((1 << width) - 1) << position
-                        position += width
-                    result[projected].add(mask)
+    for _pattern, base, variants, witness, left, right in pattern_walks(patterns, parent):
+        lo, hi = max(start, left), min(stop, right)
+        if lo >= hi:
+            continue
+        slices, failure = slice_bag_units(base, witness, parent, left, lo, hi)
+        if failure:
+            continue
+        for target in variants:
+            segments = project_bag_segments(slices, target)
+            if segments is None:
+                continue
+            projected = parent[start:lo] + segments[0] + parent[hi:stop]
+            if projected in wanted:
+                result[projected].add(_retained_mask(base, slices, target) << (lo - start))
     return result
 
 
@@ -283,14 +283,14 @@ def _peptide_masks(start: int, stop: int, placement: tuple, profiles: set, paren
 
 def _bag_peptide_masks(start: int, stop: int, walks: tuple) -> set[int]:
     result = set()
-    for base, witness, left, right in walks:
+    for _pattern, base, _variants, witness, left, right in walks:
         lo, hi = max(start, left), min(stop, right)
         if lo >= hi:
             continue
         # Atomic expanded anchors cannot be cut; unordered source bags remain zero.
         position, valid = left, True
         for source, target in zip(base, witness, strict=True):
-            end = position + _width(target)
+            end = position + element_width(target)
             if isinstance(source, str) and (position < lo < end or position < hi < end):
                 valid = False
                 break

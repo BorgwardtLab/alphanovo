@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
+from alphanovo.utils.anchor_bag_matcher import element_width
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.provenance import framework_matching as matching
 from experiments.plasma.provenance import framework_null as null
@@ -103,7 +104,7 @@ def test_hidden_extension_reappears_above_bridge_threshold(null_case):
     config, peptide = null_case
     prepared = _prepared(config, peptide, (), (255,), (("ACDEFAC", "ACD"),))
     ordered, _ = prepared["indexes"]
-    winners = matching._ordered_row_candidates(config, ordered, "ACDEFAC", "DCA")
+    winners = matching.row_candidates(matching.ordered_boundaries(config, ordered, "ACDEFAC", "DCA"), config)
     assert {candidate.total_non_bagged_support for candidate in winners} == {5}
     maxima, _ = _evaluate_single(prepared, config)
     assert _expected_counts(maxima, (5, 6, 7, 8)).to_numpy().tolist() == [
@@ -150,9 +151,7 @@ def test_query_shuffle_preserves_variants_bags_and_coherent_masks(scientific_cas
         assert randomized.length == original.length
         assert randomized.expansion_type == original.expansion_type
         assert [type(element) for element in randomized.elements] == [type(element) for element in original.elements]
-        assert list(map(matching.element_length, randomized.elements)) == list(
-            map(matching.element_length, original.elements)
-        )
+        assert list(map(element_width, randomized.elements)) == list(map(element_width, original.elements))
         assert Counter(randomized.expansion) == Counter(original.expansion)
         assert randomized.reversed_elements == matching.reverse_elements(randomized.elements)
     repeated = shuffle_query_indexes(prepared["indexes"], 20261104, 0)
@@ -168,7 +167,9 @@ def query_variants():
         matching.OrderedVariant("ACDEFGHIK", "ACDEFGHIK", 499),
         matching.OrderedVariant("ACDEFGHIK", "ACDEFGGHIK", 1023),
     )
-    return matching.build_ordered_index(variants, 3), matching.build_bag_index((), 3, ({}, {}, {}, {}))
+    return matching.build_ordered_index(variants, 3), matching.build_bag_index(
+        (), 3, matching.bag_index_associations((), 3)
+    )
 
 
 def test_query_shuffle_is_order_independent_and_shares_masks_and_il_variants(query_variants):
@@ -211,7 +212,10 @@ def test_query_shuffle_retains_identity_draws_and_accidental_matches(null_case):
     randomized, _ = null._evaluate_replicate(prepared, config, 20261104, 0)
     assert randomized.tolist() == observed.tolist() == [[[0, 7]]]
     variants = (matching.OrderedVariant("AC", "AC", 3),)
-    indexes = matching.build_ordered_index(variants, 1), matching.build_bag_index((), 1, ({}, {}, {}, {}))
+    indexes = (
+        matching.build_ordered_index(variants, 1),
+        matching.build_bag_index((), 1, matching.bag_index_associations((), 1)),
+    )
     assert any(shuffle_query_indexes(indexes, 20261104, replicate)[0].variants == variants for replicate in range(20))
 
 

@@ -14,22 +14,10 @@ from alphanovo.cli import dda_search
 from alphanovo.cli.extend_fasta import appended_accession
 from alphanovo.constants.search import DECOY_PREFIX
 from alphanovo.entrapment.panels import build_shuffled_pairs, prediction_frames, unexplained_by_reference
-from alphanovo.utils.anchor_bag_matcher import parse_pattern
+from alphanovo.utils.anchor_bag_matcher import parse_pattern, whole_pattern_match
 from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, PREDICTION_COLUMN_PEPTIDE_UNMODIFIED
 from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
-
-
-def whole_pattern_match(elements: list[str | Counter], sequence: str) -> bool:
-    """Return whether the entire sequence matches the ordered anchors and bags."""
-    offset = 0
-    for element in elements:
-        length = len(element) if isinstance(element, str) else element.total()
-        piece = sequence[offset : offset + length]
-        if (piece if isinstance(element, str) else Counter(piece)) != element:
-            return False
-        offset += length
-    return offset == len(sequence)
 
 
 def _group_patterns(patterns: set[str]) -> dict[str, list[tuple[str, list[str | Counter]]]]:
