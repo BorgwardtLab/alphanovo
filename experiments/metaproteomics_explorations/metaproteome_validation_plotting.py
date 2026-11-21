@@ -310,7 +310,7 @@ def _draw_omissions(ax: Axes, values: dict) -> None:
 
 def _draw_census(ax: Axes, rows: list[dict], series: tuple[tuple[str, str], ...], denominator: int, title: str) -> None:
     """Bar each category's distinct peptides per series, labelled with counts and shares of the population."""
-    height = plotting.BAR_HEIGHT if len(series) == 1 else PAIRED_BAR_HEIGHT
+    height = layout.BAR_HEIGHT if len(series) == 1 else PAIRED_BAR_HEIGHT
     for index, (name, color) in enumerate(series):
         offset = ((len(series) - 1) / 2 - index) * height * 1.1
         values = [row[name] for row in rows]
@@ -426,7 +426,7 @@ def render(  # noqa: PLR0913
     _draw_omissions(axes["clustering"], clustering)
     _draw_census(axes["mapping"], mapping, (("Peptides", BLUE),), denominator, f"match to {MAPPING_REFERENCES}")
     _draw_census(axes["attribution"], attribution, ATTRIBUTION_ASSIGNMENTS, denominator, "taxonomic source")
-    attribution_key = plotting.key(
+    attribution_key = layout.bar_key(
         axes["attribution"], [(ATTRIBUTION_KEYS[name], color) for name, color in ATTRIBUTION_ASSIGNMENTS], ncols=1
     )
     spellings = (alignment["accepted_sequence"], alignment["member_sequence"], alignment["representative_sequence"])

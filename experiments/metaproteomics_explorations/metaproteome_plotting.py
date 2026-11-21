@@ -14,11 +14,10 @@ import pandas as pd
 from matplotlib.axes import Axes
 from matplotlib.font_manager import FontProperties
 from matplotlib.legend import Legend
-from matplotlib.patches import Arc, Ellipse, FancyBboxPatch, Patch, Polygon, Rectangle
-from matplotlib.text import Text
+from matplotlib.patches import Arc, Ellipse, FancyBboxPatch, Polygon, Rectangle
 from matplotlib.ticker import MaxNLocator, MultipleLocator, StrMethodFormatter
 
-from alphanovo.utils.figures import layout
+from alphanovo.utils.figures import layout, search_yield
 from alphanovo.utils.figures.colors import BLUE, INK, LIGHT_GREY, MUTED
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import draw_violins, thousands_ticks
@@ -30,12 +29,8 @@ from experiments.metaproteomics_explorations.ncbi_taxonomy import TAXONOMY_RANKS
 
 TEXT_PT = plot_settings.font_sizes["medium"]
 LW = plot_settings.linewidths
-COMPACT = plot_settings.legend["compact"]
 TICK_OFFSET_PT = plot_settings.ticks["major"]["size"] + plot_settings.ticks["major"]["pad"]
-BAR_HEIGHT = 0.6
 FOOD_DISPLAY_LIMIT = 12
-YIELD_SOURCES = (("reference", MUTED), ("AlphaNovo", BLUE))
-YIELD_SEARCHES = ("reference-only", "expanded")
 YIELD_CATEGORIES = {"psm": ("reference", "appended"), "peptides": ("reference", "appended_only")}
 YIELD_SCALES = {
     "psm": (1e6, "M", "million PSMs", "PSMs"),
@@ -75,80 +70,6 @@ def rank_assignments(lca: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def _draw_yield(ax: Axes, rows: dict, key: str) -> list[tuple[Rectangle, Text]]:
-    """Stack each search's PSMs or unique peptides by source and mark the expanded search's change.
-
-    Returns each drawn segment with its label, for :func:`_fit_yield`.
-    """
-    unit, suffix, xlabel, ylabel = YIELD_SCALES[key]
-    labelled = []
-    for y, search in zip((1, 0), POOLED_SEARCHES, strict=True):
-        left = 0.0
-        for category, (_, color) in zip(YIELD_CATEGORIES[key], YIELD_SOURCES, strict=True):
-            value = rows[search][category] / unit
-            if not value:
-                continue
-            (bar,) = ax.barh(y, value, left=left, height=BAR_HEIGHT, color=color)
-            label = ax.text(
-                left + value / 2,
-                y,
-                f"{value:.2f}{suffix}",
-                ha="center",
-                va="center",
-                color="white" if color == BLUE else INK,
-            )
-            labelled.append((bar, label))
-            left += value
-    before, after = (sum(rows[search][category] for category in YIELD_CATEGORIES[key]) for search in POOLED_SEARCHES)
-    change = "undefined" if before == 0 else f"{100 * (after / before - 1):+.1f}%"
-    ax.annotate(change, (after / unit, 0), xytext=(layout.BAR_LABEL_PAD_PT, 0), textcoords="offset points", va="center")
-    longest = max(before, after) / unit
-    ax.set_xticks([tick for tick in MaxNLocator(3).tick_values(0, longest) if tick <= longest])
-    ax.set_yticks([1, 0], list(YIELD_SEARCHES))
-    ax.set_ylim(-0.5, 1.5)
-    ax.set(xlabel=xlabel, ylabel=ylabel)
-    return labelled
-
-
-def _fit_yield(ax: Axes, labelled: list[tuple[Rectangle, Text]]) -> None:
-    """Widen the x axis to hold the change label, then require every segment label to fit its bar."""
-    renderer = ax.figure.canvas.get_renderer()
-    change = next(text for text in ax.texts if text not in {label for _, label in labelled})
-    ax.set_xlim(0, layout.label_room_limit(ax, change.xy[0], change))
-    padding = layout.BAR_LABEL_PAD_PT * ax.figure.dpi / PT_PER_INCH
-    for bar, label in labelled:
-        if label.get_window_extent(renderer).width + 2 * padding > bar.get_window_extent(renderer).width:
-            raise ValueError(f"Search-yield label {label.get_text()} does not fit its bar")
-
-
-def key(ax: Axes, entries: Sequence[tuple[str, str]], ncols: int | None = None) -> Legend:
-    """Key bar series inside the top of an axes, one legend gap right of its y axis.
-
-    Parameters
-    ----------
-    ax : Axes
-        Bar chart to key.
-    entries : sequence of tuple of (str, str)
-        Label and colour of each series.
-    ncols : int, optional
-        Entries per row; all entries share one row by default.
-
-    Returns
-    -------
-    Legend
-        The key, anchored at the upper left of the axes.
-    """
-    handles = [Patch(facecolor=color, label=label) for label, color in entries]
-    return ax.legend(
-        handles=handles,
-        loc="upper left",
-        bbox_to_anchor=(0, 1),
-        bbox_transform=layout.key_transform(ax),
-        ncols=len(handles) if ncols is None else ncols,
-        **COMPACT,
-    )
-
-
 def reserve_key(ax: Axes, key: Legend, rows: int) -> None:
     """Raise the top of a chart of ``rows`` unit-pitch bars so its key sits above the bars inside the axes.
 
@@ -185,9 +106,9 @@ def labelled_bar_pitch_pt(fig: plt.Figure) -> float:
     Returns
     -------
     float
-        Points from one bar row to the next, at ``BAR_HEIGHT`` of the pitch per bar.
+        Points from one bar row to the next, at ``layout.BAR_HEIGHT`` of the pitch per bar.
     """
-    return (_line_height_pt(fig) + 2 * layout.BAR_LABEL_PAD_PT) / BAR_HEIGHT
+    return (_line_height_pt(fig) + 2 * layout.BAR_LABEL_PAD_PT) / layout.BAR_HEIGHT
 
 
 def _fold_headers(folds: dict[str, list[int]]) -> list[str]:
@@ -259,7 +180,7 @@ def _draw_heldout(ax: Axes, yields: dict) -> None:
         if value is None:
             ax.text(0, y, "undefined", va="center")
             continue
-        ax.barh(y, value, height=BAR_HEIGHT, color=BLUE)
+        ax.barh(y, value, height=layout.BAR_HEIGHT, color=BLUE)
         ax.text(value / 2, y, f"{value:.1f}%", ha="center", va="center", color="white")
     ax.axvline(100, color=INK, linestyle="--", linewidth=LW["small"], clip_on=False)
     ax.set_yticks(positions, [f"fold {row['fold']}" for row in rows])
@@ -412,10 +333,10 @@ def labelled_bars(
     offset : float, optional
         Shift of the bars from their row centres, for series drawn side by side.
     **bars
-        Bar properties replacing the default ``BAR_HEIGHT`` and blue fill.
+        Bar properties replacing the default ``layout.BAR_HEIGHT`` and blue fill.
     """
     positions = np.arange(len(values))[::-1]
-    drawn = ax.barh(positions + offset, values, **({"height": BAR_HEIGHT, "color": BLUE} | bars))
+    drawn = ax.barh(positions + offset, values, **({"height": layout.BAR_HEIGHT, "color": BLUE} | bars))
     ax.bar_label(drawn, labels=labels, padding=layout.BAR_LABEL_PAD_PT)
     ax.set_yticks(positions, ticks)
     ax.set_ylim(-0.5, len(values) - 0.5)
@@ -471,7 +392,7 @@ def _layout(
     (letters["a"], yield_left, yield_width), (letters["b"], held_left, held_width), (letters["c"], *replicates) = row1
     reserved = (key.get_window_extent().height * PT_PER_INCH / fig.dpi) + layout.LEGEND_GAP_PT
     yield_between = bottom_dec["psm"] + stack_gap + top_dec["peptides"]
-    design_h = _fold_header_pt(fig, folds) + layout.LEGEND_GAP_PT + len(folds) * labelled_pitch * BAR_HEIGHT
+    design_h = _fold_header_pt(fig, folds) + layout.LEGEND_GAP_PT + len(folds) * labelled_pitch * layout.BAR_HEIGHT
     heldout_between = bottom_dec["design"] + stack_gap + top_dec["heldout"]
     row1_h = max(
         4 * labelled_pitch + reserved + yield_between,
@@ -556,11 +477,14 @@ def render(  # noqa: PLR0913
         )
         for name in names
     }
-    labelled = {
-        name: _draw_yield(axes[name], endpoints[category], category)
-        for name, category in (("psm", "psm"), ("peptides", "peptides"))
-    }
-    yield_key = key(axes["psm"], YIELD_SOURCES)
+    labelled = {}
+    for name in ("psm", "peptides"):
+        unit, suffix, xlabel, ylabel = YIELD_SCALES[name]
+        rows = endpoints[name]
+        searches = [[rows[search][category] for category in YIELD_CATEGORIES[name]] for search in POOLED_SEARCHES]
+        labelled[name] = search_yield.draw_search_yield(axes[name], searches, unit, suffix)
+        axes[name].set(xlabel=xlabel, ylabel=ylabel)
+    yield_key = layout.bar_key(axes["psm"], search_yield.SOURCES)
     axes["psm"].set_title("search yield")
     _draw_heldout(axes["heldout"], yields)
     _draw_composition(axes["composition"], pairs)
@@ -580,7 +504,7 @@ def render(  # noqa: PLR0913
         _draw_replicates(axes["replicates"], *boxes["replicates"][2:])
         draw_taxonomy(axes["taxonomy"], root)
         for name in ("psm", "peptides"):
-            _fit_yield(axes[name], labelled[name])
+            search_yield.fit_search_yield(axes[name], labelled[name])
         reserve_key(axes["psm"], yield_key, 2)
         for name in ("resolution", "foods"):
             layout.fit_bar_labels(axes[name])
