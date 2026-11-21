@@ -15,12 +15,11 @@ import pandas as pd
 import typer
 from matplotlib.backend_bases import RendererBase
 from matplotlib.patches import Rectangle, Wedge
-from matplotlib.ticker import MaxNLocator
 from matplotlib.transforms import Bbox
 from scipy.optimize import isotonic_regression
 
 from alphanovo.constants.imgt import REGIONS
-from alphanovo.utils.figures import layout, spectra
+from alphanovo.utils.figures import layout, search_yield, spectra
 from alphanovo.utils.figures.colors import MUTED
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
@@ -41,6 +40,9 @@ IMGT_LIMITS = (IMGT_TICKS[0] - 0.5, IMGT_TICKS[-1] + 0.5)
 
 
 RING_SCALE = 0.8
+# Width of the provenance ring's tile as a share of the page. The ring's radius scales with it, and
+# wider tiles leave the search-yield columns too narrow for their labels.
+RING_TILE_WIDTH = 0.62
 
 CATEGORY_LABELS = {
     "reference": "Reference",
@@ -356,85 +358,29 @@ def _mark_example(axis: plt.Axes, histogram: pd.DataFrame, example_pep: float) -
     )
 
 
-def draw_search_yield(axis: plt.Axes, counts: pd.DataFrame) -> None:
-    """Draw accepted DIA observations and unique peptides for both searches.
+def draw_search_yield(axis: plt.Axes, counts: pd.DataFrame) -> list:
+    """Draw the unique peptides of the reference-only and expanded DIA searches as stacked columns.
 
     Parameters
     ----------
     axis : matplotlib.axes.Axes
-        Destination for horizontal AN-/AN+ bars with independent endpoint scales.
+        Destination for one column per search.
     counts : pandas.DataFrame
-        Frozen peptide counts and accepted report-hit counts. Repeated accepted
-        run/precursor observations contribute to the observation endpoint.
+        Frozen unique literal peptide counts of each search, split into reference/shared and
+        AlphaNovo-only peptides.
+
+    Returns
+    -------
+    list
+        Column segments with their labels, for ``search_yield.fit_search_yield``.
     """
-    values = counts.set_index("search_space").loc[["Reference", "+ AlphaNovo"]]
-    font = plot_settings.font_sizes["medium"]
-    padding = font * 0.2
-    bar_height = font * 0.65
-    bar_gap = font * 0.6
-    header_band = font + 2 * padding
-    label_gap = font * 0.4
-    label_band = font * 1.2 + label_gap
-    tick_band = font + 2 * padding
-    section_gap = font * 0.6
-    endpoint_height = header_band + 2 * (label_band + bar_height) + bar_gap + padding + tick_band
-    body_height = 2 * endpoint_height + section_gap + padding
-    endpoints = (
-        ("DIA observations", "accepted_reference_or_shared_hits", "accepted_alpha_novo_only_hits", "raw_accepted_hits"),
-        ("Peptides", "reference_or_shared", "alpha_novo_only", "total"),
-    )
-    axis.set(xlim=(-0.18, 1.04), ylim=(0, body_height))
-    axis.set_axis_off()
-    top = body_height
-    for label, reference_column, novo_column, total_column in endpoints:
-        reference = values[reference_column].to_numpy(dtype=float)
-        novo = values[novo_column].to_numpy(dtype=float)
-        total = values[total_column].to_numpy(dtype=float)
-        ticks = MaxNLocator(nbins=2, integer=True).tick_values(0, total.max())
-        scale = ticks[-1]
-        gain = (total[1] / total[0] - 1) * 100
-        axis.text(-0.18, top, f"{label} ({gain:+.2f}%)", fontsize=font, va="top")
-        first_row = top - header_band - label_band - bar_height / 2
-        rows = (first_row, first_row - bar_height - label_band - bar_gap)
-        for index, (name, y) in enumerate(zip(("AN\N{MINUS SIGN}", "AN+"), rows, strict=True)):
-            axis.text(-0.025, y, name, ha="right", va="center", fontsize=font)
-            previous_label = None
-            for column, (count, left, color) in enumerate(
-                (
-                    (reference[index], 0, SEARCH_COLORS["reference"]),
-                    (novo[index], reference[index], SEARCH_COLORS["alphanovo"]),
-                )
-            ):
-                identifier = f"search-count-{reference_column}-{index}-{column}"
-                bar = axis.barh(y, count / scale, left=left / scale, height=bar_height, color=color, linewidth=0)[0]
-                bar.set_gid(identifier + "-bar")
-                text = axis.text(
-                    (left + count / 2) / scale,
-                    y + bar_height / 2 + label_gap,
-                    f"{count:,.0f}",
-                    ha="center",
-                    va="bottom",
-                    fontsize=font,
-                    color=SEARCH_COLORS["alphanovo"] if column == 1 else "black",
-                    gid=identifier,
-                )
-                if count == 0 and previous_label is not None:
-                    renderer = axis.figure.canvas.get_renderer()
-                    previous_box = previous_label.get_window_extent(renderer)
-                    box = text.get_window_extent(renderer)
-                    shift = max(0, previous_box.x1 + padding * axis.figure.dpi / PT_PER_INCH - box.x0)
-                    position = axis.transData.transform(text.get_position())
-                    text.set_x(axis.transData.inverted().transform((position[0] + shift, position[1]))[0])
-                previous_label = text
-        baseline = rows[-1] - bar_height / 2 - padding
-        axis.plot([0, 1], [baseline, baseline], color="black", linewidth=plot_settings.linewidths["small"])
-        for tick in ticks:
-            x = tick / scale
-            axis.plot(
-                [x, x], [baseline, baseline - padding / 2], color="black", linewidth=plot_settings.linewidths["small"]
-            )
-            axis.text(x, baseline - padding, f"{tick / 1000:g}k" if tick else "0", ha="center", va="top", fontsize=font)
-        top = baseline - tick_band - section_gap
+    values = counts.set_index("search_space").loc[
+        ["Reference", "+ AlphaNovo"], ["reference_or_shared", "alpha_novo_only"]
+    ]
+    labelled = search_yield.draw_search_yield(axis, values.to_numpy(), 1e3, "k", vertical=True)
+    axis.set_ylabel("thousand unique peptides")
+    layout.bar_key(axis, search_yield.SOURCES, ncols=1)
+    return labelled
 
 
 def run(config: dict) -> None:
@@ -462,7 +408,7 @@ def run(config: dict) -> None:
     width, _ = layout.page_size_pt(figure)
     cov_width, cov_height = _coverage_size()
     for name, w, h in (
-        ("ring", width / 2, width / 2),
+        ("ring", width * RING_TILE_WIDTH, width * RING_TILE_WIDTH),
         ("coverage", cov_width, cov_height),
         ("pep", width * 0.33, width * 0.25),
         ("search", width * 0.25, width * 0.2),
@@ -480,7 +426,7 @@ def run(config: dict) -> None:
         va="bottom",
         fontsize=plot_settings.font_sizes["medium"],
     )
-    draw_search_yield(axes["search"], pd.read_csv(config["figure4"]["search_yield_counts"], sep="\t"))
+    labelled = draw_search_yield(axes["search"], pd.read_csv(config["figure4"]["search_yield_counts"], sep="\t"))
     _draw_own_coverage(axes["coverage"], pd.read_csv(source / "own_airr_imgt_coverage.tsv", sep="\t"), lanes)
     draw_distribution(
         axes["pep"],
@@ -499,7 +445,7 @@ def run(config: dict) -> None:
         f"PEP {example['dia_pep']:.4g}, r = {receipt['mirror_pearson']:.2f}",
         settings,
     )
-    _place_panels(figure, axes, caption)
+    _place_panels(figure, axes, caption, labelled)
     output = Path(settings["output_dir"])
     output.mkdir(parents=True, exist_ok=True)
     try:
@@ -508,20 +454,13 @@ def run(config: dict) -> None:
         plt.close(figure)
 
 
-def _chart_margins(figure: plt.Figure, axes: dict[str, plt.Axes]) -> tuple[dict, float]:
+def _chart_margins(figure: plt.Figure, axes: dict[str, plt.Axes], labelled: list) -> tuple[dict, float]:
     # The chart presets are fitted at the interactive resolution; dense ring and ion labels
     # are measured at the export resolution so adjacent labels remain distinguishable.
     figure.set_dpi(plt.rcParams["figure.dpi"])
     figure.canvas.draw()
-    search = axes["search"]
-    width, _ = layout.page_size_pt(figure)
-    pad = plot_settings.font_sizes["small"] * 0.2
-    nominal = plot_settings.preset_sizes["0.25"] * PT_PER_MM
-    # The outermost endpoint tick extends past the box by an amount that depends on its width.
-    for _ in range(3):
-        left, _, right, _ = layout.decorations_pt(search)
-        position = search.get_position()
-        search.set_position((position.x0, position.y0, (nominal - left - right - 2 * pad) / width, position.height))
+    # The fitted columns hold their change label, which therefore adds no margin.
+    search_yield.fit_search_yield(axes["search"], labelled, vertical=True)
     margins = {name: layout.decorations_pt(axes[name]) for name in ("search", "coverage", "pep")}
     ascent = layout.line_ascent(figure, plot_settings.font_sizes["medium"])
     figure.set_dpi(plot_settings.export["dpi"])
@@ -529,15 +468,21 @@ def _chart_margins(figure: plt.Figure, axes: dict[str, plt.Axes]) -> tuple[dict,
     return margins, ascent
 
 
-def _ring_size(axis: plt.Axes) -> tuple[float, float, float]:
-    """Fit the axis to the packed labels while retaining the ring diameter and caption center."""
+def _ring_size(axis: plt.Axes) -> tuple[float, float, float, float]:
+    """Fit the axis to the packed labels while retaining the ring diameter and caption center.
+
+    The last value is how far below the axes top the ring, its labels and their connectors reach.
+    """
     figure = axis.figure
     left, _, right, _ = layout.extent_pt(figure, axis.texts)
+    *_, bottom = layout.extent_pt(figure, [*axis.texts, *axis.patches, *axis.lines])
     scale = figure.dpi / PT_PER_INCH
-    height = axis.get_window_extent().height / scale
+    box = axis.get_window_extent()
+    height = box.height / scale
+    depth = bottom - (layout.page_size_pt(figure)[1] - box.y1 / scale)
     axis.set_xlim(axis.transData.inverted().transform([(left * scale, 0), (right * scale, 0)])[:, 0])
     center = -axis.get_xlim()[0] / np.ptp(axis.get_xlim())
-    return right - left, height, center
+    return right - left, height, center, depth
 
 
 def _evidence_row(figure: plt.Figure, axes: dict[str, plt.Axes], top: float, pep_margin: tuple) -> tuple:
@@ -577,15 +522,14 @@ def _evidence_row(figure: plt.Figure, axes: dict[str, plt.Axes], top: float, pep
     return boxes, edges, (inset + pep[1] + pep[2], legend_top), top + height
 
 
-def _place_panels(figure: plt.Figure, axes: dict[str, plt.Axes], caption: plt.Text) -> None:
+def _place_panels(figure: plt.Figure, axes: dict[str, plt.Axes], caption: plt.Text, labelled: list) -> None:
     width, _ = layout.page_size_pt(figure)
     font = plot_settings.font_sizes["medium"]
     pad = plot_settings.font_sizes["small"] * 0.2
     gap = 2 * pad
-    margins, ascent = _chart_margins(figure, axes)
-    ring_width, ring_height, ring_center = _ring_size(axes["ring"])
+    margins, ascent = _chart_margins(figure, axes, labelled)
+    ring_width, ring_height, ring_center, ring_depth = _ring_size(axes["ring"])
     cov_width, cov_height = _coverage_size()
-    search_height = axes["search"].get_ylim()[1] + 2 * font - ascent - plot_settings.axes["title_pad"] - 2 * pad
     headings = (
         ("Search yield", "Peptide provenance", "Own-donor BCR V-domain coverage"),
         ("PEP distributions", "Peptide evidence", "DIA fragments"),
@@ -612,20 +556,22 @@ def _place_panels(figure: plt.Figure, axes: dict[str, plt.Axes], caption: plt.Te
             ],
         )
         caption_height = caption.get_window_extent().height * PT_PER_INCH / figure.dpi
-        caption_bottom = top + ring_height + plot_settings.font_sizes["small"] * 0.25 + caption_height
+        caption_bottom = top + ring_depth + plot_settings.font_sizes["small"] * 0.25 + caption_height
         coverage_top = top + ascent + gap
-        first_bottom = (
-            max(caption_bottom, top + search_height, coverage_top + cov_height + margins["coverage"][3]) + pad
-        )
+        # The coverage and search-yield plot boxes stretch until the coverage axis label ends
+        # level with the provenance caption.
+        plot_height = max(cov_height, caption_bottom - coverage_top - margins["coverage"][3])
+        first_bottom = max(caption_bottom, coverage_top + plot_height + margins["coverage"][3]) + pad
         second_baseline = first_bottom + gap + title_band
         boxes, lower_edges, legend_anchor, height = _evidence_row(figure, axes, second_baseline + gap, margins["pep"])
         boxes.update(
-            search=(search[1], top, search[2], search_height),
+            search=(search[1], coverage_top, search[2], plot_height),
             ring=(provenance[1], top, ring_width, ring_height),
-            coverage=(coverage[1], coverage_top, cov_width, cov_height),
+            coverage=(coverage[1], coverage_top, cov_width, plot_height),
         )
         figure.set_figheight(height / PT_PER_INCH)
         coordinates = layout.place_axes(figure, axes, boxes)
+        search_yield.fit_search_yield(axes["search"], labelled, vertical=True)
         caption.set_position(layout.page_point(figure, provenance[1] + ring_width * ring_center, caption_bottom))
         axes["pep"].get_legend().set_bbox_to_anchor(
             layout.page_point(figure, *legend_anchor), transform=figure.transFigure
