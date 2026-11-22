@@ -1,26 +1,18 @@
-"""Find framework support for peptides that no reference, NCBI or AIRR sequence explains.
+"""Match residual IG peptides to AIRR and NCBI framework pairs at CDR boundaries.
 
-Inputs are the cascade's residual peptides with their mapping evidence, meaning mass equivalents
-(``alphanovo.utils.mass_equivalent``) and anchor bags (``alphanovo.utils.anchor_bag_matcher``), and
-framework pairs: the two framework regions flanking one CDR, read from the same donor AIRR record
-or the same annotated NCBI domain.
+A framework pair is the FR sequence on either side of one CDR, from one donor AIRR record or one
+annotated NCBI domain. A peptide matches when a prefix equals the end of the left FR, a suffix equals
+the start of the right FR, or both. A match on both sides with residues between them is a CDR
+bridge; a match on one side is a single-flank extension. Overlap thresholds count only residues set
+in the variant's support mask (``framework_support``), so bag residues never count and no overlap
+splits a bag.
 
-A peptide matches a pair when its start continues the end of the left framework, its end continues
-the start of the right framework, or both. A match on both sides that leaves residues between them
-is a CDR bridge; a match on one side is a single-flank extension. Thresholds count only framework
-residues that the original prediction resolved in order (its support mask, from
-``framework_support``), so bag residues never count and no cut splits a bag.
+Ordered variants are looked up in prefix tries, bag variants by anchor seed or composition. Pairs
+with the same boundary signature are matched once. Each group keeps a peptide's best bridge, else its
+best extension per side; matches are reduced to the best per locus, CDR and source, summing pairs,
+reads and donors over identical matches.
 
-Steps:
-
-1. Recover the support masks of every ordered variant and anchor-bag query of each peptide.
-2. Index ordered variants in prefix tries, and bag variants by anchor seeds and residue composition.
-3. Group framework pairs whose ends meet the same peptide boundaries, so each group is matched once.
-4. Keep each peptide's best bridge in a group, or otherwise its best extension on each side, then
-   keep the best match per locus, CDR and source and sum the pairs, reads and donors of equal matches.
-
-Outputs are ``03_inferred_airr_framework_matches.tsv``, with coordinates, overlaps and support of each
-match, and ``03_non_inferred_airr_peptides.tsv``, the peptides without one.
+Writes ``03_inferred_airr_framework_matches.tsv`` and ``03_non_inferred_airr_peptides.tsv``.
 """
 
 import csv

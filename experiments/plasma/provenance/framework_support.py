@@ -1,15 +1,11 @@
-"""Recover which residues of each peptide query the original prediction resolved in order.
+"""Support masks: the residues of each peptide query that its parent predictions resolved in order.
 
-An accepted peptide is a stretch of one or more AlphaNovo predictions, its parents. Each parent
-recorded an anchor-bag pattern (``alphanovo.utils.anchor_bag_matcher``): anchors are residues it
-resolved in order, bags are residues it fixed only by composition. For every ordered variant and
-anchor-bag query of a peptide, this module follows the parent's anchors onto the query and returns
-support masks, integers whose set bits mark resolved query residues. Residues reached through a
-recorded mass-equivalent substitution count when their source residues were resolved.
-
-Alternative masks of one query stay separate, so ``framework_matching`` never combines support from
-incompatible readings of a parent. The inputs are the mapping evidence and the canonical manifest
-that names the raw prediction files; the masks stay in memory.
+A parent is an AlphaNovo prediction behind the peptide's database entry. For each ordered variant and
+anchor-bag query, bit ``i`` is set when query residue ``i`` lies on an anchor of a parent's pattern;
+residues introduced by a recorded mass-equivalent substitution inherit the support of the residues
+they replace. Alternative masks of one query stay separate, so ``framework_matching`` never combines
+support from incompatible readings of a parent. Parent predictions are reread from the raw files
+named in the canonical manifest.
 """
 
 import json

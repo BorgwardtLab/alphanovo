@@ -1,16 +1,11 @@
-"""Project recorded prediction evidence onto reported peptide coordinates.
+"""Project prediction evidence onto the span of a reported peptide in its AlphaNovo FASTA entry.
 
-A DIA peptide is reported as a stretch of an AlphaNovo FASTA entry, its parent, which comes from one
-or more original predictions. Each prediction carries the evidence recorded when the database was
-extended: ordered mass-equivalent variants (``alphanovo.utils.mass_equivalent``) and anchor-bag
-patterns (``alphanovo.utils.anchor_bag_matcher``). This module cuts that evidence to the peptide's
-span in the parent.
-
-Ordered variants are aligned to the parent through a coordinate graph, so substitutions that change
-length, such as N to GG, keep their residue correspondence. Anchor-bag patterns are placed through
-every single-substitution variant. A projection is rejected, with its reason, when the span would cut
-an anchor that a variant expanded into a bag, or when an alternative variant cannot describe the
-retained residues. Results keep each placement as a coordinate witness.
+Each entry carries the mass-equivalent variants and anchor-bag patterns recorded when the database was
+extended. Ordered variants are aligned through a coordinate graph, so length-changing isobaric
+substitutions (N/GG) keep their residue correspondence; anchor-bag patterns are placed through every
+single-substitution variant. A projection is rejected, with its reason, when the span cuts an anchor
+that a variant expanded into a bag or when an alternative variant cannot describe the retained
+residues. Each placement is kept as a coordinate witness.
 """
 
 import re

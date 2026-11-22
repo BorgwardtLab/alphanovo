@@ -1,16 +1,13 @@
-"""Assign accepted AlphaNovo DIA peptides to each canonical search source.
+"""Assign accepted AlphaNovo DIA peptides to UniProt, contaminants or the noncanonical residual.
 
-Inputs are the accepted report of the expanded DIA search, the filtered predictions that built the
-AlphaNovo database and its representative mapping. A peptide is canonical when the report assigns it
-to a UniProt or contaminant protein; every other peptide continues through the provenance cascade.
-For those, the module links each peptide to the original predictions behind its AlphaNovo entries and
-projects their mass-equivalent and anchor-bag evidence onto the peptide (``peptide_projection``).
-Observations assigned only to entrapment controls are excluded and listed.
+A peptide is canonical when the expanded search assigns it to a UniProt or contaminant protein. Every
+other peptide enters the provenance cascade with the evidence of its original predictions projected
+onto the reported span (``peptide_projection``). Observations assigned only to entrapment controls
+are excluded and written out.
 
-Outputs, in the configured directory, are the per-peptide assignments and summary
-(``01_canonical_assignments.tsv``, ``01_canonical_summary.tsv``), the residual peptides
-(``01_noncanonical_peptides.tsv``), their projected evidence (``01_peptide_mapping_evidence.tsv``),
-the excluded control observations and ``01_provenance_manifest.json``.
+Writes ``01_canonical_assignments.tsv``, ``01_canonical_summary.tsv``, ``01_noncanonical_peptides.tsv``,
+``01_peptide_mapping_evidence.tsv``, ``01_excluded_control_observations.tsv`` and
+``01_provenance_manifest.json``.
 """
 
 import json
