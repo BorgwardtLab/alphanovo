@@ -1,5 +1,6 @@
 import traceback
 
+import h5py
 import numpy as np
 import pandas as pd
 import pytest
@@ -21,7 +22,7 @@ def _write_minimal_hdf(path, precursor_extra: dict | None = None) -> None:
         {
             "sequence": ["PEPTIDE"],
             "charge": [2],
-            "precursor_mz": [500.0],
+            "precursor_mz_observed": [500.0],
             "rt": [10.0],
             "rt_norm": [0.5],
             "mods": [""],
@@ -183,14 +184,24 @@ def test_data_loader_and_collate_with_rt(test_data) -> None:
 def test_collate_precursor_values_are_type_stable(test_data) -> None:
     """Collation should produce identical precursor tensors for equivalent float inputs."""
     ds = BaseSpectraDataset()
-    ds._columns = ["charge", "precursor_mz", "rt", "rt_norm", "mods", "mod_sites", "sequence", "nAA", "spec_idx"]
+    ds._columns = [
+        "charge",
+        "precursor_mz_observed",
+        "rt",
+        "rt_norm",
+        "mods",
+        "mod_sites",
+        "sequence",
+        "nAA",
+        "spec_idx",
+    ]
     mzs = np.array([100.0, 101.0], dtype=np.float32)
     intensities = np.array([1.0, 0.5], dtype=np.float32)
 
     def build(float_cast, int_cast) -> dict:
         row = {
             "charge": int_cast(4),
-            "precursor_mz": float_cast(1628.708),
+            "precursor_mz_observed": float_cast(1628.708),
             "rt": float_cast(10.0),
             "rt_norm": float_cast(0.1),
             "mods": "",
@@ -235,19 +246,20 @@ def test_collate_prefers_model_precursor_mz_for_precursor_tensor(test_data) -> N
     assert precursors[0, 3] == pytest.approx(0.1)
 
 
-@pytest.mark.parametrize("observed_first", [True, False])
-def test_model_precursor_is_selected_per_hdf(tmp_path, alphabet, observed_first) -> None:
-    observed = tmp_path / ("a.hdf" if observed_first else "z.hdf")
-    fallback = tmp_path / "plain.hdf"
-    _write_minimal_hdf(observed, {"precursor_mz": [467.735074], "precursor_mz_observed": [467.2445]})
-    _write_minimal_hdf(fallback, {"precursor_mz": [520.0]})
-    with pytest.warns(UserWarning, match=r"plain\.hdf: precursor_mz_observed is absent") as warnings:
-        dataset = InMemoryDataset(tmp_path, is_preprocessed=True, include_labels=False)
-    assert sum("precursor_mz_observed is absent" in str(w.message) for w in warnings) == 1
-    items = list(dataset)
-    precursors = Collator(alphabet, include_labels=False)(items)["precursors"]
-    expected = [467.2445, 520.0] if observed_first else [520.0, 467.2445]
-    torch.testing.assert_close(precursors[:, 2], torch.tensor(expected), rtol=0, atol=0)
+def test_model_precursor_is_the_observed_mz(tmp_path, alphabet) -> None:
+    _write_minimal_hdf(tmp_path / "psm.hdf", {"precursor_mz": [467.735074], "precursor_mz_observed": [467.2445]})
+    dataset = InMemoryDataset(tmp_path, is_preprocessed=True, include_labels=False)
+    precursors = Collator(alphabet, include_labels=False)(list(dataset))["precursors"]
+    torch.testing.assert_close(precursors[:, 2], torch.tensor([467.2445]), rtol=0, atol=0)
+
+
+def test_hdf_without_observed_precursor_is_rejected(tmp_path) -> None:
+    _write_minimal_hdf(tmp_path / "observed.hdf")
+    _write_minimal_hdf(tmp_path / "psm_only.hdf", {"precursor_mz": [520.0]})
+    with h5py.File(tmp_path / "psm_only.hdf", "r+") as handle:
+        del handle["library/precursor_df/precursor_mz_observed"]
+    with pytest.raises(ValueError, match=r"psm_only\.hdf: precursor_mz_observed is required"):
+        InMemoryDataset(tmp_path, is_preprocessed=True)
 
 
 def test_invalid_observed_hdf_precursor_identifies_spectrum(tmp_path) -> None:
@@ -260,7 +272,7 @@ def test_invalid_observed_hdf_precursor_identifies_spectrum(tmp_path) -> None:
 def _minimal_collator_item(sequence: str) -> dict:
     return {
         "charge": 2,
-        "precursor_mz": 500.0,
+        "precursor_mz_observed": 500.0,
         "model_precursor_mz": 500.0,
         "rt": 10.0,
         "rt_norm": 0.1,

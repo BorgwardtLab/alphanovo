@@ -26,7 +26,7 @@ class MGFParser(BaseSpectrumConverter):
         Required fields that must be present in precursor data
     """
 
-    REQUIRED_PRECURSOR_FIELDS = ("charge", "precursor_mz", "rt", "nAA", "spec_idx")
+    REQUIRED_PRECURSOR_FIELDS = ("charge", "precursor_mz_observed", "rt", "nAA", "spec_idx")
     ISOLATION_WIDTH_FIELD = "isolation_width"
 
     @staticmethod
@@ -209,7 +209,7 @@ class MGFParser(BaseSpectrumConverter):
 
         Supply acquisition charge in the MGF's ``CHARGE`` field because
         search-engine assignments can differ. Conversion stores ``PEPMASS``
-        as ``precursor_mz`` and warns when selecting the first of multiple
+        as ``precursor_mz_observed`` and warns when selecting the first of multiple
         listed charge candidates. An absent ``CHARGE`` remains ``NaN`` in HDF.
         """
         mode = ConversionMode(mode)
@@ -247,7 +247,7 @@ class MGFParser(BaseSpectrumConverter):
 
                 precursor_data = {
                     "charge": charge,
-                    "precursor_mz": precursor_mz,
+                    "precursor_mz_observed": precursor_mz,
                     "rt": rt,
                     **label,
                     "flat_frag_start_idx": fragment_start_idx,

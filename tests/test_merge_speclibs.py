@@ -12,7 +12,7 @@ def _write_speclib(path: Path, isolation_window: dict[str, float] | None) -> Non
     precursor = pd.DataFrame(
         {
             "charge": [2],
-            "precursor_mz": [500.0],
+            "precursor_mz_observed": [500.0],
             "rt": [10.0],
             "rt_norm": [0.1],
             "mods": [""],

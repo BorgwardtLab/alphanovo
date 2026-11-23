@@ -2,15 +2,14 @@
 
 import json
 from collections.abc import Iterator
-from itertools import groupby
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pyarrow as pa
 import torch
-from datasets import Features, Value, concatenate_datasets, load_dataset
 from datasets import IterableDataset as HFIterableDataset
+from datasets import load_dataset
 from datasets.distributed import split_dataset_by_node
 from loguru import logger
 from torch.utils.data import IterableDataset
@@ -46,41 +45,15 @@ def _discover_shards(root: Path) -> list[str]:
     return [str(path) for path in shards]
 
 
-def _shard_mz_columns(path: str) -> tuple[str, bool]:
+def _require_precursor_mz_observed(path: str) -> None:
+    """Check each shard's own schema, because the stream reports only the columns of its first shard."""
     with pa.memory_map(path) as handle:
         try:
             names = pa.ipc.open_stream(handle).schema.names
         except (OSError, pa.ArrowInvalid):
             handle.seek(0)
             names = pa.ipc.open_file(handle).schema.names
-    return ColumnConfig.resolve_precursor_mz_column(names, source=path), "precursor_mz" in names
-
-
-def _model_mz_batch(values: list[float], missing: set[str]) -> dict[str, list[float]]:
-    """Keep missing source metadata separate from the m/z selected for the model."""
-    return {"model_precursor_mz": values, **{column: [float("nan")] * len(values) for column in missing}}
-
-
-def _load_shards(paths: list[str]) -> tuple[HFIterableDataset, str]:
-    """Resolve m/z against each physical schema before Hugging Face aligns missing columns."""
-    groups = [(column, list(shards)) for (column, _), shards in groupby(paths, key=_shard_mz_columns)]
-    streams = []
-    for column, shards in groups:
-        stream = load_dataset("arrow", data_files={"train": shards}, split="train", streaming=True)
-        if len(groups) == 1:
-            return stream, column
-        features = stream.features
-        assert features is not None, f"Missing Arrow schema for {shards[0]}"
-        mz_fields = {name: Value("float64") for name in ("precursor_mz", "precursor_mz_observed")}
-        stream = stream.map(
-            _model_mz_batch,
-            input_columns=[column],
-            fn_kwargs={"missing": mz_fields.keys() - features.keys()},
-            batched=True,
-            features=Features({**features, **mz_fields, "model_precursor_mz": Value("float64")}),
-        )
-        streams.append(stream)
-    return concatenate_datasets(streams), "model_precursor_mz"
+    ColumnConfig.require_precursor_mz_observed(names, source=path)
 
 
 def read_hf_split_num_examples(root_dir: str | Path) -> int:
@@ -182,19 +155,22 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
 
         shard_paths = _discover_shards(self.root_dir)
         self._num_examples = read_hf_split_num_examples(self.root_dir)
-        self._base_iterable, self._precursor_mz_column = _load_shards(shard_paths)
+        for shard_path in shard_paths:
+            _require_precursor_mz_observed(shard_path)
+        self._base_iterable = load_dataset(
+            "arrow",
+            data_files={"train": shard_paths},
+            split="train",
+            streaming=True,
+        )
         self._columns = ColumnConfig.build_precursor_columns(
             columns,
-            precursor_mz_column=self._precursor_mz_column,
             include_sequence_coverage=min_sequence_coverage > 0,
             include_context_metadata=context_path is not None,
             include_fragment_indices=False,
         )
-        available = set(self._base_iterable.column_names)
-        if columns is None and "precursor_mz" not in available:
-            self._columns.remove("precursor_mz")
-        if "precursor_mz_observed" in available and "precursor_mz_observed" not in self._columns:
-            self._columns.append("precursor_mz_observed")
+        if ColumnConfig.precursor_mz_observed_col not in self._columns:
+            self._columns.append(ColumnConfig.precursor_mz_observed_col)
         if not include_labels:
             self._columns = [column for column in self._columns if column not in LABEL_COLUMNS]
 

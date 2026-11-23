@@ -79,8 +79,8 @@ def test_export_predictions_as_speclib_preserves_beam_identity(tmp_path, alphabe
             "score": [0.95, 0.85],
             "aa_scores": [scores, alternate_scores],
             "prec_charge": [int(precursor["charge"])] * 2,
-            "prec_mz": [float(precursor["precursor_mz"])] * 2,
-            "predicted_mz": [float(precursor["precursor_mz"])] * 2,
+            "prec_mz": [float(precursor["precursor_mz_observed"])] * 2,
+            "predicted_mz": [float(precursor["precursor_mz_observed"])] * 2,
         }
     )
     results = Results(metrics=None, predictions=predictions_df, name="test_export")
@@ -162,7 +162,7 @@ def _top_candidate(dataset: InMemoryDataset, source_file: str, spec_idx: int, to
         "peptide_prediction": tokens,
         "score": 0.9,
         "prec_charge": int(row["charge"]),
-        "prec_mz": float(row["precursor_mz"]),
+        "prec_mz": float(row["precursor_mz_observed"]),
     }
 
 
@@ -226,7 +226,7 @@ def annotation_inputs(alphabet, encode_tokens, peptidek_fragment_mz):
             "spec_idx": [7, 8],
             "flat_frag_start_idx": [0, len(mz)],
             "flat_frag_stop_idx": [len(mz), len(mz)],
-            "precursor_mz": [466.7, 466.7],
+            "precursor_mz_observed": [466.7, 466.7],
             "charge": [2, 2],
         }
     )
@@ -306,7 +306,8 @@ def test_annotation_matches_once_and_exports_shared_metrics(
             assert exported.precursor_df["nce"].eq(27.0).all()
             peptidek = exported.precursor_df.query("spec_idx == 7 and beam_rank == 0").iloc[0]
             assert exported.fragment_intensity_df.loc[peptidek.frag_start_idx, "b_z1"] == 20.0
-            assert not {"activation", "rt_max", "precursor_mz_observed"}.intersection(exported.precursor_df.columns)
+            assert not {"activation", "rt_max", "precursor_mz"}.intersection(exported.precursor_df.columns)
+            assert exported.precursor_df["precursor_mz_observed"].eq(466.7).all()
             apply_precursor_metrics(exported)
             recalculated = exported.precursor_df.set_index(["source_file", "spec_idx", "beam_rank"]).sort_index()
             pd.testing.assert_frame_equal(

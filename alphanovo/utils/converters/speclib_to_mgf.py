@@ -9,6 +9,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 from tqdm import tqdm
 
+from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.peptides import format_sequence_with_mods
 from alphanovo.utils.converters.labels import ConversionMode
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
@@ -35,9 +36,15 @@ def convert_speclib_to_mgf(
 
     Notes
     -----
-    Export the library's ``precursor_mz`` and ``charge`` columns and retain its
-    peptide annotations. Populate ``charge`` upstream with acquisition charge;
-    search-engine assignments can differ.
+    Export the acquisition-reported ``precursor_mz_observed`` as ``PEPMASS`` and the
+    library's ``charge`` column, and retain its peptide annotations. The
+    search-engine ``precursor_mz`` is never exported. Populate ``charge`` upstream
+    with acquisition charge; search-engine assignments can differ.
+
+    Raises
+    ------
+    ValueError
+        If the library has no ``precursor_mz_observed`` column.
     """
     logger.info(f"Loading spectral library from {input_hdf}...")
     speclib = SpecLibFlat()
@@ -51,6 +58,7 @@ def convert_speclib_to_mgf(
     logger.info(f"Writing MGF to {output_mgf}...")
 
     mode = ConversionMode(mode)
+    ColumnConfig.require_precursor_mz_observed(speclib.precursor_df.columns, source=input_hdf)
     precursor_df = mode.apply_labels(speclib.precursor_df, source=str(input_hdf))
     fragment_df = speclib._fragment_df
 
@@ -62,7 +70,7 @@ def convert_speclib_to_mgf(
             total=len(precursor_df),
             desc="Writing MGF entries",
         ):
-            pepmass = precursor["precursor_mz"]
+            pepmass = precursor[ColumnConfig.precursor_mz_observed_col]
             charge = precursor["charge"]
             rt = precursor["rt"]
             sequence = precursor["sequence"]

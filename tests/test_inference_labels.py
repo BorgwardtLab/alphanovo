@@ -21,7 +21,7 @@ def inference_input(tmp_path_factory, alphabet, request):
         tmp_path = tmp_path_factory.mktemp("spectra")
         data = {
             "charge": [2, 3],
-            "precursor_mz": [500.0, 600.0],
+            "precursor_mz_observed": [500.0, 600.0],
             "rt": [10.0, 20.0],
             "rt_norm": [0.5, 1.0],
             "source_file": ["spectra.raw", "spectra.raw"],

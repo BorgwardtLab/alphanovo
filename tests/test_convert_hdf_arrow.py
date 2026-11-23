@@ -41,7 +41,7 @@ def _write_single_row_arrow_split(
         {
             "sequence": ["PEPTIDE"],
             "charge": [2],
-            "precursor_mz": [500.25],
+            "precursor_mz_observed": [500.25],
             "rt": [10.5],
             "rt_norm": [0.1],
             "mods": [""],
@@ -102,6 +102,7 @@ def sample_data() -> dict[str, Any]:
 def peptide_metadata(sample_data):
     spectrum_count = len(sample_data["sequences"])
     return {
+        "precursor_mz": [mz + 0.001 for mz in sample_data["precursor_mzs"]],
         "proteins": ["P12345;P67890"] * spectrum_count,
         "genes": ["GENE1;GENE2"] * spectrum_count,
         "sequence_coverage": [0.8] * spectrum_count,
@@ -150,7 +151,7 @@ def _build_speclib_hdf(
         {
             "sequence": sample_data["sequences"],
             "charge": sample_data["charges"],
-            "precursor_mz": sample_data["precursor_mzs"],
+            "precursor_mz_observed": sample_data["precursor_mzs"],
             "rt": sample_data["rts"],
             "rt_norm": sample_data["rt_norms"],
             "mods": sample_data["mods_list"],
@@ -230,7 +231,7 @@ def sample_arrow_split(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
     shard_data: dict[str, list] = {
         "sequence": sample_data["sequences"],
         "charge": sample_data["charges"],
-        "precursor_mz": sample_data["precursor_mzs"],
+        "precursor_mz_observed": sample_data["precursor_mzs"],
         "rt": sample_data["rts"],
         "rt_norm": sample_data["rt_norms"],
         "mods": sample_data["mods_list"],
@@ -337,7 +338,7 @@ def test_stored_metadata_follows_conversion_mode(
 
     metadata_expected = {
         "charge": sample_data["charges"],
-        "precursor_mz": sample_data["precursor_mzs"],
+        "precursor_mz_observed": sample_data["precursor_mzs"],
         "rt": sample_data["rts"],
         "rt_norm": sample_data["rt_norms"],
         "spec_idx": sample_data["spec_idxs"],
@@ -389,7 +390,7 @@ def test_stored_conversion_validates_labels_before_writing(
     else:
         assert converted.loc[0, "sequence"] == sample_data["sequences"][0]
     assert converted["spec_idx"].tolist() == sample_data["spec_idxs"]
-    assert converted["precursor_mz"].tolist() == sample_data["precursor_mzs"]
+    assert converted["precursor_mz_observed"].tolist() == sample_data["precursor_mzs"]
     assert converted["charge"].tolist() == sample_data["charges"]
     assert converted["rt"].tolist() == sample_data["rts"]
 
@@ -410,7 +411,7 @@ def test_invalid_stored_label_preserves_existing_output(stored_label_conversion)
 
 def test_tabular_label_policy_preserves_order_or_rejects_invalid_input(converter_label_case):
     _raw_label, annotation, malformed = converter_label_case
-    source = pd.DataFrame({"spec_idx": [10, 11], "precursor_mz": [500.0, 600.0]}, index=[4, 2])
+    source = pd.DataFrame({"spec_idx": [10, 11], "precursor_mz_observed": [500.0, 600.0]}, index=[4, 2])
     if annotation is not None:
         for column, value in zip(LABEL_COLUMNS[:3], annotation, strict=True):
             source[column] = value
@@ -428,7 +429,9 @@ def test_tabular_label_policy_preserves_order_or_rejects_invalid_input(converter
     expected = annotation if annotation and annotation[0].strip() else ("", "", "")
     assert converted[list(LABEL_COLUMNS[:3])].to_numpy().tolist() == [list(expected)] * 2
     assert converted["nAA"].tolist() == [len(expected[0])] * 2
-    pd.testing.assert_frame_equal(converted[["spec_idx", "precursor_mz"]], original[["spec_idx", "precursor_mz"]])
+    pd.testing.assert_frame_equal(
+        converted[["spec_idx", "precursor_mz_observed"]], original[["spec_idx", "precursor_mz_observed"]]
+    )
     pd.testing.assert_frame_equal(source, original)
 
 
@@ -807,7 +810,7 @@ def test_empty_spectrum_round_trip(tmp_path: Path) -> None:
         {
             "sequence": ["EMPTY"],
             "charge": [2],
-            "precursor_mz": [400.0],
+            "precursor_mz_observed": [400.0],
             "rt": [5.0],
             "rt_norm": [0.05],
             "mods": [""],

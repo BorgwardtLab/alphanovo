@@ -27,7 +27,7 @@ class MzMLParser(BaseSpectrumConverter):
 
     REQUIRED_PRECURSOR_FIELDS = (
         "charge",
-        "precursor_mz",
+        "precursor_mz_observed",
         "rt",
         "spec_idx",
         "ms_level",
@@ -163,7 +163,7 @@ class MzMLParser(BaseSpectrumConverter):
         isolation_window_data = MzMLParser._extract_isolation_window_info(precursor_info, spectrum_index)
 
         return {
-            "precursor_mz": precursor_mz,
+            "precursor_mz_observed": precursor_mz,
             "precursor_mz_source": precursor_mz_source,
             "charge": charge,
             "rt": rt,

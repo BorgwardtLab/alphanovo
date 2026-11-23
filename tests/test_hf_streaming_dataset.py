@@ -120,7 +120,7 @@ def _sample_shard_data_many(n_rows: int = 10) -> dict[str, list]:
 def _sample_shard_data_precursor_precision() -> dict[str, list]:
     return {
         "charge": [3],
-        "precursor_mz": [363.6666],
+        "precursor_mz_observed": [363.6666],
         "rt": [10.0],
         "rt_norm": [0.1],
         "mods": [""],
@@ -151,7 +151,7 @@ def _sample_shard_data_coverage_and_overlength() -> dict[str, list]:
     """
     return {
         "charge": [2, 3, 2],
-        "precursor_mz": [500.0, 600.0, 700.0],
+        "precursor_mz_observed": [500.0, 600.0, 700.0],
         "rt": [10.0, 20.0, 30.0],
         "rt_norm": [0.1, 0.2, 0.3],
         "mods": ["", "", ""],
@@ -271,11 +271,11 @@ def test_hf_streaming_dataset_casts_precursor_mz_to_float32(tmp_path: Path) -> N
     )
 
     item = next(iter(dataset))
-    assert float(item["precursor_mz"]) == float(np.float32(363.6666))
+    assert float(item["precursor_mz_observed"]) == float(np.float32(363.6666))
     assert float(item["model_precursor_mz"]) == float(np.float32(363.6666))
 
 
-def test_hf_streaming_dataset_uses_observed_precursor_mz_when_present(hf_split_with_metadata: Path) -> None:
+def test_hf_streaming_dataset_reads_observed_precursor_mz(hf_split_with_metadata: Path) -> None:
     dataset = StreamingDataset(
         root_dir=hf_split_with_metadata,
         is_preprocessed=True,
@@ -284,25 +284,20 @@ def test_hf_streaming_dataset_uses_observed_precursor_mz_when_present(hf_split_w
     )
 
     item = next(iter(dataset))
-    assert float(item["precursor_mz"]) == float(np.float32(500.0))
+    assert "precursor_mz" not in item
     assert float(item["precursor_mz_observed"]) == float(np.float32(500.2))
     assert float(item["model_precursor_mz"]) == float(np.float32(500.2))
 
 
 @pytest.mark.parametrize("observed_first", [False, True])
-def test_stream_resolves_mz_before_aligning_shard_schemas(tmp_path, observed_first) -> None:
-    observed = _sample_shard_data()
-    observed["precursor_mz"] = [467.243893, 467.735074]
-    observed["precursor_mz_observed"] = [467.2445, 467.2445]
-    fallback = _sample_shard_data()
-    fallback.pop("precursor_mz_observed")
-    shards = [observed, fallback] if observed_first else [fallback, observed]
+def test_stream_rejects_shard_without_observed_mz(tmp_path, observed_first) -> None:
+    psm_only = _sample_shard_data()
+    psm_only.pop("precursor_mz_observed")
+    shards = [_sample_shard_data(), psm_only] if observed_first else [psm_only, _sample_shard_data()]
     root = _make_hf_split(tmp_path, "mixed", shards)
-    with pytest.warns(UserWarning, match=r"\.arrow: precursor_mz_observed is absent") as warnings:
-        dataset = StreamingDataset(root, is_preprocessed=True, shuffle_buffer_size=10, seed=42)
-    assert sum("precursor_mz_observed is absent" in str(w.message) for w in warnings) == 1
-    expected = [467.2445, 467.2445, 500.0, 600.0] if observed_first else [500.0, 600.0, 467.2445, 467.2445]
-    np.testing.assert_array_equal([item["model_precursor_mz"] for item in dataset], np.asarray(expected, dtype="f4"))
+    shard = "data-00001-of-00002" if observed_first else "data-00000-of-00002"
+    with pytest.raises(ValueError, match=rf"{shard}\.arrow: precursor_mz_observed is required"):
+        StreamingDataset(root, is_preprocessed=True, shuffle_buffer_size=10, seed=42)
 
 
 def test_invalid_observed_arrow_precursor_identifies_spectrum(tmp_path) -> None:

@@ -10,6 +10,7 @@ from alphanovo.peptides.annotations import peptide_annotations
 LABEL_COLUMNS = ("sequence", "mods", "mod_sites", "nAA")
 PEPTIDE_METADATA_COLUMNS = frozenset(
     {
+        "precursor_mz",
         "proteins",
         "genes",
         "mod_seq_hash",

@@ -91,7 +91,7 @@ def _spectrum(mzml: Path, scan: int) -> dict:
     with evidence.PreIndexedMzML(str(mzml), use_index=True, read_schema=False) as reader:
         spectrum = reader.get_by_id(evidence.native_index(reader)[scan])
     return {
-        "precursor_mz": MzMLParser.extract_precursor_info(spectrum, 0)["precursor_mz"],
+        "precursor_mz": MzMLParser.extract_precursor_info(spectrum, 0)["precursor_mz_observed"],
         "peak_mz": spectrum["m/z array"],
         "peak_intensity": spectrum["intensity array"],
     }

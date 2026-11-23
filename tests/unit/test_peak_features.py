@@ -177,14 +177,30 @@ def test_collator_pads_peak_features(alphabet):
     """Two items with different peak counts collate correctly."""
     ds = BaseSpectraDataset()
     ds._enable_peak_features = True
-    ds._columns = ["charge", "precursor_mz", "sequence", "mods", "mod_sites", "nAA", "spec_idx"]
+    ds._columns = ["charge", "precursor_mz_observed", "sequence", "mods", "mod_sites", "nAA", "spec_idx"]
     item_a = ds._build_item(
-        {"charge": 2, "precursor_mz": 400.0, "sequence": "PEP", "mods": "", "mod_sites": "", "nAA": 3, "spec_idx": 0},
+        {
+            "charge": 2,
+            "precursor_mz_observed": 400.0,
+            "sequence": "PEP",
+            "mods": "",
+            "mod_sites": "",
+            "nAA": 3,
+            "spec_idx": 0,
+        },
         np.array([100.0, 200.0, 300.0]),
         np.array([1.0, 0.5, 0.25]),
     )
     item_b = ds._build_item(
-        {"charge": 2, "precursor_mz": 500.0, "sequence": "PE", "mods": "", "mod_sites": "", "nAA": 2, "spec_idx": 1},
+        {
+            "charge": 2,
+            "precursor_mz_observed": 500.0,
+            "sequence": "PE",
+            "mods": "",
+            "mod_sites": "",
+            "nAA": 2,
+            "spec_idx": 1,
+        },
         np.array([100.0, 200.0]),
         np.array([1.0, 0.5]),
     )
@@ -202,9 +218,17 @@ def test_build_item_skips_peak_features_when_disabled():
     """Default-disabled datasets must not compute or emit peak features."""
     ds = BaseSpectraDataset()
     assert ds._enable_peak_features is False
-    ds._columns = ["charge", "precursor_mz", "sequence", "mods", "mod_sites", "nAA", "spec_idx"]
+    ds._columns = ["charge", "precursor_mz_observed", "sequence", "mods", "mod_sites", "nAA", "spec_idx"]
     item = ds._build_item(
-        {"charge": 2, "precursor_mz": 400.0, "sequence": "PEP", "mods": "", "mod_sites": "", "nAA": 3, "spec_idx": 0},
+        {
+            "charge": 2,
+            "precursor_mz_observed": 400.0,
+            "sequence": "PEP",
+            "mods": "",
+            "mod_sites": "",
+            "nAA": 3,
+            "spec_idx": 0,
+        },
         np.array([100.0, 200.0, 300.0]),
         np.array([1.0, 0.5, 0.25]),
     )

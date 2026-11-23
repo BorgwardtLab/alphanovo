@@ -138,6 +138,11 @@ alphabet. Missing labels remain absent; invalid supplied labels fail the affecte
 before replacing its output. Spectra-only conversion discards all labels without
 parsing them; MGF output omits `SEQ`, while HDF/Arrow output has empty label
 columns and `nAA=0`.
+
+HDF and Arrow files store the precursor m/z reported by the acquisition as
+`precursor_mz_observed`. Model inputs, MGF export and prediction export read only that
+column and reject files without it. `precursor_mz` is reserved for the m/z of a
+search-engine PSM.
 Spectra-only conversion also removes protein/gene assignments, peptide hashes,
 fragment-match metrics, candidate scores and bag annotations. HDF saving generates
 new hashes from the empty labels. Acquisition metadata and spectrum provenance are

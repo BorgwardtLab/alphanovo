@@ -381,14 +381,13 @@ def load_precursors(  # noqa: PLR0913
     return precursor_idx + n_precursors, fragment_idx, missing_columns
 
 
-def load_speclibs(  # noqa: PLR0913 - model inputs select a source column per file in addition to the raw columns.
+def load_speclibs(
     paths: Sequence[str | Path],
     precursor_columns: Sequence[str],
     fragment_columns: Sequence[str],
     *,
     min_sequence_coverage: float = 0.0,
     optional_columns: set[str] | None = None,
-    model_mz_columns: dict[str, str] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Load and merge multiple flat spectral libraries.
 
@@ -404,8 +403,6 @@ def load_speclibs(  # noqa: PLR0913 - model inputs select a source column per fi
     optional_columns
         Columns that may be absent from an entire file and should be filled
         with missing values when absent.
-    model_mz_columns
-        Selected precursor m/z column per input file when loading model inputs.
 
     Returns
     -------
@@ -425,8 +422,6 @@ def load_speclibs(  # noqa: PLR0913 - model inputs select a source column per fi
         precursor_columns,
         fragment_columns,
     )
-    if model_mz_columns is not None:
-        precursor_data["model_precursor_mz"] = np.empty(total_precursor_rows, dtype=np.float64)
 
     precursor_idx = 0
     fragment_idx = 0
@@ -444,7 +439,6 @@ def load_speclibs(  # noqa: PLR0913 - model inputs select a source column per fi
         for p in paths:
             progress.update(task, advance=1)
             with h5py.File(p, "r") as f:
-                first_precursor = precursor_idx
                 precursor_idx, fragment_idx, missing_columns = load_precursors(
                     f,
                     precursor_idx,
@@ -454,9 +448,6 @@ def load_speclibs(  # noqa: PLR0913 - model inputs select a source column per fi
                     min_sequence_coverage=min_sequence_coverage,
                     optional_columns=optional_columns,
                 )
-                if model_mz_columns is not None:
-                    rows = slice(first_precursor, precursor_idx)
-                    precursor_data["model_precursor_mz"][rows] = precursor_data[model_mz_columns[str(p)]][rows]
                 for col in missing_columns["missing_columns"]:
                     missing_columns_all["path"].append(Path(p).name)
                     missing_columns_all["missing_columns"].append(col)
@@ -469,7 +460,7 @@ def load_speclibs(  # noqa: PLR0913 - model inputs select a source column per fi
                 )
 
     if precursor_idx < total_precursor_rows:
-        for col in precursor_data:
+        for col in precursor_columns:
             precursor_data[col] = precursor_data[col][:precursor_idx]
 
     if fragment_idx < total_fragment_rows:

@@ -201,7 +201,7 @@ def test_conversion_label_modes(label_source, valid_labels, tmp_path, alphabet, 
     assert df["spec_idx"].tolist() == expected_ids
     assert df["source_file"].tolist() == [path.name] * len(expected_ids)
     assert "source_spectrum_id" not in df
-    assert df["precursor_mz"].tolist() == [500.0] * len(expected_ids)
+    assert df["precursor_mz_observed"].tolist() == [500.0] * len(expected_ids)
     assert df["charge"].tolist() == [2] * len(expected_ids)
     assert df["rt"].tolist() == [100.0] * len(expected_ids)
     assert df["nAA"].tolist() == df["sequence"].str.len().tolist()
@@ -274,7 +274,7 @@ def test_conversion_validates_labels_before_writing(label_source, tmp_path, conv
     assert tuple(precursors.loc[1, ["sequence", "mods", "mod_sites"]]) == expected
     assert precursors["nAA"].tolist() == [7 if mode.preserves_labels else 0, len(expected[0])]
     assert precursors["spec_idx"].tolist() == [10, 11]
-    assert precursors["precursor_mz"].tolist() == [500.0, 500.0]
+    assert precursors["precursor_mz_observed"].tolist() == [500.0, 500.0]
     assert precursors["charge"].tolist() == [2, 2]
     assert precursors["rt"].tolist() == [100.0, 100.0]
     np.testing.assert_array_equal(library.fragment_df["mz"], [110.0, 210.0, 111.0, 211.0])
@@ -332,7 +332,7 @@ def test_reference_labels_arrow_roundtrip(label_source, valid_labels, tmp_path):
         "source_file",
         "spectrum_title",
         "charge",
-        "precursor_mz",
+        "precursor_mz_observed",
         "rt",
     ]
     pd.testing.assert_frame_equal(library.precursor_df[columns], restored.precursor_df[columns], check_dtype=False)
@@ -739,7 +739,7 @@ class TestBaseSpectrumConverter:
         for index, rt in enumerate(retention_times):
             precursor = {
                 "charge": 2 + index,
-                "precursor_mz": 500.0 + 100.0 * index,
+                "precursor_mz_observed": 500.0 + 100.0 * index,
                 "sequence": test_peptide_base,
                 "nAA": len(test_peptide_base),
                 "flat_frag_start_idx": 2 * index,
@@ -765,14 +765,16 @@ class TestBaseSpectrumConverter:
 
     @pytest.mark.parametrize("rt_fields", [{}, {"rt": None}, {"rt": 100.0}], ids=["missing", "none", "valid"])
     def test_validate_precursor_data(self, monkeypatch, rt_fields):
-        monkeypatch.setattr(BaseSpectrumConverter, "REQUIRED_PRECURSOR_FIELDS", ("charge", "precursor_mz", "rt"))
+        monkeypatch.setattr(
+            BaseSpectrumConverter, "REQUIRED_PRECURSOR_FIELDS", ("charge", "precursor_mz_observed", "rt")
+        )
         expectation = (
             nullcontext()
             if rt_fields.get("rt") is not None
             else pytest.raises(ValueError, match="Missing required fields")
         )
         with expectation:
-            BaseSpectrumConverter.validate_precursor_data({"charge": 2, "precursor_mz": 500.0, **rt_fields})
+            BaseSpectrumConverter.validate_precursor_data({"charge": 2, "precursor_mz_observed": 500.0, **rt_fields})
 
 
 class TestModifiedSequenceParsing:
@@ -1066,7 +1068,7 @@ class TestMzMLParser:
     @pytest.mark.parametrize(("scan_id", "index", "expected_id"), [("scan=123", 0, 123), ("scan_123", 5, 5)])
     def test_extract_precursor_info(self, scan_id, index, expected_id):
         info = MzMLParser.extract_precursor_info(_mzml_spectrum(scan_id=scan_id), index)
-        assert info["precursor_mz"] == 500.0
+        assert info["precursor_mz_observed"] == 500.0
         assert info["charge"] == 2
         assert info["rt"] == 100.0
         assert info["spec_idx"] == expected_id
@@ -1102,7 +1104,8 @@ class TestMzMLParser:
         library = SpecLibFlat()
         library.load_hdf(str(tmp_path / "acquired.hdf"))
         precursor = library.precursor_df.iloc[0]
-        assert precursor.precursor_mz == expected_mz
+        assert precursor.precursor_mz_observed == expected_mz
+        assert "precursor_mz" not in library.precursor_df
         if charge is None:
             assert np.isnan(precursor.charge)
         else:
@@ -1124,7 +1127,7 @@ class TestMzMLParser:
 
         info = MzMLParser.extract_precursor_info(spectrum, 0)
 
-        assert info["precursor_mz"] == 500.0
+        assert info["precursor_mz_observed"] == 500.0
         assert info["isolation_window_target_mz"] == 501.0
         assert info["isolation_window_lower_offset"] == 0.4
         assert info["isolation_window_upper_offset"] == 0.6
@@ -1358,7 +1361,7 @@ class TestIntegratedConversions:
                 "mods": modification,
                 "mod_sites": "1",
                 "nAA": len(sequence),
-                "precursor_mz": mz,
+                "precursor_mz_observed": mz,
                 "charge": charge,
             }
             for raw, sequence, modification, mz, charge in spectra
@@ -1367,7 +1370,7 @@ class TestIntegratedConversions:
         hdf = tmp_path / "pyroglu.hdf"
         library = SpecLibFlat()
         library.load_hdf(str(hdf))
-        columns = ["mods", "mod_sites", "nAA", "precursor_mz", "charge"]
+        columns = ["mods", "mod_sites", "nAA", "precursor_mz_observed", "charge"]
         assert library.precursor_df.set_index("sequence")[columns].to_dict("index") == expected
         for sequence, annotation in expected.items():
             tokens = alphabet.encode(sequence, annotation["mods"], annotation["mod_sites"])
@@ -1433,7 +1436,7 @@ class TestErrorHandling:
 
     @pytest.mark.parametrize(
         ("rows", "values"),
-        [([0], {"charge": 0}), (slice(None), {"precursor_mz": 123.456, "charge": 5})],
+        [([0], {"charge": 0}), (slice(None), {"precursor_mz_observed": 123.456, "charge": 5})],
         ids=["unknown-charge", "supplied-precursors"],
     )
     @pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])
@@ -1452,7 +1455,7 @@ class TestErrorHandling:
 
         spectra = _parse_mgf_content(output)
         assert len(spectra) == len(library.precursor_df)
-        assert [spectrum["pepmass"] for spectrum in spectra] == library.precursor_df["precursor_mz"].tolist()
+        assert [spectrum["pepmass"] for spectrum in spectra] == library.precursor_df["precursor_mz_observed"].tolist()
         assert [spectrum.get("charge") for spectrum in spectra] == [
             int(charge) if charge > 0 else None for charge in library.precursor_df["charge"]
         ]
@@ -1605,10 +1608,10 @@ class TestReferenceFileComparison:
         assert count > 0
         assert len(converted.precursor_df) == count == len(reference.precursor_df)
         assert len(converted._fragment_df) == len(reference._fragment_df)
-        assert {"charge_observed", "precursor_mz_observed"}.isdisjoint(converted.precursor_df.columns)
+        assert {"charge_observed", "precursor_mz"}.isdisjoint(converted.precursor_df.columns)
         required_columns = {
             "charge",
-            "precursor_mz",
+            "precursor_mz_observed",
             "rt",
             "nAA",
             "sequence",
