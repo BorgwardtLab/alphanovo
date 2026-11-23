@@ -19,6 +19,7 @@ from loguru import logger
 from pyarrow import ipc
 from tqdm import tqdm
 
+from alphanovo.dataset.fragments import FRAGMENT_FIELD_COLUMNS
 from alphanovo.utils.converters.labels import LABEL_COLUMNS, ConversionMode
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.window_metadata import (
@@ -249,6 +250,16 @@ def _drop_empty_non_isolation_columns(precursor_df: pd.DataFrame) -> pd.DataFram
     return precursor_df
 
 
+def _warn_omitted_fragment_fields(shards: list[Path]) -> None:
+    """Report per-peak fragment annotations that the HDF file does not store."""
+    omitted: set[str] = set()
+    for shard_path in shards:
+        with shard_path.open("rb") as handle:
+            omitted.update(set(ipc.open_stream(handle).schema.names).intersection(FRAGMENT_FIELD_COLUMNS))
+    if omitted:
+        logger.warning(f"Omitting per-peak fragment annotations from the HDF file: {sorted(omitted)}")
+
+
 def arrow_to_hdf(
     arrow_dir: Path,
     hdf_path: Path,
@@ -257,6 +268,9 @@ def arrow_to_hdf(
     mode: ConversionMode = ConversionMode.LABELED,
 ) -> None:
     """Convert a materialized Arrow dataset back to HDF SpeclibFlat.
+
+    Per-peak fragment annotations (``FRAGMENT_FIELD_COLUMNS``) are derived from the
+    peptide label and are omitted from the HDF file in both modes.
 
     Parameters
     ----------
@@ -278,6 +292,7 @@ def arrow_to_hdf(
         raise FileNotFoundError(f"No Arrow shards found in {arrow_dir}")
 
     logger.info(f"Found {len(shards)} Arrow shards in {arrow_dir}")
+    _warn_omitted_fragment_fields(shards)
 
     precursor_rows: list[dict[str, Any]] = []
     flat_mz: list[np.ndarray] = []
@@ -299,7 +314,7 @@ def arrow_to_hdf(
                 precursor_col_names = mode.input_columns(
                     column
                     for column in col_names
-                    if column not in ("mzs", "intensities")
+                    if column not in ("mzs", "intensities", *FRAGMENT_FIELD_COLUMNS)
                     and (has_isolation_windows or column not in ISOLATION_WINDOW_COLUMNS)
                 )
                 col_arrays = {

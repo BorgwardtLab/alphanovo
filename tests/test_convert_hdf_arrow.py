@@ -15,6 +15,7 @@ from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset
+from alphanovo.dataset.fragments import FRAGMENT_FIELD_COLUMNS
 from alphanovo.utils.converters.labels import LABEL_COLUMNS, ConversionMode
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 from scripts.preprocessing.convert_hdf_arrow import arrow_to_hdf, hdf_to_arrow
@@ -594,6 +595,25 @@ def test_arrow_to_hdf_writes_complete_isolation_window_columns(tmp_path: Path) -
         assert precursor["isolation_window_target_mz"][:].tolist() == [500.1]
         assert precursor["isolation_window_lower_offset"][:].tolist() == [0.4]
         assert precursor["isolation_window_upper_offset"][:].tolist() == [0.6]
+
+
+@pytest.mark.parametrize("mode", list(ConversionMode))
+def test_arrow_to_hdf_omits_fragment_annotations(tmp_path: Path, mode: ConversionMode) -> None:
+    """Arrow splits with per-peak fragment annotations convert, and the HDF keeps only the peaks."""
+    split_dir = _write_single_row_arrow_split(
+        tmp_path,
+        "arrow_fragment_annotations",
+        {column: [[98, 255]] for column in FRAGMENT_FIELD_COLUMNS},
+    )
+
+    hdf_path = tmp_path / "fragment_annotations.hdf"
+    arrow_to_hdf(split_dir, hdf_path, mode=mode)
+
+    library = SpecLibFlat()
+    library.load_hdf(str(hdf_path))
+    assert not set(FRAGMENT_FIELD_COLUMNS) & set(library.precursor_df.columns)
+    assert sorted(library.fragment_df.columns) == ["intensity", "mz"]
+    assert library.fragment_df["mz"].tolist() == [100.0, 200.0]
 
 
 def test_arrow_to_hdf_warns_on_partial_isolation_window_columns(tmp_path: Path, caplog) -> None:
