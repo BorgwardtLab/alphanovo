@@ -19,6 +19,7 @@ from loguru import logger
 from pyarrow import ipc
 from tqdm import tqdm
 
+from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.fragments import FRAGMENT_FIELD_COLUMNS
 from alphanovo.utils.converters.labels import LABEL_COLUMNS, ConversionMode
 from alphanovo.utils.logging import configure_logging
@@ -150,11 +151,17 @@ def hdf_to_arrow(  # noqa: PLR0913
         Whether to overwrite existing output.
     mode : ConversionMode, optional
         Preserve valid labels and reject invalid labels by default, or discard all labels.
+
+    Raises
+    ------
+    ValueError
+        If the HDF file has no ``precursor_mz_observed`` column.
     """
     mode = ConversionMode(mode)
     with h5py.File(hdf_path, "r") as f:
         precursor_grp = f["library"]["precursor_df"]
         fragment_grp = f["library"]["fragment_df"]
+        ColumnConfig.require_precursor_mz_observed(precursor_grp.keys(), source=hdf_path)
 
         all_cols = mode.input_columns(k for k in precursor_grp if k not in _COLUMNS_EXCLUDED_FROM_ARROW)
         if not validate_hdf_precursor_group_isolation_windows(precursor_grp, where=str(hdf_path)):
@@ -250,12 +257,14 @@ def _drop_empty_non_isolation_columns(precursor_df: pd.DataFrame) -> pd.DataFram
     return precursor_df
 
 
-def _warn_omitted_fragment_fields(shards: list[Path]) -> None:
-    """Report per-peak fragment annotations that the HDF file does not store."""
+def _check_shard_columns(shards: list[Path]) -> None:
+    """Require the observed precursor m/z in every shard and report omitted per-peak fragment annotations."""
     omitted: set[str] = set()
     for shard_path in shards:
         with shard_path.open("rb") as handle:
-            omitted.update(set(ipc.open_stream(handle).schema.names).intersection(FRAGMENT_FIELD_COLUMNS))
+            columns = ipc.open_stream(handle).schema.names
+        ColumnConfig.require_precursor_mz_observed(columns, source=shard_path)
+        omitted.update(set(columns).intersection(FRAGMENT_FIELD_COLUMNS))
     if omitted:
         logger.warning(f"Omitting per-peak fragment annotations from the HDF file: {sorted(omitted)}")
 
@@ -282,6 +291,11 @@ def arrow_to_hdf(
         Whether to overwrite an existing output file.
     mode : ConversionMode, optional
         Preserve valid labels and reject invalid labels by default, or discard all labels.
+
+    Raises
+    ------
+    ValueError
+        If a shard has no ``precursor_mz_observed`` column.
     """
     mode = ConversionMode(mode)
     if hdf_path.exists() and not overwrite:
@@ -292,7 +306,7 @@ def arrow_to_hdf(
         raise FileNotFoundError(f"No Arrow shards found in {arrow_dir}")
 
     logger.info(f"Found {len(shards)} Arrow shards in {arrow_dir}")
-    _warn_omitted_fragment_fields(shards)
+    _check_shard_columns(shards)
 
     precursor_rows: list[dict[str, Any]] = []
     flat_mz: list[np.ndarray] = []

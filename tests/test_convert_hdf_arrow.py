@@ -446,6 +446,41 @@ def test_tabular_label_policy_propagates_unexpected_parser_errors(monkeypatch, e
 
 
 @pytest.mark.parametrize("mode", list(ConversionMode))
+def test_hdf_to_arrow_rejects_hdf_without_observed_precursor_mz(sample_hdf, tmp_path, mode):
+    with h5py.File(sample_hdf, "r+") as handle:
+        handle["library/precursor_df"].move("precursor_mz_observed", "precursor_mz")
+    output = tmp_path / "arrow_output"
+
+    with pytest.raises(ValueError, match=r"test_speclib\.hdf: precursor_mz_observed is required"):
+        hdf_to_arrow(sample_hdf, output, mode=mode)
+
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("mode", list(ConversionMode))
+def test_arrow_to_hdf_rejects_shard_without_observed_precursor_mz(tmp_path, mode):
+    split_dir = tmp_path / "validation"
+    split_dir.mkdir()
+    _write_stream(
+        split_dir / "data-00000-of-00001.arrow",
+        {
+            "charge": [2],
+            "precursor_mz": [500.25],
+            "rt": [10.5],
+            "spec_idx": [0],
+            "mzs": [[100.0, 200.0]],
+            "intensities": [[1.0, 0.5]],
+        },
+    )
+    output = tmp_path / "restored.hdf"
+
+    with pytest.raises(ValueError, match=r"data-00000-of-00001\.arrow: precursor_mz_observed is required"):
+        arrow_to_hdf(split_dir, output, mode=mode)
+
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("mode", list(ConversionMode))
 def test_label_modes_preserve_spectra_through_arrow(sample_hdf, tmp_path, mode):
     output = tmp_path / "arrow_modes"
     hdf_to_arrow(sample_hdf, output, mode=mode)
