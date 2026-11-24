@@ -75,7 +75,6 @@ Analysis refilters the scored search at the existing DDA FDR thresholds and repo
 the shared lower, combined and paired estimates, before and after requiring PSM
 probability ≥0.99. Counts use distinct complete I/L-equivalent candidate/control
 sequences of 9–30 residues. The denominator excludes reference-shared assignments
-and shorter digestion products. Per-acquisition summaries use the pooled filters.
-The output directory holds the pairing receipt, pooled
-and per-acquisition sweep CSVs, the 1% summary and editable PDF/PNG calibration
-plots. Temporary files and caches also stay in that directory.
+and shorter digestion products. The output directory holds the pairing receipt,
+the pooled sweep CSV and editable PDF/PNG calibration plots. Temporary files and
+caches also stay in that directory.

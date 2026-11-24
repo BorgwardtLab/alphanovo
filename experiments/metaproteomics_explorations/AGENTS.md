@@ -7,7 +7,7 @@ implements, so changes keep the manuscript numbers reproducible.
 
 `metaproteome.yaml` holds input paths, the prediction selection (`selection`), the held-out folds
 (`folds`), the discovery filters (`discovery`), the supplementary spectrum example
-(`validation.example`), compute limits and tools. FragPipe search settings
+(`validation.example`) and compute limits. FragPipe search settings
 come from `config/dda_search.yaml`, which the search stage composes on top of FragPipe's
 `Default.workflow`. Configured paths and stage outputs are trusted: stages whose outputs later
 stages locate write a `COMPLETE.json` with those paths, and stage order is enforced
