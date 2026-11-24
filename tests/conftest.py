@@ -230,7 +230,7 @@ def different_order_peptides():
     """Peptide pairs with same AAs but different order."""
     return [
         ("PEPTIDE", "TIDEPEP"),
-        ("AAAABC", "BCAAAA"),
+        ("AAAAGC", "GCAAAA"),
     ]
 
 
@@ -284,7 +284,7 @@ def different_counts_peptides():
     """Peptide pairs with different AA counts."""
     return [
         ("PEPTIDE", "PEPPTIDE"),
-        ("AAAABC", "AAAABCC"),
+        ("AAAAGC", "AAAAGCC"),
     ]
 
 
@@ -300,8 +300,8 @@ def different_counts_peptides_single_sequence():
 def completely_different_peptides():
     """Peptide pairs that are completely different."""
     return [
-        ("PEPTIDE", "QRSVVWX"),
-        ("AAAAAA", "BBBBBB"),
+        ("PEPTIDE", "QRSVVWY"),
+        ("AAAAAA", "GGGGGG"),
     ]
 
 
@@ -309,7 +309,7 @@ def completely_different_peptides():
 def completely_different_peptides_single_sequence():
     """Peptide pairs that are completely different."""
     return [
-        ("PEPTIDE", "QRSVVWX"),
+        ("PEPTIDE", "QRSVVWY"),
     ]
 
 
@@ -465,15 +465,19 @@ def mismatching_peptide_from_model():
 
 
 @pytest.fixture(scope="session")
-def equivalent_peptides_masses():
-    """Peptide pairs with different AA counts."""
-    return [
-        ("PEPTIDE", "PEPTLDE"),
-        ("PEPTI[Deamidated@N]E", "PEPTIDE"),
-        ("PEPTID[Deamidated@Q]", "PEPTIDE"),
-        ("PEPTI[Deamidated@N][Deamidated@Q]", "PEPTIDE"),
-        ("PEPTLDE", "PEPTIDE"),
-    ]
+def equivalent_peptides_masses(batch_converter):
+    """Mass-equivalent peptides with I/L substitutions and deamidated N/Q."""
+    _, truth = batch_converter(
+        {
+            "sequence": ["PEPTIDE", "PEPTINE", "PEPTIDQ", "PEPTINQ", "PEPTLDE"],
+            "mods": ["", "Deamidated@N", "Deamidated@Q", "Deamidated@N;Deamidated@Q", ""],
+            "mod_sites": ["", "6", "7", "6;7", ""],
+        }
+    )
+    _, pred = batch_converter(
+        {"sequence": ["PEPTLDE", "PEPTIDE", "PEPTIDE", "PEPTIDE", "PEPTIDE"], "mods": [""] * 5, "mod_sites": [""] * 5}
+    )
+    return list(zip(truth.split(1), pred.split(1), strict=True))
 
 
 @pytest.fixture(scope="session")
@@ -564,9 +568,9 @@ def peptides_with_confidence():
     return [
         (("PEPTIDE", "PEPTIDE"), 0.9),  # exact match, high confidence
         (("PEPTIDE", "PEPIDE"), 0.7),  # similar, medium confidence
-        (("PEPTIDE", "QRSVVWX"), 0.3),  # completely different, low confidence
+        (("PEPTIDE", "QRSVVWY"), 0.3),  # completely different, low confidence
         (("AAAA", "AAAA"), 0.95),  # exact match, very high confidence
-        (("AAAA", "BBBB"), 0.1),  # completely different, very low confidence
+        (("AAAA", "GGGG"), 0.1),  # completely different, very low confidence
     ]
 
 
@@ -579,12 +583,13 @@ def peptides_with_confidence_single():
 
 
 @pytest.fixture(scope="session")
-def peptides_with_confidence_masses():
+def peptides_with_confidence_masses(batch_converter, equivalent_peptides_masses):
     """Peptide pairs with confidence and mass equivalences."""
+    _, different = batch_converter({"sequence": ["QRSVVWY"], "mods": [""], "mod_sites": [""]})
     return [
-        (("PEPTIDE", "PEPTLDE"), 0.8),  # mass equivalent
-        (("PEPTI[Deamidated@N]E", "PEPTIDE"), 0.7),  # deamidated
-        (("PEPTIDE", "QRSVVWX"), 0.2),  # different
+        (equivalent_peptides_masses[0], 0.8),
+        (equivalent_peptides_masses[1], 0.7),
+        ((equivalent_peptides_masses[0][0], different), 0.2),
     ]
 
 
@@ -596,7 +601,7 @@ def peptides_with_precursor_info():
         ("PEPTIDE", "PEPTIDE"),
         ("PEPTIDE", "PEPIDE"),
         ("AAAA", "AAAA"),
-        ("AAAA", "BBBB"),
+        ("AAAA", "GGGG"),
     ]
 
     precursor_info = []
@@ -715,41 +720,9 @@ def minimal_config(tmp_path):
 
 
 @pytest.fixture(scope="session")
-def encode_peptides(alphabet):
-    """Encode peptide sequences into batched tensors with special tokens.
-
-    This fixture provides a function that converts peptide strings into token
-    tensors suitable for model input, using the production BatchConverter.
-
-    Parameters
-    ----------
-    alphabet : Alphabet
-        The alphabet instance for tokenization (injected by pytest).
-
-    Returns
-    -------
-    callable
-        A function that takes a list of peptide strings and returns a tensor
-        of shape (batch_size, seq_len) with CLS, EOS tokens and padding.
-
-    Example
-    -------
-    >>> def test_something(encode_peptides):
-    ...     tokens = encode_peptides(["PEPTIDE", "ACDE"])
-    ...     assert tokens.shape[0] == 2
-    """
-
-    def _encode_peptides(peptides: list[str]) -> torch.Tensor:
-        batch_converter = BatchConverter(alphabet)
-        batch = {
-            "sequence": peptides,
-            "mods": [""] * len(peptides),
-            "mod_sites": [""] * len(peptides),
-        }
-        _, tokens = batch_converter(batch)
-        return tokens
-
-    return _encode_peptides
+def batch_converter(alphabet):
+    """Provide the production batch encoder."""
+    return BatchConverter(alphabet)
 
 
 @pytest.fixture(scope="session")
@@ -887,3 +860,26 @@ def greedy_alphanovo_model(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> 
     model = AlphaNovo(**{**tiny_model_kwargs, "dim_feedforward": 16, "num_return_sequences": 1, "n_beams": 1})
     model._trainer = mock_trainer
     return model
+
+
+@pytest.fixture
+def converter_label_cases():
+    return {
+        "absent": (None, None, False),
+        "empty": ("", ("", "", ""), False),
+        "whitespace": (" \t ", (" \t ", " ", ""), False),
+        "invalid-residue": ("PEPXIDE", ("PEPXIDE", "", ""), True),
+        "unknown-mod": ("M[Unknown]PEP", ("MPEP", "Unknown@M", "1"), True),
+        "invalid-site": ("PEP-[Acetyl]", ("PEP", "Acetyl@Any_N-term", "-1"), True),
+        "valid": ("M[Oxidation]PEPTIDE", ("MPEPTIDE", "Oxidation@M", "1"), False),
+    }
+
+
+@pytest.fixture(params=["absent", "empty", "whitespace", "invalid-residue", "unknown-mod", "invalid-site", "valid"])
+def converter_label_case(request, converter_label_cases):
+    return converter_label_cases[request.param]
+
+
+@pytest.fixture(params=["absent", "unknown-mod", "valid"])
+def converter_integration_label_case(request, converter_label_cases):
+    return converter_label_cases[request.param]

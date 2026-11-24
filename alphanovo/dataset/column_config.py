@@ -1,4 +1,5 @@
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
+from pathlib import Path
 
 
 class ColumnConfig:
@@ -12,7 +13,7 @@ class ColumnConfig:
 
     default_precursor: Sequence[str] = (
         "charge",
-        "precursor_mz",
+        "precursor_mz_observed",
         "rt",
         "rt_norm",
         "mods",
@@ -32,6 +33,7 @@ class ColumnConfig:
     )
 
     sequence_coverage_col: str = "sequence_coverage"
+    precursor_mz_observed_col: str = "precursor_mz_observed"
     context_metadata_columns: Sequence[str] = (
         "metadata_project_name",
         "metadata_partition_name",
@@ -43,7 +45,6 @@ class ColumnConfig:
         cls,
         custom: list[str] | None = None,
         *,
-        precursor_mz_column: str | None = None,
         include_sequence_coverage: bool = False,
         include_context_metadata: bool = False,
         include_fragment_indices: bool = True,
@@ -55,9 +56,6 @@ class ColumnConfig:
         custom
             Custom column list supplied by the user. If *None*, the
             ``default_precursor`` list is used.
-        precursor_mz_column
-            Precursor m/z source column to ensure is present, as returned by
-            :meth:`resolve_precursor_mz_column`. ``None`` keeps the defaults.
         include_sequence_coverage
             Whether to ensure the *sequence_coverage* column is present. This
             is handy when ``min_sequence_coverage`` filtering is applied.
@@ -84,9 +82,6 @@ class ColumnConfig:
                 if col not in cols:
                     cols.append(col)
 
-        if precursor_mz_column is not None and precursor_mz_column not in cols:
-            cols.append(precursor_mz_column)
-
         return cols
 
     @classmethod
@@ -95,10 +90,21 @@ class ColumnConfig:
         return list(custom) if custom is not None else list(cls.default_fragment)
 
     @classmethod
-    def resolve_precursor_mz_column(cls, available_columns: Sequence[str]) -> str:
-        """Return the precursor m/z column to feed the model.
+    def require_precursor_mz_observed(cls, available_columns: Collection[str], *, source: str | Path) -> None:
+        """Require the acquisition-reported precursor m/z of a spectral library or Arrow shard.
 
-        Uses the observed precursor m/z when the data provides it, otherwise
-        falls back to the theoretical ``precursor_mz``.
+        ``precursor_mz_observed`` holds the m/z reported by the acquisition and is the
+        only precursor m/z read for model inputs, MGF export and preprocessing.
+        ``precursor_mz`` holds the m/z of a search-engine PSM and is never a
+        substitute.
+
+        Raises
+        ------
+        ValueError
+            If ``precursor_mz_observed`` is absent.
         """
-        return "precursor_mz_observed" if "precursor_mz_observed" in available_columns else "precursor_mz"
+        if cls.precursor_mz_observed_col not in available_columns:
+            raise ValueError(
+                f"{source}: {cls.precursor_mz_observed_col} is required and holds the acquisition-reported "
+                "precursor m/z. precursor_mz holds the m/z of a search-engine PSM and is not used in its place."
+            )

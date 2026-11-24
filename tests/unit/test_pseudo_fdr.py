@@ -24,10 +24,11 @@ from alphanovo.utils.metrics import MassRecallAtFDR
         ([False], [-0.2], 1, -0.2, 0),
     ],
 )
-def test_inclusive_cutoff(matches, scores, fdr, threshold, recall, alphabet, encode_peptides):
+def test_inclusive_cutoff(matches, scores, fdr, threshold, recall, alphabet, batch_converter):
     """Preserve mass matching and evaluate only inclusive score boundaries."""
-    targets = encode_peptides(["PEPTIDE"] * len(matches))
-    predictions = encode_peptides(["PEPTIDE" if match else "AAAAAAA" for match in matches])
+    labels = {"mods": [""] * len(matches), "mod_sites": [""] * len(matches)}
+    _, targets = batch_converter({"sequence": ["PEPTIDE"] * len(matches), **labels})
+    _, predictions = batch_converter({"sequence": ["PEPTIDE" if match else "AAAAAAA" for match in matches], **labels})
     metric = MassRecallAtFDR(alphabet, fdr=fdr)
     peptide_matches = metric.get_peptide_matches(targets, predictions)
     assert peptide_matches == matches
@@ -225,7 +226,7 @@ def test_pseudo_fdr_extends_one_fasta(pseudo_fdr_fasta_config, filtering, fdr, f
         ("precursor", "1 labelled scans differ from their prediction precursor"),
         ("same_site", "Several modifications on one residue"),
         ("group", "partition"),
-        ("unknown_residue", "Unsupported peptide label"),
+        ("unknown_residue", "Unresolved reference residue sequence.*PEPTXDEM"),
         ("unknown_token", "tokens outside the alphabet: PEPTIDE\\[Unknown@M\\]"),
         ("rejected_report", "No accepted labels for configured acquisitions"),
     ],
@@ -250,7 +251,7 @@ def test_invalid_labels_and_groups_fail(pseudo_fdr_config, invalid_input, messag
     elif invalid_input == "unknown_residue":
         labels["Peptide"] = "PEPTXDEM"
     else:
-        labels = pd.concat([labels, labels.iloc[[0]].assign(Peptide="AAAAAAAA")])
+        labels = pd.concat([labels, labels.iloc[[0]].assign(Peptide="AAAAAAAM")])
     write_labels(config, labels)
     with pytest.raises(ValueError, match=message):
         run_pseudo_fdr(config, path)

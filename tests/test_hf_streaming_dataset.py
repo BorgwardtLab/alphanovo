@@ -1,4 +1,5 @@
 import itertools
+import traceback
 from pathlib import Path
 
 import numpy as np
@@ -8,7 +9,9 @@ from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset, read_hf_split_num_examples
+from alphanovo.dataset.collate import Collator
 from alphanovo.errors import IsolationWindowMissing
+from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 
@@ -43,6 +46,20 @@ def hf_split_with_metadata(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return _make_hf_split(tmp_path_factory.mktemp("hf_streaming"), "hf_dataset", [_sample_shard_data()])
 
 
+@pytest.fixture
+def hf_split_with_unsupported_target(tmp_path: Path) -> Path:
+    data = _sample_shard_data()
+    data.update(
+        {
+            "mods": ["", "Carbamyl@Any_N-term"],
+            "mod_sites": ["", "0"],
+            "source_file": ["first.raw", "second.raw"],
+            "spec_idx": [12, 79],
+        }
+    )
+    return _make_hf_split(tmp_path, "hf_encoding_error", [data])
+
+
 def _sample_shard_data() -> dict[str, list]:
     return {
         "charge": [2, 3],
@@ -50,8 +67,8 @@ def _sample_shard_data() -> dict[str, list]:
         "precursor_mz_observed": [500.2, 599.8],
         "rt": [10.0, 20.0],
         "rt_norm": [0.1, 0.2],
-        "mods": ["", "Oxidation"],
-        "mod_sites": ["", "3"],
+        "mods": ["", "Oxidation@M"],
+        "mod_sites": ["", "1"],
         "sequence": ["PEPTIDE", "MPEPTIDE"],
         "nAA": [7, 8],
         "spec_idx": [0, 1],
@@ -103,7 +120,7 @@ def _sample_shard_data_many(n_rows: int = 10) -> dict[str, list]:
 def _sample_shard_data_precursor_precision() -> dict[str, list]:
     return {
         "charge": [3],
-        "precursor_mz": [363.6666],
+        "precursor_mz_observed": [363.6666],
         "rt": [10.0],
         "rt_norm": [0.1],
         "mods": [""],
@@ -134,7 +151,7 @@ def _sample_shard_data_coverage_and_overlength() -> dict[str, list]:
     """
     return {
         "charge": [2, 3, 2],
-        "precursor_mz": [500.0, 600.0, 700.0],
+        "precursor_mz_observed": [500.0, 600.0, 700.0],
         "rt": [10.0, 20.0, 30.0],
         "rt_norm": [0.1, 0.2, 0.3],
         "mods": ["", "", ""],
@@ -254,11 +271,11 @@ def test_hf_streaming_dataset_casts_precursor_mz_to_float32(tmp_path: Path) -> N
     )
 
     item = next(iter(dataset))
-    assert float(item["precursor_mz"]) == float(np.float32(363.6666))
+    assert float(item["precursor_mz_observed"]) == float(np.float32(363.6666))
     assert float(item["model_precursor_mz"]) == float(np.float32(363.6666))
 
 
-def test_hf_streaming_dataset_uses_observed_precursor_mz_when_present(hf_split_with_metadata: Path) -> None:
+def test_hf_streaming_dataset_reads_observed_precursor_mz(hf_split_with_metadata: Path) -> None:
     dataset = StreamingDataset(
         root_dir=hf_split_with_metadata,
         is_preprocessed=True,
@@ -267,9 +284,30 @@ def test_hf_streaming_dataset_uses_observed_precursor_mz_when_present(hf_split_w
     )
 
     item = next(iter(dataset))
-    assert float(item["precursor_mz"]) == float(np.float32(500.0))
+    assert "precursor_mz" not in item
     assert float(item["precursor_mz_observed"]) == float(np.float32(500.2))
     assert float(item["model_precursor_mz"]) == float(np.float32(500.2))
+
+
+@pytest.mark.parametrize("observed_first", [False, True])
+def test_stream_rejects_shard_without_observed_mz(tmp_path, observed_first) -> None:
+    psm_only = _sample_shard_data()
+    psm_only.pop("precursor_mz_observed")
+    shards = [_sample_shard_data(), psm_only] if observed_first else [psm_only, _sample_shard_data()]
+    root = _make_hf_split(tmp_path, "mixed", shards)
+    shard = "data-00001-of-00002" if observed_first else "data-00000-of-00002"
+    with pytest.raises(ValueError, match=rf"{shard}\.arrow: precursor_mz_observed is required"):
+        StreamingDataset(root, is_preprocessed=True, shuffle_buffer_size=10, seed=42)
+
+
+def test_invalid_observed_arrow_precursor_identifies_spectrum(tmp_path) -> None:
+    observed = _sample_shard_data()
+    observed["precursor_mz_observed"][0] = None
+    observed["source_file"] = ["run.raw"] * 2
+    root = _make_hf_split(tmp_path, "invalid", [observed])
+    dataset = StreamingDataset(root, is_preprocessed=True, shuffle_buffer_size=10, seed=42)
+    with pytest.raises(ValueError, match=r"run\.raw, spectrum 0: expected a finite positive precursor m/z"):
+        next(iter(dataset))
 
 
 def test_hf_streaming_dataset_max_length_filter(hf_split_with_metadata: Path, caplog) -> None:
@@ -293,6 +331,56 @@ def test_hf_streaming_dataset_max_length_filter(hf_split_with_metadata: Path, ca
     assert len(items) == 1
     assert items[0]["sequence"] == "PEPTIDE"
     assert "Filtered 1/2 streamed peptides exceeding max_length=8" in caplog.text
+
+
+def test_hf_streaming_encoding_error_preserves_source_identity(hf_split_with_unsupported_target, alphabet) -> None:
+    dataset = StreamingDataset(
+        root_dir=hf_split_with_unsupported_target,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+    )
+    items = list(dataset)
+    assert [item["source_file"] for item in items] == ["first.raw", "second.raw"]
+
+    with pytest.raises(UnsupportedPeptideEncodingError, match="fixed vocabulary") as caught:
+        Collator(alphabet)(items)
+
+    trace = "".join(traceback.format_exception(caught.value))
+    assert "batch_idx=1, source_file='second.raw', spec_idx=79" in trace
+
+
+@pytest.mark.parametrize("sequence", ["AMA", "AMM"])
+def test_hf_streaming_dataset_preserves_internal_terminal_annotation(tmp_path: Path, sequence: str) -> None:
+    annotation = "Met->Hse@M^Any_C-term"
+    data = _sample_shard_data()
+    data.update(
+        {
+            "sequence": [sequence, sequence + "A"],
+            "nAA": [len(sequence), len(sequence) + 1],
+            "mods": [annotation, annotation],
+            "mod_sites": ["2", "2"],
+        }
+    )
+    split_dir = _make_hf_split(tmp_path, "hf_internal_terminal_annotation", [data])
+    alphabet = Alphabet()
+    dataset = StreamingDataset(
+        root_dir=split_dir,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+        alphabet=alphabet,
+        max_length=len(sequence) + 1,
+    )
+
+    items = list(dataset)
+
+    assert len(items) == 1
+    item = items[0]
+    assert (item["sequence"], item["mods"], item["mod_sites"]) == (sequence, annotation, "2")
+    encoded = alphabet.encode(item["sequence"], item["mods"], item["mod_sites"])
+    assert encoded == [alphabet.tok_to_idx[token] for token in ("A", f"[{annotation}]", sequence[-1])]
+    assert alphabet.encoded_length(item["sequence"], item["mods"], item["mod_sites"]) == len(encoded)
 
 
 def test_hf_streaming_dataset_max_length_log_excludes_coverage_filtered(

@@ -59,10 +59,10 @@ class TestCollateValidatesFragmentFields:
     @staticmethod
     def _item(fragment_types):
         dataset = BaseSpectraDataset()
-        dataset._columns = ["charge", "precursor_mz", "sequence", "mods", "mod_sites", "nAA", "spec_idx"]
+        dataset._columns = ["charge", "precursor_mz_observed", "sequence", "mods", "mod_sites", "nAA", "spec_idx"]
         row = {
             "charge": 2,
-            "precursor_mz": 400.0,
+            "precursor_mz_observed": 400.0,
             "sequence": "PEP",
             "mods": "",
             "mod_sites": "",

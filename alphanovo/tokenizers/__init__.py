@@ -1,4 +1,4 @@
-from alphanovo.tokenizers.converters import BatchConverter
+from alphanovo.tokenizers.converters import BatchConverter, PeptideBatch
 from alphanovo.tokenizers.direction import (
     DECODER_DIRECTIONS,
     DecodeDirection,
@@ -14,6 +14,7 @@ __all__ = [
     "Alphabet",
     "BatchConverter",
     "DecodeDirection",
+    "PeptideBatch",
     "aligned_values_to_canonical_order",
     "reverse_peptide_token_tensors",
     "to_canonical_token_order",

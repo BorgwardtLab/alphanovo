@@ -958,15 +958,13 @@ class MassAUC(MassMetrics):
         """
         recall_values, precision_values = [], []
 
-        # Sort indices by confidence (ascending)
-        sorted_idx = np.argsort(np.array(conf))
-
-        # Remove NaN confidence values
-        valid_mask = ~conf[sorted_idx].isnan()
-        sorted_idx = sorted_idx[valid_mask]
+        ranked_indices = torch.where(~conf.isnan())[0]
+        sorted_idx = ranked_indices[conf[ranked_indices].argsort()]
 
         # Sample N evenly-spaced thresholds plus the maximum
         n_samples = sorted_idx.shape[0]
+        if n_samples == 0:
+            return [0.0], [1.0]
         sample_positions = (n_samples * np.arange(N) / N).astype(int)
         sampled_idx = [*sorted_idx[sample_positions], sorted_idx[-1]]
 

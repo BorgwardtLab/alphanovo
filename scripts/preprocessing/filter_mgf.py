@@ -1,6 +1,5 @@
 """Filter MGF files by removing spectra with sequences present in exclusion set."""
 
-import re
 from pathlib import Path
 
 import typer
@@ -8,39 +7,33 @@ from loguru import logger
 from pyteomics import mgf
 from tqdm import tqdm
 
+from alphanovo.peptides import parse_modified_sequence
+
 app = typer.Typer()
 
 
 def get_sequence_from_params(params: dict) -> str | None:
-    """Extract peptide sequence from spectrum parameters."""
+    """Extract the unmodified backbone from a spectrum's peptide label.
+
+    Parameters
+    ----------
+    params : dict
+        MGF spectrum metadata, including its optional ``seq`` label.
+
+    Returns
+    -------
+    str or None
+        Amino-acid sequence, or None for a missing or invalid label.
+    """
     sequence = params.get("seq")
     if not sequence:
         return None
 
-    aa_sequence = ""
-    sequence = sequence.strip()
-    nterm_pattern = re.compile(r"^([+-]?[0-9]*\.?[0-9]+)")
-
-    # Skip any N-terminal modifications
-    for _ in range(3):
-        nterm_match = nterm_pattern.match(sequence)
-        if nterm_match:
-            sequence = sequence[nterm_match.end() :]
-        else:
-            break
-
-    pattern = re.compile(r"([A-Z])(?:\+([-]?[0-9]*\.?[0-9]+))?")
-    idx = 0
-    while idx < len(sequence):
-        match = pattern.match(sequence, idx)
-        if not match:
-            return None
-
-        residue = match.group(1)
-        aa_sequence += residue
-        idx = match.end()
-
-    return aa_sequence
+    try:
+        aa_sequence, _, _, _ = parse_modified_sequence(sequence)
+    except ValueError:
+        return None
+    return aa_sequence or None
 
 
 def filter_mgf_file(

@@ -217,11 +217,11 @@ class TestPrecursorMzNoise:
     def test_noise_applied(self):
         """Precursor noise should alter the model precursor m/z within ppm range."""
         ds = BaseSpectraDataset()
-        ds._columns = ["precursor_mz", "charge"]
+        ds._columns = ["precursor_mz_observed", "charge"]
         ds._precursor_mz_noise_ppm = 5.0
 
         original_pmz = np.float32(500.0)
-        row = {"precursor_mz": original_pmz, "charge": 2}
+        row = {"precursor_mz_observed": original_pmz, "charge": 2}
         mzs = np.array([200.0, 400.0], dtype=np.float32)
         intensities = np.array([0.6, 0.8], dtype=np.float32)
         intensities /= np.linalg.norm(intensities)
@@ -235,11 +235,11 @@ class TestPrecursorMzNoise:
 
     def test_noise_disabled_when_zero(self):
         ds = BaseSpectraDataset()
-        ds._columns = ["precursor_mz", "charge"]
+        ds._columns = ["precursor_mz_observed", "charge"]
         ds._precursor_mz_noise_ppm = 0.0
 
         original_pmz = np.float32(500.0)
-        row = {"precursor_mz": original_pmz, "charge": 2}
+        row = {"precursor_mz_observed": original_pmz, "charge": 2}
         mzs = np.array([200.0, 400.0], dtype=np.float32)
         intensities = np.array([0.6, 0.8], dtype=np.float32)
         intensities /= np.linalg.norm(intensities)
@@ -252,7 +252,6 @@ class TestObservedPrecursorMz:
     def test_dataset_item_keeps_raw_precursor_fields_when_observed_is_canonical(self):
         ds = BaseSpectraDataset()
         ds._columns = ["precursor_mz", "precursor_mz_observed", "charge"]
-        ds._precursor_mz_column = "precursor_mz_observed"
         ds._precursor_mz_noise_ppm = 2.5
 
         row = {
@@ -274,7 +273,6 @@ class TestObservedPrecursorMz:
     def test_dataset_item_uses_observed_precursor_without_noise(self):
         ds = BaseSpectraDataset()
         ds._columns = ["precursor_mz", "precursor_mz_observed", "charge"]
-        ds._precursor_mz_column = "precursor_mz_observed"
         ds._precursor_mz_noise_ppm = 0.0
 
         row = {
@@ -497,7 +495,7 @@ class TestRealDataPipeline:
             base = baseline[i]
             np.testing.assert_array_equal(orig["mzs"], base["mzs"])
             np.testing.assert_array_equal(orig["intensities"], base["intensities"])
-            assert orig["precursor_mz"] == base["precursor_mz"]
+            assert orig["precursor_mz_observed"] == base["precursor_mz_observed"]
 
 
 class TestMainProcessRNG:

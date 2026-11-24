@@ -146,11 +146,12 @@ def test_datamodule_exposes_native_sampler_contract() -> None:
     datamodule.train_dataset = dataset
     datamodule.valid_dataset = dataset
     datamodule.test_dataset = dataset
+    datamodule._test_include_labels = True
 
     train_loader = datamodule.train_dataloader()
     val_loader = datamodule.val_dataloader()
     test_loader = datamodule.test_dataloader()
-    predict_loader = datamodule.predict_dataloader()
+    predict_loader = datamodule.predict_dataloader(include_labels=True)
 
     assert isinstance(train_loader.sampler, RandomSampler)
     assert train_loader.drop_last is True
@@ -184,11 +185,12 @@ def test_datamodule_distributed_sampler_policy(monkeypatch: pytest.MonkeyPatch) 
     datamodule.train_dataset = dataset
     datamodule.valid_dataset = dataset
     datamodule.test_dataset = dataset
+    datamodule._test_include_labels = True
 
     train_loader = datamodule.train_dataloader()
     val_loader = datamodule.val_dataloader()
     test_loader = datamodule.test_dataloader()
-    predict_loader = datamodule.predict_dataloader()
+    predict_loader = datamodule.predict_dataloader(include_labels=True)
 
     assert isinstance(train_loader.sampler, DistributedSampler)
     assert train_loader.sampler.drop_last is True
@@ -215,10 +217,11 @@ def test_datamodule_iterable_eval_loaders_use_configured_workers() -> None:
 
     datamodule.valid_dataset = _DummyIterableDataset()
     datamodule.test_dataset = _DummyIterableDataset()
+    datamodule._test_include_labels = True
 
     val_loader = datamodule.val_dataloader()
     test_loader = datamodule.test_dataloader()
-    predict_loader = datamodule.predict_dataloader()
+    predict_loader = datamodule.predict_dataloader(include_labels=True)
 
     assert val_loader.num_workers == 2
     assert test_loader.num_workers == 2

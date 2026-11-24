@@ -1,3 +1,6 @@
+import traceback
+
+import h5py
 import numpy as np
 import pandas as pd
 import pytest
@@ -10,6 +13,7 @@ from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset, decod
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
 from alphanovo.model.datamodule import DeNovoDataModule
+from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 
 
 def _write_minimal_hdf(path, precursor_extra: dict | None = None) -> None:
@@ -18,7 +22,7 @@ def _write_minimal_hdf(path, precursor_extra: dict | None = None) -> None:
         {
             "sequence": ["PEPTIDE"],
             "charge": [2],
-            "precursor_mz": [500.0],
+            "precursor_mz_observed": [500.0],
             "rt": [10.0],
             "rt_norm": [0.5],
             "mods": [""],
@@ -180,14 +184,24 @@ def test_data_loader_and_collate_with_rt(test_data) -> None:
 def test_collate_precursor_values_are_type_stable(test_data) -> None:
     """Collation should produce identical precursor tensors for equivalent float inputs."""
     ds = BaseSpectraDataset()
-    ds._columns = ["charge", "precursor_mz", "rt", "rt_norm", "mods", "mod_sites", "sequence", "nAA", "spec_idx"]
+    ds._columns = [
+        "charge",
+        "precursor_mz_observed",
+        "rt",
+        "rt_norm",
+        "mods",
+        "mod_sites",
+        "sequence",
+        "nAA",
+        "spec_idx",
+    ]
     mzs = np.array([100.0, 101.0], dtype=np.float32)
     intensities = np.array([1.0, 0.5], dtype=np.float32)
 
     def build(float_cast, int_cast) -> dict:
         row = {
             "charge": int_cast(4),
-            "precursor_mz": float_cast(1628.708),
+            "precursor_mz_observed": float_cast(1628.708),
             "rt": float_cast(10.0),
             "rt_norm": float_cast(0.1),
             "mods": "",
@@ -232,10 +246,33 @@ def test_collate_prefers_model_precursor_mz_for_precursor_tensor(test_data) -> N
     assert precursors[0, 3] == pytest.approx(0.1)
 
 
+def test_model_precursor_is_the_observed_mz(tmp_path, alphabet) -> None:
+    _write_minimal_hdf(tmp_path / "psm.hdf", {"precursor_mz": [467.735074], "precursor_mz_observed": [467.2445]})
+    dataset = InMemoryDataset(tmp_path, is_preprocessed=True, include_labels=False)
+    precursors = Collator(alphabet, include_labels=False)(list(dataset))["precursors"]
+    torch.testing.assert_close(precursors[:, 2], torch.tensor([467.2445]), rtol=0, atol=0)
+
+
+def test_hdf_without_observed_precursor_is_rejected(tmp_path) -> None:
+    _write_minimal_hdf(tmp_path / "observed.hdf")
+    _write_minimal_hdf(tmp_path / "psm_only.hdf", {"precursor_mz": [520.0]})
+    with h5py.File(tmp_path / "psm_only.hdf", "r+") as handle:
+        del handle["library/precursor_df/precursor_mz_observed"]
+    with pytest.raises(ValueError, match=r"psm_only\.hdf: precursor_mz_observed is required"):
+        InMemoryDataset(tmp_path, is_preprocessed=True)
+
+
+def test_invalid_observed_hdf_precursor_identifies_spectrum(tmp_path) -> None:
+    _write_minimal_hdf(tmp_path / "observed.hdf", {"precursor_mz_observed": [np.nan], "spec_idx": [79]})
+    dataset = InMemoryDataset(tmp_path, is_preprocessed=True)
+    with pytest.raises(ValueError, match=r"observed\.hdf, spectrum 79: expected a finite positive precursor m/z"):
+        dataset[0]
+
+
 def _minimal_collator_item(sequence: str) -> dict:
     return {
         "charge": 2,
-        "precursor_mz": 500.0,
+        "precursor_mz_observed": 500.0,
         "model_precursor_mz": 500.0,
         "rt": 10.0,
         "rt_norm": 0.1,
@@ -515,6 +552,81 @@ def test_in_memory_dataset_identifies_spectra_by_file_and_stored_index(test_data
     identity = dataset.spectrum_identity(np.array([len(dataset) - 1, 0]))
     assert identity["source_file"].tolist() == [precursor["source_file"].iloc[-1], precursor["source_file"].iloc[0]]
     assert identity["spec_idx"].tolist() == [int(precursor["spec_idx"].iloc[-1]), int(precursor["spec_idx"].iloc[0])]
+
+
+@pytest.fixture
+def encoding_error_hdf_dataset(tmp_path, request) -> InMemoryDataset:
+    sequence, mods, sites = request.param
+    first = tmp_path / "first.hdf"
+    second = tmp_path / "second.hdf"
+    _write_minimal_hdf(first)
+    _write_minimal_hdf(
+        second,
+        {
+            "sequence": [sequence],
+            "mods": [mods],
+            "mod_sites": [sites],
+            "nAA": [len(sequence)],
+            "spec_idx": [79],
+        },
+    )
+    return InMemoryDataset([str(first), str(second)], is_preprocessed=True)
+
+
+@pytest.mark.parametrize(
+    ("encoding_error_hdf_dataset", "error_type", "error_reason", "n_workers"),
+    [
+        pytest.param(
+            ("PEPTIDE", "Carbamyl@Any_N-term", "0"),
+            UnsupportedPeptideEncodingError,
+            "fixed vocabulary",
+            0,
+            id="unsupported-vocabulary",
+        ),
+        pytest.param(
+            ("CHEGGQSYK", "Ammonia-loss@C^Any_N-term;Carbamidomethyl@C", "1;1"),
+            UnsupportedPeptideEncodingError,
+            "Multiple residue annotations at site 1",
+            0,
+            id="stacked-modifications",
+        ),
+        pytest.param(
+            ("PEPTIDE", "Oxidation@M", "1"),
+            ValueError,
+            "does not match site",
+            0,
+            id="invalid-placement",
+        ),
+        pytest.param(
+            ("PEPTIDE", "Carbamyl@Any_N-term", "0"),
+            UnsupportedPeptideEncodingError,
+            "fixed vocabulary",
+            1,
+            id="worker-propagation",
+        ),
+    ],
+    indirect=["encoding_error_hdf_dataset"],
+)
+def test_collator_encoding_error_identifies_dataset_row(
+    encoding_error_hdf_dataset, alphabet, error_type, error_reason, n_workers
+) -> None:
+    dataset = encoding_error_hdf_dataset
+    assert dataset[1]["spec_idx"] == 1
+    loader = torch.utils.data.DataLoader(
+        dataset,
+        batch_size=2,
+        collate_fn=Collator(alphabet),
+        num_workers=n_workers,
+    )
+
+    with pytest.raises(error_type, match=error_reason) as caught:
+        next(iter(loader))
+
+    assert type(caught.value) is error_type
+    trace = "".join(traceback.format_exception(caught.value))
+    assert (
+        "batch_idx=1, source_file='second.hdf', spec_idx=1 (row index in the loaded dataset for InMemoryDataset)"
+    ) in trace
 
 
 def test_spectrum_identity_rejects_repeated_file_and_index(tmp_path) -> None:

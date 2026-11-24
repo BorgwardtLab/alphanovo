@@ -21,6 +21,7 @@ from alphanovo.dataset.spectra_utils import (
 from alphanovo.dataset.transforms import SpectrumTransform, get_worker_rng
 from alphanovo.errors import IsolationWindowMissing
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.converters.labels import LABEL_COLUMNS
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
 
@@ -43,7 +44,6 @@ class BaseSpectraDataset(Dataset):
         self._context_lookup: ContextLookup | None = None
         self._augmentation: SpectrumTransform | None = None
         self._precursor_mz_noise_ppm: float = 0.0
-        self._precursor_mz_column: str = "precursor_mz"
         self._enable_peak_features: bool = False
 
     def _validate_columns(self, available_columns: list[str]) -> None:
@@ -95,7 +95,7 @@ class BaseSpectraDataset(Dataset):
         item["mzs"] = mzs
         item["intensities"] = intensities
         item.update(peak_fields)
-        model_precursor_mz = np.float32(item[self._precursor_mz_column])
+        model_precursor_mz = np.float32(item[ColumnConfig.precursor_mz_observed_col])
         item["model_precursor_mz"] = model_precursor_mz
 
         if self._precursor_mz_noise_ppm > 0.0:
@@ -109,6 +109,16 @@ class BaseSpectraDataset(Dataset):
             item["peak_features"] = compute_peak_features(mzs, intensities)
         item["context"] = self._lookup_context(item)
         return item
+
+    def _reported_precursor_mz(self, row: pd.Series | dict[str, Any]) -> float:
+        """Read the acquisition-reported precursor before peak filtering or training noise."""
+        mz = row[ColumnConfig.precursor_mz_observed_col]
+        if mz is None or not np.isfinite(mz) or mz <= 0:
+            source = row.get("source_file", self.root_dir)
+            raise ValueError(
+                f"{source}, spectrum {row['spec_idx']}: expected a finite positive precursor m/z, got {mz}."
+            )
+        return float(mz)
 
     def _preprocess_if_needed(
         self,
@@ -179,6 +189,12 @@ class InMemoryDataset(BaseSpectraDataset):
         context vectors will be looked up and included in each item.
     context_dim : int, optional
         Dimension of the context vectors stored in the JSON file.
+    skip_unavailable_charge : bool
+        Skip spectra with missing or zero charge while preserving stored spectrum
+        identities, fragment offsets and retention-time normalization.
+    include_labels : bool
+        Load peptide annotations and apply label-based filters. Disable for
+        prediction so supplied labels cannot restrict the input spectra.
 
     Attributes
     ----------
@@ -208,8 +224,12 @@ class InMemoryDataset(BaseSpectraDataset):
         load_isolation_windows: bool = False,
         alphabet: Alphabet | None = None,
         max_length: int | None = None,
+        skip_unavailable_charge: bool = False,
+        include_labels: bool = True,
     ) -> None:
         super().__init__()
+        if not include_labels:
+            min_sequence_coverage = 0.0
         self.root_dir = root_dir
         self._augmentation = augmentation
         self._precursor_mz_noise_ppm = precursor_mz_noise_ppm
@@ -219,36 +239,51 @@ class InMemoryDataset(BaseSpectraDataset):
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
 
         files = resolve_hdf_paths(root_dir, limit=limit_loaded_files)
-        self._precursor_mz_column = ColumnConfig.resolve_precursor_mz_column(
-            sorted(available_precursor_columns(files[0]))
-        )
+        schemas = {path: available_precursor_columns(path) for path in files}
+        for path, schema in schemas.items():
+            ColumnConfig.require_precursor_mz_observed(schema, source=path)
         self._columns = ColumnConfig.build_precursor_columns(
             columns,
-            precursor_mz_column=self._precursor_mz_column,
             include_sequence_coverage=min_sequence_coverage > 0,
             include_context_metadata=context_path is not None,
         )
+        if not include_labels:
+            self._columns = [column for column in self._columns if column not in LABEL_COLUMNS]
 
-        self._append_isolation_window_columns(set(available_precursor_columns(files[0])), where=str(files[0]))
-        self._columns = list(dict.fromkeys([*self._columns, "source_file"]))
+        self._append_isolation_window_columns(schemas[files[0]], where=files[0])
+        self._columns = list(dict.fromkeys([*self._columns, ColumnConfig.precursor_mz_observed_col, "source_file"]))
         fragment_columns = ColumnConfig.build_fragment_columns()
         accumulated_precursors, accumulated_fragments = load_speclibs(
             files,
             self._columns,
             fragment_columns,
             min_sequence_coverage=min_sequence_coverage,
-            optional_columns=set(),
         )
         self.speclib_flat = SpecLibFlat()
         self.speclib_flat._precursor_df = accumulated_precursors
         self.speclib_flat._fragment_df = accumulated_fragments
 
         self._validate_columns(self.speclib_flat.precursor_df.columns)
-        if alphabet is not None and max_length is not None:
+        if skip_unavailable_charge:
+            self._filter_unavailable_charge()
+        if include_labels and alphabet is not None and max_length is not None:
             self._filter_by_max_length(alphabet, max_length)
         self._preprocessing = preprocessing
         logger.trace(f"InMemoryDataset initialized with {len(self)} items")
         self._is_preprocessed = is_preprocessed
+
+    def _filter_unavailable_charge(self) -> None:
+        precursors = self.speclib_flat.precursor_df
+        charge_unavailable = precursors["charge"].isna() | precursors["charge"].eq(0)
+        spectrum_count_skipped = int(charge_unavailable.sum())
+        if spectrum_count_skipped:
+            logger.warning(
+                "Skipped {}/{} spectra with missing or zero precursor charge from {}.",
+                spectrum_count_skipped,
+                len(precursors),
+                self.root_dir,
+            )
+            self.speclib_flat._precursor_df = precursors.loc[~charge_unavailable].reset_index(drop=True)
 
     def _filter_by_max_length(self, alphabet: Alphabet, max_length: int) -> None:
         """Drop peptides that exceed the decoder/collator position budget."""
@@ -326,7 +361,7 @@ class InMemoryDataset(BaseSpectraDataset):
         mzs, intensities, peak_fields = self._preprocess_if_needed(
             mzs,
             intensities,
-            precursor[self._precursor_mz_column],
+            self._reported_precursor_mz(precursor),
             precursor["charge"],
         )
 

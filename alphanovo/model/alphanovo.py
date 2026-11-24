@@ -357,6 +357,8 @@ class AlphaNovo(
             eos_token_id=self.alphabet.eos_idx,
             vocab_size=self.alphabet.vocab_size,
         )
+        # TODO: Suppress <unk> during generation when its removal and checkpoint
+        # migration are agreed; preserve current decoding constraints until then.
         self.generation_config = GenerationConfig(
             is_encoder_decoder=True,
             do_sample=do_sample,

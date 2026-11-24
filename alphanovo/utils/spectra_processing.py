@@ -5,6 +5,7 @@ import pandas as pd
 from alphabase.peptide.fragment import remove_unused_fragments
 from alphabase.spectral_library.flat import SpecLibFlat
 
+from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.spectra_utils import preprocess_spectrum
 
@@ -75,6 +76,7 @@ def filter_and_preprocess_spectral_library(  # noqa: C901, PLR0912, PLR0915  # t
         return processed_lib
 
     if preprocessing_mode in ["filter_only", "replace"]:
+        ColumnConfig.require_precursor_mz_observed(processed_lib.precursor_df.columns, source="spectral library")
         preprocessing = PreprocessingConfig(n_peaks=2000)
         preprocessed_mzs_list = []
         preprocessed_intensities_list = []
@@ -85,7 +87,7 @@ def filter_and_preprocess_spectral_library(  # noqa: C901, PLR0912, PLR0915  # t
         for _idx, precursor in processed_lib.precursor_df.iterrows():
             start_idx = precursor["flat_frag_start_idx"]
             stop_idx = precursor["flat_frag_stop_idx"]
-            precursor_mz = precursor["precursor_mz"]
+            precursor_mz = precursor[ColumnConfig.precursor_mz_observed_col]
             precursor_charge = precursor["charge"]
 
             mzs = processed_lib._fragment_df["mz"].to_numpy()[start_idx:stop_idx]

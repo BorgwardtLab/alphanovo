@@ -5,7 +5,7 @@ from collections.abc import Mapping
 
 import yaml
 from alphabase.constants.aa import aa_formula
-from alphabase.constants.modification import MOD_DF
+from alphabase.constants.modification import MOD_MASS
 from alphabase.peptide.fragment import filter_valid_charged_frag_types, get_charged_frag_types
 
 # Load vocabulary configuration
@@ -192,10 +192,7 @@ def generate_modifications() -> dict[str, float]:
     dict[str, float]
         Dictionary mapping modification names (in brackets) to their mass deltas.
     """
-    mod_df = MOD_DF.set_index("mod_name", drop=False)
-    return {
-        f"[{name}]": float(mod_df.loc[MODIFICATION_ALIASES.get(name, name), "mass"]) for name in METAPTCM_MODIFICATIONS
-    }
+    return {f"[{name}]": float(MOD_MASS[MODIFICATION_ALIASES.get(name, name)]) for name in METAPTCM_MODIFICATIONS}
 
 
 # Biochemical constants - the source of truth
@@ -204,6 +201,8 @@ MODIFICATIONS = generate_modifications()
 
 # Chemical equivalences based on molecular structure
 # These represent tokens that are chemically equivalent
+# TODO: Give Acetyl@Protein_N-term and Acetyl@Any_N-term one model token in the
+# next vocabulary revision. Existing checkpoints use separate decoder IDs for them.
 SMILES_EQUIVALENCES = {
     "[Deamidated@N]": "D",  # Deamidated asparagine → aspartic acid
     "[Deamidated@Q]": "E",  # Deamidated glutamine → glutamic acid

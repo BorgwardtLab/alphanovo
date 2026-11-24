@@ -114,8 +114,6 @@ def _read_labels(reports: Iterable[str | Path], alphabet: Alphabet) -> pd.DataFr
     encoded = {}
     for peptidoform in labels[peptidoform_columns].drop_duplicates().itertuples(index=False, name=None):
         target = alphabet.encode(*peptidoform)
-        if alphabet.unk_idx in target:
-            raise ValueError(f"Unsupported peptide label: {peptidoform}")
         encoded[peptidoform] = tuple(target)
     labels["target"] = [encoded[key] for key in labels[peptidoform_columns].itertuples(index=False, name=None)]
 

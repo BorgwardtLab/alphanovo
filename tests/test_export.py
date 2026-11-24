@@ -33,120 +33,25 @@ def encode_tokens(alphabet):
     return _encode
 
 
-def test_tokens_to_mod_annotations_basic(alphabet, encode_tokens):
-    sequence = "ACDM"
-    mods = "Oxidation@M"
-    mod_sites = "4"
+@pytest.mark.parametrize(
+    ("sequence", "mods", "mod_sites"),
+    [
+        ("ACDM", "Oxidation@M", "4"),
+        ("PEPTIDE", "Acetyl@Protein_N-term;Amidated@Any_C-term", "0;-1"),
+        ("QPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", "1"),
+        ("TEST", "", ""),
+        ("ACMSDK", "Oxidation@M;Phospho@S", "3;4"),
+        ("PEPTMIDEK", "Oxidation@M;Acetyl@K", "5;9"),
+        ("PEPTMIDE", "Acetyl@Protein_N-term;Oxidation@M", "0;5"),
+        ("PEPTMIDE", "Oxidation@M;Amidated@Any_C-term", "5;-1"),
+        ("PEPTMIDE", "Acetyl@Protein_N-term;Oxidation@M;Amidated@Any_C-term", "0;5;-1"),
+        ("ACMSDMKM", "Oxidation@M;Oxidation@M;Oxidation@M", "3;6;8"),
+    ],
+)
+def test_tokens_to_mod_annotations_preserve_chemistry_and_positions(alphabet, encode_tokens, sequence, mods, mod_sites):
     tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
-    seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
-    assert seq_out == sequence
-    assert mods_out == mods
-    assert mod_sites_out == mod_sites
 
-
-def test_tokens_to_mod_annotations_terminal_mods(alphabet, encode_tokens):
-    sequence = "PEPTIDE"
-    mods = "Acetyl@Protein_N-term;Amidated@Any_C-term"
-    mod_sites = "0;-1"
-    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
-    seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
-    assert seq_out == sequence
-    assert mods_out.split(";") == ["Acetyl@Protein_N-term", "Amidated@Any_C-term"]
-    assert mod_sites_out.split(";") == ["0", "-1"]
-
-
-def test_tokens_to_mod_annotations_residue_specific_nterm_mod(alphabet, encode_tokens):
-    sequence = "QPEPTIDE"
-    mods = "Gln->pyro-Glu@Q^Any_N-term"
-    mod_sites = "1"
-    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
-    seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
-    assert seq_out == sequence
-    assert mods_out == mods
-    assert mod_sites_out == mod_sites
-
-
-def test_tokens_to_mod_annotations_no_mods(alphabet, encode_tokens):
-    sequence = "TEST"
-    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence), alphabet.eos_idx])
-    seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
-    assert seq_out == sequence
-    assert mods_out == ""
-    assert mod_sites_out == ""
-
-
-def test_tokens_to_mod_annotations_multiple_internal_mods(alphabet, encode_tokens):
-    """Multiple internal modifications maintain correct 1-based positions without offset drift."""
-    sequence = "ACMSDK"  # M at pos 3, S at pos 4 (1-based)
-    mods = "Oxidation@M;Phospho@S"
-    mod_sites = "3;4"
-    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
-    seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
-    assert seq_out == sequence
-    assert mods_out == mods
-    assert mod_sites_out == mod_sites
-
-
-def test_tokens_to_mod_annotations_non_adjacent_mods(alphabet, encode_tokens):
-    """Non-adjacent modifications at different positions."""
-    sequence = "PEPTMIDEK"  # M at pos 5, K at pos 9 (1-based)
-    mods = "Oxidation@M;Acetyl@K"
-    mod_sites = "5;9"
-    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
-    seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
-    assert seq_out == sequence
-    assert mods_out == mods
-    assert mod_sites_out == mod_sites
-
-
-def test_tokens_to_mod_annotations_nterm_plus_internal(alphabet, encode_tokens):
-    """N-terminal modification combined with internal modification."""
-    sequence = "PEPTMIDE"  # M at pos 5 (1-based)
-    mods = "Acetyl@Protein_N-term;Oxidation@M"
-    mod_sites = "0;5"
-    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
-    seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
-    assert seq_out == sequence
-    assert set(mods_out.split(";")) == {"Acetyl@Protein_N-term", "Oxidation@M"}
-    assert set(mod_sites_out.split(";")) == {"0", "5"}
-
-
-def test_tokens_to_mod_annotations_internal_plus_cterm(alphabet, encode_tokens):
-    """Internal modification combined with C-terminal modification."""
-    sequence = "PEPTMIDE"  # M at pos 5 (1-based)
-    mods = "Oxidation@M;Amidated@Any_C-term"
-    mod_sites = "5;-1"
-    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
-    seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
-    assert seq_out == sequence
-    assert set(mods_out.split(";")) == {"Oxidation@M", "Amidated@Any_C-term"}
-    assert set(mod_sites_out.split(";")) == {"5", "-1"}
-
-
-def test_tokens_to_mod_annotations_all_three_positions(alphabet, encode_tokens):
-    """N-terminal, internal, and C-terminal modifications together."""
-    sequence = "PEPTMIDE"  # M at pos 5 (1-based)
-    mods = "Acetyl@Protein_N-term;Oxidation@M;Amidated@Any_C-term"
-    mod_sites = "0;5;-1"
-    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
-    seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
-    assert seq_out == sequence
-    assert set(mods_out.split(";")) == {"Acetyl@Protein_N-term", "Oxidation@M", "Amidated@Any_C-term"}
-    assert set(mod_sites_out.split(";")) == {"0", "5", "-1"}
-
-
-def test_tokens_to_mod_annotations_three_internal_mods(alphabet, encode_tokens):
-    """Three internal modifications to verify no cumulative position drift."""
-    sequence = "ACMSDMKM"  # M at pos 3, M at pos 6, M at pos 8 (1-based)
-    mods = "Oxidation@M;Oxidation@M;Oxidation@M"
-    mod_sites = "3;6;8"
-    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
-    seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
-    assert seq_out == sequence
-    # All three oxidations should be present
-    assert mods_out.count("Oxidation@M") == 3
-    # Positions should be exactly 3, 6, 8 - no drift
-    assert mod_sites_out.split(";") == ["3", "6", "8"]
+    assert alphabet.tokens_to_mod_annotations(tokens) == (sequence, mods, mod_sites)
 
 
 def test_export_predictions_as_speclib_preserves_beam_identity(tmp_path, alphabet, encode_tokens):
@@ -174,8 +79,8 @@ def test_export_predictions_as_speclib_preserves_beam_identity(tmp_path, alphabe
             "score": [0.95, 0.85],
             "aa_scores": [scores, alternate_scores],
             "prec_charge": [int(precursor["charge"])] * 2,
-            "prec_mz": [float(precursor["precursor_mz"])] * 2,
-            "predicted_mz": [float(precursor["precursor_mz"])] * 2,
+            "prec_mz": [float(precursor["precursor_mz_observed"])] * 2,
+            "predicted_mz": [float(precursor["precursor_mz_observed"])] * 2,
         }
     )
     results = Results(metrics=None, predictions=predictions_df, name="test_export")
@@ -257,7 +162,7 @@ def _top_candidate(dataset: InMemoryDataset, source_file: str, spec_idx: int, to
         "peptide_prediction": tokens,
         "score": 0.9,
         "prec_charge": int(row["charge"]),
-        "prec_mz": float(row["precursor_mz"]),
+        "prec_mz": float(row["precursor_mz_observed"]),
     }
 
 
@@ -321,7 +226,7 @@ def annotation_inputs(alphabet, encode_tokens, peptidek_fragment_mz):
             "spec_idx": [7, 8],
             "flat_frag_start_idx": [0, len(mz)],
             "flat_frag_stop_idx": [len(mz), len(mz)],
-            "precursor_mz": [466.7, 466.7],
+            "precursor_mz_observed": [466.7, 466.7],
             "charge": [2, 2],
         }
     )
@@ -401,7 +306,8 @@ def test_annotation_matches_once_and_exports_shared_metrics(
             assert exported.precursor_df["nce"].eq(27.0).all()
             peptidek = exported.precursor_df.query("spec_idx == 7 and beam_rank == 0").iloc[0]
             assert exported.fragment_intensity_df.loc[peptidek.frag_start_idx, "b_z1"] == 20.0
-            assert not {"activation", "rt_max", "precursor_mz_observed"}.intersection(exported.precursor_df.columns)
+            assert not {"activation", "rt_max", "precursor_mz"}.intersection(exported.precursor_df.columns)
+            assert exported.precursor_df["precursor_mz_observed"].eq(466.7).all()
             apply_precursor_metrics(exported)
             recalculated = exported.precursor_df.set_index(["source_file", "spec_idx", "beam_rank"]).sort_index()
             pd.testing.assert_frame_equal(

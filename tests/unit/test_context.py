@@ -60,10 +60,10 @@ class TestCollatorWithContext:
     @staticmethod
     def _build_item(**overrides) -> dict:
         ds = BaseSpectraDataset()
-        ds._columns = ["charge", "precursor_mz", "rt_norm", "mods", "mod_sites", "sequence", "nAA", "spec_idx"]
+        ds._columns = ["charge", "precursor_mz_observed", "rt_norm", "mods", "mod_sites", "sequence", "nAA", "spec_idx"]
         row = {
             "charge": 2,
-            "precursor_mz": 500.0,
+            "precursor_mz_observed": 500.0,
             "rt_norm": 0.5,
             "mods": "",
             "mod_sites": "",

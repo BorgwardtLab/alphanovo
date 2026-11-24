@@ -18,6 +18,7 @@ from alphabase.spectral_library.metrics import apply_precursor_metrics
 from loguru import logger
 
 from alphanovo.constants import CHARGED_FRAG_TYPES, MODIFICATION_ALIASES, normalize_mod_names
+from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.anchor_bag import compute_anchor_bag
 from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, Results
@@ -48,12 +49,13 @@ def _prepare_predictions_table(results: Results, alphabet: Alphabet) -> pd.DataF
 
 def _attach_source_metadata(predictions: pd.DataFrame, source_precursor: pd.DataFrame) -> pd.DataFrame:
     """Attach required source fields and available acquisition metadata by spectrum identity."""
+    ColumnConfig.require_precursor_mz_observed(source_precursor.columns, source="source spectra")
     columns = [
         *SPECTRUM_IDENTITY,
         "flat_frag_start_idx",
         "flat_frag_stop_idx",
         "charge",
-        "precursor_mz",
+        ColumnConfig.precursor_mz_observed_col,
         *source_precursor.columns.intersection(["rt", "rt_norm", "rt_max", "nce", "activation"]),
     ]
     joined = predictions.merge(source_precursor[columns], on=SPECTRUM_IDENTITY, how="left", validate="many_to_one")
@@ -102,7 +104,7 @@ def annotate_predictions(
     alphabet : Alphabet
         Token decoder for the predicted peptides.
     speclib_flat : SpecLibFlat
-        Source spectra with identity, peak ranges, charge and precursor m/z.
+        Source spectra with identity, peak ranges, charge and ``precursor_mz_observed``.
     build_speclib : bool, optional
         Retain annotated peaks for export. The default retains only annotations.
 
