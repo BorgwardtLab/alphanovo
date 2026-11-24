@@ -115,41 +115,19 @@ def _tree_leaves(root: TaxonNode) -> list[TaxonNode]:
     return [node for node in _walk_tree(root) if not node.children]
 
 
-def _split_children(counts: pd.Series, cap: int, min_rows: float) -> tuple[list[tuple[str, int]], int, int]:
-    """Split a rank's counts into named children and one pooled remainder."""
-    ordered = [(str(name), int(rows)) for name, rows in counts.items()]
-    named = [pair for pair in ordered[:cap] if pair[1] >= min_rows]
-    remainder = ordered[len(named) :]
-    if len(remainder) == 1:
-        named = named + remainder
-        remainder = []
-    return (named, sum((rows for _, rows in remainder)), len(remainder))
-
-
-def _pooled_name(count: int, rank: str) -> str:
-    """Name a pooled sibling in words, so the rim never shows a bare ``+N``."""
-    return f"{count} more {TREE_POOL_PLURALS[rank]}"
-
-
 def _select_taxonomy_children(resolved: pd.DataFrame, rank: str, parent_count: int) -> tuple[list[int], list[int]]:
+    """Name the largest children above the share floor and one viral child, and name a lone leftover child."""
     identity = f"{rank}_taxid"
     counts = resolved[identity].value_counts()
     floor = 0 if rank == "phylum" else TREE_MIN_PARENT_SHARE * parent_count
-    named, _, _ = _split_children(counts, TREE_CAPS[rank], floor)
-    selected = [int(taxid) for taxid, _ in named]
-    reserved = []
-    for mask in (resolved["source_group"].eq("viral"),):
-        candidates = set(resolved.loc[mask, identity])
-        if candidates and (not candidates.intersection(reserved)):
-            preferred = next((taxid for taxid in selected if taxid in candidates), None)
-            if preferred is None:
-                preferred = next(int(taxid) for taxid in counts.index if taxid in candidates)
-            reserved.append(preferred)
-    for taxid in reserved:
-        if taxid not in selected:
-            if len(selected) >= TREE_CAPS[rank]:
-                selected.remove(next(value for value in reversed(selected) if value not in reserved))
-            selected.append(taxid)
+    selected = [int(taxid) for taxid, rows in counts.iloc[: TREE_CAPS[rank]].items() if rows >= floor]
+    if len(counts) == len(selected) + 1:
+        selected = [int(taxid) for taxid in counts.index]
+    viral = set(resolved.loc[resolved["source_group"].eq("viral"), identity])
+    if viral and not viral.intersection(selected):
+        if len(selected) >= TREE_CAPS[rank]:
+            selected.pop()
+        selected.append(next(int(taxid) for taxid in counts.index if taxid in viral))
     remaining = [int(taxid) for taxid in counts.index if taxid not in selected]
     if len(remaining) == 1:
         selected.extend(remaining)
@@ -199,7 +177,11 @@ def build_taxonomy_tree(lca: pd.DataFrame) -> TaxonNode:
         if remaining:
             subset = resolved.loc[resolved[identity].isin(remaining)]
             child = node_for(
-                subset, f"{parent.key}/{rank}-pool", _pooled_name(len(remaining), rank), rank, parent.phylum
+                subset,
+                f"{parent.key}/{rank}-pool",
+                f"{len(remaining)} more {TREE_POOL_PLURALS[rank]}",
+                rank,
+                parent.phylum,
             )
             child.pooled = True
             parent.children.append(child)
@@ -297,10 +279,15 @@ def _rim_widths(ax: Axes, leaves: list[TaxonNode], size: float) -> tuple[dict[st
     return widths, height
 
 
+def _radius_pixels(ax: Axes) -> float:
+    """Pixels of unit radius: half the shorter side of the axes box."""
+    box = ax.get_window_extent(ax.figure.canvas.get_renderer())
+    return min(box.width, box.height) / 2
+
+
 def _tree_label_scale(ax: Axes, leaves: list[TaxonNode], lengths: dict[str, float], height: float) -> float:
     """Measure every rim label against the box edge it actually points at, and return the scale."""
-    box = ax.get_window_extent(ax.figure.canvas.get_renderer())
-    radius_pixels = min(box.width, box.height) / 2
+    radius_pixels = _radius_pixels(ax)
     usable = TREE_LABEL_LIMIT * radius_pixels
     scale = math.inf
     for leaf in leaves:
@@ -338,13 +325,6 @@ def _tree_node_colors(root: TaxonNode) -> dict[str, str]:
     return colors
 
 
-def _tree_sector_radial_bounds(node: TaxonNode, geometry: TreeGeometry) -> tuple[float, float]:
-    """Return the inner and outer radii of ``node``'s rank band."""
-    inner = geometry.rings[TREE_PARENT_RANK[node.rank]]
-    outer = geometry.rings[node.rank]
-    return (inner, outer)
-
-
 def _draw_taxonomy_sectors(
     ax: Axes, root: TaxonNode, geometry: TreeGeometry, color_of: Callable[[TaxonNode], str]
 ) -> None:
@@ -352,7 +332,7 @@ def _draw_taxonomy_sectors(
     for node in _walk_tree(root):
         if node.rank == "root":
             continue
-        inner, outer = _tree_sector_radial_bounds(node, geometry)
+        inner, outer = geometry.rings[TREE_PARENT_RANK[node.rank]], geometry.rings[node.rank]
         ax.bar(
             0.5 * (node.theta_min + node.theta_max),
             outer - inner,
@@ -407,8 +387,7 @@ def _label_tree_leaves(
     ax: Axes, leaves: list[TaxonNode], geometry: TreeGeometry, size: float, widths: dict[str, list[float]]
 ) -> None:
     """Write each rim label as separately coloured pieces along its leaf's radius."""
-    box = ax.get_window_extent(ax.figure.canvas.get_renderer())
-    radius_pixels = min(box.width, box.height) / 2
+    radius_pixels = _radius_pixels(ax)
     gap = _rim_gap(ax, size)
     for leaf in leaves:
         degrees = np.rad2deg(leaf.theta) % 360
@@ -449,12 +428,9 @@ def _annotate_tree_ranks(ax: Axes, geometry: TreeGeometry, size: float) -> None:
 def _annotate_tree_hub(ax: Axes, geometry: TreeGeometry, text: str) -> None:
     """Write the hub count on a white disc that stays inside the phylum ring."""
     hub = ax.text(0, 0, text, ha="center", va="center", linespacing=TREE_HUB_LINESPACING, zorder=6)
-    renderer = ax.figure.canvas.get_renderer()
-    extent = hub.get_window_extent(renderer)
-    box = ax.get_window_extent(renderer)
-    radius_pixels = min(box.width, box.height) / 2
+    extent = hub.get_window_extent(ax.figure.canvas.get_renderer())
     pad = TREE_HUB_PAD_PT * ax.figure.dpi / PT_PER_INCH
-    radius = max(geometry.rings["root"], (0.5 * math.hypot(extent.width, extent.height) + pad) / radius_pixels)
+    radius = max(geometry.rings["root"], (0.5 * math.hypot(extent.width, extent.height) + pad) / _radius_pixels(ax))
     if radius >= geometry.rings["phylum"]:
         raise ValueError("The hub text reaches the phylum ring; shorten it or give the tree more room")
     circle = np.linspace(0, 2 * np.pi, 361)
@@ -484,8 +460,9 @@ def clear_polar(ax: Axes) -> None:
     ax.set_axis_off()
 
 
-def _draw_taxonomy_tree(ax: Axes, root: TaxonNode, size: float, hub_text: str) -> None:
+def _draw_taxonomy_tree(ax: Axes, root: TaxonNode) -> None:
     """Draw radial taxonomic containment bands in a polar axes, sized to fill it."""
+    size = TREE_RIM_FONT_PT
     leaves = _tree_leaves(root)
     colors = _tree_node_colors(root)
     max_rows = max(1, *(max(leaf.n_catalogue, leaf.n_appended) for leaf in leaves))
@@ -507,7 +484,7 @@ def _draw_taxonomy_tree(ax: Axes, root: TaxonNode, size: float, hub_text: str) -
         _draw_tree_bars(ax, leaves, geometry, slot, color_of, max_rows)
         _label_tree_leaves(ax, leaves, geometry, size, widths)
         _annotate_tree_ranks(ax, geometry, size)
-        _annotate_tree_hub(ax, geometry, hub_text)
+        _annotate_tree_hub(ax, geometry, f"phylum identified\n{root.n_peptides:,} peptides")
         headroom = _tree_ink_headroom(ax)
         if headroom <= 1.0 + TREE_FIT_TOLERANCE:
             break
@@ -516,7 +493,7 @@ def _draw_taxonomy_tree(ax: Axes, root: TaxonNode, size: float, hub_text: str) -
 
 def draw_taxonomy(ax: Axes, root: TaxonNode) -> None:
     """Draw the wheel at its box size, then its phylum and contribution keys in the box corners."""
-    _draw_taxonomy_tree(ax, root, TREE_RIM_FONT_PT, f"phylum identified\n{root.n_peptides:,} peptides")
+    _draw_taxonomy_tree(ax, root)
     colors = _tree_phylum_colors(root)
     phyla = [
         Patch(facecolor=colors[node.name], label=_display_taxon(node.name)) for node in root.children if not node.pooled

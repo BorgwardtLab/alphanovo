@@ -7,11 +7,11 @@ implements, so changes keep the manuscript numbers reproducible.
 
 `metaproteome.yaml` holds input paths, the prediction selection (`selection`), the held-out folds
 (`folds`), the discovery filters (`discovery`), the supplementary spectrum example
-(`validation.example`), compute limits and tools. FragPipe search settings
+(`validation.example`) and compute limits. FragPipe search settings
 come from `config/dda_search.yaml`, which the search stage composes on top of FragPipe's
 `Default.workflow`. Configured paths and stage outputs are trusted: stages whose outputs later
-stages locate write a `COMPLETE.json` with those paths, settings and counts, and stage order is enforced
-by `sbatch --dependency=afterok` chaining (`submit --after`), not by re-reading or re-validating
+stages locate write a `COMPLETE.json` with those paths, and stage order is enforced
+by the `afterok` chain that `submit` queues through `submit_stages`, not by re-reading or re-validating
 earlier outputs. Stage outputs are written
 once; a rerun of a stage writes to a new directory.
 
@@ -85,12 +85,13 @@ The lowest common ancestor covers every UniRef100 cluster TaxID the queries hit,
 keeps an `incomplete_*` status and no taxon, and is counted in the supplementary mapping summary. Genus composition counts accepted AN+ PSMs
 with named-genus assignments, divided by each acquisition's total of such PSMs. A catalogue
 omission is a peptide that occurs in UHGP-100, is absent from every searched reference, and whose
-UHGP-90 representative lacks it. The supplementary example spectrum is annotated with alphabase
+UHGP-90 representative lacks it. Absence from the searched references is read from the taxonomy
+stage's exact-sequence scan of UHGP-90, the human proteome and cRAP, so validation runs after taxonomy. The supplementary example spectrum is annotated with alphabase
 b/y fragments at the expanded search's fragment tolerance.
 
 ## Outputs
 
-Under `output_root`: `search_inputs/` and `searches/`, `inputs/` (per-acquisition cutoffs under
+Under `paths.output_dir`: `search_inputs/` and `searches/`, `inputs/` (per-acquisition cutoffs under
 `pseudo_fdr/`, eligible predictions, cohort and folds), `sequence_preparation/` (discovery
 filtering), `reporting/summary/` (search yields),
 `taxonomy/`, `validation/{reinjection,pooled}/` (recovery and catalogue omissions) and
@@ -110,7 +111,7 @@ beams of all input predictions. Do not restrict this exclusion to eligible or
 retained candidates. Patterns without a searchable anchor must still be checked.
 
 Use one shuffle routine for every figure: `build_shuffled_pairs` in
-`experiments/entrapment/build.py`, with the draws that produced the Figure 3
+`alphanovo/entrapment/panels.py`, with the draws that produced the Figure 3
 controls. It draws one random shuffle per candidate per pass and drops a
 candidate after 20 rejected shuffles, recording it under
 `dropped_unshufflable_targets`. Do not add extra retries, exhaustive

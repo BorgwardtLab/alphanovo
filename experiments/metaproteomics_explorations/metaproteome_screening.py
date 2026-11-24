@@ -10,7 +10,6 @@ peptide. Held-out predictions do not affect discovery selection.
 Outputs are the retained peptide FASTAs, retention tables and filter counts."""
 
 import json
-from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -18,7 +17,8 @@ import pandas as pd
 from loguru import logger
 
 from alphanovo.cli import extend_fasta
-from experiments.metaproteomics_explorations.metaproteome_inputs import PREDICTION_COLUMNS, read_json, write_json
+from alphanovo.utils.io import json2dict
+from experiments.metaproteomics_explorations.metaproteome_inputs import PREDICTION_COLUMNS, write_json
 
 
 def population_candidates(  # noqa: PLR0913
@@ -55,17 +55,17 @@ def population_candidates(  # noqa: PLR0913
     result = extend_fasta.filter_novel_peptides(
         [predictions[run["run"]] for run in discovery], fasta, options, workers=workers
     )
-    columns = ["candidate_id", "normalized_sequence", "sequence"]
+    columns = ["normalized_sequence", "sequence"]
     frames = [pd.read_parquet(run["observations"], columns=columns) for run in discovery]
     if not frames:
-        return pd.DataFrame(columns=[*columns, "literal_sequences", "retained", "observation_count"]), result.stats
+        empty = ["normalized_sequence", "literal_sequences", "observation_count", "retained"]
+        return pd.DataFrame(columns=empty), result.stats
 
     observations = pd.concat(frames, ignore_index=True)
-    candidates = observations.groupby(["candidate_id", "normalized_sequence"], as_index=False).agg(
+    candidates = observations.groupby("normalized_sequence", as_index=False).agg(
         literal_sequences=("sequence", lambda values: json.dumps(sorted(set(values)))),
         observation_count=("sequence", "size"),
     )
-    candidates["sequence"] = candidates.normalized_sequence
     candidates["retained"] = candidates.normalized_sequence.isin(result.novel_peptides)
     logger.info(
         "Shared FASTA screening: {} candidates from {} discovery predictions; {} retained",
@@ -97,7 +97,7 @@ def discovery_scopes(inputs: dict) -> dict[str, set[str]]:
     }
 
 
-def prepare_scope(config: dict, inputs: dict, scope: str) -> dict:
+def prepare_scope(config: dict, inputs: dict, scope: str) -> None:
     """Write the candidate FASTA and retention table for one discovery set.
 
     Discovery sets are independent, so each can run in its own allocation.
@@ -109,14 +109,9 @@ def prepare_scope(config: dict, inputs: dict, scope: str) -> dict:
     inputs : dict
         Prediction table paths and discovery/held-out injection splits.
     scope : str
-        Discovery set named by ``discovery_scopes``.
-
-    Returns
-    -------
-    dict
-        Target FASTA and retention-table paths for this discovery set."""
+        Discovery set named by ``discovery_scopes``."""
     selected = discovery_scopes(inputs)[scope]
-    stage = Path(config["output_root"]) / "candidates" / scope
+    stage = Path(config["paths"]["output_dir"]) / "candidates" / scope
     stage.mkdir(parents=True, exist_ok=False)
     options = extend_fasta.FilterOptions(**config["discovery"])
     fasta = extend_fasta.load_reference_fasta(
@@ -129,38 +124,34 @@ def prepare_scope(config: dict, inputs: dict, scope: str) -> dict:
                 path = Path(temporary) / f"{run['run']}.csv"
                 pd.read_parquet(run["observations"], columns=sorted(PREDICTION_COLUMNS)).to_csv(path, index=False)
                 predictions[run["run"]] = path
-        retention, stats = population_candidates(
-            inputs["runs"], predictions, selected, fasta, options, config["resources"]["workers"]
+        retention, _ = population_candidates(
+            inputs["runs"],
+            predictions,
+            selected,
+            fasta,
+            options,
+            config["workflow"]["stages"]["candidates"]["cpus_per_task"],
         )
     del fasta
 
-    retention["protein_id"] = retention["candidate_id"].map(lambda value: f"a|alphanovo_{scope}_{value}")
+    retention["protein_id"] = retention["normalized_sequence"].map(
+        lambda value: extend_fasta.appended_accession(f"alphanovo_{scope}_{value}")
+    )
     retention.to_parquet(stage / "retention.parquet", index=False)
     with (stage / "targets.faa").open("x") as handle:
         for row in retention.loc[retention["retained"]].itertuples():
-            handle.write(f">{row.protein_id}\n{row.sequence}\n")
+            handle.write(f">{row.protein_id}\n{row.normalized_sequence}\n")
     outputs = {"targets": str(stage / "targets.faa"), "retention": str(stage / "retention.parquet")}
-    write_json(
-        stage / "COMPLETE.json",
-        {
-            "status": "complete",
-            "scope": scope,
-            "runs": sorted(selected),
-            "outputs": outputs,
-            "discovery": asdict(options),
-            "filter_counts": asdict(stats),
-        },
-    )
-    return outputs
+    write_json(stage / "COMPLETE.json", {"outputs": outputs})
 
 
 def combine_candidates(config: dict, inputs: dict) -> dict:
-    """Record the completed candidate sets of every discovery set.
+    """Collect the completed candidate sets of every discovery set.
 
     Parameters
     ----------
     config : dict
-        Output paths and shared discovery filters.
+        Output paths.
     inputs : dict
         Prediction table paths and discovery/held-out injection splits.
 
@@ -168,8 +159,5 @@ def combine_candidates(config: dict, inputs: dict) -> dict:
     -------
     dict
         Target FASTA and retention-table paths for each discovery set."""
-    root = Path(config["output_root"]) / "candidates"
-    options = asdict(extend_fasta.FilterOptions(**config["discovery"]))
-    populations = {scope: read_json(root / scope / "COMPLETE.json")["outputs"] for scope in discovery_scopes(inputs)}
-    write_json(root / "COMPLETE.json", {"populations": populations, "discovery": options})
-    return populations
+    root = Path(config["paths"]["output_dir"]) / "candidates"
+    return {scope: json2dict(root / scope / "COMPLETE.json")["outputs"] for scope in discovery_scopes(inputs)}

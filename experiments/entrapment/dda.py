@@ -27,6 +27,7 @@ its inputs go to ``search_inputs/``, FragPipe writes ``search/``, and the filter
 
 import json
 import subprocess
+from collections.abc import Sequence
 from itertools import chain
 from pathlib import Path
 
@@ -143,39 +144,31 @@ def sweep_rows(
     receipt: dict,
     accepted_by_level: dict[float, pd.DataFrame],
     max_length: int | None,
-    runs: list[str] | None = None,
 ) -> list[dict]:
     """Evaluate every estimator at every FDR level and evidence filter for one panel.
 
     Panel members longer than ``max_length``, the search's digest bound, cannot be identified
     whole and are not counted. The paired estimator ranks by the best Percolator
-    probability of each peptide, the DDA counterpart of ranking by PEP. If ``runs`` is
-    supplied, count each acquisition separately using the pooled-filtered rows, including
-    empty runs.
+    probability of each peptide, the DDA counterpart of ranking by PEP.
     """
     target_panel, entrap_panel = panel_sides(receipt, MIN_LENGTH, max_length)
     pairs = panel_pairs(receipt, MIN_LENGTH, max_length)
     rows = []
     for level, accepted in sorted(accepted_by_level.items()):
-        populations = [(None, accepted)] if runs is None else [(run, accepted.loc[accepted.run == run]) for run in runs]
-        for run, population in populations:
-            for evidence_filter, subset in (
-                ("none", population),
-                ("accept_list", population[population["Probability"].map(passes_percolator_probability).astype(bool)]),
-            ):
-                rows.append(
-                    {
-                        **({"run": run} if run is not None else {}),
-                        "target": receipt["target"],
-                        "donor": receipt["entrap"],
-                        "arm": "shuffled" if pairs is not None else "foreign",
-                        "evidence_filter": evidence_filter,
-                        "fdr_level": level,
-                        **estimate_panel(
-                            subset, target_panel, entrap_panel, pairs, "Probability", higher_is_better=True
-                        ),
-                    }
-                )
+        for evidence_filter, subset in (
+            ("none", accepted),
+            ("accept_list", accepted[accepted["Probability"].map(passes_percolator_probability).astype(bool)]),
+        ):
+            rows.append(
+                {
+                    "target": receipt["target"],
+                    "donor": receipt["entrap"],
+                    "arm": "shuffled" if pairs is not None else "foreign",
+                    "evidence_filter": evidence_filter,
+                    "fdr_level": level,
+                    **estimate_panel(subset, target_panel, entrap_panel, pairs, "Probability", higher_is_better=True),
+                }
+            )
     return rows
 
 
@@ -220,40 +213,72 @@ def analyze(
     )
 
 
+def render_calibration(
+    sweep: pd.DataFrame,
+    tiles: Sequence[tuple[str, Sequence[str], str]],
+    pdf_path: Path,
+    note: str | None = None,
+    annotation_format: str = ".2f",
+) -> None:
+    """Draw calibration tiles of a DDA sweep as one lettered figure one column wide.
+
+    The page is laid out in points like Figure 3: the tiles are drawn, the room their ticks,
+    labels and titles take is measured, and the tiles are resized until those decorations fill
+    the width. The page is as tall as what it holds, including the note centred under the legend.
+
+    Parameters
+    ----------
+    sweep : pandas.DataFrame
+        Estimator rows from :func:`sweep_rows`.
+    tiles : sequence of tuple
+        Construction, estimators and evidence filter of each tile, in reading order.
+    pdf_path : Path
+        Destination of the PDF, written with its PNG preview.
+    note : str, optional
+        One line of small text under the legend.
+    annotation_format : str, optional
+        Format of the annotated estimates at the working FDR level.
+    """
+    apply_panel_style()
+    fig = plt.figure(figsize=(PAGE_W_PT / PT_PER_INCH, PAGE_W_PT / PT_PER_INCH), dpi=plot_settings.export["dpi"])
+    axes = [fig.add_axes([0, 0, 0.1, 0.1]) for _ in tiles]
+    for ax, (arm, estimators, evidence_filter) in zip(axes, tiles, strict=True):
+        calibration_tile(ax, sweep, arm, list(estimators), evidence_filter, "fdr_level", annotation_format)
+        ax.set_title(tile_title(arm, evidence_filter, f"PSM probability ≥ {ACCEPT_PROBABILITY}", wrap=True))
+    legend = estimator_legend(fig)
+    small = plot_settings.font_sizes["small"]
+    notes = [] if note is None else [fig.text(0, 0, note, ha="center", va="top", fontsize=small)]
+
+    def place() -> list[float]:
+        grid = calibration_grid(fig, axes, legend, 0.0, 0.0, PAGE_W_PT)
+        note_top = grid.bottom + layout.LEGEND_GAP_PT
+        height = grid.bottom
+        if notes:
+            _, ink_top, _, ink_bottom = layout.extent_pt(fig, notes)
+            height = note_top + ink_bottom - ink_top
+        fig.set_size_inches(PAGE_W_PT / PT_PER_INCH, height / PT_PER_INCH)
+        place_grid(fig, axes, legend, grid)
+        for text in notes:
+            text.set_position(layout.page_point(fig, PAGE_W_PT / 2, note_top))
+        return [height, *chain.from_iterable(grid.boxes)]
+
+    layout.settle_layout(fig, place)
+    grid = calibration_grid(fig, axes, legend, 0.0, 0.0, PAGE_W_PT)
+    for ax, letter, left in zip(axes, "abcd"[: len(axes)], grid.letters, strict=True):
+        layout.panel_letter(fig, left, layout.title_baseline_pt(ax), letter)
+    layout.save_artwork(fig, pdf_path)
+    logger.info("wrote {} ({:.1f} x {:.1f} pt)", pdf_path, *layout.page_size_pt(fig))
+    plt.close(fig)
+
+
 @app.command()
 def panels(
     output_root: Path = typer.Option(DDA_OUTPUT_ROOT),
     out_dir: Path = typer.Option(DEFAULT_PANEL_DIR),
 ) -> None:
-    """Render the four calibration tiles of the DDA sweep as one lettered supplementary figure.
-
-    The page is one column wide and laid out in points like Figure 3: the tiles are drawn,
-    the room their ticks, labels and titles take is measured, and the tiles are resized until
-    those decorations fill the width; the page is as tall as what it holds.
-    """
+    """Render the four calibration tiles of the DDA sweep as one lettered supplementary figure."""
     configure_logging()
-    sweep = pd.read_csv(output_root / "dda_qsweep.csv")
-    apply_panel_style()
-    fig = plt.figure(figsize=(PAGE_W_PT / PT_PER_INCH, PAGE_W_PT / PT_PER_INCH), dpi=plot_settings.export["dpi"])
-    axes = [fig.add_axes([0, 0, 0.1, 0.1]) for _ in CALIBRATION_TILES]
-    for ax, (arm, estimators, evidence_filter) in zip(axes, CALIBRATION_TILES, strict=True):
-        calibration_tile(ax, sweep, arm, list(estimators), evidence_filter, "fdr_level")
-        ax.set_title(tile_title(arm, evidence_filter, f"PSM probability ≥ {ACCEPT_PROBABILITY}", wrap=True))
-    legend = estimator_legend(fig)
-
-    def place() -> list[float]:
-        grid = calibration_grid(fig, axes, legend, 0.0, 0.0, PAGE_W_PT)
-        fig.set_size_inches(PAGE_W_PT / PT_PER_INCH, grid.bottom / PT_PER_INCH)
-        place_grid(fig, axes, legend, grid)
-        return [grid.bottom, *chain.from_iterable(grid.boxes)]
-
-    layout.settle_layout(fig, place)
-    grid = calibration_grid(fig, axes, legend, 0.0, 0.0, PAGE_W_PT)
-    for ax, letter, left in zip(axes, "abcd", grid.letters, strict=True):
-        layout.panel_letter(fig, left, layout.title_baseline_pt(ax), letter)
-    layout.save_artwork(fig, out_dir / "entrapment_dda.pdf")
-    plt.close(fig)
-    logger.info("wrote {} ({:.1f} x {:.1f} pt)", out_dir / "entrapment_dda.pdf", PAGE_W_PT, grid.bottom)
+    render_calibration(pd.read_csv(output_root / "dda_qsweep.csv"), CALIBRATION_TILES, out_dir / "entrapment_dda.pdf")
 
 
 if __name__ == "__main__":

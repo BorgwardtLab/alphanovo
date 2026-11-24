@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 
 from experiments.metaproteomics_explorations import metaproteome_validation as validation
-from experiments.metaproteomics_explorations.metaproteome_inputs import read_json, write_json
+from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
 
 
 @pytest.fixture
@@ -16,8 +16,7 @@ def validation_workspace(tmp_path):
         folds[fold] = heldout
         retention = pd.DataFrame(
             {
-                "candidate_id": [f"{fold}-observed", f"{fold}-unobserved", f"{fold}-excluded"],
-                "sequence": ["PEPTIDEK", "ACDKEFKGK", "VCDEFGK"],
+                "normalized_sequence": ["PEPTIDEK", "ACDKEFKGK", "VCDEFGK"],
                 "retained": [True, True, False],
             }
         )
@@ -26,8 +25,8 @@ def validation_workspace(tmp_path):
         populations[fold] = {"retention": str(retention_path)}
         observations.extend(
             {
-                "search_name": f"crossfit_{fold}_{search}",
                 "fold": fold,
+                "condition": "baseline" if search == "standard" else "heldout_augmented",
                 "search": search,
                 "run": heldout[0],
                 "normalized_sequence": "PEPTIDEK",
@@ -43,13 +42,14 @@ def validation_workspace(tmp_path):
 
 def test_recovery_counts_every_retained_candidate_and_only_expanded_matches(validation_workspace, tmp_path):
     run_root, folds = validation_workspace
-    record = read_json(validation.run_reinjection(run_root, tmp_path / "validation"))
-    per_fold = pd.read_csv(record["outputs"]["per_fold"]).set_index("fold")
+    validation.run_reinjection(run_root, tmp_path / "validation")
+    per_fold = pd.read_csv(tmp_path / "validation" / "per_fold.csv").set_index("fold")
     assert per_fold.candidates.to_dict() == dict.fromkeys("ABC", 2)
     assert per_fold.recovered.to_dict() == dict.fromkeys("ABC", 1)
-    recovery = pd.read_parquet(record["outputs"]["candidate_recovery"]).set_index("candidate_id")
-    assert recovery.loc["B-observed", "recovered_runs"].tolist() == [folds["B"][0]]
-    assert not recovery.loc["B-unobserved", "recovered"]
+    recovery = pd.read_parquet(tmp_path / "validation" / "candidate_recovery.parquet")
+    recovery = recovery.set_index(["fold", "normalized_sequence"])
+    assert recovery.loc[("B", "PEPTIDEK"), "recovered_runs"].tolist() == [folds["B"][0]]
+    assert not recovery.loc[("B", "ACDKEFKGK"), "recovered"]
 
 
 @pytest.mark.parametrize(
@@ -62,7 +62,7 @@ def test_recovery_counts_every_retained_candidate_and_only_expanded_matches(vali
     ],
 )
 def test_recovery_accepts_one_mass_equivalent_replacement(observed, search, recovered):
-    candidates = pd.DataFrame({"fold": ["A"], "sequence": ["GGPEPGGK"]})
+    candidates = pd.DataFrame({"fold": ["A"], "normalized_sequence": ["GGPEPGGK"]})
     observations = pd.DataFrame({"fold": ["A"], "search": [search], "run": ["run1"], "normalized_sequence": [observed]})
     result = validation.candidate_recovery(candidates, observations).iloc[0]
     assert bool(result.recovered) is recovered

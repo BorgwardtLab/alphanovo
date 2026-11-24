@@ -34,7 +34,7 @@ from alphanovo.utils.fragpipe import (
     read_fragpipe_manifest,
     write_fragpipe_manifest,
 )
-from alphanovo.utils.io import dict2json
+from alphanovo.utils.io import dict2json, read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 # Replaces only the FASTA path of a FragPipe workflow and leaves every other byte of the template as written.
@@ -367,11 +367,11 @@ def prepare_target_decoys(source: Path, destination: Path) -> None:
     """
     appended = {
         normalize_peptide_sequence(sequence)
-        for header, sequence in fasta.read(str(source))
+        for header, sequence in read_fasta_records(source)
         if header.startswith(APPENDED_PREFIX)
     }
     with destination.open("x", encoding="utf-8") as handle:
-        for header, sequence in fasta.read(str(source)):
+        for header, sequence in read_fasta_records(source):
             handle.write(f">{header}\n{sequence}\n")
             is_appended = header.startswith(APPENDED_PREFIX)
             decoy = fasta.reverse(sequence, keep_cterm=is_appended)
@@ -551,7 +551,7 @@ def submit_dda_search_pipeline(config: DictConfig, repository_root: Path) -> dic
     steps = search.select_steps(config, DDA_SEARCH_STEPS)
     hdf_files, acquisitions = validate_selected_steps(config, steps)
     stage_calls = {
-        DDASearchStep.INFERENCE: (search.run_inference_job, (repository_root, hdf_files)),
+        DDASearchStep.INFERENCE: (search.run_inference_job, [(repository_root, path) for path in hdf_files]),
         DDASearchStep.EXTEND_FASTA: (search.run_extend_fasta_job, ()),
         DDASearchStep.SEARCH: (_run_search_job, (acquisitions,)),
         DDASearchStep.ANALYSIS: (_run_analysis_job, ()),

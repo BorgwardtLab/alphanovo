@@ -6,10 +6,9 @@ representative in the UHGP-100 table; each of its original members is looked up
 in the UHGP-90 table. Protein identifiers are literal FASTA first tokens, and
 sequence similarity never substitutes for membership.
 
-Outputs are the queried proteins, their original members, the member to
-representative links, per-protein coverage of those joins, original members
-assigned to more than one representative, and the FASTA records of linked
-members and representatives.
+Outputs are the member to representative links, per-protein coverage of
+those joins, original members assigned to more than one representative, and
+the FASTA records of linked members and representatives.
 """
 
 from pathlib import Path
@@ -20,19 +19,18 @@ import pyarrow.compute as pc
 import pyarrow.csv as pacsv
 import pyarrow.parquet as pq
 
+from alphanovo.utils.io import read_fasta_records
+
 MEMBERSHIP_COLUMNS = ["representative_id", "original_member_id"]
 LINK_SCHEMA = pa.schema([(name, pa.string()) for name in ("member_id", "representative_id", "original_member_id")])
 COVERAGE_SCHEMA = pa.schema(
     [
         ("member_id", pa.string()),
-        *[
-            (name, pa.int64())
-            for name in ("original_members", "self_rows", "linked_original_members", "representative_links")
-        ],
+        *[(name, pa.int64()) for name in ("original_members", "self_rows", "linked_original_members")],
         ("status", pa.string()),
     ]
 )
-CONFLICT_SCHEMA = pa.schema([("original_member_id", pa.string()), ("representative_count", pa.int64())])
+CONFLICT_SCHEMA = pa.schema([("original_member_id", pa.string())])
 TSV_BLOCK_BYTES = 256 * 1024**2
 
 
@@ -55,21 +53,15 @@ def _membership(path: Path, column: str, values: pd.Series) -> pd.DataFrame:
 
 
 def _extract_fasta(source: Path, wanted: set[str], destination: Path) -> None:
-    found = set()
-    selected = False
-    with source.open() as handle, destination.open("w") as output:
-        for line in handle:
-            if line.startswith(">"):
-                identifier = line[1:].split()[0]
-                selected = identifier in wanted
-                if selected:
-                    if identifier in found:
-                        raise ValueError(f"Multiple protein records for linked ID {identifier!r}: {source}")
-                    found.add(identifier)
-            if selected:
-                output.write(line)
-    if missing := wanted - found:
+    records = {}
+    for header, sequence in read_fasta_records(source):
+        if (identifier := header.split()[0]) in wanted:
+            if identifier in records:
+                raise ValueError(f"Multiple protein records for linked ID {identifier!r}: {source}")
+            records[identifier] = f">{header}\n{sequence}\n"
+    if missing := wanted - set(records):
         raise ValueError(f"Missing linked protein IDs in {source}: {sorted(missing)[:5]}")
+    destination.write_text("".join(records.values()))
 
 
 def _coverage(queries: pd.Series, originals: pd.DataFrame, links: pd.DataFrame) -> pd.DataFrame:
@@ -81,7 +73,6 @@ def _coverage(queries: pd.Series, originals: pd.DataFrame, links: pd.DataFrame) 
         .drop_duplicates()
         .groupby("member_id")
         .size(),
-        "representative_links": links[["member_id", "representative_id"]].drop_duplicates().groupby("member_id").size(),
     }
     for name, values in counts.items():
         coverage[name] = coverage.member_id.map(values).fillna(0).astype("int64")
@@ -108,12 +99,11 @@ def join_membership_tables(
     hits : Path
         Parquet table of UHGP100 peptide matches (``norm``, ``protein_id``).
     output : Path
-        Directory receiving ``queries``, ``originals``, ``links``, ``coverage`` and ``conflicts`` tables.
+        Directory receiving the ``links``, ``coverage`` and ``conflicts`` tables.
     """
     norms = pd.read_parquet(eligible, columns=["norm"])["norm"]
     hit_table = pd.read_parquet(hits, columns=["norm", "protein_id"])
     queries = pd.Series(sorted(hit_table.loc[hit_table.norm.isin(norms), "protein_id"].unique()), dtype=object)
-    _write(pd.DataFrame({"member_id": queries}), output / "queries.parquet", pa.schema([("member_id", pa.string())]))
     originals = _membership(membership100, "representative_id", queries)
     originals = originals.rename(columns={"representative_id": "member_id"})
     originals = originals.sort_values(["member_id", "original_member_id"], ignore_index=True)
@@ -125,7 +115,7 @@ def join_membership_tables(
     representative_counts = (
         links[["original_member_id", "representative_id"]].drop_duplicates().groupby("original_member_id").size()
     )
-    conflicts = representative_counts[representative_counts > 1].rename("representative_count").reset_index()
+    conflicts = representative_counts[representative_counts > 1].index.to_frame(index=False)
     _write(conflicts, output / "conflicts.parquet", CONFLICT_SCHEMA)
 
 

@@ -1,8 +1,8 @@
-# Run from the repository root with:
-# uv run python -m experiments.metaproteomics_explorations.metaproteome_workflow run --config experiments/metaproteomics_explorations/metaproteome.yaml
-cohort: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/source_inputs/figure5_cohort.csv
-output_root: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5
-scratch_root: /scratch/figure5-${oc.env:USER}
+cohort: experiments/metaproteomics_explorations/metaproteome_cohort.csv
+paths:
+  output_dir: /fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/figure5
+scratch_root: /fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/figure5_scratch
+reference_searches: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5_20261104/searches
 
 selection:
   fdr: 0.05
@@ -15,11 +15,7 @@ folds:
   C: [3, 6, 9, 12]
 
 discovery:
-  use_anchor_bags: true
-  use_mass_equiv: true
   mass_equiv_max_substitutions: 2
-  require_full_coverage: false
-  remove_precursor_penalty: false
 
 references:
   microbial: /fs/pool/pool-mann-projects/Lebedev/metaproteomics/uhgp_root/reference/microbial.faa
@@ -37,14 +33,10 @@ linkage:
   uhgp100: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/source_inputs/linkage/uhgp-100.tsv
 food_catalogue: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/source_inputs/figure5_food_catalogue.json
 
-search:
-  workflow: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/workflows/Default.workflow
+msfragger:
   database_slices: 8
   experiment: figure5
-tools:
-  fragpipe: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/bin/fragpipe
-  tools_folder: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/tools
-  java_home: /fs/pool/pool-apps-rzg/system/SLE_15/packages/x86_64/jdk/17.0.10
+  ram_gb: 400
 
 validation:
   example:
@@ -52,15 +44,78 @@ validation:
     locus_id: '["DFYVSQQQK","MGYG000008498_01143",59602972,117,126,"MGYG000025434_00520"]'
     window_fragment: {series: y, number: 2, charge: 1}
 
-resources:
-  cpus: 128
-  memory_gb: 800
-  workers: 64
-  ram_gb: 400
-  timeout_minutes: 1440
-  native_threads: 1
+workflow:
+  from_stage: reference-prepare
+  only_stage: null
+  search_name: null
+  executor:
+    cluster: slurm
+    folder: ${paths.output_dir}/logs/submitit/%j
+    slurm_max_num_timeout: 0
+  stages:
+    reference-prepare: &stage
+      name: metaproteome-reference-prepare
+      slurm_partition: p.hpcl93
+      tasks_per_node: 1
+      cpus_per_task: 8
+      mem_gb: 16
+      timeout_min: 30
+      slurm_additional_parameters: {threads-per-core: 2}
+      slurm_setup:
+        - >-
+          export SLURM_CPU_BIND=none OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+          NUMBA_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+    reference-search: &search
+      <<: *stage
+      name: metaproteome-reference-search
+      cpus_per_task: 128
+      mem_gb: 460
+      timeout_min: 1440
+      slurm_array_parallelism: 4
+    inputs:
+      <<: *stage
+      name: metaproteome-inputs
+      cpus_per_task: 16
+      mem_gb: 64
+      timeout_min: 120
+    candidates:
+      <<: *stage
+      name: metaproteome-candidates
+      cpus_per_task: 64
+      mem_gb: 320
+      timeout_min: 240
+      slurm_array_parallelism: 2
+    prepare:
+      <<: *stage
+      name: metaproteome-prepare
+    search:
+      <<: *search
+      name: metaproteome-search
+    report:
+      <<: *stage
+      name: metaproteome-report
+      cpus_per_task: 16
+      mem_gb: 32
+      timeout_min: 60
+    taxonomy:
+      <<: *stage
+      name: metaproteome-taxonomy
+      cpus_per_task: 64
+      mem_gb: 96
+      timeout_min: 360
+    validation:
+      <<: *stage
+      name: metaproteome-validation
+      cpus_per_task: 64
+      mem_gb: 64
+      timeout_min: 120
+    render:
+      <<: *stage
+      name: metaproteome-render
+      cpus_per_task: 4
+      mem_gb: 8
 
-slurm:
-  partition: p.hpcl94c
-  threads_per_core: 2
-  account: null
+hydra:
+  run:
+    dir: .
+  output_subdir: null

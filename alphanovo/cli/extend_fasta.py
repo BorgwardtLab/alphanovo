@@ -20,6 +20,7 @@ import pandas as pd
 import typer
 from loguru import logger
 
+from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.utils.anchor_bag_matcher import (
     anchor_bag_locations,
     anchor_bag_matches,
@@ -231,6 +232,28 @@ def _appended_entries(
     return entries
 
 
+def appended_accession(tag: str) -> str:
+    """Name an appended FASTA entry with its tag as both identifier and entry name.
+
+    Parameters
+    ----------
+    tag : str
+        Unique identifier of the appended entry.
+
+    Returns
+    -------
+    str
+        Accession ``a|{tag}|{tag}``.
+
+    Example
+    -------
+    >>> from alphanovo.cli.extend_fasta import appended_accession
+    >>> appended_accession("alphanovo_1")
+    'a|alphanovo_1|alphanovo_1'
+    """
+    return f"{APPENDED_PREFIX}{tag}|{tag}"
+
+
 def _append_to_fasta(  # noqa: PLR0913
     input_fasta_paths: list[Path],
     output_fasta_path: Path,
@@ -278,9 +301,9 @@ def _append_to_fasta(  # noqa: PLR0913
         for tag, entry in entries.items():
             samples_str = _format_samples(set(entry["samples"]))
             if samples_str:
-                handle.write(f">a|{tag}|{tag} samples={samples_str}\n{entry['sequence']}\n")
+                handle.write(f">{appended_accession(tag)} samples={samples_str}\n{entry['sequence']}\n")
             else:
-                handle.write(f">a|{tag}|{tag}\n{entry['sequence']}\n")
+                handle.write(f">{appended_accession(tag)}\n{entry['sequence']}\n")
     return entries
 
 

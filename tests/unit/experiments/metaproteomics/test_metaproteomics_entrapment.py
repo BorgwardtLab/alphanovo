@@ -165,21 +165,21 @@ def test_database_interleaves_controls_and_uses_shared_decoy_exclusions(tmp_path
     target = tmp_path / "targets.faa"
     reference = tmp_path / "reference.faa"
     database = tmp_path / "search.faa"
-    target.write_text(">a|alphanovo_pooled_ACDEFGHIK\nACDEFGHIK\n")
+    target.write_text(">a|alphanovo_pooled_ACDEFGHIK|alphanovo_pooled_ACDEFGHIK\nACDEFGHIK\n")
     reference.write_text(">reference\nMPEPTIDEK\n>rev_reference\nKEDITPEPM\n")
     write_interleaved_database(target, reference, [("ACDEFGHIK", control)], database)
     records = list(fasta.read(str(database)))
     assert records[:2] == [("reference", "MPEPTIDEK"), ("rev_reference", "KEDITPEPM")]
     assert records[2:4] == [
-        ("a|alphanovo_pooled_ACDEFGHIK", "ACDEFGHIK"),
-        ("a|entrap_pooled_ACDEFGHIK", control),
+        ("a|alphanovo_pooled_ACDEFGHIK|alphanovo_pooled_ACDEFGHIK", "ACDEFGHIK"),
+        ("a|entrap_pooled_ACDEFGHIK|entrap_pooled_ACDEFGHIK", control),
     ]
     if control == "IHGFEDCAK":
         assert len(records) == 4
     else:
         assert records[4:] == [
-            ("rev_a|alphanovo_pooled_ACDEFGHIK", "IHGFEDCAK"),
-            ("rev_a|entrap_pooled_ACDEFGHIK", control[-2::-1] + control[-1]),
+            ("rev_a|alphanovo_pooled_ACDEFGHIK|alphanovo_pooled_ACDEFGHIK", "IHGFEDCAK"),
+            ("rev_a|entrap_pooled_ACDEFGHIK|entrap_pooled_ACDEFGHIK", control[-2::-1] + control[-1]),
         ]
 
 
@@ -218,12 +218,7 @@ def hits(tmp_path):
 
 
 def test_counts_whole_peptides_once_and_keeps_probability_ties(panel, hits):
-    pooled = sweep_rows(panel, {0.01: hits}, max_length=30)
-    by_run = sweep_rows(panel, {0.01: hits}, max_length=30, runs=["run1", "run2", "run3"])
-    before, after = pooled
+    before, after = sweep_rows(panel, {0.01: hits}, max_length=30)
     assert (before["N_T"], before["N_E"], before["N_E_without_T"], before["N_E_over_T"]) == (1, 2, 1, 0)
     assert before["combined"] == pytest.approx(400 / 3)
     assert (after["N_T"], after["N_E"], after["N_E_over_T"]) == (1, 1, 0)
-    assert {row["run"] for row in by_run} == {"run1", "run2", "run3"}
-    assert sum(row["N_T"] for row in by_run if row["evidence_filter"] == "accept_list") == 2
-    assert all(row["N_T"] == row["N_E"] == 0 for row in by_run if row["run"] == "run3")

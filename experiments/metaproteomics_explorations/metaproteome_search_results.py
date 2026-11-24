@@ -25,10 +25,10 @@ import pandas as pd
 from loguru import logger
 from omegaconf import OmegaConf
 
-from alphanovo.constants.search import ACCEPT_PROBABILITY
-from alphanovo.entrapment.accepted_psms import appended_only, target_proteins
+from alphanovo.entrapment.accepted_psms import appended_only, passes_percolator_probability, read_target_rows
 from alphanovo.utils import peptides
-from experiments.metaproteomics_explorations.metaproteome_inputs import read_json, write_json
+from alphanovo.utils.io import json2dict
+from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
 
 SOURCE_FLAGS = ("reference_assignment", "appended_assignment")
 POOLED_SEARCHES = {"AN\N{MINUS SIGN}": "pooled_standard", "AN+": "pooled_augmented"}
@@ -39,42 +39,14 @@ PSM_COLUMNS = {
     "Charge": "charge",
     "Probability": "probability",
     "Assigned Modifications": "assigned_modifications",
-    "Calculated Peptide Mass": "calculated_mass",
-    "Calibrated Observed Mass": "observed_mass",
     "Observed M/Z": "precursor_mz",
     "Retention": "retention",
 }
 
 
-def _read_report(path: Path, columns: list[str]) -> pd.DataFrame:
-    """Read FragPipe report columns, keeping rows with a target protein and listing those proteins."""
-    frame = pd.read_csv(
-        path,
-        sep="\t",
-        usecols=[*columns, "Protein", "Mapped Proteins"],
-        keep_default_na=False,
-        float_precision="round_trip",
-    )
-    frame["targets"] = [
-        target_proteins({"Protein": protein, "Mapped Proteins": mapped})
-        for protein, mapped in zip(frame["Protein"], frame["Mapped Proteins"], strict=True)
-    ]
-    return frame.loc[frame["targets"].map(bool)]
-
-
 def _credit(targets: pd.Series) -> dict[str, pd.Series]:
     appended = targets.map(appended_only).astype(bool)
     return {"reference_assignment": ~appended, "appended_assignment": appended, "protein_ids": targets.map(json.dumps)}
-
-
-def _search_labels(name: str) -> dict[str, str]:
-    """Name the fold, condition and search of one Figure 5 search."""
-    if name.startswith("pooled_"):
-        return {"fold": "pooled", "condition": name, "search": name.removeprefix("pooled_")}
-    if name.startswith("all12_"):
-        return {"fold": name[-1], "condition": "all_injection_discovery", "search": "augmented"}
-    _, fold, search = name.split("_")
-    return {"fold": fold, "condition": "baseline" if search == "standard" else "heldout_augmented", "search": search}
 
 
 def _with_modified(sequence: pd.Series, modified: pd.Series) -> pd.Series:
@@ -93,15 +65,15 @@ def prepare_search(run_root: Path, search_name: str, output: Path) -> None:
     output : pathlib.Path
         Directory receiving ``accepted.parquet`` and ``peptide_report.parquet``.
     """
-    row = next(row for row in read_json(run_root / "PREPARED.json")["searches"] if row["name"] == search_name)
+    row = next(row for row in json2dict(run_root / "PREPARED.json")["searches"] if row["name"] == search_name)
     reports = Path(OmegaConf.load(Path(row["config"])).paths.output_dir)
     psm_path, ion_path, peptide_path = (next(reports.rglob(f"{label}.tsv")) for label in ("psm", "ion", "peptide"))
-    psms = _read_report(psm_path, list(PSM_COLUMNS)).rename(columns=PSM_COLUMNS)
-    psms = psms.loc[psms["probability"] >= ACCEPT_PROBABILITY]
-    report = _read_report(peptide_path, ["Peptide"])
+    psms = read_target_rows(psm_path, list(PSM_COLUMNS)).rename(columns=PSM_COLUMNS)
+    psms = psms.loc[psms["probability"].map(passes_percolator_probability).astype(bool)]
+    report = read_target_rows(peptide_path, ["Peptide"])
     report = report.loc[report["Peptide"].isin(set(psms["sequence"]))]
-    if not search_name.startswith("pooled_"):
-        ions = _read_report(ion_path, ["Peptide Sequence", "Modified Sequence", "Charge"])
+    if row["fold"] != "pooled":
+        ions = read_target_rows(ion_path, ["Peptide Sequence", "Modified Sequence", "Charge"])
         ion_keys = set(
             zip(
                 ions["Peptide Sequence"],
@@ -132,7 +104,7 @@ def prepare_search(run_root: Path, search_name: str, output: Path) -> None:
         {
             "observation_id": search_name + ":" + best["run"] + ":" + best["scan"].astype(str),
             "search_name": search_name,
-            **_search_labels(search_name),
+            **{key: row[key] for key in ("fold", "condition", "search")},
             **{
                 column: best[column]
                 for column in (
@@ -142,8 +114,6 @@ def prepare_search(run_root: Path, search_name: str, output: Path) -> None:
                     "spectrum",
                     "sequence",
                     "assigned_modifications",
-                    "calculated_mass",
-                    "observed_mass",
                     "precursor_mz",
                     "retention",
                 )
@@ -233,10 +203,10 @@ def aggregate_results(run_root: Path, output: Path) -> None:
         New summary directory.
     """
     searches = run_root / "reporting" / "searches"
-    names = [row["name"] for row in read_json(run_root / "PREPARED.json")["searches"]]
+    rows = json2dict(run_root / "PREPARED.json")["searches"]
     output.mkdir(parents=True)
     reinjection = pd.concat(
-        [pd.read_parquet(searches / name / "accepted.parquet") for name in names if not name.startswith("pooled_")],
+        [pd.read_parquet(searches / row["name"] / "accepted.parquet") for row in rows if row["fold"] != "pooled"],
         ignore_index=True,
     )
     reinjection.to_parquet(output / "reinjection_observations.parquet", index=False)

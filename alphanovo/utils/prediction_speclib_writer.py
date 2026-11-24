@@ -11,27 +11,17 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from alphabase.peptide.fragment import (
-    filter_valid_charged_frag_types,
-    flatten_fragments,
-    get_charged_frag_types,
-)
+from alphabase.peptide.fragment import flatten_fragments
 from alphabase.spectral_library.annotate import annotate_fragments_flat
 from alphabase.spectral_library.flat import SpecLibFlat
 from alphabase.spectral_library.metrics import apply_precursor_metrics
 from loguru import logger
 
-from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
+from alphanovo.constants import CHARGED_FRAG_TYPES, MODIFICATION_ALIASES, normalize_mod_names
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.anchor_bag import compute_anchor_bag
 from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, Results
 
-CHARGED_FRAG_TYPES = filter_valid_charged_frag_types(
-    get_charged_frag_types(
-        ["a", "x", "b", "y", "c", "z", "b_NH3", "y_NH3", "b_H2O", "y_H2O", "c_lossH", "z_addH"],
-        max_frag_charge=2,
-    )
-)
 SPECTRUM_IDENTITY = ["source_file", "spec_idx"]
 CANDIDATE_IDENTITY = [*SPECTRUM_IDENTITY, "beam_rank"]
 PRECURSOR_METRICS = ("pif", "sequence_coverage", "sequence_gini", "normalized_count", "mass_accuracy")

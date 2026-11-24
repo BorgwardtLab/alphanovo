@@ -10,13 +10,13 @@ import shutil
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from pyteomics import fasta
-
 from alphanovo.cli import dda_search
+from alphanovo.cli.extend_fasta import appended_accession
 from alphanovo.constants.search import DECOY_PREFIX
 from alphanovo.entrapment.panels import build_shuffled_pairs, prediction_frames, unexplained_by_reference
 from alphanovo.utils.anchor_bag_matcher import parse_pattern
 from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, PREDICTION_COLUMN_PEPTIDE_UNMODIFIED
+from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 
@@ -122,21 +122,21 @@ def write_interleaved_database(source_targets: Path, reference_decoys: Path, pai
     destination : pathlib.Path
         New search database. Temporary appended FASTAs are written beside it.
     """
-    records = list(fasta.read(str(source_targets)))
+    records = list(read_fasta_records(source_targets))
     controls = dict(pairs)
     appended = destination.with_name("appended.faa")
     with appended.open("x") as handle:
         for header, sequence in records:
             control = controls[normalize_peptide_sequence(sequence)]
-            handle.write(f">{header}\n{sequence}\n>a|entrap_pooled_{sequence}\n{control}\n")
+            handle.write(f">{header}\n{sequence}\n>{appended_accession(f'entrap_pooled_{sequence}')}\n{control}\n")
     decoys = destination.with_name("appended_target_decoy.faa")
     dda_search.prepare_target_decoys(appended, decoys)
-    appended_records = dict(fasta.read(str(decoys)))
+    appended_records = dict(read_fasta_records(decoys))
     with destination.open("xb") as output, reference_decoys.open("rb") as reference:
         shutil.copyfileobj(reference, output, 8 * 1024 * 1024)
         output.write(b"\n")
         for header, sequence in records:
-            control_header = f"a|entrap_pooled_{sequence}"
+            control_header = appended_accession(f"entrap_pooled_{sequence}")
             for accession in (header, control_header, f"{DECOY_PREFIX}{header}", f"{DECOY_PREFIX}{control_header}"):
                 if accession in appended_records:
                     output.write(f">{accession}\n{appended_records[accession]}\n".encode())

@@ -1,19 +1,14 @@
 """Evaluate the pooled gut search with paired shuffled entrapment controls.
 
-Submit from hpcl11 using the shared search-stage executor. Preparation generates
+Submit with the shared search-stage executor. Preparation generates
 controls from the original predictions, followed by the pooled FragPipe search,
 the Philosopher threshold sweep and rendering.
 """
 
-import shutil
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 
-import matplotlib as mpl
-
-mpl.use("Agg")
-import matplotlib.pyplot as plt
 import pandas as pd
 import typer
 from loguru import logger
@@ -24,14 +19,11 @@ from alphanovo.cli import dda_search, extend_fasta
 from alphanovo.cli.search import submit_stages
 from alphanovo.entrapment.controls import prediction_universe, shuffled_controls, write_interleaved_database
 from alphanovo.entrapment.panels import shuffled_panel_sets
-from alphanovo.utils.figures import layout
-from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import apply_panel_style
-from alphanovo.utils.figures.units import PT_PER_INCH, PT_PER_MM
+from alphanovo.utils.io import json2dict, read_fasta_records
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment import calibration, dda
-from experiments.metaproteomics_explorations.metaproteome_inputs import read_json, write_json
+from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
 
 DEFAULT_CONFIG = Path(__file__).with_suffix(".yaml")
 app = typer.Typer(add_completion=False, no_args_is_help=True)
@@ -64,11 +56,11 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
     root = Path(config["paths"]["output_dir"])
     source = Path(config["source_root"])
     original = prepared["candidate_populations"]["pooled"]
-    records = list(fasta.read(original["targets"]))
+    records = list(read_fasta_records(original["targets"]))
     source_targets = {normalize_peptide_sequence(sequence) for _, sequence in records}
     if len(source_targets) != len(records):
         raise ValueError("Frozen candidate FASTA contains repeated I/L-equivalent sequences")
-    runs = read_json(source / "inputs" / "COMPLETE.json")["runs"]
+    runs = json2dict(source / "inputs" / "COMPLETE.json")["runs"]
     universe, patterns = prediction_universe([Path(run["prediction"]) for run in runs])
     logger.info("Screening against {} proposed sequences and {} bag patterns", len(universe), len(patterns))
     pairs, iterations, dropped = shuffled_controls(
@@ -107,7 +99,7 @@ def _prepare(config: DictConfig) -> None:
     root = Path(config.paths.output_dir)
     inputs = root / "inputs"
     inputs.mkdir(exist_ok=False)
-    prepared = read_json(Path(config.source_root) / "PREPARED.json")
+    prepared = json2dict(Path(config.source_root) / "PREPARED.json")
     receipt = prepare_controls(config, prepared)
     original = next(row for row in prepared["searches"] if row["name"] == "pooled_augmented")
     standard = next(row for row in prepared["searches"] if row["name"] == "pooled_standard")
@@ -116,21 +108,10 @@ def _prepare(config: DictConfig) -> None:
         Path(receipt["inputs"]["targets"]), Path(standard["database"]), receipt["pairs"], database
     )
     search_config = OmegaConf.load(original["config"])
-    workflow = inputs / "pooled_shuffled.workflow"
-    manifest = inputs / "pooled_shuffled.fp-manifest"
-    shutil.copyfile(search_config.paths.fragpipe_manifest, manifest)
-    contents = dda_search.read_workflow(Path(search_config.paths.fragpipe_workflow))
-    contents, replacements = dda_search.DATABASE_LINE.subn(lambda match: match[1] + str(database), contents)
-    if replacements != 1:
-        raise ValueError("The saved workflow must have exactly one database path")
-    workflow.write_text(contents)
     search_config.paths.target_decoy_fasta = str(database)
-    search_config.paths.fragpipe_workflow = str(workflow)
-    search_config.paths.fragpipe_manifest = str(manifest)
     search_config.paths.output_dir = str(root / "search")
     search_config.paths.scratch_root = config.scratch_root
     search_config.workflow.stages.search = config.workflow.stages.search
-    search_config.workflow.executor = config.workflow.executor
     OmegaConf.save(search_config, inputs / "search.yaml", resolve=True)
     write_json(
         root / "PREPARED.json",
@@ -140,19 +121,19 @@ def _prepare(config: DictConfig) -> None:
 
 def _search(config: DictConfig) -> None:
     root = Path(config.paths.output_dir)
-    search_config = OmegaConf.load(read_json(root / "PREPARED.json")["config"])
+    search_config = OmegaConf.load(json2dict(root / "PREPARED.json")["config"])
     dda_search.run_dda_search(search_config, scratch_root=Path(config.scratch_root))
 
 
 def _analyze(config: DictConfig) -> None:
     root = Path(config.paths.output_dir)
-    prepared = read_json(root / "PREPARED.json")
+    prepared = json2dict(root / "PREPARED.json")
     search_config = OmegaConf.load(prepared["config"])
     settings = dda_search.workflow_fields(Path(search_config.paths.fragpipe_workflow).read_text())
     max_length = int(settings["msfragger.digest_max_length"])
-    receipt = read_json(root / "entrapment_sets.json")
+    receipt = json2dict(root / "entrapment_sets.json")
     executable = Path(search_config.tools.tools_folder) / dda.PHILOSOPHER_TOOL
-    pooled, by_run = [], []
+    pooled = []
     for level in dda.FDR_LEVELS:
         dda.filter_level(
             root / "search",
@@ -162,72 +143,10 @@ def _analyze(config: DictConfig) -> None:
             executable,
         )
         hits = dda.load_accepted(dda.sweep_psm(root / "search", level), set(prepared["runs"]))
-        combined = dda.sweep_rows(receipt, {level: hits}, max_length=max_length)
-        pooled.extend(combined)
-        by_run.extend(dda.sweep_rows(receipt, {level: hits}, max_length=max_length, runs=prepared["runs"]))
-        logger.info("FDR {}: {}", level, combined)
+        rows = dda.sweep_rows(receipt, {level: hits}, max_length=max_length)
+        pooled.extend(rows)
+        logger.info("FDR {}: {}", level, rows)
     pd.DataFrame(pooled).to_csv(root / "dda_qsweep.csv", index=False)
-    pd.DataFrame(by_run).to_csv(root / "dda_qsweep_per_run.csv", index=False)
-    working = [row for row in pooled if row["fdr_level"] == calibration.WORKING_LEVEL]
-    before, after = working
-    write_json(
-        root / "entrapment_summary.json",
-        {
-            "counting_unit": "distinct I/L-equivalent complete candidate and shuffled-control sequences",
-            "denominator": "accepted candidate plus entrapment peptides, excluding reference-shared assignments",
-            "min_length": dda.MIN_LENGTH,
-            "max_length": max_length,
-            "working_level": calibration.WORKING_LEVEL,
-            "estimates": working,
-            "retained_candidates_fraction": after["N_T"] / before["N_T"],
-        },
-    )
-
-
-def render_calibration(root: Path) -> None:
-    """Draw the two pooled shuffled-control comparisons using Figure 3 styling.
-
-    Parameters
-    ----------
-    root : pathlib.Path
-        Directory containing ``dda_qsweep.csv`` and receiving PDF/PNG artwork.
-    """
-    sweep = pd.read_csv(root / "dda_qsweep.csv")
-    apply_panel_style()
-    width = plot_settings.preset_sizes["single"] * PT_PER_MM
-    fig = plt.figure(figsize=(width / PT_PER_INCH, width / PT_PER_INCH), dpi=plot_settings.export["dpi"])
-    axes = [fig.add_axes([0, 0, 0.1, 0.1]) for _ in range(2)]
-    for ax, evidence in zip(axes, ("none", "accept_list"), strict=True):
-        calibration.calibration_tile(
-            ax, sweep, "shuffled", list(calibration.ESTIMATOR_STYLE), evidence, "fdr_level", annotation_format=".4f"
-        )
-        ax.set_title(calibration.tile_title("shuffled", evidence, "PSM probability ≥ 0.99", wrap=True))
-    legend = calibration.estimator_legend(fig)
-    note = fig.text(
-        0,
-        0,
-        "denominator: accepted candidate + entrapment peptides",
-        ha="center",
-        va="top",
-        fontsize=plot_settings.font_sizes["small"],
-    )
-
-    def place() -> list[float]:
-        grid = calibration.calibration_grid(fig, axes, legend, 0, 0, width)
-        note_top = grid.bottom + layout.LEGEND_GAP_PT
-        note_extent = layout.extent_pt(fig, [note])
-        height = note_top + note_extent[3] - note_extent[1]
-        fig.set_size_inches(width / PT_PER_INCH, height / PT_PER_INCH)
-        calibration.place_grid(fig, axes, legend, grid)
-        note.set_position(layout.page_point(fig, width / 2, note_top))
-        return [height, *grid.boxes[0]]
-
-    layout.settle_layout(fig, place)
-    for ax, letter in zip(axes, "ab", strict=True):
-        left = ax.get_position().x0 * width - layout.decorations_pt(ax)[0]
-        layout.panel_letter(fig, left, layout.title_baseline_pt(ax), letter)
-    layout.save_artwork(fig, root / "entrapment_calibration.pdf")
-    plt.close(fig)
 
 
 def _run_stage(config: DictConfig, stage: Stage) -> None:
@@ -235,7 +154,10 @@ def _run_stage(config: DictConfig, stage: Stage) -> None:
     root = Path(config.paths.output_dir)
     configure_logging(root / f"{stage.value}.log")
     if stage == Stage.RENDER:
-        render_calibration(root)
+        tiles = [("shuffled", list(calibration.ESTIMATOR_STYLE), evidence) for evidence in ("none", "accept_list")]
+        note = "denominator: accepted candidate + entrapment peptides"
+        sweep = pd.read_csv(root / "dda_qsweep.csv")
+        dda.render_calibration(sweep, tiles, root / "entrapment_calibration.pdf", note, ".4f")
     else:
         {Stage.PREPARE: _prepare, Stage.SEARCH: _search, Stage.ANALYZE: _analyze}[stage](config)
 
@@ -256,7 +178,7 @@ def submit(
         Stage | None, typer.Option(help="Submit only this stage, using existing inputs when needed.")
     ] = None,
 ) -> None:
-    """Submit the dependent stages from hpcl11 with the shared SLURM executor."""
+    """Submit the dependent stages with the shared SLURM executor."""
     configuration = OmegaConf.load(config)
     root = Path(configuration.paths.output_dir)
     steps = (stage,) if stage is not None else tuple(Stage)

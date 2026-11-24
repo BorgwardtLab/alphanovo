@@ -12,11 +12,12 @@ import pandas as pd
 from alphabase.peptide.fragment import FRAGMENT_TYPES, create_fragment_mz_dataframe, flatten_fragments
 from alphabase.spectral_library.annotate import annotate_spectrum
 
+from alphanovo.cli import dda_search
+from alphanovo.cli.pseudo_fdr import translate_modifications
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 from experiments.metaproteomics_explorations import mapping_evidence as evidence
 from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
 
-MECHANISMS = ("local_substitution", "local_indel", "terminal_missing")
 SERIES = {FRAGMENT_TYPES[name].series_id: name for name in ("b", "y")}
 
 
@@ -51,8 +52,7 @@ def annotate_fragments(peptidoform: dict, peak_mz: np.ndarray, fragment_types: l
     Returns
     -------
     pandas.DataFrame
-        ``series``, ``number``, ``charge``, theoretical ``mz`` and the assigned ``observed_mz``, one row per
-        annotated peak.
+        ``series``, ``number``, ``charge`` and the assigned ``observed_mz``, one row per annotated peak.
 
     Example
     -------
@@ -77,7 +77,7 @@ def annotate_fragments(peptidoform: dict, peak_mz: np.ndarray, fragment_types: l
         mass_error_ppm=ppm,
     )
     matched = np.isfinite(errors)
-    table = pd.DataFrame(
+    return pd.DataFrame(
         {
             "series": [SERIES[kind] for kind in kinds[matched]],
             "number": numbers[matched].astype(int),
@@ -85,8 +85,6 @@ def annotate_fragments(peptidoform: dict, peak_mz: np.ndarray, fragment_types: l
             "observed_mz": np.asarray(peak_mz, dtype=np.float64)[matched],
         }
     )
-    theoretical = flat.assign(series=flat["type"].map(SERIES))[["series", "number", "charge", "mz"]]
-    return table.merge(theoretical, on=["series", "number", "charge"], how="left", validate="many_to_one")
 
 
 def _spectrum(mzml: Path, scan: int) -> dict:
@@ -99,58 +97,45 @@ def _spectrum(mzml: Path, scan: int) -> dict:
     }
 
 
-def example_data(root: Path, example: dict, loci: pd.DataFrame, *, mzml: dict[str, Path], fragger_params: Path) -> dict:
+def example_data(  # noqa: PLR0913 -- observations, spectra, search parameters and alignments are separate files
+    root: Path, example: dict, loci: pd.DataFrame, *, observations: Path, mzml: dict[str, Path], workflow: Path
+) -> dict:
     """Read the named example's spectrum and alignment and annotate its fragments.
 
     Parameters
     ----------
     root : Path
-        Clustering directory with population and alignment results.
+        Clustering directory with alignment results.
     example : dict
         ``observation_id``, ``locus_id`` and the ``window_fragment`` (``series``, ``number``, ``charge``)
         compared between the identified peptide and the UHGP-90 representative.
     loci : pandas.DataFrame
         Assessed loci with their alignment coordinates.
+    observations : Path
+        Accepted pooled observations with their ``observation_id``.
     mzml : dict of str to Path
         mzML file of each acquisition.
-    fragger_params : Path
-        MSFragger parameters of the expanded search, supplying fragment types and tolerance.
+    workflow : Path
+        FragPipe workflow of the expanded search, supplying fragment types and tolerance.
 
     Returns
     -------
     dict
-        ``example`` with peaks, annotated fragments and the window fragment's observed and representative
-        m/z; ``pairs`` and ``loci`` rows of the selected locus.
+        ``example`` with the spectrum's run, scan, charge and precursor m/z, the identified peptidoform, its
+        peaks, annotated fragments and the window fragment's observed and representative m/z, and
+        ``alignment`` with the member and representative proteins and their aligned stretch at the locus.
     """
-    settings = evidence.read_settings(fragger_params)
-    if settings["fragment_mass_units"] != "1":
+    settings = dda_search.workflow_fields(workflow.read_text())
+    if settings["msfragger.fragment_mass_units"] != "1":
         raise ValueError("Fragment tolerance must be in ppm")
-    ppm = float(settings["fragment_mass_tolerance"])
+    ppm = float(settings["msfragger.fragment_mass_tolerance"])
     fragment_types = [
         f"{series}_z{charge}"
-        for series in settings["fragment_ion_series"].split(",")
-        for charge in range(1, int(settings["max_fragment_charge"]) + 1)
+        for series in settings["msfragger.fragment_ion_series"].split(",")
+        for charge in range(1, int(settings["msfragger.max_fragment_charge"]) + 1)
     ]
-    observation = pd.read_parquet(
-        root / "population/observations.parquet", filters=[("observation_id", "==", example["observation_id"])]
-    ).iloc[0]
-    translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATIONS), 0.0001, {})
-    source = next(
-        evidence.translate_batch(
-            [
-                {
-                    "sequence": observation.sequence,
-                    "_tmp_mods": observation.assigned_modifications,
-                    "spectrum": observation.spectrum,
-                    "observed_neutral_mass": observation.observed_mass,
-                    "calculated_neutral_mass": observation.calculated_mass,
-                    "precursor_mz": observation.precursor_mz,
-                    "rt": observation.retention / 60,
-                }
-            ],
-            translator,
-        )
-    )
+    observation = pd.read_parquet(observations, filters=[("observation_id", "==", example["observation_id"])]).iloc[0]
+    source = translate_modifications(pd.Series([observation.assigned_modifications])).iloc[0]
     spectrum = _spectrum(mzml[observation.run], int(observation.scan))
     locus = loci.loc[loci.locus_id.eq(example["locus_id"])].iloc[0]
     pair = pd.read_parquet(root / "alignments/pairs.parquet", filters=[("pair_id", "==", locus.pair_id)]).iloc[0]
@@ -177,124 +162,66 @@ def example_data(root: Path, example: dict, loci: pd.DataFrame, *, mzml: dict[st
     row = number - 1 if window["series"] == "b" else len(representative) - number - 1
     values = {
         "example": {
-            "observation_id": example["observation_id"],
-            "locus_id": example["locus_id"],
-            "pair_id": locus.pair_id,
-            "norm": observation.norm,
-            "source_sequence": observation.sequence,
-            "source_mods": source["mods"],
-            "source_mod_sites": source["mod_sites"],
             "run": observation.run,
             "scan": int(observation.scan),
             "charge": int(observation.charge),
             "precursor_mz": spectrum["precursor_mz"],
-            "fragment_ppm": ppm,
+            "source_sequence": observation.sequence,
+            "source_mods": source["mods"],
+            "source_mod_sites": source["mod_sites"],
             "peak_mz": spectrum["peak_mz"],
             "peak_intensity": spectrum["peak_intensity"],
             "fragments": fragments.to_dict("records"),
             "window": {
                 **window,
                 "observed_mz": float(observed_mz),
-                "representative_sequence": representative,
                 "representative_mz": float(expected.iloc[row, 0]),
             },
         },
-        "pairs": pair.to_dict(),
-        "loci": locus.to_dict(),
+        "alignment": {
+            "protein_id": locus.protein_id,
+            "representative_id": locus.representative_id,
+            "member_sequence": pair.member_alignment[start:end],
+            "representative_sequence": pair.representative_alignment[start:end],
+        },
     }
     return cast("dict", _plain(values))
 
 
-def _any_by_norm(table: pd.DataFrame, flag: str, index: pd.Index) -> pd.Series:
-    return cast("pd.Series", table.groupby("norm")[flag].any().reindex(index, fill_value=False).astype(bool))
-
-
-def summarize_peptides(peptides: pd.DataFrame, loci: pd.DataFrame) -> pd.DataFrame:
-    """Flag each eligible peptide by the loci assessed for it.
+def population_flow(eligible: pd.Index, loci: pd.DataFrame) -> pd.DataFrame:
+    """Count the eligible peptides and those with at least one verified omission.
 
     Parameters
     ----------
-    peptides : pandas.DataFrame
-        Eligible peptides indexed by ``norm``.
+    eligible : pandas.Index
+        Normalized sequences of the eligible peptides.
     loci : pandas.DataFrame
-        Assessed loci with link, interpretation, omission and mechanism flags.
+        Assessed loci with ``norm`` and ``verified_omission``.
 
     Returns
     -------
     pandas.DataFrame
-        The peptides with locus counts and ``any_``/``all_`` flags; mechanisms count only verified omissions.
+        ``stage`` and distinct ``peptides`` of both populations.
+
+    Example
+    -------
+    >>> import pandas as pd
+    >>> from experiments.metaproteomics_explorations.uhgp_clustering_report import population_flow
+    >>> loci = pd.DataFrame({"norm": ["ACDK", "ACDK", "VCDK"], "verified_omission": [True, False, False]})
+    >>> population_flow(pd.Index(["ACDK", "VCDK", "WCDK"]), loci)["peptides"].tolist()
+    [3, 1]
     """
-    peptides = peptides.copy()
-    peptides["locus_count"] = loci.groupby("norm").size().reindex(peptides.index, fill_value=0)
-    peptides["valid_cluster_link"] = _any_by_norm(loci, "valid_link", peptides.index)
-    peptides["direct_member_assignment"] = _any_by_norm(loci, "direct_member_assignment", peptides.index)
-    loci = loci.copy()
-    for flag in MECHANISMS:
-        loci[flag] &= loci.verified_omission
-    for flag in ("interpretable", "verified_omission", *MECHANISMS):
-        peptides[f"any_{flag}"] = _any_by_norm(loci, flag, peptides.index)
-        peptides[f"all_{flag}"] = (
-            loci.groupby("norm")[flag].all().reindex(peptides.index, fill_value=False).astype(bool)
-        )
-    return peptides
-
-
-def _write_summary_tables(
-    *, exact: pd.DataFrame, output: Path, peptides: pd.DataFrame, population: pd.DataFrame
-) -> None:
-    an_plus = int(population.accepted_an_plus.sum())
-    appended = len(exact)
-    support = int(exact.exact_uhgp100_supported.sum())
-    denominator = len(peptides)
-    flow = []
-
-    def add(label: str, count: int, total: int, domain: str) -> None:
-        flow.append(
-            {
-                "stage": label,
-                "peptides": int(count),
-                "denominator": int(total),
-                "denominator_population": domain,
-                "fraction": float(count / total) if total else None,
-            }
-        )
-
-    add("Accepted AN+ (PSM-derived)", an_plus, an_plus, "accepted AN+ distinct normalized peptides")
-    add("Appended-assigned AN+", appended, an_plus, "accepted AN+ distinct normalized peptides")
-    add("Exact UHGP-100 support", support, appended, "accepted appended-assigned AN+ peptides")
-    add(
-        "Exact full-baseline absence (eligible)",
-        denominator,
-        support,
-        "exact UHGP100-supported appended-assigned AN+ peptides",
-    )
-    for label, flag in [
-        ("Valid cluster link", "valid_cluster_link"),
-        ("Interpretable locus (at least one)", "any_interpretable"),
-        ("Verified omission (at least one)", "any_verified_omission"),
-        ("AN+-exclusive (separate annotation)", "an_plus_exclusive"),
-    ]:
-        add(label, peptides[flag].sum(), denominator, "all eligible mechanism-analysis peptides, including unresolved")
-    pd.DataFrame(flow).to_csv(output / "population_flow.csv", index=False)
-    mechanism_rows = [
+    verified = eligible.isin(loci.loc[loci["verified_omission"], "norm"])
+    return pd.DataFrame(
         {
-            "mechanism": flag,
-            "at_least_one_locus": int(peptides[f"any_{flag}"].sum()),
-            "all_assessed_loci": int(peptides[f"all_{flag}"].sum()),
-            "denominator": denominator,
-            "denominator_population": "all eligible peptides; classes overlap",
+            "stage": ["Exact full-baseline absence (eligible)", "Verified omission (at least one)"],
+            "peptides": [len(eligible), int(verified.sum())],
         }
-        for flag in MECHANISMS
-    ]
-    pd.DataFrame(mechanism_rows).to_csv(output / "mechanisms.csv", index=False)
-    flags = [f"any_{flag}" for flag in MECHANISMS]
-    overlaps = peptides.groupby(flags, dropna=False).size().rename("peptides").reset_index()
-    overlaps["denominator"] = denominator
-    overlaps.to_csv(output / "overlapping_memberships.csv", index=False)
+    )
 
 
-def run(root: Path, example: dict, *, mzml: dict[str, Path], fragger_params: Path) -> None:
-    """Write peptide tables from the assessed loci and the named example's annotated spectrum.
+def run(root: Path, example: dict, *, observations: Path, mzml: dict[str, Path], workflow: Path) -> None:
+    """Write the eligible and verified-omission counts and the named example's annotated spectrum.
 
     Parameters
     ----------
@@ -302,16 +229,16 @@ def run(root: Path, example: dict, *, mzml: dict[str, Path], fragger_params: Pat
         Clustering directory with population, mapping and alignment results.
     example : dict
         ``observation_id``, ``locus_id`` and ``window_fragment`` of the displayed example.
+    observations : Path
+        Accepted pooled observations with their ``observation_id``.
     mzml : dict of str to Path
         mzML file of each acquisition.
-    fragger_params : Path
-        MSFragger parameters of the expanded search.
+    workflow : Path
+        FragPipe workflow of the expanded search.
     """
     output = root / "summary"
     output.mkdir()
-    population = pd.read_parquet(root / "population/peptides.parquet", columns=["accepted_an_plus"])
-    exact = pd.read_parquet(root / "mapping/peptides.parquet", columns=["exact_uhgp100_supported"])
-    eligible = pd.read_parquet(root / "mapping/eligible.parquet").set_index("norm")
+    eligible = pd.Index(pd.read_parquet(root / "mapping/eligible.parquet", columns=["norm"])["norm"])
     loci = pd.read_parquet(
         root / "alignments/loci.parquet",
         columns=[
@@ -320,23 +247,13 @@ def run(root: Path, example: dict, *, mzml: dict[str, Path], fragger_params: Pat
             "protein_id",
             "representative_id",
             "pair_id",
-            "start0",
-            "end0",
             "alignment_start0",
             "alignment_end0",
-            "representative_start0",
-            "representative_end0",
-            "valid_link",
-            "direct_member_assignment",
-            "interpretable",
             "verified_omission",
-            *MECHANISMS,
         ],
     )
-    peptides = summarize_peptides(eligible, loci)
-    peptides.reset_index().to_parquet(output / "peptides.parquet", index=False)
-    _write_summary_tables(exact=exact, output=output, peptides=peptides, population=population)
+    population_flow(eligible, loci).to_csv(output / "population_flow.csv", index=False)
     write_json(
         output / "example_data.json",
-        example_data(root, example, loci, mzml=mzml, fragger_params=fragger_params),
+        example_data(root, example, loci, observations=observations, mzml=mzml, workflow=workflow),
     )

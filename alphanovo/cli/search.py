@@ -234,18 +234,18 @@ def _base_job_id(job: submitit.Job) -> str:
 def submit_stages(
     config: DictConfig,
     steps: tuple[StrEnum, ...],
-    stage_calls: dict[str, tuple[Callable[..., None], tuple]],
+    stage_calls: dict[str, tuple[Callable[..., None], tuple | list[tuple]]],
     manifest_name: str,
 ) -> dict[str, str]:
     """Submit the selected stages, each depending on the success of the previous one.
 
     Every stage runs ``function(config, *arguments)`` from ``stage_calls`` with
-    the resolved configuration. Inference instead runs ``run_inference_job``
-    as an array; its ``stage_calls`` entry holds the repository root and the
-    HDF inputs, one array task each, and later stages read its prediction
-    CSVs. Once every stage is submitted, the job IDs are written to
-    ``paths.output_dir/manifest_name``. The file is a record of what was
-    queued and no stage reads it to decide what to run.
+    the resolved configuration. A list of argument tuples submits the stage as
+    an array with one task per tuple, and the next stage waits for every task.
+    Inference runs this way, one task per HDF input, and later stages read its
+    prediction CSVs. Once every stage is submitted, the job IDs are written to
+    ``paths.output_dir/manifest_name``. The file is a record of what was queued
+    and no stage reads it to decide what to run.
 
     Parameters
     ----------
@@ -255,7 +255,8 @@ def submit_stages(
     steps : tuple of StrEnum
         Selected stages in execution order.
     stage_calls : dict of str to tuple
-        Function and extra arguments of every selected stage.
+        Function and extra arguments of every selected stage, or a list of
+        argument tuples for an array.
     manifest_name : str
         File name of the submission record.
 
@@ -275,12 +276,9 @@ def submit_stages(
         if previous_job_id is not None:
             executor.update_parameters(slurm_dependency=f"afterok:{previous_job_id}")
         function, arguments = stage_calls[step.value]
-        if step == INFERENCE:
-            repository_root, hdf_files = arguments
-            jobs = executor.map_array(
-                function, [resolved] * len(hdf_files), [repository_root] * len(hdf_files), hdf_files
-            )
-            job_id = _base_job_id(jobs[0])
+        if isinstance(arguments, list):
+            columns = [list(column) for column in zip(*arguments, strict=True)]
+            job_id = _base_job_id(executor.map_array(function, [resolved] * len(arguments), *columns)[0])
         else:
             job_id = _base_job_id(executor.submit(function, resolved, *arguments))
         job_ids[step.value] = job_id

@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pandas as pd
 
-from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
-from experiments.metaproteomics_explorations.metaproteome_inputs import read_json, write_json
+from alphanovo.utils.io import json2dict
+from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, build_swap_table, variant_map
 
-SEARCH_NAMES = {f"crossfit_{fold}_{mode}" for fold in "ABC" for mode in ("standard", "augmented")}
+HELDOUT_CONDITIONS = ("baseline", "heldout_augmented")
 
 
 def prepare_validation_inputs(run_root: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -31,9 +31,9 @@ def prepare_validation_inputs(run_root: Path) -> tuple[pd.DataFrame, pd.DataFram
     tuple of pandas.DataFrame
         Accepted held-out matches and retained discovery candidates with ``fold``.
     """
-    prepared = read_json(run_root / "PREPARED.json")
+    prepared = json2dict(run_root / "PREPARED.json")
     observations = pd.read_parquet(run_root / "reporting/summary/reinjection_observations.parquet")
-    observations = observations.loc[observations.search_name.isin(SEARCH_NAMES)]
+    observations = observations.loc[observations.condition.isin(HELDOUT_CONDITIONS)]
     candidates = []
     for fold in "ABC":
         retained = pd.read_parquet(Path(prepared["candidate_populations"][fold]["retention"]))
@@ -51,7 +51,7 @@ def candidate_recovery(candidates: pd.DataFrame, observations: pd.DataFrame) -> 
     Parameters
     ----------
     candidates : pandas.DataFrame
-        Retained peptides with ``fold`` and I/L-normalized ``sequence``.
+        Retained peptides with ``fold`` and ``normalized_sequence``.
     observations : pandas.DataFrame
         Held-out matches with ``fold``, ``search``, ``run`` and ``normalized_sequence``.
 
@@ -64,7 +64,7 @@ def candidate_recovery(candidates: pd.DataFrame, observations: pd.DataFrame) -> 
     -------
     >>> import pandas as pd
     >>> from experiments.metaproteomics_explorations.metaproteome_validation import candidate_recovery
-    >>> candidates = pd.DataFrame({"fold": ["A", "A", "A"], "sequence": ["PEPTIDEK", "ACDEFGK", "PEPGGK"]})
+    >>> candidates = pd.DataFrame({"fold": ["A", "A", "A"], "normalized_sequence": ["PEPTIDEK", "ACDEFGK", "PEPGGK"]})
     >>> observations = pd.DataFrame(
     ...     {
     ...         "fold": ["A", "A", "A"],
@@ -73,27 +73,23 @@ def candidate_recovery(candidates: pd.DataFrame, observations: pd.DataFrame) -> 
     ...         "normalized_sequence": ["PEPTIDEK", "ACDEFGK", "PEPNK"],
     ...     }
     ... )
-    >>> candidate_recovery(candidates, observations)[["sequence", "recovered", "recovered_runs"]].values.tolist()
+    >>> recovery = candidate_recovery(candidates, observations)
+    >>> recovery[["normalized_sequence", "recovered", "recovered_runs"]].values.tolist()
     [['PEPTIDEK', True, ['run1']], ['ACDEFGK', False, []], ['PEPGGK', True, ['run3']]]
     """
     accepted = observations.loc[observations.search.eq("augmented")]
-    runs = accepted.groupby(["fold", "normalized_sequence"]).run.agg(set).to_dict()
-    replacements = build_swap_table()
-    recovered_runs = [
-        sorted(
-            set().union(
-                *(
-                    runs.get((fold, observed), set())
-                    for observed in {sequence} | generate_variants(sequence, replacements, max_substitutions=1)
-                )
-            )
-        )
-        for fold, sequence in zip(candidates.fold, candidates.sequence, strict=True)
-    ]
+    options = MassEquivalentSearchOptions(max_substitutions=1, include_exact=True)
+    reach = variant_map(candidates.normalized_sequence.unique().tolist(), build_swap_table(), None, options)
+    recovered = {}
+    for (fold, observed), runs in accepted.groupby(["fold", "normalized_sequence"]).run.agg(set).items():
+        for sequence in reach.get(observed, ()):
+            recovered.setdefault((fold, sequence), set()).update(runs)
+    keys = zip(candidates.fold, candidates.normalized_sequence, strict=True)
+    recovered_runs = [sorted(recovered.get(key, ())) for key in keys]
     return candidates.assign(recovered=[bool(value) for value in recovered_runs], recovered_runs=recovered_runs)
 
 
-def run_reinjection(run_root: Path, output: Path) -> Path:
+def run_reinjection(run_root: Path, output: Path) -> None:
     """Measure recovery of discovery peptides in each held-out fold.
 
     Parameters
@@ -101,19 +97,11 @@ def run_reinjection(run_root: Path, output: Path) -> Path:
     run_root : Path
         Analysis directory with search reports and retained discovery peptides.
     output : Path
-        New directory for the recovery tables.
-
-    Returns
-    -------
-    Path
-        The completion record listing the per-fold summary and candidate table.
+        New directory receiving ``candidate_recovery.parquet`` and ``per_fold.csv``.
     """
     observations, candidates = prepare_validation_inputs(run_root)
     recovery = candidate_recovery(candidates, observations)
     output.mkdir(parents=True)
     recovery.to_parquet(output / "candidate_recovery.parquet", index=False)
-    per_fold = recovery.groupby("fold").agg(candidates=("sequence", "size"), recovered=("recovered", "sum"))
+    per_fold = recovery.groupby("fold").agg(candidates=("normalized_sequence", "size"), recovered=("recovered", "sum"))
     per_fold.reset_index().to_csv(output / "per_fold.csv", index=False)
-    outputs = {"candidate_recovery": output / "candidate_recovery.parquet", "per_fold": output / "per_fold.csv"}
-    write_json(output / "COMPLETE.json", {"outputs": {name: str(path) for name, path in outputs.items()}})
-    return output / "COMPLETE.json"

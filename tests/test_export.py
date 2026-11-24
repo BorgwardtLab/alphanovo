@@ -10,10 +10,10 @@ from alphabase.spectral_library.annotate import annotate_spectrum
 from alphabase.spectral_library.flat import SpecLibFlat
 from alphabase.spectral_library.metrics import apply_precursor_metrics
 
+from alphanovo.constants import CHARGED_FRAG_TYPES
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, Results
 from alphanovo.utils.prediction_speclib_writer import (
-    CHARGED_FRAG_TYPES,
     PRECURSOR_METRICS,
     annotate_predictions,
     attach_annotations,

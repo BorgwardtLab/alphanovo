@@ -584,8 +584,8 @@ def submit_dia_search_pipeline(config: DictConfig, repository_root: Path) -> dic
     """
     steps = search.select_steps(config, DIA_SEARCH_STEPS)
     hdf_files, raw_files = validate_selected_steps(config, steps)
-    stage_calls: dict[str, tuple[Callable[..., None], tuple]] = {
-        DIASearchStep.INFERENCE: (search.run_inference_job, (repository_root, hdf_files)),
+    stage_calls: dict[str, tuple[Callable[..., None], tuple | list[tuple]]] = {
+        DIASearchStep.INFERENCE: (search.run_inference_job, [(repository_root, path) for path in hdf_files]),
         DIASearchStep.EXTEND_FASTA: (search.run_extend_fasta_job, ()),
         DIASearchStep.SEARCH: (run_search_job, (raw_files,)),
         DIASearchStep.ANALYSIS: (_run_analysis_job, ()),

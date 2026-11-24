@@ -183,7 +183,7 @@ def _display_category(category: str) -> str:
         mpnst_dia.OTHER_REFERENCE: "other reference",
         mpnst_dia.NOVEL: "unassigned",
         mpnst_dia.VARIANT: "SNV-supported",
-        mpnst_dia.MAPPED: "genome/transcriptome",
+        mpnst_dia.MAPPED: "genome / transcriptome",
     }.get(category, category)
 
 

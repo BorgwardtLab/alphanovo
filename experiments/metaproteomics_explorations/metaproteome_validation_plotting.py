@@ -6,7 +6,6 @@ their left edge. The sequence alignment is drawn in points and redrawn at every 
 """
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -20,8 +19,6 @@ from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH
 from experiments.metaproteomics_explorations import metaproteome_plotting as plotting
 
-TEXT_PT = plot_settings.font_sizes["medium"]
-LW = plot_settings.linewidths
 PAIRED_BAR_HEIGHT = 0.38
 WINDOW_MARGIN = 0.6
 ALIGNMENT_LABELS = ("identified peptide", "UHGP-100 member", "UHGP-90 representative")
@@ -118,22 +115,20 @@ def attribution_rows(source_counts: pd.DataFrame) -> list[dict]:
     ]
 
 
-def mapping_rows(mapping_counts: pd.DataFrame, definition: str) -> list[dict]:
-    """Count mapped, unmapped and incompletely searched peptides under one reference definition.
+def mapping_rows(mapping_counts: pd.DataFrame) -> list[dict]:
+    """Count mapped, unmapped and incompletely searched peptides found in any reference.
 
     Parameters
     ----------
     mapping_counts : pandas.DataFrame
-        Counts with ``definition``, ``state`` and ``distinct_peptides``.
-    definition : str
-        ``any_reference`` or ``uniref100``.
+        Counts with ``state`` and ``distinct_peptides``.
 
     Returns
     -------
     list of dict
         One row per mapping state.
     """
-    mapping = mapping_counts.loc[mapping_counts.definition.eq(definition)].set_index("state")
+    mapping = mapping_counts.set_index("state")
     return [
         {"category": state, "display": label, "Peptides": int(mapping.loc[state, "distinct_peptides"])}
         for state, label in MAPPING_STATES
@@ -205,24 +200,16 @@ def differing_residues(alignment: dict, window: dict) -> tuple[str, str]:
 
 def _draw_recovery(ax: Axes, rows: list[dict]) -> None:
     """Bar the share of each fold's candidates whose sequence the held-out search reports."""
-    positions = np.arange(len(rows))[::-1]
-    bars = ax.barh(positions, [row["percent"] for row in rows], height=plotting.BAR_HEIGHT, color=BLUE)
     labels = [f"{row['percent']:.1f}% of {row['candidates']:,}" for row in rows]
-    ax.bar_label(bars, labels=labels, padding=layout.BAR_LABEL_PAD_PT)
-    ax.set_yticks(positions, [f"fold {row['fold']}" for row in rows])
-    ax.set(
-        xlim=(0, 100),
-        ylim=(-0.5, len(rows) - 0.5),
-        xticks=[0, 50, 100],
-        xlabel="% of candidates from discovery injections",
-    )
+    plotting.labelled_bars(ax, [row["percent"] for row in rows], labels, [f"fold {row['fold']}" for row in rows])
+    ax.set(xlim=(0, 100), xticks=[0, 50, 100], xlabel="% of candidates from discovery injections")
     ax.set_title("candidates recovered in held-out injections")
 
 
 def _alignment_grid() -> tuple[float, float]:
     """Width of the label column and pitch of one residue in the sequence alignment, in points."""
-    start = max(layout.text_width(label, TEXT_PT) for label in ALIGNMENT_LABELS) + TEXT_PT
-    return start, 1.2 * layout.text_width("W", TEXT_PT)
+    start = max(layout.text_width(label, plotting.TEXT_PT) for label in ALIGNMENT_LABELS) + plotting.TEXT_PT
+    return start, 1.2 * layout.text_width("W", plotting.TEXT_PT)
 
 
 def _draw_alignment(ax: Axes, width: float, height: float, spellings: tuple[str, str, str]) -> None:
@@ -286,9 +273,9 @@ def _draw_window(ax: Axes, peaks: pd.DataFrame, window: dict, residues: tuple[st
     margin = WINDOW_MARGIN * (high - low)
     inside = peaks.loc[peaks.mz.between(low - margin, high + margin)]
     scale = float(peaks.loc[peaks.mz.eq(observed), "intensity"].max())
-    ax.vlines(inside.mz, 0, inside.intensity / scale, colors=MUTED, linewidth=LW["small"])
-    ax.vlines(observed, 0, 1, colors=ION_COLORS[series], linewidth=LW["large"])
-    ax.vlines(alternative, 0, 1, colors=INK, linestyles="dashed", linewidth=LW["medium"])
+    ax.vlines(inside.mz, 0, inside.intensity / scale, colors=MUTED, linewidth=plotting.LW["small"])
+    ax.vlines(observed, 0, 1, colors=ION_COLORS[series], linewidth=plotting.LW["large"])
+    ax.vlines(alternative, 0, 1, colors=INK, linestyles="dashed", linewidth=plotting.LW["medium"])
     observed_label, expected_label = _window_labels(window, residues)
     for x, text, color in ((observed, observed_label, ION_COLORS[series]), (alternative, expected_label, INK)):
         ax.annotate(
@@ -311,35 +298,25 @@ def _draw_window(ax: Axes, peaks: pd.DataFrame, window: dict, residues: tuple[st
 def _draw_omissions(ax: Axes, values: dict) -> None:
     """Bar the nested AlphaNovo peptide sets found in UHGP-100, labelled with shares of the first."""
     eligible = values["eligible"]
-    positions = np.arange(len(CLUSTERING_ROWS))[::-1]
     counts = [values[key] for key, _ in CLUSTERING_ROWS]
-    bars = ax.barh(positions, counts, height=plotting.BAR_HEIGHT, color=BLUE)
     labels = [f"{counts[0]:,}", *(f"{count:,} ({100 * count / eligible:.1f}%)" for count in counts[1:])]
-    ax.bar_label(bars, labels=labels, padding=layout.BAR_LABEL_PAD_PT)
-    ax.set_yticks(positions, [label for _, label in CLUSTERING_ROWS])
-    ax.set(ylim=(-0.5, len(CLUSTERING_ROWS) - 0.5), xlabel=f"peptides (% of {eligible:,})")
+    plotting.labelled_bars(ax, counts, labels, [label for _, label in CLUSTERING_ROWS])
+    ax.set_xlabel(f"peptides (% of {eligible:,})")
     ax.xaxis.set_major_locator(MaxNLocator(3, integer=True))
     ax.xaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
     ax.set_title("AlphaNovo peptides found in UHGP-100")
 
 
-def _share(count: int, denominator: int) -> str:
-    percent = 100 * count / denominator
-    return f"{percent:.1f}%" if percent == 0 or percent >= 0.1 else f"{percent:.2g}%"
-
-
 def _draw_census(ax: Axes, rows: list[dict], series: tuple[tuple[str, str], ...], denominator: int, title: str) -> None:
     """Bar each category's distinct peptides per series, labelled with counts and shares of the population."""
-    positions = np.arange(len(rows))[::-1]
     height = plotting.BAR_HEIGHT if len(series) == 1 else PAIRED_BAR_HEIGHT
     for index, (name, color) in enumerate(series):
         offset = ((len(series) - 1) / 2 - index) * height * 1.1
         values = [row[name] for row in rows]
-        bars = ax.barh(positions + offset, values, height=height, color=color)
-        labels = [f"{value:,} ({_share(value, denominator)})" for value in values]
-        ax.bar_label(bars, labels=labels, padding=layout.BAR_LABEL_PAD_PT)
-    ax.set_yticks(positions, [row["display"] for row in rows])
-    ax.set(ylim=(-0.5, len(rows) - 0.5), xlabel=f"{POPULATION} (% of {denominator:,})")
+        labels = [f"{value:,} ({plotting.share(value, denominator)})" for value in values]
+        ticks = [row["display"] for row in rows]
+        plotting.labelled_bars(ax, values, labels, ticks, offset, height=height, color=color)
+    ax.set_xlabel(f"{POPULATION} (% of {denominator:,})")
     ax.xaxis.set_major_locator(MaxNLocator(3, integer=True))
     ax.xaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
     ax.set_title(title)
@@ -458,49 +435,20 @@ def render(  # noqa: PLR0913
 
     def place() -> list[float]:
         boxes, _ = _layout(fig, axes, settings, row_counts, window_width)
-        for name, ax in axes.items():
-            ax.set_position(layout.page_rect(fig, *boxes[name]))
+        coordinates = layout.place_axes(fig, axes, boxes)
         _draw_alignment(axes["alignment"], *boxes["alignment"][2:], spellings)
         spectra.fit_spectrum_headroom(axes["spectrum"], coverage)
         spectra.fit_spectrum_headroom(axes["window"])
         plotting.reserve_key(axes["attribution"], attribution_key, len(attribution))
         for name in ("mapping", "clustering", "attribution"):
             layout.fit_bar_labels(axes[name])
-        return [value for box in boxes.values() for value in box]
+        return coordinates
 
     layout.settle_layout(fig, place)
     _, letters = _layout(fig, axes, settings, row_counts, window_width)
     start, cell = _alignment_grid()
     if start + len(alignment["member_sequence"]) * cell > axes["alignment"].bbox.width * PT_PER_INCH / fig.dpi:
         raise ValueError("The Figure 5 supplement alignment does not fit its column")
-    for row, reference in settings["letter_rows"]:
-        baseline = layout.title_baseline_pt(axes[reference])
-        for letter in row:
-            layout.panel_letter(fig, letters[letter], baseline, letter)
+    layout.write_panel_letters(fig, axes, letters, settings["letter_rows"])
     layout.save_artwork(fig, output / "figure5_supplementary.pdf")
     plt.close(fig)
-
-
-def alignment_record(example: dict, pair: SimpleNamespace, locus: SimpleNamespace) -> dict[str, str]:
-    """Cut the selected locus from the member and representative alignment.
-
-    Parameters
-    ----------
-    example : dict
-        Selected example with its accepted ``source_sequence``.
-    pair : SimpleNamespace
-        Member and representative alignment of the selected pair.
-    locus : SimpleNamespace
-        Alignment coordinates of the selected locus.
-
-    Returns
-    -------
-    dict of str to str
-        Accepted, member and representative spellings of the locus.
-    """
-    start, end = int(locus.alignment_start0), int(locus.alignment_end0)
-    return {
-        "accepted_sequence": example["source_sequence"],
-        "member_sequence": pair.member_alignment[start:end],
-        "representative_sequence": pair.representative_alignment[start:end],
-    }

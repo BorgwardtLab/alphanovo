@@ -12,31 +12,26 @@ prediction CSVs and mzML files. Searches run stock FragPipe through the
 [shared DDA workflow](../../docs/dda_search_workflow.md) with the settings in
 `config/dda_search.yaml`. [AGENTS.md](AGENTS.md) records the counting rules.
 
-From the repository root, submit the stages. Each `submit` prints the
-SLURM job ID; `--after` starts a stage only once the named jobs succeed, and
-`--array-parallelism` limits how many candidate or search array tasks run at once.
+From the repository root, submit the stages:
 
 ```bash
-config=experiments/metaproteomics_explorations/metaproteome.yaml
-metaproteome() { uv run python -m experiments.metaproteomics_explorations.metaproteome_workflow "$@" --config "$config"; }
-reference=$(metaproteome submit --stage reference-prepare)
-labels=$(metaproteome submit --stage reference-search --array-parallelism 4 --after "$reference")
-inputs=$(metaproteome submit --stage inputs --after "$labels")
-candidates=$(metaproteome submit --stage candidates --array-parallelism 2 --after "$inputs")
-prepare=$(metaproteome submit --stage prepare --after "$candidates")
-search=$(metaproteome submit --stage search --array-parallelism 4 --after "$prepare")
-report=$(metaproteome submit --stage report --after "$search")
-taxonomy=$(metaproteome submit --stage taxonomy --after "$report")
-validation=$(metaproteome submit --stage validation --after "$report")
-metaproteome submit --stage render --after "$taxonomy" --after "$validation"
+uv run python -m experiments.metaproteomics_explorations.metaproteome_workflow
 ```
 
-The reference-only searches run first because their accepted matches label the spectra on which
-the prediction score cutoffs are calibrated: `inputs` keeps the predictions of each acquisition
-at a 5% pseudo-FDR (`selection.fdr`) through the
-[pseudo-FDR filter](../../docs/dda_search_workflow.md#pseudo-fdr-filtering). Candidates run one
-array task per discovery set and each search stage one per search. Rendering requires the Arimo
-font.
+The workflow prints the job IDs for the submitted SLURM chain. Each stage starts once the
+previous stage succeeds and requests the CPUs, memory and time in its `workflow.stages` entry.
+The candidates and search stages run one array task per discovery set or search. To resume the
+chain at a stage, set `workflow.from_stage`. To submit a single stage on existing inputs, set
+`workflow.only_stage`. For one named search, use `workflow.only_stage=search workflow.search_name=all12_B`.
+
+The reference-only searches come first because their accepted matches label the spectra on which
+the prediction score cutoffs are calibrated. They do not depend on the predictions, so
+`reference_searches` can name the `searches` directory of an earlier run with the same references
+and acquisitions. `reference-prepare` then links those searches, and `submit` leaves out
+`reference-search`. `inputs` keeps the predictions of each acquisition at a 5% pseudo-FDR
+(`selection.fdr`) through the
+[pseudo-FDR filter](../../docs/dda_search_workflow.md#pseudo-fdr-filtering). Rendering requires the
+Arimo font.
 
 ## Terms
 
@@ -63,15 +58,14 @@ Its predictions remain in the control exclusion checks. The pairing receipt reco
 dropped candidates.
 
 ```bash
-ssh -F /dev/null hpcl11
-cd /fs/gpfs41/lv07/fileset03/home/b_mann/lebedev/alphanovo/worktrees/pr305-fixes
 uv run python -m experiments.metaproteomics_explorations.entrapment submit \
   --config experiments/metaproteomics_explorations/entrapment.yaml
 ```
 
-The configuration selects the saved pooled search and a fresh `paths.output_dir`.
+The configuration selects the saved Figure 5 run (`source_root`) and the output directory
+(`paths.output_dir`).
 The shared search executor chains preparation, one search, analysis and rendering
-on hpcl11. Use `submit --stage prepare` to generate and check inputs without
+on the configured partition. Use `submit --stage prepare` to generate and check inputs without
 submitting a search. Each stage's resources use the shared `workflow.stages` format.
 The saved FragPipe settings and pooled rescoring population are reused. Each
 candidate sits next to its control in the FASTA, followed by their reversed
@@ -81,7 +75,6 @@ Analysis refilters the scored search at the existing DDA FDR thresholds and repo
 the shared lower, combined and paired estimates, before and after requiring PSM
 probability ≥0.99. Counts use distinct complete I/L-equivalent candidate/control
 sequences of 9–30 residues. The denominator excludes reference-shared assignments
-and shorter digestion products. Per-acquisition summaries use the pooled filters.
-The output directory holds the pairing receipt, pooled
-and per-acquisition sweep CSVs, the 1% summary and editable PDF/PNG calibration
-plots. Temporary files and caches also stay in that directory.
+and shorter digestion products. The output directory holds the pairing receipt,
+the pooled sweep CSV and editable PDF/PNG calibration plots. Temporary files and
+caches also stay in that directory.

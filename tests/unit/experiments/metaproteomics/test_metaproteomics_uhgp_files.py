@@ -29,16 +29,14 @@ def test_release_membership_join_retains_distinct_originals_and_conflicts(tmp_pa
         fasta90=fasta90,
         output=output,
     )
-    assert len(pd.read_parquet(output / "queries.parquet")) == 4
     coverage = pd.read_parquet(output / "coverage.parquet").set_index("member_id")
     assert coverage.loc["u1", "status"] == "complete"
     assert coverage.loc["u1", "original_members"] == 2
-    assert coverage.loc["u1", "representative_links"] == 3
     assert coverage.loc["u2", "status"] == "incomplete_original_member_join"
     assert coverage.loc["u3", "status"] == "missing_uhgp100_self_membership"
     assert coverage.loc["u4", "status"] == "missing_uhgp100_membership"
     conflicts = pd.read_parquet(output / "conflicts.parquet")
-    assert conflicts.to_dict("records") == [{"original_member_id": "a", "representative_count": 2}]
+    assert conflicts.to_dict("records") == [{"original_member_id": "a"}]
     assert len(pd.read_parquet(output / "links.parquet")) == 5
     assert (output / "representatives.fasta").read_text() == fasta90.read_text()
 
@@ -56,6 +54,5 @@ def test_empty_membership_queries_export_typed_empty_tables(tmp_path: Path) -> N
         hits=hits,
         output=tmp_path,
     )
-    assert pq.read_table(tmp_path / "queries.parquet").num_rows == 0
     assert pq.read_table(tmp_path / "links.parquet").num_rows == 0
     assert pq.read_schema(tmp_path / "coverage.parquet").field("original_members").type == pa.int64()

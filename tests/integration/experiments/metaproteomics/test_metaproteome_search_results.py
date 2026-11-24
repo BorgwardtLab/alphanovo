@@ -6,9 +6,10 @@ import json
 import pandas as pd
 import pytest
 
+from alphanovo.utils.io import json2dict
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations import metaproteome_search_results as results
-from experiments.metaproteomics_explorations.metaproteome_inputs import read_json, write_json
+from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
 
 PARENT = "MPEPTIDEKPEPTIDEK"
 AN = "a|alphanovo_1"
@@ -21,12 +22,17 @@ PSM_FIELDS = (
     "Mapped Proteins",
     "Probability",
     "Assigned Modifications",
-    "Calculated Peptide Mass",
-    "Calibrated Observed Mass",
     "Observed M/Z",
     "Retention",
 )
 PEPTIDE_FIELDS = ("Peptide", "Protein", "Mapped Proteins")
+SEARCH_LABELS = {
+    "pooled_standard": ("pooled", "pooled_standard", "standard"),
+    "pooled_augmented": ("pooled", "pooled_augmented", "augmented"),
+    "crossfit_A_standard": ("A", "baseline", "standard"),
+    "crossfit_A_augmented": ("A", "heldout_augmented", "augmented"),
+    "all12_A": ("A", "all_injection_discovery", "augmented"),
+}
 ION_FIELDS = ("Peptide Sequence", "Modified Sequence", "Charge", "Protein", "Mapped Proteins")
 
 
@@ -47,8 +53,6 @@ def _psm(sequence="PEPTIDEK", scan=1, protein="reference", mapped="", modified="
         "Mapped Proteins": mapped,
         "Assigned Modifications": "",
         "Probability": "0.99",
-        "Calculated Peptide Mass": "927.4549",
-        "Calibrated Observed Mass": "927.4549",
         "Observed M/Z": "464.7347",
         "Retention": "1200.25",
     }
@@ -81,8 +85,10 @@ def search_report(tmp_path):
         config = tmp_path / f"{name}.yaml"
         write_json(config, {"paths": {"output_dir": str(reports.parent)}})
         prepared = tmp_path / "PREPARED.json"
-        searches = read_json(prepared)["searches"] if prepared.exists() else []
-        prepared.write_text(json.dumps({"searches": [*searches, {"name": name, "config": str(config)}]}))
+        searches = json2dict(prepared)["searches"] if prepared.exists() else []
+        fold, condition, search = SEARCH_LABELS[name]
+        row = {"name": name, "config": str(config), "fold": fold, "condition": condition, "search": search}
+        prepared.write_text(json.dumps({"searches": [*searches, row]}))
         output = tmp_path / "reporting" / "searches" / name
         results.prepare_search(tmp_path, name, output)
         return pd.read_parquet(output / "accepted.parquet"), pd.read_parquet(output / "peptide_report.parquet")
