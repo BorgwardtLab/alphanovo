@@ -81,18 +81,15 @@ def _prepare(config: dict) -> None:
     inputs.prepare_searches(config, raw, populations)
 
 
-def _search_names(config: dict, stage: Stage) -> list[str]:
+def _search_names(config: dict, stage: Stage, name: str | None = None) -> list[str]:
+    if name is not None:
+        return [name]
     populations = inputs.search_populations(inputs.read_cohort(Path(config["cohort"])), config["folds"])
     return [population["name"] for population in inputs.select_searches(populations, expanded=stage == Stage.SEARCH)]
 
 
 def _search(config: dict, stage: Stage, name: str | None = None) -> None:
-    names = _search_names(config, stage)
-    if name is not None:
-        if name not in names:
-            raise ValueError(f"Unknown search population for stage {stage}: {name}")
-        names = [name]
-    for selected in names:
+    for selected in _search_names(config, stage, name):
         logger.info("Native search: {}", selected)
         inputs.search_one(config, selected)
 
@@ -155,8 +152,7 @@ def _run_job(config: DictConfig, stage: Stage, search_name: str | None = None, s
 
 def _job_arguments(config: dict, stage: Stage, search_name: str | None) -> tuple | list[tuple]:
     if stage in SEARCH_STAGES:
-        names = [search_name] if search_name is not None else _search_names(config, stage)
-        return [(stage, name) for name in names]
+        return [(stage, name) for name in _search_names(config, stage, search_name)]
     if stage == Stage.CANDIDATES:
         rows = inputs.read_cohort(Path(config["cohort"]))
         scopes = screening.discovery_scopes({"runs": rows, "folds": inputs.cohort_folds(rows, config["folds"])})
@@ -189,12 +185,13 @@ def submit(config: DictConfig) -> dict[str, str]:
     steps = select_steps(config, tuple(Stage))
     if only_stage is None and config.reference_searches is not None:
         steps = tuple(step for step in steps if step != Stage.REFERENCE_SEARCH)
+    stage_calls = {step.value: (_run_job, _job_arguments(configuration, step, search_name)) for step in steps}
     if Stage.REFERENCE_PREPARE in steps:
         root.mkdir(parents=True, exist_ok=False)
     return submit_stages(
         config,
         steps,
-        {step.value: (_run_job, _job_arguments(configuration, step, search_name)) for step in steps},
+        stage_calls,
         "submitted_jobs.json" if only_stage is None else f"submitted_{only_stage}.json",
     )
 
