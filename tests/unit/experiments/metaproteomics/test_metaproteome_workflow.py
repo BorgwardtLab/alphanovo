@@ -3,8 +3,7 @@
 from pathlib import Path
 
 import pytest
-from omegaconf import OmegaConf
-from typer.testing import CliRunner
+from omegaconf import DictConfig, OmegaConf
 
 from experiments.metaproteomics_explorations import metaproteome_workflow as workflow
 
@@ -24,31 +23,19 @@ def submitted(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
 
 
 @pytest.fixture
-def write_config(tmp_path, cohort_path, metaproteome_config):
-    def write(reference_searches: str | None) -> Path:
-        path = tmp_path / "metaproteome.yaml"
-        config = {
-            **metaproteome_config,
-            "cohort": str(cohort_path),
-            "paths": {"output_dir": str(tmp_path / "run")},
-            "reference_searches": reference_searches,
-        }
-        OmegaConf.save(OmegaConf.create(config), path)
-        return path
-
-    return write
-
-
-def invoke_submit(config: Path, *arguments: str) -> None:
-    result = CliRunner().invoke(workflow.app, ["submit", "--config", str(config), *arguments])
-    assert result.exit_code == 0, result.output
+def config(tmp_path: Path, cohort_path: Path) -> DictConfig:
+    config = OmegaConf.load(Path(workflow.__file__).with_name("metaproteome.yaml"))
+    config.cohort = str(cohort_path)
+    config.paths.output_dir = str(tmp_path / "run")
+    return config
 
 
 @pytest.mark.parametrize("reused", [False, True])
 def test_submit_queues_the_chain_with_one_task_per_discovery_set_and_search(
-    tmp_path, write_config, submitted, search_names, reused
+    tmp_path, config, submitted, search_names, reused
 ):
-    invoke_submit(write_config(str(tmp_path / "earlier") if reused else None))
+    config.reference_searches = str(tmp_path / "earlier") if reused else None
+    workflow.submit(config)
 
     (call,) = submitted
     steps = [stage for stage in Stage if not (reused and stage == Stage.REFERENCE_SEARCH)]
@@ -62,10 +49,13 @@ def test_submit_queues_the_chain_with_one_task_per_discovery_set_and_search(
     assert call["manifest_name"] == "submitted_jobs.json"
 
 
-def test_submit_one_search_queues_a_single_task(tmp_path, write_config, submitted):
-    invoke_submit(write_config(None), "--stage", "search", "--search-name", "all12_B")
+def test_submit_one_search_queues_a_single_task(config, submitted):
+    config.workflow.only_stage = "search"
+    config.workflow.search_name = "all12_B"
+    jobs = workflow.submit(config)
 
     (call,) = submitted
+    assert jobs == {"search": "42"}
     assert call["steps"] == (Stage.SEARCH,)
     assert call["stage_calls"]["search"][1] == [(Stage.SEARCH, "all12_B")]
     assert call["manifest_name"] == "submitted_search.json"

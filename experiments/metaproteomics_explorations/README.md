@@ -15,15 +15,14 @@ prediction CSVs and mzML files. Searches run stock FragPipe through the
 From the repository root, submit the stages:
 
 ```bash
-uv run python -m experiments.metaproteomics_explorations.metaproteome_workflow submit \
-  --config experiments/metaproteomics_explorations/metaproteome.yaml
+uv run python -m experiments.metaproteomics_explorations.metaproteome_workflow
 ```
 
-`submit` queues the stages as one SLURM chain in which each stage starts once the previous one
-succeeds, and prints their job IDs. Each stage requests the CPUs, memory and time of its
-`workflow.stages` entry, and the candidates and search stages run one array task per discovery set
-or search. `--stage` submits a single stage on existing inputs and `--search-name` a single search.
-`run --stage` executes one stage in the current allocation.
+The workflow prints the job IDs for the submitted SLURM chain. Each stage starts once the
+previous stage succeeds and requests the CPUs, memory and time in its `workflow.stages` entry.
+The candidates and search stages run one array task per discovery set or search. To resume the
+chain at a stage, set `workflow.from_stage`. To submit a single stage on existing inputs, set
+`workflow.only_stage`. For one named search, use `workflow.only_stage=search workflow.search_name=all12_B`.
 
 The reference-only searches come first because their accepted matches label the spectra on which
 the prediction score cutoffs are calibrated. They do not depend on the predictions, so

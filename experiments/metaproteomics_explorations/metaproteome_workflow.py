@@ -1,4 +1,4 @@
-"""Build Figure 5 from saved predictions, measured spectra and protein references.
+r"""Build Figure 5 from saved predictions, measured spectra and protein references.
 
 The configured steps run the reference-only searches, filter predictions at a
 pseudo-FDR calibrated on their accepted matches, select discovery peptides, run the
@@ -8,23 +8,24 @@ in its own SLURM job with the resources of its ``workflow.stages`` entry.
 
 Run from the repository root::
 
-    uv run python -m experiments.metaproteomics_explorations.metaproteome_workflow --help
+    uv run python -m experiments.metaproteomics_explorations.metaproteome_workflow
+    uv run python -m experiments.metaproteomics_explorations.metaproteome_workflow \
+        workflow.only_stage=search workflow.search_name=all12_B
 
-``submit`` queues the steps as one chain in which every step waits for the previous one
-to succeed, and prints their job IDs. ``run`` executes one step in the current allocation.
+``submit`` queues the selected stages in order and returns their job IDs. Each stage
+waits for the previous one to succeed. Set ``workflow.from_stage`` to resume a chain.
 """
 
 from enum import StrEnum
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Annotated, cast
+from typing import cast
 
-import typer
-from hydra import compose, initialize_config_dir
+import hydra
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 
-from alphanovo.cli.search import submit_stages
+from alphanovo.cli.search import select_steps, submit_stages
 from alphanovo.utils.io import json2dict
 from experiments.metaproteomics_explorations import metaproteome_clustering as clustering
 from experiments.metaproteomics_explorations import metaproteome_inputs as inputs
@@ -33,8 +34,6 @@ from experiments.metaproteomics_explorations import metaproteome_screening as sc
 from experiments.metaproteomics_explorations import metaproteome_search_results as reporting
 from experiments.metaproteomics_explorations import metaproteome_taxonomy as taxonomy
 from experiments.metaproteomics_explorations import metaproteome_validation as validation
-
-app = typer.Typer(add_completion=False, no_args_is_help=True)
 
 
 class Stage(StrEnum):
@@ -123,7 +122,7 @@ def execute(config: dict, stage: Stage, *, search_name: str | None = None, scope
     Parameters
     ----------
     config : dict
-        Resolved Figure 5 configuration with its own path under ``configuration``.
+        Resolved Figure 5 configuration.
     stage : Stage
         Step to run.
     search_name : str or None, optional
@@ -165,57 +164,47 @@ def _job_arguments(config: dict, stage: Stage, search_name: str | None) -> tuple
     return (stage,)
 
 
-@app.command("run")
-def run_cli(
-    config: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
-    stage: Annotated[Stage, typer.Option()],
-    search_name: Annotated[str | None, typer.Option()] = None,
-    scope: Annotated[str | None, typer.Option()] = None,
-) -> None:
-    """Run one processing step in the current allocation."""
-    with initialize_config_dir(version_base="1.3", config_dir=str(config.parent.resolve())):
-        composed = compose(config.stem)
-    configuration = cast("dict", OmegaConf.to_container(composed, resolve=True))
-    configuration["configuration"] = str(config.resolve())
-    execute(configuration, stage, search_name=search_name, scope=scope)
+def submit(config: DictConfig) -> dict[str, str]:
+    """Submit the selected Figure 5 stages as a SLURM dependency chain.
 
+    A chain skips the reference search when ``reference_searches`` is set.
+    The candidates and search stages run one array task per discovery set or search.
 
-@app.command("submit")
-def submit_cli(
-    config: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
-    stage: Annotated[Stage | None, typer.Option(help="Submit only this step, using existing inputs")] = None,
-    search_name: Annotated[str | None, typer.Option(help="Submit only this search of a search step")] = None,
-) -> None:
-    """Submit the processing steps as one SLURM chain and print their job IDs.
+    Parameters
+    ----------
+    config : DictConfig
+        Figure 5 inputs, stage selection and per-stage resources.
 
-    Without ``--stage``, every step is queued, except ``reference-search`` when
-    ``reference_searches`` links the reference-only searches of an earlier run. The
-    candidates and search steps run one array task per discovery set or search.
+    Returns
+    -------
+    dict of str to str
+        SLURM job ID for each submitted stage.
     """
-    with initialize_config_dir(version_base="1.3", config_dir=str(config.parent.resolve())):
-        composed = compose(config.stem)
-    configuration = cast("dict", OmegaConf.to_container(composed, resolve=True))
-    configuration["configuration"] = str(config.resolve())
-    if search_name is not None and stage not in SEARCH_STAGES:
-        raise ValueError("--search-name is valid only for a search stage")
-    root = Path(configuration["paths"]["output_dir"])
-    if stage is not None:
-        steps = (stage,)
-    elif configuration["reference_searches"] is None:
-        steps = tuple(Stage)
-    else:
-        steps = tuple(step for step in Stage if step != Stage.REFERENCE_SEARCH)
+    configuration = cast("dict", OmegaConf.to_container(config, resolve=True))
+    only_stage = config.workflow.only_stage
+    search_name = config.workflow.search_name
+    if search_name is not None and only_stage not in SEARCH_STAGES:
+        raise ValueError("workflow.search_name is valid only when workflow.only_stage is a search stage")
+    root = Path(config.paths.output_dir)
+    steps = select_steps(config, tuple(Stage))
+    if only_stage is None and config.reference_searches is not None:
+        steps = tuple(step for step in steps if step != Stage.REFERENCE_SEARCH)
     if Stage.REFERENCE_PREPARE in steps:
         root.mkdir(parents=True, exist_ok=False)
-    jobs = submit_stages(
-        OmegaConf.create(configuration),
+    return submit_stages(
+        config,
         steps,
         {step.value: (_run_job, _job_arguments(configuration, step, search_name)) for step in steps},
-        "submitted_jobs.json" if stage is None else f"submitted_{stage.value}.json",
+        "submitted_jobs.json" if only_stage is None else f"submitted_{only_stage}.json",
     )
-    for name, job_id in jobs.items():
-        typer.echo(f"{name}={job_id}")
+
+
+@hydra.main(version_base="1.3", config_path=".", config_name="metaproteome")
+def main(config: DictConfig) -> None:
+    """Submit the configured Figure 5 stages and log their job IDs."""
+    job_ids = submit(config)
+    logger.info("Submitted Figure 5 stages: {}", job_ids)
 
 
 if __name__ == "__main__":
-    app()
+    main()

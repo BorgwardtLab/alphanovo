@@ -45,6 +45,9 @@ validation:
     window_fragment: {series: y, number: 2, charge: 1}
 
 workflow:
+  from_stage: reference-prepare
+  only_stage: null
+  search_name: null
   executor:
     cluster: slurm
     folder: ${paths.output_dir}/logs/submitit/%j
@@ -111,3 +114,8 @@ workflow:
       name: metaproteome-render
       cpus_per_task: 4
       mem_gb: 8
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
