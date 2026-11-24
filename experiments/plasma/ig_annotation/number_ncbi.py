@@ -10,8 +10,8 @@ from anarcii import Anarcii
 from anarcii.classifii import Classifii
 from Bio.SeqIO.FastaIO import SimpleFastaParser
 
-from alphanovo.constants.imgt import LOCUS_BY_CHAIN
 from experiments.plasma.ig_annotation.number_ig_regions import validate_numbering
+from experiments.plasma.imgt import LOCUS_BY_CHAIN
 from experiments.plasma.provenance.provenance_common import load_config
 
 app = typer.Typer(add_completion=False)

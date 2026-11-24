@@ -9,7 +9,7 @@ from itertools import batched
 
 from anarcii import Anarcii
 
-from alphanovo.constants.imgt import REGIONS
+from experiments.plasma.imgt import REGIONS
 from experiments.plasma.provenance.provenance_common import sequence_id
 
 

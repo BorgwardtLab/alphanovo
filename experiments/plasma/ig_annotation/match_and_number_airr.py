@@ -15,7 +15,7 @@ import typer
 from Bio.SeqIO.FastaIO import SimpleFastaParser
 from loguru import logger
 
-from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report, split_entrapment_observations
+from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
 from alphanovo.utils.fasta_mapping import fork_pool
 from alphanovo.utils.io import write_tsv_atomic
 from alphanovo.utils.logging import configure_logging
@@ -25,6 +25,7 @@ from experiments.plasma.ig_annotation.number_ig_regions import (
     schematic_positions,
     sequence_id,
 )
+from experiments.plasma.protein_origins import split_entrapment_observations
 from experiments.plasma.provenance import sequence_relation
 from experiments.plasma.provenance.airr_inputs import DONORS, donor_from_path, donor_from_run
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, load_config, read_mapping_evidence

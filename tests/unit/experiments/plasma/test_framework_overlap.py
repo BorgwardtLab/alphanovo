@@ -3,7 +3,7 @@ import gzip
 import hashlib
 import json
 
-from alphanovo.constants.imgt import REGIONS
+from experiments.plasma.imgt import REGIONS
 from experiments.plasma.provenance import framework_matching as framework
 from experiments.plasma.provenance import framework_ncbi as ncbi
 

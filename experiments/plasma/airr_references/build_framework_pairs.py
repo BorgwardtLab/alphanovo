@@ -6,8 +6,8 @@ import pandas as pd
 import pyarrow.parquet as pq
 import typer
 
-from alphanovo.constants.imgt import AIRR_REGION_COLUMNS, PAIR_COLUMNS
 from alphanovo.utils.io import write_tsv_atomic
+from experiments.plasma.imgt import AIRR_REGION_COLUMNS, PAIR_COLUMNS
 from experiments.plasma.provenance.airr_inputs import DONORS
 
 app = typer.Typer(add_completion=False)

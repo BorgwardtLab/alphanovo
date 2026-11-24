@@ -14,7 +14,7 @@ from pathlib import Path
 import pandas as pd
 import typer
 
-from alphanovo.constants.imgt import AIRR_REGION_COLUMNS
+from experiments.plasma.imgt import AIRR_REGION_COLUMNS
 from experiments.plasma.provenance.airr_inputs import donor_from_run
 from experiments.plasma.provenance.provenance_common import load_config
 

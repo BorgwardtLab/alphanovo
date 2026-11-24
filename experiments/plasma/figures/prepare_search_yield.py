@@ -6,12 +6,8 @@ import pandas as pd
 import pyarrow.parquet as pq
 import typer
 
-from alphanovo.utils.dia_report import (
-    DIAReportPolicy,
-    classify_biological_protein_ids,
-    read_accepted_report,
-    split_entrapment_observations,
-)
+from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
+from experiments.plasma.protein_origins import classify_biological_protein_ids, split_entrapment_observations
 from experiments.plasma.provenance.provenance_common import load_config
 
 

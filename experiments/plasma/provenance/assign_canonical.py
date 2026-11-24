@@ -26,12 +26,7 @@ from loguru import logger
 
 from alphanovo.cli.extend_fasta import FilterOptions, load_filtered_prediction_rows, prediction_sequences
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
-from alphanovo.utils.dia_report import (
-    DIAReportPolicy,
-    classify_biological_protein_ids,
-    read_accepted_report,
-    split_entrapment_observations,
-)
+from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
 from alphanovo.utils.fasta_mapping import fork_pool, peptide_search
 from alphanovo.utils.io import write_json_atomic, write_tsv_atomic
 from alphanovo.utils.mass_equivalent import (
@@ -40,6 +35,7 @@ from alphanovo.utils.mass_equivalent import (
     generate_variants,
 )
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.plasma.protein_origins import classify_biological_protein_ids, split_entrapment_observations
 from experiments.plasma.provenance import peptide_projection
 from experiments.plasma.provenance.airr_inputs import donor_from_run, donor_sort_key
 from experiments.plasma.provenance.peptide_projection import project_peptide_evidence

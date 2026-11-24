@@ -10,66 +10,6 @@ import pyarrow.parquet as pq
 DEFAULT_FDR_COLUMNS = ("Q.Value", "Global.Q.Value")
 
 
-@dataclass
-class BiologicalProteinIds:
-    """Literal biological identifiers from one DIA-NN protein assignment."""
-
-    alphanovo: set[str]
-    contaminants: set[str]
-    reference: set[str]
-    origin_missing: bool
-
-
-def classify_biological_protein_ids(value: object) -> BiologicalProteinIds:
-    """Group a DIA-NN assignment by case-insensitive markers, preserving identifier spelling.
-
-    Parameters
-    ----------
-    value : str or missing
-        Semicolon-delimited Protein.Ids from one report observation.
-
-    Returns
-    -------
-    BiologicalProteinIds
-        AlphaNovo, contaminant and reference identifiers, excluding entrapment controls.
-        An empty or missing assignment is marked as having a missing origin.
-    """
-    if not isinstance(value, str):
-        if pd.isna(value):
-            return BiologicalProteinIds(set(), set(), set(), origin_missing=True)
-        raise TypeError("DIA-NN Protein.Ids must contain strings or missing values")
-    identifiers = {identifier.strip() for identifier in value.split(";")} - {""}
-    biological = {identifier for identifier in identifiers if "entrap" not in identifier.lower()}
-    alphanovo = {identifier for identifier in biological if "alphanovo" in identifier.lower()}
-    contaminants = {identifier for identifier in biological if identifier.lower().startswith(("crap", "cont_"))}
-    return BiologicalProteinIds(alphanovo, contaminants, biological - alphanovo - contaminants, not identifiers)
-
-
-def split_entrapment_observations(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Separate observations assigned only to entrapment controls.
-
-    Parameters
-    ----------
-    frame : pandas.DataFrame
-        Report observations containing ``Protein.Ids``. Apply confidence filters
-        before calling this function when counting accepted exclusions.
-
-    Returns
-    -------
-    tuple[pandas.DataFrame, pandas.DataFrame]
-        Biological or unknown-origin observations, then control-only observations.
-        Mixed biological/control assignments, empty identifiers, original columns,
-        duplicate observations and index labels are retained. Identifier matching
-        ignores case and surrounding whitespace.
-    """
-    classifications = {}
-    for value in frame["Protein.Ids"].dropna().unique():
-        ids = classify_biological_protein_ids(value)
-        classifications[value] = not (ids.origin_missing or ids.reference or ids.contaminants or ids.alphanovo)
-    control_only = frame["Protein.Ids"].map(classifications).eq(other=True)
-    return frame.loc[~control_only].copy(), frame.loc[control_only].copy()
-
-
 @dataclass(frozen=True, slots=True)
 class DIAReportPolicy:
     """Explicit confidence thresholds for accepted DIA-NN observations.
@@ -150,26 +90,6 @@ def filter_accepted_report(frame: pd.DataFrame, policy: DIAReportPolicy) -> pd.D
     if "Decoy" in frame:
         accepted &= pd.to_numeric(frame["Decoy"], errors="coerce").eq(0).fillna(value=False)
     return frame.loc[accepted].copy()
-
-
-def accepted_biological_observations(frame: pd.DataFrame, policy: DIAReportPolicy) -> pd.DataFrame:
-    """Select accepted DIA observations and exclude hits assigned exclusively to entrapment controls.
-
-    Parameters
-    ----------
-    frame : pandas.DataFrame
-        Report rows with protein IDs and the columns required by the policy.
-    policy : DIAReportPolicy
-        Confidence and peptide-length thresholds for individual observations.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Accepted biological and unknown-origin hits, retaining mixed target/control
-        assignments and the original rows and columns.
-    """
-    biological, _ = split_entrapment_observations(filter_accepted_report(frame, policy))
-    return biological
 
 
 def read_diann_report(

@@ -33,11 +33,11 @@ import ahocorasick
 import pandas as pd
 from loguru import logger
 
-from alphanovo.constants.imgt import PAIR_COLUMNS
 from alphanovo.utils.anchor_bag_matcher import element_width, pattern_width, render_pattern, whole_pattern_match
 from alphanovo.utils.fasta_mapping import fork_pool
 from alphanovo.utils.io import write_tsv_atomic
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.plasma.imgt import PAIR_COLUMNS
 from experiments.plasma.provenance.airr_inputs import donor_sort_key
 from experiments.plasma.provenance.framework_support import framework_support
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, read_mapping_evidence, read_peptides

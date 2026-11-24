@@ -18,7 +18,6 @@ from matplotlib.patches import Rectangle, Wedge
 from matplotlib.transforms import Bbox
 from scipy.optimize import isotonic_regression
 
-from alphanovo.constants.imgt import REGIONS
 from alphanovo.utils.figures import layout, search_yield, spectra
 from alphanovo.utils.figures.colors import MUTED
 from alphanovo.utils.figures.defaults import plot_settings
@@ -33,6 +32,7 @@ from experiments.plasma.figures.plasma_palette import (
 )
 from experiments.plasma.figures.plot_cdr_evidence import draw_region_context, draw_sequence_zoom, link_sequence_zoom
 from experiments.plasma.figures.prepare_pep_distribution import GROUPS
+from experiments.plasma.imgt import REGIONS
 from experiments.plasma.provenance.provenance_common import load_config
 
 IMGT_TICKS = (REGIONS[0][1], *(start for label, start, _ in REGIONS if label.startswith("CDR")), REGIONS[-1][2])

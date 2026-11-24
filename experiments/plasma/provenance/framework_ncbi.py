@@ -11,7 +11,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 from pathlib import Path
 
-from alphanovo.constants.imgt import LOCUS_BY_CHAIN, PAIR_COLUMNS, REGIONS
+from experiments.plasma.imgt import LOCUS_BY_CHAIN, PAIR_COLUMNS, REGIONS
 from experiments.plasma.provenance.ncbi_antibody_annotations import classify_annotation
 
 
