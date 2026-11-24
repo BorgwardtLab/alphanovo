@@ -353,7 +353,7 @@ def prepare_reference_searches(config: dict) -> Path:
     if config["reference_searches"] is not None:
         (root / "searches").mkdir()
         for search in record["searches"]:
-            (root / "searches" / search["name"]).symlink_to(Path(config["reference_searches"]) / search["name"])
+            (root / "searches" / search["name"]).symlink_to(here() / config["reference_searches"] / search["name"])
     write_json(root / "REFERENCE.json", record)
     return root / "REFERENCE.json"
 
