@@ -28,11 +28,22 @@ def get_wandb_logger(trainer: Trainer) -> Logger | None:
 
 
 class SetEpoch(pl.Callback):
-    """A callback to set the epoch number for the dataset."""
+    """Seed the training dataset's per-epoch shuffle with the trainer's current epoch.
+
+    A checkpoint taken inside an epoch resumes with that epoch's seed: Lightning creates the
+    resumed epoch's dataloader iterator before any training hook and skips
+    ``on_train_epoch_start`` for it, so the seed is set while the checkpoint loads. The
+    resumed epoch restarts its shuffle order from the beginning.
+    """
+
+    def on_load_checkpoint(self, trainer: Trainer, pl_module: LightningModule, checkpoint: dict[str, Any]) -> None:
+        self._set_epoch(trainer.datamodule.train_dataset, checkpoint["epoch"])
 
     def on_train_epoch_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
-        epoch = trainer.current_epoch
-        dataset = trainer.train_dataloader.dataset
+        self._set_epoch(trainer.train_dataloader.dataset, trainer.current_epoch)
+
+    @staticmethod
+    def _set_epoch(dataset: object, epoch: int) -> None:
         if hasattr(dataset, "set_epoch"):
             dataset.set_epoch(epoch)
 
