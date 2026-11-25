@@ -1,13 +1,15 @@
 """Tests for custom PyTorch Lightning callbacks."""
 
+import itertools
 from unittest.mock import MagicMock, patch
 
 import pytest
 import torch
-from lightning import LightningModule, Trainer
-from lightning.pytorch.callbacks import Callback
+from lightning import LightningDataModule, LightningModule, Trainer
+from lightning.pytorch.callbacks import Callback, LambdaCallback, ModelCheckpoint
+from lightning.pytorch.demos.boring_classes import BoringModel
 
-from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides
+from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, SetEpoch
 
 
 @pytest.fixture
@@ -184,3 +186,43 @@ class TestLogDecodedPeptides:
         reversed_truth = "".join(alphabet.idx_to_tok[idx] for idx in model_order[0].tolist())
         assert dataframe.to_dict("records") == [{"truth": expected, "prediction": expected}]
         assert dataframe.loc[0, "truth"] != reversed_truth
+
+
+class _EpochRecordingDataset(torch.utils.data.IterableDataset):
+    """Endless stream whose samples carry the epoch the dataset was seeded with."""
+
+    def __init__(self) -> None:
+        self.epoch = 0
+
+    def set_epoch(self, epoch: int) -> None:
+        self.epoch = epoch
+
+    def __iter__(self):
+        return itertools.repeat(torch.full((32,), float(self.epoch)))
+
+
+def test_set_epoch_seeds_dataset_when_resuming_mid_epoch(tmp_path) -> None:
+    """A checkpoint taken inside epoch 1 resumes with batches drawn under the epoch-1 seed."""
+
+    def fit(max_steps: int, ckpt_path: str | None) -> list[int]:
+        dataset = _EpochRecordingDataset()
+        datamodule = LightningDataModule.from_datasets(train_dataset=dataset)
+        datamodule.train_dataset = dataset  # SetEpoch reads the dataset from the datamodule on resume.
+        batch_epochs = []
+        record = LambdaCallback(on_train_batch_start=lambda _t, _m, batch, _i: batch_epochs.append(int(batch[0, 0])))
+        trainer = Trainer(
+            max_steps=max_steps,
+            limit_train_batches=4,
+            callbacks=[SetEpoch(), record, ModelCheckpoint(dirpath=tmp_path, filename="step6", every_n_train_steps=6)],
+            reload_dataloaders_every_n_epochs=1,
+            logger=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+            accelerator="cpu",
+            default_root_dir=tmp_path,
+        )
+        trainer.fit(BoringModel(), datamodule=datamodule, ckpt_path=ckpt_path)
+        return batch_epochs
+
+    assert fit(max_steps=6, ckpt_path=None) == [0, 0, 0, 0, 1, 1]
+    assert fit(max_steps=10, ckpt_path=str(tmp_path / "step6.ckpt")) == [1, 1, 2, 2]
