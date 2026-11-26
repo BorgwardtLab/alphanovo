@@ -54,6 +54,13 @@ python experiments/species_benchmark/single_species_inference_benchmark.py logs.
 
 The config for the checkpoint is available at `experiments/species_benchmark/nine_species_benchmark.yaml`
 
+Training and inference default to `hardware=h100`. Pass `hardware=<card>` to select
+batch sizes, precision and attention settings for your GPU. For example,
+`hardware=rtx5000 loaders.val_batch_size=16` selects the RTX 5000 preset and
+overrides its validation and inference batch size. To use the debug loader's
+small batches on either root, pass `loaders=debug '~hardware'`. See the
+[hardware presets](config/hardware/).
+
 ### Inference notes
 
 AlphaNovo inference defaults to unconstrained beam search
@@ -75,9 +82,24 @@ through `config/train.yaml`.
 See [Precursor matching](docs/precursor_matching.md) for guidance on choosing
 between isolation-window and ppm precursor matching during inference.
 
-Autoregressive inference uses the decoder KV cache by default. Set
-`model.use_kv_cache=false` to use full-prefix recomputation, for example when
-comparing numerical behavior or performance.
+Autoregressive inference caches peptide history per beam and encoder projections
+per spectrum. Set `model.use_kv_cache=false` for full-prefix recomputation.
+`inference.deterministic=true` requests deterministic PyTorch algorithms.
+Inference defaults to `false`. Training uses `training.deterministic`.
+
+`inference.compile_decoder=true` compiles cached single-token CUDA increments.
+Both decoder directions reuse attention storage. The first batch on a supported GPU
+records a CUDA Graph. When a batch with the same spectrum and beam counts exceeds
+the padded peak capacity, the encoder buffers grow and the decoder records a new
+graph. Subsequent batches reuse that capacity. Different batch or beam counts,
+including a partial final batch, use eager decoding. CPU inference also uses eager
+decoding. Compilation can change beam rankings at mixed precision.
+
+In-memory prediction batches spectra by increasing neutral precursor mass
+(`inference.sort_by_precursor_mass=true`). Export restores each candidate's
+original `source_file`, `spec_idx` and beam rank. Changing the padded peak
+width can change floating-point scores. Set the option to `false` to process
+spectra in file order, including the order of random draws when sampling.
 
 AlphaNovo checkpoints contain one shared spectrum encoder and two direction-specific
 peptide decoders. Training evaluates the encoder once per batch and optimizes the
