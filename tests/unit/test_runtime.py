@@ -19,32 +19,6 @@ from alphanovo.tokenizers import Alphabet
 
 
 @pytest.fixture
-def minimal_config(tmp_path):
-    """Load test config from YAML files using Hydra.
-
-    This fixture uses the test.yaml config and its dependencies from the config/ folder,
-    which provides a cleaner and more maintainable way to manage test configurations.
-    """
-    # Get the absolute path to the config directory
-    config_dir = str(here() / "config")
-
-    # Initialize Hydra with the config directory
-    with initialize_config_dir(version_base="1.3", config_dir=config_dir):
-        # Load the test config
-        cfg = compose(config_name="test")
-
-        # Override paths to use tmp_path for test isolation
-        cfg.logs.path = str(tmp_path / "logs")
-        cfg.logs.csv.save_dir = str(tmp_path / "csv")
-        cfg.logs.tb.save_dir = str(tmp_path / "tensorboard")
-        cfg.logs.wandb.save_dir = str(tmp_path / "wandb")
-        cfg.training.checkpoint.model_save_folder_path = str(tmp_path / "checkpoints")
-        cfg.inference.model.checkpoint = str(tmp_path / "model.ckpt")
-
-        return cfg
-
-
-@pytest.fixture
 def controller(minimal_config):
     """Create a ModelController instance for testing."""
     checkpoint_path = here() / "tests/test_data/tiny_alphanovo.ckpt"
@@ -73,6 +47,7 @@ class TestInferenceConfig:
         assert cfg.model.prediction_method == "constrained"
         assert cfg.model.use_constraints is False
         assert cfg.inference.precursor_match_mode == "window"
+        assert cfg.inference.deterministic is False
         assert cfg.preprocessing.min_intensity == 0.0
         assert cfg.training.multi_objective.enabled is False
         assert cfg.logs.wandb.enable is False
@@ -200,6 +175,17 @@ class TestTrainerInitialization:
         assert controller.trainer is not None
         # Verify accelerator type (it's an object, not a string)
         assert hasattr(controller.trainer, "accelerator")
+
+    @pytest.mark.parametrize("inference_deterministic", [False, True])
+    def test_determinism_follows_trainer_purpose(self, controller, inference_deterministic):
+        controller.config.inference.deterministic = inference_deterministic
+        controller.config.training.deterministic = not inference_deterministic
+
+        with patch("alphanovo.runtime.controller.pl.Trainer") as trainer:
+            controller._initialize_inference_trainer()
+            assert trainer.call_args.kwargs["deterministic"] is inference_deterministic
+            controller._initialize_training_trainer()
+            assert trainer.call_args.kwargs["deterministic"] is not inference_deterministic
 
     def test_release_inference_data_drops_datamodule_and_rebuilds_trainer(self, controller):
         controller._initialize_inference_trainer()

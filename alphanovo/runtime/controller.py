@@ -398,6 +398,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         """
         self._initialize_inference_trainer()
         self.initialize_model(load_weights=True)
+        self.model.compile_decoder = self.config.inference.compile_decoder
 
     def evaluate_prepared(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results | None:
         """Run one evaluation pass with an already-prepared trainer and model.
@@ -515,7 +516,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
     def _initialize_inference_trainer(self) -> None:
         """Initialize an inference trainer without any fit-time schedule state."""
         self.resolved_training_schedule = None
-        self.initialize_trainer()
+        self.trainer = self._build_trainer(deterministic=self.config.inference.deterministic)
 
     def _resolve_training_schedule(self) -> TrainingSchedule | None:
         """Resolve runtime-only training schedule values."""
@@ -551,7 +552,10 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         return schedule
 
     def initialize_trainer(self) -> None:
-        """Initialize the lightning Trainer."""
+        """Initialize the Lightning trainer with the training determinism setting."""
+        self.trainer = self._build_trainer(deterministic=self.config.training.deterministic)
+
+    def _build_trainer(self, *, deterministic: bool) -> pl.Trainer:
         trainer_val_check_interval = self.config.training.val_check_interval
         trainer_max_steps = self.config.training.max_steps
         if self.resolved_training_schedule is not None:
@@ -584,7 +588,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             "strategy": self._get_strategy(),
             "val_check_interval": trainer_val_check_interval,
             "check_val_every_n_epoch": self.config.training.check_val_every_n_epoch,
-            "deterministic": self.config.training.deterministic,
+            "deterministic": deterministic,
             "precision": self.config.training.precision,
             "gradient_clip_val": self.config.training.gradient_clip_val,
             "gradient_clip_algorithm": self.config.training.gradient_clip_algorithm,
@@ -601,4 +605,4 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             trainer_cfg["plugins"] = plugins
 
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
-        self.trainer = pl.Trainer(**trainer_cfg)
+        return pl.Trainer(**trainer_cfg)

@@ -301,7 +301,7 @@ def test_evaluate_does_not_resolve_hf_training_schedule(test_config, monkeypatch
     monkeypatch.setattr("alphanovo.runtime.controller.pl.Trainer", _trainer_stub)
 
     controller = ModelController(config)
-    controller.initialize_model = lambda *, load_weights: setattr(controller, "model", object())
+    controller.initialize_model = lambda *, load_weights: setattr(controller, "model", SimpleNamespace())
     controller.initialize_data_module = lambda test_paths: setattr(controller, "datamodule", _DataModuleStub())
     controller._process_predictions = lambda predictions: pd.DataFrame({"spec_idx": [0]})
 
