@@ -1,9 +1,11 @@
 """Prediction uses spectra independently of stored peptide annotations."""
 
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import h5py
 import numpy as np
+import pandas as pd
 import pyarrow as pa
 import pytest
 import torch
@@ -13,6 +15,13 @@ from pyarrow import ipc
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.runtime.controller import ModelController
+from alphanovo.utils.data import (
+    PREDICTION_COLUMN_BAGS,
+    PREDICTION_COLUMN_PEPTIDE_MODIFIED,
+    PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
+    Results,
+)
+from scripts import inference
 
 
 @pytest.fixture(params=["in_memory", "streaming"])
@@ -202,3 +211,35 @@ def test_controller_only_loads_targets_for_requested_metrics(inference_input, te
 
     assert observed
     assert all((batch["gt_tokens"] is not None) == compute_metrics for batch in observed)
+
+
+def test_inference_writes_decoded_candidates_once(inference_input, test_config, alphabet, tmp_path):
+    datamodule, paths = inference_input(None)
+    datamodule.setup("predict")
+    tokens = alphabet.encode("AMK", "Oxidation@M", "2")
+    results = Results(
+        metrics=None,
+        name="peptides",
+        predictions=pd.DataFrame(
+            {"source_file": ["spectra.raw"], "spec_idx": [17], "beam_rank": [0], "peptide_prediction": [tokens]}
+        ),
+    )
+    config = test_config()
+    config.inference.model.checkpoint = "checkpoint"
+    config.inference.peak_path = str(paths[0])
+    config.inference.output_path = str(tmp_path)
+    config.inference.save_speclib = False
+    with (
+        patch.object(inference, "ModelController") as controller,
+        patch.object(results, "save", wraps=results.save) as save,
+    ):
+        controller.return_value.evaluate.return_value = results
+        controller.return_value.model.alphabet = alphabet
+        controller.return_value.datamodule = datamodule
+        inference.main.__wrapped__(config)
+
+    save.assert_called_once_with(tmp_path)
+    exported = pd.read_csv(tmp_path / "peptides_predictions.csv")
+    assert exported[PREDICTION_COLUMN_PEPTIDE_MODIFIED].item() == alphabet.decode(tokens)
+    assert exported[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].item() == "AMK"
+    assert (PREDICTION_COLUMN_BAGS in exported) == (datamodule.dataset_type == "in_memory")

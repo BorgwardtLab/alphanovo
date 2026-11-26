@@ -21,6 +21,7 @@ Result: ['P', 'E', Counter({P:1,T:1,I:1}), 'D', 'E']
 
 from collections import Counter
 from dataclasses import dataclass
+from itertools import chain
 
 import numpy as np
 
@@ -162,6 +163,35 @@ def build_anchor_bag(
             elements.append(Counter(bag_residues))
 
     return elements
+
+
+def format_anchor_bag(sequence: str, bond_coverage: np.ndarray) -> str:
+    """Format anchors and alphabetically sorted bags between observed cleavage sites.
+
+    Parameters
+    ----------
+    sequence : str
+        Unmodified peptide sequence.
+    bond_coverage : np.ndarray
+        Boolean array of length nAA - 1, indexed from the N terminus.
+
+    Returns
+    -------
+    str
+        Resolved residues and bracketed unresolved segments.
+    """
+    if not sequence:
+        return ""
+    if len(sequence) != len(bond_coverage) + 1:
+        raise ValueError(f"Sequence length {len(sequence)} != mask length {len(bond_coverage) + 1}")
+    parts = []
+    start = 0
+    for stop, covered in enumerate(chain(bond_coverage, (True,)), 1):
+        if covered:
+            segment = sequence[start:stop]
+            parts.append(segment if len(segment) == 1 else f"[{''.join(sorted(segment))}]")
+            start = stop
+    return "".join(parts)
 
 
 def compute_anchor_bag(sequence: str, bond_coverage: np.ndarray) -> PartiallyResolvedSequence:

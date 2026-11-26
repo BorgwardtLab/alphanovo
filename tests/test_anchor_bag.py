@@ -5,11 +5,18 @@ and PartiallyResolvedSequence dataclass.
 """
 
 from collections import Counter
+from itertools import product
 
 import numpy as np
 import pytest
 
-from alphanovo.utils.anchor_bag import PartiallyResolvedSequence, build_anchor_bag, resolved_mask_from_bonds
+from alphanovo.utils.anchor_bag import (
+    PartiallyResolvedSequence,
+    build_anchor_bag,
+    compute_anchor_bag,
+    format_anchor_bag,
+    resolved_mask_from_bonds,
+)
 
 
 class TestResolvedMaskFromBonds:
@@ -264,3 +271,10 @@ class TestIntegration:
             resolved_mask=resolved,
         )
         assert ab.to_string() == "A"
+
+
+def test_direct_bag_formatting_preserves_every_cleavage_pattern():
+    sequence = "PEPTIDEK"
+    for mask in product((False, True), repeat=len(sequence) - 1):
+        coverage = np.array(mask)
+        assert format_anchor_bag(sequence, coverage) == compute_anchor_bag(sequence, coverage).to_string()

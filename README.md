@@ -136,9 +136,13 @@ residues whose order the fragments do not resolve, and `pif`, `sequence_coverage
 `sequence_gini`, `normalized_count` and `mass_accuracy` describe how well the candidate's
 fragments explain the spectrum. `inference.save_speclib=true` additionally writes
 `<name>.hdf`, an alphabase SpecLibFlat holding the candidate spectra with dense fragment
-matrices. Both outputs use the existing alphabase matching, dense conversion and
-precursor metrics, with its default tolerance and last matching peak per dense cell.
-Annotation prepares one library; HDF export saves its existing dense matrices.
+matrices. AlphaNovo uses AlphaBase to calculate theoretical fragments once per
+unique sequence, modification pattern and precursor charge. It matches observed
+peaks within 20 ppm and retains the last
+matching peak per dense cell. CSV annotation computes the precursor metrics
+directly. HDF export retains the same matches and their dense matrices.
+Annotation uses one CPU thread by default. Set `OMP_NUM_THREADS` to process
+independent peptidoforms concurrently within the available CPU allocation.
 All observed peaks and available source metadata are preserved in the export.
 Annotation and export retain AlphaNovo's restriction to peptides of 1–50
 residues. For a single residue, alphabase returns NaN for sequence coverage and
