@@ -1,8 +1,0 @@
-# L40S batch size
-is_preprocessed: false
-train:
-  shuffle: true
-  batch_size: 128
-val:
-  shuffle: false
-  batch_size: 128

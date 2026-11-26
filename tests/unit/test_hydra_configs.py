@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from hydra import compose, initialize_config_dir
+from omegaconf import OmegaConf
 from pyprojroot import here
 
 
@@ -32,6 +33,36 @@ def test_v083_data_and_two_gpu_overrides_compose() -> None:
     )
     assert cfg.hydra.launcher.tasks_per_node == 2
     assert cfg.hydra.launcher.additional_parameters.gres == "gpu:h200:2"
+
+
+@pytest.mark.parametrize(("root", "beams"), [("train", 1), ("inference", 10)])
+@pytest.mark.parametrize("card", ["h100", "l40s", "mig_2g", "rtx5000", "a100", "h200", "b200", "mig_1g"])
+def test_hardware_composition(hydra_config, root: str, beams: int, card: str) -> None:
+    cfg = hydra_config(config_name=root, overrides=[f"hardware={card}"])
+    config_dir = here("config")
+    loader_defaults = OmegaConf.load(config_dir / "loaders/default.yaml")
+    preset = OmegaConf.load(config_dir / "hardware" / f"{card}.yaml")
+
+    assert set(cfg.loaders) == set(loader_defaults)
+    assert cfg.loaders == OmegaConf.merge(loader_defaults, preset.loaders)
+    assert cfg.loaders.train_batch_size > 0
+    assert cfg.loaders.val_batch_size > 0
+    assert cfg.training.precision == ("16-mixed" if card == "rtx5000" else "bf16-mixed")
+    assert cfg.model.varlen is (card != "rtx5000")
+    assert cfg.inference.compile_decoder is False
+    assert cfg.model.n_beams == beams
+
+
+@pytest.mark.parametrize("root", ["train", "inference"])
+def test_cli_batch_size_overrides_hardware(hydra_config, root: str) -> None:
+    cfg = hydra_config(config_name=root, overrides=["hardware=rtx5000", "loaders.val_batch_size=7"])
+    assert cfg.loaders.val_batch_size == 7
+    assert cfg.model.varlen is False
+
+
+def test_test_root_keeps_fixture_batch_sizes(hydra_config) -> None:
+    cfg = hydra_config(config_name="test")
+    assert cfg.loaders.train_batch_size == cfg.loaders.val_batch_size == 8
 
 
 def test_only_canonical_augmentation_presets_exist() -> None:
