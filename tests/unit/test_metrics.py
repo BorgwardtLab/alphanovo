@@ -2,6 +2,7 @@
 
 import pytest
 import torch
+from alphabase.constants.atom import MASS_ISOTOPE
 from loguru import logger
 from torchmetrics.classification import (
     MulticlassAccuracy,
@@ -9,6 +10,7 @@ from torchmetrics.classification import (
     MulticlassPrecision,
     MulticlassRecall,
 )
+from torchmetrics.functional.text import edit_distance
 
 from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
@@ -30,6 +32,11 @@ from alphanovo.utils.metrics import (
 )
 
 alphabet = Alphabet()
+
+METRIC_DEVICES = [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")),
+]
 
 
 @pytest.mark.parametrize(
@@ -514,22 +521,25 @@ def test_amino_acid_metric_aggregation_across_multiple_updates_matches_single_up
     assert metric_split_update.compute().item() == pytest.approx(metric_single_update.compute().item(), abs=1e-6)
 
 
-def test_amino_acid_metric_aggregation_matches_legacy_on_generated_edge_case_batches() -> None:
+@pytest.mark.parametrize("metric_class", [MulticlassAccuracy, MulticlassF1Score, MulticlassPrecision, MulticlassRecall])
+@pytest.mark.parametrize("device", METRIC_DEVICES)
+def test_amino_acid_metric_aggregation_matches_legacy_on_generated_edge_case_batches(metric_class, device) -> None:
     """Use legacy aggregation as oracle on randomly-generated tricky edge cases."""
     metric = AminoAcidMetric(
-        MulticlassF1Score,
+        metric_class,
         alphabet=alphabet,
         num_classes=len(alphabet.tokens),
         ignore_index=alphabet.padding_idx,
         average="micro",
-    )
+    ).to(device)
 
-    expected_sum = torch.tensor(0.0)
-    expected_count = torch.tensor(0, dtype=torch.long)
+    expected_sum = torch.tensor(0.0, device=device)
+    expected_count = torch.tensor(0, dtype=torch.long, device=device)
 
-    for targets, preds in generate_amino_acid_metric_edge_case_batches(num_cases=8):
+    for target_batch, pred_batch in generate_amino_acid_metric_edge_case_batches(num_cases=8):
+        targets, preds = target_batch.to(device), pred_batch.to(device)
         metric.update(targets, preds)
-        case_sum, case_count = compute_amino_acid_metric_reference_sum_count(targets, preds, MulticlassF1Score)
+        case_sum, case_count = compute_amino_acid_metric_reference_sum_count(targets, preds, metric_class)
         expected_sum += case_sum
         expected_count += case_count
 
@@ -537,6 +547,25 @@ def test_amino_acid_metric_aggregation_matches_legacy_on_generated_edge_case_bat
     assert metric.metric_sum.item() == pytest.approx(expected_sum.item(), abs=1e-6)
     assert metric.metric_count.item() == expected_count.item()
     assert metric.compute().item() == pytest.approx(expected_value.item(), abs=1e-6)
+
+
+def test_micro_accuracy_validates_scored_residues() -> None:
+    metric = AminoAcidMetric(
+        MulticlassAccuracy,
+        alphabet=alphabet,
+        num_classes=len(alphabet.tokens),
+        ignore_index=alphabet.padding_idx,
+        average="micro",
+    )
+    invalid = len(alphabet.tokens)
+    metric.update(
+        [torch.tensor([invalid]), torch.tensor([4, alphabet.eos_idx, invalid])],
+        [torch.empty(0, dtype=torch.long), torch.tensor([4])],
+    )
+    assert metric.metric_count.item() == 1
+    assert metric.compute().item() == 1.0
+    with pytest.raises(RuntimeError, match="class indices"):
+        metric.update(torch.tensor([[invalid]]), torch.tensor([[4]]))
 
 
 @pytest.mark.parametrize(
@@ -754,6 +783,47 @@ class TestMassAUC:
 
         assert compute_mass_metrics(truth, pred, MassAUC, confidences=missing_scores) == 0.0
 
+    def test_curve_requires_labeled_residues(self) -> None:
+        empty = torch.full((3, 1), alphabet.padding_idx)
+        with pytest.raises(ZeroDivisionError, match="target amino acids"):
+            MassAUC(alphabet).calc_auc(empty, empty, torch.ones(3))
+
+    def test_missing_confidences_cannot_broadcast(self) -> None:
+        tokens = torch.tensor([[4], [5], [6]])
+        with pytest.raises(IndexError, match="confidence scores"):
+            MassAUC(alphabet).calc_auc(tokens, tokens, torch.ones(1))
+
+    def test_extra_scores_contribute_thresholds(self) -> None:
+        tokens = torch.tensor([[4], [5], [6]])
+        scores = torch.tensor([0.1, 0.4, 0.2, 0.6])
+        metric = MassAUC(alphabet)
+        recall, precision = metric._get_pr_curve(tokens, tokens, scores, N=4)
+        assert recall == [1.0, 2 / 3, 1 / 3, 0.0, 0.0]
+        assert precision == [1.0] * 5
+
+    def test_unknown_prediction_token_precedes_empty_target_denominator(self) -> None:
+        targets = torch.full((3, 1), alphabet.padding_idx)
+        predictions = torch.tensor([[4], [5], [alphabet.vocab_size]])
+        with pytest.raises(KeyError):
+            MassAUC(alphabet).calc_auc(targets, predictions, torch.tensor([0.8, 0.9, float("nan")]))
+
+    @pytest.mark.parametrize("dtype", [torch.float64, torch.bfloat16])
+    def test_curve_matches_independent_thresholds(self, dtype) -> None:
+        pad = alphabet.padding_idx
+        predictions = torch.tensor([[4, 5], [5, 4], [4, 5], [pad, pad], [4, 4], [pad, pad]])
+        targets = torch.tensor([[4, 5], [4, 5], [5, 4], [4, 5], [4, 4], [pad, pad]])
+        scores = torch.tensor([0.5, 0.5, 0.0, float("inf"), float("nan"), float("-inf")], dtype=dtype)
+        metric = MassAUC(alphabet)
+        recall, precision = metric._get_pr_curve(targets, predictions, scores, N=5)
+        # The duplicated median cutoff includes both tied predictions. Empty predictions
+        # contribute to the recall denominator and do not enter the precision denominator.
+        thresholds = [-float("inf"), 0.0, 0.5, 0.5, float("inf"), float("inf")]
+        for r, p, threshold in zip(recall, precision, thresholds, strict=True):
+            _, _, expected_r, expected_p = metric._compute_precision_recall(
+                targets, predictions, scores.double(), threshold
+            )
+            assert (r, p) == (expected_r, expected_p)
+
 
 class TestMassPrecisionRecall:
     """Tests for MassPrecisionRecall metric."""
@@ -862,6 +932,48 @@ class TestMassMatchesPrecursor:
         for key in ["matches_truth", "matches_preds"]:
             assert 0.0 <= result[key] <= 1.0
 
+    @pytest.mark.parametrize(("mz", "charge"), [(0.0, 2), (450.0, 0)])
+    def test_scalar_precursor_requires_nonzero_divisors(self, mz, charge) -> None:
+        with pytest.raises(ZeroDivisionError):
+            MassMatchesPrecursor(alphabet).matches_precursor(torch.tensor([4]), mz, charge)
+
+    @pytest.mark.parametrize("length", [0, 3, 100])
+    @pytest.mark.parametrize(
+        "device",
+        [
+            *METRIC_DEVICES,
+            pytest.param(
+                "mps", marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS unavailable")
+            ),
+        ],
+    )
+    def test_batched_errors_match_single_precursor_formula(self, length, device) -> None:
+        generator = torch.Generator().manual_seed(16)
+        sequences = torch.randint(4, alphabet.vocab_size, (32, length), generator=generator).to(device)
+        charges = torch.randint(1, 5, (len(sequences),), generator=generator).to(device)
+        theoretical = torch.cat(
+            [
+                alphabet.calc_mass_batch_from_tokens(seq.unsqueeze(0), z.unsqueeze(0))
+                for seq, z in zip(sequences, charges, strict=True)
+            ]
+        )
+        observed = theoretical.cpu().double() / (1 + 50e-6)
+        observed[::2] *= 1 + torch.finfo(torch.float64).eps
+        observed[1::2] *= 1 - torch.finfo(torch.float64).eps
+        observed = observed.to(device=device, dtype=torch.float32 if device == "mps" else torch.float64)
+        metric = MassMatchesPrecursor(alphabet, isotope_error_range=[-1, 2], match_tolerance=50.0)
+        matched, errors = metric.batched_matches_precursor(sequences, observed, charges)
+        expected = [
+            [
+                abs((mz - (measured - isotope * MASS_ISOTOPE / charge)) / measured * 1e6) if length else float("inf")
+                for isotope in range(-1, 3)
+            ]
+            for mz, measured, charge in zip(theoretical.tolist(), observed.tolist(), charges.tolist(), strict=True)
+        ]
+        expected_matches = [any(error < metric.match_tolerance for error in row) for row in expected]
+        torch.testing.assert_close(matched, torch.tensor(expected_matches, device=device))
+        torch.testing.assert_close(errors, torch.tensor(expected, device=device), rtol=0, atol=0)
+
 
 class TestMassMetricsReset:
     """Test that all mass metrics reset properly."""
@@ -958,6 +1070,17 @@ class TestMassMetricsEdgeCases:
         # Completely different sequences should have high error rate
         assert result > 0.5
         logger.info(f"Completely different sequences ER: {result}")
+
+
+@pytest.mark.parametrize("cost", [0, 1, 3])
+def test_peptide_edit_distance_keeps_exact_matches_in_mean(cost: int) -> None:
+    metric = PeptideLevenshtein(alphabet=alphabet, substitution_cost=cost)
+    pred = torch.tensor([[4, 5, 5], [5, 6, 4]])
+    target = torch.tensor([[4, 5, 5], [6, 4, alphabet.padding_idx]])
+    metric.update(pred[:1], target[:1])
+    metric.update(pred[1:], target[1:])
+    strings = [alphabet.decode(rows, to_single_char=True, remove_special_tokens=True) for rows in (pred, target)]
+    assert metric.compute() == edit_distance(*strings, substitution_cost=cost)
 
 
 def test_peptide_jaccard_symmetric(test_peptide_base, batch_converter):

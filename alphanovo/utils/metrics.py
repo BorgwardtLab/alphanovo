@@ -43,6 +43,8 @@ import numpy as np
 import torch
 import torchmetrics
 from alphabase.constants.atom import MASS_ISOTOPE
+from torchmetrics.classification import MulticlassAccuracy, MulticlassF1Score, MulticlassPrecision, MulticlassRecall
+from torchmetrics.functional.text import edit_distance
 
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.window_scoring import (
@@ -104,7 +106,7 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
 
     @abstractmethod
     def reset(self) -> None:
-        pass
+        super().reset()
 
     def pad_and_stack_sequences(
         self, preds: torch.Tensor | list[torch.Tensor], targets: torch.Tensor | list[torch.Tensor]
@@ -234,6 +236,9 @@ class PeptideLevenshtein(AbstractPeptideMetric):
     devices used.
     """
 
+    distances: torch.Tensor
+    total: torch.Tensor
+
     def __init__(
         self,
         substitution_cost: int = 1,
@@ -252,10 +257,11 @@ class PeptideLevenshtein(AbstractPeptideMetric):
             for string comparison.
         """
         super().__init__(alphabet=alphabet)
-        self.edit_distance = torchmetrics.text.EditDistance(substitution_cost=substitution_cost)
-        # Add states from EditDistance metric for proper distributed reduction
-        self.add_state("distances", default=torch.tensor(0.0), dist_reduce_fx="sum")
-        self.add_state("total", default=torch.tensor(0.0), dist_reduce_fx="sum")
+        if not isinstance(substitution_cost, int) or substitution_cost < 0:
+            raise ValueError(f"substitution_cost must be a nonnegative integer, got {substitution_cost}")
+        self.substitution_cost = substitution_cost
+        self.add_state("distances", default=torch.tensor(0), dist_reduce_fx="sum")
+        self.add_state("total", default=torch.tensor(0), dist_reduce_fx="sum")
 
     @property
     def conf_required(self) -> bool:
@@ -299,17 +305,22 @@ class PeptideLevenshtein(AbstractPeptideMetric):
             self.alphabet.decode(targets, to_single_char=True, remove_special_tokens=True),
         )
 
-        self.edit_distance.update(pred_strings, target_strings)
+        unequal_pairs = [
+            (pred, target) for pred, target in zip(pred_strings, target_strings, strict=True) if pred != target
+        ]
+        if unequal_pairs:
+            predictions, references = zip(*unequal_pairs, strict=True)
+            distance = edit_distance(predictions, references, substitution_cost=self.substitution_cost, reduction="sum")
+            self.distances += distance.to(preds.device)
+        self.total += len(pred_strings)
 
     def compute(self) -> torch.Tensor:
         """Compute the final performance metric."""
-        return self.edit_distance.compute()
+        return self.distances / self.total
 
     def reset(self) -> None:
         """Reset the state of the metric."""
         super().reset()
-        # Note: distances and total are managed by edit_distance.reset()
-        self.edit_distance.reset()
 
 
 class PeptideJaccard(AbstractPeptideMetric):
@@ -516,6 +527,16 @@ class AminoAcidMetric(AbstractPeptideMetric):
         self.metric_class = metric_class
         self.metric_kwargs = dict(metric_kwargs)
         self.metric = metric_class(**metric_kwargs)
+        self._micro_accuracy = metric_class in {
+            MulticlassAccuracy,
+            MulticlassF1Score,
+            MulticlassPrecision,
+            MulticlassRecall,
+        } and metric_kwargs == {
+            "num_classes": len(alphabet.tokens),
+            "ignore_index": alphabet.padding_idx,
+            "average": "micro",
+        }
         self.samplewise_metric_kwargs = dict(metric_kwargs)
         self.samplewise_metric_kwargs["multidim_average"] = "samplewise"
         self.samplewise_metric = self._build_samplewise_metric(metric_class, self.samplewise_metric_kwargs)
@@ -598,6 +619,31 @@ class AminoAcidMetric(AbstractPeptideMetric):
         metric = self.metric_class(**self.metric_kwargs).to(pred.device)
         return metric(pred, tgt)
 
+    def _compact_tokens(self, tokens: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Left-align the tokens preceding EOS, preserving their relative positions."""
+        trimmed, _ = self.alphabet.trim_after_eos(tokens)
+        keep = (
+            (trimmed != self.alphabet.padding_idx)
+            & (trimmed != self.alphabet.cls_idx)
+            & (trimmed != self.alphabet.eos_idx)
+        )
+        order = (~keep).int().argsort(dim=1, stable=True)
+        return trimmed.masked_fill(~keep, self.alphabet.padding_idx).gather(1, order), keep.sum(dim=1)
+
+    def _update_micro_accuracy(self, preds: torch.Tensor, targets: torch.Tensor) -> None:
+        """All four micro averages count correct labels over non-padding target positions."""
+        preds, pred_lengths = self._compact_tokens(preds)
+        targets, target_lengths = self._compact_tokens(targets)
+        include = (pred_lengths != 0) & (target_lengths != 0)
+        preds, targets = preds[include], targets[include]
+        classes = self.metric_kwargs["num_classes"]
+        if ((targets < 0) | (targets >= classes) | (preds < 0) | (preds >= classes)).any():
+            raise RuntimeError(f"Expected amino acid class indices in [0, {classes})")
+        correct = ((preds == targets) & (targets != self.alphabet.padding_idx)).sum(dim=1)
+        score_dtype = torch.get_default_dtype() if self.metric_class is MulticlassF1Score else torch.float32
+        self.metric_sum += (correct.to(score_dtype) / target_lengths[include].to(score_dtype)).sum()
+        self.metric_count += include.sum()
+
     def update(
         self,
         preds: torch.Tensor | list[torch.Tensor],
@@ -630,6 +676,10 @@ class AminoAcidMetric(AbstractPeptideMetric):
 
         if preds.numel() == 0 or targets.numel() == 0:
             raise ValueError("Input tensors cannot be empty")
+
+        if self._micro_accuracy and preds.shape == targets.shape and preds.dtype == targets.dtype == torch.long:
+            self._update_micro_accuracy(preds, targets)
+            return
 
         clean_preds = self.alphabet.remove_special_tokens(preds)
         clean_target = self.alphabet.remove_special_tokens(targets)
@@ -863,6 +913,18 @@ class MassMetrics(AbstractPeptideMetric):
 
         return aa_prec, aa_recall, pep_recall, pep_precision
 
+    def _peptide_matches(self, targets: torch.Tensor, predictions: torch.Tensor) -> tuple[np.ndarray, np.ndarray]:
+        """Determine full NOVOR matches and emitted peptides once per spectrum."""
+        matches = np.zeros(len(targets), dtype=bool)
+        emitted = np.zeros(len(targets), dtype=bool)
+        for i, (target, prediction) in enumerate(zip(targets, predictions, strict=True)):
+            masses_targ = self._token_masses(target)
+            masses_pred = self._token_masses(prediction)
+            emitted[i] = bool(masses_pred)
+            if emitted[i] and len(masses_pred) == len(masses_targ):
+                matches[i] = self._novor_match(masses_targ, masses_pred) == len(masses_targ)
+        return matches, emitted
+
     def _token_masses(self, sequence: torch.Tensor) -> list[float]:
         """Convert a sequence to token masses, excluding metric special tokens."""
         return [
@@ -966,14 +1028,22 @@ class MassAUC(MassMetrics):
         if n_samples == 0:
             return [0.0], [1.0]
         sample_positions = (n_samples * np.arange(N) / N).astype(int)
-        sampled_idx = [*sorted_idx[sample_positions], sorted_idx[-1]]
+        sampled_idx = torch.cat((sorted_idx[sample_positions], sorted_idx[-1:])).cpu()
 
-        # Compute precision/recall at each threshold
-        for idx in sampled_idx:
-            threshold = conf[idx]
-            _, _, recall, precision = self._compute_precision_recall(targs, preds, conf, threshold)
-            recall_values.append(recall)
-            precision_values.append(precision)
+        if len(conf) < len(targs):
+            raise IndexError(f"Only {len(conf)} confidence scores for {len(targs)} peptide pairs")
+        matches, emitted = self._peptide_matches(targs, preds)
+        special = targs.new_tensor(sorted(self.alphabet.special_indices))
+        if torch.isin(targs, special).all():
+            raise ZeroDivisionError("Cannot compute precision-recall without any target amino acids")
+        scores = conf.detach().cpu()
+        paired_scores = scores[: len(targs)]
+        for threshold in scores[sampled_idx]:
+            accepted = emitted & (paired_scores >= threshold).numpy()
+            n_correct = np.count_nonzero(matches & accepted)
+            n_emitted = np.count_nonzero(accepted)
+            recall_values.append(n_correct / len(preds))
+            precision_values.append(n_correct / n_emitted if n_emitted else 1.0)
 
         return recall_values, precision_values
 
@@ -1083,21 +1153,8 @@ class MassRecallAtFDR(MassMetrics):
             Full peptide matches, reusable across pooled and group calculations.
         """
         predictions, targets = self.pad_and_stack_sequences(predictions, targets)
-        matches: list[bool] = []
-        for i in range(targets.shape[0]):
-            targ = targets[i]
-            pred = predictions[i]
-
-            masses_targ = self._token_masses(targ)
-            masses_pred = self._token_masses(pred)
-
-            if len(masses_pred) == 0 or len(masses_targ) == 0:
-                matches.append(False)
-                continue
-
-            n_match = self._novor_match(masses_targ, masses_pred)
-            matches.append(len(masses_pred) == len(masses_targ) and len(masses_targ) == n_match)
-        return matches
+        matches, _ = self._peptide_matches(targets, predictions)
+        return matches.tolist()
 
     def update(
         self,
@@ -1381,6 +1438,43 @@ class MassMatchesPrecursor(MassMetrics):
         self.delta_mass_ppm_preds_isotope_1 = torch.tensor(0.0, device=self.delta_mass_ppm_preds_isotope_1.device)
         self.count = torch.tensor(0, device=self.count.device)
 
+    def _mass_errors_ppm(
+        self,
+        sequences: torch.Tensor,
+        prec_mz: torch.Tensor,
+        prec_charge: torch.Tensor,
+    ) -> torch.Tensor:
+        """Apply isotope offsets in double precision to the alphabet's float32 precursor m/z."""
+        # MPS supports float32 peptide masses. Apply the double-precision ppm arithmetic on CPU there.
+        ppm_device = torch.device("cpu") if sequences.device.type == "mps" else sequences.device
+        isotopes = torch.tensor(
+            list(range(self.isotope_error_range[0], self.isotope_error_range[1] + 1)),
+            dtype=torch.float64,
+            device=ppm_device,
+        )
+        if sequences.size(1) == 0:
+            return isotopes.new_full((len(sequences), len(isotopes)), torch.inf)
+        if len(isotopes) and ((prec_charge == 0).any() or (prec_mz == 0).any()):
+            raise ZeroDivisionError("Cannot calculate ppm error with zero precursor m/z or charge")
+        peptide_charges = prec_charge.long().to(sequences.device)
+        # Accelerator reductions can change single-peptide rounding at the ppm cutoff.
+        batch_size = max(len(sequences), 1) if sequences.device.type == "cpu" else 1
+        theoretical = (
+            torch.cat(
+                [
+                    self.alphabet.calc_mass_batch_from_tokens(batch, batch_charges)
+                    for batch, batch_charges in zip(
+                        sequences.split(batch_size), peptide_charges.split(batch_size), strict=True
+                    )
+                ]
+            )
+            .to(ppm_device)
+            .double()
+        )
+        observed = prec_mz.to(ppm_device).double().unsqueeze(1)
+        adjusted = observed - isotopes * MASS_ISOTOPE / prec_charge.to(ppm_device).double().unsqueeze(1)
+        return ((theoretical.unsqueeze(1) - adjusted) / observed * 1e6).abs()
+
     def matches_precursor(
         self,
         seq: torch.Tensor,
@@ -1390,23 +1484,13 @@ class MassMatchesPrecursor(MassMetrics):
         """Check if a sequence matches the precursor mass within some tolerance."""
         assert isinstance(seq, torch.Tensor)
         assert seq.dim() == 1
-        if seq.numel() == 0:
-            return False, [float("inf")] * len(
-                range(
-                    self.isotope_error_range[0],
-                    self.isotope_error_range[1] + 1,
-                )
-            )
-
-        seq_mz = self._mass(seq, charge=prec_charge)
-        delta_mass_ppm = [
-            self._calc_mass_error(seq_mz, prec_mz, prec_charge, isotope)
-            for isotope in range(
-                self.isotope_error_range[0],
-                self.isotope_error_range[1] + 1,
-            )
-        ]
-        return any(abs(d) < self.match_tolerance for d in delta_mass_ppm), [abs(d) for d in delta_mass_ppm]
+        device = torch.device("cpu") if seq.device.type == "mps" else seq.device
+        errors = self._mass_errors_ppm(
+            seq.unsqueeze(0),
+            torch.tensor([prec_mz], dtype=torch.float64, device=device),
+            torch.tensor([prec_charge], dtype=torch.float64, device=device),
+        )[0]
+        return bool((errors < self.match_tolerance).any()), errors.tolist()
 
     def batched_matches_precursor(
         self,
@@ -1414,36 +1498,11 @@ class MassMatchesPrecursor(MassMetrics):
         prec_mz: torch.Tensor,
         prec_charge: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        matches = []
-        delta_mass_ppm = []
-        for i in range(tokenized_sequences.shape[0]):
-            tokens = tokenized_sequences[i]
-            matches_seq, delta_mass_ppm_seq = self.matches_precursor(
-                tokens,
-                prec_mz[i].item(),
-                prec_charge[i].item(),
-            )
-            matches.append(matches_seq)
-            delta_mass_ppm.append(delta_mass_ppm_seq)
-        return torch.tensor(matches), torch.tensor(delta_mass_ppm)
-
-    def _mass(self, gt_tokens: torch.Tensor, charge: int) -> float:
-        """Calculate a peptide's m/z from a 1D tensor of token indices."""
-        gt_tokens_batch = gt_tokens.unsqueeze(0)
-        charges_tensor = torch.tensor([charge], dtype=torch.long, device=gt_tokens.device)
-
-        mz_value_tensor = self.alphabet.calc_mass_batch_from_tokens(gt_tokens_batch, charges_tensor)
-        return float(mz_value_tensor.item())
-
-    def _calc_mass_error(
-        self,
-        mz_theoretical: float,
-        mz_measured: float,
-        charge: int,
-        isotope: int = 0,
-    ) -> float:
-        """Calculate the mass error between theoretical and actual mz in ppm."""
-        return float((mz_theoretical - (mz_measured - isotope * MASS_ISOTOPE / charge)) / mz_measured * 10**6)
+        errors = self._mass_errors_ppm(tokenized_sequences, prec_mz, prec_charge)
+        matches = (errors < self.match_tolerance).any(dim=1)
+        device = tokenized_sequences.device
+        dtype = torch.float32 if device.type == "mps" else torch.get_default_dtype()
+        return matches.to(device), errors.to(dtype).to(device)
 
 
 class PrecursorMatchRate(MassMetrics):

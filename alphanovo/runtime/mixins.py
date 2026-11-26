@@ -14,6 +14,7 @@ from lightning.pytorch.callbacks import ModelCheckpoint, RichModelSummary, RichP
 from lightning.pytorch.loggers import CometLogger, CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
+from torch.nn.utils.rnn import pad_sequence
 
 from alphanovo.dataset.augmentation import AugmentationConfig
 from alphanovo.dataset.preprocessing import PreprocessingConfig
@@ -635,8 +636,14 @@ class InferenceMixin:
         )
         unbatchable_metrics = get_unbatchable_metrics("test", self.alphabet)
 
-        pred_sequences = coerce_token_sequences(predictions_df["peptide_prediction"].tolist())
-        target_sequences = coerce_token_sequences(predictions_df["truth"].tolist())
+        pred_sequences, target_sequences = (
+            pad_sequence(
+                coerce_token_sequences(predictions_df[column]),
+                batch_first=True,
+                padding_value=self.alphabet.padding_idx,
+            )
+            for column in ("peptide_prediction", "truth")
+        )
         prec_mz = torch.tensor(predictions_df["prec_mz"].values)
         prec_charge = torch.tensor(predictions_df["prec_charge"].values)
         scores = torch.as_tensor(pd.to_numeric(predictions_df[PREDICTION_COLUMN_SCORE], errors="coerce").to_numpy())
