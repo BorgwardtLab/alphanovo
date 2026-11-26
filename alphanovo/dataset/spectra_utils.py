@@ -6,7 +6,6 @@ they stay reusable by preprocessing scripts or interactive notebooks.
 
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
 
 import h5py
 import numpy as np
@@ -125,29 +124,6 @@ def preallocate_arrays(
         fragment_data[col] = np.zeros(total_fragment_rows, dtype=np.float32)
 
     return precursor_data, fragment_data
-
-
-def get_spectrum_data(
-    container: Any,
-    start: int,
-    stop: int,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Extract m/z and intensity arrays from *container* between *start* and *stop*.
-
-    *container* can be either:
-    • a ``pandas.DataFrame`` with *mz* and *intensity* columns, or
-    • an ``h5py.File`` object pointing at the HDF spectral library.
-    """
-    if isinstance(container, pd.DataFrame):
-        slice_df = container.iloc[start:stop]
-        return slice_df["mz"].to_numpy(), slice_df["intensity"].to_numpy()
-
-    if isinstance(container, h5py.File):
-        mz = container["library"]["fragment_df"]["mz"][start:stop]
-        intensity = container["library"]["fragment_df"]["intensity"][start:stop]
-        return mz, intensity
-
-    raise TypeError(f"Unsupported container type: {type(container)}")
 
 
 def select_peak_indices(

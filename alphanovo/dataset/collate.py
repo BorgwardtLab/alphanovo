@@ -188,14 +188,14 @@ class Collator:
         for item in batch:
             for key, values in precursor_fields.items():
                 values.append(item[key])
-            mzs.append(torch.tensor(item["mzs"], dtype=torch.float32))
-            intensities.append(torch.tensor(item["intensities"], dtype=torch.float32))
+            mzs.append(torch.from_numpy(np.asarray(item["mzs"], dtype=np.float32)))
+            intensities.append(torch.from_numpy(np.asarray(item["intensities"], dtype=np.float32)))
             if peak_features is not None:
-                peak_features.append(torch.tensor(item["peak_features"], dtype=torch.float32))
+                peak_features.append(torch.from_numpy(np.asarray(item["peak_features"], dtype=np.float32)))
             if contexts is not None:
                 contexts.append(item["context"])
             for name, lst in peak_field_lists.items():
-                lst.append(torch.tensor(item[name], dtype=torch.long))
+                lst.append(torch.from_numpy(np.asarray(item[name], dtype=np.int64)))
 
         spectra = _CollectedSpectra(
             precursor_fields=precursor_fields,

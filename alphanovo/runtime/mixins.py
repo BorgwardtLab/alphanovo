@@ -377,6 +377,7 @@ class TrainingMixin:
             alphabet=self.alphabet,
             seed=self.config.training.seed.random_seed,
             precursor_match_mode=self.config.inference.precursor_match_mode,
+            sort_by_precursor_mass=self.config.inference.sort_by_precursor_mass,
             include_rt=self.config.model.precursor_encoding.include_rt,
             context_path=(self.config.data.context_path if self.config.model.context_conditioning.enabled else None),
             context_dim=self.config.model.context_conditioning.dim,
@@ -570,7 +571,7 @@ class InferenceMixin:
             )
             spec_idx_flat = output.spec_idx.repeat_interleave(num_beams)
             gt_flat = output.gt_tokens.repeat_interleave(num_beams, dim=0) if output.gt_tokens is not None else None
-            prec_flat = output.precursors.repeat_interleave(num_beams, dim=0) if output.precursors is not None else None
+            prec_flat = output.precursors.repeat_interleave(num_beams, dim=0)
             isolation_windows_flat = (
                 output.isolation_windows.repeat_interleave(num_beams, dim=0)
                 if output.isolation_windows is not None
@@ -588,9 +589,11 @@ class InferenceMixin:
                 chosen_direction=chosen_direction_flat,
                 token_scores=token_scores_flat,
             )
+            predicted_mz = self.alphabet.calc_mass_batch_from_tokens(pred_flat, prec_flat[:, 1].long())
             predictions_df = InferenceOutput.to_df(flat_output)
             predictions_df["beam_rank"] = beam_ranks.tolist()
             predictions_df.rename(columns={"conf": PREDICTION_COLUMN_SCORE}, inplace=True)
+            predictions_df["predicted_mz"] = predicted_mz.tolist()
         else:
             predictions = flatten_lists(predictions)
             predictions_df = pd.DataFrame(
@@ -606,19 +609,13 @@ class InferenceMixin:
                 ],
             )
             predictions_df["beam_rank"] = 0
-
-        if "peptide_prediction" in predictions_df.columns and "prec_charge" in predictions_df.columns:
-            predictions_df = canonicalize_predictions(predictions_df, beam_zero_only=False)
+            predictions_df = predictions_df.map(_tensor_to_list)
             predictions_df["predicted_mz"] = [
                 self.alphabet.get_sequence_mass(seq, int(charge))
-                for seq, charge in zip(
-                    predictions_df["peptide_prediction"], predictions_df["prec_charge"], strict=False
-                )
+                for seq, charge in zip(predictions_df["peptide_prediction"], predictions_df["prec_charge"], strict=True)
             ]
-        else:
-            predictions_df = canonicalize_predictions(predictions_df, beam_zero_only=False)
 
-        return predictions_df.map(_tensor_to_list)
+        return canonicalize_predictions(predictions_df, beam_zero_only=False)
 
     def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, float]:
         """Compute metrics for the dataset predictions."""

@@ -1,3 +1,7 @@
+defaults:
+  - default
+  - _self_
+
 compute:
   submitit:
     array_parallelism: 9
@@ -12,13 +16,7 @@ compute:
 model:
   checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/logs/n_peaks_exp/n_peaks_800/2025-05-25_16-36-29/checkpoints/last-v1.ckpt
 
-# Ppm tolerance for ppm-mode precursor matching.
-precursor_mass_tol: 50  # ppm
 precursor_match_mode: ppm
-# Isotopes to consider when comparing predicted and observed precursor m/z's.
-isotope_error_range: [0, 1]
-# The minimum length of predicted peptides.
-min_peptide_len: 6
 
 species_data_root: /fs/pool/pool-mann-borgwardt/alphanovo/casanovo/ninespecies/ninespecies_hdf/
 

@@ -2,6 +2,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from alphabase.constants.atom import MASS_PROTON
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 from torch.utils.data import Dataset
@@ -13,7 +14,6 @@ from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.spectra_utils import (
     apply_peak_selection,
     available_precursor_columns,
-    get_spectrum_data,
     load_speclibs,
     resolve_hdf_paths,
     select_peak_indices,
@@ -260,10 +260,12 @@ class InMemoryDataset(BaseSpectraDataset):
             min_sequence_coverage=min_sequence_coverage,
         )
         self.speclib_flat = SpecLibFlat()
-        self.speclib_flat._precursor_df = accumulated_precursors
+        self._validate_columns(accumulated_precursors.columns)
+        self._set_precursors(accumulated_precursors)
         self.speclib_flat._fragment_df = accumulated_fragments
+        self._fragment_mzs = accumulated_fragments["mz"].to_numpy()
+        self._fragment_intensities = accumulated_fragments["intensity"].to_numpy()
 
-        self._validate_columns(self.speclib_flat.precursor_df.columns)
         if skip_unavailable_charge:
             self._filter_unavailable_charge()
         if include_labels and alphabet is not None and max_length is not None:
@@ -271,6 +273,10 @@ class InMemoryDataset(BaseSpectraDataset):
         self._preprocessing = preprocessing
         logger.trace(f"InMemoryDataset initialized with {len(self)} items")
         self._is_preprocessed = is_preprocessed
+
+    def _set_precursors(self, precursors: pd.DataFrame) -> None:
+        self.speclib_flat._precursor_df = precursors
+        self._precursor_columns = {column: precursors[column].to_numpy() for column in self._columns}
 
     def _filter_unavailable_charge(self) -> None:
         precursors = self.speclib_flat.precursor_df
@@ -283,7 +289,7 @@ class InMemoryDataset(BaseSpectraDataset):
                 len(precursors),
                 self.root_dir,
             )
-            self.speclib_flat._precursor_df = precursors.loc[~charge_unavailable].reset_index(drop=True)
+            self._set_precursors(precursors.loc[~charge_unavailable].reset_index(drop=True))
 
     def _filter_by_max_length(self, alphabet: Alphabet, max_length: int) -> None:
         """Drop peptides that exceed the decoder/collator position budget."""
@@ -305,10 +311,23 @@ class InMemoryDataset(BaseSpectraDataset):
                 f"Filtered {dropped}/{len(df)} peptides exceeding max_length={max_length} "
                 f"(more than {budget} decoder positions)."
             )
-            self.speclib_flat._precursor_df = df[keep].reset_index(drop=True)
+            self._set_precursors(df[keep].reset_index(drop=True))
 
     def __len__(self) -> int:
         return len(self.speclib_flat.precursor_df)
+
+    def indices_by_precursor_mass(self) -> np.ndarray:
+        """Order spectra by the neutral precursor mass fed to the model.
+
+        Returns
+        -------
+        np.ndarray
+            Original row positions, with equal masses kept in input order.
+        """
+        # The collator converts the float32 model m/z to float64 before charge conversion.
+        mz = self._precursor_columns[ColumnConfig.precursor_mz_observed_col].astype(np.float32).astype(np.float64)
+        neutral_mass = (mz - MASS_PROTON) * self._precursor_columns["charge"]
+        return np.argsort(neutral_mass.astype(np.float32), kind="stable")
 
     def spectrum_identity(self, rows: np.ndarray) -> pd.DataFrame:
         """Return ``source_file`` and the stored ``spec_idx`` of dataset rows.
@@ -352,15 +371,12 @@ class InMemoryDataset(BaseSpectraDataset):
         dict[str, Any]
             Dictionary containing the requested data, with ``spec_idx`` set to ``index``.
         """
-        precursor = self.speclib_flat.precursor_df.iloc[index]
-
+        precursor = {column: values[index] for column, values in self._precursor_columns.items()}
         start = precursor["flat_frag_start_idx"]
         stop = precursor["flat_frag_stop_idx"]
-
-        mzs, intensities = get_spectrum_data(self.speclib_flat.fragment_df, start, stop)
         mzs, intensities, peak_fields = self._preprocess_if_needed(
-            mzs,
-            intensities,
+            self._fragment_mzs[start:stop],
+            self._fragment_intensities[start:stop],
             self._reported_precursor_mz(precursor),
             precursor["charge"],
         )

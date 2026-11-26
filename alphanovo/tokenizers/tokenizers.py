@@ -6,7 +6,6 @@ for neural network models.
 """
 
 from collections.abc import Sequence
-from itertools import takewhile
 from pathlib import Path
 from typing import Any, ClassVar, TypedDict, cast
 
@@ -678,14 +677,13 @@ class Alphabet:
             tokens = [self.mod_to_unmod_idx.get(idx, idx) for idx in tokens]
             tokens = [idx for idx in tokens if idx not in self.unmapped_modification_indices]
         vocabulary = self.idx_to_single_char if to_single_char else self.idx_to_tok
-        return "".join(vocabulary[idx] for idx in tokens)
+        return "".join(map(vocabulary.__getitem__, tokens))
 
     def _strip_special_tokens(self, indices: list[int]) -> list[int]:
-        return [
-            idx
-            for idx in takewhile(lambda idx: idx != self.eos_idx, indices)
-            if idx not in (self.cls_idx, self.padding_idx)
-        ]
+        if self.eos_idx in indices:
+            indices = indices[: indices.index(self.eos_idx)]
+        skipped = (self.cls_idx, self.padding_idx)
+        return [idx for idx in indices if idx not in skipped]
 
     def tokens_to_mod_annotations(self, indices: torch.Tensor | list[int]) -> tuple[str, str, str]:
         """
