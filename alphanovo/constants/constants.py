@@ -17,7 +17,6 @@ AMINO_ACIDS: tuple[str, ...] = tuple("ACDEFGHIKLMNPQRSTVWY")
 MODIFICATION_NAMES: tuple[str, ...] = (
     "Acetyl@Any_N-term",
     "Acetyl@K",
-    "Acetyl@Protein_N-term",
     "Amidated@Any_C-term",
     "Amidated@Protein_C-term",
     "Ammonia-loss@C^Any_N-term",
@@ -31,7 +30,6 @@ MODIFICATION_NAMES: tuple[str, ...] = (
     "Benzyl@K",
     "Biotin@Any_N-term",
     "Biotin@K",
-    "Biotin@Protein_N-term",
     "Butyryl@K",
     "Carbamidomethyl@C",
     "Carbamidomethyl@M",
@@ -75,7 +73,6 @@ MODIFICATION_NAMES: tuple[str, ...] = (
     "Formyl@T",
     "GG@Any_N-term",
     "GG@K",
-    "GG@Protein_N-term",
     "GG@S",
     "GG@T",
     "Glc-TA-Succinamide@Any_N-term",

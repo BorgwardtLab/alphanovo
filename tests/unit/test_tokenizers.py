@@ -120,7 +120,6 @@ class TestAlphabetTokenMapping:
             ("[Deamidated@N]", "D"),
             ("[Deamidated@Q]", "E"),
             ("L", "I"),
-            ("[Acetyl@Protein_N-term]", "[Acetyl@Any_N-term]"),
             ("[Glu->pyro-Glu@E^Any_N-term]", "[Gln->pyro-Glu@Q^Any_N-term]"),
         ],
     )
@@ -1120,7 +1119,6 @@ class TestTerminalModificationTokenSets:
         c_tokens = {alphabet.idx_to_tok[idx] for idx in alphabet.possible_c_term_mod_tokens.tolist()}
 
         assert "[Acetyl@Any_N-term]" in n_tokens
-        assert "[Acetyl@Protein_N-term]" in n_tokens
         assert "[Amidated@Any_C-term]" in c_tokens
         assert "[Gln->pyro-Glu@Q^Any_N-term]" not in n_tokens
         assert not n_tokens & c_tokens
