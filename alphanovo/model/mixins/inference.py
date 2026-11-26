@@ -599,7 +599,7 @@ class InferenceHelpersMixin:
         use_cache = self.use_kv_cache
         gen_kwargs["use_cache"] = use_cache
         if use_cache:
-            gen_kwargs["past_key_values"] = self._create_kv_cache()
+            gen_kwargs["past_key_values"] = self._create_kv_cache(self.generation_config.num_beams)
 
         gen_output = self.generate(**gen_kwargs)
 

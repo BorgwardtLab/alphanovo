@@ -3,9 +3,9 @@
 from typing import Any
 
 import torch
-from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.modeling_outputs import BaseModelOutput
 
+from alphanovo.model.cache import DecoderCache
 from alphanovo.model.rope import compute_cumulative_mass
 
 
@@ -46,23 +46,9 @@ class EncoderDecoderGenerationMixin:
     _is_stateful: bool = True
     _supports_cache_class: bool = False
 
-    @staticmethod
-    def _create_kv_cache() -> EncoderDecoderCache:
-        """Create an empty Hugging Face cache for AlphaNovo's decoder.
-
-        AlphaNovo uses Hugging Face cache objects for storage and beam reordering,
-        while its custom attention computes and updates the projected, RoPE-rotated
-        keys and values. ``GenerationMixin`` skips automatic cache construction for
-        stateful models; that path also expects decoder metadata such as
-        ``num_hidden_layers``, which AlphaNovo's generic ``PretrainedConfig`` lacks.
-        Empty ``DynamicCache`` objects instead initialize lazily on their first update.
-
-        Returns
-        -------
-        EncoderDecoderCache
-            Empty self- and cross-attention caches.
-        """
-        return EncoderDecoderCache(DynamicCache(), DynamicCache())
+    def _create_kv_cache(self, beams: int = 1) -> DecoderCache:
+        """Create per-call generation state, sized for the number of returned beam histories."""
+        return DecoderCache(beams, compile_decoder=self.compile_decoder)
 
     def get_encoder(self) -> Any:
         """Get the encoder component.
@@ -162,6 +148,8 @@ class EncoderDecoderGenerationMixin:
             cum_mass = compute_cumulative_mass(input_ids, decoder.token_masses)
             step_mass_last = cum_mass[:, -1:]
             input_ids = input_ids[:, -1:]
+        elif past is not None and past.beams > 1:
+            input_ids = input_ids[:: past.beams]
         return {
             "input_ids": input_ids,
             "encoder_outputs": model_kwargs.get("encoder_outputs"),
@@ -220,37 +208,14 @@ class EncoderDecoderGenerationMixin:
         expanded_model_kwargs : dict[str, Any]
             Dictionary with expanded model kwargs.
         """
-        config = self.config
-        if config.is_encoder_decoder:
-            enc_out = model_kwargs.get("encoder_outputs")
+        if expand_size == 1:
+            return input_ids, model_kwargs
+        if model_kwargs.get("past_key_values") is None:
+            enc_out = model_kwargs["encoder_outputs"]
             model_kwargs["encoder_outputs"] = BaseModelOutput(
                 last_hidden_state=enc_out.last_hidden_state.repeat_interleave(expand_size, dim=0)
             )
-
-        if model_kwargs.get("encoder_attention_mask") is not None:
-            model_kwargs["encoder_attention_mask"] = model_kwargs["encoder_attention_mask"].repeat_interleave(
-                expand_size, dim=0
-            )
-
-        if model_kwargs.get("precursors") is not None:
-            model_kwargs["precursors"] = model_kwargs["precursors"].repeat_interleave(expand_size, dim=0)
-
-        if model_kwargs.get("encoder_mz") is not None:
-            model_kwargs["encoder_mz"] = model_kwargs["encoder_mz"].repeat_interleave(expand_size, dim=0)
-
-        if model_kwargs.get("context") is not None:
-            model_kwargs["context"] = model_kwargs["context"].repeat_interleave(expand_size, dim=0)
-
-        input_ids = input_ids.repeat_interleave(expand_size, dim=0)
-
-        return input_ids, model_kwargs
-
-    @staticmethod
-    def _reorder_cache(past_key_values: EncoderDecoderCache, beam_idx: torch.Tensor) -> EncoderDecoderCache:
-        """Reorder only beam-dependent decoder state after beam selection.
-
-        Cross-attention K/V is identical across all beams for each spectrum, so
-        reordering it copies memory without changing its contents.
-        """
-        past_key_values.self_attention_cache.reorder_cache(beam_idx)
-        return past_key_values
+            for name in ("encoder_attention_mask", "encoder_mz", "precursors", "context"):
+                if model_kwargs.get(name) is not None:
+                    model_kwargs[name] = model_kwargs[name].repeat_interleave(expand_size, dim=0)
+        return input_ids.repeat_interleave(expand_size, dim=0), model_kwargs

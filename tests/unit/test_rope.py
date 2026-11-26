@@ -8,6 +8,7 @@ from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
 import alphanovo.model.rope as rope_module
 from alphanovo.model.alphanovo import AlphaNovo
+from alphanovo.model.cache import DecoderCache
 from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.encoder import SpectrumEncoder
 from alphanovo.model.rope import (
@@ -631,7 +632,7 @@ class TestDecoderIntegration:
         memory = torch.zeros(1, 2, 16)
         memory_mask = torch.zeros(1, 2, dtype=torch.bool)
         encoder_mz = torch.zeros(1, 2)
-        cache = AlphaNovo._create_kv_cache() if use_cache else None
+        cache = DecoderCache(beams=1, compile_decoder=False) if use_cache else None
 
         with pytest.raises(ValueError, match=r"mass_basis rotary_dim \(6\) exceeds decoder head_dim \(4\)"):
             decoder(None, precursors, memory, memory_mask, encoder_mz, mass_basis=MassBasis(6), past_key_values=cache)
