@@ -25,7 +25,7 @@ cross_species:
     P_tricornutum: /fs/pool/pool-mann-ms14/astral2/2026_04/20260413-135212-539222-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_P_tricornutum_DIA.raw
 
 paths:
-  checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/ms9_pp2_comp02_pd_retr/model-epoch12-step058020-peprecall0.5156.ckpt
+  checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/861759/model-epoch07-step091472-peprecall0.5983-shared-mass-basis.ckpt
   reference_fastas:
     - /fs/pool/pool-mann-projects/Lebedev/dark/databases/proteomes/jbmr/${cross_species.species}_${cross_species.accessions.${cross_species.species}}.fasta
   hdf_dir: /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/${cross_species.species}/hdf_isowin
