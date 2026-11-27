@@ -11,7 +11,7 @@ data:
 
 inference:
   model:
-    checkpoint: ${oc.env:PLASMA_CHECKPOINT,/fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/861759/model-epoch07-step091472-peprecall0.5983.ckpt}
+    checkpoint: ${oc.env:PLASMA_CHECKPOINT,/fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/861759/model-epoch07-step091472-peprecall0.5983-shared-mass-basis.ckpt}
   precursor_match_mode: window
   output_path: ${oc.env:PLASMA_PREDICTIONS,output/plasma/predictions}
 
