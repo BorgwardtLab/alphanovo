@@ -725,6 +725,9 @@ class TestEndToEnd:
 
         batch = create_test_batch(batch_size=2, n_peaks=10)
         encoder_output = model.encoder(batch["spectra"], precursors=batch["precursors"], mass_basis=model.mass_basis)
+        assert torch.equal(
+            encoder_output.packed_encoder.mz_k_packed, encoder_output.encoder_mz[~encoder_output.attention_mask]
+        )
         decoder_output = model.decoder(
             batch["gt_tokens"],
             batch["precursors"],

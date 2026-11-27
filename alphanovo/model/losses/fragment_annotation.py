@@ -18,7 +18,6 @@ charge.
 """
 
 from dataclasses import dataclass
-from typing import cast
 
 import torch
 import torch.nn.functional as F  # noqa: N812
@@ -479,9 +478,7 @@ class FragmentAnnotationHead(nn.Module):
             raw_types, raw_charges, raw_numbers, prior_scores, candidate_idx
         )
 
-        group_scores = self._retrieval_group_scores(
-            q_spec, k_spec, prior_spec, candidate_valid, retrieval_inputs.decoder_layer
-        )
+        group_scores = self._retrieval_group_scores(q_spec, k_spec, prior_spec, candidate_valid)
         positive_masks, supervised = self._retrieval_positive_masks(
             cand_types,
             cand_charges,
@@ -602,10 +599,9 @@ class FragmentAnnotationHead(nn.Module):
         k_spec: Tensor,
         prior_spec: Tensor,
         candidate_valid: Tensor,
-        layer: nn.Module,
     ) -> Tensor:
         """Combine grouped content scores with fragment annotation priors."""
-        head_scores = torch.einsum("bqhd,bahd->bqah", q_spec, k_spec) / (cast("int", layer.head_dim) ** 0.5)
+        head_scores = torch.einsum("bqhd,bahd->bqah", q_spec, k_spec) / (q_spec.shape[-1] ** 0.5)
         content_scores = aggregate_grouped_head_scores(head_scores)
         group_scores = (
             content_scores + self.retrieval_prior_scale * prior_spec[:, None, :, :]

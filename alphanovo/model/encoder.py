@@ -283,7 +283,7 @@ class SpectrumEncoder(torch.nn.Module):
         query_coordinates = spectrum_query_coordinates(encoder_mz, precursor_mass)
 
         if self.varlen:
-            peaks, packed_encoder = self._forward_varlen(peaks, mask, encoder_mz, query_coordinates, mass_basis)
+            peaks, packed_encoder = self._forward_varlen(peaks, mask, query_coordinates, mass_basis)
         else:
             rope_q = mass_basis(query_coordinates)
             peaks, packed_encoder = self._forward_padded(peaks, mask, rope_q), None
@@ -294,7 +294,6 @@ class SpectrumEncoder(torch.nn.Module):
         self,
         peaks: torch.Tensor,
         mask: torch.Tensor,
-        encoder_mz: torch.Tensor,
         query_coordinates: torch.Tensor,
         mass_basis: MassBasis,
     ) -> tuple[torch.Tensor, PackedEncoderOutput]:
@@ -304,7 +303,8 @@ class SpectrumEncoder(torch.nn.Module):
 
         peaks_packed, indices, cu_seqlens, max_seqlen, _ = unpad_input(peaks, valid_mask)
 
-        rope_q_packed = mass_basis(query_coordinates.flatten(0, 1)[indices])
+        query_coordinates_packed = query_coordinates.flatten(0, 1)[indices]
+        rope_q_packed = mass_basis(query_coordinates_packed)
         rope_k_packed = rope_q_packed[:, :1]
 
         for layer in self.layers:
@@ -319,7 +319,7 @@ class SpectrumEncoder(torch.nn.Module):
             max_seqlen_k=max_seqlen,
             seq_len_k=seq_len,
             indices_k=indices,
-            mz_k_packed=encoder_mz.reshape(-1)[indices],
+            mz_k_packed=query_coordinates_packed[:, 0],
         )
 
         peaks = pad_input(peaks_packed, indices, b, seq_len)
