@@ -751,8 +751,8 @@ class TestLoadModel:
             state_dict.pop(next(iter(state_dict)))
             expected = "missing required model weights"
         else:
-            state_dict["unknown_head.weight"] = torch.randn(2, 2)
-            expected = "unexpected model weights"
+            state_dict["encoder.mass_basis.log_div_term"] = state_dict["mass_basis.log_div_term"]
+            expected = r"unexpected model weights: .*encoder\.mass_basis\.log_div_term"
 
         checkpoint_path = tmp_path / f"{failure}_weights.ckpt"
         torch.save(
