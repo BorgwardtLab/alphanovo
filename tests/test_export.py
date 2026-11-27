@@ -21,6 +21,7 @@ from alphanovo.utils.prediction_speclib_writer import (
     SPECTRUM_IDENTITY,
     annotate_predictions,
     attach_annotations,
+    decode_prediction_table,
     export_predictions_as_speclib,
 )
 
@@ -383,6 +384,18 @@ def test_annotation_retains_length_restriction(alphabet, encode_tokens, annotati
     )
     assert annotations.empty
     assert library is None
+
+
+def test_annotation_reuses_decoded_rows_in_prediction_order(alphabet, annotation_inputs):
+    results, source = annotation_inputs
+    results.predictions.index = [7, 7, 3]
+    decoded = decode_prediction_table(results.predictions, alphabet)
+    expected, _ = annotate_predictions(results=results, alphabet=alphabet, speclib_flat=source)
+    with patch.object(alphabet, "decode_peptidoform", side_effect=AssertionError("Decoded a peptide twice")):
+        actual, _ = annotate_predictions(results=results, alphabet=alphabet, speclib_flat=source, decoded=decoded)
+    pd.testing.assert_frame_equal(actual, expected, check_exact=True)
+    with pytest.raises(ValueError, match="same index and row order"):
+        annotate_predictions(results=results, alphabet=alphabet, speclib_flat=source, decoded=decoded.iloc[::-1])
 
 
 def _reference_library(results, alphabet, source):

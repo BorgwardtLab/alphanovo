@@ -57,8 +57,8 @@ The config for the checkpoint is available at `experiments/species_benchmark/nin
 Training and inference default to `hardware=h100`. Pass `hardware=<card>` to select
 batch sizes, precision and attention settings for your GPU. For example,
 `hardware=rtx5000 loaders.val_batch_size=16` selects the RTX 5000 preset and
-overrides its validation and inference batch size. To use the debug loader's
-small batches on either root, pass `loaders=debug '~hardware'`. See the
+overrides its validation and inference batch size. Use `hardware=debug` for
+small batches during training and inference. See the
 [hardware presets](config/hardware/).
 
 ### Inference notes

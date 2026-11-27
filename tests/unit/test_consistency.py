@@ -61,12 +61,12 @@ def compute_amino_acid_accuracy_torch(preds, target, alphabet):
 
     # Compute per-sequence values separately for testing
     # (the metric itself stores only sum/count for distributed training)
-    aa_acc_values = _compute_per_sequence_metrics(preds, target, alphabet, MulticlassAccuracy, aa_acc.metric)
+    aa_acc_values = _compute_per_sequence_metrics(preds, target, alphabet, MulticlassAccuracy)
 
     return aa_acc.compute(), aa_acc_values
 
 
-def _compute_per_sequence_metrics(preds, target, alphabet, metric_class, base_metric):
+def _compute_per_sequence_metrics(preds, target, alphabet, metric_class):
     """Compute per-sequence metric values for consistency testing.
 
     This is a helper that computes metric values for each sequence pair,
@@ -85,7 +85,7 @@ def _compute_per_sequence_metrics(preds, target, alphabet, metric_class, base_me
         tgt_padded = alphabet.pad_to_length([tgt], pair_max_len)[0]
 
         # Create a fresh metric instance for each pair
-        metric = type(base_metric)(
+        metric = metric_class(
             num_classes=len(alphabet.tokens),
             ignore_index=alphabet.padding_idx,
             average="micro",
@@ -108,7 +108,7 @@ def compute_peptide_precision_torch(preds, target, alphabet):
         average="micro",
     )
     precision.update(preds, target)
-    precision_values = _compute_per_sequence_metrics(preds, target, alphabet, MulticlassPrecision, precision.metric)
+    precision_values = _compute_per_sequence_metrics(preds, target, alphabet, MulticlassPrecision)
     return precision.compute(), precision_values
 
 
@@ -122,7 +122,7 @@ def compute_peptide_recall_torch(preds, target, alphabet):
         average="micro",
     )
     recall.update(preds, target)
-    recall_values = _compute_per_sequence_metrics(preds, target, alphabet, MulticlassRecall, recall.metric)
+    recall_values = _compute_per_sequence_metrics(preds, target, alphabet, MulticlassRecall)
     return recall.compute(), recall_values
 
 
@@ -136,7 +136,7 @@ def compute_peptide_f1_score_torch(preds, target, alphabet):
         average="micro",
     )
     f1.update(preds, target)
-    f1_values = _compute_per_sequence_metrics(preds, target, alphabet, MulticlassF1Score, f1.metric)
+    f1_values = _compute_per_sequence_metrics(preds, target, alphabet, MulticlassF1Score)
     return f1.compute(), f1_values
 
 

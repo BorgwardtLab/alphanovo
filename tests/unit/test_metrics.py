@@ -1,5 +1,6 @@
 """Methods to evaluate peptide-spectrum predictions."""
 
+import pandas as pd
 import pytest
 import torch
 from alphabase.constants.atom import MASS_ISOTOPE
@@ -14,6 +15,7 @@ from torchmetrics.functional.text import edit_distance
 
 from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
+from alphanovo.runtime.mixins import InferenceMixin
 from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.metrics import (
     AbstractPeptideMetric,
@@ -1179,6 +1181,29 @@ def test_mass_precision_recall_equivalence(test_peptide_base, test_peptide_diffe
         ), f"Results differ for {key} with threshold: {unbatched_result[key]} vs {batched_result[key]}"
 
     logger.info("MassPrecisionRecall and MassPrecisionRecallBatched results match with threshold")
+
+
+def test_dataset_mass_alignment_preserves_full_and_truncated_peptides(hydra_config):
+    controller = InferenceMixin()
+    # The table carries no isolation windows.
+    controller.config = hydra_config(config_name="inference", overrides=["inference.precursor_match_mode=ppm"])
+    controller.alphabet = alphabet
+    prefix = alphabet.encode("A" * 100, "", "")
+    target = [*prefix, *alphabet.encode("G", "", "")]
+    prediction = [*prefix, *alphabet.encode("W", "", "")]
+    table = pd.DataFrame(
+        {
+            "peptide_prediction": [prediction, target, target],
+            "truth": [target] * 3,
+            "score": [0.9, 0.8, 0.7],
+            "prec_mz": [600.0] * 3,
+            "prec_charge": [2] * 3,
+        }
+    )
+    metrics = controller._compute_dataset_metrics(table)
+    assert metrics["test/mass_precision_recall_batched"]["pep_recall"].item() == torch.tensor(2 / 3).item()
+    assert metrics["test/mass_precision_recall"]["pep_recall"] == 1.0
+    assert metrics["test/mass_recall_at_fdr"]["recall"] == 1.0
 
 
 @pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.device_count() < 2, reason="Requires at least 2 GPUs")

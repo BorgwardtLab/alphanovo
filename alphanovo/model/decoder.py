@@ -313,8 +313,23 @@ class PeptideDecoder(nn.Module):
             return sequences
         raise ValueError("Invalid input type for sequences.")
 
-    # TODO: Split decoder forward into smaller helpers so PLR0912 and C901 suppressions can be removed.
-    def forward(  # noqa: PLR0913, PLR0912, C901
+    def _embed_inputs(
+        self, tokens: torch.Tensor | None, precursors: torch.Tensor, context: torch.Tensor | None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Embed the precursor and peptide prefix, using the same tokens for their mass coordinates."""
+        tgt = self._encode_precursors(precursors)
+        if self.use_context and context is not None:
+            tgt = tgt + context.unsqueeze(1)
+
+        if tokens is None:
+            step_mass = torch.zeros(tgt.size(0), 1, device=tgt.device)
+        else:
+            tgt = torch.cat((tgt, self.aa_encoder(tokens) * self.embed_scale), dim=1)
+            step_mass = F.pad(compute_cumulative_mass(tokens, self.token_masses), (1, 0))
+        positions = torch.arange(tgt.size(1), device=tgt.device)
+        return self.embed_dropout(tgt + self.pos_embedding(positions)), step_mass
+
+    def forward(  # noqa: PLR0913
         self,
         sequences: list[str] | torch.Tensor | None,
         precursors: torch.Tensor,
@@ -417,28 +432,15 @@ class PeptideDecoder(nn.Module):
 
         tokens = self._resolve_input_tokens(sequences, precursors)
 
-        embed_tokens = tokens
-        if self.training and self.token_dropout > 0 and self.token_dropout_row_fraction > 0 and sequences is not None:
+        embed_tokens = tokens if sequences is not None else None
+        if (
+            self.training
+            and self.token_dropout > 0
+            and self.token_dropout_row_fraction > 0
+            and embed_tokens is not None
+        ):
             embed_tokens = self._apply_token_dropout(tokens)
-
-        precursor_embedding = self._encode_precursors(precursors)  # (batch, 1, dim_model)
-
-        if self.use_context and context is not None:
-            precursor_embedding = precursor_embedding + context.unsqueeze(1)  # (B, D) -> (B, 1, D)
-
-        aa_embeddings = self.aa_encoder(embed_tokens) * self.embed_scale if sequences is not None else None
-        tgt = precursor_embedding if sequences is None else torch.cat([precursor_embedding, aa_embeddings], dim=1)
-
-        positions = torch.arange(tgt.shape[1], device=self.device)
-        tgt = self.embed_dropout(tgt + self.pos_embedding(positions))
-
-        if sequences is not None:
-            # also mask the cumulative mass to ensure that we don't leak masked token information
-            cum_mass = compute_cumulative_mass(embed_tokens, self.token_masses)  # (B, L)
-
-            step_mass = F.pad(cum_mass, (1, 0), value=0.0)  # (B, L+1) — 0 for precursor
-        else:
-            step_mass = torch.zeros(tgt.shape[0], 1, device=self.device)  # (B, 1)
+        tgt, step_mass = self._embed_inputs(embed_tokens, precursors, context)
 
         self_rope_q = mass_basis(signed_mass_coordinates(step_mass))
         self_rope_k = self_rope_q[:, :, :1]
@@ -487,10 +489,7 @@ class PeptideDecoder(nn.Module):
                         memory_padding_mask=memory_key_padding_mask,
                     )
 
-        if self.final_norm is not None:
-            tgt = self.final_norm(tgt)
-
-        logits = self.final(tgt)
+        logits, hidden_states = self._project_logits(tgt)
 
         aux_cache = None
         if return_aux_cache:
@@ -503,7 +502,7 @@ class PeptideDecoder(nn.Module):
                 cross_tgt=aux_cross_tgt,
                 memory=aux_memory,
                 cross_query_coordinates=cross_query_coordinates,
-                hidden_states=tgt,
+                hidden_states=hidden_states,
                 tokens=tokens,
             )
 
@@ -587,14 +586,8 @@ class PeptideDecoder(nn.Module):
             return DecoderOutput(logits, sequences)
 
         tokens = self._resolve_input_tokens(sequences, precursors)
-        tgt = self._encode_precursors(precursors)
-        if self.use_context and context is not None:
-            tgt = tgt + context.unsqueeze(1)
-        tgt = torch.cat((tgt, self.aa_encoder(tokens) * self.embed_scale), dim=1)
-        positions = torch.arange(tgt.size(1), device=tgt.device)
-        tgt = self.embed_dropout(tgt + self.pos_embedding(positions))
+        tgt, mass = self._embed_inputs(tokens, precursors, context)
         cache.div_term = mass_basis.log_div_term.exp()
-        mass = F.pad(compute_cumulative_mass(tokens, self.token_masses), (1, 0))
         self_rope_q, cross_rope_q = self._cached_query_rotations(mass, precursors, cache.div_term)
         self._cache_encoder(cache, memory, memory_key_padding_mask, encoder_mz)
         for i, layer in enumerate(self.layers):
@@ -602,7 +595,7 @@ class PeptideDecoder(nn.Module):
             tgt = layer.forward_cached(tgt, self_rope_q, cross_rope_q, cache.buffers, i, None, None)
         cache.length = tgt.size(1)
         cache.buffers.position.fill_(cache.length)
-        logits = self._project_logits(tgt)
+        logits, _ = self._project_logits(tgt)
         if cache.beams > 1:
             logits = logits.repeat_interleave(cache.beams, dim=0)
         return DecoderOutput(logits, tokens if sequences is None else sequences)
@@ -647,12 +640,14 @@ class PeptideDecoder(nn.Module):
         mask = (buffers.positions <= buffers.position)[None, None, None, :] if length is None else None
         for i, layer in enumerate(self.layers):
             tgt = layer.forward_cached(tgt, self_rope_q, cross_rope_q, buffers, i, buffers.position, mask, length)
-        return self._project_logits(tgt)
+        logits, _ = self._project_logits(tgt)
+        return logits
 
-    def _project_logits(self, tgt: torch.Tensor) -> torch.Tensor:
+    def _project_logits(self, tgt: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return vocabulary logits and the hidden states used for their projection."""
         if self.final_norm is not None:
             tgt = self.final_norm(tgt)
-        return self.final(tgt)
+        return self.final(tgt), tgt
 
     def _forward_varlen_cross(  # noqa: PLR0913
         self,

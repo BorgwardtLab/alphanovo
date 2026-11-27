@@ -718,6 +718,7 @@ class TestEndToEnd:
                 "n_head": 4,
                 "dim_feedforward": 64,
                 "varlen": True,
+                "final_layer_norm": True,
                 "encoder_use_precursor_pseudo_peak": True,
                 "encoder_pseudo_peak_charge2": True,
             }
@@ -745,6 +746,7 @@ class TestEndToEnd:
         assert torch.isfinite(logits).all()
         assert aux_cache.cross_tgt.shape[:2] == logits.shape[:2]
         assert aux_cache.memory.shape == encoder_output.last_hidden_state.shape
+        torch.testing.assert_close(model.decoder.final(aux_cache.hidden_states), logits, rtol=0, atol=0)
 
     def test_encoder_and_decoders_share_one_mass_basis(self, tiny_model_kwargs):
         model = AlphaNovo(**tiny_model_kwargs)

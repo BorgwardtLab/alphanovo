@@ -20,8 +20,8 @@ Result: ['P', 'E', Counter({P:1,T:1,I:1}), 'D', 'E']
 """
 
 from collections import Counter
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from itertools import chain
 
 import numpy as np
 
@@ -73,13 +73,7 @@ class PartiallyResolvedSequence:
 
     def to_string(self) -> str:
         """Format as human-readable string with bags in brackets, e.g. 'PE[IPT]DE'."""
-        parts = []
-        for e in self.elements:
-            if isinstance(e, str):
-                parts.append(e)
-            else:
-                parts.append(f"[{''.join(sorted(e.elements()))}]")
-        return "".join(parts)
+        return "".join(e if isinstance(e, str) else _format_bag(e.elements()) for e in self.elements)
 
     def __repr__(self) -> str:
         return f"PartiallyResolvedSequence({self.to_string()}, resolution={self.resolution_ratio:.1%})"
@@ -113,6 +107,20 @@ def resolved_mask_from_bonds(bond_coverage: np.ndarray) -> np.ndarray:
     return resolved
 
 
+def _iter_bond_segments(sequence: str, boundaries: Iterable[bool]) -> Iterator[str]:
+    """Yield the residues between consecutive cleavage boundaries."""
+    start = 0
+    for stop, covered in enumerate(boundaries, 1):
+        if covered:
+            yield sequence[start:stop]
+            start = stop
+    yield sequence[start:]
+
+
+def _format_bag(residues: Iterable[str]) -> str:
+    return f"[{''.join(sorted(residues))}]"
+
+
 def build_anchor_bag(
     sequence: str, resolved_mask: np.ndarray, bond_coverage: np.ndarray | None = None
 ) -> list[str | Counter]:
@@ -137,31 +145,16 @@ def build_anchor_bag(
     if len(sequence) != len(resolved_mask):
         raise ValueError(f"Sequence length {len(sequence)} != mask length {len(resolved_mask)}")
 
+    # A caller-supplied mask can resolve a residue independently of the observed bonds.
+    boundaries = (
+        resolved_mask[i] or (bond_coverage is not None and bond_coverage[i]) or resolved_mask[i + 1]
+        for i in range(len(sequence) - 1)
+    )
     elements: list[str | Counter] = []
-    i = 0
-    n_aa = len(sequence)
-
-    while i < n_aa:
-        if resolved_mask[i]:
-            # Resolved residue - add as single char
-            elements.append(sequence[i])
-            i += 1
-        else:
-            # Start of unresolved region
-            # Collect residues until we hit a resolved residue OR an observed cleavage site
-            bag_start = i
-            while i < n_aa and not resolved_mask[i]:
-                # Check if there's an observed cleavage site AFTER this residue that should split the bag
-                # Site i is between residue i and i+1
-                if bond_coverage is not None and i < n_aa - 1 and bond_coverage[i]:
-                    # Observed cleavage after residue i - end this bag here (include residue i)
-                    i += 1
-                    break
-                i += 1
-            # Create bag from this segment
-            bag_residues = sequence[bag_start:i]
-            elements.append(Counter(bag_residues))
-
+    start = 0
+    for segment in _iter_bond_segments(sequence, boundaries):
+        elements.append(segment if resolved_mask[start] else Counter(segment))
+        start += len(segment)
     return elements
 
 
@@ -184,14 +177,10 @@ def format_anchor_bag(sequence: str, bond_coverage: np.ndarray) -> str:
         return ""
     if len(sequence) != len(bond_coverage) + 1:
         raise ValueError(f"Sequence length {len(sequence)} != mask length {len(bond_coverage) + 1}")
-    parts = []
-    start = 0
-    for stop, covered in enumerate(chain(bond_coverage, (True,)), 1):
-        if covered:
-            segment = sequence[start:stop]
-            parts.append(segment if len(segment) == 1 else f"[{''.join(sorted(segment))}]")
-            start = stop
-    return "".join(parts)
+    return "".join(
+        segment if len(segment) == 1 else _format_bag(segment)
+        for segment in _iter_bond_segments(sequence, bond_coverage)
+    )
 
 
 def compute_anchor_bag(sequence: str, bond_coverage: np.ndarray) -> PartiallyResolvedSequence:

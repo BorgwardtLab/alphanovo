@@ -27,6 +27,13 @@ from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
 from alphanovo.utils.data import PREDICTION_COLUMN_SCORE, canonicalize_predictions, flatten_lists
 from alphanovo.utils.data_tensors import _tensor_to_list, coerce_token_sequences
+from alphanovo.utils.metrics import (
+    MassAlignment,
+    MassAUC,
+    MassPrecisionRecall,
+    MassPrecisionRecallBatched,
+    MassRecallAtFDR,
+)
 from alphanovo.utils.progress import create_progress_bar
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
@@ -624,7 +631,7 @@ class InferenceMixin:
             predictions_df = predictions_df[predictions_df["beam_rank"] == 0].reset_index(drop=True)
         metric_values = {}
         logger.info(f"Computing metrics for {len(predictions_df)} predictions")
-        batchable_metrics = get_batchable_metrics(
+        metrics = get_batchable_metrics(
             "test",
             self.alphabet,
             precursor_mass_tol=self.config.inference.precursor_mass_tol,
@@ -634,7 +641,7 @@ class InferenceMixin:
                 int(self.config.inference.isotope_error_range[1]),
             ),
         )
-        unbatchable_metrics = get_unbatchable_metrics("test", self.alphabet)
+        metrics.update(get_unbatchable_metrics("test", self.alphabet))
 
         pred_sequences, target_sequences = (
             pad_sequence(
@@ -654,38 +661,32 @@ class InferenceMixin:
             else None
         )
 
+        inputs: dict[str, torch.Tensor | MassAlignment | None] = {
+            "preds": pred_sequences,
+            "targets": target_sequences,
+            "prec_mz": prec_mz,
+            "prec_charge": prec_charge,
+            "conf": scores,
+        }
+        alignments: dict[tuple[int, float, float], MassAlignment] = {}
+        width = max(pred_sequences.size(1), target_sequences.size(1))
         with create_progress_bar(show_progress=True) as progress:
-            task = progress.add_task(
-                "[cyan]Computing metrics...",
-                total=len(batchable_metrics) + len(unbatchable_metrics),
-            )
-            for metric in batchable_metrics:
-                progress.update(task, advance=1, description=f"[cyan]Computing {metric}...")
-                extra = (
-                    {"isolation_windows": isolation_windows}
-                    if batchable_metrics[metric].isolation_windows_required
-                    else {}
-                )
-                batchable_metrics[metric].update(
-                    preds=pred_sequences,
-                    targets=target_sequences,
-                    prec_mz=prec_mz,
-                    prec_charge=prec_charge,
-                    conf=scores,
-                    **extra,
-                )
-                metric_values[metric] = batchable_metrics[metric].compute()
-            for metric in unbatchable_metrics:
-                progress.update(
-                    task,
-                    advance=1,
-                    description=f"[cyan]Computing {metric}...",
-                )
-                metric_values[metric] = unbatchable_metrics[metric].compute_unbatched(
-                    preds=pred_sequences,
-                    targets=target_sequences,
-                    prec_mz=prec_mz,
-                    prec_charge=prec_charge,
-                    conf=scores,
-                )
+            task = progress.add_task("[cyan]Computing metrics...", total=len(metrics))
+            for name, metric in metrics.items():
+                progress.update(task, advance=1, description=f"[cyan]Computing {name}...")
+                kwargs = inputs.copy()
+                if metric.isolation_windows_required:
+                    kwargs["isolation_windows"] = isolation_windows
+                if isinstance(metric, (MassPrecisionRecallBatched, MassAUC, MassPrecisionRecall, MassRecallAtFDR)):
+                    # Unbatched metrics truncate to max_len. Padding contributes no residue mass.
+                    length = width if metric.is_batchable else min(width, metric.max_len)
+                    key = (length, metric.cum_mass_threshold, metric.ind_mass_threshold)
+                    if key not in alignments:
+                        alignments[key] = metric.align(pred_sequences[:, :length], target_sequences[:, :length])
+                    kwargs["alignment"] = alignments[key]
+                if metric.is_batchable:
+                    metric.update(**kwargs)
+                    metric_values[name] = metric.compute()
+                else:
+                    metric_values[name] = metric.compute_unbatched(**kwargs)
         return metric_values

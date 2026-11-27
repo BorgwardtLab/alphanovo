@@ -36,7 +36,7 @@ def test_v083_data_and_two_gpu_overrides_compose() -> None:
 
 
 @pytest.mark.parametrize(("root", "beams"), [("train", 1), ("inference", 10)])
-@pytest.mark.parametrize("card", ["h100", "l40s", "mig_2g", "rtx5000", "a100", "h200", "b200", "mig_1g"])
+@pytest.mark.parametrize("card", sorted(path.stem for path in here("config/hardware").glob("*.yaml")))
 def test_hardware_composition(hydra_config, root: str, beams: int, card: str) -> None:
     cfg = hydra_config(config_name=root, overrides=[f"hardware={card}"])
     config_dir = here("config")
@@ -45,8 +45,10 @@ def test_hardware_composition(hydra_config, root: str, beams: int, card: str) ->
 
     assert set(cfg.loaders) == set(loader_defaults)
     assert cfg.loaders == OmegaConf.merge(loader_defaults, preset.loaders)
-    assert cfg.loaders.train_batch_size > 0
-    assert cfg.loaders.val_batch_size > 0
+    assert cfg.loaders.train_batch_size == preset.loaders.train_batch_size > 0
+    assert cfg.loaders.val_batch_size == preset.loaders.val_batch_size > 0
+    if card == "debug":
+        assert cfg.loaders.train_batch_size == cfg.loaders.val_batch_size == 8
     assert cfg.training.precision == ("16-mixed" if card == "rtx5000" else "bf16-mixed")
     assert cfg.model.varlen is (card != "rtx5000")
     assert cfg.inference.compile_decoder is False

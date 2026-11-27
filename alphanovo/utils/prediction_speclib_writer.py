@@ -68,7 +68,7 @@ def _prepare_predictions_table(predictions: pd.DataFrame, decoded: pd.DataFrame)
         logger.warning(
             f"Dropping {int((~valid).sum())} candidates outside AlphaNovo's peptide-length range of 1 to 50."
         )
-    return predictions[CANDIDATE_IDENTITY].join(decoded).loc[valid].reset_index(drop=True)
+    return pd.concat([predictions[CANDIDATE_IDENTITY], decoded], axis=1).loc[valid].reset_index(drop=True)
 
 
 def _attach_source_metadata(predictions: pd.DataFrame, source_precursor: pd.DataFrame) -> pd.DataFrame:
@@ -193,6 +193,7 @@ def annotate_predictions(
     alphabet: Alphabet,
     speclib_flat: SpecLibFlat,
     build_speclib: bool = False,
+    decoded: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, SpecLibFlat | None]:
     """Match each predicted peptide once and derive its bag and precursor metrics.
 
@@ -209,6 +210,8 @@ def annotate_predictions(
         Source spectra with identity, peak ranges, charge and ``precursor_mz_observed``.
     build_speclib : bool, optional
         Retain annotated peaks for export. The default retains only annotations.
+    decoded : pd.DataFrame, optional
+        Peptides from ``decode_prediction_table`` in the same index order as the predictions.
 
     Returns
     -------
@@ -218,36 +221,11 @@ def annotate_predictions(
         Annotated library with dense matrices, or None when not requested or when
         no candidates meet the peptide-length restriction.
     """
-    return annotate_decoded_predictions(
-        results.predictions,
-        decode_prediction_table(results.predictions, alphabet),
-        speclib_flat=speclib_flat,
-        build_speclib=build_speclib,
-    )
-
-
-def annotate_decoded_predictions(
-    predictions: pd.DataFrame, decoded: pd.DataFrame, *, speclib_flat: SpecLibFlat, build_speclib: bool = False
-) -> tuple[pd.DataFrame, SpecLibFlat | None]:
-    """Annotate candidates using the same decoded peptides that populate their CSV columns.
-
-    Parameters
-    ----------
-    predictions : pd.DataFrame
-        Predictions keyed by source file, spectrum index and beam rank.
-    decoded : pd.DataFrame
-        Peptide table from ``decode_prediction_table`` with the same candidate index.
-    speclib_flat : SpecLibFlat
-        Source precursor metadata and observed peaks.
-    build_speclib : bool, optional
-        Retain flat peaks and dense fragment matrices for HDF export.
-
-    Returns
-    -------
-    tuple of pd.DataFrame and optional SpecLibFlat
-        Annotations in candidate order and the requested spectral library.
-    """
-    predictions = _prepare_predictions_table(predictions, decoded)
+    if decoded is None:
+        decoded = decode_prediction_table(results.predictions, alphabet)
+    elif not decoded.index.equals(results.predictions.index):
+        raise ValueError("Decoded peptides must have the same index and row order as the predictions")
+    predictions = _prepare_predictions_table(results.predictions, decoded)
     if predictions.empty:
         if build_speclib:
             logger.warning("No predictions within the peptide-length range; skipping SpecLib export.")

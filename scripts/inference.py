@@ -18,7 +18,7 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
 )
 from alphanovo.utils.prediction_speclib_writer import (
-    annotate_decoded_predictions,
+    annotate_predictions,
     attach_annotations,
     decode_prediction_table,
     export_predictions_as_speclib,
@@ -90,11 +90,12 @@ def main(config: DictConfig) -> None:
     in_memory = isinstance(test_dataset, InMemoryDataset)
     library = None
     if in_memory:
-        annotations, library = annotate_decoded_predictions(
-            results.predictions,
-            decoded,
+        annotations, library = annotate_predictions(
+            results=results,
+            alphabet=model_controller.model.alphabet,
             speclib_flat=test_dataset.speclib_flat,
             build_speclib=config.inference.save_speclib,
+            decoded=decoded,
         )
         results.predictions = attach_annotations(results.predictions, annotations)
 

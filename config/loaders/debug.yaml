@@ -1,6 +1,0 @@
-defaults:
-  - default
-  - _self_
-
-train_batch_size: 8
-val_batch_size: 8
