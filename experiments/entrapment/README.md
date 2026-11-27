@@ -23,7 +23,7 @@ serum proteins from both panel sides so their spectra do not count as false disc
 | Reference proteomes | `bash experiments/entrapment/fetch_proteomes.sh <dir>` downloads all eleven from UniProt by proteome accession. `contaminants/proteomes.tsv` records accessions and counts for the captured release. |
 | Contaminant databases | `contaminants/crap_ccp.fasta` and `contaminants/haogroup_universal.fasta`, screened at panel build. `haogroup_universal` explains most contaminant matches, including Achromobacter Lys-C autolysis products. |
 | Predictions | Per-species `*_predictions.csv` under `<prediction-root>/<species>/tryptic/predictions/`. Default root: `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR`. |
-| Spectra | Per-species DIA raw paths from `config/dia_search/dataset/cross_species.yaml`. The workflow uses prediction CSVs and requires no HDF inputs. |
+| Spectra | Per-species DIA raw paths from `experiments/dia_search/dataset/cross_species.yaml`. The workflow uses prediction CSVs and requires no HDF inputs. |
 
 `paths.yaml` lists the default storage and tool locations of every command in this directory.
 The default output root is `/fs/pool/pool-mann-projects/Lebedev/entrapment/JBMR`.

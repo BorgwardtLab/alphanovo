@@ -49,7 +49,10 @@ def validate_isolation_window_tensor(isolation_windows: torch.Tensor, *, expecte
             f"isolation_windows must have {expected_rows} rows, got {isolation_windows.size(0)}."
         )
     if torch.isnan(isolation_windows).any():
-        raise IsolationWindowMissing("isolation_windows must not contain NaN values.")
+        raise IsolationWindowMissing(
+            "isolation_windows must not contain NaN values. "
+            "Provide a complete isolation window for every spectrum or use precursor_match_mode='ppm'."
+        )
     if torch.isinf(isolation_windows).any():
         raise IsolationWindowInvalid("isolation_windows must not contain infinite values.")
     if (isolation_windows[:, 0] <= 0).any():

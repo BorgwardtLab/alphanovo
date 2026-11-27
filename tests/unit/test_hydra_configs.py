@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import pytest
 from hydra import compose, initialize_config_dir
 from pyprojroot import here
 
@@ -37,3 +38,16 @@ def test_only_canonical_augmentation_presets_exist() -> None:
     names = {path.name for path in (Path(here()) / "config" / "augmentation").glob("*.yaml")}
 
     assert names == {"default.yaml", "none.yaml"}
+
+
+def test_only_shared_inference_presets_exist_in_config() -> None:
+    names = {path.name for path in (here() / "config/inference").iterdir()}
+
+    assert names == {"default.yaml", "test.yaml"}
+
+
+@pytest.mark.parametrize("config_name", ["train", "inference"])
+def test_nine_sp_filtered_composes_from_experiments(hydra_config, config_name: str) -> None:
+    cfg = hydra_config(config_name=config_name, overrides=["inference=nine_sp_filtered"])
+
+    assert cfg.inference.results.filename == "nine_sp_filtered_metaptcm_massive_hdf_results.csv"

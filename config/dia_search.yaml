@@ -65,6 +65,8 @@ diann:
   no_norm: false
 
 hydra:
+  searchpath:
+    - file://experiments
   run:
     dir: .
   output_subdir: null

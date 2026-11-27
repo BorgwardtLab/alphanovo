@@ -7,8 +7,18 @@ from unittest.mock import Mock
 
 import pandas as pd
 import pytest
+from pyprojroot import here
 
 from alphanovo.cli import dia_search, search
+
+
+def test_lab_cohort_profile_resolves_experiment_manifest(hydra_config) -> None:
+    config = hydra_config(config_name="dia_search", overrides=["dia_search/dataset=lab_cohort_tryptic"])
+
+    assert not (here() / "config/dia_search").exists()
+    manifest = here() / config.paths.dia_files
+    assert manifest == here() / "experiments/dia_search/dataset/lab_cohort_dia_files.csv"
+    assert manifest.is_file()
 
 
 def test_cross_species_profile_composes(cross_species_config) -> None:
