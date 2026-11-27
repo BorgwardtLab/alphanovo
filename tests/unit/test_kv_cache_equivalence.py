@@ -10,20 +10,16 @@ from alphanovo.tokenizers import to_canonical_token_order
 
 
 @pytest.mark.parametrize("prediction_method", ["greedy", "constrained"])
-@pytest.mark.parametrize("cross_attn_geometry_mode", ["parity", "multislope"])
 def test_kv_cache_does_not_change_inference(
     tiny_model_kwargs: dict,
     create_test_batch,
     monkeypatch: pytest.MonkeyPatch,
-    cross_attn_geometry_mode: str,
     prediction_method: Literal["greedy", "constrained"],
 ) -> None:
     model = AlphaNovo(
         **{
             **tiny_model_kwargs,
             "dim_feedforward": 16,
-            "n_head": 4,
-            "cross_attn_geometry_mode": cross_attn_geometry_mode,
             "n_beams": 5,
             "num_return_sequences": 5,
         }

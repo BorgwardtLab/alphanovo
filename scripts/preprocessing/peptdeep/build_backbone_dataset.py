@@ -24,7 +24,6 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import partial
 from multiprocessing import Pool
 from pathlib import Path
 from typing import Annotated, Any
@@ -39,7 +38,6 @@ import typer
 from loguru import logger
 from pyarrow import ipc
 
-from alphanovo.constants import KONTEXT_MOD_ALIASES, normalize_mod_names
 from alphanovo.dataset.peptdeep_backbone import (
     BackboneDropoutTable,
     PeptDeepBackboneConfig,
@@ -61,6 +59,12 @@ from scripts.preprocessing.peptdeep.common import (
 app = typer.Typer(add_completion=False)
 
 
+KONTEXT_MODIFICATION_NAMES = {
+    "TMT6plex@Any_N-term": "TMT10plex@Any_N-term",
+    "TMT6plex@K": "TMT10plex@K",
+}
+
+
 @dataclass(frozen=True)
 class _WorkerTask:
     worker_id: int
@@ -73,6 +77,11 @@ class _WorkerTask:
     config: PeptDeepBackboneConfig
     batch_size: int
     seed: int
+
+
+def _kontext_mod_names(mods: str) -> str:
+    """Rename TMT6plex labels to the TMT10plex names the Kontext model defines for the same Unimod entry."""
+    return ";".join(KONTEXT_MODIFICATION_NAMES.get(name, name) for name in mods.split(";"))
 
 
 def _process_shard(  # noqa: PLR0913
@@ -125,7 +134,7 @@ def _process_shard(  # noqa: PLR0913
     )
     text_columns = ["sequence", "mods", "mod_sites", "project", "partition", "raw_name"]
     candidate_df[text_columns] = candidate_df[text_columns].fillna("").astype(str)
-    candidate_df["mods"] = candidate_df["mods"].map(partial(normalize_mod_names, aliases=KONTEXT_MOD_ALIASES))
+    candidate_df["mods"] = candidate_df["mods"].map(_kontext_mod_names)
     row_ids = [f"{shard_path.name}:{index}" for index in eligible_indices]
     candidate_df.insert(0, "row_id", row_ids)
 

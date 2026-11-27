@@ -21,11 +21,8 @@ from alphanovo.model.losses.fragment_annotation import (
 from alphanovo.model.rope import (
     MassBasis,
     aggregate_grouped_head_scores,
-    apply_multislope_cross_attn_rope,
-    apply_rope_split,
-    build_cross_attn_head_group_ids,
-    build_retrieval_group_head_mask,
-    negate_rope,
+    apply_rope,
+    peak_key_coordinates,
 )
 
 
@@ -235,21 +232,13 @@ class TestFragmentRetrieval:
                 super().__init__()
                 self.n_head = n_head
                 self.head_dim = dim_model // n_head
-                self.cross_attn_geometry_mode = "parity"
                 self.cross_q = nn.Linear(dim_model, dim_model, bias=False)
                 self.cross_k = nn.Linear(dim_model, dim_model, bias=False)
-                self.register_buffer(
-                    "retrieval_group_head_mask",
-                    build_retrieval_group_head_mask(n_head, "parity"),
-                    persistent=False,
-                )
-                self.register_buffer("cross_attn_head_group_ids", torch.empty(0, dtype=torch.long), persistent=False)
                 with torch.no_grad():
                     self.cross_q.weight.copy_(torch.eye(dim_model))
                     self.cross_k.weight.copy_(torch.eye(dim_model))
 
-        # TODO: Break the naive reference implementation into helpers so the PLR0915 suppression can be removed.
-        def naive_retrieval_loss(  # noqa: PLR0915
+        def naive_retrieval_loss(
             head: FragmentAnnotationHead,
             *,
             ion_logits: torch.Tensor,
@@ -272,22 +261,8 @@ class TestFragmentRetrieval:
                 layer.n_head,
                 layer.head_dim,
             )
-            rope_q = retrieval_inputs.mass_basis(retrieval_inputs.step_mass)
-            rope_q_neg = negate_rope(rope_q)
-            rope_k = retrieval_inputs.mass_basis(peak_mz)
-            if layer.cross_attn_geometry_mode == "parity":
-                q, k = apply_rope_split(q, k, rope_q, rope_q_neg, rope_k_pos=rope_k)
-            else:
-                rope_k_charge2 = retrieval_inputs.mass_basis(2.0 * peak_mz)
-                q, k = apply_multislope_cross_attn_rope(
-                    q,
-                    k,
-                    rope_q,
-                    rope_q_neg,
-                    rope_k,
-                    rope_k_charge2,
-                    layer.cross_attn_head_group_ids,
-                )
+            q = apply_rope(q, retrieval_inputs.mass_basis(retrieval_inputs.cross_query_coordinates))
+            k = apply_rope(k, retrieval_inputs.mass_basis(peak_key_coordinates(peak_mz)))
 
             prior_scores = head._build_group_priors(ion_logits, charge_logits)
             loss_terms: list[torch.Tensor] = []
@@ -321,7 +296,7 @@ class TestFragmentRetrieval:
                 q_spec = q[batch_idx, query_positions]
                 k_spec = k[batch_idx, candidate_idx]
                 head_scores = torch.einsum("qhd,phd->qph", q_spec, k_spec) / (layer.head_dim**0.5)
-                content_scores = aggregate_grouped_head_scores(head_scores, layer.retrieval_group_head_mask)
+                content_scores = aggregate_grouped_head_scores(head_scores)
 
                 prior_spec = prior_scores[batch_idx, candidate_idx]
                 group_scores = (
@@ -364,7 +339,7 @@ class TestFragmentRetrieval:
 
         torch.manual_seed(0)
         dim_model = 8
-        n_head = 2
+        n_head = 4
         batch_size = 2
         n_peaks = 5
         prefix_tokens = 1
@@ -383,7 +358,7 @@ class TestFragmentRetrieval:
         memory = torch.randn(batch_size, prefix_tokens + n_peaks, dim_model)
         memory[:, prefix_tokens:] = peak_embeddings
         cross_tgt = torch.randn(batch_size, token_length + 1, dim_model)
-        step_mass = torch.rand(batch_size, token_length + 1) * 1000.0
+        cross_query_coordinates = torch.rand(batch_size, token_length + 1, 4) * 1000.0
         encoder_mz = torch.rand(batch_size, prefix_tokens + n_peaks) * 1000.0
         memory_padding_mask = torch.zeros(batch_size, prefix_tokens + n_peaks, dtype=torch.bool)
         gt_tokens = torch.tensor(
@@ -418,7 +393,7 @@ class TestFragmentRetrieval:
         retrieval_inputs = FragmentRetrievalInputs(
             cross_tgt=cross_tgt,
             memory=memory,
-            step_mass=step_mass,
+            cross_query_coordinates=cross_query_coordinates,
             memory_padding_mask=memory_padding_mask,
             encoder_mz=encoder_mz,
             fragment_numbers=raw_numbers,
@@ -454,27 +429,14 @@ class TestFragmentRetrieval:
 
         assert torch.allclose(vectorized_loss, naive_loss, atol=1e-6)
 
-    @pytest.mark.parametrize("geometry", ["parity", "multislope"])
-    def test_fragment_retrieval_accepts_bf16_cached_decoder_states(self, geometry):
+    def test_fragment_retrieval_accepts_bf16_cached_decoder_states(self):
         class DummyDecoderLayer(nn.Module):
             def __init__(self, dim_model: int, n_head: int) -> None:
                 super().__init__()
                 self.n_head = n_head
                 self.head_dim = dim_model // n_head
-                self.cross_attn_geometry_mode = geometry
                 self.cross_q = nn.Linear(dim_model, dim_model, bias=False)
                 self.cross_k = nn.Linear(dim_model, dim_model, bias=False)
-                self.register_buffer(
-                    "retrieval_group_head_mask",
-                    build_retrieval_group_head_mask(n_head, geometry),
-                    persistent=False,
-                )
-                head_group_ids = (
-                    build_cross_attn_head_group_ids(n_head)
-                    if geometry == "multislope"
-                    else torch.empty(0, dtype=torch.long)
-                )
-                self.register_buffer("cross_attn_head_group_ids", head_group_ids, persistent=False)
 
         dim_model = 8
         n_head = 4
@@ -495,7 +457,7 @@ class TestFragmentRetrieval:
         memory = torch.randn(1, prefix_tokens + n_peaks, dim_model).to(torch.bfloat16)
         memory[:, prefix_tokens:] = peak_embeddings.to(torch.bfloat16)
         cross_tgt = torch.randn(1, token_length + 1, dim_model).to(torch.bfloat16)
-        step_mass = (torch.rand(1, token_length + 1) * 1000.0).to(torch.bfloat16)
+        cross_query_coordinates = (torch.rand(1, token_length + 1, 4) * 1000.0).to(torch.bfloat16)
         encoder_mz = (torch.rand(1, prefix_tokens + n_peaks) * 1000.0).to(torch.bfloat16)
         memory_padding_mask = torch.zeros(1, prefix_tokens + n_peaks, dtype=torch.bool)
         gt_tokens = torch.tensor([[1, 10, 11, 2]], dtype=torch.long)
@@ -506,7 +468,7 @@ class TestFragmentRetrieval:
         retrieval_inputs = FragmentRetrievalInputs(
             cross_tgt=cross_tgt,
             memory=memory,
-            step_mass=step_mass,
+            cross_query_coordinates=cross_query_coordinates,
             memory_padding_mask=memory_padding_mask,
             encoder_mz=encoder_mz,
             fragment_numbers=raw_numbers,

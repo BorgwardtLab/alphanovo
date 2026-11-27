@@ -18,19 +18,13 @@ charge.
 """
 
 from dataclasses import dataclass
-from typing import cast
 
 import torch
 import torch.nn.functional as F  # noqa: N812
 from alphabase.peptide.fragment import FRAGMENT_TYPES, SERIES_MAPPING, UNANNOTATED_TYPE
 from torch import Tensor, nn
 
-from alphanovo.model.rope import (
-    aggregate_grouped_head_scores,
-    apply_multislope_cross_attn_rope,
-    apply_rope_split,
-    negate_rope,
-)
+from alphanovo.model.rope import aggregate_grouped_head_scores, apply_rope, peak_key_coordinates
 from alphanovo.tokenizers import DecodeDirection, validate_decode_direction
 
 ION_FAMILIES = tuple(SERIES_MAPPING.keys())
@@ -57,7 +51,7 @@ class FragmentRetrievalInputs:
 
     cross_tgt: Tensor
     memory: Tensor
-    step_mass: Tensor
+    cross_query_coordinates: Tensor
     memory_padding_mask: Tensor
     encoder_mz: Tensor
     fragment_numbers: Tensor
@@ -484,9 +478,7 @@ class FragmentAnnotationHead(nn.Module):
             raw_types, raw_charges, raw_numbers, prior_scores, candidate_idx
         )
 
-        group_scores = self._retrieval_group_scores(
-            q_spec, k_spec, prior_spec, candidate_valid, retrieval_inputs.decoder_layer
-        )
+        group_scores = self._retrieval_group_scores(q_spec, k_spec, prior_spec, candidate_valid)
         positive_masks, supervised = self._retrieval_positive_masks(
             cand_types,
             cand_charges,
@@ -541,24 +533,9 @@ class FragmentAnnotationHead(nn.Module):
         q = layer.cross_q(q_input).view(cross_tgt.shape[0], cross_tgt.shape[1], layer.n_head, layer.head_dim)
         k = layer.cross_k(k_input).view(peak_memory.shape[0], peak_memory.shape[1], layer.n_head, layer.head_dim)
 
-        rope_q = retrieval_inputs.mass_basis(retrieval_inputs.step_mass)
-        rope_q_neg = negate_rope(rope_q)
-        rope_k = retrieval_inputs.mass_basis(peak_mz)
-        if layer.cross_attn_geometry_mode == "parity":
-            return apply_rope_split(q, k, rope_q, rope_q_neg, rope_k_pos=rope_k)
-        if layer.cross_attn_geometry_mode == "multislope":
-            rope_k_charge2 = retrieval_inputs.mass_basis(2.0 * peak_mz)
-            head_group_ids = cast("Tensor", layer.cross_attn_head_group_ids)
-            return apply_multislope_cross_attn_rope(
-                q,
-                k,
-                rope_q,
-                rope_q_neg,
-                rope_k,
-                rope_k_charge2,
-                head_group_ids,
-            )
-        raise ValueError(f"Unknown cross-attention geometry mode: {layer.cross_attn_geometry_mode}")
+        rope_q = retrieval_inputs.mass_basis(retrieval_inputs.cross_query_coordinates)
+        rope_k = retrieval_inputs.mass_basis(peak_key_coordinates(peak_mz))
+        return apply_rope(q, rope_q), apply_rope(k, rope_k)
 
     @staticmethod
     def _retrieval_residue_counts(retrieval_inputs: FragmentRetrievalInputs) -> Tensor:
@@ -622,12 +599,10 @@ class FragmentAnnotationHead(nn.Module):
         k_spec: Tensor,
         prior_spec: Tensor,
         candidate_valid: Tensor,
-        layer: nn.Module,
     ) -> Tensor:
         """Combine grouped content scores with fragment annotation priors."""
-        head_scores = torch.einsum("bqhd,bahd->bqah", q_spec, k_spec) / (cast("int", layer.head_dim) ** 0.5)
-        group_head_mask = cast("Tensor", layer.retrieval_group_head_mask)
-        content_scores = aggregate_grouped_head_scores(head_scores, group_head_mask)
+        head_scores = torch.einsum("bqhd,bahd->bqah", q_spec, k_spec) / (q_spec.shape[-1] ** 0.5)
+        content_scores = aggregate_grouped_head_scores(head_scores)
         group_scores = (
             content_scores + self.retrieval_prior_scale * prior_spec[:, None, :, :]
         ) / self.retrieval_temperature

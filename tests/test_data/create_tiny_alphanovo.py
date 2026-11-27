@@ -41,7 +41,7 @@ class _SingleLoaderDataModule(pl.LightningDataModule):
 
 def create_tiny_alphanovo(
     dim_model: int = 32,
-    n_head: int = 2,
+    n_head: int = 4,
     n_layers: int = 1,
     dim_feedforward: int = 64,
     max_length: int = 50,

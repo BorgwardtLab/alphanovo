@@ -4,9 +4,11 @@ from pathlib import Path
 from typing import Any, Literal
 
 import torch
+from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.outputs import InferenceOutput
+from alphanovo.model.packing import EncoderOutput
 from alphanovo.tokenizers import (
     DECODER_DIRECTIONS,
     DecodeDirection,
@@ -57,15 +59,22 @@ class BidirectionalDecodingMixin:
         batch: BatchDict,
         *,
         prediction_method: Literal["greedy", "constrained"],
+        encoder_output: EncoderOutput | None = None,
+        context: torch.Tensor | None = None,
     ) -> dict[DecodeDirection, InferenceOutput]:
-        """Encode spectra once and decode them in both directions."""
-        context = self._get_context(batch)
-        encoder_outputs, encoder_attention_mask, encoder_mz = self.encode_inputs(
-            batch["spectra"],
-            precursors=batch["precursors"],
-            context=context,
-            peak_features=batch.get("peak_features"),
-        )
+        """Decode spectra in both directions, encoding them if needed."""
+        if encoder_output is None:
+            context = self._get_context(batch)
+            encoder_outputs, encoder_attention_mask, encoder_mz = self.encode_inputs(
+                batch["spectra"],
+                precursors=batch["precursors"],
+                context=context,
+                peak_features=batch.get("peak_features"),
+            )
+        else:
+            encoder_outputs = BaseModelOutput(last_hidden_state=encoder_output.last_hidden_state)
+            encoder_attention_mask = encoder_output.attention_mask
+            encoder_mz = encoder_output.encoder_mz
 
         outputs: dict[DecodeDirection, InferenceOutput] = {}
         for direction in DECODER_DIRECTIONS:
@@ -236,8 +245,8 @@ class BidirectionalDecodingMixin:
         cosine = dot / denominator
         self.log("train/encoder_gradient_cosine", cosine.detach(), on_step=True, sync_dist=True)
 
+    @staticmethod
     def validate_checkpoint_decoder_directions(
-        self,
         checkpoint: dict[str, Any],
         checkpoint_path: str | Path | None = None,
     ) -> None:

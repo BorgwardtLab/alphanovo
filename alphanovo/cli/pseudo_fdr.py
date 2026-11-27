@@ -18,7 +18,7 @@ from omegaconf import DictConfig, OmegaConf
 from alphanovo.cli.dda_search import DDASearchStep, find_psm_reports, run_dda_search
 from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta
 from alphanovo.cli.search import submit_stages
-from alphanovo.constants import METAPTCM_MODIFICATIONS, MODIFICATION_ALIASES, normalize_mod_names
+from alphanovo.constants import MODIFICATION_NAMES
 from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.entrapment.accepted_psms import iter_accepted_psms
 from alphanovo.tokenizers import Alphabet
@@ -74,9 +74,8 @@ def translate_modifications(assigned: pd.Series) -> pd.DataFrame:
     ValueError
         If a string places several modifications on one residue.
     """
-    modification_mapping = {MODIFICATION_ALIASES.get(name, name): name for name in METAPTCM_MODIFICATIONS}
     translator = MSFraggerModificationTranslator(
-        mass_mapped_mods=list(modification_mapping), mod_mass_tol=0.0001, rev_mod_mapping={}
+        mass_mapped_mods=list(MODIFICATION_NAMES), mod_mass_tol=0.0001, rev_mod_mapping={}
     )
     modifications = translator.translate(pd.DataFrame({"_tmp_mods": assigned.unique()}))
     ordered = []
@@ -84,7 +83,7 @@ def translate_modifications(assigned: pd.Series) -> pd.DataFrame:
         pairs = sorted(zip(map(int, mod_sites.split(";")), mods.split(";"), strict=True)) if mod_sites else []
         if len({site for site, _ in pairs}) != len(pairs):
             raise ValueError(f"Several modifications on one residue are not supported: {assignment}")
-        names = ";".join(normalize_mod_names(mod, modification_mapping) for _, mod in pairs)
+        names = ";".join(mod for _, mod in pairs)
         ordered.append((names, ";".join(str(site) for site, _ in pairs)))
     modifications[["mods", "mod_sites"]] = pd.DataFrame(
         ordered, index=modifications.index, columns=["mods", "mod_sites"]

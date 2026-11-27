@@ -20,9 +20,6 @@ class PackedEncoderOutput(NamedTuple):
         Original padded encoder sequence length before packing.
     indices_k : Tensor
         Indices into the flattened ``(B*S,)`` tensor for valid encoder tokens.
-    rope_k_packed : Tensor
-        Packed RoPE embeddings for cross-attention keys,
-        shape ``(total_enc, rotary_dim)``.
     mz_k_packed : Tensor
         Packed encoder m/z values aligned with ``memory_packed``, shape
         ``(total_enc,)``.
@@ -33,7 +30,6 @@ class PackedEncoderOutput(NamedTuple):
     max_seqlen_k: int
     seq_len_k: int
     indices_k: Tensor
-    rope_k_packed: Tensor
     mz_k_packed: Tensor
 
 

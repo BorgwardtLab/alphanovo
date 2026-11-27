@@ -577,7 +577,7 @@ def encoding_error_hdf_dataset(tmp_path, request) -> InMemoryDataset:
     ("encoding_error_hdf_dataset", "error_type", "error_reason", "n_workers"),
     [
         pytest.param(
-            ("PEPTIDE", "Carbamyl@Any_N-term", "0"),
+            ("PEPTIDE", "Succinyl@Any_N-term", "0"),
             UnsupportedPeptideEncodingError,
             "fixed vocabulary",
             0,
@@ -598,7 +598,7 @@ def encoding_error_hdf_dataset(tmp_path, request) -> InMemoryDataset:
             id="invalid-placement",
         ),
         pytest.param(
-            ("PEPTIDE", "Carbamyl@Any_N-term", "0"),
+            ("PEPTIDE", "Succinyl@Any_N-term", "0"),
             UnsupportedPeptideEncodingError,
             "fixed vocabulary",
             1,

@@ -9,7 +9,7 @@ from alphabase.constants.aa import AA_ASCII_MASS
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 from alphabase.constants.modification import MOD_DF
 
-from alphanovo.constants import METAPTCM_MODIFICATIONS, MODIFICATIONS, SMILES_EQUIVALENCES
+from alphanovo.constants import MODIFICATIONS, SMILES_EQUIVALENCES
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 from alphanovo.tokenizers import Alphabet, reverse_peptide_token_tensors, to_canonical_token_order
 
@@ -120,7 +120,6 @@ class TestAlphabetTokenMapping:
             ("[Deamidated@N]", "D"),
             ("[Deamidated@Q]", "E"),
             ("L", "I"),
-            ("[GlyGly@K]", "[GG@K]"),
             ("[Acetyl@Protein_N-term]", "[Acetyl@Any_N-term]"),
             ("[Glu->pyro-Glu@E^Any_N-term]", "[Gln->pyro-Glu@Q^Any_N-term]"),
         ],
@@ -217,10 +216,62 @@ class TestAlphabetTokenMapping:
         # Should be less than or equal to number of tokens due to equivalences
         assert alphabet.vocab_size <= len(alphabet.tokens)
 
-    def test_metaptcm_modifications_are_tokens(self, alphabet):
-        """All observed MetaPTM modification names are part of the default alphabet."""
-        missing = [f"[{mod}]" for mod in METAPTCM_MODIFICATIONS if f"[{mod}]" not in alphabet.tok_to_idx]
-        assert missing == []
+    def test_checkpoint_state_rebuilds_alphabet(self, alphabet_terminal_masses):
+        checkpoint = {"alphanovo_alphabet": alphabet_terminal_masses.checkpoint_state()}
+
+        rebuilt = Alphabet.from_checkpoint(checkpoint)
+
+        assert rebuilt.tok_to_idx == alphabet_terminal_masses.tok_to_idx
+        assert torch.equal(rebuilt.token_masses, alphabet_terminal_masses.token_masses)
+        assert rebuilt.tok_to_idx != Alphabet().tok_to_idx
+
+    def test_checkpoint_state_is_independent_of_constructor_dicts(self, alphabet):
+        state = alphabet.checkpoint_state()
+        amino_acids = state["amino_acids"]
+        modifications = state["modifications"]
+        smiles_equivalences = state["smiles_equivalences"]
+        rebuilt = Alphabet(amino_acids, modifications, smiles_equivalences)
+        expected_state = rebuilt.checkpoint_state()
+
+        amino_acids.clear()
+        modifications.clear()
+        smiles_equivalences.clear()
+
+        assert rebuilt.checkpoint_state() == expected_state
+
+    def test_from_checkpoint_rejects_checkpoint_without_vocabulary(self):
+        with pytest.raises(ValueError, match="stores no vocabulary"):
+            Alphabet.from_checkpoint({"state_dict": {}}, "old.ckpt")
+
+    @pytest.mark.parametrize(
+        "state",
+        [
+            None,
+            "bad",
+            pytest.param({"amino_acids": {}, "modifications": {}, "smiles_equivalences": {}}, id="missing-tokens"),
+            pytest.param(
+                {"tokens": [], "amino_acids": None, "modifications": {}, "smiles_equivalences": {}},
+                id="invalid-amino-acids",
+            ),
+        ],
+    )
+    def test_from_checkpoint_rejects_malformed_vocabulary(self, state):
+        with pytest.raises(
+            ValueError, match=r"Checkpoint 'invalid\.ckpt' has malformed vocabulary under 'alphanovo_alphabet'"
+        ):
+            Alphabet.from_checkpoint({"alphanovo_alphabet": state}, "invalid.ckpt")
+
+    def test_from_checkpoint_rejects_different_token_order(self, alphabet):
+        state = alphabet.checkpoint_state()
+        state["tokens"] = ["<pad>", "<unk>", *state["tokens"][1:]]
+
+        with pytest.raises(ValueError, match="assigns token indices differently"):
+            Alphabet.from_checkpoint({"alphanovo_alphabet": state})
+
+    @pytest.mark.parametrize("modification", ["GlyGly@K", "Gluratylation@K"])
+    def test_encode_rejects_names_alphabase_does_not_define(self, alphabet, modification):
+        with pytest.raises(ValueError, match="Unknown modification"):
+            alphabet.encode("PEPTKDE", modification, "5")
 
     def test_contiguous_indices_after_all_equivalences(self, alphabet):
         """Test that indices remain contiguous after applying all equivalences."""
@@ -280,7 +331,7 @@ class TestAlphabetSingleCharMapping:
 
     def test_idx_to_single_char_supports_large_alphabets(self):
         modifications = {f"[Custom{index}@K]": float(index) for index in range(100)}
-        alphabet = Alphabet(amino_acids=["K"], modifications=modifications, smiles_equivalences={})
+        alphabet = Alphabet(amino_acids={"K": 128.094963}, modifications=modifications, smiles_equivalences={})
 
         characters = list(alphabet.idx_to_single_char.values())
         assert len(characters) == len(alphabet.idx_to_tok)
@@ -396,24 +447,6 @@ class TestAlphabetModifications:
 class TestAlphabetTokenization:
     """Test suite for tokenize and encode methods."""
 
-    @pytest.mark.parametrize(
-        ("modification", "token_expected"),
-        [
-            ("Glutarylation@K", "[Gluratylation@K]"),
-            ("Gluratylation@K", "[Gluratylation@K]"),
-            ("GG@K", "[GG@K]"),
-            ("GlyGly@K", "[GG@K]"),
-        ],
-    )
-    def test_catalogue_aliases_use_existing_tokens(self, alphabet, modification, token_expected):
-        tokens_expected = ["P", "E", "P", token_expected]
-        assert alphabet.tokenize("PEPK", modification, "4") == tokens_expected
-        assert alphabet.encode("PEPK", modification, "4") == [alphabet.tok_to_idx[token] for token in tokens_expected]
-        token_index = alphabet.tok_to_idx[token_expected]
-        assert alphabet.idx_to_mass[token_index] == pytest.approx(
-            AA_ASCII_MASS[ord("K")] + MODIFICATIONS[token_expected]
-        )
-
     def test_encode_sequence_with_unknown_residue(self, alphabet, test_peptide_base):
         """Unknown residues cannot silently become encodable targets."""
         peptide_with_unknown = f"{test_peptide_base}Z"
@@ -495,18 +528,18 @@ class TestAlphabetDecoding:
         result = alphabet.decode(indices)
         assert result == test_peptide_base
 
-    def test_decode_2d_tensor(self, alphabet, test_peptide_base, test_peptide_protein):
+    def test_decode_2d_tensor(self, alphabet, test_peptide_base, test_peptide_different):
         """Test decoding a 2D tensor (batch)."""
         indices = torch.tensor(
             [
                 [alphabet.tok_to_idx[c] for c in test_peptide_base],
-                [alphabet.tok_to_idx[c] for c in test_peptide_protein],
+                [alphabet.tok_to_idx[c] for c in test_peptide_different],
             ]
         )
         result = alphabet.decode(indices)
         assert len(result) == 2
         assert result[0] == test_peptide_base
-        assert result[1] == test_peptide_protein
+        assert result[1] == test_peptide_different
 
     def test_decode_with_special_tokens_removal(self, alphabet):
         """Test decoding with special token removal."""
@@ -572,15 +605,15 @@ class TestAlphabetDecoding:
 
         assert alphabet.decode(indices, to_mass_equivalent=True) == expected
 
-    def test_decode_list_of_tensors(self, alphabet):
+    def test_decode_list_of_tensors(self, alphabet, test_peptide_different):
         """Test decoding a list of tensors."""
         tensor_list = [
             torch.tensor([alphabet.tok_to_idx[c] for c in "PEP"]),
-            torch.tensor([alphabet.tok_to_idx[c] for c in "PROTEIN"]),
+            torch.tensor([alphabet.tok_to_idx[c] for c in test_peptide_different]),
         ]
         result = alphabet.decode(tensor_list)
         assert result[0] == "PEP"
-        assert result[1] == "PROTEIN"
+        assert result[1] == test_peptide_different
 
 
 class TestAlphabetSpecialTokens:
@@ -692,10 +725,9 @@ class TestAlphabetMassCalculations:
         token_a = alphabet.tok_to_idx["A"]
         token_g = alphabet.tok_to_idx["G"]
         sequences = [
-            [token_a, alphabet.eos_idx, token_g, alphabet.unk_idx],
+            [token_a, alphabet.eos_idx, token_g, token_g],
             [],
             [alphabet.cls_idx, alphabet.mask_idx, alphabet.eos_idx, alphabet.padding_idx],
-            [alphabet.cls_idx, token_a, alphabet.unk_idx, alphabet.eos_idx],
             [token_a, token_g],
             [token_a, alphabet.padding_idx, token_g],
         ]
@@ -703,7 +735,6 @@ class TestAlphabetMassCalculations:
             [alphabet.idx_to_mass[token_a]],
             [],
             [],
-            [alphabet.idx_to_mass[token_a], float("nan")],
             [alphabet.idx_to_mass[token_a], alphabet.idx_to_mass[token_g]],
             [alphabet.idx_to_mass[token_a], alphabet.idx_to_mass[token_g]],
         ]
@@ -779,7 +810,7 @@ class TestAlphabetMassCalculations:
     def test_public_mass_apis_ignore_post_eos_tokens(self, alphabet, charge):
         token_a = alphabet.tok_to_idx["A"]
         token_g = alphabet.tok_to_idx["G"]
-        tokens = torch.tensor([[alphabet.cls_idx, token_a, alphabet.eos_idx, token_g, alphabet.unk_idx]])
+        tokens = torch.tensor([[alphabet.cls_idx, token_a, alphabet.eos_idx, token_g, token_g]])
         original = tokens.clone()
         prefix = torch.tensor(
             [[alphabet.cls_idx, token_a, alphabet.eos_idx, alphabet.padding_idx, alphabet.padding_idx]]

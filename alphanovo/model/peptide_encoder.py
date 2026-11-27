@@ -9,7 +9,7 @@ from alphanovo.model.rope import (
     MassBasis,
     RoPEEncoderLayer,
     compute_cumulative_mass,
-    negate_rope,
+    signed_mass_coordinates,
 )
 
 
@@ -128,14 +128,14 @@ class PeptideEncoder(nn.Module):
 
         cum_mass = compute_cumulative_mass(gt_tokens, self.token_masses)
         rope_mass = F.pad(cum_mass, (1, 0), value=0.0)
-        rope = self.mass_basis(rope_mass)
-        rope_neg = negate_rope(rope)
+        rope_q = self.mass_basis(signed_mass_coordinates(rope_mass))
+        rope_k = rope_q[:, :, :1]
 
         padding_mask = torch.zeros(b, x.shape[1], dtype=torch.bool, device=x.device)
         token_pad = gt_tokens == self.vocab_embedding.padding_idx
         padding_mask[:, 1:] = token_pad
 
         for layer in self.layers:
-            x = layer(x, rope, rope_neg, padding_mask=padding_mask)
+            x = layer(x, rope_q, rope_k, padding_mask=padding_mask)
 
         return x

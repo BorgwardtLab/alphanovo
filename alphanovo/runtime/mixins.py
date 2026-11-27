@@ -267,6 +267,7 @@ class TrainingMixin:
             "train_label_smoothing": self.config.training.train_label_smoothing,
             "schedule_type": self.config.training.schedule_type,
             "polynomial_power": self.config.training.polynomial_power,
+            "cosine_end_lr_factor": self.config.training.cosine_end_lr_factor,
             "warmup_iters": self.config.training.warmup_iters,
             "override_checkpoint_lr": self.config.training.override_checkpoint_lr,
             "optimizer_config": optimizer_config,
@@ -288,10 +289,10 @@ class TrainingMixin:
             "partial_rotary_factor": self.config.model.partial_rotary_factor,
             "context_config": context_config,
             "token_dropout": self.config.model.token_dropout,
+            "token_dropout_row_fraction": self.config.model.token_dropout_row_fraction,
             "varlen": self.config.model.varlen,
             "use_kv_cache": self.config.model.use_kv_cache,
             "enable_peak_features": self.config.model.enable_peak_features,
-            "cross_attn_geometry_mode": self.config.model.cross_attn_geometry_mode,
             "gradient_cosine_interval": self.config.training.gradient_cosine_interval,
             "multi_objective_config": omegaconf.OmegaConf.to_container(
                 self.config.training.multi_objective, resolve=True
@@ -306,13 +307,13 @@ class TrainingMixin:
             workers=self.config.training.seed.workers,
         )
 
-        if "alphanovo" in self.config.model.name:  # Can be different variants of the model, e.g. alphanovo_reducer
-            self.model = self._initialize_alphanovo_model()
-        else:
+        if "alphanovo" not in self.config.model.name:  # Can be different variants of the model, e.g. alphanovo_reducer
             raise ValueError(f"Unknown model name: {self.config.model.name}")
 
         if load_weights:
             self._load_model()
+        else:
+            self.model = self._initialize_alphanovo_model()
 
     def initialize_data_module(
         self,
@@ -488,11 +489,13 @@ class TrainingMixin:
         return str(other_lasts[1])
 
     def _load_model(self) -> None:
-        """Load the model from the checkpoint."""
+        """Build the model with the checkpoint's vocabulary and load its weights."""
         check_point_path = self._get_latest_checkpoint(self.config.inference.model.checkpoint)
         logger.info(f"Loading model from {check_point_path}")
         checkpoint = torch.load(check_point_path, map_location="cpu", weights_only=False)
-        self.model.validate_checkpoint_decoder_directions(checkpoint, check_point_path)
+        AlphaNovo.validate_checkpoint_decoder_directions(checkpoint, check_point_path)
+        self.alphabet = Alphabet.from_checkpoint(checkpoint, check_point_path)
+        self.model = self._initialize_alphanovo_model()
 
         state_dict = checkpoint["state_dict"]
         if self._is_compiled_checkpoint(checkpoint):

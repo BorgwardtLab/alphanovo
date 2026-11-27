@@ -17,8 +17,8 @@ from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.context import ContextConfig
 from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.model.outputs import InferenceOutput
-from alphanovo.model.schedulers import InverseSqrtWarmupScheduler, PolynomialWarmupScheduler
-from alphanovo.tokenizers import Alphabet, reverse_peptide_token_tensors
+from alphanovo.model.schedulers import CosineWarmupScheduler, InverseSqrtWarmupScheduler, PolynomialWarmupScheduler
+from alphanovo.tokenizers import DECODER_DIRECTIONS, Alphabet, reverse_peptide_token_tensors
 
 
 def test_encode_inputs(alphanovo_model: AlphaNovo):
@@ -26,8 +26,9 @@ def test_encode_inputs(alphanovo_model: AlphaNovo):
     batch_size = 4
     n_peaks = 150
     spectra = torch.randn(batch_size, n_peaks, 2)
+    precursors = torch.tensor([[500.0, 2.0, 251.0]]).expand(batch_size, -1)
 
-    encoder_output, attention_mask, encoder_mz = alphanovo_model.encode_inputs(spectra)
+    encoder_output, attention_mask, encoder_mz = alphanovo_model.encode_inputs(spectra, precursors)
 
     assert isinstance(encoder_output, BaseModelOutput)
     assert encoder_output.last_hidden_state.shape == (batch_size, n_peaks + 1, alphanovo_model.dim_model)
@@ -65,8 +66,6 @@ def test_encode_inputs_with_neutral_and_charge2_encoder_precursor_pseudo_peaks(
     model = AlphaNovo(
         **{
             **tiny_model_kwargs,
-            "n_head": 4,
-            "cross_attn_geometry_mode": "multislope",
             "encoder_use_precursor_pseudo_peak": True,
             "encoder_pseudo_peak_charge2": True,
         }
@@ -91,15 +90,6 @@ def test_encode_inputs_with_neutral_and_charge2_encoder_precursor_pseudo_peaks(
     assert encoder_mz.shape == (batch_size, n_peaks + 3)
     torch.testing.assert_close(encoder_mz[:, 1], precursors[:, 0] + MASS_PROTON)
     torch.testing.assert_close(encoder_mz[:, 2], expected_charge2_anchor)
-
-
-def test_charge2_encoder_precursor_pseudo_peak_requires_multislope(tiny_model_kwargs: dict) -> None:
-    """Synthetic charge-2 precursor anchors require multislope cross-attention geometry."""
-    with pytest.raises(
-        ValueError,
-        match="encoder_pseudo_peak_charge2 requires cross_attn_geometry_mode='multislope'",
-    ):
-        AlphaNovo(**{**tiny_model_kwargs, "encoder_pseudo_peak_charge2": True})
 
 
 def test_prepare_inputs_for_generation(alphanovo_model: AlphaNovo):
@@ -318,11 +308,60 @@ def test_validation_step(alphanovo_model: AlphaNovo, create_test_batch: Callable
     batch = create_test_batch(batch_size=2, n_peaks=10)
     result = alphanovo_model.validation_step(batch, 0)
     assert "val/valid_greedy_loss" in result, f"Loss should be in result, got {result.keys()}"
+    assert "val/teacher_forcing_loss" in result, f"Teacher-forced loss should be in result, got {result.keys()}"
     assert "pred" in result, f"Prediction should be in result, got {result.keys()}"
     assert "gt_tokens" in result, f"Canonical ground truth should be in result, got {result.keys()}"
     assert result["val/valid_greedy_loss"].requires_grad is False, (
         f"Loss should not require grad, got {result['val/valid_greedy_loss'].requires_grad}"
     )
+
+
+def test_validation_teacher_forcing_loss_matches_training_cross_entropy(
+    tiny_model_kwargs: dict,
+    mock_trainer: MagicMock,
+    create_test_batch: Callable[[int, int], BatchDict],
+) -> None:
+    """Without label smoothing or dropout, validation scores the true tokens exactly as training does."""
+    model = AlphaNovo(**{**tiny_model_kwargs, "train_label_smoothing": 0.0})
+    model._trainer = mock_trainer
+    model.trainer.global_step = 0
+    logged: dict[str, torch.Tensor] = {}
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+
+    def capture_log(name: str, value: torch.Tensor, **_kwargs) -> None:
+        logged[name] = value
+
+    with patch.object(model, "log", side_effect=capture_log):
+        train_loss = model.training_step(batch, 0)
+        model.eval()
+        val_result = model.validation_step(batch, 0)
+
+    direction_losses = []
+    for direction in DECODER_DIRECTIONS:
+        direction_loss = logged[f"val/teacher_forcing_loss_{direction}"]
+        torch.testing.assert_close(direction_loss, logged[f"train/ce_loss_{direction}"])
+        direction_losses.append(direction_loss)
+
+    val_loss = logged["val/teacher_forcing_loss"]
+    torch.testing.assert_close(val_loss, torch.stack(direction_losses).mean())
+    torch.testing.assert_close(val_loss, train_loss.detach())
+    torch.testing.assert_close(val_loss, val_result["val/teacher_forcing_loss"])
+
+
+def test_validation_encodes_spectra_and_gets_context_once(
+    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
+) -> None:
+    model = alphanovo_model.eval()
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+
+    with (
+        patch.object(model.encoder, "forward", wraps=model.encoder.forward) as encoder_forward,
+        patch.object(model, "_get_context", wraps=model._get_context) as get_context,
+    ):
+        model.validation_step(batch, 0)
+
+    encoder_forward.assert_called_once()
+    get_context.assert_called_once()
 
 
 def _create_identical_logits(
@@ -917,6 +956,9 @@ def test_validation_step_logs_metrics(
         "val/valid_greedy_loss_n_to_c",
         "val/valid_greedy_loss_c_to_n",
         "val/valid_greedy_loss",
+        "val/teacher_forcing_loss_n_to_c",
+        "val/teacher_forcing_loss_c_to_n",
+        "val/teacher_forcing_loss",
     } <= set(log_names)
 
 
@@ -1053,6 +1095,28 @@ def test_configure_optimizers_with_polynomial_schedule(tiny_model_kwargs: dict, 
     schedulers = config["lr_scheduler"]
     assert isinstance(schedulers["scheduler"], PolynomialWarmupScheduler)
     assert schedulers["scheduler"].power == 1.0
+
+
+@pytest.mark.parametrize("cosine_end_lr_factor", [0.0, 0.1])
+def test_configure_optimizers_with_cosine_end_lr_factor(
+    tiny_model_kwargs: dict, mock_trainer: MagicMock, cosine_end_lr_factor: float
+) -> None:
+    """Test that the cosine schedule ends at the configured fraction of the peak learning rate."""
+    model = AlphaNovo(
+        **{
+            **tiny_model_kwargs,
+            "schedule_type": "cosine",
+            "cosine_end_lr_factor": cosine_end_lr_factor,
+            "warmup_iters": 100,
+        }
+    )
+    mock_trainer.estimated_stepping_batches = 1000
+    model._trainer = mock_trainer
+
+    scheduler = model.configure_optimizers()["lr_scheduler"]["scheduler"]
+
+    assert isinstance(scheduler, CosineWarmupScheduler)
+    assert scheduler.get_lr_factor(1000) == pytest.approx(cosine_end_lr_factor)
 
 
 def test_configure_optimizers_with_lr_scaling(tiny_model_kwargs: dict) -> None:
@@ -1266,6 +1330,7 @@ def adamw_checkpoint(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> tuple[
 
     checkpoint = {
         "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
+        "alphanovo_alphabet": model.alphabet.checkpoint_state(),
         "hyper_parameters": {"decode_direction": "n_to_c"},
         "optimizer_states": [{"param_groups": [{"lr": 1e-3, "initial_lr": 1e-3}]}],
         "lr_schedulers": [{"base_lrs": [1e-3], "last_epoch": 5000}],
@@ -1287,6 +1352,7 @@ def muon_checkpoint(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> tuple[A
 
     checkpoint = {
         "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
+        "alphanovo_alphabet": model.alphabet.checkpoint_state(),
         "hyper_parameters": {"decode_direction": "n_to_c"},
         "optimizer_states": [
             {
@@ -1324,6 +1390,27 @@ class TestJointDecoderCheckpoint:
         model.on_save_checkpoint(checkpoint)
 
         assert checkpoint["alphanovo_decoder_directions"] == ("n_to_c", "c_to_n")
+        assert checkpoint["alphanovo_alphabet"] == model.alphabet.checkpoint_state()
+
+    @pytest.mark.parametrize(
+        ("checkpoint_path", "message_start"),
+        [(None, "Checkpoint was"), ("resume.ckpt", "Checkpoint 'resume.ckpt' was")],
+    )
+    def test_resume_rejects_checkpoint_with_different_vocabulary(
+        self, tiny_model_kwargs, mock_trainer, checkpoint_path, message_start
+    ):
+        model = AlphaNovo(**tiny_model_kwargs)
+        mock_trainer.ckpt_path = checkpoint_path
+        model._trainer = None if checkpoint_path is None else mock_trainer
+        checkpoint = {}
+        model.on_save_checkpoint(checkpoint)
+        del checkpoint["alphanovo_alphabet"]["modifications"]["[Oxidation@M]"]
+        checkpoint["alphanovo_alphabet"]["tokens"].remove("[Oxidation@M]")
+
+        with pytest.raises(ValueError, match="different vocabulary") as error:
+            model.on_load_checkpoint(checkpoint)
+
+        assert str(error.value).startswith(message_start)
 
     def test_single_decoder_checkpoint_is_rejected(self, tiny_model_kwargs):
         model = AlphaNovo(**{**tiny_model_kwargs, "decode_direction": "c_to_n"})

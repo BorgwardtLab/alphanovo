@@ -87,7 +87,7 @@ uv run python scripts/preprocessing/filter_validation_arrow.py \
 
 ### Modifications
 
-- **Import:** accept signed/bracketed deltas, names and UniMod IDs. MGF/mzML imports resolve deltas to the closest residue/terminal-compatible MetaPTCM modification within 0.02 Da; unmatched deltas retain precision. The general parser preserves all numeric deltas.
+- **Import:** accept signed/bracketed deltas, names and UniMod IDs. MGF/mzML imports resolve deltas to the closest residue/terminal-compatible modification in `MODIFICATION_NAMES` within 0.02 Da; unmatched deltas retain precision. The general parser preserves all numeric deltas.
 - **Export:** ProForma `SEQ` with UniMod IDs or signed deltas; preserve precision, sites and multiplicity. Names without accessions become catalogue deltas; source names remain.
 
 ### Loading

@@ -166,6 +166,7 @@ class InferenceHelpersMixin:
                         encoder_attention_mask,
                         encoder_mz,
                         context=context,
+                        mass_basis=self.mass_basis,
                         past_key_values=cache,
                     ).logits[:, -1, :]
                 else:
@@ -179,6 +180,7 @@ class InferenceHelpersMixin:
                         encoder_attention_mask,
                         encoder_mz,
                         context=context,
+                        mass_basis=self.mass_basis,
                         past_key_values=cache,
                         step_mass_last=cum_mass[:, -1:],
                     ).logits[:, -1, :]
@@ -190,6 +192,7 @@ class InferenceHelpersMixin:
                     encoder_attention_mask,
                     encoder_mz,
                     context=context,
+                    mass_basis=self.mass_basis,
                 ).logits[:, -1, :]
 
             current_probs = self.softmax(current_logits.unsqueeze(1)).squeeze(1)  # (batch_size, vocab_size)

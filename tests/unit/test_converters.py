@@ -227,30 +227,27 @@ def test_conversion_label_modes(label_source, valid_labels, tmp_path, alphabet, 
 
 
 @pytest.mark.parametrize(
-    ("label", "sequence", "mods", "sites", "mods_encoded"),
+    ("label", "sequence", "mods", "sites"),
     [
-        ("C+57.021PEP", "CPEP", "Carbamidomethyl@C", "1", "Carbamidomethyl@C"),
-        ("C+57.04PEP", "CPEP", "Carbamidomethyl@C", "1", "Carbamidomethyl@C"),
-        ("M[+15.995]PEP", "MPEP", "Oxidation@M", "1", "Oxidation@M"),
-        ("AN+0.984Q+0.984", "ANQ", "Deamidated@N;Deamidated@Q", "2;3", "Deamidated@N;Deamidated@Q"),
-        ("-17.027QPEP", "QPEP", "Gln->pyro-Glu@Q^Any_N-term", "1", "Gln->pyro-Glu@Q^Any_N-term"),
-        ("Q[-17.027]PEP", "QPEP", "Gln->pyro-Glu@Q^Any_N-term", "1", "Gln->pyro-Glu@Q^Any_N-term"),
-        ("-18.011EPEP", "EPEP", "Glu->pyro-Glu@E^Any_N-term", "1", "Glu->pyro-Glu@E^Any_N-term"),
-        ("+42.011M+15.995PEP", "MPEP", "Acetyl@Any_N-term;Oxidation@M", "0;1", "Acetyl@Any_N-term;Oxidation@M"),
-        ("PEP-[-0.984]", "PEP", "Amidated@Any_C-term", "-1", "Amidated@Any_C-term"),
-        ("K+114.036PEP", "KPEP", "Glutarylation@K", "1", "Gluratylation@K"),
-        ("K+114.040PEP", "KPEP", "GG@K", "1", "GG@K"),
-        ("K[Gluratylation]PEP", "KPEP", "Glutarylation@K", "1", "Gluratylation@K"),
-        ("K[Glutarylation]PEP", "KPEP", "Glutarylation@K", "1", "Gluratylation@K"),
-        ("K[UNIMOD:1848]PEP", "KPEP", "Glutarylation@K", "1", "Gluratylation@K"),
+        ("C+57.021PEP", "CPEP", "Carbamidomethyl@C", "1"),
+        ("C+57.04PEP", "CPEP", "Carbamidomethyl@C", "1"),
+        ("M[+15.995]PEP", "MPEP", "Oxidation@M", "1"),
+        ("AN+0.984Q+0.984", "ANQ", "Deamidated@N;Deamidated@Q", "2;3"),
+        ("-17.027QPEP", "QPEP", "Gln->pyro-Glu@Q^Any_N-term", "1"),
+        ("Q[-17.027]PEP", "QPEP", "Gln->pyro-Glu@Q^Any_N-term", "1"),
+        ("-18.011EPEP", "EPEP", "Glu->pyro-Glu@E^Any_N-term", "1"),
+        ("+42.011M+15.995PEP", "MPEP", "Acetyl@Any_N-term;Oxidation@M", "0;1"),
+        ("PEP-[-0.984]", "PEP", "Amidated@Any_C-term", "-1"),
+        ("K+114.036PEP", "KPEP", "Glutarylation@K", "1"),
+        ("K+114.040PEP", "KPEP", "GG@K", "1"),
+        ("K[Glutarylation]PEP", "KPEP", "Glutarylation@K", "1"),
+        ("K[UNIMOD:1848]PEP", "KPEP", "Glutarylation@K", "1"),
     ],
 )
-def test_label_modifications_encode(alphabet, label, sequence, mods, sites, mods_encoded):
+def test_label_modifications_encode(alphabet, label, sequence, mods, sites):
     columns = BaseSpectrumConverter.label_columns(label)
     assert columns == {"sequence": sequence, "mods": mods, "mod_sites": sites, "nAA": len(sequence)}
-    assert alphabet.encode(columns["sequence"], columns["mods"], columns["mod_sites"]) == alphabet.encode(
-        sequence, mods_encoded, sites
-    )
+    assert len(alphabet.encode(sequence, mods, sites)) == alphabet.encoded_length(sequence, mods, sites)
 
 
 @pytest.mark.parametrize("mode", list(ConversionMode))
@@ -643,20 +640,20 @@ class TestBaseSpectrumConverter:
     @pytest.mark.parametrize(
         ("label", "mods", "sites"),
         [
-            ("+43.006GQ+0.984QQQNPPTVSPK", "MassShift:+43.006@Any_N-term;Deamidated@Q", "0;2"),
+            ("+43.006GQ+0.984QQQNPPTVSPK", "Carbamyl@Any_N-term;Deamidated@Q", "0;2"),
             ("M[+1.12500]PEP", "MassShift:+1.12500@M", "1"),
             ("C+57.05PEP", "MassShift:+57.05@C", "1"),
             ("A+57.021PEP", "MassShift:+57.021@A", "1"),
             ("AQ-17.027PEP", "MassShift:-17.027@Q", "2"),
             ("AM-29.992806M", "MassShift:-29.992806@M", "2"),
-            ("+43.006-17.027QPEP", "MassShift:+43.006@Any_N-term;Gln->pyro-Glu@Q^Any_N-term", "0;1"),
+            ("+100.016-17.027QPEP", "MassShift:+100.016@Any_N-term;Gln->pyro-Glu@Q^Any_N-term", "0;1"),
             ("M[+15.995][-1.125]PEP", "Oxidation@M;MassShift:-1.125@M", "1;1"),
             ("-17.027C+57.021HEGGQSYK", "Ammonia-loss@C^Any_N-term;Carbamidomethyl@C", "1;1"),
         ],
     )
     def test_numeric_import_is_independent_of_model_vocabulary(self, label, mods, sites):
-        carbamyl = modification_metadata("Carbamyl@Any_N-term")
-        with patch.dict(MODIFICATIONS, {f"[{carbamyl.name}]": carbamyl.mass_shift}, clear=True):
+        succinyl = modification_metadata("Succinyl@Any_N-term")
+        with patch.dict(MODIFICATIONS, {f"[{succinyl.name}]": succinyl.mass_shift}, clear=True):
             columns = BaseSpectrumConverter.label_columns(label)
         assert (columns["mods"], columns["mod_sites"]) == (mods, sites)
 

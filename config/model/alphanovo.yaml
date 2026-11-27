@@ -19,6 +19,7 @@ encoder_n_layers: 9
 decoder_n_layers: 9
 dropout: 0.1
 token_dropout: 0.2
+token_dropout_row_fraction: 0.5
 activation: swiglu
 varlen: true
 # Incremental KV cache during inference decoding (greedy + beam search).
@@ -47,7 +48,6 @@ tie_embeddings: false
 rope_lambda_max: 1.0e+4
 rope_lambda_min: 1.0e-5
 partial_rotary_factor: 0.5
-cross_attn_geometry_mode: multislope
 
 # Number of dimensions to use for encoding peak intensity.
 # Projected up to `dim_model` by default and summed with the peak m/z encoding.

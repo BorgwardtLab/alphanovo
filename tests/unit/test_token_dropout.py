@@ -1,22 +1,25 @@
 """Tests for token dropout in the decoder."""
 
+from unittest.mock import patch
+
 import pytest
 import torch
 
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.context import ContextConfig
 from alphanovo.model.decoder import PeptideDecoder
+from alphanovo.model.rope import MassBasis
 
 
 @pytest.fixture
 def decoder_factory(alphabet):
     """Return a factory that builds a tiny PeptideDecoder with a given token_dropout."""
 
-    def _make(token_dropout: float = 0.0) -> PeptideDecoder:
+    def _make(token_dropout: float = 0.0, token_dropout_row_fraction: float = 1.0) -> PeptideDecoder:
         torch.manual_seed(42)
         return PeptideDecoder(
             dim_model=16,
-            n_head=2,
+            n_head=4,
             dim_feedforward=32,
             n_layers=1,
             dropout=0.0,
@@ -24,6 +27,7 @@ def decoder_factory(alphabet):
             max_length=20,
             alphabet=alphabet,
             token_dropout=token_dropout,
+            token_dropout_row_fraction=token_dropout_row_fraction,
         )
 
     return _make
@@ -44,6 +48,13 @@ def sample_tokens_padded(alphabet):
     row_full = [alphabet.cls_idx, *aa_indices, alphabet.eos_idx]
     row_short = [alphabet.cls_idx, *aa_indices[:3], alphabet.eos_idx, alphabet.padding_idx, alphabet.padding_idx]
     return torch.tensor([row_full, row_short])
+
+
+@pytest.mark.parametrize("parameter_name", ["token_dropout", "token_dropout_row_fraction"])
+@pytest.mark.parametrize("value", [-0.1, 1.1, float("nan")])
+def test_rejects_invalid_token_dropout(decoder_factory, parameter_name, value):
+    with pytest.raises(AssertionError, match=rf"{parameter_name} must be in \[0, 1\]"):
+        decoder_factory(**{parameter_name: value})
 
 
 class TestApplyTokenDropout:
@@ -85,6 +96,18 @@ class TestApplyTokenDropout:
         observed_rate = total_masked / (n_eligible * n_trials)
         assert 0.45 < observed_rate < 0.55, f"Expected ~0.5, got {observed_rate:.3f}"
 
+    def test_row_fraction_leaves_whole_rows_unmasked(self, decoder_factory, sample_tokens, alphabet):
+        decoder = decoder_factory(token_dropout=1.0, token_dropout_row_fraction=0.5)
+        decoder.train()
+        tokens = sample_tokens[:1].expand(2000, -1)
+
+        masked = decoder._apply_token_dropout(tokens) == alphabet.mask_idx
+        eligible = ~torch.isin(tokens, decoder._special_token_ids)
+        rows_masked = masked.any(dim=1)
+
+        assert torch.equal(masked[rows_masked], eligible[rows_masked])
+        assert 0.45 < rows_masked.float().mean().item() < 0.55
+
     def test_does_not_mutate_input(self, decoder_factory, sample_tokens):
         decoder = decoder_factory(token_dropout=1.0)
         decoder.train()
@@ -109,7 +132,7 @@ class TestTokenDropoutForward:
         decoder = decoder_factory(token_dropout=0.5)
         decoder.train()
         precursors, memory, memory_mask, encoder_mz = forward_inputs
-        decoder_output = decoder(sample_tokens, precursors, memory, memory_mask, encoder_mz)
+        decoder_output = decoder(sample_tokens, precursors, memory, memory_mask, encoder_mz, mass_basis=MassBasis(4))
         logits, tokens_out = decoder_output.logits, decoder_output.tokens
         b, seq_len = sample_tokens.shape
         v = decoder.alphabet.vocab_size
@@ -120,20 +143,29 @@ class TestTokenDropoutForward:
         decoder = decoder_factory(token_dropout=1.0)
         decoder.eval()
         precursors, memory, memory_mask, encoder_mz = forward_inputs
+        mass_basis = MassBasis(4)
 
         logits_list = []
         for _ in range(3):
-            logits = decoder(sample_tokens, precursors, memory, memory_mask, encoder_mz).logits
+            logits = decoder(sample_tokens, precursors, memory, memory_mask, encoder_mz, mass_basis=mass_basis).logits
             logits_list.append(logits)
 
         assert torch.equal(logits_list[0], logits_list[1])
         assert torch.equal(logits_list[1], logits_list[2])
 
+    def test_skips_dropout_with_zero_row_fraction(self, decoder_factory, sample_tokens, forward_inputs):
+        decoder = decoder_factory(token_dropout=1.0, token_dropout_row_fraction=0.0).train()
+
+        with patch.object(decoder, "_apply_token_dropout", wraps=decoder._apply_token_dropout) as apply_token_dropout:
+            decoder(sample_tokens, *forward_inputs, mass_basis=MassBasis(4))
+
+        apply_token_dropout.assert_not_called()
+
     def test_returned_tokens_are_unmasked(self, decoder_factory, sample_tokens, forward_inputs):
         decoder = decoder_factory(token_dropout=1.0)
         decoder.train()
         precursors, memory, memory_mask, encoder_mz = forward_inputs
-        tokens_out = decoder(sample_tokens, precursors, memory, memory_mask, encoder_mz).tokens
+        tokens_out = decoder(sample_tokens, precursors, memory, memory_mask, encoder_mz, mass_basis=MassBasis(4)).tokens
         assert torch.equal(tokens_out, sample_tokens)
 
 
@@ -141,7 +173,7 @@ class TestTokenDropoutDefault:
     def test_default_is_zero(self, alphabet):
         decoder = PeptideDecoder(
             dim_model=16,
-            n_head=2,
+            n_head=4,
             dim_feedforward=32,
             n_layers=1,
             alphabet=alphabet,
@@ -151,7 +183,7 @@ class TestTokenDropoutDefault:
     def test_alphanovo_default_is_zero(self, alphabet):
         model = AlphaNovo(
             dim_model=16,
-            n_head=2,
+            n_head=4,
             dim_feedforward=32,
             n_layers=1,
             alphabet=alphabet,
@@ -159,3 +191,15 @@ class TestTokenDropoutDefault:
         )
         assert model.token_dropout == 0.0
         assert model.decoder.token_dropout == 0.0
+
+    def test_alphanovo_passes_row_fraction_to_both_decoders(self, alphabet):
+        model = AlphaNovo(
+            dim_model=16,
+            n_head=4,
+            dim_feedforward=32,
+            n_layers=1,
+            alphabet=alphabet,
+            context_config=ContextConfig(enabled=False),
+            token_dropout_row_fraction=0.25,
+        )
+        assert [decoder.token_dropout_row_fraction for decoder in model.decoders.values()] == [0.25, 0.25]

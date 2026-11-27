@@ -1,10 +1,44 @@
+from unittest.mock import MagicMock
+
 import pytest
 import torch
 
 from alphanovo.model.schedulers import (
+    CosineWarmupScheduler,
     InverseSqrtWarmupScheduler,
     PolynomialWarmupScheduler,
+    SchedulerConfig,
+    create_lr_scheduler,
 )
+
+
+@pytest.mark.parametrize("scheduler_type", [CosineWarmupScheduler, PolynomialWarmupScheduler])
+@pytest.mark.parametrize("end_lr_factor", [-0.1, 1.1, float("nan")])
+def test_warmup_schedulers_reject_invalid_end_lr_factor(scheduler_type, end_lr_factor):
+    param = torch.nn.Parameter(torch.zeros(1))
+    optimizer = torch.optim.AdamW([param], lr=1.0)
+
+    with pytest.raises(AssertionError, match=r"end_lr_factor must be in \[0, 1\]"):
+        scheduler_type(optimizer, warmup_iters=10, decay_iters=90, end_lr_factor=end_lr_factor)
+
+
+@pytest.mark.parametrize("end_lr_factor", [-0.1, 1.1, float("nan")])
+def test_scheduler_config_rejects_invalid_end_lr_factor(end_lr_factor):
+    with pytest.raises(AssertionError, match=r"end_lr_factor must be in \[0, 1\]"):
+        SchedulerConfig(schedule_type="cosine", end_lr_factor=end_lr_factor)
+
+
+@pytest.mark.parametrize(("schedule_type", "expected_end_lr_factor"), [("cosine", 0.1), ("polynomial", 0.0)])
+def test_create_lr_scheduler_uses_schedule_specific_end_lr_factor(schedule_type, expected_end_lr_factor):
+    param = torch.nn.Parameter(torch.zeros(1))
+    optimizer = torch.optim.AdamW([param], lr=1.0)
+    trainer = MagicMock(estimated_stepping_batches=100)
+
+    scheduler = create_lr_scheduler(
+        optimizer, trainer, SchedulerConfig(schedule_type=schedule_type, end_lr_factor=None)
+    )
+
+    assert scheduler.get_lr_factor(epoch=100) == pytest.approx(expected_end_lr_factor)
 
 
 @pytest.mark.parametrize("power", [0.5, 1.0, 2.0])

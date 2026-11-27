@@ -7,33 +7,65 @@ for neural network models.
 
 from collections.abc import Sequence
 from itertools import takewhile
-from typing import ClassVar, cast
+from pathlib import Path
+from typing import Any, ClassVar, TypedDict, cast
 
 import numpy as np
 import torch
 from alphabase.constants.aa import AA_ASCII_MASS
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
-from alphanovo.constants import AMINO_ACIDS, MODIFICATION_ALIASES, MODIFICATIONS, SMILES_EQUIVALENCES
+from alphanovo.constants import AMINO_ACIDS, MODIFICATIONS, SMILES_EQUIVALENCES
 from alphanovo.peptides.annotations import Modification, _modification_from_alphabase, peptide_annotations
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 
+ALPHABET_CHECKPOINT_KEY = "alphanovo_alphabet"
+
+
+class AlphabetState(TypedDict):
+    """Vocabulary definition stored in a checkpoint.
+
+    ``tokens`` lists one token per index. The other three entries are the
+    :class:`Alphabet` constructor arguments.
+    """
+
+    tokens: list[str]
+    amino_acids: dict[str, float]
+    modifications: dict[str, float]
+    smiles_equivalences: dict[str, str]
+
 
 class Alphabet:
-    """A class for tokenizing and encoding peptide sequences."""
+    """Tokenize and encode peptide sequences over a fixed vocabulary.
 
-    SPECIAL_TOKENS: ClassVar[tuple[str, ...]] = ("<pad>", "<unk>", "<cls>", "<sep>", "<eos>", "<mask>")
+    The order of the amino acids and modifications sets the token indices.
+    Without arguments the vocabulary is the one listed in
+    ``alphanovo.constants`` with masses read from alphabase. A trained model
+    stores its vocabulary in the checkpoint (:meth:`checkpoint_state`) and is
+    loaded with exactly that vocabulary (:meth:`from_checkpoint`).
+
+    Parameters
+    ----------
+    amino_acids : dict[str, float], optional
+        Residue mass in Da for each one-letter amino acid.
+    modifications : dict[str, float], optional
+        Mass shift in Da for each bracketed alphabase modification name.
+    smiles_equivalences : dict[str, str], optional
+        Modification tokens that share the index of a chemically identical
+        token.
+    """
+
+    SPECIAL_TOKENS: ClassVar[tuple[str, ...]] = ("<pad>", "<cls>", "<eos>", "<mask>")
     MASS_EQUIVALENCE_TOLERANCE_DA: ClassVar[float] = 1e-6
 
     def __init__(
         self,
-        amino_acids: list[str] | None = None,
+        amino_acids: dict[str, float] | None = None,
         modifications: dict[str, float] | None = None,
         smiles_equivalences: dict[str, str] | None = None,
     ) -> None:
-        # Use defaults from constants module if not provided
         if amino_acids is None:
-            amino_acids = AMINO_ACIDS
+            amino_acids = {aa: float(AA_ASCII_MASS[ord(aa)]) for aa in AMINO_ACIDS}
         if modifications is None:
             modifications = MODIFICATIONS
         if smiles_equivalences is None:
@@ -49,22 +81,16 @@ class Alphabet:
 
         self.tokens = tokens
         self.tok_to_idx = self._create_tok_to_idx(tokens, smiles_equivalences)
-        self._modification_tokens = {modification.name: token for token, modification in parsed_modifications.items()}
-        for alias, canonical in MODIFICATION_ALIASES.items():
-            if alias in self._modification_tokens:
-                self._modification_tokens.setdefault(canonical, self._modification_tokens[alias])
         self.padding_idx = self.tok_to_idx["<pad>"]
         self.cls_idx = self.tok_to_idx["<cls>"]
         self.eos_idx = self.tok_to_idx["<eos>"]
         self.mask_idx = self.tok_to_idx["<mask>"]
-        self.unk_idx = self.tok_to_idx["<unk>"]
 
         self.special_indices = {
             self.padding_idx,
             self.cls_idx,
             self.eos_idx,
             self.mask_idx,
-            self.unk_idx,
         }
 
         # Vanilla (non-modified) amino acid indices
@@ -82,7 +108,9 @@ class Alphabet:
         self.mass_equivalences_idx = {
             self.tok_to_idx[orig]: self.tok_to_idx[equiv] for orig, equiv in mass_equivalences.items()
         }
-        self.smiles_equivalences = smiles_equivalences
+        self.amino_acids = dict(amino_acids)
+        self.modifications = dict(modifications)
+        self.smiles_equivalences = dict(smiles_equivalences)
         self.masses = masses
         self.idx_to_mass = self._create_idx_to_mass(masses)
         self.idx_to_tok = self._create_idx_to_tok(self.tok_to_idx)
@@ -114,8 +142,87 @@ class Alphabet:
             dtype=torch.long,
         )
 
+    def checkpoint_state(self) -> AlphabetState:
+        """Return the vocabulary definition that a checkpoint stores.
+
+        Returns
+        -------
+        AlphabetState
+            One token per index and the constructor arguments that rebuild
+            this alphabet.
+
+        Example
+        -------
+        >>> from alphanovo.tokenizers import Alphabet
+        >>> alphabet = Alphabet()
+        >>> state = alphabet.checkpoint_state()
+        >>> state["tokens"][:5]
+        ['<pad>', '<cls>', '<eos>', '<mask>', 'A']
+        >>> Alphabet.from_checkpoint({"alphanovo_alphabet": state}).checkpoint_state() == state
+        True
+        """
+        return {
+            "tokens": [self.idx_to_tok[idx] for idx in range(self.vocab_size)],
+            "amino_acids": dict(self.amino_acids),
+            "modifications": dict(self.modifications),
+            "smiles_equivalences": dict(self.smiles_equivalences),
+        }
+
+    @classmethod
+    def from_checkpoint(cls, checkpoint: dict[str, Any], checkpoint_path: str | Path | None = None) -> "Alphabet":
+        """Build the alphabet a checkpoint was trained with.
+
+        Parameters
+        ----------
+        checkpoint : dict[str, Any]
+            Loaded Lightning checkpoint.
+        checkpoint_path : str | Path, optional
+            Checkpoint location named in error messages.
+
+        Returns
+        -------
+        Alphabet
+            Alphabet with the token indices and masses stored in the checkpoint.
+
+        Raises
+        ------
+        ValueError
+            If the checkpoint vocabulary is missing or malformed, or if the
+            rebuilt token indices differ from the stored indices.
+        """
+        checkpoint_source = f" {str(checkpoint_path)!r}" if checkpoint_path is not None else ""
+        if ALPHABET_CHECKPOINT_KEY not in checkpoint:
+            raise ValueError(
+                f"Checkpoint{checkpoint_source} stores no vocabulary under {ALPHABET_CHECKPOINT_KEY!r}. "
+                "It was written before checkpoints stored their vocabulary and can only be run from the "
+                "code revision that trained it."
+            )
+        state = checkpoint[ALPHABET_CHECKPOINT_KEY]
+        match state:
+            case {
+                "tokens": list() as stored_tokens,
+                "amino_acids": dict() as amino_acids,
+                "modifications": dict() as modifications,
+                "smiles_equivalences": dict() as smiles_equivalences,
+            } if isinstance(state, dict):
+                alphabet = cls(amino_acids, modifications, smiles_equivalences)
+            case _:
+                raise ValueError(
+                    f"Checkpoint{checkpoint_source} has malformed vocabulary under {ALPHABET_CHECKPOINT_KEY!r}. "
+                    "Expected a dict with 'tokens' as a list and 'amino_acids', 'modifications', and "
+                    "'smiles_equivalences' as dicts."
+                )
+
+        tokens = [alphabet.idx_to_tok[idx] for idx in range(alphabet.vocab_size)]
+        if tokens != stored_tokens:
+            raise ValueError(
+                f"Checkpoint{checkpoint_source} assigns token indices differently from this code: "
+                f"stored {stored_tokens}, rebuilt {tokens}."
+            )
+        return alphabet
+
     @staticmethod
-    def _generate_tokens(amino_acids: list[str], modifications: dict[str, float]) -> list[str]:
+    def _generate_tokens(amino_acids: dict[str, float], modifications: dict[str, float]) -> list[str]:
         """Generate the complete list of tokens for tokenization.
 
         This includes special tokens (for padding, masking, etc.), amino acids,
@@ -123,8 +230,8 @@ class Alphabet:
 
         Parameters
         ----------
-        amino_acids : list[str]
-            List of amino acid single-letter codes.
+        amino_acids : dict[str, float]
+            Residue mass for each amino acid single-letter code.
         modifications : dict[str, float]
             Dictionary of modifications.
 
@@ -135,12 +242,12 @@ class Alphabet:
         """
         tokens = list(Alphabet.SPECIAL_TOKENS)
         tokens.extend(amino_acids)
-        tokens.extend(modifications.keys())
+        tokens.extend(modifications)
         return tokens
 
     @staticmethod
     def _update_masses_dict(
-        masses_dict: dict[str, float], modifications: dict[str, Modification], amino_acids: list[str]
+        masses_dict: dict[str, float], modifications: dict[str, Modification], amino_acids: dict[str, float]
     ) -> dict[str, float]:
         """Update masses dictionary with modification masses.
 
@@ -150,8 +257,8 @@ class Alphabet:
             Dictionary mapping amino acids to their masses.
         modifications : dict[str, Modification]
             Parsed modification tokens with their mass deltas and placements.
-        amino_acids : list[str]
-            List of amino acid tokens.
+        amino_acids : dict[str, float]
+            Residue mass for each amino acid token.
 
         Returns
         -------
@@ -183,15 +290,15 @@ class Alphabet:
         return masses_dict
 
     @staticmethod
-    def _generate_masses(amino_acids: list[str], modifications: dict[str, Modification]) -> dict[str, float]:
-        """Generate token masses from amino-acid constants and modification deltas.
+    def _generate_masses(amino_acids: dict[str, float], modifications: dict[str, Modification]) -> dict[str, float]:
+        """Generate token masses from amino-acid masses and modification deltas.
 
         Includes amino acids, modifications, and zero-mass special tokens.
 
         Parameters
         ----------
-        amino_acids : list[str]
-            List of amino acid tokens.
+        amino_acids : dict[str, float]
+            Residue mass for each amino acid token.
         modifications : dict[str, Modification]
             Parsed modification tokens with their mass deltas and placements.
 
@@ -200,7 +307,7 @@ class Alphabet:
         dict[str, float]
             Complete dictionary mapping all tokens to their masses.
         """
-        masses_dict = {aa: AA_ASCII_MASS[ord(aa)] for aa in amino_acids}
+        masses_dict = dict(amino_acids)
         masses_dict = Alphabet._update_masses_dict(masses_dict, modifications, amino_acids)
         # Add special tokens with mass 0
         for token in Alphabet.SPECIAL_TOKENS:
@@ -405,7 +512,7 @@ class Alphabet:
         modified_sites: set[int] = set()
 
         for mod, index in peptide_annotations(sequence, mods, positions, validate_terminal=False):
-            mod_token = self._modification_tokens.get(mod, f"[{mod}]")
+            mod_token = f"[{mod}]"
 
             if index < 0:
                 c_term_mods.append(mod_token)
@@ -828,8 +935,8 @@ class Alphabet:
         Returns
         -------
         list[float]
-            Residue masses without water or charge contributions. Unknown and
-            misplaced terminal tokens retain NaN masses. A terminal-only
+            Residue masses without water or charge contributions. Misplaced
+            terminal tokens retain NaN masses. A terminal-only
             sequence returns a single NaN; empty or framing-only input returns
             an empty list. Token identities and annotations are preserved.
 
@@ -839,7 +946,7 @@ class Alphabet:
         are filtered. Nonempty NaN masses let metrics retain invalid emitted
         predictions in denominators.
         """
-        row = [token for token in tokens if token == self.unk_idx or token not in self.special_indices]
+        row = [token for token in tokens if token not in self.special_indices]
         if not row:
             return []
         start, end = 0, len(row)
@@ -859,8 +966,7 @@ class Alphabet:
         for index, token in enumerate(row[start:end], start=start):
             site = self.modification_sites.get(token)
             unresolved = (
-                token in self.special_indices
-                or (site is not None and site.residue is None and site.position in {0, -1})
+                (site is not None and site.residue is None and site.position in {0, -1})
                 or (site is not None and site.residue is not None and site.position == 1 and index != start)
                 or (site is not None and site.residue is not None and site.position == -1 and index != end - 1)
             )

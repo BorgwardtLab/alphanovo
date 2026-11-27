@@ -13,7 +13,7 @@ try:
     _FLASH_ATTN_AVAILABLE = True
 except ImportError:
     _FLASH_ATTN_AVAILABLE = False
-from alphanovo.model.rope import MassBasis, RoPEEncoderLayer, negate_rope
+from alphanovo.model.rope import MassBasis, RoPEEncoderLayer, spectrum_query_coordinates
 
 
 class SpectrumEncoder(torch.nn.Module):
@@ -66,13 +66,6 @@ class SpectrumEncoder(torch.nn.Module):
         If True, use flash-attn varlen packing to eliminate padding waste in
         self-attention. Requires ``flash-attn`` to be installed; raises
         ``ImportError`` at init if missing. Default: False.
-    rope_lambda_max : float, optional
-        Maximum wavelength for RoPE frequency schedule. Default: 1e4.
-    rope_lambda_min : float, optional
-        Minimum wavelength for RoPE frequency schedule. Default: 1e-5.
-    partial_rotary_factor : float, optional
-        Fraction of head dimensions that receive RoPE (0, 1]. The remaining
-        dimensions are position-free content channels. Default: 1.0 (full RoPE).
 
     Attributes
     ----------
@@ -84,17 +77,19 @@ class SpectrumEncoder(torch.nn.Module):
     layers : torch.nn.ModuleList
         Stack of :class:`RoPEEncoderLayer` operating over the sequence
         [spectrum_token, peak_1, ..., peak_P].
-    mass_basis : MassBasis
-        Computes RoPE sin/cos embeddings from m/z values.
 
     Input
     -----
     spectra : torch.Tensor
         Shape (B, P, 2). Padded peaks per spectrum. Padding
         positions must be all-zeros across both channels (m/z and intensity).
+    precursors : torch.Tensor
+        Shape (B, 3+). Precursor information with neutral mass in column 0.
     context : torch.Tensor, optional
         Shape (B, D). Projected context vectors to add to the spectrum token.
         Only used if use_context=True.
+    mass_basis : MassBasis
+        RoPE basis shared with the decoders that cross-attend to this encoder.
 
     Output
     ------
@@ -121,10 +116,14 @@ class SpectrumEncoder(torch.nn.Module):
 
     Example
     -------
+    >>> import torch
+    >>> from alphanovo.model.encoder import SpectrumEncoder
+    >>> from alphanovo.model.rope import MassBasis
     >>> B, P, D = 8, 150, 128
     >>> spectra = torch.zeros(B, P, 2).float()         # (B, P, 2)
+    >>> precursors = torch.tensor([[1000.0, 2.0, 501.0]]).expand(B, -1)
     >>> encoder = SpectrumEncoder(dim_model=D, n_layers=2, n_head=8)
-    >>> latent, mem_mask, encoder_mz, packed = encoder(spectra)
+    >>> latent, mem_mask, encoder_mz, packed = encoder(spectra, precursors, mass_basis=MassBasis(D // 8))
     >>> latent.shape, mem_mask.shape, encoder_mz.shape
     (torch.Size([8, 151, 128]), torch.Size([8, 151]), torch.Size([8, 151]))
     """
@@ -148,9 +147,6 @@ class SpectrumEncoder(torch.nn.Module):
         enable_peak_features: bool = False,
         final_layer_norm: bool = False,
         varlen: bool = False,
-        rope_lambda_max: float = 1e4,
-        rope_lambda_min: float = 1e-5,
-        partial_rotary_factor: float = 1.0,
     ) -> None:
         """Initialize a SpectrumEncoder."""
         super().__init__()
@@ -158,6 +154,7 @@ class SpectrumEncoder(torch.nn.Module):
         if varlen and not _FLASH_ATTN_AVAILABLE:
             raise ImportError("flash-attn is required when varlen=True. Install with: pip install flash-attn")
         self.varlen = varlen
+        self.head_dim = dim_model // n_head
 
         self.use_context = use_context
         self.use_precursor_pseudo_peak = use_precursor_pseudo_peak
@@ -177,10 +174,6 @@ class SpectrumEncoder(torch.nn.Module):
             )
         else:
             self.peak_encoder = torch.nn.Linear(2, dim_model)
-
-        head_dim = dim_model // n_head
-        rotary_dim = int(head_dim * partial_rotary_factor) // 2 * 2
-        self.mass_basis = MassBasis(rotary_dim, lambda_max=rope_lambda_max, lambda_min=rope_lambda_min)
 
         self.layers = torch.nn.ModuleList(
             [
@@ -204,9 +197,11 @@ class SpectrumEncoder(torch.nn.Module):
     def forward(
         self,
         spectra: torch.Tensor,
+        precursors: torch.Tensor,
         context: torch.Tensor | None = None,
         peak_features: torch.Tensor | None = None,
-        precursors: torch.Tensor | None = None,
+        *,
+        mass_basis: MassBasis,
     ) -> EncoderOutput:
         """The forward pass.
 
@@ -218,15 +213,16 @@ class SpectrumEncoder(torch.nn.Module):
             a 2-tuple specifying the m/z-intensity pair for each peak. These
             should be zero-padded, such that all of the spectra in the batch
             are the same length.
-        precursors : torch.Tensor of shape (n_spectra, 3+) or None, optional
-            Precursor information with neutral mass in column 0. Required when
-            encoder precursor pseudo-peaks are enabled.
+        precursors : torch.Tensor of shape (n_spectra, 3+)
+            Precursor information with neutral mass in column 0.
         context : torch.Tensor of shape (n_spectra, dim_model), optional
             Projected context vectors to add to the spectrum token. Only used
             if use_context=True was set during initialization.
         peak_features : torch.Tensor of shape (n_spectra, n_peaks, 8), optional
             Engineered per-peak features. Only used if enable_peak_features=True
             was set during initialization.
+        mass_basis : MassBasis
+            Shared RoPE basis with a rotary dimension at most the encoder head dimension.
 
         Returns
         -------
@@ -242,6 +238,10 @@ class SpectrumEncoder(torch.nn.Module):
             Packed encoder data for varlen cross-attention in the decoder.
             None when flash_attn is not available or packing cannot be used.
         """
+        rotary_dim = 2 * mass_basis.log_div_term.numel()
+        if rotary_dim > self.head_dim:
+            raise ValueError(f"mass_basis rotary_dim ({rotary_dim}) exceeds encoder head_dim ({self.head_dim})")
+
         zeros = ~spectra.sum(dim=2).bool()
         peaks = self.peak_encoder(spectra)
 
@@ -279,10 +279,14 @@ class SpectrumEncoder(torch.nn.Module):
         encoder_mz = torch.cat([*prefix_mz, spectra[:, :, 0]], dim=1)
         peaks = torch.cat([*prefix_embeddings, peaks], dim=1)
 
+        precursor_mass = precursors[:, [0]].to(device=spectra.device, dtype=spectra.dtype)
+        query_coordinates = spectrum_query_coordinates(encoder_mz, precursor_mass)
+
         if self.varlen:
-            peaks, packed_encoder = self._forward_varlen(peaks, mask, encoder_mz)
+            peaks, packed_encoder = self._forward_varlen(peaks, mask, query_coordinates, mass_basis)
         else:
-            peaks, packed_encoder = self._forward_padded(peaks, mask, encoder_mz), None
+            rope_q = mass_basis(query_coordinates)
+            peaks, packed_encoder = self._forward_padded(peaks, mask, rope_q), None
 
         return EncoderOutput(peaks, mask, encoder_mz, packed_encoder)
 
@@ -290,7 +294,8 @@ class SpectrumEncoder(torch.nn.Module):
         self,
         peaks: torch.Tensor,
         mask: torch.Tensor,
-        encoder_mz: torch.Tensor,
+        query_coordinates: torch.Tensor,
+        mass_basis: MassBasis,
     ) -> tuple[torch.Tensor, PackedEncoderOutput]:
         valid_mask = ~mask
         b = peaks.shape[0]
@@ -298,17 +303,15 @@ class SpectrumEncoder(torch.nn.Module):
 
         peaks_packed, indices, cu_seqlens, max_seqlen, _ = unpad_input(peaks, valid_mask)
 
-        mz_packed = encoder_mz.reshape(-1)[indices]
-        rope_packed = self.mass_basis(mz_packed)
-        rope_neg_packed = negate_rope(rope_packed)
+        query_coordinates_packed = query_coordinates.flatten(0, 1)[indices]
+        rope_q_packed = mass_basis(query_coordinates_packed)
+        rope_k_packed = rope_q_packed[:, :1]
 
         for layer in self.layers:
-            peaks_packed = layer.forward_varlen(peaks_packed, rope_packed, rope_neg_packed, cu_seqlens, max_seqlen)
+            peaks_packed = layer.forward_varlen(peaks_packed, rope_q_packed, rope_k_packed, cu_seqlens, max_seqlen)
 
         if self.final_norm is not None:
             peaks_packed = self.final_norm(peaks_packed)
-
-        rope_k_packed = self.mass_basis(mz_packed)
 
         packed_encoder = PackedEncoderOutput(
             memory_packed=peaks_packed,
@@ -316,8 +319,7 @@ class SpectrumEncoder(torch.nn.Module):
             max_seqlen_k=max_seqlen,
             seq_len_k=seq_len,
             indices_k=indices,
-            rope_k_packed=rope_k_packed,
-            mz_k_packed=mz_packed,
+            mz_k_packed=query_coordinates_packed[:, 0],
         )
 
         peaks = pad_input(peaks_packed, indices, b, seq_len)
@@ -327,13 +329,11 @@ class SpectrumEncoder(torch.nn.Module):
         self,
         peaks: torch.Tensor,
         mask: torch.Tensor,
-        encoder_mz: torch.Tensor,
+        rope_q: torch.Tensor,
     ) -> torch.Tensor:
-        rope = self.mass_basis(encoder_mz)
-        rope_neg = negate_rope(rope)
-
+        rope_k = rope_q[:, :, :1]
         for layer in self.layers:
-            peaks = layer(peaks, rope, rope_neg, padding_mask=mask)
+            peaks = layer(peaks, rope_q, rope_k, padding_mask=mask)
 
         if self.final_norm is not None:
             peaks = self.final_norm(peaks)
@@ -342,13 +342,10 @@ class SpectrumEncoder(torch.nn.Module):
 
     def _encode_precursor_pseudo_peak(
         self,
-        precursors: torch.Tensor | None,
+        precursors: torch.Tensor,
         spectra: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Encode a z=1 precursor pseudo-peak."""
-        if precursors is None:
-            raise ValueError("precursors must be provided when use_precursor_pseudo_peak=True.")
-
         precursor_mz = precursors[:, None, [0]].to(device=spectra.device, dtype=spectra.dtype) + MASS_PROTON
         intensity = self.precursor_peak_intensity.expand(spectra.shape[0], -1, -1).to(dtype=spectra.dtype)
         pseudo_peak = torch.cat([precursor_mz, intensity], dim=2)
@@ -356,13 +353,10 @@ class SpectrumEncoder(torch.nn.Module):
 
     def _encode_precursor_pseudo_peak_charge2(
         self,
-        precursors: torch.Tensor | None,
+        precursors: torch.Tensor,
         spectra: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Encode a synthetic z=2 precursor pseudo-peak."""
-        if precursors is None:
-            raise ValueError("precursors must be provided when use_precursor_pseudo_peak_charge2=True.")
-
         precursor_mz = (
             precursors[:, None, [0]].to(device=spectra.device, dtype=spectra.dtype) + (2.0 * MASS_PROTON)
         ) / 2.0

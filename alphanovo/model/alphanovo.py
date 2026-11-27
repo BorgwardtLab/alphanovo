@@ -14,9 +14,9 @@ from transformers.utils.generic import ModelOutput
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.context import ContextConfig, build_context_components, project_context
-from alphanovo.model.decoder import PeptideDecoder, PrecursorEncodingMode
+from alphanovo.model.decoder import DecoderOutput, PeptideDecoder, PrecursorEncodingMode
 from alphanovo.model.denovo import DeNovoModel
-from alphanovo.model.encoder import SpectrumEncoder
+from alphanovo.model.encoder import EncoderOutput, SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.model.mixins import (
     BidirectionalDecodingMixin,
@@ -28,8 +28,10 @@ from alphanovo.model.mixins import (
 )
 from alphanovo.model.optimizers import AdamWConfig, OptimizerConfig, build_optimizer
 from alphanovo.model.outputs import InferenceOutput
-from alphanovo.model.schedulers import create_lr_scheduler
+from alphanovo.model.rope import MassBasis
+from alphanovo.model.schedulers import SchedulerConfig, create_lr_scheduler
 from alphanovo.tokenizers import (
+    ALPHABET_CHECKPOINT_KEY,
     DECODER_DIRECTIONS,
     Alphabet,
     DecodeDirection,
@@ -106,6 +108,8 @@ class AlphaNovo(
     warmup_iters : float
         If < 1.0, fraction of total steps for warmup.
         If >= 1.0, absolute number of warmup steps.
+    cosine_end_lr_factor : float
+        Learning rate at the end of the cosine schedule as a fraction of the peak.
     prediction_method : Literal["greedy", "constrained"], optional
         Default decoding strategy for inference, testing, and prediction. Either ``"greedy"`` or ``"constrained"``.
     decode_direction : DecodeDirection, optional
@@ -133,6 +137,7 @@ class AlphaNovo(
         dim_model: int = 512,
         dropout: float = 0.0,
         token_dropout: float = 0.0,
+        token_dropout_row_fraction: float = 0.5,
         isotope_error_range: tuple[int, int] = (0, 1),
         max_charge: int = 5,
         max_length: int = 100,
@@ -162,12 +167,12 @@ class AlphaNovo(
         varlen: bool = False,
         use_kv_cache: bool = True,
         enable_peak_features: bool = False,
-        cross_attn_geometry_mode: Literal["parity", "multislope"] = "parity",
         gradient_cosine_interval: int | None = None,
         final_layer_norm: bool = False,
         init_std: float | None = None,
         lr_scaling: bool = False,
         polynomial_power: float = 1.0,
+        cosine_end_lr_factor: float = 0.1,
         reference_batch_size: int = 256,
         scale_embeddings: bool = False,
         tie_embeddings: bool = False,
@@ -202,6 +207,7 @@ class AlphaNovo(
         self.activation = activation
         self.dropout = dropout
         self.token_dropout = token_dropout
+        self.token_dropout_row_fraction = token_dropout_row_fraction
         self.dim_intensity = dim_intensity
         self.max_charge = max_charge
         self.precursor_encoding_mode = precursor_encoding_mode
@@ -210,9 +216,6 @@ class AlphaNovo(
         self.encoder_pseudo_peak_charge2 = encoder_pseudo_peak_charge2
         self.varlen = varlen
         self.enable_peak_features = enable_peak_features
-        self.cross_attn_geometry_mode = cross_attn_geometry_mode
-        if self.encoder_pseudo_peak_charge2 and self.cross_attn_geometry_mode != "multislope":
-            raise ValueError("encoder_pseudo_peak_charge2 requires cross_attn_geometry_mode='multislope'.")
 
         # Context conditioning hyperparameters.
         self.context_config = context_config
@@ -237,6 +240,8 @@ class AlphaNovo(
         self.train_label_smoothing = train_label_smoothing
 
         # Optimizer and scheduler hyperparameters.
+        if not (0.0 <= cosine_end_lr_factor <= 1.0):
+            raise ValueError(f"cosine_end_lr_factor must be in [0, 1], got {cosine_end_lr_factor}")
         self.optimizer_config = optimizer_config
         self.override_checkpoint_lr = override_checkpoint_lr
         self.schedule_type = schedule_type
@@ -244,6 +249,7 @@ class AlphaNovo(
         self.lr_scaling = lr_scaling
         self.reference_batch_size = reference_batch_size
         self.polynomial_power = polynomial_power
+        self.cosine_end_lr_factor = cosine_end_lr_factor
 
         # Peptide validation and mass calculation.
         self.precursor_mass_tol = precursor_mass_tol
@@ -263,6 +269,8 @@ class AlphaNovo(
         use_context_decoder = self.use_context and self.context_location in ("decoder", "encoder_decoder")
 
         # Model components (encoder, decoder, and loss functions).
+        rotary_dim = int(self.dim_model // self.n_head * partial_rotary_factor) // 2 * 2
+        self.mass_basis = MassBasis(rotary_dim, lambda_max=rope_lambda_max, lambda_min=rope_lambda_min)
         self.encoder = SpectrumEncoder(
             dim_model=self.dim_model,
             n_head=self.n_head,
@@ -277,9 +285,6 @@ class AlphaNovo(
             varlen=self.varlen,
             enable_peak_features=self.enable_peak_features,
             final_layer_norm=final_layer_norm,
-            rope_lambda_max=rope_lambda_max,
-            rope_lambda_min=rope_lambda_min,
-            partial_rotary_factor=partial_rotary_factor,
         )
         decoder_kwargs = {
             "dim_model": self.dim_model,
@@ -297,11 +302,8 @@ class AlphaNovo(
             "final_layer_norm": final_layer_norm,
             "scale_embeddings": scale_embeddings,
             "tie_embeddings": tie_embeddings,
-            "rope_lambda_max": rope_lambda_max,
-            "rope_lambda_min": rope_lambda_min,
-            "partial_rotary_factor": partial_rotary_factor,
             "token_dropout": self.token_dropout,
-            "cross_attn_geometry_mode": self.cross_attn_geometry_mode,
+            "token_dropout_row_fraction": self.token_dropout_row_fraction,
         }
         self.decoders = torch.nn.ModuleDict(
             {
@@ -315,7 +317,7 @@ class AlphaNovo(
             label_smoothing=train_label_smoothing,
             reduction="mean",
         )
-        self.valid_greedy_loss = torch.nn.CrossEntropyLoss(ignore_index=self.padding_idx, reduction="mean")
+        self.valid_cross_entropy = torch.nn.CrossEntropyLoss(ignore_index=self.padding_idx, reduction="mean")
 
         # Evaluation metrics.
         # Wrap in ModuleDict so metrics are properly moved to device with the model
@@ -357,8 +359,6 @@ class AlphaNovo(
             eos_token_id=self.alphabet.eos_idx,
             vocab_size=self.alphabet.vocab_size,
         )
-        # TODO: Suppress <unk> during generation when its removal and checkpoint
-        # migration are agreed; preserve current decoding constraints until then.
         self.generation_config = GenerationConfig(
             is_encoder_decoder=True,
             do_sample=do_sample,
@@ -528,6 +528,7 @@ class AlphaNovo(
             memory_key_padding_mask,
             encoder_mz,
             context=context,
+            mass_basis=self.mass_basis,
             past_key_values=past_key_values,
             step_mass_last=step_mass_last,
         )
@@ -555,41 +556,27 @@ class AlphaNovo(
         """
         spectra = batch["spectra"]
         precursors = batch["precursors"]
-        canonical_tokens = batch["gt_tokens"]
-        tokens_by_direction = {
-            direction: self._tokens_for_direction(canonical_tokens, direction) for direction in DECODER_DIRECTIONS
-        }
-
-        context = self._get_context(batch)
-        peak_features = batch.get("peak_features")
-        encoder_output = self.encoder(
-            spectra,
-            precursors=precursors,
-            context=context,
-            peak_features=peak_features,
-        )
         need_fragment_retrieval_aux = (
             self._multi_objective_enabled
             and self._multi_objective_config["fragment_annotation"]["enabled"]
             and self._multi_objective_config["fragment_annotation"]["retrieval_enabled"]
         )
         need_composition_aux = self._multi_objective_enabled and self._multi_objective_config["composition"]["enabled"]
-        need_decoder_aux = need_fragment_retrieval_aux or need_composition_aux
-        decoder_outputs = {
-            direction: self.decoders[direction](
-                tokens,
-                precursors,
-                encoder_output.last_hidden_state,
-                encoder_output.attention_mask,
-                encoder_output.encoder_mz,
-                context=context,
-                packed_encoder=encoder_output.packed_encoder,
-                return_aux_cache=need_decoder_aux,
-            )
-            for direction, tokens in tokens_by_direction.items()
+        encoder_output, context = self._encode_batch(batch)
+        tokens_by_direction = {
+            direction: self._tokens_for_direction(batch["gt_tokens"], direction) for direction in DECODER_DIRECTIONS
         }
+        decoder_outputs = self._decode_teacher_forced(
+            encoder_output,
+            precursors,
+            tokens_by_direction,
+            context=context,
+            return_aux_cache=need_fragment_retrieval_aux or need_composition_aux,
+        )
         ce_losses = {
-            direction: self._teacher_forcing_loss(output.logits, tokens_by_direction[direction])
+            direction: self._teacher_forcing_loss(
+                output.logits, tokens_by_direction[direction], self.train_teacher_forcing_loss
+            )
             for direction, output in decoder_outputs.items()
         }
         ce_loss = torch.stack(tuple(ce_losses.values())).mean()
@@ -628,9 +615,67 @@ class AlphaNovo(
 
         return loss
 
-    def _teacher_forcing_loss(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+    def _encode_batch(self, batch: BatchDict) -> tuple[EncoderOutput, torch.Tensor | None]:
+        """Return the encoded spectra and the projected context for the batch."""
+        context = self._get_context(batch)
+        encoder_output = self.encoder(
+            batch["spectra"],
+            precursors=batch["precursors"],
+            context=context,
+            peak_features=batch.get("peak_features"),
+            mass_basis=self.mass_basis,
+        )
+        return encoder_output, context
+
+    def _decode_teacher_forced(
+        self,
+        encoder_output: EncoderOutput,
+        precursors: torch.Tensor,
+        tokens_by_direction: dict[DecodeDirection, torch.Tensor],
+        *,
+        context: torch.Tensor | None,
+        return_aux_cache: bool,
+    ) -> dict[DecodeDirection, DecoderOutput]:
+        """Run both decoders on the true preceding tokens.
+
+        Parameters
+        ----------
+        encoder_output : EncoderOutput
+            Encoded spectra and their attention metadata.
+        precursors : torch.Tensor
+            Precursor features for the batch.
+        tokens_by_direction : dict[DecodeDirection, torch.Tensor]
+            Ground-truth tokens in each decoder's order.
+        context : torch.Tensor or None
+            Projected context for the batch.
+        return_aux_cache : bool
+            Keep the decoder states that the auxiliary losses read.
+
+        Returns
+        -------
+        dict[DecodeDirection, DecoderOutput]
+            Decoder output for each direction.
+        """
+        return {
+            direction: self.decoders[direction](
+                tokens,
+                precursors,
+                encoder_output.last_hidden_state,
+                encoder_output.attention_mask,
+                encoder_output.encoder_mz,
+                context=context,
+                packed_encoder=encoder_output.packed_encoder,
+                mass_basis=self.mass_basis,
+                return_aux_cache=return_aux_cache,
+            )
+            for direction, tokens in tokens_by_direction.items()
+        }
+
+    def _teacher_forcing_loss(
+        self, logits: torch.Tensor, targets: torch.Tensor, cross_entropy: torch.nn.CrossEntropyLoss
+    ) -> torch.Tensor:
         """Compute next-token cross entropy for one decoder direction."""
-        return self.train_teacher_forcing_loss(
+        return cross_entropy(
             einops.rearrange(logits[:, :-1, :], "b t v -> (b t) v"),
             einops.rearrange(targets, "b t -> (b t)"),
         )
@@ -644,9 +689,21 @@ class AlphaNovo(
 
     @torch.inference_mode()
     def validation_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> dict[str, torch.Tensor | None]:
-        """Run greedy decoding in both directions, fuse their top-1, and store all three views."""
-        gt_tokens = batch["gt_tokens"]
-        direction_outputs = self._directional_inference_step(batch, prediction_method="greedy")
+        """Decode greedily in both directions, fuse their top-1, and score the true tokens with teacher forcing.
+
+        ``val/valid_greedy_loss`` scores the logits of the greedy decode, whose
+        inputs are the model's own predictions. ``val/teacher_forcing_loss``
+        scores every token given the true preceding tokens, as
+        ``train/ce_loss`` does, without label smoothing and averaged over both
+        directions.
+        """
+        encoder_output, context = self._encode_batch(batch)
+        tokens_by_direction = {
+            direction: self._tokens_for_direction(batch["gt_tokens"], direction) for direction in DECODER_DIRECTIONS
+        }
+        direction_outputs = self._directional_inference_step(
+            batch, prediction_method="greedy", encoder_output=encoder_output, context=context
+        )
         outputs = self._fuse_direction_outputs(direction_outputs)
         eval_metadata = self._eval_batch_metadata(outputs)
 
@@ -660,9 +717,9 @@ class AlphaNovo(
                     f"logits_decode_direction={direction_output.logits_decode_direction!r}, "
                     f"decoder direction={direction!r}."
                 )
-            targets = self._tokens_for_direction(gt_tokens, direction)
+            targets = tokens_by_direction[direction]
             val_targets, val_logits = self._align_logits_with_targets(targets, direction_output.logits)
-            direction_losses[direction] = self.valid_greedy_loss(
+            direction_losses[direction] = self.valid_cross_entropy(
                 einops.rearrange(val_logits, "b t v -> (b t) v"),
                 einops.rearrange(val_targets, "b t -> (b t)"),
             )
@@ -686,8 +743,29 @@ class AlphaNovo(
         )
         self._store_eval_outputs(self._val_outputs, outputs, eval_metadata)
 
+        decoder_outputs = self._decode_teacher_forced(
+            encoder_output, batch["precursors"], tokens_by_direction, context=context, return_aux_cache=False
+        )
+        teacher_forcing_losses = {
+            direction: self._teacher_forcing_loss(
+                output.logits, tokens_by_direction[direction], self.valid_cross_entropy
+            )
+            for direction, output in decoder_outputs.items()
+        }
+        for direction, direction_loss in teacher_forcing_losses.items():
+            self.log(
+                f"val/teacher_forcing_loss_{direction}",
+                direction_loss,
+                on_step=False,
+                on_epoch=True,
+                sync_dist=True,
+            )
+        teacher_forcing_loss = torch.stack(tuple(teacher_forcing_losses.values())).mean()
+        self.log("val/teacher_forcing_loss", teacher_forcing_loss, on_step=False, on_epoch=True, sync_dist=True)
+
         return {
             "val/valid_greedy_loss": valid_loss,
+            "val/teacher_forcing_loss": teacher_forcing_loss,
             "pred": outputs.prediction,
             "gt_tokens": outputs.gt_tokens,
         }
@@ -773,17 +851,31 @@ class AlphaNovo(
         lr_scheduler = create_lr_scheduler(
             optimizer=optimizer,
             trainer=self.trainer,
-            schedule_type=self.schedule_type,
-            warmup_iters=self.warmup_iters,
-            polynomial_power=self.polynomial_power,
+            config=SchedulerConfig(
+                schedule_type=self.schedule_type,
+                warmup_iters=self.warmup_iters,
+                polynomial_power=self.polynomial_power,
+                end_lr_factor=self.cosine_end_lr_factor if self.schedule_type == "cosine" else None,
+            ),
         )
         return {
             "optimizer": optimizer,
             "lr_scheduler": {"scheduler": lr_scheduler, "interval": "step", "name": "lr"},
         }
 
+    def on_save_checkpoint(self, checkpoint: dict[str, Any]) -> None:
+        """Store the decoder directions and the vocabulary in the checkpoint.
+
+        Parameters
+        ----------
+        checkpoint : dict[str, Any]
+            Lightning checkpoint being assembled.
+        """
+        super().on_save_checkpoint(checkpoint)
+        checkpoint[ALPHABET_CHECKPOINT_KEY] = self.alphabet.checkpoint_state()
+
     def on_load_checkpoint(self, checkpoint: dict[str, Any]) -> None:
-        """Validate checkpoint direction and optionally override optimizer LRs.
+        """Validate checkpoint direction and vocabulary and optionally override optimizer LRs.
 
         When resuming with a different learning-rate schedule (e.g. switching
         from cosine decay to constant LR at the floor value), the checkpoint's
@@ -792,12 +884,19 @@ class AlphaNovo(
         the scheduler's ``base_lrs`` so the new scheduler drives the intended
         rates from step 0 of the resumed run.
 
-        Decoder architecture validation always runs. LR rewriting is gated by
+        Decoder architecture and vocabulary validation always run. LR rewriting is gated by
         ``override_checkpoint_lr``; when ``False`` (default), optimizer and
         scheduler state are left untouched.
         """
         checkpoint_path = self.trainer.ckpt_path if self._trainer is not None else None
         self.validate_checkpoint_decoder_directions(checkpoint, checkpoint_path)
+        checkpoint_alphabet = Alphabet.from_checkpoint(checkpoint, checkpoint_path)
+        if checkpoint_alphabet.checkpoint_state() != self.alphabet.checkpoint_state():
+            checkpoint_source = f" {str(checkpoint_path)!r}" if checkpoint_path is not None else ""
+            raise ValueError(
+                f"Checkpoint{checkpoint_source} was trained with a different vocabulary than this model. "
+                "Build the model with Alphabet.from_checkpoint."
+            )
 
         if not self.override_checkpoint_lr:
             return

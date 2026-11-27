@@ -79,6 +79,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Raise descriptive errors with enough context to diagnose the failure. Clarify conflicts between a parameter's documentation and implementation before changing its meaning.
 - Prefer dependency behavior when integrating output paths; avoid changing shared semantics to accommodate an unmerged implementation.
 - Use direct migrations rather than compatibility layers unless requested. Do not add migration guidance for old local experiment artifacts unless requested.
+- When reworking a mechanism, write the result as if it had been designed from the ground up: one code path and one owner for shared state, without mode switches or renaming tables that keep the earlier design alive beside the new one.
 - Use Typer for new CLIs and migrate existing argparse interfaces when refactoring them.
 - Use `loguru`; when changing logging setup, send logs to standard output and a file.
 

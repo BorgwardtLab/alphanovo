@@ -199,13 +199,7 @@ def test_peptide_acd():
 @pytest.fixture
 def test_peptide_different():
     """Test peptide sequence that is completely different from base, used for negative tests."""
-    return "QWERTYU"
-
-
-@pytest.fixture
-def test_peptide_protein():
-    """Test peptide sequence PROTEIN, used in tokenizer decode tests."""
-    return "PROTEIN"
+    return "QWERTYV"
 
 
 @pytest.fixture(scope="session")
@@ -831,7 +825,7 @@ def tiny_model_kwargs(alphabet: Alphabet) -> dict:
     return {
         "alphabet": alphabet,
         "dim_model": 16,
-        "n_head": 2,
+        "n_head": 4,
         "n_layers": 1,
         "dim_feedforward": 32,
         "num_return_sequences": 1,
