@@ -16,7 +16,7 @@ The workflow submits one DIA-NN search job. DIA-NN selects mass accuracy and sca
 
 ## Run a workflow
 
-Select a dataset config from [`config/dia_search/dataset/`](../config/dia_search/dataset/):
+Select a dataset config from [`experiments/dia_search/dataset/`](../experiments/dia_search/dataset/):
 
 ```bash
 uv run python scripts/dia_search.py dia_search/dataset=humanp1

@@ -5,10 +5,18 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from pyprojroot import here
 
 from alphanovo.cli import dda_search, search
 from alphanovo.errors import InputFileError
 from alphanovo.utils.fragpipe import read_fragpipe_manifest
+
+
+def test_cross_species_profile_composes_from_experiments(hydra_config) -> None:
+    config = hydra_config(config_name="dda_search", overrides=["dda_search/dataset=cross_species"])
+
+    assert not (here() / "config/dda_search").exists()
+    assert list(config.paths.dda_files) == [config.cross_species.dda_files[config.cross_species.species]]
 
 
 @pytest.fixture

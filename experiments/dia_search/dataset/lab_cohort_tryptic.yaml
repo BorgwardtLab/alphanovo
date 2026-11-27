@@ -7,7 +7,7 @@ paths:
   predictions:
     - /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA/alphanovo/*_predictions.csv
   output_dir: /fs/pool/pool-mann-projects/Lebedev/dark/LabCohort/tryptic
-  dia_files: config/dia_search/dataset/lab_cohort_dia_files.csv
+  dia_files: experiments/dia_search/dataset/lab_cohort_dia_files.csv
 
 tools:
   diann_exe: /fs/pool/pool-mann-projects/diann_executable/DIA-NN-2.3.2-Academia-Linux/diann-2.3.2/diann-linux
