@@ -290,27 +290,27 @@ def test_hf_streaming_dataset_uses_observed_precursor_mz_when_present(hf_split_w
 
 
 @pytest.fixture
-def hf_split_with_trailer_mono_mz(tmp_path: Path) -> Path:
+def hf_split_with_precursor_ms1_peak_mz(tmp_path: Path) -> Path:
     data = _sample_shard_data()
-    data["trailer_mono_mz"] = [499.7, float("nan")]
-    return _make_hf_split(tmp_path, "hf_trailer", [data])
+    data["precursor_ms1_peak_mz"] = [499.7, float("nan")]
+    return _make_hf_split(tmp_path, "hf_precursor_mono", [data])
 
 
 @pytest.mark.parametrize(
-    ("use_trailer_mono_mz", "precursor_mz_observed_expected"),
+    ("use_precursor_ms1_peak_mz", "precursor_mz_observed_expected"),
     [(True, [499.7, 599.8]), (False, [500.2, 599.8])],
 )
-def test_hf_streaming_dataset_uses_trailer_mono_mz_where_present(
-    hf_split_with_trailer_mono_mz: Path,
-    use_trailer_mono_mz: bool,  # noqa: FBT001
+def test_hf_streaming_dataset_uses_precursor_ms1_peak_mz_where_present(
+    hf_split_with_precursor_ms1_peak_mz: Path,
+    use_precursor_ms1_peak_mz: bool,  # noqa: FBT001
     precursor_mz_observed_expected: list[float],
 ) -> None:
     dataset = StreamingDataset(
-        root_dir=hf_split_with_trailer_mono_mz,
+        root_dir=hf_split_with_precursor_ms1_peak_mz,
         is_preprocessed=True,
         shuffle_buffer_size=100,
         seed=42,
-        use_trailer_mono_mz=use_trailer_mono_mz,
+        use_precursor_ms1_peak_mz=use_precursor_ms1_peak_mz,
     )
 
     items = list(dataset)
@@ -319,14 +319,14 @@ def test_hf_streaming_dataset_uses_trailer_mono_mz_where_present(
     assert [float(item["model_precursor_mz"]) for item in items] == expected
 
 
-def test_hf_streaming_dataset_trailer_mono_mz_requires_column(hf_split_with_metadata: Path) -> None:
-    with pytest.raises(ValueError, match="trailer_mono_mz"):
+def test_hf_streaming_dataset_precursor_ms1_peak_mz_requires_column(hf_split_with_metadata: Path) -> None:
+    with pytest.raises(ValueError, match="precursor_ms1_peak_mz"):
         StreamingDataset(
             root_dir=hf_split_with_metadata,
             is_preprocessed=True,
             shuffle_buffer_size=100,
             seed=42,
-            use_trailer_mono_mz=True,
+            use_precursor_ms1_peak_mz=True,
         )
 
 
