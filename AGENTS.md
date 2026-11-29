@@ -5,6 +5,8 @@ This repository contains `alphanovo`, a deep learning project for de novo peptid
 Clarify ambiguous or high-impact decisions with concrete trade-offs before implementing them.
 Focus on technical implementation; leave product and scientific decisions to the user.
 Persist user guidance that applies to future conversations in the relevant instructions.
+Put local rules in the narrowest applicable `AGENTS.md`, such as `experiments/<experiment>/AGENTS.md`,
+and keep root guidance applicable across branches.
 Keep reasoning focused on constraints, failure modes, evidence, and next steps.
 
 ## Project context
@@ -51,6 +53,9 @@ Use `pyprojroot.here()` for repository discovery.
 - Prefer failure/completion events and scheduler dependencies over periodic polling and custom relaunch wrappers.
 - Estimate resources, start small when uncertain, and adapt to availability and site policy. Explain resource bottlenecks.
 - Reuse Hydra/Submitit entry points and shared launchers. Keep one launcher preset per cluster and partition; use overrides for workload resources and shared debug settings.
+- Name jobs by their purpose, not by script filename.
+- Test representative edge cases before scaling; use job arrays or pack related checks into one allocation.
+- Keep job-specific commands, paths and resource overrides beside their workflows under `experiments/`; reserve `config/` for reusable defaults and shared launchers.
 - Document experiment launch commands.
 
 ## Git and worktrees
@@ -76,9 +81,12 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Prefer refactoring over lint suppression; retain exceptions only with a specific justification.
 - Add defensive handling for observed failures or actual inputs. Do not hide data, model, or training problems through defaults, silent repairs, or discarded data.
 - Access required configuration and attributes directly so missing state fails loudly. Supply meaningful defaults or explicit required CLI inputs rather than placeholders.
-- Raise descriptive errors with enough context to diagnose the failure. Clarify conflicts between a parameter's documentation and implementation before changing its meaning.
+- Raise descriptive errors with enough context to diagnose the failure. Clarify conflicts between a parameter's documentation and implementation before changing its meaning; correct an inaccurate docstring rather than renaming the parameter.
+- In functions you change, assert meaningful preconditions and postconditions for both required and forbidden states. Avoid trivial checks and unrelated assertion sweeps.
 - Prefer dependency behavior when integrating output paths; avoid changing shared semantics to accommodate an unmerged implementation.
 - Use direct migrations rather than compatibility layers unless requested. Do not add migration guidance for old local experiment artifacts unless requested.
+- Edit implementations in place under stable names, without numbered suffixes or parallel versioned copies, and remove superseded implementations after verification. Keep real model, dataset, dependency and schema/cache version fields.
+- Cite copied or adapted code beside it with the upstream project, function and a commit-pinned link. Preserve existing attribution and note local changes.
 - When reworking a mechanism, write the result as if it had been designed from the ground up: one code path and one owner for shared state, without mode switches or renaming tables that keep the earlier design alive beside the new one.
 - Use Typer for new CLIs and migrate existing argparse interfaces when refactoring them.
 - Use `loguru`; when changing logging setup, send logs to standard output and a file.
@@ -92,6 +100,9 @@ configuration inventories, or dependency documentation.
 Comments and docstrings should explain intent, scientific assumptions, inputs, and limitations.
 Avoid restating code or recording transient measurements; put measurements in commit or PR descriptions.
 Use NumPy-style docstrings for public APIs and keep small data-type docstrings brief.
+In user-facing text, name what entries represent (spectra, PSMs, peptides, samples, runs) instead of
+unqualified "rows", and distinguish unique entities from repeated benchmark entries. Reserve "publish"
+for papers and public releases; name local operations with concrete verbs such as write, save, export or copy.
 Examples must be runnable with imports and expected output; pytest checks them through `xdoctest`.
 
 ## Testing
@@ -110,7 +121,7 @@ make test-cluster SITE=<site>
 - Share setup through fixtures and repeated cases through parametrization while preserving distinct regression coverage.
 - Remove dead or redundant test code encountered in changed tests. Keep tests deterministic and independent of large local datasets unless explicitly marked/skipped.
 - Put experiment tests under `tests/unit/experiments/` or `tests/integration/experiments/` according to scope.
-- Verify figures by rendering them; test their scientific calculations rather than rendering or layout.
+- Keep the automated test surface small. Verify figures by rendering them; test their scientific calculations, populations and data contracts rather than rendering or layout.
 - Verify distributed behavior on real hardware and skip when required devices or backends are unavailable. Use timeouts to catch deadlocks.
 
 ## Distributed metrics
@@ -128,6 +139,7 @@ their distributed behavior.
 - Make artifact output paths configurable and default to ignored directories.
 - Keep real-data test fixtures tiny and portable under `tests/test_data/`.
 - Use configured input paths and explicit stage dependencies. Add provenance machinery only when requested; keep scientific validation separate from file provenance.
+- Preserve frozen deployed sources and run artifacts on the pool during repository changes; use Git history rather than versioned source archives.
 
 ## Figures
 
@@ -138,3 +150,8 @@ Keep vector text editable and put no notes in figure artwork. State rate denomin
 explanations in manuscript captions, maintained outside code.
 Keep experiment data and layout configuration with the experiment, and reusable styling in
 `alphanovo/utils/figures/`.
+Use shared `plot_settings` and `apply_panel_style()`, and take model colours and markers from
+`alphanovo/utils/figures/baselines.py`. Author compact panels at the smallest suitable preset width,
+set canvas heights explicitly and place panels with the shared layout helpers. Check ink coverage and
+canvas overflow, keep artwork text minimal and save panels at their authored size. Export editable PDFs
+and PNG previews at the shared DPI; do not generate SVG.
