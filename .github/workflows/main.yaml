@@ -79,6 +79,12 @@ jobs:
       run: |
         uv sync --locked --extra dev --extra figures --no-extra flash
 
+    # Figure styling rejects matplotlib's font fallback, so tests that render need Arimo installed system-wide.
+    - name: Install Arimo font
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes --no-install-recommends fonts-croscore
+
     # `loadfile` keeps a module on one worker so its session-scoped fixtures build once.
     - name: Run tests with coverage
       run: |
