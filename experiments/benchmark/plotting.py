@@ -10,10 +10,9 @@ from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 
 from alphanovo.utils.figures.bands import validate_stroke_widths
-from alphanovo.utils.figures.baselines import BASELINE_COLORS
+from alphanovo.utils.figures.baselines import BASELINE_COLORS, BASELINE_MARKERS
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import save_figure
-from experiments.immunopeptidomics.shared.panel_style import model_marker
 
 MODEL_ORDER = (
     "AlphaNovo",
@@ -240,7 +239,7 @@ def model_legend_handles(models: Iterable[str], *, markers: bool = False) -> lis
                 color=BASELINE_COLORS[model],
                 label=DISPLAY_LABELS.get(model, model),
                 linewidth=plot_settings.linewidths["emphasis" if is_alphanovo else "large"],
-                marker=model_marker(model) if markers else None,
+                marker=BASELINE_MARKERS[model] if markers else None,
                 markersize=4 if is_alphanovo else 3,
             )
         )

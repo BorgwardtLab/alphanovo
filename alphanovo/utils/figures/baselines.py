@@ -1,7 +1,8 @@
-"""Stable per-baseline colors for benchmark figures.
+"""Stable per-baseline colors and markers for benchmark figures.
 
 The baseline-to-color assignment is configured in ``baselines.yaml`` so a
-baseline reads as the same color across figures.
+baseline reads as the same color across figures. Markers give each baseline
+the same glyph wherever figures draw points.
 """
 
 from pathlib import Path
@@ -18,3 +19,22 @@ def _load_baseline_colors() -> dict[str, tuple]:
 
 
 BASELINE_COLORS: dict[str, tuple] = _load_baseline_colors()
+
+BASELINE_MARKERS: dict[str, str] = {
+    "AlphaNovo": "o",
+    "InstaNovo": "s",
+    "InstaNovo+": "^",
+    "Casanovo": "D",
+    "ModaNovo": "P",
+    "PiPrimeNovo": "X",
+    "RNoVA": "*",
+    "AdaNovo": "v",
+    "ContraNovo": "<",
+    "RefineNovo": ">",
+    "PiHelixNovo": "p",
+    "PiHelixNovo2": "h",
+    "InstaNovo-P": "d",
+    "PrimeNovo-PTM": "8",
+}
+assert BASELINE_MARKERS.keys() <= BASELINE_COLORS.keys()
+assert len(set(BASELINE_MARKERS.values())) == len(BASELINE_MARKERS)
