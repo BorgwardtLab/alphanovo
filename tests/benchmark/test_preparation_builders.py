@@ -128,7 +128,7 @@ def ptm_source(tmp_path, request):
         {
             "sequence": ["MSKK", "MS", "MSKK", "N"],
             "mods": [
-                "Oxidation@M;Phospho@S;GlyGly@K;Gluratylation@K",
+                "Oxidation@M;Phospho@S;GG@K;Glutarylation@K",
                 "Oxidation@M",
                 "Oxidation@M;Phospho@S;GG@K;Glutarylation@K",
                 "Deamidated@N",

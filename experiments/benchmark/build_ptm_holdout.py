@@ -33,7 +33,6 @@ app = typer.Typer(add_completion=False)
 
 _ALPHABET = Alphabet()
 _MODIFICATION_MASSES = _ALPHABET.masses
-_METAPTCM_MODIFICATION_NAMES = {"GlyGly@K": "GG@K", "Gluratylation@K": "Glutarylation@K"}
 
 #: Modification tokens the alphabet declares, without their brackets.
 MODIFICATION_TOKENS: frozenset[str] = frozenset(
@@ -124,7 +123,7 @@ def parse_psm_tokens(mods: str, mod_sites: str, sequence: str) -> list[tuple[str
     resolved: list[tuple[str, int]] = []
     seen: set[int] = set()
     for name, site_text in zip(tokens, sites, strict=True):
-        token = modification_metadata(_METAPTCM_MODIFICATION_NAMES.get(name, name)).name
+        token = modification_metadata(name).name
         if f"[{token}]" not in _MODIFICATION_MASSES:
             raise ValueError(f"{sequence!r}: unknown modification {token!r}")
         site = int(site_text)
