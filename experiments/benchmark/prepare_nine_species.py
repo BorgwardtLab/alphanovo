@@ -97,7 +97,7 @@ def _validate_source(source: Path, mapping: pd.DataFrame) -> pd.DataFrame:
                 reference_residue_masses(sequence, ";".join(mods), ";".join(map(str, sites)))
             except ValueError as error:
                 raise ValueError(f"{source}, spectrum {index}, label {label!r}: {error}") from error
-            charge = MGFParser._extract_charge(params)
+            charge = MGFParser._extract_charge(params.get("charge"), file_path=source, scan_id=record.scan)
             precursor_mz = float(params["pepmass"][0])
             rt_s = float(params["rtinseconds"])
             if not _charges_equal(charge, record.charge) or (precursor_mz, rt_s) != (
@@ -152,7 +152,7 @@ def _acquisition_metadata(  # noqa: C901 - compare every released acquisition fi
             acquired = MzMLParser.extract_precursor_info(spectrum, index)
             if acquired["precursor_mz_source"] != "selected_ion":
                 raise ValueError(f"{source}: selected scan {scan} lacks the release producer's selected-ion m/z")
-            if np.float32(reference.precursor_mz) != np.float32(acquired["precursor_mz"]):
+            if np.float32(reference.precursor_mz_observed) != np.float32(acquired["precursor_mz_observed"]):
                 raise ValueError(f"{source}: release precursor m/z differs at scan {scan}")
             if (
                 not _charges_equal(reference.charge, acquired["charge"])
@@ -162,7 +162,8 @@ def _acquisition_metadata(  # noqa: C901 - compare every released acquisition fi
             validate_isolation_window_values(*(acquired[name] for name in ISOLATION_WINDOW_COLUMNS))
             for position in selected[scan]:
                 duplicate = library.precursor_df.iloc[position]
-                if not reference[["precursor_mz", "charge", "rt"]].equals(duplicate[["precursor_mz", "charge", "rt"]]):
+                fields = ["precursor_mz_observed", "charge", "rt"]
+                if not reference[fields].equals(duplicate[fields]):
                     raise ValueError(f"{source}: repeated scan {scan} has inconsistent acquisition values")
                 metadata[position] = {
                     "mgf_row": position,
@@ -208,7 +209,7 @@ def _validate_conversion(original: SpecLibFlat, restored: SpecLibFlat, positions
         .equals(observed[["source_file", "source_spectrum_id"]].reset_index(drop=True))
     ):
         raise ValueError("prepared spectrum identities differ from the original source pairs")
-    columns = ["precursor_mz", "charge", "rt"]
+    columns = ["precursor_mz_observed", "charge", "rt"]
     if not np.array_equal(expected[columns].to_numpy(), observed[columns].to_numpy(), equal_nan=True):
         raise ValueError("conversion changes released precursor values")
     for source, target in zip(expected.itertuples(), observed.itertuples(), strict=True):

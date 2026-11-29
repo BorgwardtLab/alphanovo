@@ -92,7 +92,7 @@ def convert_speclib_to_mgf(
                 outfile.write(f"CHARGE={int(charge)}+\n")
             if rt > 0:
                 outfile.write(f"RTINSECONDS={rt}\n")
-            if mode.labels_required:
+            if mode.preserves_labels:
                 formatted_seq = format_sequence_with_mods(sequence, mods, mod_sites)
                 outfile.write(f"SEQ={formatted_seq}\n")
             for name in ISOLATION_WINDOW_COLUMNS:

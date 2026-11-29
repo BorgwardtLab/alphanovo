@@ -16,10 +16,10 @@ Paths resolve beside the YAML. Each file has an explicit output name, cohort and
 retention-time unit. MGF source times are seconds; HDF sources retain their own
 units, and preparation converts minutes to seconds for the MGF export.
 
-Preparation copies the optional `precursor_mz_observed` from AlphaBase raw-spectrum
-annotation into the model HDF's `precursor_mz` and the MGF's `PEPMASS`. It retains
-the reference m/z in `precursor_mz_reference` in the HDF and the reference table.
-Inputs supplying only `precursor_mz` use that field with a warning. [AlphaBase annotation](https://github.com/MannLabs/alphabase/blob/d3deb8886d15e51021a8d3610369d30f6db1b70c/alphabase/spectral_library/annotate.py#L97-L110)
+Preparation requires `precursor_mz_observed`, which MGF and mzML import and AlphaBase
+raw-spectrum annotation supply. It exports this acquisition m/z as MGF `PEPMASS`
+and retains any supplied reference m/z as `precursor_mz_reference` in the HDF and
+reference table. [AlphaBase annotation](https://github.com/MannLabs/alphabase/blob/d3deb8886d15e51021a8d3610369d30f6db1b70c/alphabase/spectral_library/annotate.py#L97-L110)
 
 Exclusions are text files containing one I/L-normalized peptide backbone per line.
 Use an empty list when the configured cohort needs no exclusions.

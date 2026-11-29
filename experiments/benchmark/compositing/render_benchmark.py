@@ -38,7 +38,7 @@ from alphanovo.utils.figures.bands import (
     validate_stroke_widths,
     validate_tick_label_sizes,
 )
-from alphanovo.utils.figures.config import MODEL_COLORS
+from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.defaults import (
     MIN_FONT_PT,
     plot_settings,
@@ -1012,7 +1012,7 @@ def _draw_count_panel(ax: Axes, statistics: pd.DataFrame) -> None:
     counts = statistics["retained_predictions"].to_numpy()
     assert len(models) > 0
     assert (counts >= 0).all()
-    ax.bar(range(len(models)), counts, color=[MODEL_COLORS[model] for model in models], width=0.7, zorder=2)
+    ax.bar(range(len(models)), counts, color=[BASELINE_COLORS[model] for model in models], width=0.7, zorder=2)
     ax.set_xlim(-0.5, len(models) - 0.5)
     ax.set_ylim(0, max(1, int(counts.max())) * 1.5)
     ax.yaxis.set_major_locator(MaxNLocator(nbins=3, integer=True))

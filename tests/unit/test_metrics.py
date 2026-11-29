@@ -784,13 +784,13 @@ class TestMassAUC:
 
         assert auc_score == pytest.approx(0.2, abs=1e-4)
 
-    def test_mass_auc_is_undefined_without_ranked_confidence(self, request) -> None:
+    def test_mass_auc_all_missing_scores(self, request) -> None:
         truth, pred, confidences, *_ = prepare_mass_peptides("peptides_with_confidence", request)
         confidence = torch.full_like(confidences, torch.nan)
 
         score = MassAUC(alphabet).compute_unbatched(pred, truth, conf=confidence)
 
-        assert torch.isnan(torch.as_tensor(score))
+        assert score == 0.0
 
     def test_curve_requires_labeled_residues(self) -> None:
         empty = torch.full((3, 1), alphabet.padding_idx)

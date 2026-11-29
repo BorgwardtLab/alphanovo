@@ -104,7 +104,6 @@ def _read_mzml_spectrum(spectrum: dict[str, Any], index: int, *, positive_intens
     assert len(ions) == 1, "Selected spectrum has multiple selected ions"
     precursor = MzMLParser.extract_precursor_info(spectrum, index)
     precursor["charge_observed"] = precursor.pop("charge")
-    precursor["precursor_mz_observed"] = precursor.pop("precursor_mz")
     time = spectrum["scanList"]["scan"][0]["scan start time"]
     assert time.unit_info in {"minute", "second"}, f"Unsupported retention-time unit: {time.unit_info}"
     precursor["rt"] = float(time) / (60 if time.unit_info == "second" else 1)

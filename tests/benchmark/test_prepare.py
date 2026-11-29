@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 from alphanovo.peptides import reference_residue_masses
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from experiments.benchmark.evaluation import ENTRY_KEYS, align_predictions, load_references
-from experiments.benchmark.prepare import _fragment_indices, app, prepare, write_prepared_inputs
+from experiments.benchmark.prepare import _fragment_indices, app, prepare, set_model_precursor_mz, write_prepared_inputs
 from experiments.benchmark.scoring import score_predictions
 from experiments.benchmark.spectrum_identity import iter_mgf_metadata
 
@@ -63,7 +63,7 @@ def fragment_library(request):
             "mods": "",
             "mod_sites": "",
             "charge": 2,
-            "precursor_mz": 500.0,
+            "precursor_mz_observed": 500.0,
             "rt": 10.0,
             "flat_frag_start_idx": np.asarray([5, 0, 5], dtype=np.uint32),
             "flat_frag_stop_idx": np.asarray([6, 2, 6], dtype=np.uint32),
@@ -177,10 +177,7 @@ def test_fragment_assembly_rejects_invalid_offsets(offsets):
 
 
 def test_prepared_formats_preserve_two_labels_and_overlapping_native_ids(prepared_config, tmp_path):
-    with pytest.warns(UserWarning, match="precursor_mz_observed is absent") as warnings:
-        summary = prepare(prepared_config)
-    fallbacks = [str(w.message) for w in warnings if "precursor_mz_observed is absent" in str(w.message)]
-    assert [message.partition(":")[0] for message in fallbacks] == ["first", "second"]
+    summary = prepare(prepared_config)
     assert summary == {
         "psms": 3,
         "spectra": 2,
@@ -226,6 +223,12 @@ def test_prepared_formats_preserve_two_labels_and_overlapping_native_ids(prepare
     scores = score_predictions(align_predictions(path, references), "AlphaNovo")
     assert scores.is_correct.tolist() == [True, True, True]
     assert scores.backbone_id.tolist() == ["PEPTLDE", "ACDE", "MPEP"]
+
+
+def test_preparation_requires_observed_precursor_mz():
+    frame = pd.DataFrame({"precursor_mz": [500.0]})
+    with pytest.raises(ValueError, match="release: precursor_mz_observed is required"):
+        set_model_precursor_mz(frame, source="release")
 
 
 @pytest.mark.parametrize(

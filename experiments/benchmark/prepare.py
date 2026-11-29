@@ -97,7 +97,8 @@ def set_model_precursor_mz(frame: pd.DataFrame, *, source: str | Path) -> None:
     source : str or pathlib.Path
         Input name for reporting a missing precursor column.
     """
-    column = ColumnConfig.resolve_precursor_mz_column(frame.columns, source=source)
+    ColumnConfig.require_precursor_mz_observed(frame.columns, source=source)
+    column = ColumnConfig.precursor_mz_observed_col
     values = frame[column].to_numpy(dtype=np.float64, na_value=np.nan)
     invalid = np.flatnonzero(~np.isfinite(values) | (values <= 0))
     if invalid.size:
@@ -106,10 +107,9 @@ def set_model_precursor_mz(frame: pd.DataFrame, *, source: str | Path) -> None:
             f"{frame.source_file.iloc[index]}, spectrum {frame.source_spectrum_id.iloc[index]}: "
             f"invalid {column} {values[index]}."
         )
-    if column == "precursor_mz_observed":
-        if "precursor_mz" in frame and "precursor_mz_reference" not in frame:
-            frame["precursor_mz_reference"] = frame["precursor_mz"]
-        frame["precursor_mz"] = frame[column]
+    if "precursor_mz" in frame and "precursor_mz_reference" not in frame:
+        frame["precursor_mz_reference"] = frame["precursor_mz"]
+    frame["precursor_mz"] = frame[column]
 
 
 def _fragment_indices(frame: pd.DataFrame, fragments_count: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

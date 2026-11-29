@@ -21,7 +21,7 @@ from matplotlib.transforms import Bbox
 from mpl_toolkits.mplot3d import Axes3D
 
 from alphanovo.utils.figures.bands import validate_stroke_widths
-from alphanovo.utils.figures.config import MODEL_COLORS, MODEL_MARKERS
+from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.labels import compact_count
 from alphanovo.utils.figures.layout import check_artwork, extent_pt
@@ -69,15 +69,32 @@ MODEL_DISPLAY = {
     "InstaNovo-P": "InstaNovo-P",
     "PrimeNovo-PTM": "π-PrimeNovo-PTM",
 }
+MODEL_MARKERS = {
+    "AlphaNovo": "o",
+    "InstaNovo": "s",
+    "InstaNovo+": "^",
+    "Casanovo": "D",
+    "ModaNovo": "P",
+    "PiPrimeNovo": "X",
+    "RNoVA": "*",
+    "AdaNovo": "v",
+    "ContraNovo": "<",
+    "RefineNovo": ">",
+    "PiHelixNovo": "p",
+    "PiHelixNovo2": "h",
+    "InstaNovo-P": "d",
+    "PrimeNovo-PTM": "8",
+}
 assert len(MODEL_ORDER) == len(set(MODEL_ORDER))
-assert set(MODEL_ORDER) == set(MODEL_DISPLAY) == set(MODEL_COLORS) == set(MODEL_MARKERS)
+assert set(MODEL_ORDER) == set(MODEL_DISPLAY) == set(MODEL_MARKERS)
+assert set(MODEL_ORDER) <= BASELINE_COLORS.keys()
 GT_COLOR = "#333333"
 BACKDROP_COLOR = "#e4e4e4"
 
 
-def model_color(model: str) -> str:
+def model_color(model: str) -> str | tuple:
     """Return the canonical model color, or neutral grey for the reference."""
-    return GT_COLOR if model == "GT" else MODEL_COLORS[model]
+    return GT_COLOR if model == "GT" else BASELINE_COLORS[model]
 
 
 def model_marker(model: str) -> str:

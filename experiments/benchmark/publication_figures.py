@@ -9,7 +9,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.ticker import PercentFormatter
 
-from alphanovo.utils.figures.config import MODEL_COLORS
+from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure
 from experiments.benchmark.plotting import (
@@ -122,7 +122,7 @@ def _draw_precision_cell(
         if not finite_x.size:
             continue
         is_alphanovo = model == "AlphaNovo"
-        color = MODEL_COLORS[model]
+        color = BASELINE_COLORS[model]
         band = _origin_anchored_band(frames[model], x_metric)
         if band is not None:
             band_x, band_low, band_high = band

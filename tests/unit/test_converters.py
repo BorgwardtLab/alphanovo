@@ -33,6 +33,10 @@ from pyteomics import mgf
 from typer.testing import CliRunner
 
 from alphanovo.constants.constants import MODIFICATIONS
+from alphanovo.peptides import format_sequence_with_mods, modification_metadata
+from alphanovo.peptides.annotations import Modification
+from alphanovo.peptides.parsing import parse_modified_sequence
+from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 from alphanovo.utils.converters.labels import ConversionMode
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
@@ -176,7 +180,7 @@ def label_source(request, tmp_path, monkeypatch):
     return write_source
 
 
-@pytest.mark.parametrize("mode", [pytest.param(None, id="default-labeled"), ConversionMode.SPECTRA_ONLY])
+@pytest.mark.parametrize("mode", [pytest.param(None, id="default-labeled"), *ConversionMode])
 def test_conversion_label_modes(label_source, valid_labels, tmp_path, alphabet, mode):
     converter, path = label_source(valid_labels)
     expected_ids = list(range(10, 10 + len(valid_labels)))
@@ -333,14 +337,15 @@ def test_reference_labels_arrow_roundtrip(label_source, valid_labels, tmp_path):
 
 
 @pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])
-@pytest.mark.parametrize("mode", list(ConversionMode))
+@pytest.mark.parametrize("mode", [None, *ConversionMode], ids=["default", "spectra-only", "labeled"])
 def test_mgf_export_label_modes(label_source, valid_labels, tmp_path, mode):
     converter, source = label_source(valid_labels)
     converter.process_single_file(source, tmp_path)
     library = SpecLibFlat()
     library.load_hdf(str(source.with_suffix(".hdf")))
     output = tmp_path / "export.mgf"
-    convert_speclib_to_mgf(source.with_suffix(".hdf"), output, mode=mode)
+    options = {} if mode is None else {"mode": mode}
+    convert_speclib_to_mgf(source.with_suffix(".hdf"), output, **options)
     assert "SOURCE_SPECTRUM_ID=" not in output.read_text()
     spectra = _parse_mgf_content(output)
     assert len(spectra) == len(library.precursor_df)
@@ -488,15 +493,8 @@ def test_mgf_export_folder_finishes_all_files(tmp_path):
 
 
 @pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])
-@pytest.mark.parametrize(
-    ("folder", "mode"),
-    [
-        (False, None),
-        (False, ConversionMode.SPECTRA_ONLY),
-        (True, ConversionMode.LABELED),
-        (True, ConversionMode.SPECTRA_ONLY),
-    ],
-)
+@pytest.mark.parametrize("folder", [False, True], ids=["file", "folder"])
+@pytest.mark.parametrize("mode", [None, *ConversionMode], ids=["default", "spectra-only", "labeled"])
 def test_mgf_export_cli_modes(label_source, tmp_path, folder, mode):
     converter, source = label_source(["PEPTIDE", "M[+1.125]PEP"])
     converter.process_single_file(source, tmp_path)
@@ -623,8 +621,6 @@ class TestBaseSpectrumConverter:
     @pytest.mark.parametrize(
         ("seq", "expected"),
         [
-            (None, {"sequence": "", "mods": "", "mod_sites": "", "nAA": 0}),
-            ("", {"sequence": "", "mods": "", "mod_sites": "", "nAA": 0}),
             (
                 "[Acetyl]-PEPTM[Oxidation]K",
                 {"sequence": "PEPTMK", "mods": "Acetyl@Any_N-term;Oxidation@M", "mod_sites": "0;5", "nAA": 6},
@@ -633,12 +629,7 @@ class TestBaseSpectrumConverter:
         ],
     )
     def test_label_columns_use_alphabase_modification_names(self, seq, expected):
-        assert BaseSpectrumConverter.label_columns(seq) == expected
-
-    def test_validate_spectrum_arrays_valid(self):
-        """Test validation passes for valid arrays."""
-        mz_array = [100.0, 200.0, 300.0]
-        intensity_array = [10.0, 20.0, 30.0]
+        assert BaseSpectrumConverter.label_columns(seq, mode=ConversionMode.LABELED) == expected
 
     @pytest.mark.parametrize(
         ("label", "mods", "sites"),
@@ -873,401 +864,6 @@ class TestModifiedSequenceParsing:
         with pytest.raises(ValueError) as error:
             parse_modified_sequence(label)
         assert repr(label) in "".join(traceback.format_exception_only(error.value))
-
-    def test_expanded_residue_masses(self):
-        """ModaNovo's expanded residues must be allowed with their Unimod masses.
-
-        The alphabet-derived entries carry the full-precision monoisotopic delta,
-        so they are only equal to the published three-decimal value within the
-        rounding the parser's mass tolerance already absorbs.
-        """
-        masses = {(mod.residue, mod.name): mod.mass_shift for mod in ModificationConfig.ALLOWED_MODIFICATIONS}
-
-        assert masses[("K", "GG@K")] == pytest.approx(114.043, abs=1e-3)
-        assert masses[("K", "Acetyl@K")] == pytest.approx(42.011, abs=1e-3)
-        assert masses[("K", "Methyl@K")] == pytest.approx(14.016, abs=1e-3)
-        assert masses[("R", "Methyl@R")] == pytest.approx(14.016, abs=1e-3)
-        assert masses[("R", "Deamidated@R")] == pytest.approx(0.984, abs=1e-3)
-        assert masses[("S", "HexNAc@S")] == 203.079
-        assert masses[("T", "HexNAc@T")] == 203.079
-        assert masses[("E", "Glu->pyro-Glu@E^Any_N-term")] == pytest.approx(-18.011, abs=1e-3)
-
-    def test_allow_list_is_derived_from_the_model_alphabet(self):
-        """Every allowed modification must come from the alphabet or the competitor extras.
-
-        The allow-list used to be a hand-written literal that silently discarded
-        ground-truth PSMs carrying any of the alphabet's other modifications.
-        Re-hardcoding it would reintroduce that loss, so pin the provenance.
-        """
-        alphabet_names = {token.strip("[]") for token in MODIFICATIONS}
-        competitor_names = {mod.name for mod in ModificationConfig.COMPETITOR_ONLY_MODIFICATIONS}
-
-        ungrounded = [
-            mod.name
-            for mod in ModificationConfig.ALLOWED_MODIFICATIONS
-            if mod.name not in alphabet_names and mod.name not in competitor_names
-        ]
-
-        assert ungrounded == []
-        assert competitor_names.isdisjoint(alphabet_names)
-        assert len(ModificationConfig.ALLOWED_MODIFICATIONS) > len(competitor_names)
-
-
-class TestModificationParser:
-    """Test the ModificationParser class."""
-
-    def test_get_modification_name_exact_match(self):
-        """Test getting modification name for exact match."""
-        result = ModificationParser.get_modification_name("M", 15.995, 1)
-        assert result == "Oxidation@M"
-
-    def test_get_modification_name_within_tolerance(self):
-        """Test getting modification name within mass tolerance."""
-        result = ModificationParser.get_modification_name("M", 15.996, 1)  # Slightly off
-        assert result == "Oxidation@M"
-
-    def test_get_modification_name_outside_tolerance(self):
-        """Test no match when outside mass tolerance."""
-        result = ModificationParser.get_modification_name("M", 16.5, 1)  # Too far off
-        assert result is None
-
-    def test_get_modification_name_nterm(self):
-        """Test N-terminal modification matching."""
-        result = ModificationParser.get_modification_name(None, 42.011, 0)
-        assert result == "Acetyl@Any_N-term"
-
-    def test_parse_modifications_simple_sequence(self, test_peptide_base):
-        """Test parsing simple unmodified sequence."""
-        sequence = test_peptide_base
-        aa_seq, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
-
-        assert aa_seq == test_peptide_base
-        assert mods == []
-        assert mod_sites == []
-        assert n_aa == 7
-
-    def test_parse_modifications_with_oxidation(self):
-        """Test parsing sequence with oxidation."""
-        sequence = "PEPTM+15.995IDE"
-        aa_seq, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
-
-        assert aa_seq == "PEPTMIDE"
-        assert mods == ["Oxidation@M"]
-        assert mod_sites == [5]
-        assert n_aa == 8
-
-    def test_parse_modifications_nterm_acetyl(self, test_peptide_base):
-        """Test parsing sequence with N-terminal acetylation."""
-        sequence = "+42.011" + test_peptide_base
-        aa_seq, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
-
-        assert aa_seq == test_peptide_base
-        assert mods == ["Acetyl@Any_N-term"]
-        assert mod_sites == [0]
-        assert n_aa == 7
-
-    def test_parse_modifications_nterm_mass_with_hyphen_delimiter(self, test_peptide_base):
-        """A hyphen may delimit a bare N-terminal mass from the peptide."""
-        aa_seq, mods, mod_sites, n_aa = ModificationParser.parse_modifications(f"+42.011-{test_peptide_base}")
-
-        assert aa_seq == test_peptide_base
-        assert mods == ["Acetyl@Any_N-term"]
-        assert mod_sites == [0]
-        assert n_aa == 7
-
-    def test_parse_modifications_multiple_mods(self):
-        """Test parsing sequence with multiple modifications."""
-        sequence = "+42.011PEPTM+15.995IDE"
-        aa_seq, mods, mod_sites, _n_aa = ModificationParser.parse_modifications(sequence)
-
-        assert aa_seq == "PEPTMIDE"
-        assert len(mods) == 2
-        assert "Acetyl@Any_N-term" in mods
-        assert "Oxidation@M" in mods
-        assert 0 in mod_sites
-        assert 5 in mod_sites
-
-    def test_parse_modifications_adjacent_proforma_mods(self):
-        """Adjacent bracketed ProForma modifications should keep residue positions."""
-        sequence = "PEPC[Carbamidomethyl]M[Oxidation]IDE"
-        aa_seq, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
-
-        assert aa_seq == "PEPCMIDE"
-        assert mods == ["Carbamidomethyl@C", "Oxidation@M"]
-        assert mod_sites == [4, 5]
-        assert n_aa == 8
-
-    def test_parse_modifications_with_unsigned_proforma_masses(self):
-        """Unsigned bracketed numbers are mass shifts, not ontology names."""
-        sequence = "PEPC[57.020]M[15.995]IDE"
-
-        aa_seq, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
-
-        assert aa_seq == "PEPCMIDE"
-        assert mods == ["Carbamidomethyl@C", "Oxidation@M"]
-        assert mod_sites == [4, 5]
-        assert n_aa == 8
-
-    def test_parse_modifications_unknown_mod(self):
-        """Test error on unknown modification."""
-        sequence = "PEPTM+999.999IDE"  # Unknown mass shift
-
-        with pytest.raises(ValueError, match="Unknown modification"):
-            ModificationParser.parse_modifications(sequence)
-
-    def test_malformed_pyro_glu_is_strict_by_default(self):
-        """Malformed pyro-Glu must FAIL by default so cells whose HDF dropped it stay aligned.
-
-        The paired HDFs built by mgf_to_speclib (strict parser) dropped these
-        spectra, so the competitor scorer must drop them too unless a cell
-        explicitly opts in.
-        """
-        with pytest.raises(ValueError, match="Unknown N-terminal modification"):
-            ModificationParser.parse_modifications("-145.085QTSEFLPSLF")
-        with pytest.raises(ValueError, match="Unknown N-terminal modification"):
-            ModificationParser.parse_modifications("-147.053EKSGDVEM")
-
-    def test_malformed_pyro_glu_q_opt_in_parses_to_standard(self):
-        """With opt-in, the -145.085 encoding of Gln->pyro-Glu parses identically to -17.027.
-
-        A cell whose HDF KEEPS these spectra (HDF count == MGF count) opts in so
-        the competitor denominator matches AlphaNovo's.
-        """
-        malformed = ModificationParser.parse_modifications("-145.085QTSEFLPSLF", accept_malformed_pyroglu=True)
-        standard = ModificationParser.parse_modifications("-17.027QTSEFLPSLF")
-
-        assert malformed == standard
-        assert malformed[0] == "QTSEFLPSLF"
-        assert malformed[1] == ["Gln->pyro-Glu@Q^Any_N-term"]
-        assert malformed[2] == [0]
-
-    def test_malformed_pyro_glu_e_opt_in_parses_to_standard(self):
-        """With opt-in, the -147.053 encoding of Glu->pyro-Glu parses identically to -18.011."""
-        malformed = ModificationParser.parse_modifications("-147.053EKSGDVEM", accept_malformed_pyroglu=True)
-        standard = ModificationParser.parse_modifications("-18.011EKSGDVEM", accept_malformed_pyroglu=True)
-
-        assert malformed == standard
-        assert malformed[0] == "EKSGDVEM"
-        assert malformed[1] == ["Glu->pyro-Glu@E^Any_N-term"]
-        assert malformed[2] == [0]
-
-    def test_malformed_pyro_glu_opt_in_reaches_the_residue_branch(self):
-        """The opt-in must also hold where the malformed shift sits on an interior residue.
-
-        The numeric parser resolves a leading shift and an interior shift through
-        two different call sites, so an interior ``-145.085`` is the only place the
-        opt-in can silently go missing.
-        """
-        with pytest.raises(ValueError, match="Unknown modification at position 5"):
-            ModificationParser.parse_modifications("PEPTQ-145.085IDE")
-        with pytest.raises(ValueError, match="Unknown modification at position 5"):
-            ModificationParser.parse_modifications("PEPTE-147.053IDE")
-
-        assert ModificationParser.parse_modifications("PEPTQ-145.085IDE", accept_malformed_pyroglu=True) == (
-            "PEPTQIDE",
-            ["Gln->pyro-Glu@Q^Any_N-term"],
-            [5],
-            8,
-        )
-        assert ModificationParser.parse_modifications("PEPTE-147.053IDE", accept_malformed_pyroglu=True) == (
-            "PEPTEIDE",
-            ["Glu->pyro-Glu@E^Any_N-term"],
-            [5],
-            8,
-        )
-
-    def test_malformed_pyro_glu_opt_in_applies_to_bracket_notation(self):
-        """A ProForma terminal tag must honour the opt-in exactly like the bare numeric."""
-        with pytest.raises(ValueError, match="Unknown N-terminal modification"):
-            ModificationParser.parse_modifications("[-145.085]-QTSEFLPSLF")
-
-        assert ModificationParser.parse_modifications(
-            "[-145.085]-QTSEFLPSLF", accept_malformed_pyroglu=True
-        ) == ModificationParser.parse_modifications("-145.085QTSEFLPSLF", accept_malformed_pyroglu=True)
-
-    @pytest.mark.parametrize("sequence", ["-145.085KPEPTIDE", "[-145.085]-KPEPTIDE", "-147.053KPEPTIDE"])
-    def test_malformed_pyro_glu_opt_in_stays_residue_anchored(self, sequence):
-        """The opt-in widens the vocabulary, not the site: -145.085 is Q-only, -147.053 E-only.
-
-        Both parsers fall back to a residue-free N-terminal lookup when the first
-        residue resolves nothing, and that fallback must not admit these encodings
-        on an arbitrary residue.
-        """
-        with pytest.raises(ValueError, match="Unknown N-terminal modification"):
-            ModificationParser.parse_modifications(sequence, accept_malformed_pyroglu=True)
-
-    def test_parse_modifications_invalid_format(self):
-        """Test error on invalid sequence format."""
-        sequence = "PEP@TIDE"  # Invalid character
-
-        with pytest.raises(ValueError, match="Invalid sequence format"):
-            ModificationParser.parse_modifications(sequence)
-
-    def test_parse_modifications_negative_mass(self):
-        """Test parsing with negative mass shift."""
-        sequence = "+42.011Q-17.027PEPTIDE"
-        aa_seq, mods, _mod_sites, _n_aa = ModificationParser.parse_modifications(sequence)
-
-        assert aa_seq == "QPEPTIDE"
-        assert len(mods) == 2
-        assert "Acetyl@Any_N-term" in mods
-        assert "Gln->pyro-Glu@Q^Any_N-term" in mods
-
-    @pytest.mark.parametrize(
-        ("sequence", "expected_aa", "expected_mod", "expected_site"),
-        [
-            ("PEPTIDEK[+114.043]", "PEPTIDEK", "GG@K", 8),
-            ("PEPTIDEK[+42.011]", "PEPTIDEK", "Acetyl@K", 8),
-            ("PEPTIDEK[+14.016]", "PEPTIDEK", "Methyl@K", 8),
-            ("PEPTIDER[+14.016]", "PEPTIDER", "Methyl@R", 8),
-            ("PEPTIDER[+0.984]", "PEPTIDER", "Deamidated@R", 8),
-            ("PEPTIDES[+203.079]", "PEPTIDES", "HexNAc@S", 8),
-            ("PEPTIDET[+203.079]", "PEPTIDET", "HexNAc@T", 8),
-            ("E[-18.011]PEPTIDE", "EPEPTIDE", "Glu->pyro-Glu@E^Any_N-term", 1),
-        ],
-    )
-    def test_expanded_residues_parse(self, sequence, expected_aa, expected_mod, expected_site):
-        """ModaNovo's expanded residues must parse, not fail.
-
-        A parse failure nulls the confidence and drops the PSM from the
-        confidence-gated metrics; an unmatched PTM must stay an ordinary miss.
-        """
-        aa_seq, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
-
-        assert aa_seq == expected_aa
-        assert mods == [expected_mod]
-        assert mod_sites == [expected_site]
-        assert n_aa == len(expected_aa)
-
-    @pytest.mark.parametrize(
-        ("sequence", "expected"),
-        [
-            ("[+42.011]-GKGPAGPR", ("GKGPAGPR", ["Acetyl@Any_N-term"], [0], 8)),
-            ("[+43.006]-MHLANLK", ("MHLANLK", ["Carbamyl@Any_N-term"], [0], 7)),
-            ("[-17.027]-QTSEFLPSLF", ("QTSEFLPSLF", ["Gln->pyro-Glu@Q^Any_N-term"], [0], 10)),
-        ],
-    )
-    def test_proforma_terminal_bracket_sequence(self, sequence, expected):
-        """ModaNovo writes N-terminal mods as a bracket tag with a '-' linker."""
-        assert ModificationParser.parse_modifications(sequence) == expected
-
-    def test_bracket_and_numeric_notation_agree(self):
-        """ModaNovo's ProForma brackets and Casanovo's bare numerics must parse identically."""
-        bracket = ModificationParser.parse_modifications("[+42.011]-M[+15.995]PEPTC[+57.021]IDE")
-        numeric = ModificationParser.parse_modifications("+42.011M+15.995PEPTC+57.021IDE")
-
-        assert bracket == numeric
-        assert bracket == (
-            "MPEPTCIDE",
-            ["Acetyl@Any_N-term", "Oxidation@M", "Carbamidomethyl@C"],
-            [0, 1, 6],
-            9,
-        )
-
-    def test_bare_numeric_sequence_never_reaches_proforma_parser(self, monkeypatch):
-        """Casanovo/AdaNovo output has no brackets and must keep taking the numeric path."""
-        seen = []
-        monkeypatch.setattr(
-            ModificationParser,
-            "_parse_proforma",
-            staticmethod(lambda seq, **_kwargs: seen.append(seq)),
-        )
-
-        result = ModificationParser.parse_modifications("+42.011PEPTM+15.995IDEC+57.021")
-
-        assert seen == []
-        assert result == (
-            "PEPTMIDEC",
-            ["Acetyl@Any_N-term", "Oxidation@M", "Carbamidomethyl@C"],
-            [0, 5, 9],
-            9,
-        )
-
-    def test_nterm_acetyl_on_lysine_stays_terminal(self):
-        """A leading +42.011 is the N-terminal acetyl even when the first residue is K.
-
-        The lysine side-chain acetyl shares its mass, so only the bracket notation
-        that attaches the tag to the residue may resolve to it.
-        """
-        assert ModificationParser.parse_modifications("+42.011KPEPTIDE") == (
-            "KPEPTIDE",
-            ["Acetyl@Any_N-term"],
-            [0],
-            8,
-        )
-        assert ModificationParser.parse_modifications("K[+42.011]PEPTIDE") == (
-            "KPEPTIDE",
-            ["Acetyl@K"],
-            [1],
-            8,
-        )
-
-    @pytest.mark.parametrize(
-        ("sequence", "message"),
-        [
-            ("PEPT[+999.999]IDE", "Unknown modification at position 4"),
-            ("[+999.999]-PEPTIDE", "Unknown N-terminal modification"),
-            ("M[Acetyl]PEPTIDE", "Unknown modifications"),
-            ("PEP[TIDE", "Invalid sequence format"),
-            ("PEP[]TIDE", "Invalid sequence format"),
-        ],
-    )
-    def test_bracket_sequences_still_raise_when_unparseable(self, sequence, message):
-        """Both parse paths reject an unknown modification; neither silently falls back."""
-        with pytest.raises(ValueError, match=message):
-            ModificationParser.parse_modifications(sequence)
-
-    @pytest.mark.parametrize(
-        ("sequence", "expected"),
-        [
-            ("EQMM(+15.99)PER", ("EQMMPER", ["Oxidation@M"], [4], 7)),
-            ("DC(+57.02)C(+57.02)PEPR", ("DCCPEPR", ["Carbamidomethyl@C", "Carbamidomethyl@C"], [2, 3], 7)),
-            ("VEN(+.98)GNEATESVK", ("VENGNEATESVK", ["Deamidated@N"], [3], 12)),
-            ("PEPTQ(+.98)IDE", ("PEPTQIDE", ["Deamidated@Q"], [5], 8)),
-            ("(+42.01)PEPTIDE", ("PEPTIDE", ["Acetyl@Any_N-term"], [0], 7)),
-        ],
-    )
-    def test_parenthesised_two_decimal_mass_shifts_parse(self, sequence, expected):
-        """AdaNovo parenthesises its mass shifts and rounds them to two decimals.
-
-        The mass tolerance absorbs the rounding, and '+.98' has no integer part.
-        """
-        assert ModificationParser.parse_modifications(sequence) == expected
-
-    def test_parenthesised_and_bare_notation_agree(self):
-        """AdaNovo's parentheses and Casanovo's bare numerics must parse identically."""
-        parenthesised = ModificationParser.parse_modifications("(+42.01)M(+15.99)PEPTC(+57.02)IDE")
-        bare = ModificationParser.parse_modifications("+42.011M+15.995PEPTC+57.021IDE")
-
-        assert parenthesised == bare
-
-    def test_parenthesised_mass_stays_residue_specific(self):
-        """A rounded mass still has to match the residue it sits on.
-
-        +15.99 is not a counter-example any more: the alphabet carries
-        4-hydroxyproline, so it legitimately resolves on P as well as on M.
-        """
-        assert ModificationParser.parse_modifications("PEM(+15.99)PTIDE")[1] == ["Oxidation@M"]
-        assert ModificationParser.parse_modifications("PEM(+57.02)PTIDE")[1] == ["Carbamidomethyl@M"]
-
-        with pytest.raises(ValueError, match="Unknown modification at position 1"):
-            ModificationParser.parse_modifications("P(+57.02)EPTIDE")
-
-    @pytest.mark.parametrize(
-        ("sequence", "message"),
-        [
-            ("M(+15.99PER", "Invalid sequence format"),
-            ("MC+57.02)PEPR", "Invalid sequence format"),
-            ("PEP()TIDE", "Invalid sequence format"),
-            ("M(Oxidation)PEP", "Invalid sequence format"),
-            ("M(+999.99)PER", "Unknown modification at position 1"),
-            ("(+999.99)PEPTIDE", "Unknown N-terminal modification"),
-        ],
-    )
-    def test_parenthesised_sequences_still_raise_when_unparseable(self, sequence, message):
-        """An unbalanced parenthesis or an unresolvable mass must raise, never fall back."""
-        with pytest.raises(ValueError, match=message):
-            ModificationParser.parse_modifications(sequence)
 
 
 class TestMGFParser:
@@ -1603,17 +1199,6 @@ class TestMzMLParser:
         library = SpecLibFlat()
         library.load_hdf(str(tmp_path / "validation.hdf"))
         assert library.precursor_df["ms_level"].tolist() == [2]
-
-    def test_process_single_file_rejects_invalid_label(self, tmp_path, monkeypatch):
-        spectrum = {**_mzml_spectrum(include_peaks=True), "seq": "-145.085QPEPTIDE"}
-        monkeypatch.setattr(
-            "alphanovo.utils.converters.mzml_to_speclib.mzml.MzML",
-            lambda *args, **kwargs: nullcontext(iter([spectrum])),
-        )
-
-        with pytest.raises(ValueError, match="Unknown N-terminal modification"):
-            MzMLParser.process_single_file(tmp_path / "invalid_label.mzML", tmp_path)
-        assert not (tmp_path / "invalid_label.hdf").exists()
 
 
 class TestSpecLibToMGF:

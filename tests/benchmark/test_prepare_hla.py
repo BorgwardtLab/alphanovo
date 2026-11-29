@@ -22,7 +22,7 @@ def hla_inputs(request, tmp_path):
             "mods": "",
             "mod_sites": "",
             "charge": 2,
-            "precursor_mz": 500.0,
+            "precursor_mz_observed": 500.0,
             "rt": [1.0, 2.0],
             "flat_frag_start_idx": [0, 2],
             "flat_frag_stop_idx": [2, 4],

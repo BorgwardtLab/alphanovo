@@ -906,8 +906,6 @@ class MassAUC(MassMetrics):
            https://github.com/instadeepai/InstaNovo/blob/55a9a3ff7c18e2748c0ef7fc6ba3213002ad6a0f/instanovo/utils/metrics.py#L129-L195
         """
         scores = conf.detach().cpu().numpy()
-        if not np.isfinite(scores).any():
-            return float("nan")
         emitted = np.array([bool(row) for row in preds]) & np.isfinite(scores)
         ordered = np.flatnonzero(emitted)[np.argsort(scores[emitted])]
         if not len(ordered):

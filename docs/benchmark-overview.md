@@ -90,10 +90,10 @@ flowchart TD
 <details>
 <summary>Precursor fields, retention time, and RAW/mzML reconstruction</summary>
 
-- **Precursor m/z:** MGF `PEPMASS` maps to HDF `precursor_mz`.
+- **Precursor m/z:** MGF `PEPMASS` maps to HDF `precursor_mz_observed`.
 - **Charge:** MGF `CHARGE` maps to HDF `charge`. Supply acquisition charge
   upstream; a search-engine charge assignment can differ. Unknown charge is
-  represented as zero on import and omitted from MGF export. These PSMs remain
+  represented as missing or zero on import and omitted from MGF export. These PSMs remain
   in the references; a model's missing prediction remains a recall miss.
 - **Retention time:** the MGF importer reads `RTINSECONDS`, or converts
   `RTINMINUTES` to seconds. Preparation uses the configured HDF `rt_unit` and

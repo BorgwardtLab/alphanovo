@@ -881,5 +881,3 @@ def converter_label_case(request, converter_label_cases):
 @pytest.fixture(params=["absent", "unknown-mod", "valid"])
 def converter_integration_label_case(request, converter_label_cases):
     return converter_label_cases[request.param]
-
-

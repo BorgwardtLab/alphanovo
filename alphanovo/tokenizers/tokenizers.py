@@ -14,7 +14,7 @@ import torch
 from alphabase.constants.aa import AA_ASCII_MASS
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
-from alphanovo.constants import AMINO_ACIDS, MODIFICATION_ALIASES, MODIFICATIONS, SMILES_EQUIVALENCES
+from alphanovo.constants import AMINO_ACIDS, MODIFICATIONS, SMILES_EQUIVALENCES
 from alphanovo.peptides.annotations import Modification, _modification_from_alphabase, peptide_annotations
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 
