@@ -131,6 +131,9 @@ BENCHMARK_SPECIES_GID_PREFIX = "benchmark-header-species-"
 BENCHMARK_COUNT_GID_PREFIX = "benchmark-header-count-"
 PANEL_LETTER_GID_PREFIX = "benchmark-panel-letter-"
 PANEL_LETTER_LEFT_PT = 2.0
+# Reading order: count bars, precision-coverage curves, then per HLA row the recovery bars, the
+# recall/precision pair and the motif-logo pair.
+PANEL_LETTERS = "abcdefgh"
 X_AXIS_LABEL_SIZE_PT = FIGURE_TEXT_SIZE_PT
 GROUP_GAP_PT = 33.0
 RIGHT_TICK_CLEARANCE_PT = 2.0
@@ -1359,14 +1362,33 @@ def _draw_panel_letters(
     assert not any(gid.startswith(PANEL_LETTER_GID_PREFIX) for gid in _gid_texts(fig))
     width_pt = fig.get_figwidth() * 72
     group_offset_pt = benchmark_axes[0][0].get_position().x0 * width_pt - PANEL_LETTER_LEFT_PT
-    anchors = (benchmark_axes[0][0], benchmark_axes[0][3], *(row.recovery for row in hla_rows))
     fig.canvas.draw()
-    for letter, axis in zip("abcd", anchors, strict=True):
-        left_pt = axis.get_position().x0 * width_pt - group_offset_pt if letter == "b" else PANEL_LETTER_LEFT_PT
+    curves = benchmark_axes[0][3]
+    placements = [
+        (PANEL_LETTER_LEFT_PT, benchmark_axes[0][0]),
+        (curves.get_position().x0 * width_pt - group_offset_pt, curves),
+    ]
+    for row in hla_rows:
+        placements.append((PANEL_LETTER_LEFT_PT, row.recovery))
+        # Recovery titles overhang the gap before the recall panel, so the letters of each panel pair
+        # align with the pair's left ink rather than sitting a fixed offset outside it.
+        placements.extend((_ink_left_pt(fig, axis), axis) for axis in (row.recall, row.motifs[0]))
+    for letter, (left_pt, axis) in zip(PANEL_LETTERS, placements, strict=True):
         text = panel_letter(fig, left_pt, title_baseline_pt(axis), letter)
         text.set_fontproperties(bold_font)
         text.set_fontsize(plot_settings.panel_label["size"])
         text.set_gid(f"{PANEL_LETTER_GID_PREFIX}{letter}")
+
+
+def _ink_left_pt(fig: Figure, axis: Axes) -> float:
+    """Return the left edge of an axes frame and its y-axis labels in points from the page's left edge."""
+    renderer = fig.canvas.get_renderer()
+    boxes = [axis.get_window_extent(renderer)]
+    # A y axis without tick labels or a label has no box.
+    yaxis_box = axis.yaxis.get_tightbbox(renderer)
+    if yaxis_box is not None:
+        boxes.append(yaxis_box)
+    return min(box.x0 for box in boxes) * 72.0 / fig.dpi
 
 
 def _benchmark_header_groups(axes: AxesGrid) -> tuple[tuple[Axes, ...], ...]:
@@ -1594,10 +1616,21 @@ def _validate_panel_letters(fig: Figure) -> None:
         and text.get_text().strip() in "abcdefghijklmnopqrstuvwxyz"
         and len(text.get_text().strip()) == 1
     ]
-    assert [text.get_text() for text in letters] == list("abcd"), "expected panel letters a-d"
+    assert [text.get_text() for text in letters] == list(PANEL_LETTERS), f"expected panel letters {PANEL_LETTERS}"
+    renderer = fig.canvas.get_renderer()
+    other_texts = [
+        text
+        for text in fig.findobj(match=Text)
+        if text.get_visible() and text.get_text().strip() and all(text is not letter for letter in letters)
+    ]
+    other_boxes = [(text.get_text(), text.get_window_extent(renderer)) for text in other_texts]
     for text in letters:
         assert text.get_gid() == f"{PANEL_LETTER_GID_PREFIX}{text.get_text()}"
         assert text.get_fontweight() == plot_settings.panel_label["weight"]
+        box = text.get_window_extent(renderer)
+        collisions = [label for label, other in other_boxes if box.overlaps(other)]
+        if collisions:
+            raise AssertionError(f"panel letter {text.get_text()} overlaps {collisions}")
 
 
 def _validate_model_labels(texts: Sequence[Text]) -> None:
@@ -1996,8 +2029,9 @@ def _write_pseudo_fdr_note(
         "regime/species/reference-count heading above each panel. Coverage is retained predictions / "
         "all reference PSMs (N); precision is correct retained predictions / all retained predictions. "
         "Curves and their pointwise precision bands at fixed coverage reuse the saved threshold tables "
-        "and coverage-conditioned bounds. Panel letters a-d identify the count bars, precision-coverage "
-        "curves, HLA-I and HLA-II. statistics.csv retains precision of the selected prefix and its "
+        "and coverage-conditioned bounds. Panel letters a and b identify the count bars and precision-coverage "
+        "curves; c-e and f-h identify the HLA-I and HLA-II reference recovery, length-resolved recall and "
+        "precision, and motif logos. statistics.csv retains precision of the selected prefix and its "
         "empirical error fraction, (retained - correct) / retained. "
         "Selected precision equals cumulative precision at the chosen endpoint. If no nonempty prefix qualifies, "
         "report count zero and unavailable cutoff, precision and error fraction. "
