@@ -5,7 +5,8 @@ entrapment sequences to nine species references and search them with DIA-NN. Thi
 searches the same panels with MSFragger, Percolator and Philosopher on the DDA run the
 candidates were predicted from. Philosopher's filter is rerun at several FDR levels, and the
 Wen et al. estimators are read out per level the way the DIA sweep reads them out per q-value
-cutoff.
+cutoff. The supplementary curves show the mean estimated FDP across target species, and the
+bands are within-search bootstrap intervals of that mean (:mod:`alphanovo.entrapment.intervals`).
 
 The DIA entrapment generates its own spectral library and adds the appended entries to it
 intact, in their predicted forms. This search digests them like proteins and applies the
@@ -15,14 +16,16 @@ entries intact would need substantial changes to the search engine or to the wor
 
 Commands
 --------
-analyze   evaluate lower, combined and paired estimates per run, level and evidence filter
+analyze   evaluate lower, combined and paired estimates per run, level and evidence filter,
+          and the within-search intervals of their means
 panels    render the four calibration tiles as one lettered supplementary figure
 
 ``intact.py prepare-dda`` creates one run directory per panel under
 ``<output-root>/<target>/dda_<prefix>_<donor>`` with the panel's receipt and submits
 ``search_panel`` there. The search uses ``config/dda_search.yaml`` through ``run_dda_search``:
 its inputs go to ``search_inputs/``, FragPipe writes ``search/``, and the filter sweep writes
-``sweep/``, which ``analyze`` reads.
+``sweep/``, which ``analyze`` reads. ``analyze`` writes its tables to ``--out-dir``, where
+``panels`` reads them and writes the figure.
 """
 
 import json
@@ -43,8 +46,17 @@ from omegaconf import DictConfig
 from alphanovo.cli.dda_search import prepare_search_inputs, run_dda_search
 from alphanovo.constants.search import ACCEPT_PROBABILITY, DECOY_PREFIX
 from alphanovo.entrapment.accepted_psms import passes_percolator_probability, read_target_rows
-from alphanovo.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
+from alphanovo.entrapment.estimators import (
+    PanelDiscoveries,
+    flag_entrapment_hits,
+    panel_discoveries,
+    panel_estimates,
+    panel_pairs,
+    panel_sides,
+)
+from alphanovo.entrapment.intervals import mean_fdp_intervals
 from alphanovo.entrapment.panels import SEARCHABLE_MAX_LENGTH
+from alphanovo.utils.bootstrap import BootstrapSettings
 from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
@@ -53,6 +65,7 @@ from alphanovo.utils.logging import configure_logging
 from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS
 from experiments.entrapment.calibration import (
     CALIBRATION_TILES,
+    INTERVAL_REPLICATES,
     WORKING_LEVEL,
     calibration_grid,
     calibration_tile,
@@ -144,69 +157,92 @@ def sweep_rows(
     receipt: dict,
     accepted_by_level: dict[float, pd.DataFrame],
     max_length: int | None,
-) -> list[dict]:
+) -> tuple[list[dict], PanelDiscoveries]:
     """Evaluate every estimator at every FDR level and evidence filter for one panel.
 
     Panel members longer than ``max_length``, the search's digest bound, cannot be identified
     whole and are not counted. The paired estimator ranks by the best Percolator
     probability of each peptide, the DDA counterpart of ranking by PEP.
+
+    Returns the table rows and the discoveries behind them, one column per row.
     """
     target_panel, entrap_panel = panel_sides(receipt, MIN_LENGTH, max_length)
     pairs = panel_pairs(receipt, MIN_LENGTH, max_length)
-    rows = []
+    conditions, accepted_sets = [], []
     for level, accepted in sorted(accepted_by_level.items()):
         for evidence_filter, subset in (
             ("none", accepted),
             ("accept_list", accepted[accepted["Probability"].map(passes_percolator_probability).astype(bool)]),
         ):
-            rows.append(
-                {
-                    "target": receipt["target"],
-                    "donor": receipt["entrap"],
-                    "arm": "shuffled" if pairs is not None else "foreign",
-                    "evidence_filter": evidence_filter,
-                    "fdr_level": level,
-                    **estimate_panel(subset, target_panel, entrap_panel, pairs, "Probability", higher_is_better=True),
-                }
-            )
-    return rows
+            conditions.append({"evidence_filter": evidence_filter, "fdr_level": level})
+            accepted_sets.append(subset)
+    discoveries = panel_discoveries(
+        accepted_sets, target_panel, entrap_panel, pairs, "Probability", higher_is_better=True
+    )
+    rows = [
+        {
+            "target": receipt["target"],
+            "donor": receipt["entrap"],
+            "arm": "shuffled" if pairs is not None else "foreign",
+            **condition,
+            **estimate,
+        }
+        for condition, estimate in zip(conditions, panel_estimates(discoveries), strict=True)
+    ]
+    return rows, discoveries
 
 
 @app.command()
 def analyze(
-    output_root: Path = typer.Option(DDA_OUTPUT_ROOT),
+    output_root: Path = typer.Option(DDA_OUTPUT_ROOT, help="Root holding the DDA search runs."),
     panel_prefix: str = typer.Option(INTACT_PANEL_PREFIX),
+    out_dir: Path = typer.Option(DEFAULT_PANEL_DIR, help="Destination of the estimator and interval tables."),
+    confidence_level: float = typer.Option(0.95, help="Coverage of the within-search bootstrap intervals."),
 ) -> None:
-    """Sweep every completed DDA search of one generation and write the estimator table."""
+    """Sweep every completed DDA search of one generation and write the estimator and interval tables."""
     configure_logging()
-    rows = []
+    rows, discoveries = [], []
     for run_dir in sorted(output_root.glob(f"*/dda_{panel_prefix}_*")):
         if not all(sweep_psm(run_dir, level).is_file() for level in FDR_LEVELS):
             logger.warning("{}: sweep incomplete, skipped", run_dir)
             continue
         receipt = json.loads((run_dir / "entrapment_sets.json").read_text(encoding="utf-8"))
-        rows.extend(
-            sweep_rows(
-                receipt,
-                {level: load_accepted(sweep_psm(run_dir, level)) for level in FDR_LEVELS},
-                SEARCHABLE_MAX_LENGTH,
-            )
+        panel_rows, panel = sweep_rows(
+            receipt,
+            {level: load_accepted(sweep_psm(run_dir, level)) for level in FDR_LEVELS},
+            SEARCHABLE_MAX_LENGTH,
         )
+        rows.extend(panel_rows)
+        discoveries.append((panel_rows[0]["arm"], panel))
         logger.info("swept {}", run_dir)
     if not rows:
         raise RuntimeError(f"no completed DDA searches under {output_root}")
     sweep = pd.DataFrame(rows)
-    table_path = output_root / "dda_qsweep.csv"
+    conditions = sweep[["evidence_filter", "fdr_level"]].drop_duplicates()
+    settings = BootstrapSettings(replicates=INTERVAL_REPLICATES, confidence_level=confidence_level)
+    intervals = pd.concat(
+        [
+            mean_fdp_intervals(
+                [panel for panel_arm, panel in discoveries if panel_arm == arm], conditions, settings
+            ).assign(arm=arm)
+            for arm in sorted(sweep.arm.unique())
+        ],
+        ignore_index=True,
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    table_path, intervals_path = out_dir / "dda_qsweep.csv", out_dir / "dda_intervals.csv"
     sweep.to_csv(table_path, index=False)
+    intervals.to_csv(intervals_path, index=False)
     working = sweep[sweep.fdr_level == WORKING_LEVEL]
     retained = (
         working[working.evidence_filter == "accept_list"].N_T.sum()
         / working[working.evidence_filter == "none"].N_T.sum()
     )
     logger.info(
-        "wrote {} ({} rows); at {:g} FDR, retention {:.1%}:\n{}",
+        "wrote {} ({} rows) and {}; at {:g} FDR, retention {:.1%}:\n{}",
         table_path,
         len(sweep),
+        intervals_path,
         WORKING_LEVEL,
         retained,
         working.groupby(["arm", "evidence_filter"])[["lower_bound", "combined", "paired"]].mean().round(3).to_string(),
@@ -219,7 +255,7 @@ def render_calibration(  # noqa: PLR0913
     pdf_path: Path,
     note: str | None = None,
     annotation_format: str = ".2f",
-    confidence_level: float | None = None,
+    intervals: pd.DataFrame | None = None,
 ) -> None:
     """Draw calibration tiles of a DDA sweep as one lettered figure one column wide.
 
@@ -239,16 +275,14 @@ def render_calibration(  # noqa: PLR0913
         One line of small text under the legend.
     annotation_format : str, optional
         Format of the annotated estimates at the working FDR level.
-    confidence_level : float, optional
-        Shade this Student-t interval of the mean over species around each curve.
+    intervals : pandas.DataFrame, optional
+        Within-search intervals written by :func:`analyze`, shaded around each curve.
     """
     apply_panel_style()
     fig = plt.figure(figsize=(PAGE_W_PT / PT_PER_INCH, PAGE_W_PT / PT_PER_INCH), dpi=plot_settings.export["dpi"])
     axes = [fig.add_axes([0, 0, 0.1, 0.1]) for _ in tiles]
     for ax, (arm, estimators, evidence_filter) in zip(axes, tiles, strict=True):
-        calibration_tile(
-            ax, sweep, arm, list(estimators), evidence_filter, "fdr_level", annotation_format, confidence_level
-        )
+        calibration_tile(ax, sweep, arm, list(estimators), evidence_filter, "fdr_level", annotation_format, intervals)
         ax.set_title(tile_title(arm, evidence_filter, f"PSM probability ≥ {ACCEPT_PROBABILITY}", wrap=True))
     legend = estimator_legend(fig)
     small = plot_settings.font_sizes["small"]
@@ -278,23 +312,26 @@ def render_calibration(  # noqa: PLR0913
 
 @app.command()
 def panels(
-    output_root: Path = typer.Option(DDA_OUTPUT_ROOT),
-    out_dir: Path = typer.Option(DEFAULT_PANEL_DIR),
-    confidence_level: float | None = typer.Option(
-        None, help="Shade this Student-t interval over species around the curves, for example 0.95."
+    out_dir: Path = typer.Option(DEFAULT_PANEL_DIR, help="Directory holding the analyze tables; receives the figure."),
+    intervals: bool = typer.Option(  # noqa: FBT001
+        default=False, help="Shade the within-search bootstrap intervals."
     ),
 ) -> None:
     """Render the four calibration tiles of the DDA sweep as one lettered supplementary figure.
 
-    With ``confidence_level`` the figure is written as ``entrapment_dda_ci<percent>.pdf``.
+    With ``--intervals`` the figure is written as ``entrapment_dda_ci<percent>.pdf``.
     """
     configure_logging()
-    name = "entrapment_dda" if confidence_level is None else f"entrapment_dda_ci{round(confidence_level * 100)}"
+    name, interval_table = "entrapment_dda", None
+    if intervals:
+        interval_table = pd.read_csv(out_dir / "dda_intervals.csv")
+        (confidence_level,) = interval_table.confidence_level.unique()
+        name = f"entrapment_dda_ci{round(confidence_level * 100)}"
     render_calibration(
-        pd.read_csv(output_root / "dda_qsweep.csv"),
+        pd.read_csv(out_dir / "dda_qsweep.csv"),
         CALIBRATION_TILES,
         out_dir / f"{name}.pdf",
-        confidence_level=confidence_level,
+        intervals=interval_table,
     )
 
 

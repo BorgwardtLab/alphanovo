@@ -218,7 +218,7 @@ def hits(tmp_path):
 
 
 def test_counts_whole_peptides_once_and_keeps_probability_ties(panel, hits):
-    before, after = sweep_rows(panel, {0.01: hits}, max_length=30)
+    (before, after), _ = sweep_rows(panel, {0.01: hits}, max_length=30)
     assert (before["N_T"], before["N_E"], before["N_E_without_T"], before["N_E_over_T"]) == (1, 2, 1, 0)
     assert before["combined"] == pytest.approx(400 / 3)
     assert (after["N_T"], after["N_E"], after["N_E_over_T"]) == (1, 1, 0)

@@ -5,7 +5,7 @@
 Tables and figures are stored on the shared filesystem. Run from the repository root:
 
 ```bash
-uv run --frozen --extra dev --extra dark-immunopeptidome python -m experiments.trustability.trustability_figure
+uv run --frozen --extra dev --extra figures python -m experiments.trustability.trustability_figure
 ```
 
 Install missing Arimo fonts from
@@ -23,13 +23,23 @@ loads the configuration with Hydra's compose, which takes `figure_layouts.yaml` 
 configuration file's directory, so a copy kept elsewhere needs a copy of that file beside
 it. Relative paths resolve from the repository root.
 
-As configured, the renderer reads `panel_bcde_calibration.csv` from
-`/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/pseudo_fdr_intact/`, the panel g–j tables from
-`/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/updates/20261027_figure3/` and the
+As configured, the renderer reads `panel_bcde_calibration.csv` and `panel_bcde_intervals.csv`
+from the ignored `results/entrapment/pseudo_fdr_intact/`, which the DIA sweep writes from the
+existing searches:
+
+```bash
+uv run --frozen python -m experiments.entrapment.panel_bcde_calibration --panel-prefix pseudo_fdr_intact --out-dir results/entrapment/pseudo_fdr_intact
+```
+
+It reads the panel g–j tables from `mpnst.outputs.tables` in `figures.yaml` and the
 panel f exemplar from its `exemplar/` subdirectory.
 It writes `trustability_figure.pdf` and `trustability_figure.png` to `results/trustability/`.
-With `--confidence-level 0.95` it writes `trustability_figure_ci95.pdf` and `.png` instead, shading the
-Student-t interval of the mean over the nine species searches around each curve in panels b–e.
+With `--intervals` it writes `trustability_figure_ci95.pdf` and `.png` and shades, in panels
+b–e, the within-search bootstrap interval of the mean over the nine searches at each q-value
+cutoff. The band describes how precisely these nine searches estimate their mean FDP, not how
+FDP varies across other target species. `alphanovo/entrapment/intervals.py` describes the
+resampling; searches without entrapment discoveries add no variability, so the shuffled,
+PEP-filtered band understates the uncertainty of its mean.
 Generated CSVs, receipts and figures are excluded from Git.
 The renderer uses `alphanovo.utils.figures.figure.apply_panel_style` and the shared
 fragment drawing in `alphanovo.utils.figures.spectra`, matching Figure 6. It retains
@@ -93,7 +103,7 @@ After the jobs finish:
 ```bash
 uv run --frozen python -m experiments.trustability.panel_i_fragment_agreement merge
 uv run --frozen python -m experiments.trustability.tables
-uv run --frozen --extra dev --extra dark-immunopeptidome python -m experiments.trustability.trustability_figure
+uv run --frozen --extra dev --extra figures python -m experiments.trustability.trustability_figure
 ```
 
 The slicer uses 30 ppm, predicted fragment intensity >0.01 and b/y ions; the precursor

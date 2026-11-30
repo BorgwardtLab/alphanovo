@@ -19,6 +19,9 @@ depends on.
 
 Each threshold is evaluated twice: on the reported q-value alone, and with the per-peptide
 filter PEP <= 1% that is this pipeline's acceptance rule, fixed whatever the threshold.
+
+Besides the per-panel table, the sweep writes within-search bootstrap intervals of the mean
+estimate over the nine panels of each arm (:mod:`alphanovo.entrapment.intervals`).
 """
 
 import json
@@ -28,16 +31,34 @@ import numpy as np
 import pandas as pd
 import typer
 from loguru import logger
+from pyprojroot import here
 
-from alphanovo.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
+from alphanovo.entrapment.estimators import (
+    PanelDiscoveries,
+    flag_entrapment_hits,
+    panel_discoveries,
+    panel_estimates,
+    panel_pairs,
+    panel_sides,
+)
+from alphanovo.entrapment.intervals import mean_fdp_intervals
 from alphanovo.entrapment.panels import SEARCHABLE_MAX_LENGTH
+from alphanovo.utils.bootstrap import BootstrapSettings
 from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS
+from experiments.entrapment.calibration import INTERVAL_REPLICATES
 
 DEFAULT_PANEL_ROOT = PATHS["panel_root"]
-OUT_DIR = PATHS["calibration_dir"]
+OUT_DIR = here() / "results" / "entrapment" / INTACT_PANEL_PREFIX
 MIN_LENGTH = 9
 ACCEPT_PEP = 0.01
 Q_GRID = np.concatenate([np.geomspace(1e-4, 0.1, 40), [0.01]])
+CONDITIONS = pd.DataFrame(
+    [
+        {"evidence_filter": evidence_filter, "q_cut": q_cut, "pep_cut": pep_cut}
+        for q_cut in sorted(set(Q_GRID))
+        for evidence_filter, pep_cut in (("none", None), ("accept_list", ACCEPT_PEP))
+    ]
+)
 COLUMNS = ["Q.Value", "PEP", "Protein.Ids", "Stripped.Sequence"]
 
 app = typer.Typer(add_completion=False)
@@ -55,37 +76,42 @@ def _load_panel(run_dir: Path) -> tuple[dict, pd.DataFrame] | None:
     return receipt, flag_entrapment_hits(frame, frame["Protein.Ids"], frame["Stripped.Sequence"], MIN_LENGTH)
 
 
-def sweep_panel(run_dir: Path, panel_prefix: str, max_length: int) -> list[dict]:
-    """Evaluate every estimator across the q grid for one panel."""
+def sweep_panel(run_dir: Path, panel_prefix: str, max_length: int) -> tuple[list[dict], PanelDiscoveries] | None:
+    """Evaluate every estimator across the q grid for one panel.
+
+    Returns the table rows and the discoveries behind them, one column per row of
+    :data:`CONDITIONS`, or None when the panel has not been searched.
+    """
     loaded = _load_panel(run_dir)
     if loaded is None:
         logger.warning("No searched panel in {}", run_dir)
-        return []
+        return None
     receipt, frame = loaded
     target_panel, entrap_panel = panel_sides(receipt, MIN_LENGTH, max_length)
     pairs = panel_pairs(receipt, MIN_LENGTH, max_length)
     arm = "shuffled" if receipt["entrap"] == "shuffled" else "foreign"
-    rows = []
-    for q_cut in sorted(set(Q_GRID)):
-        accepted = frame[frame["Q.Value"] <= q_cut]
-        for evidence_filter, pep_cut, subset in (
-            ("none", None, accepted),
-            ("accept_list", ACCEPT_PEP, accepted[accepted["PEP"] <= ACCEPT_PEP]),
-        ):
-            rows.append(
-                {
-                    "panel_prefix": panel_prefix,
-                    "target": receipt["target"],
-                    "donor": receipt["entrap"],
-                    "arm": arm,
-                    "evidence_filter": evidence_filter,
-                    "q_cut": q_cut,
-                    "pep_cut": pep_cut,
-                    **estimate_panel(subset, target_panel, entrap_panel, pairs, "PEP", higher_is_better=False),
-                }
-            )
+    accepted_sets = []
+    for condition in CONDITIONS.itertuples():
+        accepted = frame[frame["Q.Value"] <= condition.q_cut]
+        if condition.evidence_filter == "accept_list":
+            accepted = accepted[accepted["PEP"] <= condition.pep_cut]
+        accepted_sets.append(accepted)
+    discoveries = panel_discoveries(accepted_sets, target_panel, entrap_panel, pairs, "PEP", higher_is_better=False)
+    rows = [
+        {
+            "panel_prefix": panel_prefix,
+            "target": receipt["target"],
+            "donor": receipt["entrap"],
+            "arm": arm,
+            "evidence_filter": condition["evidence_filter"],
+            "q_cut": condition["q_cut"],
+            "pep_cut": condition["pep_cut"],
+            **estimate,
+        }
+        for condition, estimate in zip(CONDITIONS.to_dict("records"), panel_estimates(discoveries), strict=True)
+    ]
     logger.info("Swept {} ({} rows, {} arm)", run_dir.name, len(rows), arm)
-    return rows
+    return rows, discoveries
 
 
 @app.command()
@@ -94,16 +120,33 @@ def main(
     panel_root: Path = typer.Option(
         DEFAULT_PANEL_ROOT, help="Root holding <target>/<prefix>_<donor>/ panel directories."
     ),
-    out_dir: Path = typer.Option(OUT_DIR, help="Destination of panel_bcde_calibration.csv."),
+    out_dir: Path = typer.Option(OUT_DIR, help="Destination of the calibration and interval tables."),
     max_length: int = typer.Option(
         SEARCHABLE_MAX_LENGTH, help="Longest counted peptide; the appended entries are searched intact."
     ),
+    confidence_level: float = typer.Option(0.95, help="Coverage of the within-search bootstrap intervals."),
 ) -> None:
-    """Sweep every searched panel of one generation and write the long-form estimator table."""
+    """Sweep every searched panel of one generation and write the estimator and interval tables."""
     run_dirs = sorted(panel_root.glob(f"*/{panel_prefix}_*"))
-    table = pd.DataFrame([row for run_dir in run_dirs for row in sweep_panel(run_dir, panel_prefix, max_length)])
+    swept = [result for run_dir in run_dirs if (result := sweep_panel(run_dir, panel_prefix, max_length)) is not None]
+    table = pd.DataFrame([row for rows, _ in swept for row in rows])
+    settings = BootstrapSettings(replicates=INTERVAL_REPLICATES, confidence_level=confidence_level)
+    intervals = pd.concat(
+        [
+            mean_fdp_intervals(
+                [discoveries for rows, discoveries in swept if rows[0]["arm"] == arm],
+                CONDITIONS[["evidence_filter", "q_cut"]],
+                settings,
+            ).assign(arm=arm)
+            for arm in sorted(table.arm.unique())
+        ],
+        ignore_index=True,
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / "panel_bcde_calibration.csv"
+    intervals_path = out_dir / "panel_bcde_intervals.csv"
     table.to_csv(out_path, index=False)
+    intervals.to_csv(intervals_path, index=False)
 
     at_one_pct = table[table.q_cut == 0.01]
     logger.info(
@@ -113,7 +156,7 @@ def main(
         .round(3)
         .to_string(),
     )
-    logger.info("Wrote {} ({} rows)", out_path, len(table))
+    logger.info("Wrote {} ({} rows) and {}", out_path, len(table), intervals_path)
 
 
 if __name__ == "__main__":

@@ -143,7 +143,7 @@ def _analyze(config: DictConfig) -> None:
             executable,
         )
         hits = dda.load_accepted(dda.sweep_psm(root / "search", level), set(prepared["runs"]))
-        rows = dda.sweep_rows(receipt, {level: hits}, max_length=max_length)
+        rows, _ = dda.sweep_rows(receipt, {level: hits}, max_length=max_length)
         pooled.extend(rows)
         logger.info("FDR {}: {}", level, rows)
     pd.DataFrame(pooled).to_csv(root / "dda_qsweep.csv", index=False)

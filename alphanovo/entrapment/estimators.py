@@ -5,8 +5,10 @@ score that ranks a peptide's identifications; everything from flagging a hit's s
 Wen et al. estimates of one panel is shared here.
 """
 
-from typing import TypedDict
+from collections.abc import Sequence
+from typing import NamedTuple, TypedDict
 
+import numpy as np
 import pandas as pd
 
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -45,7 +47,17 @@ def classify_entrapment_proteins(
     )
 
 
-def lower_bound_fdp(n_target: int, n_entrapment: int) -> float:
+def _percent(numerator: float | np.ndarray, total: float | np.ndarray) -> float | np.ndarray:
+    """Express ``numerator / total`` in percent, zero where nothing was discovered.
+
+    Scalar counts give a float. Count arrays, such as bootstrap replicates, give an array.
+    """
+    if np.ndim(total) == 0:
+        return numerator / total * 100 if total else 0.0
+    return 100 * np.divide(numerator, total, out=np.zeros(np.shape(total)), where=total > 0)
+
+
+def lower_bound_fdp(n_target: float | np.ndarray, n_entrapment: float | np.ndarray) -> float | np.ndarray:
     """Calculate the entrapment lower bound on FDP as a percentage.
 
     This is equation 2 of Wen et al., Nature Methods 22, 1454--1463
@@ -54,21 +66,22 @@ def lower_bound_fdp(n_target: int, n_entrapment: int) -> float:
 
     Parameters
     ----------
-    n_target : int
+    n_target : int or numpy.ndarray
         Original-target discoveries.
-    n_entrapment : int
+    n_entrapment : int or numpy.ndarray
         Entrapment discoveries.
 
     Returns
     -------
-    float
+    float or numpy.ndarray
         Estimated lower bound in percent.
     """
-    total = n_target + n_entrapment
-    return n_entrapment / total * 100 if total else 0.0
+    return _percent(n_entrapment, n_target + n_entrapment)
 
 
-def combined_fdp(n_target: int, n_entrapment: int, entrapment_ratio: float) -> float:
+def combined_fdp(
+    n_target: float | np.ndarray, n_entrapment: float | np.ndarray, entrapment_ratio: float
+) -> float | np.ndarray:
     """Calculate the combined entrapment FDP upper bound as a percentage.
 
     This is equation 1 of Wen et al., Nature Methods 22, 1454--1463
@@ -77,16 +90,16 @@ def combined_fdp(n_target: int, n_entrapment: int, entrapment_ratio: float) -> f
 
     Parameters
     ----------
-    n_target : int
+    n_target : int or numpy.ndarray
         Original-target discoveries.
-    n_entrapment : int
+    n_entrapment : int or numpy.ndarray
         Entrapment discoveries.
     entrapment_ratio : float
         Effective entrapment-to-original-target database-size ratio.
 
     Returns
     -------
-    float
+    float or numpy.ndarray
         Estimated upper bound in percent.
 
     Raises
@@ -102,16 +115,15 @@ def combined_fdp(n_target: int, n_entrapment: int, entrapment_ratio: float) -> f
     """
     if entrapment_ratio <= 0:
         raise ValueError(f"entrapment_ratio must be positive, got {entrapment_ratio}")
-    total = n_target + n_entrapment
-    return n_entrapment * (1 + 1 / entrapment_ratio) / total * 100 if total else 0.0
+    return _percent(n_entrapment * (1 + 1 / entrapment_ratio), n_target + n_entrapment)
 
 
 def paired_fdp(
-    n_target: int,
-    n_entrapment: int,
-    n_entrapment_without_target: int,
-    n_entrapment_over_target: int,
-) -> float:
+    n_target: float | np.ndarray,
+    n_entrapment: float | np.ndarray,
+    n_entrapment_without_target: float | np.ndarray,
+    n_entrapment_over_target: float | np.ndarray,
+) -> float | np.ndarray:
     """Calculate the paired entrapment FDP upper bound as a percentage.
 
     This is equation 4 of Wen et al., Nature Methods 22, 1454--1463
@@ -120,23 +132,22 @@ def paired_fdp(
 
     Parameters
     ----------
-    n_target : int
+    n_target : int or numpy.ndarray
         Original-target discoveries.
-    n_entrapment : int
+    n_entrapment : int or numpy.ndarray
         Entrapment discoveries.
-    n_entrapment_without_target : int
+    n_entrapment_without_target : int or numpy.ndarray
         Discovered entrapments whose paired target was not discovered.
-    n_entrapment_over_target : int
+    n_entrapment_over_target : int or numpy.ndarray
         Discovered entrapments scoring above their discovered paired target.
 
     Returns
     -------
-    float
+    float or numpy.ndarray
         Estimated paired upper bound in percent.
     """
-    total = n_target + n_entrapment
     numerator = n_entrapment + n_entrapment_without_target + 2 * n_entrapment_over_target
-    return numerator / total * 100 if total else 0.0
+    return _percent(numerator, n_target + n_entrapment)
 
 
 class PanelEstimate(TypedDict):
@@ -216,6 +227,165 @@ def panel_pairs(receipt: dict, min_length: int, max_length: int | None) -> list[
     return [(t, e) for t, e in pairs if _counted(t, min_length, max_length)]
 
 
+class PanelDiscoveries(NamedTuple):
+    """Which members of one panel each accepted set of hits discovers.
+
+    Columns are accepted sets, such as the thresholds of a sweep. Rows of ``target`` and
+    ``entrapment`` are the sorted panel members. ``pairs`` holds the rows of each pair's
+    target and entrapment, and ``entrapment_over_target`` marks pairs whose discovered
+    entrapment outranks its discovered target.
+    """
+
+    ratio: float
+    target: np.ndarray
+    entrapment: np.ndarray
+    pairs: np.ndarray | None
+    entrapment_over_target: np.ndarray | None
+
+
+def _best_scores(
+    hits: pd.DataFrame, side: str, panel: set[str], score_column: str, *, higher_is_better: bool
+) -> dict[str, float]:
+    scores = hits.loc[hits[side]].groupby("peptide")[score_column]
+    return {p: v for p, v in (scores.max() if higher_is_better else scores.min()).items() if p in panel}
+
+
+def panel_discoveries(  # noqa: PLR0913
+    accepted_sets: Sequence[pd.DataFrame],
+    target_panel: set[str],
+    entrap_panel: set[str],
+    pairs: list[tuple[str, str]] | None,
+    score_column: str,
+    *,
+    higher_is_better: bool,
+) -> PanelDiscoveries:
+    """Record which panel members each accepted set discovers.
+
+    Discoveries are distinct appended peptides of the panel side, so a peptide identified at
+    several charges or in several spectra is one discovery. The paired estimator ranks each
+    peptide by its best score (lowest PEP or highest posterior probability) and counts an
+    entrapment that outranks its target.
+
+    Parameters
+    ----------
+    accepted_sets : sequence of pd.DataFrame
+        Outputs of :func:`flag_entrapment_hits`, each restricted to the rows one threshold accepts.
+    target_panel, entrap_panel : set[str]
+        Output of :func:`panel_sides`.
+    pairs : list[tuple[str, str]] | None
+        Output of :func:`panel_pairs`; None disables the paired estimator.
+    score_column : str
+        Column ranking identifications of one peptide.
+    higher_is_better : bool
+        Whether a larger score is the better identification.
+
+    Returns
+    -------
+    PanelDiscoveries
+        Boolean discovery indicators shaped ``(members, accepted sets)``.
+    """
+    target_members, entrap_members = sorted(target_panel), sorted(entrap_panel)
+    pair_rows = None
+    if pairs is not None:
+        target_row = {peptide: row for row, peptide in enumerate(target_members)}
+        entrap_row = {peptide: row for row, peptide in enumerate(entrap_members)}
+        outside = [pair for pair in pairs if pair[0] not in target_row or pair[1] not in entrap_row]
+        if outside:
+            raise ValueError(f"{len(outside)} pairs have a member outside the panel, e.g. {outside[0]}")
+        pair_rows = np.array([(target_row[t], entrap_row[e]) for t, e in pairs], dtype=int).reshape(-1, 2)
+    target, entrapment, over_target = [], [], []
+    for hits in accepted_sets:
+        target_score = _best_scores(hits, "is_novel", target_panel, score_column, higher_is_better=higher_is_better)
+        entrap_score = _best_scores(hits, "is_entrap", entrap_panel, score_column, higher_is_better=higher_is_better)
+        target.append([peptide in target_score for peptide in target_members])
+        entrapment.append([peptide in entrap_score for peptide in entrap_members])
+        if pairs is not None:
+            over_target.append(
+                [
+                    t in target_score
+                    and e in entrap_score
+                    and (entrap_score[e] > target_score[t] if higher_is_better else entrap_score[e] < target_score[t])
+                    for t, e in pairs
+                ]
+            )
+
+    def indicators(columns: list[list[bool]], n_members: int) -> np.ndarray:
+        return np.array(columns, dtype=bool).reshape(len(accepted_sets), n_members).T
+
+    return PanelDiscoveries(
+        ratio=len(entrap_panel) / len(target_panel),
+        target=indicators(target, len(target_members)),
+        entrapment=indicators(entrapment, len(entrap_members)),
+        pairs=pair_rows,
+        entrapment_over_target=None if pairs is None else indicators(over_target, len(pairs)),
+    )
+
+
+def weighted_estimates(
+    discoveries: PanelDiscoveries, target_weights: np.ndarray, entrapment_weights: np.ndarray
+) -> dict[str, np.ndarray]:
+    """Count discoveries with member multiplicities and apply the Wen et al. estimators.
+
+    Unit weights give the observed panel; bootstrap multiplicities give one replicate per row.
+    A pair counts with the multiplicity of its target.
+
+    Parameters
+    ----------
+    discoveries : PanelDiscoveries
+        Output of :func:`panel_discoveries`.
+    target_weights, entrapment_weights : numpy.ndarray
+        Multiplicities of the sorted target and entrapment members, shaped
+        ``(members,)`` or ``(replicates, members)``.
+
+    Returns
+    -------
+    dict of str to numpy.ndarray
+        Discovery counts and estimates shaped ``(accepted sets,)`` or
+        ``(replicates, accepted sets)``. Paired fields are present only with pairs.
+    """
+    # Floating-point products use BLAS; integer and boolean products do not.
+    n_target = target_weights @ discoveries.target.astype(float)
+    n_entrap = entrapment_weights @ discoveries.entrapment.astype(float)
+    counts = {
+        "N_T": n_target,
+        "N_E": n_entrap,
+        "lower_bound": np.asarray(lower_bound_fdp(n_target, n_entrap)),
+        "combined": np.asarray(combined_fdp(n_target, n_entrap, discoveries.ratio)),
+    }
+    if discoveries.pairs is not None:
+        pair_target, pair_entrap = discoveries.pairs.T
+        pair_weights = target_weights[..., pair_target]
+        without = pair_weights @ (discoveries.entrapment[pair_entrap] & ~discoveries.target[pair_target]).astype(float)
+        over = pair_weights @ discoveries.entrapment_over_target.astype(float)
+        counts |= {
+            "N_E_without_T": without,
+            "N_E_over_T": over,
+            "paired": np.asarray(paired_fdp(n_target, n_entrap, without, over)),
+        }
+    return counts
+
+
+def panel_estimates(discoveries: PanelDiscoveries) -> list[PanelEstimate]:
+    """Observed Wen et al. estimates for every accepted set of :func:`panel_discoveries`."""
+    counts = weighted_estimates(
+        discoveries, np.ones(len(discoveries.target), dtype=int), np.ones(len(discoveries.entrapment), dtype=int)
+    )
+    paired = discoveries.pairs is not None
+    return [
+        PanelEstimate(
+            r=discoveries.ratio,
+            N_T=int(counts["N_T"][column]),
+            N_E=int(counts["N_E"][column]),
+            lower_bound=float(counts["lower_bound"][column]),
+            combined=float(counts["combined"][column]),
+            paired=float(counts["paired"][column]) if paired else None,
+            N_E_without_T=int(counts["N_E_without_T"][column]) if paired else None,
+            N_E_over_T=int(counts["N_E_over_T"][column]) if paired else None,
+        )
+        for column in range(discoveries.target.shape[1])
+    ]
+
+
 def estimate_panel(  # noqa: PLR0913
     hits: pd.DataFrame,
     target_panel: set[str],
@@ -226,11 +396,6 @@ def estimate_panel(  # noqa: PLR0913
     higher_is_better: bool,
 ) -> PanelEstimate:
     """Wen et al. estimates for one panel from the hits accepted at one threshold.
-
-    Discoveries are distinct appended peptides of the panel side, so a peptide identified at
-    several charges or in several spectra is one discovery. The paired estimator ranks each
-    peptide by its best score (lowest PEP or highest posterior probability) and counts an
-    entrapment that outranks its target.
 
     Parameters
     ----------
@@ -248,7 +413,7 @@ def estimate_panel(  # noqa: PLR0913
     Returns
     -------
     PanelEstimate
-        Ratio, discovery counts and the three estimates.
+        Ratio, discovery counts and the three estimates, counted as in :func:`panel_discoveries`.
 
     Example
     -------
@@ -269,34 +434,7 @@ def estimate_panel(  # noqa: PLR0913
     >>> row["N_T"], row["N_E"], row["N_E_over_T"], round(row["paired"], 1)
     (2, 1, 1, 100.0)
     """
-    ratio = len(entrap_panel) / len(target_panel)
-
-    def best_scores(side: str, panel: set[str]) -> dict[str, float]:
-        scores = hits.loc[hits[side]].groupby("peptide")[score_column]
-        return {p: v for p, v in (scores.max() if higher_is_better else scores.min()).items() if p in panel}
-
-    target_score = best_scores("is_novel", target_panel)
-    entrap_score = best_scores("is_entrap", entrap_panel)
-    n_target, n_entrap = len(target_score), len(entrap_score)
-    without_target = over_target = paired = None
-    if pairs is not None:
-        without_target = over_target = 0
-        for target_peptide, entrap_peptide in pairs:
-            if entrap_peptide not in entrap_score:
-                continue
-            if target_peptide not in target_score:
-                without_target += 1
-            else:
-                entrap, target = entrap_score[entrap_peptide], target_score[target_peptide]
-                over_target += int(entrap > target if higher_is_better else entrap < target)
-        paired = paired_fdp(n_target, n_entrap, without_target, over_target)
-    return PanelEstimate(
-        r=ratio,
-        N_T=n_target,
-        N_E=n_entrap,
-        lower_bound=lower_bound_fdp(n_target, n_entrap),
-        combined=combined_fdp(n_target, n_entrap, ratio),
-        paired=paired,
-        N_E_without_T=without_target,
-        N_E_over_T=over_target,
+    discoveries = panel_discoveries(
+        [hits], target_panel, entrap_panel, pairs, score_column, higher_is_better=higher_is_better
     )
+    return panel_estimates(discoveries)[0]

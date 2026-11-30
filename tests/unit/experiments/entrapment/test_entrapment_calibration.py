@@ -5,7 +5,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import pytest
 
-from experiments.entrapment.calibration import calibration_tile, format_limit
+from experiments.entrapment.calibration import calibration_tile
 
 
 @pytest.fixture
@@ -40,17 +40,39 @@ def test_tile_annotates_mean_estimates_at_the_working_level_in_legend_order(ax, 
     assert [text.get_text() for text in ax.texts] == ["2.00% at 1%", "1.50% at 1%", "1.00% at 1%"]
 
 
-def test_tile_annotates_the_student_t_interval_over_targets(ax, sweep) -> None:
-    calibration_tile(ax, sweep, "shuffled", ["combined"], "none", "fdr_level", confidence_level=0.95)
-    assert [text.get_text() for text in ax.texts] == ["2.00% (\N{MINUS SIGN}10.71 to 14.71%) at 1%"]
+@pytest.fixture
+def intervals() -> pd.DataFrame:
+    # Rows out of level order: the tile must align limits by level, not by position.
+    return pd.DataFrame(
+        {
+            "arm": "shuffled",
+            "evidence_filter": "none",
+            "estimator": "combined",
+            "fdr_level": [0.02, 0.005, 0.01],
+            "lower": [3.0, 0.5, 1.5],
+            "upper": [5.0, 1.5, 2.5],
+            "status": "estimable",
+        }
+    )
 
 
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [(0.396, "0.40"), (-0.014, "\N{MINUS SIGN}0.01"), (-0.004, "0.00")],
-)
-def test_interval_limits_use_a_minus_sign_unless_they_round_to_zero(value, expected) -> None:
-    assert format_limit(value, ".2f") == expected
+def test_tile_shades_the_supplied_intervals_and_annotates_their_working_limits(ax, sweep, intervals) -> None:
+    calibration_tile(ax, sweep, "shuffled", ["combined"], "none", "fdr_level", intervals=intervals)
+    assert [text.get_text() for text in ax.texts] == ["2.00% (1.50 to 2.50%) at 1%"]
+    (band,) = ax.collections
+    (polygon,) = band.get_paths()
+    x, y = polygon.vertices.T
+    assert sorted(set(y[x == 1.0])) == [1.5, 2.5]
+
+
+def test_tile_displays_the_mean_when_the_working_level_interval_is_unavailable(ax, sweep, intervals) -> None:
+    intervals.loc[intervals.fdr_level == 0.01, ["lower", "upper", "status"]] = [
+        float("nan"),
+        float("nan"),
+        "degenerate",
+    ]
+    calibration_tile(ax, sweep, "shuffled", ["combined"], "none", "fdr_level", intervals=intervals)
+    assert [text.get_text() for text in ax.texts] == ["2.00% (CI unavailable) at 1%"]
 
 
 def test_tile_draws_the_diagonal_the_working_point_and_one_mean_curve_per_estimator(ax, sweep) -> None:
