@@ -117,10 +117,12 @@ peptides intact: nine foreign and nine shuffled panels.
 `experiments/entrapment/panel_bcde_calibration.py` counts distinct I/L-equivalent peptides of
 length 9–30, excludes reference-shared assignments, and writes per-panel FDP estimates. `experiments/entrapment/calibration.py` averages those estimates across panels
 when drawing the curves.
-Foreign entrapment ratios are measured after filtering (0.952–1.067); shuffled ratios are
-one. The paired estimator ranks by PEP. Panels d/e additionally require PEP ≤0.01 at
-every q-value threshold. At q≤0.01 the combined estimates are 1.12%/0.76% before and
-0.48%/0.07% after that filter, with 89.64% pooled retention.
+After length filtering, foreign entrapment ratios range from 0.959 to 1.083 and
+shuffled ratios are one. The paired estimator ranks by PEP. Panels d/e additionally
+require PEP ≤0.01 at every q-value threshold. At q≤0.01 the mean combined FDP is
+1.42% for foreign and 0.58% for shuffled entrapment. With the PEP filter these means
+are 0.56% and 0.06%, respectively. Across both arms the filter retains 48,341 of
+53,166 accepted target peptides counted across searches (90.92%).
 
 `experiments/entrapment/intact.py` runs these searches under `dark/JBMR/`; the entrapment
 README lists its commands.
