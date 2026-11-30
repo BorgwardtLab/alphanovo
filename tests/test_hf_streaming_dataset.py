@@ -9,8 +9,11 @@ from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset, read_hf_split_num_examples
+from alphanovo.dataset.augmentation import AugmentationConfig
 from alphanovo.dataset.collate import Collator
+from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.errors import IsolationWindowMissing
+from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
@@ -404,6 +407,31 @@ def test_hf_streaming_dataset_isolation_centre_swap_needs_instrument_input(
             precursor_input="ms1_peak",
             isolation_centre_swap_prob=0.25,
         )
+
+
+def test_datamodule_swaps_the_isolation_centre_on_the_training_split_only(
+    hf_split_with_instrument_precursor: Path,
+) -> None:
+    datamodule = DeNovoDataModule(
+        train_paths=str(hf_split_with_instrument_precursor),
+        valid_paths=str(hf_split_with_instrument_precursor),
+        dataset_type="streaming",
+        preprocessing=PreprocessingConfig(),
+        alphabet=Alphabet(),
+        is_preprocessed=True,
+        n_workers=0,
+        hf_shuffle_buffer_size=100,
+        precursor_match_mode="ppm",
+        precursor_input="instrument",
+        augmentation_config=AugmentationConfig(enabled=True, isolation_centre_swap_prob=1.0),
+    )
+    datamodule.setup("fit")
+
+    def model_inputs(dataset: StreamingDataset) -> list[float]:
+        return sorted(float(item["model_precursor_mz"]) for item in itertools.islice(dataset, 3))
+
+    assert model_inputs(datamodule.train_dataset) == sorted(float(np.float32(value)) for value in (500.7, 599.8, 501.4))
+    assert model_inputs(datamodule.valid_dataset) == sorted(float(np.float32(value)) for value in (500.2, 599.8, 501.4))
 
 
 def test_hf_streaming_dataset_max_length_filter(hf_split_with_metadata: Path, caplog) -> None:
