@@ -67,9 +67,7 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     outputs = {
         "panel_g_sequence_coverage": coverage_table(best, observed),
         "panel_h_rt": rt,
-        "panel_i_fragment_agreement": fragment_agreement_table(
-            best, observed, predicted, settings["min_shared_fragments"]
-        ),
+        "panel_i_fragment_agreement": fragment_agreement_table(best, observed, predicted),
         "panel_j_cv": cv_table(report, settings["min_replicates_for_cv"]),
     }
     for name, table in outputs.items():

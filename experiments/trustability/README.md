@@ -123,16 +123,19 @@ after I/L normalization. Source matches and peptides outside the matrix are excl
 contains 771 peptides, including 60 reference-resolved predictions. `tables.py` stops and
 lists the missing selections when the recorded evidence lacks a selected precursor.
 
-| Panel | Function | Noncanonical | Canonical |
-| --- | --- | --- | --- |
-| g, bond coverage | `panel_g_sequence_coverage.coverage_table` | 832 precursors; median 88% | 30,589; median 88% |
-| h, RT | `panel_hj_rt_cv.retention_time_table` | 832 precursors; r=0.960 | 30,589; r=0.967 |
-| i, fragment correlation | `panel_i_fragment_agreement.fragment_agreement_table` | 832 precursors; median r=0.83 | 30,585; median r=0.76 |
-| j, repeat-injection CV | `panel_hj_rt_cv.cv_table` | 770 precursor–well groups; median 20% | 28,798; median 19% |
+| Panel | Function |
+| --- | --- |
+| g, bond coverage | `panel_g_sequence_coverage.coverage_table` |
+| h, RT | `panel_hj_rt_cv.retention_time_table` |
+| i, fragment correlation | `panel_i_fragment_agreement.fragment_agreement_table` |
+| j, repeat-injection CV | `panel_hj_rt_cv.cv_table` |
 
 Panel h uses median observed RT across accepted runs, compared with the library prediction
-for the best-PEP spelling. Panels g/i use the best-PEP run. Panel i requires at least four
-shared fragments, excluding four canonical precursors from the g/h population. Panel j
+for the best-PEP spelling. Panels g/i use the best-PEP run. Panel i correlates every
+fragment of a precursor's spectral-library entry with its measured intensity, so g, h and i
+share one population. The slicer extracts its own AlphaPeptDeep prediction above 1% relative
+intensity and keeps fragments with positive area, so a library fragment absent from the
+extraction counts as zero whether it had no signal or was not extracted. Panel j
 requires three positive quantities per precursor and well.
 
 Panel f reads `panel_f_dia_fragments.csv`, `panel_f_dia_xic.csv` and

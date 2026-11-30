@@ -178,26 +178,35 @@ def test_coverage_counts_b_and_complementary_y_as_one_bond(selected_precursors):
     assert result.loc["AAAAAAA", "coverage"] == 0
 
 
-def test_fragment_agreement_joins_exact_ions_and_requires_the_shared_minimum(selected_precursors):
+def test_fragment_agreement_scores_every_precursor_with_unobserved_library_fragments_as_zero(selected_precursors):
     observed = pd.DataFrame(
+        {
+            "sequence": ["PEPTIDE"] * 4 + ["AAAAAAA"] * 2,
+            "precursor_charge": [2] * 4 + [1] * 2,
+            "kind": ["b", "b", "y", "y", "b", "b"],
+            "fragment_charge": 1,
+            "number": [1, 2, 1, 2, 1, 2],
+            "measured": [1, 2, 3, 4, 1, 2],
+        }
+    )
+    predicted = pd.DataFrame(
         {
             "sequence": ["PEPTIDE"] * 4 + ["AAAAAAA"] * 3,
             "precursor_charge": [2] * 4 + [1] * 3,
-            "kind": ["b", "b", "y", "y", "b", "b", "b"],
+            "series": ["b", "b", "y", "y", "b", "b", "b"],
             "fragment_charge": 1,
             "number": [1, 2, 1, 2, 1, 2, 3],
-            "measured": [1, 2, 3, 4, 1, 2, 3],
+            "predicted": [2, 4, 6, 8, 1, 2, 3],
         }
     )
-    predicted = observed.rename(columns={"kind": "series", "measured": "predicted"})
-    predicted["predicted"] *= 2
-    table = fragment_agreement_table(selected_precursors, observed, predicted, min_shared=4)
-    assert table.sequence.tolist() == ["PEPTIDE"]
-    assert table.pearson.iloc[0] == pytest.approx(1)
-    assert table.n_shared.tolist() == [4]
-    duplicate = pd.concat([predicted, predicted.iloc[[0]]], ignore_index=True)
+    table = fragment_agreement_table(selected_precursors, observed, predicted).set_index("sequence")
+    assert table.loc["PEPTIDE", "pearson"] == pytest.approx(1)
+    assert table.loc["AAAAAAA", "pearson"] == pytest.approx(pd.Series([1, 2, 0]).corr(pd.Series([1, 2, 3])))
+    assert table.n_library.to_dict() == {"PEPTIDE": 4, "AAAAAAA": 3}
+    assert table.n_with_signal.to_dict() == {"PEPTIDE": 4, "AAAAAAA": 2}
+    duplicate = pd.concat([observed, observed.iloc[[0]]], ignore_index=True)
     with pytest.raises(pd.errors.MergeError):
-        fragment_agreement_table(selected_precursors, observed, duplicate, min_shared=4)
+        fragment_agreement_table(selected_precursors, duplicate, predicted)
 
 
 def test_rt_uses_exact_best_pep_spelling_and_median_observed_rt(tmp_path):
