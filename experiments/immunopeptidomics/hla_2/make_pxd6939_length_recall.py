@@ -49,6 +49,8 @@ from experiments.immunopeptidomics.shared.search_recovery import (
 
 LEN_ORDER = ["<=12", "13-15", "16-18", "19-21", ">=22"]
 LEN_EDGES = [0, 12, 15, 18, 21, float("inf")]
+# The two most populous bins reach the upper model lines, so their counts sit inside the bar base.
+INSIDE_COUNT_LABEL_BINS = ("13-15", "16-18")
 
 
 def panel_models() -> list[str]:
@@ -61,7 +63,12 @@ app = typer.Typer(add_completion=False, help=__doc__)
 
 def _draw(ax: plt.Axes, frames: dict[str, pd.DataFrame], metric_col: str, title: str, counts: pd.Series) -> None:
     """Plot one metric against length bin, one line per model, over the bin-population backdrop."""
-    count_backdrop(ax, counts.to_numpy(), label_rotation=90)
+    count_backdrop(
+        ax,
+        counts.to_numpy(),
+        label_rotation=90,
+        inside_label_bins={counts.index.get_loc(length_bin) for length_bin in INSIDE_COUNT_LABEL_BINS},
+    )
     xs = range(len(counts))
     # AlphaNovo paints last so it stays legible where the top models converge.
     for model_key in draw_order(frames):

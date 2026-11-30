@@ -8,7 +8,7 @@ lettering for assembly.
 import math
 import os
 import tempfile
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 
 import matplotlib as mpl
@@ -17,7 +17,7 @@ import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.collections import PathCollection
 from matplotlib.text import Text
-from matplotlib.transforms import Bbox
+from matplotlib.transforms import Bbox, offset_copy
 from mpl_toolkits.mplot3d import Axes3D
 
 from alphanovo.utils.figures.bands import validate_stroke_widths
@@ -202,10 +202,12 @@ def count_backdrop(
     counts: Sequence[float],
     *,
     headroom: float = 1.7,
-    fontsize: float = plot_settings.font_sizes["small"],
     label_rotation: float = 0.0,
+    inside_label_bins: Collection[int] = (),
 ) -> plt.Axes:
     """Draw labelled bin-population bars behind a metric plot on a separate y scale.
+
+    Count labels use the small manuscript font size; composites restyle them through ``ax.texts``.
 
     Parameters
     ----------
@@ -214,12 +216,13 @@ def count_backdrop(
         ``0..len(counts)-1``.
     counts : Sequence[float]
         Bin populations, ordered left to right.
-    fontsize : float
-        Count-label font size within the manuscript artwork band.
     headroom : float
         Bar-axis maximum as a multiple of the tallest bar.
     label_rotation : float
         Count-label rotation in degrees.
+    inside_label_bins : Collection[int]
+        Bin positions whose count sits inside the bar base instead of above the bar. Use for bars tall
+        enough that an above-bar label would cover the upper metric points.
 
     Returns
     -------
@@ -234,13 +237,17 @@ def count_backdrop(
     >>> from experiments.immunopeptidomics.shared.panel_style import count_backdrop
     >>> fig, ax = plt.subplots()
     >>> _ = ax.plot(range(3), [0.9, 0.7, 0.5])
-    >>> bg = count_backdrop(ax, [100, 400, 250])
+    >>> bg = count_backdrop(ax, [100, 400, 250], inside_label_bins={1})
     >>> [round(float(p.get_x() + p.get_width() / 2), 3) for p in bg.patches]
     [0.0, 1.0, 2.0]
     >>> tuple(float(v) for v in bg.get_ylim())
     (0.0, 680.0)
+    >>> [round(float(text.get_position()[1]), 3) for text in ax.texts]
+    [0.147, 0.0, 0.368]
     >>> plt.close(fig)
     """
+    if not set(inside_label_bins) <= set(range(len(counts))):
+        raise ValueError(f"inside-label bins {sorted(inside_label_bins)} fall outside {len(counts)} count bins")
     bg = ax.twinx()
     bg.bar(range(len(counts)), counts, width=0.72, color=BACKDROP_COLOR, edgecolor="none", zorder=0)
     top = max(counts) * headroom
@@ -250,22 +257,25 @@ def count_backdrop(
     # Every backdrop is labelled, with no opt-out: a bar chart whose bars have no sample size forces the
     # reader to guess whether a swing sits on 300 spectra or 300,000. Repeated panels sharing a bin
     # population repeat the labels rather than dropping them.
+    label_pad_pt = plot_settings.linewidths["large"] / 2
+    inside_transform = offset_copy(ax.get_xaxis_transform(), fig=ax.figure, y=label_pad_pt, units="points")
     for x, count in enumerate(counts):
-        # Host axes, not bg: a label on the bar layer is buried under the metric lines. y is the bar height
-        # expressed as an axes fraction, which is what get_xaxis_transform() expects.
-        # A white box preserves contrast without outlining the editable text glyphs.
+        # Host axes, not bg, so callers styling ax.texts reach every label. y is an axes fraction, which is
+        # what get_xaxis_transform() expects. Labels sit over the metric lines in a white box, which
+        # preserves contrast without outlining the editable text glyphs.
+        inside = x in inside_label_bins
         ax.text(
             x,
-            count / top,
+            0.0 if inside else count / top,
             compact_count(count),
-            transform=ax.get_xaxis_transform(),
+            transform=inside_transform if inside else ax.get_xaxis_transform(),
             ha="center",
             va="bottom",
-            fontsize=fontsize,
+            fontsize=plot_settings.font_sizes["small"],
             rotation=label_rotation,
             color="#8a8a8a",
             zorder=4,
-            bbox={"facecolor": "white", "edgecolor": "none", "pad": plot_settings.linewidths["large"] / 2},
+            bbox={"facecolor": "white", "edgecolor": "none", "pad": label_pad_pt},
         )
     # twinx draws above its host, so lift the metric axes and drop its opaque patch to expose the bars.
     ax.set_zorder(bg.get_zorder() + 1)
