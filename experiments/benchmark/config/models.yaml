@@ -71,3 +71,6 @@ models:
     applicable_cells:
     - five_deleaked
     - ptm_holdout
+  XuanjiNovo:
+    applicable_cells:
+    - five_deleaked

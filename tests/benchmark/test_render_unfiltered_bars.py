@@ -78,7 +78,7 @@ def test_render_exports_every_plotted_interval_and_population(benchmark, tmp_pat
     )
     keys = ["regime", "model", "metric"]
     values = ["point", "ci_low", "ci_high", "n_psms", "n_spectra", "n_backbones", "num_replicates", "seed"]
-    assert len(actual) == 60
+    assert len(actual) == len(saved)
     pd.testing.assert_frame_equal(
         actual.set_index(keys, verify_integrity=True)[values].sort_index(),
         saved.set_index(keys, verify_integrity=True)[values].sort_index(),

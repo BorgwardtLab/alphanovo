@@ -35,6 +35,7 @@ def manifests(tmp_path):
         "PiHelixNovo2": shifts,
         "RefineNovo": shifts,
         "ContraNovo": shifts,
+        "XuanjiNovo": shifts,
         "Casanovo": "C[Carbamidomethyl] M[Oxidation] N[Deamidated] Q[Deamidated] [Acetyl]- [Carbamyl]- [Ammonia-loss]- [+25.980265]-",
         "InstaNovo+": f"{phospho} [UNIMOD:1] [UNIMOD:5] [UNIMOD:385]",
         "InstaNovo-P": phospho,
@@ -61,7 +62,13 @@ def manifests(tmp_path):
             masses["B"] = "79.966331"
         if model == "ModaNovo":
             masses["$"] = "0"
-        if "+42.011" in definitions:
+        if model == "XuanjiNovo":
+            # Its vocabulary lists only the bracketed spellings the native writer emits.
+            definitions = {
+                token if token in AMINO_ACIDS else f"{entry['residue']}[{token.removeprefix(entry['residue'])}]": entry
+                for token, entry in definitions.items()
+            }
+        elif "+42.011" in definitions:
             definitions["[+42.011]"] = definitions["+42.011"]
         source = {
             "checkpoint": f"weights/{model}.ckpt",
@@ -98,7 +105,7 @@ def test_inventory_outputs(manifests, tmp_path):
     assert {path.name: path.read_bytes() for path in output.iterdir()} == first
 
     summary = {record["model"]: record for record in _read_tsv(output / "model_vocabulary_summary.tsv")}
-    assert len(summary) == 12
+    assert len(summary) == 13
     alpha = summary["AlphaNovo"]
     assert (
         alpha["canonical_aa_count"],
@@ -127,7 +134,8 @@ def test_inventory_outputs(manifests, tmp_path):
     tokens = {
         (entry["model"], entry["token"]): entry for entry in _read_tsv(output / "comparator_modification_tokens.tsv")
     }
-    assert len(tokens) == 94
+    assert len(tokens) == 102
+    assert tokens["XuanjiNovo", "C+57.021"]["canonical_modification_name"] == "Carbamidomethyl"
     assert ("ModaNovo", "$") not in tokens
     assert tokens["ModaNovo", "Q[-17.027]"]["canonical_modification_name"] == "Gln->pyro-Glu"
     assert tokens["ModaNovo", "[-17.027]-"]["canonical_modification_name"] == "Ammonia-loss"
@@ -144,6 +152,7 @@ def test_inventory_outputs(manifests, tmp_path):
     table = (output / "vocabulary_inventory_table.tex").read_text()
     assert r"\label{tab:supp-vocabulary-inventory}" in table
     assert r"ModaNovo & Fixed & 19 & 20 & 20 & 12\\" in table
+    assert r"XuanjiNovo & Fixed & 19 & 8 & 4 & 6\\" in table
     assert r"$\pi$-PrimeNovo-PTM & Fixed + mass-only & 19 & 9 & 4 & 6\\" in table
 
 

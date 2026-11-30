@@ -35,6 +35,7 @@ BASELINE_MARKERS: dict[str, str] = {
     "PiHelixNovo2": "h",
     "InstaNovo-P": "d",
     "PrimeNovo-PTM": "8",
+    "XuanjiNovo": "x",
 }
 assert BASELINE_MARKERS.keys() <= BASELINE_COLORS.keys()
 assert len(set(BASELINE_MARKERS.values())) == len(BASELINE_MARKERS)

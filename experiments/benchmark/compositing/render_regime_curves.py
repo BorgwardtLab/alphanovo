@@ -143,7 +143,7 @@ def _make_figure(
             loc="lower center",
             bbox_to_anchor=(0.5, LEGEND_BOTTOM_PT / PAGE_HEIGHT_PT),
             frameon=False,
-            ncol=5,
+            ncol=6,
             fontsize=plot_settings.font_sizes["medium"],
             borderaxespad=0,
             borderpad=0,

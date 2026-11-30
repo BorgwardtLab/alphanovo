@@ -101,6 +101,7 @@ _FIXED_DECODER_SUPPORT: dict[str, frozenset[str]] = {
     "RefineNovo": _COMMON_FIXED_SUPPORT,
     "PiHelixNovo": _COMMON_FIXED_SUPPORT,
     "PiHelixNovo2": _COMMON_FIXED_SUPPORT,
+    "XuanjiNovo": _COMMON_FIXED_SUPPORT,
 }
 
 #: Modifications represented by at least two fixed vocabularies: AlphaNovo and one competitor.

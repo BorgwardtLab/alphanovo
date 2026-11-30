@@ -98,6 +98,7 @@ _FIXED = {
         "S[+203.079]": "HexNAc",
         "T[+203.079]": "HexNAc",
     },
+    "XuanjiNovo": _SHIFT_TOKENS,
     "InstaNovo-P": _UNIMOD_RESIDUES,
     "PrimeNovo-PTM": {**_SHIFT_TOKENS, "B": "Phospho"},
 }
@@ -186,6 +187,14 @@ def _alphanovo_inventory(path: Path) -> tuple[_Summary, list[_AlphaModification]
     return summary, modifications
 
 
+def _definitions_by_token(vocabulary: dict) -> dict[str, dict]:
+    """Key token definitions by mass token; vocabularies may list only serialized spellings."""
+    by_token = {}
+    for definition in vocabulary["tokens"].values():
+        by_token.setdefault(definition["mass_token"], definition)
+    return by_token
+
+
 def _native_tokens(vocabulary: dict) -> set[str]:
     definitions = vocabulary["tokens"]
     masses = vocabulary["token_masses"]
@@ -196,9 +205,10 @@ def _native_tokens(vocabulary: dict) -> set[str]:
     assert special.isdisjoint(definitions), f"{model}: stop token declared as a modification"
     if special:
         assert float(masses["$"]) == 0, "ModaNovo stop token must have zero mass"
+    by_token = _definitions_by_token(vocabulary)
     for spelling, definition in definitions.items():
         token = definition["mass_token"]
-        assert definition == definitions[token], f"{model}: inconsistent alias {spelling} for {token}"
+        assert definition == by_token[token], f"{model}: inconsistent alias {spelling} for {token}"
         if token in _CANONICAL:
             assert (definition["residue"], definition["site"]) == (token, "residue"), (
                 f"{model}: invalid residue {token}"
@@ -215,9 +225,10 @@ def _comparator_modifications(vocabulary: dict, native: set[str]) -> list[_Compa
     keys = native - _CANONICAL
     assert keys == names.keys(), f"{model}: unexpected or missing modification tokens {sorted(keys ^ names.keys())}"
     modifications = []
+    definitions = _definitions_by_token(vocabulary)
     for token in sorted(keys):
         name = names[token]
-        definition = vocabulary["tokens"][token]
+        definition = definitions[token]
         residue = token[0] if token[0] in _CANONICAL else ""
         site = "residue" if residue else "n_term" if token.endswith("]-") else "free"
         assert (definition["residue"], definition["site"]) == (residue, site), f"{model}: invalid site for {token}"
@@ -281,7 +292,7 @@ def _comparator_inventory(path: Path) -> tuple[_Summary, list[_ComparatorModific
     compounds = sum(entry.token_category == _CATEGORY_COMPOUND for entry in modifications)
     mass_only = sum(entry.token_category == _CATEGORY_MASS_ONLY for entry in modifications)
     sites = sum(entry.site_rule in {"residue", "n_term", "compound_n_term"} for entry in modifications)
-    if model in {"AdaNovo", "PiHelixNovo2"}:
+    if "path" in source:
         source_name = "/".join(Path(source["path"]).parts[-3:])
     else:
         source_name = Path(source["checkpoint"]).name
@@ -377,11 +388,11 @@ def main(
     --------
     From the repository root with the checkpoint campaign present::
 
-        campaign=outputs/benchmark/checkpoint_861759
+        campaign=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite
         uv run python -m experiments.benchmark.vocabulary_inventory \\
           --alphanovo-alphabet "$campaign/config/alphabet.json" \\
-          --comparator-vocab-dir "$campaign/baselines/campaigns/acquisition/vocabularies" \\
-          --output-dir "$campaign/tables/vocabulary_inventory"
+          --comparator-vocab-dir "$campaign/config/vocabularies" \\
+          --output-dir "outputs/benchmark_report/vocabulary_inventory"
     """
     alpha, entries = _alphanovo_inventory(alphanovo_alphabet)
     summaries = [alpha]
@@ -390,7 +401,7 @@ def main(
         summary, tokens = _comparator_inventory(comparator_vocab_dir / f"{model}.json")
         summaries.append(summary)
         comparator_tokens.extend(tokens)
-    assert len(summaries) == len({summary.model for summary in summaries}) == 12
+    assert len(summaries) == len({summary.model for summary in summaries}) == len(_MODELS) + 1
     output_dir.mkdir(parents=True, exist_ok=True)
     _write_tsv(output_dir / "model_vocabulary_summary.tsv", summaries)
     _write_tsv(output_dir / "alphanovo_modifications.tsv", entries)

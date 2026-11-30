@@ -27,6 +27,7 @@ MODEL_ORDER = (
     "ContraNovo",
     "ModaNovo",
     "RNoVA",
+    "XuanjiNovo",
     "InstaNovo-P",
     "PrimeNovo-PTM",
 )
@@ -187,6 +188,7 @@ MODEL_ABBREVIATIONS = {
     "ContraNovo": "CT",
     "ModaNovo": "MD",
     "RNoVA": "RN",
+    "XuanjiNovo": "XN",
     "InstaNovo-P": "IP",
     "PrimeNovo-PTM": "PP-P",
 }

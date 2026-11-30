@@ -50,6 +50,7 @@ MODEL_ORDER = [
     "RefineNovo",
     "PiHelixNovo",
     "PiHelixNovo2",
+    "XuanjiNovo",
     "InstaNovo-P",
     "PrimeNovo-PTM",
 ]
@@ -66,6 +67,7 @@ MODEL_DISPLAY = {
     "RefineNovo": "RefineNovo",
     "PiHelixNovo": "π-HelixNovo",
     "PiHelixNovo2": "π-HelixNovo 2",
+    "XuanjiNovo": "XuanjiNovo",
     "InstaNovo-P": "InstaNovo-P",
     "PrimeNovo-PTM": "π-PrimeNovo-PTM",
 }
