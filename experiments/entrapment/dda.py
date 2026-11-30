@@ -213,12 +213,13 @@ def analyze(
     )
 
 
-def render_calibration(
+def render_calibration(  # noqa: PLR0913
     sweep: pd.DataFrame,
     tiles: Sequence[tuple[str, Sequence[str], str]],
     pdf_path: Path,
     note: str | None = None,
     annotation_format: str = ".2f",
+    confidence_level: float | None = None,
 ) -> None:
     """Draw calibration tiles of a DDA sweep as one lettered figure one column wide.
 
@@ -238,12 +239,16 @@ def render_calibration(
         One line of small text under the legend.
     annotation_format : str, optional
         Format of the annotated estimates at the working FDR level.
+    confidence_level : float, optional
+        Shade this Student-t interval of the mean over species around each curve.
     """
     apply_panel_style()
     fig = plt.figure(figsize=(PAGE_W_PT / PT_PER_INCH, PAGE_W_PT / PT_PER_INCH), dpi=plot_settings.export["dpi"])
     axes = [fig.add_axes([0, 0, 0.1, 0.1]) for _ in tiles]
     for ax, (arm, estimators, evidence_filter) in zip(axes, tiles, strict=True):
-        calibration_tile(ax, sweep, arm, list(estimators), evidence_filter, "fdr_level", annotation_format)
+        calibration_tile(
+            ax, sweep, arm, list(estimators), evidence_filter, "fdr_level", annotation_format, confidence_level
+        )
         ax.set_title(tile_title(arm, evidence_filter, f"PSM probability ≥ {ACCEPT_PROBABILITY}", wrap=True))
     legend = estimator_legend(fig)
     small = plot_settings.font_sizes["small"]
@@ -275,10 +280,22 @@ def render_calibration(
 def panels(
     output_root: Path = typer.Option(DDA_OUTPUT_ROOT),
     out_dir: Path = typer.Option(DEFAULT_PANEL_DIR),
+    confidence_level: float | None = typer.Option(
+        None, help="Shade this Student-t interval over species around the curves, for example 0.95."
+    ),
 ) -> None:
-    """Render the four calibration tiles of the DDA sweep as one lettered supplementary figure."""
+    """Render the four calibration tiles of the DDA sweep as one lettered supplementary figure.
+
+    With ``confidence_level`` the figure is written as ``entrapment_dda_ci<percent>.pdf``.
+    """
     configure_logging()
-    render_calibration(pd.read_csv(output_root / "dda_qsweep.csv"), CALIBRATION_TILES, out_dir / "entrapment_dda.pdf")
+    name = "entrapment_dda" if confidence_level is None else f"entrapment_dda_ci{round(confidence_level * 100)}"
+    render_calibration(
+        pd.read_csv(output_root / "dda_qsweep.csv"),
+        CALIBRATION_TILES,
+        out_dir / f"{name}.pdf",
+        confidence_level=confidence_level,
+    )
 
 
 if __name__ == "__main__":

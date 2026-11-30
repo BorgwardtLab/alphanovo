@@ -28,6 +28,8 @@ As configured, the renderer reads `panel_bcde_calibration.csv` from
 `/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/updates/20261027_figure3/` and the
 panel f exemplar from its `exemplar/` subdirectory.
 It writes `trustability_figure.pdf` and `trustability_figure.png` to `results/trustability/`.
+With `--confidence-level 0.95` it writes `trustability_figure_ci95.pdf` and `.png` instead, shading the
+Student-t interval of the mean over the nine species searches around each curve in panels b–e.
 Generated CSVs, receipts and figures are excluded from Git.
 The renderer uses `alphanovo.utils.figures.figure.apply_panel_style` and the shared
 fragment drawing in `alphanovo.utils.figures.spectra`, matching Figure 6. It retains

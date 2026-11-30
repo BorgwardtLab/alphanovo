@@ -4,6 +4,9 @@ A tile plots the Wen et al. lower-bound, combined and paired FDP estimates again
 FDR threshold the search was filtered at, on a square axis with the equality diagonal and
 the 1 % working point marked. Both figures draw the tile from here so the estimator
 colours, dash patterns, annotation placement and axis furniture stay identical.
+
+The curves are means over the target species. A tile can also shade a Student-t confidence
+interval of that mean at every threshold, treating each species search as one replicate.
 """
 
 from typing import NamedTuple
@@ -12,6 +15,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
+from scipy import stats
 
 from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.colors import BLUE, INK, MUTED, ORANGE, TEAL
@@ -19,12 +23,13 @@ from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import percent_ticks
 
 ESTIMATOR_STYLE = {
-    "lower_bound": (ORANGE, ":", "lower bound"),
     "combined": (BLUE, "-", "combined"),
     "paired": (TEAL, "--", "paired"),
+    "lower_bound": (ORANGE, ":", "lower bound"),
 }
 CALIBRATION_AXIS_MAX = 2.0
 WORKING_LEVEL = 0.01
+INTERVAL_ALPHA = 0.15
 CALIBRATION_TILES = (
     ("foreign", ("lower_bound", "combined"), "none"),
     ("shuffled", ("lower_bound", "combined", "paired"), "none"),
@@ -46,6 +51,14 @@ def square_percent_axes(ax: plt.Axes) -> None:
     ax.set_ylabel("estimated FDP")
 
 
+def format_limit(value: float, annotation_format: str) -> str:
+    """Format an interval limit with a typographic minus, without a sign on a value that rounds to zero."""
+    text = f"{value:{annotation_format}}"
+    if float(text) == 0:
+        text = text.lstrip("-")
+    return text.replace("-", "\N{MINUS SIGN}")
+
+
 def calibration_tile(  # noqa: PLR0913
     ax: plt.Axes,
     sweep: pd.DataFrame,
@@ -54,8 +67,11 @@ def calibration_tile(  # noqa: PLR0913
     evidence_filter: str,
     level_column: str,
     annotation_format: str = ".2f",
+    confidence_level: float | None = None,
 ) -> None:
     """Draw the mean estimator curves of one entrapment construction and annotate the 1 % values.
+
+    The annotations list the estimators in the order of :data:`ESTIMATOR_STYLE`, the legend's order.
 
     Parameters
     ----------
@@ -76,6 +92,9 @@ def calibration_tile(  # noqa: PLR0913
     annotation_format : str
         Numeric format for the annotated percentage, allowing small nonzero
         estimates to remain visible.
+    confidence_level : float, optional
+        When given, shade the Student-t interval of the mean over targets at this level
+        around each curve and annotate its limits at 1 %.
 
     Example
     -------
@@ -108,21 +127,31 @@ def calibration_tile(  # noqa: PLR0913
         zorder=2,
     )
     ax.axvline(WORKING_LEVEL * 100, color=MUTED, linestyle=":", linewidth=widths["small"], zorder=1)
-    values = []
+    labels = {}
     for estimator in estimators:
         color, linestyle, _ = ESTIMATOR_STYLE[estimator]
-        mean = subset.groupby(level_column)[estimator].mean()
-        at_working = mean.loc[min(mean.index, key=lambda level: abs(level - WORKING_LEVEL))]
+        by_level = subset.groupby(level_column)[estimator]
+        mean = by_level.mean()
+        working = min(mean.index, key=lambda level: abs(level - WORKING_LEVEL))
         ax.plot(mean.index * 100, mean.values, color=color, linestyle=linestyle, linewidth=widths["large"], zorder=3)
-        values.append((float(at_working), color))
-    for row, (at_working, color) in enumerate(sorted(values)):
+        label = f"{mean.loc[working]:{annotation_format}}%"
+        if confidence_level is not None:
+            half_width = by_level.sem() * stats.t.ppf((1 + confidence_level) / 2, by_level.count() - 1)
+            lower, upper = mean - half_width, mean + half_width
+            ax.fill_between(mean.index * 100, lower, upper, color=color, alpha=INTERVAL_ALPHA, linewidth=0, zorder=2)
+            limits = [format_limit(limit, annotation_format) for limit in (lower.loc[working], upper.loc[working])]
+            label += " ({} to {}%)".format(*limits)
+        labels[estimator] = label
+    for row, estimator in enumerate(estimator for estimator in ESTIMATOR_STYLE if estimator in labels):
+        color = ESTIMATOR_STYLE[estimator][0]
         ax.annotate(
-            f"{at_working:{annotation_format}}% at {WORKING_LEVEL:.0%}",
+            f"{labels[estimator]} at {WORKING_LEVEL:.0%}",
             (0.15, 0.92 - 0.105 * row),
             xycoords="axes fraction",
             ha="left",
             fontsize=small,
             color=color,
+            bbox=None if confidence_level is None else {"facecolor": "white", "edgecolor": "none", "pad": 0.5},
         )
     square_percent_axes(ax)
 

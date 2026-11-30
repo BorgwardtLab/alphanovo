@@ -384,8 +384,13 @@ def _layout(fig: plt.Figure, axes: dict[str, plt.Axes], layout_settings: dict) -
     return boxes, letters
 
 
-def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False)) -> None:
-    """Write trustability_figure.pdf and its 300 dpi PNG preview."""
+def main(
+    config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False),
+    confidence_level: float | None = typer.Option(
+        None, help="Shade this Student-t interval over species around the b-e curves, for example 0.95."
+    ),
+) -> None:
+    """Write trustability_figure.pdf, or trustability_figure_ci<percent>.pdf with intervals, and a PNG preview."""
     with initialize_config_dir(version_base="1.3", config_dir=str(config.parent.resolve())):
         figures = compose(config.stem)
     cfg = cast("dict", OmegaConf.to_container(figures, resolve=True))
@@ -403,7 +408,9 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     axes = {name: fig.add_axes([0, 0, 0.1, 0.1]) for name in AXES_NAMES if name != "ppm"}
     axes["ppm"] = fig.add_axes([0, 0, 0.1, 0.1], sharex=axes["mirror"])
     for letter, (arm, estimators, evidence_filter) in zip("bcde", CALIBRATION_TILES, strict=True):
-        calibration_tile(axes[letter], sweep, arm, list(estimators), evidence_filter, "q_cut")
+        calibration_tile(
+            axes[letter], sweep, arm, list(estimators), evidence_filter, "q_cut", confidence_level=confidence_level
+        )
         axes[letter].set_title(tile_title(arm, evidence_filter, f"PEP ≤ {ACCEPT_PEP}"))
     panel_g_sequence_coverage(axes["g"], tables)
     panel_h_rt(axes["h"], tables)
@@ -430,7 +437,10 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     panel_a_entrapment(axes["a"], layout_settings["left_column_pt"], layout_settings["row1_pt"])
     fig.canvas.draw()
     layout.write_panel_letters(fig, axes, letters, layout_settings["letter_rows"])
-    layout.save_artwork(fig, here() / cfg["figure3"]["outputs"]["figure"] / "trustability_figure.pdf")
+    name = (
+        "trustability_figure" if confidence_level is None else f"trustability_figure_ci{round(confidence_level * 100)}"
+    )
+    layout.save_artwork(fig, here() / cfg["figure3"]["outputs"]["figure"] / f"{name}.pdf")
     plt.close(fig)
 
 
