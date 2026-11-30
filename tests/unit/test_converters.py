@@ -1066,15 +1066,15 @@ class TestMzMLParser:
         assert info["ms_level"] == 2
 
     @pytest.mark.parametrize(
-        ("measured_mz", "charge", "expected_mz", "source"),
+        ("measured_mz", "charge", "expected_mz"),
         [
-            (499.5, 3, 499.5, "selected_ion"),
-            (None, None, 500.0, "isolation_target"),
-            (0, 0, 500.0, "isolation_target"),
+            (499.5, 3, 499.5),
+            (None, None, 500.0),
+            (0, 0, 500.0),
         ],
     )
     def test_acquisition_precursors_survive_conversion(
-        self, tmp_path, monkeypatch, caplog, measured_mz, charge, expected_mz, source
+        self, tmp_path, monkeypatch, caplog, measured_mz, charge, expected_mz
     ):
         spectrum = _mzml_spectrum(include_peaks=True)
         ion = spectrum["precursorList"]["precursor"]["selectedIonList"]["selectedIon"]
@@ -1096,14 +1096,12 @@ class TestMzMLParser:
         library.load_hdf(str(tmp_path / "acquired.hdf"))
         precursor = library.precursor_df.iloc[0]
         assert precursor.precursor_mz_observed == expected_mz
-        assert "precursor_mz" not in library.precursor_df
+        assert set(library.precursor_df.filter(regex="^precursor_mz").columns) == {"precursor_mz_observed"}
         if charge is None:
             assert np.isnan(precursor.charge)
         else:
             assert precursor.charge == charge
-        assert precursor.precursor_mz_source == source
-        assert f"{int(source == 'isolation_target')} spectra use the instrument isolation target" in caplog.text
-        assert f"{int(charge is None or charge == 0)} have unknown acquisition charge" in caplog.text
+        assert f"{int(charge is None or charge == 0)} spectra have unknown acquisition charge" in caplog.text
         assert library._fragment_df.mz.tolist() == spectrum["m/z array"]
 
     def test_extract_precursor_info_with_isolation_window(self):

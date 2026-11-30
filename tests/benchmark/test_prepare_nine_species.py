@@ -32,6 +32,11 @@ def _mzml(spectra):
                 '<cvParam accession="MS:1000576" name="no compression" cvRef="MS"/>'
                 f"<binary>{binary}</binary></binaryDataArray>"
             )
+        selected_ion_mz = (
+            f'<cvParam accession="MS:1000744" name="selected ion m/z" value="{spectrum["mz"]}" cvRef="MS"/>'
+            if spectrum.get("include_selected_ion_mz", True)
+            else ""
+        )
         charge = (
             f'<cvParam accession="MS:1000041" name="charge state" value="{spectrum["charge"]}" cvRef="MS"/>'
             if spectrum["charge"]
@@ -48,8 +53,7 @@ def _mzml(spectra):
             '<cvParam accession="MS:1000828" name="isolation window lower offset" value="0.7" cvRef="MS"/>'
             '<cvParam accession="MS:1000829" name="isolation window upper offset" value="0.8" cvRef="MS"/>'
             '</isolationWindow><selectedIonList count="1"><selectedIon>'
-            f'<cvParam accession="MS:1000744" name="selected ion m/z" value="{spectrum["mz"]}" cvRef="MS"/>'
-            f"{charge}</selectedIon></selectedIonList></precursor></precursorList>"
+            f"{selected_ion_mz}{charge}</selectedIon></selectedIonList></precursor></precursorList>"
             f'<binaryDataArrayList count="2">{"".join(arrays)}</binaryDataArrayList></spectrum>'
         )
     return (
@@ -185,6 +189,16 @@ def test_preparation_fails_without_installing_partial_inputs(preparation_inputs,
         settings["producer"]["version"] = "1.4.0"
         config.write_text(yaml.safe_dump(settings))
     with pytest.raises(ValueError):
+        preparation.prepare_nine_species(config)
+    assert not (config.parent / "prepared").exists()
+
+
+def test_preparation_rejects_missing_selected_ion_mz_with_matching_isolation_target(preparation_inputs):
+    config, _source, mapping, acquired = preparation_inputs
+    scan = acquired["a.raw"][0]
+    assert scan["mz"] == mapping.loc[0, "precursor_mz"]
+    scan["include_selected_ion_mz"] = False
+    with pytest.raises(ValueError, match="selected scan 7 lacks the release producer's selected-ion m/z"):
         preparation.prepare_nine_species(config)
     assert not (config.parent / "prepared").exists()
 

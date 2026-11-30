@@ -143,10 +143,8 @@ class MzMLParser(BaseSpectrumConverter):
 
             measured_mz = sel_ion.get("selected ion m/z")
             precursor_mz = float(measured_mz) if measured_mz is not None else 0.0
-            precursor_mz_source = "selected_ion"
             if precursor_mz <= 0:
                 precursor_mz = float(precursor_info["isolationWindow"]["isolation window target m/z"])
-                precursor_mz_source = "isolation_target"
             charge_value = sel_ion.get("charge state")
             charge = int(charge_value) if charge_value is not None else math.nan
 
@@ -164,7 +162,6 @@ class MzMLParser(BaseSpectrumConverter):
 
         return {
             "precursor_mz_observed": precursor_mz,
-            "precursor_mz_source": precursor_mz_source,
             "charge": charge,
             "rt": rt,
             "spec_idx": MzMLParser.parse_scan_number(spectrum.get("id", f"scan_{spectrum_index}"), spectrum_index),
@@ -255,9 +252,8 @@ class MzMLParser(BaseSpectrumConverter):
 
         cls.log_conversion_summary(file_path.name, precursor_list)
         logger.info(
-            "{}: {} spectra use the instrument isolation target; {} have unknown acquisition charge",
+            "{}: {} spectra have unknown acquisition charge",
             file_path.name,
-            sum(precursor["precursor_mz_source"] == "isolation_target" for precursor in precursor_list),
             sum(precursor["charge"] == 0 or math.isnan(precursor["charge"]) for precursor in precursor_list),
         )
 

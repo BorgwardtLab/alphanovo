@@ -197,7 +197,6 @@ def acquisition_selection(request, monkeypatch):
                     "rt": 0.5 if index == 1 else 1.0,
                     "charge_observed": np.nan if index == 1 else 3.0,
                     "precursor_mz_observed": 500.25,
-                    "precursor_mz_source": "isolation_target",
                     "isolation_window_target_mz": 500.25,
                     "isolation_window_lower_offset": 0.5,
                     "isolation_window_upper_offset": 0.7,

@@ -277,7 +277,7 @@ def _prepare_reference(
             logger.info("Read {} selected acquisition spectra from {}", len(indices), source)
     acquired_spectra = pd.concat(acquired_frames).loc[frame.index]
     assert acquired_spectra.index.equals(frame.index), "Acquisition alignment changed reference PSM order"
-    columns = ["rt", "charge_observed", "precursor_mz_observed", "precursor_mz_source", *ISOLATION_WINDOW_COLUMNS]
+    columns = ["rt", "charge_observed", "precursor_mz_observed", *ISOLATION_WINDOW_COLUMNS]
     columns.extend(column for column in ("source_file", "source_spectrum_id") if column not in frame)
     metadata = acquired_spectra[columns].copy()
     columns_added = metadata.columns.difference(result.columns, sort=False)
@@ -355,7 +355,6 @@ def _write_outputs(
         "reference_spectra": len(references.drop_duplicates(["source_file", "source_spectrum_id"])),
         "unknown_charge_entries": int((~available).sum()),
         "charge_disagreements": int((available & (reference.charge_reference != reference.charge_observed)).sum()),
-        "isolation_target_entries": int(reference.precursor_mz_source.eq("isolation_target").sum()),
         "precursor_mz_disagreements": int(reference.precursor_mz.ne(reference.precursor_mz_reference).sum()),
     }
 
@@ -401,7 +400,7 @@ def rebuild(config_path: Path, output_root: Path) -> list[dict[str, Any]]:
     Returns
     -------
     list of dict
-        Counts of reference/native spectrum entries, unknown charges, fallbacks and disagreements.
+        Counts of reference/native spectrum entries, unknown charges and disagreements.
     """
     config_path = config_path.resolve(strict=True)
     config = _load_config(config_path)
