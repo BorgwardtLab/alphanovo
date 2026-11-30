@@ -382,5 +382,5 @@ These are explicit job dependencies for independently submitted commands; keep
 the IDs with the campaign notes. The benchmark workflow does not discover jobs
 or manage restarts. DIA and entrapment retain their existing orchestration.
 
-The [selected acquisition campaign](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/README.md)
-contains the completed scientific products and artwork.
+The [canonical benchmark suite](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/README.md)
+contains the inputs, results and reproduction commands for the manuscript benchmarks.

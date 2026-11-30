@@ -35,7 +35,7 @@ from experiments.benchmark.plotting import ordered_models
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
-OUTPUT_DIR = Path("outputs/benchmark/checkpoint_861759/figures/supplementary")
+OUTPUT_DIR = Path("outputs/benchmark_report/four_species_unfiltered")
 AXIS_LABELS = {
     "pep_recall": "Peptide recall (matched / N)",
     "pep_precision": "Peptide precision (matched / emitted)",

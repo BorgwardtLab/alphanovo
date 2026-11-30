@@ -1,10 +1,10 @@
-outcomes: outputs/hla1_nontryptic_actual_training_20260917/outcomes.parquet
-similarity: outputs/hla1_nontryptic_actual_training_20260917/training_similarity.parquet
-training_backbones: outputs/hla2_nontryptic_actual_training_20260917/training_backbones.parquet
-output: outputs/benchmark/training_proximity
+outcomes: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/prepared/training_proximity/worktree/outcomes.parquet
+similarity: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/prepared/training_proximity/worktree/training_similarity.parquet
+training_backbones: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/inputs/training_proximity/worktree/training_backbones.parquet
+output: outputs/benchmark_report/training_proximity
 scores:
-  AlphaNovo: outputs/benchmark/training_proximity/scores.parquet
-  InstaNovo+: outputs/benchmark/training_proximity/scores_instanovoplus.parquet
+  AlphaNovo: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/scored/training_proximity/worktree/scores.parquet
+  InstaNovo+: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/scored/training_proximity/worktree/scores_instanovoplus.parquet
 bootstrap:
   replicates: 5000
   seed: 42

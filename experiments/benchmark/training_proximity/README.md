@@ -31,7 +31,11 @@ undefined bootstrap denominators have NaN bounds and explicit status fields.
 Hollow markers identify points without an estimable interval. These are pointwise
 intervals; no hypothesis tests are performed.
 
-All outputs default to `outputs/benchmark/training_proximity/`. Run from the
+This worktree analysis retains the original supplement cohort. The current paper
+uses Misha’s rebuilt HLA references and five distance bins. The [suite README](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/README.md)
+gives its separate reproduction command.
+
+Worktree analysis outputs default to `outputs/benchmark_report/training_proximity/`. Run from the
 repository root:
 
 ```bash
@@ -49,41 +53,31 @@ training reference. The bootstrap uses a separate CPU allocation; rendering read
 saved metrics and does not recompute distances or intervals.
 
 ```bash
-sbatch --job-name=supplement-training-distances --partition=p.hpcl94c \
+mkdir -p outputs/benchmark_report/training_proximity
+distance_job=$(sbatch --parsable --job-name=supplement-training-distances --partition=p.hpcl94c \
   --cpus-per-task=16 --mem=12G --time=00:30:00 \
-  --output=outputs/benchmark/training_proximity/distances-%j.log \
+  --output=outputs/benchmark_report/training_proximity/distances-%j.log \
   --export=ALL,OMP_NUM_THREADS=1,OPENBLAS_NUM_THREADS=1,MKL_NUM_THREADS=1 \
-  --wrap='uv run --no-sync python -m experiments.benchmark.training_proximity.distances experiments/benchmark/training_proximity/workflow.yaml'
+  --wrap='uv run --no-sync python -m experiments.benchmark.training_proximity.distances experiments/benchmark/training_proximity/workflow.yaml')
 sbatch --job-name=supplement-proximity-intervals --partition=p.hpcl94c \
+  --dependency="afterok:$distance_job" \
   --cpus-per-task=2 --mem=6G --time=00:15:00 \
-  --output=outputs/benchmark/training_proximity/bootstrap-%j.log \
+  --output=outputs/benchmark_report/training_proximity/bootstrap-%j.log \
   --export=ALL,OMP_NUM_THREADS=1,OPENBLAS_NUM_THREADS=1,MKL_NUM_THREADS=1 \
   --wrap='uv run --no-sync python -m experiments.benchmark.training_proximity.report analyze experiments/benchmark/training_proximity/workflow.yaml'
 ```
 
-The saved historical analysis inputs remain under
-`outputs/hla1_nontryptic_actual_training_20260917/` and
-`outputs/hla2_nontryptic_actual_training_20260917/`. The local reconstruction
-producer `outputs/benchmark/training_proximity/score_frozen.py` reads their
-recorded label HDFs and native token predictions, checks decoded token identities
-against the native peptide strings, and writes `scores.parquet` using the shared
-benchmark scorer. This preserves Monodelphis domestica, which is absent from
-the current manuscript score export. It does not rerun inference.
+The canonical suite holds the outcomes, training-relative flags and training
+backbones in `prepared/training_proximity/worktree/` and
+`inputs/training_proximity/worktree/`. The workflow reads both models’ verified
+mass scores from `scored/training_proximity/worktree/`. These include
+*Monodelphis domestica* from the original non-tryptic cohort.
 
-`score_instanovoplus.py` aligns the current mass-scored HLA results to the original
-reference identities and complete labels. For all three non-tryptic species it
-reads the saved native InstaNovo+ predictions, uses the producing model's
-vocabulary through the private prediction adapter, and applies the shared public
-mass scorer. It writes `scores_instanovoplus.parquet`. Both configured model
-inputs must contain every original supplement PSM; missing identities, duplicate
-PSMs or changed reference backbones stop the analysis.
-
-```bash
-uv run --no-sync python -m outputs.benchmark.training_proximity.score_frozen \
-  experiments/benchmark/training_proximity/workflow.yaml
-uv run --no-sync python -m outputs.benchmark.training_proximity.score_instanovoplus \
-  experiments/benchmark/training_proximity/workflow.yaml
-```
+The suite’s `reproducibility/training_proximity/` directory holds the score
+reconstruction scripts. AlphaNovo decoding checks native token identities against
+the saved peptide strings. InstaNovo+ aligns the HLA scores to the reference
+identities and uses the producing model’s vocabulary to score all three
+non-tryptic species. Both models retain every original supplement PSM.
 
 Products:
 

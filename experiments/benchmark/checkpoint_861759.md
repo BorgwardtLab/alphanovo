@@ -7,25 +7,21 @@ Generated PDFs have editable text and PNGs use the shared 300 dpi setting.
 
 ## Inputs
 
-The retained campaign is `outputs/benchmark/checkpoint_861759/` in the
-`feat/benchmark-suite` checkout on Hyde. These large artifacts are not stored in
-Git. Make them available at that location in a fresh checkout, or select their
-location with `CAMPAIGN_ROOT` and edit the two paths in the Nine Species JSON.
-Keep these inputs together:
+The [canonical benchmark suite](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/README.md)
+holds the following inputs. Its `figures/` directory holds the current renders and
+their numerical tables. Write new renders to a separate directory.
 
-| Artifact under the campaign root | Purpose |
+| Artifact under the suite root | Purpose |
 | --- | --- |
 | `figures/species_hla/cache/base_figure_data.zip` | Main panel data, saved curve intervals, HLA accuracy, recovery and motifs |
 | `scored/species/psm/` | Native-score PSM tables for the main pseudo-FDR counts and supplementary curves |
 | `scored/nine_species/` | Full and strict Nine Species scores, curves and bootstrap products |
-| `supplements/config/models.yaml` | Nine Species model registry |
+| `config/nine_species/models.yaml` | Nine Species model registry |
 
-For upstream preparation and scoring, retain `prepared/`, `formatted/`,
-`native/`, `config/` and `supplements/config/` from this campaign. The HLA
-references are Misha's
-`/fs/pool/pool-mann-projects/Lebedev/immunopeptidomics/benchmarking/hla_pxd6939_paper_rebuild_20261112/prepared/{hla1,hla2}/`.
-The selected full and held-out references are recorded in
-`resume/november12_populations.json`. HLA-I has 615,133 full and 49,444 held-out
+Upstream inputs and configurations are under `inputs/`, `prepared/`, `formatted/`,
+`baseline_predictions/`, `native/` and `config/`.
+The November campaign uses Misha's prepared HLA references under
+`prepared/hla_paper_run/{hla1,hla2}/`. HLA-I has 615,133 full and 49,444 held-out
 reference PSMs; HLA-II has 484,857 full and 66,139 held-out reference PSMs.
 
 The main species comparison has 73,877 reference PSMs from 73,852 unique spectra
@@ -40,9 +36,10 @@ Run from the repository root with the locked environment (`uv sync --locked
 weight. Use a fresh output directory to retain the reviewed artifacts:
 
 ```bash
-export CAMPAIGN_ROOT="$PWD/outputs/benchmark/checkpoint_861759"
-export FIGURE_OUTPUT_ROOT="$CAMPAIGN_ROOT/reproduced_figures"
+export CAMPAIGN_ROOT=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite
+export FIGURE_OUTPUT_ROOT="$PWD/outputs/benchmark_report/reproduced_figures"
 export BENCHMARK_SUITE_ROOT="$CAMPAIGN_ROOT/scored/species"
+export HLA_CAMPAIGN_CONFIG="$CAMPAIGN_ROOT/config/hla_render.json"
 
 uv run --no-sync python -m experiments.benchmark.compositing.render_benchmark \
   --pseudo-fdr 0.05 \
@@ -55,14 +52,13 @@ uv run --no-sync python -m experiments.benchmark.compositing.render_regime_curve
   --output-dir "$FIGURE_OUTPUT_ROOT/supplementary"
 
 uv run --no-sync python -m experiments.benchmark.nine_species_composite \
-  --config experiments/benchmark/config/checkpoint_861759_nine_species.json \
+  --config "$CAMPAIGN_ROOT/config/nine_species/figure.json" \
   --output-dir "$FIGURE_OUTPUT_ROOT/nine_species"
 ```
 
-The [Nine Species configuration](config/checkpoint_861759_nine_species.json)
-resolves paths relative to its own directory. Copy and edit it when the retained
-campaign lives elsewhere. Rendering reads existing bootstrap products and fails
-if required populations or models are missing.
+The canonical Nine Species configuration resolves paths relative to its own
+directory. Rendering reads the count arrays beside each bootstrap bundle and
+requires both populations and their configured models.
 
 The main figure uses `MassRecallAtFDR.find_recall_at_fdr`, shared with
 `alphanovo.cli.pseudo_fdr`. It selects the last complete score tie with cumulative
@@ -88,23 +84,23 @@ Each stem below has a `.pdf` and `.png` under `FIGURE_OUTPUT_ROOT`:
 - `nine_species/nine_species_composite_leaked`
 - `nine_species/nine_species_composite_deleaked`
 
-Compare `species_hla/statistics.csv` and `score_intervals.csv` with the retained
-main outputs. AlphaNovo's retained PSM counts are 17,189 for pooled nontryptic,
+Compare `species_hla/statistics.csv` and `score_intervals.csv` with the suite's
+`figures/species_hla/`. AlphaNovo's retained PSM counts are 17,189 for pooled nontryptic,
 4,723 for phospho-enriched and 7,841 for tryptic benchmarks. Compare the
 supplementary curve tables and Nine Species `peptide_bar_statistics.csv` with
 their retained equivalents. Review PDF and PNG text, markers, labels and canvas
 bounds visually. PDF metadata timestamps need not match.
 
 These commands only write the selected output directory. They do not copy files
-to the manuscript or shared figure directory. PTM and training-proximity panels
-are outside this recipe; their pending inputs have not been substituted.
+to the manuscript or shared figure directory. The suite README includes the
+PTM and training-proximity producers.
 
 ## Producing inference
 
-Checkpoint:
-`/fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/861759/model-epoch07-step091472-peprecall0.5983.ckpt`.
+The verified checkpoint is
+`inputs/checkpoint/model-epoch07-step091472-peprecall0.5983.ckpt` under the canonical suite.
 The resolved HLA settings are retained in
-`resume/inference/69/.hydra/config.yaml`. The campaign used both decoders with
+`provenance/inference/checkpoint_861759_hla.yaml`. The campaign used both decoders with
 10 beams per decoder, 20 pooled returned candidates and rank 0 for scoring.
 `model.decode_direction=c_to_n` is the default direction, not a restriction to
 one decoder. Prediction was constrained with `use_constraints=false`, precursor
