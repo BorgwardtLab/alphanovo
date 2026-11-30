@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import numpy as np
@@ -154,6 +155,22 @@ def test_paired_bootstrap_rejects_different_spectrum_order(paired_scores, tmp_pa
     paired_scores["Casanovo"] = paired_scores["Casanovo"].iloc[::-1]
     with pytest.raises(ValueError, match="same reference entries"):
         bootstrap_group(paired_scores, tmp_path / "bootstrap", num_replicates=16, seed=8)
+
+
+def test_relocated_bundle_reads_its_own_counts(paired_scores, tmp_path: Path):
+    prefix = tmp_path / "original/bootstrap"
+    expected = bootstrap_group(paired_scores, prefix, num_replicates=16, seed=8)
+    relocated = tmp_path / "copied"
+    prefix.parent.rename(relocated)
+    pd.testing.assert_frame_equal(validate_outputs(relocated / "bootstrap"), expected)
+
+    descriptor = relocated / "bootstrap.json"
+    metadata = json.loads(descriptor.read_text())
+    member = next(iter(metadata["caches"].values()))["members"][0]
+    member["cache_path"] = str(relocated / member["cache_path"])
+    descriptor.write_text(json.dumps(metadata))
+    with pytest.raises(ValueError, match="must be relative to its bundle"):
+        validate_outputs(relocated / "bootstrap")
 
 
 def test_bundle_rejects_changed_estimates(paired_scores, tmp_path: Path):

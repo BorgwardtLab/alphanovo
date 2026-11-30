@@ -130,13 +130,16 @@ def _validate_arrays(arrays: dict[str, np.ndarray]) -> None:
         raise ValueError("scored backbone identities must be I/L-normalized reference peptides")
 
 
-def _source_arrays(record: dict[str, object]) -> list[dict[str, np.ndarray]]:
+def _source_arrays(record: dict[str, object], bundle_dir: Path) -> list[dict[str, np.ndarray]]:
     records = record.get("members", [record])
     parts = []
     for member in records:
         if "members" in member:
             raise ValueError("bootstrap source members must name individual scored PSM tables")
-        with np.load(Path(str(member["cache_path"])), allow_pickle=False) as archive:
+        path = Path(str(member["cache_path"]))
+        if path.is_absolute():
+            raise ValueError(f"bootstrap count path {path} must be relative to its bundle {bundle_dir}")
+        with np.load(bundle_dir / path, allow_pickle=False) as archive:
             arrays = {name: archive[name] for name in archive.files}
         _validate_arrays(arrays)
         parts.append(arrays)
@@ -145,7 +148,9 @@ def _source_arrays(record: dict[str, object]) -> list[dict[str, np.ndarray]]:
     return parts
 
 
-def _check_group(summary: pd.DataFrame, metadata: dict[str, object]) -> dict[str, list[dict[str, np.ndarray]]]:
+def _check_group(
+    summary: pd.DataFrame, metadata: dict[str, object], bundle_dir: Path
+) -> dict[str, list[dict[str, np.ndarray]]]:
     required = {
         "model",
         "metric",
@@ -186,7 +191,7 @@ def _check_group(summary: pd.DataFrame, metadata: dict[str, object]) -> dict[str
             raise ValueError(f"bootstrap summary {name} does not match its settings")
     if any(not isinstance(model, str) for model in models):
         raise ValueError("bootstrap model names must be strings")
-    parts = {str(model): _source_arrays(caches[model]) for model in models}
+    parts = {str(model): _source_arrays(caches[model], bundle_dir) for model in models}
     first = parts[models[0]]
     for candidate in parts.values():
         if len(candidate) != len(first) or any(
@@ -283,11 +288,11 @@ def validate_outputs(output_prefix: Path) -> pd.DataFrame:
     -------
     pandas.DataFrame
         Summaries whose points, intervals and populations agree with the saved
-        counts and replicates. Configured paths are trusted directly.
+        counts and replicates. Bundle count files resolve beside the JSON.
     """
     metadata = json.loads(output_prefix.with_suffix(".json").read_text())
     summary = pd.read_csv(output_prefix.with_suffix(".csv"))
-    parts = _check_group(summary, metadata)
+    parts = _check_group(summary, metadata, output_prefix.parent)
     macro = bool(metadata.get("macro"))
     estimand = "equal_stratum_mean_of_psm_weighted_metrics" if macro else "psm_weighted"
     if not summary["estimand"].eq(estimand).all():
@@ -404,7 +409,7 @@ def _write_counts(parts: dict[str, list[dict[str, np.ndarray]]], species: list[s
         for name, arrays in zip(species, arrays_list, strict=True):
             path = directory / f"{model}_{name}.npz"
             np.savez_compressed(path, **arrays)
-            members.append({"cache_path": str(path.resolve()), "model": model, "species": name})
+            members.append({"cache_path": str(path.relative_to(prefix.parent)), "model": model, "species": name})
         records[model] = members[0] if len(members) == 1 else {"members": members}
     return records
 
