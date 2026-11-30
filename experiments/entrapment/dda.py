@@ -56,7 +56,6 @@ from alphanovo.entrapment.estimators import (
 )
 from alphanovo.entrapment.intervals import mean_fdp_intervals
 from alphanovo.entrapment.panels import SEARCHABLE_MAX_LENGTH
-from alphanovo.utils.bootstrap import BootstrapSettings
 from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
@@ -65,7 +64,6 @@ from alphanovo.utils.logging import configure_logging
 from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS
 from experiments.entrapment.calibration import (
     CALIBRATION_TILES,
-    INTERVAL_REPLICATES,
     WORKING_LEVEL,
     calibration_grid,
     calibration_tile,
@@ -219,16 +217,7 @@ def analyze(
         raise RuntimeError(f"no completed DDA searches under {output_root}")
     sweep = pd.DataFrame(rows)
     conditions = sweep[["evidence_filter", "fdr_level"]].drop_duplicates()
-    settings = BootstrapSettings(replicates=INTERVAL_REPLICATES, confidence_level=confidence_level)
-    intervals = pd.concat(
-        [
-            mean_fdp_intervals(
-                [panel for panel_arm, panel in discoveries if panel_arm == arm], conditions, settings
-            ).assign(arm=arm)
-            for arm in sorted(sweep.arm.unique())
-        ],
-        ignore_index=True,
-    )
+    intervals = mean_fdp_intervals(discoveries, conditions, confidence_level)
     out_dir.mkdir(parents=True, exist_ok=True)
     table_path, intervals_path = out_dir / "dda_qsweep.csv", out_dir / "dda_intervals.csv"
     sweep.to_csv(table_path, index=False)

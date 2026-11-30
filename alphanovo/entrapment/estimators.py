@@ -47,17 +47,13 @@ def classify_entrapment_proteins(
     )
 
 
-def _percent(numerator: float | np.ndarray, total: float | np.ndarray) -> float | np.ndarray:
-    """Express ``numerator / total`` in percent, zero where nothing was discovered.
-
-    Scalar counts give a float. Count arrays, such as bootstrap replicates, give an array.
-    """
-    if np.ndim(total) == 0:
-        return numerator / total * 100 if total else 0.0
-    return 100 * np.divide(numerator, total, out=np.zeros(np.shape(total)), where=total > 0)
+def _percent(numerator: int | np.ndarray, total: int | np.ndarray) -> np.ndarray:
+    """Express ``numerator / total`` in percent, zero where nothing was discovered."""
+    total = np.asarray(total, dtype=float)
+    return 100 * np.divide(numerator, total, out=np.zeros(total.shape), where=total > 0)
 
 
-def lower_bound_fdp(n_target: float | np.ndarray, n_entrapment: float | np.ndarray) -> float | np.ndarray:
+def lower_bound_fdp(n_target: int | np.ndarray, n_entrapment: int | np.ndarray) -> np.ndarray:
     """Calculate the entrapment lower bound on FDP as a percentage.
 
     This is equation 2 of Wen et al., Nature Methods 22, 1454--1463
@@ -73,15 +69,13 @@ def lower_bound_fdp(n_target: float | np.ndarray, n_entrapment: float | np.ndarr
 
     Returns
     -------
-    float or numpy.ndarray
-        Estimated lower bound in percent.
+    numpy.ndarray
+        Estimated lower bound in percent, shaped like the counts.
     """
     return _percent(n_entrapment, n_target + n_entrapment)
 
 
-def combined_fdp(
-    n_target: float | np.ndarray, n_entrapment: float | np.ndarray, entrapment_ratio: float
-) -> float | np.ndarray:
+def combined_fdp(n_target: int | np.ndarray, n_entrapment: int | np.ndarray, entrapment_ratio: float) -> np.ndarray:
     """Calculate the combined entrapment FDP upper bound as a percentage.
 
     This is equation 1 of Wen et al., Nature Methods 22, 1454--1463
@@ -99,8 +93,8 @@ def combined_fdp(
 
     Returns
     -------
-    float or numpy.ndarray
-        Estimated upper bound in percent.
+    numpy.ndarray
+        Estimated upper bound in percent, shaped like the counts.
 
     Raises
     ------
@@ -110,7 +104,7 @@ def combined_fdp(
     Example
     -------
     >>> from alphanovo.entrapment.estimators import combined_fdp
-    >>> round(combined_fdp(99, 1, 1.0), 3)
+    >>> round(float(combined_fdp(99, 1, 1.0)), 3)
     2.0
     """
     if entrapment_ratio <= 0:
@@ -119,11 +113,11 @@ def combined_fdp(
 
 
 def paired_fdp(
-    n_target: float | np.ndarray,
-    n_entrapment: float | np.ndarray,
-    n_entrapment_without_target: float | np.ndarray,
-    n_entrapment_over_target: float | np.ndarray,
-) -> float | np.ndarray:
+    n_target: int | np.ndarray,
+    n_entrapment: int | np.ndarray,
+    n_entrapment_without_target: int | np.ndarray,
+    n_entrapment_over_target: int | np.ndarray,
+) -> np.ndarray:
     """Calculate the paired entrapment FDP upper bound as a percentage.
 
     This is equation 4 of Wen et al., Nature Methods 22, 1454--1463
@@ -143,8 +137,8 @@ def paired_fdp(
 
     Returns
     -------
-    float or numpy.ndarray
-        Estimated paired upper bound in percent.
+    numpy.ndarray
+        Estimated paired upper bound in percent, shaped like the counts.
     """
     numerator = n_entrapment + n_entrapment_without_target + 2 * n_entrapment_over_target
     return _percent(numerator, n_target + n_entrapment)
@@ -349,8 +343,8 @@ def weighted_estimates(
     counts = {
         "N_T": n_target,
         "N_E": n_entrap,
-        "lower_bound": np.asarray(lower_bound_fdp(n_target, n_entrap)),
-        "combined": np.asarray(combined_fdp(n_target, n_entrap, discoveries.ratio)),
+        "lower_bound": lower_bound_fdp(n_target, n_entrap),
+        "combined": combined_fdp(n_target, n_entrap, discoveries.ratio),
     }
     if discoveries.pairs is not None:
         pair_target, pair_entrap = discoveries.pairs.T
@@ -360,7 +354,7 @@ def weighted_estimates(
         counts |= {
             "N_E_without_T": without,
             "N_E_over_T": over,
-            "paired": np.asarray(paired_fdp(n_target, n_entrap, without, over)),
+            "paired": paired_fdp(n_target, n_entrap, without, over),
         }
     return counts
 

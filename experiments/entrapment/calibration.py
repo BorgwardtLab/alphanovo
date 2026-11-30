@@ -30,7 +30,6 @@ ESTIMATOR_STYLE = {
 CALIBRATION_AXIS_MAX = 2.0
 WORKING_LEVEL = 0.01
 INTERVAL_ALPHA = 0.15
-INTERVAL_REPLICATES = 20_000
 CALIBRATION_TILES = (
     ("foreign", ("lower_bound", "combined"), "none"),
     ("shuffled", ("lower_bound", "combined", "paired"), "none"),
@@ -87,8 +86,8 @@ def calibration_tile(  # noqa: PLR0913
         estimates to remain visible.
     intervals : pd.DataFrame, optional
         Interval table of the same sweep from :func:`alphanovo.entrapment.intervals.mean_fdp_intervals`,
-        with ``arm``, ``evidence_filter``, ``level_column``, ``estimator``, ``lower``, ``upper``
-        and ``status``. When given, shade each interval and annotate its limits at 1 %.
+        with ``arm``, ``evidence_filter``, ``level_column``, ``estimator``, ``lower`` and ``upper``.
+        When given, shade each interval and annotate its limits at 1 %.
 
     Example
     -------
@@ -138,11 +137,8 @@ def calibration_tile(  # noqa: PLR0913
             ax.fill_between(
                 mean.index * 100, band.lower, band.upper, color=color, alpha=INTERVAL_ALPHA, linewidth=0, zorder=2
             )
-            if band.status.loc[working] == "estimable":
-                lower, upper = band.lower.loc[working], band.upper.loc[working]
-                label += f" ({lower:{annotation_format}} to {upper:{annotation_format}}%)"
-            else:
-                label += " (CI unavailable)"
+            lower, upper = band.lower.loc[working], band.upper.loc[working]
+            label += f" ({lower:{annotation_format}} to {upper:{annotation_format}}%)"
         labels[estimator] = label
     for row, estimator in enumerate(estimator for estimator in ESTIMATOR_STYLE if estimator in labels):
         color = ESTIMATOR_STYLE[estimator][0]
