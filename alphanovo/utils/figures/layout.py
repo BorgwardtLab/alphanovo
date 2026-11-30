@@ -243,7 +243,7 @@ def line_ascent(fig: Figure, size: float) -> float:
     -------
     >>> import matplotlib.pyplot as plt
     >>> from alphanovo.utils.figures.layout import line_ascent
-    >>> fig = plt.figure()
+    >>> fig = plt.figure(dpi=300)
     >>> line_ascent(fig, 7) > line_ascent(fig, 6) > 0
     True
     >>> plt.close(fig)
@@ -299,7 +299,7 @@ def letter_lead(fig: Figure) -> float:
     -------
     >>> import matplotlib.pyplot as plt
     >>> from alphanovo.utils.figures.layout import letter_lead
-    >>> fig = plt.figure()
+    >>> fig = plt.figure(dpi=300)
     >>> letter_lead(fig) > 0
     True
     >>> plt.close(fig)
