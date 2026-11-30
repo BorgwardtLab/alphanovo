@@ -27,6 +27,7 @@ from matplotlib.container import ErrorbarContainer
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
+from matplotlib.transforms import ScaledTranslation
 
 from alphanovo.utils.figures.bands import validate_stroke_widths
 from alphanovo.utils.figures.defaults import plot_settings
@@ -223,6 +224,10 @@ def measure_tick_overhang_pt(labels: list[str], axis_w_pt: float) -> float:
     return max(max((run - (index + 0.6) * pitch_pt for index, run in enumerate(runs)), default=0.0), 0.0)
 
 
+#: Horizontal gap between the right edge of a horizontal metric axis and its PSM-count column.
+COUNT_COLUMN_GAP_PT = 5.0
+
+
 def measure_name_column_pt(labels: list[str]) -> float:
     """Return the width needed for horizontal y-axis labels, in points.
 
@@ -236,6 +241,21 @@ def measure_name_column_pt(labels: list[str]) -> float:
     """
     widest = max(width for width, _ in _text_extents_pt(labels, TICK_LABEL_PT, 0))
     return widest + mpl.rcParams["ytick.major.pad"] + mpl.rcParams["ytick.major.size"]
+
+
+def measure_count_column_pt(counts: Sequence[int | float], header: str = "PSMs") -> float:
+    """Return the width needed for exact right-aligned PSM counts beside an axis, in points.
+
+    Example
+    -------
+    >>> from experiments.benchmark.ptm_holdout_panels import measure_count_column_pt
+    >>> measure_count_column_pt([5, 500_000]) > measure_count_column_pt([5])
+    True
+    """
+    assert len(counts) > 0, "a PSM count column requires at least one stratum"
+    labels = [header, *(f"{round(count):,}" for count in counts)]
+    widest = max(width for width, _ in _text_extents_pt(labels, TICK_LABEL_PT, 0))
+    return widest + COUNT_COLUMN_GAP_PT
 
 
 def stratum_labels(frame: pd.DataFrame, strata: list[str]) -> list[str]:
@@ -404,6 +424,33 @@ _CAPABILITY_GRID_STATES: tuple[DecoderCapability, ...] = ("open", "mass_only", "
 def model_dot_handles(keys: list[str]) -> list[Patch]:
     """Return filled legend swatches using only model colours."""
     return [Patch(facecolor=model_color(key), edgecolor="none") for key in keys]
+
+
+def capability_model_handles(keys: Sequence[str]) -> list[Line2D]:
+    """Return marker handles matching each model's fixed-vs-open capability symbol."""
+    handles = []
+    for key in keys:
+        if key in _FULL_FIXED_SUPPORT_MODELS:
+            capability: DecoderCapability = "fixed"
+        elif key in _OPEN_DISCOVERY_MODELS:
+            capability = "open"
+        else:
+            raise ValueError(f"capability model legend only supports full-fixed or open-discovery models, got {key!r}")
+        marker, filled, _ = _CAPABILITY_STYLES[capability]
+        color = model_color(key)
+        handles.append(
+            Line2D(
+                [],
+                [],
+                linestyle="none",
+                color=color,
+                marker=marker,
+                markerfacecolor=color if filled else "none",
+                markersize=MARKER_SIZE,
+                markeredgewidth=0.0 if filled else plot_settings.linewidths["small"],
+            )
+        )
+    return handles
 
 
 def capability_legend_entries() -> tuple[list[Line2D], list[str]]:
@@ -744,6 +791,44 @@ def draw_metric_performance(
     return keys
 
 
+def draw_horizontal_counts(
+    ax: plt.Axes,
+    counts: Sequence[int | float],
+    count_column_w_pt: float,
+    *,
+    header: str = "PSMs",
+) -> None:
+    """Draw exact right-aligned PSM counts in a dedicated strip to the right of ``ax``."""
+    assert len(counts) > 0, "count column requires at least one stratum"
+    assert count_column_w_pt > 0, "count column width must be positive"
+    y = np.arange(len(counts))[::-1]
+    offset = ScaledTranslation(count_column_w_pt / PT_PER_INCH, 0.0, ax.figure.dpi_scale_trans)
+    count_transform = ax.get_yaxis_transform() + offset
+    for index, count in enumerate(counts):
+        ax.text(
+            1.0,
+            y[index],
+            f"{round(count):,}",
+            transform=count_transform,
+            ha="right",
+            va="center",
+            fontsize=TICK_LABEL_PT,
+            color="#555555",
+            clip_on=False,
+        )
+    ax.text(
+        1.0,
+        len(counts) - 0.15,
+        header,
+        transform=count_transform,
+        ha="right",
+        va="bottom",
+        fontsize=TICK_LABEL_PT,
+        color="#555555",
+        clip_on=False,
+    )
+
+
 def draw_metric_horizontal(
     ax: plt.Axes,
     frame: pd.DataFrame,
@@ -753,8 +838,9 @@ def draw_metric_horizontal(
 ) -> list[str]:
     """Draw metric values on x against full modification labels on y.
 
-    Show reference-PSM counts in the background and available bootstrap
-    intervals beside model markers.
+    Show alternating row shading and available bootstrap intervals beside model
+    markers. Call :func:`draw_horizontal_counts` on the rightmost metric column
+    to place exact reference-PSM counts cleanly outside ``x = 1``.
 
     Parameters
     ----------
@@ -774,24 +860,23 @@ def draw_metric_horizontal(
     list[str]
         Model keys actually plotted.
     """
+    assert strata, "horizontal metric panel requires at least one stratum"
     subset = frame[(frame.short_metric == metric) & (frame.stratum.isin(strata))]
-    counts = subset.groupby("stratum").psms_emitted.first().reindex(strata)
     positions = np.arange(len(strata))
     # Top-to-bottom reading order, so the largest stratum is the first row of the figure.
     y = positions[::-1]
+    x_pad = 0.015
 
-    ax.barh(y, np.ones(len(strata)), height=0.72, color="#eeeeee", edgecolor="none", zorder=0)
-    for index, count in enumerate(counts.to_numpy()):
-        ax.text(
-            0.995,
-            y[index],
-            f"{count / 1000:.2f}k".rstrip("0").rstrip(".") if count >= 1000 else f"{int(count)}",
-            ha="right",
-            va="center",
-            fontsize=plot_settings.font_sizes["small"],
-            color="#888888",
-            zorder=1,
-        )
+    stripe_y = y[::2]
+    ax.barh(
+        stripe_y,
+        np.full(len(stripe_y), 1.0 + 2 * x_pad),
+        left=-x_pad,
+        height=0.86,
+        color="#f4f4f4",
+        edgecolor="none",
+        zorder=0,
+    )
 
     labels = stratum_labels(frame, strata)
     modification_names = _decoder_modification_labels(frame, strata)
@@ -817,8 +902,10 @@ def draw_metric_horizontal(
             )
 
     ax.set_yticks(y, labels, fontsize=TICK_LABEL_PT)
+    ax.tick_params(axis="y", length=0)
     ax.set_ylim(-0.6, len(strata) - 0.4)
-    ax.set_xlim(0, 1)
+    ax.set_xlim(-x_pad, 1.0 + x_pad)
+    ax.set_xticks([0.0, 0.2, 0.4, 0.6, 0.8, 1.0])
     ax.grid(axis="x", color="#dddddd", linewidth=plot_settings.linewidths["small"], zorder=0)
     return list(series)
 
@@ -827,12 +914,8 @@ def coverage_labels(
     frame: pd.DataFrame,
     keys: list[str],
     total_strata: int,
-    intervals: pd.DataFrame | None = None,
 ) -> list[str]:
-    """Return model labels with partial stratum coverage and unavailable intervals.
-
-    Coverage counts strata with observed values. Missing or non-estimable intervals
-    are reported among those covered strata.
+    """Return model labels, noting partial stratum coverage when a model misses strata.
 
     Parameters
     ----------
@@ -842,37 +925,18 @@ def coverage_labels(
         `panel_style` model keys, in legend order.
     total_strata : int
         Stratum count of the benchmark, the denominator every model is judged against.
-    intervals : pd.DataFrame or None, optional
-        Loaded bootstrap status metadata. Missing or non-estimable intervals are always
-        disclosed, including when every model lacks uncertainty.
 
     Returns
     -------
     list[str]
-        One label per key, suffixed with partial cohort and unavailable-CI counts.
+        One label per key, suffixed with partial cohort counts only when incomplete.
     """
     measured = frame[frame.value.notna()] if "value" in frame else frame
     covered = measured.groupby("model").stratum.nunique()
     labels = []
     for key in keys:
         count = int(covered.get(key, 0))
-        notes = []
-        if count < total_strata:
-            notes.append(f"{count}/{total_strata} strata")
-        selected = (
-            None if intervals is None else intervals[(intervals.model == key) & intervals.stratum.isin(frame.stratum)]
-        )
-        estimable = 0
-        if selected is not None:
-            metrics = frame.short_metric.unique() if "short_metric" in frame else []
-            status_columns = [f"{metric}_interval_status" for metric in metrics]
-            if status_columns and all(column in selected for column in status_columns):
-                estimable = int(selected[status_columns].eq("estimable").all(axis=1).sum())
-            else:
-                estimable = int(selected.interval_status.eq("estimable").sum())
-        if estimable < count:
-            notes.append(f"CI unavailable: {count - estimable}/{count}")
-        suffix = "".join(f" ({note})" for note in notes)
+        suffix = f" ({count}/{total_strata} strata)" if count < total_strata else ""
         labels.append(f"{MODEL_DISPLAY.get(key, key)}{suffix}")
     return labels
 
@@ -880,11 +944,10 @@ def coverage_labels(
 def panel_legend_entries(
     frame: pd.DataFrame,
     keys: list[str],
-    intervals: pd.DataFrame | None = None,
 ) -> tuple[list[Patch], list[str]]:
     """Return ordered model swatches and coverage labels."""
     ordered = [key for key in MODEL_ORDER if key in set(keys)]
-    return model_dot_handles(ordered), coverage_labels(frame, ordered, frame.stratum.nunique(), intervals)
+    return model_dot_handles(ordered), coverage_labels(frame, ordered, frame.stratum.nunique())
 
 
 def _fit_legend(
@@ -921,14 +984,13 @@ def draw_panel_legends(
     fig: plt.Figure,
     frame: pd.DataFrame,
     keys: list[str],
-    intervals: pd.DataFrame | None = None,
     bottom_pt: float = 0.0,
 ) -> float:
     """Draw separate model and support keys and return their measured height in points."""
-    model_handles, model_labels = panel_legend_entries(frame, keys, intervals)
+    model_handles, model_labels = panel_legend_entries(frame, keys)
     support_handles, support_labels = capability_legend_entries()
-    support = _fit_legend(fig, support_handles, support_labels, (3, 1), title="Support type")
-    model = _fit_legend(fig, model_handles, model_labels, range(min(len(model_handles), 5), 0, -1))
+    support = _fit_legend(fig, support_handles, support_labels, (4, 2, 1), title="Support type")
+    model = _fit_legend(fig, model_handles, model_labels, range(min(len(model_handles), 6), 0, -1))
     model_box = model.get_window_extent()
     width_pt, height_pt = fig.get_size_inches() * PT_PER_INCH
     gap_pt = plot_settings.font_sizes["small"]
@@ -955,7 +1017,6 @@ def measure_panel_legend_height_pt(
     width_pt: float,
     frame: pd.DataFrame,
     keys: list[str],
-    intervals: pd.DataFrame | None = None,
 ) -> float:
     """Measure the model and support legends at the intended figure width.
 
@@ -967,8 +1028,6 @@ def measure_panel_legend_height_pt(
         Plotted model and modification populations.
     keys : list[str]
         Model keys included in the figure.
-    intervals : pd.DataFrame or None, optional
-        Interval availability used in the legend labels.
 
     Returns
     -------
@@ -977,7 +1036,7 @@ def measure_panel_legend_height_pt(
     """
     probe = plt.figure(figsize=(width_pt / PT_PER_INCH, 1.0))
     try:
-        return draw_panel_legends(probe, frame, keys, intervals)
+        return draw_panel_legends(probe, frame, keys)
     finally:
         plt.close(probe)
 
@@ -997,12 +1056,11 @@ def validate_legend_height(fig: plt.Figure, reserved_height_pt: float) -> None:
             raise ValueError("legend groups overlap")
 
 
-def save_panel_legend(  # noqa: PLR0913 - data, model roster, destination and support encoding are independent
+def save_panel_legend(
     frame: pd.DataFrame,
     keys: list[str],
     out_dir: Path,
     name: str,
-    intervals: pd.DataFrame | None = None,
     *,
     support_types: bool = True,
 ) -> Path:
@@ -1018,8 +1076,6 @@ def save_panel_legend(  # noqa: PLR0913 - data, model roster, destination and su
         Destination directory.
     name : str
         Output basename without an extension.
-    intervals : pd.DataFrame or None
-        Bootstrap availability used in model labels.
     support_types : bool
         Include decoder-support markers when the panels encode them.
 
@@ -1029,7 +1085,7 @@ def save_panel_legend(  # noqa: PLR0913 - data, model roster, destination and su
         Written PNG path, accompanied by editable PDF.
     """
     assert keys, "a figure-family key requires plotted models"
-    handles, labels = panel_legend_entries(frame, keys, intervals)
+    handles, labels = panel_legend_entries(frame, keys)
     if support_types:
         support_handles, support_labels = capability_legend_entries()
         handles = [*handles, *support_handles]
@@ -1146,7 +1202,6 @@ def render(
                 list(family_models),
                 out_dir,
                 f"ptm_holdout_v083_{family}_legend",
-                intervals,
             )
         )
 

@@ -83,9 +83,11 @@ LEFT_EDGE_PT = 16.0
 #: to read as a gap.
 COLUMN_SEP_PT = 6.0
 
-#: Modifications per metric column in the composite. Sixteen fills the 183 mm measure without
-#: count labels touching and reduces the 48-modification capability family from four rows to three.
+#: Modifications per metric column in the composite. Sixteen fills each half-width column without
+#: count labels touching; thirty-one fills a single full-width column so 62 capability strata fit
+#: in two rows on one page.
 COMPOSITE_STRATA_PER_ROW = 16
+SINGLE_COLUMN_STRATA_PER_ROW = 31
 
 #: Explicit rather than length-generated: adding a new modification must not silently renumber the
 #: aliases already cited in a manuscript or caption.
@@ -284,13 +286,12 @@ def _draw_performance_legend(
     fig: plt.Figure,
     frame: pd.DataFrame,
     keys: list[str],
-    intervals: pd.DataFrame | None,
     bottom_pt: float,
 ) -> float:
     """Draw the selected capability-model key and return its measured height."""
     ordered = [key for key in MODEL_ORDER if key in keys]
     handles = model_dot_handles(ordered)
-    labels = coverage_labels(frame, ordered, frame.stratum.nunique(), intervals)
+    labels = coverage_labels(frame, ordered, frame.stratum.nunique())
     legend = fig.legend(
         handles,
         labels,
@@ -306,14 +307,14 @@ def _draw_performance_legend(
     return legend.get_window_extent().height / fig.dpi * PT_PER_INCH
 
 
-def _measure_legend_height_pt(frame: pd.DataFrame, intervals: pd.DataFrame | None, *, performance_only: bool) -> float:
+def _measure_legend_height_pt(frame: pd.DataFrame, *, performance_only: bool) -> float:
     """Measure the same legend artists used in the final page."""
     keys = list(frame.model.unique())
     if not performance_only:
-        return measure_panel_legend_height_pt(PAGE_W_PT, frame, keys, intervals)
+        return measure_panel_legend_height_pt(PAGE_W_PT, frame, keys)
     probe = plt.figure(figsize=(PAGE_W_PT / PT_PER_INCH, 1.0))
     try:
-        return _draw_performance_legend(probe, frame, keys, intervals, 0.0)
+        return _draw_performance_legend(probe, frame, keys, 0.0)
     finally:
         plt.close(probe)
 
@@ -390,9 +391,9 @@ def _draw_page(  # noqa: PLR0913 - data, rows, bands, columns, title and aliases
     page_strata = [stratum for strata, _ in page_rows for stratum in strata]
     legend_frame = frame[frame.stratum.isin(page_strata)]
     if performance_only:
-        _draw_performance_legend(fig, legend_frame, list(plotted), intervals, BOTTOM_PT - 4.0)
+        _draw_performance_legend(fig, legend_frame, list(plotted), BOTTOM_PT - 4.0)
     else:
-        draw_panel_legends(fig, legend_frame, list(plotted), intervals, bottom_pt=BOTTOM_PT - 4.0)
+        draw_panel_legends(fig, legend_frame, list(plotted), bottom_pt=BOTTOM_PT - 4.0)
     endpoint_labels = {
         "AlphaNovo": "supported-modification sequencing",
         "RNoVA": "discovery + sequencing",
@@ -452,7 +453,8 @@ def composite(  # noqa: PLR0913 - runtag, cell, metric, family, destination and 
     frame, _ = load_panel_data(runtag, cell_root, min_psms)
     intervals = load_intervals(runtag)
     write_panel_evidence(frame, out_dir)
-    rows = row_specs(frame, COMPOSITE_STRATA_PER_ROW, family)
+    per_row = SINGLE_COLUMN_STRATA_PER_ROW if len(columns) == 1 else COMPOSITE_STRATA_PER_ROW
+    rows = row_specs(frame, per_row, family)
     if not rows:
         raise ValueError("no strata to composite")
 
@@ -464,7 +466,7 @@ def composite(  # noqa: PLR0913 - runtag, cell, metric, family, destination and 
     bands = [measure_tick_band_pt(stratum_labels(plot_frame, strata)) for strata, _ in rows]
     title_band_pt = measure_title_band_pt([caption for _, caption in rows])
     legend_frame = plot_frame.loc[plot_frame.stratum.isin(plotted_strata)]
-    legend_height_pt = _measure_legend_height_pt(legend_frame, intervals, performance_only=family == "capability")
+    legend_height_pt = _measure_legend_height_pt(legend_frame, performance_only=family == "capability")
     pages = paginate(bands, title_band_pt, legend_height_pt, _alias_key_height_pt(aliases))
     metric_slug = "recall_precision" if metric == "both" else metric
     stem = f"ptm_holdout_v083_composite_{metric_slug}" + ("" if family == "all" else f"_{family}")
@@ -473,7 +475,6 @@ def composite(  # noqa: PLR0913 - runtag, cell, metric, family, destination and 
         list(legend_frame.model.unique()),
         out_dir,
         f"{stem}_legend",
-        intervals,
         support_types=family != "capability",
     )
 
@@ -501,7 +502,7 @@ def composite(  # noqa: PLR0913 - runtag, cell, metric, family, destination and 
         plt.close(fig)
         logger.info(
             f"composited {len(indices)} rows, {sum(len(rows[index][0]) for index in indices)} strata, "
-            f"183.0 x {page_h_pt / PT_PER_INCH * 25.4:.1f} mm -> {written}"
+            f"{PAGE_W_PT / PT_PER_INCH * 25.4:.1f} x {page_h_pt / PT_PER_INCH * 25.4:.1f} mm -> {written}"
         )
 
 
