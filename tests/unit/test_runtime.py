@@ -328,7 +328,7 @@ class TestDataModuleInitialization:
     def test_fragment_loss_loads_all_training_fragment_fields(self, controller):
         controller.config.data.dataset_type = "streaming"
         with omegaconf.open_dict(controller.config.data):
-            controller.config.data.hf_streaming = {"shuffle_buffer_size": 100, "use_precursor_ms1_peak_mz": False}
+            controller.config.data.hf_streaming = {"shuffle_buffer_size": 100, "precursor_input": "observed"}
         controller.config.training.multi_objective.enabled = True
         controller.config.training.multi_objective.fragment_annotation.enabled = True
 
@@ -377,7 +377,7 @@ class TestDataModuleInitialization:
         assert controller.datamodule.eval_batch_size == 32
 
     def test_initialize_data_module_hf_uses_data_hf_streaming_config(self, test_config):
-        """HF datamodule wiring reads the shuffle buffer and precursor_ms1_peak_mz option from data.hf_streaming."""
+        """HF datamodule wiring reads the shuffle buffer and precursor_input option from data.hf_streaming."""
         config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
         config.logs.wandb.enable = False
         config.logs.comet.enable = False
@@ -391,7 +391,7 @@ class TestDataModuleInitialization:
         call_kwargs = mock_datamodule.call_args.kwargs
         assert call_kwargs["dataset_type"] == "streaming"
         assert call_kwargs["hf_shuffle_buffer_size"] == int(config.data.hf_streaming.shuffle_buffer_size)
-        assert call_kwargs["use_precursor_ms1_peak_mz"] is False
+        assert call_kwargs["precursor_input"] == "observed"
 
 
 class TestGetStrategy:

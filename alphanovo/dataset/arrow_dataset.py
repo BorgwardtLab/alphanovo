@@ -19,6 +19,13 @@ from alphanovo.dataset.dataset import BaseSpectraDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.transforms import SpectrumTransform
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.io import get_worker_rng
+
+PRECURSOR_INPUT_COLUMNS = {
+    "observed": frozenset(),
+    "ms1_peak": frozenset({"precursor_ms1_peak_mz"}),
+    "instrument": frozenset({"precursor_ms1_peak_mz", "precursor_instrument_mono_mz", "precursor_selected"}),
+}
 
 
 def _discover_shards(root: Path) -> list[str]:
@@ -90,10 +97,19 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
     skip_unavailable_charge : bool
         Skip spectra with missing or zero charge before preprocessing, preserving
         stored spectrum identities. Skip counts describe each worker's iteration.
-    use_precursor_ms1_peak_mz : bool
-        Use ``precursor_ms1_peak_mz``, the measured m/z of the lowest isotope peak of the label seen
-        in MS1 (the monoisotopic peak when it is seen), as the observed precursor m/z. Rows whose
-        ``precursor_ms1_peak_mz`` is NaN keep ``precursor_mz_observed``.
+    precursor_input : {"observed", "ms1_peak", "instrument"}
+        Which stored value becomes the observed precursor m/z. ``"observed"`` keeps
+        ``precursor_mz_observed``. ``"ms1_peak"`` takes ``precursor_ms1_peak_mz``, the measured m/z of
+        the lowest isotope peak of the label seen in MS1, and keeps ``precursor_mz_observed`` where it
+        is NaN. ``"instrument"`` gives a row of the peptide the instrument selected
+        (``precursor_selected``) what inference reads for its spectrum: the stored monoisotopic m/z
+        (``precursor_instrument_mono_mz``), or ``precursor_mz_observed``, the isolation centre, where
+        none is stored. A row of another peptide takes ``precursor_ms1_peak_mz`` as under
+        ``"ms1_peak"``.
+    isolation_centre_swap_prob : float
+        Under ``"instrument"``, probability that a row with a stored monoisotopic m/z reads the
+        isolation centre of its spectrum instead, the value an acquisition reports where it stores no
+        monoisotopic m/z.
     """
 
     def __init__(  # noqa: PLR0913
@@ -117,9 +133,18 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         alphabet: Alphabet | None = None,
         max_length: int | None = None,
         skip_unavailable_charge: bool = False,
-        use_precursor_ms1_peak_mz: bool = False,
+        precursor_input: str = "observed",
+        isolation_centre_swap_prob: float = 0.0,
     ) -> None:
         super().__init__()
+        if precursor_input not in PRECURSOR_INPUT_COLUMNS:
+            raise ValueError(
+                f"precursor_input must be one of {sorted(PRECURSOR_INPUT_COLUMNS)}, got {precursor_input!r}"
+            )
+        if not 0.0 <= isolation_centre_swap_prob <= 1.0:
+            raise ValueError(f"isolation_centre_swap_prob must be in [0, 1], got {isolation_centre_swap_prob}")
+        if isolation_centre_swap_prob > 0.0 and precursor_input != "instrument":
+            raise ValueError("isolation_centre_swap_prob needs precursor_input='instrument'")
         self.root_dir = Path(root_dir)
         self._augmentation = augmentation
         self._precursor_mz_noise_ppm = precursor_mz_noise_ppm
@@ -128,7 +153,8 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         self._alphabet = alphabet
         self._max_length = max_length
         self._skip_unavailable_charge = skip_unavailable_charge
-        self._use_precursor_ms1_peak_mz = use_precursor_ms1_peak_mz
+        self._precursor_input = precursor_input
+        self._isolation_centre_swap_prob = isolation_centre_swap_prob
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
         self._peak_field_columns = peak_field_columns
         self._preprocessing = preprocessing
@@ -166,8 +192,8 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         self._append_isolation_window_columns(available, where="materialized HF dataset")
 
         required = set(self._columns) | {"mzs", "intensities"} | set(self._peak_field_columns)
-        if self._use_precursor_ms1_peak_mz:
-            required |= {"precursor_ms1_peak_mz", "precursor_mz_observed"}
+        if self._precursor_input != "observed":
+            required |= PRECURSOR_INPUT_COLUMNS[self._precursor_input] | {"precursor_mz_observed"}
         missing = sorted(required - available)
         if missing:
             raise ValueError(f"Columns {missing} not found in materialized HF dataset.")
@@ -250,14 +276,28 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         )
         return positions > self._max_length + 2
 
+    def _precursor_input_mz(self, row: dict[str, Any]) -> float:
+        """Return the observed precursor m/z of one row under ``precursor_input``."""
+        observed = row["precursor_mz_observed"]
+        if self._precursor_input == "instrument" and row["precursor_selected"]:
+            stored = row["precursor_instrument_mono_mz"]
+            if np.isnan(stored):
+                return observed
+            swap = (
+                self._isolation_centre_swap_prob > 0.0 and get_worker_rng().random() < self._isolation_centre_swap_prob
+            )
+            return observed if swap else stored
+        peak = row["precursor_ms1_peak_mz"]
+        return observed if np.isnan(peak) else peak
+
     def _build_streamed_item(self, row: dict[str, Any]) -> dict[str, Any]:
         """Select peaks and quantize precursor m/z, returning a collatable item.
 
         Raw precursor m/z fields are rounded to float32 to match the in-memory HDF
         path before the per-item model precursor value is built.
         """
-        if self._use_precursor_ms1_peak_mz and not np.isnan(row["precursor_ms1_peak_mz"]):
-            row = {**row, "precursor_mz_observed": row["precursor_ms1_peak_mz"]}
+        if self._precursor_input != "observed":
+            row = {**row, "precursor_mz_observed": self._precursor_input_mz(row)}
         mzs = np.asarray(row["mzs"], dtype=np.float32)
         intensities = np.asarray(row["intensities"], dtype=np.float32)
         peak_fields = {col: np.asarray(row[col], dtype=np.int64) for col in self._peak_field_columns}

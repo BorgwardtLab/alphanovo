@@ -8,4 +8,4 @@ dataset_type: streaming
 context_path: ${data.dais_prefix}v0.8/context/contexts_PTCM598.json
 hf_streaming:
   shuffle_buffer_size: 1000000
-  use_precursor_ms1_peak_mz: false
+  precursor_input: observed

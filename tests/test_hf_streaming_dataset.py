@@ -297,12 +297,12 @@ def hf_split_with_precursor_ms1_peak_mz(tmp_path: Path) -> Path:
 
 
 @pytest.mark.parametrize(
-    ("use_precursor_ms1_peak_mz", "precursor_mz_observed_expected"),
-    [(True, [499.7, 599.8]), (False, [500.2, 599.8])],
+    ("precursor_input", "precursor_mz_observed_expected"),
+    [("ms1_peak", [499.7, 599.8]), ("observed", [500.2, 599.8])],
 )
 def test_hf_streaming_dataset_uses_precursor_ms1_peak_mz_where_present(
     hf_split_with_precursor_ms1_peak_mz: Path,
-    use_precursor_ms1_peak_mz: bool,  # noqa: FBT001
+    precursor_input: str,
     precursor_mz_observed_expected: list[float],
 ) -> None:
     dataset = StreamingDataset(
@@ -310,7 +310,7 @@ def test_hf_streaming_dataset_uses_precursor_ms1_peak_mz_where_present(
         is_preprocessed=True,
         shuffle_buffer_size=100,
         seed=42,
-        use_precursor_ms1_peak_mz=use_precursor_ms1_peak_mz,
+        precursor_input=precursor_input,
     )
 
     items = list(dataset)
@@ -326,7 +326,83 @@ def test_hf_streaming_dataset_precursor_ms1_peak_mz_requires_column(hf_split_wit
             is_preprocessed=True,
             shuffle_buffer_size=100,
             seed=42,
-            use_precursor_ms1_peak_mz=True,
+            precursor_input="ms1_peak",
+        )
+
+
+@pytest.fixture
+def hf_split_with_instrument_precursor(tmp_path: Path) -> Path:
+    """Three rows of one charge: a stored value, no stored value, and a peptide the instrument did not select."""
+    data = {name: [*values, values[0]] for name, values in _sample_shard_data().items()}
+    data["precursor_mz_observed"] = [500.7, 599.8, 500.7]
+    data["precursor_instrument_mono_mz"] = [500.2, float("nan"), 500.2]
+    data["precursor_ms1_peak_mz"] = [float("nan"), 599.3, 501.4]
+    data["precursor_selected"] = [True, True, False]
+    return _make_hf_split(tmp_path, "hf_instrument_precursor", [data])
+
+
+@pytest.mark.parametrize(
+    ("isolation_centre_swap_prob", "precursor_mz_observed_expected"),
+    [(0.0, [500.2, 599.8, 501.4]), (1.0, [500.7, 599.8, 501.4])],
+)
+def test_hf_streaming_dataset_instrument_precursor_input(
+    hf_split_with_instrument_precursor: Path,
+    isolation_centre_swap_prob: float,
+    precursor_mz_observed_expected: list[float],
+) -> None:
+    dataset = StreamingDataset(
+        root_dir=hf_split_with_instrument_precursor,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+        precursor_input="instrument",
+        isolation_centre_swap_prob=isolation_centre_swap_prob,
+    )
+
+    items = list(dataset)
+    expected = [float(np.float32(value)) for value in precursor_mz_observed_expected]
+    assert [float(item["precursor_mz_observed"]) for item in items] == expected
+    assert [float(item["model_precursor_mz"]) for item in items] == expected
+
+
+def test_hf_streaming_dataset_isolation_centre_swap_share(hf_split_with_instrument_precursor: Path) -> None:
+    dataset = StreamingDataset(
+        root_dir=hf_split_with_instrument_precursor,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+        precursor_input="instrument",
+        isolation_centre_swap_prob=0.25,
+    )
+
+    stored_row = [float(next(iter(dataset))["model_precursor_mz"]) for _ in range(400)]
+    swapped = sum(value == float(np.float32(500.7)) for value in stored_row)
+    assert set(stored_row) == {float(np.float32(500.2)), float(np.float32(500.7))}
+    assert 60 <= swapped <= 140
+
+
+def test_hf_streaming_dataset_instrument_precursor_requires_columns(hf_split_with_precursor_ms1_peak_mz: Path) -> None:
+    with pytest.raises(ValueError, match="precursor_instrument_mono_mz"):
+        StreamingDataset(
+            root_dir=hf_split_with_precursor_ms1_peak_mz,
+            is_preprocessed=True,
+            shuffle_buffer_size=100,
+            seed=42,
+            precursor_input="instrument",
+        )
+
+
+def test_hf_streaming_dataset_isolation_centre_swap_needs_instrument_input(
+    hf_split_with_precursor_ms1_peak_mz: Path,
+) -> None:
+    with pytest.raises(ValueError, match="isolation_centre_swap_prob"):
+        StreamingDataset(
+            root_dir=hf_split_with_precursor_ms1_peak_mz,
+            is_preprocessed=True,
+            shuffle_buffer_size=100,
+            seed=42,
+            precursor_input="ms1_peak",
+            isolation_centre_swap_prob=0.25,
         )
 
 

@@ -65,9 +65,10 @@ class DeNovoDataModule(pl.LightningDataModule):
         Precursor matching mode (``'ppm'`` or ``'window'``). Isolation windows are
         loaded for the validation/test splits only when this is ``'window'``; the
         training split never loads them.
-    use_precursor_ms1_peak_mz : bool
-        Streaming datasets only: use ``precursor_ms1_peak_mz`` as the observed precursor m/z
-        where a row has one.
+    precursor_input : {"observed", "ms1_peak", "instrument"}
+        Streaming datasets only: which stored value becomes the observed precursor m/z, see
+        ``HFStreamingDataset``. The training split draws the isolation centre swap of
+        ``augmentation_config``.
 
     Notes
     -----
@@ -98,7 +99,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         is_preprocessed: bool = False,
         include_rt: bool = False,
         hf_shuffle_buffer_size: int,
-        use_precursor_ms1_peak_mz: bool = False,
+        precursor_input: str = "observed",
         augmentation_config: AugmentationConfig | None = None,
         train_peak_field_columns: tuple[str, ...] = (),
         enable_peak_features: bool = False,
@@ -140,7 +141,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.seed = seed
         self.include_rt = include_rt
         self.hf_shuffle_buffer_size = hf_shuffle_buffer_size
-        self.use_precursor_ms1_peak_mz = use_precursor_ms1_peak_mz
+        self.precursor_input = precursor_input
         self.train_peak_field_columns = train_peak_field_columns
         self.enable_peak_features = enable_peak_features
 
@@ -166,8 +167,8 @@ class DeNovoDataModule(pl.LightningDataModule):
             raise ValueError("Streaming datasets require exactly one split directory path.")
         return normalized[0]
 
-    # TODO: Refactor setup into smaller helpers so C901 and PLR0912 suppressions can be removed.
-    def setup(self, stage: str | None = None) -> None:  # noqa: C901, PLR0912
+    # TODO: Refactor setup into smaller helpers so C901, PLR0912 and PLR0915 suppressions can be removed.
+    def setup(self, stage: str | None = None) -> None:  # noqa: C901, PLR0912, PLR0915
         """
         Set up the PyTorch Datasets.
 
@@ -193,7 +194,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         if self.dataset_type == "streaming":
             dataset_kwargs["shuffle_buffer_size"] = self.hf_shuffle_buffer_size
             dataset_kwargs["seed"] = self.seed
-            dataset_kwargs["use_precursor_ms1_peak_mz"] = self.use_precursor_ms1_peak_mz
+            dataset_kwargs["precursor_input"] = self.precursor_input
         else:
             dataset_kwargs["limit_loaded_files"] = self.limit_loaded_files
 
@@ -211,6 +212,8 @@ class DeNovoDataModule(pl.LightningDataModule):
                 train_kwargs["precursor_mz_noise_ppm"] = (
                     self.augmentation_config.precursor_mz_noise_sigma_ppm if self.augmentation_config.enabled else 0.0
                 )
+                if self.dataset_type == "streaming" and self.augmentation_config.enabled:
+                    train_kwargs["isolation_centre_swap_prob"] = self.augmentation_config.isolation_centre_swap_prob
             self.train_dataset = make_dataset_fn(self.train_paths, **train_kwargs)
             if self.dataset_type == "streaming":
                 logger.info(f"Training dataset (global examples): {self.train_dataset.global_num_examples}")
