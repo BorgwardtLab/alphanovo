@@ -1,7 +1,11 @@
 # Training entry-point root (scripts/train.py). Overrides below apply via _self_,
-# so they beat the base group defaults but still yield to CLI args.
+# so they beat the base group defaults but still yield to CLI args. The defaults train
+# on 2 nodes of 8 GPUs for an effective batch of 8,192 spectra; override compute.* to
+# match a smaller allocation.
 defaults:
   - base
+  - override data: dais_metaptcm_merged_training_20261128_hf
+  - override debug: train_epoch_14375
   - _self_
 
 hydra:
@@ -13,5 +17,25 @@ hydra:
 # decoding and is set so that checkpoint hyperparameters stay as they were.
 inference:
   precursor_match_mode: ppm
+# The swap needs the instrument precursor input of the default data preset; set it to 0
+# when training on a preset with another precursor input.
+augmentation:
+  isolation_centre_swap_prob: 0.25
 model:
   use_constraints: true
+  decode_direction: c_to_n
+loaders:
+  train_batch_size: 512
+  val_batch_size: 512
+compute:
+  devices: 8
+  num_nodes: 2
+training:
+  max_epochs: 8
+  max_steps: 115000
+  accumulate_grad_batches: 1
+  val_check_interval: 0.2
+  cosine_end_lr_factor: 0.0
+  checkpoint:
+    every_n_train_steps: 14375
+    save_on_train_epoch_end: false

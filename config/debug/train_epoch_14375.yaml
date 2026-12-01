@@ -1,0 +1,7 @@
+# Ends each training epoch after 14,375 batches per rank, so the 8 epochs of train.yaml
+# give 115,000 optimizer steps and validation runs every 2,875 steps.
+enable: true
+limit_train_batches: 14375
+limit_val_batches: null
+limit_test_batches: null
+limit_predict_batches: null

@@ -8,3 +8,4 @@ dataset_type: streaming
 context_path: ${data.mpib_prefix}metaptcm/v0.8/context/contexts_PTCM598.json
 hf_streaming:
   shuffle_buffer_size: 500000
+  precursor_input: observed

@@ -421,6 +421,26 @@ class TestTrainingOnlyGating:
             assert "precursor_mz_noise_ppm" not in call
             assert call["load_isolation_windows"] is load_eval_windows
 
+    def test_in_memory_training_warns_that_the_swap_is_ignored(self, caplog):
+        dm = DeNovoDataModule(
+            train_paths="/fake/train",
+            alphabet=MagicMock(),
+            augmentation_config=AugmentationConfig(enabled=True, isolation_centre_swap_prob=0.25),
+            hf_shuffle_buffer_size=100,
+            precursor_match_mode="ppm",
+        )
+        captured_calls = []
+
+        def fake_dataset(*args, **kwargs):
+            captured_calls.append(kwargs)
+            return MagicMock(__len__=MagicMock(return_value=100))
+
+        with patch.dict("alphanovo.model.datamodule.DATASET_CLASSES", {"in_memory": fake_dataset}):
+            dm.setup(stage="fit")
+
+        assert "isolation_centre_swap_prob" not in captured_calls[0]
+        assert "Ignoring isolation_centre_swap_prob=0.25" in caplog.text
+
     def test_peak_fields_are_loaded_only_for_training(self):
         dm = DeNovoDataModule(
             train_paths="/fake/train",
