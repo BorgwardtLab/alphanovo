@@ -183,7 +183,8 @@ def _whole_graph_masks(graph: tuple, source_masks: set[int]) -> set[int]:
     return result
 
 
-def _ordered_queries(peptide: str, evidence: PeptideMappingEvidence) -> tuple[str, ...]:
+def ordered_queries(peptide: str, evidence: PeptideMappingEvidence) -> tuple[str, ...]:
+    """Return the I/L-normalized peptide and mass-equivalent queries that support masks are keyed by."""
     return tuple(
         sorted({normalize_peptide_sequence(peptide), *map(normalize_peptide_sequence, evidence.mass_equivalents)})
     )
@@ -303,7 +304,7 @@ def _cached_parent_masks(parent: str) -> tuple:
 
 
 def _freeze_support(peptide: str, item: PeptideMappingEvidence, support: dict) -> dict:
-    queries = set(_ordered_queries(peptide, item))
+    queries = set(ordered_queries(peptide, item))
     queries.update(render_pattern(parse_pattern(pattern)) for pattern in item.anchor_bags)
     return {query: tuple(sorted(support.get(query, ()))) for query in sorted(queries)}
 
@@ -313,7 +314,7 @@ def _recover_peptide(peptide: str) -> dict:
     shared = shared_inputs()
     item = shared["evidence"][peptide]
     normalized = normalize_peptide_sequence(peptide)
-    queries = _ordered_queries(peptide, item)
+    queries = ordered_queries(peptide, item)
     bags = {render_pattern(parse_pattern(pattern)) for pattern in item.anchor_bags}
     support, ordered_masks = defaultdict(set), defaultdict(set)
     for parent in item.alpha_representatives:

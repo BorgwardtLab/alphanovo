@@ -44,7 +44,7 @@ from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.imgt import PAIR_COLUMNS
 from experiments.plasma.parallel import forked_map, shared_inputs
 from experiments.plasma.provenance.airr_inputs import donor_sort_key
-from experiments.plasma.provenance.framework_support import framework_support
+from experiments.plasma.provenance.framework_support import framework_support, ordered_queries
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, read_mapping_evidence, read_peptides
 
 PEPTIDE_ALPHABET = re.compile(r"^[A-Z]+$")
@@ -381,11 +381,7 @@ def _mass_variants(
     support: dict,
 ) -> Iterator[OrderedVariant]:
     for peptide in peptides:
-        variants = {normalize_peptide_sequence(peptide)}
-        variants.update(
-            normalize_peptide_sequence(sequence) for sequence in evidence_by_peptide[peptide].mass_equivalents
-        )
-        for sequence in sorted(variants):
+        for sequence in ordered_queries(peptide, evidence_by_peptide[peptide]):
             for mask in support[peptide][sequence]:
                 if sequence:
                     yield OrderedVariant(peptide, sequence, mask)
