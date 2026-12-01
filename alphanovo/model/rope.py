@@ -28,14 +28,13 @@ References
 """
 
 import math
-from typing import Self, override
 
 import torch
 import torch.nn.functional as F  # noqa: N812
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 from torch import Tensor, nn
 
-from alphanovo.model.cache import DecoderBuffers
+from alphanovo.model.cache import DecoderCache, PackedProjections
 from alphanovo.tokenizers.direction import DecodeDirection
 
 try:
@@ -590,10 +589,6 @@ class RoPEDecoderLayer(nn.Module):
         self.dropout1 = nn.Dropout(dropout)
         self.dropout2 = nn.Dropout(dropout)
 
-        self.register_buffer("packed_self_weight", None, persistent=False)
-        self.register_buffer("packed_self_bias", None, persistent=False)
-        self.register_buffer("packed_gate_up", None, persistent=False)
-
     def forward(  # noqa: PLR0913
         self,
         tgt: Tensor,
@@ -801,27 +796,16 @@ class RoPEDecoderLayer(nn.Module):
         return self.dropout2(self.cross_o(out))
 
     @torch.no_grad()
-    def pack_projections(self) -> None:
-        """Refresh inference projections from the current checkpoint weights before prefill."""
-        projections = (self.self_q, self.self_k, self.self_v)
-        self.packed_self_weight = self._pack([proj.weight for proj in projections], self.packed_self_weight)
-        self.packed_self_bias = self._pack([proj.bias for proj in projections], self.packed_self_bias)
+    def pack_projections(self) -> PackedProjections:
+        """Concatenate the current self-attention and SwiGLU input weights for cached decoding."""
+        gate_up = None
         if isinstance(self.ffn, SwiGLUFFN):
-            self.packed_gate_up = self._pack([self.ffn.w_gate.weight, self.ffn.w_up.weight], self.packed_gate_up)
-
-    @staticmethod
-    def _pack(tensors: list[Tensor], buffer: Tensor | None) -> Tensor:
-        source = tensors[0]
-        if buffer is not None and (buffer.device != source.device or buffer.dtype != source.dtype):
-            buffer = None
-        return torch.cat(tensors, out=buffer)
-
-    @override
-    def train(self, mode: bool = True) -> Self:
-        """Release inference projections when changing between training and evaluation."""
-        if mode != self.training:
-            self.packed_self_weight = self.packed_self_bias = self.packed_gate_up = None
-        return super().train(mode)
+            gate_up = torch.cat((self.ffn.w_gate.weight, self.ffn.w_up.weight))
+        return PackedProjections(
+            self_weight=torch.cat((self.self_q.weight, self.self_k.weight, self.self_v.weight)),
+            self_bias=torch.cat((self.self_q.bias, self.self_k.bias, self.self_v.bias)),
+            gate_up=gate_up,
+        )
 
     def project_cross_keys(self, memory: Tensor, cross_rope_k: Tensor) -> tuple[Tensor, Tensor]:
         """Project and rotate encoder peaks once per spectrum."""
@@ -830,71 +814,97 @@ class RoPEDecoderLayer(nn.Module):
         k = apply_rope(k, cross_rope_k)
         return k.transpose(1, 2), self.cross_v(memory).view(shape).transpose(1, 2)
 
-    def forward_cached(  # noqa: PLR0913
-        self,
-        tgt: Tensor,
-        self_rope_q: Tensor,
-        cross_rope_q: Tensor,
-        buffers: DecoderBuffers,
-        layer: int,
-        position: Tensor | None,
-        self_mask: Tensor | None,
-        length: int | None = None,
+    def prefill_cached(
+        self, tgt: Tensor, self_rope_q: Tensor, cross_rope_q: Tensor, cache: DecoderCache, layer: int
     ) -> Tensor:
-        """Decode a seed once per spectrum or advance each beam by one position.
+        """Decode the seed once per spectrum and store its keys and values for every beam.
 
         Parameters
         ----------
         tgt : Tensor
-            Decoder embeddings for spectra during prefill or beams during an increment.
+            Precursor and seed embeddings of shape ``(spectra, steps, dim_model)``.
         self_rope_q, cross_rope_q : Tensor
-            Signed cumulative mass and theoretical fragment m/z rotations at the current peptide positions.
-        buffers : DecoderBuffers
-            Beam histories, projected spectrum keys and values, and the peak padding mask.
+            Signed cumulative mass and theoretical fragment m/z rotations at the seed positions.
+        cache : DecoderCache
+            Generation state with allocated storage and packed projections.
         layer : int
-            Decoder layer index in the shared storage.
-        position : Tensor or None
-            Device index for a single-token write. Prefill uses a causal seed block.
-        self_mask : Tensor or None
-            Mask for the populated prefix when attending over the fixed graph capacity.
-        length : int or None
-            Live prefix length for eager attention.
+            Index of this layer in the decoder stack.
 
         Returns
         -------
         Tensor
-            Decoder embeddings after self-attention, cross-attention and the feed-forward layer.
+            Layer output of the same shape as ``tgt``.
         """
-        rows, steps, dim = tgt.shape
+        q, k, v = self._cached_self_projections(tgt, self_rope_q, cache.projections[layer])
+        keys, values = cache.self_kv[:, layer]
+        steps = tgt.size(1)
+        # Each beam starts from the same seed. Broadcasting avoids an expanded prefill.
+        for history, seed in ((keys, k), (values, v)):
+            history[..., :steps, :].unflatten(0, (tgt.size(0), -1)).copy_(seed[:, None])
+        out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        return self._finish_cached_layer(tgt, out, cross_rope_q, cache, layer)
+
+    def step_cached(
+        self, tgt: Tensor, self_rope_q: Tensor, cross_rope_q: Tensor, cache: DecoderCache, layer: int
+    ) -> Tensor:
+        """Append one position to each beam's history and attend over the populated prefix.
+
+        Parameters
+        ----------
+        tgt : Tensor
+            Embedding of each beam's newest token, shape ``(spectra * beams, 1, dim_model)``.
+        self_rope_q, cross_rope_q : Tensor
+            Signed cumulative mass and theoretical fragment m/z rotations at the new position.
+        cache : DecoderCache
+            Generation state whose ``length`` is the position being written.
+        layer : int
+            Index of this layer in the decoder stack.
+
+        Returns
+        -------
+        Tensor
+            Layer output of the same shape as ``tgt``.
+        """
+        q, k, v = self._cached_self_projections(tgt, self_rope_q, cache.projections[layer])
+        keys, values = cache.self_kv[:, layer]
+        position = cache.length
+        keys[..., position : position + 1, :] = k
+        values[..., position : position + 1, :] = v
+        history = position + 1
+        out = F.scaled_dot_product_attention(q, keys[..., :history, :], values[..., :history, :])
+        return self._finish_cached_layer(tgt, out, cross_rope_q, cache, layer)
+
+    def _cached_self_projections(
+        self, tgt: Tensor, self_rope_q: Tensor, projections: PackedProjections
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        """Project queries, keys and values in one matrix multiply and rotate queries and keys."""
+        rows, steps, _ = tgt.shape
         q, k, v = (
-            F.linear(self.norm1(tgt), self.packed_self_weight, self.packed_self_bias)
+            F.linear(self.norm1(tgt), projections.self_weight, projections.self_bias)
             .reshape(rows, steps, 3, self.n_head, self.head_dim)
             .unbind(2)
         )
         q = apply_rope(q, self_rope_q)
         k = apply_rope(k, self_rope_q[:, :, :1])
-        k, v = k.transpose(1, 2), v.transpose(1, 2)
-        keys, values = buffers.layer_keys[layer], buffers.layer_values[layer]
-        if position is None:
-            # Each beam starts from the same seed. Broadcasting avoids an expanded prefill.
-            for dest, src in ((keys, k), (values, v)):
-                dest[..., :steps, :].unflatten(0, (rows, -1)).copy_(src[:, None])
-        else:
-            keys.index_copy_(2, position, k)
-            values.index_copy_(2, position, v)
-            k, v = keys[..., :length, :], values[..., :length, :]
+        return q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
 
-        out = F.scaled_dot_product_attention(q.transpose(1, 2), k, v, attn_mask=self_mask, is_causal=position is None)
-        tgt = tgt + self.dropout1(self.self_o(out.transpose(1, 2).reshape_as(tgt)))
+    def _finish_cached_layer(
+        self, tgt: Tensor, self_attention: Tensor, cross_rope_q: Tensor, cache: DecoderCache, layer: int
+    ) -> Tensor:
+        """Apply the self-attention output, cross-attention to the spectrum and the feed-forward block."""
+        rows, steps, dim = tgt.shape
+        tgt = tgt + self.dropout1(self.self_o(self_attention.transpose(1, 2).reshape_as(tgt)))
 
+        # Stack each spectrum's beams along the query axis so they share its encoder keys and values.
+        cross_keys, cross_values = cache.cross_kv[:, layer]
         q = self.cross_q(self.norm2(tgt)).view(rows, steps, self.n_head, self.head_dim)
-        k, v = buffers.cross_kv[:, layer].unbind()
-        q = apply_rope(q, cross_rope_q).reshape(k.size(0), -1, self.n_head, self.head_dim).transpose(1, 2)
-        out = F.scaled_dot_product_attention(q, k, v, attn_mask=buffers.cross_mask)
+        q = apply_rope(q, cross_rope_q).reshape(cross_keys.size(0), -1, self.n_head, self.head_dim).transpose(1, 2)
+        out = F.scaled_dot_product_attention(q, cross_keys, cross_values, attn_mask=cache.cross_mask)
         tgt = tgt + self.dropout2(self.cross_o(out.transpose(1, 2).reshape(rows, steps, dim)))
 
         hidden = self.norm3(tgt)
-        if isinstance(self.ffn, SwiGLUFFN):
-            gate, up = F.linear(hidden, self.packed_gate_up).chunk(2, dim=-1)
+        gate_up = cache.projections[layer].gate_up
+        if gate_up is not None:
+            gate, up = F.linear(hidden, gate_up).chunk(2, dim=-1)
             return tgt + self.ffn.dropout(self.ffn.w_down(F.silu(gate) * up))
         return tgt + self.ffn(hidden)

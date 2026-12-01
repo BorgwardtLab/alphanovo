@@ -632,7 +632,7 @@ class TestDecoderIntegration:
         memory = torch.zeros(1, 2, 16)
         memory_mask = torch.zeros(1, 2, dtype=torch.bool)
         encoder_mz = torch.zeros(1, 2)
-        cache = DecoderCache(beams=1, compile_decoder=False) if use_cache else None
+        cache = DecoderCache(beams=1) if use_cache else None
 
         with pytest.raises(ValueError, match=r"mass_basis rotary_dim \(6\) exceeds decoder head_dim \(4\)"):
             decoder(None, precursors, memory, memory_mask, encoder_mz, mass_basis=MassBasis(6), past_key_values=cache)

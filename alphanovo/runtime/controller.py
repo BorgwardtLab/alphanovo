@@ -398,7 +398,6 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         """
         self._initialize_inference_trainer()
         self.initialize_model(load_weights=True)
-        self.model.compile_decoder = self.config.inference.compile_decoder
 
     def evaluate_prepared(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results | None:
         """Run one evaluation pass with an already-prepared trainer and model.

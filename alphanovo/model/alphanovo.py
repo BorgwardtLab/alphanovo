@@ -12,7 +12,7 @@ from transformers.modeling_outputs import BaseModelOutput
 from transformers.utils.generic import ModelOutput
 
 from alphanovo.dataset.types import BatchDict
-from alphanovo.model.cache import DecoderBufferPool, DecoderCache
+from alphanovo.model.cache import DecoderCache
 from alphanovo.model.context import ContextConfig, build_context_components, project_context
 from alphanovo.model.decoder import DecoderOutput, PeptideDecoder, PrecursorEncodingMode
 from alphanovo.model.denovo import DeNovoModel
@@ -120,8 +120,6 @@ class AlphaNovo(
         gradients every this many optimizer steps. ``None`` disables the diagnostic.
     use_kv_cache : bool, optional
         Whether autoregressive inference uses an incremental decoder KV cache.
-    compile_decoder : bool, optional
-        Compile cached CUDA increments for repeated inference batches.
     context_config : ContextConfig
         Context conditioning configuration.
     **kwargs : Dict
@@ -168,7 +166,6 @@ class AlphaNovo(
         do_sample: bool = False,
         varlen: bool = False,
         use_kv_cache: bool = True,
-        compile_decoder: bool = False,
         enable_peak_features: bool = False,
         gradient_cosine_interval: int | None = None,
         final_layer_norm: bool = False,
@@ -290,7 +287,6 @@ class AlphaNovo(
             final_layer_norm=final_layer_norm,
         )
         decoder_kwargs = {
-            "inference_buffers": DecoderBufferPool(),
             "dim_model": self.dim_model,
             "n_head": self.n_head,
             "dim_feedforward": self.dim_feedforward,
@@ -354,7 +350,6 @@ class AlphaNovo(
         )
 
         self.use_kv_cache = use_kv_cache
-        self.compile_decoder = compile_decoder
 
         # HuggingFace Transformers configuration.
         self.config = PretrainedConfig(

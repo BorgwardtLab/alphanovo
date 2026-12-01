@@ -17,7 +17,6 @@ isotope_error_range: [0, 1]
 min_peptide_len: 6
 
 deterministic: false
-compile_decoder: false
 sort_by_precursor_mass: true
 
 compute_metrics: false

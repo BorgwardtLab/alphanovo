@@ -87,14 +87,6 @@ per spectrum. Set `model.use_kv_cache=false` for full-prefix recomputation.
 `inference.deterministic=true` requests deterministic PyTorch algorithms.
 Inference defaults to `false`. Training uses `training.deterministic`.
 
-`inference.compile_decoder=true` compiles cached single-token CUDA increments.
-Both decoder directions reuse attention storage. The first batch on a supported GPU
-records a CUDA Graph. When a batch with the same spectrum and beam counts exceeds
-the padded peak capacity, the encoder buffers grow and the decoder records a new
-graph. Subsequent batches reuse that capacity. Different batch or beam counts,
-including a partial final batch, use eager decoding. CPU inference also uses eager
-decoding. Compilation can change beam rankings at mixed precision.
-
 In-memory prediction batches spectra by increasing neutral precursor mass
 (`inference.sort_by_precursor_mass=true`). Export restores each candidate's
 original `source_file`, `spec_idx` and beam rank. Changing the padded peak

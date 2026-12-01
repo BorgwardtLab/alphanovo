@@ -51,7 +51,6 @@ def test_hardware_composition(hydra_config, root: str, beams: int, card: str) ->
         assert cfg.loaders.train_batch_size == cfg.loaders.val_batch_size == 8
     assert cfg.training.precision == ("16-mixed" if card == "rtx5000" else "bf16-mixed")
     assert cfg.model.varlen is (card != "rtx5000")
-    assert cfg.inference.compile_decoder is False
     assert cfg.model.n_beams == beams
 
 

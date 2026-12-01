@@ -1,18 +1,15 @@
 """Decoder module."""
 
 import math
-from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal, Self, get_args, override
+from typing import Literal, get_args
 
 import torch
 import torch.nn.functional as F  # noqa: N812
 from depthcharge.components.encoders import FloatEncoder
 from torch import nn
-from torch._dynamo import is_inductor_supported
-from torch.utils._triton import has_triton
 
-from alphanovo.model.cache import DecoderBufferPool, DecoderBuffers, DecoderCache
+from alphanovo.model.cache import DecoderCache
 from alphanovo.model.packing import PackedEncoderOutput
 
 try:  # noqa: SIM105
@@ -116,8 +113,6 @@ class PeptideDecoder(nn.Module):
         If True, accept optional context vectors for conditioning.
     decode_direction : DecodeDirection, optional
         Biological token order fixed for this checkpoint.
-    inference_buffers : DecoderBufferPool, optional
-        Reusable attention storage shared by the two inference decoders.
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
@@ -142,7 +137,6 @@ class PeptideDecoder(nn.Module):
         token_dropout: float = 0.0,
         token_dropout_row_fraction: float = 0.5,
         decode_direction: DecodeDirection = "n_to_c",
-        inference_buffers: DecoderBufferPool | None = None,
     ) -> None:
         super().__init__()
         assert 0.0 <= token_dropout <= 1.0, f"token_dropout must be in [0, 1], got {token_dropout}"
@@ -151,8 +145,6 @@ class PeptideDecoder(nn.Module):
         )
 
         self.alphabet = alphabet
-        self._inference_buffers = inference_buffers if inference_buffers is not None else DecoderBufferPool()
-        self._compiled_increment: Callable | None = None
         self.head_dim = dim_model // n_head
         self.token_dropout = token_dropout
         self.token_dropout_row_fraction = token_dropout_row_fraction
@@ -520,39 +512,6 @@ class PeptideDecoder(nn.Module):
         if packed_encoder is not None:
             raise ValueError("packed_encoder is not supported on the KV-cache decode path.")
 
-    @override
-    def train(self, mode: bool = True) -> Self:
-        """Release compiled inference storage when switching modes."""
-        if mode != self.training:
-            self._clear_compiled_cache()
-        return super().train(mode)
-
-    @override
-    def _apply(self, fn: Callable, recurse: bool = True) -> Self:
-        self._clear_compiled_cache()
-        return super()._apply(fn, recurse=recurse)
-
-    def _clear_compiled_cache(self) -> None:
-        self._inference_buffers.clear()
-        self._compiled_increment = None
-
-    def _prepare_buffers(self, cache: DecoderCache, reference: torch.Tensor) -> DecoderBuffers:
-        batch, heads, _, width = reference.shape
-        shape = (len(self.layers), batch, heads, self.pos_embedding.num_embeddings, width)
-        cache.compile_decoder = (
-            cache.compile_decoder
-            and not self.training
-            and reference.is_cuda
-            and is_inductor_supported()
-            and has_triton()
-        )
-        buffers = self._inference_buffers.acquire(cache, shape, reference)
-        if cache.compile_decoder and self._compiled_increment is None:
-            self._compiled_increment = torch.compile(
-                self._increment, fullgraph=True, dynamic=False, mode="reduce-overhead"
-            )
-        return buffers
-
     @torch.inference_mode()
     def _forward_cached(  # noqa: PLR0913
         self,
@@ -567,38 +526,25 @@ class PeptideDecoder(nn.Module):
         *,
         mass_basis: MassBasis,
     ) -> DecoderOutput:
-        """Prefill at spectrum batch size, then advance each beam by one token."""
+        """Prefill once per spectrum, then advance each beam by one token."""
         cache = past_key_values
         if cache.length:
             if sequences is None or step_mass_last is None:
                 raise ValueError("A new token and step_mass_last are required on KV-cache increments.")
-            self_rope_q, cross_rope_q = self._cached_query_rotations(step_mass_last, precursors, cache.div_term)
-            if cache.compile_decoder:
-                torch.compiler.cudagraph_mark_step_begin()
-                # Greedy decoding retains earlier logits past the next graph replay.
-                # A singleton beam slice is already contiguous but retains the changing prefix stride.
-                tokens = sequences.contiguous().view(-1, 1)
-                logits = self._compiled_increment(tokens, self_rope_q, cross_rope_q, cache.buffers).clone()
-            else:
-                logits = self._increment(sequences, self_rope_q, cross_rope_q, cache.buffers, cache.length + 1)
-            cache.length += 1
-            cache.buffers.position.add_(1)
-            return DecoderOutput(logits, sequences)
+            return DecoderOutput(self._step_cached(sequences, step_mass_last, precursors, cache), sequences)
 
         tokens = self._resolve_input_tokens(sequences, precursors)
         tgt, mass = self._embed_inputs(tokens, precursors, context)
         cache.div_term = mass_basis.log_div_term.exp()
         self_rope_q, cross_rope_q = self._cached_query_rotations(mass, precursors, cache.div_term)
         self._cache_encoder(cache, memory, memory_key_padding_mask, encoder_mz)
+        cache.projections = [layer.pack_projections() for layer in self.layers]
         for i, layer in enumerate(self.layers):
-            layer.pack_projections()
-            tgt = layer.forward_cached(tgt, self_rope_q, cross_rope_q, cache.buffers, i, None, None)
+            tgt = layer.prefill_cached(tgt, self_rope_q, cross_rope_q, cache, i)
         cache.length = tgt.size(1)
-        cache.buffers.position.fill_(cache.length)
         logits, _ = self._project_logits(tgt)
-        if cache.beams > 1:
-            logits = logits.repeat_interleave(cache.beams, dim=0)
-        return DecoderOutput(logits, tokens if sequences is None else sequences)
+        # Beams share the seed, so prefill ran once per spectrum.
+        return DecoderOutput(logits.repeat_interleave(cache.beams, dim=0), tokens if sequences is None else sequences)
 
     def _cached_query_rotations(
         self, mass: torch.Tensor, precursors: torch.Tensor, divisors: torch.Tensor
@@ -614,32 +560,27 @@ class PeptideDecoder(nn.Module):
     def _cache_encoder(
         self, cache: DecoderCache, memory: torch.Tensor, padding_mask: torch.Tensor, encoder_mz: torch.Tensor
     ) -> None:
+        """Project and rotate each layer's encoder keys and values once per spectrum."""
         cross_rope_k = MassBasis.from_divisors(peak_key_coordinates(encoder_mz), cache.div_term)
-        peaks = encoder_mz.size(1)
         for i, layer in enumerate(self.layers):
-            key, value = layer.project_cross_keys(memory, cross_rope_k)
+            keys, values = layer.project_cross_keys(memory, cross_rope_k)
             if i == 0:
-                cache.buffers = self._prepare_buffers(cache, key)
-                cache.buffers.cross_mask.fill_(-torch.inf)
-                mask = cache.buffers.cross_mask[..., :peaks]
-                mask.zero_()
-                if padding_mask is not None:
-                    mask.masked_fill_(padding_mask[:, None, None, :], -torch.inf)
-            cache.buffers.cross_kv[0, i, ..., :peaks, :].copy_(key)
-            cache.buffers.cross_kv[1, i, ..., :peaks, :].copy_(value)
+                # The first projection sets the storage dtype under autocast.
+                cache.allocate(layers=len(self.layers), capacity=self.pos_embedding.num_embeddings, cross_keys=keys)
+                cache.cross_mask.masked_fill_(padding_mask[:, None, None, :], -torch.inf)
+            cache.cross_kv[0, i] = keys
+            cache.cross_kv[1, i] = values
 
-    def _increment(
-        self,
-        tokens: torch.Tensor,
-        self_rope_q: torch.Tensor,
-        cross_rope_q: torch.Tensor,
-        buffers: DecoderBuffers,
-        length: int | None = None,
+    def _step_cached(
+        self, tokens: torch.Tensor, step_mass_last: torch.Tensor, precursors: torch.Tensor, cache: DecoderCache
     ) -> torch.Tensor:
-        tgt = self.embed_dropout(self.aa_encoder(tokens) * self.embed_scale + self.pos_embedding(buffers.position))
-        mask = (buffers.positions <= buffers.position)[None, None, None, :] if length is None else None
+        """Embed each beam's newest token at the next position and return its logits."""
+        self_rope_q, cross_rope_q = self._cached_query_rotations(step_mass_last, precursors, cache.div_term)
+        tgt = self.aa_encoder(tokens) * self.embed_scale + self.pos_embedding.weight[cache.length]
+        tgt = self.embed_dropout(tgt)
         for i, layer in enumerate(self.layers):
-            tgt = layer.forward_cached(tgt, self_rope_q, cross_rope_q, buffers, i, buffers.position, mask, length)
+            tgt = layer.step_cached(tgt, self_rope_q, cross_rope_q, cache, i)
+        cache.length += 1
         logits, _ = self._project_logits(tgt)
         return logits
 
