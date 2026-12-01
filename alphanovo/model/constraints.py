@@ -45,6 +45,9 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         Range of isotope errors to consider (min, max).
     eos_token_id : int
         End-of-sequence token ID (never masked).
+    num_beams : int
+        Generation rows per spectrum. Constraint tensors are built once on the
+        precursors' device for this beam count.
     """
 
     def __init__(  # noqa: PLR0913
@@ -54,40 +57,35 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         precursor_mass_tol: float,
         isotope_error_range: tuple[int, int],
         eos_token_id: int,
+        num_beams: int,
         isolation_windows: torch.Tensor | None = None,
         precursor_match_mode: str = "ppm",
     ) -> None:
-        self.precursors = precursors
         self.alphabet = alphabet
-        self.precursor_mass_tol = precursor_mass_tol
-        self.isolation_windows = isolation_windows
-        self.precursor_match_mode = precursor_match_mode
-        self.isotope_error_range = isotope_error_range
         self.eos_token_id = eos_token_id
+        self.n_spectra = precursors.size(0)
+        self.num_beams = num_beams
 
-        self.min_mass_correction = sum(self.alphabet.masses[aa] for aa in self.alphabet.aa_neg_mass[1:])
-        self._cache_key: tuple[int, torch.device] | None = None
-
-    def _cache_mass_constraints(self, num_beams: int, device: torch.device) -> None:
-        charges = self.precursors[:, 1].to(device).repeat_interleave(num_beams)
-        token_masses = self.alphabet.token_masses.to(device)
-        dtype = torch.promote_types(token_masses.dtype, charges.dtype)
+        device = precursors.device
+        self.token_masses = alphabet.token_masses.to(device)
+        self.charges = precursors[:, 1].repeat_interleave(num_beams)
+        dtype = torch.promote_types(self.token_masses.dtype, self.charges.dtype)
         _, upper_bound_mz = compute_isotope_adjusted_precursor_bounds(
-            precursors=self.precursors,
-            isolation_windows=self.isolation_windows,
-            precursor_mass_tol=self.precursor_mass_tol,
-            isotope_error_range=self.isotope_error_range,
-            precursor_match_mode=self.precursor_match_mode,
+            precursors=precursors,
+            isolation_windows=isolation_windows,
+            precursor_mass_tol=precursor_mass_tol,
+            isotope_error_range=isotope_error_range,
+            precursor_match_mode=precursor_match_mode,
             device=device,
             dtype=dtype,
             repeat_interleave=num_beams,
         )
-        self._cached_upper_bound_mz = upper_bound_mz.amax(dim=1, keepdim=True)
-        self._precursor_charges = charges
-        self._proton_mass_per_precursor = charges * MASS_PROTON
-        self._min_mz_increase = (token_masses.to(dtype) + self.min_mass_correction) / charges[:, None].to(dtype)
-        self._prefix_token_masses = token_masses
-        self._cache_key = (num_beams, device)
+        # A token is masked only when it exceeds every isotope-adjusted bound.
+        self.upper_bound_mz = upper_bound_mz.amax(dim=1, keepdim=True)
+        self.proton_mass = self.charges * MASS_PROTON
+        # Later negative-mass residues can lower the final mass, so use the smallest reachable increase.
+        min_mass_correction = sum(alphabet.masses[aa] for aa in alphabet.aa_neg_mass[1:])
+        self.min_mz_increase = (self.token_masses.to(dtype) + min_mass_correction) / self.charges[:, None].to(dtype)
 
     def __call__(self, input_ids: torch.Tensor, scores: torch.Tensor) -> torch.Tensor:
         """Modify scores to -inf for tokens that exceed the isolation window upper bound.
@@ -104,15 +102,17 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):
         torch.Tensor
             Modified scores with invalid tokens masked to -inf.
         """
-        num_beams = input_ids.shape[0] // self.precursors.shape[0]
-        if self._cache_key != (num_beams, scores.device):
-            self._cache_mass_constraints(num_beams, scores.device)
+        if input_ids.size(0) != self.n_spectra * self.num_beams:
+            raise ValueError(
+                f"Expected {self.n_spectra} spectra x {self.num_beams} beams = "
+                f"{self.n_spectra * self.num_beams} generation rows, got {input_ids.size(0)}."
+            )
 
         # Incremental addition can move a candidate across the mass bound.
         prefix, _ = self.alphabet.trim_after_eos(input_ids)
-        neutral_mass = self._prefix_token_masses[prefix].sum(dim=1) + MASS_H2O
-        current_mz = (neutral_mass + self._proton_mass_per_precursor) / self._precursor_charges
-        mask = current_mz[:, None] + self._min_mz_increase > self._cached_upper_bound_mz
+        neutral_mass = self.token_masses[prefix].sum(dim=1) + MASS_H2O
+        current_mz = (neutral_mass + self.proton_mass) / self.charges
+        mask = current_mz[:, None] + self.min_mz_increase > self.upper_bound_mz
         mask[:, self.eos_token_id] = False
         scores.masked_fill_(mask, float("-inf"))
 
@@ -142,9 +142,9 @@ class TerminalModificationLogitsProcessor(LogitsProcessor):
     Parameters
     ----------
     n_term_indices : torch.Tensor
-        Indices of standalone N-terminal modification tokens.
+        Indices of standalone N-terminal modification tokens, on the generation device.
     c_term_indices : torch.Tensor
-        Indices of standalone C-terminal modification tokens.
+        Indices of standalone C-terminal modification tokens, on the generation device.
     eos_token_id : int
         End-of-sequence token ID.
     min_length : int
@@ -166,9 +166,6 @@ class TerminalModificationLogitsProcessor(LogitsProcessor):
         self.end_terminal_indices = c_term_indices if decode_direction == "n_to_c" else n_term_indices
         self.eos_token_id = eos_token_id
         self.min_length = min_length
-        self._device_tensors: dict[
-            tuple[torch.device, torch.dtype], tuple[torch.Tensor, torch.Tensor, torch.Tensor]
-        ] = {}
 
     def __call__(self, input_ids: torch.Tensor, scores: torch.Tensor) -> torch.Tensor:
         """Mask invalid terminal-modification continuations.
@@ -185,26 +182,19 @@ class TerminalModificationLogitsProcessor(LogitsProcessor):
         torch.Tensor
             Modified scores with invalid N-term tokens masked to -inf.
         """
-        key = (scores.device, scores.dtype)
-        if key not in self._device_tensors:
-            self._device_tensors[key] = (
-                self.start_terminal_indices.to(scores.device),
-                self.end_terminal_indices.to(scores.device),
-                scores.new_full((), float("-inf")),
-            )
-        start_terminal_indices, end_terminal_indices, masked_score = self._device_tensors[key]
         seq_len = input_ids.size(1)
 
-        if start_terminal_indices.numel() and seq_len > 1:
-            scores.index_fill_(1, start_terminal_indices, float("-inf"))
+        if self.start_terminal_indices.numel() and seq_len > 1:
+            scores.index_fill_(1, self.start_terminal_indices, float("-inf"))
 
-        if end_terminal_indices.numel():
+        if self.end_terminal_indices.numel():
             if seq_len - 1 < self.min_length:
-                scores.index_fill_(1, end_terminal_indices, float("-inf"))
+                scores.index_fill_(1, self.end_terminal_indices, float("-inf"))
 
-            ending_rows = (input_ids[:, -1:] == end_terminal_indices).any(dim=1, keepdim=True)
+            # Rows ending in a terminal modification keep only their EOS logit.
+            ending_rows = (input_ids[:, -1:] == self.end_terminal_indices).any(dim=1, keepdim=True)
             eos_scores = scores[:, self.eos_token_id].clone()
-            torch.where(ending_rows, masked_score, scores, out=scores)
+            scores.masked_fill_(ending_rows, float("-inf"))
             scores[:, self.eos_token_id] = eos_scores
 
         return scores

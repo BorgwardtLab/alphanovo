@@ -504,8 +504,8 @@ class InferenceHelpersMixin:
             ),
             # Keep standalone terminal modifications at the correct model-order boundary.
             TerminalModificationLogitsProcessor(
-                n_term_indices=self.alphabet.possible_n_term_mod_tokens,
-                c_term_indices=self.alphabet.possible_c_term_mod_tokens,
+                n_term_indices=self.alphabet.possible_n_term_mod_tokens.to(precursors.device),
+                c_term_indices=self.alphabet.possible_c_term_mod_tokens.to(precursors.device),
                 eos_token_id=self.alphabet.eos_idx,
                 min_length=self.min_peptide_len,
                 decode_direction=decode_direction,
@@ -519,6 +519,7 @@ class InferenceHelpersMixin:
                 precursor_mass_tol=self.precursor_mass_tol,
                 isotope_error_range=self.isotope_error_range,
                 eos_token_id=self.alphabet.eos_idx,
+                num_beams=self.generation_config.num_beams,
                 isolation_windows=isolation_windows,
                 precursor_match_mode=self.precursor_match_mode,
             )

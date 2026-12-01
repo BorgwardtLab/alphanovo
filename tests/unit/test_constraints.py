@@ -108,13 +108,6 @@ def test_terminal_modification_at_end_forces_eos(alphabet, direction, device):
     n_term = alphabet.possible_n_term_mod_tokens
     c_term = alphabet.possible_c_term_mod_tokens
     start, end = (n_term, c_term) if direction == "n_to_c" else (c_term, n_term)
-    processor = TerminalModificationLogitsProcessor(
-        n_term_indices=n_term,
-        c_term_indices=c_term,
-        eos_token_id=alphabet.eos_idx,
-        min_length=1,
-        decode_direction=direction,
-    )
     input_ids = torch.tensor([[alphabet.cls_idx, token] for token in (end[0], alphabet.tok_to_idx["A"], end[-1])])
     scores = torch.arange(3 * alphabet.vocab_size, dtype=torch.float32).reshape(3, -1)
     scores[0, alphabet.eos_idx] = -torch.inf
@@ -124,6 +117,13 @@ def test_terminal_modification_at_end_forces_eos(alphabet, direction, device):
     expected[:, alphabet.eos_idx] = scores[:, alphabet.eos_idx]
 
     for target in dict.fromkeys([torch.device("cpu"), device]):
+        processor = TerminalModificationLogitsProcessor(
+            n_term_indices=n_term.to(target),
+            c_term_indices=c_term.to(target),
+            eos_token_id=alphabet.eos_idx,
+            min_length=1,
+            decode_direction=direction,
+        )
         actual = processor(input_ids.to(target), scores.to(target, copy=True))
         assert torch.equal(actual.cpu(), expected)
 
@@ -148,6 +148,7 @@ def test_masks_tokens_exceeding_mass(alphabet, precursors):
         precursor_mass_tol=10.0,  # 10 ppm
         isotope_error_range=(0, 1),
         eos_token_id=alphabet.eos_idx,
+        num_beams=1,
     )
 
     # Create a sequence that's close to the precursor mass
@@ -172,6 +173,7 @@ def test_isolation_window_upper_bound_masks_tokens(alphabet, offset, masked):
         precursor_mass_tol=10.0,
         isotope_error_range=(0, 1),
         eos_token_id=alphabet.eos_idx,
+        num_beams=1,
         isolation_windows=torch.tensor([[hypothetical_mz - offset, 0.7, 0.7]]),
         precursor_match_mode="window",
     )
@@ -194,6 +196,7 @@ def test_per_spectrum_isolation_window_controls_masking(alphabet):
         precursor_mass_tol=10.0,
         isotope_error_range=(0, 0),
         eos_token_id=alphabet.eos_idx,
+        num_beams=1,
         isolation_windows=wide_window,
         precursor_match_mode="window",
     )
@@ -203,6 +206,7 @@ def test_per_spectrum_isolation_window_controls_masking(alphabet):
         precursor_mass_tol=10.0,
         isotope_error_range=(0, 0),
         eos_token_id=alphabet.eos_idx,
+        num_beams=1,
         isolation_windows=tight_window,
         precursor_match_mode="window",
     )
@@ -227,6 +231,7 @@ def test_ppm_mode_masks_token_inside_window_but_outside_ppm_tolerance(alphabet):
         precursor_mass_tol=10.0,
         isotope_error_range=(0, 0),
         eos_token_id=alphabet.eos_idx,
+        num_beams=1,
         precursor_match_mode="ppm",
     )
     scores = torch.zeros(1, alphabet.vocab_size)
@@ -234,6 +239,20 @@ def test_ppm_mode_masks_token_inside_window_but_outside_ppm_tolerance(alphabet):
     processed_scores = processor(input_ids, scores)
 
     assert processed_scores[0, token_id] == float("-inf")
+
+
+def test_mass_constraint_rejects_rows_outside_its_beam_count(alphabet, precursors):
+    processor = PrecursorMassLogitsProcessor(
+        precursors=precursors,
+        alphabet=alphabet,
+        precursor_mass_tol=10.0,
+        isotope_error_range=(0, 1),
+        eos_token_id=alphabet.eos_idx,
+        num_beams=2,
+    )
+    input_ids = torch.full((3, 1), alphabet.cls_idx)
+    with pytest.raises(ValueError, match="2 spectra x 2 beams = 4 generation rows, got 3"):
+        processor(input_ids, torch.zeros(3, alphabet.vocab_size))
 
 
 def test_generation_constraints_include_precursor_mass_processor(alphanovo_model):
@@ -252,7 +271,7 @@ def test_warm_constraint_list_replays_with_new_tokens(alphanovo_model):
     """All constraints must use device data throughout a captured decoding step."""
     alphabet = alphanovo_model.alphabet
     processors, _ = alphanovo_model._create_generation_constraints(
-        torch.tensor([[3000.0, 2.0, 1501.0]]), decode_direction="n_to_c"
+        torch.tensor([[3000.0, 2.0, 1501.0]], device="cuda"), decode_direction="n_to_c"
     )
     prefixes = torch.full((2, alphanovo_model.min_peptide_len + 1), alphabet.tok_to_idx["A"], device="cuda")
     prefixes[:, 0] = alphabet.cls_idx
@@ -283,21 +302,21 @@ def test_cached_mass_constraint_matches_exact_prefix_at_boundary(alphabet, match
     bounds = alphabet.calc_mass_batch_from_tokens(prefixes, charges) + increases[candidate] / charges
     bounds[1] = torch.nextafter(bounds[1], torch.zeros_like(bounds[1]))
     offsets = torch.zeros_like(bounds)
-    precursors = torch.stack((offsets, charges, bounds), dim=1).cpu()
-    windows = torch.stack((bounds, offsets, offsets), dim=1).cpu()
+    precursors = torch.stack((offsets, charges, bounds), dim=1)
+    windows = torch.stack((bounds, offsets, offsets), dim=1)
     if match_mode == "window":
         precursors[:, 2] += 1
-    processor = PrecursorMassLogitsProcessor(
-        precursors=precursors,
-        alphabet=alphabet,
-        precursor_mass_tol=0.0,
-        isotope_error_range=(0, 1),
-        eos_token_id=alphabet.eos_idx,
-        precursor_match_mode=match_mode,
-        isolation_windows=windows,
-    )
-    processor(prefixes.cpu(), torch.zeros(2, alphabet.vocab_size))
     for beams in (1, 3):
+        processor = PrecursorMassLogitsProcessor(
+            precursors=precursors,
+            alphabet=alphabet,
+            precursor_mass_tol=0.0,
+            isotope_error_range=(0, 1),
+            eos_token_id=alphabet.eos_idx,
+            num_beams=beams,
+            precursor_match_mode=match_mode,
+            isolation_windows=windows,
+        )
         beam_charges = charges.repeat_interleave(beams)
         beam_bounds = bounds.repeat_interleave(beams)
         beam_prefixes = prefixes.repeat_interleave(beams, dim=0)
@@ -336,6 +355,7 @@ def test_joint_constraints_work_together(alphabet, precursors):
                 precursor_mass_tol=10.0,
                 isotope_error_range=(0, 1),
                 eos_token_id=alphabet.eos_idx,
+                num_beams=1,
                 precursor_match_mode="ppm",
             ),
         ]
