@@ -5,10 +5,10 @@ from dataclasses import replace
 import pandas as pd
 import pytest
 
+from alphanovo.utils.figures.baselines import MODEL_ORDER
 from experiments.benchmark.compositing import render_unfiltered_bars as bars
 from experiments.benchmark.compositing.figure_data import DATASET, BenchmarkData
 from experiments.benchmark.gallery_figures import RegimeColumn
-from experiments.benchmark.plotting import MODEL_ORDER
 
 
 @pytest.fixture

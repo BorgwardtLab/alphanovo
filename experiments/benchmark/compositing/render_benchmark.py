@@ -21,7 +21,7 @@ from matplotlib.ticker import FuncFormatter, MaxNLocator, PercentFormatter
 from matplotlib.transforms import Bbox
 
 from alphanovo.utils.figures.bands import normalize_tick_label_sizes
-from alphanovo.utils.figures.baselines import BASELINE_COLORS
+from alphanovo.utils.figures.baselines import BASELINE_COLORS, bold_alphanovo
 from alphanovo.utils.figures.defaults import (
     MIN_FONT_PT,
     plot_settings,
@@ -477,6 +477,7 @@ def _score_selection_statistics(
     peptide_identities: Path | None = None,
 ) -> pd.DataFrame:
     summaries, draws = [], {}
+    source_models = data.source_models
     frames = load_scored_psms(SOURCE_ROOT, data.models)
     if peptide_identities is not None:
         identities = pd.read_csv(peptide_identities, dtype=str, keep_default_na=False)
@@ -486,7 +487,7 @@ def _score_selection_statistics(
         if peptide_identities is not None:
             summary = _add_unique_peptide_counts(summary, selected)
         summaries.append(summary.assign(dataset=DATASET, benchmark=index, species=";".join(column.species)))
-        draws.update({f"{index}__{model}": values for model, values in replicates.items()})
+        draws.update({f"{index}__{model}": replicates[model] for model in source_models})
     statistics = pd.concat(summaries, ignore_index=True)
     assert not statistics.duplicated(["model", "benchmark"]).any()
     assert statistics["fdr_target"].eq(fdr_target).all()
@@ -720,9 +721,7 @@ def _draw_recovery_panel(ax: Axes, data: HlaRowData) -> None:
         fontsize=CELL_TICK_LABEL_SIZE_PT,
     )
     ax.tick_params(axis="y", left=False, labelleft=True, pad=1.0)
-    for model, label in zip(data.recovery.index, ax.get_yticklabels(), strict=True):
-        if model == "AlphaNovo":
-            label.set_fontweight("bold")
+    bold_alphanovo(ax.get_yticklabels())
     ax.set_xlim(0, 1.25)
     ax.set_xticks([0.0, 0.5, 1.0])
     ax.xaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))

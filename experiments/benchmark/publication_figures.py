@@ -7,9 +7,8 @@ import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
 
-from alphanovo.utils.figures.baselines import BASELINE_COLORS
+from alphanovo.utils.figures.baselines import BASELINE_COLORS, MODEL_DISPLAY, ordered_models
 from alphanovo.utils.figures.defaults import plot_settings
-from experiments.benchmark.plotting import DISPLAY_LABELS, ordered_models
 from experiments.benchmark.pr_reporting import precision_band
 
 
@@ -188,6 +187,6 @@ def scientific_species_label(species: str) -> str:
     """
     words = species.replace("-", "_").split("_")
     if len(words) < 2:
-        return DISPLAY_LABELS.get(species, species)
+        return "Coverage" if species == "coverage" else MODEL_DISPLAY.get(species, species)
     abbreviated = abbreviate_species(words).replace(" ", r"\ ")
     return rf"$\it{{{abbreviated}}}$"

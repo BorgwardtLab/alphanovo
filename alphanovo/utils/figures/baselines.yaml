@@ -1,17 +1,16 @@
-# Canonical model names and shared colors from the Paul Tol bright/muted palette.
-AlphaNovo: "#4477AA"
-Casanovo: "#EE6677"
-CasaNovo: "#EE6677"
-InstaNovo: "#228833"
-InstaNovo+: "#CCBB44"
-PiPrimeNovo: "#66CCEE"
-AdaNovo: "#AA3377"
-PiHelixNovo: "#BBBBBB"
-PiHelixNovo2: "#EE7733"
-RefineNovo: "#44BB99"
-ContraNovo: "#AAAA00"
-ModaNovo: "#60999A"
-RNoVA: "#BB5566"
-InstaNovo-P: "#332288"
-PrimeNovo-PTM: "#882255"
-XuanjiNovo: "#8C564B"
+# Models in Figure 2 display order. A display override is needed only for a typeset name.
+AlphaNovo:     {abbreviation: AN,   color: "#4477AA", marker: "o"}
+Casanovo:      {abbreviation: CN,   color: "#EE6677", marker: "D"}
+InstaNovo:     {abbreviation: IN,   color: "#228833", marker: "s"}
+InstaNovo+:    {abbreviation: IN+,  color: "#CCBB44", marker: "^"}
+PiPrimeNovo:   {abbreviation: PP,   color: "#66CCEE", marker: "X", display: "π-PrimeNovo"}
+AdaNovo:       {abbreviation: AD,   color: "#AA3377", marker: "v"}
+PiHelixNovo:   {abbreviation: PH,   color: "#BBBBBB", marker: "p", display: "π-HelixNovo"}
+PiHelixNovo2:  {abbreviation: H2,   color: "#EE7733", marker: "h", display: "π-HelixNovo 2"}
+RefineNovo:    {abbreviation: RF,   color: "#44BB99", marker: ">"}
+ContraNovo:    {abbreviation: CT,   color: "#AAAA00", marker: "<"}
+ModaNovo:      {abbreviation: MD,   color: "#60999A", marker: "P"}
+RNoVA:         {abbreviation: RN,   color: "#BB5566", marker: "*"}
+XuanjiNovo:    {abbreviation: XN,   color: "#8C564B", marker: "x"}
+InstaNovo-P:   {abbreviation: IP,   color: "#332288", marker: "d"}
+PrimeNovo-PTM: {abbreviation: PP-P, color: "#882255", marker: "8", display: "π-PrimeNovo-PTM"}

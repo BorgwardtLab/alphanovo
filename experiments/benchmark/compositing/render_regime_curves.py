@@ -14,6 +14,7 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import PercentFormatter
 
 from alphanovo.utils.figures.bands import normalize_tick_label_sizes
+from alphanovo.utils.figures.baselines import bold_alphanovo, ordered_models
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style, create_figure
 from alphanovo.utils.figures.layout import (
@@ -38,7 +39,7 @@ from experiments.benchmark.compositing.figure_data import (
     regime_psm_groups,
 )
 from experiments.benchmark.native_score_threshold import validate_frames
-from experiments.benchmark.plotting import model_legend_handles, ordered_models
+from experiments.benchmark.plotting import model_legend_handles
 from experiments.benchmark.pr_reporting import full_threshold_curve
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -141,9 +142,7 @@ def _make_figure(data: BenchmarkData, frames: RegimeCurves) -> Figure:
             handletextpad=0.4,
             labelspacing=0.3,
         )
-        for text in legend.get_texts():
-            if text.get_text() == "AlphaNovo":
-                text.set_fontweight("bold")
+        bold_alphanovo(legend.get_texts())
         normalize_tick_label_sizes(fig, CELL_TICK_LABEL_SIZE_PT)
         fig.canvas.draw()
         align_benchmark_headers(fig, axes[0])

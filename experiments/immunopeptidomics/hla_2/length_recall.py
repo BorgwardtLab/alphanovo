@@ -3,9 +3,10 @@
 import matplotlib.pyplot as plt
 import pandas as pd
 
+from alphanovo.utils.figures.baselines import BASELINE_COLORS, BASELINE_MARKERS
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.immunopeptidomics.shared.novor import LengthBins
-from experiments.immunopeptidomics.shared.panel_style import count_backdrop, draw_order, model_color, model_marker
+from experiments.immunopeptidomics.shared.panel_style import count_backdrop, draw_order
 
 _LENGTH_LABELS = ["<=12", "13-15", "16-18", "19-21", ">=22"]
 LENGTH_BINS = LengthBins(
@@ -47,8 +48,8 @@ def draw_length_metric(
         ax.plot(
             xs,
             frames[model_key].set_index("len_bin")[metric_col].reindex(counts.index),
-            color=model_color(model_key),
-            marker=model_marker(model_key),
+            color=BASELINE_COLORS[model_key],
+            marker=BASELINE_MARKERS[model_key],
             clip_on=False,
         )
     # Six ragged bin labels collide head-on at single-column width; rotation is cheaper than dropping labels.

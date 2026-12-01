@@ -10,10 +10,11 @@ from matplotlib.text import Text
 from matplotlib.transforms import Bbox
 
 from alphanovo.utils.figures.bands import validate_stroke_widths, validate_tick_label_sizes
+from alphanovo.utils.figures.baselines import MODEL_ABBREVIATIONS, bold_alphanovo, model_legend_label
 from alphanovo.utils.figures.defaults import MIN_FONT_PT, plot_settings
 from alphanovo.utils.figures.layout import check_artwork
 from experiments.benchmark.gallery_figures import RegimeColumn, italic
-from experiments.benchmark.plotting import DISPLAY_LABELS, MODEL_ABBREVIATIONS, model_legend_handles
+from experiments.benchmark.plotting import model_legend_handles
 from experiments.benchmark.publication_figures import abbreviate_species
 
 FIGURE_TEXT_SIZE_PT = plot_settings.font_sizes["medium"]
@@ -199,9 +200,9 @@ def draw_model_legend(fig: Figure, models: Sequence[str]) -> None:
     assert handles, "the benchmark legend requires at least one model"
     if len(handles) > 2 * LEGEND_COLUMNS:
         raise ValueError(f"{len(handles)} models exceed the two-row legend capacity")
-    for model, tag, handle in zip(models, model_abbreviations(models), handles, strict=True):
+    for model, handle in zip(models, handles, strict=True):
         handle.set_markersize(PERFORMANCE_MARKER_SIZE_PT)
-        handle.set_label(f"{tag}: {DISPLAY_LABELS.get(model, model)}")
+        handle.set_label(model_legend_label(model))
     legend = fig.legend(
         handles=handles,
         loc="lower center",
@@ -216,9 +217,7 @@ def draw_model_legend(fig: Figure, models: Sequence[str]) -> None:
         handletextpad=0.3,
         labelspacing=0,
     )
-    for model, text in zip(models, legend.get_texts(), strict=True):
-        if model == "AlphaNovo":
-            text.set_fontweight("bold")
+    bold_alphanovo(legend.get_texts())
 
 
 def validate_composite_layout(

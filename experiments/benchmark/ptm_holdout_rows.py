@@ -20,6 +20,7 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.figures.bands import validate_stroke_widths
+from alphanovo.utils.figures.baselines import MODEL_DISPLAY, ordered_models
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.layout import add_axes_pt, save_artwork, text_width
@@ -38,7 +39,6 @@ from experiments.benchmark.ptm_holdout_panels import (
     load_panel_data,
     measure_panel_legend_height_pt,
     measure_title_band_pt,
-    ordered_models,
     ordered_strata,
     save_panel_legend,
     stratum_labels,
@@ -46,7 +46,6 @@ from experiments.benchmark.ptm_holdout_panels import (
     write_panel_evidence,
 )
 from experiments.benchmark.registry import DEFAULT_RUNTAG
-from experiments.immunopeptidomics.shared.panel_style import MODEL_DISPLAY
 
 app = typer.Typer(add_completion=False, help=__doc__)
 

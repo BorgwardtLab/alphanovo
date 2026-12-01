@@ -5,7 +5,7 @@ capability comparison, AlphaNovo has fixed support and RNoVA uses open discovery
 Each overlapping stratum retains its labelled PSM and backbone counts.
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -22,18 +22,13 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.transforms import ScaledTranslation
 
+from alphanovo.utils.figures.baselines import BASELINE_COLORS, MODEL_DISPLAY, MODEL_ORDER, ordered_models
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.units import PT_PER_INCH
 from experiments.benchmark.plotting import MAIN_FIGURE_EXCLUDED_MODELS
 from experiments.benchmark.ptm_holdout_bootstrap import validate_bootstrap_cell
 from experiments.benchmark.staging import bench_root
-from experiments.immunopeptidomics.shared.panel_style import (
-    MODEL_DISPLAY,
-    MODEL_ORDER,
-    draw_order,
-    model_color,
-    save_legend_handles,
-)
+from experiments.immunopeptidomics.shared.panel_style import draw_order, save_legend_handles
 
 CELL = "ptm_holdout"
 
@@ -293,12 +288,6 @@ _CAPABILITY_STYLES: dict[DecoderCapability, tuple[str, bool, str]] = {
 _CAPABILITY_LEGEND_ORDER: tuple[DecoderCapability, ...] = ("fixed", "open", "mass_only", "unsupported")
 
 
-def ordered_models(keys: Iterable[str]) -> list[str]:
-    """Return the included model keys in the shared figure order."""
-    included = set(keys)
-    return [key for key in MODEL_ORDER if key in included]
-
-
 def _marker_style(capability: DecoderCapability, color: str | tuple) -> dict[str, str | tuple | float]:
     marker, filled, _ = _CAPABILITY_STYLES[capability]
     return {
@@ -321,7 +310,7 @@ def capability_model_handles(keys: Sequence[str]) -> list[Line2D]:
             capability = "open"
         else:
             raise ValueError(f"capability model legend only supports full-fixed or open-discovery models, got {key!r}")
-        handles.append(Line2D([], [], **_marker_style(capability, model_color(key))))
+        handles.append(Line2D([], [], **_marker_style(capability, BASELINE_COLORS[key])))
     return handles
 
 
@@ -490,7 +479,7 @@ def draw_metric_horizontal(
     for key in draw_order(series):
         values = series[key].to_numpy()
         bounds = _interval_bounds(intervals, key, metric, strata, values)
-        color = model_color(key)
+        color = BASELINE_COLORS[key]
         _draw_intervals(ax, y, bounds, color)
         for capability, plotted in _capability_series(key, modification_names, values):
             ax.errorbar(
@@ -523,7 +512,7 @@ def coverage_labels(
     frame : pd.DataFrame
         Panel data, one row per (model, stratum, metric).
     keys : list[str]
-        `panel_style` model keys, in legend order.
+        Canonical model keys, in legend order.
     total_strata : int
         Stratum count of the benchmark, the denominator every model is judged against.
 
@@ -548,7 +537,7 @@ def _model_legend_entries(frame: pd.DataFrame, *, capability_only: bool) -> tupl
     if capability_only:
         handles.extend(capability_model_handles(keys))
     else:
-        handles.extend(Patch(facecolor=model_color(key), edgecolor="none") for key in keys)
+        handles.extend(Patch(facecolor=BASELINE_COLORS[key], edgecolor="none") for key in keys)
     return handles, coverage_labels(frame, keys, frame.stratum.nunique())
 
 

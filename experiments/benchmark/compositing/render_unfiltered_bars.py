@@ -13,6 +13,7 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import PercentFormatter
 
 from alphanovo.utils.figures.bands import normalize_tick_label_sizes
+from alphanovo.utils.figures.baselines import ordered_models
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style, create_figure
 from alphanovo.utils.figures.layout import (
@@ -35,7 +36,6 @@ from experiments.benchmark.compositing.benchmark_panels import (
     validate_composite_layout,
 )
 from experiments.benchmark.compositing.figure_data import DATASET, BenchmarkData, deserialize_figure_data
-from experiments.benchmark.plotting import ordered_models
 
 app = typer.Typer(add_completion=False, help=__doc__)
 

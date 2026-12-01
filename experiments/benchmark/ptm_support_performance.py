@@ -10,13 +10,13 @@ from loguru import logger
 from matplotlib.ticker import LogFormatter, PercentFormatter
 
 from alphanovo.utils.figures.bands import validate_stroke_widths
+from alphanovo.utils.figures.baselines import BASELINE_COLORS, BASELINE_MARKERS, MODEL_DISPLAY
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.layout import save_artwork
 from alphanovo.utils.logging import configure_logging
 from experiments.benchmark.ptm_holdout_panels import DEFAULT_MIN_PSMS, HEAD_TO_HEAD, load_panel_data
 from experiments.benchmark.registry import DEFAULT_RUNTAG
-from experiments.immunopeptidomics.shared.panel_style import MODEL_DISPLAY, model_color, model_marker
 
 # Adapted from alphanovo_baselines.ptm_support_performance's relationship join and
 # descriptive rank statistics, using current public products and shared styling:
@@ -70,8 +70,8 @@ def _draw_relationships(data: pd.DataFrame, statistics: pd.DataFrame, model: str
             data[column],
             data.value,
             s=plot_settings.marker_areas["large"],
-            color=model_color(model),
-            marker=model_marker(model),
+            color=BASELINE_COLORS[model],
+            marker=BASELINE_MARKERS[model],
             edgecolors="none",
             label=MODEL_DISPLAY[model],
             zorder=2,

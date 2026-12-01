@@ -3,12 +3,12 @@
 import pandas as pd
 from loguru import logger
 
+from alphanovo.utils.figures.baselines import MODEL_ORDER
 from experiments.benchmark.evaluation import ENTRY_KEYS
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
 from experiments.immunopeptidomics.shared.denovo_spectra import load_top_beam
 from experiments.immunopeptidomics.shared.input_evidence import entry_keys
 from experiments.immunopeptidomics.shared.motifs import AMINO_ACIDS, MirrorPopulation, join_mirror_predictions
-from experiments.immunopeptidomics.shared.panel_style import MODEL_ORDER
 
 CORES = BENCHMARKS["hla2_pxd6939"].binding_annotations
 GT_SET, DENOVO = "GT", "AlphaNovo"

@@ -35,8 +35,11 @@ def test_plot_data_zip_round_trip():
     hla = HlaRowData(
         kind="hla1",
         counts=counts,
-        metric_frames={"AlphaNovo": pd.DataFrame({"nAA": [9], "novor_recall": [0.75]})},
-        recovery=pd.DataFrame({"recovered": [3]}, index=["AlphaNovo"]),
+        metric_frames={
+            model: pd.DataFrame({"nAA": [9], "novor_recall": [recall]})
+            for model, recall in [("AlphaNovo", 0.75), ("Casanovo", 0.5), ("InstaNovo+", 0.25)]
+        },
+        recovery=pd.DataFrame({"recovered": [1, 2, 3]}, index=["InstaNovo+", "Casanovo", "AlphaNovo"]),
         motifs=(MotifData("A", ["AAAA"], ["AAAV"], {"n_search": 1}),),
     )
     data = FigureData(benchmark, hla, replace(hla, kind="hla2"))
@@ -47,6 +50,7 @@ def test_plot_data_zip_round_trip():
     assert metadata["benchmark"]["columns"] == [["Non-tryptic", ["a", "b"]]]
     assert "groups" not in metadata["benchmark"]
     for kind in ("hla1", "hla2"):
+        assert list(metadata[kind]["metric_frames"]) == ["AlphaNovo", "Casanovo", "InstaNovo+"]
         assert {"recall_metric", "precision_metric", "open_groove", "motif_xlabel"}.isdisjoint(metadata[kind])
 
     restored = deserialize_figure_data(payload)
@@ -65,4 +69,5 @@ def test_plot_data_zip_round_trip():
         assert actual.motifs == expected.motifs
         pd.testing.assert_series_equal(actual.counts, expected.counts)
         pd.testing.assert_frame_equal(actual.recovery, expected.recovery)
-        pd.testing.assert_frame_equal(actual.metric_frames["AlphaNovo"], expected.metric_frames["AlphaNovo"])
+        for model, frame in expected.metric_frames.items():
+            pd.testing.assert_frame_equal(actual.metric_frames[model], frame)

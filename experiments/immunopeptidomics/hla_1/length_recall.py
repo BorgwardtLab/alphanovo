@@ -3,9 +3,10 @@
 import matplotlib.pyplot as plt
 import pandas as pd
 
+from alphanovo.utils.figures.baselines import BASELINE_COLORS, BASELINE_MARKERS
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.immunopeptidomics.shared.novor import LengthBins
-from experiments.immunopeptidomics.shared.panel_style import count_backdrop, draw_order, model_color, model_marker
+from experiments.immunopeptidomics.shared.panel_style import count_backdrop, draw_order
 
 LENGTH_BINS = LengthBins(edges=(7, 8, 9, 10, 11), labels=pd.Index(range(8, 12), name="nAA"), include_empty=True)
 
@@ -35,8 +36,8 @@ def draw_length_metric(
         ax.plot(
             xs,
             frames[model_key].set_index("nAA")[metric_col].reindex(counts.index),
-            color=model_color(model_key),
-            marker=model_marker(model_key),
+            color=BASELINE_COLORS[model_key],
+            marker=BASELINE_MARKERS[model_key],
             clip_on=False,
         )
     ax.set_xticks(list(xs), [str(v) for v in counts.index])

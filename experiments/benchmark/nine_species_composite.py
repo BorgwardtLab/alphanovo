@@ -17,6 +17,7 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import PercentFormatter
 
 from alphanovo.utils.figures.bands import validate_stroke_widths
+from alphanovo.utils.figures.baselines import MODEL_ABBREVIATIONS, bold_alphanovo, model_legend_label, ordered_models
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.layout import columns, page_rect, save_artwork
@@ -25,12 +26,7 @@ from experiments.benchmark.curve_products import load_pr_catalog, load_psm_count
 from experiments.benchmark.gallery_data import BootstrapEvidence
 from experiments.benchmark.gallery_figures import intervals_from, regime_bar_panel
 from experiments.benchmark.nine_species_products import BAR_METRICS, load_bootstrap_products
-from experiments.benchmark.plotting import (
-    MAIN_FIGURE_EXCLUDED_MODELS,
-    MODEL_ABBREVIATIONS,
-    model_legend_handles,
-    ordered_models,
-)
+from experiments.benchmark.plotting import MAIN_FIGURE_EXCLUDED_MODELS, model_legend_handles
 from experiments.benchmark.pr_reporting import PrCurveCatalog
 from experiments.benchmark.publication_figures import draw_precision_cell, scientific_species_label
 from experiments.benchmark.registry import ModelSpec, load_models, resolve_path
@@ -191,7 +187,7 @@ def _draw_species_axis(  # noqa: PLR0913 - each axes binds a metric, its validat
 def _add_model_legend(figure: Figure, models: list[str]) -> None:
     handles = model_legend_handles(models)
     for model, handle in zip(models, handles, strict=True):
-        handle.set_label(f"{MODEL_ABBREVIATIONS[model]}: {handle.get_label()}")
+        handle.set_label(model_legend_label(model))
         handle.set_markersize(3)
     legend = figure.legend(
         handles=handles,
@@ -207,9 +203,7 @@ def _add_model_legend(figure: Figure, models: list[str]) -> None:
         handletextpad=0.3,
         labelspacing=0,
     )
-    for text in legend.get_texts():
-        if text.get_text().endswith("AlphaNovo"):
-            text.set_fontweight("bold")
+    bold_alphanovo(legend.get_texts())
 
 
 def _composite_figure(

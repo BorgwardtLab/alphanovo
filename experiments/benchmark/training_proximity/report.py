@@ -10,6 +10,7 @@ from matplotlib.patches import Patch
 from matplotlib.ticker import PercentFormatter
 
 from alphanovo.utils.figures.bands import validate_stroke_widths
+from alphanovo.utils.figures.baselines import BASELINE_COLORS, BASELINE_MARKERS, ordered_models
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure
 from alphanovo.utils.figures.layout import check_artwork
@@ -18,9 +19,7 @@ from experiments.immunopeptidomics.shared.panel_style import (
     BACKDROP_COLOR,
     compact_facet_rows,
     count_backdrop,
-    model_color,
     model_handles,
-    model_marker,
 )
 
 __all__ = [
@@ -213,7 +212,7 @@ def _draw_model_distances(
     estimable = selected[f"{metric}_interval_status"].eq("estimable").to_numpy()
     low = selected[f"{metric}_lo"].to_numpy()
     high = selected[f"{metric}_hi"].to_numpy()
-    color = model_color(model)
+    color = BASELINE_COLORS[model]
     axis.plot(positions, point, color=color, linewidth=plot_settings.linewidths["large"], zorder=5)
     # Draw absolute percentile endpoints: a percentile interval need
     # not contain the direct estimate, so asymmetric yerr can be negative.
@@ -239,7 +238,7 @@ def _draw_model_distances(
         axis.scatter(
             positions[mask],
             point[mask],
-            marker=model_marker(model),
+            marker=BASELINE_MARKERS[model],
             s=plot_settings.marker_areas["small"],
             facecolors=color if available else "white",
             edgecolors=color,
@@ -258,7 +257,7 @@ def draw_distances(metrics: pd.DataFrame, models: list[str], width: str, height_
     metrics : pandas.DataFrame
         Observed distance-bin metrics for all three supplement cohorts.
     models : list of str
-        Model keys in legend and drawing order.
+        Models to display in the shared benchmark order.
     width : str
         Shared figure-width preset.
     height_mm : float
@@ -272,6 +271,7 @@ def draw_distances(metrics: pd.DataFrame, models: list[str], width: str, height_
     assert set(metrics.cohort) == set(COHORTS)
     assert set(metrics.model) == set(models)
     assert len(models) == len(set(models))
+    models = ordered_models(models)
     figure, axes = create_figure(2, 3, figsize=(plot_settings.preset_sizes[width] / 25.4, height_mm / 25.4))
     handles = model_handles(models, markers=True)
     for handle in handles:

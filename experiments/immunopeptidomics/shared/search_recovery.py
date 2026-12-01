@@ -5,8 +5,8 @@ import numpy as np
 import pandas as pd
 from matplotlib.ticker import StrMethodFormatter
 
+from alphanovo.utils.figures.baselines import BASELINE_COLORS, MODEL_DISPLAY
 from alphanovo.utils.figures.defaults import plot_settings
-from experiments.immunopeptidomics.shared.panel_style import MODEL_DISPLAY, model_color
 
 
 def _peptide_set(values: pd.Series) -> set[str]:
@@ -58,7 +58,7 @@ def draw_recovery_counts(ax: plt.Axes, recovery: pd.DataFrame) -> None:
 
     counts = recovery["correctly_assigned_unique_peptides"]
     ys = list(range(len(counts)))
-    ax.barh(ys, counts.to_numpy(), color=[model_color(k) for k in counts.index], height=0.68, zorder=3)
+    ax.barh(ys, counts.to_numpy(), color=[BASELINE_COLORS[model] for model in counts.index], height=0.68, zorder=3)
     label_offset = denominator * 0.018
     for y, count in zip(ys, counts.to_numpy(), strict=True):
         ax.text(

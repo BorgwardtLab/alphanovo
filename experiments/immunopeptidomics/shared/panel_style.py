@@ -9,7 +9,7 @@ from matplotlib.artist import Artist
 from matplotlib.transforms import offset_copy
 
 from alphanovo.utils.figures.bands import validate_stroke_widths
-from alphanovo.utils.figures.baselines import BASELINE_COLORS, BASELINE_MARKERS
+from alphanovo.utils.figures.baselines import BASELINE_COLORS, BASELINE_MARKERS, MODEL_DISPLAY, ordered_models
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.labels import compact_count
 from alphanovo.utils.figures.layout import extent_pt, save_artwork
@@ -17,69 +17,11 @@ from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
 
 COL_W = plot_settings.preset_sizes["single"] / 25.4
 DPI = 300
-
-MODEL_ORDER = [
-    "AlphaNovo",
-    "InstaNovo+",
-    "InstaNovo",
-    "Casanovo",
-    "ModaNovo",
-    "PiPrimeNovo",
-    "RNoVA",
-    "AdaNovo",
-    "ContraNovo",
-    "RefineNovo",
-    "PiHelixNovo",
-    "PiHelixNovo2",
-    "XuanjiNovo",
-    "InstaNovo-P",
-    "PrimeNovo-PTM",
-]
-MODEL_DISPLAY = {
-    "AlphaNovo": "AlphaNovo",
-    "InstaNovo+": "InstaNovo+",
-    "InstaNovo": "InstaNovo",
-    "Casanovo": "Casanovo",
-    "ModaNovo": "ModaNovo",
-    "PiPrimeNovo": "π-PrimeNovo",
-    "RNoVA": "RNoVA",
-    "AdaNovo": "AdaNovo",
-    "ContraNovo": "ContraNovo",
-    "RefineNovo": "RefineNovo",
-    "PiHelixNovo": "π-HelixNovo",
-    "PiHelixNovo2": "π-HelixNovo 2",
-    "XuanjiNovo": "XuanjiNovo",
-    "InstaNovo-P": "InstaNovo-P",
-    "PrimeNovo-PTM": "π-PrimeNovo-PTM",
-}
-assert len(MODEL_ORDER) == len(set(MODEL_ORDER))
-assert set(MODEL_ORDER) == set(MODEL_DISPLAY) == set(BASELINE_MARKERS)
 BACKDROP_COLOR = "#e4e4e4"
 
 
-def model_color(model: str) -> str | tuple:
-    """Look up a model's colour in the shared baseline palette.
-
-    Parameters
-    ----------
-    model : str
-        Canonical model name.
-
-    Returns
-    -------
-    str or tuple
-        Matplotlib colour used for the model across benchmark panels.
-    """
-    return BASELINE_COLORS[model]
-
-
-def model_marker(model: str) -> str:
-    """Return the registered glyph for a canonical model identity."""
-    return BASELINE_MARKERS[model]
-
-
 def models_for_benchmark(dataset: str) -> list[str]:
-    """Select configured prediction inputs in the shared HLA/PTM panel order.
+    """Select configured prediction inputs in benchmark display order.
 
     Parameters
     ----------
@@ -95,9 +37,8 @@ def models_for_benchmark(dataset: str) -> list[str]:
     for path in paths.values():
         if not Path(path).is_file():
             raise FileNotFoundError(path)
-    models = [model for model in MODEL_ORDER if model in paths]
-    assert len(models) == len(paths), "configured models must all appear in the panel order"
-    return models
+    assert paths.keys() <= MODEL_DISPLAY.keys(), "configured models must all have a registered identity"
+    return ordered_models(paths)
 
 
 def compact_facet_rows(fig: plt.Figure) -> None:
@@ -119,16 +60,15 @@ def compact_facet_rows(fig: plt.Figure) -> None:
 
 
 def draw_order(keys: Iterable[str], last: str = "AlphaNovo") -> list[str]:
-    """Move ``last`` to the end of the model list so its lines are drawn on top.
+    """Draw models in display order with ``last`` on top at line intersections.
 
     Example
     -------
     >>> from experiments.immunopeptidomics.shared.panel_style import draw_order
-    >>> draw_order(["AlphaNovo", "Casanovo", "RNoVA"])
+    >>> draw_order(["RNoVA", "AlphaNovo", "Casanovo"])
     ['Casanovo', 'RNoVA', 'AlphaNovo']
     """
-    keys = list(keys)
-    return [k for k in keys if k != last] + [k for k in keys if k == last]
+    return sorted(ordered_models(keys), key=lambda model: model == last)
 
 
 def model_handles(keys: Iterable[str], *, markers: bool = False) -> list[plt.Line2D]:
@@ -156,8 +96,8 @@ def model_handles(keys: Iterable[str], *, markers: bool = False) -> list[plt.Lin
         plt.Line2D(
             [],
             [],
-            color=model_color(k),
-            marker=model_marker(k) if markers else None,
+            color=BASELINE_COLORS[k],
+            marker=BASELINE_MARKERS[k] if markers else None,
             linestyle="-",
             label=MODEL_DISPLAY[k],
         )

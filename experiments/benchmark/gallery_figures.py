@@ -7,10 +7,9 @@ import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
 
-from alphanovo.utils.figures.baselines import BASELINE_COLORS
+from alphanovo.utils.figures.baselines import BASELINE_COLORS, MODEL_DISPLAY
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.benchmark.curve_products import pooled_regime_key
-from experiments.benchmark.plotting import DISPLAY_LABELS
 
 NON_TRYPTIC = "Non-tryptic"
 POOLED_REGIME = pooled_regime_key(NON_TRYPTIC)
@@ -201,7 +200,7 @@ def regime_bar_panel(ax: Axes, models: Sequence[str], resolved: Mapping[str, tup
     # Composite callers suppress model labels on every row but the last.
     ax.set_xticks(
         range(len(models)),
-        [DISPLAY_LABELS.get(model, model) for model in models],
+        [MODEL_DISPLAY.get(model, model) for model in models],
         rotation=60,
         ha="right",
         rotation_mode="anchor",
