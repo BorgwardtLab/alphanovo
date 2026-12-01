@@ -20,7 +20,7 @@ from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 
-def _group_patterns(patterns: set[str]) -> dict[str, list[tuple[str, list[str | Counter]]]]:
+def group_patterns(patterns: set[str]) -> dict[str, list[tuple[str, list[str | Counter]]]]:
     """Group complete patterns by composition, which every matching sequence must share."""
     grouped = defaultdict(list)
     for original in sorted(patterns):
@@ -33,15 +33,14 @@ def _group_patterns(patterns: set[str]) -> dict[str, list[tuple[str, list[str | 
     return dict(grouped)
 
 
-def _matching_patterns(sequences: set[str], patterns: dict, witnesses: dict[str, str] | None = None) -> set[str]:
-    matches = set()
+def matching_patterns(sequences: set[str], patterns: dict) -> dict[str, str]:
+    """Map each sequence that a grouped bag pattern spells, I/L-normalized, to its first such pattern."""
+    matches = {}
     for sequence in sequences:
         normalized = normalize_peptide_sequence(sequence)
         for pattern, elements in patterns.get("".join(sorted(normalized)), ()):
             if whole_pattern_match(elements, normalized):
-                matches.add(sequence)
-                if witnesses is not None:
-                    witnesses[sequence] = pattern
+                matches[sequence] = pattern
                 break
     return matches
 
@@ -83,16 +82,12 @@ def prediction_universe(
     return sequences, patterns
 
 
-def shuffled_controls(  # noqa: PLR0913
+def shuffled_controls(
     targets: list[str],
     universe: set[str],
     patterns: set[str],
     reference: dict[str, str],
     workers: int,
-    mass_equiv_chunk_size: int | None = None,
-    mass_equiv_batch_workers: int = 1,
-    *,
-    exclude_previous_draw_variants: bool = True,
 ) -> tuple[list[tuple[str, str]], list[dict[str, object]], list[str]]:
     """Pair candidates with shuffles that no prediction proposed and the reference does not explain.
 
@@ -108,51 +103,19 @@ def shuffled_controls(  # noqa: PLR0913
         Reference proteins the controls are screened against.
     workers : int
         Processes scanning the reference.
-    mass_equiv_chunk_size : int or None
-        Candidate batch size for the reference mass-equivalence screen.
-    mass_equiv_batch_workers : int
-        Concurrent mass-equivalent batches, each scanning the complete reference
-        with one process. One retains reference-slice parallelism.
-    exclude_previous_draw_variants : bool
-        Include earlier shuffle attempts in the mass-equivalent exclusion set.
 
     Returns
     -------
     tuple
         Sorted (candidate, control) pairs, one screening record per pass and the dropped candidates.
     """
-    ambiguity = _group_patterns(patterns)
-    records = []
+    ambiguity = group_patterns(patterns)
 
     def screen(candidates: list[tuple[str, str]]) -> set[str]:
         sequences = {sequence for _, sequence in candidates}
-        witnesses = {}
-        rejected = _matching_patterns(sequences, ambiguity, witnesses)
-        records.append(
-            {
-                "ambiguity_rejected": len(rejected),
-                "prediction_bag_collisions": {
-                    target: {"shuffle": sequence, "pattern": witnesses[sequence]}
-                    for target, sequence in candidates
-                    if sequence in rejected
-                },
-            }
-        )
-        return unexplained_by_reference(
-            sequences - rejected,
-            reference,
-            workers,
-            mass_equiv_chunk_size=mass_equiv_chunk_size,
-            mass_equiv_batch_workers=mass_equiv_batch_workers,
-        )
+        return unexplained_by_reference(sequences - matching_patterns(sequences, ambiguity).keys(), reference, workers)
 
-    pairs, iterations, dropped = build_shuffled_pairs(
-        targets, universe, screen, exclude_previous_draw_variants=exclude_previous_draw_variants
-    )
-    screened_passes = iter(records)
-    for iteration in iterations:
-        iteration["filter"] = next(screened_passes) if iteration["screened_candidate_count"] else {}
-    return pairs, iterations, dropped
+    return build_shuffled_pairs(targets, universe, screen)
 
 
 def write_interleaved_database(source_targets: Path, reference_decoys: Path, pairs: list, destination: Path) -> None:

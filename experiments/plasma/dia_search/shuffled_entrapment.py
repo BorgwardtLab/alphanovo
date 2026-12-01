@@ -10,9 +10,9 @@ import typer
 from Bio.SeqIO.FastaIO import SimpleFastaParser
 from loguru import logger
 
-from alphanovo.entrapment.controls import prediction_universe, shuffled_controls
+from alphanovo.entrapment.controls import group_patterns, matching_patterns, prediction_universe
 from alphanovo.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
-from alphanovo.entrapment.panels import SHUFFLED_SEED
+from alphanovo.entrapment.panels import SHUFFLED_SEED, build_shuffled_pairs, unexplained_by_reference
 from alphanovo.utils.dia_report import DIAReportPolicy, filter_accepted_report, read_diann_report
 from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.logging import configure_logging
@@ -90,6 +90,50 @@ def _write_augmented_fasta(source_fasta: Path, destination: Path, excluded: set[
             output.write(f">a|entrap_{index}|entrap_{index}\n{control}\n")
 
 
+def _shuffled_controls(
+    targets: list[str],
+    universe: set[str],
+    patterns: set[str],
+    reference: dict[str, str],
+    options: ControlPreparationOptions,
+) -> tuple[list[tuple[str, str]], list[dict[str, object]], list[str]]:
+    """Pair targets with shuffles, recording each pass's bag collisions in the plasma receipt.
+
+    Shuffles are screened against every prediction's bag patterns, then against
+    the reference. Only original predictions, not earlier draws, exclude
+    mass-equivalent shuffles.
+    """
+    ambiguity = group_patterns(patterns)
+    screens = []
+
+    def screen(drawn: list[tuple[str, str]]) -> set[str]:
+        sequences = {sequence for _, sequence in drawn}
+        collisions = matching_patterns(sequences, ambiguity)
+        screens.append(
+            {
+                "ambiguity_rejected": len(collisions),
+                "prediction_bag_collisions": {
+                    target: {"shuffle": sequence, "pattern": collisions[sequence]}
+                    for target, sequence in drawn
+                    if sequence in collisions
+                },
+            }
+        )
+        return unexplained_by_reference(
+            sequences - collisions.keys(),
+            reference,
+            options.workers,
+            mass_equiv_chunk_size=options.mass_equiv_chunk_size,
+            mass_equiv_batch_workers=options.mass_equiv_batch_workers,
+        )
+
+    pairs, iterations, dropped = build_shuffled_pairs(targets, universe, screen, exclude_previous_draw_variants=False)
+    passes = iter(screens)
+    for iteration in iterations:
+        iteration["filter"] = next(passes) if iteration["screened_candidate_count"] else {}
+    return pairs, iterations, dropped
+
+
 def prepare_panel(
     source_fasta: Path,
     prediction_paths: list[Path],
@@ -154,16 +198,7 @@ def prepare_panel(
         len(universe),
         len(reference),
     )
-    pairs, audit, dropped = shuffled_controls(
-        peptides,
-        universe,
-        prediction_bags,
-        reference,
-        workers=options.workers,
-        mass_equiv_chunk_size=options.mass_equiv_chunk_size,
-        mass_equiv_batch_workers=options.mass_equiv_batch_workers,
-        exclude_previous_draw_variants=False,
-    )
+    pairs, audit, dropped = _shuffled_controls(peptides, universe, prediction_bags, reference, options)
     dropped_set = set(dropped)
     unpaired_records = {header: sequence for header, sequence in targets.items() if sequence in dropped_set}
     pd.DataFrame(
