@@ -89,8 +89,6 @@ def mirror_population(
     preds: pd.DataFrame,
     core_lookups: _CoreLookups,
     allele: str,
-    *,
-    input_spectra: pd.DataFrame | None = None,
 ) -> MirrorPopulation:
     """Return paired binding-core windows for samples carrying the allele.
 
@@ -105,8 +103,6 @@ def mirror_population(
         Binding status and core by allele, annotation set and normalized peptide.
     allele : str
         HLA-II allele to attribute.
-    input_spectra : pd.DataFrame, optional
-        Prepared entry keys supplied to the model.
 
     Returns
     -------
@@ -132,24 +128,21 @@ def mirror_population(
         reference.sequence, core_lookups.get((allele, GT_SET), {}), counts, "search"
     )
     attributed = reference.dropna(subset=["search_window"])
-    joined, prediction_counts = join_mirror_predictions(attributed, preds, input_spectra)
+    joined, prediction_counts = join_mirror_predictions(attributed, preds)
     usable = joined.loc[joined["prediction_usable"]].copy()
     usable["prediction_window"] = _aligned_windows(
         usable.pep_pred, core_lookups.get((allele, DENOVO), {}), counts, "prediction"
     )
     paired = usable.dropna(subset=["prediction_window"])
     search = attributed["search_window"].tolist()
-    prediction = paired["prediction_window"].tolist()
     return MirrorPopulation(
         search,
-        prediction,
         paired["search_window"].tolist(),
-        prediction,
+        paired["prediction_window"].tolist(),
         {
             **counts,
             **prediction_counts,
             "n_search": len(search),
-            "n_prediction": len(prediction),
             "n_paired": len(paired),
         },
     )
@@ -225,7 +218,6 @@ def top_allele_populations(
     gt: str = BENCHMARKS["hla2_pxd6939"].gt,
     *,
     count: int = TOP_ALLELE_COUNT,
-    input_spectra: pd.DataFrame | None = None,
 ) -> dict[str, MirrorPopulation]:
     """Return paired motifs for the alleles with the most search-supported PSMs.
 
@@ -235,8 +227,6 @@ def top_allele_populations(
         Full or held-out prepared reference Parquet.
     count : int
         Maximum number of alleles.
-    input_spectra : pd.DataFrame, optional
-        Prepared entry keys supplied to the model.
 
     Returns
     -------
@@ -249,7 +239,4 @@ def top_allele_populations(
     cores = pd.read_parquet(CORES)
     alleles = top_powered_alleles(labelled, cores, count=count)
     lookups = _build_core_lookups(cores, alleles)
-    return {
-        allele: mirror_population(labelled, predictions, lookups, allele, input_spectra=input_spectra)
-        for allele in alleles
-    }
+    return {allele: mirror_population(labelled, predictions, lookups, allele) for allele in alleles}

@@ -20,8 +20,6 @@ from experiments.immunopeptidomics.shared import input_evidence as ie
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS, variant
 from experiments.immunopeptidomics.shared.search_recovery import recovery_counts
 
-METRIC_ENDPOINT = "ptm_aware_novor"
-
 
 def _reference_labels(gt: str, cohort_path: str) -> pd.DataFrame:
     labels = ie.cohort_labels(gt, cohort_path)
@@ -143,7 +141,7 @@ def summarize(frame: pd.DataFrame) -> dict:
     Returns
     -------
     dict
-        Counts, peptide/AA recall and precision, and the PTM-aware endpoint marker.
+        Counts and PTM-aware peptide and amino-acid recall and precision.
         A nonempty reference with no emissions has precision one; empty references
         have undefined rates. Invalid mass emissions remain precision errors;
         unresolved descriptive backbones are counted separately.
@@ -162,17 +160,15 @@ def summarize(frame: pd.DataFrame) -> dict:
         pep_emitted=emitted,
         pep_matched=matched,
     )
-    unranked = int((frame["emitted"] & frame["score"].isna()).sum())
     return {
         "n_labeled": labeled,
-        "n_psms": labeled,
         "n_spectra": len(frame.drop_duplicates(["dataset", "source_file", "source_spectrum_id"])),
         "n_predicted": emitted,
         "n_matched": matched,
         "n_invalid_emitted": int((frame["emitted"] & ~frame["mass_valid"]).sum()),
         "n_unresolved_backbone_emitted": int((frame["emitted"] & ~frame["valid"]).sum()),
         "n_abstained": labeled - emitted,
-        "n_unranked_emitted": unranked,
+        "n_unranked_emitted": int((frame["emitted"] & frame["score"].isna()).sum()),
         "aa_target": n_target,
         "aa_predicted": n_prediction,
         "aa_matches": n_match,
@@ -181,8 +177,6 @@ def summarize(frame: pd.DataFrame) -> dict:
         "peptide_precision": rates["pep_precision"],
         "aa_recall": rates["aa_recall"],
         "aa_precision": rates["aa_prec"],
-        "confidence_curve_status": "missing_confidence" if unranked else ("ok" if emitted else "no_emissions"),
-        "metric_endpoint": METRIC_ENDPOINT,
     }
 
 

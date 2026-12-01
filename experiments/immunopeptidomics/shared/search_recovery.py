@@ -45,7 +45,6 @@ def recovery_counts(spectra_by_model: dict[str, pd.DataFrame]) -> pd.DataFrame:
                 "reference_backbone_recall": len(correctly_assigned) / len(search_peptides)
                 if search_peptides
                 else np.nan,
-                "metric_endpoint": "ptm_aware_novor",
             }
         )
     return pd.DataFrame(rows).set_index("model").sort_values("correctly_assigned_unique_peptides")

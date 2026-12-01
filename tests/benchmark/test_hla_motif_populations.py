@@ -20,7 +20,7 @@ def test_class_two_rejects_noncanonical_binding_sets(identity: str) -> None:
 
 
 @pytest.mark.parametrize("repeated_acquisition", [False, True])
-def test_class_one_counts_missing_input_outputs_and_length_without_shrinking_search(
+def test_class_one_counts_missing_predictions_and_exclusions_without_shrinking_search(
     prepared_hla_entries, repeated_acquisition
 ) -> None:
     allele = "A*01:01"
@@ -48,23 +48,21 @@ def test_class_one_counts_missing_input_outputs_and_length_without_shrinking_sea
         labels.loc[1, ["scan", "source_spectrum_id"]] = [1, "1"]
         predictions.loc[1, ["scan", "source_spectrum_id"]] = [1, "1"]
     binders = pd.DataFrame({"allele": [allele, allele], "peptide": ["AAAAAAAAA", "AAAAAAAA"]})
-    inputs = labels.loc[labels["scan"] != 6]
-    population = hla1.mirror_population(
-        labels, predictions, binders, allele, {"sample": [allele]}, input_spectra=inputs
-    )
+    population = hla1.mirror_population(labels, predictions, binders, allele, {"sample": [allele]})
     assert len(population.search) == 6
     assert population.paired_search == ["AAAAAAAAA"]
     assert population.paired_prediction == ["LLLLLLLLL"]
-    counts = population.counts
-    assert counts["n_reference"] == 7
-    assert counts["n_search_wrong_length"] == 1
-    for reason in ("missing_input", "missing_prediction", "abstained", "invalid_prediction", "prediction_wrong_length"):
-        assert counts[f"n_{reason}"] == 1
-    assert counts["n_eligible"] == 6
-    assert counts["n_paired"] == 1
-    unverified = hla1.mirror_population(labels, predictions, binders, allele, {"sample": [allele]})
-    assert unverified.counts["n_missing_input"] is None
-    assert unverified.counts["n_missing_prediction"] == 2
+    assert population.counts == {
+        "n_reference": 7,
+        "n_search_wrong_length": 1,
+        "n_search": 6,
+        "n_eligible": 6,
+        "n_missing_prediction": 2,
+        "n_abstained": 1,
+        "n_invalid_prediction": 1,
+        "n_prediction_wrong_length": 1,
+        "n_paired": 1,
+    }
 
 
 def test_class_two_counts_predictor_conditioning_and_pairs_by_entry(prepared_hla_entries) -> None:
@@ -84,6 +82,8 @@ def test_class_two_counts_predictor_conditioning_and_pairs_by_entry(prepared_hla
             "rawbase": ["run"] * 4,
             "scan": [1, 2, 3, 4],
             "pep_pred": ["QIIIIIIIIIRR", "ACDEFGHIK", "CCCCCCCCC", "QQAAAAAAAARR"],
+            "emitted": True,
+            "valid": True,
         }
     )
     cores = pd.DataFrame(
@@ -122,7 +122,7 @@ def test_class_two_counts_unsupported_predictor_inputs_as_unscored(prepared_hla_
             "sequence": [search, unsupported],
         }
     )
-    predictions = pd.DataFrame({"rawbase": ["run"], "scan": [1], "pep_pred": [search]})
+    predictions = pd.DataFrame({"rawbase": ["run"], "scan": [1], "pep_pred": [search], "emitted": True, "valid": True})
     cores = pd.DataFrame(
         [
             {"allele": allele, "set": "GT", "peptide": search, "core": "L" * 9, "rank_el": 1.0},
@@ -165,13 +165,12 @@ def test_motif_loaders_pair_prepared_entries_with_configured_predictions(
         pd.DataFrame({"allele": [allele], "peptide": [peptide]}).to_parquet(bindings_path)
         monkeypatch.setattr(hla1, "GT_ALLELE_BINDERS", str(bindings_path))
         reference, outputs, binders, genotypes = hla1.load_inputs(str(gt))
-        population = hla1.mirror_population(reference, outputs, binders, allele, genotypes, input_spectra=labels)
+        population = hla1.mirror_population(reference, outputs, binders, allele, genotypes)
     else:
         pd.DataFrame(
             {"allele": allele, "set": ["GT", "AlphaNovo"], "peptide": peptide, "core": peptide, "rank_el": 1.0}
         ).to_parquet(bindings_path)
         monkeypatch.setattr(hla2, "CORES", str(bindings_path))
-        population = hla2.top_allele_populations(str(gt), input_spectra=labels)[allele]
-    assert population.counts["n_missing_input"] == 0
+        population = hla2.top_allele_populations(str(gt))[allele]
     assert population.counts["n_paired"] == 1
     assert population.paired_search == population.paired_prediction

@@ -5,10 +5,6 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-import pandas as pd
-
-from experiments.immunopeptidomics.shared.input_evidence import entry_keys
-
 
 @dataclass(frozen=True)
 class Benchmark:
@@ -19,28 +15,16 @@ class Benchmark:
     eval_dir: str
     pred_dirs: dict[str, str]
     cohort_path: str
-    input_spectra_paths: dict[str, str]
     binding_annotations: str
 
     def __post_init__(self) -> None:
-        models = set(self.pred_dirs)
-        if not models:
+        if not self.pred_dirs:
             raise ValueError("configure at least one HLA model prediction input")
-        if set(self.input_spectra_paths) != models:
-            raise ValueError("HLA prediction and inference-population inputs must name the same models")
 
     @property
     def eval_dir_deleaked(self) -> str:
         """Directory containing held-out scored products."""
         return str(Path(self.eval_dir) / "deleaked")
-
-    def input_spectra(self, model: str, gt: str) -> pd.DataFrame:
-        """Read the explicitly exported inference population for motif denominators."""
-        spectra = pd.read_parquet(self.input_spectra_paths[model])
-        labels = pd.read_parquet(gt)
-        if len(entry_keys(labels).difference(entry_keys(spectra))):
-            raise ValueError("reference PSMs are absent from the inference population")
-        return spectra
 
 
 def _configured_benchmarks() -> dict[str, Benchmark]:
@@ -59,7 +43,6 @@ def _configured_benchmarks() -> dict[str, Benchmark]:
             eval_dir=resolve(entry["eval_dir"]),
             pred_dirs={model: resolve(value) for model, value in entry["pred_dirs"].items()},
             cohort_path=resolve(entry["cohort_path"]),
-            input_spectra_paths={model: resolve(value) for model, value in entry["input_spectra"].items()},
             binding_annotations=resolve(entry["binding_annotations"]),
         )
     return result

@@ -363,7 +363,7 @@ def _load_benchmark_data() -> BenchmarkData:
 def _most_common_motifs(motifs: tuple[MotifData, ...]) -> tuple[MotifData, ...]:
     if len(motifs) < MOTIFS_PER_CLASS:
         raise ValueError(f"need {MOTIFS_PER_CLASS} motifs, got {len(motifs)}")
-    ranked = sorted(motifs, key=lambda motif: (-int(motif.population_counts["n_search"]), motif.allele))
+    ranked = sorted(motifs, key=lambda motif: (-motif.population_counts["n_search"], motif.allele))
     return tuple(ranked[:MOTIFS_PER_CLASS])
 
 
@@ -380,9 +380,7 @@ def _hla_novor_metrics(
 
 
 def _load_hla1_data() -> HlaRowData:
-    benchmark = BENCHMARKS["hla1_pxd6939"]
-    gt = benchmark.gt_deleaked
-    inputs = benchmark.input_spectra("AlphaNovo", gt)
+    gt = BENCHMARKS["hla1_pxd6939"].gt_deleaked
     keys = [key for key in hla.models_for_benchmark("hla1_pxd6939") if _keep_model(key)]
     counts, recovery, metric_frames = novor.load_length_summary("hla1_pxd6939", keys, hla1.LENGTH_BINS, deleaked=True)
     lab, predictions, binders, genotypes = hla1_motifs.load_inputs(gt)
@@ -393,7 +391,7 @@ def _load_hla1_data() -> HlaRowData:
     b_allele = hla1_motifs.best_powered_allele(lab, binders, genotypes, b_alleles)
     motifs = []
     for allele in (HLA1_NON_TRYPTIC_CONTRAST_ALLELE, b_allele):
-        population = hla1_motifs.mirror_population(lab, predictions, binders, allele, genotypes, input_spectra=inputs)
+        population = hla1_motifs.mirror_population(lab, predictions, binders, allele, genotypes)
         motifs.append(MotifData(allele, population.paired_search, population.paired_prediction, population.counts))
     return HlaRowData(
         kind="hla1",
@@ -409,15 +407,13 @@ def _load_hla1_data() -> HlaRowData:
 
 
 def _load_hla2_data() -> HlaRowData:
-    benchmark = BENCHMARKS["hla2_pxd6939"]
-    gt = benchmark.gt_deleaked
-    inputs = benchmark.input_spectra("AlphaNovo", gt)
+    gt = BENCHMARKS["hla2_pxd6939"].gt_deleaked
     keys = [key for key in hla.models_for_benchmark("hla2_pxd6939") if _keep_model(key)]
     counts, recovery, metric_frames = novor.load_length_summary("hla2_pxd6939", keys, hla2.LENGTH_BINS, deleaked=True)
     motifs = _most_common_motifs(
         tuple(
             MotifData(allele, population.paired_search, population.paired_prediction, population.counts)
-            for allele, population in hla2_motifs.top_allele_populations(gt, input_spectra=inputs).items()
+            for allele, population in hla2_motifs.top_allele_populations(gt).items()
         )
     )
     return HlaRowData(
@@ -689,12 +685,6 @@ def _draw_length_panels(axes: HlaAxes, data: HlaRowData) -> None:
         _style_hla_axis(ax)
 
 
-def _remove_motif_overlay_text(ax: Axes, population_counts: Mapping[str, int | str | None]) -> None:
-    for text in tuple(ax.texts):
-        if text.get_gid() == "mirror-input-coverage" and population_counts.get("n_missing_input") == 0:
-            text.remove()
-
-
 def _draw_motifs(fig: Figure, axes: HlaAxes, data: HlaRowData, row_bottom: float) -> None:
     if len(data.motifs) != MOTIFS_PER_CLASS:
         raise ValueError(f"{data.kind} requires {MOTIFS_PER_CLASS} motif panels, got {len(data.motifs)}")
@@ -718,7 +708,6 @@ def _draw_motifs(fig: Figure, axes: HlaAxes, data: HlaRowData, row_bottom: float
             label_fs=FIGURE_TEXT_SIZE_PT,
             population_counts=motif.population_counts,
         )
-        _remove_motif_overlay_text(ax, motif.population_counts)
         ax.set_title(
             f"{motif.allele}    N={len(motif.search):,}",
             fontsize=FIGURE_TEXT_SIZE_PT,

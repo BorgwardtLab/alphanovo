@@ -16,18 +16,6 @@
       "RefineNovo": "../../../outputs/benchmark/inputs/hla1_pxd6939/all_predictions/refinenovo.parquet",
       "RNoVA": "../../../outputs/benchmark/inputs/hla1_pxd6939/all_predictions/rnova.parquet"
     },
-    "input_spectra": {
-      "AdaNovo": "../../../outputs/benchmark/inputs/hla1_pxd6939/input_spectra/adanovo.parquet",
-      "AlphaNovo": "../../../outputs/benchmark/inputs/hla1_pxd6939/input_spectra/alphanovo.parquet",
-      "Casanovo": "../../../outputs/benchmark/inputs/hla1_pxd6939/input_spectra/casanovo.parquet",
-      "ContraNovo": "../../../outputs/benchmark/inputs/hla1_pxd6939/input_spectra/contranovo.parquet",
-      "PiHelixNovo2": "../../../outputs/benchmark/inputs/hla1_pxd6939/input_spectra/helixnovo2.parquet",
-      "InstaNovo+": "../../../outputs/benchmark/inputs/hla1_pxd6939/input_spectra/instanovoplus.parquet",
-      "ModaNovo": "../../../outputs/benchmark/inputs/hla1_pxd6939/input_spectra/modanovo.parquet",
-      "PiPrimeNovo": "../../../outputs/benchmark/inputs/hla1_pxd6939/input_spectra/primenovo.parquet",
-      "RefineNovo": "../../../outputs/benchmark/inputs/hla1_pxd6939/input_spectra/refinenovo.parquet",
-      "RNoVA": "../../../outputs/benchmark/inputs/hla1_pxd6939/input_spectra/rnova.parquet"
-    },
     "binding_annotations": "../../../outputs/benchmark/inputs/hla1_pxd6939/binding_annotations.parquet"
   },
   "hla2_pxd6939": {
@@ -46,18 +34,6 @@
       "PiPrimeNovo": "../../../outputs/benchmark/inputs/hla2_pxd6939/all_predictions/primenovo.parquet",
       "RefineNovo": "../../../outputs/benchmark/inputs/hla2_pxd6939/all_predictions/refinenovo.parquet",
       "RNoVA": "../../../outputs/benchmark/inputs/hla2_pxd6939/all_predictions/rnova.parquet"
-    },
-    "input_spectra": {
-      "AdaNovo": "../../../outputs/benchmark/inputs/hla2_pxd6939/input_spectra/adanovo.parquet",
-      "AlphaNovo": "../../../outputs/benchmark/inputs/hla2_pxd6939/input_spectra/alphanovo.parquet",
-      "Casanovo": "../../../outputs/benchmark/inputs/hla2_pxd6939/input_spectra/casanovo.parquet",
-      "ContraNovo": "../../../outputs/benchmark/inputs/hla2_pxd6939/input_spectra/contranovo.parquet",
-      "PiHelixNovo2": "../../../outputs/benchmark/inputs/hla2_pxd6939/input_spectra/helixnovo2.parquet",
-      "InstaNovo+": "../../../outputs/benchmark/inputs/hla2_pxd6939/input_spectra/instanovoplus.parquet",
-      "ModaNovo": "../../../outputs/benchmark/inputs/hla2_pxd6939/input_spectra/modanovo.parquet",
-      "PiPrimeNovo": "../../../outputs/benchmark/inputs/hla2_pxd6939/input_spectra/primenovo.parquet",
-      "RefineNovo": "../../../outputs/benchmark/inputs/hla2_pxd6939/input_spectra/refinenovo.parquet",
-      "RNoVA": "../../../outputs/benchmark/inputs/hla2_pxd6939/input_spectra/rnova.parquet"
     },
     "binding_annotations": "../../../outputs/benchmark/inputs/hla2_pxd6939/binding_annotations.parquet"
   }

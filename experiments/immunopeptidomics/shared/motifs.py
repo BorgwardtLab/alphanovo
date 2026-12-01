@@ -12,24 +12,18 @@ from experiments.benchmark.evaluation import ENTRY_KEYS
 AMINO_ACIDS = tuple("ACDEFGHIKLMNPQRSTVWY")
 AA_TO_IDX = {aa: i for i, aa in enumerate(AMINO_ACIDS)}
 
-# Included in descriptive motif-population metadata.
-MOTIF_NORMALIZATION_VERSION = "il-folded-paired-populations-v2"
-
 
 @dataclass
 class MirrorPopulation:
-    """Motifs plus a same-spectrum subset and explicit filtering denominators.
+    """Eligible search sequences, same-entry search/prediction pairs and filtering counts.
 
-    ``search`` and ``prediction`` are independently retained populations, not paired.
-    Only ``paired_search`` and ``paired_prediction`` have identical spectrum membership.
-    Predictor-conditioned motif agreement is plausibility, not independent sequence correctness.
+    Motif agreement measures binding plausibility conditional on the binding predictor.
     """
 
     search: list[str]
-    prediction: list[str]
     paired_search: list[str]
     paired_prediction: list[str]
-    counts: dict[str, int | str | None]
+    counts: dict[str, int]
 
 
 def sample_alleles(gt: pd.DataFrame) -> dict[str, list[str]]:
@@ -40,42 +34,35 @@ def sample_alleles(gt: pd.DataFrame) -> dict[str, list[str]]:
 def join_mirror_predictions(
     attributed: pd.DataFrame,
     predictions: pd.DataFrame,
-    input_spectra: pd.DataFrame | None,
-) -> tuple[pd.DataFrame, dict[str, int | str | None]]:
-    """Left-join a fixed search cohort, preserving absent, abstained and invalid outputs.
+) -> tuple[pd.DataFrame, dict[str, int]]:
+    """Pair a fixed search cohort with its top-beam predictions by prepared entry.
 
-    Input availability is known only from an independently supplied spectrum manifest,
-    never from the presence of prediction rows. Missing input is not an abstention.
+    Parameters
+    ----------
+    attributed : pd.DataFrame
+        Reference PSMs eligible for the allele's motif.
+    predictions : pd.DataFrame
+        Top-beam predictions with explicit emission and validity flags.
+
+    Returns
+    -------
+    pd.DataFrame
+        All eligible PSMs with their predicted backbone and usability flag.
+    dict[str, int]
+        Counts of eligible PSMs, missing predictions, abstentions and invalid emissions.
     """
-    keys = ENTRY_KEYS
-    columns = [*keys, "pep_pred", *[c for c in ("emitted", "valid") if c in predictions]]
-    joined = attributed.merge(predictions[columns], on=keys, how="left", validate="one_to_one", indicator=True)
-    present = joined.pop("_merge").eq("both")
-    counts: dict[str, int | str | None] = {
-        "normalization_version": MOTIF_NORMALIZATION_VERSION,
+    columns = [*ENTRY_KEYS, "pep_pred", "emitted", "valid"]
+    joined = attributed.merge(predictions[columns], on=ENTRY_KEYS, how="left", validate="one_to_one")
+    present = joined["emitted"].notna()
+    emitted = joined["emitted"].to_numpy(dtype=bool, na_value=False)
+    valid = joined["valid"].to_numpy(dtype=bool, na_value=False)
+    joined["prediction_usable"] = emitted & valid
+    return joined, {
         "n_eligible": len(attributed),
-        "input_status": "unverified" if input_spectra is None else "supplied_manifest",
-        "n_missing_input": None,
+        "n_missing_prediction": int((~present).sum()),
+        "n_abstained": int((present & ~emitted).sum()),
+        "n_invalid_prediction": int((emitted & ~valid).sum()),
     }
-    supplied = pd.Series(data=True, index=joined.index)
-    if input_spectra is not None:
-        universe = pd.MultiIndex.from_frame(input_spectra[keys].drop_duplicates())
-        supplied = pd.Series(pd.MultiIndex.from_frame(joined[keys]).isin(universe), index=joined.index)
-        counts["n_missing_input"] = int((~supplied).sum())
-        if (present & ~supplied).any():
-            raise ValueError("motif predictions include reference spectra absent from the supplied input manifest")
-    peptide = joined["pep_pred"].fillna("")
-    emitted = joined["emitted"].fillna(value=False).astype(bool) if "emitted" in joined else peptide.ne("")
-    valid = (
-        joined["valid"].fillna(value=False).astype(bool)
-        if "valid" in joined
-        else peptide.str.fullmatch("[ACDEFGHIKLMNPQRSTVWY]+")
-    )
-    counts["n_missing_prediction"] = int((supplied & ~present).sum())
-    counts["n_abstained"] = int((supplied & present & ~emitted).sum())
-    counts["n_invalid_prediction"] = int((supplied & present & emitted & ~valid).sum())
-    joined["prediction_usable"] = supplied & present & emitted & valid
-    return joined, counts
 
 
 _L_IDX = AA_TO_IDX["L"]

@@ -20,14 +20,12 @@ def _allele_mask(frame: pd.DataFrame, binders: pd.DataFrame, allele: str, genoty
     return frame["sample"].isin(carriers) & frame["sequence"].isin(peptides)
 
 
-def mirror_population(  # noqa: PLR0913 - reference, prediction, genotype and input evidence are separate populations
+def mirror_population(
     lab: pd.DataFrame,
     preds: pd.DataFrame,
     binders: pd.DataFrame,
     allele: str,
     genotypes: dict[str, list[str]],
-    *,
-    input_spectra: pd.DataFrame | None = None,
 ) -> MirrorPopulation:
     """Pair predictions to genotype-compatible reference nine-mers.
 
@@ -41,8 +39,6 @@ def mirror_population(  # noqa: PLR0913 - reference, prediction, genotype and in
         HLA-I allele to attribute.
     genotypes : dict[str, list[str]]
         Typed alleles per sample.
-    input_spectra : pd.DataFrame, optional
-        Prepared entry keys supplied to the model.
 
     Returns
     -------
@@ -51,7 +47,7 @@ def mirror_population(  # noqa: PLR0913 - reference, prediction, genotype and in
     """
     reference = lab[_allele_mask(lab, binders, allele, genotypes)]
     attributed = reference[reference["nAA"] == CORE_LEN]
-    joined, counts = join_mirror_predictions(attributed, preds, input_spectra)
+    joined, counts = join_mirror_predictions(attributed, preds)
     usable = joined["prediction_usable"]
     right_length = joined["pep_pred"].fillna("").str.len().eq(CORE_LEN)
     retained = usable & right_length
@@ -61,16 +57,13 @@ def mirror_population(  # noqa: PLR0913 - reference, prediction, genotype and in
             "n_search_wrong_length": len(reference) - len(attributed),
             "n_prediction_wrong_length": int((usable & ~right_length).sum()),
             "n_search": len(attributed),
-            "n_prediction": int(retained.sum()),
             "n_paired": int(retained.sum()),
         }
     )
-    predictions = joined.loc[retained, "pep_pred"].tolist()
     return MirrorPopulation(
         attributed["pep_gt"].tolist(),
-        predictions,
         joined.loc[retained, "pep_gt"].tolist(),
-        predictions,
+        joined.loc[retained, "pep_pred"].tolist(),
         counts,
     )
 

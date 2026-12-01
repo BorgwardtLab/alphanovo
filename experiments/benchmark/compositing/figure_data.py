@@ -46,7 +46,7 @@ class MotifData:
     allele: str
     search: list[str]
     prediction: list[str]
-    population_counts: dict[str, int | str | None]
+    population_counts: dict[str, int]
 
 
 @dataclass(frozen=True)

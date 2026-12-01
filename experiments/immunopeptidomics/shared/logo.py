@@ -246,29 +246,6 @@ def _draw_mirror_context_labels(ax: plt.Axes, x: float, ylim: float, fontsize: f
         )
 
 
-def _draw_input_coverage_warning(
-    ax: plt.Axes,
-    population_counts: dict[str, int | str | None] | None,
-    fontsize: float,
-) -> None:
-    if population_counts is None:
-        return
-    missing = population_counts.get("n_missing_input")
-    if missing == 0:
-        return
-    label = "input coverage unverified" if missing is None else f"missing input: {missing:,}"
-    ax.text(
-        0.01,
-        0.5,
-        label,
-        transform=ax.transAxes,
-        ha="left",
-        va="center",
-        fontsize=fontsize,
-        bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.8, "pad": 0.5},
-    ).set_gid("mirror-input-coverage")
-
-
 def draw_mirror_logo(  # noqa: PLR0913 - core alignment and facet geometry vary by HLA class
     ax: plt.Axes,
     up: list[str],
@@ -283,7 +260,7 @@ def draw_mirror_logo(  # noqa: PLR0913 - core alignment and facet geometry vary 
     ylim: float = Y_MAX_BITS,
     label_fs: float = FONT_LABEL,
     tick_fs: float = FONT_TICK,
-    population_counts: dict[str, int | str | None] | None = None,
+    population_counts: dict[str, int] | None = None,
 ) -> dict[str, float]:
     """Draw paired sequence logos above and below zero on a shared bits scale.
 
@@ -314,7 +291,7 @@ def draw_mirror_logo(  # noqa: PLR0913 - core alignment and facet geometry vary 
     label_fs, tick_fs : float, optional
         Font sizes for the context labels and ticks.
     population_counts : dict or None, optional
-        Population counts used to annotate missing or unverified input coverage.
+        Supplying counts allows an empty motif with width given by its position labels or binding core.
 
     Returns
     -------
@@ -375,7 +352,6 @@ def draw_mirror_logo(  # noqa: PLR0913 - core alignment and facet geometry vary 
     if open_groove:
         _mark_open_groove(ax, core_start, core_stop, width)
     _draw_mirror_context_labels(ax, context_x, ylim, label_fs, context_alignment)
-    _draw_input_coverage_warning(ax, population_counts, tick_fs)
     style_axes(ax)
 
     core = slice(core_start, core_stop)

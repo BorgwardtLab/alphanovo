@@ -100,13 +100,13 @@ def test_hla_two_labels_share_acquisition_but_keep_independent_scores_and_heldou
     outputs.loc[1, ["scan", "source_spectrum_id", "pep_pred"]] = ["1", "1", "PEPTLDE"]
     outputs.to_parquet(predictions)
 
-    labels.iloc[[1]].to_parquet(hla_configuration[1]["gt_deleaked"])
+    labels.iloc[[1]].to_parquet(hla_configuration["gt_deleaked"])
     novor.save_scores("hla_test")
     scored = novor.load_scored_frames("hla_test", ["AlphaNovo"], deleaked=False)["AlphaNovo"]
     assert scored.is_correct.tolist() == [True, True, False, False]
     assert scored.input_entry_id.tolist() == ["1", "2", "3", "4"]
     summary = novor.summarize(scored)
-    assert (summary["n_psms"], summary["n_spectra"]) == (4, 3)
+    assert (summary["n_labeled"], summary["n_spectra"]) == (4, 3)
     selected = novor.load_scored_frames("hla_test", ["AlphaNovo"], deleaked=True)["AlphaNovo"]
     assert selected.input_entry_id.tolist() == ["2"]
     assert novor.summarize(selected)["peptide_recall"] == 1.0
@@ -148,14 +148,13 @@ def hla_configuration(standardized_hla, tmp_path, monkeypatch):
         "eval_dir": str(tmp_path / "results"),
         "pred_dirs": {"AlphaNovo": str(predictions), "RNoVA": str(predictions)},
         "cohort_path": str(cohort),
-        "input_spectra": {"AlphaNovo": str(predictions), "RNoVA": str(predictions)},
         "binding_annotations": str(tmp_path / "binding_annotations.parquet"),
     }
     path = tmp_path / "hla.json"
     path.write_text(json.dumps({"hla_test": entry}))
     monkeypatch.setenv("HLA_CAMPAIGN_CONFIG", str(path))
     monkeypatch.setitem(deleak.BENCHMARKS, "hla_test", deleak._configured_benchmarks()["hla_test"])
-    return path, entry
+    return entry
 
 
 def test_hla_length_metrics_read_saved_counts_for_configured_models(hla_configuration):
@@ -169,17 +168,10 @@ def test_hla_length_metrics_read_saved_counts_for_configured_models(hla_configur
     counts, _, metrics = novor.load_length_summary("hla_test", models, hla2_lengths.LENGTH_BINS, deleaked=False)
     assert counts.sum() == 4
     for model in models:
+        assert {"n_psms", "confidence_curve_status", "metric_endpoint"}.isdisjoint(metrics[model])
         summary = metrics[model].set_index("len_bin").loc["<=12"]
         assert summary["novor_recall"] == 0.25
         assert summary["novor_precision"] == pytest.approx(1 / 3)
-
-
-def test_hla_configuration_requires_membership_for_each_model(hla_configuration):
-    path, entry = hla_configuration
-    del entry["input_spectra"]["RNoVA"]
-    path.write_text(json.dumps({"hla_test": entry}))
-    with pytest.raises(ValueError, match="must name the same models"):
-        deleak._configured_benchmarks()
 
 
 def test_saved_hla_counts_preserve_heldout_entry_order(hla_configuration):

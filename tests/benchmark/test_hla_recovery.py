@@ -20,6 +20,7 @@ def test_recovery_counts_orders_models_over_one_shared_search_set() -> None:
 
     counts = search_recovery.recovery_counts({"first": first, "second": second})
 
+    assert "metric_endpoint" not in counts
     assert counts.index.tolist() == ["second", "first"]
     assert counts["gt_peptides"].tolist() == [3, 3]
     assert counts["correctly_assigned_unique_peptides"].tolist() == [1, 2]
@@ -39,7 +40,7 @@ def test_hla2_motif_power_and_psms_are_restricted_to_allele_carriers(prepared_hl
         {"rawbase": "c", "scan": scan, "sample": "sb", "dr": allele_b, "sequence": search_b} for scan in range(1, 4)
     )
     gt = prepared_hla_entries(pd.DataFrame(gt_rows))
-    predictions = gt.assign(pep_pred=prediction_a)
+    predictions = gt.assign(pep_pred=prediction_a, emitted=True, valid=True)
     cores = pd.DataFrame(
         [
             {"allele": allele_a, "set": "GT", "peptide": search_a, "core": "A" * 9, "rank_el": 1.0},
@@ -54,7 +55,7 @@ def test_hla2_motif_power_and_psms_are_restricted_to_allele_carriers(prepared_hl
     core_lookups = hla2_motifs._build_core_lookups(cores, [allele_a])
     population = hla2_motifs.mirror_population(gt, predictions, core_lookups, allele_a)
     assert population.search == [f"--Q{'A' * 9}RR-"]
-    assert population.prediction == [prediction_a]
+    assert population.paired_prediction == [prediction_a]
 
 
 @pytest.fixture
@@ -94,7 +95,7 @@ def hla1_motif_inputs(prepared_hla_entries):
 
     return (
         prepared_hla_entries(pd.DataFrame(labels)),
-        prepared_hla_entries(pd.DataFrame(predictions)),
+        prepared_hla_entries(pd.DataFrame(predictions).assign(emitted=True, valid=True)),
         pd.DataFrame(binders),
         genotypes,
     )
@@ -113,7 +114,7 @@ def test_hla1_motifs_select_one_powered_allele_per_locus(
     assert allele == allele_expected
     population = hla1_motifs.mirror_population(labels, predictions, binders, allele, genotypes)
     assert population.search == [sequence_expected] * psms_expected
-    assert population.prediction == ["LLLLLLLLL"] * psms_expected
+    assert population.paired_prediction == ["LLLLLLLLL"] * psms_expected
 
 
 def test_reference_backbone_recovery_requires_correct_spectrum_chemistry():
