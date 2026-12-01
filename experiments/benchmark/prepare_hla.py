@@ -11,7 +11,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
 from alphanovo.utils.logging import configure_logging
-from experiments.benchmark.prepare import finish_preparation, write_prepared_inputs
+from experiments.benchmark.prepare import CohortSelection, finish_preparation, population_counts, write_prepared_inputs
 
 
 def prepare(config: Path) -> dict:
@@ -45,7 +45,8 @@ def prepare(config: Path) -> dict:
     labels = labels.loc[labels[run_column].isin(runs)].copy()
     heldout = heldout.loc[heldout[run_column].isin(runs)].copy()
     assert set(runs) == set(labels[run_column])
-    seen, references, mappings = set(), [], []
+    selection = CohortSelection()
+    references, mappings = [], []
     with tempfile.TemporaryDirectory(prefix=f".{output.name}-", dir=output.parent) as temporary:
         staging = Path(temporary)
         for entry in sources:
@@ -74,7 +75,7 @@ def prepare(config: Path) -> dict:
                 name=entry["name"],
                 rt_unit=settings["rt_unit"],
                 excluded_backbones=set(),
-                seen_psms=seen,
+                selection=selection,
                 source_input_positions=positions,
             )
             references.append(reference)
@@ -89,8 +90,8 @@ def prepare(config: Path) -> dict:
         variants.to_parquet(staging / "references_deleaked.parquet", index=False)
         cohort = {"reference": {"path": str(output / "references.parquet")}, "runs": sorted(runs)}
         (staging / "cohort.json").write_text(json.dumps(cohort, indent=2) + "\n")
-        summary = finish_preparation(staging, output, references, mappings)
-        assert isinstance(summary, dict)
+        summary = population_counts(full)
+        finish_preparation(staging, output, references, mappings, summary)
         return summary
 
 

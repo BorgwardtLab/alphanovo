@@ -57,6 +57,8 @@ def test_validation_preserves_labeled_unknown_charge_spectra(curated_hdf, mode, 
 @pytest.mark.parametrize(
     ("field", "value", "message"),
     [
+        ("sequence", "", "a.raw/0007: a nonempty reference label is required"),
+        ("mods", "Phospho@S", "a.raw/0007: Modification names and sites must both be supplied"),
         ("precursor_mz", 999.0, "differs from acquisition"),
         ("charge", 3.0, "differs from acquisition"),
         ("precursor_mz_observed", np.nan, "invalid observed precursor m/z"),

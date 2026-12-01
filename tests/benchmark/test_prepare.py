@@ -13,7 +13,14 @@ from typer.testing import CliRunner
 from alphanovo.peptides import reference_residue_masses
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from experiments.benchmark.evaluation import ENTRY_KEYS, align_predictions, load_references
-from experiments.benchmark.prepare import _fragment_indices, app, prepare, set_model_precursor_mz, write_prepared_inputs
+from experiments.benchmark.prepare import (
+    CohortSelection,
+    _fragment_indices,
+    app,
+    prepare,
+    set_model_precursor_mz,
+    write_prepared_inputs,
+)
 from experiments.benchmark.scoring import score_predictions
 from experiments.benchmark.spectrum_identity import iter_mgf_metadata
 
@@ -92,7 +99,7 @@ def test_fragment_assembly_preserves_reordered_and_repeated_spectra(fragment_lib
         name="selected",
         rt_unit="seconds",
         excluded_backbones=set(),
-        seen_psms=set(),
+        selection=CohortSelection(),
     )
     prepared = SpecLibFlat()
     prepared.load_hdf(str(tmp_path / "selected.hdf"))
@@ -271,22 +278,6 @@ def test_preparation_rejects_non_bare_exclusion_lines(prepared_config, tmp_path,
     assert not (tmp_path / "prepared").exists()
 
 
-def test_stratum_manifest_uses_prepared_psm_population(prepared_config, tmp_path):
-    source = tmp_path / "strata.csv"
-    pd.DataFrame(
-        {"stratum": ["mouse"], "modification": ["configured group"], "built": [True], "psms_emitted": [4]}
-    ).to_csv(source, index=False)
-    original = source.read_bytes()
-    settings = yaml.safe_load(prepared_config.read_text())
-    settings["stratum_manifest"] = "strata.csv"
-    prepared_config.write_text(yaml.safe_dump(settings))
-    prepare(prepared_config)
-    manifest = pd.read_csv(tmp_path / "prepared/manifest.csv")
-    assert manifest.psms_emitted.tolist() == [3]
-    assert manifest.modification.tolist() == ["configured group"]
-    assert source.read_bytes() == original
-
-
 @pytest.mark.parametrize("input_format", ["mgf", "hdf"])
 @pytest.mark.parametrize("label_state", ["missing", "blank", "malformed"])
 def test_preparation_rejects_invalid_references_before_selection(prepared_config, tmp_path, input_format, label_state):
@@ -310,8 +301,10 @@ def test_preparation_rejects_invalid_references_before_selection(prepared_config
         prepared_config.write_text(yaml.safe_dump(config))
     (tmp_path / "exclude.txt").write_text("PEPTLDE\nACDE\nMPEP\n")
 
-    context = "first.mgf" if input_format == "mgf" else "first"
-    with pytest.raises(ValueError, match=rf"Invalid reference peptide label in .*{context}, spectrum at index 0"):
+    message = r"Invalid reference peptide label in first, spectrum at index 0"
+    if input_format == "mgf" and label_state == "malformed":
+        message = r"Invalid peptide label 'PEPTIDE\[UnknownModification\]' in .*first\.mgf, spectrum 7 \(index 0\)"
+    with pytest.raises(ValueError, match=message):
         prepare(prepared_config)
     assert not (tmp_path / "prepared").exists()
 

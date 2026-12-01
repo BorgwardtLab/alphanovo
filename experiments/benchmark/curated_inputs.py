@@ -7,8 +7,8 @@ import numpy as np
 import pandas as pd
 import typer
 
+from alphanovo.peptides import peptide_annotations
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
-from experiments.benchmark.labeled_spectra import read_labeled_spectra
 from experiments.benchmark.spectrum_identity import SPECTRUM_IDENTITY, validate_spectrum_identity
 
 app = typer.Typer(add_completion=False)
@@ -63,13 +63,24 @@ def validate_hdf(path: Path, *, precursor_match_mode: str = "ppm") -> None:
         _validate_spectra(group)
         if precursor_match_mode == "window":
             _validate_windows(group, mz.shape)
+        _validate_labels(group)
 
-    read_labeled_spectra(path)
+
+def _validate_labels(group: h5py.Group) -> None:
+    columns = (group[name][:] for name in ("sequence", "mods", "mod_sites"))
+    for index, label in enumerate(zip(*columns, strict=True)):
+        sequence, mods, sites = (value.decode() if isinstance(value, bytes) else str(value) for value in label)
+        try:
+            peptide_annotations(sequence, mods, sites)
+        except ValueError as error:
+            source, identifier = (group[name].asstr()[index] for name in SPECTRUM_IDENTITY)
+            reason = str(error) if sequence.strip() else "a nonempty reference label is required"
+            raise ValueError(f"{group.file.filename}: {source}/{identifier}: {reason}") from error
 
 
 def _validate_spectra(group: h5py.Group) -> None:
     identities = pd.DataFrame({name: group[name].asstr()[:] for name in SPECTRUM_IDENTITY})
-    validate_spectrum_identity(identities, where=group.file.filename, require_unique=False)
+    validate_spectrum_identity(identities, where=group.file.filename)
     fragments = group.file["library/fragment_df"]
     if fragments["mz"].ndim != 1 or fragments["mz"].shape != fragments["intensity"].shape:
         raise ValueError(f"{group.file.filename}: inconsistent curated fragment arrays")

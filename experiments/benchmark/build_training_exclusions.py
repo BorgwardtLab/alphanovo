@@ -9,7 +9,6 @@ import io
 import json
 import zipfile
 from collections.abc import Iterable, Iterator
-from contextlib import ExitStack
 from pathlib import Path
 
 import fsspec
@@ -23,14 +22,12 @@ from pyarrow import csv as pacsv
 from alphanovo.peptides import parse_modified_sequence
 from alphanovo.utils.logging import configure_logging
 
-
-def _bare(value: object) -> str:
-    """Return the parsed training peptide with I/L-normalized residues."""
-    backbone, _, _, _ = parse_modified_sequence(str(value))
-    return backbone.replace("I", "L")
-
-
 app = typer.Typer(add_completion=False, help="Build model-training exclusions for strict sequence isolation.")
+
+
+@app.callback()
+def main() -> None:
+    """Collect training peptide exclusions from configured sources."""
 
 
 def _load_config(path: Path) -> dict:
@@ -43,31 +40,20 @@ def _load_config(path: Path) -> dict:
     return config
 
 
-def _normalize_into(values: Iterator[object], target: set[str]) -> tuple[int, int]:
-    """Normalize an iterable of raw peptide strings into ``target``.
-
-    Returns
-    -------
-    tuple[int, int]
-        Counts of peptide labels read and rejected; rejected labels failed bare-sequence
-        normalization (non-residue characters after modification removal).
-    """
+def _normalize_into(values: Iterable[object], target: set[str]) -> int:
+    """Add I/L-normalized backbones and count supplied, non-null labels."""
     read = 0
-    rejected = 0
     for value in values:
         if value is None:
             continue
         read += 1
         try:
-            bare = _bare(value)
+            backbone, _, _, _ = parse_modified_sequence(str(value))
         except ValueError as error:
-            if rejected == 0:
-                logger.warning("Rejected training label {!r}: {}", value, error)
-            rejected += 1
-            continue
-        if bare:
-            target.add(bare)
-    return read, rejected
+            raise ValueError(f"Invalid training peptide label {value!r}: {error}") from error
+        if backbone:
+            target.add(backbone.replace("I", "L"))
+    return read
 
 
 def _iter_parquet_column(fs: HfFileSystem, path: str, column: str, batch_rows: int) -> Iterator[object]:
@@ -88,20 +74,15 @@ def _collect_hf_parquet(spec: dict, batch_rows: int) -> tuple[set[str], dict]:
         raise ValueError(f"no files matched for {repo}: {spec['globs']}")
     peptides: set[str] = set()
     labels_read_total = 0
-    labels_rejected_total = 0
     for path in files:
-        read, rejected = _normalize_into(_iter_parquet_column(fs, path, column, batch_rows), peptides)
+        read = _normalize_into(_iter_parquet_column(fs, path, column, batch_rows), peptides)
         labels_read_total += read
-        labels_rejected_total += rejected
-        logger.info(
-            f"{repo}: {Path(path).name} peptide_labels={read} rejected={rejected} unique_so_far={len(peptides)}"
-        )
+        logger.info(f"{repo}: {Path(path).name} peptide_labels={read} rejected=0 unique_so_far={len(peptides)}")
     return peptides, {
         "repo": repo,
         "files": [p.split(f"{repo}/", 1)[-1] for p in files],
         "column": column,
         "labels_read": labels_read_total,
-        "labels_rejected": labels_rejected_total,
     }
 
 
@@ -113,7 +94,6 @@ def _collect_modanovo_csv(spec: dict) -> tuple[set[str], dict]:
     split_column = spec["split_column"]
     peptides: set[str] = set()
     labels_read_total = 0
-    labels_rejected_total = 0
     labels_kept = 0
     with fs.open(path) as handle:
         reader = pacsv.open_csv(
@@ -130,11 +110,9 @@ def _collect_modanovo_csv(spec: dict) -> tuple[set[str], dict]:
             seqs = batch.column(1).to_pylist()
             labels_read_total += len(seqs)
             selected = (seq for split, seq in zip(splits, seqs, strict=True) if split in keep)
-            read, rejected = _normalize_into(selected, peptides)
-            labels_kept += read
-            labels_rejected_total += rejected
+            labels_kept += _normalize_into(selected, peptides)
     logger.info(
-        f"{spec['repo']}: peptide_spectrum_matches={labels_read_total} kept={labels_kept} rejected={labels_rejected_total} unique={len(peptides)}"
+        f"{spec['repo']}: peptide_spectrum_matches={labels_read_total} kept={labels_kept} rejected=0 unique={len(peptides)}"
     )
     return peptides, {
         "repo": spec["repo"],
@@ -143,59 +121,42 @@ def _collect_modanovo_csv(spec: dict) -> tuple[set[str], dict]:
         "keep_splits": sorted(keep),
         "labels_read": labels_read_total,
         "labels_kept": labels_kept,
-        "labels_rejected": labels_rejected_total,
     }
 
 
-def _iter_seq_labels(lines: Iterable[str]) -> Iterator[str]:
-    for line in lines:
-        if line.startswith("SEQ="):
-            yield line[4:].strip()
-
-
-def peptides_from_mgf(source: Path | Iterable[str], target: set[str] | None = None) -> tuple[set[str], int, int]:
-    """Extract bare peptides from an annotated MGF's ``SEQ=`` headers.
+def peptides_from_mgf(lines: Iterable[str], target: set[str]) -> int:
+    """Collect I/L-normalized training peptides from annotated MGF headers.
 
     Parameters
     ----------
-    source : Path or Iterable[str]
-        Annotated MGF path, or an already-open iterable of its lines (each
-        spectrum block carries a ``SEQ=`` peptide label).
-    target : set[str], optional
-        Set to accumulate into, so a caller streaming many archive members pays
-        no per-member copy. A new set is created when omitted.
+    lines : Iterable[str]
+        Lines of an annotated MGF.
+    target : set[str]
+        Training peptides accumulated across source files.
 
     Returns
     -------
-    tuple[set[str], int, int]
-        Accumulated bare peptides, the number of ``SEQ=`` lines read, and the
-        number of those lines that failed normalization.
+    int
+        Number of ``SEQ=`` headers read, including repeated labels.
     """
-    peptides = set() if target is None else target
-    with ExitStack() as stack:
-        lines = stack.enter_context(Path(source).open()) if isinstance(source, str | Path) else source
-        read, rejected = _normalize_into(_iter_seq_labels(lines), peptides)
-    return peptides, read, rejected
+    return _normalize_into((line[4:].strip() for line in lines if line.startswith("SEQ=")), target)
 
 
-def _collect_mgf_corpus(spec: dict, source_dir: Path | None = None) -> tuple[set[str], dict]:
-    directory = Path(spec["directory"] if source_dir is None else source_dir)
+def _collect_mgf_corpus(spec: dict) -> tuple[set[str], dict]:
+    directory = Path(spec["directory"])
     peptides: set[str] = set()
     read = 0
-    rejected = 0
     for filename in spec["files"]:
         path = directory / filename
         if not path.is_file():
             raise FileNotFoundError(f"required annotated training MGF is missing: {path}")
-        _, file_read, file_rejected = peptides_from_mgf(path, peptides)
-        read += file_read
-        rejected += file_rejected
+        with path.open() as handle:
+            read += peptides_from_mgf(handle, peptides)
         logger.info(f"{directory}: {filename} seq_read={read} unique_so_far={len(peptides)}")
     return peptides, {
         "directory": str(directory),
         "files": list(spec["files"]),
         "seq_lines_read": read,
-        "seq_lines_rejected": rejected,
     }
 
 
@@ -207,11 +168,6 @@ def _write_cache(peptides: set[str], out_path: Path) -> None:
 
 
 def _record(name: str, spec: dict, peptides: set[str], provenance: dict, out_path: Path) -> dict:
-    rejected = sum(provenance[key] for key in ("labels_rejected", "seq_lines_rejected") if key in provenance)
-    if rejected:
-        raise ValueError(
-            f"exclusion source {name!r} rejected {rejected} training labels; fix parsing before writing exclusions"
-        )
     if not peptides:
         raise ValueError(
             f"exclusion source {name!r} yielded no peptides: the upstream corpus layout changed and a "
@@ -243,29 +199,18 @@ def _merge_manifest(manifest_path: Path, entries: list[dict]) -> None:
     logger.info(f"manifest now has {len(existing)} sources: {manifest_path}")
 
 
-def _collect_casanovo_multienzyme(spec: dict, zip_path: Path | None = None) -> tuple[set[str], dict]:
+def _collect_casanovo_multienzyme(spec: dict) -> tuple[set[str], dict]:
     peptides: set[str] = set()
     read = 0
-    rejected = 0
-    with ExitStack() as stack:
-        if zip_path is not None:
-            raw = stack.enter_context(Path(zip_path).open("rb"))
-        else:
-            raw = stack.enter_context(fsspec.open(spec["url"], block_size=32 << 20).open())
-        archive = zipfile.ZipFile(raw)
+    with fsspec.open(spec["url"], block_size=32 << 20) as raw, zipfile.ZipFile(raw) as archive:
         for member in spec["members"]:
-            with archive.open(member) as handle:
-                _, member_read, member_rejected = peptides_from_mgf(
-                    io.TextIOWrapper(handle, encoding="utf-8", errors="replace"), peptides
-                )
-            read += member_read
-            rejected += member_rejected
+            with archive.open(member) as handle, io.TextIOWrapper(handle, encoding="utf-8", errors="replace") as lines:
+                read += peptides_from_mgf(lines, peptides)
             logger.info(f"casanovo multienzyme: {member} seq_read={read} unique_so_far={len(peptides)}")
     return peptides, {
         "url": spec["url"],
         "members": list(spec["members"]),
         "seq_lines_read": read,
-        "seq_lines_rejected": rejected,
     }
 
 
@@ -314,32 +259,6 @@ def build(
                 raise ValueError(f"unknown training-exclusion source format: {format_name!r}")
         manifest.append(_record(name, spec, peptides, provenance, out_dir / f"{name}.txt"))
     _merge_manifest(out_dir / "manifest.json", manifest)
-
-
-@app.command("casanovo-multienzyme")
-def casanovo_multienzyme(
-    config_path: Path = typer.Option(..., "--config", help="Training-source YAML."),
-    out_dir: Path | None = typer.Option(None, "--out-dir", help="Override the configured cache directory."),
-    zip_path: Path | None = typer.Option(None, "--zip", help="Local mgf_data.zip (avoids Zenodo range throttling)."),
-) -> None:
-    """Extract the configured Casanovo multi-enzyme training peptides.
-
-    Parameters
-    ----------
-    config_path : Path
-        Source archive and output configuration.
-    out_dir : Path or None
-        Cache destination override; otherwise use the configured directory.
-    zip_path : Path or None
-        Local copy of the configured archive; otherwise stream its URL.
-    """
-    config = _load_config(config_path)
-    out_dir = config_path.resolve().parent / config["output_dir"] if out_dir is None else out_dir
-    configure_logging(out_dir / "collection.log")
-    spec = config["sources"]["casanovo_multienzyme"]
-    peptides, provenance = _collect_casanovo_multienzyme(spec, zip_path=zip_path)
-    entry = _record("casanovo_multienzyme", spec, peptides, provenance, out_dir / "casanovo_multienzyme.txt")
-    _merge_manifest(out_dir / "manifest.json", [entry])
 
 
 if __name__ == "__main__":

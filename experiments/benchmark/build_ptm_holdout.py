@@ -25,7 +25,7 @@ from loguru import logger
 from alphanovo.peptides import modification_metadata
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.logging import configure_logging
-from experiments.benchmark.prepare import write_prepared_inputs
+from experiments.benchmark.prepare import CohortSelection, write_prepared_inputs
 from experiments.benchmark.staging import normalize_species
 from scripts.preprocessing.convert_hdf_arrow import arrow_to_hdf
 
@@ -319,7 +319,7 @@ def _materialize(  # noqa: PLR0913 - cohort identity and statistical selection a
                     species=slug,
                     name=slug,
                     excluded_backbones=set(),
-                    seen_psms=set(),
+                    selection=CohortSelection(),
                     rt_unit="minutes",
                 )
             references_all.append(references)

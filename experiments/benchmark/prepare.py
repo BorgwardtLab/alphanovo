@@ -2,6 +2,7 @@
 
 import json
 import tempfile
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Literal
@@ -14,7 +15,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
 from alphanovo.dataset.column_config import ColumnConfig
-from alphanovo.peptides import parse_modified_sequence, peptide_annotations, reference_residue_masses
+from alphanovo.peptides import peptide_annotations
 from alphanovo.peptides.annotations import RESIDUES
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.speclib_to_mgf import convert_speclib_to_mgf
@@ -27,9 +28,10 @@ PSM_KEYS = ["source_file", "source_spectrum_id", "sequence", "mods", "mod_sites"
 
 
 @dataclass
-class SelectionCounts:
-    """Accumulate exclusion and deduplication counts for one dataset/species cohort."""
+class CohortSelection:
+    """Track retained PSM identities and exclusions within one dataset/species cohort."""
 
+    seen_psms: set[tuple] = field(default_factory=set)
     psms_input: int = 0
     psms_excluded: int = 0
     psms_deduplicated: int = 0
@@ -67,18 +69,7 @@ def _reference_frame(precursors: pd.DataFrame, *, source: str) -> pd.DataFrame:
 
 
 def _mgf_identifiers(source: Path) -> list[str]:
-    """Validate original labels before conversion can clear malformed annotations."""
-    identifiers = []
-    for position, params in enumerate(iter_mgf_metadata(source)):
-        context = f"Invalid reference peptide label in {source}, spectrum at index {position}"
-        try:
-            *_, residues_count = parse_modified_sequence(params.get("seq", ""))
-        except ValueError as error:
-            raise ValueError(f"{context}: {error}") from error
-        if not residues_count:
-            raise ValueError(f"{context}: A nonempty reference peptide label is required")
-        identifiers.append(mgf_identity(params, source)["source_spectrum_id"])
-    return identifiers
+    return [mgf_identity(params, source)["source_spectrum_id"] for params in iter_mgf_metadata(source)]
 
 
 def _count_values(values: np.ndarray, dtype: np.dtype) -> np.ndarray:
@@ -128,7 +119,52 @@ def _fragment_indices(frame: pd.DataFrame, fragments_count: int) -> tuple[np.nda
     return starts_prepared, stops_prepared, indices
 
 
-def write_prepared_inputs(  # noqa: PLR0913, PLR0915 - assemble one shared cohort and both native formats
+def _select_psms(frame: pd.DataFrame, excluded_backbones: set[str], selection: CohortSelection) -> pd.DataFrame:
+    # TODO: User review pending: compare exact peaks and precursor metadata here
+    # before assigning entry IDs, retaining distinct reference labels. Review
+    # cross-acquisition merging and spectrum counts; see preparation.md.
+    selection.psms_input += len(frame)
+    retained = []
+    for position, psm in enumerate(frame[PSM_KEYS].itertuples(index=False, name=None)):
+        backbone = psm[2].replace("I", "L")
+        if backbone in excluded_backbones:
+            selection.psms_excluded += 1
+            selection.backbones_excluded.add(backbone)
+            continue
+        if psm in selection.seen_psms:
+            selection.psms_deduplicated += 1
+            continue
+        selection.seen_psms.add(psm)
+        retained.append(position)
+    return frame.iloc[retained].copy().reset_index(drop=True)
+
+
+def _write_native_files(
+    frame: pd.DataFrame, fragments: pd.DataFrame, path_hdf: Path, path_mgf: Path, rt_unit: Literal["seconds", "minutes"]
+) -> None:
+    starts_prepared, stops_prepared, indices = _fragment_indices(frame, len(fragments))
+    frame["flat_frag_start_idx"] = _count_values(starts_prepared, frame.flat_frag_start_idx.dtype)
+    frame["flat_frag_stop_idx"] = _count_values(stops_prepared, frame.flat_frag_stop_idx.dtype)
+    prepared = SpecLibFlat()
+    prepared._precursor_df = frame
+    prepared._fragment_df = fragments.iloc[indices].reset_index(drop=True)
+    assert len(prepared._fragment_df) == int(stops_prepared[-1])
+    prepared._protein_df = pd.DataFrame()
+    path_hdf.parent.mkdir(parents=True, exist_ok=True)
+    assert not path_hdf.exists(), "prepared inputs must use fresh paths"
+    assert not path_mgf.exists(), "prepared inputs must use fresh paths"
+    prepared.save_hdf(str(path_hdf))
+    if rt_unit == "minutes":
+        with tempfile.TemporaryDirectory(dir=path_hdf.parent) as temporary:
+            export = Path(temporary) / path_hdf.name
+            prepared._precursor_df = frame.assign(rt=frame.rt * 60)
+            prepared.save_hdf(str(export))
+            convert_speclib_to_mgf(export, path_mgf)
+    else:
+        convert_speclib_to_mgf(path_hdf, path_mgf)
+
+
+def write_prepared_inputs(  # noqa: PLR0913 - explicit cohort, selection and source metadata
     library: SpecLibFlat,
     destination: Path,
     *,
@@ -137,9 +173,8 @@ def write_prepared_inputs(  # noqa: PLR0913, PLR0915 - assemble one shared cohor
     name: str,
     rt_unit: Literal["seconds", "minutes"],
     excluded_backbones: set[str],
-    seen_psms: set[tuple],
+    selection: CohortSelection,
     source_input_positions: np.ndarray | None = None,
-    selection_counts: SelectionCounts | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Write equivalent labeled HDF/MGF inputs after cohort selection.
 
@@ -157,14 +192,12 @@ def write_prepared_inputs(  # noqa: PLR0913, PLR0915 - assemble one shared cohor
         Retention-time units in the HDF source; MGF always uses seconds.
     excluded_backbones : set of str
         Explicit I/L-normalized training exclusions.
-    seen_psms : set of tuple
-        Exact PSMs already retained in this cohort; updated in input order.
+    selection : CohortSelection
+        Retained PSM identities and selection counts, updated in input order.
     source_input_positions : numpy.ndarray, optional
         Original spectrum positions when a reference-defined subset has already
         been selected from the source library. Repeated positions retain
         distinct labels for one acquisition spectrum.
-    selection_counts : SelectionCounts, optional
-        Accumulate exclusions and duplicate PSMs across the cohort's input files.
 
     Returns
     -------
@@ -188,26 +221,9 @@ def write_prepared_inputs(  # noqa: PLR0913, PLR0915 - assemble one shared cohor
     frame["source_spectrum_id"] = (
         frame["source_spectrum_id"] if "source_spectrum_id" in frame else frame["spec_idx"].astype(str)
     )
-    validate_spectrum_identity(frame, where=name, require_unique=False)
+    validate_spectrum_identity(frame, where=name)
     set_model_precursor_mz(frame, source=name)
-    # TODO: User review pending: compare exact peaks and precursor metadata here
-    # before assigning entry IDs, retaining distinct reference labels. Review
-    # cross-acquisition merging and spectrum counts; see preparation.md.
-    counts = selection_counts if selection_counts is not None else SelectionCounts()
-    counts.psms_input += len(frame)
-    retained = []
-    for position, psm in enumerate(frame[PSM_KEYS].itertuples(index=False, name=None)):
-        backbone = psm[2].replace("I", "L")
-        if backbone in excluded_backbones:
-            counts.psms_excluded += 1
-            counts.backbones_excluded.add(backbone)
-            continue
-        if psm in seen_psms:
-            counts.psms_deduplicated += 1
-            continue
-        seen_psms.add(psm)
-        retained.append(position)
-    frame = frame.iloc[retained].copy().reset_index(drop=True)
+    frame = _select_psms(frame, excluded_backbones, selection)
     if frame.empty:
         references = pd.DataFrame(columns=[*ENTRY_KEYS, *PSM_KEYS])
         mapping = pd.DataFrame(
@@ -224,31 +240,10 @@ def write_prepared_inputs(  # noqa: PLR0913, PLR0915 - assemble one shared cohor
         )
         return references, mapping
     frame["spec_idx"] = np.arange(len(frame), dtype=np.int64)
-    for label in frame[PSM_KEYS[2:]].itertuples(index=False, name=None):
-        assert len(reference_residue_masses(*label)), "prepared references require nonempty peptide labels"
     frame["spectrum_title"] = frame["spec_idx"].astype(str)
-    starts_prepared, stops_prepared, indices = _fragment_indices(frame, len(library.fragment_df))
-    frame["flat_frag_start_idx"] = _count_values(starts_prepared, frame.flat_frag_start_idx.dtype)
-    frame["flat_frag_stop_idx"] = _count_values(stops_prepared, frame.flat_frag_stop_idx.dtype)
-    prepared = SpecLibFlat()
-    prepared._precursor_df = frame
-    prepared._fragment_df = library.fragment_df.iloc[indices].reset_index(drop=True)
-    assert len(prepared._fragment_df) == int(stops_prepared[-1])
-    prepared._protein_df = pd.DataFrame()
-    destination.mkdir(parents=True, exist_ok=True)
     path_hdf = destination / f"{name}.hdf"
     path_mgf = destination / f"{name}.mgf"
-    assert not path_hdf.exists(), "prepared inputs must use fresh paths"
-    assert not path_mgf.exists(), "prepared inputs must use fresh paths"
-    prepared.save_hdf(str(path_hdf))
-    if rt_unit == "minutes":
-        with tempfile.TemporaryDirectory(dir=destination) as temporary:
-            export = Path(temporary) / path_hdf.name
-            prepared._precursor_df = frame.assign(rt=frame.rt * 60)
-            prepared.save_hdf(str(export))
-            convert_speclib_to_mgf(export, path_mgf)
-    else:
-        convert_speclib_to_mgf(path_hdf, path_mgf)
+    _write_native_files(frame, library.fragment_df, path_hdf, path_mgf, rt_unit)
     annotations = [
         column
         for column in ("rawbase", "scan", "sample", "peptide_unmod", "hla", "dr", "precursor_mz_reference")
@@ -301,8 +296,8 @@ def finish_preparation(
     output: Path,
     references: list[pd.DataFrame],
     mappings: list[pd.DataFrame],
-    summary: dict | list | None = None,
-) -> dict | list:
+    summary: dict,
+) -> None:
     """Save reference tables, format mappings, and a report in the final directory.
 
     Parameters
@@ -311,14 +306,16 @@ def finish_preparation(
         Temporary preparation directory and fresh final destination.
     references, mappings : list of pandas.DataFrame
         Per-file reference annotations and native HDF/MGF entry mappings.
-    summary : dict or list, optional
-        Workflow-specific preparation report. Otherwise report PSM and acquisition counts.
-
-    Returns
-    -------
-    dict or list
-        The report saved beside the prepared tables.
+    summary : dict
+        Workflow-specific preparation report written to summary.json.
     """
+    (staging / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    _finish_preparation_tables(staging, output, references, mappings)
+
+
+def _finish_preparation_tables(
+    staging: Path, output: Path, references: list[pd.DataFrame], mappings: list[pd.DataFrame]
+) -> None:
     reference = pd.concat([frame for frame in references if not frame.empty], ignore_index=True)
     mapping = pd.concat([frame for frame in mappings if not frame.empty], ignore_index=True)
     assert not reference.empty, "preparation retained no PSMs"
@@ -334,28 +331,79 @@ def finish_preparation(
     cohorts = reference[["dataset", "species"]].drop_duplicates().to_dict("records")
     entries = [{"path": "references.parquet", **cohort} for cohort in cohorts]
     (staging / "references.yaml").write_text(yaml.safe_dump({"references": entries}, sort_keys=False))
-    if summary is None:
-        summary = {
-            "psms": len(reference),
-            "spectra": len(reference.drop_duplicates(["dataset", *PSM_KEYS[:2]])),
-        }
-    (staging / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     if output.exists():
         raise FileExistsError(output)
     staging.rename(output)
-    return summary
 
 
-def _write_stratum_manifest(reference: pd.DataFrame, source: Path, destination: Path) -> None:
-    """Retain curated stratum annotations with the newly prepared PSM counts."""
-    assert reference.dataset.eq(reference.dataset.iloc[0]).all(), "a stratum manifest describes one benchmark"
-    manifest = pd.read_csv(source)
-    assert not manifest.stratum.duplicated().any()
-    counts = reference.groupby("species").size()
-    assert set(counts.index) == set(manifest.loc[manifest.built, "stratum"])
-    manifest["psms_emitted"] = manifest.stratum.map(counts).fillna(0).astype(np.int64)
-    manifest["built"] = manifest.psms_emitted.gt(0)
-    manifest.to_csv(destination, index=False)
+def _load_input(entry: dict, config_dir: Path, staging: Path) -> tuple[SpecLibFlat, set[str]]:
+    source = (config_dir / entry["path"]).resolve()
+    exclusions = set()
+    for value in entry["exclusions"]:
+        exclusions.update(_read_exclusions(config_dir / value))
+    library = SpecLibFlat()
+    if source.suffix.lower() == ".mgf":
+        identifiers = _mgf_identifiers(source)
+        with tempfile.TemporaryDirectory(dir=staging) as scratch:
+            spectra_count = MGFParser.process_single_file(source, Path(scratch))
+            library.load_hdf(str(Path(scratch) / source.with_suffix(".hdf").name))
+        assert len(identifiers) == spectra_count, "benchmark identities must cover every converted spectrum"
+        library._precursor_df["source_spectrum_id"] = identifiers
+    else:
+        library.load_hdf(str(source))
+        if "source_identity" in entry:
+            columns = entry["source_identity"]
+            assert set(columns) == {"source_file", "source_spectrum_id"}
+            library._precursor_df = library.precursor_df.assign(
+                **{name: library.precursor_df[column].astype(str) for name, column in columns.items()}
+            )
+    return library, exclusions
+
+
+def population_counts(reference: pd.DataFrame) -> dict[str, int]:
+    """Count prepared PSMs and unique acquisition spectra across cohorts.
+
+    Parameters
+    ----------
+    reference : pandas.DataFrame
+        Prepared PSMs with dataset and source spectrum identities.
+
+    Returns
+    -------
+    dict of str to int
+        PSM count and acquisition-spectrum count within datasets.
+    """
+    return {"psms": len(reference), "spectra": len(reference.drop_duplicates(["dataset", *PSM_KEYS[:2]]))}
+
+
+def _selection_summary(reference: pd.DataFrame, selections: dict[tuple[str, str], CohortSelection]) -> dict:
+    cohorts = []
+    for (dataset, species), counts in selections.items():
+        retained = len(counts.seen_psms)
+        if not retained:
+            raise ValueError(f"{dataset}/{species}: preparation retained no PSMs")
+        assert counts.psms_input == counts.psms_excluded + counts.psms_deduplicated + retained
+        cohorts.append(
+            {
+                "dataset": dataset,
+                "species": species,
+                "psms_input": counts.psms_input,
+                "psms_excluded": counts.psms_excluded,
+                "backbones_excluded": len(counts.backbones_excluded),
+                "psms_deduplicated": counts.psms_deduplicated,
+                "psms_retained": retained,
+            }
+        )
+        logger.info(
+            "{}/{}: excluded {} PSMs across {} backbones; deduplicated {} PSMs; retained {} PSMs",
+            dataset,
+            species,
+            counts.psms_excluded,
+            len(counts.backbones_excluded),
+            counts.psms_deduplicated,
+            retained,
+        )
+    return {**population_counts(reference), "selection": cohorts}
 
 
 def prepare(config_path: Path) -> dict:
@@ -365,7 +413,7 @@ def prepare(config_path: Path) -> dict:
     ----------
     config_path : pathlib.Path
         YAML with output_dir and inputs (path, dataset, species, name,
-        rt_unit, exclusions). Exclusions are text files of I/L-normalized backbones.
+        rt_unit, exclusions). Exclusions are bare peptide backbones. Loading normalizes I to L.
 
     Returns
     -------
@@ -384,31 +432,11 @@ def prepare(config_path: Path) -> dict:
     assert len(identities) == len(set(identities)), "prepared filenames must be unique within a cohort"
     output.parent.mkdir(parents=True, exist_ok=True)
     references_all, mapping_all = [], []
-    seen: dict[tuple[str, str], set[tuple]] = {}
-    selection_counts: dict[tuple[str, str], SelectionCounts] = {}
+    selections: dict[tuple[str, str], CohortSelection] = defaultdict(CohortSelection)
     with tempfile.TemporaryDirectory(prefix=f".{output.name}-", dir=output.parent) as temporary:
         staging = Path(temporary)
         for entry in inputs:
-            source = (config_path.parent / entry["path"]).resolve()
-            exclusions = set()
-            for value in entry["exclusions"]:
-                exclusions.update(_read_exclusions(config_path.parent / value))
-            library = SpecLibFlat()
-            if source.suffix.lower() == ".mgf":
-                identifiers = _mgf_identifiers(source)
-                with tempfile.TemporaryDirectory(dir=staging) as scratch:
-                    spectra_count = MGFParser.process_single_file(source, Path(scratch))
-                    library.load_hdf(str(Path(scratch) / source.with_suffix(".hdf").name))
-                assert len(identifiers) == spectra_count, "benchmark identities must cover every converted spectrum"
-                library._precursor_df["source_spectrum_id"] = identifiers
-            else:
-                library.load_hdf(str(source))
-                if "source_identity" in entry:
-                    columns = entry["source_identity"]
-                    assert set(columns) == {"source_file", "source_spectrum_id"}
-                    library._precursor_df = library.precursor_df.assign(
-                        **{name: library.precursor_df[column].astype(str) for name, column in columns.items()}
-                    )
+            library, exclusions = _load_input(entry, config_path.parent, staging)
             cohort = (entry["dataset"], entry["species"])
             references, mapping = write_prepared_inputs(
                 library,
@@ -418,57 +446,12 @@ def prepare(config_path: Path) -> dict:
                 name=entry["name"],
                 rt_unit=entry["rt_unit"],
                 excluded_backbones=exclusions,
-                seen_psms=seen.setdefault(cohort, set()),
-                selection_counts=selection_counts.setdefault(cohort, SelectionCounts()),
+                selection=selections[cohort],
             )
             references_all.append(references)
             mapping_all.append(mapping)
-        for (dataset, species), psms in seen.items():
-            if not psms:
-                raise ValueError(f"{dataset}/{species}: preparation retained no PSMs")
-        if "stratum_manifest" in config:
-            _write_stratum_manifest(
-                pd.concat(references_all, ignore_index=True),
-                config_path.parent / config["stratum_manifest"],
-                staging / "manifest.csv",
-            )
-        reference = pd.concat(references_all, ignore_index=True)
-        cohorts = []
-        for (dataset, species), counts in selection_counts.items():
-            retained = len(seen[(dataset, species)])
-            assert counts.psms_input == counts.psms_excluded + counts.psms_deduplicated + retained
-            cohorts.append(
-                {
-                    "dataset": dataset,
-                    "species": species,
-                    "psms_input": counts.psms_input,
-                    "psms_excluded": counts.psms_excluded,
-                    "backbones_excluded": len(counts.backbones_excluded),
-                    "psms_deduplicated": counts.psms_deduplicated,
-                    "psms_retained": retained,
-                }
-            )
-            logger.info(
-                "{}/{}: excluded {} PSMs across {} backbones; deduplicated {} PSMs; retained {} PSMs",
-                dataset,
-                species,
-                counts.psms_excluded,
-                len(counts.backbones_excluded),
-                counts.psms_deduplicated,
-                retained,
-            )
-        summary = finish_preparation(
-            staging,
-            output,
-            references_all,
-            mapping_all,
-            summary={
-                "psms": len(reference),
-                "spectra": len(reference.drop_duplicates(["dataset", *PSM_KEYS[:2]])),
-                "selection": cohorts,
-            },
-        )
-    assert isinstance(summary, dict)
+        summary = _selection_summary(pd.concat(references_all, ignore_index=True), selections)
+        finish_preparation(staging, output, references_all, mapping_all, summary)
     logger.info("Prepared {} PSMs from {} acquisition spectra", summary["psms"], summary["spectra"])
     return summary
 

@@ -30,8 +30,8 @@ def mgf_identity(params: dict, path: Path) -> dict[str, str]:
     return dict(zip(SPECTRUM_IDENTITY, (source, identifier), strict=True))
 
 
-def validate_spectrum_identity(frame: pd.DataFrame, *, where: str, require_unique: bool = True) -> None:
-    """Require nonempty string source pairs, optionally allowing repeated spectra.
+def validate_spectrum_identity(frame: pd.DataFrame, *, where: str) -> None:
+    """Require a nonempty source and spectrum identifier for each entry.
 
     Parameters
     ----------
@@ -39,17 +39,12 @@ def validate_spectrum_identity(frame: pd.DataFrame, *, where: str, require_uniqu
         Spectrum entries with both source identity columns.
     where : str
         Source context included in validation errors.
-    require_unique : bool
-        Require one entry per spectrum. Labeled references may contain repeated
-        spectra with identical or distinct peptide assignments.
     """
     if missing := set(SPECTRUM_IDENTITY) - set(frame):
         raise ValueError(f"{where}: missing original spectrum identity fields: {sorted(missing)}")
     for column in SPECTRUM_IDENTITY:
         if not frame[column].map(lambda value: isinstance(value, str) and bool(value.strip())).all():
             raise ValueError(f"{where}: {column} requires nonempty string identities")
-    if require_unique and frame.duplicated(SPECTRUM_IDENTITY).any():
-        raise ValueError(f"{where}: duplicate spectrum identities")
 
 
 def iter_mgf_metadata(path: Path) -> Iterator[dict[str, str]]:

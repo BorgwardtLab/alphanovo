@@ -3,7 +3,7 @@
 import csv
 import json
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Annotated
 
@@ -12,7 +12,6 @@ import typer
 from alphanovo.constants import AMINO_ACIDS
 
 _CANONICAL = frozenset(AMINO_ACIDS)
-_SPECIAL = frozenset({"<pad>", "<cls>", "<eos>", "<mask>"})
 _MASS_ONLY_PHOSPHO = "B"
 _CATEGORY_NAMED = "named"
 _CATEGORY_COMPOUND = "compound"
@@ -148,17 +147,37 @@ class _ComparatorModification:
     token_category: str
 
 
-def _alphanovo_inventory(path: Path) -> tuple[_Summary, list[_AlphaModification]]:
+def _alpha_token_summary(
+    token_count: int, special_count: int, equivalents: dict[str, str], modifications: list[_AlphaModification]
+) -> str:
+    symbols = "symbol" if special_count == 1 else "symbols"
+    sentences = [f"{token_count} tokens including {special_count} special {symbols}."]
+    annotations = {entry.token: (entry.modification_name, entry.target_site) for entry in modifications}
+    shared_sites: dict[str, dict[str, str]] = {}
+    for token, target in sorted(equivalents.items()):
+        name, site = annotations.get(token, ("", token))
+        shared_sites.setdefault(name, {})[site] = target
+    for name, sites in shared_sites.items():
+        subject = f"{name} " if name else ""
+        subject += " and ".join(sites)
+        verb = "shares a token" if len(sites) == 1 else "share tokens"
+        targets = " and ".join(sites.values())
+        sentences.append(f"{subject} {verb} with {targets}.")
+    return " ".join(sentences)
+
+
+def _alphanovo_inventory(path: Path, checkpoint: str) -> tuple[_Summary, list[_AlphaModification]]:
     alphabet = json.loads(path.read_text())
     masses = alphabet["modifications"]
     equivalents = alphabet["smiles_equivalences"]
     tokens = set(alphabet["tokens"])
-    assert set(alphabet["amino_acids"]) == _CANONICAL
-    assert equivalents == {"[Deamidated@N]": "D", "[Deamidated@Q]": "E"}
-    assert len(tokens) == len(alphabet["tokens"]) == 188
-    assert len(masses) == 166
-    assert len(masses.keys() & tokens) == 164
-    assert tokens == _SPECIAL | _CANONICAL | (masses.keys() - equivalents.keys())
+    amino_acids = set(alphabet["amino_acids"])
+    assert len(tokens) == len(alphabet["tokens"]), "checkpoint tokens must be distinct"
+    declared = amino_acids | masses.keys()
+    assert equivalents.keys() <= declared
+    assert set(equivalents.values()) <= tokens
+    special = {token for token in tokens if token.startswith("<") and token.endswith(">")}
+    assert tokens == special | (declared - equivalents.keys())
 
     modifications = []
     for token, mass in masses.items():
@@ -169,27 +188,27 @@ def _alphanovo_inventory(path: Path) -> tuple[_Summary, list[_AlphaModification]
         modifications.append(_AlphaModification(token, name, site, mass, token in tokens, equivalents.get(token, "")))
     modifications.sort(key=lambda entry: (entry.modification_name, entry.target_site))
     names = {entry.modification_name for entry in modifications}
-    assert len(names) == 86
+    canonical = tokens & _CANONICAL
     summary = _Summary(
         "AlphaNovo",
         "General + PTM",
-        "861759/model-epoch07-step091472-peprecall0.5983.ckpt",
+        checkpoint,
         "Fixed",
-        len(_CANONICAL),
-        "",
+        len(canonical),
+        "".join(sorted(_CANONICAL - canonical)),
         len(masses.keys() & tokens),
         len(masses),
         len(names),
         0,
         0,
-        "188 tokens including 4 special symbols. Deamidated N and Q share tokens with D and E.",
+        _alpha_token_summary(len(tokens), len(special), equivalents, modifications),
     )
     return summary, modifications
 
 
 def _definitions_by_token(vocabulary: dict) -> dict[str, dict]:
     """Key token definitions by mass token; vocabularies may list only serialized spellings."""
-    by_token = {}
+    by_token: dict[str, dict] = {}
     for definition in vocabulary["tokens"].values():
         by_token.setdefault(definition["mass_token"], definition)
     return by_token
@@ -313,7 +332,12 @@ def _comparator_inventory(path: Path) -> tuple[_Summary, list[_ComparatorModific
     return summary, modifications
 
 
-def _table(summaries: list[_Summary]) -> str:
+def _table(summaries: list[_Summary], modifications: list[_AlphaModification]) -> str:
+    site_note = "Site-specific entries specify a residue or terminus."
+    aliases = {entry.token: entry.smiles_equivalence for entry in modifications if entry.smiles_equivalence}
+    if aliases.get("[Deamidated@N]") == "D" and aliases.get("[Deamidated@Q]") == "E":
+        site_note += " Two of AlphaNovo's entries, deamidated Asn and Gln, share tokens with Asp and Glu."
+
     lines = [
         r"\begin{table}[htbp]",
         r"\caption{Modification vocabularies of the benchmarked sequencing models.}\label{tab:supp-vocabulary-inventory}",
@@ -347,7 +371,7 @@ def _table(summaries: list[_Summary]) -> str:
             r"\end{tabular}",
             r"\par\smallskip\raggedright\footnotesize",
             "Standard AAs count distinct unmodified amino acid tokens. Each modification token counts once, including compound and mass-only tokens.",
-            "Site-specific entries specify a residue or terminus. Two of AlphaNovo's entries, deamidated Asn and Gln, share tokens with Asp and Glu.",
+            site_note,
             "Named types count single AlphaBase/UniMod modifications once across sites. Gln cyclization to pyroglutamate and ammonia loss count separately.",
             r"The compound N-terminal carbamylation plus ammonia loss ($+25.980$\,Da) and $\pi$-PrimeNovo-PTM's site-unrestricted phosphorylation mass token \texttt{B} ($+79.966331$\,Da) are excluded from named types.",
             r"ModaNovo's zero-mass stop token is excluded. Dashes indicate RNoVA's dataset-dependent vocabulary, with up to ten UniMod candidates selected per dataset or pool.",
@@ -360,25 +384,30 @@ def _table(summaries: list[_Summary]) -> str:
 
 
 def _write_tsv[Record: (_Summary, _AlphaModification, _ComparatorModification)](
-    path: Path, records: list[Record]
+    path: Path, record_type: type[Record], records: list[Record]
 ) -> None:
     with path.open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(asdict(records[0])), delimiter="\t", lineterminator="\n")
+        writer = csv.DictWriter(
+            handle, fieldnames=[field.name for field in fields(record_type)], delimiter="\t", lineterminator="\n"
+        )
         writer.writeheader()
         writer.writerows(asdict(record) for record in records)
 
 
 def main(
     alphanovo_alphabet: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    alphanovo_checkpoint: Annotated[str, typer.Option()],
     comparator_vocab_dir: Annotated[Path, typer.Option(exists=True, file_okay=False)],
     output_dir: Annotated[Path, typer.Option(file_okay=False)],
 ) -> None:
-    """Write benchmark vocabulary tables for AlphaNovo checkpoint 861759 and its comparators.
+    """Write benchmark vocabulary tables for the supplied AlphaNovo checkpoint and its comparators.
 
     Parameters
     ----------
     alphanovo_alphabet : pathlib.Path
         JSON alphabet saved from the evaluated checkpoint.
+    alphanovo_checkpoint : str
+        Checkpoint identifier to record in the summary inventory.
     comparator_vocab_dir : pathlib.Path
         Directory containing the comparator vocabulary JSON manifests.
     output_dir : pathlib.Path
@@ -391,10 +420,11 @@ def main(
         campaign=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite
         uv run python -m experiments.benchmark.vocabulary_inventory \\
           --alphanovo-alphabet "$campaign/config/alphabet.json" \\
+          --alphanovo-checkpoint "861759/model-epoch07-step091472-peprecall0.5983.ckpt" \\
           --comparator-vocab-dir "$campaign/config/vocabularies" \\
           --output-dir "outputs/benchmark_report/vocabulary_inventory"
     """
-    alpha, entries = _alphanovo_inventory(alphanovo_alphabet)
+    alpha, entries = _alphanovo_inventory(alphanovo_alphabet, alphanovo_checkpoint)
     summaries = [alpha]
     comparator_tokens = []
     for model in _MODELS:
@@ -403,10 +433,10 @@ def main(
         comparator_tokens.extend(tokens)
     assert len(summaries) == len({summary.model for summary in summaries}) == len(_MODELS) + 1
     output_dir.mkdir(parents=True, exist_ok=True)
-    _write_tsv(output_dir / "model_vocabulary_summary.tsv", summaries)
-    _write_tsv(output_dir / "alphanovo_modifications.tsv", entries)
-    _write_tsv(output_dir / "comparator_modification_tokens.tsv", comparator_tokens)
-    (output_dir / "vocabulary_inventory_table.tex").write_text(_table(summaries))
+    _write_tsv(output_dir / "model_vocabulary_summary.tsv", _Summary, summaries)
+    _write_tsv(output_dir / "alphanovo_modifications.tsv", _AlphaModification, entries)
+    _write_tsv(output_dir / "comparator_modification_tokens.tsv", _ComparatorModification, comparator_tokens)
+    (output_dir / "vocabulary_inventory_table.tex").write_text(_table(summaries, entries))
 
 
 if __name__ == "__main__":

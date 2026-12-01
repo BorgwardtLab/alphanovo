@@ -4,8 +4,6 @@ import os
 import tempfile
 from pathlib import Path
 
-DEFAULT_BASE = Path("outputs/benchmark")
-
 
 def temporary_sibling(path: Path, *, suffix: str = ".tmp") -> Path:
     """Reserve a same-directory temporary file for an atomic output replacement."""
@@ -15,10 +13,21 @@ def temporary_sibling(path: Path, *, suffix: str = ".tmp") -> Path:
     return Path(name)
 
 
-def bench_root(runtag: str, base: Path = DEFAULT_BASE) -> Path:
-    """Resolve the selected product directory or an ignored local output directory."""
+def bench_root(runtag: str) -> Path:
+    """Locate the benchmark suite used for a run.
+
+    Parameters
+    ----------
+    runtag : str
+        Run identifier used for local outputs.
+
+    Returns
+    -------
+    pathlib.Path
+        Resolved ``BENCHMARK_SUITE_ROOT`` or the local ``outputs/benchmark/suite_<runtag>`` directory.
+    """
     selected = os.environ.get("BENCHMARK_SUITE_ROOT")
-    return Path(selected).expanduser().resolve() if selected else base / f"suite_{runtag}"
+    return Path(selected).expanduser().resolve() if selected else Path("outputs/benchmark") / f"suite_{runtag}"
 
 
 def normalize_species(filename: str) -> str:

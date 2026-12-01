@@ -94,14 +94,15 @@ def _read_tsv(path):
         return list(csv.DictReader(handle, delimiter="\t"))
 
 
-def test_inventory_outputs(manifests, tmp_path):
+def test_checkpoint_861759_inventory_outputs(manifests, tmp_path):
     alphabet, directory = manifests
+    checkpoint = "861759/model-epoch07-step091472-peprecall0.5983.ckpt"
     output = tmp_path / "tables"
-    inventory.main(alphabet, directory, output)
+    inventory.main(alphabet, checkpoint, directory, output)
     first = {path.name: path.read_bytes() for path in output.iterdir()}
     for path in (alphabet, *directory.glob("*.json")):
         path.write_text(json.dumps(json.loads(path.read_text()), sort_keys=True))
-    inventory.main(alphabet, directory, output)
+    inventory.main(alphabet, checkpoint, directory, output)
     assert {path.name: path.read_bytes() for path in output.iterdir()} == first
 
     summary = {record["model"]: record for record in _read_tsv(output / "model_vocabulary_summary.tsv")}
@@ -113,6 +114,10 @@ def test_inventory_outputs(manifests, tmp_path):
         alpha["site_specific_modification_entry_count"],
         alpha["named_modification_count"],
     ) == ("20", "164", "166", "86")
+    assert alpha["checkpoint_or_source"] == checkpoint
+    assert alpha["modification_summary"] == (
+        "188 tokens including 4 special symbols. Deamidated N and Q share tokens with D and E."
+    )
     rnova = summary["RNoVA"]
     assert (rnova["mode"], rnova["canonical_aa_count"], rnova["named_modification_count"]) == (
         "Open discovery",
@@ -154,6 +159,30 @@ def test_inventory_outputs(manifests, tmp_path):
     assert r"ModaNovo & Fixed & 19 & 20 & 20 & 12\\" in table
     assert r"XuanjiNovo & Fixed & 19 & 8 & 4 & 6\\" in table
     assert r"$\pi$-PrimeNovo-PTM & Fixed + mass-only & 19 & 9 & 4 & 6\\" in table
+
+
+def test_inventory_uses_supplied_alphabet(manifests, tmp_path):
+    alphabet, directory = manifests
+    alphabet.write_text(
+        json.dumps(
+            {
+                "tokens": ["<pad>", "M", "N", "D", "[Oxidation@M]"],
+                "amino_acids": {"M": 131, "N": 114, "D": 115},
+                "modifications": {"[Oxidation@M]": 16, "[Deamidated@N]": 1},
+                "smiles_equivalences": {"[Deamidated@N]": "D"},
+            }
+        )
+    )
+    inventory.main(alphabet, "other.ckpt", directory, tmp_path / "tables")
+    alpha = _read_tsv(tmp_path / "tables/model_vocabulary_summary.tsv")[0]
+    assert alpha["checkpoint_or_source"] == "other.ckpt"
+    assert (
+        alpha["modification_token_count"],
+        alpha["site_specific_modification_entry_count"],
+        alpha["named_modification_count"],
+    ) == ("1", "2", "2")
+    assert alpha["modification_summary"] == "5 tokens including 1 special symbol. Deamidated N shares a token with D."
+    assert "deamidated Asn and Gln" not in (tmp_path / "tables/vocabulary_inventory_table.tex").read_text()
 
 
 @pytest.mark.parametrize(

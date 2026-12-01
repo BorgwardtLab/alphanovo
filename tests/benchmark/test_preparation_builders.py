@@ -13,7 +13,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from alphanovo.utils.converters.mgf_to_speclib import MGFParser
+from alphanovo.peptides import parse_modified_sequence
 from experiments.benchmark import build_training_exclusions
 from experiments.benchmark.build_ptm_holdout import (
     _stratum_rng,
@@ -24,31 +24,9 @@ from experiments.benchmark.build_ptm_holdout import (
     prepare_holdout,
     stratum_tokens,
 )
-from experiments.benchmark.build_training_exclusions import _record, app, peptides_from_mgf
+from experiments.benchmark.build_training_exclusions import app, peptides_from_mgf
 from experiments.benchmark.evaluation import load_references
-from experiments.benchmark.labeled_spectra import read_labeled_spectra
 from experiments.benchmark.spectrum_identity import iter_mgf_metadata
-from scripts.preprocessing.convert_hdf_arrow import hdf_to_arrow
-
-
-@pytest.mark.parametrize("format_input", ["hdf", "arrow"])
-def test_benchmark_labels_use_numeric_spectrum_ids_from_converted_inputs(tmp_path, format_input):
-    source = tmp_path / "source.mgf"
-    source.write_text(
-        "BEGIN IONS\nTITLE=example\nSCANS=0007\nSOURCE_SPECTRUM_ID=instrument:7\n"
-        "SEQ=PEPTIDE\nPEPMASS=500.0\nCHARGE=2+\n100.0 1.0\nEND IONS\n"
-    )
-    MGFParser.process_single_file(source, tmp_path)
-    path = source.with_suffix(".hdf")
-    if format_input == "arrow":
-        hdf_to_arrow(path, tmp_path / "arrow")
-        path = tmp_path / "arrow" / "validation"
-    spectra = read_labeled_spectra(path)
-    assert spectra.source_file.tolist() == [source.name]
-    assert spectra.source_spectrum_id.tolist() == ["7"]
-    assert spectra.sequence.tolist() == ["PEPTIDE"]
-    assert spectra.backbone_id.tolist() == ["PEPTLDE"]
-    assert len(spectra.target_masses.iloc[0]) == len("PEPTIDE")
 
 
 @pytest.fixture
@@ -95,21 +73,17 @@ def test_collectors_preserve_configured_training_splits(training_config, tmp_pat
     assert result.exit_code == 0, result.exception
     output = tmp_path / "exclusions"
     assert (output / "training.txt").read_text().splitlines() == ["ACDEK", "PEPTLDE"]
-    assert json.loads((output / "manifest.json").read_text())[0]["unique_peptides"] == 2
+    (entry,) = json.loads((output / "manifest.json").read_text())
+    assert entry["unique_peptides"] == 2
+    assert {"labels_rejected", "seq_lines_rejected"}.isdisjoint(entry)
     assert (output / "collection.log").is_file()
 
 
-@pytest.mark.parametrize("from_file", [False, True])
-def test_training_labels_normalize_without_losing_terminal_or_negative_modifications(tmp_path, from_file):
-    lines = ["SEQ=[+42.011]-PEPTIDE\n", "SEQ=M[-1.0]PEPTLDE\n", "SEQ=PEP/TIDE\n"]
-    source = tmp_path / "training.mgf" if from_file else lines
-    if from_file:
-        source.write_text("".join(lines))
+def test_training_labels_normalize_without_losing_terminal_or_negative_modifications():
+    lines = ["SEQ=[+42.011]-PEPTIDE\n", "SEQ=M[-1.0]PEPTLDE\n", "SEQ=PEPTIDE\n"]
     target = {"EXISTING"}
-    peptides, read, rejected = peptides_from_mgf(source, target)
-    assert peptides is target
-    assert peptides == {"EXISTING", "PEPTLDE", "MPEPTLDE"}
-    assert (read, rejected) == (3, 1)
+    assert peptides_from_mgf(lines, target) == 3
+    assert target == {"EXISTING", "PEPTLDE", "MPEPTLDE"}
 
 
 @pytest.mark.parametrize(("cap", "group_counts"), [(2, (1, 1)), (4, (1, 3)), (20, (2, 6))])
@@ -175,16 +149,19 @@ def test_ptm_strata_keep_full_labels_and_write_equivalent_prepared_formats(ptm_s
     assert mapping.groupby("input_format").size().to_dict() == {"hdf": 5, "mgf": 5}
     for stratum in manifest.index:
         path = output / "ptm" / stratum / stratum
-        hdf, mgf = read_labeled_spectra(path.with_suffix(".hdf")), read_labeled_spectra(path.with_suffix(".mgf"))
-        columns = ["source_file", "sequence", "mods", "mod_sites", "target_masses", "backbone_id"]
-        pd.testing.assert_frame_equal(hdf[columns], mgf[columns])
         selected = references.loc[references.species.eq(stratum)]
-        assert hdf.source_spectrum_id.tolist() == selected.source_spectrum_id.tolist()
-        assert mgf.source_spectrum_id.tolist() == selected.input_entry_id.tolist()
-        metadata = list(iter_mgf_metadata(path.with_suffix(".mgf")))
-        assert all("source_spectrum_id" not in entry for entry in metadata)
-        assert all(float(entry["pepmass"]) == 500.0 for entry in metadata)
-        assert all(float(entry["rtinseconds"]) == 120.0 for entry in metadata)
+        with h5py.File(path.with_suffix(".hdf")) as handle:
+            group = handle["library/precursor_df"]
+            for column in ("source_file", "source_spectrum_id", "sequence", "mods", "mod_sites"):
+                assert group[column].asstr()[:].tolist() == selected[column].tolist()
+        metadata = iter_mgf_metadata(path.with_suffix(".mgf"))
+        for entry, psm in zip(metadata, selected.itertuples(), strict=True):
+            sequence, mods, sites, _ = parse_modified_sequence(entry["seq"])
+            assert (sequence, ";".join(mods), ";".join(map(str, sites))) == (psm.sequence, psm.mods, psm.mod_sites)
+            assert (entry["source_file"], entry["scans"]) == (psm.source_file, psm.input_entry_id)
+            assert "source_spectrum_id" not in entry
+            assert float(entry["pepmass"]) == 500.0
+            assert float(entry["rtinseconds"]) == 120.0
     with pa.memory_map(str(ptm_source / "data-00000-of-00001.arrow"), "rb") as stream:
         charge_unknown = pa.ipc.open_stream(stream).read_all().column("charge_observed")[1].as_py()
     with h5py.File(output / "ptm/oxidation_m/oxidation_m.hdf") as handle:
@@ -195,12 +172,23 @@ def test_ptm_strata_keep_full_labels_and_write_equivalent_prepared_formats(ptm_s
         prepare_holdout(ptm_source, output, dataset="ptm", cap=5000, psms_min=1, seed=42)
 
 
-@pytest.mark.parametrize("counter", ["labels_rejected", "seq_lines_rejected"])
-def test_exclusion_cache_rejects_incomplete_training_sources(tmp_path, counter):
-    output = tmp_path / "exclusions.txt"
+def test_exclusion_cache_fails_on_first_invalid_training_label(training_config, tmp_path):
+    path_config, config = training_config
+    source = tmp_path / "train.mgf"
+    source.write_text("SEQ=PEPTIDE\nSEQ=PEP/TIDE\nSEQ=INVALID!\n")
+    config["sources"]["training"] = {
+        "format": "mgf",
+        "directory": ".",
+        "files": [source.name],
+        "models": ["AlphaNovo"],
+        "note": "fixture",
+    }
+    path_config.write_text(yaml.safe_dump(config))
+    output = tmp_path / "exclusions" / "training.txt"
+    output.parent.mkdir()
     output.write_text("EXISTING\n")
-    with pytest.raises(ValueError, match="source 'training' rejected 1 training labels"):
-        _record("training", {"models": ["Model"], "note": "fixture"}, {"PEPTLDE"}, {counter: 1}, output)
+    with pytest.raises(ValueError, match="Invalid training peptide label 'PEP/TIDE'"):
+        CliRunner().invoke(app, ["build", "--config", str(path_config)], catch_exceptions=False)
     assert output.read_text() == "EXISTING\n"
 
 

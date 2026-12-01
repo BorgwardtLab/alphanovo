@@ -4,7 +4,6 @@ Adapted from alphanovo_baselines; local materialization uses the shared prepared
 https://github.com/BorgwardtLab/alphanovo_baselines/blob/7b281597ab7add9c94dd37a7f551134eea0bbcda/campaigns/acquisition/preparation/read_thermo.py
 """
 
-import csv
 import json
 from pathlib import Path
 
@@ -29,18 +28,6 @@ _SCHEMA = pa.schema(
         ("intensities", pa.list_(pa.float64())),
     ],
 )
-
-
-def _read_selection(selection: Path) -> list[int]:
-    with selection.open(newline="") as handle:
-        reader = csv.DictReader(handle)
-        assert reader.fieldnames is not None, selection
-        assert "source_spec_idx" in reader.fieldnames, selection
-        indices = [int(record["source_spec_idx"]) for record in reader]
-    assert indices, "Selection requires original acquisition indices"
-    assert min(indices) >= 0, "Selection requires nonnegative original acquisition indices"
-    assert len(indices) == len(set(indices)), "Selected acquisition indices must be unique"
-    return indices
 
 
 def _read_spectrum(
@@ -95,15 +82,15 @@ def _read_spectrum(
     }
 
 
-def read_thermo(source: Path, selection: Path, output: Path, *, include_reference_and_exception_peaks: bool) -> None:
+def read_thermo(source: Path, indices: list[int], output: Path, *, include_reference_and_exception_peaks: bool) -> None:
     """Export selected RAW spectra with acquisition precursors and complete peaks.
 
     Parameters
     ----------
     source : Path
         Original Thermo RAW acquisition, opened read-only.
-    selection : Path
-        CSV with unique zero-based acquisition indices in ``source_spec_idx``.
+    indices : list of int
+        Unique zero-based acquisition indices in the requested output order.
     output : Path
         New Parquet file outside the source acquisition directory. Retention
         times are in minutes; unknown acquisition charge remains zero.
@@ -112,13 +99,14 @@ def read_thermo(source: Path, selection: Path, output: Path, *, include_referenc
     """
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
-    source, selection = source.resolve(strict=True), selection.resolve(strict=True)
+    source = source.resolve(strict=True)
     output = output.resolve()
     assert source.is_file(), source
     assert source.suffix.lower() == ".raw", source
-    assert output != selection, output
     assert not output.is_relative_to(source.parent), output
-    indices = _read_selection(selection)
+    assert indices, "Selection requires original acquisition indices"
+    assert all(type(index) is int and index >= 0 for index in indices), "Selection requires nonnegative integer indices"
+    assert len(indices) == len(set(indices)), "Selected acquisition indices must be unique"
     reader = RawFileReader(str(source))
     try:
         assert len(indices) <= reader.LastSpectrumNumber - reader.FirstSpectrumNumber + 1
@@ -143,7 +131,7 @@ def read_batch(manifest: Path) -> None:
     Parameters
     ----------
     manifest : Path
-        JSON list of explicit source, selection and output paths.
+        JSON list of source paths, selected acquisition indices, peak settings and output paths.
     """
     requests = json.loads(manifest.read_text())
     assert isinstance(requests, list), "Declare acquisitions as a list"
@@ -153,7 +141,7 @@ def read_batch(manifest: Path) -> None:
     for request in requests:
         read_thermo(
             Path(request["source"]),
-            Path(request["selection"]),
+            request["indices"],
             Path(request["output"]),
             include_reference_and_exception_peaks=request["include_reference_and_exception_peaks"],
         )

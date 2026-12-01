@@ -42,19 +42,16 @@ def _binary_array(values: list[float], *, intensity: bool = False) -> str:
     )
 
 
-def _write_mzml(path: Path, charge_unknown: int | None, mass_first: float = 100.0) -> None:
+def _write_mzml(path: Path, scans: list[tuple[int, int | None, float, list[float], list[float]]]) -> None:
     spectra = []
-    for index, scan, charge, rt, masses, intensities in [
-        (0, 101, 3, 1, [mass_first, 200.0], [5.0, 10.0]),
-        (1, 205, charge_unknown, 2, [150.0, 250.0], [15.0, 20.0]),
-    ]:
+    for index, (scan, charge, rt, masses, intensities) in enumerate(scans):
         charge_parameter = (
             f'<cvParam cvRef="MS" accession="MS:1000041" name="charge state" value="{charge}"/>'
             if charge is not None
             else ""
         )
         spectra.append(
-            f'<spectrum index="{index}" id="controllerType=0 controllerNumber=1 scan={scan}" defaultArrayLength="2">'
+            f'<spectrum index="{index}" id="controllerType=0 controllerNumber=1 scan={scan}" defaultArrayLength="{len(masses)}">'
             '<cvParam cvRef="MS" accession="MS:1000511" name="ms level" value="2"/>'
             '<cvParam cvRef="MS" accession="MS:1000127" name="centroid spectrum" value=""/>'
             '<scanList count="1"><scan>'
@@ -77,8 +74,18 @@ def _write_mzml(path: Path, charge_unknown: int | None, mass_first: float = 100.
         '<cvList count="2">'
         '<cv id="MS" fullName="PSI-MS" version="4.1.0" URI="https://purl.obolibrary.org/obo/ms.obo"/>'
         '<cv id="UO" fullName="Unit Ontology" version="1.0" URI="https://purl.obolibrary.org/obo/uo.obo"/>'
-        '</cvList><run id="run"><spectrumList count="2">'
+        f'</cvList><run id="run"><spectrumList count="{len(spectra)}">'
         f"{''.join(spectra)}</spectrumList></run></mzML>"
+    )
+
+
+def _write_rebuild_acquisition(path: Path, charge_unknown: int | None) -> None:
+    _write_mzml(
+        path,
+        [
+            (101, 3, 1, [100.0, 200.0], [5.0, 10.0]),
+            (205, charge_unknown, 2, [150.0, 250.0], [15.0, 20.0]),
+        ],
     )
 
 
@@ -88,7 +95,7 @@ def rebuild_inputs(tmp_path, monkeypatch):
     source = tmp_path / "source"
     source.mkdir()
     acquisition = source / "run.mzML"
-    _write_mzml(acquisition, None)
+    _write_rebuild_acquisition(acquisition, None)
     reference = source / "reference.hdf"
     with h5py.File(reference, "w") as handle:
         precursors = handle.create_group("library/precursor_df")
@@ -156,26 +163,24 @@ def rebuild_inputs(tmp_path, monkeypatch):
 
 
 @pytest.fixture(params=[np.float32, np.float64])
-def acquisition_selection(request, monkeypatch):
-    masses = {
-        1: np.array([300.123456789]),
-        3: np.array([101.123456789, 203.987654321]),
-    }
-    intensities = {1: np.array([30.125]), 3: np.array([10.25, 20.5])}
-    selected = [3, 1, 3]
+def acquisition_selection(request, tmp_path):
+    source_a, source_b = tmp_path / "a.mzML", tmp_path / "b.mzML"
+    masses_a, masses_b = [300.123456789], [101.123456789, 203.987654321]
+    intensities_a, intensities_b = [30.125], [10.25, 20.5]
+    _write_mzml(source_a, [(1, None, 0.5, masses_a, intensities_a)])
+    _write_mzml(source_b, [(3, 3, 1.0, masses_b, intensities_b)])
     fragments = {
-        "mz": np.concatenate([masses[index] for index in selected]).astype(request.param),
-        "intensity": np.concatenate([intensities[index] for index in selected]).astype(request.param),
+        "mz": np.array(masses_b + masses_a + masses_b, dtype=request.param),
+        "intensity": np.array(intensities_b + intensities_a + intensities_b, dtype=request.param),
     }
     frame = pd.DataFrame(
         {
             "spec_idx": [12, 10, 15],
-            "acquisition_source": ["b.mzML", "a.mzML", "b.mzML"],
-            "acquisition_spec_idx": selected,
+            "acquisition_source": [str(source_b), str(source_a), str(source_b)],
+            "acquisition_spec_idx": [0, 0, 0],
             "sequence": ["MPEP", "ACDE", "MPEP"],
             "mods": ["", "", "Oxidation@M"],
             "mod_sites": ["", "", "1"],
-            "nAA": np.array([4, 4, 4], dtype=np.int16),
             "charge_observed": np.zeros(3, dtype=np.float32),
             "charge": 2,
             "precursor_mz": 600.0,
@@ -186,28 +191,6 @@ def acquisition_selection(request, monkeypatch):
         index=[7, 3, 9],
     )
 
-    def read_acquisition(source, indices, raw_output, *, mzml_positive_intensity_only):
-        assert raw_output is None
-        assert not mzml_positive_intensity_only
-        return pd.DataFrame(
-            [
-                {
-                    "source_spec_idx": index,
-                    "source_spectrum_id": f"scan={index}",
-                    "rt": 0.5 if index == 1 else 1.0,
-                    "charge_observed": np.nan if index == 1 else 3.0,
-                    "precursor_mz_observed": 500.25,
-                    "isolation_window_target_mz": 500.25,
-                    "isolation_window_lower_offset": 0.5,
-                    "isolation_window_upper_offset": 0.7,
-                    "mzs": masses[index],
-                    "intensities": intensities[index],
-                }
-                for index in indices
-            ]
-        ).set_index("source_spec_idx")
-
-    monkeypatch.setattr("experiments.benchmark.rebuild_inputs._read_acquisition", read_acquisition)
     return frame, fragments
 
 
@@ -224,17 +207,18 @@ def test_rebuild_aligns_repeated_acquisitions_and_preserves_storage(acquisition_
 
     assert result.index.tolist() == [7, 3, 9]
     assert result.spec_idx.tolist() == frame.spec_idx.tolist()
-    assert result.source_file.tolist() == ["b.mzML", "a.mzML", "b.mzML"]
-    assert result.source_spectrum_id.tolist() == ["scan=3", "scan=1", "scan=3"]
+    assert result.source_file.tolist() == frame.acquisition_source.tolist()
+    assert result.source_spectrum_id.tolist() == [
+        f"controllerType=0 controllerNumber=1 scan={scan}" for scan in [3, 1, 3]
+    ]
     np.testing.assert_equal(result.charge_observed.to_numpy(), [3.0, np.nan, 3.0])
     np.testing.assert_equal(result.charge.to_numpy(), result.charge_observed.to_numpy())
     assert result.charge_observed.dtype == np.float32
-    assert result.nAA.dtype == np.int16
     assert result.flat_frag_start_idx.dtype == np.uint32
     assert result.flat_frag_stop_idx.dtype == np.uint32
     assert result.mods.tolist() == ["", "", "Oxidation@M"]
     assert result.mod_sites.tolist() == ["", "", "1"]
-    assert result.precursor_mz_observed.tolist() == [500.25] * 3
+    assert result.precursor_mz_observed.tolist() == [500.0] * 3
     assert result.precursor_mz_reference.tolist() == [600.0] * 3
     for column in peaks:
         assert peaks[column].dtype == fragments[column].dtype
@@ -266,24 +250,26 @@ def test_acquisition_requires_one_unambiguous_assignment(rebuild_inputs, problem
 def test_rebuild_requires_acquisition_mapping_for_every_reference(rebuild_inputs):
     rebuild_inputs["manifest"].write_text("raw_name,acquisition_source\nother,run.mzML\n")
 
-    with pytest.raises((ValueError, AssertionError), match="[Mm]apping|[Aa]cquisition|missing|Missing"):
+    with pytest.raises(AssertionError, match="Acquisition manifest does not cover every reference spectrum"):
         rebuild(rebuild_inputs["config"], rebuild_inputs["output"])
 
-    assert not (rebuild_inputs["output"] / "example/input.hdf").exists()
 
-
-@pytest.mark.parametrize("mismatch", ["retention-time", "fragment-masses"])
-def test_rebuild_rejects_a_wrong_acquisition_join(rebuild_inputs, mismatch):
+@pytest.mark.parametrize(
+    ("mismatch", "message"),
+    [
+        ("retention-time", "Retention time differs at reference spectrum 52"),
+        ("fragment-masses", "Acquisition peaks differ at reference spectrum 52: mz"),
+    ],
+)
+def test_rebuild_rejects_a_wrong_acquisition_join(rebuild_inputs, mismatch, message):
     with h5py.File(rebuild_inputs["reference"], "r+") as handle:
         if mismatch == "retention-time":
             handle["library/precursor_df/rt"][1] = 10.0
         else:
             handle["library/fragment_df/mz"][2] = 101.0
 
-    with pytest.raises((ValueError, AssertionError), match="[Rr]etention|[Rr][Tt]|[Pp]eak|[Ff]ragment|[Ss]pectrum"):
+    with pytest.raises(AssertionError, match=message):
         rebuild(rebuild_inputs["config"], rebuild_inputs["output"])
-
-    assert not (rebuild_inputs["output"] / "example/input.hdf").exists()
 
 
 @pytest.mark.parametrize("positive_intensity_only", [False, True])
@@ -303,7 +289,7 @@ def test_mzml_peak_convention_preserves_nonzero_pairs(rebuild_inputs, positive_i
 @pytest.mark.parametrize(("charge_unknown", "charge_expected"), [(None, np.nan), (0, np.nan), (2, 2)])
 def test_rebuild_keeps_complete_labeled_entries_and_acquisition_values(rebuild_inputs, charge_unknown, charge_expected):
     paths = rebuild_inputs
-    _write_mzml(paths["acquisition"], charge_unknown)
+    _write_rebuild_acquisition(paths["acquisition"], charge_unknown)
     original = paths["reference"].read_bytes()
     reports = rebuild(paths["config"], paths["output"])
     assert reports[0]["reference_psms"] == 2

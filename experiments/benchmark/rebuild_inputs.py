@@ -28,8 +28,9 @@ from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 from experiments.benchmark.curated_inputs import validate_hdf
 from experiments.benchmark.prepare import (
     PSM_KEYS,
+    CohortSelection,
     _count_values,
-    finish_preparation,
+    _finish_preparation_tables,
     set_model_precursor_mz,
     write_prepared_inputs,
 )
@@ -40,9 +41,7 @@ app = typer.Typer(add_completion=False)
 def _path(value: str, base: Path) -> Path:
     assert isinstance(value, str), "Paths must be strings"
     assert value, "Paths must be explicit nonempty strings"
-    path = (base / Path(value).expanduser()).resolve(strict=True)
-    assert path.exists(), path
-    return path
+    return (base / Path(value).expanduser()).resolve(strict=True)
 
 
 def _read_reference(path: Path) -> pd.DataFrame:
@@ -127,7 +126,11 @@ def _read_mzml_spectrum(spectrum: dict[str, Any], index: int, *, positive_intens
 
 def _read_raw_acquisitions(frame: pd.DataFrame, raw: dict[str, Any] | None, directory: Path) -> dict[str, Path]:
     sources = {source for source in frame.acquisition_source.unique() if Path(source).suffix.lower() == ".raw"}
-    if sources and raw is not None and raw["extracted_manifest"] is not None:
+    if not sources:
+        return {}
+    if raw is None:
+        raise ValueError("Thermo RAW requires an explicit raw runtime in the configuration")
+    if raw["extracted_manifest"] is not None:
         manifest = Path(raw["extracted_manifest"])
         extracted = pd.read_csv(manifest, keep_default_na=False, dtype=str)
         assert not extracted.acquisition_source.duplicated().any(), "Extracted acquisitions must be unique"
@@ -143,13 +146,9 @@ def _read_raw_acquisitions(frame: pd.DataFrame, raw: dict[str, Any] | None, dire
         source = str(source_value)
         if Path(source).suffix.lower() != ".raw":
             continue
-        if raw is None:
-            raise ValueError("Thermo RAW requires an explicit raw runtime in the configuration")
         index = len(requests)
-        selection = directory / f"{index}.csv"
         output = directory / f"{index}.parquet"
         indices = np.unique(group.acquisition_spec_idx.to_numpy(dtype=np.int64))
-        pd.DataFrame({"source_spec_idx": indices}).to_csv(selection, index=False)
         flag = "include_reference_and_exception_peaks"
         if flag in group:
             assert group[flag].eq(group[flag].iloc[0]).all(), f"Conflicting peak settings for {source}"
@@ -159,16 +158,12 @@ def _read_raw_acquisitions(frame: pd.DataFrame, raw: dict[str, Any] | None, dire
         requests.append(
             {
                 "source": source,
-                "selection": str(selection),
+                "indices": indices.tolist(),
                 "output": str(output),
                 "include_reference_and_exception_peaks": include_flagged_peaks,
             }
         )
         outputs[source] = output
-    if not requests:
-        return outputs
-    if raw is None:
-        raise ValueError("Thermo RAW requires an explicit raw runtime in the configuration")
     manifest = directory / "requests.json"
     manifest.write_text(json.dumps(requests))
     environment = dict(os.environ)
@@ -307,12 +302,6 @@ def _prepare_reference(
     ]
     result.loc[:, "mods"] = [";".join(name for name, _ in values) for values in annotations]
     result.loc[:, "mod_sites"] = [";".join(str(site) for _, site in values) for values in annotations]
-    lengths_sequence = result.sequence.str.len()
-    result["nAA"] = (
-        _count_values(lengths_sequence.to_numpy(), result.nAA.dtype)
-        if "nAA" in result
-        else lengths_sequence.astype(float)
-    )
     return result, {
         "mz": np.concatenate(acquired_spectra.mzs.to_numpy()),
         "intensity": np.concatenate(acquired_spectra.intensities.to_numpy()),
@@ -324,7 +313,7 @@ def _write_outputs(
     fragments: dict[str, np.ndarray],
     plan: dict[str, Any],
     directory: Path,
-    seen_psms: set[tuple],
+    selection: CohortSelection,
 ) -> tuple[dict[str, Any], pd.DataFrame, pd.DataFrame]:
     library = SpecLibFlat()
     library._precursor_df = reference
@@ -337,7 +326,7 @@ def _write_outputs(
         name=plan["name"],
         rt_unit="minutes",
         excluded_backbones=set(),
-        seen_psms=seen_psms,
+        selection=selection,
     )
     if not references.empty:
         path = directory / f"{plan['name']}.hdf"
@@ -420,7 +409,7 @@ def rebuild(config_path: Path, output_root: Path) -> list[dict[str, Any]]:
         configure_logging(staging / "rebuild.log")
         reports = []
         references_all, mappings_all = [], []
-        seen: dict[tuple[str, str], set[tuple]] = {}
+        selections: dict[tuple[str, str], CohortSelection] = {}
         for (frame, reference_path), plan in prepared:
             with h5py.File(reference_path, "r") as handle:
                 fragments = {name: handle[f"library/fragment_df/{name}"][:] for name in ("mz", "intensity")}
@@ -430,7 +419,7 @@ def rebuild(config_path: Path, output_root: Path) -> list[dict[str, Any]]:
             reference, acquired_fragments = _prepare_reference(frame, fragments, plan, config["raw"], directory)
             cohort = (plan["dataset"], plan["species"])
             report, references, mapping = _write_outputs(
-                reference, acquired_fragments, plan, directory, seen.setdefault(cohort, set())
+                reference, acquired_fragments, plan, directory, selections.setdefault(cohort, CohortSelection())
             )
             if not references.empty:
                 references_all.append(references)
@@ -439,7 +428,8 @@ def rebuild(config_path: Path, output_root: Path) -> list[dict[str, Any]]:
             logger.info("{}", report)
         assert len(reports) == len(config["benchmarks"])
         assert references_all, "acquisition preparation retained no PSMs"
-        finish_preparation(staging, output_root, references_all, mappings_all, reports)
+        (staging / "summary.json").write_text(json.dumps(reports, indent=2) + "\n")
+        _finish_preparation_tables(staging, output_root, references_all, mappings_all)
     return reports
 
 

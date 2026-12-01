@@ -12,6 +12,8 @@ Prepare labeled HDF/MGF files with:
 uv run python -m experiments.benchmark.prepare /path/to/prepare.yaml
 ```
 
+The paper's nine-species inputs are prepared with `prepare.py` from existing HDFs.
+
 Paths resolve beside the YAML. Each file has an explicit output name, cohort and
 retention-time unit. MGF source times are seconds; HDF sources retain their own
 units, and preparation converts minutes to seconds for the MGF export.
@@ -21,7 +23,8 @@ raw-spectrum annotation supply. It exports this acquisition m/z as MGF `PEPMASS`
 and retains any supplied reference m/z as `precursor_mz_reference` in the HDF and
 reference table. [AlphaBase annotation](https://github.com/MannLabs/alphabase/blob/d3deb8886d15e51021a8d3610369d30f6db1b70c/alphabase/spectral_library/annotate.py#L97-L110)
 
-Exclusions are text files containing one I/L-normalized peptide backbone per line.
+Exclusion files contain one bare peptide backbone per line. Preparation normalizes
+I to L when loading them.
 Use an empty list when the configured cohort needs no exclusions.
 For HDF sources with differently named acquisition fields, `source_identity`
 maps `source_file` and `source_spectrum_id` to their source columns. The selected
@@ -50,7 +53,6 @@ uv run python scripts/preprocessing/convert_hdf_arrow.py arrow-to-hdf \
   --input /shared/curated/arrow --output outputs/curated.hdf
 ```
 
-Exclusion files contain bare residue sequences, normalized for I/L during loading.
 Preparation reports excluded PSMs and distinct backbones separately from duplicate
 PSMs in each dataset/species cohort in `summary.json`. Training exclusion builds
 fail if any selected training label cannot be parsed.
@@ -62,9 +64,9 @@ entries. Every prepared file gets unique native entry IDs; acquisition IDs stay
 in benchmark metadata. Preparation reads original MGF identities or acquisition
 maps separately; HDF inputs without acquisition metadata use their stored
 `spec_idx`. Generic converters store `spec_idx` and do not create
-`source_spectrum_id` or export `SOURCE_SPECTRUM_ID`. Unknown acquisition charges
-remain in the reference population and labeled files; missing model predictions
-remain recall misses.
+`source_spectrum_id` or export `SOURCE_SPECTRUM_ID`. References and labeled files
+retain spectra with missing or zero acquisition charge. Inference skips those
+spectra, and scoring counts absent predictions as recall misses.
 
 **TODO (user review pending):** Replace the acquisition-ID duplicate check in
 `write_prepared_inputs` with exact content comparison before assigning native
@@ -95,11 +97,6 @@ The fresh output directory contains:
 - `<dataset>/<species>/<name>.hdf` and `.mgf`: equivalent labeled inputs.
 - `summary.json`: PSM and unique acquisition-spectrum counts.
 
-When `stratum_manifest` names the curated PTM manifest in the preparation YAML,
-the output also contains `manifest.csv` with retained reference PSM counts.
-Use this manifest with the new scoring products so display thresholds and
-reported denominators describe the prepared population.
-
 The canonical `input_file` is the prepared HDF basename; `input_entry_id` is its
 string `spec_idx`. The mapping records HDF `spec_idx` and one-based MGF block
 positions, with MGF title/scan aliases for producers that emit those identifiers.
@@ -116,13 +113,13 @@ uv run python -m experiments.benchmark.build_ptm_holdout --help
 ```
 
 PTM construction retains the existing isobaric groups, project/charge allocation
-and seeded caps. It writes each overlapping stratum through the same preparation
-writer. Configure these scientific choices before inference.
+and seeded caps. Configure these scientific choices before inference.
+`build_ptm_holdout.py` uses the shared native HDF/MGF writer for each stratum
+and writes its own reference, mapping and manifest tables.
 
-All preparation routes finish through the same table writer and move completed
-outputs from a temporary directory. Reference annotations are authoritative;
-analysis derives residue masses and I/L-normalized backbone groups when loading
-them. These derived fields are not stored in `references.parquet`.
+`prepare.py`, `prepare_hla.py` and `rebuild_inputs.py` share a reference and
+mapping table writer. Analysis derives residue masses and I/L-normalized
+backbone groups from the annotations in `references.parquet` when loading it.
 
 ## HLA references and source spectra
 
@@ -163,78 +160,16 @@ uv run python -m experiments.benchmark.rebuild_inputs /path/to/rebuild.yaml \
   --output-dir outputs/rebuilt
 ```
 
-Each `benchmarks` entry declares `name`, `dataset`, `species`, `reference_hdf`,
-`acquisition_manifest`, `acquisition_keys`, `source_index_column`,
-`source_index_offset`, `charge_reference_column`, `precursor_match_mode`,
-`rt_minutes_tolerance` and `mzml_positive_intensity_only`. Manifest paths resolve
-beside their CSV; other paths resolve beside the YAML. Acquisition indices are
-zero-based after applying the configured offset. The mzML flag retains the
-source producer's zero-intensity convention. Rebuilding compares peaks at the
-reference storage precision and checks retention time before exporting.
+Acquisition paths resolve beside the manifest CSV. Other paths resolve beside
+the YAML. Acquisition indices are zero-based after the configured offset.
+Rebuilding checks retention time and compares peaks at reference storage precision
+before exporting. The mzML intensity filter follows the source producer's
+zero-intensity convention.
 
-Set `raw: null` for mzML-only sources. RAW sources require `python`, `library_dir`,
-`timeout_seconds`, `include_reference_and_exception_peaks` and
-`extracted_manifest`. Set the last field to null to read RAW files, or to a CSV
-mapping `acquisition_source` to `extracted_spectra` to reuse completed extraction.
-Extracted spectra retain both zero-based `source_spec_idx` positions and the
-original native scan strings in `source_spectrum_id`.
-The configured AlphaRaw vendor environment runs `read_thermo.py`; it is separate
-from AlphaNovo's uv environment. Existing source files and deployments stay intact.
-
-## Nine Species acquisition reconstruction
-
-Paths resolve beside the YAML file. `producer.command` is an executable argument
-list, passed without a shell; use absolute paths for its runtime and executable.
-The command adds the producer's input, output, mzML-format and MS2-selection
-arguments. Release MGFs remain the peak source. The example shows one species;
-configure every species and acquisition
-present in the supplied map.
-
-```yaml
-dataset: nine_species
-source_map: mouse_source_map.csv
-output_dir: outputs/nine_species_prepared
-producer:
-  command: [/path/to/mono, /path/to/ThermoRawFileParser-1.3.4/ThermoRawFileParser.exe]
-  version: 1.3.4
-species:
-  mus_musculus:
-    source_species: Mus-musculus
-    mgf: /path/to/Mus-musculus.mgf
-raw_files:
-  - project: PXD004565
-    raw_name: example.raw
-    path: /path/to/example.raw
-```
-
-The existing campaign's `acquisition/spectrum_source_map.csv` already has the
-required schema:
-
-| Column | Meaning |
-| --- | --- |
-| `species` | Release species name, matched by `source_species` |
-| `mgf_row` | Zero-based spectrum position, covering each species MGF in order |
-| `project`, `raw_name` | Original acquisition identity |
-| `scan` | Original **one-based** Thermo scan number |
-| `charge`, `precursor_mz` | Released acquisition charge and precursor m/z |
-| `retention_time` | Released retention time in seconds |
-
-This map is curated input data, not a filename or run-order guess. Missing scans, unconfigured acquisitions and incomplete MGF membership fail
-preparation. Multiple labels may refer to the same acquisition scan. Scan numbers may repeat across different RAW
-files. No peptide label is used to identify an acquisition.
-
-
-The command for Nine Species is:
-
-```bash
-uv run python -m experiments.benchmark.prepare_nine_species /path/to/nine_species.yaml
-```
-
-It uses ThermoRawFileParser 1.3.4's selected-ion convention and validates release
-precursors, charges and retention times against the acquired scans. Released
-peaks remain exact. Original one-based RAW scan IDs remain metadata; benchmark
-entry IDs identify the prepared predictions. It writes the same reference and
-mapping tables, with HDF/MGF pairs under `<species>/`.
+For RAW sources, the configured AlphaRaw environment runs `read_thermo.py`.
+An extraction manifest can instead point to previously extracted spectra. These
+retain both the zero-based `source_spec_idx` and the original scan string in
+`source_spectrum_id`.
 
 Pass prepared references, mappings and native outputs to the private prediction
 formatter. The public scoring entry point consumes its standardized predictions.
@@ -244,5 +179,3 @@ campaign artifacts in place.
 Source MGF/mzML conversion resolves numeric deltas within 0.02 Da of a compatible
 default modification. Stored HDF/Arrow annotations are validated as supplied.
 MGF exports use UniMod accessions where available and signed deltas otherwise.
-References retain entries with missing or zero precursor charge; inference skips
-them and scoring counts absent predictions as recall misses.
