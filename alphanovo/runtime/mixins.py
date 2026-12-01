@@ -27,13 +27,7 @@ from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
 from alphanovo.utils.data import PREDICTION_COLUMN_SCORE, canonicalize_predictions, flatten_lists
 from alphanovo.utils.data_tensors import _tensor_to_list, coerce_token_sequences
-from alphanovo.utils.metrics import (
-    MassAlignment,
-    MassAUC,
-    MassPrecisionRecall,
-    MassPrecisionRecallBatched,
-    MassRecallAtFDR,
-)
+from alphanovo.utils.metrics import MassAlignment, MassMetrics
 from alphanovo.utils.progress import create_progress_bar
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
@@ -643,14 +637,12 @@ class InferenceMixin:
         )
         metrics.update(get_unbatchable_metrics("test", self.alphabet))
 
-        pred_sequences, target_sequences = (
-            pad_sequence(
-                coerce_token_sequences(predictions_df[column]),
-                batch_first=True,
-                padding_value=self.alphabet.padding_idx,
-            )
-            for column in ("peptide_prediction", "truth")
-        )
+        def padded_tokens(column: str) -> torch.Tensor:
+            sequences = coerce_token_sequences(predictions_df[column])
+            return pad_sequence(sequences, batch_first=True, padding_value=self.alphabet.padding_idx)
+
+        pred_sequences = padded_tokens("peptide_prediction")
+        target_sequences = padded_tokens("truth")
         prec_mz = torch.tensor(predictions_df["prec_mz"].values)
         prec_charge = torch.tensor(predictions_df["prec_charge"].values)
         scores = torch.as_tensor(pd.to_numeric(predictions_df[PREDICTION_COLUMN_SCORE], errors="coerce").to_numpy())
@@ -669,7 +661,6 @@ class InferenceMixin:
             "conf": scores,
         }
         alignments: dict[tuple[int, float, float], MassAlignment] = {}
-        width = max(pred_sequences.size(1), target_sequences.size(1))
         with create_progress_bar(show_progress=True) as progress:
             task = progress.add_task("[cyan]Computing metrics...", total=len(metrics))
             for name, metric in metrics.items():
@@ -677,13 +668,8 @@ class InferenceMixin:
                 kwargs = inputs.copy()
                 if metric.isolation_windows_required:
                     kwargs["isolation_windows"] = isolation_windows
-                if isinstance(metric, (MassPrecisionRecallBatched, MassAUC, MassPrecisionRecall, MassRecallAtFDR)):
-                    # Unbatched metrics truncate to max_len. Padding contributes no residue mass.
-                    length = width if metric.is_batchable else min(width, metric.max_len)
-                    key = (length, metric.cum_mass_threshold, metric.ind_mass_threshold)
-                    if key not in alignments:
-                        alignments[key] = metric.align(pred_sequences[:, :length], target_sequences[:, :length])
-                    kwargs["alignment"] = alignments[key]
+                if isinstance(metric, MassMetrics) and metric.accepts_alignment:
+                    kwargs["alignment"] = metric.cached_alignment(pred_sequences, target_sequences, alignments)
                 if metric.is_batchable:
                     metric.update(**kwargs)
                     metric_values[name] = metric.compute()

@@ -18,7 +18,6 @@ from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 from alphanovo.runtime.mixins import InferenceMixin
 from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.metrics import (
-    AbstractPeptideMetric,
     AminoAcidMetric,
     MassAUC,
     MassER,
@@ -86,10 +85,7 @@ def prepare_peptides(peptide_pairs):
 
 
 def compute_metrics(truth, pred, metric_class, metric_kwargs=None):
-    if issubclass(metric_class, AbstractPeptideMetric):
-        metric_class_instance = metric_class(**metric_kwargs)
-    else:
-        metric_class_instance = AminoAcidMetric(metric_class, **metric_kwargs)
+    metric_class_instance = metric_class(**metric_kwargs)
     metric_class_instance.update(truth, pred)
     return metric_class_instance.compute()
 
@@ -427,48 +423,12 @@ def test_peptide_jaccard_count(request, peptides_fixture, result) -> None:
 def test_peptide_f1_score(request, peptides_fixture, result) -> None:
     # Get the actual peptide pairs from the fixture
     truth, pred, peptide_pairs = prepare_peptides(request.getfixturevalue(peptides_fixture))
-    f1_score = compute_metrics(
-        truth,
-        pred,
-        MulticlassF1Score,
-        metric_kwargs={
-            "alphabet": alphabet,
-            "num_classes": len(alphabet.tokens),
-            "ignore_index": alphabet.padding_idx,
-            "average": "micro",
-        },
-    )
+    f1_score = compute_metrics(truth, pred, AminoAcidMetric, metric_kwargs={"alphabet": alphabet})
 
     logger.info(f"Truth: {[p[0] for p in peptide_pairs]}")
     logger.info(f"Pred: {[p[1] for p in peptide_pairs]}")
     logger.info(f"F1 score: {f1_score}")
     assert f1_score == pytest.approx(result, abs=1e-4)
-
-
-@pytest.mark.parametrize("metric_class", [MulticlassAccuracy, MulticlassPrecision, MulticlassRecall])
-@pytest.mark.parametrize(
-    ("peptides_fixture", "result"),
-    [
-        ("exact_match_peptides", 1.0),
-        ("different_counts_peptides", 0.6161),
-        ("empty_peptides", 0.0),
-    ],
-)
-def test_peptide_micro_average_matches_f1(request, metric_class, peptides_fixture, result) -> None:
-    """Micro-averaged accuracy, precision and recall coincide with micro-averaged F1."""
-    truth, pred, _peptide_pairs = prepare_peptides(request.getfixturevalue(peptides_fixture))
-    metric_kwargs = {
-        "alphabet": alphabet,
-        "num_classes": len(alphabet.tokens),
-        "ignore_index": alphabet.padding_idx,
-        "average": "micro",
-    }
-
-    score = compute_metrics(truth, pred, metric_class, metric_kwargs=metric_kwargs)
-    f1_score = compute_metrics(truth, pred, MulticlassF1Score, metric_kwargs=metric_kwargs)
-
-    assert score.item() == pytest.approx(result, abs=1e-4)
-    assert score.item() == pytest.approx(f1_score.item(), abs=1e-6)
 
 
 @pytest.mark.parametrize(
@@ -477,13 +437,7 @@ def test_peptide_micro_average_matches_f1(request, metric_class, peptides_fixtur
 def test_amino_acid_metric_aggregation_matches_reference(request, peptides_fixture) -> None:
     """AminoAcidMetric sum/count should match manual per-sequence aggregation."""
     truth, pred, _ = prepare_peptides(request.getfixturevalue(peptides_fixture))
-    metric = AminoAcidMetric(
-        MulticlassF1Score,
-        alphabet=alphabet,
-        num_classes=len(alphabet.tokens),
-        ignore_index=alphabet.padding_idx,
-        average="micro",
-    )
+    metric = AminoAcidMetric(alphabet)
     metric.update(truth, pred)
 
     expected_sum, expected_count = compute_amino_acid_metric_reference_sum_count(truth, pred, MulticlassF1Score)
@@ -498,22 +452,10 @@ def test_amino_acid_metric_aggregation_across_multiple_updates_matches_single_up
     """Splitting updates across batches should preserve aggregate sum/count."""
     truth, pred, _ = prepare_peptides(request.getfixturevalue("equivalent_peptides_masses"))
 
-    metric_single_update = AminoAcidMetric(
-        MulticlassF1Score,
-        alphabet=alphabet,
-        num_classes=len(alphabet.tokens),
-        ignore_index=alphabet.padding_idx,
-        average="micro",
-    )
+    metric_single_update = AminoAcidMetric(alphabet)
     metric_single_update.update(truth, pred)
 
-    metric_split_update = AminoAcidMetric(
-        MulticlassF1Score,
-        alphabet=alphabet,
-        num_classes=len(alphabet.tokens),
-        ignore_index=alphabet.padding_idx,
-        average="micro",
-    )
+    metric_split_update = AminoAcidMetric(alphabet)
     split_idx = truth.shape[0] // 2
     metric_split_update.update(truth[:split_idx], pred[:split_idx])
     metric_split_update.update(truth[split_idx:], pred[split_idx:])
@@ -526,14 +468,8 @@ def test_amino_acid_metric_aggregation_across_multiple_updates_matches_single_up
 @pytest.mark.parametrize("metric_class", [MulticlassAccuracy, MulticlassF1Score, MulticlassPrecision, MulticlassRecall])
 @pytest.mark.parametrize("device", METRIC_DEVICES)
 def test_amino_acid_metric_aggregation_matches_legacy_on_generated_edge_case_batches(metric_class, device) -> None:
-    """Use legacy aggregation as oracle on randomly-generated tricky edge cases."""
-    metric = AminoAcidMetric(
-        metric_class,
-        alphabet=alphabet,
-        num_classes=len(alphabet.tokens),
-        ignore_index=alphabet.padding_idx,
-        average="micro",
-    ).to(device)
+    """Each torchmetrics micro average, applied per pair, is an oracle on tricky edge cases."""
+    metric = AminoAcidMetric(alphabet).to(device)
 
     expected_sum = torch.tensor(0.0, device=device)
     expected_count = torch.tensor(0, dtype=torch.long, device=device)
@@ -551,14 +487,8 @@ def test_amino_acid_metric_aggregation_matches_legacy_on_generated_edge_case_bat
     assert metric.compute().item() == pytest.approx(expected_value.item(), abs=1e-6)
 
 
-def test_micro_accuracy_validates_scored_residues() -> None:
-    metric = AminoAcidMetric(
-        MulticlassAccuracy,
-        alphabet=alphabet,
-        num_classes=len(alphabet.tokens),
-        ignore_index=alphabet.padding_idx,
-        average="micro",
-    )
+def test_amino_acid_metric_validates_scored_residues() -> None:
+    metric = AminoAcidMetric(alphabet)
     invalid = len(alphabet.tokens)
     metric.update(
         [torch.tensor([invalid]), torch.tensor([4, alphabet.eos_idx, invalid])],
@@ -577,7 +507,7 @@ def test_micro_accuracy_validates_scored_residues() -> None:
         PeptideLevenshtein,
         PeptideJaccard,
         PeptideJaccardCount,
-        MulticlassF1Score,
+        AminoAcidMetric,
     ],
 )
 def test_metric_reset(request, metric_class) -> None:
@@ -586,17 +516,7 @@ def test_metric_reset(request, metric_class) -> None:
     truth1, pred1, _ = prepare_peptides(request.getfixturevalue("exact_match_peptides"))
     truth2, pred2, _ = prepare_peptides(request.getfixturevalue("completely_different_peptides"))
 
-    # Create metric instance with appropriate parameters
-    if issubclass(metric_class, AbstractPeptideMetric):
-        metric = metric_class(alphabet=alphabet)
-    else:
-        metric = AminoAcidMetric(
-            metric_class,
-            alphabet=alphabet,
-            num_classes=len(alphabet.tokens),
-            ignore_index=alphabet.padding_idx,
-            average="micro",
-        )
+    metric = metric_class(alphabet=alphabet)
 
     metric.update(truth1, pred1)
     result1 = metric.compute()
@@ -1400,13 +1320,7 @@ class TestMultiGPUConsistency:
 
         # Single GPU test
         device = torch.device("cuda:0")
-        metric_single = AminoAcidMetric(
-            metric_class=MulticlassF1Score,
-            alphabet=alphabet,
-            num_classes=len(alphabet.tokens),
-            ignore_index=alphabet.padding_idx,
-            average="micro",
-        ).to(device)
+        metric_single = AminoAcidMetric(alphabet).to(device)
         metric_single.update(truth.to(device), pred.to(device))
         result_single = metric_single.compute()
 
@@ -1419,16 +1333,7 @@ class TestMultiGPUConsistency:
         split_sizes = [base_size + (1 if i < remainder else 0) for i in range(n_gpus)]
         splits = torch.split(torch.arange(batch_size), split_sizes)
 
-        metrics_multi = [
-            AminoAcidMetric(
-                metric_class=MulticlassF1Score,
-                alphabet=alphabet,
-                num_classes=len(alphabet.tokens),
-                ignore_index=alphabet.padding_idx,
-                average="micro",
-            ).to(f"cuda:{i}")
-            for i in range(n_gpus)
-        ]
+        metrics_multi = [AminoAcidMetric(alphabet).to(f"cuda:{i}") for i in range(n_gpus)]
 
         for i, (metric, split_idx) in enumerate(zip(metrics_multi, splits, strict=False)):
             if len(split_idx) == 0:
