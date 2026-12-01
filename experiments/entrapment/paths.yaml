@@ -3,5 +3,4 @@ prediction_root: ${storage}/dark/JBMR
 panel_root: ${prediction_root}
 proteome_dir: ${storage}/dark/databases/proteomes/jbmr
 output_root: ${storage}/entrapment/JBMR
-calibration_dir: ${storage}/entrapment/analysis/intact_screened
 dda_output_root: /fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes/vanilla_pseudo_dia

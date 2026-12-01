@@ -32,7 +32,8 @@ mpnst:
       D2: 88-3T +IFN
 figure3:
   inputs:
-    calibration: ${storage}/entrapment/analysis/pseudo_fdr_intact/panel_bcde_calibration.csv
+    calibration: results/entrapment/pseudo_fdr_intact/panel_bcde_calibration.csv
+    calibration_intervals: results/entrapment/pseudo_fdr_intact/panel_bcde_intervals.csv
     tables: ${mpnst.outputs.tables}
     exemplar: ${mpnst.outputs.exemplar}
   outputs:
