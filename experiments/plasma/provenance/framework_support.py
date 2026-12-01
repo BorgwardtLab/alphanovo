@@ -83,17 +83,18 @@ def _source_steps(original: str, target: str, state: tuple, sites: frozenset) ->
     return mass_alignment_steps(original, target, *state)
 
 
-def _ordered_windows(original: str, parent: str, budget: int, sites: frozenset) -> tuple:
+def _ordered_windows(parent: str, budget: int, sites: frozenset) -> tuple:
+    """Return the parent windows that the parent's own ordered mass variants can occupy."""
     matches = set()
     for left in range(len(parent)):
         pending = [(0, left, budget)]
         seen = set(pending)
         while pending:
             i, j, remaining = pending.pop()
-            if i == len(original):
+            if i == len(parent):
                 matches.add((left, j))
                 continue
-            for successor in _source_steps(original, parent, (i, j, remaining), sites):
+            for successor in _source_steps(parent, parent, (i, j, remaining), sites):
                 if successor not in seen:
                     seen.add(successor)
                     pending.append(successor)
@@ -104,13 +105,13 @@ def _bag_walks(patterns: set[str], parent: str) -> tuple[PatternWalk, ...]:
     return tuple(pattern_walks(sorted(pattern for pattern in patterns if "[" in pattern), parent))
 
 
-def _source_placements(original: str, parent: str, patterns: set[str], budget: int, profiles: set) -> tuple:
+def _source_placements(parent: str, patterns: set[str], budget: int, profiles: set) -> tuple:
     graphs = []
     for profile in [None, *sorted(profiles, key=lambda values: tuple(sorted(values)))]:
         sites = profile or frozenset()
-        for left, right in _ordered_windows(original, parent, budget, sites):
+        for left, right in _ordered_windows(parent, budget, sites):
             graph = build_coordinate_graph(
-                original, parent[left:right], budget, cam_sites=sites, modified_profile=bool(sites)
+                parent, parent[left:right], budget, cam_sites=sites, modified_profile=bool(sites)
             )
             graphs.append((left, right, graph, profile))
     return tuple(graphs), _bag_walks(patterns, parent)
@@ -248,11 +249,10 @@ def _projected_bag_masks(
     return result
 
 
-def _parent_masks(original: str, parent: str, patterns: set[str], modified: set, budget: int) -> tuple:
-    graphs, walks = _source_placements(original, parent, patterns, budget, modified)
+def _parent_masks(parent: str, patterns: set[str], modified: set, budget: int) -> tuple:
+    graphs, walks = _source_placements(parent, patterns, budget, modified)
     masks = {
-        sum(int(value) << index for index, value in enumerate(_resolved_mask(pattern, original)))
-        for pattern in patterns
+        sum(int(value) << index for index, value in enumerate(_resolved_mask(pattern, parent))) for pattern in patterns
     }
     return graphs, walks, masks
 
@@ -304,13 +304,9 @@ class _SupportState:
 
 
 @lru_cache(maxsize=128)
-def _cached_parent_masks(original: str, parent: str) -> tuple:
+def _cached_parent_masks(parent: str) -> tuple:
     return _parent_masks(
-        original,
-        parent,
-        _SupportState.raw[original],
-        _SupportState.modified.get(original, set()),
-        _SupportState.budget,
+        parent, _SupportState.raw[parent], _SupportState.modified.get(parent, set()), _SupportState.budget
     )
 
 
@@ -330,7 +326,7 @@ def _recover_peptide(peptide: str) -> dict:
     for parent in item.alpha_representatives:
         patterns = _SupportState.raw[parent]
         modified = _SupportState.modified.get(parent, set())
-        placement = _cached_parent_masks(parent, parent)
+        placement = _cached_parent_masks(parent)
         for start in placements(normalized, parent):
             stop = start + len(normalized)
             for sites, masks in _peptide_masks(start, stop, placement, modified, parent).items():

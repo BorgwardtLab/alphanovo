@@ -25,11 +25,15 @@ def _record_projection_worker(task, projection_task=canonical._projection_task):
 
 
 def test_peptide_boundaries_preserve_bag_contents_without_cutting_atomic_substitutions():
-    projected = project_peptide_evidence("CDG", "PEPACDGK", "PEPACDGK", ("PEP[ACD]GK",), ())
+    projected = project_peptide_evidence("CDG", "PEPACDGK", ("PEP[ACD]GK",), ())
     assert {item.sequence_or_pattern for item in projected.projections if item.method == "anchor_bag"} == {"[CD]G"}
-    rejected = project_peptide_evidence("G", "GG", "N", (), ("N", "GG"))
-    assert rejected.projections == ()
-    assert {item.peptide_start for item in rejected.rejected} == {0, 1}
+    # Either G of the prediction GG cuts its atomic mass-equivalent substitution by N.
+    halves = project_peptide_evidence("G", "GG", (), ("N",))
+    assert {item.sequence_or_pattern for item in halves.projections} == {"G"}
+    assert {(item.peptide_start, item.reason) for item in halves.rejected} == {
+        (0, "alternative_boundary_cuts_atomic_substitution"),
+        (1, "alternative_boundary_cuts_atomic_substitution"),
+    }
 
 
 def test_complete_bags_are_not_expanded_again_when_matching_sources(tmp_path):
@@ -125,13 +129,11 @@ def test_cam_projection_does_not_move_preceding_modification_into_reported_suffi
     original = "PEPACCDKLMNPQR"
     modified = "PEPA[Carbamidomethyl@C]CDKLMNPQR"
     variants = generate_modified_mass_equivalent_variants(modified)
-    suffix = project_peptide_evidence(
-        "CDKLMNPQR", original, original, (), variants, budget, modified_predictions=(modified,)
-    )
+    suffix = project_peptide_evidence("CDKLMNPQR", original, (), variants, budget, modified_predictions=(modified,))
     assert {item.sequence_or_pattern for item in suffix.projections} == {"CDKIMNPQR"}
 
     overlapping = project_peptide_evidence(
-        "CCDKLMNPQR", original, original, (), variants, budget, modified_predictions=(modified,)
+        "CCDKLMNPQR", original, (), variants, budget, modified_predictions=(modified,)
     )
     assert {item.sequence_or_pattern for item in overlapping.projections} == {
         "CCDKIMNPQR",
@@ -144,10 +146,10 @@ def test_cam_projection_preserves_alternative_site_profiles_without_union():
     original = "ACCK"
     modified = ("A[Carbamidomethyl@C]CK", "AC[Carbamidomethyl@C]K")
     variants = set().union(*(generate_modified_mass_equivalent_variants(value) for value in modified))
-    result = project_peptide_evidence("CCK", original, original, (), variants, 1, modified_predictions=modified)
+    result = project_peptide_evidence("CCK", original, (), variants, 1, modified_predictions=modified)
     assert {item.sequence_or_pattern for item in result.projections} == {"CCK", "CGCK", "GCCK", "CCGK"}
     with pytest.raises(ValueError, match="Cannot trace recorded mass variant"):
-        project_peptide_evidence("CCK", original, original, (), variants | {"ACGCGK"}, 1, modified_predictions=modified)
+        project_peptide_evidence("CCK", original, (), variants | {"ACGCGK"}, 1, modified_predictions=modified)
 
 
 @pytest.fixture

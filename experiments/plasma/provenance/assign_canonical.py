@@ -478,7 +478,6 @@ def _project_candidate_evidence(
         result = project_peptide_evidence(
             peptide,
             parent,
-            parent,
             context.peptide_to_bags.get(parent, ()),
             mass_by_peptide[parent],
             max_substitutions,

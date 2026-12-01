@@ -285,7 +285,6 @@ def _local_cam_profiles(  # noqa: PLR0913
 def _mass_projections(  # noqa: PLR0913
     peptide: str,
     parent: str,
-    original: str,
     variants: tuple[str, ...],
     start: int,
     budget: int,
@@ -302,17 +301,17 @@ def _mass_projections(  # noqa: PLR0913
             lo, hi = max(start, left), min(stop, right)
             if lo >= hi:
                 continue
-            intervals = _source_intervals(original, witness, lo - left, hi - left, budget, profile=witness_profile)
+            intervals = _source_intervals(parent, witness, lo - left, hi - left, budget, profile=witness_profile)
             if not intervals:
                 rejected.add(
                     RejectedProjection(
-                        start, stop, left, right, original, witness, "reported_boundary_cuts_atomic_substitution"
+                        start, stop, left, right, parent, witness, "reported_boundary_cuts_atomic_substitution"
                     )
                 )
                 continue
             for alternative, profile in ((value, profile) for value in variants for profile in profiles[value]):
                 segments = _profiled_segments(
-                    original, witness, alternative, intervals, budget, lo - left, hi - left, witness_profile, profile
+                    parent, witness, alternative, intervals, budget, lo - left, hi - left, witness_profile, profile
                 )
                 if not segments:
                     rejected.add(
@@ -321,7 +320,7 @@ def _mass_projections(  # noqa: PLR0913
                             stop,
                             left,
                             right,
-                            original,
+                            parent,
                             alternative,
                             "alternative_boundary_cuts_atomic_substitution",
                         )
@@ -336,16 +335,14 @@ def _mass_projections(  # noqa: PLR0913
                                 stop,
                                 left,
                                 right,
-                                original,
+                                parent,
                                 alternative,
                                 "projected_sequence_has_no_directed_mass_relation",
                             )
                         )
                         continue
                     projections.add(
-                        Projection(
-                            projected, "mass_equivalent", start, stop, left, right, original, alternative, witness
-                        )
+                        Projection(projected, "mass_equivalent", start, stop, left, right, parent, alternative, witness)
                     )
     return projections, rejected
 
@@ -475,7 +472,6 @@ def project_bag_segments(slices: tuple[_BagSlice, ...], target: tuple) -> tuple[
 def _bag_projections(
     peptide: str,
     parent: str,
-    original: str,
     patterns: tuple[str, ...],
     start: int,
 ) -> tuple[set[Projection], set[RejectedProjection]]:
@@ -488,7 +484,7 @@ def _bag_projections(
             continue
         slices, failure = slice_bag_units(base, witness, parent, left, lo, hi)
         if failure:
-            rejected.add(RejectedProjection(start, stop, left, right, original, pattern, failure))
+            rejected.add(RejectedProjection(start, stop, left, right, parent, pattern, failure))
             continue
         for target in variants:
             segments = project_bag_segments(slices, target)
@@ -499,7 +495,7 @@ def _bag_projections(
                         stop,
                         left,
                         right,
-                        original,
+                        parent,
                         render_pattern(target),
                         "alternative_boundary_cuts_collapsed_bag",
                     )
@@ -509,7 +505,7 @@ def _bag_projections(
                 projected = parent[start:lo] + segment + parent[hi:stop]
                 result.add(
                     Projection(
-                        projected, "anchor_bag", start, stop, left, right, original, pattern, render_pattern(witness)
+                        projected, "anchor_bag", start, stop, left, right, parent, pattern, render_pattern(witness)
                     )
                 )
     return result, rejected
@@ -541,7 +537,6 @@ def _variant_profiles(
 def project_peptide_evidence(  # noqa: PLR0913
     peptide: str,
     parent: str,
-    original: str,
     anchor_patterns: Iterable[str],
     mass_variants: Iterable[str],
     max_substitutions: int = 2,
@@ -554,11 +549,9 @@ def project_peptide_evidence(  # noqa: PLR0913
     peptide : str
         Reported unmodified peptide sequence.
     parent : str
-        AlphaNovo FASTA entry identified by the report.
-    original : str
-        Original prediction owning the supplied evidence.
+        AlphaNovo prediction whose FASTA entry the report names; it owns the supplied evidence.
     anchor_patterns : Iterable[str]
-        Recorded anchor/bag patterns belonging to the original prediction.
+        Recorded anchor/bag patterns of that prediction.
     mass_variants : Iterable[str]
         Prevalidated ordered mass/modification variants of that prediction.
     max_substitutions : int
@@ -581,24 +574,24 @@ def project_peptide_evidence(  # noqa: PLR0913
         Inputs are empty, the reported peptide is absent from its parent, or a
         supplied variant cannot be traced with the configured transformations.
     """
-    peptide, parent, original = map(normalize_peptide_sequence, (peptide, parent, original))
-    if not all((peptide, parent, original)) or max_substitutions < 1:
+    peptide, parent = map(normalize_peptide_sequence, (peptide, parent))
+    if not (peptide and parent) or max_substitutions < 1:
         raise ValueError("Nonempty sequences and positive substitution budget required")
     starts = tuple(placements(peptide, parent))
     if not starts:
         raise ValueError("Reported peptide is absent from its named parent")
-    variants = tuple(sorted({original, *(normalize_peptide_sequence(value) for value in mass_variants)}))
+    variants = tuple(sorted({parent, *(normalize_peptide_sequence(value) for value in mass_variants)}))
     if any(not variant for variant in variants):
         raise ValueError("Empty recorded mass variant")
-    profiles = _variant_profiles(original, variants, modified_predictions, max_substitutions)
+    profiles = _variant_profiles(parent, variants, modified_predictions, max_substitutions)
     patterns = tuple(sorted(set(anchor_patterns)))
     projections: set[Projection] = set()
     rejected: set[RejectedProjection] = set()
     for start in starts:
-        mass, failures = _mass_projections(peptide, parent, original, variants, start, max_substitutions, profiles)
+        mass, failures = _mass_projections(peptide, parent, variants, start, max_substitutions, profiles)
         projections.update(mass)
         rejected.update(failures)
-        bags, bag_failures = _bag_projections(peptide, parent, original, patterns, start)
+        bags, bag_failures = _bag_projections(peptide, parent, patterns, start)
         projections.update(bags)
         rejected.update(bag_failures)
     return ProjectionResult(tuple(sorted(projections)), tuple(sorted(rejected)))
