@@ -19,6 +19,23 @@ from experiments.plasma.figures.select_cdr_example import residue_differences
 
 SMALL = plot_settings.font_sizes["medium"]
 LINEWIDTHS = plot_settings.linewidths
+# Sequence-zoom rows in data units: residue centers of the donor BCR and DIA rows,
+# the region band above the BCR row and the zoom's upper edge, which the link joins.
+BCR_ROW = 4.30
+DIA_ROW = 2.25
+REGION_BAND = (3.90, 0.8)
+REGION_LABEL = 4.80
+ZOOM_FRAME = (3.85, 1.65)
+ZOOM_TOP = 5.50
+ZOOM_FLANK = 4  # residues shown on each side of the matched span
+
+
+def _zoom_window(example: dict) -> tuple[int, int]:
+    """Return the half-open BCR residue window shown in the zoom."""
+    return (
+        max(0, example["peptide_start"] - ZOOM_FLANK),
+        min(len(example["alignment_sequence"]), example["peptide_end"] + ZOOM_FLANK),
+    )
 
 
 def draw_region_context(ax: plt.Axes, example: dict) -> None:
@@ -63,7 +80,7 @@ def draw_region_context(ax: plt.Axes, example: dict) -> None:
 
 def _outline_residue_differences(ax: plt.Axes, differences: list[dict]) -> None:
     for difference in differences:
-        for baseline in (4.30, 2.25):
+        for baseline in (BCR_ROW, DIA_ROW):
             ax.add_patch(
                 Rectangle(
                     (difference["airr_position"] + 0.08, baseline - 0.36),
@@ -87,7 +104,7 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
         for offset, (airr, observed) in enumerate(zip(sequence[start:stop], dia, strict=True))
         if {airr, observed} == {"I", "L"}
     ]
-    left, right = max(0, start - 4), min(len(sequence), stop + 4)
+    left, right = _zoom_window(example)
     for region in example["regions"]:
         lo, hi = max(left, region["start"]), min(right, region["end"])
         if lo >= hi:
@@ -95,16 +112,16 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
         name = region["name"].upper()
         ax.add_patch(
             Rectangle(
-                (lo, 3.90),
+                (lo, REGION_BAND[0]),
                 hi - lo,
-                0.8,
+                REGION_BAND[1],
                 facecolor="none" if name == "UNANNOTATED" else CDR_COLORS.get(name, FRAMEWORK_COLOR),
                 edgecolor="none",
             )
         )
         ax.text(
             (lo + hi) / 2,
-            4.80,
+            REGION_LABEL,
             name.replace("UNANNOTATED", "Unannotated"),
             ha="center",
             va="bottom",
@@ -124,7 +141,7 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
     for index in range(left, right):
         ax.text(
             index + 0.5,
-            4.30,
+            BCR_ROW,
             sequence[index],
             ha="center",
             va="center",
@@ -135,7 +152,7 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
     for index, letter in enumerate(dia):
         ax.text(
             start + index + 0.5,
-            2.25,
+            DIA_ROW,
             letter,
             ha="center",
             va="center",
@@ -167,7 +184,7 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
             color=ION_COLORS[series],
             fontsize=SMALL,
         )
-    for label, y in (("BCR", 4.30), ("DIA", 2.25)):
+    for label, y in (("BCR", BCR_ROW), ("DIA", DIA_ROW)):
         ax.text(left - 0.8, y, label, ha="right", va="center", fontsize=SMALL)
     outlined = " and ".join(relation for relation, rows in (("D/N", differences), ("I/L", isobaric)) if rows)
     ax.text(
@@ -178,15 +195,14 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
         va="top",
         fontsize=SMALL,
     )
-    ax.set(xlim=(left - 4.5, right + 0.5), ylim=(-0.6, 5.50))
+    ax.set(xlim=(left - 4.5, right + 0.5), ylim=(-0.6, ZOOM_TOP))
     ax.set_axis_off()
 
 
 def link_sequence_zoom(track: plt.Axes, zoom: plt.Axes, example: dict) -> None:
     """Connect the enlarged AIRR region to its location on the donor BCR sequence."""
-    left = max(0, example["peptide_start"] - 4)
-    right = min(len(example["alignment_sequence"]), example["peptide_end"] + 4)
-    for axis, bottom, height in ((track, 0.76, 0.5), (zoom, 3.85, 1.65)):
+    left, right = _zoom_window(example)
+    for axis, bottom, height in ((track, 0.76, 0.5), (zoom, *ZOOM_FRAME)):
         axis.add_patch(
             Rectangle((left, bottom), right - left, height, fill=False, edgecolor=MUTED, linewidth=LINEWIDTHS["small"])
         )
@@ -194,7 +210,7 @@ def link_sequence_zoom(track: plt.Axes, zoom: plt.Axes, example: dict) -> None:
         track.figure.add_artist(
             ConnectionPatch(
                 (x, 0.76),
-                (x, 5.5),
+                (x, ZOOM_TOP),
                 track.transData,
                 zoom.transData,
                 color=MUTED,

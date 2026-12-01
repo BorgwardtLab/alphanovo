@@ -205,9 +205,12 @@ def _draw_label_connectors(axis: plt.Axes, labels: list, pad: float) -> None:
         )
 
 
-def _draw_own_coverage(axis: plt.Axes, coverage: pd.DataFrame, lanes: list[plt.Axes]) -> None:
-    assert len(lanes) == 3
+def _draw_own_coverage(axis: plt.Axes, coverage: pd.DataFrame) -> None:
     assert coverage.locus.isin(LOCUS_COLORS).all()
+    # One lane per locus fills the lower 78% of the tile, separated by two small-font heights.
+    lane_gap = 2 * plot_settings.font_sizes["small"] / _coverage_size()[1]
+    lane_height = 0.78 / 3 - lane_gap
+    lanes = [axis.inset_axes([0, i * (lane_height + lane_gap), 1, lane_height]) for i in (2, 1, 0)]
     axis.set(xlim=IMGT_LIMITS, ylim=(0, 1))
     axis.set_yticks([])
     axis.set_xticks(IMGT_TICKS)
@@ -413,9 +416,6 @@ def run(config: dict, source: Path, output: Path) -> None:
         ("search", width * 0.25, width * 0.2),
     ):
         axes[name].set_position(layout.page_rect(figure, 0, 0, w, h))
-    lane_gap = 2 * plot_settings.font_sizes["small"] / cov_height
-    lane_height = 0.78 / 3 - lane_gap
-    lanes = [axes["coverage"].inset_axes([0, i * (lane_height + lane_gap), 1, lane_height]) for i in (2, 1, 0)]
     _draw_rings(axes["ring"], pd.read_csv(source / "ring_counts.tsv", sep="\t"))
     caption = figure.text(
         0,
@@ -426,7 +426,7 @@ def run(config: dict, source: Path, output: Path) -> None:
         fontsize=plot_settings.font_sizes["medium"],
     )
     labelled = draw_search_yield(axes["search"], pd.read_csv(settings["search_yield_counts"], sep="\t"))
-    _draw_own_coverage(axes["coverage"], pd.read_csv(source / "own_airr_imgt_coverage.tsv", sep="\t"), lanes)
+    _draw_own_coverage(axes["coverage"], pd.read_csv(source / "own_airr_imgt_coverage.tsv", sep="\t"))
     draw_distribution(
         axes["pep"],
         pd.read_csv(pep / "histogram.tsv", sep="\t"),
