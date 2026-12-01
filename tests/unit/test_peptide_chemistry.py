@@ -19,7 +19,8 @@ from alphanovo.peptides import (
 )
 from alphanovo.peptides.annotations import Modification
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
-from alphanovo.utils.metrics import MassAUC, MassPrecisionRecall, MassPrecisionRecallBatched, MassRecallAtFDR
+from alphanovo.utils.mass_metrics import mass_match_counts
+from alphanovo.utils.metrics import MassAUC, MassPrecisionRecallBatched
 
 
 @pytest.mark.parametrize(
@@ -215,27 +216,19 @@ def test_observed_unimod_residue_and_terminal_placement(label, name, site):
     assert sites == [site]
 
 
-@pytest.mark.parametrize("metric_type", [MassPrecisionRecall, MassPrecisionRecallBatched])
-def test_chemical_denominators_include_abstentions_and_unresolved_predictions(alphabet, metric_type):
+def test_chemical_denominators_include_abstentions_and_unresolved_predictions():
     truth = [[100.0, 110.0]] * 3
     preds = [[100.0, 110.0], [], [float("nan"), 110.0]]
-    metric = metric_type(alphabet)
-    if metric_type is MassPrecisionRecallBatched:
-        metric.update_masses(preds, truth)
-        result = metric.compute()
-    else:
-        result = metric.compute_masses(preds, truth, torch.ones(3))
-    assert float(result["aa_prec"]) == pytest.approx(0.5)
-    assert float(result["aa_recall"]) == pytest.approx(1 / 3)
-    assert float(result["pep_precision"]) == pytest.approx(0.5)
-    assert float(result["pep_recall"]) == pytest.approx(1 / 3)
+    counts = mass_match_counts(truth, preds)
+    assert counts["aa_target"].tolist() == [2, 2, 2]
+    assert counts["aa_predicted"].tolist() == [2, 0, 2]
+    assert counts["aa_matched"].tolist() == [2, 0, 0]
+    assert counts["pep_target"].tolist() == [1, 1, 1]
+    assert counts["pep_emitted"].tolist() == [1, 0, 1]
+    assert counts["pep_matched"].tolist() == [1, 0, 0]
 
 
-def test_fdr_recall_keeps_abstaining_references_in_denominator(alphabet):
-    metric = MassRecallAtFDR(alphabet)
-    result = metric.compute_masses([[100.0], [], [float("nan")]], [[100.0]] * 3, torch.tensor([0.9, 0.99, 0.1]))
-    assert result["recall"] == pytest.approx(1 / 3)
-    assert result["threshold"] == pytest.approx(0.9)
+def test_mass_auc_with_no_emissions(alphabet):
     assert MassAUC(alphabet).compute_masses([[], []], [[100.0], [100.0]], torch.ones(2)) == 0.0
 
 
@@ -245,15 +238,13 @@ def test_mask_emitted_residue_keeps_its_precision_denominator(alphabet):
     assert len(masses) == 1
     assert len(masses[0]) == 1
     assert np.isnan(masses[0][0])
-    metric = MassPrecisionRecallBatched(alphabet)
-    metric.update_masses(masses, [[100.0]])
-    assert metric.n_pred_pep == 1
-    assert metric.n_pred_aa == 1
-    assert metric.compute()["pep_precision"] == 0
+    counts = mass_match_counts([[100.0]], masses)
+    assert counts["pep_emitted"].item() == 1
+    assert counts["aa_predicted"].item() == 1
+    assert counts["pep_matched"].item() == 0
 
 
-@pytest.mark.parametrize("metric_type", [MassPrecisionRecall, MassPrecisionRecallBatched])
-def test_acetylated_token_metrics_count_residues_with_abstention(alphabet, test_data, metric_type):
+def test_acetylated_token_metrics_count_residues_with_abstention(alphabet, test_data):
     sequence = test_data["vhkphk"]["sequence"]
     acetylated = torch.tensor(alphabet.encode(sequence, "Acetyl@Any_N-term", "0"))
     abstention = torch.tensor([], dtype=torch.long)
@@ -266,16 +257,13 @@ def test_acetylated_token_metrics_count_residues_with_abstention(alphabet, test_
     assert masses[0][0] == pytest.approx(unmodified[0] + MOD_MASS["Acetyl@Any_N-term"])
     assert masses[0][1:] == unmodified[1:]
     assert masses[1] == []
-    metric = metric_type(alphabet)
-    if metric_type is MassPrecisionRecallBatched:
-        metric.update(pred, truth)
-        result = metric.compute()
-        assert metric.n_pred_aa == len(sequence)
-        assert metric.n_targ_aa == len(sequence) + len(other["sequence"])
-        assert metric.n_pred_pep == 1
-        assert metric.n_targ_pep == 2
-    else:
-        result = metric.compute_unbatched(pred, truth, conf=torch.ones(2))
+    metric = MassPrecisionRecallBatched(alphabet)
+    metric.update(pred, truth)
+    result = metric.compute()
+    assert metric.n_pred_aa == len(sequence)
+    assert metric.n_targ_aa == len(sequence) + len(other["sequence"])
+    assert metric.n_pred_pep == 1
+    assert metric.n_targ_pep == 2
     expected = {
         "aa_prec": 1.0,
         "aa_recall": len(sequence) / (len(sequence) + len(other["sequence"])),

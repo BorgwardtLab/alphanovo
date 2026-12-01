@@ -11,7 +11,7 @@ from alphanovo.utils.mass_metrics import (
     mass_precision_recall,
     precision_recall_from_counts,
 )
-from alphanovo.utils.metrics import MassPrecisionRecall, MassPrecisionRecallBatched
+from alphanovo.utils.metrics import MassPrecisionRecallBatched
 
 
 @pytest.mark.parametrize(
@@ -54,7 +54,7 @@ def test_mass_counts_preserve_alignment_and_populations(target, prediction, matc
         ([100.0], [100.125], {"ind_mass_threshold": np.nextafter(0.125, 1.0)}, 1),
     ],
 )
-def test_mass_tolerances_are_exclusive(target, prediction, tolerances, matched, alphabet):
+def test_mass_tolerances_are_exclusive(target, prediction, tolerances, matched):
     expected = {
         "aa_prec": matched / len(prediction),
         "aa_recall": matched / len(target),
@@ -64,10 +64,6 @@ def test_mass_tolerances_are_exclusive(target, prediction, tolerances, matched, 
     assert mass_precision_recall([target], [prediction], **tolerances) == expected
     assert mass_aa_match_count(target, prediction, **tolerances) == matched
     assert mass_peptide_match(target, prediction, **tolerances) is (matched == len(target))
-    assert MassPrecisionRecall(alphabet, **tolerances).compute_masses([prediction], [target]) == expected
-    batched = MassPrecisionRecallBatched(alphabet, **tolerances)
-    batched.update_masses([prediction], [target])
-    assert {name: float(value) for name, value in batched.compute().items()} == pytest.approx(expected)
 
 
 @pytest.mark.parametrize(
@@ -107,37 +103,25 @@ def test_mass_batches_require_equal_lengths(targets, scorer):
         scorer(targets, [[100.0]])
 
 
-@pytest.fixture
-def metric_inputs(alphabet):
+def test_batched_updates_invalidate_computed_values_and_reset_counts(alphabet):
     targets = [torch.tensor(alphabet.encode("ACD", "Acetyl@Any_N-term", "0"))] * 3
     predictions = [targets[0], torch.tensor([alphabet.mask_idx]), torch.tensor([], dtype=torch.long)]
-    return targets, predictions
-
-
-@pytest.mark.parametrize("entry", ["tokens", "masses"])
-def test_batched_updates_invalidate_computed_values_and_reset_counts(alphabet, metric_inputs, entry):
-    targets, predictions = metric_inputs
     metric = MassPrecisionRecallBatched(alphabet)
-    update = metric.update
-    if entry == "masses":
-        targets = alphabet.get_residue_masses(targets)
-        predictions = alphabet.get_residue_masses(predictions)
-        update = metric.update_masses
-    update(predictions[:1], targets[:1])
+    metric.update(predictions[:1], targets[:1])
     assert {name: float(value) for name, value in metric.compute().items()} == dict.fromkeys(
         ("aa_prec", "aa_recall", "pep_recall", "pep_precision"), 1.0
     )
-    update(predictions[1:], targets[1:], conf=torch.tensor([np.nan, -1.0]))
+    metric.update(predictions[1:], targets[1:], conf=torch.tensor([np.nan, -1.0]))
     expected = {"aa_prec": 3 / 4, "aa_recall": 1 / 3, "pep_recall": 1 / 3, "pep_precision": 1 / 2}
     assert {name: float(value) for name, value in metric.compute().items()} == pytest.approx(expected)
     assert metric.update_count == 2
     metric.reset()
     assert metric.update_count == 0
     assert all(count.device == metric.device and count.item() == 0 for count in metric.metric_state.values())
-    update([], [])
+    metric.update([], [])
     empty = {"aa_prec": 1.0, "aa_recall": np.nan, "pep_recall": np.nan, "pep_precision": 1.0}
     assert {name: float(value) for name, value in metric.compute().items()} == pytest.approx(empty, nan_ok=True)
-    update(predictions, targets)
+    metric.update(predictions, targets)
     assert {name: float(value) for name, value in metric.compute().items()} == pytest.approx(expected)
 
 

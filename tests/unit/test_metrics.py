@@ -17,15 +17,12 @@ from torchmetrics.functional.text import edit_distance
 from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 from alphanovo.tokenizers import Alphabet, BatchConverter
-from alphanovo.utils.mass_metrics import mass_peptide_match
 from alphanovo.utils.metrics import (
     AminoAcidMetric,
     MassAUC,
     MassER,
     MassMatchesPrecursor,
-    MassPrecisionRecall,
     MassPrecisionRecallBatched,
-    MassRecallAtFDR,
     PeptideJaccard,
     PeptideJaccardCount,
     PeptideLevenshtein,
@@ -50,77 +47,13 @@ def terminated_mass_inputs(alphabet):
     return predictions, targets
 
 
-@pytest.fixture(
-    params=[
-        "cpu",
-        pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")),
-    ]
-)
-def precursor_match_device(request):
-    return torch.device(request.param)
-
-
-@pytest.fixture
-def precursor_match_samples(alphabet, precursor_match_device):
-    a, c, g = [alphabet.tok_to_idx[token] for token in "ACG"]
-    tokens = torch.tensor(
-        [
-            [alphabet.cls_idx, a, g, alphabet.eos_idx, alphabet.padding_idx],
-            [alphabet.cls_idx, alphabet.mask_idx, a, alphabet.eos_idx, alphabet.padding_idx],
-            [alphabet.cls_idx, c, g, alphabet.eos_idx, alphabet.padding_idx],
-        ],
-        device=precursor_match_device,
-    )
-    charges = torch.tensor([1.0, 2.5, 3.0], dtype=torch.float64, device=precursor_match_device)
-    return tokens, charges
-
-
-@pytest.fixture(
-    params=[
-        ("ordinary", torch.float32, torch.long, (0, 1)),
-        ("no_eos", torch.float64, torch.float64, (-1, 2)),
-        ("post_eos", torch.float32, torch.float32, (0, 1)),
-        ("padding", torch.float64, torch.long, (0, 0)),
-        ("nan", torch.float64, torch.float64, (-2, 2)),
-        ("empty", torch.float32, torch.long, (0, 1)),
-        ("ordinary", torch.float64, torch.long, (2, 1)),
-    ],
-    ids=["float32", "fractional-charge", "post-eos", "framing", "nan-mz", "empty-sequences", "empty-isotope-range"],
-)
-def precursor_match_case(request, alphabet, precursor_match_samples):
-    layout, mz_dtype, charge_dtype, isotope_range = request.param
-    tokens, charges = precursor_match_samples
-    tokens = tokens.clone()
-    charges = charges.to(charge_dtype)
-    if layout == "no_eos":
-        tokens[tokens == alphabet.eos_idx] = alphabet.padding_idx
-    elif layout == "post_eos":
-        tokens[:, -1] = alphabet.vocab_size + 10
-    elif layout == "padding":
-        tokens[0].fill_(alphabet.padding_idx)
-        tokens[1, 0] = alphabet.eos_idx
-    elif layout == "empty":
-        tokens = tokens[:, :0]
-    mz = alphabet.calc_mass_batch_from_tokens(tokens, charges.long()).to(mz_dtype)
-    mz = mz * torch.tensor([1.0, 1.000075, 0.9998], device=mz.device, dtype=mz.dtype)
-    if layout == "nan":
-        mz[2] = float("nan")
-    if layout == "post_eos":
-        mz, charges = mz.cpu(), charges.cpu()
-    return tokens, mz, charges, isotope_range
-
-
-def _legacy_precursor_match(alphabet, tokens, mz, charge, isotope_range, tolerance):
-    # Scalar reference from MassMatchesPrecursor before vectorization:
+def _legacy_precursor_errors(alphabet, peptide, mz, charge, isotopes):
+    # Scalar ppm calculation from MassMatchesPrecursor before vectorization:
     # https://github.com/MannLabs/alphanovo/blob/1363b54f1e8ebddfaa384ed075c6fd23ca2ceb72/alphanovo/utils/metrics.py#L1369-L1429
-    if not tokens.numel():
-        return False, [float("inf")] * len(range(isotope_range[0], isotope_range[1] + 1))
-    theoretical = alphabet.get_sequence_mass(tokens, charge)
-    errors = [
-        abs(float((theoretical - (mz - isotope * MASS_ISOTOPE / charge)) / mz * 10**6))
-        for isotope in range(isotope_range[0], isotope_range[1] + 1)
-    ]
-    return any(error < tolerance for error in errors), errors
+    if not peptide.numel():
+        return [math.inf] * len(isotopes)
+    theoretical = alphabet.get_sequence_mass(peptide, int(charge))
+    return [abs((theoretical - (mz - isotope * MASS_ISOTOPE / charge)) / mz * 10**6) for isotope in isotopes]
 
 
 @pytest.mark.parametrize(
@@ -834,216 +767,71 @@ class TestMassAUC:
             assert (r, p) == (expected_r, expected_p)
 
 
-class TestMassPeptideMatch:
-    """Tests for the shared NOVOR peptide-correctness primitive."""
-
-    def test_q_and_k_match_within_default_tolerance(self) -> None:
-        """Q/K substitutions are peptide-correct under NOVOR mass tolerance."""
-        q_mass = alphabet.idx_to_mass[alphabet.tok_to_idx["Q"]]
-        k_mass = alphabet.idx_to_mass[alphabet.tok_to_idx["K"]]
-
-        assert mass_peptide_match([q_mass], [k_mass])
-        assert not mass_peptide_match([q_mass], [k_mass], ind_mass_threshold=0.01)
-
-    def test_empty_and_unequal_length_peptides_do_not_match(self) -> None:
-        """Peptide correctness requires two non-empty, equally long sequences."""
-        assert not mass_peptide_match([], [])
-        assert not mass_peptide_match([100.0], [100.0, 200.0])
-
-
-class TestMassPrecisionRecall:
-    """Tests for MassPrecisionRecall metric."""
-
-    def test_mask_emission_counts_as_error_without_changing_model_masses(self) -> None:
-        residue = alphabet.tok_to_idx["A"]
-        targets = torch.tensor([[residue, alphabet.eos_idx]] * 3)
-        predictions = torch.tensor(
-            [
-                [residue, alphabet.eos_idx],
-                [alphabet.mask_idx, alphabet.eos_idx],
-                [alphabet.eos_idx, alphabet.padding_idx],
-            ]
-        )
-        masses_before = alphabet.token_masses.clone()
-        expected = {"aa_prec": 0.5, "aa_recall": 1 / 3, "pep_recall": 1 / 3, "pep_precision": 0.5}
-
-        unbatched = MassPrecisionRecall(alphabet).compute_unbatched(predictions, targets)
-        batched = MassPrecisionRecallBatched(alphabet)
-        batched.update(predictions[:1], targets[:1])
-        batched.update(predictions[1:], targets[1:])
-        batched_result = batched.compute()
-
-        for name, value in expected.items():
-            assert unbatched[name] == pytest.approx(value)
-            assert float(batched_result[name]) == pytest.approx(value)
-        assert alphabet.idx_to_mass[alphabet.mask_idx] == 0.0
-        assert torch.equal(alphabet.token_masses, masses_before)
-        assert torch.isfinite(alphabet.token_masses).all()
-
-    @pytest.mark.parametrize(
-        "data_fixture",
+def test_mask_emission_counts_as_error_without_changing_model_masses() -> None:
+    residue = alphabet.tok_to_idx["A"]
+    targets = torch.tensor([[residue, alphabet.eos_idx]] * 3)
+    predictions = torch.tensor(
         [
-            "peptides_with_confidence",
-            "peptides_with_confidence_single",
-            "peptides_with_confidence_masses",
-        ],
+            [residue, alphabet.eos_idx],
+            [alphabet.mask_idx, alphabet.eos_idx],
+            [alphabet.eos_idx, alphabet.padding_idx],
+        ]
     )
-    def test_mass_precision_recall(self, request, data_fixture) -> None:
-        truth, pred, confidences, _, _, data = prepare_mass_peptides(data_fixture, request)
+    masses_before = alphabet.token_masses.clone()
+    expected = {"aa_prec": 0.5, "aa_recall": 1 / 3, "pep_recall": 1 / 3, "pep_precision": 0.5}
 
-        result = compute_mass_metrics(
-            truth,
-            pred,
-            MassPrecisionRecall,
-            confidences=confidences,
-        )
+    metric = MassPrecisionRecallBatched(alphabet)
+    metric.update(predictions[:1], targets[:1])
+    metric.update(predictions[1:], targets[1:])
+    result = metric.compute()
 
-        logger.info(f"Data: {data}")
-        logger.info(f"Precision/Recall result: {result}")
-
-        assert "aa_prec" in result
-        assert "aa_recall" in result
-        assert "pep_recall" in result
-        assert "pep_precision" in result
-
-        # All values should be between 0 and 1
-        for key, value in result.items():
-            assert 0.0 <= value <= 1.0, f"{key} value {value} not in [0,1]"
-
-    def test_pep_recall_without_confidence_matches_batched(self, request) -> None:
-        """Unbatched pep_recall must compute (and match the batched variant) when conf is None.
-
-        Competitor loaders (InstaNovo family) can yield ``conf=None``. The
-        canonical unbatched ``MassPrecisionRecall`` must still report
-        precision/recall rather than raising, because the leaderboard reads the
-        unbatched ``pep_recall``. Every prediction is counted regardless of
-        confidence, so the result is identical to
-        ``MassPrecisionRecallBatched``.
-        """
-        truth, pred, _confidences, _, _, _ = prepare_mass_peptides("peptides_with_confidence", request)
-
-        unbatched = compute_mass_metrics(truth, pred, MassPrecisionRecall, confidences=None)
-        batched = compute_mass_metrics(truth, pred, MassPrecisionRecallBatched, confidences=None)
-
-        for key in ("aa_prec", "aa_recall", "pep_recall", "pep_precision"):
-            assert key in unbatched
-            assert float(unbatched[key]) == pytest.approx(float(batched[key]))
+    for name, value in expected.items():
+        assert float(result[name]) == pytest.approx(value)
+    assert alphabet.idx_to_mass[alphabet.mask_idx] == 0.0
+    assert torch.equal(alphabet.token_masses, masses_before)
+    assert torch.isfinite(alphabet.token_masses).all()
 
 
 class TestMassMatchesPrecursor:
     """Tests for MassMatchesPrecursor metric."""
 
-    def test_batch_and_scalar_match_legacy_arithmetic(self, alphabet, precursor_match_case):
-        tokens, mz, charges, isotope_range = precursor_match_case
+    @pytest.mark.parametrize(
+        "device",
+        [
+            "cpu",
+            pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("batch_size", "width", "isotope_range"),
+        [(3, 2, (-1, 2)), (3, 0, (0, 1)), (0, 2, (0, 1)), (3, 2, (2, 1))],
+        ids=["mixed-precursors", "empty-sequences", "empty-batch", "empty-isotope-range"],
+    )
+    def test_batched_matches_scalar_reference(self, alphabet, device, batch_size, width, isotope_range):
+        tokens = torch.tensor([alphabet.encode(seq, "", "") for seq in ("AG", "CG", "GA")], device=device)
+        charges = torch.tensor([1.0, 2.5, 3.0], dtype=torch.float64)
+        mz = alphabet.calc_mass_batch_from_tokens(tokens, charges.to(device).long()).double().cpu()
+        mz[0] /= 1 + 49.9999999e-6  # Just inside the 50 ppm tolerance before rounding to float32.
+        mz[1] += MASS_ISOTOPE / charges[1]
+        mz[2] = math.nan
+        tokens, mz, charges = tokens[:batch_size, :width], mz[:batch_size], charges[:batch_size]
+
         metric = MassMatchesPrecursor(alphabet, isotope_error_range=list(isotope_range))
-        reference = [
-            _legacy_precursor_match(
-                alphabet, peptide, measured.item(), charge.item(), isotope_range, metric.match_tolerance
-            )
-            for peptide, measured, charge in zip(tokens, mz, charges, strict=True)
-        ]
         matches, errors = metric.batched_matches_precursor(tokens, mz, charges)
-        expected_matches = torch.tensor([item[0] for item in reference], device=tokens.device)
-        expected_errors = torch.tensor([item[1] for item in reference], device=tokens.device)
-        torch.testing.assert_close(matches, expected_matches, rtol=0, atol=0)
-        torch.testing.assert_close(errors, expected_errors, rtol=0, atol=0, equal_nan=True)
-        assert matches.device == tokens.device
-        assert errors.device == tokens.device
-        assert matches.dtype == torch.bool
-        assert errors.dtype == torch.get_default_dtype()
-        for index, peptide in enumerate(tokens):
-            matched, scalar_errors = metric.matches_precursor(peptide, mz[index].item(), charges[index].item())
-            assert matched == reference[index][0]
-            assert all(isinstance(error, float) for error in scalar_errors)
-            torch.testing.assert_close(
-                torch.tensor(scalar_errors, dtype=torch.float64),
-                torch.tensor(reference[index][1], dtype=torch.float64),
-                rtol=0,
-                atol=0,
-                equal_nan=True,
-            )
 
-    @pytest.mark.parametrize("tolerance_direction", [-1, 0, 1])
-    def test_match_tolerance_is_strict_before_error_cast(self, alphabet, precursor_match_samples, tolerance_direction):
-        tokens, charges = precursor_match_samples
-        tokens, charges = tokens[:1], charges[:1]
-        theoretical = alphabet.get_sequence_mass(tokens[0], charges[0].item())
-        mz = torch.tensor([theoretical / (1 + 50.00000001 / 10**6)], device=tokens.device, dtype=torch.float64)
-        _, errors_expected = _legacy_precursor_match(alphabet, tokens[0], mz.item(), charges.item(), (0, 0), 50)
-        tolerance = errors_expected[0]
-        if tolerance_direction:
-            tolerance = math.nextafter(tolerance, math.inf if tolerance_direction > 0 else 0.0)
-        metric = MassMatchesPrecursor(alphabet, match_tolerance=tolerance, isotope_error_range=[0, 0])
-        matches, _ = metric.batched_matches_precursor(tokens, mz, charges)
-        assert matches.item() == (tolerance_direction > 0)
-        assert metric.matches_precursor(tokens[0], mz.item(), charges.item())[0] == (tolerance_direction > 0)
-
-    @pytest.mark.parametrize("dtype_default", [torch.float32, torch.float64])
-    def test_batch_errors_follow_default_float_dtype(self, alphabet, precursor_match_samples, dtype_default):
-        tokens, charges = precursor_match_samples
-        mz = alphabet.calc_mass_batch_from_tokens(tokens, charges.long()).double()
-        previous = torch.get_default_dtype()
-        try:
-            torch.set_default_dtype(dtype_default)
-            metric = MassMatchesPrecursor(alphabet)
-            matches, errors = metric.batched_matches_precursor(tokens, mz, charges)
-            reference = [
-                _legacy_precursor_match(
-                    alphabet, peptide, measured.item(), charge.item(), (0, 1), metric.match_tolerance
-                )
-                for peptide, measured, charge in zip(tokens, mz, charges, strict=True)
-            ]
-            torch.testing.assert_close(
-                matches, torch.tensor([item[0] for item in reference], device=tokens.device), rtol=0, atol=0
-            )
-            torch.testing.assert_close(
-                errors, torch.tensor([item[1] for item in reference], device=tokens.device), rtol=0, atol=0
-            )
-            assert errors.dtype == dtype_default
-        finally:
-            torch.set_default_dtype(previous)
-
-    def test_empty_batch_retains_matrix_shape(self, alphabet, precursor_match_device):
-        metric = MassMatchesPrecursor(alphabet)
-        tokens = torch.empty((0, 5), dtype=torch.long, device=precursor_match_device)
-        precursor = torch.empty(0, device=precursor_match_device)
-        matches, errors = metric.batched_matches_precursor(tokens, precursor, precursor)
-        assert matches.shape == (0,)
-        assert errors.shape == (0, 2)
-        assert matches.dtype == torch.bool
-        assert errors.dtype == torch.get_default_dtype()
-        assert matches.device == errors.device == tokens.device
-
-    def test_update_accumulates_reference_errors_on_input_device(self, alphabet, precursor_match_samples):
-        tokens, charges = precursor_match_samples
-        mz = alphabet.calc_mass_batch_from_tokens(tokens, charges.long()).double()
-        mz = mz * torch.tensor([1.0, 1.000075, 0.9998], dtype=mz.dtype, device=mz.device)
-        metric = MassMatchesPrecursor(alphabet, max_len=tokens.shape[1]).to(tokens.device)
+        isotopes = range(isotope_range[0], isotope_range[1] + 1)
         reference = [
-            _legacy_precursor_match(alphabet, peptide, measured.item(), charge.item(), (0, 1), metric.match_tolerance)
+            _legacy_precursor_errors(alphabet, peptide, measured.item(), charge.item(), isotopes)
             for peptide, measured, charge in zip(tokens, mz, charges, strict=True)
         ]
-        metric.update(tokens, tokens, prec_mz=mz, prec_charge=charges)
-        result = metric.compute()
-        matches = torch.tensor([item[0] for item in reference], device=tokens.device)
-        errors = torch.tensor([item[1] for item in reference], device=tokens.device)
-        for population in ("truth", "preds"):
-            torch.testing.assert_close(
-                result[f"matches_{population}"], matches.sum().float() / len(tokens), rtol=0, atol=0
-            )
-            for isotope in range(2):
-                actual = result[f"delta_mass_ppm_{population}_isotope_{isotope}"]
-                torch.testing.assert_close(actual, errors[:, isotope].sum() / len(tokens), rtol=0, atol=0)
-                assert actual.device == tokens.device
+        expected = torch.tensor(reference, dtype=torch.float64, device=device).reshape(batch_size, len(isotopes))
+        torch.testing.assert_close(matches, (expected < metric.match_tolerance).any(dim=1))
+        torch.testing.assert_close(errors, expected.to(torch.get_default_dtype()), rtol=0, atol=0, equal_nan=True)
 
     def test_mass_matches_precursor_ignores_post_eos_residues(self, alphabet, terminated_mass_inputs) -> None:
         predictions, targets = terminated_mass_inputs
         precursor_mz = alphabet.get_sequence_mass(targets[0], charge=2)
         metric = MassMatchesPrecursor(alphabet)
-
-        matched, errors = metric.matches_precursor(predictions[0], precursor_mz, prec_charge=2)
-        assert matched
-        assert errors[0] == 0.0
 
         metric.update(predictions, targets, prec_mz=torch.full((2,), precursor_mz), prec_charge=torch.full((2,), 2))
         result = metric.compute()
@@ -1157,7 +945,7 @@ class TestMassMetricsReset:
         "metric_class",
         [
             MassER,
-            MassPrecisionRecall,
+            MassPrecisionRecallBatched,
             MassMatchesPrecursor,
         ],
     )
@@ -1180,27 +968,16 @@ class TestMassMetricsReset:
         # Create metric instance
         metric = metric_class(alphabet=alphabet)
 
-        # Check if metric is batchable and handle accordingly
-        if not metric.is_batchable:
-            # For non-batchable metrics, call compute directly
-            result1 = metric.compute_unbatched(truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1)
-            result2 = metric.compute_unbatched(truth2, pred2, prec_mz=mz2, prec_charge=charge2, conf=conf2)
-            result3 = metric.compute_unbatched(truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1)
-        else:
-            # For batchable metrics, use update/compute pattern
-            # First computation
-            metric.update(truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1)
-            result1 = metric.compute()
+        metric.update(truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1)
+        result1 = metric.compute()
 
-            # Reset and second computation
-            metric.reset()
-            metric.update(truth2, pred2, prec_mz=mz2, prec_charge=charge2, conf=conf2)
-            result2 = metric.compute()
+        metric.reset()
+        metric.update(truth2, pred2, prec_mz=mz2, prec_charge=charge2, conf=conf2)
+        result2 = metric.compute()
 
-            # Reset and repeat first computation
-            metric.reset()
-            metric.update(truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1)
-            result3 = metric.compute()
+        metric.reset()
+        metric.update(truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1)
+        result3 = metric.compute()
 
         logger.info(f"Metric class: {metric_class.__name__}")
         logger.info(f"Result 1: {result1}")
@@ -1304,13 +1081,12 @@ def test_mass_matches_precursor_rejects_missing_inputs(test_peptide_base, batch_
         metric.update(pep, pep, prec_mz=torch.tensor([500.0]), prec_charge=None)
 
 
-@pytest.mark.parametrize("metric_class", [MassPrecisionRecall, MassPrecisionRecallBatched])
-def test_mass_precision_recall_uses_correct_denominators(encode_peptides, metric_class):
+def test_mass_precision_recall_uses_correct_denominators(encode_peptides):
     """Missing a target residue lowers recall while every predicted residue matches."""
     truth = encode_peptides(["ACD"])
     pred = encode_peptides(["AC"])
 
-    result = compute_mass_metrics(truth, pred, metric_class)
+    result = compute_mass_metrics(truth, pred, MassPrecisionRecallBatched)
 
     assert float(result["aa_prec"]) == 1.0
     assert float(result["aa_recall"]) == pytest.approx(2 / 3)
@@ -1741,45 +1517,30 @@ class TestMultiGPUConsistency:
         logger.info("MassPrecisionRecallBatched multi-GPU test passed")
 
 
-@pytest.mark.parametrize("metric_type", [MassAUC, MassRecallAtFDR, MassPrecisionRecall])
 @pytest.mark.parametrize("input_shape", ["1d", "2d", "batches"])
 @pytest.mark.parametrize("max_len", [3, 7])
-def test_unbatched_token_metrics_normalize_without_truncating(metric_type, input_shape, max_len):
+def test_mass_auc_normalizes_tokens_without_truncating(input_shape, max_len):
     predictions = [torch.tensor(alphabet.encode(sequence, "", "")) for sequence in ["PEPTIDE", "PEPMIDE", "PEPTLDE"]]
     references = [torch.tensor(alphabet.encode("PEPTIDE", "", "")) for _ in predictions]
     confidence = torch.tensor([0.9, 0.8, 0.7])
     if input_shape == "1d":
         preds, targets, confidence = predictions[1], references[1], confidence[1:2]
-        expected_preds, expected_targets = predictions[1:2], references[1:2]
     elif input_shape == "2d":
         preds, targets = torch.stack(predictions), torch.stack(references)
-        expected_preds, expected_targets = predictions, references
     else:
         preds = [torch.stack(predictions[:2]), predictions[2].unsqueeze(0)]
         targets = [torch.stack(references[:2]), references[2].unsqueeze(0)]
-        expected_preds, expected_targets = predictions, references
-    metric = metric_type(alphabet, max_len=max_len)
-    pred_masses = alphabet.get_residue_masses(expected_preds)
-    target_masses = alphabet.get_residue_masses(expected_targets)
-    expected = metric.compute_masses(pred_masses, target_masses, confidence)
-    result = metric.compute_unbatched(preds, targets, None, None, confidence)
-    assert result == pytest.approx(expected)
-    if metric_type is MassAUC and input_shape != "1d":
-        assert result > 0
-    elif metric_type is MassPrecisionRecall:
-        expected_recall = 0.0 if input_shape == "1d" else 2 / 3
-        assert result["pep_recall"] == pytest.approx(expected_recall)
+    result = MassAUC(alphabet, max_len=max_len).compute_unbatched(preds, targets, conf=confidence)
+    # The third emission adds 1/3 recall as precision rises from 1/2 to 2/3.
+    expected_auc = 0.0 if input_shape == "1d" else 7 / 36
+    assert result == pytest.approx(expected_auc)
 
 
-@pytest.mark.parametrize("metric_type", [MassPrecisionRecall, MassPrecisionRecallBatched])
-def test_mass_precision_recall_ignores_post_eos_residues(alphabet, terminated_mass_inputs, metric_type):
+def test_mass_precision_recall_ignores_post_eos_residues(alphabet, terminated_mass_inputs):
     predictions, targets = terminated_mass_inputs
-    metric = metric_type(alphabet)
-    if metric.is_batchable:
-        metric.update(predictions, targets)
-        result = metric.compute()
-    else:
-        result = metric.compute_unbatched(predictions, targets)
+    metric = MassPrecisionRecallBatched(alphabet)
+    metric.update(predictions, targets)
+    result = metric.compute()
 
     assert {name: float(value) for name, value in result.items()} == {
         "aa_prec": 1.0,

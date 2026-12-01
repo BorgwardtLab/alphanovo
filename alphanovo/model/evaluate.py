@@ -8,7 +8,6 @@ from alphanovo.utils.metrics import (
     MassAUC,
     MassER,
     MassMatchesPrecursor,
-    MassPrecisionRecall,
     MassPrecisionRecallBatched,
     PeptideJaccard,
     PeptideJaccardCount,
@@ -96,7 +95,4 @@ def get_unbatchable_metrics(prefix: str, alphabet: Alphabet, max_len: int = 100)
     Dict[str, torchmetrics.Metric]
         Metrics keyed by prefixed names; call ``compute_unbatched()`` to score them.
     """
-    return {
-        f"{prefix}/mass_auc": MassAUC(alphabet=alphabet, max_len=max_len),
-        f"{prefix}/mass_precision_recall": MassPrecisionRecall(alphabet=alphabet, max_len=max_len),
-    }
+    return {f"{prefix}/mass_auc": MassAUC(alphabet=alphabet, max_len=max_len)}

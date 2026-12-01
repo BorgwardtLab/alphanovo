@@ -32,6 +32,7 @@ from alphanovo.utils.data import (
 from alphanovo.utils.data_tensors import coerce_token_sequences
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
+from alphanovo.utils.mass_metrics import mass_peptide_match
 from alphanovo.utils.metrics import MassRecallAtFDR
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
@@ -234,7 +235,16 @@ def _select_thresholds(
             targets[index], encoded[index] = _sort_bag_tokens(
                 targets[index], encoded[index], bags.iloc[index], metric.alphabet
             )
-        matches[labelled] = metric.get_peptide_matches(coerce_token_sequences(targets), coerce_token_sequences(encoded))
+        masses = metric.alphabet.get_residue_masses(coerce_token_sequences([*targets, *encoded]))
+        matches[labelled] = [
+            mass_peptide_match(
+                target,
+                prediction,
+                cum_mass_threshold=metric.cum_mass_threshold,
+                ind_mass_threshold=metric.ind_mass_threshold,
+            )
+            for target, prediction in zip(masses[: len(targets)], masses[len(targets) :], strict=True)
+        ]
         if max_substitutions:
             disagreeing = labelled & ~matches
             matches[disagreeing] = _isobaric_agreement(predictions[disagreeing], max_substitutions)

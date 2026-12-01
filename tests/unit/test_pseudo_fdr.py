@@ -24,15 +24,10 @@ from alphanovo.utils.metrics import MassRecallAtFDR
         ([False], [-0.2], 1, -0.2, 0),
     ],
 )
-def test_inclusive_cutoff(matches, scores, fdr, threshold, recall, alphabet, batch_converter):
-    """Preserve mass matching and evaluate only inclusive score boundaries."""
-    labels = {"mods": [""] * len(matches), "mod_sites": [""] * len(matches)}
-    _, targets = batch_converter({"sequence": ["PEPTIDE"] * len(matches), **labels})
-    _, predictions = batch_converter({"sequence": ["PEPTIDE" if match else "AAAAAAA" for match in matches], **labels})
+def test_inclusive_cutoff(matches, scores, fdr, threshold, recall, alphabet):
+    """Evaluate only inclusive score boundaries."""
     metric = MassRecallAtFDR(alphabet, fdr=fdr)
-    peptide_matches = metric.get_peptide_matches(targets, predictions)
-    assert peptide_matches == matches
-    assert metric.find_recall_at_fdr(peptide_matches, scores) == pytest.approx((recall, threshold))
+    assert metric.find_recall_at_fdr(matches, scores) == pytest.approx((recall, threshold))
 
 
 def test_empty_population_has_no_cutoff(alphabet):

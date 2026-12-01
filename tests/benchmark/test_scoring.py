@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 
 from alphanovo.peptides import format_sequence_with_mods, parse_modified_sequence, reference_residue_masses
 from alphanovo.utils.mass_metrics import mass_precision_recall
-from alphanovo.utils.metrics import MassPrecisionRecall, MassPrecisionRecallBatched
+from alphanovo.utils.metrics import MassPrecisionRecallBatched
 from experiments.benchmark.bootstrap_metrics import COUNT_COLUMNS, _reduce, bootstrap_group, validate_outputs
 from experiments.benchmark.curve_products import curve_settings, load_pr_catalog
 from experiments.benchmark.evaluation import ENTRY_KEYS, align_predictions, load_references
@@ -155,15 +155,10 @@ def test_benchmark_and_token_adapters_share_mass_precision_recall(alphabet, metr
         aligned["score"] = confidence
     expected = {"aa_prec": 9 / 11, "aa_recall": 9 / 15, "pep_recall": 3 / 6, "pep_precision": 3 / 5}
     masses = aligned["target_masses"].tolist(), aligned["pred_masses"].tolist()
-    metric = MassPrecisionRecall(alphabet)
-    results = [
-        metric.compute_unbatched(predictions, targets, conf=conf),
-        metric.compute_masses(masses[1], masses[0], conf=conf),
-        mass_precision_recall(*masses),
-    ]
+    results = [mass_precision_recall(*masses)]
     batched = MassPrecisionRecallBatched(alphabet)
     batched.update(predictions[:2], targets[:2])
-    batched.update_masses(masses[1][2:], masses[0][2:])
+    batched.update(predictions[2:], targets[2:], conf=None if conf is None else conf[2:])
     results.append({name: float(value) for name, value in batched.compute().items()})
     scored = score_predictions(aligned, "AlphaNovo")
     assert scored["aa_matches"].tolist() == [3, 2, 1, 0, 1, 2]

@@ -588,17 +588,6 @@ def peptides_with_confidence_single():
 
 
 @pytest.fixture(scope="session")
-def peptides_with_confidence_masses(batch_converter, equivalent_peptides_masses):
-    """Peptide pairs with confidence and mass equivalences."""
-    _, different = batch_converter({"sequence": ["QRSVVWY"], "mods": [""], "mod_sites": [""]})
-    return [
-        (equivalent_peptides_masses[0], 0.8),
-        (equivalent_peptides_masses[1], 0.7),
-        ((equivalent_peptides_masses[0][0], different), 0.2),
-    ]
-
-
-@pytest.fixture(scope="session")
 def peptides_with_precursor_info():
     """Peptide pairs with precursor m/z and charge information."""
 

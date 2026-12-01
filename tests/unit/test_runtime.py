@@ -661,7 +661,7 @@ class TestEvaluateWorkflow:
         results = controller.evaluate(test_files, name="test")
         assert results is not None
         assert results.metrics is not None
-        assert "test/mass_precision_recall" in results.metrics
+        assert "test/mass_precision_recall_batched" in results.metrics
         assert results.predictions["truth"].notna().all()
 
 
