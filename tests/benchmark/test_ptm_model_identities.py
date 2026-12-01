@@ -57,7 +57,6 @@ def test_scoring_writes_shared_ptm_intervals_consumed_by_panel_data(tmp_path: Pa
         "bootstrap": {"num_replicates": 32, "seed": 19, "resampling_unit": "backbone"},
         "curves": {
             "n_points": 10,
-            "workers": 1,
             "bootstrap": {"num_replicates": 32, "seed": 19, "confidence_level": 0.95},
         },
     }

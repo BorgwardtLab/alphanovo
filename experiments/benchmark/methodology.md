@@ -7,21 +7,12 @@ invalid references stop scoring. Preparation deduplicates exact PSMs within each
 dataset/species by acquisition identity and parsed peptide annotations, retaining
 the first occurrence. Distinct labels for one spectrum remain separate entries,
 each with its own prediction. Scoring never deduplicates or selects references.
-Model-specific parsing happens in the baselines repository. Formatted predictions must supply exact producer `pred_masses`; annotation-only predictions are rejected. Benchmark scoring
-and model evaluation share `alphanovo.utils.mass_metrics`. Its mass-only
-interface accepts paired sequences of residue-mass sequences with equal batch
-lengths, including known masses absent from AlphaNovo's vocabulary:
 
-- `mass_match_counts` returns per-spectrum target, predicted and matched residue
-  counts, plus target, emitted and matched peptide counts.
-- `mass_precision_recall` computes amino-acid and peptide precision/recall.
-- `precision_recall_from_counts` reduces summed or weighted counts, including
-  TorchMetrics states on their metric device.
-
-The model metric classes convert tokens with `Alphabet.get_residue_masses` before
-calling this core. Benchmarks report raw peptide and amino-acid precision/recall
-and ordinary precision–recall curves. Recall-at-FDR is not computed or exported.
-Training metrics and other scientific FDR workflows retain their existing interfaces.
+The baselines repository formats each model's predictions with the residue
+masses supplied by that model. Benchmark scoring and model evaluation use the
+same mass-matching functions in `alphanovo.utils.mass_metrics`. Benchmarks
+report raw peptide and amino-acid precision and recall, plus curves ranked by
+native confidence.
 
 ## Matching and denominators
 
@@ -57,11 +48,19 @@ AA precision      = A / predicted residues
 Abstentions remain recall misses. Predictions with unresolved residues count
 toward precision denominators. Resolved prefixes can receive partial amino-acid
 credit before a NaN residue makes subsequent cumulative masses unresolved.
-When nothing is emitted, the precision point estimate is one and bootstrap
-replicates without emissions have undefined precision, reducing interval support.
-Recall is zero for a nonempty reference denominator with no matches, and NaN for
-an empty reference denominator. Native confidence ranks precision/recall curves.
-Predictions with missing confidence still contribute to raw accuracy.
+For a nonempty reference population with no emissions, raw precision is one
+and recall is zero. Both are undefined for an empty reference population.
+Bootstrap samples with no emissions have undefined precision. Predictions
+with missing confidence still contribute to raw accuracy.
+
+Figure 2a reports the number of accepted PSMs at ≤5% pseudo-FDR for each model
+and benchmark regime. `MassRecallAtFDR.find_recall_at_fdr` ranks nonempty
+predictions by decreasing finite native score and evaluates cumulative peptide
+mass precision after each complete group of tied scores. It selects the lowest
+cutoff with precision of at least 95%. The count includes every prediction at
+or above that cutoff, including incorrect predictions and repeated peptides.
+If no cutoff qualifies, the count is zero. The error fraction is empirical for
+the cohort used to fit the cutoff. Precision intervals hold that cutoff fixed.
 
 ## Uncertainty and aggregation
 
@@ -83,17 +82,17 @@ contribute to several strata, so summed stratum populations do not count unique
 spectra. Degenerate and unavailable intervals retain their reason; percentile
 bounds are not clipped to contain the point estimate.
 
-HLA accuracy uses the same alignment and match counts on the declared labelled cohort. Full and held-out counts are saved before rendering; held-out selection follows validation against the complete cohort. Motifs and search-recovery panels
-also consume independently exported inference-population membership and prepared
-binder/core annotations. Motif comparisons describe these conditioned populations.
+HLA scoring aligns predictions against the full labelled cohort before
+selecting the held-out PSMs. Recovery counts distinct reference backbones with
+at least one correct same-spectrum match in the displayed length bins. Motifs
+pair reference peptides and top-beam predictions by prepared entry using
+allele-specific binder annotations for HLA-I and binding cores for HLA-II.
 
 ## Reuse
 
 Reuse native predictions when inference inputs and settings still apply. After
 reference or formatting changes, export standardized inputs again, rescore,
-recalculate uncertainty and refresh figures. The analysis stage saves scores,
-bootstrap products and precision curves under one configured output root.
-Rendering reads those saved values and settings; layout-only changes do not
-recalculate uncertainty. Paths are explicitly configured and trusted; validation checks benchmark-entry
-identity, chemistry, populations and statistical consistency rather than file
-authenticity.
+recalculate uncertainty and refresh figures. Analysis reads the scored PSMs
+and writes bootstrap estimates and precision curves.
+Figure 2 uses the saved curves and bootstrap intervals. Its accepted-PSM
+counts and the supplementary all-threshold curves use the scored PSMs.

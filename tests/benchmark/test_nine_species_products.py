@@ -130,7 +130,6 @@ def test_render_entry_reads_standard_suite_products_without_sampling(tmp_path, m
         "bootstrap": {"num_replicates": 32, "seed": 7, "resampling_unit": "backbone"},
         "curves": {
             "n_points": 10,
-            "workers": 1,
             "bootstrap": {"num_replicates": 32, "seed": 7, "confidence_level": 0.95},
         },
     }

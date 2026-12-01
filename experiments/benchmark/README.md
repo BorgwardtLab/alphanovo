@@ -39,11 +39,11 @@ acquisition reconstruction, Nine Species and PTM construction.
 
 ## Model inference
 
-Inference defaults use ten beams per direction, twenty returned candidates, constrained
-decoding with `model.use_constraints=false`, precursor-window matching, and
-`preprocessing.min_intensity=0`. Formatting selects one prediction per reference
-PSM using the existing candidate-selection rule. Checkpoint vocabulary determines
-token decoding.
+Inference uses ten beams per direction and returns twenty candidates. The preset
+disables mass constraints during beam search (`model.use_constraints=false`) and
+uses the precursor isolation window for matching. The minimum peak intensity is
+zero. Formatting decodes tokens with the checkpoint vocabulary and selects one
+candidate per reference PSM.
 
 AlphaNovo consumes the prepared HDF. Select the checkpoint, one prepared file and
 its native output directory through [`run_alphanovo.yaml`](run_alphanovo.yaml):
@@ -130,7 +130,6 @@ bootstrap:
   resampling_unit: backbone
 curves:
   n_points: 400
-  workers: 1
   bootstrap:
     num_replicates: 5000
     confidence_level: 0.95
@@ -163,18 +162,13 @@ for pooled figures.
 
 ## Figures
 
-Rendering reads saved analysis products. Figure 2 uses the existing Figure 6
-settings; Figure 6 stays unchanged. System-installed Arimo (`fonts-croscore`) is
-required. The [model registry](config/models.yaml) selects displayed models;
-`BENCHMARK_CONFIG_ROOT` selects a campaign-specific registry directory.
+Rendering requires system-installed Arimo (`fonts-croscore`). The
+[model registry](config/models.yaml) selects the displayed models. Set
+`BENCHMARK_CONFIG_ROOT` to the registry directory for the scored campaign.
 
-For the species/HLA composite, configure [hla.json](config/hla.json) with full and
-held-out references, standardized predictions, inference-population membership,
-binding annotations and fresh `eval_dir` paths. The `pred_dirs` and
-`input_spectra` maps select the same canonical model names. The cohort JSON names
-the full prepared reference and acquisition runs; reference HDF sample and allele
-annotations are retained. The private HLA formatter normalizes model names,
-including the `set` field in HLA-II binding annotations.
+For Figure 2, configure the HLA cohorts, full and held-out references, model
+predictions, binding annotations and fresh score destinations in the campaign's
+[HLA configuration](config/hla.json).
 
 Save both HLA accuracy products before rendering:
 
@@ -194,93 +188,68 @@ uv run python -m experiments.benchmark.digest_profile \
   "$CAMPAIGN_ROOT/scored/species/digest_profile_five_deleaked.csv"
 ```
 
-Render the main and supplementary figures through separate Typer entry points:
+Render Figure 2 and its supplements from the scored species and HLA cohorts.
 
 ```bash
 export BENCHMARK_SUITE_ROOT="$CAMPAIGN_ROOT/scored/species"
 export BENCHMARK_CONFIG_ROOT="$CAMPAIGN_ROOT/config/figures"
-export ALPHANOVO_BENCHMARK_OUTPUT_DIR="$CAMPAIGN_ROOT/figures/species_hla"
+figure_dir="$CAMPAIGN_ROOT/figures/species_hla"
 
-uv run python -m experiments.benchmark.compositing.render_benchmark --refresh-data
+uv run python -m experiments.benchmark.compositing.render_benchmark \
+  --refresh-data --output-dir "$figure_dir"
+
+uv run python -m experiments.benchmark.compositing.render_unfiltered_bars \
+  --figure-data "$figure_dir/cache/base_figure_data.zip" \
+  --output-dir "$CAMPAIGN_ROOT/figures/four_species_unfiltered"
 
 uv run python -m experiments.benchmark.compositing.render_regime_curves \
-  --figure-data "$CAMPAIGN_ROOT/figures/species_hla/cache/base_figure_data.zip" \
+  --figure-data "$figure_dir/cache/base_figure_data.zip" \
   --psm-root "$CAMPAIGN_ROOT/scored/species" \
   --output-dir "$CAMPAIGN_ROOT/figures/supplementary"
 ```
 
-The main entry point writes `benchmark_composite.pdf` and a 300 dpi PNG. Its
-single benchmark row contains PSM counts at 5% pseudo-FDR and precision–coverage
-curves, followed by the HLA-I and HLA-II panels. `--pseudo-fdr` changes the count
-threshold; the layout is fixed. Omit `--refresh-data` when reusing the campaign's
-validated cache, or pass `--figure-data` to use a saved plot-data ZIP.
+Figure 2 shows accepted PSM counts at ≤5% pseudo-FDR, precision–coverage curves
+and HLA accuracy, recovery and motif panels. See the
+[selection rule](methodology.md#matching-and-denominators).
+`--pseudo-fdr` sets the target. The renderer writes `benchmark_composite.pdf`,
+its PNG preview and plot data at `<output-dir>/cache/base_figure_data.zip`.
+Omit `--refresh-data` to reuse that ZIP, or pass another with `--figure-data`.
+The renderer reads scored PSMs from `BENCHMARK_SUITE_ROOT` for the acceptance
+statistics on every run. `--peptide-identities` adds unique modified-peptide
+counts to `statistics.csv`.
 
-For each model and pooled benchmark group, pseudo-FDR selection ranks nonempty
-predictions with finite native scores, then retains the largest complete tied-score
-prefix with cumulative peptide mass precision at least 95%, using
-`MassRecallAtFDR.find_recall_at_fdr`, the same cutoff implementation as
-`alphanovo.cli.pseudo_fdr`. Benchmark mass-match flags are supplied directly;
-the cutoff does not re-encode reference chemistry. Earlier below-target
-dips remain in that prefix. Counts represent PSMs, including repeated peptides.
-Cutoffs are selected and evaluated on the same reference cohort; this does not
-establish out-of-sample error control. `statistics.csv` records counts, achieved
-precision, cutoffs and paired reference-backbone bootstrap intervals conditional
-on the selected cutoff. `score_intervals.csv` records the inclusive score bounds.
+`render_unfiltered_bars` shows peptide recall and precision before score filtering.
+`render_regime_curves` plots precision–recall, precision–coverage and
+recall–coverage at every native-score threshold for each of the three regimes.
 
-Optional `--peptide-identities <csv>` adds unique modified predicted-peptide counts
-to the statistics. The CSV supplies one canonical `predicted_peptide_id` per model
-and prepared entry, equates I/L and preserves modification identities and positions.
-Displayed counts remain PSMs. Precision–coverage curves retain their saved
-pointwise precision intervals at fixed coverage. HLA accuracy and motif panels
-reuse the prepared populations, saved scores and binding annotations.
-
-The supplementary entry point independently writes `regime_curves.pdf` and PNG
-with nine panels: precision–recall, precision–coverage and recall–coverage for
-three benchmark regimes. It uses every distinct native-score threshold from the
-saved PSM tables, including complete score ties and precision dips. Scored
-emissions include infinite scores, matching the curve population. Precision uses
-retained predictions as its denominator; recall and coverage use all reference
-PSMs. These empirical curves have no confidence bands or artificial endpoints.
-`plotted_curves.csv` contains every operating point; `curve_summary.csv` records
-population counts and final operating points. A reproduction note and draft
-caption accompany the outputs.
-
-Both entry points share the model roster, cohort definitions and figure styling.
-`ALPHANOVO_HLA_OUTPUT_DIR` selects standalone HLA panels and defaults to
-`outputs/benchmark/hla`.
-
-PTM scoring also writes `metrics/ptm_holdout_bootstrap.parquet` with shared
-backbone draws across overlapping strata. Render that analysis and its curated
-stratum manifest with:
+The PTM supplement shows peptide recall for the head-to-head and capability
+comparisons. Run the renderer once per family with `--min-psms 0` to include sparsely
+sampled strata.
 
 ```bash
-BENCHMARK_SUITE_ROOT="$CAMPAIGN_ROOT/scored/ptm" \
-  uv run python -m experiments.benchmark.ptm_holdout_composite \
-  --cell-root "$CAMPAIGN_ROOT/prepared/ptm" --family head_to_head \
-  --out-dir "$CAMPAIGN_ROOT/figures/ptm"
+for family in head_to_head capability; do
+  BENCHMARK_SUITE_ROOT="$CAMPAIGN_ROOT/scored/ptm" \
+    uv run python -m experiments.benchmark.ptm_holdout_rows \
+    --cell-root "$CAMPAIGN_ROOT/prepared/ptm" --family "$family" \
+    --min-psms 0 --out-dir "$CAMPAIGN_ROOT/figures/ptm_rows"
+done
 ```
 
-Use `--family all --min-psms 0` for the manuscript's complete PTM supplement,
-including sparsely sampled strata. Keep the 200-PSM floor for the training-support
-relationship and its median-recall summary.
-
-For Nine Species, set `scored_root` and `registry_root` in a copy of
-[nine_species.json](config/nine_species.json), relative to the JSON file:
+The Nine Species renderer requires `--config`. The suite supplies
+`config/nine_species/figure.json`, with paths to the scored cohorts and model
+registry relative to the JSON file.
 
 ```bash
 uv run python -m experiments.benchmark.nine_species_composite \
-  --config "$CAMPAIGN_ROOT/config/nine_species.json" \
+  --config "$CAMPAIGN_ROOT/config/nine_species/figure.json" \
   --output-dir "$CAMPAIGN_ROOT/figures/nine_species"
 ```
 
-Both full and strict cohorts must have saved analysis products. Rendering does
-not generate missing scores, curves or bootstrap draws. Keep completed campaign
-artifacts in place and use fresh destinations for new analyses and figures.
-Both composites preserve the manuscript canvas and center the artwork without
-scaling; a separate PDF padding step is unnecessary.
+Both the full and strict Nine Species cohorts require saved curves and bootstrap
+draws.
 
-The PTM training-support relationship uses the same current scores and display
-floor, joined to an explicitly configured census for the producing checkpoint:
+The PTM training-support analysis uses strata with at least 200 PSMs and
+the training census for the producing checkpoint.
 
 ```bash
 BENCHMARK_SUITE_ROOT="$CAMPAIGN_ROOT/scored/ptm" \
@@ -293,10 +262,19 @@ It saves the plotted modification strata, descriptive Spearman correlations and
 PDF/PNG relationship panels. Overlapping strata are described without treating
 them as independent observations.
 
-The [training-proximity workflow](training_proximity/README.md) compares AlphaNovo
-and InstaNovo+ peptide precision and recall for the supplement's training-relative
-subsets and minimum edit-distance bins, pooling distances greater than 8, with
-paired backbone-bootstrap intervals and gray reference-PSM count bars.
+For AlphaNovo and InstaNovo+ precision and recall by proximity to AlphaNovo
+training peptides, see the [training-proximity workflow](training_proximity/README.md).
+
+To reproduce the vocabulary tables, supply the alphabet and identifier of the
+evaluated AlphaNovo checkpoint alongside the comparator vocabularies.
+
+```bash
+uv run python -m experiments.benchmark.vocabulary_inventory \
+  --alphanovo-alphabet "$CAMPAIGN_ROOT/config/alphabet.json" \
+  --alphanovo-checkpoint "861759/model-epoch07-step091472-peprecall0.5983.ckpt" \
+  --comparator-vocab-dir "$CAMPAIGN_ROOT/config/vocabularies" \
+  --output-dir "$CAMPAIGN_ROOT/tables/vocabulary_inventory"
+```
 
 ## SLURM submissions and dependencies
 
@@ -316,7 +294,9 @@ preparation_job=$(sbatch --parsable --chdir="$ALPHANOVO_CHECKOUT" \
 ```
 
 Inspect AlphaNovo's composed job with `--cfg job`, or its launcher with
-`--cfg hydra`. Submit after preparation by adding a SLURM dependency:
+`--cfg hydra`. If the site requires a QoS, append `+hydra.launcher.qos=<qos>`
+with the site value. The `+` prefix is required because the preset omits QoS.
+Submit after preparation by adding a SLURM dependency.
 
 ```bash
 uv run --no-sync python scripts/inference.py +benchmark=run_alphanovo \
@@ -329,30 +309,11 @@ uv run --no-sync python scripts/inference.py +benchmark=run_alphanovo \
   --multirun
 ```
 
-Copy the job ID reported by Hydra into `alphanovo_job`. Submit other models with
-their private inference commands after the same preparation job, and record each
-returned ID. For example, after recording `alphanovo_job` and `casanovo_job`,
-submit their formatting independently. For multiple prepared files, include all
-of that model's inference job IDs in its formatting dependency:
-
-```bash
-format_alpha_job=$(sbatch --parsable --chdir="$BASELINES_CHECKOUT/integration" \
-  --job-name=benchmark-format-alphanovo --partition=p.hpcl94c --cpus-per-task=2 --mem=16G \
-  --time=02:00:00 --dependency="afterok:${alphanovo_job}" \
-  --output="$CAMPAIGN_ROOT/logs/%j_format_alphanovo.out" \
-  --wrap="uv run --project .. --no-sync python -m experiments.benchmark.format_predictions species \
-    '$CAMPAIGN_ROOT/config/native' five_deleaked \
-    '$ALPHANOVO_CHECKOUT/experiments/benchmark/config/analysis.yaml' \
-    --model AlphaNovo --output '$CAMPAIGN_ROOT/formatted/AlphaNovo'")
-format_casanovo_job=$(sbatch --parsable --chdir="$BASELINES_CHECKOUT/integration" \
-  --job-name=benchmark-format-casanovo --partition=p.hpcl94c --cpus-per-task=2 --mem=16G \
-  --time=02:00:00 --dependency="afterok:${casanovo_job}" \
-  --output="$CAMPAIGN_ROOT/logs/%j_format_casanovo.out" \
-  --wrap="uv run --project .. --no-sync python -m experiments.benchmark.format_predictions species \
-    '$CAMPAIGN_ROOT/config/native' five_deleaked \
-    '$ALPHANOVO_CHECKOUT/experiments/benchmark/config/analysis.yaml' \
-    --model Casanovo --output '$CAMPAIGN_ROOT/formatted/Casanovo'")
-```
+After preparation, submit each model independently. Submit its
+[prediction formatting](#prediction-formatting) command with `sbatch --parsable`
+and an `afterok` dependency on all of that model’s inference jobs. For the
+two-model example below, save the returned formatting job IDs in
+`format_alpha_job` and `format_casanovo_job`.
 
 Scoring the comparison depends on **both** formatted models. List every selected
 formatting job in `afterok`, separated by colons:
@@ -375,12 +336,9 @@ sbatch --chdir="$ALPHANOVO_CHECKOUT" --job-name=benchmark-render-species-hla \
   --partition=p.hpcl94c --cpus-per-task=2 --mem=16G --time=01:00:00 \
   --dependency="afterok:${scoring_job}:${hla1_job}:${hla2_job}" \
   --output="$CAMPAIGN_ROOT/logs/%j_render_species_hla.out" \
-  --wrap='uv run --no-sync python -m experiments.benchmark.compositing.render_benchmark --refresh-data'
+  --wrap="uv run --no-sync python -m experiments.benchmark.compositing.render_benchmark \
+    --refresh-data --output-dir '$CAMPAIGN_ROOT/figures/species_hla'"
 ```
-
-These are explicit job dependencies for independently submitted commands; keep
-the IDs with the campaign notes. The benchmark workflow does not discover jobs
-or manage restarts. DIA and entrapment retain their existing orchestration.
 
 The [canonical benchmark suite](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/README.md)
 contains the inputs, results and reproduction commands for the manuscript benchmarks.

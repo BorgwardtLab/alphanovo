@@ -107,10 +107,7 @@ flowchart TD
   at reference storage precision and retention time, and writes complete files.
   [`curated_inputs.py`](../experiments/benchmark/curated_inputs.py) checks labeled
   acquisition HDFs, including observed precursor fields and isolation windows.
-- **Nine Species:** [`prepare_nine_species.py`](../experiments/benchmark/prepare_nine_species.py)
-  uses the explicit source map and ThermoRawFileParser 1.3.4 to validate acquisition
-  fields. Release MGF peaks remain the peak source; original one-based Thermo
-  scans remain metadata. Peptide labels are not used to identify acquisitions.
+- Nine Species cohorts are prepared with [`prepare.py`](../experiments/benchmark/prepare.py) from existing HDFs.
 
 Configuration examples: [shared preparation](../experiments/benchmark/preparation.md).
 
@@ -216,8 +213,6 @@ Assume all entries belong to the same dataset/species:
   separately. HDF inputs without acquisition metadata use their stored `spec_idx`.
 - Shared preparation subsequently assigns fresh entry IDs. Recovering a RAW
   scan requires the acquisition metadata or source map.
-- Exact content comparison belongs in shared benchmark preparation; its proposed
-  duplicate rule is [pending user review](../experiments/benchmark/preparation.md).
 
 Code: [`MGFParser`](../alphanovo/utils/converters/mgf_to_speclib.py),
 [`spectrum_identity.py`](../experiments/benchmark/spectrum_identity.py), and
@@ -263,70 +258,8 @@ public [`evaluation.py`](../experiments/benchmark/evaluation.py),
 
 ## Metrics and uncertainty
 
-**Every model uses the same residue-mass matching implementation:**
-[`mass_metrics.py`](../alphanovo/utils/mass_metrics.py).
-AlphaNovo's model metrics also call this core after converting tokens to masses.
-
-| Metric | Numerator | Denominator |
-| --- | --- | --- |
-| Peptide recall | Correctly predicted reference PSMs | All retained reference PSMs |
-| Peptide precision | Correctly predicted reference PSMs | Emitted peptide predictions, counted once per retained PSM |
-| Amino-acid recall | Matched residues | All reference residues |
-| Amino-acid precision | Matched residues | All emitted residues, including unresolved ones |
-
-- **Residue match:** cumulative mass difference is below **0.5 Da**, and the
-  aligned residue mass difference is below **0.1 Da**.
-- **Peptide match:** both sequences have equal nonzero residue counts, and all
-  residues match. Terminal mass shifts fold into the adjacent residue.
-- **Interpretation:** these are mass-agreement metrics. I/L are mass-equivalent;
-  exact modification chemistry and experimental site localization need separate
-  evidence.
-
-| Input or output condition | Scoring behavior |
-| --- | --- |
-| A reference entry has no prediction, or `pred_masses=[]` | Retain it as a recall miss; it contributes no emitted peptide or residues to precision denominators |
-| A prediction contains an unresolved residue | Retain its `null`/NaN mass and count the emission; a resolved prefix can receive amino-acid credit before cumulative masses become unresolved |
-| A prediction has no usable confidence | Retain accuracy results; save curve availability explicitly rather than treating missing confidence as a low score |
-| Duplicate predictions or entries outside the declared reference population | Stop alignment |
-| Missing configured prediction file | Fail input loading; an absent file is not an empty prediction table |
-| Missing or chemically invalid reference labels | Stop scoring |
-
-- Precision is `1` when nothing is emitted. Recall is `0` when a nonempty
-  reference population has no matches; the shared metric returns NaN for an
-  empty reference denominator.
-- [`scoring.py`](../experiments/benchmark/scoring.py) saves per-PSM match counts
-  and reduces those counts into rates. It does not average per-PSM precision.
-- [`analysis.py`](../experiments/benchmark/analysis.py) runs scoring, uncertainty,
-  and confidence-curve calculations for the configured models and populations.
-
-<details>
-<summary>Bootstrap units, pooled comparisons, and confidence curves</summary>
-
-- **Primary estimates are PSM-weighted.** Paired backbone-cluster bootstrap
-  draws apply the same multiplicities to every model in a comparison.
-- **Clusters use the original reference backbone with I/L collapsed.** N/Q are
-  retained before mass-equivalent canonicalization. Two labels on one physical
-  spectrum can belong to different clusters.
-- **Settings are explicit in `scoring.yaml`.** The documented configuration uses
-  5,000 replicates, seed 42, and 95% percentile intervals.
-- **Pooled groups combine PSM counts before calculating rates.** Macro summaries
-  average the same declared species or strata for each model; they are separate
-  endpoints.
-- **Overlapping PTM strata share backbone draws.** One acquisition can appear in
-  several strata, so summed stratum populations exceed the number of unique
-  spectra when strata overlap.
-- **Confidence curves rank each model by native score.** Their intervals use
-  the species-stratified entry bootstrap, conditional on the prepared entries.
-  Saved products include settings, availability, and reference denominators.
-- **Unavailable or degenerate intervals retain their reason.** Percentile bounds
-  are not clipped to contain the point estimate.
-
-Methods: [evaluation methods](../experiments/benchmark/methodology.md).
-Code: [`bootstrap_metrics.py`](../experiments/benchmark/bootstrap_metrics.py),
-[`ptm_holdout_bootstrap.py`](../experiments/benchmark/ptm_holdout_bootstrap.py), and
-[`curve_products.py`](../experiments/benchmark/curve_products.py).
-
-</details>
+For mass matching, precision and recall denominators, and bootstrap confidence intervals,
+see the [evaluation methods](../experiments/benchmark/methodology.md).
 
 ## Files and reruns
 
@@ -360,17 +293,8 @@ Code: [`bootstrap_metrics.py`](../experiments/benchmark/bootstrap_metrics.py),
 - **Validate scientific contracts:** entry identity, labels, acquisition fields,
   and populations. The workflow trusts explicitly configured artifact paths.
 
-| What changed? | What needs to run again? |
-| --- | --- |
-| Figure layout or styling | Render from saved analysis products |
-| Bootstrap or confidence-curve settings | Recalculate analysis in a fresh output root, then render |
-| Prediction formatting | Re-export standardized predictions, rescore, recalculate uncertainty, and render |
-| Reference labels or cohort selection | Regenerate complete prepared files and references; reconcile predictions with the new entry mapping, then repeat analysis and rendering |
-| Peaks, acquisition fields, checkpoint, or decoding settings | Regenerate affected inputs where needed, rerun affected model inference, format, analyze, and render |
-
-Reuse native predictions only when their inference inputs and settings still
-apply. Refresh figure-data caches explicitly when scientific inputs change at
-the same paths. Regenerate complete inputs through the supported converters.
+For guidance on reusing predictions and refreshing analysis products, see the
+[reuse guidelines](../experiments/benchmark/methodology.md#reuse).
 
 ## Run the workflow
 
@@ -393,12 +317,10 @@ inputs. Detailed acquisition reconstruction and input configuration remain in
 | Comparison | Additional preparation or analysis |
 | --- | --- |
 | Species | Shared training exclusions; explicitly configured pooled groups such as the non-tryptic comparison |
-| Nine Species | Curated acquisition source map; full and strict cohorts; [`nine_species.json`](../experiments/benchmark/config/nine_species.json) selects saved analysis products |
+| Nine Species | The suite's `config/nine_species/figure.json` selects the saved products for the full and strict cohorts. Pass it to [`nine_species_composite.py`](../experiments/benchmark/nine_species_composite.py) with `--config`. |
 | PTM holdout | [`build_ptm_holdout.py`](../experiments/benchmark/build_ptm_holdout.py) constructs the configured strata; overlapping strata share bootstrap draws |
-| HLA | Full and held-out labeled references, sample/allele metadata, separate inference-population membership, and prepared binding annotations; [`hla.json`](../experiments/benchmark/config/hla.json) selects inputs for length, motif, and recovery analyses |
+| HLA | [`hla.json`](../experiments/benchmark/config/hla.json) selects full and held-out reference PSMs, model predictions, and binding annotations. The motif panels pair allele-eligible search peptides and predictions by prepared entry. |
 
-- HLA discovery inputs are separate from labeled accuracy cohorts. Motif and
-  search-recovery comparisons describe their explicitly conditioned populations.
 - [Campaign products and figure configuration](../experiments/benchmark/README.md#figures)
   identify the selected acquisition campaign. Existing campaign artifacts remain
   in their configured locations; refreshed analyses use fresh output roots.
