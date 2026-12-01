@@ -64,8 +64,8 @@ def configured_pipeline(tmp_path, hydra_config):
         overrides=[
             "+plasma=analysis",
             f"workflow.output_root={tmp_path}",
-            f"workflow.extended_report={report}",
-            f"predictions.selected_directory={tmp_path / 'predictions'}",
+            f"projection.report_path={report}",
+            f"projection.prediction_evidence.prediction_dir={tmp_path / 'predictions'}",
             f"projection.prediction_evidence.fasta_path={targets / 'searched_panel.fasta'}",
             f"bcr.fasta.root={tmp_path / 'airr'}",
             f"references.ncbi.fasta={tmp_path / 'ncbi.fasta'}",

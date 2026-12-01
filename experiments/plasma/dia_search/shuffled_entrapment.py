@@ -365,7 +365,7 @@ def analyze(settings: dict) -> None:
     columns = ["Run", "Protein.Ids", "Stripped.Sequence", "PEP", *policy.enabled_thresholds]
     frame, _ = read_diann_report(report_path, columns)
     receipt = json.loads(Path(config["receipt"]).read_text())
-    summary = summarize_report(frame, receipt, policy, config["max_peptide_length"])
+    summary = summarize_report(frame, receipt, policy, config["library_max_length"])
     output_dir = Path(config["analysis_dir"])
     output_dir.mkdir(parents=True, exist_ok=False)
     configure_logging(output_dir / "analysis.log")

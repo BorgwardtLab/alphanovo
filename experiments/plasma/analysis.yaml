@@ -13,9 +13,6 @@ roots:
 
 results: ${roots.analysis}/results
 
-predictions:
-  selected_directory: ${workflow.paper_dia}/inputs/predictions
-
 references:
   root: ${roots.analysis}/references
   ncbi:
@@ -23,8 +20,6 @@ references:
     fasta: ${references.root}/human_ncbi_protein.fasta
 
 mass_spectrometry:
-  dda:
-    hdf_directory: ${roots.cohort}/02_raw_data/DDA/hdf
   dia:
     directory: ${roots.cohort}/02_raw_data/DIA
     neat:
@@ -114,18 +109,17 @@ workflow:
   paper_dia: ${roots.paper_searches}/dia_861759_beam10_ret20_20261113
   ncbi_coverage: ${roots.analysis}/data/review_fixes_20261020/ncbi_coverage
   framework_pairs: ${workflow.output_root}/airr_framework_pairs.tsv
-  extended_report: ${figure4_inputs}/report/report.parquet
   mmseqs: ${results}/combined_provenance_20260910T051100Z/tools/mmseqs/bin/mmseqs
   mmseqs_database: ${results}/plasma_analysis/mmseqs_cache/targets/fe4ff26fadd1a6498f03fb4357bcab353d8871ce87e638505f97ca41558cdaef/target
 
 projection:
-  report_path: ${workflow.extended_report}
+  report_path: ${figure4_inputs}/report/report.parquet
   output_dir: ${workflow.output_root}/canonical
   project: LabCohort_Neat
   acceptance_policy: ${acceptance_policy}
   workers: 32
   prediction_evidence:
-    prediction_dir: ${predictions.selected_directory}
+    prediction_dir: ${workflow.paper_dia}/inputs/predictions
     prediction_pattern: ${predictions.pattern}
     fasta_path: ${workflow.paper_dia}/target/uniprot_contaminants_an_shuffled.fasta
     score_min: null

@@ -5,9 +5,6 @@ defaults:
 
 search_config: dia_search
 
-predictions:
-  selected_directory: ${shuffled_entrapment.form_prediction_dir}
-
 pseudo_fdr:
   root: ${oc.env:PLASMA_DIA_ROOT,output/plasma/dia}
   dda_root: ${oc.env:PLASMA_DDA_ROOT,output/plasma/dda}
@@ -20,7 +17,6 @@ paths:
 
 workflow:
   output_root: ${pseudo_fdr.root}/analysis
-  extended_report: ${shuffled_entrapment.report}
   reference_report: ${paths.search_root}/uniprot_contaminants/search_LabCohort_Neat_diann/report.parquet
   stages:
     speclib:
@@ -50,10 +46,11 @@ shuffled_entrapment:
   search_dir: ${shuffled_entrapment.root}/search/uniprot_contaminants_an_shuffled
   report: ${shuffled_entrapment.search_dir}/search_LabCohort_Neat_diann/report.parquet
   analysis_dir: ${shuffled_entrapment.root}/fdp
-  max_peptide_length: ${speclib.max_len}
 
 projection:
+  report_path: ${shuffled_entrapment.report}
   prediction_evidence:
+    prediction_dir: ${shuffled_entrapment.form_prediction_dir}
     fasta_path: ${shuffled_entrapment.fasta}
 
 figure4_inputs: ${workflow.output_root}
