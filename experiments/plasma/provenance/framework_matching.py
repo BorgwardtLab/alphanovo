@@ -1178,50 +1178,39 @@ def _attach_support(
     grouped: dict[tuple[str, ...], _MatchAccumulator] = {}
     for entry, candidates in matched:
         for candidate in candidates:
-            matches = tuple(
-                DetailedMatch(
-                    candidate,
-                    support.pair,
-                    support.pairs,
-                    support.reads,
-                    tuple(sorted(support.donors, key=donor_sort_key)),
-                    tuple(sorted(support.accessions)),
-                    tuple(sorted(support.domain_ids)),
-                    tuple(sorted(support.sequence_ids)),
-                )
-                for support in entry.supports
-            )
-            _merge_row_matches(grouped, matches)
+            for support in entry.supports:
+                _merge_support(grouped, candidate, support)
     return _freeze_matches(grouped)
 
 
-def _merge_row_matches(grouped: dict[tuple[str, ...], _MatchAccumulator], matches: tuple[DetailedMatch, ...]) -> None:
-    for match in matches:
-        candidate, pair = match.candidate, match.pair
-        key = _match_group_key(candidate, pair)
-        rank = _candidate_primary_rank(candidate)
-        current = grouped.get(key)
-        if current is None or rank > current.primary_rank:
-            grouped[key] = _MatchAccumulator(
-                candidate,
-                pair,
-                rank,
-                match.matching_framework_pairs,
-                match.framework_pair_read_count,
-                set(match.framework_pair_donors),
-                set(match.framework_ncbi_accessions),
-                set(match.framework_ncbi_domain_ids),
-                set(match.framework_ncbi_sequence_ids),
-            )
-        elif rank == current.primary_rank:
-            current.matching_framework_pairs += match.matching_framework_pairs
-            current.framework_pair_read_count += match.framework_pair_read_count
-            current.framework_pair_donors.update(match.framework_pair_donors)
-            current.framework_ncbi_accessions.update(match.framework_ncbi_accessions)
-            current.framework_ncbi_domain_ids.update(match.framework_ncbi_domain_ids)
-            current.framework_ncbi_sequence_ids.update(match.framework_ncbi_sequence_ids)
-            if _example_rank(candidate, pair) > _example_rank(current.candidate, current.pair):
-                current.candidate, current.pair = candidate, pair
+def _merge_support(
+    grouped: dict[tuple[str, ...], _MatchAccumulator], candidate: CandidateMatch, support: _FrameworkSupport
+) -> None:
+    """Keep the best-ranked candidate per match group and sum the support of equally ranked ones."""
+    key = _match_group_key(candidate, support.pair)
+    rank = _candidate_primary_rank(candidate)
+    current = grouped.get(key)
+    if current is None or rank > current.primary_rank:
+        grouped[key] = _MatchAccumulator(
+            candidate,
+            support.pair,
+            rank,
+            support.pairs,
+            support.reads,
+            set(support.donors),
+            set(support.accessions),
+            set(support.domain_ids),
+            set(support.sequence_ids),
+        )
+    elif rank == current.primary_rank:
+        current.matching_framework_pairs += support.pairs
+        current.framework_pair_read_count += support.reads
+        current.framework_pair_donors.update(support.donors)
+        current.framework_ncbi_accessions.update(support.accessions)
+        current.framework_ncbi_domain_ids.update(support.domain_ids)
+        current.framework_ncbi_sequence_ids.update(support.sequence_ids)
+        if _example_rank(candidate, support.pair) > _example_rank(current.candidate, current.pair):
+            current.candidate, current.pair = candidate, support.pair
 
 
 def _match_sort_key(match: DetailedMatch) -> tuple[object, ...]:
