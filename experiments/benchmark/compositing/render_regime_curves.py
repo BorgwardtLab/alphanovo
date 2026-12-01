@@ -2,7 +2,6 @@
 
 import shlex
 import sys
-from itertools import pairwise
 from pathlib import Path
 
 import matplotlib as mpl
@@ -11,28 +10,36 @@ import numpy as np
 import pandas as pd
 import typer
 from loguru import logger
-from matplotlib.axes import Axes
 from matplotlib.figure import Figure
-from matplotlib.font_manager import FontProperties
 from matplotlib.ticker import PercentFormatter
-from matplotlib.transforms import Bbox
 
 from alphanovo.utils.figures.bands import (
     normalize_figure_strokes,
     normalize_tick_label_sizes,
-    validate_stroke_widths,
-    validate_tick_label_sizes,
 )
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style, create_figure
 from alphanovo.utils.figures.layout import (
-    check_artwork,
     panel_letter,
     save_artwork,
     set_axes_rect_pt,
     title_baseline_pt,
 )
-from experiments.benchmark.compositing import render_benchmark as main
+from experiments.benchmark.compositing.benchmark_panels import (
+    CELL_TICK_LABEL_SIZE_PT,
+    align_benchmark_headers,
+    draw_benchmark_header,
+    validate_benchmark_headers,
+    validate_composite_layout,
+)
+from experiments.benchmark.compositing.figure_data import (
+    DATASET,
+    BenchmarkData,
+    RegimeCurves,
+    deserialize_figure_data,
+    load_scored_psms,
+    regime_psm_groups,
+)
 from experiments.benchmark.native_score_threshold import _validate_frames
 from experiments.benchmark.plotting import model_legend_handles, ordered_models
 from experiments.benchmark.pr_reporting import full_threshold_curve
@@ -62,38 +69,23 @@ AXIS_LABELS = {
 }
 
 
-def _load_curves(data: main.BenchmarkData, psm_root: Path) -> dict[str, dict[str, pd.DataFrame]]:
-    models = ordered_models(data.table.loc[data.table["dataset"].eq(main.DATASET), "model"])
-    frames = {
-        model: pd.read_csv(
-            psm_root / "psm" / f"{model}_{main.DATASET}.csv",
-            float_precision="round_trip",
-            dtype=dict.fromkeys(["spectrum_id", "input_entry_id", "source_spectrum_id"], str),
-        )
-        for model in models
-    }
+def _load_curves(data: BenchmarkData, psm_root: Path) -> dict[str, dict[str, pd.DataFrame]]:
+    frames = load_scored_psms(psm_root, data.models)
     _validate_frames(frames)
-    grouped = {}
-    for (label, species), heading, total in zip(data.groups, data.columns, data.totals, strict=True):
-        assert tuple(species) == tuple(heading[1])
-        assert set(data.regime_curves[label]) == set(models)
-        grouped[label] = {}
-        for model, frame in frames.items():
-            population = frame.loc[frame["species"].isin(species)]
-            assert len(population) == total
-            assert set(population["species"]) == set(species)
-            grouped[label][model] = full_threshold_curve(population)
     assert sum(data.totals) == len(next(iter(frames.values())))
+    grouped = {}
+    for (label, species), (members, selected) in zip(data.groups, regime_psm_groups(data, frames), strict=True):
+        assert tuple(species) == tuple(members)
+        assert set(data.regime_curves[label]) == set(frames)
+        grouped[label] = {model: full_threshold_curve(population) for model, population in selected.items()}
     return grouped
 
 
-def _make_figure(
-    data: main.BenchmarkData, frames: main.RegimeCurves, bold_font: FontProperties
-) -> tuple[Figure, list[list[Axes]]]:
+def _make_figure(data: BenchmarkData, frames: RegimeCurves) -> Figure:
     assert len(data.columns) == len(data.groups) == len(data.totals) == 3
     assert set(frames) == {label for label, _ in data.groups}
-    models = ordered_models(data.table.loc[data.table["dataset"].eq(main.DATASET), "model"])
-    handles = dict(zip(ordered_models(models), model_legend_handles(models, markers=True), strict=True))
+    models = data.models
+    handles = dict(zip(models, model_legend_handles(models, markers=True), strict=True))
     with mpl.rc_context({"path.simplify": False}):
         apply_panel_style()
         fig, grid = create_figure(nrows=3, ncols=3, figsize=(PAGE_WIDTH_PT / 72, PAGE_HEIGHT_PT / 72))
@@ -103,7 +95,7 @@ def _make_figure(
             assert set(frames[label]) == set(models)
             for row, (family, x_metric, y_metric) in enumerate(FAMILIES):
                 ax = axes[row][column]
-                for model in ordered_models(models):
+                for model in models:
                     points = frames[label][model].sort_values("coverage", kind="stable")
                     handle = handles[model]
                     ax.plot(
@@ -137,7 +129,7 @@ def _make_figure(
                     ax.tick_params(axis="y", labelleft=False)
                 else:
                     ax.set_ylabel(AXIS_LABELS[y_metric], labelpad=1)
-            main._draw_benchmark_header(axes[0][column], heading, total, column)
+            draw_benchmark_header(axes[0][column], heading, total, column)
         legend = fig.legend(
             handles=list(handles.values()),
             loc="lower center",
@@ -154,51 +146,24 @@ def _make_figure(
         )
         for text in legend.get_texts():
             if text.get_text() == "AlphaNovo":
-                text.set_fontproperties(bold_font)
-                text.set_fontsize(plot_settings.font_sizes["medium"])
-        normalize_tick_label_sizes(fig, main.CELL_TICK_LABEL_SIZE_PT)
+                text.set_fontweight("bold")
+        normalize_tick_label_sizes(fig, CELL_TICK_LABEL_SIZE_PT)
         normalize_figure_strokes(fig)
         fig.canvas.draw()
-        main._align_benchmark_headers(fig, axes)
+        align_benchmark_headers(fig, axes[0])
         fig.canvas.draw()
         for index, axis in enumerate(axis for row in axes for axis in row):
             baseline = title_baseline_pt(axis) if index < 3 else PAGE_HEIGHT_PT * (1 - axis.get_position().y1) - 6
-            text = panel_letter(fig, axis.get_position().x0 * PAGE_WIDTH_PT - 25, baseline, chr(97 + index))
-            text.set_fontproperties(bold_font)
-            text.set_fontsize(plot_settings.panel_label["size"])
-            text.set_gid(f"supplement-panel-letter-{chr(97 + index)}")
+            panel_letter(fig, axis.get_position().x0 * PAGE_WIDTH_PT - 25, baseline, chr(97 + index))
         fig.canvas.draw()
-        _validate_layout(fig, axes)
-    return fig, axes
+        validate_benchmark_headers(fig, axes[0])
+        validate_composite_layout(
+            fig, axes, columns=zip(*axes, strict=True), tick_label_size_pt=CELL_TICK_LABEL_SIZE_PT
+        )
+    return fig
 
 
-def _validate_layout(fig: Figure, axes: main.AxesGrid) -> None:
-    renderer = fig.canvas.get_renderer()
-    scale = fig.dpi / 72
-    for row in axes:
-        boxes = [axis.get_tightbbox(renderer) for axis in row]
-        for left, right in pairwise(boxes):
-            assert left.x1 <= right.x0 + 0.5, "adjacent regime panels overlap"
-        for axis in row:
-            box = axis.get_window_extent(renderer)
-            assert np.allclose(
-                [box.width, box.height], np.array([PANEL_WIDTH_PT, PANEL_HEIGHT_PT]) * scale, rtol=0, atol=1e-6
-            )
-    for column in zip(*axes, strict=True):
-        for upper, lower in pairwise(column):
-            assert upper.get_tightbbox(renderer).y0 > lower.get_tightbbox(renderer).y1, "curve families overlap"
-    legend = fig.legends[0].get_window_extent(renderer)
-    labels_bottom = min(axis.get_tightbbox(renderer).y0 for axis in axes[-1])
-    assert labels_bottom >= legend.y1 + 2 * scale, "coverage labels overlap the shared legend"
-    main._validate_benchmark_headers(fig, axes)
-    validate_stroke_widths(fig)
-    validate_tick_label_sizes(fig, main.CELL_TICK_LABEL_SIZE_PT)
-    check_artwork(fig)
-    ink = Bbox.union([axis.get_tightbbox(renderer) for row in axes for axis in row] + [legend])
-    assert min(ink.width / fig.bbox.width, ink.height / fig.bbox.height) >= 0.92
-
-
-def _plotted_curves(data: main.BenchmarkData, frames: main.RegimeCurves) -> pd.DataFrame:
+def _plotted_curves(data: BenchmarkData, frames: RegimeCurves) -> pd.DataFrame:
     points = []
     for benchmark, ((label, species), total) in enumerate(zip(data.groups, data.totals, strict=True)):
         points.extend(
@@ -206,7 +171,7 @@ def _plotted_curves(data: main.BenchmarkData, frames: main.RegimeCurves) -> pd.D
             .sort_values("coverage", kind="stable")
             .assign(
                 model=model,
-                dataset=main.DATASET,
+                dataset=DATASET,
                 benchmark=benchmark,
                 regime=label.split("\n")[0],
                 species=";".join(species),
@@ -217,7 +182,7 @@ def _plotted_curves(data: main.BenchmarkData, frames: main.RegimeCurves) -> pd.D
     return pd.concat(points, ignore_index=True)
 
 
-def _curve_summary(data: main.BenchmarkData, frames: main.RegimeCurves) -> pd.DataFrame:
+def _curve_summary(data: BenchmarkData, frames: RegimeCurves) -> pd.DataFrame:
     records = []
     for benchmark, ((label, species), total) in enumerate(zip(data.groups, data.totals, strict=True)):
         for model in ordered_models(frames[label]):
@@ -237,7 +202,7 @@ def _curve_summary(data: main.BenchmarkData, frames: main.RegimeCurves) -> pd.Da
             records.append(
                 dict(
                     model=model,
-                    dataset=main.DATASET,
+                    dataset=DATASET,
                     benchmark=benchmark,
                     regime=label.split("\n")[0],
                     species=";".join(species),
@@ -253,7 +218,7 @@ def _curve_summary(data: main.BenchmarkData, frames: main.RegimeCurves) -> pd.Da
     return summary
 
 
-def _write_note(output_dir: Path, data: main.BenchmarkData, psm_root: Path) -> None:
+def _write_note(output_dir: Path, data: BenchmarkData, psm_root: Path) -> None:
     command = (
         "uv run --no-sync python -m experiments.benchmark.compositing.render_regime_curves \\\n"
         f"  --figure-data {shlex.quote(str(output_dir / 'cache/base_figure_data.zip'))} \\\n"
@@ -323,20 +288,19 @@ def render(
     logger.add(sys.stdout)
     logger.add(output_dir / "render.log")
     payload = figure_data.read_bytes()
-    data = main._deserialize_figure_data(payload).benchmark
+    data = deserialize_figure_data(payload).benchmark
     (cache / "base_figure_data.zip").write_bytes(payload)
     frames = _load_curves(data, psm_root)
     logger.info(
         "Loaded {} complete threshold groups", sum(len(curve) for group in frames.values() for curve in group.values())
     )
-    with main._bold_manuscript_font(output_dir / "regime_curves.pdf") as bold_font:
-        fig, _ = _make_figure(data, frames, bold_font)
-        try:
-            with mpl.rc_context({"path.simplify": False}):
-                apply_panel_style()
-                save_artwork(fig, output_dir / "regime_curves.pdf")
-        finally:
-            plt.close(fig)
+    fig = _make_figure(data, frames)
+    try:
+        with mpl.rc_context({"path.simplify": False}):
+            apply_panel_style()
+            save_artwork(fig, output_dir / "regime_curves.pdf")
+    finally:
+        plt.close(fig)
     _plotted_curves(data, frames).to_csv(output_dir / "plotted_curves.csv", index=False)
     _curve_summary(data, frames).to_csv(output_dir / "curve_summary.csv", index=False)
     _write_note(output_dir, data, psm_root)

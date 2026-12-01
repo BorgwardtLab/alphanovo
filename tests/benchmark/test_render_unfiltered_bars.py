@@ -2,12 +2,11 @@
 
 from dataclasses import replace
 
-import matplotlib.pyplot as plt
 import pandas as pd
 import pytest
 
-from experiments.benchmark.compositing import render_benchmark as main
 from experiments.benchmark.compositing import render_unfiltered_bars as bars
+from experiments.benchmark.compositing.figure_data import DATASET, BenchmarkData
 from experiments.benchmark.plotting import MODEL_ORDER
 
 
@@ -41,7 +40,7 @@ def benchmark():
                     }
                 )
     estimates = pd.DataFrame(records).assign(
-        dataset=main.DATASET,
+        dataset=DATASET,
         resampling_unit="backbone",
         estimand="psm_weighted",
         interval_status="estimable",
@@ -49,10 +48,10 @@ def benchmark():
         seed=7,
     )
     pooled = estimates["species"].eq("non_tryptic")
-    return main.BenchmarkData(
+    return BenchmarkData(
         direct=estimates.loc[~pooled],
         pooled=estimates.loc[pooled],
-        table=pd.DataFrame({"model": models, "dataset": main.DATASET}),
+        table=pd.DataFrame({"model": models, "dataset": DATASET}),
         columns=columns,
         groups=tuple((label, species) for label, species, _ in columns),
         regime_curves={},
@@ -96,14 +95,3 @@ def test_renderer_rejects_incomplete_or_inconsistent_bootstrap_inputs(benchmark,
     )
     with pytest.raises(AssertionError):
         bars._statistics(data)
-
-
-def test_layout_rejects_overlapping_regime_panels():
-    figure, axes = plt.subplots(2, 3)
-    try:
-        axes[0, 1].set_position(axes[0, 0].get_position())
-        figure.canvas.draw()
-        with pytest.raises(AssertionError, match="regime panels overlap"):
-            bars._validate_layout(figure, axes)
-    finally:
-        plt.close(figure)

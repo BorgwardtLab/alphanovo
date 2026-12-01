@@ -1,33 +1,22 @@
 """Render the main species/HLA figure with pseudo-FDR counts and precision-coverage curves."""
 
-import io
 import json
 import os
 import shlex
 import sys
-import time
-from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from itertools import pairwise
 from pathlib import Path
-from typing import Any
-from uuid import uuid4
-from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
+from tempfile import TemporaryDirectory
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import typer
-from fontTools.ttLib import TTFont
-from fontTools.varLib.instancer import instantiateVariableFont
 from loguru import logger
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
-from matplotlib.font_manager import FontProperties, findfont
-from matplotlib.legend import Legend
-from matplotlib.lines import Line2D
 from matplotlib.text import Text
 from matplotlib.ticker import FuncFormatter, MaxNLocator, PercentFormatter
 from matplotlib.transforms import Bbox
@@ -35,27 +24,55 @@ from matplotlib.transforms import Bbox
 from alphanovo.utils.figures.bands import (
     normalize_figure_strokes,
     normalize_tick_label_sizes,
-    validate_stroke_widths,
-    validate_tick_label_sizes,
 )
 from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.defaults import (
     MIN_FONT_PT,
     plot_settings,
 )
-from alphanovo.utils.figures.figure import MANUSCRIPT_FONT_FAMILY, apply_panel_style, create_figure
+from alphanovo.utils.figures.figure import apply_panel_style, create_figure
 from alphanovo.utils.figures.layout import (
     add_axes_pt,
-    check_artwork,
     panel_letter,
     set_axes_rect_pt,
     set_axis_xlabel_bottom,
     set_text_bottom,
     title_baseline_pt,
 )
-from experiments.benchmark import bootstrap_metrics
 from experiments.benchmark import gallery_figures as bars
 from experiments.benchmark import publication_figures as curves
+from experiments.benchmark.compositing.benchmark_panels import (
+    BAR_MODEL_LABEL_PAD_PT,
+    BENCHMARK_SPECIES_GID_PREFIX,
+    BENCHMARK_SPECIES_SIZE_PT,
+    CELL_TICK_LABEL_SIZE_PT,
+    FIGURE_TEXT_SIZE_PT,
+    LEGEND_BOTTOM_PAD_PT,
+    PANEL_LETTER_LEFT_PT,
+    PERFORMANCE_MARKER_SIZE_PT,
+    align_bar_model_labels,
+    align_benchmark_headers,
+    draw_benchmark_header,
+    draw_model_legend,
+    gid_texts,
+    model_abbreviations,
+    validate_benchmark_headers,
+    validate_composite_layout,
+)
+from experiments.benchmark.compositing.figure_data import (
+    DATASET,
+    BenchmarkData,
+    FigureData,
+    HlaRowData,
+    MotifData,
+    RegimeColumn,
+    load_scored_psms,
+    regime_psm_groups,
+    serialize_figure_data,
+)
+from experiments.benchmark.compositing.figure_data import (
+    deserialize_figure_data as _deserialize_figure_data,
+)
 from experiments.benchmark.curve_products import load_psm_counts, load_saved_regime_curves
 from experiments.benchmark.gallery_data import load_bootstrap_evidence
 from experiments.benchmark.gallery_figures import POOLED_REGIME
@@ -68,11 +85,7 @@ from experiments.benchmark.plotting import (
     ATLAS_LEFT_PT,
     ATLAS_RIGHT_PT,
     ATLAS_XGAP_PT,
-    DISPLAY_LABELS,
     MAIN_FIGURE_EXCLUDED_MODELS,
-    MODEL_ABBREVIATIONS,
-    model_legend_handles,
-    ordered_models,
 )
 from experiments.benchmark.registry import CFG, ModelSpec, load_models
 from experiments.benchmark.report import (
@@ -80,14 +93,12 @@ from experiments.benchmark.report import (
     load_digest_profile,
     reconcile_direct_intervals,
 )
-from experiments.benchmark.staging import temporary_sibling
 from experiments.immunopeptidomics.hla_1 import length_recall as hla1
 from experiments.immunopeptidomics.hla_1 import motif_mirror as hla1_motifs
 from experiments.immunopeptidomics.hla_2 import length_recall as hla2
 from experiments.immunopeptidomics.hla_2 import motif_mirror as hla2_motifs
 from experiments.immunopeptidomics.shared import novor
 from experiments.immunopeptidomics.shared import panel_style as hla
-from experiments.immunopeptidomics.shared.atomic_io import write_text_atomic
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
 from experiments.immunopeptidomics.shared.logo import draw_mirror_logo, shared_mirror_ylim
 from experiments.immunopeptidomics.shared.search_recovery import draw_recovery_counts
@@ -103,29 +114,13 @@ SOURCE_ROOT = Path(
 CURVE_ROOT = SOURCE_ROOT
 BOOTSTRAP_ROOT = Path(os.environ.get("BENCHMARK_BOOTSTRAP_ROOT", SOURCE_ROOT / "bootstrap/results"))
 BOOTSTRAP_REGIME_ROOT = Path(os.environ.get("BENCHMARK_BOOTSTRAP_REGIME_ROOT", SOURCE_ROOT / "bootstrap/regimes"))
-BENCHMARK_OUTPUT_DIR_ENV = "ALPHANOVO_BENCHMARK_OUTPUT_DIR"
-DEFAULT_OUTPUT = Path("outputs/benchmark/figures/benchmark_composite.pdf")
-OUTPUT = Path(os.environ.get(BENCHMARK_OUTPUT_DIR_ENV, DEFAULT_OUTPUT.parent)) / "benchmark_composite.pdf"
-FIGURE_DATA_CACHE_ROOT = OUTPUT.parent / "cache"
-FIGURE_DATA_CACHE_MANIFEST = FIGURE_DATA_CACHE_ROOT / "benchmark_composite_data.json"
-FIGURE_DATA_CACHE_SCHEMA_VERSION = 12
-DATASET = "five_deleaked"
-NO_ENRICHMENT_TITLE = "Tryptic, no enrichment"
+OUTPUT = Path("outputs/benchmark/figures/benchmark_composite.pdf")
 PANEL_COLUMNS = 6
 PANEL_WIDTH_PT = plot_settings.preset_sizes["double"] / 25.4 * 72.0
 Y_LABEL_PAD_PT = 1.0
 CURVE_X_LABEL_PAD_PT = 1.0
-BAR_MODEL_LABEL_PAD_PT = 0.5
-LABEL_ALIGNMENT_TOLERANCE_PX = 0.5
-FIGURE_TEXT_SIZE_PT = plot_settings.font_sizes["medium"]
 ANNOTATION_SIZE_PT = MIN_FONT_PT
-BENCHMARK_COLUMN_TITLE_SIZE_PT = FIGURE_TEXT_SIZE_PT
-BENCHMARK_SPECIES_SIZE_PT = MIN_FONT_PT
-BENCHMARK_HEADER_GAP_PT = 1.0
-BENCHMARK_SPECIES_GID_PREFIX = "benchmark-header-species-"
-BENCHMARK_COUNT_GID_PREFIX = "benchmark-header-count-"
 PANEL_LETTER_GID_PREFIX = "benchmark-panel-letter-"
-PANEL_LETTER_LEFT_PT = 2.0
 # Reading order: count bars, precision-coverage curves, then per HLA row the recovery bars, the
 # recall/precision pair and the motif-logo pair.
 PANEL_LETTERS = "abcdefgh"
@@ -142,7 +137,6 @@ CELL_COMPRESSION = 0.97
 BENCHMARK_CELL_WIDTH_PT = BENCHMARK_CELL_WIDTH_FULL_PT * CELL_COMPRESSION
 CELL_SIDE_INSET_PT = 3 * (BENCHMARK_CELL_WIDTH_FULL_PT - BENCHMARK_CELL_WIDTH_PT)
 BENCHMARK_LEFT_PT = ATLAS_LEFT_PT + CELL_SIDE_INSET_PT
-HLA_PANEL_COLUMNS = 5
 HLA_ROW_LEFT_MARGIN_PT = 36.0
 HLA_STANDARD_CELL_WIDTH_PT = BENCHMARK_CELL_WIDTH_PT
 HLA1_MOTIF_CELL_WIDTH_PT = HLA_STANDARD_CELL_WIDTH_PT
@@ -169,9 +163,6 @@ HLA1_CELL_GAPS_PT = (
     HLA1_PRE_MOTIF_GAP_PT,
     HLA1_INTER_MOTIF_GAP_PT,
 )
-HLA1_GRID_WIDTH_PT = sum(HLA1_CELL_WIDTHS_PT) + sum(HLA1_CELL_GAPS_PT)
-HLA1_LEFT_MARGIN_PT = HLA_ROW_LEFT_MARGIN_PT
-HLA1_RIGHT_MARGIN_PT = PANEL_WIDTH_PT - HLA1_LEFT_MARGIN_PT - HLA1_GRID_WIDTH_PT
 HLA2_CELL_WIDTHS_PT = (
     HLA_STANDARD_CELL_WIDTH_PT,
     HLA_STANDARD_CELL_WIDTH_PT,
@@ -185,14 +176,10 @@ HLA2_CELL_GAPS_PT = (
     HLA2_PRE_MOTIF_GAP_PT,
     HLA_MOTIF_PANEL_GAP_PT,
 )
-HLA2_GRID_WIDTH_PT = sum(HLA2_CELL_WIDTHS_PT) + sum(HLA2_CELL_GAPS_PT)
-HLA2_LEFT_MARGIN_PT = HLA_ROW_LEFT_MARGIN_PT
-HLA2_RIGHT_MARGIN_PT = PANEL_WIDTH_PT - HLA2_LEFT_MARGIN_PT - HLA2_GRID_WIDTH_PT
 HLA_ROW_LABELS = ("HLA-I", "HLA-II")
 HLA_ROW_LABEL_CENTER_X_PT = 12.5
 HLA_ROW_LABEL_GAP_PT = 2.0
 HLA_ROW_LABEL_GID_PREFIX = "hla-row-label-"
-HLA_ROW_LABEL_WEIGHT = "bold"
 HLA_AXES_BOTTOM_PT = 17.0
 HLA_AXES_HEIGHT_PT = HLA_STANDARD_CELL_WIDTH_PT
 HLA_AXIS_TITLE_BAND_PT = 11.5
@@ -200,97 +187,21 @@ HLA_ROW_HEIGHT_PT = HLA_AXES_BOTTOM_PT + HLA_AXES_HEIGHT_PT + HLA_AXIS_TITLE_BAN
 HLA_ROW_GAP_PT = 7.0
 BENCHMARK_HLA_GAP_PT = 4.0
 MOTIFS_PER_CLASS = 2
-CELL_TICK_LABEL_SIZE_PT = FIGURE_TEXT_SIZE_PT
-HLA_TITLE_SIZE_PT = FIGURE_TEXT_SIZE_PT
-PERFORMANCE_MARKER_SIZE_PT = 3.0
-LEGEND_COLUMNS = 6
 LEGEND_HEIGHT_PT = 13.0
-LEGEND_BOTTOM_PAD_PT = 1.5
 LEGEND_HLA_GAP_PT = 13.0
-LEGEND_LABEL_CLEARANCE_PT = 2.0
 PAGE_BOTTOM_PT = LEGEND_BOTTOM_PAD_PT + LEGEND_HEIGHT_PT + LEGEND_HLA_GAP_PT
 HLA2_BOTTOM_PT = PAGE_BOTTOM_PT
 HLA1_BOTTOM_PT = HLA2_BOTTOM_PT + HLA_ROW_HEIGHT_PT + HLA_ROW_GAP_PT
 BENCHMARK_BOTTOM_PT = HLA1_BOTTOM_PT + HLA_ROW_HEIGHT_PT + BENCHMARK_HLA_GAP_PT
+BENCHMARK_HEIGHT_PT = TOP_MARGIN_PT + BENCHMARK_CELL_WIDTH_PT + BENCHMARK_BOTTOM_MARGIN_PT
+PAGE_HEIGHT_PT = BENCHMARK_BOTTOM_PT + BENCHMARK_HEIGHT_PT
 HLA1_NON_TRYPTIC_CONTRAST_ALLELE = "B*15:01"
 BENCHMARK_BAR_METRICS = ("pep_recall", "pep_precision")
-BOOTSTRAP_CI_ATOL = np.finfo(np.float64).eps
 HLA_KINDS = ("hla1", "hla2")
-MANUSCRIPT_BOLD_WEIGHT = 700
-
-
-@contextmanager
-def _bold_manuscript_font(output: Path = OUTPUT) -> Iterator[FontProperties]:
-    requested = FontProperties(family=MANUSCRIPT_FONT_FAMILY, weight="bold")
-    source = Path(findfont(requested, fallback_to_default=False))
-    font = TTFont(source)
-    temporary_font: Path | None = None
-    try:
-        if "fvar" in font:
-            weight_axis = next((axis for axis in font["fvar"].axes if axis.axisTag == "wght"), None)
-            if weight_axis is None or weight_axis.maxValue < MANUSCRIPT_BOLD_WEIGHT:
-                raise RuntimeError(f"{source} cannot render {MANUSCRIPT_FONT_FAMILY} Bold")
-            instantiateVariableFont(font, {"wght": MANUSCRIPT_BOLD_WEIGHT}, inplace=True)
-            temporary_font = temporary_sibling(output.with_name("benchmark_composite-arimo-bold.ttf"), suffix=".ttf")
-            font.save(temporary_font)
-            source = temporary_font
-        elif font["OS/2"].usWeightClass < MANUSCRIPT_BOLD_WEIGHT:
-            raise RuntimeError(f"{source} is not {MANUSCRIPT_FONT_FAMILY} Bold")
-        yield FontProperties(fname=source, weight="bold")
-    finally:
-        font.close()
-        if temporary_font is not None:
-            temporary_font.unlink(missing_ok=True)
 
 
 def _motif_xlabel_gid(kind: str) -> str:
     return f"{kind}-motif-xlabel"
-
-
-type AxesGrid = Sequence[Sequence[Axes]]
-type RegimeColumn = tuple[str, Sequence[str], bool]
-type RegimeCurves = Mapping[str, Mapping[str, pd.DataFrame]]
-type RegimeGroup = tuple[str, Sequence[str]]
-
-
-@dataclass(frozen=True)
-class BenchmarkData:
-    direct: pd.DataFrame
-    pooled: pd.DataFrame
-    table: pd.DataFrame
-    columns: tuple[RegimeColumn, ...]
-    groups: tuple[RegimeGroup, ...]
-    regime_curves: RegimeCurves
-    totals: tuple[int, ...]
-    bootstrap_replicates: int
-
-
-@dataclass(frozen=True)
-class MotifData:
-    allele: str
-    search: list[str]
-    prediction: list[str]
-    population_counts: dict[str, int | str | None]
-
-
-@dataclass(frozen=True)
-class HlaRowData:
-    kind: str
-    counts: pd.Series
-    metric_frames: dict[str, pd.DataFrame]
-    recall_metric: str
-    precision_metric: str
-    recovery: pd.DataFrame
-    motifs: tuple[MotifData, ...]
-    open_groove: bool
-    motif_xlabel: str
-
-
-@dataclass(frozen=True)
-class FigureData:
-    benchmark: BenchmarkData
-    hla1: HlaRowData
-    hla2: HlaRowData
 
 
 @dataclass(frozen=True)
@@ -305,14 +216,6 @@ def _hla_row_axes(row: HlaAxes) -> tuple[Axes, ...]:
     return (row.recovery, row.recall, row.precision, *row.motifs)
 
 
-def _benchmark_cell_width() -> float:
-    return BENCHMARK_CELL_WIDTH_PT
-
-
-BENCHMARK_HEIGHT_PT = TOP_MARGIN_PT + _benchmark_cell_width() + BENCHMARK_BOTTOM_MARGIN_PT
-PAGE_HEIGHT_PT = BENCHMARK_BOTTOM_PT + BENCHMARK_HEIGHT_PT
-
-
 def _keep_model(name: str) -> bool:
     return name not in MAIN_FIGURE_EXCLUDED_MODELS
 
@@ -325,38 +228,6 @@ def _filter_model_rows(frame: pd.DataFrame, models: Mapping[str, ModelSpec]) -> 
     if "model" not in frame:
         raise ValueError("benchmark table has no model column")
     return frame.loc[frame["model"].isin(models)]
-
-
-def _validate_bootstrap_quantiles(
-    summary: pd.DataFrame,
-    replicates: Mapping[tuple[str, str, str, str], np.ndarray],
-    source_name: str,
-) -> None:
-    rows = summary.loc[summary["dataset"].eq(DATASET) & summary["metric"].isin(BENCHMARK_BAR_METRICS)]
-    if rows.empty:
-        raise ValueError(f"{source_name} has no benchmark-bar bootstrap rows")
-    if not rows["resampling_unit"].eq("backbone").all():
-        raise ValueError(f"{source_name} requires backbone-cluster uncertainty")
-    for row in rows.itertuples(index=False):
-        dataset, species, model, metric = row.dataset, row.species, row.model, row.metric
-        point, low, high = float(row.point), float(row.ci_low), float(row.ci_high)
-        if not np.isfinite(point) or not 0.0 <= point <= 1.0:
-            raise ValueError(f"{source_name} has an invalid point for {species}/{model}/{metric}")
-        key = (str(dataset), str(species), str(model), str(metric))
-        if key not in replicates:
-            raise ValueError(f"{source_name} has no replicate array for {'/'.join(key)}")
-        expected_low, expected_high, expected_status = bootstrap_metrics._interval(
-            replicates[key], point, int(row.n_backbones)
-        )
-        calculated = np.asarray([expected_low, expected_high])
-        reported = np.asarray([low, high])
-        if row.interval_status != expected_status or not np.allclose(
-            calculated, reported, rtol=0.0, atol=BOOTSTRAP_CI_ATOL, equal_nan=True
-        ):
-            raise ValueError(
-                f"{source_name} percentile interval disagrees with stored replicates for {'/'.join(key)}: "
-                f"reported={reported.tolist()}, calculated={calculated.tolist()}"
-            )
 
 
 def _expected_bootstrap_keys(
@@ -401,6 +272,7 @@ def _bar_bootstrap_keys(frame: pd.DataFrame, source_name: str) -> set[tuple[str,
     if datasets != {DATASET}:
         raise ValueError(f"{source_name} carries datasets {sorted(datasets)}, expected only {DATASET}")
     rows = frame.loc[frame["metric"].isin(BENCHMARK_BAR_METRICS)]
+    assert rows["resampling_unit"].eq("backbone").all(), f"{source_name} requires backbone-cluster uncertainty"
     keys = [
         (str(species), str(model), str(metric))
         for species, model, metric in rows[["species", "model", "metric"]].itertuples(index=False, name=None)
@@ -475,8 +347,6 @@ def _load_benchmark_data() -> BenchmarkData:
     direct = _filter_model_rows(direct_evidence.direct, models)
     pooled = _filter_model_rows(pooled_evidence.direct, models)
     table = reconcile_direct_intervals(_filter_model_rows(build_table(SOURCE_ROOT), models), direct)
-    _validate_bootstrap_quantiles(direct, direct_evidence.replicates, "direct bootstrap")
-    _validate_bootstrap_quantiles(pooled, pooled_evidence.replicates, "pooled bootstrap")
     _validate_bootstrap_coverage(direct, pooled, table, columns)
     return BenchmarkData(
         direct=direct,
@@ -563,240 +433,6 @@ def _load_hla2_data() -> HlaRowData:
     )
 
 
-def _add_matching_files(paths: set[Path], directory: Path, pattern: str) -> None:
-    if directory.is_dir():
-        paths.update(path for path in directory.glob(pattern) if path.is_file())
-
-
-def _figure_data_source_paths() -> tuple[Path, ...]:
-    paths = {
-        CFG / "models.yaml",
-        SOURCE_ROOT / "master_table.csv",
-        SOURCE_ROOT / "coverage.csv",
-        SOURCE_ROOT / f"digest_profile_{DATASET}.csv",
-        Path(hla1_motifs.GT_ALLELE_BINDERS),
-        Path(hla2_motifs.CORES),
-    }
-    models = load_models(CFG / "models.yaml")
-    for model in models:
-        if not _keep_model(model):
-            continue
-        paths.add(SOURCE_ROOT / "psm" / f"{model}_{DATASET}.csv")
-        for directory in ("curves", "regime_curves"):
-            _add_matching_files(paths, CURVE_ROOT / directory / DATASET / model, "*.csv")
-            _add_matching_files(paths, CURVE_ROOT / directory / DATASET / model, "*.attrs.json")
-    for directory in ("curves", "regime_curves"):
-        paths.update((CURVE_ROOT / directory / "settings.json", CURVE_ROOT / directory / "availability.csv"))
-    _add_matching_files(
-        paths,
-        BOOTSTRAP_ROOT / DATASET,
-        "*/bootstrap.*",
-    )
-    _add_matching_files(
-        paths,
-        BOOTSTRAP_REGIME_ROOT / DATASET,
-        "*/bootstrap.*",
-    )
-
-    for key in ("hla1_pxd6939", "hla2_pxd6939"):
-        benchmark = BENCHMARKS[key]
-        paths.update((Path(benchmark.gt), Path(benchmark.gt_deleaked)))
-        paths.add(Path(benchmark.cohort_path))
-        paths.add(Path(benchmark.gt_deleaked))
-        for eval_dir in (Path(benchmark.eval_dir), Path(benchmark.eval_dir_deleaked)):
-            _add_matching_files(paths, eval_dir / "psm", "*.parquet")
-        for raw_prediction_root in benchmark.pred_dirs.values():
-            paths.add(Path(raw_prediction_root))
-
-    return tuple(sorted(path.resolve() for path in paths if path.exists()))
-
-
-def _store_cache_frame(frames: dict[str, pd.DataFrame], frame: pd.DataFrame) -> str:
-    key = f"{len(frames):03d}"
-    frames[key] = frame
-    return key
-
-
-def _pack_hla_row(row: HlaRowData, frames: dict[str, pd.DataFrame]) -> dict[str, Any]:
-    return {
-        "kind": row.kind,
-        "counts": _store_cache_frame(frames, row.counts.rename("value").to_frame()),
-        "counts_name": row.counts.name,
-        "metric_frames": {model: _store_cache_frame(frames, frame) for model, frame in row.metric_frames.items()},
-        "recall_metric": row.recall_metric,
-        "precision_metric": row.precision_metric,
-        "recovery": _store_cache_frame(frames, row.recovery),
-        "motifs": [(motif.allele, motif.search, motif.prediction, motif.population_counts) for motif in row.motifs],
-        "open_groove": row.open_groove,
-        "motif_xlabel": row.motif_xlabel,
-    }
-
-
-def _unpack_hla_row(
-    payload: Mapping[str, Any],
-    frames: Mapping[str, pd.DataFrame],
-) -> HlaRowData:
-    kind = str(payload["kind"])
-    counts = frames[str(payload["counts"])]["value"]
-    counts.name = payload["counts_name"]
-    return HlaRowData(
-        kind=kind,
-        counts=counts,
-        metric_frames={str(model): frames[str(frame_key)] for model, frame_key in payload["metric_frames"].items()},
-        recall_metric=str(payload["recall_metric"]),
-        precision_metric=str(payload["precision_metric"]),
-        recovery=frames[str(payload["recovery"])],
-        motifs=tuple(
-            MotifData(str(allele), list(search), list(prediction), dict(population_counts))
-            for allele, search, prediction, population_counts in payload["motifs"]
-        ),
-        open_groove=bool(payload["open_groove"]),
-        motif_xlabel=str(payload["motif_xlabel"]),
-    )
-
-
-def _pack_figure_data(data: FigureData) -> tuple[dict[str, Any], dict[str, pd.DataFrame]]:
-    frames: dict[str, pd.DataFrame] = {}
-    benchmark = data.benchmark
-    metadata = {
-        "benchmark": {
-            "direct": _store_cache_frame(frames, benchmark.direct),
-            "pooled": _store_cache_frame(frames, benchmark.pooled),
-            "table": _store_cache_frame(frames, benchmark.table),
-            "columns": benchmark.columns,
-            "groups": benchmark.groups,
-            "regime_curves": {
-                label: {model: _store_cache_frame(frames, frame) for model, frame in model_frames.items()}
-                for label, model_frames in benchmark.regime_curves.items()
-            },
-            "totals": benchmark.totals,
-            "bootstrap_replicates": benchmark.bootstrap_replicates,
-        },
-        "hla1": _pack_hla_row(data.hla1, frames),
-        "hla2": _pack_hla_row(data.hla2, frames),
-    }
-    return metadata, frames
-
-
-def _unpack_figure_data(
-    payload: Mapping[str, Any],
-    frames: Mapping[str, pd.DataFrame],
-) -> FigureData:
-    benchmark_payload = payload["benchmark"]
-    benchmark = BenchmarkData(
-        direct=frames[str(benchmark_payload["direct"])],
-        pooled=frames[str(benchmark_payload["pooled"])],
-        table=frames[str(benchmark_payload["table"])],
-        columns=tuple(
-            (str(label), tuple(str(species_name) for species_name in species), bool(is_species))
-            for label, species, is_species in benchmark_payload["columns"]
-        ),
-        groups=tuple(
-            (str(label), tuple(str(species_name) for species_name in species))
-            for label, species in benchmark_payload["groups"]
-        ),
-        regime_curves={
-            str(label): {str(model): frames[str(frame_key)] for model, frame_key in model_frames.items()}
-            for label, model_frames in benchmark_payload["regime_curves"].items()
-        },
-        totals=tuple(int(total) for total in benchmark_payload["totals"]),
-        bootstrap_replicates=int(benchmark_payload["bootstrap_replicates"]),
-    )
-    return FigureData(
-        benchmark=benchmark,
-        hla1=_unpack_hla_row(payload["hla1"], frames),
-        hla2=_unpack_hla_row(payload["hla2"], frames),
-    )
-
-
-def _json_default(value: object) -> object:
-    if isinstance(value, np.generic):
-        return value.item()
-    raise TypeError(f"{type(value).__name__} is not JSON serializable")
-
-
-def _serialize_figure_data(data: FigureData) -> bytes:
-    metadata, frames = _pack_figure_data(data)
-    metadata["frame_names"] = list(frames)
-    metadata["frame_attrs"] = {key: frame.attrs for key, frame in frames.items() if frame.attrs}
-    payload = io.BytesIO()
-    with ZipFile(payload, mode="w") as archive:
-        for key, frame in frames.items():
-            frame_payload = io.BytesIO()
-            frame.to_parquet(frame_payload, index=True)
-            archive.writestr(f"frames/{key}.parquet", frame_payload.getvalue(), compress_type=ZIP_STORED)
-        archive.writestr(
-            "data.json",
-            json.dumps(metadata, default=_json_default, allow_nan=False).encode(),
-            compress_type=ZIP_DEFLATED,
-        )
-    return payload.getvalue()
-
-
-def _deserialize_figure_data(payload: bytes) -> FigureData:
-    with ZipFile(io.BytesIO(payload), mode="r") as archive:
-        metadata = json.loads(archive.read("data.json"))
-        frame_names = [str(name) for name in metadata.pop("frame_names")]
-        frame_attrs = metadata.pop("frame_attrs")
-        expected_members = {"data.json", *(f"frames/{name}.parquet" for name in frame_names)}
-        if set(archive.namelist()) != expected_members:
-            raise ValueError("cached frame inventory mismatch")
-        frames = {}
-        for name in frame_names:
-            frame = pd.read_parquet(io.BytesIO(archive.read(f"frames/{name}.parquet")))
-            frame.attrs.update(frame_attrs.get(name, {}))
-            frames[name] = frame
-    return _unpack_figure_data(metadata, frames)
-
-
-def _load_figure_data_cache() -> FigureData:
-    metadata = json.loads(FIGURE_DATA_CACHE_MANIFEST.read_text(encoding="utf-8"))
-    if metadata["cache_schema_version"] != FIGURE_DATA_CACHE_SCHEMA_VERSION:
-        raise ValueError("schema changed")
-    payload_name = str(metadata["payload_file"])
-    if Path(payload_name).name != payload_name or not payload_name.startswith("benchmark_composite_data_"):
-        raise ValueError("invalid payload filename")
-    payload = (FIGURE_DATA_CACHE_ROOT / payload_name).read_bytes()
-    return _deserialize_figure_data(payload)
-
-
-def _read_figure_data_cache() -> FigureData | None:
-    try:
-        data = _load_figure_data_cache()
-    except FileNotFoundError:
-        return None
-    except (BadZipFile, KeyError, OSError, TypeError, ValueError) as error:
-        print(f"figure data cache miss: {error}")
-        return None
-    print(f"figure data cache hit: {FIGURE_DATA_CACHE_MANIFEST}")
-    return data
-
-
-def _write_figure_data_cache(
-    data: FigureData,
-    source_paths: Sequence[Path],
-) -> None:
-    payload = _serialize_figure_data(data)
-    payload_path = FIGURE_DATA_CACHE_ROOT / f"benchmark_composite_data_{uuid4().hex}.zip"
-    temporary = temporary_sibling(payload_path)
-    try:
-        temporary.write_bytes(payload)
-        os.chmod(temporary, 0o664)
-        temporary.replace(payload_path)
-    finally:
-        temporary.unlink(missing_ok=True)
-    metadata = {
-        "cache_schema_version": FIGURE_DATA_CACHE_SCHEMA_VERSION,
-        "producer": str(Path(__file__).resolve()),
-        "inputs": [str(path) for path in source_paths],
-        "payload_file": payload_path.name,
-    }
-    write_text_atomic(json.dumps(metadata, indent=2, sort_keys=True) + "\n", FIGURE_DATA_CACHE_MANIFEST)
-    for old_payload in FIGURE_DATA_CACHE_ROOT.glob("benchmark_composite_data_*.zip"):
-        if old_payload != payload_path:
-            old_payload.unlink()
-
-
 def _build_figure_data() -> FigureData:
     benchmark = _load_benchmark_data()
     return FigureData(
@@ -806,108 +442,42 @@ def _build_figure_data() -> FigureData:
     )
 
 
-def _load_figure_data(*, refresh: bool) -> FigureData:
-    started = time.perf_counter()
-    if not refresh:
-        cached = _read_figure_data_cache()
-        if cached is not None:
-            print(f"figure data prepared in {time.perf_counter() - started:.2f} s")
-            return cached
+def _load_figure_data(cache: Path, source: Path | None, *, refresh: bool) -> FigureData:
+    if source is None and (refresh or not cache.exists()):
+        logger.info("Building plot data for {}", cache)
+        data = _build_figure_data()
+        payload = serialize_figure_data(data)
+    else:
+        source = source or cache
+        logger.info("Reading plot data from {}", source)
+        payload = source.read_bytes()
+        data = _deserialize_figure_data(payload)
+        if source.resolve() == cache.resolve():
+            return data
 
-    data = _build_figure_data()
-    _write_figure_data_cache(data, _figure_data_source_paths())
-    print(f"figure data cache rebuilt in {time.perf_counter() - started:.2f} s")
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=cache.parent) as directory:
+        temporary = Path(directory) / cache.name
+        temporary.write_bytes(payload)
+        if cache.exists():
+            temporary.chmod(cache.stat().st_mode)
+        temporary.replace(cache)
+    logger.info("Saved plot data to {}", cache)
     return data
 
 
 def _benchmark_column_lefts() -> tuple[float, ...]:
-    cell_width = _benchmark_cell_width()
+    cell_width = BENCHMARK_CELL_WIDTH_PT
     left_x = [BENCHMARK_LEFT_PT + index * (cell_width + BENCHMARK_XGAP_PT) for index in range(3)]
     right_start = left_x[-1] + cell_width + GROUP_GAP_PT - RIGHT_TICK_CLEARANCE_PT
     right_x = [right_start + index * (cell_width + BENCHMARK_XGAP_PT) for index in range(3)]
     return (*left_x, *right_x)
 
 
-def _position_benchmark_axes(axes: AxesGrid) -> float:
-    assert len(axes) == 1
-    assert len(axes[0]) == PANEL_COLUMNS
-    cell_width = _benchmark_cell_width()
+def _position_benchmark_axes(axes: Sequence[Axes]) -> None:
     bottom_pt = BENCHMARK_BOTTOM_PT + BENCHMARK_BOTTOM_MARGIN_PT
-    for axis, left_pt in zip(axes[0], _benchmark_column_lefts(), strict=True):
-        set_axes_rect_pt(axis, left_pt, bottom_pt, cell_width, cell_width)
-    return cell_width
-
-
-def _benchmark_header(column: RegimeColumn, total: int) -> tuple[str, str, str]:
-    label, _species, _is_species = column
-    head, separator, members = label.partition("\n")
-    if not separator:
-        raise ValueError(f"regime title has no species line: {label!r}")
-    if head == NO_ENRICHMENT_TITLE:
-        head = "Tryptic"
-    members = members.strip("()")
-    names = members.split(", ")
-    if len(names) <= 2:
-        species_text = bars.italic(members)
-    else:
-        midpoint = (len(names) + 1) // 2
-        species_text = "\n".join(
-            (
-                bars.italic(", ".join(names[:midpoint])),
-                bars.italic(", ".join(names[midpoint:])),
-            )
-        )
-    return head, species_text, f"$N$ = {total:,} PSMs"
-
-
-def _draw_benchmark_header(ax: Axes, column: RegimeColumn, total: int, header_index: int) -> None:
-    title, species, count = _benchmark_header(column, total)
-    ax.set_title(title, fontsize=BENCHMARK_COLUMN_TITLE_SIZE_PT)
-    texts = (
-        (species, BENCHMARK_SPECIES_SIZE_PT, BENCHMARK_SPECIES_GID_PREFIX),
-        (count, FIGURE_TEXT_SIZE_PT, BENCHMARK_COUNT_GID_PREFIX),
-    )
-    for content, size, gid_prefix in texts:
-        text = ax.figure.text(0, 0, content, ha="center", va="top", fontsize=size)
-        text.set_gid(f"{gid_prefix}{header_index}")
-
-
-def _model_abbreviations(models: Sequence[str]) -> tuple[str, ...]:
-    missing = set(models).difference(MODEL_ABBREVIATIONS)
-    if missing:
-        raise ValueError(f"model abbreviations are missing for {sorted(missing)}")
-    abbreviations = tuple(MODEL_ABBREVIATIONS[model] for model in models)
-    if len(set(abbreviations)) != len(abbreviations):
-        raise AssertionError(f"model abbreviations must be unique: {abbreviations}")
-    return abbreviations
-
-
-def _model_legend_label(model: str) -> str:
-    if model not in MODEL_ABBREVIATIONS:
-        raise ValueError(f"model abbreviation is missing for {model!r}")
-    return f"{MODEL_ABBREVIATIONS[model]}: {DISPLAY_LABELS.get(model, model)}"
-
-
-def _score_selection_groups(
-    data: BenchmarkData, peptide_identities: Path | None = None
-) -> Iterator[tuple[int, Sequence[str], dict[str, pd.DataFrame]]]:
-    models = ordered_models(data.table.loc[data.table["dataset"].eq(DATASET), "model"])
-    frames = {
-        model: pd.read_csv(
-            SOURCE_ROOT / "psm" / f"{model}_{DATASET}.csv",
-            float_precision="round_trip",
-            dtype=dict.fromkeys(["spectrum_id", "input_entry_id", "source_spectrum_id"], str),
-        )
-        for model in models
-    }
-    if peptide_identities is not None:
-        identities = pd.read_csv(peptide_identities, dtype=str, keep_default_na=False)
-        frames = attach_peptide_identities(frames, identities)
-    for index, ((label, species, _), total) in enumerate(zip(data.columns, data.totals, strict=True)):
-        selected = {model: frame.loc[frame["species"].isin(species)] for model, frame in frames.items()}
-        if any(len(frame) != total or set(frame["species"]) != set(species) for frame in selected.values()):
-            raise ValueError(f"{label}: scored PSM population differs from the existing composite")
-        yield index, species, selected
+    for axis, left_pt in zip(axes, _benchmark_column_lefts(), strict=True):
+        set_axes_rect_pt(axis, left_pt, bottom_pt, BENCHMARK_CELL_WIDTH_PT, BENCHMARK_CELL_WIDTH_PT)
 
 
 def _add_unique_peptide_counts(statistics: pd.DataFrame, frames: Mapping[str, pd.DataFrame]) -> pd.DataFrame:
@@ -927,7 +497,11 @@ def _score_selection_statistics(
     peptide_identities: Path | None = None,
 ) -> pd.DataFrame:
     summaries, draws = [], {}
-    for index, species, selected in _score_selection_groups(data, peptide_identities):
+    frames = load_scored_psms(SOURCE_ROOT, data.models)
+    if peptide_identities is not None:
+        identities = pd.read_csv(peptide_identities, dtype=str, keep_default_na=False)
+        frames = attach_peptide_identities(frames, identities)
+    for index, (species, selected) in enumerate(regime_psm_groups(data, frames)):
         summary, replicates = summarize_pseudo_fdr(selected, fdr_target)
         if peptide_identities is not None:
             summary = _add_unique_peptide_counts(summary, selected)
@@ -994,20 +568,19 @@ def _draw_count_panel(ax: Axes, statistics: pd.DataFrame) -> None:
         )
 
 
-def _draw_count_group(axes: AxesGrid, data: BenchmarkData, statistics: pd.DataFrame) -> None:
-    assert len(axes) == 1
-    models = ordered_models(data.table.loc[data.table["dataset"].eq(DATASET), "model"])
+def _draw_count_group(axes: Sequence[Axes], data: BenchmarkData, statistics: pd.DataFrame) -> None:
+    models = data.models
     target = float(statistics["fdr_target"].iloc[0])
     assert statistics["fdr_target"].eq(target).all()
     for index, column in enumerate(data.columns):
-        ax = axes[0][index]
+        ax = axes[index]
         selected = statistics.loc[statistics["benchmark"].eq(index)]
         assert selected["model"].tolist() == models
         _draw_count_panel(ax, selected)
         ax.xaxis.grid(visible=False)
         ax.set_xticks(
             range(len(models)),
-            _model_abbreviations(models),
+            model_abbreviations(models),
             rotation=90,
             ha="center",
             va="center",
@@ -1016,25 +589,18 @@ def _draw_count_group(axes: AxesGrid, data: BenchmarkData, statistics: pd.DataFr
         )
         ax.tick_params(axis="x", bottom=False, top=False, labelbottom=True, pad=BAR_MODEL_LABEL_PAD_PT)
         ax.tick_params(axis="y", labelleft=True, pad=0)
-        _draw_benchmark_header(ax, column, data.totals[index], index)
+        draw_benchmark_header(ax, column, data.totals[index], index)
         if index == 0:
             ax.set_ylabel(f"Accepted PSMS\n@ {100 * target:g}% pseudo FDR", labelpad=0.5)
             ax.yaxis.label.set_linespacing(1.0)
 
 
-def _draw_curve_group(axes: AxesGrid, data: BenchmarkData) -> None:
-    assert len(axes) == 1
+def _draw_curve_group(axes: Sequence[Axes], data: BenchmarkData) -> None:
     for index, (label, _species) in enumerate(data.groups):
         panel_index = index + 3
-        ax = axes[0][panel_index]
+        ax = axes[panel_index]
         frames = data.regime_curves[label]
         curves.draw_precision_cell(ax, frames, "coverage")
-        models = curves.ordered_models(frames)
-        for model, line in zip(models, ax.lines, strict=True):
-            line.set_gid(f"precision-coverage-{model}")
-        band_models = [model for model in models if curves.origin_anchored_band(frames[model], "coverage") is not None]
-        for model, band in zip(band_models, ax.collections, strict=True):
-            band.set_gid(f"precision-coverage-band-{model}")
         ax.set_xlim(0, 1)
         ax.set_ylim(0, 1)
         ax.set_xticks([0.0, 0.5, 1.0])
@@ -1047,85 +613,35 @@ def _draw_curve_group(axes: AxesGrid, data: BenchmarkData) -> None:
         else:
             ax.tick_params(axis="y", labelleft=False, pad=0)
             ax.set_xticklabels(["", "50%", "100%"])
-        _draw_benchmark_header(ax, data.columns[index], data.totals[index], panel_index)
+        draw_benchmark_header(ax, data.columns[index], data.totals[index], panel_index)
 
 
-def _benchmark_legend_handles(models: Sequence[str]) -> list[Line2D]:
-    handles = model_legend_handles(models, markers=True)
-    if len(handles) > 2 * LEGEND_COLUMNS:
-        raise ValueError(f"{len(handles)} models exceed the two-row legend capacity")
-    for handle in handles:
-        handle.set_markersize(PERFORMANCE_MARKER_SIZE_PT)
-    for model, handle in zip(models, handles, strict=True):
-        handle.set_label(_model_legend_label(model))
-    return handles
-
-
-def _draw_model_legend(fig: Figure, models: Sequence[str]) -> Legend:
-    handles = _benchmark_legend_handles(models)
-    assert handles, "the benchmark legend requires at least one model"
-    legend = fig.legend(
-        handles=handles,
-        loc="lower center",
-        bbox_to_anchor=(0.5, LEGEND_BOTTOM_PAD_PT / (fig.get_figheight() * 72)),
-        frameon=False,
-        ncol=min(LEGEND_COLUMNS, len(handles)),
-        fontsize=FIGURE_TEXT_SIZE_PT,
-        borderaxespad=0,
-        borderpad=0,
-        columnspacing=0.5,
-        handlelength=1.0,
-        handletextpad=0.3,
-        labelspacing=0,
-    )
-    for text in legend.get_texts():
-        if text.get_text() == _model_legend_label("AlphaNovo"):
-            text.set_fontweight("bold")
-    return legend
-
-
-def _draw_benchmark(fig: Figure, axes: AxesGrid, data: BenchmarkData, statistics: pd.DataFrame) -> float:
-    cell_width = _position_benchmark_axes(axes)
+def _draw_benchmark(fig: Figure, axes: Sequence[Axes], data: BenchmarkData, statistics: pd.DataFrame) -> None:
+    _position_benchmark_axes(axes)
     _draw_count_group(axes, data, statistics)
     _draw_curve_group(axes, data)
-    legend_models = ordered_models(data.table.loc[data.table["dataset"].eq(DATASET), "model"])
-    _draw_model_legend(fig, legend_models)
-    titles = [text.get_text() for text in _benchmark_header_artists(fig, axes)[0]]
-    expected_titles = [_benchmark_header(column, data.totals[index])[0] for index, column in enumerate(data.columns)]
-    expected_titles *= 2
-    if titles != expected_titles:
-        raise AssertionError(f"benchmark headers are inconsistent: titles={titles}, expected={expected_titles}")
-    return cell_width
+    draw_model_legend(fig, data.models)
 
 
-def _hla_cell_layout(kind: str) -> tuple[tuple[float, ...], tuple[float, ...], float, float]:
+def _hla_cell_layout(kind: str) -> tuple[tuple[float, ...], tuple[float, ...]]:
     if kind == "hla1":
-        return HLA1_CELL_WIDTHS_PT, HLA1_CELL_GAPS_PT, HLA1_LEFT_MARGIN_PT, HLA1_RIGHT_MARGIN_PT
+        return HLA1_CELL_WIDTHS_PT, HLA1_CELL_GAPS_PT
     if kind == "hla2":
-        return HLA2_CELL_WIDTHS_PT, HLA2_CELL_GAPS_PT, HLA2_LEFT_MARGIN_PT, HLA2_RIGHT_MARGIN_PT
+        return HLA2_CELL_WIDTHS_PT, HLA2_CELL_GAPS_PT
     raise ValueError(f"unknown HLA row kind: {kind!r}")
 
 
 def _hla_cell_lefts(kind: str) -> tuple[float, ...]:
-    widths, gaps, left_margin, right_margin = _hla_cell_layout(kind)
-    if len(widths) != HLA_PANEL_COLUMNS or len(gaps) != HLA_PANEL_COLUMNS - 1:
-        raise AssertionError(f"{kind} cell layout has inconsistent dimensions")
-    lefts = []
-    x = left_margin
-    for index, width in enumerate(widths):
-        lefts.append(x)
-        x += width
-        if index < len(gaps):
-            x += gaps[index]
-    expected = PANEL_WIDTH_PT - right_margin
-    if not np.isclose(x, expected):
-        raise AssertionError(f"{kind} cells end at {x:.3f} pt, expected {expected:.3f} pt")
+    widths, gaps = _hla_cell_layout(kind)
+    lefts = [HLA_ROW_LEFT_MARGIN_PT]
+    for width, gap in zip(widths[:-1], gaps, strict=True):
+        lefts.append(lefts[-1] + width + gap)
     return tuple(lefts)
 
 
 def _add_hla_axes(fig: Figure, row_bottom: float, kind: str) -> HlaAxes:
     y = row_bottom + HLA_AXES_BOTTOM_PT
-    widths, _gaps, _left_margin, _right_margin = _hla_cell_layout(kind)
+    widths, _ = _hla_cell_layout(kind)
     cells = tuple(
         add_axes_pt(
             fig,
@@ -1169,7 +685,7 @@ def _draw_length_panels(axes: HlaAxes, data: HlaRowData) -> None:
         ax.set_xlabel("Peptide length (aa)")
         ax.set_ylabel(ylabel)
         ax.set_yticks([0.0, 0.5, 1.0])
-        ax.set_title(title, pad=2.0)
+        ax.set_title(title)
         _style_hla_axis(ax)
 
 
@@ -1206,14 +722,13 @@ def _draw_motifs(fig: Figure, axes: HlaAxes, data: HlaRowData, row_bottom: float
         ax.set_title(
             f"{motif.allele}    N={len(motif.search):,}",
             fontsize=FIGURE_TEXT_SIZE_PT,
-            pad=0.5,
         )
         if index == 0:
             ax.set_ylabel("Bits")
         else:
             ax.tick_params(axis="y", labelleft=False)
         _style_hla_axis(ax)
-    widths, gaps, _left_margin, _right_margin = _hla_cell_layout(data.kind)
+    widths, gaps = _hla_cell_layout(data.kind)
     lefts = _hla_cell_lefts(data.kind)
     motif_width = widths[3] + gaps[3] + widths[4]
     xlabel = fig.text(
@@ -1243,7 +758,7 @@ def _draw_recovery_panel(ax: Axes, data: HlaRowData) -> None:
         text.set_x(float(fraction) + 0.015)
     ax.set_yticks(
         range(len(fractions)),
-        _model_abbreviations(tuple(str(model) for model in data.recovery.index)),
+        model_abbreviations(tuple(str(model) for model in data.recovery.index)),
         fontsize=CELL_TICK_LABEL_SIZE_PT,
     )
     ax.tick_params(axis="y", left=False, labelleft=True, pad=1.0)
@@ -1254,7 +769,7 @@ def _draw_recovery_panel(ax: Axes, data: HlaRowData) -> None:
     ax.set_xticks([0.0, 0.5, 1.0])
     ax.xaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
     ax.set_xlabel("PTM-aware reference recall", fontsize=FIGURE_TEXT_SIZE_PT)
-    ax.set_title(f"$N$ = {denominator:,} backbones", pad=0.5)
+    ax.set_title(f"$N$ = {denominator:,} backbones")
     _style_hla_axis(ax)
 
 
@@ -1273,7 +788,6 @@ def _draw_hla_row(
 def _draw_hla_row_labels(
     fig: Figure,
     hla_rows: Sequence[HlaAxes],
-    bold_font: FontProperties,
 ) -> None:
     if len(hla_rows) != len(HLA_ROW_LABELS):
         raise ValueError(f"expected {len(HLA_ROW_LABELS)} HLA rows, got {len(hla_rows)}")
@@ -1288,36 +802,25 @@ def _draw_hla_row_labels(
             ha="center",
             va="center",
             fontsize=FIGURE_TEXT_SIZE_PT,
-            fontproperties=bold_font,
-            fontweight=HLA_ROW_LABEL_WEIGHT,
+            fontweight="bold",
         )
         text.set_gid(f"{HLA_ROW_LABEL_GID_PREFIX}{kind}")
 
 
-def _gid_texts(fig: Figure) -> dict[str, Text]:
-    texts: dict[str, Text] = {}
-    for text in fig.texts:
-        gid = text.get_gid()
-        if gid is not None:
-            texts[gid] = text
-    return texts
-
-
 def _draw_panel_letters(
     fig: Figure,
-    benchmark_axes: AxesGrid,
+    benchmark_axes: Sequence[Axes],
     hla_rows: Sequence[HlaAxes],
-    bold_font: FontProperties,
 ) -> None:
-    assert len(benchmark_axes[0]) == PANEL_COLUMNS
+    assert len(benchmark_axes) == PANEL_COLUMNS
     assert len(hla_rows) == len(HLA_KINDS)
-    assert not any(gid.startswith(PANEL_LETTER_GID_PREFIX) for gid in _gid_texts(fig))
+    assert not any(gid.startswith(PANEL_LETTER_GID_PREFIX) for gid in gid_texts(fig))
     width_pt = fig.get_figwidth() * 72
-    group_offset_pt = benchmark_axes[0][0].get_position().x0 * width_pt - PANEL_LETTER_LEFT_PT
+    group_offset_pt = benchmark_axes[0].get_position().x0 * width_pt - PANEL_LETTER_LEFT_PT
     fig.canvas.draw()
-    curves = benchmark_axes[0][3]
+    curves = benchmark_axes[3]
     placements = [
-        (PANEL_LETTER_LEFT_PT, benchmark_axes[0][0]),
+        (PANEL_LETTER_LEFT_PT, benchmark_axes[0]),
         (curves.get_position().x0 * width_pt - group_offset_pt, curves),
     ]
     for row in hla_rows:
@@ -1327,8 +830,6 @@ def _draw_panel_letters(
         placements.extend((_ink_left_pt(fig, axis), axis) for axis in (row.recall, row.motifs[0]))
     for letter, (left_pt, axis) in zip(PANEL_LETTERS, placements, strict=True):
         text = panel_letter(fig, left_pt, title_baseline_pt(axis), letter)
-        text.set_fontproperties(bold_font)
-        text.set_fontsize(plot_settings.panel_label["size"])
         text.set_gid(f"{PANEL_LETTER_GID_PREFIX}{letter}")
 
 
@@ -1343,74 +844,11 @@ def _ink_left_pt(fig: Figure, axis: Axes) -> float:
     return min(box.x0 for box in boxes) * 72.0 / fig.dpi
 
 
-def _benchmark_header_groups(axes: AxesGrid) -> tuple[tuple[Axes, ...], ...]:
-    return tuple((axis,) for axis in axes[0])
-
-
-def _benchmark_header_texts(texts: Mapping[str, Text], gid_prefix: str, count: int) -> tuple[Text, ...]:
-    try:
-        return tuple(texts[f"{gid_prefix}{index}"] for index in range(count))
-    except KeyError as error:
-        raise AssertionError(f"benchmark header text is missing: {error.args[0]}") from error
-
-
-def _benchmark_header_artists(
-    fig: Figure,
-    benchmark_axes: AxesGrid,
-) -> tuple[tuple[Text, ...], tuple[Text, ...], tuple[Text, ...]]:
-    texts = _gid_texts(fig)
-    count = len(_benchmark_header_groups(benchmark_axes))
-    titles = tuple(axis.title for axis in benchmark_axes[0])
-    return (
-        titles,
-        _benchmark_header_texts(texts, BENCHMARK_SPECIES_GID_PREFIX, count),
-        _benchmark_header_texts(texts, BENCHMARK_COUNT_GID_PREFIX, count),
-    )
-
-
-def _align_benchmark_headers(fig: Figure, benchmark_axes: AxesGrid) -> None:
-    renderer = fig.canvas.get_renderer()
-    titles, species, counts = _benchmark_header_artists(fig, benchmark_axes)
-    point_per_pixel = 72.0 / fig.dpi
-    title_height, species_height, count_height = (
-        max(text.get_window_extent(renderer).height for text in group) * point_per_pixel
-        for group in (titles, species, counts)
-    )
-    block_height = title_height + species_height + count_height + 2 * BENCHMARK_HEADER_GAP_PT
-    height_pt = fig.get_figheight() * 72
-    axes_top = benchmark_axes[0][0].get_position().y1 * height_pt
-    available_height = height_pt - axes_top
-    if block_height > available_height:
-        raise AssertionError(f"benchmark headers need {block_height:.1f} pt in a {available_height:.1f} pt band")
-    block_top = height_pt - (available_height - block_height) / 2
-    species_top = block_top - title_height - BENCHMARK_HEADER_GAP_PT
-    count_top = species_top - species_height - BENCHMARK_HEADER_GAP_PT
-    for axes, title, species_text, count_text in zip(
-        _benchmark_header_groups(benchmark_axes),
-        titles,
-        species,
-        counts,
-        strict=True,
-    ):
-        center_x = (min(axis.get_position().x0 for axis in axes) + max(axis.get_position().x1 for axis in axes)) / 2
-        for axis in axes:
-            axis._autotitlepos = False
-        title.set_transform(fig.transFigure)
-        title.set_position((center_x, block_top / height_pt))
-        title.set_verticalalignment("top")
-        species_text.set_position((center_x, species_top / height_pt))
-        count_text.set_position((center_x, count_top / height_pt))
-
-
 def _align_hla_titles(fig: Figure, hla_rows: Sequence[HlaAxes]) -> None:
     title_band_height = HLA_AXIS_TITLE_BAND_PT / (fig.get_figheight() * 72)
-    for row_index, row in enumerate(hla_rows):
-        axes = _hla_row_axes(row)
-        axes_tops = [axis.get_position().y1 for axis in axes]
-        if not np.allclose(axes_tops, axes_tops[0], atol=1e-12, rtol=0):
-            raise AssertionError(f"HLA row {row_index} axes have different tops: {axes_tops}")
-        title_top = axes_tops[0] + title_band_height
-        for axis in axes:
+    for row in hla_rows:
+        title_top = row.recall.get_position().y1 + title_band_height
+        for axis in _hla_row_axes(row):
             position = axis.get_position()
             axis._autotitlepos = False
             axis.title.set_transform(fig.transFigure)
@@ -1421,32 +859,12 @@ def _align_hla_titles(fig: Figure, hla_rows: Sequence[HlaAxes]) -> None:
 def _align_hla_xlabels(fig: Figure, hla_rows: Sequence[HlaAxes]) -> None:
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
-    motif_labels = _gid_texts(fig)
+    motif_labels = gid_texts(fig)
     for kind, row in zip(HLA_KINDS, hla_rows, strict=True):
         label_bottom = row.recall.xaxis.label.get_window_extent(renderer).y0 / fig.bbox.height
         for ax in (row.recall, row.precision, row.recovery):
             set_axis_xlabel_bottom(fig, ax, label_bottom)
         set_text_bottom(fig, motif_labels[_motif_xlabel_gid(kind)], label_bottom)
-
-
-def _align_bar_model_labels(fig: Figure, benchmark_axes: AxesGrid) -> None:
-    renderer = fig.canvas.get_renderer()
-    clearance = BAR_MODEL_LABEL_PAD_PT * fig.dpi / 72.0
-    for row_index, row in enumerate(benchmark_axes):
-        for column_index, axis in enumerate(row[:3]):
-            labels = axis.get_xticklabels()
-            if not labels:
-                raise AssertionError(f"bar row {row_index}, column {column_index} has no model labels")
-            for label in labels:
-                label.set_horizontalalignment("left")
-            boxes = [label.get_window_extent(renderer) for label in labels]
-            target_bottom = axis.get_window_extent(renderer).y0 - clearance - max(box.height for box in boxes)
-            for label, box in zip(labels, boxes, strict=True):
-                x, y = label.get_position()
-                transform = label.get_transform()
-                display_x, display_y = transform.transform((x, y))
-                aligned_y = transform.inverted().transform((display_x, display_y + target_bottom - box.y0))[1]
-                label.set_y(aligned_y)
 
 
 def _align_recovery_model_labels(fig: Figure, hla_rows: Sequence[HlaAxes]) -> None:
@@ -1465,156 +883,21 @@ def _align_recovery_model_labels(fig: Figure, hla_rows: Sequence[HlaAxes]) -> No
             label.set_horizontalalignment("left")
 
 
-def _hla_aligned_xlabels(row: HlaAxes, motif_label: Text) -> tuple[Text, ...]:
-    return (
-        row.recall.xaxis.label,
-        row.precision.xaxis.label,
-        motif_label,
-        row.recovery.xaxis.label,
-    )
-
-
-def _validate_hla_xlabels(fig: Figure, kind: str, row: HlaAxes, motif_label: Text) -> None:
+def _validate_panel_letters(fig: Figure, texts: Sequence[Text]) -> None:
     renderer = fig.canvas.get_renderer()
-    label_bottoms = [text.get_window_extent(renderer).y0 for text in _hla_aligned_xlabels(row, motif_label)]
-    if max(label_bottoms) - min(label_bottoms) > 0.5:
-        raise AssertionError(f"{kind} x-axis labels are misaligned: {label_bottoms}")
-
-
-def _validate_bottom_legend_clearance(fig: Figure, row: HlaAxes, motif_label: Text) -> None:
-    renderer = fig.canvas.get_renderer()
-    assert len(fig.legends) == 1, "the composite requires one shared model legend"
-    legend_box = fig.legends[0].get_window_extent(renderer)
-    if abs((legend_box.x0 + legend_box.x1) / 2 - fig.bbox.width / 2) > 0.5:
-        raise AssertionError("the shared model legend is not centered on the composite")
-    legend_top = legend_box.y1
-    label_bottom = min(text.get_window_extent(renderer).y0 for text in _hla_aligned_xlabels(row, motif_label))
-    minimum_gap_pixels = LEGEND_LABEL_CLEARANCE_PT * fig.dpi / 72.0
-    if label_bottom < legend_top + minimum_gap_pixels:
-        raise AssertionError(
-            f"bottom HLA labels require {LEGEND_LABEL_CLEARANCE_PT:g} pt above the legend: "
-            f"labels={label_bottom:.1f}, legend={legend_top:.1f}"
-        )
-
-
-def _validate_hla_layout(fig: Figure, hla_rows: Sequence[HlaAxes]) -> None:
-    renderer = fig.canvas.get_renderer()
-    for row_index, row in enumerate(hla_rows):
-        row_axes = _hla_row_axes(row)
-        tight_boxes = [axis.get_tightbbox(renderer) for axis in row_axes]
-        for cell_index, (left_box, right_box) in enumerate(pairwise(tight_boxes)):
-            if left_box.x1 > right_box.x0 + 0.5:
-                raise AssertionError(
-                    f"HLA row {row_index} cells {cell_index}/{cell_index + 1} overlap: "
-                    f"{left_box.x1:.1f} > {right_box.x0:.1f}"
-                )
-    motif_labels = {text.get_gid(): text for text in fig.texts if text.get_gid()}
-    for kind, row in zip(HLA_KINDS, hla_rows, strict=True):
-        label = motif_labels[_motif_xlabel_gid(kind)]
-        label_box = label.get_window_extent(renderer)
-        motif_span = Bbox.union([axis.get_window_extent(renderer) for axis in row.motifs])
-        if "\n" in label.get_text() or label_box.x0 < motif_span.x0 - 0.5 or label_box.x1 > motif_span.x1 + 0.5:
-            raise AssertionError(
-                f"{kind} motif label does not fit its two-cell span: "
-                f"text={label_box.width:.1f}px, span={motif_span.width:.1f}px, label={label.get_text()!r}"
-            )
-        _validate_hla_xlabels(fig, kind, row, label)
-    _validate_bottom_legend_clearance(
-        fig,
-        hla_rows[-1],
-        motif_labels[_motif_xlabel_gid(HLA_KINDS[-1])],
-    )
-
-
-def _validate_hla_row_labels(fig: Figure, hla_rows: Sequence[HlaAxes]) -> None:
-    renderer = fig.canvas.get_renderer()
-    expected = dict(zip(HLA_KINDS, HLA_ROW_LABELS, strict=True))
-    labels = {
-        text.get_gid().removeprefix(HLA_ROW_LABEL_GID_PREFIX): text
-        for text in fig.texts
-        if text.get_gid() and text.get_gid().startswith(HLA_ROW_LABEL_GID_PREFIX)
-    }
-    if set(labels) != set(expected):
-        raise AssertionError(f"HLA row labels are incomplete: {sorted(labels)}")
-    minimum_gap_pixels = HLA_ROW_LABEL_GAP_PT * fig.dpi / 72.0
-    height_pt = fig.get_figheight() * 72
-    canvas = fig.bbox
-    for kind, row in zip(HLA_KINDS, hla_rows, strict=True):
-        label = labels[kind]
-        if label.get_text() != expected[kind]:
-            raise AssertionError(f"{kind} row label is {label.get_text()!r}, expected {expected[kind]!r}")
-        if label.get_fontweight() != HLA_ROW_LABEL_WEIGHT:
-            raise AssertionError(f"{kind} row label has the wrong weight: {label.get_fontweight()}")
-        label_box = label.get_window_extent(renderer)
-        row_left = min(axis.get_tightbbox(renderer).x0 for axis in _hla_row_axes(row))
-        if label_box.x1 + minimum_gap_pixels > row_left:
-            raise AssertionError(f"{kind} label overlaps the row: label={label_box.extents}, row_left={row_left:.1f}")
-        row_bottom = row.recall.get_position().y0 * height_pt - HLA_AXES_BOTTOM_PT
-        expected_center = (row_bottom + HLA_ROW_HEIGHT_PT / 2) * fig.dpi / 72.0
-        label_center = (label_box.y0 + label_box.y1) / 2
-        if not np.isclose(label_center, expected_center, atol=0.5, rtol=0):
-            raise AssertionError(
-                f"{kind} label is not centered on its row: {label_center:.1f} != {expected_center:.1f}"
-            )
-        if label_box.x0 < canvas.x0 - 0.5 or label_box.y0 < canvas.y0 - 0.5 or label_box.y1 > canvas.y1 + 0.5:
-            raise AssertionError(f"{kind} row label leaves the fixed canvas")
-
-
-def _validate_panel_letters(fig: Figure) -> None:
-    letters = [
-        text
-        for text in fig.texts
-        if text.get_visible()
-        and text.get_text().strip() in "abcdefghijklmnopqrstuvwxyz"
-        and len(text.get_text().strip()) == 1
-    ]
-    assert [text.get_text() for text in letters] == list(PANEL_LETTERS), f"expected panel letters {PANEL_LETTERS}"
-    renderer = fig.canvas.get_renderer()
-    other_texts = [
-        text
-        for text in fig.findobj(match=Text)
-        if text.get_visible() and text.get_text().strip() and all(text is not letter for letter in letters)
-    ]
-    other_boxes = [(text.get_text(), text.get_window_extent(renderer)) for text in other_texts]
-    for text in letters:
-        assert text.get_gid() == f"{PANEL_LETTER_GID_PREFIX}{text.get_text()}"
-        assert text.get_fontweight() == plot_settings.panel_label["weight"]
-        box = text.get_window_extent(renderer)
+    letters = [text for text in texts if (text.get_gid() or "").startswith(PANEL_LETTER_GID_PREFIX)]
+    other_boxes = [(text.get_text(), text.get_window_extent(renderer)) for text in texts if text not in letters]
+    for letter in letters:
+        box = letter.get_window_extent(renderer)
         collisions = [label for label, other in other_boxes if box.overlaps(other)]
         if collisions:
-            raise AssertionError(f"panel letter {text.get_text()} overlaps {collisions}")
-
-
-def _validate_model_labels(texts: Sequence[Text]) -> None:
-    labels = {text.get_text() for text in texts}
-    forbidden = {_model_legend_label("InstaNovo"), _model_legend_label("PiHelixNovo")}
-    required = {_model_legend_label("InstaNovo+"), _model_legend_label("PiHelixNovo2")}
-    found_forbidden = labels & forbidden
-    missing_required = required - labels
-    if found_forbidden or missing_required:
-        raise AssertionError(f"model filtering mismatch: forbidden={found_forbidden}, missing={missing_required}")
-
-
-def _annotation_texts(
-    fig: Figure,
-    benchmark_axes: AxesGrid,
-    hla_rows: Sequence[HlaAxes],
-) -> tuple[Text, ...]:
-    annotations: list[Text] = []
-    for row in benchmark_axes:
-        for axis in row[:3]:
-            annotations.extend(axis.texts)
-    for row in hla_rows:
-        for axis in (row.recall, row.precision, row.recovery):
-            annotations.extend(axis.texts)
-    return tuple({id(text): text for text in annotations}.values())
+            raise AssertionError(f"panel letter {letter.get_text()} overlaps {collisions}")
 
 
 def _validate_harmonized_text_sizes(
     texts: Sequence[Text],
-    annotations: Sequence[Text],
+    annotations: set[Text],
 ) -> None:
-    annotation_ids = {id(text) for text in annotations}
     wrong_sizes = []
     for text in texts:
         gid = text.get_gid()
@@ -1622,7 +905,7 @@ def _validate_harmonized_text_sizes(
             expected = BENCHMARK_SPECIES_SIZE_PT
         elif gid and gid.startswith(PANEL_LETTER_GID_PREFIX):
             expected = plot_settings.panel_label["size"]
-        elif id(text) in annotation_ids:
+        elif text in annotations:
             expected = ANNOTATION_SIZE_PT
         else:
             expected = FIGURE_TEXT_SIZE_PT
@@ -1632,299 +915,33 @@ def _validate_harmonized_text_sizes(
         raise AssertionError(f"figure text uses the wrong point size: {wrong_sizes[:10]}")
 
 
-def _validate_benchmark_headers(fig: Figure, benchmark_axes: AxesGrid) -> None:
+def _validate_hla_labels(fig: Figure, hla_rows: Sequence[HlaAxes]) -> None:
     renderer = fig.canvas.get_renderer()
-    titles, species, counts = _benchmark_header_artists(fig, benchmark_axes)
-    groups = (("titles", titles), ("species", species), ("counts", counts))
-    for name, texts in groups:
-        top_edges = [text.get_window_extent(renderer).y1 for text in texts]
-        if max(top_edges) - min(top_edges) > LABEL_ALIGNMENT_TOLERANCE_PX:
-            raise AssertionError(f"benchmark {name} are not aligned: {top_edges}")
-    for axes, title, species_text, count_text in zip(
-        _benchmark_header_groups(benchmark_axes),
-        titles,
-        species,
-        counts,
-        strict=True,
-    ):
-        span = Bbox.union([axis.get_window_extent(renderer) for axis in axes])
-        center_x = (span.x0 + span.x1) / 2
-        text_centers = [
-            sum(text.get_window_extent(renderer).intervalx) / 2 for text in (title, species_text, count_text)
-        ]
-        if not np.allclose(text_centers, center_x, atol=LABEL_ALIGNMENT_TOLERANCE_PX, rtol=0):
-            raise AssertionError(f"benchmark header is not centered on its group: {text_centers}")
-        title_box = title.get_window_extent(renderer)
-        species_box = species_text.get_window_extent(renderer)
-        count_box = count_text.get_window_extent(renderer)
-        if species_box.y1 > title_box.y0 or count_box.y1 > species_box.y0:
-            raise AssertionError("benchmark title, species, and count overlap")
-
-
-def _validate_axis_title_sizes(fig: Figure, benchmark_axes: AxesGrid) -> None:
-    benchmark_title_axes = {axis for row in benchmark_axes for axis in row}
-    wrong_sizes = []
-    for axis in fig.axes:
-        if not axis.get_title():
-            continue
-        expected = BENCHMARK_COLUMN_TITLE_SIZE_PT if axis in benchmark_title_axes else HLA_TITLE_SIZE_PT
-        if not np.isclose(axis.title.get_fontsize(), expected):
-            wrong_sizes.append((axis.get_title(), float(axis.title.get_fontsize()), expected))
-    if wrong_sizes:
-        raise AssertionError(f"axis titles use the wrong point size: {wrong_sizes}")
-
-
-def _validate_xaxis_label_sizes(fig: Figure) -> None:
-    custom_label_gids = {_motif_xlabel_gid(kind) for kind in HLA_KINDS}
-    labels = [axis.xaxis.label for axis in fig.axes if axis.xaxis.label.get_visible() and axis.xaxis.label.get_text()]
-    labels.extend(text for text in fig.findobj(match=Text) if text.get_gid() in custom_label_gids)
-    wrong_sizes = [
-        (label.get_text(), float(label.get_fontsize()))
-        for label in labels
-        if not np.isclose(label.get_fontsize(), X_AXIS_LABEL_SIZE_PT)
-    ]
-    if wrong_sizes:
-        raise AssertionError(f"x-axis labels must use {X_AXIS_LABEL_SIZE_PT} pt type: {wrong_sizes}")
-
-
-def _validate_recovery_model_labels(fig: Figure, hla_rows: Sequence[HlaAxes]) -> None:
-    renderer = fig.canvas.get_renderer()
+    labels = gid_texts(fig)
     for kind, row in zip(HLA_KINDS, hla_rows, strict=True):
-        labels = row.recovery.get_yticklabels()
-        if not labels:
-            raise AssertionError(f"{kind} search-recovery panel has no model labels")
-        boxes = [label.get_window_extent(renderer) for label in labels]
-        wrong_anchors = [
-            label.get_horizontalalignment() for label in labels if label.get_horizontalalignment() != "left"
-        ]
-        if wrong_anchors:
-            raise AssertionError(f"{kind} recovery model labels are not left-anchored: {wrong_anchors}")
-        left_edges = [box.x0 for box in boxes]
-        if max(left_edges) - min(left_edges) > LABEL_ALIGNMENT_TOLERANCE_PX:
-            raise AssertionError(f"{kind} recovery model labels are not left-aligned: {left_edges}")
-        axis_left = row.recovery.get_window_extent(renderer).x0
-        if max(box.x1 for box in boxes) > axis_left + LABEL_ALIGNMENT_TOLERANCE_PX:
-            raise AssertionError(f"{kind} recovery model labels overlap the plot")
+        motif_label = labels[_motif_xlabel_gid(kind)]
+        label_box = motif_label.get_window_extent(renderer)
+        motif_span = Bbox.union([axis.get_window_extent(renderer) for axis in row.motifs])
+        if "\n" in motif_label.get_text() or label_box.x0 < motif_span.x0 - 0.5 or label_box.x1 > motif_span.x1 + 0.5:
+            raise AssertionError(f"{kind} motif label does not fit its two-panel span: {motif_label.get_text()!r}")
+
+        row_label = labels[f"{HLA_ROW_LABEL_GID_PREFIX}{kind}"].get_window_extent(renderer)
+        row_left = min(axis.get_tightbbox(renderer).x0 for axis in _hla_row_axes(row))
+        if row_label.x1 + renderer.points_to_pixels(HLA_ROW_LABEL_GAP_PT) > row_left:
+            raise AssertionError(f"{kind} label overlaps the row: label={row_label.extents}, row_left={row_left:.1f}")
 
 
-def _validate_bar_label_anchoring(
-    panel: str,
-    labels: Sequence[Text],
-    boxes: Sequence[Bbox],
-    expected_top: float,
-) -> None:
-    wrong_anchors = [label.get_horizontalalignment() for label in labels if label.get_horizontalalignment() != "left"]
-    if wrong_anchors:
-        raise AssertionError(f"{panel} model labels are not left-anchored: {wrong_anchors}")
-    label_bottoms = [box.y0 for box in boxes]
-    if max(label_bottoms) - min(label_bottoms) > LABEL_ALIGNMENT_TOLERANCE_PX:
-        raise AssertionError(f"{panel} model labels are not bottom-aligned: {label_bottoms}")
-    label_top = max(box.y1 for box in boxes)
-    if not np.isclose(label_top, expected_top, atol=LABEL_ALIGNMENT_TOLERANCE_PX, rtol=0):
-        raise AssertionError(
-            f"{panel} model labels have the wrong axis clearance: {label_top:.1f} != {expected_top:.1f}"
-        )
-
-
-def _validate_bar_model_labels(fig: Figure, benchmark_axes: AxesGrid) -> None:
-    renderer = fig.canvas.get_renderer()
-    labels_by_row: list[tuple[str, ...]] = []
-    for row_index, row in enumerate(benchmark_axes):
-        labels_by_axis: list[tuple[str, ...]] = []
-        for column_index, axis in enumerate(row[:3]):
-            panel = f"bar row {row_index}, column {column_index}"
-            labels = axis.get_xticklabels()
-            label_text = tuple(label.get_text() for label in labels)
-            if not label_text:
-                raise AssertionError(f"{panel} has no model labels")
-            tick_locations = axis.get_xticks()
-            if len(labels) != len(tick_locations):
-                raise AssertionError(f"{panel} has {len(labels)} labels for {len(tick_locations)} ticks")
-            visible_tick_marks = any(
-                line.get_visible() for tick in axis.xaxis.get_major_ticks() for line in (tick.tick1line, tick.tick2line)
-            )
-            if visible_tick_marks:
-                raise AssertionError(f"{panel} still shows x-axis tick marks")
-            tick_centers = axis.transData.transform(np.column_stack((tick_locations, np.zeros_like(tick_locations))))[
-                :, 0
-            ]
-            label_boxes = [label.get_window_extent(renderer) for label in labels]
-            label_centers = np.fromiter(
-                ((box.x0 + box.x1) / 2 for box in label_boxes),
-                dtype=np.float64,
-                count=len(labels),
-            )
-            maximum_offset = float(np.max(np.abs(label_centers - tick_centers)))
-            if maximum_offset > LABEL_ALIGNMENT_TOLERANCE_PX:
-                raise AssertionError(f"{panel} model labels are offset by {maximum_offset:.2f} px")
-            _validate_bar_label_anchoring(
-                panel,
-                labels,
-                label_boxes,
-                axis.get_window_extent(renderer).y0 - BAR_MODEL_LABEL_PAD_PT * fig.dpi / 72.0,
-            )
-            bar_centers = np.fromiter(
-                (patch.get_x() + patch.get_width() / 2 for patch in axis.patches),
-                dtype=np.float64,
-                count=len(axis.patches),
-            )
-            if not all(np.any(np.isclose(center, tick_locations, atol=1e-12, rtol=0)) for center in bar_centers):
-                raise AssertionError(f"{panel} bars are not centered on model ticks")
-            labels_by_axis.append(label_text)
-        if any(labels != labels_by_axis[0] for labels in labels_by_axis[1:]):
-            raise AssertionError(f"bar row {row_index} uses inconsistent model labels")
-        labels_by_row.append(labels_by_axis[0])
-    if any(labels != labels_by_row[0] for labels in labels_by_row[1:]):
-        raise AssertionError("upper and lower bar rows use different model labels")
-
-
-def _validate_axis_row_layout(
-    fig: Figure,
-    name: str,
-    row: Sequence[Axes],
-    expected_x: np.ndarray,
-) -> None:
-    actual_x = np.array([[axis.get_position().x0, axis.get_position().x1] for axis in row])
-    if not np.allclose(actual_x, expected_x, atol=1e-12, rtol=0):
-        raise AssertionError(f"{name} axes do not match their row layout: {actual_x.tolist()}")
-    y_bounds = np.array([[axis.get_position().y0, axis.get_position().y1] for axis in row])
-    if not np.allclose(y_bounds, y_bounds[0], atol=1e-12, rtol=0):
-        raise AssertionError(f"{name} axes are not aligned on y: {y_bounds.tolist()}")
-    renderer = fig.canvas.get_renderer()
-    tight_boxes = sorted((axis.get_tightbbox(renderer) for axis in row), key=lambda box: box.x0)
-    for column_index, (left_box, right_box) in enumerate(pairwise(tight_boxes)):
-        if left_box.x1 > right_box.x0 + 0.5:
-            raise AssertionError(
-                f"{name} axes {column_index}/{column_index + 1} overlap: {left_box.x1:.1f} > {right_box.x0:.1f}"
-            )
-
-
-def _validate_grouped_axes_layout(
-    fig: Figure,
-    benchmark_axes: AxesGrid,
-    hla_rows: Sequence[HlaAxes],
-) -> None:
-    expected_benchmark_x = (
-        np.array([[left, left + _benchmark_cell_width()] for left in _benchmark_column_lefts()]) / PANEL_WIDTH_PT
-    )
-    for row_index, row in enumerate(benchmark_axes):
-        _validate_axis_row_layout(fig, f"benchmark row {row_index}", row, expected_benchmark_x)
-
-    for kind, hla_row in zip(HLA_KINDS, hla_rows, strict=True):
-        widths, _gaps, _left_margin, _right_margin = _hla_cell_layout(kind)
-        lefts = _hla_cell_lefts(kind)
-        expected_x = np.array(
-            [
-                [left / PANEL_WIDTH_PT, (left + width) / PANEL_WIDTH_PT]
-                for left, width in zip(lefts, widths, strict=True)
-            ]
-        )
-        _validate_axis_row_layout(fig, kind, _hla_row_axes(hla_row), expected_x)
-
-
-def _validate_hla_cell_dimensions(fig: Figure, hla_rows: Sequence[HlaAxes]) -> None:
-    hla_plot_axes = [axis for row in hla_rows for axis in _hla_row_axes(row)]
-    if len(hla_plot_axes) != len(hla_rows) * HLA_PANEL_COLUMNS:
-        raise AssertionError(f"expected {len(hla_rows) * HLA_PANEL_COLUMNS} HLA axes, got {len(hla_plot_axes)}")
-    points_to_pixels = fig.dpi / 72.0
-    for kind, row in zip(HLA_KINDS, hla_rows, strict=True):
-        widths, _gaps, _left_margin, _right_margin = _hla_cell_layout(kind)
-        row_boxes = np.array(
-            [[axis.get_window_extent().width, axis.get_window_extent().height] for axis in _hla_row_axes(row)]
-        )
-        expected_widths = np.asarray(widths) * points_to_pixels
-        expected_height = HLA_AXES_HEIGHT_PT * points_to_pixels
-        if not np.allclose(row_boxes[:, 0], expected_widths, atol=1e-6, rtol=0) or not np.allclose(
-            row_boxes[:, 1], expected_height, atol=1e-6, rtol=0
-        ):
-            raise AssertionError(f"{kind} cells do not match their configured dimensions: {row_boxes.tolist()}")
-    hla1_core_bounds = np.array(
-        [[axis.get_window_extent().x0, axis.get_window_extent().x1] for axis in hla_rows[0].motifs]
-    )
-    flank_fraction = hla2_motifs.FLANK_RESIDUES / len(hla2_motifs.MOTIF_POSITION_LABELS)
-    hla1_standard_bounds = np.array(
-        [[axis.get_window_extent().x0, axis.get_window_extent().x1] for axis in _hla_row_axes(hla_rows[0])[:3]]
-    )
-    hla2_standard_bounds = np.array(
-        [[axis.get_window_extent().x0, axis.get_window_extent().x1] for axis in _hla_row_axes(hla_rows[1])[:3]]
-    )
-    if not np.allclose(hla1_standard_bounds, hla2_standard_bounds, atol=1e-6, rtol=0):
-        raise AssertionError(
-            f"HLA recovery and length-performance panels are not aligned: "
-            f"{hla1_standard_bounds.tolist()} != {hla2_standard_bounds.tolist()}"
-        )
-    hla2_core_bounds = np.array(
-        [
-            [
-                axis.get_window_extent().x0 + axis.get_window_extent().width * flank_fraction,
-                axis.get_window_extent().x1 - axis.get_window_extent().width * flank_fraction,
-            ]
-            for axis in hla_rows[1].motifs
-        ]
-    )
-    if not np.allclose(hla1_core_bounds, hla2_core_bounds, atol=1e-6, rtol=0):
-        raise AssertionError(
-            f"HLA-I and HLA-II binding cores are not aligned: "
-            f"{hla1_core_bounds.tolist()} != {hla2_core_bounds.tolist()}"
-        )
-
-
-def _validate_figure(
-    fig: Figure,
-    benchmark_axes: AxesGrid,
-    hla_rows: Sequence[HlaAxes],
-    benchmark_cell_width: float,
-) -> None:
-    fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
-    boxes = np.array(
-        [[axis.get_window_extent().width, axis.get_window_extent().height] for row in benchmark_axes for axis in row]
-    )
-    if not np.allclose(boxes, boxes[0], atol=1e-6, rtol=0) or not np.allclose(
-        boxes[:, 0], boxes[:, 1], atol=1e-6, rtol=0
-    ):
-        raise AssertionError(f"benchmark cells are not identical squares: {boxes.tolist()}")
-    _validate_hla_cell_dimensions(fig, hla_rows)
-    _validate_grouped_axes_layout(fig, benchmark_axes, hla_rows)
-    _validate_hla_layout(fig, hla_rows)
-    _validate_hla_row_labels(fig, hla_rows)
-    validate_stroke_widths(fig)
-    validate_tick_label_sizes(fig, CELL_TICK_LABEL_SIZE_PT)
-    _validate_axis_title_sizes(fig, benchmark_axes)
-    _validate_benchmark_headers(fig, benchmark_axes)
-    _validate_xaxis_label_sizes(fig)
-    _validate_bar_model_labels(fig, benchmark_axes)
-    _validate_recovery_model_labels(fig, hla_rows)
-    _validate_panel_letters(fig)
-    texts = [
-        text for text in fig.findobj(match=Text) if text.get_visible() and text.get_text() and text.get_text().strip()
-    ]
-    _validate_model_labels(texts)
-    annotations = _annotation_texts(fig, benchmark_axes, hla_rows)
-    _validate_harmonized_text_sizes(texts, annotations)
-    canvas = fig.bbox
-    check_artwork(fig)
-    width_mm, height_mm = (value * 25.4 for value in fig.get_size_inches())
-    if width_mm > PANEL_WIDTH_PT / 72 * 25.4 + 1e-6:
-        raise AssertionError(f"figure is outside the manuscript envelope: {width_mm:.3f} x {height_mm:.3f} mm")
-    content = Bbox.union(
-        [axis.get_tightbbox(renderer) for axis in fig.axes]
-        + [text.get_window_extent(renderer) for text in fig.texts if text.get_visible()]
-        + [legend.get_window_extent(renderer) for legend in fig.legends]
-    )
-    coverage = content.width / canvas.width, content.height / canvas.height
-    if min(coverage) < 0.92:
-        raise AssertionError(f"ink bounds fill only {coverage[0]:.1%} x {coverage[1]:.1%} of the canvas")
-    if not np.isclose(benchmark_cell_width, boxes[0, 0] * 72.0 / fig.dpi, atol=1e-6):
-        raise AssertionError("benchmark cell width changed during rendering")
-
-
-def _copy_figure_data(source: Path, output_dir: Path) -> FigureData:
-    payload = source.read_bytes()
-    data = _deserialize_figure_data(payload)
-    (output_dir / "cache").mkdir(exist_ok=True)
-    (output_dir / "cache" / "base_figure_data.zip").write_bytes(payload)
-    return data
+def _validate_figure(fig: Figure, benchmark_axes: Sequence[Axes], hla_rows: Sequence[HlaAxes]) -> None:
+    rows = [benchmark_axes, *(_hla_row_axes(row) for row in hla_rows)]
+    validate_composite_layout(fig, rows, tick_label_size_pt=CELL_TICK_LABEL_SIZE_PT)
+    _validate_hla_labels(fig, hla_rows)
+    validate_benchmark_headers(fig, benchmark_axes)
+    texts = [text for text in fig.findobj(match=Text) if text.get_visible() and text.get_text().strip()]
+    _validate_panel_letters(fig, texts)
+    annotated_axes = list(benchmark_axes[:3])
+    for row in hla_rows:
+        annotated_axes.extend((row.recall, row.precision, row.recovery))
+    _validate_harmonized_text_sizes(texts, {text for axis in annotated_axes for text in axis.texts})
 
 
 def _unique_peptide_note(peptide_identities: Path | None) -> str:
@@ -1945,11 +962,14 @@ def _unique_peptide_note(peptide_identities: Path | None) -> str:
 
 def _write_pseudo_fdr_note(
     output_dir: Path,
-    fdr_target: float,
+    statistics: pd.DataFrame,
     figure_data: Path,
     *,
     peptide_identities: Path | None = None,
 ) -> None:
+    fdr_target = statistics["fdr_target"].unique().item()
+    num_replicates = statistics["num_replicates"].unique().item()
+    seed = statistics["seed"].unique().item()
     identity_option = (
         f"  --peptide-identities {shlex.quote(str(peptide_identities.resolve()))} \\\n"
         if peptide_identities is not None
@@ -1990,8 +1010,8 @@ def _write_pseudo_fdr_note(
         "No minimum identification count is imposed.\n\n"
         "Cutoff selection and evaluation use the same reference cohort. This exploratory pseudo-FDR "
         "analysis does not establish out-of-sample FDR control. Selected-prefix precision intervals in "
-        "statistics.csv use 5,000 paired "
-        "reference-backbone bootstrap replicates, seed 42, and central 95% percentiles, treating the selected "
+        f"statistics.csv use {num_replicates:,} paired "
+        f"reference-backbone bootstrap replicates, seed {seed}, and central 95% percentiles, treating the selected "
         "cutoffs as fixed. They omit cutoff-selection uncertainty. Empty resampled selections are "
         "undefined; incomplete support, constant draws or fewer than two backbones give unavailable "
         "intervals under the existing convention. Counts have no intervals; each benchmark regime uses "
@@ -2013,44 +1033,43 @@ def _write_pseudo_fdr_note(
 
 def _save_composite(data: FigureData, output: Path, statistics: pd.DataFrame) -> None:
     outputs = [output, output.with_suffix(".png")]
-    with _bold_manuscript_font(output) as bold_font:
-        fig, axm = create_figure(
-            nrows=1,
-            ncols=PANEL_COLUMNS,
-            figsize=(PANEL_WIDTH_PT / 72.0, PAGE_HEIGHT_PT / 72.0),
+    fig, axm = create_figure(
+        nrows=1,
+        ncols=PANEL_COLUMNS,
+        figsize=(PANEL_WIDTH_PT / 72.0, PAGE_HEIGHT_PT / 72.0),
+    )
+    fig.set_layout_engine(None)
+    benchmark_axes = [axm.next() for _ in range(PANEL_COLUMNS)]
+    _draw_benchmark(fig, benchmark_axes, data.benchmark, statistics)
+    with mpl.rc_context():
+        apply_panel_style()
+        hla_rows = (
+            _draw_hla_row(fig, data.hla1, HLA1_BOTTOM_PT),
+            _draw_hla_row(fig, data.hla2, HLA2_BOTTOM_PT),
         )
-        fig.set_layout_engine(None)
-        benchmark_axes = [[axm.next() for _ in range(PANEL_COLUMNS)]]
-        benchmark_cell_width = _draw_benchmark(fig, benchmark_axes, data.benchmark, statistics)
-        with mpl.rc_context():
-            apply_panel_style()
-            hla_rows = (
-                _draw_hla_row(fig, data.hla1, HLA1_BOTTOM_PT),
-                _draw_hla_row(fig, data.hla2, HLA2_BOTTOM_PT),
-            )
-            _align_hla_titles(fig, hla_rows)
-            _align_hla_xlabels(fig, hla_rows)
-            _align_benchmark_headers(fig, benchmark_axes)
-            _draw_hla_row_labels(fig, hla_rows, bold_font)
-            normalize_tick_label_sizes(fig, CELL_TICK_LABEL_SIZE_PT)
-            _align_bar_model_labels(fig, benchmark_axes)
-            _align_recovery_model_labels(fig, hla_rows)
-            normalize_figure_strokes(fig)
-            _draw_panel_letters(fig, benchmark_axes, hla_rows, bold_font)
-            _validate_figure(fig, benchmark_axes, hla_rows, benchmark_cell_width)
-        for destination in outputs:
-            fig.savefig(
-                destination,
-                format=destination.suffix.removeprefix("."),
-                dpi=plot_settings.export["dpi"],
-                transparent=False,
-                bbox_inches=None,
-                pad_inches=0,
-            )
-        for destination in outputs:
-            if not destination.is_file() or destination.stat().st_size == 0:
-                raise ValueError(f"Species/HLA benchmark composite output is missing or empty: {destination}")
-        plt.close(fig)
+        _align_hla_titles(fig, hla_rows)
+        _align_hla_xlabels(fig, hla_rows)
+        align_benchmark_headers(fig, benchmark_axes)
+        _draw_hla_row_labels(fig, hla_rows)
+        normalize_tick_label_sizes(fig, CELL_TICK_LABEL_SIZE_PT)
+        align_bar_model_labels(fig, benchmark_axes[:3])
+        _align_recovery_model_labels(fig, hla_rows)
+        normalize_figure_strokes(fig)
+        _draw_panel_letters(fig, benchmark_axes, hla_rows)
+        _validate_figure(fig, benchmark_axes, hla_rows)
+    for destination in outputs:
+        fig.savefig(
+            destination,
+            format=destination.suffix.removeprefix("."),
+            dpi=plot_settings.export["dpi"],
+            transparent=False,
+            bbox_inches=None,
+            pad_inches=0,
+        )
+    for destination in outputs:
+        if not destination.is_file() or destination.stat().st_size == 0:
+            raise ValueError(f"Species/HLA benchmark composite output is missing or empty: {destination}")
+    plt.close(fig)
 
 
 @app.command()
@@ -2090,16 +1109,11 @@ def main(
     logger.remove()
     logger.add(sys.stdout)
     logger.add(output.parent / "render.log")
-    if figure_data is None:
-        _load_figure_data(refresh=refresh_data)
-        manifest = json.loads(FIGURE_DATA_CACHE_MANIFEST.read_text())
-        figure_data = FIGURE_DATA_CACHE_ROOT / manifest["payload_file"]
-    data = _copy_figure_data(figure_data, output.parent)
+    cache = output.parent / "cache/base_figure_data.zip"
+    data = _load_figure_data(cache, figure_data, refresh=refresh_data)
     statistics = _score_selection_statistics(data.benchmark, output.parent, pseudo_fdr, peptide_identities)
     _save_composite(data, output, statistics)
-    _write_pseudo_fdr_note(
-        output.parent, pseudo_fdr, output.parent / "cache/base_figure_data.zip", peptide_identities=peptide_identities
-    )
+    _write_pseudo_fdr_note(output.parent, statistics, cache, peptide_identities=peptide_identities)
     logger.info("Saved main figure to {} and {}", output, output.with_suffix(".png"))
 
 

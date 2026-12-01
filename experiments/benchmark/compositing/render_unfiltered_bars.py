@@ -10,27 +10,35 @@ import pandas as pd
 import typer
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
-from matplotlib.font_manager import FontProperties
 from matplotlib.ticker import PercentFormatter
-from matplotlib.transforms import Bbox
 
 from alphanovo.utils.figures.bands import (
     normalize_figure_strokes,
     normalize_tick_label_sizes,
-    validate_stroke_widths,
-    validate_tick_label_sizes,
 )
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style, create_figure
 from alphanovo.utils.figures.layout import (
-    check_artwork,
     panel_letter,
     save_artwork,
     set_axes_rect_pt,
     title_baseline_pt,
 )
 from experiments.benchmark import gallery_figures as bars
-from experiments.benchmark.compositing import render_benchmark as main
+from experiments.benchmark.compositing.benchmark_panels import (
+    BAR_MODEL_LABEL_PAD_PT,
+    CELL_TICK_LABEL_SIZE_PT,
+    PANEL_LETTER_LEFT_PT,
+    align_bar_model_labels,
+    align_benchmark_headers,
+    benchmark_header,
+    draw_benchmark_header,
+    draw_model_legend,
+    model_abbreviations,
+    validate_benchmark_headers,
+    validate_composite_layout,
+)
+from experiments.benchmark.compositing.figure_data import DATASET, BenchmarkData, deserialize_figure_data
 from experiments.benchmark.plotting import ordered_models
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -54,8 +62,8 @@ HEADER_HEIGHT_PT = 29
 PAGE_HEIGHT_PT = PANEL_BOTTOM_PT + 2 * PANEL_HEIGHT_PT + ROW_GAP_PT + HEADER_HEIGHT_PT
 
 
-def _statistics(data: main.BenchmarkData) -> pd.DataFrame:
-    models = ordered_models(data.table.loc[data.table["dataset"].eq(main.DATASET), "model"])
+def _statistics(data: BenchmarkData) -> pd.DataFrame:
+    models = data.models
     assert models
     assert len(data.columns) == 3
     keys = pd.MultiIndex.from_product([models, AXIS_LABELS], names=["model", "metric"])
@@ -65,7 +73,7 @@ def _statistics(data: main.BenchmarkData) -> pd.DataFrame:
         key = bars.regime_column_key(species, is_species=is_species)
         source = data.direct if is_species else data.pooled
         selected = source.loc[
-            source["dataset"].eq(main.DATASET) & source["species"].eq(key) & source["metric"].isin(AXIS_LABELS)
+            source["dataset"].eq(DATASET) & source["species"].eq(key) & source["metric"].isin(AXIS_LABELS)
         ].set_index(["model", "metric"], verify_integrity=True)
         assert set(selected.index) == set(keys), f"incomplete model/metric grid for {key}"
         assert selected["resampling_unit"].eq("backbone").all()
@@ -80,7 +88,7 @@ def _statistics(data: main.BenchmarkData) -> pd.DataFrame:
         assert 0 < selected["n_spectra"].iloc[0] <= total
         assert 0 < selected["n_backbones"].iloc[0] <= total
         estimates = selected.loc[keys, ESTIMATES + POPULATION].reset_index()
-        estimates.insert(0, "regime", main._benchmark_header(column, total)[0])
+        estimates.insert(0, "regime", benchmark_header(column, total)[0])
         estimates.insert(0, "benchmark", index)
         regimes.append(estimates)
     result = pd.concat(regimes, ignore_index=True)
@@ -100,41 +108,25 @@ def _draw_panel(axis: Axes, estimates: pd.DataFrame) -> None:
     axis.yaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
     axis.set_xticks(
         range(len(models)),
-        main._model_abbreviations(models),
+        model_abbreviations(models),
         rotation=90,
         ha="center",
         va="center",
         rotation_mode="anchor",
     )
-    axis.tick_params(axis="x", bottom=False, top=False, pad=main.BAR_MODEL_LABEL_PAD_PT)
+    axis.tick_params(axis="x", bottom=False, top=False, pad=BAR_MODEL_LABEL_PAD_PT)
 
 
-def _validate_layout(fig: Figure, axes: main.AxesGrid) -> None:
+def _validate_bar_values(fig: Figure) -> None:
     renderer = fig.canvas.get_renderer()
-    for row in axes:
-        for left, right in pairwise(row):
-            assert left.get_tightbbox(renderer).x1 < right.get_tightbbox(renderer).x0, "regime panels overlap"
-        for axis in row:
-            bounds = axis.get_window_extent(renderer)
-            labels = [text.get_window_extent(renderer) for text in axis.texts]
-            assert all(bounds.contains(*corner) for label in labels for corner in label.get_points()), (
-                "value outside axes"
-            )
-            assert not any(left.overlaps(right) for left, right in pairwise(labels)), "bar values overlap"
-    for upper, lower in zip(*axes, strict=True):
-        assert upper.get_tightbbox(renderer).y0 > lower.get_tightbbox(renderer).y1, "metric panels overlap"
-    legend = fig.legends[0].get_window_extent(renderer)
-    assert min(axis.get_tightbbox(renderer).y0 for axis in axes[-1]) > legend.y1 + 2 * fig.dpi / 72
-    main._validate_benchmark_headers(fig, axes)
-    main._validate_bar_model_labels(fig, axes)
-    validate_stroke_widths(fig)
-    validate_tick_label_sizes(fig, main.CELL_TICK_LABEL_SIZE_PT)
-    check_artwork(fig)
-    ink = Bbox.union([axis.get_tightbbox(renderer) for row in axes for axis in row] + [legend])
-    assert min(ink.width / fig.bbox.width, ink.height / fig.bbox.height) >= 0.92
+    for axis in fig.axes:
+        bounds = axis.get_window_extent(renderer)
+        labels = [text.get_window_extent(renderer) for text in axis.texts]
+        assert all(bounds.contains(*corner) for label in labels for corner in label.get_points()), "value outside axes"
+        assert not any(left.overlaps(right) for left, right in pairwise(labels)), "bar values overlap"
 
 
-def _draw_figure(data: main.BenchmarkData, statistics: pd.DataFrame, bold_font: FontProperties) -> Figure:
+def _draw_figure(data: BenchmarkData, statistics: pd.DataFrame) -> Figure:
     fig, grid = create_figure(nrows=2, ncols=3, figsize=(PAGE_WIDTH_PT / 72, PAGE_HEIGHT_PT / 72))
     fig.set_layout_engine(None)
     axes = [[grid.next() for _ in data.columns] for _ in AXIS_LABELS]
@@ -150,40 +142,37 @@ def _draw_figure(data: main.BenchmarkData, statistics: pd.DataFrame, bold_font: 
             )
             _draw_panel(axis, statistics.loc[statistics["benchmark"].eq(index) & statistics["metric"].eq(metric)])
             if row == 0:
-                main._draw_benchmark_header(axis, column, total, index)
+                draw_benchmark_header(axis, column, total, index)
             if index == 0:
                 axis.set_ylabel(label, labelpad=1)
             else:
                 axis.tick_params(axis="y", labelleft=False)
-    legend = main._draw_model_legend(fig, ordered_models(statistics["model"]))
-    for text in legend.get_texts():
-        if text.get_text() == main._model_legend_label("AlphaNovo"):
-            text.set_fontproperties(bold_font)
-            text.set_fontsize(main.FIGURE_TEXT_SIZE_PT)
-    normalize_tick_label_sizes(fig, main.CELL_TICK_LABEL_SIZE_PT)
+    draw_model_legend(fig, ordered_models(statistics["model"]))
+    normalize_tick_label_sizes(fig, CELL_TICK_LABEL_SIZE_PT)
     normalize_figure_strokes(fig)
     fig.canvas.draw()
-    main._align_benchmark_headers(fig, axes)
-    main._align_bar_model_labels(fig, axes)
+    align_benchmark_headers(fig, axes[0])
+    for row in axes:
+        align_bar_model_labels(fig, row)
     fig.canvas.draw()
     for letter, baseline in zip(
         "ab", [title_baseline_pt(axes[0][0]), PAGE_HEIGHT_PT - PANEL_BOTTOM_PT - PANEL_HEIGHT_PT], strict=True
     ):
-        text = panel_letter(fig, main.PANEL_LETTER_LEFT_PT, baseline, letter)
-        text.set_fontproperties(bold_font)
-        text.set_fontsize(plot_settings.panel_label["size"])
+        panel_letter(fig, PANEL_LETTER_LEFT_PT, baseline, letter)
     fig.canvas.draw()
-    _validate_layout(fig, axes)
+    _validate_bar_values(fig)
+    validate_benchmark_headers(fig, axes[0])
+    validate_composite_layout(fig, axes, columns=zip(*axes, strict=True), tick_label_size_pt=CELL_TICK_LABEL_SIZE_PT)
     return fig
 
 
-def _save(data: main.BenchmarkData, output_dir: Path) -> None:
+def _save(data: BenchmarkData, output_dir: Path) -> None:
     statistics = _statistics(data)
     output_dir.mkdir(parents=True, exist_ok=True)
     pdf = output_dir / "four_species_unfiltered.pdf"
-    with mpl.rc_context(), main._bold_manuscript_font(pdf) as bold_font:
+    with mpl.rc_context():
         apply_panel_style()
-        fig = _draw_figure(data, statistics, bold_font)
+        fig = _draw_figure(data, statistics)
         try:
             save_artwork(fig, pdf)
         finally:
@@ -212,7 +201,7 @@ def render(
     >>> CliRunner().invoke(app, ["--help"]).exit_code
     0
     """
-    data = main._deserialize_figure_data(figure_data.read_bytes()).benchmark
+    data = deserialize_figure_data(figure_data.read_bytes()).benchmark
     _save(data, output_dir)
 
 
