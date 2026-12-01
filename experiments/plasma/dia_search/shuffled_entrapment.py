@@ -362,7 +362,7 @@ def analyze(settings: dict) -> None:
     config = settings["shuffled_entrapment"]
     policy = DIAReportPolicy(**settings["acceptance_policy"])
     report_path = Path(config["report"])
-    columns = ["Run", "Protein.Ids", "Stripped.Sequence", "PEP", *policy.enabled_thresholds]
+    columns = ["Run", "Protein.Ids", "Stripped.Sequence", "PEP", "Decoy", *policy.enabled_thresholds]
     frame, _ = read_diann_report(report_path, columns)
     receipt = json.loads(Path(config["receipt"]).read_text())
     summary = summarize_report(frame, receipt, policy, config["library_max_length"])

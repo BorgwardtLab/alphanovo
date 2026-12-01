@@ -15,7 +15,7 @@ from loguru import logger
 from omegaconf import DictConfig, ListConfig
 
 from alphanovo.cli import search
-from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
+from alphanovo.utils.dia_report import read_diann_report
 
 ALL_20_CUT = "K*,R*,G*,A*,V*,L*,I*,P*,F*,W*,M*,S*,T*,C*,Y*,H*,D*,E*,N*,Q*"
 DIANN_VAR_MOD_VALUES = {
@@ -181,7 +181,8 @@ def build_diann_command(
         "--qvalue",
         str(config.diann.qvalue),
         "--threads",
-        str(search.engine_thread_count(config)),
+        # SLURM_CPU_BIND=none lets the affinity mask include both threads per core.
+        str(len(os.sched_getaffinity(0))),
         "--verbose",
         "1",
         protein_inference,
@@ -531,7 +532,7 @@ def run_search_job(config: DictConfig, raw_files: list[Path]) -> None:
     )
 
 
-def analyze_diann_report(search_dir: Path, extended_fasta: Path, output_path: Path, policy: DIAReportPolicy) -> None:
+def analyze_diann_report(search_dir: Path, extended_fasta: Path, output_path: Path) -> None:
     """Write a concise 1% FDR DIA search summary.
 
     Parameters
@@ -542,19 +543,14 @@ def analyze_diann_report(search_dir: Path, extended_fasta: Path, output_path: Pa
         FASTA containing reference and AlphaNovo entries.
     output_path : pathlib.Path
         Text report destination.
-    policy : DIAReportPolicy
-        Observation-level thresholds for the configured experiment.
     """
-    fasta_entries = novel_entries = 0
-    with extended_fasta.open() as fasta:
-        for line in fasta:
-            if line.startswith(">"):
-                fasta_entries += 1
-                novel_entries += int("alphanovo" in line.lower())
-
     report_path = search_dir / "report.parquet"
-    accepted = read_accepted_report(report_path, policy, ["Stripped.Sequence", "Protein.Ids"])
+    frame, fdr_column = read_diann_report(report_path, {"Stripped.Sequence", "Protein.Ids"})
+    accepted = frame[frame[fdr_column] <= 0.01]
     novel = accepted["Protein.Ids"].str.contains("alphanovo", case=False, na=False)
+    fasta_lines = extended_fasta.read_text(encoding="utf-8").splitlines()
+    fasta_entries = sum(line.startswith(">") for line in fasta_lines)
+    novel_entries = sum(line.startswith(">") and "alphanovo" in line for line in fasta_lines)
     novel_peptides = accepted.loc[novel, "Stripped.Sequence"].nunique()
     text = "\n".join(
         (
@@ -579,7 +575,6 @@ def _run_analysis_job(config: DictConfig) -> None:
         _diann_search_dir(config),
         Path(config.paths.extended_fasta),
         output_dir / "dia_search_report.txt",
-        DIAReportPolicy(**config.analysis),
     )
 
 

@@ -48,5 +48,3 @@ diann:
   individual_windows: true
   no_norm: true
   reannotate: false
-
-analysis: ${acceptance_policy}

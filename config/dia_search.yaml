@@ -41,10 +41,6 @@ workflow:
       name: dia-analysis
       slurm_signal_delay_s: 120
 
-analysis:
-  q_value_max: 0.01
-  global_q_value_max: null
-
 speclib:
   batch_size_ms2: 512
   batch_size_rt_ccs: 1024

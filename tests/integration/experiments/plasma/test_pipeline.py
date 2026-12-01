@@ -45,7 +45,7 @@ def configured_pipeline(tmp_path, hydra_config):
             "Global.Q.Value": [0.99] * 7,
             "PEP": [0.001, 0.002, 0.001, 0.5, 0.001, 0.002, 0.5],
         }
-    ).assign(Run="plasma_Ind1_A1", **{"Precursor.Id": "precursor"})
+    ).assign(Run="plasma_Ind1_A1", Decoy=0, **{"Precursor.Id": "precursor"})
     all_donors = pd.concat([observations.iloc[[0]].assign(Run=f"plasma_{donor}_A1") for donor in DONORS[1:]])
     pd.concat([observations, all_donors], ignore_index=True).to_parquet(report)
     for name in ("reference.fasta", "ncbi.fasta", "frameworks.tsv", "mmseqs"):
@@ -144,6 +144,7 @@ def framework_and_alignment_pipeline(configured_pipeline):
             "Q.Value": 0.001,
             "Global.Q.Value": 0.99,
             "PEP": 0.001,
+            "Decoy": 0,
             "Run": "plasma_Ind1_A1",
             "Precursor.Id": "precursor",
         }
@@ -264,6 +265,7 @@ def test_projection_uses_configured_retained_fasta_without_control_or_dropped_pa
             "Q.Value": [0.001] * 3,
             "Global.Q.Value": [0.99] * 3,
             "PEP": [0.001] * 3,
+            "Decoy": [0] * 3,
         }
     )
     pd.concat([frame, target], ignore_index=True).to_parquet(report)

@@ -11,7 +11,6 @@ which every stage waits for the previous one to succeed.
 
 import csv
 import json
-import os
 import subprocess
 from collections.abc import Callable, Iterable
 from enum import StrEnum
@@ -30,7 +29,6 @@ EXTEND_FASTA = "extend_fasta"
 __all__ = [
     "EXTEND_FASTA",
     "INFERENCE",
-    "engine_thread_count",
     "inference_inputs",
     "read_acquisition_files",
     "require_files",
@@ -40,12 +38,6 @@ __all__ = [
     "shared_stage_inputs",
     "submit_stages",
 ]
-
-
-def engine_thread_count(config: DictConfig) -> int:
-    """Limit search threads to the configured, allocated and available logical CPUs."""
-    requested = int(config.workflow.stages.search.cpus_per_task)
-    return min(requested, len(os.sched_getaffinity(0)))
 
 
 def _parse_stage[Step: StrEnum](steps: tuple[Step, ...], value: object, context: str) -> Step:

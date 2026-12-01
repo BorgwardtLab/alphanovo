@@ -8,6 +8,7 @@ appended peptides get decoys reversed except for their C-terminal residue.
 Experiments can also call the prepared-search worker directly.
 """
 
+import os
 import re
 import subprocess
 import sys
@@ -111,12 +112,12 @@ def read_workflow(path: Path) -> str:
         return handle.read()
 
 
-def _search_ram_gb(config: DictConfig) -> int:
+def _search_resources(config: DictConfig) -> tuple[int, int]:
     memory_gb = config.workflow.stages.search.mem_gb
     ram_gb = config.msfragger.ram_gb
     if ram_gb >= memory_gb:
         raise ValueError("msfragger.ram_gb must be below workflow.stages.search.mem_gb")
-    return ram_gb
+    return ram_gb, config.workflow.stages.search.cpus_per_task
 
 
 def validate_dda_search_inputs(config: DictConfig) -> DictConfig:
@@ -138,7 +139,7 @@ def validate_dda_search_inputs(config: DictConfig) -> DictConfig:
     for name in TOOL_PATHS:
         resolved.tools[name] = str(Path(resolved.tools[name]).expanduser().resolve())
     search.require_files(("DDA search input", path) for path in input_paths(resolved).values())
-    _search_ram_gb(resolved)
+    _search_resources(resolved)
     _check_workflow_fields(workflow_fields(read_workflow(Path(resolved.paths.fragpipe_workflow))))
     return resolved
 
@@ -213,8 +214,11 @@ def _execute_search(config: DictConfig, *, scratch_root: Path | None = None) -> 
             acquisition_dir=execution_root / "inputs",
             copy=scratch_root is not None,
         )
-        ram_gb = _search_ram_gb(config)
-        threads = min(search.engine_thread_count(config), PERCOLATOR_MAX_THREADS)
+        ram_gb, threads_configured = _search_resources(config)
+        threads = min(
+            len(os.sched_getaffinity(0)) if "SLURM_JOB_ID" in os.environ else threads_configured,
+            PERCOLATOR_MAX_THREADS,
+        )
         runtime = FragPipeRuntime(
             Path(config.tools.fragpipe), Path(config.tools.tools_folder), Path(config.tools.java_home), ram_gb, threads
         )
@@ -286,7 +290,7 @@ def _search_stage_inputs(config: DictConfig, steps: tuple[DDASearchStep, ...]) -
         if (output / name).exists():
             raise FileExistsError(f"Search stage directory already exists: {output / name}")
     acquisitions = read_dda_files(config)
-    _search_ram_gb(config)
+    _search_resources(config)
     template = Path(config.msfragger.workflow_template)
     required = [
         *(("DDA acquisition", path) for path in acquisitions),

@@ -26,9 +26,9 @@ class DIAReportPolicy:
 
     Notes
     -----
-    Every enabled confidence value must be finite and within [0, 1]. When a
-    ``Decoy`` column exists, only zero-valued rows are accepted. Its absence
-    preserves the existing assumption that the input contains target rows.
+    Every enabled confidence value must be finite and within [0, 1], and only
+    rows with ``Decoy`` equal to zero are accepted. A report without the
+    ``Decoy`` column is rejected rather than assumed to hold only targets.
     """
 
     q_value_max: float = 0.01
@@ -63,7 +63,7 @@ def filter_accepted_report(frame: pd.DataFrame, policy: DIAReportPolicy) -> pd.D
     Parameters
     ----------
     frame : pandas.DataFrame
-        DIA-NN observations. All enabled confidence columns must be present.
+        DIA-NN observations with ``Decoy`` and every enabled confidence column.
     policy : DIAReportPolicy
         Explicit confidence thresholds and target-row acceptance semantics.
 
@@ -71,14 +71,14 @@ def filter_accepted_report(frame: pd.DataFrame, policy: DIAReportPolicy) -> pd.D
     -------
     pandas.DataFrame
         Independent copy of accepted rows in their original order, retaining
-        duplicate observations and index labels. Missing, nonnumeric and
-        nonfinite enabled confidence values fail acceptance.
+        duplicate observations and index labels. Decoy rows, and missing,
+        nonnumeric and nonfinite enabled confidence values, fail acceptance.
     """
     if not frame.columns.is_unique:
         raise ValueError("DIA-NN report column names must be unique")
-    missing = set(policy.enabled_thresholds) - set(frame.columns)
+    missing = {"Decoy", *policy.enabled_thresholds} - set(frame.columns)
     if missing:
-        raise ValueError(f"DIA-NN report is missing enabled confidence columns: {', '.join(sorted(missing))}")
+        raise ValueError(f"DIA-NN report is missing acceptance columns: {', '.join(sorted(missing))}")
     if policy.min_peptide_length is not None and "Stripped.Sequence" not in frame:
         raise ValueError("DIA-NN report is missing required column: Stripped.Sequence")
     accepted = pd.Series(data=True, index=frame.index)
@@ -87,8 +87,7 @@ def filter_accepted_report(frame: pd.DataFrame, policy: DIAReportPolicy) -> pd.D
         accepted &= values.between(0, threshold).fillna(value=False)
     if policy.min_peptide_length is not None:
         accepted &= frame["Stripped.Sequence"].str.len().ge(policy.min_peptide_length).fillna(value=False)
-    if "Decoy" in frame:
-        accepted &= pd.to_numeric(frame["Decoy"], errors="coerce").eq(0).fillna(value=False)
+    accepted &= pd.to_numeric(frame["Decoy"], errors="coerce").eq(0).fillna(value=False)
     return frame.loc[accepted].copy()
 
 
@@ -131,14 +130,12 @@ def read_diann_report(
         choices = ", ".join(fdr_columns)
         raise ValueError(f"DIA-NN report is missing an FDR column; expected one of: {choices}")
     columns = list(dict.fromkeys([*required_columns, fdr_column]))
-    if "Decoy" in available and "Decoy" not in columns:
-        columns.append("Decoy")
     return pq.read_table(report_path, columns=columns).to_pandas(), fdr_column
 
 
 def read_accepted_report(path: Path, policy: DIAReportPolicy, columns: Collection[str]) -> pd.DataFrame:
     """Read the requested DIA-NN columns and select accepted target observations."""
-    required = set(columns).union(policy.enabled_thresholds)
+    required = set(columns).union(policy.enabled_thresholds, {"Decoy"})
     if policy.min_peptide_length is not None:
         required.add("Stripped.Sequence")
     frame, _ = read_diann_report(path, sorted(required))

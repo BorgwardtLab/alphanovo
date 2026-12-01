@@ -153,7 +153,7 @@ def test_prepared_pep_histogram_retains_repeated_hits_and_includes_endpoints(tmp
     hits = pd.DataFrame(rows, columns=["provenance", "Stripped.Sequence", "Run", "PEP"])
     report = tmp_path / "report.parquet"
     hits.assign(
-        **{"Protein.Ids": "alphanovo_1", "Q.Value": 0.001, "Precursor.Id": hits["Stripped.Sequence"] + "2"}
+        Decoy=0, **{"Protein.Ids": "alphanovo_1", "Q.Value": 0.001, "Precursor.Id": hits["Stripped.Sequence"] + "2"}
     ).to_parquet(report)
     assignments = (
         hits[["Stripped.Sequence", "provenance"]].drop_duplicates().rename(columns={"Stripped.Sequence": "peptide"})
