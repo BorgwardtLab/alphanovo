@@ -134,6 +134,7 @@ their distributed behavior.
 Before creating or editing publication figures, read the shared
 [publication figure guidelines](/fs/pool/pool-mann-borgwardt/alphanovo/figure_guidelines/AGENTS.md).
 Use shared styling and model identities, measure layouts, and verify rendered output.
-Keep vector text editable, state rate denominators, and maintain manuscript captions outside code.
+Keep vector text editable and put no notes in figure artwork. State rate denominators and other
+explanations in manuscript captions, maintained outside code.
 Keep experiment data and layout configuration with the experiment, and reusable styling in
 `alphanovo/utils/figures/`.
