@@ -1,6 +1,5 @@
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import pytest
 
@@ -27,19 +26,13 @@ def _write_bundle(prefix: Path, species: str) -> pd.DataFrame:
     return bootstrap_group({model: score_predictions(aligned, model)}, prefix, num_replicates=8, seed=7)
 
 
-def test_load_bootstrap_evidence_combines_summaries_and_saved_draws(tmp_path):
+def test_load_bootstrap_evidence_combines_summaries(tmp_path):
     prefixes = [tmp_path / species / "bootstrap" for species in ("one", "two")]
     summaries = [_write_bundle(prefix, prefix.parent.name) for prefix in prefixes]
 
     evidence = load_bootstrap_evidence(prefixes)
 
-    pd.testing.assert_frame_equal(evidence.direct, pd.concat(summaries, ignore_index=True))
-    assert len(evidence.replicates) == len(evidence.direct)
-    for prefix, summary in zip(prefixes, summaries, strict=True):
-        with np.load(prefix.with_suffix(".npz"), allow_pickle=False) as archive:
-            for row in summary.itertuples(index=False):
-                key = (row.dataset, row.species, row.model, row.metric)
-                np.testing.assert_array_equal(evidence.replicates[key], archive[f"{row.model}__{row.metric}"])
+    pd.testing.assert_frame_equal(evidence, pd.concat(summaries, ignore_index=True))
 
 
 def test_load_bootstrap_evidence_rejects_duplicate_keys_across_prefixes(tmp_path):
@@ -49,13 +42,3 @@ def test_load_bootstrap_evidence_rejects_duplicate_keys_across_prefixes(tmp_path
 
     with pytest.raises(ValueError, match="duplicate bootstrap key"):
         load_bootstrap_evidence(prefixes)
-
-
-def test_load_bootstrap_evidence_rejects_inconsistent_saved_summary(tmp_path):
-    prefix = tmp_path / "bootstrap"
-    summary = _write_bundle(prefix, "one")
-    summary.loc[summary.metric.eq("pep_recall"), "point"] = 0
-    summary.to_csv(prefix.with_suffix(".csv"), index=False)
-
-    with pytest.raises(ValueError, match="bootstrap summary disagrees"):
-        load_bootstrap_evidence([prefix])

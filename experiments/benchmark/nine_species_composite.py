@@ -23,12 +23,11 @@ from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.layout import columns, page_rect, save_artwork
 from alphanovo.utils.figures.units import PT_PER_INCH
 from experiments.benchmark.curve_products import load_pr_catalog, load_psm_counts
-from experiments.benchmark.gallery_data import BootstrapEvidence
-from experiments.benchmark.gallery_figures import intervals_from, regime_bar_panel
+from experiments.benchmark.gallery_figures import intervals_from, italic, regime_bar_panel
 from experiments.benchmark.nine_species_products import BAR_METRICS, load_bootstrap_products
 from experiments.benchmark.plotting import MAIN_FIGURE_EXCLUDED_MODELS, model_legend_handles
 from experiments.benchmark.pr_reporting import PrCurveCatalog
-from experiments.benchmark.publication_figures import draw_precision_cell, scientific_species_label
+from experiments.benchmark.publication_figures import abbreviate_species, draw_precision_cell
 from experiments.benchmark.registry import ModelSpec, load_models, resolve_path
 
 SOURCE_BENCHMARK = "nine_species"
@@ -76,7 +75,7 @@ def _validate_population_counts(counts: dict[str, dict[str, int]]) -> set[str]:
 
 def _validate_render_inputs(
     catalog: PrCurveCatalog,
-    evidence: BootstrapEvidence,
+    evidence: pd.DataFrame,
     counts: dict[str, dict[str, int]],
     models: dict[str, ModelSpec],
 ) -> pd.DataFrame:
@@ -96,7 +95,7 @@ def _validate_render_inputs(
                 if curve.attrs["n_total"] != count:
                     raise ValueError(f"{benchmark}/{name}/{model}: curve PSM count disagrees with references")
 
-    direct = evidence.direct.loc[evidence.direct["metric"].isin(BAR_METRICS)]
+    direct = evidence.loc[evidence["metric"].isin(BAR_METRICS)]
     policy = {"resampling_unit": "backbone", "estimand": "psm_weighted"}
     for field, value in policy.items():
         if not direct[field].eq(value).all():
@@ -243,7 +242,7 @@ def _composite_figure(
                 rightmost=column == 2,
             )
             if row == 0:
-                ax.set_title(f"{scientific_species_label(species)}\n$N$ = {count:,} PSMs")
+                ax.set_title(f"{italic(abbreviate_species(species))}\n$N$ = {count:,} PSMs")
     figure.text(
         0.5,
         1 - 2 / height_pt,
@@ -269,7 +268,7 @@ def _composite_figure(
 
 def render_composites(
     catalog: PrCurveCatalog,
-    evidence: BootstrapEvidence,
+    evidence: pd.DataFrame,
     counts: dict[str, dict[str, int]],
     models: dict[str, ModelSpec],
     output_dir: Path,
@@ -281,8 +280,8 @@ def render_composites(
     catalog : PrCurveCatalog
         Prepared species/model precision-recall and precision-coverage curves.
         Every frame must carry its reference PSM count in ``n_total``.
-    evidence : BootstrapEvidence
-        Paired backbone-bootstrap peptide summaries and stored replicates.
+    evidence : pandas.DataFrame
+        Paired backbone-bootstrap peptide summaries.
         The producer must reconcile PSM-weighted direct points with its PSMs.
     counts : dict
         Exact reference PSM counts for both benchmarks and all nine species.
@@ -309,7 +308,6 @@ def render_composites(
             pdf_path = output_dir / f"{stem}.pdf"
             try:
                 figure.canvas.draw()
-                figure.set_layout_engine(None)
                 validate_stroke_widths(figure)
                 save_artwork(figure, pdf_path)
             finally:
@@ -325,7 +323,7 @@ def main(config: Annotated[Path, typer.Option()], output_dir: Path = DEFAULT_OUT
     ----------
     config : pathlib.Path
         JSON with ``scored_root`` and ``registry_root``, resolved relative to the
-        configuration file. Rendering reads existing curves and bootstrap draws.
+        configuration file. Rendering reads existing curves and bootstrap summaries.
     output_dir : pathlib.Path
         Destination for editable PDF, PNG and displayed statistics.
     """
@@ -343,7 +341,7 @@ def main(config: Annotated[Path, typer.Option()], output_dir: Path = DEFAULT_OUT
     sink = logger.add(output_dir / "render.log")
     try:
         outputs = render_composites(catalog, evidence, counts, models, output_dir)
-        evidence.direct.loc[evidence.direct.metric.isin(BAR_METRICS)].to_csv(
+        evidence.loc[evidence.metric.isin(BAR_METRICS)].to_csv(
             output_dir / "peptide_bar_statistics.csv", index=False, float_format="%.17g"
         )
         catalog.availability.to_csv(output_dir / "curve_availability.csv", index=False)

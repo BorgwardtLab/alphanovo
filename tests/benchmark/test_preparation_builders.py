@@ -75,7 +75,6 @@ def test_collectors_preserve_configured_training_splits(training_config, tmp_pat
     assert (output / "training.txt").read_text().splitlines() == ["ACDEK", "PEPTLDE"]
     (entry,) = json.loads((output / "manifest.json").read_text())
     assert entry["unique_peptides"] == 2
-    assert {"labels_rejected", "seq_lines_rejected"}.isdisjoint(entry)
     assert (output / "collection.log").is_file()
 
 

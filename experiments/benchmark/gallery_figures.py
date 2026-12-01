@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
 
-from alphanovo.utils.figures.baselines import BASELINE_COLORS, MODEL_DISPLAY
+from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.benchmark.curve_products import pooled_regime_key
 
@@ -140,6 +140,17 @@ def regime_columns(digest: pd.DataFrame, species_order: Sequence[str]) -> tuple[
 
 
 def regime_bar_panel(ax: Axes, models: Sequence[str], resolved: Mapping[str, tuple[float, float, float]]) -> None:
+    """Draw the model estimates and bootstrap intervals for one digest regime.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes for the bars.
+    models : sequence of str
+        Models in plotting order.
+    resolved : mapping
+        Point estimate, lower bound and upper bound for each model.
+    """
     lows: list[float] = []
     highs: list[float] = []
     for position, model in enumerate(models):
@@ -197,14 +208,5 @@ def regime_bar_panel(ax: Axes, models: Sequence[str], resolved: Mapping[str, tup
             zorder=3,
         )
     ax.set_ylim(0, 1)
-    # Composite callers suppress model labels on every row but the last.
-    ax.set_xticks(
-        range(len(models)),
-        [MODEL_DISPLAY.get(model, model) for model in models],
-        rotation=60,
-        ha="right",
-        rotation_mode="anchor",
-        fontsize=plot_settings.font_sizes["small"],
-    )
     ax.set_xlim(-0.5, len(models) - 0.5)
     ax.grid(axis="y", alpha=0.2, zorder=0)

@@ -77,7 +77,7 @@ def _collect_hf_parquet(spec: dict, batch_rows: int) -> tuple[set[str], dict]:
     for path in files:
         read = _normalize_into(_iter_parquet_column(fs, path, column, batch_rows), peptides)
         labels_read_total += read
-        logger.info(f"{repo}: {Path(path).name} peptide_labels={read} rejected=0 unique_so_far={len(peptides)}")
+        logger.info(f"{repo}: {Path(path).name} peptide_labels={read} unique_so_far={len(peptides)}")
     return peptides, {
         "repo": repo,
         "files": [p.split(f"{repo}/", 1)[-1] for p in files],
@@ -112,7 +112,7 @@ def _collect_modanovo_csv(spec: dict) -> tuple[set[str], dict]:
             selected = (seq for split, seq in zip(splits, seqs, strict=True) if split in keep)
             labels_kept += _normalize_into(selected, peptides)
     logger.info(
-        f"{spec['repo']}: peptide_spectrum_matches={labels_read_total} kept={labels_kept} rejected=0 unique={len(peptides)}"
+        f"{spec['repo']}: peptide_spectrum_matches={labels_read_total} kept={labels_kept} unique={len(peptides)}"
     )
     return peptides, {
         "repo": spec["repo"],

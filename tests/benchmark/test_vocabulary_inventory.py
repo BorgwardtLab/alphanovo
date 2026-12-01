@@ -155,6 +155,7 @@ def test_checkpoint_861759_inventory_outputs(manifests, tmp_path):
     )
     assert {entry["site_rule"] for (model, _), entry in tokens.items() if model == "InstaNovo-P"} == {"residue"}
     table = (output / "vocabulary_inventory_table.tex").read_text()
+    assert "Two of AlphaNovo's entries, deamidated Asn and Gln, share tokens with Asp and Glu." in table
     assert r"\label{tab:supp-vocabulary-inventory}" in table
     assert r"ModaNovo & Fixed & 19 & 20 & 20 & 12\\" in table
     assert r"XuanjiNovo & Fixed & 19 & 8 & 4 & 6\\" in table
@@ -182,7 +183,8 @@ def test_inventory_uses_supplied_alphabet(manifests, tmp_path):
         alpha["named_modification_count"],
     ) == ("1", "2", "2")
     assert alpha["modification_summary"] == "5 tokens including 1 special symbol. Deamidated N shares a token with D."
-    assert "deamidated Asn and Gln" not in (tmp_path / "tables/vocabulary_inventory_table.tex").read_text()
+    table = (tmp_path / "tables/vocabulary_inventory_table.tex").read_text()
+    assert "One of AlphaNovo's entries, deamidated Asn, shares a token with Asp." in table
 
 
 @pytest.mark.parametrize(

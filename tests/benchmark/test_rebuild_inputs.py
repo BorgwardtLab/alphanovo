@@ -256,9 +256,8 @@ def test_rebuild_rejects_invalid_reference_site(rebuild_inputs):
     with h5py.File(rebuild_inputs["reference"], "r+") as handle:
         handle["library/precursor_df/mod_sites"][0] = "2"
 
-    with pytest.raises(ValueError) as error:
+    with pytest.raises(ValueError, match="Invalid reference peptide label in"):
         rebuild(rebuild_inputs["config"], rebuild_inputs["output"])
-    assert str(error.value) == "Modification 'Met->Hse@M^Any_C-term' does not match site 2 of peptide 'PEPTIDM'"
 
 
 @pytest.mark.parametrize(

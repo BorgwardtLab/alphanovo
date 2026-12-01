@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from experiments.benchmark.evaluation import ENTRY_KEYS
-from experiments.benchmark.gallery_data import BootstrapEvidence, load_bootstrap_evidence
+from experiments.benchmark.gallery_data import load_bootstrap_evidence
 
 BAR_METRICS = ("pep_recall", "pep_precision")
 
@@ -35,7 +35,7 @@ def _validate_points(root: Path, benchmark: str, counts: dict[str, int], direct:
 
 def load_bootstrap_products(
     root: Path, counts: dict[str, dict[str, int]], models: dict[str, list[str]]
-) -> BootstrapEvidence:
+) -> pd.DataFrame:
     """Read standard suite bootstrap products and check their scored populations.
 
     Parameters
@@ -49,13 +49,12 @@ def load_bootstrap_products(
 
     Returns
     -------
-    BootstrapEvidence
-        Saved summaries and replicate arrays for the selected model populations.
-        Additional models in the scored suite remain outside this figure selection.
+    pandas.DataFrame
+        Saved bootstrap summaries for the selected model populations.
     """
     assert counts, "reference benchmarks must be configured"
     assert set(counts) == set(models), "reference and model selections must cover the same benchmarks"
-    summaries, replicates = [], {}
+    summaries = []
     for benchmark, species_counts in counts.items():
         selected = models[benchmark]
         assert species_counts, "each benchmark requires reference PSMs"
@@ -63,8 +62,7 @@ def load_bootstrap_products(
         assert len(selected) == len(set(selected)), "model identities must be unique"
         for species, count in species_counts.items():
             prefix = root / "bootstrap" / "results" / benchmark / species / "bootstrap"
-            evidence = load_bootstrap_evidence([prefix])
-            summary = evidence.direct
+            summary = load_bootstrap_evidence([prefix])
             if not summary.dataset.eq(benchmark).all() or not summary.species.eq(species).all():
                 raise ValueError(f"{benchmark}/{species}: bootstrap identities disagree with configured products")
             if not summary.n_psms.eq(count).all():
@@ -73,9 +71,8 @@ def load_bootstrap_products(
             if set(summary.model) != set(selected):
                 raise ValueError(f"{benchmark}/{species}: bootstrap endpoint cohort disagrees with configured models")
             summaries.append(summary)
-            replicates.update({key: value for key, value in evidence.replicates.items() if key[2] in selected})
     direct = pd.concat(summaries, ignore_index=True)
     for benchmark, selected in models.items():
         for model in selected:
             _validate_points(root, benchmark, counts[benchmark], direct.loc[direct.dataset.eq(benchmark)], model)
-    return BootstrapEvidence(direct, replicates)
+    return direct

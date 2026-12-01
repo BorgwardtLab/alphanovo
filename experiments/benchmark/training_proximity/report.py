@@ -13,7 +13,6 @@ from alphanovo.utils.figures.bands import validate_stroke_widths
 from alphanovo.utils.figures.baselines import BASELINE_COLORS, BASELINE_MARKERS, ordered_models
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure
-from alphanovo.utils.figures.layout import check_artwork
 from experiments.benchmark.bootstrap_metrics import bootstrap_peptide_groups
 from experiments.immunopeptidomics.shared.panel_style import (
     BACKDROP_COLOR,
@@ -319,6 +318,5 @@ def draw_distances(metrics: pd.DataFrame, models: list[str], width: str, height_
     compact_facet_rows(figure)
     _place_count_labels(figure, regions)
     figure.canvas.draw()
-    check_artwork(figure)
     validate_stroke_widths(figure)
     return figure

@@ -21,7 +21,6 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 from pyteomics import mzml
 
-from alphanovo.peptides import peptide_annotations
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
@@ -30,7 +29,7 @@ from experiments.benchmark.prepare import (
     PSM_KEYS,
     CohortSelection,
     count_values,
-    finish_preparation_tables,
+    finish_preparation,
     set_model_precursor_mz,
     write_prepared_inputs,
 )
@@ -296,8 +295,6 @@ def _prepare_reference(
     stops = np.cumsum(lengths, dtype=np.int64)
     result["flat_frag_start_idx"] = count_values(np.concatenate(([0], stops[:-1])), result.flat_frag_start_idx.dtype)
     result["flat_frag_stop_idx"] = count_values(stops, result.flat_frag_stop_idx.dtype)
-    for sequence, mods, sites in result[["sequence", "mods", "mod_sites"]].itertuples(index=False, name=None):
-        peptide_annotations(sequence, mods, sites)
     return result, {
         "mz": np.concatenate(acquired_spectra.mzs.to_numpy()),
         "intensity": np.concatenate(acquired_spectra.intensities.to_numpy()),
@@ -424,8 +421,7 @@ def rebuild(config_path: Path, output_root: Path) -> list[dict[str, Any]]:
             logger.info("{}", report)
         assert len(reports) == len(config["benchmarks"])
         assert references_all, "acquisition preparation retained no PSMs"
-        (staging / "summary.json").write_text(json.dumps(reports, indent=2) + "\n")
-        finish_preparation_tables(staging, output_root, references_all, mappings_all)
+        finish_preparation(staging, output_root, references_all, mappings_all, reports)
     return reports
 
 

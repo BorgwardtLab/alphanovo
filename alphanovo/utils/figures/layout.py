@@ -750,6 +750,11 @@ def save_artwork(fig: Figure, pdf_path: Path) -> None:
     fig.savefig(pdf_path.with_suffix(".png"), dpi=plot_settings.export["dpi"])
 
 
+def _axes_rect_fraction(fig: Figure, x: float, y: float, width: float, height: float) -> list[float]:
+    page_w, page_h = page_size_pt(fig)
+    return [x / page_w, y / page_h, width / page_w, height / page_h]
+
+
 def add_axes_pt(fig: Figure, x: float, y: float, width: float, height: float) -> Axes:
     """Add axes at a position and size specified in points.
 
@@ -777,8 +782,7 @@ def add_axes_pt(fig: Figure, x: float, y: float, width: float, height: float) ->
     (0.25, 0.25, 0.5, 0.5)
     >>> plt.close(fig)
     """
-    page_w, page_h = page_size_pt(fig)
-    return fig.add_axes([x / page_w, y / page_h, width / page_w, height / page_h])
+    return fig.add_axes(_axes_rect_fraction(fig, x, y, width, height))
 
 
 def set_axes_rect_pt(ax: Axes, x: float, y: float, width: float, height: float) -> None:
@@ -803,8 +807,7 @@ def set_axes_rect_pt(ax: Axes, x: float, y: float, width: float, height: float) 
     (0.25, 0.25, 0.5, 0.5)
     >>> plt.close(fig)
     """
-    page_w, page_h = page_size_pt(ax.get_figure())
-    ax.set_position([x / page_w, y / page_h, width / page_w, height / page_h])
+    ax.set_position(_axes_rect_fraction(ax.get_figure(), x, y, width, height))
 
 
 def set_axis_xlabel_bottom(fig: Figure, ax: Axes, y: float) -> None:

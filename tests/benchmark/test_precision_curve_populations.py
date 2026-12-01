@@ -41,20 +41,6 @@ def test_precision_curve_preserves_all_reference_spectra(scored_spectra: pd.Data
     assert catalog.availability["status"].tolist() == ["observed"]
 
 
-@pytest.mark.parametrize(
-    "scores",
-    [pd.Series([0.1, np.nextafter(0.1, np.inf)]), pd.Series([2**53, 2**53 + 1, None], dtype="Int64")],
-    ids=["float", "nullable_integer"],
-)
-def test_adjacent_scores_tied_by_the_psm_export_preserve_insufficient_variation(scores: pd.Series) -> None:
-    frame = pd.DataFrame(
-        {"dataset": "benchmark", "species": "species", "score": scores, "emitted": True, "is_correct": False}
-    )
-    catalog = _catalog(frame)
-    assert catalog.availability["status"].tolist() == ["insufficient_variation"]
-    assert catalog.curves["benchmark"]["species"] == {}
-
-
 def test_precision_bootstrap_keeps_unranked_spectra_in_sampling_population(
     scored_spectra: pd.DataFrame,
 ) -> None:

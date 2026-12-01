@@ -279,7 +279,6 @@ def summarize_pseudo_fdr(
         selection_rule="pseudo_fdr",
         fdr_target=fdr_target,
         precision_target=precision_target,
-        native_score_threshold=summary["score_low"],
         precision_cumulative_end=summary["precision"],
         score_comparison=">=",
         empirical_fdr=(retained - correct) / retained.where(retained.gt(0)),

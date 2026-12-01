@@ -40,13 +40,20 @@ SWARM_ALPHA = 0.55
 
 
 def assert_manuscript_font() -> None:
-    """Reject matplotlib's silent font fallback when Arimo is unavailable."""
+    """Require Matplotlib to resolve bold Arimo labels to a face of weight 600 or greater."""
     for font_path in font_manager.findSystemFonts():
         if Path(font_path).stem.startswith(MANUSCRIPT_FONT_FAMILY):
             font_manager.fontManager.addfont(font_path)
     installed = {font.name for font in font_manager.fontManager.ttflist}
     assert MANUSCRIPT_FONT_FAMILY in installed, (
         f"{MANUSCRIPT_FONT_FAMILY} is not installed. Install it system-wide: {MANUSCRIPT_FONT_URL}"
+    )
+    bold = font_manager.FontProperties(family=MANUSCRIPT_FONT_FAMILY, style="normal", weight="bold")
+    path = font_manager.findfont(bold, fallback_to_default=False)
+    face = font_manager.ttfFontProperty(font_manager.get_font(path))
+    assert int(face.weight) >= 600, (
+        f"Install an upright {MANUSCRIPT_FONT_FAMILY} Bold face of weight 600 or greater. "
+        f"Matplotlib selected {path} (style {face.style}, weight {face.weight})."
     )
 
 

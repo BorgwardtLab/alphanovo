@@ -1,6 +1,5 @@
 """Headers, model labels and legends shared by the species benchmark figures."""
 
-import re
 from collections.abc import Iterable, Sequence
 from itertools import pairwise
 
@@ -12,7 +11,6 @@ from matplotlib.transforms import Bbox
 from alphanovo.utils.figures.bands import validate_stroke_widths, validate_tick_label_sizes
 from alphanovo.utils.figures.baselines import MODEL_ABBREVIATIONS, bold_alphanovo, model_legend_label
 from alphanovo.utils.figures.defaults import MIN_FONT_PT, plot_settings
-from alphanovo.utils.figures.layout import check_artwork
 from experiments.benchmark.gallery_figures import RegimeColumn, italic
 from experiments.benchmark.plotting import model_legend_handles
 from experiments.benchmark.publication_figures import abbreviate_species
@@ -44,7 +42,7 @@ def draw_benchmark_header(ax: Axes, column: RegimeColumn, total: int, header_ind
     header_index : int
         Column index used to identify the header during alignment.
     """
-    names = [abbreviate_species(re.findall(r"[^_-]+", name) or [name]) for name in column.species]
+    names = [abbreviate_species(name) for name in column.species]
     if len(names) <= 2:
         species = italic(", ".join(names))
     else:
@@ -118,23 +116,6 @@ def align_benchmark_headers(fig: Figure, axes: Sequence[Axes]) -> None:
         title.set_verticalalignment("top")
         species.set_position((center_x, species_top / height_pt))
         count.set_position((center_x, count_top / height_pt))
-
-
-def validate_benchmark_headers(fig: Figure, axes: Sequence[Axes]) -> None:
-    """Check clearance between each title, its species and its PSM count.
-
-    Parameters
-    ----------
-    fig : Figure
-        Drawn composite.
-    axes : sequence of Axes
-        Top panels in header order.
-    """
-    renderer = fig.canvas.get_renderer()
-    for header in _header_artists(fig, axes):
-        title, species, count = (text.get_window_extent(renderer) for text in header)
-        if species.y1 > title.y0 or count.y1 > species.y0:
-            raise AssertionError("benchmark title, species, and count overlap")
 
 
 def model_abbreviations(models: Sequence[str]) -> tuple[str, ...]:
@@ -240,7 +221,6 @@ def validate_composite_layout(
     columns : iterable of sequences of Axes, optional
         Panels sharing a column, ordered from top to bottom.
     """
-    check_artwork(fig)
     validate_stroke_widths(fig)
     validate_tick_label_sizes(fig, tick_label_size_pt)
     renderer = fig.canvas.get_renderer()

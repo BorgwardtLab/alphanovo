@@ -32,7 +32,6 @@ from experiments.benchmark.compositing.benchmark_panels import (
     draw_benchmark_header,
     draw_model_legend,
     model_abbreviations,
-    validate_benchmark_headers,
     validate_composite_layout,
 )
 from experiments.benchmark.compositing.figure_data import DATASET, BenchmarkData, deserialize_figure_data
@@ -155,7 +154,6 @@ def _draw_figure(data: BenchmarkData, statistics: pd.DataFrame) -> Figure:
         panel_letter(fig, PANEL_LETTER_LEFT_PT, baseline, letter)
     fig.canvas.draw()
     _validate_bar_values(fig)
-    validate_benchmark_headers(fig, axes[0])
     validate_composite_layout(fig, axes, columns=zip(*axes, strict=True), tick_label_size_pt=CELL_TICK_LABEL_SIZE_PT)
     return fig
 

@@ -8,7 +8,6 @@ from experiments.benchmark.compositing.figure_data import DATASET, BenchmarkData
 from experiments.benchmark.evaluation import ENTRY_KEYS
 from experiments.benchmark.gallery_figures import RegimeColumn
 from experiments.benchmark.native_score_threshold import (
-    _summarize_selections,
     attach_peptide_identities,
     count_unique_peptides,
     summarize_pseudo_fdr,
@@ -79,7 +78,7 @@ def test_select_longest_qualifying_complete_tie_prefix(make_entries, alphabet, c
     recall, cutoff = MassRecallAtFDR(alphabet, fdr=fdr_target).find_recall_at_fdr(
         frame.is_correct.to_numpy(), frame.score.to_numpy()
     )
-    assert result.native_score_threshold == result.score_low == cutoff
+    assert result.score_low == cutoff
     assert result.correct_retained_predictions / result.reference_entries == recall
 
 
@@ -104,7 +103,6 @@ def test_empty_selection_is_unavailable(make_entries, correct, scores, emitted, 
     undefined = [
         "score_low",
         "score_high",
-        "native_score_threshold",
         "precision",
         "precision_cumulative_start",
         "precision_cumulative_end",
@@ -136,7 +134,6 @@ def test_interval_export_omits_empty_selections(make_entries, tmp_path, monkeypa
     statistics = pd.read_csv(tmp_path / "statistics.csv")
     intervals = pd.read_csv(tmp_path / "score_intervals.csv")
     assert statistics.retained_predictions.tolist() == [2, 0]
-    assert {"score_intervals", "interval_count", "selection_geometry", "rank_start", "rank_stop"}.isdisjoint(statistics)
     assert intervals.to_dict("records") == [
         {
             "model": "AlphaNovo",
@@ -200,16 +197,59 @@ def test_paired_bootstrap_holds_selected_thresholds_fixed(make_entries):
     first = make_entries([True] * 9 + [False] * 2 + [True] * 9 + [False])
     second = first.assign(is_correct=[False] + [True] * 19 + [False])
     frames = {"first": first, "second": second}
-    selections = {"first": np.array([True] * 20 + [False]), "second": np.ones(21, dtype=bool)}
-    selected, draws_selected = summarize_pseudo_fdr(frames, 0.1, num_replicates=128, seed=42)
-    fixed, draws_fixed = _summarize_selections(frames, selections, num_replicates=128, seed=42)
-    assert selected.native_score_threshold.tolist() == [2, 1]
-    assert selected.retained_predictions.tolist() == [20, 21]
-    assert selected.correct_retained_predictions.tolist() == [18, 19]
-    assert selected.precision.tolist() == [18 / 20, 19 / 21]
-    pd.testing.assert_frame_equal(selected[fixed.columns], fixed)
-    for model in frames:
-        np.testing.assert_array_equal(draws_selected[model], draws_fixed[model])
+    summary, draws = summarize_pseudo_fdr(frames, 0.1, num_replicates=128, seed=42)
+    assert summary.score_low.tolist() == [2, 1]
+    assert summary.reference_backbones.tolist() == [4, 4]
+    assert summary.retained_predictions.tolist() == [20, 21]
+    assert summary.correct_retained_predictions.tolist() == [18, 19]
+    assert summary.precision.tolist() == [18 / 20, 19 / 21]
+    assert summary.interval_status.tolist() == ["estimable", "estimable"]
+
+    # Counts in A, C, D, E order at each model's fixed cutoff.
+    weights = np.random.default_rng(42).multinomial(4, [0.25] * 4, size=128)
+    expected = {
+        "first": (weights @ [5, 4, 4, 5]) / 20,
+        "second": (weights @ [4, 5, 5, 5]) / (weights @ [6, 5, 5, 5]),
+    }
+    for result in summary.itertuples():
+        np.testing.assert_array_equal(draws[result.model], expected[result.model])
+        np.testing.assert_allclose([result.ci_low, result.ci_high], np.quantile(expected[result.model], [0.025, 0.975]))
+
+
+@pytest.mark.parametrize(
+    ("correct", "status"),
+    [([True, False, False, False], "incomplete_support"), ([True] * 4, "degenerate")],
+)
+def test_unavailable_interval_with_finite_point_estimate(make_entries, correct, status):
+    summary, draws = summarize_pseudo_fdr({"model": make_entries(correct)}, 0, num_replicates=128)
+    result = summary.iloc[0]
+    assert result.precision == 1
+    assert result.interval_status == status
+    assert np.isnan(result.ci_low)
+    assert np.isnan(result.ci_high)
+    assert np.isnan(draws["model"]).any() == (status == "incomplete_support")
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"input_entry_id": ["0", "0"]}, "unique identities"),
+        ({"backbone_id": ["E", "C"]}, "share reference entries"),
+        ({"emitted": [False, True]}, "empty predictions cannot be correct"),
+    ],
+    ids=["duplicate-entries", "differing-references", "correct-abstention"],
+)
+def test_reject_inconsistent_scored_populations(make_entries, changes, message):
+    frame = make_entries([True, False])
+    with pytest.raises(ValueError, match=message):
+        summarize_pseudo_fdr({"first": frame, "second": frame.assign(**changes)})
+
+
+def test_reject_empty_scored_inputs(make_entries):
+    with pytest.raises(ValueError, match="at least one scored model"):
+        summarize_pseudo_fdr({})
+    with pytest.raises(ValueError, match="model: scored PSMs must contain"):
+        summarize_pseudo_fdr({"model": make_entries([])})
 
 
 @pytest.mark.parametrize("fdr_target", [-0.1, 1.0, 1.1, np.nan, np.inf])

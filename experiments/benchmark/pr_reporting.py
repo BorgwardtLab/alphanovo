@@ -403,22 +403,11 @@ def _attach_precision_bands(
     curve.attrs["bootstrap_inference_scope"] = "conditional_on_entries"
 
 
-def _curve_scores(scores: pd.Series) -> pd.Series:
-    """Retain the numeric ties of decimal PSM confidence values."""
-    if pd.api.types.is_bool_dtype(scores):
-        return scores
-    # Incomplete signed integer ranks were stored as floating-point values.
-    if pd.api.types.is_integer_dtype(scores) and scores.hasnans and scores.le(np.iinfo(np.int64).max).all():
-        return scores.astype(float)
-    # Adjacent native floats can share a precision-curve threshold after decimal parsing.
-    return pd.to_numeric(scores.astype(str), errors="coerce")
-
-
 def _group_curve(psms: pd.DataFrame, settings: PrCurveSettings, seed_key: str) -> tuple[pd.DataFrame | None, str, str]:
     if "score" not in psms:
         return None, "unsweepable", "model has no confidence score column"
 
-    scores = _ranked_scores(psms)
+    scores = _ranked_scores(psms).astype(float)
     if scores.nunique() < 2:
         return None, "insufficient_variation", "fewer than two distinct non-NaN scores among emitted predictions"
 
@@ -469,8 +458,6 @@ def compute_pr_curves(
         for model, frame in frames.items():
             columns = frame.columns.intersection(["species", "emitted", "is_correct", "score"])
             psms = frame.loc[frame["dataset"].eq(dataset), columns]
-            if "score" in psms:
-                psms["score"] = _curve_scores(psms["score"])
             for label, members in dataset_groups.items():
                 subset = psms.loc[psms["species"].isin(members)]
                 if subset.empty or set(subset["species"]) != set(members):

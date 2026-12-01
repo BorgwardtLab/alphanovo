@@ -28,8 +28,6 @@ from alphanovo.utils.window_scoring import (
     validate_isolation_window_tensor,
 )
 
-UNBATCHABLE_METRICS = ["MassAUC"]
-
 
 class AbstractPeptideMetric(torchmetrics.Metric, ABC):
     """Base class for peptide metrics (can be peptide-level or AA-level metrics).

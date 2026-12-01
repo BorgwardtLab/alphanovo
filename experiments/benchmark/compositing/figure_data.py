@@ -32,14 +32,9 @@ class BenchmarkData:
     bootstrap_replicates: int
 
     @property
-    def source_models(self) -> list[str]:
-        """Models in the order of the source benchmark table."""
-        return self.table.loc[self.table["dataset"].eq(DATASET), "model"].drop_duplicates().tolist()
-
-    @property
     def models(self) -> list[str]:
         """Displayed models in benchmark order."""
-        return ordered_models(self.source_models)
+        return ordered_models(self.table.loc[self.table["dataset"].eq(DATASET), "model"])
 
 
 @dataclass(frozen=True)
@@ -128,13 +123,11 @@ def _store_frame(frames: dict[str, pd.DataFrame], frame: pd.DataFrame) -> str:
 
 
 def _pack_hla_row(row: HlaRowData, frames: dict[str, pd.DataFrame]) -> dict[str, Any]:
-    # ZIP frame names are positional and must remain stable when the display order changes.
-    models = ordered_models(row.metric_frames)
     return {
         "kind": row.kind,
         "counts": _store_frame(frames, row.counts.rename("value").to_frame()),
         "counts_name": row.counts.name,
-        "metric_frames": {model: _store_frame(frames, row.metric_frames[model]) for model in models},
+        "metric_frames": {model: _store_frame(frames, frame) for model, frame in row.metric_frames.items()},
         "recovery": _store_frame(frames, row.recovery),
         "motifs": [(motif.allele, motif.search, motif.prediction, motif.population_counts) for motif in row.motifs],
     }
@@ -188,7 +181,7 @@ def _unpack_figure_data(
     benchmark_payload = payload["benchmark"]
     columns = benchmark_payload["columns"]
     if any(len(column) != 2 for column in columns):
-        raise ValueError("Expected (regime, species) column pairs. Regenerate the figure ZIP with --refresh-data.")
+        raise ValueError("Expected (regime, species) column pairs in benchmark plot data.")
     benchmark = BenchmarkData(
         direct=frames[str(benchmark_payload["direct"])],
         pooled=frames[str(benchmark_payload["pooled"])],

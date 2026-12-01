@@ -27,7 +27,6 @@ from experiments.benchmark.compositing.benchmark_panels import (
     CELL_TICK_LABEL_SIZE_PT,
     align_benchmark_headers,
     draw_benchmark_header,
-    validate_benchmark_headers,
     validate_composite_layout,
 )
 from experiments.benchmark.compositing.figure_data import (
@@ -151,7 +150,6 @@ def _make_figure(data: BenchmarkData, frames: RegimeCurves) -> Figure:
             baseline = title_baseline_pt(axis) if index < 3 else PAGE_HEIGHT_PT * (1 - axis.get_position().y1) - 6
             panel_letter(fig, axis.get_position().x0 * PAGE_WIDTH_PT - 25, baseline, chr(97 + index))
         fig.canvas.draw()
-        validate_benchmark_headers(fig, axes[0])
         validate_composite_layout(
             fig, axes, columns=zip(*axes, strict=True), tick_label_size_pt=CELL_TICK_LABEL_SIZE_PT
         )

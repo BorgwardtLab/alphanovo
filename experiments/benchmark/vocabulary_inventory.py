@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from Bio.Data.IUPACData import protein_letters_1to3
 
 from alphanovo.constants import AMINO_ACIDS
 
@@ -147,16 +148,9 @@ class _ComparatorModification:
     token_category: str
 
 
-def _alpha_token_summary(
-    token_count: int, special_count: int, equivalents: dict[str, str], modifications: list[_AlphaModification]
-) -> str:
+def _alpha_token_summary(token_count: int, special_count: int, shared_sites: dict[str, dict[str, str]]) -> str:
     symbols = "symbol" if special_count == 1 else "symbols"
     sentences = [f"{token_count} tokens including {special_count} special {symbols}."]
-    annotations = {entry.token: (entry.modification_name, entry.target_site) for entry in modifications}
-    shared_sites: dict[str, dict[str, str]] = {}
-    for token, target in sorted(equivalents.items()):
-        name, site = annotations.get(token, ("", token))
-        shared_sites.setdefault(name, {})[site] = target
     for name, sites in shared_sites.items():
         subject = f"{name} " if name else ""
         subject += " and ".join(sites)
@@ -166,7 +160,9 @@ def _alpha_token_summary(
     return " ".join(sentences)
 
 
-def _alphanovo_inventory(path: Path, checkpoint: str) -> tuple[_Summary, list[_AlphaModification]]:
+def _alphanovo_inventory(
+    path: Path, checkpoint: str
+) -> tuple[_Summary, list[_AlphaModification], dict[str, dict[str, str]]]:
     alphabet = json.loads(path.read_text())
     masses = alphabet["modifications"]
     equivalents = alphabet["smiles_equivalences"]
@@ -187,6 +183,11 @@ def _alphanovo_inventory(path: Path, checkpoint: str) -> tuple[_Summary, list[_A
         assert all((name, site)), token
         modifications.append(_AlphaModification(token, name, site, mass, token in tokens, equivalents.get(token, "")))
     modifications.sort(key=lambda entry: (entry.modification_name, entry.target_site))
+    annotations = {entry.token: (entry.modification_name, entry.target_site) for entry in modifications}
+    shared_sites: dict[str, dict[str, str]] = {}
+    for token, target in sorted(equivalents.items()):
+        name, site = annotations.get(token, ("", token))
+        shared_sites.setdefault(name, {})[site] = target
     names = {entry.modification_name for entry in modifications}
     canonical = tokens & _CANONICAL
     summary = _Summary(
@@ -201,9 +202,9 @@ def _alphanovo_inventory(path: Path, checkpoint: str) -> tuple[_Summary, list[_A
         len(names),
         0,
         0,
-        _alpha_token_summary(len(tokens), len(special), equivalents, modifications),
+        _alpha_token_summary(len(tokens), len(special), shared_sites),
     )
-    return summary, modifications
+    return summary, modifications, shared_sites
 
 
 def _definitions_by_token(vocabulary: dict) -> dict[str, dict]:
@@ -332,11 +333,16 @@ def _comparator_inventory(path: Path) -> tuple[_Summary, list[_ComparatorModific
     return summary, modifications
 
 
-def _table(summaries: list[_Summary], modifications: list[_AlphaModification]) -> str:
+def _table(summaries: list[_Summary], shared_sites: dict[str, dict[str, str]]) -> str:
     site_note = "Site-specific entries specify a residue or terminus."
-    aliases = {entry.token: entry.smiles_equivalence for entry in modifications if entry.smiles_equivalence}
-    if aliases.get("[Deamidated@N]") == "D" and aliases.get("[Deamidated@Q]") == "E":
-        site_note += " Two of AlphaNovo's entries, deamidated Asn and Gln, share tokens with Asp and Glu."
+    for name, sites in shared_sites.items():
+        if not name:  # Unmodified residues do not count as modification entries.
+            continue
+        count = {1: "One", 2: "Two"}.get(len(sites), str(len(sites)))
+        residues = " and ".join(protein_letters_1to3.get(site, site) for site in sites)
+        targets = " and ".join(protein_letters_1to3.get(target, target) for target in sites.values())
+        verb = "shares a token" if len(sites) == 1 else "share tokens"
+        site_note += f" {count} of AlphaNovo's entries, {name.lower()} {residues}, {verb} with {targets}."
 
     lines = [
         r"\begin{table}[htbp]",
@@ -424,7 +430,7 @@ def main(
           --comparator-vocab-dir "$campaign/config/vocabularies" \\
           --output-dir "outputs/benchmark_report/vocabulary_inventory"
     """
-    alpha, entries = _alphanovo_inventory(alphanovo_alphabet, alphanovo_checkpoint)
+    alpha, entries, shared_sites = _alphanovo_inventory(alphanovo_alphabet, alphanovo_checkpoint)
     summaries = [alpha]
     comparator_tokens = []
     for model in _MODELS:
@@ -436,7 +442,7 @@ def main(
     _write_tsv(output_dir / "model_vocabulary_summary.tsv", _Summary, summaries)
     _write_tsv(output_dir / "alphanovo_modifications.tsv", _AlphaModification, entries)
     _write_tsv(output_dir / "comparator_modification_tokens.tsv", _ComparatorModification, comparator_tokens)
-    (output_dir / "vocabulary_inventory_table.tex").write_text(_table(summaries, entries))
+    (output_dir / "vocabulary_inventory_table.tex").write_text(_table(summaries, shared_sites))
 
 
 if __name__ == "__main__":

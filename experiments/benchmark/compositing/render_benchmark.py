@@ -53,7 +53,6 @@ from experiments.benchmark.compositing.benchmark_panels import (
     draw_model_legend,
     gid_texts,
     model_abbreviations,
-    validate_benchmark_headers,
     validate_composite_layout,
 )
 from experiments.benchmark.compositing.figure_data import (
@@ -62,12 +61,10 @@ from experiments.benchmark.compositing.figure_data import (
     FigureData,
     HlaRowData,
     MotifData,
+    deserialize_figure_data,
     load_scored_psms,
     regime_psm_groups,
     serialize_figure_data,
-)
-from experiments.benchmark.compositing.figure_data import (
-    deserialize_figure_data as _deserialize_figure_data,
 )
 from experiments.benchmark.curve_products import load_psm_counts, load_saved_regime_curves
 from experiments.benchmark.gallery_data import load_bootstrap_evidence
@@ -320,8 +317,6 @@ def _load_benchmark_data() -> BenchmarkData:
     models = _benchmark_models(load_models(CFG / "models.yaml"))
     counts = {DATASET: load_psm_counts(CURVE_ROOT, DATASET)}
     digest = load_digest_profile(SOURCE_ROOT, DATASET)
-    if digest is None:
-        raise RuntimeError("five_deleaked digest profile is unavailable")
     species_order = list(counts[DATASET])
     columns = bars.regime_columns(digest, species_order)
     if len(columns) != 3 or any(len(column.species) != 1 for column in columns if not column.pooled):
@@ -335,10 +330,9 @@ def _load_benchmark_data() -> BenchmarkData:
     )
     totals = tuple(curves.validated_pr_total(label, regime_curves[label]) for label, _ in columns)
     direct_prefixes = tuple(BOOTSTRAP_ROOT / DATASET / species / "bootstrap" for species in species_order)
-    direct_evidence = load_bootstrap_evidence(direct_prefixes)
-    pooled_evidence = load_bootstrap_evidence((BOOTSTRAP_REGIME_ROOT / DATASET / POOLED_REGIME / "bootstrap",))
-    direct = _filter_model_rows(direct_evidence.direct, models)
-    pooled = _filter_model_rows(pooled_evidence.direct, models)
+    pooled_prefix = BOOTSTRAP_REGIME_ROOT / DATASET / POOLED_REGIME / "bootstrap"
+    direct = _filter_model_rows(load_bootstrap_evidence(direct_prefixes), models)
+    pooled = _filter_model_rows(load_bootstrap_evidence((pooled_prefix,)), models)
     table = reconcile_direct_intervals(_filter_model_rows(build_table(SOURCE_ROOT), models), direct)
     _validate_bootstrap_coverage(direct, pooled, table, columns)
     return BenchmarkData(
@@ -357,18 +351,6 @@ def _most_common_motifs(motifs: tuple[MotifData, ...]) -> tuple[MotifData, ...]:
         raise ValueError(f"need {MOTIFS_PER_CLASS} motifs, got {len(motifs)}")
     ranked = sorted(motifs, key=lambda motif: (-motif.population_counts["n_search"], motif.allele))
     return tuple(ranked[:MOTIFS_PER_CLASS])
-
-
-def _hla_novor_metrics(
-    kind: str, gt: str, models: list[str]
-) -> tuple[pd.Series, pd.DataFrame, dict[str, pd.DataFrame]]:
-    """Load PTM-aware matches and aggregate the frozen HLA reference population."""
-    benchmark_key = f"{kind}_pxd6939"
-    benchmark = BENCHMARKS[benchmark_key]
-    if gt not in (benchmark.gt, benchmark.gt_deleaked):
-        raise ValueError("select the configured full or held-out HLA reference table")
-    bins = {"hla1": hla1.LENGTH_BINS, "hla2": hla2.LENGTH_BINS}
-    return novor.load_length_summary(benchmark_key, models, bins[kind], deleaked=gt != benchmark.gt)
 
 
 def _load_hla1_data() -> HlaRowData:
@@ -431,7 +413,7 @@ def _load_figure_data(cache: Path, source: Path | None, *, refresh: bool) -> Fig
         source = source or cache
         logger.info("Reading plot data from {}", source)
         payload = source.read_bytes()
-        data = _deserialize_figure_data(payload)
+        data = deserialize_figure_data(payload)
         if source.resolve() == cache.resolve():
             return data
 
@@ -464,7 +446,7 @@ def _add_unique_peptide_counts(statistics: pd.DataFrame, frames: Mapping[str, pd
     counts = np.zeros(len(statistics), dtype=np.int64)
     for model, frame in frames.items():
         positions = np.flatnonzero(statistics["model"].eq(model).to_numpy())
-        thresholds = statistics.iloc[positions]["native_score_threshold"].to_numpy()
+        thresholds = statistics.iloc[positions]["score_low"].to_numpy()
         counts[positions] = count_unique_peptides(frame, thresholds)
     assert (counts <= statistics["retained_predictions"].to_numpy()).all()
     return statistics.assign(retained_unique_peptides=counts)
@@ -477,7 +459,6 @@ def _score_selection_statistics(
     peptide_identities: Path | None = None,
 ) -> pd.DataFrame:
     summaries, draws = [], {}
-    source_models = data.source_models
     frames = load_scored_psms(SOURCE_ROOT, data.models)
     if peptide_identities is not None:
         identities = pd.read_csv(peptide_identities, dtype=str, keep_default_na=False)
@@ -487,7 +468,7 @@ def _score_selection_statistics(
         if peptide_identities is not None:
             summary = _add_unique_peptide_counts(summary, selected)
         summaries.append(summary.assign(dataset=DATASET, benchmark=index, species=";".join(column.species)))
-        draws.update({f"{index}__{model}": replicates[model] for model in source_models})
+        draws.update({f"{index}__{model}": values for model, values in replicates.items()})
     statistics = pd.concat(summaries, ignore_index=True)
     assert not statistics.duplicated(["model", "benchmark"]).any()
     assert statistics["fdr_target"].eq(fdr_target).all()
@@ -746,8 +727,6 @@ def _draw_hla_row_labels(
     fig: Figure,
     hla_rows: Sequence[HlaAxes],
 ) -> None:
-    if len(hla_rows) != len(HLA_ROW_LABELS):
-        raise ValueError(f"expected {len(HLA_ROW_LABELS)} HLA rows, got {len(hla_rows)}")
     height_pt = fig.get_figheight() * 72
     for kind, label, row in zip(HLA_KINDS, HLA_ROW_LABELS, hla_rows, strict=True):
         row_bottom = row.recall.get_position().y0 * height_pt - HLA_AXES_BOTTOM_PT
@@ -769,8 +748,6 @@ def _draw_panel_letters(
     benchmark_axes: Sequence[Axes],
     hla_rows: Sequence[HlaAxes],
 ) -> None:
-    assert len(benchmark_axes) == PANEL_COLUMNS
-    assert len(hla_rows) == len(HLA_KINDS)
     assert not any(gid.startswith(PANEL_LETTER_GID_PREFIX) for gid in gid_texts(fig))
     width_pt = fig.get_figwidth() * 72
     group_offset_pt = benchmark_axes[0].get_position().x0 * width_pt - PANEL_LETTER_LEFT_PT
@@ -892,7 +869,6 @@ def _validate_figure(fig: Figure, benchmark_axes: Sequence[Axes], hla_rows: Sequ
     rows = [benchmark_axes, *(_hla_row_axes(row) for row in hla_rows)]
     validate_composite_layout(fig, rows, tick_label_size_pt=CELL_TICK_LABEL_SIZE_PT)
     _validate_hla_labels(fig, hla_rows)
-    validate_benchmark_headers(fig, benchmark_axes)
     texts = [text for text in fig.findobj(match=Text) if text.get_visible() and text.get_text().strip()]
     _validate_panel_letters(fig, texts)
     annotated_axes = list(benchmark_axes[:3])

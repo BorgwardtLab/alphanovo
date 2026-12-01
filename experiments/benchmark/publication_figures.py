@@ -1,13 +1,13 @@
 """Publication figure builders for the de novo benchmark suite."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import Literal
 
 import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
 
-from alphanovo.utils.figures.baselines import BASELINE_COLORS, MODEL_DISPLAY, ordered_models
+from alphanovo.utils.figures.baselines import BASELINE_COLORS, ordered_models
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.benchmark.pr_reporting import precision_band
 
@@ -155,25 +155,8 @@ def draw_precision_cell(
         )
 
 
-def abbreviate_species(words: Sequence[str]) -> str:
+def abbreviate_species(species: str) -> str:
     """Abbreviate the genus of a species name for a figure label.
-
-    Parameters
-    ----------
-    words : sequence of str
-        Genus followed by the remaining words in the species name.
-
-    Returns
-    -------
-    str
-        Plain text with an abbreviated genus or a capitalized single name.
-    """
-    genus, *rest = words
-    return f"{genus[0].upper()}. {' '.join(rest)}" if rest else genus.capitalize()
-
-
-def scientific_species_label(species: str) -> str:
-    """Abbreviate the genus and italicize a multiword species name for a panel title.
 
     Parameters
     ----------
@@ -183,10 +166,7 @@ def scientific_species_label(species: str) -> str:
     Returns
     -------
     str
-        Formatted species name or the display label for a single-word identifier.
+        The genus initial and the rest of the scientific name in plain text.
     """
-    words = species.replace("-", "_").split("_")
-    if len(words) < 2:
-        return "Coverage" if species == "coverage" else MODEL_DISPLAY.get(species, species)
-    abbreviated = abbreviate_species(words).replace(" ", r"\ ")
-    return rf"$\it{{{abbreviated}}}$"
+    genus, epithet = species.replace("-", "_").split("_", 1)
+    return f"{genus[0].upper()}. {epithet.replace('_', ' ')}"

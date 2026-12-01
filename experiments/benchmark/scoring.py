@@ -83,6 +83,24 @@ def summarize_scores(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def safe_name(value: str) -> str:
+    """Validate a benchmark name used as a single path component.
+
+    Parameters
+    ----------
+    value : str
+        Model, dataset, species or group name.
+
+    Returns
+    -------
+    str
+        The supplied name.
+
+    Raises
+    ------
+    ValueError
+        If the name is empty, denotes a current or parent directory, or
+        contains a path separator or null character.
+    """
     if (
         not isinstance(value, str)
         or not value

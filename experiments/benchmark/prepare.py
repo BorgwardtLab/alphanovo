@@ -296,7 +296,7 @@ def finish_preparation(
     output: Path,
     references: list[pd.DataFrame],
     mappings: list[pd.DataFrame],
-    summary: dict,
+    summary: dict | list,
 ) -> None:
     """Save reference tables, format mappings, and a report in the final directory.
 
@@ -306,27 +306,10 @@ def finish_preparation(
         Temporary preparation directory and fresh final destination.
     references, mappings : list of pandas.DataFrame
         Per-file reference annotations and native HDF/MGF entry mappings.
-    summary : dict
+    summary : dict or list
         Workflow-specific preparation report written to summary.json.
     """
     (staging / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    finish_preparation_tables(staging, output, references, mappings)
-
-
-def finish_preparation_tables(
-    staging: Path, output: Path, references: list[pd.DataFrame], mappings: list[pd.DataFrame]
-) -> None:
-    """Write the prepared reference and input-mapping tables, then move the staging directory into place.
-
-    Parameters
-    ----------
-    staging : pathlib.Path
-        Temporary directory holding the prepared inputs.
-    output : pathlib.Path
-        Final preparation directory, which must not exist yet.
-    references, mappings : list of pandas.DataFrame
-        Per-input reference PSMs and input mappings to concatenate.
-    """
     reference = pd.concat([frame for frame in references if not frame.empty], ignore_index=True)
     mapping = pd.concat([frame for frame in mappings if not frame.empty], ignore_index=True)
     assert not reference.empty, "preparation retained no PSMs"

@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 
 from experiments.benchmark import nine_species_composite
 from experiments.benchmark.bootstrap_metrics import bootstrap_group
-from experiments.benchmark.nine_species_products import BAR_METRICS, load_bootstrap_products
+from experiments.benchmark.nine_species_products import load_bootstrap_products
 from experiments.benchmark.score import run
 from experiments.benchmark.scoring import write_scores
 
@@ -103,11 +103,10 @@ def test_figure_model_selection_reuses_complete_suite_outputs(products):
             seed=7,
         )
     evidence = load_bootstrap_products(root, counts, models)
-    assert set(evidence.direct.model) == {"AlphaNovo"}
-    assert {key[2] for key in evidence.replicates} == {"AlphaNovo"}
+    assert set(evidence.model) == {"AlphaNovo"}
 
 
-def test_render_entry_reads_standard_suite_products_without_sampling(tmp_path, monkeypatch, labeled_references):
+def test_render_entry_reads_standard_suite_products(tmp_path, monkeypatch, labeled_references):
     identities = [
         (benchmark, f"species_{species}", f"spectrum_{index}", backbone)
         for benchmark in ("nine_species", "nine_species_deleaked")
@@ -141,18 +140,8 @@ def test_render_entry_reads_standard_suite_products_without_sampling(tmp_path, m
     config_render = tmp_path / "render.json"
     config_render.write_text(json.dumps({"scored_root": "scored", "registry_root": "."}))
 
-    # A joint permutation preserves every summary while distinguishing saved draws from a repeat of the seeded run.
-    bundle = tmp_path / "scored/bootstrap/results/nine_species/species_0/bootstrap.npz"
-    with np.load(bundle, allow_pickle=False) as archive:
-        saved = {key: np.roll(archive[key], 1) for key in archive.files}
-    np.savez_compressed(bundle, **saved)
-
     def inspect_figure_inputs(catalog, evidence, counts, models, output_dir):
         direct = nine_species_composite._validate_render_inputs(catalog, evidence, counts, models)
-        for metric in BAR_METRICS:
-            np.testing.assert_array_equal(
-                evidence.replicates[("nine_species", "species_0", "AlphaNovo", metric)], saved[f"AlphaNovo__{metric}"]
-            )
         assert len(direct) == 36
         assert direct.point.eq(0.5).all()
         assert nine_species_composite._uncertainty_caption(catalog.curves, direct).startswith(
