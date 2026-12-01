@@ -59,7 +59,5 @@ corresponding suite tables by benchmark population and model.
 
 The suite retains `inputs/checkpoint/model-epoch07-step091472-peprecall0.5983.ckpt`
 and the resolved HLA settings in `provenance/inference/checkpoint_861759_hla.yaml`.
-Both decoders used ten beams each with `model.use_constraints=false` and
-precursor-window matching. Formatting selected rank 0 from the twenty returned
-candidates. The [benchmark preset](run_alphanovo.yaml) disables prediction
-annotation.
+For the decoder settings and candidate selection, see
+[AlphaNovo inference](methodology.md#alphanovo-inference).

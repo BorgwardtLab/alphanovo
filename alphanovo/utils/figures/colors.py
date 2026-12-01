@@ -25,6 +25,14 @@ RESIDUE_CLASS_HEX = {
     "hydrophobic": "#4e554e",
     "basic": "#4276b6",
 }
+RESIDUE_CLASS_BY_RESIDUE = {
+    **dict.fromkeys("DE", "acidic"),
+    **dict.fromkeys("NQST", "polar uncharged"),
+    **dict.fromkeys("CGP", "special"),
+    **dict.fromkeys("AILMV", "nonpolar"),
+    **dict.fromkeys("FWY", "hydrophobic"),
+    **dict.fromkeys("HKR", "basic"),
+}
 
 
 def xic_colors(count: int) -> list[str]:

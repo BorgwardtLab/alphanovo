@@ -9,8 +9,7 @@ import pandas as pd
 
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.logo import draw_logo_letter
-from experiments.dark_immunopeptidome.data import RESIDUE_CLASS_BY_RESIDUE
-from experiments.immunopeptidomics.shared.motifs import AA_TO_IDX, AMINO_ACIDS, ic_weighted_similarity, merge_il
+from experiments.immunopeptidomics.shared.motifs import AA_TO_IDX, AMINO_ACIDS, merge_il
 
 Y_MAX_BITS = 4.4
 MIN_LETTER_HEIGHT_BITS = 0.04
@@ -42,7 +41,7 @@ def style_axes(ax: plt.Axes) -> None:
     )
 
 
-def draw_logo_stack(ax: plt.Axes, info: pd.DataFrame, *, direction: int = 1) -> float:
+def draw_logo_stack(ax: plt.Axes, info: pd.DataFrame, *, direction: int = 1) -> None:
     """Draw amino-acid stacks growing upward or downward from zero.
 
     Stack smaller glyphs first and keep letters upright in both directions.
@@ -57,11 +56,6 @@ def draw_logo_stack(ax: plt.Axes, info: pd.DataFrame, *, direction: int = 1) -> 
     direction : int, optional
         ``+1`` to grow up, ``-1`` to grow down.
 
-    Returns
-    -------
-    float
-        The tallest stacked height (bits) over all positions.
-
     Example
     -------
     >>> import matplotlib
@@ -72,11 +66,11 @@ def draw_logo_stack(ax: plt.Axes, info: pd.DataFrame, *, direction: int = 1) -> 
     >>> info = pd.DataFrame({aa: [0.0] for aa in "ACDEFGHIKLMNPQRSTVWY"})
     >>> info.loc[0, "A"] = 2.0
     >>> fig, ax = plt.subplots()
-    >>> round(draw_logo_stack(ax, info), 1)
-    2.0
+    >>> draw_logo_stack(ax, info)
+    >>> len(ax.patches)
+    1
     >>> plt.close(fig)
     """
-    max_total = 0.0
     for position in range(1, len(info) + 1):
         cumulative = 0.0
         row = info.iloc[position - 1]
@@ -87,10 +81,8 @@ def draw_logo_stack(ax: plt.Axes, info: pd.DataFrame, *, direction: int = 1) -> 
                 continue
             y = cumulative if direction > 0 else cumulative - height_bits
             rect = (position - LETTER_WIDTH / 2, y, LETTER_WIDTH, height_bits)
-            draw_logo_letter(ax, amino_acid, rect, RESIDUE_CLASS_BY_RESIDUE)
+            draw_logo_letter(ax, amino_acid, rect)
             cumulative += direction * height_bits
-        max_total = max(max_total, abs(cumulative))
-    return max_total
 
 
 def _sequence_width(*sequence_groups: list[str]) -> int | None:
@@ -207,19 +199,18 @@ def draw_mirror_logo(  # noqa: PLR0913 - core alignment and facet geometry vary 
     *,
     open_groove: bool = False,
     core_start: int = 0,
-    core_length: int = 9,
+    core_length: int,
     position_labels: Sequence[str] | None = None,
     context_x: float | None = None,
     context_alignment: str = "center",
     ylim: float = Y_MAX_BITS,
     label_fs: float = FONT_LABEL,
     tick_fs: float = FONT_TICK,
-    population_counts: dict[str, int] | None = None,
-) -> dict[str, float]:
+) -> None:
     """Draw paired sequence logos above and below zero on a shared bits scale.
 
-    Gap-padded terminal positions use only observed residues. Similarity uses the
-    declared binding core. The logo displays isoleucine and leucine together as L.
+    Gap-padded terminal positions use only observed residues. The logo displays
+    isoleucine and leucine together as L.
 
     Parameters
     ----------
@@ -227,12 +218,12 @@ def draw_mirror_logo(  # noqa: PLR0913 - core alignment and facet geometry vary 
         Target axes.
     up, down : list[str]
         Equal-width aligned sequences for the upper and lower logo. ``-`` represents a missing terminal
-        residue.
+        residue. Empty facets use the width of the position labels or the binding core.
     open_groove : bool, optional
         Shade the observed residues outside the declared binding core.
     core_start : int, optional
         Zero-based position where the binding core begins.
-    core_length : int, optional
+    core_length : int
         Number of positions in the binding core.
     position_labels : collections.abc.Sequence[str] or None, optional
         Labels for every aligned position. Defaults to one-based consecutive positions.
@@ -244,13 +235,6 @@ def draw_mirror_logo(  # noqa: PLR0913 - core alignment and facet geometry vary 
         Bits ceiling, applied symmetrically.
     label_fs, tick_fs : float, optional
         Font sizes for the context labels and ticks.
-    population_counts : dict or None, optional
-        Supplying counts allows an empty motif with width given by its position labels or binding core.
-
-    Returns
-    -------
-    dict[str, float]
-        Sequence counts for each side and their core-motif similarity.
 
     Example
     -------
@@ -259,17 +243,15 @@ def draw_mirror_logo(  # noqa: PLR0913 - core alignment and facet geometry vary 
     >>> import matplotlib.pyplot as plt
     >>> from experiments.immunopeptidomics.shared.logo import draw_mirror_logo
     >>> fig, ax = plt.subplots()
-    >>> stats = draw_mirror_logo(ax, ["APRTEINGY"] * 4, ["APRTEINGY"] * 3)
-    >>> int(stats["n_up"]), int(stats["n_down"]), round(stats["similarity"], 3)
-    (4, 3, 1.0)
+    >>> draw_mirror_logo(ax, ["APRTEINGY"] * 4, ["APRTEINGY"] * 3, core_length=9)
+    >>> len(ax.get_xticks())
+    9
     >>> plt.close(fig)
     """
     if not math.isfinite(ylim) or ylim <= 0:
         raise ValueError(f"ylim must be positive and finite, got {ylim}")
     width = _sequence_width(up, down)
     if width is None:
-        if population_counts is None:
-            raise ValueError("at least one mirrored side must contain an aligned sequence")
         width = len(position_labels) if position_labels is not None else core_start + core_length
     core_stop = core_start + core_length
     if core_start < 0 or core_length <= 0 or core_stop > width:
@@ -287,8 +269,8 @@ def draw_mirror_logo(  # noqa: PLR0913 - core alignment and facet geometry vary 
     if context_alignment not in {"left", "center", "right"}:
         raise ValueError(f"invalid context label alignment: {context_alignment!r}")
 
-    up_heights, up_freq, _ = _aligned_sequences_to_heights(up, width)
-    down_heights, down_freq, _ = _aligned_sequences_to_heights(down, width)
+    up_heights, _, _ = _aligned_sequences_to_heights(up, width)
+    down_heights, _, _ = _aligned_sequences_to_heights(down, width)
     draw_logo_stack(ax, _display_isoleucine_as_leucine(up_heights))
     draw_logo_stack(ax, _display_isoleucine_as_leucine(down_heights), direction=-1)
     ax.axhline(0.0, color="#444444", linewidth=plot_settings.linewidths["large"])
@@ -307,10 +289,6 @@ def draw_mirror_logo(  # noqa: PLR0913 - core alignment and facet geometry vary 
         _mark_open_groove(ax, core_start, core_stop, width)
     _draw_mirror_context_labels(ax, context_x, ylim, label_fs, context_alignment)
     style_axes(ax)
-
-    core = slice(core_start, core_stop)
-    sim = ic_weighted_similarity(down_freq[core], up_freq[core])[0] if up and down else float("nan")
-    return {"n_up": float(len(up)), "n_down": float(len(down)), "similarity": sim}
 
 
 def _mark_open_groove(ax: plt.Axes, core_start: int, core_stop: int, width: int) -> None:

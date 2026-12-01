@@ -43,7 +43,7 @@ def mirror_population(
     Returns
     -------
     MirrorPopulation
-        Retained nine-mers, paired sequences and counts for each exclusion.
+        Paired nine-mers and counts of eligible and excluded PSMs.
     """
     reference = lab[_allele_mask(lab, binders, allele, genotypes)]
     attributed = reference[reference["nAA"] == CORE_LEN]
@@ -61,7 +61,6 @@ def mirror_population(
         }
     )
     return MirrorPopulation(
-        attributed["pep_gt"].tolist(),
         joined.loc[retained, "pep_gt"].tolist(),
         joined.loc[retained, "pep_pred"].tolist(),
         counts,

@@ -1,18 +1,24 @@
 # Evaluation methods
 
-The independently configured reference table declares the complete population.
-Formatted predictions align by `(dataset, species, input_file, input_entry_id)`;
-omitted predictions become abstentions. Duplicate or extra entry predictions and
-invalid references stop scoring. Preparation deduplicates exact PSMs within each
-dataset/species by acquisition identity and parsed peptide annotations, retaining
-the first occurrence. Distinct labels for one spectrum remain separate entries,
-each with its own prediction. Scoring never deduplicates or selects references.
+The independently configured reference table declares the complete population
+after [PSM selection](preparation.md#psm-selection). Scoring aligns formatted
+predictions to these references by `(dataset, species, input_file, input_entry_id)`.
+Duplicate or extra entry predictions and invalid references stop scoring.
 
 The baselines repository formats each model's predictions with the residue
 masses supplied by that model. Benchmark scoring and model evaluation use the
 same mass-matching functions in `alphanovo.utils.mass_metrics`. Benchmarks
 report raw peptide and amino-acid precision and recall, plus curves ranked by
 native confidence.
+
+## AlphaNovo inference
+
+The benchmark preset uses ten beams per direction, disables mass constraints
+during beam search (`model.use_constraints=false`) and uses the precursor
+isolation window for matching. The minimum peak intensity is zero. The preset saves candidate
+CSVs with reference metrics and prediction annotation disabled. Formatting
+decodes the candidates with the checkpoint vocabulary and selects rank 0 from
+the twenty candidates returned for each reference PSM.
 
 ## Matching and denominators
 
@@ -45,9 +51,10 @@ AA recall         = A / reference residues
 AA precision      = A / predicted residues
 ```
 
-Abstentions remain recall misses. Predictions with unresolved residues count
-toward precision denominators. Resolved prefixes can receive partial amino-acid
-credit before a NaN residue makes subsequent cumulative masses unresolved.
+Missing predictions and explicit abstentions count as recall misses. Predictions
+with unresolved residues count toward precision denominators. Resolved prefixes can
+receive partial amino-acid credit before a NaN residue makes subsequent
+cumulative masses unresolved.
 For a nonempty reference population with no emissions, raw precision is one
 and recall is zero. Both are undefined for an empty reference population.
 Bootstrap samples with no emissions have undefined precision. Predictions

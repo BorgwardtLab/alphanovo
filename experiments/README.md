@@ -29,8 +29,6 @@ Its [SLURM examples](benchmark/README.md#slurm-submissions-and-dependencies) sho
 concrete commands, retained job IDs and explicit dependencies, including the
 fan-in from several formatted models to one comparison.
 
-The DIA and entrapment workflows submit dependent jobs with Submitit.
-`workflow.executor` configures the executor and `workflow.stages` sets the
-resources for each stage. Errors from the selected partition or GPU request
-propagate to the caller. See the [DIA guide](../docs/dia_search_workflow.md),
-[entrapment guide](entrapment/README.md), and [benchmark guide](benchmark/README.md).
+The [DIA](../docs/dia_search_workflow.md) and [entrapment](entrapment/README.md)
+workflows submit dependent jobs using the shared
+[Submitit workflow settings](benchmark/preparation.md#workflow-submission).

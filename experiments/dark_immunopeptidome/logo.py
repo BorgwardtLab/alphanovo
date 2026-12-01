@@ -12,7 +12,7 @@ from matplotlib import pyplot as plt
 
 from alphanovo.utils.figures.logo import draw_logo_letter
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.dark_immunopeptidome.data import AMINO_ACIDS, RESIDUE_CLASS_BY_RESIDUE
+from experiments.dark_immunopeptidome.data import AMINO_ACIDS
 
 GLYPH_WIDTH = 0.88
 
@@ -95,6 +95,6 @@ def draw_logo(ax: plt.Axes, info: pd.DataFrame) -> None:
             for residue, height in values.items():
                 bottom = cumulative if sign == 1 else -cumulative - height
                 rect = (cast("float", position) - GLYPH_WIDTH / 2, bottom, GLYPH_WIDTH, height)
-                draw_logo_letter(ax, residue, rect, RESIDUE_CLASS_BY_RESIDUE)
+                draw_logo_letter(ax, residue, rect)
                 cumulative += height
     ax.set_xlim(0.5, len(info) + 0.5)

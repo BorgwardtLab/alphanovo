@@ -617,19 +617,46 @@ def _style_hla_axis(ax: Axes) -> None:
     ax.title.set_fontsize(FIGURE_TEXT_SIZE_PT)
 
 
+def _draw_length_metric(ax: Axes, data: HlaRowData, metric: str, bins: novor.LengthBins) -> None:
+    """Draw per-model accuracy over the reference PSM counts in each length bin."""
+    counts = data.counts
+    hla.count_backdrop(
+        ax,
+        counts.to_numpy(),
+        label_rotation=bins.count_label_rotation,
+        inside_label_bins={counts.index.get_loc(label) for label in bins.inside_label_bins},
+    )
+    xs = range(len(counts))
+    for model in hla.draw_order(data.metric_frames):
+        values = data.metric_frames[model].set_index(bins.labels.name)[metric].reindex(counts.index)
+        ax.plot(
+            xs,
+            values,
+            color=BASELINE_COLORS[model],
+            marker=hla.BASELINE_MARKERS[model],
+            markersize=PERFORMANCE_MARKER_SIZE_PT,
+            clip_on=False,
+        )
+    assert len(ax.lines) == len(data.metric_frames)
+    for text in ax.texts:
+        text.set_fontsize(ANNOTATION_SIZE_PT)
+    ax.set_xticks(
+        xs,
+        [str(label) for label in counts.index],
+        rotation=bins.tick_rotation,
+        ha="right" if bins.tick_rotation else "center",
+    )
+    ax.set_ylim(0, 1)
+    ax.grid(axis="y", color="#dddddd", linewidth=plot_settings.linewidths["small"], zorder=0)
+
+
 def _draw_length_panels(axes: HlaAxes, data: HlaRowData) -> None:
-    draw = hla1.draw_length_metric if data.kind == "hla1" else hla2.draw_length_metric
+    bins = hla1.LENGTH_BINS if data.kind == "hla1" else hla2.LENGTH_BINS
     for ax, metric, title, ylabel in (
         (axes.recall, "novor_recall", "Recall", "Matched / labelled PSMs"),
         (axes.precision, "novor_precision", "Precision", "Matched / emitted PSMs"),
     ):
-        draw(ax, data.metric_frames, metric, title, data.counts)
-        assert len(ax.lines) == len(data.metric_frames)
-        for line in ax.lines:
-            line.set_markersize(PERFORMANCE_MARKER_SIZE_PT)
-            line.set_clip_on(False)
-        for text in ax.texts:
-            text.set_fontsize(ANNOTATION_SIZE_PT)
+        _draw_length_metric(ax, data, metric, bins)
         ax.set_xlabel("Peptide length (aa)")
         ax.set_ylabel(ylabel)
         ax.set_yticks([0.0, 0.5, 1.0])
@@ -649,6 +676,7 @@ def _draw_motifs(fig: Figure, axes: HlaAxes, data: HlaRowData, row_bottom: float
             motif.prediction,
             open_groove=open_groove,
             core_start=hla2_motifs.FLANK_RESIDUES if open_groove else 0,
+            core_length=hla2_motifs.BINDING_CORE_LENGTH if open_groove else hla1_motifs.CORE_LEN,
             position_labels=hla2_motifs.MOTIF_POSITION_LABELS if open_groove else None,
             context_x=hla2_motifs.CONTEXT_LABEL_X_BY_ALLELE.get(motif.allele) if open_groove else None,
             context_alignment=(
@@ -657,7 +685,6 @@ def _draw_motifs(fig: Figure, axes: HlaAxes, data: HlaRowData, row_bottom: float
             ylim=ylim,
             tick_fs=FIGURE_TEXT_SIZE_PT,
             label_fs=FIGURE_TEXT_SIZE_PT,
-            population_counts=motif.population_counts,
         )
         ax.set_title(
             f"{motif.allele}    N={len(motif.search):,}",
@@ -684,20 +711,13 @@ def _draw_motifs(fig: Figure, axes: HlaAxes, data: HlaRowData, row_bottom: float
 
 
 def _draw_recovery_panel(ax: Axes, data: HlaRowData) -> None:
-    draw_recovery_counts(ax, data.recovery)
     denominator = int(data.recovery["gt_peptides"].iloc[0])
-    counts = data.recovery["correctly_assigned_unique_peptides"].to_numpy()
-    fractions = counts / denominator
-    if len(ax.patches) != len(fractions) or len(ax.texts) != len(fractions):
-        raise AssertionError("search-recovery artists do not match the model count")
-    for patch, fraction in zip(ax.patches, fractions, strict=True):
-        patch.set_width(float(fraction))
-    for text, fraction in zip(ax.texts, fractions, strict=True):
-        text.set_text(f"{fraction:.1%}")
-        text.set_fontsize(ANNOTATION_SIZE_PT)
-        text.set_x(float(fraction) + 0.015)
+    if denominator <= 0:
+        raise ValueError(f"search-peptide denominator must be positive, got {denominator}")
+    draw_recovery_counts(ax, data.recovery, annotation_size_pt=ANNOTATION_SIZE_PT)
+    ax.grid(axis="x", color="#dddddd", linewidth=plot_settings.linewidths["small"], zorder=0)
     ax.set_yticks(
-        range(len(fractions)),
+        range(len(data.recovery)),
         model_abbreviations(tuple(str(model) for model in data.recovery.index)),
         fontsize=CELL_TICK_LABEL_SIZE_PT,
     )

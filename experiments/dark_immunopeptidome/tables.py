@@ -18,6 +18,7 @@ from hydra import compose, initialize_config_dir
 from loguru import logger
 from omegaconf import OmegaConf
 
+from alphanovo.utils.figures.colors import RESIDUE_CLASS_BY_RESIDUE
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, build_swap_table, variant_map
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -50,7 +51,7 @@ def _response(matrix: pd.DataFrame, cell_line_wells: dict, *, by_class: bool) ->
     for population in (mpnst_dia.CANONICAL, mpnst_dia.NONCANONICAL):
         frame = matrix.loc[matrix["population"].eq(population)]
         residues = frame["peptide"].str[-1]
-        groups = residues.map(data.RESIDUE_CLASS_BY_RESIDUE) if by_class else residues
+        groups = residues.map(RESIDUE_CLASS_BY_RESIDUE) if by_class else residues
         counts = (
             pd.DataFrame(
                 {name: groups, "untreated": frame[untreated].sum(axis=1), "treated": frame[treated].sum(axis=1)}

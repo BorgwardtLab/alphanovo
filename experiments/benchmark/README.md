@@ -11,7 +11,7 @@ For the current main figure and Nine Species supplement, use the
 [checkpoint 861759 reproduction recipe](checkpoint_861759.md), which identifies
 the retained campaign inputs and exact rendering commands.
 
-Run public commands from this repository root after `uv sync --extra dev`. The
+Start in the repository root after `uv sync --extra dev`. The
 examples use absolute campaign paths and separate native, formatted and scored
 outputs:
 
@@ -32,18 +32,14 @@ uv run python -m experiments.benchmark.prepare "$CAMPAIGN_ROOT/config/prepare.ya
 ```
 
 This writes equivalent labeled HDF/MGF inputs, `references.parquet`,
-`input_mapping.parquet`, `references.yaml` and a population summary. Preparation
-selects the cohort once; distinct labels for one acquisition remain separate PSM
-entries. Follow the [preparation guide](preparation.md) for the YAML schema,
-acquisition reconstruction, Nine Species and PTM construction.
+`input_mapping.parquet`, `references.yaml` and a population summary. See the
+preparation guide for the [PSM selection rule](preparation.md#psm-selection),
+YAML schema, acquisition reconstruction, Nine Species and PTM construction.
 
 ## Model inference
 
-Inference uses ten beams per direction and returns twenty candidates. The preset
-disables mass constraints during beam search (`model.use_constraints=false`) and
-uses the precursor isolation window for matching. The minimum peak intensity is
-zero. Formatting decodes tokens with the checkpoint vocabulary and selects one
-candidate per reference PSM.
+The [AlphaNovo inference settings](methodology.md#alphanovo-inference) describe
+beam search, precursor matching and candidate selection.
 
 AlphaNovo consumes the prepared HDF. Select the checkpoint, one prepared file and
 its native output directory through [`run_alphanovo.yaml`](run_alphanovo.yaml):
@@ -59,8 +55,6 @@ uv run python scripts/inference.py +benchmark=run_alphanovo \
 Remove `--cfg job` for direct execution, or replace it with `--multirun` for the
 preset's SLURM launcher. Each prepared file runs separately;
 its output contains `<name>_predictions.csv` with native token IDs and confidence.
-The preset disables reference metrics and prediction annotation, finishing after
-saving candidate CSVs while retaining complete labels in the prepared files.
 Set `inference.annotate_predictions=true` to add fragment bags and precursor
 metrics; spectral-library export (`inference.save_speclib=true`) requires this
 option. General inference keeps annotation enabled by default.
@@ -150,10 +144,8 @@ uv run python -m experiments.benchmark.score "$CAMPAIGN_ROOT/config/scoring.yaml
 
 This writes `master_table.csv`, per-model `psm/` tables, paired bootstrap products
 under `bootstrap/results/`, and saved `curves/` and `regime_curves/` with settings
-and reference PSM denominators. The scorer includes missing predictions as recall
-misses; duplicate or unexpected predictions and invalid references fail. It uses
-`alphanovo.utils.mass_metrics`. See [methods](methodology.md) for emission,
-precision and uncertainty definitions.
+and reference PSM denominators. See the [evaluation methods](methodology.md#matching-and-denominators)
+for how missing predictions affect recall and precision.
 
 To analyze one declared cohort with the same configuration, add
 `--dataset five_deleaked --species chromera_velia`. Its products go under
@@ -169,13 +161,23 @@ Rendering requires system-installed Arimo (`fonts-croscore`). The
 For Figure 2, configure the HLA cohorts, full and held-out references, model
 predictions, binding annotations and fresh score destinations in the campaign's
 [HLA configuration](config/hla.json).
+Run HLA scoring and rendering from the suite root because reference paths in
+`cohort.json` resolve from the working directory.
 
 Save both HLA accuracy products before rendering:
 
 ```bash
 export HLA_CAMPAIGN_CONFIG="$CAMPAIGN_ROOT/config/hla.json"
-uv run python -m experiments.immunopeptidomics.shared.novor hla1_pxd6939
-uv run python -m experiments.immunopeptidomics.shared.novor hla2_pxd6939
+for cohort in hla1_pxd6939 hla2_pxd6939; do
+  uv run python - "$cohort" <<'PY'
+import os
+import typer
+from experiments.immunopeptidomics.shared.novor import save_scores
+
+os.chdir(os.environ["CAMPAIGN_ROOT"])
+typer.run(save_scores)
+PY
+done
 ```
 
 These commands write `psm/<model>.parquet`, `metrics.csv` and `deleaked/` products
@@ -195,8 +197,14 @@ export BENCHMARK_SUITE_ROOT="$CAMPAIGN_ROOT/scored/species"
 export BENCHMARK_CONFIG_ROOT="$CAMPAIGN_ROOT/config/figures"
 figure_dir="$CAMPAIGN_ROOT/figures/species_hla"
 
-uv run python -m experiments.benchmark.compositing.render_benchmark \
-  --refresh-data --output-dir "$figure_dir"
+export render_hla='
+import os
+from experiments.benchmark.compositing.render_benchmark import app
+
+os.chdir(os.environ["CAMPAIGN_ROOT"])
+app()
+'
+uv run python -c "$render_hla" --refresh-data --output-dir "$figure_dir"
 
 uv run python -m experiments.benchmark.compositing.render_unfiltered_bars \
   --figure-data "$figure_dir/cache/base_figure_data.zip" \
@@ -336,8 +344,7 @@ sbatch --chdir="$ALPHANOVO_CHECKOUT" --job-name=benchmark-render-species-hla \
   --partition=p.hpcl94c --cpus-per-task=2 --mem=16G --time=01:00:00 \
   --dependency="afterok:${scoring_job}:${hla1_job}:${hla2_job}" \
   --output="$CAMPAIGN_ROOT/logs/%j_render_species_hla.out" \
-  --wrap="uv run --no-sync python -m experiments.benchmark.compositing.render_benchmark \
-    --refresh-data --output-dir '$CAMPAIGN_ROOT/figures/species_hla'"
+  --wrap='uv run --no-sync python -c "$render_hla" --refresh-data --output-dir "$CAMPAIGN_ROOT/figures/species_hla"'
 ```
 
 The [canonical benchmark suite](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/README.md)

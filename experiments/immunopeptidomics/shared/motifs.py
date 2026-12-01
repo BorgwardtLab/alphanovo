@@ -15,12 +15,11 @@ AA_TO_IDX = {aa: i for i, aa in enumerate(AMINO_ACIDS)}
 
 @dataclass
 class MirrorPopulation:
-    """Eligible search sequences, same-entry search/prediction pairs and filtering counts.
+    """Same-entry search/prediction pairs and counts of eligible and excluded PSMs.
 
     Motif agreement measures binding plausibility conditional on the binding predictor.
     """
 
-    search: list[str]
     paired_search: list[str]
     paired_prediction: list[str]
     counts: dict[str, int]
@@ -124,7 +123,7 @@ def _position_similarity(observed_row: np.ndarray, reference_row: np.ndarray) ->
 def ic_weighted_similarity(observed: np.ndarray, reference: np.ndarray) -> tuple[float, float]:
     """Return the IC-weighted (Spearman r, JS distance) between two matrices.
 
-    Used by paired mirror logos to compare their aligned binding-core matrices.
+    The supplementary motif summary compares aligned search and prediction binding cores.
 
     Parameters
     ----------

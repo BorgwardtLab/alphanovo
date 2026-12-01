@@ -18,19 +18,31 @@ from experiments.benchmark.scoring import score_predictions as score_mass_predic
 from experiments.immunopeptidomics.shared import denovo_spectra as ds
 from experiments.immunopeptidomics.shared import input_evidence as ie
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS, variant
-from experiments.immunopeptidomics.shared.search_recovery import recovery_counts
 
 
 def _reference_labels(gt: str, cohort_path: str) -> pd.DataFrame:
-    labels = ie.cohort_labels(gt, cohort_path)
+    labels = ie.cohort_labels(gt, cohort_path).drop(columns="peptide_unmod", errors="ignore")
     return labels.assign(
-        peptide_unmod=labels.sequence,
         nAA=labels.sequence.str.len(),
         pep_gt=labels.sequence.str.replace("I", "L", regex=False),
     )
 
 
-def _reference_frame(gt: str, cohort_path: str) -> pd.DataFrame:
+def reference_frame(gt: str, cohort_path: str) -> pd.DataFrame:
+    """Load HLA reference PSMs with their PTM-aware target masses.
+
+    Parameters
+    ----------
+    gt : str
+        Prepared reference Parquet.
+    cohort_path : str
+        Cohort JSON declaring the full reference and its acquisition runs.
+
+    Returns
+    -------
+    pandas.DataFrame
+        PSMs in reference order with their lengths, I/L-normalized backbones and residue masses.
+    """
     labels = _reference_labels(gt, cohort_path)
     labels["target_masses"] = [
         reference_residue_masses(row.sequence, row.mods, row.mod_sites).tolist()
@@ -77,7 +89,7 @@ def save_scores(benchmark_key: str) -> None:
     output = Path(benchmark.eval_dir)
     if output.exists():
         raise FileExistsError(output)
-    full = _reference_frame(benchmark.gt, benchmark.cohort_path)
+    full = reference_frame(benchmark.gt, benchmark.cohort_path)
     heldout = ie.cohort_labels(benchmark.gt_deleaked, benchmark.cohort_path)
     positions = pd.Series(range(len(full)), index=ie.entry_keys(full))
     heldout_positions = positions.loc[ie.entry_keys(heldout)].to_numpy()
@@ -180,6 +192,47 @@ def summarize(frame: pd.DataFrame) -> dict:
     }
 
 
+def _peptide_set(values: pd.Series) -> set[str]:
+    peptides = set(values.dropna().astype(str))
+    peptides.discard("")
+    return peptides
+
+
+def recovery_counts(spectra_by_model: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """Count reference backbones recovered by PTM-aware matches on their labelled spectra.
+
+    Parameters
+    ----------
+    spectra_by_model : dict[str, pd.DataFrame]
+        Scored PSMs from the shared reference population, keyed by model.
+
+    Returns
+    -------
+    pd.DataFrame
+        Unique reference and recovered backbone counts and recovery rates per model.
+    """
+    if not spectra_by_model:
+        raise ValueError("at least one model spectrum table is required")
+    rows = []
+    for model, frame in spectra_by_model.items():
+        missing = {"pep_gt", "is_correct"} - set(frame.columns)
+        if missing:
+            raise ValueError(f"spectrum table lacks required columns: {sorted(missing)}")
+        search_peptides = _peptide_set(frame["pep_gt"])
+        correctly_assigned = _peptide_set(frame.loc[frame["is_correct"], "pep_gt"])
+        rows.append(
+            {
+                "model": model,
+                "gt_peptides": len(search_peptides),
+                "correctly_assigned_unique_peptides": len(correctly_assigned),
+                "reference_backbone_recall": len(correctly_assigned) / len(search_peptides)
+                if search_peptides
+                else np.nan,
+            }
+        )
+    return pd.DataFrame(rows).set_index("model").sort_values("correctly_assigned_unique_peptides")
+
+
 @dataclass(frozen=True)
 class LengthBins:
     """Right-closed peptide length intervals and their displayed labels."""
@@ -187,6 +240,9 @@ class LengthBins:
     edges: tuple[float, ...]
     labels: pd.Index
     include_empty: bool
+    count_label_rotation: float = 0
+    inside_label_bins: tuple[str, ...] = ()
+    tick_rotation: float = 0
 
 
 def summarize_lengths(

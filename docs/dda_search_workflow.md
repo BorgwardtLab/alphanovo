@@ -21,7 +21,7 @@ uv run python scripts/dda_search.py \
 
 The cross-species profile uses the measured DDA acquisitions, HDF inputs, checkpoint and species proteomes used by the cross-species experiments. It defaults to `E_coli`; the profile lists the other supported species. Its output directory is separate from the entrapment experiment outputs.
 
-Hydra composes native Submitit configuration. `workflow.executor` supplies `AutoExecutor` constructor arguments; each stage supplies native `update_parameters` arguments. The workflow submits each stage with its own `workflow.stages.<stage>` settings and an `afterok` dependency on the preceding stage. Do not add Hydra's `-m` flag. Stage resources can be changed directly:
+Run the workflow without Hydra's `-m` flag. Each stage after the first depends on successful completion of the preceding stage (`afterok`). To adjust the search resources, override the [Submitit workflow settings](../experiments/benchmark/preparation.md#workflow-submission) as shown below.
 
 ```bash
 uv run python scripts/dda_search.py \

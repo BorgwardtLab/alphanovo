@@ -12,15 +12,6 @@ EXAMPLE_PEPTIDE = "ILWPVEITL"
 
 RESIDUE_CLASSES = ("acidic", "polar uncharged", "special", "nonpolar", "hydrophobic", "basic")
 
-RESIDUE_CLASS_BY_RESIDUE = {
-    **dict.fromkeys("DE", "acidic"),
-    **dict.fromkeys("NQST", "polar uncharged"),
-    **dict.fromkeys("CGP", "special"),
-    **dict.fromkeys("AILMV", "nonpolar"),
-    **dict.fromkeys("FWY", "hydrophobic"),
-    **dict.fromkeys("HKR", "basic"),
-}
-
 
 def library_screen(
     source_data: Path, contaminant_hits: Path, peptide_origins: Path, source_mapping: Path, binder_threshold: float

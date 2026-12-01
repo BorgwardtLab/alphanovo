@@ -53,6 +53,8 @@ uv run python scripts/preprocessing/convert_hdf_arrow.py arrow-to-hdf \
   --input /shared/curated/arrow --output outputs/curated.hdf
 ```
 
+### PSM selection
+
 Preparation reports excluded PSMs and distinct backbones separately from duplicate
 PSMs in each dataset/species cohort in `summary.json`. Training exclusion builds
 fail if any selected training label cannot be parsed.
@@ -66,7 +68,8 @@ maps separately; HDF inputs without acquisition metadata use their stored
 `spec_idx`. Generic converters store `spec_idx` and do not create
 `source_spectrum_id` or export `SOURCE_SPECTRUM_ID`. References and labeled files
 retain spectra with missing or zero acquisition charge. Inference skips those
-spectra, and scoring counts absent predictions as recall misses.
+spectra. See the [scoring denominators](methodology.md#matching-and-denominators)
+for how this affects recall.
 
 **TODO (user review pending):** Replace the acquisition-ID duplicate check in
 `write_prepared_inputs` with exact content comparison before assigning native
@@ -179,3 +182,10 @@ campaign artifacts in place.
 Source MGF/mzML conversion resolves numeric deltas within 0.02 Da of a compatible
 default modification. Stored HDF/Arrow annotations are validated as supplied.
 MGF exports use UniMod accessions where available and signed deltas otherwise.
+
+## Workflow submission
+
+For DDA, DIA and entrapment workflows, `workflow.executor` supplies the Submitit
+`AutoExecutor` constructor arguments. `workflow.stages.<stage>` supplies each
+job's resources through `update_parameters`. Submission errors for the selected
+partition or GPU request propagate to the caller.

@@ -49,7 +49,6 @@ def test_class_one_counts_missing_predictions_and_exclusions_without_shrinking_s
         predictions.loc[1, ["scan", "source_spectrum_id"]] = [1, "1"]
     binders = pd.DataFrame({"allele": [allele, allele], "peptide": ["AAAAAAAAA", "AAAAAAAA"]})
     population = hla1.mirror_population(labels, predictions, binders, allele, {"sample": [allele]})
-    assert len(population.search) == 6
     assert population.paired_search == ["AAAAAAAAA"]
     assert population.paired_prediction == ["LLLLLLLLL"]
     assert population.counts == {
@@ -97,9 +96,9 @@ def test_class_two_counts_predictor_conditioning_and_pairs_by_entry(prepared_hla
         ]
     )
     labels, predictions = prepared_hla_entries(labels), prepared_hla_entries(predictions)
-    lookups = hla2._build_core_lookups(cores, [allele])
+    lookups = hla2.build_core_lookups(cores, [allele])
     population = hla2.mirror_population(labels, predictions, lookups, allele)
-    assert len(population.search) == 4
+    assert population.counts["n_search"] == 4
     assert population.paired_search == population.paired_prediction == ["--QIIIIIIIIIRR-"]
     assert population.counts["n_search_nonbinder"] == 1
     assert population.counts["n_prediction_nonbinder"] == 1
@@ -132,7 +131,7 @@ def test_class_two_counts_unsupported_predictor_inputs_as_unscored(prepared_hla_
     )
 
     labels, predictions = prepared_hla_entries(labels), prepared_hla_entries(predictions)
-    population = hla2.mirror_population(labels, predictions, hla2._build_core_lookups(cores, [allele]), allele)
+    population = hla2.mirror_population(labels, predictions, hla2.build_core_lookups(cores, [allele]), allele)
 
     assert population.counts["n_search_unscored"] == 1
     assert population.counts["n_search_nonbinder"] == 0

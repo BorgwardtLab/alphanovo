@@ -50,7 +50,7 @@ def standardized_hla(tmp_path, prepared_hla_entries):
 
 
 def score_full(predictions, references, cohort):
-    reference = novor._reference_frame(str(references), str(cohort))
+    reference = novor.reference_frame(str(references), str(cohort))
     return novor.score_predictions(str(predictions), reference, model="AlphaNovo")
 
 
@@ -168,7 +168,6 @@ def test_hla_length_metrics_read_saved_counts_for_configured_models(hla_configur
     counts, _, metrics = novor.load_length_summary("hla_test", models, hla2_lengths.LENGTH_BINS, deleaked=False)
     assert counts.sum() == 4
     for model in models:
-        assert {"n_psms", "confidence_curve_status", "metric_endpoint"}.isdisjoint(metrics[model])
         summary = metrics[model].set_index("len_bin").loc["<=12"]
         assert summary["novor_recall"] == 0.25
         assert summary["novor_precision"] == pytest.approx(1 / 3)

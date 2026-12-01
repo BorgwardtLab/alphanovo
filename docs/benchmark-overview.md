@@ -71,11 +71,8 @@ flowchart TD
   names, retention-time units, and training-exclusion files.
 - **Apply exclusions once:** match the reference peptide backbone after I/L
   normalization. The private runners consume this selected cohort.
-- **Deduplicate exact PSMs once:** within each dataset/species, retain the first
-  occurrence of `(source_file, source_spectrum_id, sequence, mods, mod_sites)`.
-- **Retain different labels for the same spectrum:** each peptide-spectrum match
-  (PSM) receives its own prepared entry and prediction. PSM counts and unique
-  acquisition-spectrum counts are reported separately.
+- Apply the [PSM selection rule](../experiments/benchmark/preparation.md#psm-selection)
+  before counting retained peptide-spectrum matches (PSMs) and unique acquisition spectra.
 - **Write both native formats from the retained entries:** preserve labels and
   peaks, assign entry IDs, and save the HDF/MGF mapping. A source file with no
   retained entries produces no native input; each requested cohort needs at
@@ -93,8 +90,8 @@ flowchart TD
 - **Precursor m/z:** MGF `PEPMASS` maps to HDF `precursor_mz_observed`.
 - **Charge:** MGF `CHARGE` maps to HDF `charge`. Supply acquisition charge
   upstream; a search-engine charge assignment can differ. Unknown charge is
-  represented as missing or zero on import and omitted from MGF export. These PSMs remain
-  in the references; a model's missing prediction remains a recall miss.
+  represented as missing or zero on import and omitted from MGF export. These
+  PSMs remain in the references. See the [scoring denominators](../experiments/benchmark/methodology.md#matching-and-denominators).
 - **Retention time:** the MGF importer reads `RTINSECONDS`, or converts
   `RTINMINUTES` to seconds. Preparation uses the configured HDF `rt_unit` and
   converts minutes to seconds for MGF export while retaining the HDF's units.
@@ -107,9 +104,9 @@ flowchart TD
   at reference storage precision and retention time, and writes complete files.
   [`curated_inputs.py`](../experiments/benchmark/curated_inputs.py) checks labeled
   acquisition HDFs, including observed precursor fields and isolation windows.
-- Nine Species cohorts are prepared with [`prepare.py`](../experiments/benchmark/prepare.py) from existing HDFs.
 
-Configuration examples: [shared preparation](../experiments/benchmark/preparation.md).
+For Nine Species inputs and configuration examples, see
+[shared preparation](../experiments/benchmark/preparation.md#curated-inputs).
 
 </details>
 
@@ -276,10 +273,10 @@ see the [evaluation methods](../experiments/benchmark/methodology.md).
 | HLA `psm/<model>.parquet`, `metrics.csv`, and `deleaked/` | Saved full/held-out mass-match counts with sample and allele metadata | HLA accuracy and recovery panels |
 | PDF and PNG figures | Editable vector figures and raster previews | Manuscript assembly and review |
 
-- **Resolve paths from the configuration:** preparation/scoring YAML paths are
-  relative to the YAML; HLA and Nine Species figure paths are relative to their
-  JSON. Acquisition-manifest paths resolve beside the manifest as documented in
-  [preparation](../experiments/benchmark/preparation.md).
+- Relative paths in preparation and scoring YAML files, `hla.json` and the
+  Nine Species figure JSON resolve beside their configuration file. Reference
+  paths in HLA `cohort.json` resolve from the working directory. For
+  acquisition-manifest paths, see [preparation](../experiments/benchmark/preparation.md#recover-acquisition-metadata).
 - **Use fresh output roots:** shared preparation and analysis reject an existing
   destination. Preparation writes in a temporary sibling directory, then
   renames it into place when complete. Analysis writes `analysis.log` under its

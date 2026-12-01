@@ -26,11 +26,24 @@ CONTEXT_LABEL_X_BY_ALLELE = {"DRB1*11:01": 15.0}
 CONTEXT_LABEL_ALIGNMENT_BY_ALLELE = {"DRB1*11:01": "right"}
 
 type _PeptideCores = dict[str, tuple[str, str]]
-type _CoreLookups = dict[tuple[str, str], _PeptideCores]
+type CoreLookups = dict[tuple[str, str], _PeptideCores]
 
 
-def _build_core_lookups(cores: pd.DataFrame, alleles: list[str]) -> _CoreLookups:
-    """Index the binding status and core of each I/L-normalized peptide."""
+def build_core_lookups(cores: pd.DataFrame, alleles: list[str]) -> CoreLookups:
+    """Index the binding status and core of each I/L-normalized peptide.
+
+    Parameters
+    ----------
+    cores : pd.DataFrame
+        NetMHCIIpan annotations with allele, set, peptide, core and rank_el columns.
+    alleles : list[str]
+        Typed alleles to include.
+
+    Returns
+    -------
+    CoreLookups
+        Peptide binding status and core indexed by allele and annotation set.
+    """
     # I/L-equivalent peptides can have different binding calls. Prefer a binder,
     # then explicit unscored and nonbinder calls over missing-core evidence.
     by_status: dict[str, dict[tuple[str, str, str], str]] = {
@@ -50,7 +63,7 @@ def _build_core_lookups(cores: pd.DataFrame, alleles: list[str]) -> _CoreLookups
         key = (str(row.allele), str(row.set), peptide)
         if by_status[status].setdefault(key, core) != core:
             raise ValueError(f"conflicting I/L-equivalent core assignments for {row.allele}: {peptide}")
-    lookups: _CoreLookups = {}
+    lookups: CoreLookups = {}
     for status, assignments in by_status.items():
         for (allele, source, peptide), core in assignments.items():
             lookups.setdefault((allele, source), {})[peptide] = (status, core)
@@ -87,7 +100,7 @@ def _sample_alleles(gt: pd.DataFrame) -> pd.DataFrame:
 def mirror_population(
     gt: pd.DataFrame,
     preds: pd.DataFrame,
-    core_lookups: _CoreLookups,
+    core_lookups: CoreLookups,
     allele: str,
 ) -> MirrorPopulation:
     """Return paired binding-core windows for samples carrying the allele.
@@ -99,7 +112,7 @@ def mirror_population(
     ----------
     gt, preds : pd.DataFrame
         Prepared reference PSMs and top-beam predictions, keyed by benchmark entry.
-    core_lookups : dict
+    core_lookups : CoreLookups
         Binding status and core by allele, annotation set and normalized peptide.
     allele : str
         HLA-II allele to attribute.
@@ -107,7 +120,7 @@ def mirror_population(
     Returns
     -------
     MirrorPopulation
-        Retained reference windows, paired windows and counts for each exclusion.
+        Paired binding-core windows and counts of eligible and excluded PSMs.
     """
     carriers = set(_sample_alleles(gt).loc[lambda frame: frame["allele"] == allele, "sample"])
     reference = gt.loc[gt["sample"].isin(carriers)].copy()
@@ -134,15 +147,13 @@ def mirror_population(
         usable.pep_pred, core_lookups.get((allele, DENOVO), {}), counts, "prediction"
     )
     paired = usable.dropna(subset=["prediction_window"])
-    search = attributed["search_window"].tolist()
     return MirrorPopulation(
-        search,
         paired["search_window"].tolist(),
         paired["prediction_window"].tolist(),
         {
             **counts,
             **prediction_counts,
-            "n_search": len(search),
+            "n_search": len(attributed),
             "n_paired": len(paired),
         },
     )
@@ -238,5 +249,5 @@ def top_allele_populations(
     predictions = load_top_beam(BENCHMARKS["hla2_pxd6939"].pred_dirs[DENOVO])
     cores = pd.read_parquet(CORES)
     alleles = top_powered_alleles(labelled, cores, count=count)
-    lookups = _build_core_lookups(cores, alleles)
+    lookups = build_core_lookups(cores, alleles)
     return {allele: mirror_population(labelled, predictions, lookups, allele) for allele in alleles}

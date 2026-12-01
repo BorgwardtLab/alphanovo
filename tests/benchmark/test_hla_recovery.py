@@ -5,10 +5,10 @@ import pytest
 
 from experiments.immunopeptidomics.hla_1 import motif_mirror as hla1_motifs
 from experiments.immunopeptidomics.hla_2 import motif_mirror as hla2_motifs
-from experiments.immunopeptidomics.shared import search_recovery
+from experiments.immunopeptidomics.shared import novor
 
 
-def test_recovery_counts_orders_models_over_one_shared_search_set() -> None:
+def test_recovery_counts_orders_models_by_recovered_backbones() -> None:
     first = pd.DataFrame(
         [
             {"pep_gt": "AAAA", "pep_pred": "AAAA", "is_correct": True},
@@ -18,9 +18,8 @@ def test_recovery_counts_orders_models_over_one_shared_search_set() -> None:
     )
     second = first.assign(is_correct=[True, False, False])
 
-    counts = search_recovery.recovery_counts({"first": first, "second": second})
+    counts = novor.recovery_counts({"first": first, "second": second})
 
-    assert "metric_endpoint" not in counts
     assert counts.index.tolist() == ["second", "first"]
     assert counts["gt_peptides"].tolist() == [3, 3]
     assert counts["correctly_assigned_unique_peptides"].tolist() == [1, 2]
@@ -52,9 +51,9 @@ def test_hla2_motif_power_and_psms_are_restricted_to_allele_carriers(prepared_hl
     assert hla2_motifs.top_powered_alleles(gt, cores, count=3) == [allele_b, allele_a]
     with pytest.raises(ValueError, match="count must be positive"):
         hla2_motifs.top_powered_alleles(gt, cores, count=0)
-    core_lookups = hla2_motifs._build_core_lookups(cores, [allele_a])
+    core_lookups = hla2_motifs.build_core_lookups(cores, [allele_a])
     population = hla2_motifs.mirror_population(gt, predictions, core_lookups, allele_a)
-    assert population.search == [f"--Q{'A' * 9}RR-"]
+    assert population.counts["n_search"] == 1
     assert population.paired_prediction == [prediction_a]
 
 
@@ -102,18 +101,16 @@ def hla1_motif_inputs(prepared_hla_entries):
 
 
 @pytest.mark.parametrize(
-    ("locus", "allele_expected", "sequence_expected", "psms_expected"),
-    [("A", "A*01:01", "A" * 9, 2), ("B", "B*07:02", "D" * 9, 2), ("C", "C*04:01", "G" * 9, 3)],
+    ("locus", "allele_expected", "psms_expected"),
+    [("A", "A*01:01", 2), ("B", "B*07:02", 2), ("C", "C*04:01", 3)],
 )
-def test_hla1_motifs_select_one_powered_allele_per_locus(
-    hla1_motif_inputs, locus, allele_expected, sequence_expected, psms_expected
-):
+def test_hla1_motifs_select_one_powered_allele_per_locus(hla1_motif_inputs, locus, allele_expected, psms_expected):
     labels, predictions, binders, genotypes = hla1_motif_inputs
     available = sorted(allele for allele in binders.allele if allele.startswith(f"{locus}*"))
     allele = hla1_motifs.best_powered_allele(labels, binders, genotypes, available)
     assert allele == allele_expected
     population = hla1_motifs.mirror_population(labels, predictions, binders, allele, genotypes)
-    assert population.search == [sequence_expected] * psms_expected
+    assert population.counts["n_search"] == psms_expected
     assert population.paired_prediction == ["LLLLLLLLL"] * psms_expected
 
 
@@ -125,7 +122,7 @@ def test_reference_backbone_recovery_requires_correct_spectrum_chemistry():
             "is_correct": [False, False],
         }
     )
-    counts = search_recovery.recovery_counts({"swapped": swapped}).loc["swapped"]
+    counts = novor.recovery_counts({"swapped": swapped}).loc["swapped"]
     assert counts["gt_peptides"] == 2
     assert counts["correctly_assigned_unique_peptides"] == 0
     assert counts["reference_backbone_recall"] == 0

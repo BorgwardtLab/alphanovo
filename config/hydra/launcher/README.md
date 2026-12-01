@@ -14,9 +14,7 @@ experiment resources.
 ## Workflow submission
 
 Use [Hydra entry points or direct sbatch commands](../../../experiments/README.md).
-DIA and entrapment configure their Submitit executors through `workflow.executor`
-and set each job's resources through `workflow.stages`.
-Submission errors propagate for the selected partition and GPU request.
+For dependent stages, see the [Submitit workflow settings](../../../experiments/benchmark/preparation.md#workflow-submission).
 
 ## Viper
 
