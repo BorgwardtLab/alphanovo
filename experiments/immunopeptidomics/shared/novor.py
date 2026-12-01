@@ -2,6 +2,7 @@
 
 import math
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -15,33 +16,39 @@ from experiments.benchmark.evaluation import ENTRY_KEYS, align_predictions
 from experiments.benchmark.scoring import score_predictions as score_mass_predictions
 from experiments.immunopeptidomics.shared import denovo_spectra as ds
 from experiments.immunopeptidomics.shared import input_evidence as ie
-from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
+from experiments.immunopeptidomics.shared.deleak import BENCHMARKS, variant
+from experiments.immunopeptidomics.shared.search_recovery import recovery_counts
 
-_KEYS = ENTRY_KEYS
 METRIC_ENDPOINT = "ptm_aware_novor"
 
 
-def _reference_frame(gt: str, cohort_path: str) -> pd.DataFrame:
+def _reference_labels(gt: str, cohort_path: str) -> pd.DataFrame:
     labels = ie.cohort_labels(gt, cohort_path)
-    masses = [
+    return labels.assign(
+        peptide_unmod=labels.sequence,
+        nAA=labels.sequence.str.len(),
+        pep_gt=labels.sequence.str.replace("I", "L", regex=False),
+    )
+
+
+def _reference_frame(gt: str, cohort_path: str) -> pd.DataFrame:
+    labels = _reference_labels(gt, cohort_path)
+    labels["target_masses"] = [
         reference_residue_masses(row.sequence, row.mods, row.mod_sites).tolist()
         for row in labels.itertuples(index=False)
     ]
-    labels["target_masses"] = masses
-    labels["nAA"] = labels.sequence.str.len()
-    labels["pep_gt"] = labels.sequence.str.replace("I", "L", regex=False)
-    if "score" in labels:
-        labels = labels.rename(columns={"score": "reference_score"})
     return labels
 
 
-def score_predictions(predictions_path: str, gt: str, cohort_path: str, *, model: str) -> pd.DataFrame:
+def score_predictions(predictions_path: str, references: pd.DataFrame, *, model: str) -> pd.DataFrame:
     """Score every reference PSM after validating the complete prediction population.
 
     Parameters
     ----------
-    predictions_path, gt, cohort_path : str
-        Standardized predictions, selected references and full cohort declaration.
+    predictions_path : str
+        Standardized predictions for the full cohort.
+    references : pd.DataFrame
+        Full prepared reference with target masses and HLA annotations.
     model : str
         Canonical model identity saved with the shared match counts.
 
@@ -50,15 +57,13 @@ def score_predictions(predictions_path: str, gt: str, cohort_path: str, *, model
     pandas.DataFrame
         Shared mass-match counts with HLA sample, allele and backbone annotations.
     """
-    labels = ie.cohort_labels(gt, cohort_path)
-    full = _reference_frame(ie.load_cohort(cohort_path)["reference"]["path"], cohort_path)
-    aligned = align_predictions(ds.load_top_beam(predictions_path), full, prediction_columns=("valid", "pep_pred"))
-    positions = ie.entry_keys(full).get_indexer(ie.entry_keys(labels))
-    assert (positions >= 0).all(), "selected labels must belong to the full cohort"
+    aligned = align_predictions(
+        ds.load_top_beam(predictions_path), references, prediction_columns=("valid", "pep_pred")
+    )
     aligned["valid"] = aligned["valid"].eq(other=True)
     aligned["pep_pred"] = aligned["pep_pred"].fillna("")
     aligned["mass_valid"] = aligned["pred_masses"].map(lambda masses: bool(masses) and np.isfinite(masses).all())
-    return score_mass_predictions(aligned, model).iloc[positions].reset_index(drop=True)
+    return score_mass_predictions(aligned, model)
 
 
 def save_scores(benchmark_key: str) -> None:
@@ -70,61 +75,57 @@ def save_scores(benchmark_key: str) -> None:
         Benchmark in the explicitly selected HLA campaign configuration.
     """
     benchmark = BENCHMARKS[benchmark_key]
-    labels = ie.cohort_labels(benchmark.gt_deleaked, benchmark.cohort_path)
     output = Path(benchmark.eval_dir)
     if output.exists():
         raise FileExistsError(output)
+    full = _reference_frame(benchmark.gt, benchmark.cohort_path)
+    heldout = ie.cohort_labels(benchmark.gt_deleaked, benchmark.cohort_path)
+    positions = pd.Series(range(len(full)), index=ie.entry_keys(full))
+    heldout_positions = positions.loc[ie.entry_keys(heldout)].to_numpy()
     output.parent.mkdir(parents=True, exist_ok=True)
     configure_logging(output.with_suffix(".log"))
     with tempfile.TemporaryDirectory(prefix=f".{output.name}-", dir=output.parent) as temporary:
         staging = Path(temporary)
-        directories = (staging, staging / "deleaked")
-        summaries = [[], []]
+        summaries: dict[Path, list[dict]] = {staging: [], staging / "deleaked": []}
+        for directory in summaries:
+            (directory / "psm").mkdir(parents=True)
         for model, path in benchmark.pred_dirs.items():
-            frame = score_predictions(path, benchmark.gt, benchmark.cohort_path, model=model)
-            positions = ie.entry_keys(frame).get_indexer(ie.entry_keys(labels))
-            assert (positions >= 0).all()
-            for index, selected in enumerate((frame, frame.iloc[positions].reset_index(drop=True))):
-                directory = directories[index]
-                (directory / "psm").mkdir(parents=True, exist_ok=True)
+            frame = score_predictions(path, full, model=model)
+            heldout_frame = frame.iloc[heldout_positions].reset_index(drop=True)
+            for directory, selected in ((staging, frame), (staging / "deleaked", heldout_frame)):
                 selected.to_parquet(directory / "psm" / f"{model}.parquet", index=False)
-                summaries[index].append({"model": model, **summarize(selected)})
-        for directory, records in zip(directories, summaries, strict=True):
+                summaries[directory].append({"model": model, **summarize(selected)})
+        for directory, records in summaries.items():
             pd.DataFrame(records).to_csv(directory / "metrics.csv", index=False)
         staging.rename(output)
     logger.info("Saved HLA accuracy for {} models in {}", len(benchmark.pred_dirs), output)
 
 
-def load_scored_frames(benchmark_key: str, gt: str, models: list[str]) -> dict[str, pd.DataFrame]:
+def load_scored_frames(benchmark_key: str, models: list[str], *, deleaked: bool) -> dict[str, pd.DataFrame]:
     """Read saved counts for the configured full or held-out HLA population.
 
     Parameters
     ----------
     benchmark_key : str
         Benchmark in the HLA campaign configuration.
-    gt : str
-        Configured full or held-out reference table.
     models : list of str
         Canonical model identities to load.
+    deleaked : bool
+        Select held-out PSMs when true or the full reference when false.
 
     Returns
     -------
     dict of pandas.DataFrame
         Saved counts in reference order. Rendering never decodes or scores predictions.
     """
-    benchmark = BENCHMARKS[benchmark_key]
-    if gt == benchmark.gt:
-        directory = Path(benchmark.eval_dir)
-    elif gt == benchmark.gt_deleaked:
-        directory = Path(benchmark.eval_dir_deleaked)
-    else:
-        raise ValueError("select the configured full or held-out HLA reference table")
-    labels = ie.cohort_labels(gt, benchmark.cohort_path)
+    gt, eval_dir, _ = variant(benchmark_key, deleaked=deleaked)
+    labels = _reference_labels(gt, BENCHMARKS[benchmark_key].cohort_path)
+    columns = [*ENTRY_KEYS, "source_file", "source_spectrum_id", "sequence", "mods", "mod_sites", "nAA", "pep_gt"]
+    reference = labels[columns].reset_index(drop=True)
     frames = {}
-    columns = [*_KEYS, "source_file", "source_spectrum_id", "sequence", "mods", "mod_sites"]
     for model in models:
-        frame = pd.read_parquet(directory / "psm" / f"{model}.parquet")
-        if not frame[columns].equals(labels[columns].reset_index(drop=True)):
+        frame = pd.read_parquet(Path(eval_dir) / "psm" / f"{model}.parquet")
+        if not frame[columns].equals(reference):
             raise ValueError("saved HLA counts do not match the configured reference population")
         frames[model] = frame
     return frames
@@ -176,36 +177,81 @@ def summarize(frame: pd.DataFrame) -> dict:
     }
 
 
-def per_length(frame: pd.DataFrame, lengths: list[int]) -> pd.DataFrame:
-    """Summarize accuracy for each requested reference peptide length.
+@dataclass(frozen=True)
+class LengthBins:
+    """Right-closed peptide length intervals and their displayed labels."""
+
+    edges: tuple[float, ...]
+    labels: pd.Index
+    include_empty: bool
+
+
+def summarize_lengths(
+    scored_frames: dict[str, pd.DataFrame], bins: LengthBins
+) -> tuple[pd.Series, pd.DataFrame, dict[str, pd.DataFrame]]:
+    """Summarize HLA accuracy by reference peptide length and recovery across the selected bins.
 
     Parameters
     ----------
-    frame : pandas.DataFrame
-        Scored reference PSMs.
-    lengths : list[int]
-        Requested reference lengths, in plotting order.
+    scored_frames : dict[str, pd.DataFrame]
+        Saved model scores in the common reference order validated by ``load_scored_frames``.
+    bins : LengthBins
+        Length intervals, plotting order and whether empty bins appear in the metrics.
 
     Returns
     -------
-    pandas.DataFrame
-        ``nAA``, ``n_labeled``, ``n_predicted``, ``recall``, ``precision`` and
-        ``metric_endpoint``. Rates follow ``summarize``, including empty bins.
+    counts : pd.Series
+        Reference PSM count in each displayed bin.
+    recovery : pd.DataFrame
+        Unique reference backbone recovery per model across these PSMs.
+    metrics : dict[str, pd.DataFrame]
+        Per-model summaries with the Figure 2 peptide rate columns ``novor_recall`` and ``novor_precision``.
     """
-    rows = []
-    for length in lengths:
-        summary = summarize(frame.loc[frame["nAA"].eq(length)])
-        rows.append(
-            {
-                "nAA": length,
-                "n_labeled": summary["n_labeled"],
-                "n_predicted": summary["n_predicted"],
-                "recall": summary["peptide_recall"],
-                "precision": summary["peptide_precision"],
-                "metric_endpoint": METRIC_ENDPOINT,
-            }
-        )
-    return pd.DataFrame(rows, columns=["nAA", "n_labeled", "n_predicted", "recall", "precision", "metric_endpoint"])
+    if not scored_frames:
+        raise ValueError("length summaries require at least one model spectrum table")
+    lengths = next(iter(scored_frames.values()))["nAA"]
+    groups = pd.cut(lengths, bins.edges, labels=bins.labels)
+    positions = groups.groupby(groups, observed=False).indices
+    counts = pd.Series([len(positions[label]) for label in bins.labels], index=bins.labels, name="n_labeled")
+    if not bins.include_empty:
+        counts = counts.loc[counts.gt(0)]
+
+    included = groups.notna().to_numpy()
+    recovery_frames = {}
+    metrics = {}
+    for model, frame in scored_frames.items():
+        recovery_frames[model] = frame.loc[included, ["pep_gt", "is_correct"]]
+        summaries = [summarize(frame.iloc[positions[label]]) for label in bins.labels]
+        table = pd.DataFrame(summaries, index=bins.labels).loc[counts.index]
+        metrics[model] = table.rename(
+            columns={"peptide_recall": "novor_recall", "peptide_precision": "novor_precision"}
+        ).reset_index()
+    return counts, recovery_counts(recovery_frames), metrics
+
+
+def load_length_summary(
+    benchmark_key: str, models: list[str], bins: LengthBins, *, deleaked: bool
+) -> tuple[pd.Series, pd.DataFrame, dict[str, pd.DataFrame]]:
+    """Load reference PSM counts, backbone recovery and length metrics for one HLA cohort.
+
+    Parameters
+    ----------
+    benchmark_key : str
+        HLA campaign benchmark.
+    models : list[str]
+        Canonical scored model identities.
+    bins : LengthBins
+        Reference length bins for the HLA class.
+    deleaked : bool
+        Select the held-out or full reference population.
+
+    Returns
+    -------
+    tuple
+        Reference PSM counts, backbone recovery and per-model length metrics.
+    """
+    frames = load_scored_frames(benchmark_key, models, deleaked=deleaked)
+    return summarize_lengths(frames, bins)
 
 
 if __name__ == "__main__":

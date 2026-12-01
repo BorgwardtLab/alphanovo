@@ -5,13 +5,25 @@ from pathlib import Path
 import pandas as pd
 
 from experiments.benchmark.evaluation import ENTRY_KEYS
-from experiments.immunopeptidomics.shared.input_evidence import entry_keys, reference_annotations
+from experiments.immunopeptidomics.shared.input_evidence import entry_keys
 
 
 def load_top_beam(path: str | Path) -> pd.DataFrame:
-    """Read one formatted top prediction per prepared entry without native parsing."""
+    """Read and validate formatted top-beam predictions.
+
+    Parameters
+    ----------
+    path : str or Path
+        Standardized prediction Parquet.
+
+    Returns
+    -------
+    pd.DataFrame
+        One prediction per supplied prepared entry with a numeric score and an
+        I/L-normalized backbone for each valid emission.
+    """
     frame = pd.read_parquet(path)
-    required = {*ENTRY_KEYS, "rawbase", "scan", "pep_pred", "score", "emitted", "valid", "pred_masses"}
+    required = {*ENTRY_KEYS, "pep_pred", "score", "emitted", "valid", "pred_masses"}
     if not required <= set(frame):
         raise ValueError(f"normalized prediction table is missing {sorted(required - set(frame))}")
     entry_keys(frame)
@@ -25,24 +37,3 @@ def load_top_beam(path: str | Path) -> pd.DataFrame:
         raise ValueError("invalid predictions must have no matchable backbone")
     frame["score"] = pd.to_numeric(frame.score, errors="raise")
     return frame
-
-
-def load_labels(gt_parquet: str) -> pd.DataFrame:
-    """One record per retained reference PSM.
-
-    Parameters
-    ----------
-    gt_parquet : str
-        Prepared reference Parquet with acquisition identity and sample annotations.
-
-    Returns
-    -------
-    pd.DataFrame
-        Columns ``rawbase``, ``scan``, ``sample``, ``peptide_unmod`` (raw GT sequence, needed to join
-        binding-predictor tables), ``pep_gt`` (I/L-merged, for grouping) and ``nAA``.
-    """
-    gt = reference_annotations(pd.read_parquet(gt_parquet))
-    gt["pep_gt"] = gt["peptide_unmod"].fillna("").astype(str).str.upper().str.replace("I", "L", regex=False)
-    lab = gt[[*ENTRY_KEYS, "rawbase", "scan", "sample", "peptide_unmod", "pep_gt"]].copy()
-    lab["nAA"] = lab["pep_gt"].str.len()
-    return lab

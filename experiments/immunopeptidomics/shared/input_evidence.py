@@ -19,16 +19,6 @@ def entry_keys(frame: pd.DataFrame) -> pd.MultiIndex:
     return keys
 
 
-def reference_annotations(frame: pd.DataFrame) -> pd.DataFrame:
-    """Expose acquisition and peptide aliases used by the HLA figure analyses."""
-    entry_keys(frame)
-    return frame.assign(
-        rawbase=frame.source_file.map(lambda value: Path(value).stem),
-        scan=frame.source_spectrum_id,
-        peptide_unmod=frame.sequence,
-    )
-
-
 def load_cohort(path: str | Path) -> dict:
     """Read the configured reference path and selected runs."""
     cohort = json.loads(Path(path).read_text())
@@ -41,15 +31,29 @@ def load_cohort(path: str | Path) -> dict:
 
 
 def cohort_labels(gt_parquet: str | Path, cohort_path: str | Path) -> pd.DataFrame:
-    """Validate the configured prepared PSM population and its complete labels."""
+    """Read the selected PSMs and check their labels against the prepared cohort.
+
+    Parameters
+    ----------
+    gt_parquet : str or Path
+        Full or held-out prepared reference.
+    cohort_path : str or Path
+        Declaration of the full reference and its acquisition runs.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Selected reference PSMs in their prepared order.
+    """
     cohort = load_cohort(cohort_path)
-    frame = reference_annotations(pd.read_parquet(gt_parquet))
-    full = reference_annotations(pd.read_parquet(cohort["reference"]["path"]))
+    frame = pd.read_parquet(gt_parquet)
+    full = pd.read_parquet(cohort["reference"]["path"])
     runs = set(cohort["runs"])
     if runs != set(full["rawbase"]):
         raise ValueError("declared runs differ from the prepared reference population")
     for labels in (frame, full):
-        if labels["peptide_unmod"].isna().any() or labels["peptide_unmod"].astype(str).str.strip().eq("").any():
+        entry_keys(labels)
+        if labels["sequence"].isna().any() or labels["sequence"].astype(str).str.strip().eq("").any():
             raise ValueError("missing reference peptide")
     annotations = ["source_file", "source_spectrum_id", "sequence", "mods", "mod_sites"]
     joined = frame.merge(

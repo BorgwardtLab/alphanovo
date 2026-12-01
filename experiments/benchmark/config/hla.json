@@ -1,6 +1,5 @@
 {
   "hla1_pxd6939": {
-    "hla_class": "I",
     "gt": "../../../outputs/benchmark/inputs/hla1_pxd6939/references.parquet",
     "gt_deleaked": "../../../outputs/benchmark/inputs/hla1_pxd6939/references_deleaked.parquet",
     "eval_dir": "../../../outputs/benchmark/hla/hla1_pxd6939",
@@ -32,7 +31,6 @@
     "binding_annotations": "../../../outputs/benchmark/inputs/hla1_pxd6939/binding_annotations.parquet"
   },
   "hla2_pxd6939": {
-    "hla_class": "II",
     "gt": "../../../outputs/benchmark/inputs/hla2_pxd6939/references.parquet",
     "gt_deleaked": "../../../outputs/benchmark/inputs/hla2_pxd6939/references_deleaked.parquet",
     "eval_dir": "../../../outputs/benchmark/hla/hla2_pxd6939",

@@ -81,21 +81,16 @@ from experiments.benchmark.report import (
     reconcile_direct_intervals,
 )
 from experiments.benchmark.staging import temporary_sibling
-from experiments.immunopeptidomics.hla_1 import make_pxd6939_hla1_length_recall as hla1
-from experiments.immunopeptidomics.hla_1 import make_pxd6939_hla1_motif_mirror as hla1_motifs
-from experiments.immunopeptidomics.hla_2 import make_pxd6939_hla2_motif_mirror as hla2_motifs
-from experiments.immunopeptidomics.hla_2 import make_pxd6939_length_recall as hla2
+from experiments.immunopeptidomics.hla_1 import length_recall as hla1
+from experiments.immunopeptidomics.hla_1 import motif_mirror as hla1_motifs
+from experiments.immunopeptidomics.hla_2 import length_recall as hla2
+from experiments.immunopeptidomics.hla_2 import motif_mirror as hla2_motifs
 from experiments.immunopeptidomics.shared import novor
+from experiments.immunopeptidomics.shared import panel_style as hla
 from experiments.immunopeptidomics.shared.atomic_io import write_text_atomic
-from experiments.immunopeptidomics.shared.deleak import (
-    BENCHMARKS,
-    shared_rawbases,
-)
-from experiments.immunopeptidomics.shared.deleak import (
-    variant as hla_variant,
-)
+from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
 from experiments.immunopeptidomics.shared.logo import draw_mirror_logo, shared_mirror_ylim
-from experiments.immunopeptidomics.shared.search_recovery import draw_recovery_counts, recovery_counts
+from experiments.immunopeptidomics.shared.search_recovery import draw_recovery_counts
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -506,55 +501,21 @@ def _hla_novor_metrics(
     kind: str, gt: str, models: list[str]
 ) -> tuple[pd.Series, pd.DataFrame, dict[str, pd.DataFrame]]:
     """Load PTM-aware matches and aggregate the frozen HLA reference population."""
-    return _summarize_hla_novor_metrics(kind, novor.load_scored_frames(f"{kind}_pxd6939", gt, models))
-
-
-def _summarize_hla_novor_metrics(
-    kind: str, scored_frames: dict[str, pd.DataFrame]
-) -> tuple[pd.Series, pd.DataFrame, dict[str, pd.DataFrame]]:
-    """Aggregate PTM-aware PSM matches, retaining unique-backbone recovery denominators."""
-    if not scored_frames:
-        raise ValueError(f"{kind} requires at least one model spectrum table")
-    metric_frames = {}
-    recovery_frames = {}
-    counts = None
-    for model, scored in scored_frames.items():
-        frame = scored.loc[scored["nAA"].between(*hla1.HLA1_LENGTH_RANGE)] if kind == "hla1" else scored
-        recovery_frames[model] = frame
-        if kind == "hla1":
-            bin_name = "nAA"
-            bins = pd.Index(range(hla1.HLA1_LENGTH_RANGE[0], hla1.HLA1_LENGTH_RANGE[1] + 1), name=bin_name)
-            groups = frame.groupby(bin_name, observed=True)
-        else:
-            bin_name = "len_bin"
-            bins = pd.CategoricalIndex(hla2.LEN_ORDER, categories=hla2.LEN_ORDER, ordered=True, name=bin_name)
-            length_bins = pd.cut(frame["nAA"], bins=hla2.LEN_EDGES, labels=hla2.LEN_ORDER).rename(bin_name)
-            groups = frame.groupby(length_bins, observed=False)
-        summaries = {key: novor.summarize(group) for key, group in groups}
-        empty_summary = novor.summarize(frame.iloc[:0])
-        metrics = pd.DataFrame([summaries.get(key, empty_summary) for key in bins], index=bins)
-        if kind == "hla2":
-            metrics = metrics.loc[metrics["n_labeled"].gt(0)]
-        metrics = metrics.rename(columns={"peptide_recall": "novor_recall", "peptide_precision": "novor_precision"})
-        model_counts = metrics["n_labeled"]
-        if counts is None:
-            counts = model_counts
-        elif not model_counts.equals(counts):
-            raise ValueError(f"{kind}: {model} does not share the labelled-PSM length denominators")
-        metric_frames[model] = metrics.reset_index()
-    recovery = recovery_counts(recovery_frames)
-    if counts is None:
-        raise AssertionError(f"{kind} has no labelled-PSM length denominators")
-    return counts, recovery, metric_frames
+    benchmark_key = f"{kind}_pxd6939"
+    benchmark = BENCHMARKS[benchmark_key]
+    if gt not in (benchmark.gt, benchmark.gt_deleaked):
+        raise ValueError("select the configured full or held-out HLA reference table")
+    bins = {"hla1": hla1.LENGTH_BINS, "hla2": hla2.LENGTH_BINS}
+    return novor.load_length_summary(benchmark_key, models, bins[kind], deleaked=gt != benchmark.gt)
 
 
 def _load_hla1_data() -> HlaRowData:
-    gt, _, _ = hla_variant("hla1_pxd6939", deleaked=True)
     benchmark = BENCHMARKS["hla1_pxd6939"]
+    gt = benchmark.gt_deleaked
     inputs = benchmark.input_spectra("AlphaNovo", gt)
-    keys = [key for key in hla1.panel_models() if _keep_model(key)]
-    counts, recovery, metric_frames = _hla_novor_metrics("hla1", gt, keys)
-    lab, predictions, binders, genotypes = hla1_motifs.load_inputs(gt, cohort_rawbases=shared_rawbases(benchmark))
+    keys = [key for key in hla.models_for_benchmark("hla1_pxd6939") if _keep_model(key)]
+    counts, recovery, metric_frames = novor.load_length_summary("hla1_pxd6939", keys, hla1.LENGTH_BINS, deleaked=True)
+    lab, predictions, binders, genotypes = hla1_motifs.load_inputs(gt)
     available = sorted(set(binders["allele"]))
     if HLA1_NON_TRYPTIC_CONTRAST_ALLELE not in available:
         raise ValueError(f"{HLA1_NON_TRYPTIC_CONTRAST_ALLELE} is absent from the HLA-I binder table")
@@ -578,17 +539,15 @@ def _load_hla1_data() -> HlaRowData:
 
 
 def _load_hla2_data() -> HlaRowData:
-    gt, _, _ = hla_variant("hla2_pxd6939", deleaked=True)
     benchmark = BENCHMARKS["hla2_pxd6939"]
+    gt = benchmark.gt_deleaked
     inputs = benchmark.input_spectra("AlphaNovo", gt)
-    keys = [key for key in hla2.panel_models() if _keep_model(key)]
-    counts, recovery, metric_frames = _hla_novor_metrics("hla2", gt, keys)
+    keys = [key for key in hla.models_for_benchmark("hla2_pxd6939") if _keep_model(key)]
+    counts, recovery, metric_frames = novor.load_length_summary("hla2_pxd6939", keys, hla2.LENGTH_BINS, deleaked=True)
     motifs = _most_common_motifs(
         tuple(
             MotifData(allele, population.paired_search, population.paired_prediction, population.counts)
-            for allele, population in hla2_motifs.top_allele_populations(
-                gt, input_spectra=inputs, cohort_rawbases=shared_rawbases(benchmark)
-            ).items()
+            for allele, population in hla2_motifs.top_allele_populations(gt, input_spectra=inputs).items()
         )
     )
     return HlaRowData(
@@ -1195,7 +1154,7 @@ def _style_hla_axis(ax: Axes) -> None:
 
 
 def _draw_length_panels(axes: HlaAxes, data: HlaRowData) -> None:
-    draw = hla1.draw_length_metric if data.kind == "hla1" else hla2._draw
+    draw = hla1.draw_length_metric if data.kind == "hla1" else hla2.draw_length_metric
     for ax, metric, title, ylabel in (
         (axes.recall, data.recall_metric, "Recall", "Matched / labelled PSMs"),
         (axes.precision, data.precision_metric, "Precision", "Matched / emitted PSMs"),
@@ -1216,20 +1175,14 @@ def _draw_length_panels(axes: HlaAxes, data: HlaRowData) -> None:
 
 def _remove_motif_overlay_text(ax: Axes, population_counts: Mapping[str, int | str | None]) -> None:
     for text in tuple(ax.texts):
-        gid = text.get_gid()
-        if gid in {"mirror-population-up", "mirror-population-down"} or (
-            gid == "mirror-input-coverage" and population_counts.get("n_missing_input") == 0
-        ):
+        if text.get_gid() == "mirror-input-coverage" and population_counts.get("n_missing_input") == 0:
             text.remove()
 
 
 def _draw_motifs(fig: Figure, axes: HlaAxes, data: HlaRowData, row_bottom: float) -> None:
     if len(data.motifs) != MOTIFS_PER_CLASS:
         raise ValueError(f"{data.kind} requires {MOTIFS_PER_CLASS} motif panels, got {len(data.motifs)}")
-    ylim = shared_mirror_ylim(
-        ((motif.search, motif.prediction) for motif in data.motifs),
-        isoleucine_as_leucine=True,
-    )
+    ylim = shared_mirror_ylim((motif.search, motif.prediction) for motif in data.motifs)
     for index, (ax, motif) in enumerate(zip(axes.motifs, data.motifs, strict=True)):
         draw_mirror_logo(
             ax,
@@ -1245,7 +1198,6 @@ def _draw_motifs(fig: Figure, axes: HlaAxes, data: HlaRowData, row_bottom: float
                 else "center"
             ),
             ylim=ylim,
-            isoleucine_as_leucine=True,
             tick_fs=FIGURE_TEXT_SIZE_PT,
             label_fs=FIGURE_TEXT_SIZE_PT,
             population_counts=motif.population_counts,

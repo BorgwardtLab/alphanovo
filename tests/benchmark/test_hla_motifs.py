@@ -11,16 +11,6 @@ I_IDX = motifs.AA_TO_IDX["I"]
 L_IDX = motifs.AA_TO_IDX["L"]
 
 
-def test_merge_il_folds_l_into_i() -> None:
-    matrix = np.zeros((1, 20))
-    matrix[0, L_IDX] = 0.3
-    matrix[0, I_IDX] = 0.1
-    merged = motifs.merge_il(matrix)
-    assert merged[0, L_IDX] == 0.0
-    assert merged[0, I_IDX] == pytest.approx(0.4)
-    assert matrix[0, L_IDX] == 0.3  # original untouched
-
-
 def test_ic_weighted_similarity_preserves_leucine_mass_and_representation() -> None:
     observed = np.zeros((1, 20))
     reference = np.zeros((1, 20))

@@ -1,9 +1,4 @@
-"""Shared Arimo typography, model colours, markers and editable PDF/PNG exports.
-
-Apply ``alphanovo.utils.figures.figure.apply_panel_style`` before creating figures,
-choose sizes from ``plot_settings`` and save with ``save_tile``. Panels omit
-lettering for assembly.
-"""
+"""Shared model colours, markers and editable PDF/PNG exports for benchmark panels."""
 
 import math
 import os
@@ -27,10 +22,7 @@ from alphanovo.utils.figures.labels import compact_count
 from alphanovo.utils.figures.layout import check_artwork, extent_pt
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
 
-PANELS_DIR = Path(os.environ.get("ALPHANOVO_HLA_OUTPUT_DIR", "outputs/benchmark/hla"))
-
 COL_W = plot_settings.preset_sizes["single"] / 25.4
-DBL_W = plot_settings.preset_sizes["double"] / 25.4
 DPI = 300
 
 # mkstemp creates 0600; panels live in a group-shared tree whose other artefacts are 0664, and a panel
@@ -73,13 +65,23 @@ MODEL_DISPLAY = {
 }
 assert len(MODEL_ORDER) == len(set(MODEL_ORDER))
 assert set(MODEL_ORDER) == set(MODEL_DISPLAY) == set(BASELINE_MARKERS)
-GT_COLOR = "#333333"
 BACKDROP_COLOR = "#e4e4e4"
 
 
 def model_color(model: str) -> str | tuple:
-    """Return the canonical model color, or neutral grey for the reference."""
-    return GT_COLOR if model == "GT" else BASELINE_COLORS[model]
+    """Look up a model's colour in the shared baseline palette.
+
+    Parameters
+    ----------
+    model : str
+        Canonical model name.
+
+    Returns
+    -------
+    str or tuple
+        Matplotlib colour used for the model across benchmark panels.
+    """
+    return BASELINE_COLORS[model]
 
 
 def model_marker(model: str) -> str:
@@ -107,29 +109,6 @@ def models_for_benchmark(dataset: str) -> list[str]:
     models = [model for model in MODEL_ORDER if model in paths]
     assert len(models) == len(paths), "configured models must all appear in the panel order"
     return models
-
-
-def best_grid(n: int) -> tuple[int, int]:
-    """Return a compact ``(nrows, ncols)`` grid with few empty cells.
-
-    Search column counts near the square root of ``n``; prefer landscape layouts
-    when equally compact.
-
-    Example
-    -------
-    >>> from experiments.immunopeptidomics.shared.panel_style import best_grid
-    >>> best_grid(6), best_grid(35)
-    ((2, 3), (5, 7))
-    """
-    root = math.isqrt(n)
-    best = None
-    for ncol in range(max(2, root - 1), root + 4):
-        nrow = math.ceil(n / ncol)
-        key = (ncol * nrow - n, abs(ncol - nrow), -ncol)  # fewest empties, then most square, then wider
-        if best is None or key < best[0]:
-            best = (key, nrow, ncol)
-    assert best is not None
-    return best[1], best[2]
 
 
 def compact_facet_rows(fig: plt.Figure) -> None:
@@ -163,27 +142,27 @@ def draw_order(keys: Iterable[str], last: str = "AlphaNovo") -> list[str]:
     return [k for k in keys if k != last] + [k for k in keys if k == last]
 
 
-def model_handles(
-    keys: Iterable[str], display: dict[str, str] | None = None, *, markers: bool = False
-) -> list[plt.Line2D]:
-    """Build legend handles in the requested order, with optional name overrides.
+def model_handles(keys: Iterable[str], *, markers: bool = False) -> list[plt.Line2D]:
+    """Build legend handles in the requested order.
 
     Parameters
     ----------
     keys : Iterable[str]
         Model keys in legend order.
-    display : dict[str, str] | None
-        Optional display-name overrides.
     markers : bool
         Include each model's canonical marker when the corresponding panels draw marker-bearing lines.
+
+    Returns
+    -------
+    list of matplotlib.lines.Line2D
+        Legend proxies labelled with the models' display names.
 
     Example
     -------
     >>> from experiments.immunopeptidomics.shared.panel_style import model_handles
-    >>> [h.get_label() for h in model_handles(["AlphaNovo", "Casanovo"], {"Casanovo": "Casa"})]
-    ['AlphaNovo', 'Casa']
+    >>> [h.get_label() for h in model_handles(["AlphaNovo", "PiPrimeNovo"])]
+    ['AlphaNovo', 'π-PrimeNovo']
     """
-    display = display or {}
     return [
         plt.Line2D(
             [],
@@ -191,7 +170,7 @@ def model_handles(
             color=model_color(k),
             marker=model_marker(k) if markers else None,
             linestyle="-",
-            label=display.get(k, MODEL_DISPLAY[k]),
+            label=MODEL_DISPLAY[k],
         )
         for k in keys
     ]
@@ -394,61 +373,6 @@ def validate_canvas(fig: plt.Figure) -> None:
         ), (
             f"{type(artist).__name__} overflows the {width:.3f} x {height:.3f} in canvas: {np.asarray(bounds.extents) / fig.dpi} in"
         )
-
-
-def save_tile(fig: plt.Figure, name: str, subdir: str = "") -> Path:
-    """Save a standalone panel as vector PDF and PNG.
-
-    Parameters
-    ----------
-    fig : plt.Figure
-        Figure to save.
-    name : str
-        Output basename without an extension.
-    subdir : str
-        Optional directory beneath the shared panels directory.
-
-    Returns
-    -------
-    Path
-        Written PNG path; a vector PDF is written beside it.
-    """
-    out_dir = PANELS_DIR / subdir if subdir else PANELS_DIR
-    return save_figure_formats(fig, out_dir, name)
-
-
-def save_legend_panel(
-    keys: Iterable[str],
-    name: str,
-    ncol: int = 0,
-    subdir: str = "",
-    *,
-    markers: bool = False,
-) -> Path:
-    """Save a shared model legend as editable PDF and PNG.
-
-    When ``ncol=0``, choose the widest layout within the configured figure-width limit.
-
-    Parameters
-    ----------
-    keys : Iterable[str]
-        Model keys, in reading order (canonical order, not draw order).
-    name : str
-        Output basename.
-    ncol : int
-        Legend columns. ``0`` fits the widest layout inside the full double-column measure.
-    subdir : str
-        Optional subdirectory under the shared panels directory.
-    markers : bool
-        Include canonical model markers in the legend proxies.
-
-    Returns
-    -------
-    Path
-        The written PNG path; a vector PDF is written beside it.
-    """
-    out_dir = PANELS_DIR / subdir if subdir else PANELS_DIR
-    return save_legend_handles(model_handles(keys, markers=markers), out_dir, name, ncol=ncol)
 
 
 def save_legend_handles(handles: Sequence[Artist], out_dir: Path, name: str, *, ncol: int = 0) -> Path:

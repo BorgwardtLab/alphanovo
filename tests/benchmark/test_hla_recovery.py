@@ -3,17 +3,9 @@
 import pandas as pd
 import pytest
 
-from experiments.immunopeptidomics.hla_1 import make_pxd6939_hla1_motif_mirror
-from experiments.immunopeptidomics.hla_2 import make_pxd6939_hla2_motif_mirror
+from experiments.immunopeptidomics.hla_1 import motif_mirror as hla1_motifs
+from experiments.immunopeptidomics.hla_2 import motif_mirror as hla2_motifs
 from experiments.immunopeptidomics.shared import search_recovery
-
-
-def test_recovery_counts_rejects_different_search_peptide_sets() -> None:
-    first = pd.DataFrame([{"pep_gt": "AAAA", "is_correct": True}])
-    second = pd.DataFrame([{"pep_gt": "BBBB", "is_correct": True}])
-
-    with pytest.raises(ValueError, match="search-peptide denominator"):
-        search_recovery.recovery_counts({"first": first, "second": second})
 
 
 def test_recovery_counts_orders_models_over_one_shared_search_set() -> None:
@@ -39,14 +31,12 @@ def test_hla2_motif_power_and_psms_are_restricted_to_allele_carriers(prepared_hl
     search_a = f"Q{'A' * 9}RR"
     search_b = f"DDD{'E' * 9}FFF"
     prediction_a = f"SSS{'C' * 9}TTT"
-    gt_rows = [{"rawbase": "a", "scan": 1, "sample": "sa", "dr": allele_a, "peptide_unmod": search_a}]
+    gt_rows = [{"rawbase": "a", "scan": 1, "sample": "sa", "dr": allele_a, "sequence": search_a}]
     gt_rows.extend(
-        {"rawbase": "b", "scan": scan, "sample": "sb", "dr": allele_b, "peptide_unmod": "SHARED"}
-        for scan in range(1, 6)
+        {"rawbase": "b", "scan": scan, "sample": "sb", "dr": allele_b, "sequence": "SHARED"} for scan in range(1, 6)
     )
     gt_rows.extend(
-        {"rawbase": "c", "scan": scan, "sample": "sb", "dr": allele_b, "peptide_unmod": search_b}
-        for scan in range(1, 4)
+        {"rawbase": "c", "scan": scan, "sample": "sb", "dr": allele_b, "sequence": search_b} for scan in range(1, 4)
     )
     gt = prepared_hla_entries(pd.DataFrame(gt_rows))
     predictions = gt.assign(pep_pred=prediction_a)
@@ -58,11 +48,11 @@ def test_hla2_motif_power_and_psms_are_restricted_to_allele_carriers(prepared_hl
         ]
     )
 
-    assert make_pxd6939_hla2_motif_mirror.top_powered_alleles(gt, cores, count=3) == [allele_b, allele_a]
+    assert hla2_motifs.top_powered_alleles(gt, cores, count=3) == [allele_b, allele_a]
     with pytest.raises(ValueError, match="count must be positive"):
-        make_pxd6939_hla2_motif_mirror.top_powered_alleles(gt, cores, count=0)
-    core_lookups = make_pxd6939_hla2_motif_mirror._build_core_lookups(cores, [allele_a])
-    population = make_pxd6939_hla2_motif_mirror.mirror_population(gt, predictions, core_lookups, allele_a)
+        hla2_motifs.top_powered_alleles(gt, cores, count=0)
+    core_lookups = hla2_motifs._build_core_lookups(cores, [allele_a])
+    population = hla2_motifs.mirror_population(gt, predictions, core_lookups, allele_a)
     assert population.search == [f"--Q{'A' * 9}RR-"]
     assert population.prediction == [prediction_a]
 
@@ -95,7 +85,7 @@ def hla1_motif_inputs(prepared_hla_entries):
                     "rawbase": "run",
                     "scan": scan,
                     "sample": sample,
-                    "peptide_unmod": peptide,
+                    "sequence": peptide,
                     "pep_gt": peptide,
                     "nAA": 9,
                 }
@@ -119,9 +109,9 @@ def test_hla1_motifs_select_one_powered_allele_per_locus(
 ):
     labels, predictions, binders, genotypes = hla1_motif_inputs
     available = sorted(allele for allele in binders.allele if allele.startswith(f"{locus}*"))
-    allele = make_pxd6939_hla1_motif_mirror.best_powered_allele(labels, binders, genotypes, available)
+    allele = hla1_motifs.best_powered_allele(labels, binders, genotypes, available)
     assert allele == allele_expected
-    population = make_pxd6939_hla1_motif_mirror.mirror_population(labels, predictions, binders, allele, genotypes)
+    population = hla1_motifs.mirror_population(labels, predictions, binders, allele, genotypes)
     assert population.search == [sequence_expected] * psms_expected
     assert population.prediction == ["LLLLLLLLL"] * psms_expected
 

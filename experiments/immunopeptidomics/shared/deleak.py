@@ -7,14 +7,13 @@ from pathlib import Path
 
 import pandas as pd
 
-from experiments.immunopeptidomics.shared.input_evidence import entry_keys, load_cohort
+from experiments.immunopeptidomics.shared.input_evidence import entry_keys
 
 
 @dataclass(frozen=True)
 class Benchmark:
     """Reference, standardized predictions and binding annotations for one HLA benchmark."""
 
-    hla_class: str
     gt: str
     gt_deleaked: str
     eval_dir: str
@@ -55,7 +54,6 @@ def _configured_benchmarks() -> dict[str, Benchmark]:
 
     for key, entry in configuration.items():
         result[key] = Benchmark(
-            hla_class=entry["hla_class"],
             gt=resolve(entry["gt"]),
             gt_deleaked=resolve(entry["gt_deleaked"]),
             eval_dir=resolve(entry["eval_dir"]),
@@ -76,8 +74,3 @@ def variant(dataset: str, *, deleaked: bool) -> tuple[str, str, str]:
     if deleaked:
         return benchmark.gt_deleaked, benchmark.eval_dir_deleaked, "_deleaked"
     return benchmark.gt, benchmark.eval_dir, ""
-
-
-def shared_rawbases(benchmark: Benchmark) -> set[str]:
-    """Return the declared acquisition runs independently of prediction availability."""
-    return set(load_cohort(benchmark.cohort_path)["runs"])
