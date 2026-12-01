@@ -71,7 +71,6 @@ workflow:
       cpus_per_task: 128
       mem_gb: 460
       timeout_min: 1440
-      slurm_array_parallelism: 2
     inputs:
       <<: *stage
       name: metaproteome-inputs
@@ -84,7 +83,6 @@ workflow:
       cpus_per_task: 64
       mem_gb: 320
       timeout_min: 240
-      slurm_array_parallelism: 2
     prepare:
       <<: *stage
       name: metaproteome-prepare
