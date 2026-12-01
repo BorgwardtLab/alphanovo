@@ -11,9 +11,9 @@ Writes ``01_canonical_summary.tsv``, ``01_noncanonical_peptides.tsv``, ``01_pept
 
 import json
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from itertools import batched, islice
+from itertools import batched
 from pathlib import Path
 from time import perf_counter
 from typing import Annotated
@@ -26,7 +26,7 @@ from loguru import logger
 from alphanovo.cli.extend_fasta import FilterOptions, load_filtered_prediction_rows, prediction_sequences
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
 from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
-from alphanovo.utils.fasta_mapping import fork_pool, peptide_search
+from alphanovo.utils.fasta_mapping import peptide_search
 from alphanovo.utils.io import write_json_atomic, write_tsv_atomic
 from alphanovo.utils.mass_equivalent import (
     build_swap_table,
@@ -34,6 +34,7 @@ from alphanovo.utils.mass_equivalent import (
     generate_variants,
 )
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.plasma.parallel import forked_map, shared_inputs
 from experiments.plasma.protein_origins import classify_biological_protein_ids, split_entrapment_observations
 from experiments.plasma.provenance import peptide_projection
 from experiments.plasma.provenance.airr_inputs import donor_from_run, donor_sort_key
@@ -41,7 +42,6 @@ from experiments.plasma.provenance.peptide_projection import project_peptide_evi
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, load_config
 
 app = typer.Typer(add_completion=False)
-_worker_inputs: dict
 
 type ProjectionShard = tuple[str, ...]
 
@@ -110,33 +110,16 @@ class AnchorBagExpansionStats:
     patterns_searchable: int
 
 
-def _initialize_worker(inputs: dict) -> None:
-    # Fork shares the large immutable context; task messages carry only small keys.
-    global _worker_inputs  # noqa: PLW0603
-    _worker_inputs = inputs
-
-
-def _parallel_results(function: Callable, tasks: Iterable, inputs: dict, workers: int) -> Iterator:
-    """Bound queued work and results while sharing read-only inputs with fork."""
-    _initialize_worker(inputs)
-    try:
-        with fork_pool(workers) as pool:
-            tasks = iter(tasks)
-            while batch := tuple(islice(tasks, 2 * workers)):
-                yield from map(function, batch) if pool is None else pool.map(function, batch)
-    finally:
-        _initialize_worker({})
-
-
 def _mass_variant_task(originals: tuple[str, ...]) -> dict[str, set[str]]:
-    return _mass_by_peptide(set(originals), _worker_inputs["context"], _worker_inputs["substitutions"])
+    shared = shared_inputs()
+    return _mass_by_peptide(set(originals), shared["context"], shared["substitutions"])
 
 
 def _parallel_mass_variants(originals: set[str], context: PredictionContext, substitutions: int, workers: int) -> dict:
     variants = {}
-    inputs = {"context": context, "substitutions": substitutions}
-    for batch in _parallel_results(_mass_variant_task, batched(sorted(originals), 128, strict=False), inputs, workers):
-        variants.update(batch)
+    with forked_map({"context": context, "substitutions": substitutions}, workers) as ordered_map:
+        for batch in ordered_map(_mass_variant_task, batched(sorted(originals), 128, strict=False)):
+            variants.update(batch)
     return variants
 
 
@@ -378,7 +361,7 @@ def _mapping_evidence(
 
 def _projection_task(task: tuple[str, ProjectionShard]) -> tuple[str, ProjectionCounts]:
     peptide, shard = task
-    inputs = _worker_inputs
+    inputs = shared_inputs()
     try:
         return peptide, _project_candidate_evidence(
             peptide, shard, inputs["context"], inputs["mass"], inputs["substitutions"]
@@ -404,12 +387,13 @@ def _parallel_project_candidates(
     logger.info(
         "projecting {} peptides across {} original-group tasks with {} workers", len(candidates), len(tasks), workers
     )
-    for index, (peptide, result) in enumerate(_parallel_results(_projection_task, tasks, inputs, workers), 1):
-        counts[peptide].witnesses.update(result.witnesses)
-        counts[peptide].rejected += result.rejected
-        counts[peptide].donors.update(result.donors)
-        if index % max(1, len(tasks) // 50) == 0 or index == len(tasks):
-            logger.info("projection tasks: {}/{} completed in {:.2f}s", index, len(tasks), perf_counter() - started)
+    with forked_map(inputs, workers) as ordered_map:
+        for index, (peptide, result) in enumerate(ordered_map(_projection_task, tasks), 1):
+            counts[peptide].witnesses.update(result.witnesses)
+            counts[peptide].rejected += result.rejected
+            counts[peptide].donors.update(result.donors)
+            if index % max(1, len(tasks) // 50) == 0 or index == len(tasks):
+                logger.info("projection tasks: {}/{} completed in {:.2f}s", index, len(tasks), perf_counter() - started)
     return counts
 
 

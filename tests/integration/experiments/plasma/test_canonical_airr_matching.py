@@ -1,11 +1,10 @@
-import multiprocessing
 import os
-from concurrent.futures import ProcessPoolExecutor
 
 import pandas as pd
 
 from experiments.plasma.ig_annotation import match_and_number_airr as matching
 from experiments.plasma.ig_annotation.number_ig_regions import place_representative, validate_numbering
+from experiments.plasma.parallel import forked_map
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence
 
 
@@ -23,13 +22,8 @@ def test_process_workers_preserve_bag_spans_and_count_each_source_target_once(tm
         path = tmp_path / f"{donor}.fasta"
         path.write_text(">IGH_one locus=IGH copies=3\nACDGEFHIKACDGEFHIK\n>IGH_two locus=IGH copies=2\nLMNPQRSTV\n")
         jobs.append((donor, "sequence_aa", path, tmp_path / f"{donor}.tsv.gz", 1))
-    state = matching.sequence_relation._WorkerState
-    state.automaton, state.patterns = matching.sequence_relation.prepare_relation_matchers(evidence)
-    try:
-        with ProcessPoolExecutor(max_workers=2, mp_context=multiprocessing.get_context("fork")) as pool:
-            results = list(pool.map(_scan_with_pid, jobs))
-    finally:
-        state.automaton, state.patterns = None, ()
+    with forked_map(matching.sequence_relation.relation_inputs(evidence), workers=2) as ordered_map:
+        results = list(ordered_map(_scan_with_pid, jobs))
     for pid, (support, representatives, path, count) in results:
         assert pid != os.getpid()
         reads = {row["peptide"]: row["supporting_reads"] for row in support}

@@ -8,6 +8,7 @@ import pytest
 from Bio.SeqIO.FastaIO import SimpleFastaParser
 
 from alphanovo.utils.mass_equivalent import generate_modified_mass_equivalent_variants
+from experiments.plasma.parallel import forked_map, shared_inputs
 from experiments.plasma.provenance import assign_canonical as canonical
 from experiments.plasma.provenance import framework_support as module
 from experiments.plasma.provenance import mmseqs
@@ -17,9 +18,9 @@ from experiments.plasma.provenance.sequence_relation import scan_fastas
 
 
 def _record_projection_worker(task, projection_task=canonical._projection_task):
-    path = Path(canonical._worker_inputs["pid_dir"]) / str(os.getpid())
+    path = Path(shared_inputs()["pid_dir"]) / str(os.getpid())
     if not path.exists():
-        canonical._worker_inputs["barrier"].wait(timeout=10)
+        shared_inputs()["barrier"].wait(timeout=10)
     with path.open("a") as handle:
         handle.write(json.dumps(task) + "\n")
     return projection_task(task)
@@ -152,41 +153,38 @@ def test_cam_projection_preserves_alternative_site_profiles_without_union():
         project_peptide_evidence("CCK", original, (), variants | {"ACGCGK"}, 1, modified_predictions=modified)
 
 
-@pytest.fixture
-def framework_support_module(monkeypatch):
-
+def _recover_peptide(peptide: str, evidence: dict, raw: dict, modified: dict) -> dict:
     module._cached_parent_masks.cache_clear()
-    for name in ("evidence", "raw", "modified"):
-        monkeypatch.setattr(module._SupportState, name, {})
-    monkeypatch.setattr(module._SupportState, "budget", 1)
-    yield module
+    with forked_map({"evidence": evidence, "raw": raw, "modified": modified, "budget": 1}, workers=1):
+        result = module._recover_peptide(peptide)
     module._cached_parent_masks.cache_clear()
+    return result
 
 
 @pytest.mark.parametrize("pattern", ["PEPACCDKIMNPQR", "PEPACCDKIMN[PQ]R"])
-def test_framework_masks_do_not_move_cam_sites_into_a_reported_suffix(pattern, framework_support_module):
-    module = framework_support_module
+def test_framework_masks_do_not_move_cam_sites_into_a_reported_suffix(pattern):
     original, peptide, unsupported = "PEPACCDKIMNPQR", "CDKIMNPQR", "GCDKIMNPQR"
-    module._SupportState.evidence = {peptide: PeptideMappingEvidence((peptide, unsupported), (), (original,))}
-    module._SupportState.raw = {original: {pattern}}
-    module._SupportState.modified = {original: {frozenset({4})}}
-    result = module._recover_peptide(peptide)
+    result = _recover_peptide(
+        peptide,
+        {peptide: PeptideMappingEvidence((peptide, unsupported), (), (original,))},
+        {original: {pattern}},
+        {original: {frozenset({4})}},
+    )
     assert result[unsupported] == ()
     expected = (1 << len(peptide)) - 1 if "[" not in pattern else sum(1 << site for site in (*range(6), 8))
     assert result[peptide] == (expected,)
 
 
-def test_framework_masks_preserve_alternative_cam_profiles_without_union(framework_support_module):
-    module = framework_support_module
+def test_framework_masks_preserve_alternative_cam_profiles_without_union():
     original, peptide = "PEPACCDKIMNPQR", "CCDKIMNPQR"
     allowed = {"CGCDKIMNPQR", "GCCDKIMNPQR", "CCGDKIMNPQR"}
     unsupported = "CGCGDKIMNPQR"
-    module._SupportState.evidence = {
-        peptide: PeptideMappingEvidence(tuple(sorted({peptide, unsupported, *allowed})), (), (original,))
-    }
-    module._SupportState.raw = {original: {original}}
-    module._SupportState.modified = {original: {frozenset({4}), frozenset({5})}}
-    result = module._recover_peptide(peptide)
+    result = _recover_peptide(
+        peptide,
+        {peptide: PeptideMappingEvidence(tuple(sorted({peptide, unsupported, *allowed})), (), (original,))},
+        {original: {original}},
+        {original: {frozenset({4}), frozenset({5})}},
+    )
     assert result[unsupported] == ()
     assert {query: masks for query, masks in result.items() if masks} == {
         query: ((1 << len(query)) - 1,) for query in {peptide, *allowed}

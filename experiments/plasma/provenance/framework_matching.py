@@ -22,9 +22,8 @@ import math
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
-from itertools import batched, chain, islice
+from itertools import batched, chain
 from pathlib import Path
 from time import monotonic
 from typing import ClassVar, NamedTuple, TextIO
@@ -40,10 +39,10 @@ from alphanovo.utils.anchor_bag_matcher import (
     render_pattern,
     whole_pattern_match,
 )
-from alphanovo.utils.fasta_mapping import fork_pool
 from alphanovo.utils.io import write_tsv_atomic
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.imgt import PAIR_COLUMNS
+from experiments.plasma.parallel import forked_map, shared_inputs
 from experiments.plasma.provenance.airr_inputs import donor_sort_key
 from experiments.plasma.provenance.framework_support import framework_support
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, read_mapping_evidence, read_peptides
@@ -973,21 +972,9 @@ def _can_support_boundary(left: int, right: int, config: OverlapConfig) -> bool:
     )
 
 
-def bounded_results(pool: ProcessPoolExecutor | None, function: Callable, chunks: Iterator, workers: int) -> Iterator:
-    """Evaluate bounded batches in input order."""
-    while batch := list(islice(chunks, workers * 2)):
-        yield from map(function, batch) if pool is None else pool.map(function, batch)
-
-
-class _FrameworkPreparationState:
-    """Native query indexes inherited once; workers receive only bounded new fragments."""
-
-    inputs: tuple[OverlapConfig, OrderedBoundaryIndex, BagBoundaryIndex] | None = None
-
-
 def _prepare_framework_fragments(fragments: tuple[tuple[bool, str], ...]) -> tuple[FragmentSignature, ...]:
-    assert _FrameworkPreparationState.inputs is not None
-    config, ordered, bags = _FrameworkPreparationState.inputs
+    shared = shared_inputs()
+    config, ordered, bags = shared["config"], shared["ordered"], shared["bags"]
     return tuple(
         framework_boundary_signature(fragment, config, ordered, bags, reverse=reverse)
         for reverse, fragment in fragments
@@ -1034,29 +1021,25 @@ def framework_library_signatures(
     Identical oriented framework sequences share signature calculation.
     """
     left_cache, right_cache = {}, {}
-    _FrameworkPreparationState.inputs = config, ordered, bags
-    try:
-        with fork_pool(config.workers) as pool:
-            for batch in batched(pairs, 2048, strict=False):
-                boundaries = [(pair, left, right[::-1]) for pair, left, right in batch]
-                pending = dict.fromkeys(
-                    (reverse, fragment)
-                    for _, left, right in boundaries
-                    for reverse, fragment, cache in ((False, left, left_cache), (True, right, right_cache))
-                    if fragment not in cache
-                )
-                chunk_size = min(128, max(1, math.ceil(len(pending) / (config.workers * 4))))
-                chunks = list(batched(pending, chunk_size, strict=False))
-                signatures = bounded_results(pool, _prepare_framework_fragments, iter(chunks), config.workers)
-                for chunk, results in zip(chunks, signatures, strict=True):
-                    for (reverse, fragment), signature in zip(chunk, results, strict=True):
-                        (right_cache if reverse else left_cache)[fragment] = signature
-                for pair, left, right in boundaries:
-                    signature = framework_pair_signature(left_cache[left], right_cache[right], config)
-                    if signature is not None:
-                        yield pair, signature
-    finally:
-        _FrameworkPreparationState.inputs = None
+    with forked_map({"config": config, "ordered": ordered, "bags": bags}, config.workers) as ordered_map:
+        for batch in batched(pairs, 2048, strict=False):
+            boundaries = [(pair, left, right[::-1]) for pair, left, right in batch]
+            pending = dict.fromkeys(
+                (reverse, fragment)
+                for _, left, right in boundaries
+                for reverse, fragment, cache in ((False, left, left_cache), (True, right, right_cache))
+                if fragment not in cache
+            )
+            chunk_size = min(128, max(1, math.ceil(len(pending) / (config.workers * 4))))
+            chunks = list(batched(pending, chunk_size, strict=False))
+            signatures = ordered_map(_prepare_framework_fragments, chunks)
+            for chunk, results in zip(chunks, signatures, strict=True):
+                for (reverse, fragment), signature in zip(chunk, results, strict=True):
+                    (right_cache if reverse else left_cache)[fragment] = signature
+            for pair, left, right in boundaries:
+                signature = framework_pair_signature(left_cache[left], right_cache[right], config)
+                if signature is not None:
+                    yield pair, signature
 
 
 def _build_framework_library(
@@ -1078,17 +1061,12 @@ def _build_framework_library(
     )
 
 
-class _QueryPreparationState:
-    """Evidence and coherent support masks inherited once, never copied into tasks."""
-
-    inputs: tuple[OverlapConfig, dict, tuple[str, ...], dict, int] | None = None
-
-
 def _prepare_query_chunk(
     bounds: tuple[int, int],
 ) -> tuple[tuple[OrderedVariant, ...], tuple[BagVariant, ...], tuple[SideAssociations, SideAssociations]]:
-    assert _QueryPreparationState.inputs is not None
-    config, evidence, peptides, support, seed_length = _QueryPreparationState.inputs
+    shared = shared_inputs()
+    config, evidence, peptides, support = shared["config"], shared["evidence"], shared["peptides"], shared["support"]
+    seed_length = shared["seed_length"]
     start, stop = bounds
     group = peptides[start:stop]
     ordered = tuple(
@@ -1133,8 +1111,8 @@ def build_query_indexes(
     bag_variants = []
     associations = (SideAssociations({}, {}), SideAssociations({}, {}))
 
-    def prepared_variants(pool: ProcessPoolExecutor | None) -> Iterator[OrderedVariant]:
-        for ordered, bags, prepared in bounded_results(pool, _prepare_query_chunk, chunks, config.workers):
+    def prepared_variants(ordered_map: Callable) -> Iterator[OrderedVariant]:
+        for ordered, bags, prepared in ordered_map(_prepare_query_chunk, chunks):
             offset = len(bag_variants)
             bag_variants.extend(bags)
             for destination, source in zip(associations, prepared, strict=True):
@@ -1146,26 +1124,23 @@ def build_query_indexes(
                     destination.counters.setdefault(signature, set()).update(index + offset for index in indexes)
             yield from ordered
 
-    _QueryPreparationState.inputs = config, evidence, peptides, support, bag_seed_length
-    try:
-        with fork_pool(config.workers) as pool:
-            # The parent alone assigns global IDs and inserts native trie words, in original peptide order.
-            ordered_index = build_ordered_index(prepared_variants(pool), seed_length)
-    finally:
-        _QueryPreparationState.inputs = None
+    shared = {
+        "config": config,
+        "evidence": evidence,
+        "peptides": peptides,
+        "support": support,
+        "seed_length": bag_seed_length,
+    }
+    with forked_map(shared, config.workers) as ordered_map:
+        # The parent alone assigns global IDs and inserts native trie words, in original peptide order.
+        ordered_index = build_ordered_index(prepared_variants(ordered_map), seed_length)
     bag_index = build_bag_index(tuple(bag_variants), bag_seed_length, associations)
     return ordered_index, bag_index
 
 
-class _MatchWorkerState:
-    """Inputs inherited once through fork, never submitted with individual ranges."""
-
-    inputs: tuple[tuple[_FrameworkEntry, ...], OverlapConfig, OrderedBoundaryIndex, BagBoundaryIndex] | None = None
-
-
 def _match_library_chunk(bounds: tuple[int, int]) -> tuple[tuple[int, tuple[CandidateMatch, ...]], ...]:
-    assert _MatchWorkerState.inputs is not None
-    library, config, ordered, bags = _MatchWorkerState.inputs
+    shared = shared_inputs()
+    library, config, ordered, bags = shared["library"], shared["config"], shared["ordered"], shared["bags"]
     matched = []
     for index in range(*bounds):
         entry = library[index]
@@ -1185,12 +1160,9 @@ def _match_library(
     bags: BagBoundaryIndex,
 ) -> Iterator[tuple[int, tuple[CandidateMatch, ...]]]:
     chunks = iter((start, min(start + 128, len(library))) for start in range(0, len(library), 128))
-    _MatchWorkerState.inputs = library, config, ordered, bags
-    try:
-        with fork_pool(config.workers) as pool:
-            yield from chain.from_iterable(bounded_results(pool, _match_library_chunk, chunks, config.workers))
-    finally:
-        _MatchWorkerState.inputs = None
+    shared = {"library": library, "config": config, "ordered": ordered, "bags": bags}
+    with forked_map(shared, config.workers) as ordered_map:
+        yield from chain.from_iterable(ordered_map(_match_library_chunk, chunks))
 
 
 def _attach_support(

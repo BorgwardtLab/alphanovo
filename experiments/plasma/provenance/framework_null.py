@@ -17,10 +17,10 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.anchor_bag_matcher import element_width, render_pattern
-from alphanovo.utils.fasta_mapping import fork_pool
 from alphanovo.utils.io import write_json_atomic, write_tsv_atomic
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.plasma.parallel import forked_map, shared_inputs
 from experiments.plasma.provenance.airr_inputs import DONORS
 from experiments.plasma.provenance.framework_matching import (
     BagBoundaryIndex,
@@ -30,7 +30,6 @@ from experiments.plasma.provenance.framework_matching import (
     bag_boundaries,
     bag_index_associations,
     boundary_support,
-    bounded_results,
     bridge_lengths,
     build_bag_index,
     build_ordered_index,
@@ -267,13 +266,10 @@ def _signature_maxima(
     return maxima
 
 
-class _NullState:
-    inputs: tuple[OverlapConfig, OrderedBoundaryIndex, BagBoundaryIndex, PairedSeedIndex] | None = None
-
-
 def _match_signatures(signatures: tuple) -> list:
-    assert _NullState.inputs is not None
-    return [(signature, _signature_maxima((signature,), *_NullState.inputs)) for signature in signatures]
+    shared = shared_inputs()
+    indexes = shared["config"], shared["ordered"], shared["bags"], shared["seeds"]
+    return [(signature, _signature_maxima((signature,), *indexes)) for signature in signatures]
 
 
 def _evaluate(prepared: dict, config: OverlapConfig) -> tuple[np.ndarray, dict]:
@@ -281,27 +277,24 @@ def _evaluate(prepared: dict, config: OverlapConfig) -> tuple[np.ndarray, dict]:
     started = monotonic()
     ordered, bags = prepared["indexes"]
     sequences, pairs = prepared["library"]
-    _NullState.inputs = config, ordered, bags, prepared["seeds"]
     sources = ((index, sequences[left], sequences[right]) for index, (left, right) in enumerate(pairs))
     library = defaultdict(list)
     for pair_id, signature in framework_library_signatures(config, ordered, bags, sources):
         library[signature].append(pair_id)
     peptide_index = {peptide: i for i, peptide in enumerate(prepared["peptides"])}
     maxima = np.zeros((len(peptide_index), len(prepared["donors"]), 2), dtype=np.int32)
-    try:
-        with fork_pool(config.workers) as pool:
-            logger.info("reducing {:,} distinct paired boundary signatures", len(library))
-            iterator = iter(library)
-            chunks = iter(lambda: tuple(islice(iterator, 128)), ())
-            for result in bounded_results(pool, _match_signatures, chunks, config.workers):
-                for signature, matches in result:
-                    pair_ids = library[signature]
-                    donors = sorted({donor for pair_id in pair_ids for donor in prepared["pair_donors"][pair_id]})
-                    for peptide, values in matches.items():
-                        index = peptide_index[peptide]
-                        maxima[index, donors] = np.maximum(maxima[index, donors], values)
-    finally:
-        _NullState.inputs = None
+    shared = {"config": config, "ordered": ordered, "bags": bags, "seeds": prepared["seeds"]}
+    with forked_map(shared, config.workers) as ordered_map:
+        logger.info("reducing {:,} distinct paired boundary signatures", len(library))
+        iterator = iter(library)
+        chunks = iter(lambda: tuple(islice(iterator, 128)), ())
+        for result in ordered_map(_match_signatures, chunks):
+            for signature, matches in result:
+                pair_ids = library[signature]
+                donors = sorted({donor for pair_id in pair_ids for donor in prepared["pair_donors"][pair_id]})
+                for peptide, values in matches.items():
+                    index = peptide_index[peptide]
+                    maxima[index, donors] = np.maximum(maxima[index, donors], values)
     metadata = {
         "elapsed_seconds": monotonic() - started,
         "boundary_groups": len(library),

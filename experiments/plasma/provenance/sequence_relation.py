@@ -8,7 +8,6 @@ fixes no residue keeps its exact, I/L-equivalent and mass-equivalent searches.
 import csv
 from collections import defaultdict
 from collections.abc import Iterator
-from itertools import islice
 from pathlib import Path
 
 import ahocorasick
@@ -24,16 +23,11 @@ from alphanovo.utils.anchor_bag_matcher import (
     render_pattern,
     select_seed,
 )
-from alphanovo.utils.fasta_mapping import fork_pool
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.plasma.parallel import forked_map, shared_inputs
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, sequence_id
 
 RESIDUES_PER_CHUNK = 5_000_000
-
-
-class _WorkerState:
-    automaton = None
-    patterns = ()
 
 
 def _bag_patterns(evidence: PeptideMappingEvidence) -> tuple[str, ...]:
@@ -119,9 +113,17 @@ def iter_relation_matches(
                 yield index, peptide, resolved_method, start, stop, ""
 
 
-def _scan(records: list) -> list[dict]:
+def relation_inputs(evidence: dict[str, PeptideMappingEvidence]) -> dict:
+    """Prepare the matchers that ``scan_records`` reads from ``shared_inputs`` inside a ``forked_map``."""
+    automaton, patterns = prepare_relation_matchers(evidence)
+    return {"automaton": automaton, "patterns": patterns}
+
+
+def scan_records(records: list) -> list[dict]:
+    """Match the shared relations on ``(source, header, sequence)`` records and return one row per span."""
+    shared = shared_inputs()
     sequences = [record[2] for record in records]
-    hits = set(iter_relation_matches(sequences, _WorkerState.automaton, _WorkerState.patterns))
+    hits = set(iter_relation_matches(sequences, shared["automaton"], shared["patterns"]))
     rows = []
     for index, peptide, method, start, stop, pattern in sorted(hits):
         source, header, sequence = records[index]
@@ -187,17 +189,12 @@ def scan_fastas(evidence: dict[str, PeptideMappingEvidence], fastas: list[Path],
         "method",
         "pattern",
     ]
-    _WorkerState.automaton, _WorkerState.patterns = prepare_relation_matchers(evidence)
-    try:
-        with output.open("x") as handle:
-            writer = csv.DictWriter(handle, fieldnames=fields, delimiter="\t", lineterminator="\n")
-            writer.writeheader()
-            if not evidence:
-                return
-            chunks = iter(_chunks(fastas))
-            with fork_pool(workers) as pool:
-                while batch := list(islice(chunks, workers * 2)):
-                    for rows in map(_scan, batch) if pool is None else pool.map(_scan, batch):
-                        writer.writerows(rows)
-    finally:
-        _WorkerState.automaton, _WorkerState.patterns = None, ()
+    shared = relation_inputs(evidence)
+    with output.open("x") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields, delimiter="\t", lineterminator="\n")
+        writer.writeheader()
+        if not evidence:
+            return
+        with forked_map(shared, workers) as ordered_map:
+            for rows in ordered_map(scan_records, _chunks(fastas)):
+                writer.writerows(rows)

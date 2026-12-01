@@ -11,16 +11,15 @@ named in the canonical manifest.
 import json
 from collections import defaultdict
 from functools import lru_cache
-from itertools import batched, islice
+from itertools import batched
 from pathlib import Path
-from typing import ClassVar
 
 from loguru import logger
 
 from alphanovo.cli.extend_fasta import FilterOptions, load_filtered_peptides
 from alphanovo.utils.anchor_bag_matcher import element_width, parse_pattern, render_pattern, whole_pattern_match
-from alphanovo.utils.fasta_mapping import fork_pool
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.plasma.parallel import forked_map, shared_inputs
 from experiments.plasma.provenance.peptide_projection import (
     PatternWalk,
     build_coordinate_graph,
@@ -297,18 +296,10 @@ def _bag_peptide_masks(start: int, stop: int, walks: tuple) -> set[int]:
     return result
 
 
-class _SupportState:
-    evidence: ClassVar[dict[str, PeptideMappingEvidence]] = {}
-    raw: ClassVar[dict] = {}
-    modified: ClassVar[dict] = {}
-    budget = 0
-
-
 @lru_cache(maxsize=128)
 def _cached_parent_masks(parent: str) -> tuple:
-    return _parent_masks(
-        parent, _SupportState.raw[parent], _SupportState.modified.get(parent, set()), _SupportState.budget
-    )
+    shared = shared_inputs()
+    return _parent_masks(parent, shared["raw"][parent], shared["modified"].get(parent, set()), shared["budget"])
 
 
 def _freeze_support(peptide: str, item: PeptideMappingEvidence, support: dict) -> dict:
@@ -319,14 +310,15 @@ def _freeze_support(peptide: str, item: PeptideMappingEvidence, support: dict) -
 
 def _recover_peptide(peptide: str) -> dict:
     """Recover one peptide with all its original parent links kept together."""
-    item = _SupportState.evidence[peptide]
+    shared = shared_inputs()
+    item = shared["evidence"][peptide]
     normalized = normalize_peptide_sequence(peptide)
     queries = _ordered_queries(peptide, item)
     bags = {render_pattern(parse_pattern(pattern)) for pattern in item.anchor_bags}
     support, ordered_masks = defaultdict(set), defaultdict(set)
     for parent in item.alpha_representatives:
-        patterns = _SupportState.raw[parent]
-        modified = _SupportState.modified.get(parent, set())
+        patterns = shared["raw"][parent]
+        modified = shared["modified"].get(parent, set())
         placement = _cached_parent_masks(parent)
         for start in placements(normalized, parent):
             stop = start + len(normalized)
@@ -335,9 +327,7 @@ def _recover_peptide(peptide: str) -> dict:
             for query, mapped in _projected_bag_masks(parent, start, stop, patterns, bags).items():
                 support[query].update(mapped)
     for sites, masks in ordered_masks.items():
-        for query, mapped in _map_ordered_masks(
-            normalized, queries, masks, _SupportState.budget, cam_sites=sites
-        ).items():
+        for query, mapped in _map_ordered_masks(normalized, queries, masks, shared["budget"], cam_sites=sites).items():
             support[query].update(mapped)
     return _freeze_support(peptide, item, support)
 
@@ -357,17 +347,20 @@ def framework_support(path: Path, evidence: dict[str, PeptideMappingEvidence], *
     raw, modified = _raw_sources(manifest, wanted)
     if missing := wanted - raw.keys():
         raise ValueError(f"Missing raw patterns for framework support: {sorted(missing)[:5]}")
-    _SupportState.evidence, _SupportState.raw, _SupportState.modified = evidence, raw, modified
-    _SupportState.budget = manifest["mass_equiv_max_substitutions"]
+    shared = {
+        "evidence": evidence,
+        "raw": raw,
+        "modified": modified,
+        "budget": manifest["mass_equiv_max_substitutions"],
+    }
+    # Cached parent masks depend on the shared inputs, so they live only as long as this map.
     _cached_parent_masks.cache_clear()
     try:
         result = {}
         chunks = batched(evidence, max(1, min(4, len(evidence) // (8 * workers))), strict=False)
-        with fork_pool(workers) as pool:
-            while batch := list(islice(chunks, workers * 2)):
-                for rows in map(_recover_chunk, batch) if pool is None else pool.map(_recover_chunk, batch):
-                    result.update(rows)
+        with forked_map(shared, workers) as ordered_map:
+            for rows in ordered_map(_recover_chunk, chunks):
+                result.update(rows)
         return result
     finally:
-        _SupportState.evidence, _SupportState.raw, _SupportState.modified = {}, {}, {}
         _cached_parent_masks.cache_clear()

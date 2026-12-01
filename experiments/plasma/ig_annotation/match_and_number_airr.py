@@ -16,7 +16,6 @@ from Bio.SeqIO.FastaIO import SimpleFastaParser
 from loguru import logger
 
 from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
-from alphanovo.utils.fasta_mapping import fork_pool
 from alphanovo.utils.io import write_tsv_atomic
 from alphanovo.utils.logging import configure_logging
 from experiments.plasma.ig_annotation.number_ig_regions import (
@@ -25,6 +24,7 @@ from experiments.plasma.ig_annotation.number_ig_regions import (
     schematic_positions,
     sequence_id,
 )
+from experiments.plasma.parallel import forked_map
 from experiments.plasma.protein_origins import split_entrapment_observations
 from experiments.plasma.provenance import sequence_relation
 from experiments.plasma.provenance.airr_inputs import DONORS, donor_from_path, donor_from_run
@@ -150,7 +150,7 @@ def _search_source(job: tuple) -> tuple[list[dict], list[dict], str, int]:
                 raise ValueError(f"Duplicate target IDs in AIRR source chunk: {path}")
             triples = [(source, target, sequence) for target, sequence, _, _ in records]
             matched = defaultdict(lambda: defaultdict(list))
-            for hit in sequence_relation._scan(triples):
+            for hit in sequence_relation.scan_records(triples):
                 target, peptide = hit["accession"], hit["peptide"]
                 sequence, copies, locus = by_target[target]
                 writer.writerow(
@@ -261,21 +261,14 @@ def match(config: dict) -> None:
     (output_dir / "witnesses").mkdir()
     jobs = _airr_jobs(settings, output_dir, MATCH_CHUNK_RECORDS)
     write_tsv_atomic(observations, output_dir / "observations.tsv")
-    sequence_relation._WorkerState.automaton, sequence_relation._WorkerState.patterns = (
-        sequence_relation.prepare_relation_matchers(evidence)
-    )
+    shared = sequence_relation.relation_inputs(evidence)
     del evidence
     support, representatives, witness_counts = [], [], {}
-    try:
-        with fork_pool(min(workers, len(jobs))) as pool:
-            for rows, reps, witness, count in (
-                map(_search_source, jobs) if pool is None else pool.map(_search_source, jobs)
-            ):
-                support.extend(rows)
-                representatives.extend(reps)
-                witness_counts[str(Path(witness).relative_to(output_dir))] = count
-    finally:
-        sequence_relation._WorkerState.automaton, sequence_relation._WorkerState.patterns = None, ()
+    with forked_map(shared, min(workers, len(jobs))) as ordered_map:
+        for rows, reps, witness, count in ordered_map(_search_source, jobs):
+            support.extend(rows)
+            representatives.extend(reps)
+            witness_counts[str(Path(witness).relative_to(output_dir))] = count
     write_tsv_atomic(pd.DataFrame(support, columns=SUPPORT_COLUMNS), output_dir / "airr_support.tsv")
     write_tsv_atomic(
         pd.DataFrame(representatives, columns=REPRESENTATIVE_COLUMNS),
