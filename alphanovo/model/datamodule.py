@@ -223,6 +223,11 @@ class DeNovoDataModule(pl.LightningDataModule):
                 )
                 if self.dataset_type == "streaming" and self.augmentation_config.enabled:
                     train_kwargs["isolation_centre_swap_prob"] = self.augmentation_config.isolation_centre_swap_prob
+                elif self.augmentation_config.enabled and self.augmentation_config.isolation_centre_swap_prob > 0.0:
+                    logger.warning(
+                        f"Ignoring isolation_centre_swap_prob={self.augmentation_config.isolation_centre_swap_prob}: "
+                        f"the swap needs streaming data, got dataset_type={self.dataset_type!r}."
+                    )
             self.train_dataset = make_dataset_fn(self.train_paths, **train_kwargs)
             if self.dataset_type == "streaming":
                 logger.info(f"Training dataset (global examples): {self.train_dataset.global_num_examples}")
