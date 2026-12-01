@@ -66,9 +66,9 @@ class DeNovoDataModule(pl.LightningDataModule):
         loaded for the validation/test splits only when this is ``'window'``; the
         training split never loads them.
     precursor_input : {"observed", "ms1_peak", "instrument"}
-        Precursor m/z source for streaming training and validation. Test and prediction
-        read ``precursor_mz_observed``. Training in instrument mode can swap in the
-        isolation centre according to ``augmentation_config``.
+        Streaming datasets only: which stored value becomes the observed precursor m/z in
+        every split, see ``StreamingDataset``. Only the training split draws the isolation
+        centre swap of ``augmentation_config``.
 
     Notes
     -----
@@ -203,6 +203,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         if self.dataset_type == "streaming":
             dataset_kwargs["shuffle_buffer_size"] = self.hf_shuffle_buffer_size
             dataset_kwargs["seed"] = self.seed
+            dataset_kwargs["precursor_input"] = self.precursor_input
         else:
             dataset_kwargs["limit_loaded_files"] = self.limit_loaded_files
 
@@ -215,17 +216,12 @@ class DeNovoDataModule(pl.LightningDataModule):
             if self.dataset_type == "streaming":
                 train_kwargs["shuffle"] = self.shuffle_train
                 train_kwargs["peak_field_columns"] = self.train_peak_field_columns
-                train_kwargs["precursor_input"] = self.precursor_input
             if self.augmentation_config is not None:
                 train_kwargs["augmentation"] = build_augmentation(self.augmentation_config)
                 train_kwargs["precursor_mz_noise_ppm"] = (
                     self.augmentation_config.precursor_mz_noise_sigma_ppm if self.augmentation_config.enabled else 0.0
                 )
-                if (
-                    self.dataset_type == "streaming"
-                    and self.precursor_input == "instrument"
-                    and self.augmentation_config.enabled
-                ):
+                if self.dataset_type == "streaming" and self.augmentation_config.enabled:
                     train_kwargs["isolation_centre_swap_prob"] = self.augmentation_config.isolation_centre_swap_prob
             self.train_dataset = make_dataset_fn(self.train_paths, **train_kwargs)
             if self.dataset_type == "streaming":
@@ -240,7 +236,6 @@ class DeNovoDataModule(pl.LightningDataModule):
             valid_kwargs: dict[str, Any] = {"load_isolation_windows": self.precursor_match_mode == "window"}
             if self.dataset_type == "streaming":
                 valid_kwargs["shuffle"] = self.shuffle_val
-                valid_kwargs["precursor_input"] = self.precursor_input
             self.valid_dataset = make_dataset_fn(self.valid_paths, **valid_kwargs)
             if self.dataset_type == "streaming":
                 logger.info(f"Validation dataset (global examples): {self.valid_dataset.global_num_examples}")

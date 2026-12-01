@@ -179,7 +179,7 @@ def test_prediction_reloads_spectra_after_labeled_filtering(inference_input):
 @pytest.mark.parametrize("compute_metrics", [False, True])
 def test_controller_only_loads_targets_for_requested_metrics(inference_input, test_config, alphabet, compute_metrics):
     datamodule, paths = inference_input([("PEPTIDE", "", ""), ("PEPTIDE", "", "")])
-    config = test_config()
+    config = test_config(config_name="inference")
     config.data.dataset_type = datamodule.dataset_type
     config.inference.compute_metrics = compute_metrics
     config.compute.n_workers = 0

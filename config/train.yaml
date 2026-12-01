@@ -14,5 +14,9 @@ hydra:
 # decoding and is set so that checkpoint hyperparameters stay as they were.
 inference:
   precursor_match_mode: ppm
+# The swap needs the instrument precursor input of the default data preset; set it to 0
+# when training on a preset with another precursor input.
+augmentation:
+  isolation_centre_swap_prob: 0.25
 model:
   use_constraints: true

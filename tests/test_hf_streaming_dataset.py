@@ -430,31 +430,13 @@ def test_hf_streaming_dataset_isolation_centre_swap_needs_instrument_input(
         )
 
 
-def test_datamodule_trains_on_observed_precursors_with_augmentation(hf_split_with_metadata: Path) -> None:
-    datamodule = DeNovoDataModule(
-        train_paths=str(hf_split_with_metadata),
-        dataset_type="streaming",
-        preprocessing=PreprocessingConfig(),
-        alphabet=Alphabet(),
-        is_preprocessed=True,
-        n_workers=0,
-        hf_shuffle_buffer_size=100,
-        precursor_match_mode="ppm",
-        precursor_input="observed",
-        augmentation_config=AugmentationConfig(enabled=True, isolation_centre_swap_prob=0.25),
-    )
-    datamodule.setup("fit")
-
-    model_inputs = sorted(float(item["model_precursor_mz"]) for item in datamodule.train_dataset)
-    assert model_inputs == [float(np.float32(500.2)), float(np.float32(599.8))]
-
-
-def test_datamodule_swaps_the_isolation_centre_on_the_training_split_only(
+def test_datamodule_reads_instrument_precursors_in_every_split_and_swaps_only_in_training(
     hf_split_with_instrument_precursor: Path,
 ) -> None:
     datamodule = DeNovoDataModule(
         train_paths=str(hf_split_with_instrument_precursor),
         valid_paths=str(hf_split_with_instrument_precursor),
+        test_paths=str(hf_split_with_instrument_precursor),
         dataset_type="streaming",
         preprocessing=PreprocessingConfig(),
         alphabet=Alphabet(),
@@ -470,8 +452,12 @@ def test_datamodule_swaps_the_isolation_centre_on_the_training_split_only(
     def model_inputs(dataset: StreamingDataset) -> list[float]:
         return sorted(float(item["model_precursor_mz"]) for item in itertools.islice(dataset, 3))
 
+    instrument_inputs = sorted(float(np.float32(value)) for value in (500.2, 599.8, 501.4))
     assert model_inputs(datamodule.train_dataset) == sorted(float(np.float32(value)) for value in (500.7, 599.8, 501.4))
-    assert model_inputs(datamodule.valid_dataset) == sorted(float(np.float32(value)) for value in (500.2, 599.8, 501.4))
+    assert model_inputs(datamodule.valid_dataset) == instrument_inputs
+    for stage in ("test", "predict"):
+        datamodule.setup(stage)
+        assert model_inputs(datamodule.test_dataset) == instrument_inputs
 
 
 def test_hf_streaming_dataset_max_length_filter(hf_split_with_metadata: Path, caplog) -> None:
