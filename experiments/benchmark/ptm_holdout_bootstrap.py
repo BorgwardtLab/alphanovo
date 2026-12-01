@@ -181,7 +181,7 @@ def write_bootstrap_cell(  # noqa: PLR0913 - explicit population and sampling co
         os.replace(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
-    return validate_bootstrap_cell(destination)
+    return frame
 
 
 def validate_bootstrap_cell(path: Path) -> pd.DataFrame:  # noqa: C901 - check independent statistical table invariants

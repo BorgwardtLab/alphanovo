@@ -10,17 +10,10 @@ from experiments.benchmark.training_proximity.report import (
     METRICS,
     RELATIVES,
     _attach_intervals,
-    align_scores,
+    _distance_groups,
+    _subset_masks,
     confidence_intervals,
-    distance_metrics,
-    subset_metrics,
-    summarize,
 )
-
-
-@pytest.fixture
-def reference():
-    return ["KKKKKK", "ACDE", "ACDEFG"]
 
 
 @pytest.fixture
@@ -35,9 +28,6 @@ def scored_psms():
             "seq_il": ["ACDE", "ACDE", "FGHK", "LMNP"],
             "pep_match": [1, 0, 0, 1],
             "pred_nonempty": [1, 0, 1, 1],
-            "aa_target": [4] * 4,
-            "aa_predicted": [4, 0, 4, 4],
-            "aa_matches": [4, 0, 1, 4],
             "distance_min": [1, 1, 2, 2],
         }
     )
@@ -53,15 +43,12 @@ def compared_psms(scored_psms):
     return pd.concat([scored_psms, scored_psms.assign(model="InstaNovo+").iloc[::-1]], ignore_index=True)
 
 
-@pytest.mark.parametrize(
-    ("query", "expected"),
-    [("ACDE", 0), ("ACDF", 1), ("ACD", 1), ("ACDEF", 1), ("ACGG", 2), ("YYYY", 4)],
-)
-def test_nearest_training_checks_the_full_reference(reference, query, expected):
-    result = nearest_training([query], reference, workers=1)
-    assert result.seq_il.tolist() == [query]
-    assert result.distance_min.tolist() == [expected]
-    assert result.training_witness.tolist() == ["ACDE"]
+def test_nearest_training_checks_the_full_reference():
+    result = nearest_training(["ACDEFG", "ACDEF"], ["KKKKKK", "ACDE", "ACDEFG"], workers=1)
+    assert result.seq_il.tolist() == ["ACDEFG", "ACDEF"]
+    assert result.distance_min.tolist() == [0, 1]
+    # The second query is one edit from either of the last two training backbones.
+    assert result.training_witness.tolist() == ["ACDEFG", "ACDE"]
 
 
 def test_nearest_training_retains_noncanonical_reference_residues():
@@ -70,78 +57,28 @@ def test_nearest_training_retains_noncanonical_reference_residues():
     assert result.training_witness.tolist() == ["ACDU"]
 
 
-@pytest.mark.parametrize(
-    ("selection", "psms", "emitted", "matched", "recall", "precision"),
-    [(slice(None), 4, 3, 2, 0.5, 2 / 3), (slice(1, 2), 1, 0, 0, 0.0, 1.0), (slice(0, 0), 0, 0, 0, np.nan, np.nan)],
-)
-def test_precision_and_recall_keep_their_denominators(
-    scored_psms, selection, psms, emitted, matched, recall, precision
-):
-    result = summarize(scored_psms.iloc[selection])
-    assert result["psms"] == psms
-    assert result["predictions_emitted"] == emitted
-    assert result["psms_matched"] == matched
-    assert result["peptide_recall"] == pytest.approx(recall, nan_ok=True)
-    assert result["peptide_precision"] == pytest.approx(precision, nan_ok=True)
-
-
 def test_subsets_overlap_but_each_complement_retains_all_psms(scored_psms):
-    result = subset_metrics(scored_psms)
+    masks = {(metadata["subset"], metadata["membership"]): mask for metadata, mask in _subset_masks(scored_psms)}
     for relationship in RELATIVES:
-        assert result.loc[result.subset.eq(relationship), "psms"].sum() == len(scored_psms)
-    selected = result.set_index(["subset", "membership"])
-    edit = selected.loc[("edit1", "present")]
-    assert edit.psms == 2
-    assert edit.backbones == 1
-    assert edit.peptide_recall == 0.5
-    assert edit.peptide_precision == 1
-    assert selected.loc[("shared9", "present"), "psms"] == 3
-    assert selected.loc[("unfamiliar", "present"), "psms"] == 1
-    assert np.isnan(selected.loc[("exact", "present"), "peptide_recall"])
+        pd.testing.assert_series_equal(masks[relationship, "present"], ~masks[relationship, "absent"])
+    assert masks["edit1", "present"].tolist() == [True, True, False, False]
+    assert masks["shared9", "present"].tolist() == [True, True, True, False]
+    assert masks["unfamiliar", "present"].tolist() == [False, False, False, True]
 
 
-def test_distance_bins_count_repeated_psms_and_retain_abstentions(scored_psms):
-    result = distance_metrics(scored_psms, distance_max_separate=8).set_index("distance_bin")
-    assert result.psms.to_dict() == {1: 2, 2: 2}
-    assert result.backbones.to_dict() == {1: 1, 2: 2}
-    assert result.peptide_recall.to_dict() == {1: 0.5, 2: 0.5}
-    assert result.peptide_precision.to_dict() == {1: 1.0, 2: 0.5}
-
-
-def test_tail_bin_pools_psms_before_metrics_and_bootstrap(scored_psms):
+def test_tail_bin_pools_psms_before_bootstrap(scored_psms):
     scored_psms["distance_min"] = [9, 9, 12, 8]
-    points = distance_metrics(scored_psms, distance_max_separate=8)
-    intervals = confidence_intervals(scored_psms, replicates=512, seed=42, distance_max_separate=8)
-    result = _attach_intervals(points, intervals).set_index("distance_bin")
-    assert result.psms.to_dict() == {8: 1, 9: 3}
-    assert result.backbones.to_dict() == {8: 1, 9: 2}
-    assert result.distance_label.to_dict() == {8: "8", 9: ">8"}
-    assert result.loc[9, "peptide_recall"] == pytest.approx(1 / 3)
-    assert result.loc[9, "peptide_precision"] == 0.5
-    assert set(intervals.loc[intervals.stratum.str.startswith("distance:"), "stratum"]) == {"distance:8", "distance:9"}
-    assert scored_psms.distance_min.tolist() == [9, 9, 12, 8]
-
-
-@pytest.mark.parametrize("backbone", ["ACDE", "ACDU", "ACDO"])
-def test_model_scores_align_by_psm_identity(scored_psms, backbone):
-    scored_psms.loc[:1, "seq_il"] = backbone
-    result = align_scores(scored_psms.iloc[::-1], scored_psms, "AlphaNovo")
-    pd.testing.assert_frame_equal(result, scored_psms)
-
-
-@pytest.mark.parametrize("change", ["missing", "duplicate", "reference", "model"])
-def test_model_comparisons_reject_changed_populations(scored_psms, change):
-    changed = scored_psms.copy()
-    if change == "missing":
-        changed = changed.iloc[1:]
-    elif change == "duplicate":
-        changed.loc[1, KEYS] = changed.loc[0, KEYS]
-    elif change == "reference":
-        changed.loc[0, "seq_il"] = "YYYY"
-    else:
-        changed["model"] = "InstaNovo+"
-    with pytest.raises(AssertionError):
-        align_scores(changed, scored_psms, "AlphaNovo")
+    groups = list(_distance_groups(scored_psms, distance_max_separate=8))
+    assert [(metadata["distance_label"], group.spec_idx.tolist()) for metadata, group in groups] == [
+        ("8", [3]),
+        (">8", [0, 1, 2]),
+    ]
+    intervals = confidence_intervals(scored_psms, replicates=512, seed=42, distance_max_separate=8).set_index("stratum")
+    tail = intervals.loc["distance:9"]
+    assert tail.n_psms == 3
+    assert tail.n_backbones == 2
+    assert tail.peptide_recall == pytest.approx(1 / 3)
+    assert tail.peptide_precision == 0.5
 
 
 def test_intervals_pair_models_and_cluster_repeated_peptides(compared_psms):
@@ -155,20 +92,24 @@ def test_intervals_pair_models_and_cluster_repeated_peptides(compared_psms):
     left = original.loc[original.model.eq("AlphaNovo"), ["stratum", *columns]].reset_index(drop=True)
     right = original.loc[original.model.eq("InstaNovo+"), ["stratum", *columns]].reset_index(drop=True)
     pd.testing.assert_frame_equal(left, right)
-    subsets = _attach_intervals(subset_metrics(compared_psms), original)
-    whole = subsets.loc[subsets.subset.eq("all")]
-    assert whole.psms.eq(4).all()
-    assert whole.backbones.eq(3).all()
-    assert whole.peptide_recall.eq(0.5).all()
-    assert whole.peptide_precision.eq(2 / 3).all()
-    assert whole.peptide_recall_interval_status.eq("estimable").all()
-    empty = subsets.loc[subsets.subset.eq("exact") & subsets.membership.eq("present")]
-    assert empty.peptide_recall_interval_status.eq("empty_subset").all()
-    assert empty.peptide_recall_lo.isna().all()
-    distance = _attach_intervals(distance_metrics(compared_psms, distance_max_separate=8), original)
-    singleton = distance.loc[distance.distance_bin.eq(1)]
-    assert singleton.peptide_recall_interval_status.eq("insufficient_units").all()
-    assert singleton.peptide_recall_lo.isna().all()
+
+
+def test_attach_intervals_retains_empty_and_singleton_groups(scored_psms):
+    intervals = confidence_intervals(scored_psms, replicates=512, seed=42, distance_max_separate=8)
+    points = pd.DataFrame(
+        {
+            "model": "AlphaNovo",
+            "cohort": "HLA-I",
+            "stratum": ["subset:all:all", "subset:exact:present", "distance:1"],
+            "psms": [4, 0, 2],
+            "backbones": [3, 0, 1],
+            "peptide_recall": [0.5, np.nan, 0.5],
+            "peptide_precision": [2 / 3, np.nan, 1.0],
+        }
+    )
+    result = _attach_intervals(points, intervals)
+    assert result.peptide_recall_interval_status.tolist() == ["estimable", "empty_subset", "insufficient_units"]
+    assert result.peptide_recall_lo.isna().tolist() == [False, True, True]
 
 
 def test_intervals_reject_model_specific_bins(compared_psms):

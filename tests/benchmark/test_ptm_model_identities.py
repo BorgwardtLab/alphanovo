@@ -72,7 +72,7 @@ def test_scoring_writes_shared_ptm_intervals_consumed_by_panel_data(tmp_path: Pa
     ).to_csv(tmp_path / "manifest.csv", index=False)
     monkeypatch.setenv("BENCHMARK_SUITE_ROOT", str(output))
 
-    intervals = panels.load_intervals("benchmark")
+    frame, intervals = panels.load_panel_data("benchmark", tmp_path, min_psms=1)
     assert len(intervals) == 4
     assert intervals.n_psms.eq(3).all()
     assert intervals.n_spectra.eq(2).all()
@@ -90,7 +90,6 @@ def test_scoring_writes_shared_ptm_intervals_consumed_by_panel_data(tmp_path: Pa
             values = intervals[f"{metric}_{bound}"]
             np.testing.assert_allclose(values, values.iloc[0], equal_nan=True)
 
-    frame, _ = panels.load_panel_data("benchmark", tmp_path, min_psms=1)
     panels.write_panel_evidence(frame, tmp_path / "products")
     capabilities = pd.read_csv(tmp_path / "products" / "ptm_checkpoint_capabilities.csv").set_index("model")
     assert set(frame.model) == set(models)
@@ -98,7 +97,6 @@ def test_scoring_writes_shared_ptm_intervals_consumed_by_panel_data(tmp_path: Pa
     assert frame.n_psms.eq(3).all()
     precision = frame.loc[frame.short_metric.eq("pep_precision"), "value"]
     assert precision.eq(0.5 if emits else 1.0).all()
-    assert "panel_key" not in frame
     assert capabilities.loc["AlphaNovo", "decoder_support"].eq("fixed").all()
     assert capabilities.loc["RNoVA", "decoder_support"].eq("open").all()
     assert capabilities.loc["RNoVA", "endpoint"].eq("discovery_and_sequencing").all()

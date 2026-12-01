@@ -58,12 +58,6 @@ ISOBARIC_MERGES: dict[str, str] = {
     token: representative for token, representative in _EQUIVALENCES.items() if representative in MODIFICATION_TOKENS
 }
 
-#: Punctuation interferes with job identifiers, overrides and native spectrum titles.
-SLUG_PATTERN = re.compile(r"^[a-z0-9_]+$")
-
-#: `normalize_species` strips these, so a slug ending in one would not round-trip.
-FORBIDDEN_SLUG_SUFFIXES = ("_predictions", "_reverse_false", "_default")
-
 
 def canonical_token(token: str) -> str | None:
     """Resolve a modification token to the stratum that owns it.
@@ -98,12 +92,10 @@ def stratum_slug(token: str) -> str:
     'gln_pyro_glu_q_any_n_term'
     """
     slug = re.sub(r"_+", "_", re.sub(r"[^a-z0-9]+", "_", token.lower())).strip("_")
-    if not SLUG_PATTERN.match(slug):
-        raise ValueError(f"slug {slug!r} for token {token!r} escapes [a-z0-9_]")
+    if not slug:
+        raise ValueError(f"modification token {token!r} produces an empty stratum slug")
     if normalize_species(slug) != slug:
         raise ValueError(f"slug {slug!r} is not a normalize_species fixed point")
-    if slug.endswith(FORBIDDEN_SLUG_SUFFIXES):
-        raise ValueError(f"slug {slug!r} ends in a suffix normalize_species strips")
     return slug
 
 
@@ -239,8 +231,6 @@ def load_source(source: Path) -> pa.Table:
         with pa.memory_map(str(shard), "rb") as handle:
             tables.append(pa.ipc.open_stream(handle).read_all())
     table = pa.concat_tables(tables)
-    _observed_precursors(table)
-    _observed_charges(table)
     logger.info(f"loaded {table.num_rows:,} PSM entries from {len(shards)} shards in {source}")
     return table
 
@@ -316,8 +306,6 @@ def _materialize(  # noqa: PLR0913 - cohort identity and statistical selection a
         if record["built"]:
             drawn = allocate_cap(groups, cap, _stratum_rng(seed, slug))
             subset = table.take(pa.array(drawn, type=pa.int64()))
-            for name, values in (("precursor_mz", _observed_precursors(subset)), ("charge", _observed_charges(subset))):
-                subset = subset.set_column(subset.schema.get_field_index(name), name, pa.array(values))
             with tempfile.TemporaryDirectory(dir=destination) as scratch:
                 directory = Path(scratch)
                 _write_arrow(subset, directory / "arrow")
@@ -382,7 +370,12 @@ def prepare_holdout(  # noqa: PLR0913 - preserve explicit population and selecti
     if output_root.exists():
         raise FileExistsError(output_root)
     table = load_source(source)
+    precursor_mz = _observed_precursors(table)
+    charges = _observed_charges(table)
+    # Sample by the source charge, then supply acquisition values for inference.
     strata, display, table = plan_strata(table)
+    table = table.set_column(table.schema.get_field_index("precursor_mz"), "precursor_mz", pa.array(precursor_mz))
+    table = table.set_column(table.schema.get_field_index("charge"), "charge", pa.array(charges))
     output_root.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f".{output_root.name}-", dir=output_root.parent) as scratch:
         destination = Path(scratch)

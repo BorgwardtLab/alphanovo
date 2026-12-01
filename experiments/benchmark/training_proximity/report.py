@@ -1,14 +1,10 @@
 """Summarize peptide precision and recall by training relatives and edit distance."""
 
-import json
 from collections.abc import Iterator
-from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import typer
-import yaml
 from loguru import logger
 from matplotlib.patches import Patch
 from matplotlib.ticker import PercentFormatter
@@ -16,13 +12,9 @@ from matplotlib.ticker import PercentFormatter
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure
 from alphanovo.utils.figures.layout import check_artwork
-from alphanovo.utils.logging import configure_logging
-from alphanovo.utils.mass_metrics import precision_recall_from_counts
-from experiments.benchmark.bootstrap_metrics import _validate_arrays
 from experiments.benchmark.ptm_holdout_bootstrap import _bootstrap_groups
 from experiments.immunopeptidomics.shared.panel_style import (
     BACKDROP_COLOR,
-    MODEL_DISPLAY,
     compact_facet_rows,
     count_backdrop,
     model_color,
@@ -31,10 +23,18 @@ from experiments.immunopeptidomics.shared.panel_style import (
     save_figure_formats,
 )
 
+__all__ = [
+    "_attach_intervals",
+    "_distance_groups",
+    "_subset_masks",
+    "confidence_intervals",
+    "draw_distances",
+    "save_figure_formats",
+]
+
 COHORTS = ("HLA-I", "HLA-II", "Non-tryptic")
 KEYS = ["cohort", "species", "raw_name", "spec_idx"]
 METRICS = ("peptide_recall", "peptide_precision")
-app = typer.Typer(add_completion=False, help=__doc__)
 RELATIVES = {
     "exact": "Identical backbone",
     "edit1": "One-edit relative",
@@ -43,77 +43,6 @@ RELATIVES = {
     "nested80_min8": "Nested relative (at least 8 residues)",
     "shared8": "Shared 8-residue segment",
 }
-
-
-def align_scores(scores: pd.DataFrame, outcomes: pd.DataFrame, model: str) -> pd.DataFrame:
-    """Validate and order a model's scores against the complete frozen population.
-
-    Parameters
-    ----------
-    scores, outcomes : pandas.DataFrame
-        Model mass scores and original supplement reference PSM identities.
-    model : str
-        Expected model name in the scored input.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Scores in canonical reference order, including every abstention.
-    """
-    identity_columns = [*KEYS, "seq_il"]
-    assert not outcomes.empty
-    assert not outcomes.duplicated(KEYS).any()
-    assert not scores[identity_columns].isna().any().any()
-    assert not scores.duplicated(KEYS).any()
-    scores = scores.sort_values(KEYS).reset_index(drop=True)
-    assert scores[identity_columns].equals(outcomes[identity_columns].sort_values(KEYS).reset_index(drop=True)), (
-        "Mass scores must retain every original supplement PSM and reference backbone"
-    )
-    assert scores.model.eq(model).all()
-    _validate_arrays(
-        {
-            **{
-                column: scores[column].to_numpy()
-                for column in ("pep_match", "pred_nonempty", "aa_matches", "aa_predicted", "aa_target")
-            },
-            "backbone_id": scores.seq_il.to_numpy(dtype=str),
-        }
-    )
-    return scores
-
-
-def summarize(frame: pd.DataFrame) -> dict[str, int | float]:
-    """Reduce mass-match counts without removing abstentions or repeated PSMs.
-
-    Parameters
-    ----------
-    frame : pandas.DataFrame
-        Selected reference PSMs with current benchmark match counts and ``seq_il``.
-
-    Returns
-    -------
-    dict
-        PSM, backbone, emitted and matched counts, peptide recall and precision.
-        Empty subsets have undefined rates; nonempty subsets with no emissions
-        retain the benchmark's precision convention of one.
-    """
-    values = precision_recall_from_counts(
-        aa_target=int(frame.aa_target.sum()),
-        aa_predicted=int(frame.aa_predicted.sum()),
-        aa_matched=int(frame.aa_matches.sum()),
-        pep_target=len(frame),
-        pep_emitted=int(frame.pred_nonempty.sum()),
-        pep_matched=int(frame.pep_match.sum()),
-    )
-    assert 0 <= frame.pep_match.sum() <= frame.pred_nonempty.sum() <= len(frame)
-    return {
-        "psms": len(frame),
-        "backbones": frame.seq_il.nunique(),
-        "predictions_emitted": int(frame.pred_nonempty.sum()),
-        "psms_matched": int(frame.pep_match.sum()),
-        "peptide_recall": values["pep_recall"],
-        "peptide_precision": values["pep_precision"] if len(frame) else np.nan,
-    }
 
 
 def _subset_masks(group: pd.DataFrame) -> list[tuple[dict[str, str], pd.Series]]:
@@ -146,28 +75,6 @@ def _subset_masks(group: pd.DataFrame) -> list[tuple[dict[str, str], pd.Series]]
     return selections
 
 
-def subset_metrics(frame: pd.DataFrame) -> pd.DataFrame:
-    """Summarize overlapping relative categories and their complements per cohort.
-
-    Parameters
-    ----------
-    frame : pandas.DataFrame
-        Scored PSMs joined to complete training-relative flags.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Descriptive PSM-weighted metrics for all PSMs, each relative category,
-        its complement and the supplement's unfamiliar-peptide sensitivity.
-    """
-    assert frame[list(RELATIVES)].isin([True, False]).all().all()
-    records = []
-    for (model, cohort), group in frame.groupby(["model", "cohort"], sort=False):
-        for metadata, mask in _subset_masks(group):
-            records.append({"model": model, "cohort": cohort, **metadata, **summarize(group.loc[mask])})
-    return pd.DataFrame(records)
-
-
 def _distance_groups(
     frame: pd.DataFrame, distance_max_separate: int
 ) -> Iterator[tuple[dict[str, str | int], pd.DataFrame]]:
@@ -176,41 +83,10 @@ def _distance_groups(
     assert frame.distance_min.ge(0).all()
     assert frame.distance_min.eq(np.floor(frame.distance_min)).all()
     bins = frame.distance_min.clip(upper=distance_max_separate + 1).astype(int)
-    for distance, group in frame.groupby(bins, sort=True):
+    for bin_key, group in frame.groupby(bins, sort=True):
+        distance = int(bin_key)
         label = str(distance) if distance <= distance_max_separate else f">{distance_max_separate}"
-        yield {"stratum": f"distance:{distance}", "distance_bin": int(distance), "distance_label": label}, group
-
-
-def distance_metrics(frame: pd.DataFrame, distance_max_separate: int) -> pd.DataFrame:
-    """Summarize integer distance bins with a pooled upper tail.
-
-    Parameters
-    ----------
-    frame : pandas.DataFrame
-        Scored reference PSMs with integer ``distance_min`` and cohort labels.
-    distance_max_separate : int
-        Largest distance retained separately. All larger distances share a bin.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Metrics and reference PSM populations for each observed bin. The pooled
-        tail has index ``distance_max_separate + 1`` and an explicit label.
-    """
-    result = pd.DataFrame(
-        [
-            {
-                "model": model,
-                "cohort": cohort,
-                **metadata,
-                **summarize(group),
-            }
-            for (model, cohort), population in frame.groupby(["model", "cohort"], sort=True)
-            for metadata, group in _distance_groups(population, distance_max_separate)
-        ]
-    )
-    assert result.psms.sum() == len(frame)
-    return result
+        yield {"stratum": f"distance:{distance}", "distance_bin": distance, "distance_label": label}, group
 
 
 def confidence_intervals(frame: pd.DataFrame, replicates: int, seed: int, distance_max_separate: int) -> pd.DataFrame:
@@ -330,6 +206,51 @@ def _place_count_labels(figure: plt.Figure, regions: dict[plt.Axes, list[np.ndar
                 break
 
 
+def _draw_model_distances(
+    axis: plt.Axes, selected: pd.DataFrame, model: str, metric: str, positions: np.ndarray
+) -> np.ndarray:
+    """Draw the model's estimates and return their vertical bounds for count-label placement."""
+    point = selected[metric].to_numpy()
+    estimable = selected[f"{metric}_interval_status"].eq("estimable").to_numpy()
+    low = selected[f"{metric}_lo"].to_numpy()
+    high = selected[f"{metric}_hi"].to_numpy()
+    color = model_color(model)
+    axis.plot(positions, point, color=color, linewidth=plot_settings.linewidths["large"], zorder=5)
+    # Draw absolute percentile endpoints: a percentile interval need
+    # not contain the direct estimate, so asymmetric yerr can be negative.
+    axis.vlines(
+        positions[estimable],
+        low[estimable],
+        high[estimable],
+        color=color,
+        linewidth=plot_settings.linewidths["medium"],
+        zorder=5,
+    )
+    for endpoint in (low, high):
+        axis.hlines(
+            endpoint[estimable],
+            positions[estimable] - 0.09,
+            positions[estimable] + 0.09,
+            color=color,
+            linewidth=plot_settings.linewidths["medium"],
+            zorder=5,
+        )
+    for available in (True, False):
+        mask = np.isfinite(point) & (estimable == available)
+        axis.scatter(
+            positions[mask],
+            point[mask],
+            marker=model_marker(model),
+            s=plot_settings.marker_areas["small"],
+            facecolors=color if available else "white",
+            edgecolors=color,
+            linewidths=plot_settings.linewidths["medium"],
+            zorder=6,
+            clip_on=False,
+        )
+    return np.column_stack((positions, np.fmin(point, low), np.fmax(point, high)))
+
+
 def draw_distances(metrics: pd.DataFrame, models: list[str], width: str, height_mm: float) -> plt.Figure:
     """Draw recall and precision with labelled reference-PSM count backdrops.
 
@@ -380,45 +301,7 @@ def draw_distances(metrics: pd.DataFrame, models: list[str], width: str, height_
             regions[axis] = []
             for model in models:
                 selected = data.loc[data.model.eq(model)].set_index("distance_bin").reindex(distances)
-                point = selected[metric].to_numpy()
-                estimable = selected[f"{metric}_interval_status"].eq("estimable").to_numpy()
-                low = selected[f"{metric}_lo"].to_numpy()
-                high = selected[f"{metric}_hi"].to_numpy()
-                color = model_color(model)
-                axis.plot(positions, point, color=color, linewidth=plot_settings.linewidths["large"], zorder=5)
-                # Draw absolute percentile endpoints: a percentile interval need
-                # not contain the direct estimate, so asymmetric yerr can be negative.
-                axis.vlines(
-                    positions[estimable],
-                    low[estimable],
-                    high[estimable],
-                    color=color,
-                    linewidth=plot_settings.linewidths["medium"],
-                    zorder=5,
-                )
-                for endpoint in (low, high):
-                    axis.hlines(
-                        endpoint[estimable],
-                        positions[estimable] - 0.09,
-                        positions[estimable] + 0.09,
-                        color=color,
-                        linewidth=plot_settings.linewidths["medium"],
-                        zorder=5,
-                    )
-                for available in (True, False):
-                    mask = np.isfinite(point) & (estimable == available)
-                    axis.scatter(
-                        positions[mask],
-                        point[mask],
-                        marker=model_marker(model),
-                        s=plot_settings.marker_areas["small"],
-                        facecolors=color if available else "white",
-                        edgecolors=color,
-                        linewidths=plot_settings.linewidths["medium"],
-                        zorder=6,
-                        clip_on=False,
-                    )
-                regions[axis].append(np.column_stack((positions, np.fmin(point, low), np.fmax(point, high))))
+                regions[axis].append(_draw_model_distances(axis, selected, model, metric, positions))
             count_backdrop(axis, counts, label_rotation=90 if len(distances) > 8 else 0)
             for label in axis.texts:
                 x, y = label.get_position()
@@ -439,86 +322,3 @@ def draw_distances(metrics: pd.DataFrame, models: list[str], width: str, height_
     figure.canvas.draw()
     check_artwork(figure)
     return figure
-
-
-def _load_data(config: dict) -> pd.DataFrame:
-    outcomes = pd.read_parquet(config["outcomes"], columns=[*KEYS, "seq_il"])
-    assert set(outcomes.cohort) == set(COHORTS)
-    scores = pd.concat(
-        [align_scores(pd.read_parquet(path), outcomes, model) for model, path in config["scores"].items()],
-        ignore_index=True,
-    )
-    similarity = pd.read_parquet(config["similarity"], columns=["seq_il", *RELATIVES])
-    nearest = pd.read_parquet(Path(config["output"]) / "nearest_training.parquet")
-    assert set(scores.seq_il) == set(similarity.seq_il) == set(nearest.seq_il)
-    data = scores.merge(similarity, on="seq_il", how="left", validate="many_to_one")
-    data = data.merge(nearest, on="seq_il", how="left", validate="many_to_one")
-    assert len(data) == len(scores)
-    assert data.exact.eq(data.distance_min.eq(0)).all()
-    assert data.loc[~data.exact, "edit1"].eq(data.loc[~data.exact, "distance_min"].eq(1)).all()
-    return data
-
-
-@app.command()
-def analyze(config_path: Path) -> None:
-    """Write paired subset and edit-distance metrics with confidence intervals.
-
-    Parameters
-    ----------
-    config_path : pathlib.Path
-        Workflow YAML naming saved mass scores, training-relative flags, distances
-        and the output directory. Run from the repository root.
-    """
-    config = yaml.safe_load(config_path.read_text())
-    output = Path(config["output"])
-    output.mkdir(parents=True, exist_ok=True)
-    configure_logging(output / "report.log")
-    data = _load_data(config)
-    distance_max_separate = config["distance"]["distance_max_separate"]
-    intervals = confidence_intervals(
-        data, config["bootstrap"]["replicates"], config["bootstrap"]["seed"], distance_max_separate
-    )
-    subsets = _attach_intervals(subset_metrics(data), intervals)
-    distances = _attach_intervals(distance_metrics(data, distance_max_separate), intervals)
-    subsets.to_csv(output / "subset_metrics.csv", index=False)
-    distances.to_csv(output / "edit_distance_metrics.csv", index=False)
-    subsets.loc[subsets.subset.eq("all")].to_csv(output / "cohort_metrics.csv", index=False)
-    methods = {
-        "models": [MODEL_DISPLAY[model] for model in config["scores"]],
-        "inputs": {name: config[name] for name in ("outcomes", "scores", "similarity", "training_backbones")},
-        "distance": "Exact minimum unit-cost Levenshtein distance to every AlphaNovo training backbone; identical reference PSM bins for both models, not distance to InstaNovo+ training. I/L collapsed; modifications ignored for proximity only. Cached exact and one-edit relationships reused after membership and witness verification.",
-        "correctness": "Current benchmark Novor mass alignment, cumulative difference <0.5 Da and residue difference <0.1 Da, including reference and predicted modifications.",
-        "precision": "Matched PSMs / emitted predictions; no score threshold; unknown-token predictions discarded under the benchmark rule.",
-        "recall": "Matched PSMs / all reference PSMs in the subset or bin.",
-        "subsets": "Overlapping training-relative categories; present and absent populations reported separately. Nested relatives require contiguous containment and shorter/longer >=0.8.",
-        "empty_subsets": "Zero PSMs and undefined rates. Nonempty subsets with zero emissions retain precision=1 under the benchmark convention.",
-        "distance_bins": f"Integer distances through {distance_max_separate} remain separate; all distances >{distance_max_separate} are pooled before calculating rates and bootstrap intervals. Saved nearest-training distances remain exact.",
-        "bars": "All reference PSMs in each distance bin; labels give their counts. Gray-bar scales are independent of metric scales.",
-        "bootstrap": {**config["bootstrap"], "confidence_level": 0.95, "resampling_unit": "backbone"},
-        "uncertainty": "95% percentile intervals from paired I/L-normalized backbone-cluster bootstrap within each cohort. Every PSM for a sampled backbone receives its multiplicity; models, overlapping subsets and distance bins share draws. Rates remain PSM-weighted. No hypothesis tests or simultaneous coverage adjustment.",
-        "unavailable_intervals": "Bounds are NaN for empty subsets, fewer than two backbones, constant bootstrap estimates or undefined bootstrap denominators. Hollow markers retain these point estimates without implying zero uncertainty.",
-    }
-    (output / "methods.json").write_text(json.dumps(methods, indent=2) + "\n")
-    logger.info("Saved {} subset estimates and {} cohort-distance bins", len(subsets), len(distances))
-
-
-@app.command()
-def render(config_path: Path) -> None:
-    """Render saved estimates and intervals without repeating the bootstrap.
-
-    Parameters
-    ----------
-    config_path : pathlib.Path
-        Workflow YAML naming the output directory, models and figure dimensions.
-    """
-    config = yaml.safe_load(config_path.read_text())
-    output = Path(config["output"])
-    configure_logging(output / "render.log")
-    metrics = pd.read_csv(output / "edit_distance_metrics.csv")
-    figure = draw_distances(metrics, list(config["scores"]), config["figure"]["width"], config["figure"]["height_mm"])
-    save_figure_formats(figure, output, "precision_recall_vs_edit_distance")
-    plt.close(figure)
-
-
-if __name__ == "__main__":
-    app()

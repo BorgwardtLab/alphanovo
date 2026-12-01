@@ -8,7 +8,6 @@ the metric range so markers and intervals remain unobstructed.
     uv run python -m experiments.benchmark.ptm_holdout_rows --family capability --metric pep_recall --min-psms 0
 """
 
-from dataclasses import dataclass
 from pathlib import Path
 
 import matplotlib as mpl
@@ -25,23 +24,19 @@ from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.layout import add_axes_pt, check_artwork
 from alphanovo.utils.figures.units import PT_PER_INCH
-from experiments.benchmark.ptm_holdout_composite import (
-    CAPABILITY_COMPARISON_MODELS,
-    measure_title_band_pt,
-)
 from experiments.benchmark.ptm_holdout_panels import (
+    CAPABILITY_COMPARISON_MODELS,
     DEFAULT_MIN_PSMS,
     METRICS,
-    capability_model_handles,
-    coverage_labels,
     draw_horizontal_counts,
     draw_metric_horizontal,
     draw_panel_legends,
-    load_intervals,
     load_panel_data,
     measure_count_column_pt,
     measure_name_column_pt,
     measure_panel_legend_height_pt,
+    measure_title_band_pt,
+    ordered_models,
     ordered_strata,
     save_panel_legend,
     stratum_labels,
@@ -49,12 +44,7 @@ from experiments.benchmark.ptm_holdout_panels import (
     write_panel_evidence,
 )
 from experiments.benchmark.registry import DEFAULT_RUNTAG
-from experiments.immunopeptidomics.shared.panel_style import (
-    MODEL_DISPLAY,
-    MODEL_ORDER,
-    save_figure_formats,
-    save_legend_handles,
-)
+from experiments.immunopeptidomics.shared.panel_style import MODEL_DISPLAY, save_figure_formats
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -78,79 +68,6 @@ LEGEND_GAP_PT = 4.0
 MIN_AXIS_W_PT = 72.0
 
 
-@dataclass(frozen=True)
-class _RowPageSpec:
-    """Shared vertical layout measurements for one horizontal PTM figure family."""
-
-    family: str
-    columns: tuple[str, ...]
-    top_pt: float
-    bottom_fixed_pt: float
-    legend_height_pt: float
-    available_plot_h_pt: float
-
-
-def _draw_capability_legend(
-    fig: plt.Figure,
-    frame: pd.DataFrame,
-    keys: list[str],
-    bottom_pt: float,
-) -> float:
-    """Draw the AlphaNovo-vs-RNoVA marker legend and return its measured height in points."""
-    ordered = [key for key in MODEL_ORDER if key in set(keys)]
-    assert ordered, "capability legend requires at least one plotted model"
-    handles = capability_model_handles(ordered)
-    labels = coverage_labels(frame, ordered, frame.stratum.nunique())
-    legend = fig.legend(
-        handles,
-        labels,
-        loc="lower center",
-        bbox_to_anchor=(0.5, bottom_pt / (fig.get_figheight() * PT_PER_INCH)),
-        frameon=False,
-        ncol=len(handles),
-        borderpad=0.0,
-        labelspacing=0.2,
-        handleheight=0.6,
-    )
-    fig.canvas.draw()
-    return float(legend.get_window_extent().height) / fig.dpi * PT_PER_INCH
-
-
-def _measure_rows_legend_height_pt(
-    frame: pd.DataFrame,
-    *,
-    capability_only: bool,
-) -> float:
-    """Measure the exact bottom legend height for the selected family."""
-    keys = list(frame.model.unique())
-    if not capability_only:
-        return measure_panel_legend_height_pt(PAGE_W_PT, frame, keys)
-    probe = plt.figure(figsize=(PAGE_W_PT / PT_PER_INCH, 1.0))
-    try:
-        return _draw_capability_legend(probe, frame, keys, 0.0)
-    finally:
-        plt.close(probe)
-
-
-def _save_rows_legend(
-    frame: pd.DataFrame,
-    out_dir: Path,
-    stem: str,
-    *,
-    capability_only: bool,
-) -> Path:
-    """Export a standalone legend matching the rendered row figure."""
-    keys = list(frame.model.unique())
-    if not capability_only:
-        return save_panel_legend(frame, keys, out_dir, f"{stem}_legend")
-    ordered = [key for key in MODEL_ORDER if key in set(keys)]
-    handles = capability_model_handles(ordered)
-    labels = coverage_labels(frame, ordered, frame.stratum.nunique())
-    for handle, label in zip(handles, labels, strict=True):
-        handle.set_label(label)
-    return save_legend_handles(handles, out_dir, f"{stem}_legend")
-
-
 def _footer_text(family: str, columns: tuple[str, ...]) -> str:
     """Return a concise population and encoding footer matching the plotted figure."""
     if family == "capability":
@@ -172,7 +89,7 @@ def _panel_title(metric: str, family: str, frame: pd.DataFrame, strata_count: in
         scope = f"Multiple fixed-vocabulary modifications ({strata_count})"
     else:
         available = set(frame.model.unique()) & CAPABILITY_COMPARISON_MODELS
-        comparison = " vs ".join(MODEL_DISPLAY[key] for key in MODEL_ORDER if key in available)
+        comparison = " vs ".join(MODEL_DISPLAY[key] for key in ordered_models(available))
         scope = f"{comparison} ({strata_count} mods)"
     return f"{title} — {scope}{part}"
 
@@ -193,22 +110,20 @@ def _row_pitch_pt(strata_count: int, available_plot_h_pt: float) -> float:
     return min(MAX_ROW_PITCH_PT, available_plot_h_pt / strata_count)
 
 
-def _draw_rows_page(
+def _draw_metric_columns(
     frame: pd.DataFrame,
-    intervals: pd.DataFrame | None,
+    intervals: pd.DataFrame,
     page_strata: list[str],
-    spec: _RowPageSpec,
-    part: str,
+    titles: dict[str, str],
+    vertical_margins_pt: tuple[float, float],
 ) -> tuple[plt.Figure, float]:
-    """Draw one horizontal PTM page and return its figure and height in points."""
-    row_pitch_pt = _row_pitch_pt(len(page_strata), spec.available_plot_h_pt)
-    assert MIN_ROW_PITCH_PT <= row_pitch_pt <= MAX_ROW_PITCH_PT
+    """Size one page around its modification labels, metric columns and PSM counts."""
+    top_pt, bottom_pt = vertical_margins_pt
+    row_pitch_pt = _row_pitch_pt(len(page_strata), ROWS_PAGE_HEIGHT_PT - top_pt - bottom_pt)
     name_w_pt = measure_name_column_pt(stratum_labels(frame, page_strata)) + NAME_GAP_PT
     counts = frame.groupby("stratum").psms_emitted.first().reindex(page_strata).to_numpy()
     count_w_pt = measure_count_column_pt(counts)
-    axis_w_pt = (PAGE_W_PT - name_w_pt - count_w_pt - RIGHT_PT - COLUMN_GAP_PT * (len(spec.columns) - 1)) / len(
-        spec.columns
-    )
+    axis_w_pt = (PAGE_W_PT - name_w_pt - count_w_pt - RIGHT_PT - COLUMN_GAP_PT * (len(titles) - 1)) / len(titles)
     if axis_w_pt < MIN_AXIS_W_PT:
         raise ValueError(
             f"horizontal layout leaves only {axis_w_pt:.1f} pt per metric axis "
@@ -216,36 +131,21 @@ def _draw_rows_page(
         )
 
     plot_h_pt = len(page_strata) * row_pitch_pt
-    page_h_pt = spec.top_pt + plot_h_pt + spec.bottom_fixed_pt
-    assert page_h_pt <= ROWS_PAGE_HEIGHT_PT + 1e-6, "row figure exceeded target single-page height"
+    page_h_pt = top_pt + plot_h_pt + bottom_pt
     fig = plt.figure(figsize=(PAGE_W_PT / PT_PER_INCH, page_h_pt / PT_PER_INCH))
-    plotted: set[str] = set()
 
-    for column, metric_name in enumerate(spec.columns):
+    for column, (metric_name, title) in enumerate(titles.items()):
         x_pt = name_w_pt + column * (axis_w_pt + COLUMN_GAP_PT)
-        ax = add_axes_pt(fig, x_pt, spec.bottom_fixed_pt, axis_w_pt, plot_h_pt)
-        plotted.update(draw_metric_horizontal(ax, frame, metric_name, page_strata, intervals))
-        if column == len(spec.columns) - 1:
+        ax = add_axes_pt(fig, x_pt, bottom_pt, axis_w_pt, plot_h_pt)
+        draw_metric_horizontal(ax, frame, metric_name, page_strata, intervals)
+        if column == len(titles) - 1:
             draw_horizontal_counts(ax, counts, count_w_pt)
         _, xlabel = METRICS[metric_name]
-        ax.set_title(_panel_title(metric_name, spec.family, frame, len(page_strata), part))
+        ax.set_title(title)
         ax.set_xlabel(xlabel)
         if column:
             ax.set_yticklabels([])
 
-    legend_frame = frame[frame.stratum.isin(page_strata)]
-    if spec.family == "capability":
-        _draw_capability_legend(fig, legend_frame, list(plotted), FOOTER_BAND_PT)
-    else:
-        draw_panel_legends(fig, legend_frame, list(plotted), bottom_pt=FOOTER_BAND_PT)
-    fig.text(
-        0.5,
-        2.0 / page_h_pt,
-        _footer_text(spec.family, spec.columns),
-        ha="center",
-        va="bottom",
-        fontsize=plot_settings.font_sizes["small"],
-    )
     return fig, page_h_pt
 
 
@@ -274,8 +174,7 @@ def rows(  # noqa: PLR0913 - runtag, cell, family, metric, destination and floor
         raise ValueError(f"unknown metric {unknown[0]!r}; expected one of {', '.join(METRICS)} or 'both'")
 
     apply_panel_style()
-    frame, _ = load_panel_data(runtag, cell_root, min_psms)
-    intervals = load_intervals(runtag)
+    frame, intervals = load_panel_data(runtag, cell_root, min_psms)
     write_panel_evidence(frame, out_dir)
     strata = ordered_strata(frame, family)
     if not strata:
@@ -287,10 +186,10 @@ def rows(  # noqa: PLR0913 - runtag, cell, family, metric, destination and floor
         plot_frame = plot_frame[plot_frame.model.isin(CAPABILITY_COMPARISON_MODELS)].copy()
         assert not plot_frame.empty, "capability comparison requires AlphaNovo or RNoVA rows"
 
-    legend_height_pt = _measure_rows_legend_height_pt(plot_frame, capability_only=capability_only)
+    legend_height_pt = measure_panel_legend_height_pt(PAGE_W_PT, plot_frame, capability_only=capability_only)
     metric_slug = "recall_precision" if metric == "both" else metric
     stem = f"ptm_holdout_v083_rows_{metric_slug}_{family}"
-    _save_rows_legend(plot_frame, out_dir, stem, capability_only=capability_only)
+    save_panel_legend(plot_frame, out_dir, f"{stem}_legend", capability_only=capability_only)
 
     sample_titles = [_panel_title(name, family, plot_frame, len(strata), " (1 of 2)") for name in columns]
     top_pt = measure_title_band_pt(sample_titles) + plot_settings.linewidths["large"]
@@ -300,18 +199,21 @@ def rows(  # noqa: PLR0913 - runtag, cell, family, metric, destination and floor
     if per_page < 1:
         raise ValueError("the measured legend leaves no room for modification panels")
     pages = [strata[index : index + per_page] for index in range(0, len(strata), per_page)]
-    spec = _RowPageSpec(
-        family=family,
-        columns=columns,
-        top_pt=top_pt,
-        bottom_fixed_pt=bottom_fixed_pt,
-        legend_height_pt=legend_height_pt,
-        available_plot_h_pt=available_plot_h_pt,
-    )
 
     for page, page_strata in enumerate(pages, start=1):
         part = "" if len(pages) == 1 else f" ({page} of {len(pages)})"
-        fig, page_h_pt = _draw_rows_page(plot_frame, intervals, page_strata, spec, part)
+        titles = {name: _panel_title(name, family, plot_frame, len(page_strata), part) for name in columns}
+        page_frame = plot_frame[plot_frame.stratum.isin(page_strata)]
+        fig, page_h_pt = _draw_metric_columns(page_frame, intervals, page_strata, titles, (top_pt, bottom_fixed_pt))
+        draw_panel_legends(fig, page_frame, capability_only=capability_only, bottom_pt=FOOTER_BAND_PT)
+        fig.text(
+            0.5,
+            2.0 / page_h_pt,
+            _footer_text(family, columns),
+            ha="center",
+            va="bottom",
+            fontsize=plot_settings.font_sizes["small"],
+        )
         fig.canvas.draw()
         validate_stroke_widths(fig)
         validate_legend_height(fig, legend_height_pt)

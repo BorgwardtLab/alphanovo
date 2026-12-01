@@ -5,7 +5,6 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from experiments.benchmark import ptm_holdout_composite as composite
 from experiments.benchmark import ptm_holdout_panels as panels
 from experiments.benchmark import ptm_holdout_rows as rows
 
@@ -98,27 +97,10 @@ def test_rows_recall_exports_single_page_for_full_family(ptm_suite: Path, tmp_pa
     assert (out_dir / f"{stem}.pdf").read_bytes().startswith(b"%PDF")
     assert (out_dir / f"{stem}.png").read_bytes().startswith(b"\x89PNG")
     assert (out_dir / f"{stem}_legend.pdf").read_bytes().startswith(b"%PDF")
-    assert not (out_dir / f"{stem}_part1.pdf").exists()
+    assert (out_dir / f"{stem}_legend.png").read_bytes().startswith(b"\x89PNG")
     availability = pd.read_csv(out_dir / "ptm_population_availability.csv")
     assert availability.stratum.nunique() == len(panels.HEAD_TO_HEAD) + 62
     assert set(availability.model.unique()) == {"AlphaNovo", "RNoVA", "Casanovo"}
-
-
-def test_composite_recall_exports_single_page_for_62_capability_strata(ptm_suite: Path, tmp_path: Path) -> None:
-    out_dir = tmp_path / "composite_capability"
-    composite.composite(
-        runtag="test",
-        cell_root=ptm_suite,
-        metric="pep_recall",
-        family="capability",
-        out_dir=out_dir,
-        min_psms=0,
-    )
-
-    stem = "ptm_holdout_v083_composite_pep_recall_capability"
-    assert (out_dir / f"{stem}.pdf").read_bytes().startswith(b"%PDF")
-    assert (out_dir / f"{stem}.png").read_bytes().startswith(b"\x89PNG")
-    assert not (out_dir / f"{stem}_part1.pdf").exists()
 
 
 @pytest.mark.parametrize(

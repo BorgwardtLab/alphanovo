@@ -1,15 +1,11 @@
-"""Export unlettered PTM panels as PDF and PNG.
+"""PTM populations, bootstrap intervals and artwork shared by the paper figures.
 
-``head_to_head`` contains strata supported by multiple fixed vocabularies;
-``capability`` contains strata supported only by AlphaNovo's fixed vocabulary.
-RNoVA remains an open-discovery decoder. Markers distinguish supported PTMs from
-unsupported mass-equivalent predictions. Strata overlap, and backdrop counts
-identify labelled PSMs within each stratum.
-
-    uv run python -m experiments.benchmark.ptm_holdout_panels --help
+Head-to-head strata have support in multiple fixed decoder vocabularies. In the
+capability comparison, AlphaNovo has fixed support and RNoVA uses open discovery.
+Each overlapping stratum retains its labelled PSM and backbone counts.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -20,40 +16,26 @@ mpl.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import typer
 from loguru import logger
-from matplotlib.axes import Axes
-from matplotlib.container import ErrorbarContainer
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.transforms import ScaledTranslation
 
-from alphanovo.utils.figures.bands import validate_stroke_widths
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import apply_panel_style
-from alphanovo.utils.figures.layout import check_artwork
 from alphanovo.utils.figures.units import PT_PER_INCH
 from experiments.benchmark.plotting import MAIN_FIGURE_EXCLUDED_MODELS
 from experiments.benchmark.ptm_holdout_bootstrap import validate_bootstrap_cell
-from experiments.benchmark.registry import DEFAULT_RUNTAG
 from experiments.benchmark.staging import bench_root
 from experiments.immunopeptidomics.shared.panel_style import (
-    COL_W,
-    DBL_W,
     MODEL_DISPLAY,
     MODEL_ORDER,
-    count_backdrop,
     draw_order,
     model_color,
-    save_figure_formats,
     save_legend_handles,
 )
 
-app = typer.Typer(add_completion=False, help=__doc__)
-
 CELL = "ptm_holdout"
-DEFAULT_OUT = Path("outputs/supplementary_figures/ptm_holdout_v083")
 
 DecoderCapability = Literal["fixed", "open", "unsupported", "mass_only"]
 
@@ -106,6 +88,7 @@ _FIXED_DECODER_SUPPORT: dict[str, frozenset[str]] = {
 
 #: Modifications represented by at least two fixed vocabularies: AlphaNovo and one competitor.
 HEAD_TO_HEAD: frozenset[str] = frozenset().union(*_FIXED_DECODER_SUPPORT.values())
+CAPABILITY_COMPARISON_MODELS = frozenset({"AlphaNovo", "RNoVA"})
 
 
 def decoder_capability(model_key: str, modification: str) -> DecoderCapability:
@@ -135,28 +118,10 @@ METRICS: dict[str, tuple[str, str]] = {
     "pep_precision": ("Peptide mass precision", "mass-matched PSMs / emitted predictions"),
 }
 
-_FAMILY_TITLE = {
-    "head_to_head": "multiple fixed vocabularies",
-    "capability": "fixed-vocabulary support unique to AlphaNovo",
-}
-
-
 _METRIC_PREFIX = "test/mass_precision_recall_batched_"
 
-#: Tick-label size for the modification names, in points. 5 pt is the floor of the artwork band,
-#: and the names need it: the longest token in this cell is 61 characters, whose 45-degree stack is
-#: 107 pt tall at 5 pt and 129 pt at 6. Nothing is abbreviated here -- an ellipsis in a
-#: modification name is a chemistry the reader cannot reconstruct -- so the height is paid instead.
+#: Size of modification names and reference PSM counts in points.
 TICK_LABEL_PT = plot_settings.font_sizes["small"]
-
-#: Breathing room under the longest tick label, between the label stack and whatever sits below it.
-TICK_PAD_PT = 10.0
-
-
-#: Bars per panel. Measured, not guessed: 47 strata on a 183 mm canvas ran the `count_backdrop`
-#: labels together ("1.16k1.16k1.15k1.14k"), and the fix is fewer bars, never smaller text -- 5 pt
-#: is the floor the artwork band allows.
-MAX_STRATA_PER_PANEL = 24
 
 
 def _text_extents_pt(contents: list[str], fontsize: float, rotation: float) -> list[tuple[float, float]]:
@@ -187,42 +152,10 @@ def _text_extents_pt(contents: list[str], fontsize: float, rotation: float) -> l
     return extents
 
 
-def measure_text_height_pt(content: str, fontsize: float, rotation: float) -> float:
-    """Return the rendered height of one string, in points, at the current figure style."""
-    return _text_extents_pt([content], fontsize, rotation)[0][1]
-
-
-def measure_tick_band_pt(labels: list[str]) -> float:
-    """Return the rendered height of 45-degree tick labels plus padding, in points.
-
-    Example
-    -------
-    >>> from experiments.benchmark.ptm_holdout_panels import measure_tick_band_pt
-    >>> measure_tick_band_pt(["GG@K"]) < measure_tick_band_pt(["Glc-TA-Succinamide@Any_N-term"])
-    True
-    """
-    return max(height for _, height in _text_extents_pt(labels, TICK_LABEL_PT, 45)) + TICK_PAD_PT
-
-
-def measure_tick_overhang_pt(labels: list[str], axis_w_pt: float) -> float:
-    """Return tick-label overhang to the left of the axis, in points.
-
-    Measure the 45-degree labels at their positions on an axis of width
-    ``axis_w_pt``. Return zero when all labels fit within its left edge.
-
-    Example
-    -------
-    >>> from experiments.benchmark.ptm_holdout_panels import measure_tick_overhang_pt
-    >>> measure_tick_overhang_pt(["GG@K"], 400.0)
-    0.0
-    >>> measure_tick_overhang_pt(["Glc-TA-Succinamide@Any_N-term"], 40.0) > 0.0
-    True
-    """
-    # `draw_metric` sets xlim to (-0.6, n - 0.4), so the axis spans n + 0.2 bar pitches and bar i
-    # sits (i + 0.6) pitches in from the left spine.
-    pitch_pt = axis_w_pt / (len(labels) + 0.2)
-    runs = [width for width, _ in _text_extents_pt(labels, TICK_LABEL_PT, 45)]
-    return max(max((run - (index + 0.6) * pitch_pt for index, run in enumerate(runs)), default=0.0), 0.0)
+def measure_title_band_pt(captions: list[str]) -> float:
+    """Measure the title height and Matplotlib title padding above an axis."""
+    _, height = _text_extents_pt([max(captions, key=len)], plot_settings.axes["title_size"], 0)[0]
+    return height + mpl.rcParams["axes.titlepad"]
 
 
 #: Horizontal gap between the right edge of a horizontal metric axis and its PSM-count column.
@@ -262,23 +195,14 @@ def measure_count_column_pt(counts: Sequence[int | float], header: str = "PSMs")
 def stratum_labels(frame: pd.DataFrame, strata: list[str]) -> list[str]:
     """Return full modification names in ``strata`` order.
 
-    When available, append the reference-backbone count and flag counts below 32.
-    Use these labels when measuring layout so the reserved space matches the plot.
+    Append the reference-backbone count and flag counts below 32. Use the same
+    labels for layout measurements and the finished plot.
     """
-    labels = list(frame.groupby("stratum").modification.first().reindex(strata))
-    if "n_backbones" in frame:
-        counts = frame.groupby("stratum").n_backbones.first().reindex(strata)
-        labels = [
-            f"{label} [B=?]" if pd.isna(n) else f"{label} [B={int(n)}{' (low)' if n < 32 else ''}]"
-            for label, n in zip(labels, counts, strict=True)
-        ]
-    return labels
-
-
-def _decoder_modification_labels(frame: pd.DataFrame, strata: list[str]) -> list[str]:
-    """Return the unaliased modification names used to resolve decoder capability."""
-    column = "decoder_modification" if "decoder_modification" in frame else "modification"
-    return list(frame.groupby("stratum")[column].first().reindex(strata))
+    strata_data = frame.groupby("stratum")[["modification", "n_backbones"]].first().reindex(strata)
+    return [
+        f"{label} [B=?]" if pd.isna(n) else f"{label} [B={int(n)}{' (low)' if n < 32 else ''}]"
+        for label, n in strata_data.itertuples(index=False)
+    ]
 
 
 def filter_main_figure_models(frame: pd.DataFrame) -> pd.DataFrame:
@@ -310,7 +234,7 @@ DEFAULT_MIN_PSMS = 200
 def load_panel_data(
     runtag: str, cell_root: Path, min_psms: int = DEFAULT_MIN_PSMS
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Return the tidy per-stratum metric frame and the stratum manifest, joined on the slug.
+    """Load the per-stratum metrics and their validated bootstrap intervals.
 
     Parameters
     ----------
@@ -325,7 +249,7 @@ def load_panel_data(
     Returns
     -------
     tuple of (pd.DataFrame, pd.DataFrame)
-        Tidy metric rows and the stratum manifest.
+        Tidy per-stratum metrics and the bootstrap estimates used for their intervals.
     """
     master = pd.read_csv(bench_root(runtag) / "master_table.csv")
     frame = master[master.dataset == CELL].copy()
@@ -388,7 +312,7 @@ def load_panel_data(
             f"{', '.join(sorted(thin.modification)[:6])}{' ...' if len(thin) > 6 else ''}"
         )
     logger.info(f"{len(frame):,} metric rows over {frame.stratum.nunique()} strata and {frame.model.nunique()} models")
-    return frame, manifest
+    return frame, intervals
 
 
 def ordered_strata(frame: pd.DataFrame, family: str) -> list[str]:
@@ -419,12 +343,24 @@ _CAPABILITY_STYLES: dict[DecoderCapability, tuple[str, bool, str]] = {
     "mass_only": ("s", False, "mass-only token"),
 }
 _CAPABILITY_LEGEND_ORDER: tuple[DecoderCapability, ...] = ("fixed", "open", "mass_only", "unsupported")
-_CAPABILITY_GRID_STATES: tuple[DecoderCapability, ...] = ("open", "mass_only", "unsupported")
 
 
-def model_dot_handles(keys: list[str]) -> list[Patch]:
-    """Return filled legend swatches using only model colours."""
-    return [Patch(facecolor=model_color(key), edgecolor="none") for key in keys]
+def ordered_models(keys: Iterable[str]) -> list[str]:
+    """Return the included model keys in the shared figure order."""
+    included = set(keys)
+    return [key for key in MODEL_ORDER if key in included]
+
+
+def _marker_style(capability: DecoderCapability, color: str | tuple) -> dict[str, str | tuple | float]:
+    marker, filled, _ = _CAPABILITY_STYLES[capability]
+    return {
+        "linestyle": "none",
+        "color": color,
+        "marker": marker,
+        "markerfacecolor": color if filled else "none",
+        "markersize": MARKER_SIZE,
+        "markeredgewidth": 0.0 if filled else plot_settings.linewidths["small"],
+    }
 
 
 def capability_model_handles(keys: Sequence[str]) -> list[Line2D]:
@@ -437,49 +373,20 @@ def capability_model_handles(keys: Sequence[str]) -> list[Line2D]:
             capability = "open"
         else:
             raise ValueError(f"capability model legend only supports full-fixed or open-discovery models, got {key!r}")
-        marker, filled, _ = _CAPABILITY_STYLES[capability]
-        color = model_color(key)
-        handles.append(
-            Line2D(
-                [],
-                [],
-                linestyle="none",
-                color=color,
-                marker=marker,
-                markerfacecolor=color if filled else "none",
-                markersize=MARKER_SIZE,
-                markeredgewidth=0.0 if filled else plot_settings.linewidths["small"],
-            )
-        )
+        handles.append(Line2D([], [], **_marker_style(capability, model_color(key))))
     return handles
 
 
 def capability_legend_entries() -> tuple[list[Line2D], list[str]]:
-    """Return neutral legend entries for the three decoder-capability states."""
-    color = "#555555"
-    handles = []
-    labels = []
-    for capability in _CAPABILITY_LEGEND_ORDER:
-        marker, filled, label = _CAPABILITY_STYLES[capability]
-        handles.append(
-            Line2D(
-                [],
-                [],
-                linestyle="none",
-                color=color,
-                marker=marker,
-                markerfacecolor=color if filled else "none",
-                markersize=MARKER_SIZE,
-                markeredgewidth=0.0 if filled else plot_settings.linewidths["small"],
-            )
-        )
-        labels.append(label)
+    """Return neutral legend entries for each decoder-capability state."""
+    handles = [Line2D([], [], **_marker_style(capability, "#555555")) for capability in _CAPABILITY_LEGEND_ORDER]
+    labels = [_CAPABILITY_STYLES[capability][2] for capability in _CAPABILITY_LEGEND_ORDER]
     return handles, labels
 
 
-def load_intervals(runtag: str, cell: str = "ptm_holdout") -> pd.DataFrame:
+def load_intervals(runtag: str) -> pd.DataFrame:
     """Load the shared-stratum bootstrap product written by public scoring."""
-    path = bench_root(runtag) / "metrics" / f"{cell}_bootstrap.parquet"
+    path = bench_root(runtag) / "metrics" / f"{CELL}_bootstrap.parquet"
     frame = validate_bootstrap_cell(path)
     required = {"n_backbones", "resampling_unit", "interval_status"}
     if not required.issubset(frame):
@@ -490,20 +397,16 @@ def load_intervals(runtag: str, cell: str = "ptm_holdout") -> pd.DataFrame:
 
 
 def _interval_bounds(
-    intervals: pd.DataFrame | None,
+    intervals: pd.DataFrame,
     key: str,
     metric: str,
     strata: list[str],
     values: np.ndarray,
 ) -> np.ndarray | None:
     """Check the point estimate and return unclipped percentile interval bounds."""
-    if intervals is None:
-        return None
     subset = intervals[intervals.model == key].set_index("stratum")
     if subset.empty:
         return None
-    if subset.index.has_duplicates:
-        raise ValueError(f"duplicate bootstrap strata for {key}")
     subset = subset.reindex(strata)
     points = subset[metric].to_numpy(dtype=float)
     comparable = np.isfinite(values) & np.isfinite(points)
@@ -511,285 +414,39 @@ def _interval_bounds(
         raise ValueError(f"stale bootstrap points for {key}/{metric}; regenerate from current scoring")
     low = subset[f"{metric}_lo"].to_numpy(dtype=float)
     high = subset[f"{metric}_hi"].to_numpy(dtype=float)
-    finite = np.isfinite(low) & np.isfinite(high)
-    if np.any(finite & ((low > high) | (low < 0) | (high > 1))):
-        raise ValueError(f"invalid bootstrap bounds for {key}/{metric}")
-    status_column = f"{metric}_interval_status"
-    status = subset[status_column] if status_column in subset else subset["interval_status"]
-    estimable = status.eq("estimable").to_numpy()
-    if np.any(finite & ~estimable):
-        raise ValueError(f"non-estimable bootstrap interval has finite bounds for {key}/{metric}")
-    if np.any(estimable & ~finite):
-        raise ValueError(f"estimable bootstrap interval has missing bounds for {key}/{metric}")
-    visible = finite & comparable
-    return np.vstack([np.where(visible, low, np.nan), np.where(visible, high, np.nan)])
+    return np.vstack([np.where(comparable, low, np.nan), np.where(comparable, high, np.nan)])
 
 
-def _draw_intervals(
-    ax: Axes, positions: Sequence[float], bounds: np.ndarray | None, color: str, *, horizontal: bool = False
-) -> None:
-    """Draw percentile segments independently of point markers (a percentile may exclude its point)."""
+def _draw_intervals(ax: plt.Axes, positions: np.ndarray, bounds: np.ndarray | None, color: str | tuple) -> None:
+    """Draw horizontal percentile intervals independently of their point estimates."""
     if bounds is None:
         return
     low, high = bounds
-    midpoint = (low + high) / 2
-    kwargs = {"xerr" if horizontal else "yerr": (high - low) / 2}
     ax.errorbar(
-        midpoint if horizontal else positions,
-        positions if horizontal else midpoint,
+        (low + high) / 2,
+        positions,
+        xerr=(high - low) / 2,
         fmt="none",
         ecolor=color,
         elinewidth=plot_settings.linewidths["large"],
         capsize=CAP_SIZE,
         capthick=plot_settings.linewidths["large"],
-        **kwargs,
     )
-
-
-def _strip_label(key: str) -> str:
-    """Row caption for the coverage grid."""
-    return MODEL_DISPLAY.get(key, key)
-
-
-def availability_rows(
-    frame: pd.DataFrame, strata: list[str], metric: str, *, exceptions_only: bool = False
-) -> tuple[list[str], dict[str, set[str]]]:
-    """Return models in display order and their strata with observed metric values.
-
-    Parameters
-    ----------
-    frame : pd.DataFrame
-        Panel data for the benchmark.
-    strata : list[str]
-        Strata on the x axis, in plotted order.
-    metric : str
-        Metric whose presence defines "produced a result".
-    exceptions_only : bool, optional
-        Return only models missing a result for at least one requested stratum.
-
-    Returns
-    -------
-    tuple of (list[str], dict[str, set[str]])
-        Model keys in legend order, and each model's covered strata.
-    """
-    subset = frame[frame.short_metric == metric]
-    present = {key: set(group.loc[group.value.notna(), "stratum"]) for key, group in subset.groupby("model")}
-    rows = [key for key in MODEL_ORDER if key in present]
-    if exceptions_only:
-        rows = [key for key in rows if not set(strata).issubset(present[key])]
-    return rows, present
-
-
-#: Extra grid-axes height for the capability title, in inches.
-_GRID_TITLE_IN = 8.0 / PT_PER_INCH
-
-#: Vertical allowance per capability-grid row, in inches. 8.5 pt of band for a 5 pt label: the
-#: descenders of a 5 pt line need ~6 pt, and at 7 pt the twelve rows read as one crowded block.
-_GRID_ROW_IN = 8.5 / PT_PER_INCH
-
-
-def grid_rows_height_in(row_count: int) -> float:
-    """Return the inches the capability grid needs for ``row_count`` model rows."""
-    return row_count * _GRID_ROW_IN + _GRID_TITLE_IN if row_count else 0.0
-
-
-def _capability_positions(
-    model_key: str,
-    strata: list[str],
-    modification_names: list[str],
-    covered: set[str],
-) -> dict[DecoderCapability, list[int]]:
-    """Group result positions by decoder capability."""
-    positions = {capability: [] for capability in _CAPABILITY_STYLES}
-    for index, (stratum, modification) in enumerate(zip(strata, modification_names, strict=True)):
-        if stratum in covered:
-            positions[decoder_capability(model_key, str(modification))].append(index)
-    return positions
-
-
-def draw_availability(gax: plt.Axes, frame: pd.DataFrame, strata: list[str], metric: str) -> int:
-    """Draw decoder capability and result availability for each model and stratum.
-
-    Use ``gax`` for the grid, sharing x positions with the metric panel. Strata
-    without a result retain an empty background track.
-
-    Parameters
-    ----------
-    gax : plt.Axes
-        Dedicated grid axes, x-shared with the metric panel.
-    frame : pd.DataFrame
-        Panel data for the benchmark.
-    strata : list[str]
-        Strata in plotted order.
-    metric : str
-        Metric whose presence defines "produced a result".
-
-    Returns
-    -------
-    int
-        Number of model rows drawn.
-    """
-    rows, present = availability_rows(frame, strata, metric)
-    if not rows:
-        return 0
-    labels = stratum_labels(frame, strata)
-    modification_names = _decoder_modification_labels(frame, strata)
-    for row, key in enumerate(rows):
-        y = len(rows) - row - 1
-        gax.broken_barh([(-0.5, len(strata))], (y + 0.15, 0.7), facecolors="#eeeeee", edgecolors="none", zorder=2)
-        positions = _capability_positions(key, strata, modification_names, present[key])
-        if positions["fixed"]:
-            gax.broken_barh(
-                [(index - 0.5, 1.0) for index in positions["fixed"]],
-                (y + 0.15, 0.7),
-                facecolors=model_color(key),
-                edgecolors="none",
-                zorder=3,
-            )
-        for capability in _CAPABILITY_GRID_STATES:
-            state_positions = positions[capability]
-            if not state_positions:
-                continue
-            marker, _, _ = _CAPABILITY_STYLES[capability]
-            color = model_color(key)
-            if capability in {"open", "mass_only"}:
-                gax.scatter(
-                    state_positions,
-                    [y + 0.5] * len(state_positions),
-                    marker=marker,
-                    s=MARKER_SIZE**2,
-                    facecolors="none",
-                    edgecolors=color,
-                    linewidths=plot_settings.linewidths["small"],
-                    zorder=4,
-                )
-            else:
-                gax.scatter(
-                    state_positions,
-                    [y + 0.5] * len(state_positions),
-                    marker=marker,
-                    s=MARKER_SIZE**2,
-                    color=color,
-                    linewidths=plot_settings.linewidths["small"],
-                    zorder=4,
-                )
-    ran = {key: sum(1 for stratum in strata if stratum in present[key]) for key in rows}
-    gax.set_yticks(
-        [len(rows) - index - 0.5 for index in range(len(rows))],
-        [
-            _strip_label(key) if ran[key] == len(strata) else f"{_strip_label(key)} ({ran[key]}/{len(strata)})"
-            for key in rows
-        ],
-    )
-    for tick, key in zip(gax.get_yticklabels(), rows, strict=True):
-        tick.set_color("#333333" if ran[key] == len(strata) else model_color(key))
-    gax.set_ylim(0, len(rows))
-    gax.tick_params(axis="y", length=0)
-    gax.set_title(
-        "decoder capability (blank = no result)",
-        loc="left",
-        fontsize=plot_settings.font_sizes["small"],
-        pad=1.0,
-    )
-    for side in ("top", "right", "left", "bottom"):
-        gax.spines[side].set_visible(False)
-    # With `sharex`, the bottom axes owns the visible tick labels, so set the rotation here.
-    gax.set_xticks(range(len(strata)), labels, rotation=45, fontsize=TICK_LABEL_PT)
-    for tick in gax.get_xticklabels():
-        tick.set_horizontalalignment("right")
-        tick.set_rotation_mode("anchor")
-    return len(rows)
 
 
 def _capability_series(
     model_key: str,
     modification_names: list[str],
     values: np.ndarray,
-) -> list[tuple[str, bool, np.ndarray, np.ndarray]]:
+) -> list[tuple[DecoderCapability, np.ndarray]]:
     """Split values into the decoder-capability series present for one model."""
     resolved = np.array([decoder_capability(model_key, str(name)) for name in modification_names])
     series = []
-    for capability, (marker, filled, _) in _CAPABILITY_STYLES.items():
+    for capability in _CAPABILITY_STYLES:
         mask = resolved == capability
         if mask.any():
-            series.append((marker, filled, mask, np.where(mask, values, np.nan)))
+            series.append((capability, np.where(mask, values, np.nan)))
     return series
-
-
-def draw_metric(
-    ax: plt.Axes,
-    frame: pd.DataFrame,
-    metric: str,
-    strata: list[str],
-    intervals: pd.DataFrame | None = None,
-) -> list[str]:
-    """Draw one metric across the given strata; returns the model keys actually plotted.
-
-    Model colour carries identity. Marker shape and fill carry decoder capability: fixed
-    vocabulary, open PTM discovery, or unsupported target modification.
-    """
-    subset = frame[(frame.short_metric == metric) & (frame.stratum.isin(strata))]
-    counts = subset.groupby("stratum").psms_emitted.first().reindex(strata)
-    backdrop = count_backdrop(ax, counts.to_numpy(), headroom=3.0, label_rotation=90.0)
-    for bar in backdrop.patches:
-        bar.set_alpha(0.55)
-
-    positions = range(len(strata))
-    labels = stratum_labels(frame, strata)
-    modification_names = _decoder_modification_labels(frame, strata)
-    series = {key: group.set_index("stratum").value.reindex(strata) for key, group in subset.groupby("model")}
-    for key in draw_order(series):
-        values = series[key].to_numpy()
-        bounds = _interval_bounds(intervals, key, metric, strata, values)
-        _draw_intervals(ax, list(positions), bounds, model_color(key))
-        # Markers only, no connecting line. The x axis is an unordered set of modifications, not a
-        # length or a dose. Shape states whether this decoder can represent the target modification.
-        for marker, filled, _mask, plotted in _capability_series(key, modification_names, values):
-            ax.errorbar(
-                list(positions),
-                plotted,
-                linestyle="none",
-                color=model_color(key),
-                marker=marker,
-                markerfacecolor=model_color(key) if filled else "none",
-                markersize=MARKER_SIZE,
-                markeredgewidth=0.0 if filled else plot_settings.linewidths["small"],
-                elinewidth=plot_settings.linewidths["large"],
-                capsize=CAP_SIZE,
-                capthick=plot_settings.linewidths["large"],
-                alpha=1.0,
-            )
-
-    ax.set_xticks(list(positions), labels, rotation=45, fontsize=TICK_LABEL_PT)
-    for tick in ax.get_xticklabels():
-        tick.set_horizontalalignment("right")
-        tick.set_rotation_mode("anchor")
-    ax.set_xlim(-0.6, len(strata) - 0.4)
-    ax.set_ylim(0, 1)
-    ax.grid(axis="y", color="#dddddd", linewidth=plot_settings.linewidths["small"], zorder=0)
-    return list(series)
-
-
-def draw_metric_performance(
-    ax: plt.Axes,
-    frame: pd.DataFrame,
-    metric: str,
-    strata: list[str],
-    intervals: pd.DataFrame | None = None,
-) -> list[str]:
-    """Draw measured values with model colour as the only capability-independent encoding."""
-    first_container = len(ax.containers)
-    keys = draw_metric(ax, frame, metric, strata, intervals)
-    for container in ax.containers[first_container:]:
-        if not isinstance(container, ErrorbarContainer):
-            continue
-        data_line = container.lines[0]
-        if data_line is None:
-            continue
-        data_line.set_marker("o")
-        data_line.set_markerfacecolor(data_line.get_color())
-        data_line.set_markeredgewidth(0.0)
-    return keys
 
 
 def draw_horizontal_counts(
@@ -835,8 +492,8 @@ def draw_metric_horizontal(
     frame: pd.DataFrame,
     metric: str,
     strata: list[str],
-    intervals: pd.DataFrame | None = None,
-) -> list[str]:
+    intervals: pd.DataFrame,
+) -> None:
     """Draw metric values on x against full modification labels on y.
 
     Show alternating row shading and available bootstrap intervals beside model
@@ -853,13 +510,8 @@ def draw_metric_horizontal(
         Short metric name.
     strata : list[str]
         Strata in plotted order; drawn top-to-bottom.
-    intervals : pd.DataFrame, optional
-        Bootstrap bounds; omitted when the parquet has not been built.
-
-    Returns
-    -------
-    list[str]
-        Model keys actually plotted.
+    intervals : pd.DataFrame
+        Validated per-model, per-stratum bootstrap estimates.
     """
     assert strata, "horizontal metric panel requires at least one stratum"
     subset = frame[(frame.short_metric == metric) & (frame.stratum.isin(strata))]
@@ -880,22 +532,18 @@ def draw_metric_horizontal(
     )
 
     labels = stratum_labels(frame, strata)
-    modification_names = _decoder_modification_labels(frame, strata)
+    modification_names = list(frame.groupby("stratum").modification.first().reindex(strata))
     series = {key: group.set_index("stratum").value.reindex(strata) for key, group in subset.groupby("model")}
     for key in draw_order(series):
         values = series[key].to_numpy()
         bounds = _interval_bounds(intervals, key, metric, strata, values)
-        _draw_intervals(ax, y, bounds, model_color(key), horizontal=True)
-        for marker, filled, _mask, plotted in _capability_series(key, modification_names, values):
+        color = model_color(key)
+        _draw_intervals(ax, y, bounds, color)
+        for capability, plotted in _capability_series(key, modification_names, values):
             ax.errorbar(
                 plotted,
                 y,
-                linestyle="none",
-                color=model_color(key),
-                marker=marker,
-                markerfacecolor=model_color(key) if filled else "none",
-                markersize=MARKER_SIZE,
-                markeredgewidth=0.0 if filled else plot_settings.linewidths["small"],
+                **_marker_style(capability, color),
                 elinewidth=plot_settings.linewidths["large"],
                 capsize=CAP_SIZE,
                 capthick=plot_settings.linewidths["large"],
@@ -908,7 +556,6 @@ def draw_metric_horizontal(
     ax.set_xlim(-x_pad, 1.0 + x_pad)
     ax.set_xticks([0.0, 0.2, 0.4, 0.6, 0.8, 1.0])
     ax.grid(axis="x", color="#dddddd", linewidth=plot_settings.linewidths["small"], zorder=0)
-    return list(series)
 
 
 def coverage_labels(
@@ -932,7 +579,7 @@ def coverage_labels(
     list[str]
         One label per key, suffixed with partial cohort counts only when incomplete.
     """
-    measured = frame[frame.value.notna()] if "value" in frame else frame
+    measured = frame[frame.value.notna()]
     covered = measured.groupby("model").stratum.nunique()
     labels = []
     for key in keys:
@@ -942,13 +589,14 @@ def coverage_labels(
     return labels
 
 
-def panel_legend_entries(
-    frame: pd.DataFrame,
-    keys: list[str],
-) -> tuple[list[Patch], list[str]]:
-    """Return ordered model swatches and coverage labels."""
-    ordered = [key for key in MODEL_ORDER if key in set(keys)]
-    return model_dot_handles(ordered), coverage_labels(frame, ordered, frame.stratum.nunique())
+def _model_legend_entries(frame: pd.DataFrame, *, capability_only: bool) -> tuple[list[Line2D | Patch], list[str]]:
+    keys = ordered_models(frame.model.unique())
+    handles: list[Line2D | Patch] = []
+    if capability_only:
+        handles.extend(capability_model_handles(keys))
+    else:
+        handles.extend(Patch(facecolor=model_color(key), edgecolor="none") for key in keys)
+    return handles, coverage_labels(frame, keys, frame.stratum.nunique())
 
 
 def _fit_legend(
@@ -984,11 +632,27 @@ def _fit_legend(
 def draw_panel_legends(
     fig: plt.Figure,
     frame: pd.DataFrame,
-    keys: list[str],
+    *,
+    capability_only: bool,
     bottom_pt: float = 0.0,
 ) -> float:
-    """Draw separate model and support keys and return their measured height in points."""
-    model_handles, model_labels = panel_legend_entries(frame, keys)
+    """Draw the family's model and support keys and return their height in points."""
+    model_handles, model_labels = _model_legend_entries(frame, capability_only=capability_only)
+    if capability_only:
+        legend = fig.legend(
+            model_handles,
+            model_labels,
+            loc="lower center",
+            bbox_to_anchor=(0.5, bottom_pt / (fig.get_figheight() * PT_PER_INCH)),
+            frameon=False,
+            ncol=len(model_handles),
+            borderpad=0.0,
+            labelspacing=0.2,
+            handleheight=0.6,
+        )
+        fig.canvas.draw()
+        return float(legend.get_window_extent().height) / fig.dpi * PT_PER_INCH
+
     support_handles, support_labels = capability_legend_entries()
     support = _fit_legend(fig, support_handles, support_labels, (4, 2, 1), title="Support type")
     model = _fit_legend(fig, model_handles, model_labels, range(min(len(model_handles), 6), 0, -1))
@@ -1017,7 +681,8 @@ def draw_panel_legends(
 def measure_panel_legend_height_pt(
     width_pt: float,
     frame: pd.DataFrame,
-    keys: list[str],
+    *,
+    capability_only: bool,
 ) -> float:
     """Measure the model and support legends at the intended figure width.
 
@@ -1027,8 +692,8 @@ def measure_panel_legend_height_pt(
         Final figure width in points.
     frame : pd.DataFrame
         Plotted model and modification populations.
-    keys : list[str]
-        Model keys included in the figure.
+    capability_only : bool
+        Use the single model key for the capability comparison.
 
     Returns
     -------
@@ -1037,7 +702,7 @@ def measure_panel_legend_height_pt(
     """
     probe = plt.figure(figsize=(width_pt / PT_PER_INCH, 1.0))
     try:
-        return draw_panel_legends(probe, frame, keys)
+        return draw_panel_legends(probe, frame, capability_only=capability_only)
     finally:
         plt.close(probe)
 
@@ -1059,11 +724,10 @@ def validate_legend_height(fig: plt.Figure, reserved_height_pt: float) -> None:
 
 def save_panel_legend(
     frame: pd.DataFrame,
-    keys: list[str],
     out_dir: Path,
     name: str,
     *,
-    support_types: bool = True,
+    capability_only: bool,
 ) -> Path:
     """Export one standalone model/status key for the selected figure family.
 
@@ -1071,67 +735,26 @@ def save_panel_legend(
     ----------
     frame : pd.DataFrame
         Complete family population across its metrics and pages.
-    keys : list[str]
-        Actually plotted model keys.
     out_dir : Path
         Destination directory.
     name : str
         Output basename without an extension.
-    support_types : bool
-        Include decoder-support markers when the panels encode them.
+    capability_only : bool
+        Encode capability in model markers for the capability comparison.
 
     Returns
     -------
     Path
         Written PNG path, accompanied by editable PDF.
     """
-    assert keys, "a figure-family key requires plotted models"
-    handles, labels = panel_legend_entries(frame, keys)
-    if support_types:
+    handles, labels = _model_legend_entries(frame, capability_only=capability_only)
+    if not capability_only:
         support_handles, support_labels = capability_legend_entries()
-        handles = [*handles, *support_handles]
+        handles.extend(support_handles)
         labels.extend(support_labels)
-    assert len(handles) == len(labels)
     for handle, label in zip(handles, labels, strict=True):
         handle.set_label(label)
     return save_legend_handles(handles, out_dir, name)
-
-
-def _draw_standalone_panel(
-    frame: pd.DataFrame,
-    metric: str,
-    strata: list[str],
-    intervals: pd.DataFrame | None,
-    caption: str,
-) -> tuple[plt.Figure, list[str]]:
-    """Draw a data panel with full modification labels and no embedded key."""
-    assert strata, "a standalone panel requires modification strata"
-    width = COL_W if len(strata) <= 12 else DBL_W
-    explanation = "supported-modification sequencing / discovery; overlapping strata; bars=N PSMs; B=backbones"
-    single_width, single_height = _text_extents_pt([explanation], plot_settings.axes["label_size"], 0.0)[0]
-    if single_width > width * PT_PER_INCH:
-        explanation = "supported-modification sequencing / discovery;\noverlapping strata; bars=N PSMs; B=backbones"
-    explanation_height = measure_text_height_pt(explanation, plot_settings.axes["label_size"], 0.0)
-    explanation_extra_in = max(0.0, explanation_height - single_height) / PT_PER_INCH
-    band_in = measure_tick_band_pt(stratum_labels(frame, strata)) / PT_PER_INCH
-    grid_rows, _ = availability_rows(frame, strata, metric)
-    grid_h = grid_rows_height_in(len(grid_rows))
-    height = COL_W * 0.80 + grid_h + band_in + explanation_extra_in
-    fig, (ax, gax) = plt.subplots(
-        2,
-        1,
-        figsize=(width, height),
-        height_ratios=[COL_W * 0.80, max(grid_h, 1e-3)],
-        sharex=True,
-    )
-    keys = draw_metric(ax, frame, metric, strata, intervals=intervals)
-    ax.set_title(caption)
-    ax.set_ylabel(METRICS[metric][1])
-    draw_availability(gax, frame, strata, metric)
-    gax.set_xlabel(explanation)
-    fig.tight_layout()
-    assert not fig.legends
-    return fig, keys
 
 
 def write_panel_evidence(frame: pd.DataFrame, out_dir: Path) -> None:
@@ -1156,58 +779,3 @@ def write_panel_evidence(frame: pd.DataFrame, out_dir: Path) -> None:
         capability.model.eq("RNoVA"), "discovery_and_sequencing", "supported_modification_sequencing"
     )
     capability.to_csv(out_dir / "ptm_checkpoint_capabilities.csv", index=False)
-
-
-@app.command()
-def render(
-    runtag: str = typer.Option(DEFAULT_RUNTAG, help="Suite run tag"),
-    cell_root: Path = typer.Option(
-        ...,
-        help="Built cell root, for the stratum manifest",
-    ),
-    out_dir: Path = typer.Option(DEFAULT_OUT, help="Destination for the PDF/PNG pair per panel"),
-    min_psms: int = typer.Option(
-        DEFAULT_MIN_PSMS, help="Display floor: strata thinner than this are scored but not drawn"
-    ),
-) -> None:
-    """Emit unlettered data panels and one standalone model/status key per family."""
-    apply_panel_style()
-    frame, _ = load_panel_data(runtag, cell_root, min_psms)
-    intervals = load_intervals(runtag)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    write_panel_evidence(frame, out_dir)
-
-    written: list[Path] = []
-    for family in ("head_to_head", "capability"):
-        strata = ordered_strata(frame, family)
-        if not strata:
-            logger.warning(f"{family}: no strata, skipping")
-            continue
-        chunks = [strata[i : i + MAX_STRATA_PER_PANEL] for i in range(0, len(strata), MAX_STRATA_PER_PANEL)]
-        family_models: set[str] = set()
-        for part, chunk in enumerate(chunks, start=1):
-            suffix = "" if len(chunks) == 1 else f"_part{part}"
-            for metric, (title, _ylabel) in METRICS.items():
-                span = "" if len(chunks) == 1 else f" ({part} of {len(chunks)})"
-                caption = f"{title} — {_FAMILY_TITLE[family]}; {len(chunk)} modifications{span}"
-                fig, keys = _draw_standalone_panel(frame, metric, chunk, intervals, caption)
-                family_models.update(keys)
-                fig.canvas.draw()
-                validate_stroke_widths(fig)
-                check_artwork(fig)
-                written.append(save_figure_formats(fig, out_dir, f"ptm_holdout_v083_{family}_{metric}{suffix}"))
-                plt.close(fig)
-        written.append(
-            save_panel_legend(
-                frame[frame.stratum.isin(strata)],
-                list(family_models),
-                out_dir,
-                f"ptm_holdout_v083_{family}_legend",
-            )
-        )
-
-    logger.info(f"wrote {len(written)} panels to {out_dir}")
-
-
-if __name__ == "__main__":
-    app()

@@ -149,12 +149,11 @@ def test_zero_prediction_precision_has_no_estimable_interval(tmp_path, write_psm
     assert np.isnan(result["pep_precision_hi"])
 
 
-def test_saved_bootstrap_uses_points_without_producer_sidecars(tmp_path, write_psms):
+def test_saved_bootstrap_preserves_estimates(tmp_path, write_psms):
     write_psms("Model", [True, False, True], [True] * 3, ["A", "C", "D"])
     saved = tmp_path / "intervals.parquet"
     frame = write_bootstrap_cell(saved, tmp_path, "ptm_holdout", 32, 7)
     assert frame.loc[0, "pep_recall"] == pytest.approx(2 / 3)
-    assert not saved.with_suffix(".json").exists()
     pd.testing.assert_frame_equal(validate_bootstrap_cell(saved), frame)
 
 
