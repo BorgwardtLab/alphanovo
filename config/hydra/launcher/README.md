@@ -14,7 +14,8 @@ experiment resources.
 ## Workflow submission
 
 Use [Hydra entry points or direct sbatch commands](../../../experiments/README.md).
-DIA and entrapment dependency chains use the native presets in `config/submitit/`.
+DIA and entrapment configure their Submitit executors through `workflow.executor`
+and set each job's resources through `workflow.stages`.
 Submission errors propagate for the selected partition and GPU request.
 
 ## Viper
@@ -22,7 +23,6 @@ Submission errors propagate for the selected partition and GPU request.
 CPU presets use `small` for shared jobs and `general` for exclusive nodes.
 MI300A presets use `apu1` for one APU and `apu` for two; prepare a ROCm
 environment for accelerator jobs. APU requests use Viper's `constraint: apu`
-and GRES interface. Each queue has matching presets under
-`config/hydra/launcher/` and `config/submitit/`. See the
+and GRES interface. See the
 [Viper CPU guide](https://docs.mpcdf.mpg.de/doc/computing/viper-user-guide.html)
 and [Viper GPU guide](https://docs.mpcdf.mpg.de/doc/computing/viper-gpu-user-guide.html).

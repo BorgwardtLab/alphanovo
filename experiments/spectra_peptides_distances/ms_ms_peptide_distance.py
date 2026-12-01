@@ -26,13 +26,6 @@ from alphanovo.utils.data import (
 from alphanovo.utils.figures.figure import create_figure, label_axes, save_figure
 from alphanovo.utils.metrics import PeptideLevenshtein
 
-STATIC_FORMATS = ("pdf", "svg", "png")
-
-
-def _save_static_bundle(fig: plt.Figure, stem: str, output_dir: Path) -> None:
-    for extension in STATIC_FORMATS:
-        save_figure(fig, f"{stem}.{extension}", str(output_dir), dpi=300)
-
 
 def calculate_spectrum_distances(spectra: torch.Tensor) -> np.ndarray:
     """Calculate pairwise cosine distances between spectra.
@@ -138,7 +131,8 @@ def plot_distance_correlation(
 
     sns.regplot(x=pep_dist_flat, y=spec_dist_flat, scatter=False, color="0.15", ax=ax)
 
-    _save_static_bundle(fig, "distance_correlation_plot", output_path)
+    for extension in ("pdf", "png"):
+        save_figure(fig, f"distance_correlation_plot.{extension}", output_path, dpi=300)
     plt.close(fig)
 
 

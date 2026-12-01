@@ -30,5 +30,4 @@ hydra:
     array_parallelism: 4
     additional_parameters:
       requeue: false
-      qos: normal
       nice: 10000

@@ -1,4 +1,0 @@
-nodes: 1
-tasks_per_node: 1
-slurm_signal_delay_s: 120
-slurm_array_parallelism: 256

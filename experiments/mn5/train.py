@@ -53,7 +53,6 @@ def main(
         f"logs.prefix={log_directory}",
         *context.args,
     ]
-    assert command.count("+mn5=multinode") == 1
     logger.info("Starting MN5 training rank {} for job {}", environment["SLURM_PROCID"], job_id)
     with TemporaryDirectory(prefix="mn5_", dir="/tmp") as temporary:
         environment.update(

@@ -1,15 +1,15 @@
 # Single-model species inference
 
 `nine_species_benchmark.py` submits one task per configured species through the
-native Submitit API. `inference.compute.launcher` selects a `config/submitit/`
-resource preset, `inference.compute.resources` overrides its job parameters, and
-`inference.compute.executor` supplies constructor options such as the log folder.
+native Submitit API. `inference.compute.resources` sets job parameters such as
+the partition and memory. `inference.compute.executor` sets executor options
+such as the log folder.
 Choose a checkpoint-compatible model configuration.
 
 ```bash
 uv run python experiments/species_benchmark/nine_species_benchmark.py \
   inference=nine_sp_filtered \
-  inference.compute.launcher=slurm_mpib_h100_hpcl91 \
+  inference.species_data_root=/shared/species \
   inference.model.checkpoint=/shared/model.ckpt
 ```
 

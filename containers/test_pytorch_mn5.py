@@ -10,7 +10,7 @@ from typing import Annotated
 import torch
 import typer
 from loguru import logger
-from torch.optim import Muon
+from torch.optim import Muon  # noqa: F401 - verify the MN5 runtime includes this optimizer
 
 import alphanovo
 from alphanovo.utils.logging import configure_logging
@@ -34,11 +34,9 @@ def main(
     assert torch.cuda.is_available(), "MN5 runtime cannot access an allocated CUDA GPU"
     assert torch.distributed.is_nccl_available(), "MN5 runtime lacks NCCL support"
     assert torch.backends.cudnn.is_available(), "MN5 runtime lacks cuDNN support"
-    assert Muon is torch.optim.Muon
     tensor = torch.randn(100, 100, device="cuda")
-    product = tensor @ tensor.T
+    _ = tensor @ tensor.T
     torch.cuda.synchronize()
-    assert product.shape == tensor.shape
     logger.info(
         "{}: torch={}, CUDA={}, GPU={}, alphanovo={}",
         runtime,
