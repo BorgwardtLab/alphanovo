@@ -13,10 +13,7 @@ from loguru import logger
 from matplotlib.figure import Figure
 from matplotlib.ticker import PercentFormatter
 
-from alphanovo.utils.figures.bands import (
-    normalize_figure_strokes,
-    normalize_tick_label_sizes,
-)
+from alphanovo.utils.figures.bands import normalize_tick_label_sizes
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style, create_figure
 from alphanovo.utils.figures.layout import (
@@ -148,7 +145,6 @@ def _make_figure(data: BenchmarkData, frames: RegimeCurves) -> Figure:
             if text.get_text() == "AlphaNovo":
                 text.set_fontweight("bold")
         normalize_tick_label_sizes(fig, CELL_TICK_LABEL_SIZE_PT)
-        normalize_figure_strokes(fig)
         fig.canvas.draw()
         align_benchmark_headers(fig, axes[0])
         fig.canvas.draw()

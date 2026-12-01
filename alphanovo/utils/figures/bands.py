@@ -1,73 +1,12 @@
 """Stroke and uniform tick-label checks for benchmark composites.
 
-Normalizers adjust artists to the shared settings; validators report violations.
 General text-size and canvas checks live in ``layout.check_artwork``.
 """
 
 from matplotlib.figure import Figure
-from matplotlib.lines import Line2D
 
-from alphanovo.utils.figures.defaults import (
-    MAX_LINEWIDTH_PT,
-    MIN_FONT_PT,
-    MIN_LINEWIDTH_PT,
-    plot_settings,
-)
-from alphanovo.utils.figures.layout import NO_STROKE_STYLE, artist_stroke_widths
-
-
-def _clamp_stroke(width: float) -> float | None:
-    """Return a configured replacement width if the stroke is outside the allowed range."""
-    if width < MIN_LINEWIDTH_PT:
-        return plot_settings.linewidths["small"]
-    if width > MAX_LINEWIDTH_PT:
-        return plot_settings.linewidths["large"]
-    return None
-
-
-def _normalize_line_stroke(line: Line2D) -> None:
-    """Clamp a line's stroke and marker edge into the band, ignoring absent ones."""
-    if line.get_linestyle() not in NO_STROKE_STYLE:
-        clamped = _clamp_stroke(line.get_linewidth())
-        if clamped is not None:
-            line.set_linewidth(clamped)
-    if line.get_marker() not in NO_STROKE_STYLE:
-        clamped = _clamp_stroke(line.get_markeredgewidth())
-        if clamped is not None:
-            line.set_markeredgewidth(clamped)
-
-
-def normalize_figure_strokes(fig: Figure) -> None:
-    """Normalize line, tick, grid, and figure-legend strokes.
-
-    Ticks and gridlines use the smallest configured width. Line strokes and
-    marker edges outside the allowed range use a configured replacement width.
-
-    Parameters
-    ----------
-    fig : matplotlib.figure.Figure
-        Figure to normalize in place.
-
-    Example
-    -------
-    >>> import matplotlib.pyplot as plt
-    >>> from alphanovo.utils.figures.bands import normalize_figure_strokes
-    >>> fig, ax = plt.subplots()
-    >>> line, = ax.plot([0, 1], [0, 1], linewidth=4.0)
-    >>> normalize_figure_strokes(fig)
-    >>> line.get_linewidth()
-    0.83
-    >>> plt.close(fig)
-    """
-    for ax in fig.axes:
-        ax.tick_params(axis="both", which="both", width=plot_settings.linewidths["small"])
-        for gridline in (*ax.get_xgridlines(), *ax.get_ygridlines()):
-            gridline.set_linewidth(plot_settings.linewidths["small"])
-        for line in ax.lines:
-            _normalize_line_stroke(line)
-    for legend in fig.legends:
-        for line in legend.get_lines():
-            _normalize_line_stroke(line)
+from alphanovo.utils.figures.defaults import MAX_LINEWIDTH_PT, MIN_FONT_PT, MIN_LINEWIDTH_PT
+from alphanovo.utils.figures.layout import artist_stroke_widths
 
 
 def normalize_tick_label_sizes(fig: Figure, size_pt: float = MIN_FONT_PT) -> None:

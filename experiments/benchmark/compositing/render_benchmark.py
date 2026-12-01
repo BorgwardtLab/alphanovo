@@ -21,10 +21,7 @@ from matplotlib.text import Text
 from matplotlib.ticker import FuncFormatter, MaxNLocator, PercentFormatter
 from matplotlib.transforms import Bbox
 
-from alphanovo.utils.figures.bands import (
-    normalize_figure_strokes,
-    normalize_tick_label_sizes,
-)
+from alphanovo.utils.figures.bands import normalize_tick_label_sizes
 from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.defaults import (
     MIN_FONT_PT,
@@ -1029,7 +1026,6 @@ def _composite_figure(data: FigureData, statistics: pd.DataFrame) -> Figure:
         normalize_tick_label_sizes(fig, CELL_TICK_LABEL_SIZE_PT)
         align_bar_model_labels(fig, benchmark_axes[:3])
         _align_recovery_model_labels(fig, hla_rows)
-        normalize_figure_strokes(fig)
         _draw_panel_letters(fig, benchmark_axes, hla_rows)
         _validate_figure(fig, benchmark_axes, hla_rows)
     return fig
