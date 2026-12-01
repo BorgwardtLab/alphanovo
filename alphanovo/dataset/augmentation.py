@@ -24,6 +24,7 @@ class AugmentationConfig:
     intensity_noise_sigma: float = 0.0
     mz_jitter_sigma_ppm: float = 0.0
     precursor_mz_noise_sigma_ppm: float = 0.0
+    isolation_centre_swap_prob: float = 0.0
 
     def __post_init__(self) -> None:
         PeakMask(prob=self.peak_mask_prob, min_peaks=self.peak_mask_min_peaks)
@@ -33,6 +34,8 @@ class AugmentationConfig:
             raise ValueError(f"mz_jitter_sigma_ppm must be >= 0, got {self.mz_jitter_sigma_ppm}")
         if self.precursor_mz_noise_sigma_ppm < 0.0:
             raise ValueError(f"precursor_mz_noise_sigma_ppm must be >= 0, got {self.precursor_mz_noise_sigma_ppm}")
+        if not 0.0 <= self.isolation_centre_swap_prob <= 1.0:
+            raise ValueError(f"isolation_centre_swap_prob must be in [0, 1], got {self.isolation_centre_swap_prob}")
 
     @classmethod
     def from_mapping(cls, values: Mapping[str, Any]) -> Self:
