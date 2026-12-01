@@ -334,7 +334,6 @@ def _mapping_evidence(
         "anchor_bags",
         "alpha_representatives",
         "prediction_donors",
-        "anchor_bag_representation",
         "projection_witness_count",
         "projection_query_count",
         "rejected_projection_count",
@@ -444,7 +443,6 @@ def _projected_evidence_rows(  # noqa: PLR0913
             mass_equivalents=tuple(sorted(mass_equivalents)),
             anchor_bags=tuple(sorted(bags)),
             alpha_representatives=tuple(sorted(representatives)),
-            anchor_bag_representation="projected_complete",
         )
         rows.append(_projection_mapping_row(peptide, evidence, counts))
     return pd.DataFrame(rows, columns=columns)
@@ -461,7 +459,6 @@ def _projection_mapping_row(
         "anchor_bags": json.dumps(evidence.anchor_bags),
         "alpha_representatives": json.dumps(evidence.alpha_representatives),
         "prediction_donors": json.dumps(sorted(counts.donors, key=donor_sort_key)),
-        "anchor_bag_representation": evidence.anchor_bag_representation,
         "projection_witness_count": counts.witnesses.total(),
         "projection_query_count": len(counts.witnesses),
         "rejected_projection_count": counts.rejected,
@@ -571,7 +568,6 @@ def _canonical_manifest(
             "excluded_unique_literal_peptides": excluded_controls["Stripped.Sequence"].nunique(),
         },
         "mapping_semantics": "reported_peptide_coordinate_projections",
-        "anchor_bag_representation": "projected_complete",
         "bag_boundary_policy": "enumerate_all_compatible_projections",
         "score_min": config.prediction_evidence.score_min,
         "mass_equiv_max_substitutions": config.prediction_evidence.mass_equiv_max_substitutions,

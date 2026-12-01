@@ -33,7 +33,13 @@ import ahocorasick
 import pandas as pd
 from loguru import logger
 
-from alphanovo.utils.anchor_bag_matcher import element_width, pattern_width, render_pattern, whole_pattern_match
+from alphanovo.utils.anchor_bag_matcher import (
+    element_width,
+    parse_pattern,
+    pattern_width,
+    render_pattern,
+    whole_pattern_match,
+)
 from alphanovo.utils.fasta_mapping import fork_pool
 from alphanovo.utils.io import write_tsv_atomic
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -41,7 +47,6 @@ from experiments.plasma.imgt import PAIR_COLUMNS
 from experiments.plasma.provenance.airr_inputs import donor_sort_key
 from experiments.plasma.provenance.framework_support import framework_support
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, read_mapping_evidence, read_peptides
-from experiments.plasma.provenance.sequence_relation import resolved_bag_variants
 
 PEPTIDE_ALPHABET = re.compile(r"^[A-Z]+$")
 
@@ -90,7 +95,6 @@ class OrderedVariant:
     sequence: str
     non_bagged_mask: int
     mode: ClassVar[str] = "mass_equivalent"
-    expansion_type: ClassVar[str] = ""
 
     @property
     def reversed_sequence(self) -> str:
@@ -137,7 +141,6 @@ class BagVariant:
 
     peptide: str
     pattern: str
-    expansion_type: str
     elements: tuple[str | Counter, ...]
     reversed_elements: tuple[str | Counter, ...]
     length: int
@@ -203,7 +206,6 @@ class CandidateMatch:
     extension_side: str
     evidence_sequence: str
     evidence_expansion: str
-    bag_expansion_type: str
     evidence_length: int
     left_overlap_length: int
     right_overlap_length: int
@@ -529,29 +531,27 @@ def _bag_variants(
     seen: set[tuple] = set()
     for peptide in peptides:
         for pattern in evidence_by_peptide[peptide].anchor_bags:
-            for expanded in resolved_bag_variants(evidence_by_peptide[peptide], pattern):
-                elements = tuple(expanded.elements)
-                length = pattern_width(elements)
-                expansion = render_pattern(elements)
-                if length <= min_total_framework_overlap:
+            elements = tuple(parse_pattern(pattern))
+            length = pattern_width(elements)
+            expansion = render_pattern(elements)
+            if length <= min_total_framework_overlap:
+                continue
+            for mask in support[peptide][expansion]:
+                identity = (peptide, pattern, _canonical_elements(elements), mask)
+                if identity in seen or mask.bit_count() < min_total_framework_overlap:
                     continue
-                for mask in support[peptide][expansion]:
-                    identity = (peptide, pattern, expanded.expansion_type, _canonical_elements(elements), mask)
-                    if identity in seen or mask.bit_count() < min_total_framework_overlap:
-                        continue
-                    seen.add(identity)
-                    variants.append(
-                        BagVariant(
-                            peptide=peptide,
-                            pattern=pattern,
-                            expansion_type=expanded.expansion_type,
-                            elements=elements,
-                            reversed_elements=reverse_elements(elements),
-                            length=length,
-                            expansion=expansion,
-                            non_bagged_mask=mask,
-                        )
+                seen.add(identity)
+                variants.append(
+                    BagVariant(
+                        peptide=peptide,
+                        pattern=pattern,
+                        elements=elements,
+                        reversed_elements=reverse_elements(elements),
+                        length=length,
+                        expansion=expansion,
+                        non_bagged_mask=mask,
                     )
+                )
     return tuple(variants)
 
 
@@ -766,7 +766,6 @@ def _make_candidates(
             extension_side=side,
             evidence_sequence=variant.evidence_sequence,
             evidence_expansion=variant.expansion,
-            bag_expansion_type=variant.expansion_type,
             evidence_length=evidence_length,
             left_overlap_length=left,
             right_overlap_length=right,
@@ -1305,7 +1304,6 @@ def _match_frame(matches: tuple[DetailedMatch, ...]) -> pd.DataFrame:
             "unmatched_middle_length": [candidate.unmatched_middle_length for candidate in candidates],
             "evidence_sequence": [candidate.evidence_sequence for candidate in candidates],
             "evidence_expansion": [candidate.evidence_expansion for candidate in candidates],
-            "bag_expansion_type": [candidate.bag_expansion_type for candidate in candidates],
             "evidence_length": [candidate.evidence_length for candidate in candidates],
             "left_evidence_start": [0 if length else -1 for length in left_lengths],
             "left_evidence_end": [length or -1 for length in left_lengths],

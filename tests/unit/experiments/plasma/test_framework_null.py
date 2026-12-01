@@ -27,7 +27,6 @@ def _prepared(config, peptide, patterns, masks, pairs):
             (normalize_peptide_sequence(peptide),),
             patterns,
             (peptide,),
-            anchor_bag_representation="projected_complete",
         )
     }
     support = {peptide: dict.fromkeys((normalize_peptide_sequence(peptide), *patterns), masks)}
@@ -149,7 +148,6 @@ def test_query_shuffle_preserves_variants_bags_and_coherent_masks(scientific_cas
         assert randomized.peptide == original.peptide
         assert randomized.non_bagged_mask == original.non_bagged_mask
         assert randomized.length == original.length
-        assert randomized.expansion_type == original.expansion_type
         assert [type(element) for element in randomized.elements] == [type(element) for element in original.elements]
         assert list(map(element_width, randomized.elements)) == list(map(element_width, original.elements))
         assert Counter(randomized.expansion) == Counter(original.expansion)
@@ -288,7 +286,6 @@ def test_analysis_cli_prepares_runs_and_summarizes(tmp_path, null_case):
                     key: json.dumps(value) if isinstance(value, tuple) else value
                     for key, value in asdict(prepared["evidence"][peptide]).items()
                 },
-                "anchor_bag_representation": "projected_complete",
             }
         ]
     ).to_csv(config.mass_and_bag_evidence_path, sep="\t", index=False)

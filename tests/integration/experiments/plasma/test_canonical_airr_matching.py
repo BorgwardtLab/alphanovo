@@ -15,8 +15,8 @@ def _scan_with_pid(job):
 
 def test_process_workers_preserve_bag_spans_and_count_each_source_target_once(tmp_path):
     evidence = {
-        "ACDEFGHIK": PeptideMappingEvidence((), ("ACD[EFG]HIK",), (), "projected_complete"),
-        "LMNPQRSTV": PeptideMappingEvidence((), (), (), "raw"),
+        "ACDEFGHIK": PeptideMappingEvidence((), ("ACD[EFG]HIK",), ()),
+        "LMNPQRSTV": PeptideMappingEvidence((), (), ()),
     }
     jobs = []
     for donor in ("Ind1", "Ind2"):
@@ -48,7 +48,7 @@ def test_process_workers_preserve_bag_spans_and_count_each_source_target_once(tm
             {"query_start": 2, "scheme": "imgt", "numbering": [((1, ""), "N"), ((2, ""), "P")]},
         )
         placement = place_representative(exact, numbered, 0, {exact["airr_donor"]})
-        assert set(placement) | {"plasma_donor", "view", "display_positions"} == set(matching.PLACEMENT_COLUMNS)
+        assert set(placement) | {"plasma_donor", "display_positions"} == set(matching.PLACEMENT_COLUMNS)
         assert (placement["peptide_start"], placement["peptide_end"]) == (0, 9)
         assert (placement["query_start"], placement["numbered_end_exclusive"]) == (2, 4)
         assert placement["imgt_positions"] == "1;2"

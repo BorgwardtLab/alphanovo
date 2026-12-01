@@ -1,6 +1,5 @@
 import json
 import os
-from dataclasses import replace
 from multiprocessing import get_context
 from pathlib import Path
 
@@ -35,21 +34,18 @@ def test_peptide_boundaries_preserve_bag_contents_without_cutting_atomic_substit
 
 def test_complete_bags_are_not_expanded_again_when_matching_sources(tmp_path):
     complete = "PEPGGQACDEFGK"
-    raw = "PEPNQACDEFGK"
     fasta = tmp_path / "targets.fasta"
     fasta.write_text(">allowed\nPEPGGQGFEDCAK\n>second_substitution\nPEPGGAGGFEDCAK\n")
     complete_evidence = PeptideMappingEvidence(
         (complete, "PEPGGAGACDEFGK", "PEPNQACDEFGK", "PEPNAGACDEFGK"),
         ("PEP[GG]Q[ACDEFG]K",),
         (),
-        "projected_complete",
     )
-    raw_evidence = replace(complete_evidence, mass_equivalents=(), anchor_bag_representation="raw")
     output = tmp_path / "matches.tsv"
-    scan_fastas({complete: complete_evidence, raw: raw_evidence}, [fasta], output, workers=1)
+    scan_fastas({complete: complete_evidence}, [fasta], output, workers=1)
     hits = pd.read_csv(output, sep="\t")
-    assert set(hits.loc[hits.peptide.eq(complete), "accession"]) == {"allowed"}
-    assert set(hits.loc[hits.peptide.eq(raw), "accession"]) == {"allowed", "second_substitution"}
+    # A second substitution inside the recorded bag would need another expansion.
+    assert set(hits.accession) == {"allowed"}
 
 
 def test_complete_prediction_queries_preserve_each_owner_and_wholly_unordered_originals(tmp_path):
@@ -117,7 +113,7 @@ def test_parent_lineage_excludes_borrowed_evidence_but_preserves_own_projection(
     # terminal K as the reference-excluded fibrinogen prediction's GKRT bag can.
     fasta = tmp_path / "targets.fasta"
     fasta.write_text(f">own_bag\nMADEAGSEADHEGTHSGTRK\n>borrowed_bag\n{reference_original}\n")
-    evidence = PeptideMappingEvidence(tuple(sorted(sequences)), tuple(sorted(bags)), (retained,), "projected_complete")
+    evidence = PeptideMappingEvidence(tuple(sorted(sequences)), tuple(sorted(bags)), (retained,))
     output = tmp_path / "matches.tsv"
     scan_fastas({retained: evidence}, [fasta], output, workers=1)
     hits = pd.read_csv(output, sep="\t")
@@ -169,9 +165,7 @@ def framework_support_module(monkeypatch):
 def test_framework_masks_do_not_move_cam_sites_into_a_reported_suffix(pattern, framework_support_module):
     module = framework_support_module
     original, peptide, unsupported = "PEPACCDKIMNPQR", "CDKIMNPQR", "GCDKIMNPQR"
-    module._SupportState.evidence = {
-        peptide: PeptideMappingEvidence((peptide, unsupported), (), (original,), "projected_complete")
-    }
+    module._SupportState.evidence = {peptide: PeptideMappingEvidence((peptide, unsupported), (), (original,))}
     module._SupportState.raw = {original: {pattern}}
     module._SupportState.modified = {original: {frozenset({4})}}
     result = module._recover_peptide(peptide)
@@ -186,9 +180,7 @@ def test_framework_masks_preserve_alternative_cam_profiles_without_union(framewo
     allowed = {"CGCDKIMNPQR", "GCCDKIMNPQR", "CCGDKIMNPQR"}
     unsupported = "CGCGDKIMNPQR"
     module._SupportState.evidence = {
-        peptide: PeptideMappingEvidence(
-            tuple(sorted({peptide, unsupported, *allowed})), (), (original,), "projected_complete"
-        )
+        peptide: PeptideMappingEvidence(tuple(sorted({peptide, unsupported, *allowed})), (), (original,))
     }
     module._SupportState.raw = {original: {original}}
     module._SupportState.modified = {original: {frozenset({4}), frozenset({5})}}

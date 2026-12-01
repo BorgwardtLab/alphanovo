@@ -15,11 +15,7 @@ def _ordered_candidates(config, ordered, left, right_reversed):
 def test_framework_matching_does_not_combine_incompatible_source_masks(overlap_config):
     peptide = "ACDEMMMMFGHK"
     pattern = "ACDEMM[MM]FGHK"
-    evidence = {
-        peptide: framework.PeptideMappingEvidence(
-            (peptide,), (pattern,), (peptide,), anchor_bag_representation="projected_complete"
-        )
-    }
+    evidence = {peptide: framework.PeptideMappingEvidence((peptide,), (pattern,), (peptide,))}
     masks = [
         sum(1 << position for position in (0, 1, 2, 3, 4, 5, 8, 9)),
         sum(1 << position for position in (0, 1, 4, 5, 8, 9, 10, 11)),
@@ -38,11 +34,7 @@ def test_framework_matching_does_not_combine_incompatible_source_masks(overlap_c
 
 def test_inferred_ig_requires_five_supported_framework_residues(overlap_config):
     peptide = "ACDEMMMMFGH"
-    evidence = {
-        peptide: framework.PeptideMappingEvidence(
-            (peptide,), (), (peptide,), anchor_bag_representation="projected_complete"
-        )
-    }
+    evidence = {peptide: framework.PeptideMappingEvidence((peptide,), (), (peptide,))}
     config = overlap_config(min_total=5, min_per_side=2)
     support = {peptide: {peptide: ((1 << len(peptide)) - 1,)}}
     ordered, _ = framework.build_query_indexes(config, evidence, (peptide,), support)

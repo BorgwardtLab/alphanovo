@@ -35,7 +35,6 @@ from experiments.plasma.provenance.peptide_projection import (
     slice_bag_units,
 )
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence
-from experiments.plasma.provenance.sequence_relation import resolved_bag_variants
 
 
 def _normalized_pattern(pattern: str) -> str:
@@ -317,11 +316,7 @@ def _cached_parent_masks(original: str, parent: str) -> tuple:
 
 def _freeze_support(peptide: str, item: PeptideMappingEvidence, support: dict) -> dict:
     queries = set(_ordered_queries(peptide, item))
-    queries.update(
-        render_pattern(variant.elements)
-        for pattern in item.anchor_bags
-        for variant in resolved_bag_variants(item, pattern)
-    )
+    queries.update(render_pattern(parse_pattern(pattern)) for pattern in item.anchor_bags)
     return {query: tuple(sorted(support.get(query, ()))) for query in sorted(queries)}
 
 
@@ -330,11 +325,7 @@ def _recover_peptide(peptide: str) -> dict:
     item = _SupportState.evidence[peptide]
     normalized = normalize_peptide_sequence(peptide)
     queries = _ordered_queries(peptide, item)
-    bags = {
-        render_pattern(variant.elements)
-        for pattern in item.anchor_bags
-        for variant in resolved_bag_variants(item, pattern)
-    }
+    bags = {render_pattern(parse_pattern(pattern)) for pattern in item.anchor_bags}
     support, ordered_masks = defaultdict(set), defaultdict(set)
     for parent in item.alpha_representatives:
         patterns = _SupportState.raw[parent]

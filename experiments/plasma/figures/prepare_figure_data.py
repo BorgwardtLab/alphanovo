@@ -5,7 +5,6 @@ repertoire matches and numbered placements supply the donor counts and IMGT cove
 The exported tables keep literal peptide identities and the original assignment methods.
 """
 
-from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,7 +38,6 @@ class FrameworkCounts:
     """Framework support by peptide and distinct peptide counts by framework sequence."""
 
     categories: dict[str, str]
-    support_distribution: pd.DataFrame
     framework_sequences: pd.DataFrame
     peptide_framework_copies: pd.DataFrame
     associations: pd.DataFrame
@@ -101,7 +99,6 @@ def run(config: dict) -> None:
 
 def _write_framework_tables(supplement: Path, analysis: FrameworkCounts) -> None:
     tables = {
-        "inferred_framework_support_distribution.tsv": analysis.support_distribution,
         "inferred_framework_sequence_distribution.tsv": analysis.framework_sequences,
         "inferred_peptide_framework_copy_counts.tsv": analysis.peptide_framework_copies,
         "peptide_framework_associations.tsv": analysis.associations,
@@ -146,19 +143,7 @@ def _inferred_support_analysis(cascade_dir: Path) -> FrameworkCounts:
             rows["framework_region"] = rows.framework_region.str.replace("FWR", "FR")
             counts.append(rows.groupby(association_keys).size())
     maximum = pd.concat(maxima).groupby(level=0).max().to_dict()
-    support_counts = Counter(maximum.values())
     categories = {peptide: _support_display_category(support) for peptide, support in maximum.items()}
-    support_distribution = pd.DataFrame(
-        [
-            {
-                "framework_support": support,
-                "peptides": support_counts[support],
-                "percent_inferred_ig": 100 * support_counts[support] / len(maximum),
-                "display_category": _support_display_category(support),
-            }
-            for support in sorted(support_counts)
-        ]
-    )
     associations = pd.concat(counts).groupby(level=association_keys).sum().rename("match_groups").reset_index()
     if set(associations.peptide) != set(maximum):
         raise ValueError("Every inferred peptide must retain at least one framework copy record")
@@ -193,7 +178,6 @@ def _inferred_support_analysis(cascade_dir: Path) -> FrameworkCounts:
     )
     return FrameworkCounts(
         categories=categories,
-        support_distribution=support_distribution,
         framework_sequences=framework_sequences,
         peptide_framework_copies=peptide_framework_copies,
         associations=associations[association_keys],
@@ -283,7 +267,7 @@ def _ring_counts(annotations: pd.DataFrame) -> pd.DataFrame:
 
 def _own_airr_coverage(eligible: pd.DataFrame, placements: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     pair_keys = ["peptide", "plasma_donor"]
-    selected = placements.loc[placements.view.eq("direct")].merge(eligible, on=pair_keys, validate="many_to_one")
+    selected = placements.merge(eligible, on=pair_keys, validate="many_to_one")
     selected = selected.loc[selected.display_positions.fillna("").ne("")].copy()
     selected["display_position"] = selected.display_positions.str.split(";")
     bins = selected.explode("display_position")

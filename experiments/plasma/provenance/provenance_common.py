@@ -57,19 +57,11 @@ class PeptideMappingEvidence:
         Concrete sequences and patterns supported at peptide coordinates.
     alpha_representatives : tuple[str, ...]
         Linked parents and original predictions, separate from concrete query variants.
-    anchor_bag_representation : str
-        ``raw`` patterns require one expansion. ``projected_complete`` patterns
-        already contain every permitted variant and must not expand again.
     """
 
     mass_equivalents: tuple[str, ...]
     anchor_bags: tuple[str, ...]
     alpha_representatives: tuple[str, ...]
-    anchor_bag_representation: str = "raw"
-
-    def __post_init__(self) -> None:
-        if self.anchor_bag_representation not in {"raw", "projected_complete"}:
-            raise ValueError(f"Unknown anchor-bag representation: {self.anchor_bag_representation}")
 
 
 def read_mapping_evidence(
@@ -103,7 +95,6 @@ def read_mapping_evidence(
             "mass_equivalents",
             "anchor_bags",
             "alpha_representatives",
-            "anchor_bag_representation",
         }
         missing = required - set(reader.fieldnames or ())
         if missing:
@@ -125,9 +116,7 @@ def read_mapping_evidence(
             }
             if any(not isinstance(value, str) or not value for value in values["mass_equivalents"]):
                 raise ValueError(f"{path} has invalid mass-equivalent evidence for {peptide}")
-            evidence[peptide] = PeptideMappingEvidence(
-                **values, anchor_bag_representation=row["anchor_bag_representation"]
-            )
+            evidence[peptide] = PeptideMappingEvidence(**values)
     missing_peptides = requested - set(evidence)
     if missing_peptides:
         raise ValueError(f"{path} lacks peptide evidence: {sorted(missing_peptides)[:5]}")

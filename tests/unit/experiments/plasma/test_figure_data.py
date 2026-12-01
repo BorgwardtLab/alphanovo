@@ -46,14 +46,14 @@ def test_donor_counts_keep_any_own_and_own_only_repertoire_matches_distinct(tmp_
     population = prepare_figure_data._donor_peptide_population(observations, support, annotations, assignments)
     placements = pd.DataFrame(
         [
-            ("CANONICAL_DIRECT", "Ind1", "direct", "IGK", "31;32"),
-            ("CANONICAL_DIRECT", "Ind1", "direct", "IGK", "32"),
-            ("CANONICAL_DIRECT", "Ind1", "direct", "IGH", "32"),
-            ("CANONICAL_DIRECT", "Ind2", "direct", "IGK", "32"),
-            ("SHARED_REPERTOIRES", "Ind1", "direct", "IGK", "32"),
-            ("INFERRED", "Ind1", "direct", "IGL", ""),
+            ("CANONICAL_DIRECT", "Ind1", "IGK", "31;32"),
+            ("CANONICAL_DIRECT", "Ind1", "IGK", "32"),
+            ("CANONICAL_DIRECT", "Ind1", "IGH", "32"),
+            ("CANONICAL_DIRECT", "Ind2", "IGK", "32"),
+            ("SHARED_REPERTOIRES", "Ind1", "IGK", "32"),
+            ("INFERRED", "Ind1", "IGL", ""),
         ],
-        columns=["peptide", "plasma_donor", "view", "locus", "display_positions"],
+        columns=["peptide", "plasma_donor", "locus", "display_positions"],
     )
     eligible, coverage = prepare_figure_data._own_airr_coverage(
         population.loc[population.own_repertoire, keys], placements

@@ -15,9 +15,7 @@ import ahocorasick
 from Bio.SeqIO.FastaIO import SimpleFastaParser
 
 from alphanovo.utils.anchor_bag_matcher import (
-    PatternVariant,
     build_flat_proteome,
-    expand_pattern_variants,
     find_anchor_positions,
     is_searchable_pattern,
     match_pattern,
@@ -38,47 +36,9 @@ class _WorkerState:
     patterns = ()
 
 
-def resolved_bag_variants(evidence: PeptideMappingEvidence, pattern: str) -> tuple[PatternVariant, ...]:
-    """Resolve the remaining expansion budget before combining peptide indexes.
-
-    Parameters
-    ----------
-    evidence : PeptideMappingEvidence
-        Raw patterns or complete coordinate-projected variants.
-    pattern : str
-        One pattern belonging to that peptide's evidence.
-
-    Returns
-    -------
-    tuple[PatternVariant, ...]
-        Final variants requiring no further mass expansion.
-    """
-    parsed = parse_pattern(pattern)
-    if evidence.anchor_bag_representation == "raw":
-        return tuple(expand_pattern_variants(pattern, parsed))
-    if evidence.anchor_bag_representation == "projected_complete":
-        return (PatternVariant(pattern, tuple(parsed), "original"),)
-    raise ValueError(f"Unknown anchor-bag representation: {evidence.anchor_bag_representation}")
-
-
-def resolved_bag_patterns(evidence: PeptideMappingEvidence) -> tuple[str, ...]:
-    """Render final bag variants for matchers whose expansion must stay disabled.
-
-    Parameters
-    ----------
-    evidence : PeptideMappingEvidence
-        One peptide's representation-tagged evidence.
-
-    Returns
-    -------
-    tuple[str, ...]
-        Deduplicated final patterns, including ordered anchors and unordered bags.
-    """
-    patterns = set()
-    for pattern in evidence.anchor_bags:
-        for variant in resolved_bag_variants(evidence, pattern):
-            patterns.add(render_pattern(variant.elements))
-    return tuple(sorted(patterns))
+def _bag_patterns(evidence: PeptideMappingEvidence) -> tuple[str, ...]:
+    """Render the recorded bag patterns, which already hold every permitted variant."""
+    return tuple(sorted({render_pattern(parse_pattern(pattern)) for pattern in evidence.anchor_bags}))
 
 
 def prepare_relation_matchers(evidence: dict[str, PeptideMappingEvidence]) -> tuple:
@@ -88,7 +48,7 @@ def prepare_relation_matchers(evidence: dict[str, PeptideMappingEvidence]) -> tu
         strings[normalize_peptide_sequence(peptide)].add((peptide, "exact_il"))
         for variant in item.mass_equivalents:
             strings[normalize_peptide_sequence(variant)].add((peptide, "mass_equivalent"))
-        for pattern in resolved_bag_patterns(item):
+        for pattern in _bag_patterns(item):
             patterns[pattern].add(peptide)
     automaton = ahocorasick.Automaton()
     for sequence, associations in strings.items():

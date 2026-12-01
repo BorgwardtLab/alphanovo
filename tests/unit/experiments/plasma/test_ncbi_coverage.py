@@ -6,9 +6,7 @@ from experiments.plasma.provenance.sequence_relation import scan_fastas
 
 def test_ncbi_scan_keeps_seeded_bag_spans_and_skips_unseeded_patterns(tmp_path):
     peptide = "ACDEFGHIK"
-    evidence = {
-        peptide: PeptideMappingEvidence((), ("ACDE[FGHI]K", "A[CDEFGHI]K", "[ACDEFGHIK]"), (), "projected_complete")
-    }
+    evidence = {peptide: PeptideMappingEvidence((), ("ACDE[FGHI]K", "A[CDEFGHI]K", "[ACDEFGHIK]"), ())}
     reference = tmp_path / "reference.fasta"
     reference.write_text(
         ">seeded\nACDEIHGFKXXACDEIHGFK\n"
@@ -29,10 +27,10 @@ def test_ncbi_scan_keeps_seeded_bag_spans_and_skips_unseeded_patterns(tmp_path):
 
 def test_ncbi_keeps_literal_il_keys_and_recorded_mass_relations(tmp_path):
     evidence = {
-        "ACDILK": PeptideMappingEvidence((), (), (), "projected_complete"),
-        "ACDLLK": PeptideMappingEvidence((), (), (), "projected_complete"),
-        "ACDNK": PeptideMappingEvidence(("ACDGGK",), (), (), "projected_complete"),
-        "PEPNK": PeptideMappingEvidence((), (), (), "projected_complete"),
+        "ACDILK": PeptideMappingEvidence((), (), ()),
+        "ACDLLK": PeptideMappingEvidence((), (), ()),
+        "ACDNK": PeptideMappingEvidence(("ACDGGK",), (), ()),
+        "PEPNK": PeptideMappingEvidence((), (), ()),
     }
     sequence = "ACDLLKXACDILKXACDGGKXPEPGGK"
     reference = tmp_path / "reference.fasta"

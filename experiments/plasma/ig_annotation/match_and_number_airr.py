@@ -69,7 +69,6 @@ PLACEMENT_COLUMNS = [
     "peptide_letter_alignment",
     "unmapped_peptide_residues",
     "plasma_donor",
-    "view",
     "display_positions",
 ]
 SUPPORT_COLUMNS = [
@@ -232,11 +231,7 @@ def _mapping_evidence(stage: Path, queries: pd.DataFrame) -> tuple[dict, set[str
     if literal_reference - reference:
         raise ValueError("Accepted de novo peptides lack complete projected mapping evidence")
     evidence = read_mapping_evidence(path, tuple(sorted(universe & available)))
-    if any(item.anchor_bag_representation != "projected_complete" for item in evidence.values()):
-        raise ValueError("Every prediction-backed query must carry complete projected evidence")
-    evidence.update(
-        {peptide: PeptideMappingEvidence((), (), (), anchor_bag_representation="raw") for peptide in literal_reference}
-    )
+    evidence.update({peptide: PeptideMappingEvidence((), (), ()) for peptide in literal_reference})
     return evidence, literal_reference
 
 
@@ -340,7 +335,7 @@ def number(
         placement = place_representative(row, numbered[key], index, donors[row["peptide"]])
         mapped = json.loads(placement["residue_mapping"])
         positions = sorted({position for item in mapped for position in projections[key].get(item["target_index"], ())})
-        placement.update(plasma_donor=row["airr_donor"], view="direct", display_positions=";".join(map(str, positions)))
+        placement.update(plasma_donor=row["airr_donor"], display_positions=";".join(map(str, positions)))
         rows.append(placement)
     placements = pd.DataFrame(rows, columns=PLACEMENT_COLUMNS)
     write_tsv_atomic(placements, output_dir / "imgt_schematic_peptide_placements.tsv")
