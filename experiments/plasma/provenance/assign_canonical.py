@@ -5,14 +5,13 @@ other peptide enters the provenance cascade with the evidence of its original pr
 onto the reported span (``peptide_projection``). Observations assigned only to entrapment controls
 are excluded and written out.
 
-Writes ``01_canonical_assignments.tsv``, ``01_canonical_summary.tsv``, ``01_noncanonical_peptides.tsv``,
-``01_peptide_mapping_evidence.tsv``, ``01_excluded_control_observations.tsv`` and
-``01_provenance_manifest.json``.
+Writes ``01_canonical_summary.tsv``, ``01_noncanonical_peptides.tsv``, ``01_peptide_mapping_evidence.tsv``,
+``01_excluded_control_observations.tsv`` and ``01_provenance_manifest.json``.
 """
 
 import json
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import batched, islice
 from pathlib import Path
@@ -40,7 +39,6 @@ from experiments.plasma.provenance import peptide_projection
 from experiments.plasma.provenance.airr_inputs import donor_from_run, donor_sort_key
 from experiments.plasma.provenance.peptide_projection import project_peptide_evidence
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, load_config
-from experiments.plasma.provenance.sequence_relation import iter_anchor_bag_matches, prepare_relation_matchers
 
 app = typer.Typer(add_completion=False)
 _worker_inputs: dict
@@ -78,8 +76,6 @@ class PeptideEvidence:
     alphanovo_ids: set[str] = field(default_factory=set)
     expanded_source_ids: set[str] = field(default_factory=set)
     expanded_contaminant_ids: set[str] = field(default_factory=set)
-    origin_missing: bool = False
-    recovered_source_ids: set[str] = field(default_factory=set)
 
     @property
     def has_canonical_assignment(self) -> bool:
@@ -144,26 +140,6 @@ def _parallel_mass_variants(originals: set[str], context: PredictionContext, sub
     return variants
 
 
-def _symbolic_bag_matches(
-    pattern_to_peptides: Mapping[str, set[str]],
-    records: dict[str, str],
-) -> dict[str, set[str]]:
-    """Match all bag orders of patterns with a fixed stretch that can seed the search."""
-    if not pattern_to_peptides or not records:
-        return {}
-    evidence = {
-        pattern: PeptideMappingEvidence((), (pattern,), (), anchor_bag_representation="projected_complete")
-        for pattern in pattern_to_peptides
-    }
-    _unused_strings, prepared = prepare_relation_matchers(evidence)
-    matches: dict[str, set[str]] = defaultdict(set)
-    for batch in batched(records.items(), 1000, strict=False):
-        sequences = [normalize_peptide_sequence(sequence) for _, sequence in batch]
-        for index, pattern, *_span in iter_anchor_bag_matches(sequences, prepared):
-            matches[pattern].add(batch[index][0])
-    return dict(matches)
-
-
 def _exact_sequence(sequence: str) -> str:
     """Normalize case and whitespace without changing amino-acid identity."""
     return sequence.strip().upper()
@@ -182,7 +158,6 @@ def _expanded_report_evidence(
             raise ValueError(f"accepted DIA-NN row has an empty stripped sequence: {path}")
         evidence = evidence_by_peptide.setdefault(peptide, PeptideEvidence())
         assignment = classify_biological_protein_ids(protein_ids)
-        evidence.origin_missing |= assignment.origin_missing
         evidence.alphanovo_ids.update(assignment.alphanovo)
         evidence.expanded_source_ids.update(assignment.reference)
         evidence.expanded_contaminant_ids.update(assignment.contaminants)
@@ -247,69 +222,6 @@ def _alpha_representatives(path: Path) -> dict[str, str]:
         for header, sequence in _fasta_records(path)
         if header.startswith("a|alphanovo_")
     }
-
-
-def _malformed_reference_sequences(path: Path) -> dict[str, str]:
-    """Read legacy NCBI records whose empty middle field lost the protein ID."""
-    return {header: sequence for header, sequence in _fasta_records(path) if header.startswith(("pir||", "prf||"))}
-
-
-def _recover_ordered_origin_ids(
-    sequence_to_peptides: Mapping[str, set[str]],
-    malformed_records: dict[str, str],
-    evidence_by_peptide: dict[str, PeptideEvidence],
-) -> None:
-    """Apply exact and mass-equivalent matches to malformed origins."""
-    _not_found, sequence_to_ids, _reverse = peptide_search(
-        sequence_to_peptides,
-        malformed_records,
-        normalizer=normalize_peptide_sequence,
-    )
-    for sequence, identifiers in sequence_to_ids.items():
-        for peptide in sequence_to_peptides[sequence]:
-            evidence_by_peptide[peptide].recovered_source_ids.update(identifiers)
-
-
-def _recover_anchor_bag_origin_ids(
-    pattern_to_peptides: Mapping[str, set[str]],
-    malformed_records: dict[str, str],
-    evidence_by_peptide: dict[str, PeptideEvidence],
-) -> None:
-    """Apply complete projected bags without another expansion."""
-    pattern_to_ids = _symbolic_bag_matches(pattern_to_peptides, malformed_records)
-    for pattern, identifiers in pattern_to_ids.items():
-        for peptide in pattern_to_peptides[pattern]:
-            evidence_by_peptide[peptide].recovered_source_ids.update(identifiers)
-
-
-def _recover_empty_origin_ids(
-    config: AssignmentConfig,
-    evidence_by_peptide: dict[str, PeptideEvidence],
-    mapping_evidence: dict[str, PeptideMappingEvidence],
-) -> None:
-    """Recover malformed NCBI identifiers with complete symbolic ambiguity evidence."""
-    missing = {peptide for peptide, evidence in evidence_by_peptide.items() if evidence.origin_missing}
-    if not missing:
-        return
-    path = config.prediction_evidence.fasta_path
-    malformed_records = _malformed_reference_sequences(path)
-    if not malformed_records:
-        return
-
-    sequence_to_peptides: dict[str, set[str]] = defaultdict(set)
-    peptide_to_bags = {}
-    for peptide in missing:
-        sequence_to_peptides[peptide].add(peptide)
-        peptide_evidence = mapping_evidence[peptide]
-        for sequence in peptide_evidence.mass_equivalents:
-            sequence_to_peptides[sequence].add(peptide)
-        peptide_to_bags[peptide] = peptide_evidence.anchor_bags
-    pattern_to_peptides: dict[str, set[str]] = defaultdict(set)
-    for peptide, patterns in peptide_to_bags.items():
-        for pattern in patterns:
-            pattern_to_peptides[pattern].add(peptide)
-    _recover_ordered_origin_ids(sequence_to_peptides, malformed_records, evidence_by_peptide)
-    _recover_anchor_bag_origin_ids(pattern_to_peptides, malformed_records, evidence_by_peptide)
 
 
 def _reported_representatives(
@@ -414,7 +326,7 @@ def _mapping_evidence(
     config: AssignmentConfig,
     candidates: tuple[str, ...],
     evidence_by_peptide: dict[str, PeptideEvidence],
-) -> tuple[pd.DataFrame, dict[str, PeptideMappingEvidence], AnchorBagExpansionStats]:
+) -> tuple[pd.DataFrame, AnchorBagExpansionStats]:
     """Project linked prediction evidence onto actual reported peptide spans."""
     columns = (
         "peptide",
@@ -430,7 +342,7 @@ def _mapping_evidence(
     config.output_dir.mkdir(parents=True, exist_ok=True)
     if not candidates:
         empty_stats = AnchorBagExpansionStats(0, 0)
-        return pd.DataFrame(columns=columns), {}, empty_stats
+        return pd.DataFrame(columns=columns), empty_stats
     started = perf_counter()
     logger.info("loading prediction context and reported parents")
     prediction_context = _prediction_context(config.prediction_evidence)
@@ -454,7 +366,7 @@ def _mapping_evidence(
         config.workers,
     )
     logger.info("prepared linked ordered mass variants in {:.2f}s", perf_counter() - started)
-    frame, mappings = _projected_evidence_rows(
+    frame = _projected_evidence_rows(
         config,
         candidates,
         prediction_context,
@@ -462,7 +374,7 @@ def _mapping_evidence(
         mass_by_peptide,
         columns,
     )
-    return frame, mappings, anchor_bag_stats
+    return frame, anchor_bag_stats
 
 
 def _projection_task(task: tuple[str, ProjectionShard]) -> tuple[str, ProjectionCounts]:
@@ -509,9 +421,8 @@ def _projected_evidence_rows(  # noqa: PLR0913
     representatives_by_peptide: dict[str, set[str]],
     mass_by_peptide: dict[str, set[str]],
     columns: tuple[str, ...],
-) -> tuple[pd.DataFrame, dict[str, PeptideMappingEvidence]]:
+) -> pd.DataFrame:
     rows = []
-    mapping_by_peptide = {}
     results = _parallel_project_candidates(
         candidates,
         {
@@ -535,9 +446,8 @@ def _projected_evidence_rows(  # noqa: PLR0913
             alpha_representatives=tuple(sorted(representatives)),
             anchor_bag_representation="projected_complete",
         )
-        mapping_by_peptide[peptide] = evidence
         rows.append(_projection_mapping_row(peptide, evidence, counts))
-    return pd.DataFrame(rows, columns=columns), mapping_by_peptide
+    return pd.DataFrame(rows, columns=columns)
 
 
 def _projection_mapping_row(
@@ -593,70 +503,25 @@ def _validate_config(config: AssignmentConfig) -> None:
         raise ValueError("mass_equiv_max_substitutions must be positive")
 
 
-def _assignment_tables(
-    config: AssignmentConfig, evidence_by_peptide: dict[str, PeptideEvidence]
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Summarize each accepted peptide's report assignments and recovered identifiers."""
-    assignments = []
-    summaries = []
+def _canonical_summary(evidence_by_peptide: dict[str, PeptideEvidence]) -> pd.DataFrame:
+    """Record each accepted peptide's canonical sources from its report assignments."""
+    rows = []
     for peptide in sorted(evidence_by_peptide):
         evidence = evidence_by_peptide[peptide]
-        canonical_evidence = []
         canonical_sources = set()
         if evidence.expanded_source_ids:
-            canonical_evidence.append("expanded_search_reference_assignment")
             canonical_sources.add("uniprot")
         if evidence.expanded_contaminant_ids:
-            canonical_evidence.append("expanded_search_contaminant_assignment")
             canonical_sources.add("contaminants")
-        match_method = "search_engine" if canonical_sources else ""
-        assignments.append(
-            {
-                "peptide": peptide,
-                "provenance": "canonical" if canonical_sources else "noncanonical",
-                "search_identified": True,
-                "alphanovo_identified": bool(evidence.alphanovo_ids),
-                "origin_missing": evidence.origin_missing,
-                "canonical_evidence": ";".join(canonical_evidence),
-                "canonical_match_methods": match_method,
-                "expanded_projects": config.project,
-                "missing_origin_projects": config.project if evidence.origin_missing else "",
-                "alphanovo_protein_ids": ";".join(sorted(evidence.alphanovo_ids)),
-                "canonical_protein_ids": ";".join(sorted(evidence.expanded_source_ids)),
-                "recovered_protein_ids": ";".join(sorted(evidence.recovered_source_ids)),
-                "contaminant_protein_ids": ";".join(sorted(evidence.expanded_contaminant_ids)),
-            }
-        )
-        summaries.append(
+        rows.append(
             {
                 "peptide": peptide,
                 "provenance": "canonical" if canonical_sources else "unassigned",
                 "canonical_sources": ";".join(sorted(canonical_sources)),
-                "canonical_match_methods": match_method,
+                "canonical_match_methods": "search_engine" if canonical_sources else "",
             }
         )
-    columns = (
-        "peptide",
-        "provenance",
-        "search_identified",
-        "alphanovo_identified",
-        "origin_missing",
-        "canonical_evidence",
-        "canonical_match_methods",
-        "expanded_projects",
-        "missing_origin_projects",
-        "alphanovo_protein_ids",
-        "canonical_protein_ids",
-        "recovered_protein_ids",
-        "contaminant_protein_ids",
-    )
-    summary_columns = (
-        "peptide",
-        "provenance",
-        "canonical_sources",
-        "canonical_match_methods",
-    )
-    return pd.DataFrame(assignments, columns=columns), pd.DataFrame(summaries, columns=summary_columns)
+    return pd.DataFrame(rows, columns=["peptide", "provenance", "canonical_sources", "canonical_match_methods"])
 
 
 def _input_paths(config: AssignmentConfig) -> list[str]:
@@ -750,27 +615,21 @@ def main(
         excluded_controls["Stripped.Sequence"].nunique(),
     )
     evidence_candidates = tuple(
-        sorted(
-            peptide
-            for peptide, evidence in evidence_by_peptide.items()
-            if not evidence.has_canonical_assignment or evidence.origin_missing
-        )
+        sorted(peptide for peptide, evidence in evidence_by_peptide.items() if not evidence.has_canonical_assignment)
     )
     logger.info("recovering prediction evidence for {} accepted peptide candidates", len(evidence_candidates))
-    evidence_frame, mapping_by_peptide, anchor_bag_stats = _mapping_evidence(
+    evidence_frame, anchor_bag_stats = _mapping_evidence(
         config,
         evidence_candidates,
         evidence_by_peptide,
     )
-    _recover_empty_origin_ids(config, evidence_by_peptide, mapping_by_peptide)
-    assignments, summary = _assignment_tables(config, evidence_by_peptide)
+    summary = _canonical_summary(evidence_by_peptide)
     residual = summary.loc[summary["provenance"] == "unassigned", ["peptide"]]
     residual_peptides = set(residual["peptide"])
     mapping_frame = evidence_frame.loc[evidence_frame["peptide"].isin(residual_peptides)].reset_index(drop=True)
 
     outputs = {
         "01_peptide_mapping_evidence.tsv": mapping_frame,
-        "01_canonical_assignments.tsv": assignments,
         "01_canonical_summary.tsv": summary,
         "01_noncanonical_peptides.tsv": residual,
         "01_excluded_control_observations.tsv": excluded_controls,

@@ -276,13 +276,7 @@ def test_projection_uses_configured_retained_fasta_without_control_or_dropped_pa
     row = evidence.iloc[0]
     assert json.loads(row.alpha_representatives) == ["AIVPFTYVK"]
     assert json.loads(row.prediction_donors) == ["Ind1"]
-    assignments = pd.read_csv(stage / "01_canonical_assignments.tsv", sep="\t", keep_default_na=False)
-    target_assignment = assignments.set_index("peptide").loc["ALVPFTYVK"]
-    assert target_assignment.canonical_protein_ids == ""
-    assert target_assignment.alphanovo_protein_ids == "alphanovo_1"
-    assert target_assignment.provenance == "noncanonical"
-    assert target_assignment.recovered_protein_ids == "pir||MALFORMED"
-    canonical_assignment = assignments.set_index("peptide").loc["ACDEFGHIK"]
-    assert canonical_assignment.provenance == "canonical"
-    assert canonical_assignment.recovered_protein_ids == "pir||MALFORMED"
-    assert canonical_assignment.canonical_protein_ids == "P123"
+    # A legacy NCBI record without an accession matches both peptides but assigns neither.
+    summary = pd.read_csv(stage / "01_canonical_summary.tsv", sep="\t", keep_default_na=False).set_index("peptide")
+    assert summary.loc["ALVPFTYVK", "provenance"] == "unassigned"
+    assert summary.loc["ACDEFGHIK", ["provenance", "canonical_sources"]].tolist() == ["canonical", "uniprot"]
