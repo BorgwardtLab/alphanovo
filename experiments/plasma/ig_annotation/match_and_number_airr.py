@@ -32,6 +32,8 @@ from experiments.plasma.provenance.provenance_common import PeptideMappingEviden
 
 app = typer.Typer(add_completion=False)
 FIELDS = ("sequence_aa", "sequence_alignment_aa")
+# Records per bounded source chunk when scanning one donor repertoire.
+MATCH_CHUNK_RECORDS = 1000
 TARGET_MATCH_COLUMNS = [
     "peptide",
     "airr_donor",
@@ -235,36 +237,29 @@ def _mapping_evidence(stage: Path, queries: pd.DataFrame) -> tuple[dict, set[str
     return evidence, literal_reference
 
 
-@app.command()
-def match(
-    config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
-    workers: int = typer.Option(8, min=1),
-    chunk_size: int = typer.Option(1000, min=1),
-) -> None:
+def match(config: dict) -> None:
     """Search all accepted peptides against both configured AIRR sequence fields.
 
     Parameters
     ----------
-    config_path : pathlib.Path
-        Plasma configuration selecting the canonical projection, AIRR FASTAs and matching output directory.
-    workers : int
-        Processes sharing prepared sequence indexes through fork.
-    chunk_size : int
-        Target records scanned per bounded source chunk.
+    config : dict
+        Resolved plasma configuration selecting the canonical projection, AIRR FASTAs, matching
+        output directory and the ``airr_match`` worker count.
     """
-    config = load_config(config_path, "provenance")
-    stage = Path(config["stage1_dir"])
-    output_dir = Path(config["airr_matching_dir"])
+    workers = config["workflow"]["stages"]["airr_match"]["cpus_per_task"]
+    projection = config["projection"]
+    settings = config["provenance"]
+    stage = Path(settings["stage1_dir"])
+    output_dir = Path(settings["airr_matching_dir"])
     if output_dir.exists():
         raise FileExistsError(f"Use a new matching generation: {output_dir}")
-    projection = load_config(config_path, "projection")
     queries = pd.read_csv(stage / "01_canonical_summary.tsv", sep="\t", usecols=["peptide", "provenance"])
     observations = _observations(Path(projection["report_path"]), DIAReportPolicy(**projection["acceptance_policy"]))
     evidence, _ = _mapping_evidence(stage, queries)
     output_dir.mkdir(parents=True)
     configure_logging(output_dir / "matching.log")
     (output_dir / "witnesses").mkdir()
-    jobs = _airr_jobs(config, output_dir, chunk_size)
+    jobs = _airr_jobs(settings, output_dir, MATCH_CHUNK_RECORDS)
     write_tsv_atomic(observations, output_dir / "observations.tsv")
     sequence_relation._WorkerState.automaton, sequence_relation._WorkerState.patterns = (
         sequence_relation.prepare_relation_matchers(evidence)
@@ -288,31 +283,18 @@ def match(
     )
 
 
-@app.command()
-def number(
-    *,
-    matching_dir: Path = typer.Option(..., exists=True, file_okay=False),
-    output_dir: Path = typer.Option(..., file_okay=False),
-    batch_size: int = typer.Option(32, min=1),
-    workers: int = typer.Option(4, min=1),
-    cpu: Annotated[bool, typer.Option("--cpu/--no-cpu")] = False,
-) -> None:
+def number(config: dict) -> None:
     """Number fresh own-donor representatives in actual AIRR coordinates.
 
     Parameters
     ----------
-    matching_dir : pathlib.Path
-        Completed canonical all-peptide matching generation.
-    output_dir : pathlib.Path
-        New destination for numbering and peptide placements.
-    batch_size : int
-        Unique representative sequences per numbering batch.
-    workers : int
-        Numbering worker count.
-    cpu : bool
-        Use CPU instead of an available GPU for missing sequence numbering.
+    config : dict
+        Resolved plasma configuration with the completed matching generation, the ``airr_numbering``
+        output, batch size and device, and the ``airr_number`` worker count.
     """
-
+    settings = config["airr_numbering"]
+    matching_dir = Path(config["provenance"]["airr_matching_dir"])
+    output_dir = Path(settings["output_dir"])
     observations_path = matching_dir / "observations.tsv"
     observations = pd.read_csv(observations_path, sep="\t", keep_default_na=False)
     inputs = [str(observations_path.resolve())]
@@ -326,7 +308,12 @@ def number(
     output_dir.mkdir(parents=True)
     configure_logging(output_dir / "numbering.log")
     sequences = {sequence_id(sequence): sequence for sequence in representatives.sequence.unique()}
-    numbered = number_sequences(sequences, batch_size=batch_size, cpu=cpu, workers=workers)
+    numbered = number_sequences(
+        sequences,
+        batch_size=settings["batch_size"],
+        cpu=settings["cpu"],
+        workers=config["workflow"]["stages"]["airr_number"]["cpus_per_task"],
+    )
     projections = {key: schematic_positions(item["alignment"]) for key, item in numbered.items()}
     donors = observations.groupby("peptide").plasma_donor.agg(set).to_dict()
     rows = []
@@ -342,6 +329,18 @@ def number(
     with (output_dir / "imgt_numbered_sequences.jsonl").open("w") as handle:
         for key, result in numbered.items():
             handle.write(json.dumps({"sequence_id": key, "sequence": sequences[key], **result}) + "\n")
+
+
+@app.command("match")
+def match_command(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
+    """Match accepted peptides to the AIRR repertoires from a plasma configuration file."""
+    match(load_config(config_path))
+
+
+@app.command("number")
+def number_command(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
+    """Number own-donor AIRR representatives from a plasma configuration file."""
+    number(load_config(config_path))
 
 
 if __name__ == "__main__":

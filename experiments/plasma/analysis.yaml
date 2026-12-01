@@ -163,6 +163,11 @@ provenance:
   memory_limit: 112G
   scratch_dir: /scratch/${oc.env:USER}
 
+airr_numbering:
+  output_dir: ${workflow.output_root}/airr/numbering
+  batch_size: 32
+  cpu: false
+
 acceptance_policy:
   q_value_max: 0.01
   global_q_value_max: null

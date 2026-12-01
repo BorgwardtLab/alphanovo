@@ -323,33 +323,42 @@ def summarize_report(frame: pd.DataFrame, receipt: dict, policy: DIAReportPolicy
     return pd.DataFrame(rows)
 
 
-@app.command()
-def prepare(config_path: Path = typer.Option(..., exists=True, dir_okay=False)) -> None:
-    """Prepare one accepted control per retained plasma target and record all exclusions."""
-    config = load_config(config_path, "shuffled_entrapment")
-    prediction_paths = sorted(Path(config["prediction_dir"]).glob(config["prediction_pattern"]))
+def prepare(config: dict) -> None:
+    """Prepare one accepted control per retained plasma target and record all exclusions.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved plasma configuration; the stage reads its ``shuffled_entrapment`` section.
+    """
+    settings = config["shuffled_entrapment"]
+    prediction_paths = sorted(Path(settings["prediction_dir"]).glob(settings["prediction_pattern"]))
     form_paths = write_selected_predictions(
-        Path(config["selected_predictions_csv"]), prediction_paths, Path(config["form_prediction_dir"])
+        Path(settings["selected_predictions_csv"]), prediction_paths, Path(settings["form_prediction_dir"])
     )
     prepare_panel(
-        Path(config["source_fasta"]),
+        Path(settings["source_fasta"]),
         prediction_paths,
-        Path(config["target_dir"]),
+        Path(settings["target_dir"]),
         form_prediction_paths=form_paths,
         options=ControlPreparationOptions(
-            min_length=config["library_min_length"],
-            max_length=config["library_max_length"],
-            mass_equiv_chunk_size=config["mass_equiv_chunk_size"],
-            mass_equiv_batch_workers=config["mass_equiv_batch_workers"],
-            workers=config["workers"],
+            min_length=settings["library_min_length"],
+            max_length=settings["library_max_length"],
+            mass_equiv_chunk_size=settings["mass_equiv_chunk_size"],
+            mass_equiv_batch_workers=settings["mass_equiv_batch_workers"],
+            workers=settings["workers"],
         ),
     )
 
 
-@app.command()
-def analyze(config_path: Path = typer.Option(..., exists=True, dir_okay=False)) -> None:
-    """Write pooled and per-run FDP percentages and their counted populations."""
-    settings = load_config(config_path)
+def analyze(settings: dict) -> None:
+    """Write pooled and per-run FDP percentages and their counted populations.
+
+    Parameters
+    ----------
+    settings : dict
+        Resolved plasma configuration with the ``shuffled_entrapment`` and ``acceptance_policy`` sections.
+    """
     config = settings["shuffled_entrapment"]
     policy = DIAReportPolicy(**settings["acceptance_policy"])
     report_path = Path(config["report"])
@@ -362,6 +371,18 @@ def analyze(config_path: Path = typer.Option(..., exists=True, dir_okay=False)) 
     configure_logging(output_dir / "analysis.log")
     summary.to_csv(output_dir / "fdp.tsv", sep="\t", index=False)
     logger.info("Wrote FDP summaries to {}\n{}", output_dir, summary.to_string(index=False))
+
+
+@app.command("prepare")
+def prepare_command(config_path: Path = typer.Option(..., exists=True, dir_okay=False)) -> None:
+    """Prepare the shuffled controls from a plasma configuration file."""
+    prepare(load_config(config_path))
+
+
+@app.command("analyze")
+def analyze_command(config_path: Path = typer.Option(..., exists=True, dir_okay=False)) -> None:
+    """Summarize the entrapment search from a plasma configuration file."""
+    analyze(load_config(config_path))
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ import tempfile
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Annotated
 
 import pandas as pd
 import pyarrow as pa
@@ -21,7 +22,7 @@ import typer
 from loguru import logger
 
 from experiments.plasma.provenance.airr_inputs import DONORS
-from experiments.plasma.provenance.provenance_common import sequence_id
+from experiments.plasma.provenance.provenance_common import load_config, sequence_id
 
 app = typer.Typer(add_completion=False)
 
@@ -45,7 +46,6 @@ SELECTION_COLUMNS = ("locus", "productive")
 # ``sequence_aa`` translates the whole read and may include upstream amplicon residues.
 SEQUENCE_FIELDS = ("sequence_alignment_aa", "sequence_aa")
 # Each worker streams one donor and retains its distinct sequences, so memory bounds concurrency.
-WORKER_COUNT_DEFAULT = int(os.environ.get("SLURM_CPUS_PER_TASK", "1"))
 # AIRR ``sample_S01`` through ``sample_S18`` map by index to plasma ``Ind1`` through ``Ind18``.
 SAMPLE_DIR_PREFIX = "sample_S"
 
@@ -377,14 +377,20 @@ def _run_donor_jobs(samples: list[Path], staging: Path, workers: int) -> None:
             pool.starmap(_build_donor_ig_fastas, jobs, chunksize=1)
 
 
-@app.command()
-def main(
-    airr_dir: Path = typer.Option(..., exists=True, file_okay=False, help="Directory holding sample_S*/airr.tsv."),
-    out_dir: Path = typer.Option(Path("output/plasma/airr"), help="New directory for both protein sequence fields."),
-    scratch_dir: Path = typer.Option(..., exists=True, file_okay=False, help="Scratch space for donor record tables."),
-    workers: int = typer.Option(WORKER_COUNT_DEFAULT, min=1),
-) -> None:
-    """Write per-donor FASTAs and matching AIRR record tables for the complete cohort."""
+def run(config: dict) -> None:
+    """Write per-donor FASTAs and matching AIRR record tables for the complete cohort.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved plasma configuration with the ``workflow.airr_tables`` input (``sample_S*/airr.tsv``),
+        the new ``bcr.fasta.root`` output, ``provenance.scratch_dir`` and the ``airr_references`` worker count.
+    """
+    airr_dir = Path(config["workflow"]["airr_tables"])
+    out_dir = Path(config["bcr"]["fasta"]["root"])
+    scratch_dir = Path(config["provenance"]["scratch_dir"])
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    workers = config["workflow"]["stages"]["airr_references"]["cpus_per_task"]
     samples = [airr_dir / f"{SAMPLE_DIR_PREFIX}{index:02d}" for index in range(1, len(DONORS) + 1)]
     if out_dir.exists():
         raise FileExistsError(f"Choose a fresh AIRR output directory: {out_dir}")
@@ -397,6 +403,12 @@ def main(
         staged = Path(temp) / out_dir.name
         shutil.copytree(scratch, staged)
         staged.rename(out_dir)
+
+
+@app.command()
+def main(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
+    """Build the donor AIRR FASTAs from a plasma configuration file."""
+    run(load_config(config_path))
 
 
 if __name__ == "__main__":

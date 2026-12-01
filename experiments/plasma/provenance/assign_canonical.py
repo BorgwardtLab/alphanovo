@@ -533,17 +533,22 @@ def _input_paths(config: AssignmentConfig) -> list[str]:
     ]
 
 
-def _assignment_config(config_path: Path, workers: int | None) -> AssignmentConfig:
-    settings = load_config(config_path, "projection")
-    prediction = settings.pop("prediction_evidence")
-    prediction["prediction_dir"] = Path(prediction["prediction_dir"])
-    prediction["fasta_path"] = Path(prediction["fasta_path"])
-    settings["prediction_evidence"] = PredictionEvidenceConfig(**prediction)
-    for key in ("output_dir", "report_path"):
-        settings[key] = Path(settings[key])
-    if workers is not None:
-        settings["workers"] = workers
-    return AssignmentConfig(**settings)
+def _assignment_config(settings: dict) -> AssignmentConfig:
+    prediction = settings["prediction_evidence"]
+    return AssignmentConfig(
+        report_path=Path(settings["report_path"]),
+        output_dir=Path(settings["output_dir"]),
+        project=settings["project"],
+        acceptance_policy=settings["acceptance_policy"],
+        prediction_evidence=PredictionEvidenceConfig(
+            prediction_dir=Path(prediction["prediction_dir"]),
+            prediction_pattern=prediction["prediction_pattern"],
+            fasta_path=Path(prediction["fasta_path"]),
+            score_min=prediction["score_min"],
+            mass_equiv_max_substitutions=prediction["mass_equiv_max_substitutions"],
+        ),
+        workers=settings["workers"],
+    )
 
 
 def _canonical_manifest(
@@ -581,29 +586,23 @@ def _canonical_manifest(
     }
 
 
-@app.command()
-def main(
-    config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
-    workers: Annotated[int | None, typer.Option(min=1)] = None,
-) -> None:
+def run(config: dict) -> None:
     """Assign canonical provenance using the configured paths and thresholds.
 
     Parameters
     ----------
-    config_path : pathlib.Path
-        Plasma configuration containing the projection section.
-    workers : int, optional
-        Execution worker override, for an explicit scheduler allocation.
+    config : dict
+        Resolved plasma configuration; the stage reads its ``projection`` section.
     """
-    config = _assignment_config(config_path, workers)
-    _validate_config(config)
-    config.output_dir.mkdir(parents=True)
+    assignment = _assignment_config(config["projection"])
+    _validate_config(assignment)
+    assignment.output_dir.mkdir(parents=True)
     report = read_accepted_report(
-        config.report_path,
-        DIAReportPolicy(**config.acceptance_policy),
+        assignment.report_path,
+        DIAReportPolicy(**assignment.acceptance_policy),
         ["Run", "Precursor.Id", "Stripped.Sequence", "Protein.Ids"],
     )
-    evidence_by_peptide, excluded_controls = _expanded_report_evidence(report, config.report_path)
+    evidence_by_peptide, excluded_controls = _expanded_report_evidence(report, assignment.report_path)
     del report
     logger.info(
         "excluded {} accepted control-only observations spanning {} literal peptides",
@@ -615,7 +614,7 @@ def main(
     )
     logger.info("recovering prediction evidence for {} accepted peptide candidates", len(evidence_candidates))
     evidence_frame, anchor_bag_stats = _mapping_evidence(
-        config,
+        assignment,
         evidence_candidates,
         evidence_by_peptide,
     )
@@ -631,14 +630,20 @@ def main(
         "01_excluded_control_observations.tsv": excluded_controls,
     }
     for filename, table in outputs.items():
-        write_tsv_atomic(table, config.output_dir / filename)
+        write_tsv_atomic(table, assignment.output_dir / filename)
     write_json_atomic(
-        _canonical_manifest(config, outputs, anchor_bag_stats, excluded_controls),
-        config.output_dir / "01_provenance_manifest.json",
+        _canonical_manifest(assignment, outputs, anchor_bag_stats, excluded_controls),
+        assignment.output_dir / "01_provenance_manifest.json",
     )
     logger.info(
         "assigned {} of {} accepted peptides to the canonical FASTA", len(summary) - len(residual), len(summary)
     )
+
+
+@app.command()
+def main(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
+    """Assign canonical provenance from a plasma configuration file."""
+    run(load_config(config_path))
 
 
 if __name__ == "__main__":

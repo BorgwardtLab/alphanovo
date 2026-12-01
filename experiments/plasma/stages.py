@@ -4,7 +4,9 @@ Run from the repository root with `uv run python -m experiments.plasma.stages --
 For the archived NCBI domain preparation, add `--group ncbi`.
 """
 
+from collections.abc import Callable
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from typing import Annotated
 
@@ -46,37 +48,9 @@ class Group(StrEnum):
     CONTROLS = "controls"
 
 
-def _references(config: DictConfig) -> None:
-    scratch = Path(config.provenance.scratch_dir)
-    scratch.mkdir(parents=True, exist_ok=True)
-    build_airr_fastas.main(
-        Path(config.workflow.airr_tables),
-        Path(config.bcr.fasta.root),
-        scratch,
-        config.workflow.stages.airr_references.cpus_per_task,
-    )
-
-
-def _pairs(config: DictConfig) -> None:
-    build_framework_pairs.main(
-        Path(config.bcr.fasta.sequence_alignment_aa),
-        Path(config.workflow.framework_pairs),
-        build_framework_pairs.BATCH_ROWS_DEFAULT,
-    )
-
-
-def _number_airr(config: DictConfig) -> None:
-    match_and_number_airr.number(
-        matching_dir=Path(config.provenance.airr_matching_dir),
-        output_dir=Path(config.workflow.output_root) / "airr/numbering",
-        workers=config.workflow.stages.airr_number.cpus_per_task,
-        batch_size=32,
-        cpu=False,
-    )
-
-
-def _null_replicates(config: DictConfig, start: int, stop: int) -> None:
-    framework_null.run(config, start, stop, config.workflow.stages.null_replicates.cpus_per_task, observed=start == 0)
+def _with_settings(stage: Callable[..., None], config: DictConfig, *task: int) -> None:
+    """Hand a stage the resolved configuration as plain data, as its command line does."""
+    stage(OmegaConf.to_container(config, resolve=True), *task)
 
 
 def main(
@@ -87,10 +61,9 @@ def main(
 ) -> None:
     """Queue a contiguous range of stages and record their scheduler IDs."""
     settings = OmegaConf.create(load_config(config))
-    resources = settings.workflow.stages
     if group == Group.NCBI:
         calls = {
-            Stage.NCBI_MATCH: (match_ncbi.main, ()),
+            Stage.NCBI_MATCH: (match_ncbi.run, ()),
             Stage.NCBI_NUMBER: (number_ncbi.run, [(task,) for task in range(settings.ncbi_archive.shards)]),
         }
     elif group == Group.CONTROLS:
@@ -98,17 +71,18 @@ def main(
     else:
         n = settings.framework_null.replicates
         calls = {
-            Stage.AIRR_REFERENCES: (_references, ()),
-            Stage.FRAMEWORK_PAIRS: (_pairs, ()),
-            Stage.PROJECTION: (assign_canonical.main, (resources.projection.cpus_per_task,)),
-            Stage.AIRR_MATCH: (match_and_number_airr.match, (resources.airr_match.cpus_per_task, 1000)),
-            Stage.CASCADE: (run_cascade.main, ()),
-            Stage.NULL_PREPARE: (framework_null.prepare, (resources.null_prepare.cpus_per_task,)),
-            Stage.NULL_REPLICATES: (_null_replicates, [(i, min(i + 10, n)) for i in range(0, n, 10)]),
+            Stage.AIRR_REFERENCES: (build_airr_fastas.run, ()),
+            Stage.FRAMEWORK_PAIRS: (build_framework_pairs.run, ()),
+            Stage.PROJECTION: (assign_canonical.run, ()),
+            Stage.AIRR_MATCH: (match_and_number_airr.match, ()),
+            Stage.CASCADE: (run_cascade.run, ()),
+            Stage.NULL_PREPARE: (framework_null.prepare, ()),
+            Stage.NULL_REPLICATES: (framework_null.replicates, [(i, min(i + 10, n)) for i in range(0, n, 10)]),
             Stage.NULL_SUMMARY: (framework_null.summarize, ()),
-            Stage.AIRR_NUMBER: (_number_airr, ()),
+            Stage.AIRR_NUMBER: (match_and_number_airr.number, ()),
             Stage.FIGURE_INPUTS: (figure_inputs, ()),
         }
+    calls = {stage: (partial(_with_settings, function), arguments) for stage, (function, arguments) in calls.items()}
     stages = tuple(calls)
     start = stages.index(from_stage) if from_stage is not None else 0
     stop = stages.index(through_stage) + 1 if through_stage is not None else len(stages)

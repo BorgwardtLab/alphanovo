@@ -8,17 +8,17 @@ from pathlib import Path
 
 import pandas as pd
 from hydra import compose, initialize_config_dir
-from omegaconf import DictConfig, OmegaConf
+from omegaconf import OmegaConf
 from pyprojroot import here
 
 
-def load_config(path: Path | DictConfig, section: str | None = None) -> dict:
+def load_config(path: Path, section: str | None = None) -> dict:
     """Read resolved workflow settings from the selected configuration section.
 
     Parameters
     ----------
-    path : pathlib.Path or DictConfig
-        Hydra profile, resolved YAML file or composed workflow configuration.
+    path : pathlib.Path
+        Hydra profile or resolved YAML file.
     section : str, optional
         Selected workflow section. Omit to return all settings.
 
@@ -27,18 +27,15 @@ def load_config(path: Path | DictConfig, section: str | None = None) -> dict:
     dict
         Resolved settings supplied by the user.
     """
-    if isinstance(path, DictConfig):
-        config = path
-    else:
-        config = OmegaConf.load(path)
-        if "defaults" in config:
-            group = path.parent.resolve()
-            search_paths = json.dumps([f"file://{group.parent}"])
-            with initialize_config_dir(version_base="1.3", config_dir=str(here() / "config")):
-                config = compose(
-                    config_name=config.search_config,
-                    overrides=[f"hydra.searchpath={search_paths}", f"+{group.name}={path.stem}"],
-                )
+    config = OmegaConf.load(path)
+    if "defaults" in config:
+        group = path.parent.resolve()
+        search_paths = json.dumps([f"file://{group.parent}"])
+        with initialize_config_dir(version_base="1.3", config_dir=str(here() / "config")):
+            config = compose(
+                config_name=config.search_config,
+                overrides=[f"hydra.searchpath={search_paths}", f"+{group.name}={path.stem}"],
+            )
     return OmegaConf.to_container(config if section is None else config[section], resolve=True)
 
 

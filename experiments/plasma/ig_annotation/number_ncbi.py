@@ -4,6 +4,7 @@ import gzip
 import json
 from itertools import batched
 from pathlib import Path
+from typing import Annotated
 
 import typer
 from anarcii import Anarcii
@@ -80,10 +81,16 @@ def _number_batch(records: tuple[dict, ...], numberer: Anarcii, classifier: Clas
     return domains
 
 
-@app.command()
-def run(config_path: Path, task: int) -> None:
-    """Number matched sequences assigned to one deterministic hash partition."""
-    settings = load_config(config_path)
+def run(settings: dict, task: int) -> None:
+    """Number matched sequences assigned to one deterministic hash partition.
+
+    Parameters
+    ----------
+    settings : dict
+        Resolved plasma configuration with the ``ncbi_archive`` section.
+    task : int
+        Hash partition to number, below ``ncbi_archive.shards``.
+    """
     config = settings["ncbi_archive"]
     directory = Path(config["output_dir"])
     size = config["batch_size"]
@@ -110,6 +117,12 @@ def run(config_path: Path, task: int) -> None:
         for batch in batched(records, size, strict=False):
             for domain in _number_batch(batch, model, classifier):
                 handle.write(json.dumps(domain) + "\n")
+
+
+@app.command()
+def main(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)], task: int) -> None:
+    """Number one hash partition from a plasma configuration file."""
+    run(load_config(config_path), task)
 
 
 if __name__ == "__main__":

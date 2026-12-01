@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from itertools import chain, islice, product
 from pathlib import Path
 from time import monotonic
-from typing import cast
+from typing import Annotated, cast
 
 import numpy as np
 import pandas as pd
@@ -190,6 +190,7 @@ def seeded_candidates(left: str, right_reversed: str, index: PairedSeedIndex) ->
 
 
 app = typer.Typer(no_args_is_help=True)
+ConfigPath = Annotated[Path, typer.Option(exists=True, dir_okay=False)]
 CATEGORIES = ("overall", "bridge", "single_flank_only")
 RANDOMIZATION = "query_residue_order"
 
@@ -318,8 +319,8 @@ def _evaluate_replicate(prepared: dict, config: OverlapConfig, seed: int, replic
     return maxima, metadata
 
 
-def _settings(config_path: Path, log_name: str) -> tuple[dict, Path]:
-    settings = load_config(config_path, "framework_null")
+def _settings(config: dict, log_name: str) -> tuple[dict, Path]:
+    settings = config["framework_null"]
     output = Path(settings["output_dir"])
     output.mkdir(parents=True, exist_ok=True)
     if settings["replicates"] < 2 or settings["seed"] < 0:
@@ -328,34 +329,33 @@ def _settings(config_path: Path, log_name: str) -> tuple[dict, Path]:
     return settings, output
 
 
-@app.command()
-def prepare(config_path: Path = Path("experiments/plasma/analysis.yaml"), workers: int = 1) -> None:
+def prepare(config: dict) -> None:
     """Prepare the fixed cohort, coherent masks and complete framework library once.
 
     Parameters
     ----------
-    config_path : Path
-        Analysis YAML with the framework_null section.
-    workers : int
-        Processes used to prepare query indexes.
+    config : dict
+        Resolved plasma configuration with the ``framework_null`` section and the
+        ``null_prepare`` worker count.
     """
-    settings, output = _settings(config_path, "prepare")
-    config = _overlap_config(settings, workers)
+    workers = config["workflow"]["stages"]["null_prepare"]["cpus_per_task"]
+    settings, output = _settings(config, "prepare")
+    overlap = _overlap_config(settings, workers)
     started = monotonic()
-    peptides = read_peptides(config.an_hits_path)
-    evidence = read_mapping_evidence(config.mass_and_bag_evidence_path, peptides)
-    support = framework_support(config.mass_and_bag_evidence_path, evidence, workers=workers)
-    indexes = build_query_indexes(config, evidence, peptides, support)
-    maximum = max(settings["minimum_threshold"], _maximum_threshold(*indexes, config.min_overlap_per_bridge_side))
+    peptides = read_peptides(overlap.an_hits_path)
+    evidence = read_mapping_evidence(overlap.mass_and_bag_evidence_path, peptides)
+    support = framework_support(overlap.mass_and_bag_evidence_path, evidence, workers=workers)
+    indexes = build_query_indexes(overlap, evidence, peptides, support)
+    maximum = max(settings["minimum_threshold"], _maximum_threshold(*indexes, overlap.min_overlap_per_bridge_side))
     del evidence, support
     _write_prepared(output / "indexes-queries.pkl", indexes)
-    seeds = build_seed_index(indexes[0], config.min_total_framework_overlap, config.min_overlap_per_bridge_side)
+    seeds = build_seed_index(indexes[0], overlap.min_total_framework_overlap, overlap.min_overlap_per_bridge_side)
     _write_prepared(output / "indexes-seeds.pkl", seeds)
     donors = list(DONORS)
     occurrences = pd.read_csv(settings["observations_path"], sep="\t").rename(columns={"plasma_donor": "sample_donor"})
     membership = population_membership(peptides, occurrences, donors)
     sequences, pairs, pair_donors, annotations = full_pair_library(
-        config.airr_framework_pairs_path, Path(settings["ncbi_framework_pairs_path"]), donors
+        overlap.airr_framework_pairs_path, Path(settings["ncbi_framework_pairs_path"]), donors
     )
     pair_table = pd.DataFrame(
         {
@@ -403,37 +403,26 @@ def _load_prepared(output: Path) -> dict:
     return {"indexes": indexes, "library": library, "seeds": seeds, **donors, **metadata}
 
 
-@app.command()
-def run(
-    config_path: Path = Path("experiments/plasma/analysis.yaml"),
-    start: int = 0,
-    stop: int | None = None,
-    workers: int = 1,
-    *,
-    observed: bool = False,
-) -> None:
-    """Evaluate a half-open range of replicate IDs, optionally computing observed support.
+def replicates(config: dict, start: int, stop: int) -> None:
+    """Evaluate a half-open range of replicates; the range starting at zero also counts observed matches.
 
     Parameters
     ----------
-    config_path : Path
-        Analysis YAML used for preparation.
+    config : dict
+        Resolved plasma configuration used for preparation, with the ``null_replicates`` worker count.
     start, stop : int
-        Zero-based replicate range; omitted stop uses the configured total.
-    workers : int
-        Processes sharing the prepared indexes within this job.
-    observed : bool
-        Compute observed own-donor matches before randomization.
+        Zero-based replicate range.
     """
-    settings, output = _settings(config_path, f"run-{start:05d}")
-    stop = settings["replicates"] if stop is None else stop
+    workers = config["workflow"]["stages"]["null_replicates"]["cpus_per_task"]
+    settings, output = _settings(config, f"run-{start:05d}")
     if not 0 <= start <= stop <= settings["replicates"]:
         raise ValueError("Replicate range is outside the configured total")
     prepared = _load_prepared(output)
-    config = _overlap_config(settings, workers)
+    overlap = _overlap_config(settings, workers)
     thresholds = range(settings["minimum_threshold"], prepared["maximum_threshold"] + 1)
-    if observed and not (output / "observed_counts.tsv").exists():
-        maxima, _ = _evaluate(prepared, config)
+    # The first replicate range also counts the observed, unshuffled matches.
+    if start == 0 and not (output / "observed_counts.tsv").exists():
+        maxima, _ = _evaluate(prepared, overlap)
         write_tsv_atomic(
             count_populations(maxima, prepared["membership"], prepared["donors"], thresholds),
             output / "observed_counts.tsv",
@@ -444,7 +433,7 @@ def run(
         path = destination / f"{replicate:05d}.tsv"
         if path.exists():
             continue
-        maxima, timing = _evaluate_replicate(prepared, config, settings["seed"], replicate)
+        maxima, timing = _evaluate_replicate(prepared, overlap, settings["seed"], replicate)
         counts = count_populations(maxima, prepared["membership"], prepared["donors"], thresholds)
         counts.insert(0, "replicate", replicate)
         write_tsv_atomic(counts, path)
@@ -492,16 +481,15 @@ def _summarize_counts(
     return pd.DataFrame(rows)
 
 
-@app.command()
-def summarize(config_path: Path = Path("experiments/plasma/analysis.yaml")) -> None:
+def summarize(config: dict) -> None:
     """Reduce a complete replicate set with donor-specific denominators and MC errors.
 
     Parameters
     ----------
-    config_path : Path
-        Analysis YAML used for preparation and evaluation.
+    config : dict
+        Resolved plasma configuration used for preparation and evaluation.
     """
-    settings, output = _settings(config_path, "summary")
+    settings, output = _settings(config, "summary")
     observed = pd.read_csv(output / "observed_counts.tsv", sep="\t", keep_default_na=False)
     replicates = pd.concat(
         [
@@ -568,6 +556,25 @@ def _maximum_support_bins(counts: pd.DataFrame) -> pd.DataFrame:
     bins = counts.loc[counts.threshold.between(5, 9)].sort_values("threshold")
     overall = bins.groupby("replicate").overall if "replicate" in bins else bins.overall
     return bins.assign(overall=bins.overall - overall.shift(-1, fill_value=0))
+
+
+@app.command("prepare")
+def prepare_command(config_path: ConfigPath) -> None:
+    """Prepare the framework null from a plasma configuration file."""
+    prepare(load_config(config_path))
+
+
+@app.command("run")
+def run_command(config_path: ConfigPath, start: int = 0, stop: int | None = None) -> None:
+    """Evaluate replicates ``start`` up to ``stop`` (default: all configured replicates)."""
+    config = load_config(config_path)
+    replicates(config, start, config["framework_null"]["replicates"] if stop is None else stop)
+
+
+@app.command("summarize")
+def summarize_command(config_path: ConfigPath) -> None:
+    """Summarize the framework null from a plasma configuration file."""
+    summarize(load_config(config_path))
 
 
 if __name__ == "__main__":

@@ -29,10 +29,9 @@ def test_load_renamed_profile_and_resolved_config(tmp_path, name):
     settings = load_config(profile)
     assert settings == load_config(original)
 
-    composed = OmegaConf.create(settings)
     saved = tmp_path / "resolved.yaml"
-    OmegaConf.save(composed, saved)
-    assert load_config(composed, "paths") == load_config(saved, "paths") == settings["paths"]
+    OmegaConf.save(OmegaConf.create(settings), saved)
+    assert load_config(saved, "paths") == settings["paths"]
 
 
 @pytest.fixture
@@ -80,6 +79,7 @@ def configured_pipeline(tmp_path, hydra_config):
             "provenance.workers=1",
             "provenance.framework_workers=1",
             "provenance.threads=1",
+            "workflow.stages.airr_match.cpus_per_task=1",
         ],
     )
     OmegaConf.save(config, path)
@@ -90,7 +90,7 @@ def _run_pipeline(path: Path) -> None:
     runner = CliRunner()
     for app, args in (
         (assign_canonical.app, []),
-        (match_and_number_airr.app, ["match", "--workers", "1"]),
+        (match_and_number_airr.app, ["match"]),
         (run_cascade.app, []),
     ):
         result = runner.invoke(app, [*args, "--config-path", str(path)])

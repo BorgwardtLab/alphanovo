@@ -83,29 +83,28 @@ STAGES = (
 )
 
 
-@app.command()
-def main(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
+def run(config: dict) -> None:
     """Run the cascade into a new output directory.
 
     Parameters
     ----------
-    config_path : Path
-        Plasma analysis configuration with projection outputs and reference paths.
+    config : dict
+        Resolved plasma configuration; the stage reads its ``provenance`` section.
     """
-    config = load_config(config_path, "provenance")
-    stage1 = Path(config["stage1_dir"])
+    settings = config["provenance"]
+    stage1 = Path(settings["stage1_dir"])
     evidence = stage1 / "01_peptide_mapping_evidence.tsv"
     summary = pd.read_csv(stage1 / "01_canonical_summary.tsv", sep="\t")
     assignments = dict.fromkeys(summary.loc[summary.provenance.eq("canonical"), "peptide"], "canonical")
     residual = set(read_peptides(stage1 / "01_noncanonical_peptides.tsv"))
-    output = Path(config["output_dir"])
+    output = Path(settings["output_dir"])
     output.mkdir(parents=True, exist_ok=False)
     configure_logging(output / "run.log")
     for name, assign in STAGES:
         directory = output / name
         directory.mkdir()
         _write_peptides(directory / "input.tsv", residual)
-        current = assign(directory, residual, evidence, config)
+        current = assign(directory, residual, evidence, settings)
         if not current.keys() <= residual:
             raise ValueError(f"{name} assigned peptides outside its incoming residual")
         assignments.update(current)
@@ -123,12 +122,18 @@ def main(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)]
     write_json_atomic(
         {
             "order": ["canonical", *(name for name, _ in STAGES), "unassigned"],
-            "config": config,
+            "config": settings,
             "categories": dict(Counter(assignments.values())),
             "peptide_count": len(assignments),
         },
         output / "manifest.json",
     )
+
+
+@app.command()
+def main(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
+    """Run the cascade from a plasma configuration file."""
+    run(load_config(config_path))
 
 
 if __name__ == "__main__":

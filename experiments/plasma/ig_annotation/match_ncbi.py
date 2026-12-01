@@ -7,6 +7,7 @@ Keep all accession aliases and all compatible spans for each matched protein.
 import csv
 import gzip
 from pathlib import Path
+from typing import Annotated
 
 import pandas as pd
 import typer
@@ -26,15 +27,20 @@ from experiments.plasma.provenance.sequence_relation import scan_fastas
 app = typer.Typer()
 
 
-@app.command()
-def main(config_path: Path) -> None:
-    """Build the matched NCBI sequence and accession tables from configured snapshot inputs."""
-    config = load_config(config_path, "ncbi_archive")
+def run(config: dict) -> None:
+    """Build the matched NCBI sequence and accession tables from configured snapshot inputs.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved plasma configuration; the stage reads its ``ncbi_archive`` section.
+    """
+    settings = config["ncbi_archive"]
     report = read_accepted_report(
-        Path(config["report_path"]), DIAReportPolicy(**config["acceptance_policy"]), ["Stripped.Sequence"]
+        Path(settings["report_path"]), DIAReportPolicy(**settings["acceptance_policy"]), ["Stripped.Sequence"]
     )
     peptides = set(report["Stripped.Sequence"])
-    evidence_path = Path(config["evidence_path"])
+    evidence_path = Path(settings["evidence_path"])
     summary = pd.read_csv(
         evidence_path.parent / "01_canonical_summary.tsv", sep="\t", usecols=["peptide", "provenance"]
     )
@@ -43,14 +49,14 @@ def main(config_path: Path) -> None:
     swaps = build_swap_table()
     for peptide in canonical:
         original = normalize_peptide_sequence(peptide)
-        variants = generate_variants(original, swaps, config["mass_equiv_max_substitutions"])
+        variants = generate_variants(original, swaps, settings["mass_equiv_max_substitutions"])
         evidence[peptide] = PeptideMappingEvidence(tuple(sorted({original, *variants})), (), ())
-    output = Path(config["output_dir"])
+    output = Path(settings["output_dir"])
     output.mkdir(parents=True, exist_ok=True)
     unique = output / "unique_sequences.fasta"
     seen = set()
     with (
-        Path(config["reference_fasta"]).open() as source,
+        Path(settings["reference_fasta"]).open() as source,
         unique.open("w") as fasta,
         gzip.open(output / "reference_accessions.tsv.gz", "wt") as handle,
     ):
@@ -65,13 +71,19 @@ def main(config_path: Path) -> None:
                 fasta.write(f">{key}\n{sequence}\n")
                 seen.add(key)
     matches = output / "matches.tsv"
-    scan_fastas(evidence, [unique], matches, config["workers"])
+    scan_fastas(evidence, [unique], matches, settings["workers"])
     matched = set(pd.read_csv(matches, sep="\t", usecols=["sequence_id"]).sequence_id)
     with unique.open() as source, (output / "matched_sequences.fasta").open("w") as fasta:
         for key, sequence in SimpleFastaParser(source):
             if key in matched:
                 fasta.write(f">{key}\n{sequence}\n")
     unique.unlink()
+
+
+@app.command()
+def main(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
+    """Build the matched NCBI tables from a plasma configuration file."""
+    run(load_config(config_path))
 
 
 if __name__ == "__main__":

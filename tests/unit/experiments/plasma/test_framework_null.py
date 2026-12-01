@@ -312,12 +312,13 @@ def test_analysis_cli_prepares_runs_and_summarizes(tmp_path, null_case):
         "output_dir": str(config.output_dir),
     }
     path = tmp_path / "config.json"
-    path.write_text(json.dumps({"framework_null": settings}))
+    stages = {"null_prepare": {"cpus_per_task": 1}, "null_replicates": {"cpus_per_task": 2}}
+    path.write_text(json.dumps({"framework_null": settings, "workflow": {"stages": stages}}))
     runner = CliRunner()
     for command in (
         ["prepare"],
-        ["run", "--start", "0", "--stop", "1", "--observed"],
-        ["run", "--start", "1", "--stop", "3", "--workers", "2"],
+        ["run", "--start", "0", "--stop", "1"],
+        ["run", "--start", "1", "--stop", "3"],
         ["run", "--start", "0", "--stop", "3"],
         ["summarize"],
     ):
