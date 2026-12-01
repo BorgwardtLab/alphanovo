@@ -211,6 +211,12 @@ def ordered_mass_variants(peptide: str, budget: int) -> frozenset[str]:
     return frozenset({peptide, *generate_variants(peptide, _swap_table(), budget)})
 
 
+def clear_caches() -> None:
+    """Drop the cached graphs, boundaries and variants that projection builds per prediction."""
+    for cached in (cached_coordinate_graph, _boundary_pairs, ordered_mass_variants, _atomic_variants):
+        cached.cache_clear()
+
+
 def _compatible_sequence(peptide: str, projected: str, budget: int, profiles: Iterable[frozenset[int]]) -> bool:
     if projected in ordered_mass_variants(peptide, budget):
         return True

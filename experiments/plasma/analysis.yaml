@@ -176,7 +176,7 @@ ncbi_archive:
   acceptance_policy:
     q_value_max: 0.01
     global_q_value_max: 0.01
-  mass_equiv_max_substitutions: 2
+  mass_equiv_max_substitutions: ${projection.prediction_evidence.mass_equiv_max_substitutions}
   output_dir: ${workflow.output_root}/ncbi_domains
   workers: ${workflow.stages.ncbi_match.cpus_per_task}
   shards: 4
@@ -189,8 +189,9 @@ framework_null:
   peptides_path: ${provenance.output_dir}/inferred_airr/input.tsv
   evidence_path: ${projection.output_dir}/01_peptide_mapping_evidence.tsv
   airr_framework_pairs_path: ${workflow.framework_pairs}
-  minimum_threshold: 5
-  minimum_bridge_side: 2
+  # Chance matches are counted under the same rules as observed matches.
+  minimum_threshold: ${provenance.min_total_framework_overlap}
+  minimum_bridge_side: ${provenance.min_overlap_per_bridge_side}
   replicates: 200
   seed: 20261104
   output_dir: ${workflow.output_root}/framework_null_shared_ncbi

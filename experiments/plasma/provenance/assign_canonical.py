@@ -368,10 +368,7 @@ def _projection_task(task: tuple[str, ProjectionShard]) -> tuple[str, Projection
         )
     finally:
         # Shards preserve original-level locality without retaining every shard's graphs.
-        peptide_projection.cached_coordinate_graph.cache_clear()
-        peptide_projection._boundary_pairs.cache_clear()
-        peptide_projection.ordered_mass_variants.cache_clear()
-        peptide_projection._atomic_variants.cache_clear()
+        peptide_projection.clear_caches()
 
 
 def _parallel_project_candidates(
