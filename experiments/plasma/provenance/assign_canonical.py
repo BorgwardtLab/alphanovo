@@ -39,11 +39,21 @@ from experiments.plasma.protein_origins import classify_biological_protein_ids, 
 from experiments.plasma.provenance import peptide_projection
 from experiments.plasma.provenance.airr_inputs import donor_from_run, donor_sort_key
 from experiments.plasma.provenance.peptide_projection import project_peptide_evidence
-from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, load_config
+from experiments.plasma.provenance.provenance_common import load_config
 
 app = typer.Typer(add_completion=False)
 
 type ProjectionShard = tuple[str, ...]
+MAPPING_COLUMNS = (
+    "peptide",
+    "mass_equivalents",
+    "anchor_bags",
+    "alpha_representatives",
+    "prediction_donors",
+    "projection_witness_count",
+    "projection_query_count",
+    "rejected_projection_count",
+)
 
 
 @dataclass(frozen=True)
@@ -311,29 +321,13 @@ def _mapping_evidence(
     evidence_by_peptide: dict[str, PeptideEvidence],
 ) -> tuple[pd.DataFrame, AnchorBagExpansionStats]:
     """Project linked prediction evidence onto actual reported peptide spans."""
-    columns = (
-        "peptide",
-        "mass_equivalents",
-        "anchor_bags",
-        "alpha_representatives",
-        "prediction_donors",
-        "projection_witness_count",
-        "projection_query_count",
-        "rejected_projection_count",
-    )
-    config.output_dir.mkdir(parents=True, exist_ok=True)
     if not candidates:
-        empty_stats = AnchorBagExpansionStats(0, 0)
-        return pd.DataFrame(columns=columns), empty_stats
+        return pd.DataFrame(columns=MAPPING_COLUMNS), AnchorBagExpansionStats(0, 0)
     started = perf_counter()
     logger.info("loading prediction context and reported parents")
     prediction_context = _prediction_context(config.prediction_evidence)
     alpha_by_id = _alpha_representatives(config.prediction_evidence.fasta_path)
-    representatives_by_peptide = _representatives_by_peptide(
-        candidates,
-        evidence_by_peptide,
-        alpha_by_id,
-    )
+    representatives_by_peptide = _representatives_by_peptide(candidates, evidence_by_peptide, alpha_by_id)
     selected_parents = set().union(*representatives_by_peptide.values())
     if missing := selected_parents - prediction_context.peptides:
         raise ValueError(f"Reported FASTA parents lack source predictions: {sorted(missing)[:5]}")
@@ -341,22 +335,19 @@ def _mapping_evidence(
         pattern for parent in selected_parents for pattern in prediction_context.peptide_to_bags.get(parent, ())
     }
     anchor_bag_stats = AnchorBagExpansionStats(len(patterns), sum(map(is_searchable_pattern, patterns)))
+    substitutions = config.prediction_evidence.mass_equiv_max_substitutions
     mass_by_peptide = _parallel_mass_variants(
-        selected_parents | set(candidates),
-        prediction_context,
-        config.prediction_evidence.mass_equiv_max_substitutions,
-        config.workers,
+        selected_parents | set(candidates), prediction_context, substitutions, config.workers
     )
     logger.info("prepared linked ordered mass variants in {:.2f}s", perf_counter() - started)
-    frame = _projected_evidence_rows(
-        config,
-        candidates,
-        prediction_context,
-        representatives_by_peptide,
-        mass_by_peptide,
-        columns,
-    )
-    return frame, anchor_bag_stats
+    shared = {
+        "context": prediction_context,
+        "representatives": representatives_by_peptide,
+        "mass": mass_by_peptide,
+        "substitutions": substitutions,
+    }
+    counts = _parallel_project_candidates(candidates, shared, config.workers)
+    return _mapping_rows(candidates, representatives_by_peptide, mass_by_peptide, counts), anchor_bag_stats
 
 
 def _projection_task(task: tuple[str, ProjectionShard]) -> tuple[str, ProjectionCounts]:
@@ -394,56 +385,31 @@ def _parallel_project_candidates(
     return counts
 
 
-def _projected_evidence_rows(  # noqa: PLR0913
-    config: AssignmentConfig,
+def _mapping_rows(
     candidates: tuple[str, ...],
-    prediction_context: PredictionContext,
     representatives_by_peptide: dict[str, set[str]],
     mass_by_peptide: dict[str, set[str]],
-    columns: tuple[str, ...],
+    counts: dict[str, ProjectionCounts],
 ) -> pd.DataFrame:
+    """Record each candidate's projected queries, linked originals and projection counts."""
     rows = []
-    results = _parallel_project_candidates(
-        candidates,
-        {
-            "context": prediction_context,
-            "representatives": representatives_by_peptide,
-            "mass": mass_by_peptide,
-            "substitutions": config.prediction_evidence.mass_equiv_max_substitutions,
-        },
-        config.workers,
-    )
     for peptide in candidates:
-        representatives = representatives_by_peptide[peptide]
-        counts = results.pop(peptide)
-        bags = {query for method, query in counts.witnesses if method == "anchor_bag"}
-        mass_equivalents = mass_by_peptide[peptide] | {
-            query for method, query in counts.witnesses if method != "anchor_bag"
-        }
-        evidence = PeptideMappingEvidence(
-            mass_equivalents=tuple(sorted(mass_equivalents)),
-            anchor_bags=tuple(sorted(bags)),
-            alpha_representatives=tuple(sorted(representatives)),
+        result = counts.pop(peptide)
+        bags = {query for method, query in result.witnesses if method == "anchor_bag"}
+        sequences = mass_by_peptide[peptide] | {query for method, query in result.witnesses if method != "anchor_bag"}
+        rows.append(
+            {
+                "peptide": peptide,
+                "mass_equivalents": json.dumps(sorted(sequences)),
+                "anchor_bags": json.dumps(sorted(bags)),
+                "alpha_representatives": json.dumps(sorted(representatives_by_peptide[peptide])),
+                "prediction_donors": json.dumps(sorted(result.donors, key=donor_sort_key)),
+                "projection_witness_count": result.witnesses.total(),
+                "projection_query_count": len(result.witnesses),
+                "rejected_projection_count": result.rejected,
+            }
         )
-        rows.append(_projection_mapping_row(peptide, evidence, counts))
-    return pd.DataFrame(rows, columns=columns)
-
-
-def _projection_mapping_row(
-    peptide: str,
-    evidence: PeptideMappingEvidence,
-    counts: ProjectionCounts,
-) -> dict:
-    return {
-        "peptide": peptide,
-        "mass_equivalents": json.dumps(evidence.mass_equivalents),
-        "anchor_bags": json.dumps(evidence.anchor_bags),
-        "alpha_representatives": json.dumps(evidence.alpha_representatives),
-        "prediction_donors": json.dumps(sorted(counts.donors, key=donor_sort_key)),
-        "projection_witness_count": counts.witnesses.total(),
-        "projection_query_count": len(counts.witnesses),
-        "rejected_projection_count": counts.rejected,
-    }
+    return pd.DataFrame(rows, columns=MAPPING_COLUMNS)
 
 
 def _project_candidate_evidence(
