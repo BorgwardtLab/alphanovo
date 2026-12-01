@@ -110,9 +110,9 @@ def rebuild_inputs(tmp_path, monkeypatch):
             "precursor_mz_observed": [999.0, 999.0],
             "rt": [2.0, 1.0],
             "rt_norm": [1.0, 0.5],
-            "sequence": [b"PEPTIDE", b"PEPTIDE"],
-            "mods": [b"", b""],
-            "mod_sites": [b"", b""],
+            "sequence": [b"PEPTIDM", b"PEPTIDE"],
+            "mods": [b"Met->Hse@M^Any_C-term", b""],
+            "mod_sites": [b"-1", b""],
             "nAA": [7, 7],
             "ms_level": [2, 2],
             "flat_frag_start_idx": [0, 2],
@@ -216,8 +216,6 @@ def test_rebuild_aligns_repeated_acquisitions_and_preserves_storage(acquisition_
     assert result.charge_observed.dtype == np.float32
     assert result.flat_frag_start_idx.dtype == np.uint32
     assert result.flat_frag_stop_idx.dtype == np.uint32
-    assert result.mods.tolist() == ["", "", "Oxidation@M"]
-    assert result.mod_sites.tolist() == ["", "", "1"]
     assert result.precursor_mz_observed.tolist() == [500.0] * 3
     assert result.precursor_mz_reference.tolist() == [600.0] * 3
     for column in peaks:
@@ -252,6 +250,15 @@ def test_rebuild_requires_acquisition_mapping_for_every_reference(rebuild_inputs
 
     with pytest.raises(AssertionError, match="Acquisition manifest does not cover every reference spectrum"):
         rebuild(rebuild_inputs["config"], rebuild_inputs["output"])
+
+
+def test_rebuild_rejects_invalid_reference_site(rebuild_inputs):
+    with h5py.File(rebuild_inputs["reference"], "r+") as handle:
+        handle["library/precursor_df/mod_sites"][0] = "2"
+
+    with pytest.raises(ValueError) as error:
+        rebuild(rebuild_inputs["config"], rebuild_inputs["output"])
+    assert str(error.value) == "Modification 'Met->Hse@M^Any_C-term' does not match site 2 of peptide 'PEPTIDM'"
 
 
 @pytest.mark.parametrize(
@@ -298,6 +305,8 @@ def test_rebuild_keeps_complete_labeled_entries_and_acquisition_values(rebuild_i
     destination = paths["output"] / "example"
     reference = pd.read_parquet(paths["output"] / "references.parquet")
     assert reference.input_entry_id.tolist() == ["0", "1"]
+    assert reference.mods.tolist() == ["Met->Hse@M^Any_C-term", ""]
+    assert reference.mod_sites.tolist() == ["-1", ""]
     assert reference.source_spectrum_id.tolist() == [
         "controllerType=0 controllerNumber=1 scan=205",
         "controllerType=0 controllerNumber=1 scan=101",
@@ -305,7 +314,9 @@ def test_rebuild_keeps_complete_labeled_entries_and_acquisition_values(rebuild_i
     with h5py.File(destination / "example.hdf") as handle:
         group = handle["library/precursor_df"]
         np.testing.assert_equal(group["charge"][:], [charge_expected, 3])
-        assert group["sequence"].asstr()[:].tolist() == ["PEPTIDE", "PEPTIDE"]
+        assert group["sequence"].asstr()[:].tolist() == ["PEPTIDM", "PEPTIDE"]
+        assert group["mods"].asstr()[:].tolist() == reference.mods.tolist()
+        assert group["mod_sites"].asstr()[:].tolist() == reference.mod_sites.tolist()
         assert group["precursor_mz"][:].tolist() == [500.0, 500.0]
         assert group["rt"][:].tolist() == [2.0, 1.0]
         assert group["rt_norm"][:].tolist() == [1.0, 0.5]

@@ -296,12 +296,8 @@ def _prepare_reference(
     stops = np.cumsum(lengths, dtype=np.int64)
     result["flat_frag_start_idx"] = count_values(np.concatenate(([0], stops[:-1])), result.flat_frag_start_idx.dtype)
     result["flat_frag_stop_idx"] = count_values(stops, result.flat_frag_stop_idx.dtype)
-    annotations = [
+    for sequence, mods, sites in result[["sequence", "mods", "mod_sites"]].itertuples(index=False, name=None):
         peptide_annotations(sequence, mods, sites)
-        for sequence, mods, sites in result[["sequence", "mods", "mod_sites"]].itertuples(index=False, name=None)
-    ]
-    result.loc[:, "mods"] = [";".join(name for name, _ in values) for values in annotations]
-    result.loc[:, "mod_sites"] = [";".join(str(site) for _, site in values) for values in annotations]
     return result, {
         "mz": np.concatenate(acquired_spectra.mzs.to_numpy()),
         "intensity": np.concatenate(acquired_spectra.intensities.to_numpy()),
