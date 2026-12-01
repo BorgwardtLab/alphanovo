@@ -58,7 +58,7 @@ def test_resolve_hf_schedule_respects_limit_train_batches() -> None:
         limit_train_batches=20,
     )
 
-    assert steps_per_epoch == 30
+    assert steps_per_epoch == 20
     assert val_check_interval == 20
 
 
@@ -90,7 +90,7 @@ def test_resolve_hf_schedule_limit_train_batches_float_fraction() -> None:
         limit_train_batches=0.25,
     )
 
-    assert steps_per_epoch == 100
+    assert steps_per_epoch == 25
     assert val_check_interval == 25
 
 

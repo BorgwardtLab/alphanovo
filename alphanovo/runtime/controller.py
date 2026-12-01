@@ -165,7 +165,8 @@ def resolve_hf_training_schedule(  # noqa: PLR0913
     Returns
     -------
     tuple[int, int]
-        ``(steps_per_epoch, resolved_val_check_interval_batches)``.
+        ``(steps_per_epoch, resolved_val_check_interval_batches)``. ``steps_per_epoch`` counts
+        the optimizer steps of an epoch shortened by ``limit_train_batches``.
     """
     _validate_hf_schedule_inputs(
         train_examples=train_examples,
@@ -175,7 +176,7 @@ def resolve_hf_training_schedule(  # noqa: PLR0913
         accumulate_grad_batches=accumulate_grad_batches,
         world_size=world_size,
     )
-    steps_per_epoch, train_batches_per_epoch = _resolve_hf_train_batches_per_epoch(
+    _, train_batches_per_epoch = _resolve_hf_train_batches_per_epoch(
         train_examples=train_examples,
         train_batch_size=train_batch_size,
         accumulate_grad_batches=accumulate_grad_batches,
@@ -185,6 +186,7 @@ def resolve_hf_training_schedule(  # noqa: PLR0913
         train_batches_per_epoch=train_batches_per_epoch,
         limit_train_batches=limit_train_batches,
     )
+    steps_per_epoch = max(1, effective_train_batches // accumulate_grad_batches)
     val_check_steps = max(1, round(val_check_interval * effective_train_batches / accumulate_grad_batches))
 
     return steps_per_epoch, val_check_steps * accumulate_grad_batches
