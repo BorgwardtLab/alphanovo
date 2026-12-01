@@ -5,12 +5,13 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from Bio.SeqIO.FastaIO import SimpleFastaParser
 
 from alphanovo.utils.mass_equivalent import generate_modified_mass_equivalent_variants
 from experiments.plasma.provenance import assign_canonical as canonical
 from experiments.plasma.provenance import framework_support as module
+from experiments.plasma.provenance import mmseqs
 from experiments.plasma.provenance.peptide_projection import project_peptide_evidence
-from experiments.plasma.provenance.predicted_query_plan import prepare_predicted_query_plan
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence
 from experiments.plasma.provenance.sequence_relation import scan_fastas
 
@@ -64,8 +65,9 @@ def test_complete_prediction_queries_preserve_each_owner_and_wholly_unordered_or
         "YYYYYYYYY": PeptideMappingEvidence((), (), ()),
     }
     directory = tmp_path / "queries"
-    plan = prepare_predicted_query_plan(directory, evidence)
-    sequences = {row["query_id"]: row["sequence"] for row in plan["queries"]}
+    query_peptides = mmseqs.write_queries(directory, evidence)
+    with (directory / "queries.fasta").open() as handle:
+        sequences = dict(SimpleFastaParser(handle))
     assert set(sequences.values()) == {"MIACDEFGHIK", "TTACDEFGHIK", "MNPQRSTVW"}
     mapping = pd.read_csv(directory / "query_map.tsv", sep="\t")
     assert set(zip(mapping.peptide, mapping.original_prediction, strict=True)) == {
@@ -74,14 +76,12 @@ def test_complete_prediction_queries_preserve_each_owner_and_wholly_unordered_or
         ("TACDEFGHIK", "TTACDEFGHIK"),
         ("MNPQRSTVW", "MNPQRSTVW"),
     }
-    assert {sequences[key]: value["peptides"] for key, value in plan["query_map"].items()} == {
-        "MIACDEFGHIK": ["ACDEFGHIK"],
-        "TTACDEFGHIK": ["ACDEFGHIK", "TACDEFGHIK"],
-        "MNPQRSTVW": ["MNPQRSTVW"],
+    # A peptide without an original prediction gets no query.
+    assert {sequences[key]: peptides for key, peptides in query_peptides.items()} == {
+        "MIACDEFGHIK": {"ACDEFGHIK"},
+        "TTACDEFGHIK": {"ACDEFGHIK", "TACDEFGHIK"},
+        "MNPQRSTVW": {"MNPQRSTVW"},
     }
-    missing = next(row for row in plan["peptides"] if row["peptide"] == "YYYYYYYYY")
-    assert missing["query_count"] == 0
-    assert missing["exclusion_reason"] == "no_original_prediction"
 
 
 def test_parent_lineage_excludes_borrowed_evidence_but_preserves_own_projection(tmp_path):

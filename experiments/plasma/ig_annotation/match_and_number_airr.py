@@ -297,11 +297,9 @@ def number(config: dict) -> None:
     output_dir = Path(settings["output_dir"])
     observations_path = matching_dir / "observations.tsv"
     observations = pd.read_csv(observations_path, sep="\t", keep_default_na=False)
-    inputs = [str(observations_path.resolve())]
     if output_dir.exists():
         raise FileExistsError(f"Use a new numbering generation: {output_dir}")
     representative_path = matching_dir / "match_representatives.tsv"
-    inputs.append(str(representative_path.resolve()))
     representatives = pd.read_csv(representative_path, sep="\t", usecols=REPRESENTATIVE_COLUMNS, keep_default_na=False)
     own = observations.rename(columns={"plasma_donor": "airr_donor"})
     representatives = representatives.merge(own, on=["peptide", "airr_donor"], validate="many_to_one")

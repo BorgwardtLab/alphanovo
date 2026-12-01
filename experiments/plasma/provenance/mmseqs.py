@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import tempfile
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -21,8 +21,7 @@ from loguru import logger
 
 from alphanovo.utils.io import write_tsv_atomic
 from experiments.plasma.provenance.ncbi_antibody_annotations import classify_annotation
-from experiments.plasma.provenance.predicted_query_plan import prepare_predicted_query_plan
-from experiments.plasma.provenance.provenance_common import read_mapping_evidence
+from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, read_mapping_evidence, sequence_id
 
 FIELDS = [
     "query",
@@ -169,27 +168,67 @@ def _accept(
     return identical / alnlen, covered / qlen, keep
 
 
+def write_queries(directory: Path, evidence: Mapping[str, PeptideMappingEvidence]) -> dict[str, set[str]]:
+    """Write each distinct original prediction once as a query and map its ID to its peptides.
+
+    Queries keep the complete predicted residue order, including bag positions, with I/L
+    normalization only; identical predictions share one query and no mass variants are
+    generated. A peptide without an original prediction gets no query and stays available
+    to framework inference.
+
+    Parameters
+    ----------
+    directory : Path
+        New query output directory for ``queries.fasta`` and ``query_map.tsv``.
+    evidence : Mapping[str, PeptideMappingEvidence]
+        Canonical evidence restricted to the current residual peptide population.
+
+    Returns
+    -------
+    dict[str, set[str]]
+        Peptides supported by each query ID.
+    """
+    associations: dict[str, set[str]] = defaultdict(set)
+    for peptide, item in sorted(evidence.items()):
+        if any(re.fullmatch(r"[A-Z]+", original) is None for original in item.alpha_representatives):
+            raise ValueError(f"Original predictions must be literal ordered sequences for {peptide}")
+        for original in item.alpha_representatives:
+            associations[original].add(peptide)
+    directory.mkdir(parents=True, exist_ok=False)
+    query_peptides: dict[str, set[str]] = {}
+    with (directory / "queries.fasta").open("x") as fasta, (directory / "query_map.tsv").open("x") as handle:
+        writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+        writer.writerow(("query_id", "peptide", "original_prediction"))
+        for sequence, supported in sorted(associations.items()):
+            query_id = "q" + sequence_id(sequence)[:16]
+            if query_id in query_peptides:
+                raise ValueError(f"Predicted-query identifier collision: {query_id}")
+            query_peptides[query_id] = supported
+            fasta.write(f">{query_id}\n{sequence}\n")
+            writer.writerows((query_id, peptide, sequence) for peptide in sorted(supported))
+    return query_peptides
+
+
 def assign(directory: Path, peptides: set[str], evidence_path: Path, config: dict) -> dict[str, str]:
     """Assign residual peptides using native or archived partial alignments."""
     if not peptides:
         return {}
     evidence = read_mapping_evidence(evidence_path, tuple(sorted(peptides)))
-    plan = prepare_predicted_query_plan(directory / "queries", evidence)
+    query_peptides = write_queries(directory / "queries", evidence)
     logger.info(
         "Predicted-order MMseqs plan: {} residual peptides, {} eligible peptides, {} complete queries",
         len(peptides),
-        plan["eligible_peptide_count"],
-        plan["query_count"],
+        sum(bool(item.alpha_representatives) for item in evidence.values()),
+        len(query_peptides),
     )
     state = (defaultdict(set), defaultdict(set), set())
-    if plan["query_count"]:
+    if query_peptides:
         accepted = directory / "accepted_hits.tsv.gz"
         if config["mmseqs_accepted_hits"] is None:
             search(directory / "queries/queries.fasta", accepted, config)
         else:
             accepted.symlink_to(Path(config["mmseqs_accepted_hits"]).resolve())
-        mapping = {key: set(value["peptides"]) for key, value in plan["query_map"].items()}
-        _accumulate_mmseqs_memberships(accepted, mapping, state)
+        _accumulate_mmseqs_memberships(accepted, query_peptides, state)
     return _write_mmseqs_memberships(directory, state)
 
 

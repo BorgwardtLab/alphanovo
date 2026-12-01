@@ -44,7 +44,7 @@ def _normalized_pattern(pattern: str) -> str:
     return render_pattern(elements)
 
 
-def _raw_sources(manifest: dict, wanted: set[str]) -> tuple[dict, dict, list[str]]:
+def _raw_sources(manifest: dict, wanted: set[str]) -> tuple[dict, dict]:
     options = FilterOptions(score_min=manifest["score_min"], use_anchor_bags=True, use_mass_equiv=True)
     patterns, modified = defaultdict(set), defaultdict(set)
     paths = sorted(Path(path) for path in manifest["inputs"] if path.endswith("_predictions.csv"))
@@ -60,21 +60,24 @@ def _raw_sources(manifest: dict, wanted: set[str]) -> tuple[dict, dict, list[str
             if pattern in {"", "nan"}:
                 continue
             normalized = _normalized_pattern(pattern)
-            _resolved_mask(normalized, original)
+            _anchor_mask(normalized, original)
             patterns[original].add(normalized)
         logger.info("Loaded raw resolved-source evidence from {}", path)
-    return dict(patterns), dict(modified), [str(path) for path in paths]
+    return dict(patterns), dict(modified)
 
 
-def _resolved_mask(pattern: str, original: str) -> tuple[bool, ...]:
+def _anchor_mask(pattern: str, original: str) -> int:
+    """Set bit ``i`` when residue ``i`` of the original lies on an ordered anchor of its pattern."""
     elements = parse_pattern(pattern, normalizer=str)
     if not whole_pattern_match(elements, original):
         raise ValueError(f"Raw model pattern does not describe its original sequence: {pattern}")
-    return tuple(
-        value
-        for element in elements
-        for value in ([True] * len(element) if isinstance(element, str) else [False] * element.total())
-    )
+    mask, position = 0, 0
+    for element in elements:
+        width = len(element) if isinstance(element, str) else element.total()
+        if isinstance(element, str):
+            mask |= ((1 << width) - 1) << position
+        position += width
+    return mask
 
 
 def _source_steps(original: str, target: str, state: tuple, sites: frozenset) -> set:
@@ -251,9 +254,7 @@ def _projected_bag_masks(
 
 def _parent_masks(parent: str, patterns: set[str], modified: set, budget: int) -> tuple:
     graphs, walks = _source_placements(parent, patterns, budget, modified)
-    masks = {
-        sum(int(value) << index for index, value in enumerate(_resolved_mask(pattern, parent))) for pattern in patterns
-    }
+    masks = {_anchor_mask(pattern, parent) for pattern in patterns}
     return graphs, walks, masks
 
 
@@ -353,7 +354,7 @@ def framework_support(path: Path, evidence: dict[str, PeptideMappingEvidence], *
     """
     manifest = json.loads((path.parent / "01_provenance_manifest.json").read_text())
     wanted = {parent for item in evidence.values() for parent in item.alpha_representatives}
-    raw, modified, _ = _raw_sources(manifest, wanted)
+    raw, modified = _raw_sources(manifest, wanted)
     if missing := wanted - raw.keys():
         raise ValueError(f"Missing raw patterns for framework support: {sorted(missing)[:5]}")
     _SupportState.evidence, _SupportState.raw, _SupportState.modified = evidence, raw, modified

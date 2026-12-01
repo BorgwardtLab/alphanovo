@@ -132,7 +132,6 @@ class OrderedBoundaryIndex:
     duplicate_associations: dict[int, tuple[int, ...]]
     seed_length: int
     max_evidence_length: int
-    entries: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,7 +191,6 @@ class BagBoundaryIndex:
     variants: tuple[BagVariant, ...]
     left: BagSideIndex
     right: BagSideIndex
-    entries: int
     seed_length: int
 
 
@@ -442,7 +440,6 @@ def build_ordered_index(prepared_variants: Iterable[OrderedVariant], seed_length
         duplicate_associations={index: tuple(values) for index, values in duplicates.items()},
         seed_length=seed_length,
         max_evidence_length=maximum,
-        entries=2 * len(variants),
     )
 
 
@@ -641,17 +638,12 @@ def _build_bag_side(associations: SideAssociations) -> BagSideIndex:
     )
 
 
-def _side_entries(side: BagSideIndex) -> int:
-    links = sum(len(boundary.variant_indexes) for boundaries in side.anchors.values() for boundary in boundaries)
-    return links + sum(map(len, side.counters.values()))
-
-
 def build_bag_index(
     variants: tuple[BagVariant, ...], seed_length: int, associations: tuple[SideAssociations, SideAssociations]
 ) -> BagBoundaryIndex:
     """Build the left and right prefix indexes of the bag variants."""
     left, right = map(_build_bag_side, associations)
-    return BagBoundaryIndex(variants, left, right, _side_entries(left) + _side_entries(right), seed_length)
+    return BagBoundaryIndex(variants, left, right, seed_length)
 
 
 def _anchor_boundary_lengths(
