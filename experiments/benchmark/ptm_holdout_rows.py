@@ -22,18 +22,20 @@ from loguru import logger
 from alphanovo.utils.figures.bands import validate_stroke_widths
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
-from alphanovo.utils.figures.layout import add_axes_pt, save_artwork
+from alphanovo.utils.figures.layout import add_axes_pt, save_artwork, text_width
 from alphanovo.utils.figures.units import PT_PER_INCH
 from experiments.benchmark.ptm_holdout_panels import (
     CAPABILITY_COMPARISON_MODELS,
+    COUNT_COLUMN_GAP_PT,
     DEFAULT_MIN_PSMS,
     METRICS,
+    PSM_COUNT_HEADER,
+    TICK_LABEL_PT,
     draw_horizontal_counts,
     draw_metric_horizontal,
     draw_panel_legends,
+    format_psm_count,
     load_panel_data,
-    measure_count_column_pt,
-    measure_name_column_pt,
     measure_panel_legend_height_pt,
     measure_title_band_pt,
     ordered_models,
@@ -120,9 +122,13 @@ def _draw_metric_columns(
     """Size one page around its modification labels, metric columns and PSM counts."""
     top_pt, bottom_pt = vertical_margins_pt
     row_pitch_pt = _row_pitch_pt(len(page_strata), ROWS_PAGE_HEIGHT_PT - top_pt - bottom_pt)
-    name_w_pt = measure_name_column_pt(stratum_labels(frame, page_strata)) + NAME_GAP_PT
+    names = stratum_labels(frame, page_strata)
+    tick_space_pt = mpl.rcParams["ytick.major.pad"] + mpl.rcParams["ytick.major.size"]
+    name_w_pt = max(text_width(name, TICK_LABEL_PT) for name in names) + tick_space_pt + NAME_GAP_PT
+
     counts = frame.groupby("stratum").psms_emitted.first().reindex(page_strata).to_numpy()
-    count_w_pt = measure_count_column_pt(counts)
+    count_labels = [PSM_COUNT_HEADER, *(format_psm_count(count) for count in counts)]
+    count_w_pt = max(text_width(label, TICK_LABEL_PT) for label in count_labels) + COUNT_COLUMN_GAP_PT
     axis_w_pt = (PAGE_W_PT - name_w_pt - count_w_pt - RIGHT_PT - COLUMN_GAP_PT * (len(titles) - 1)) / len(titles)
     if axis_w_pt < MIN_AXIS_W_PT:
         raise ValueError(

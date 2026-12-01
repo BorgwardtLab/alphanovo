@@ -124,72 +124,20 @@ _METRIC_PREFIX = "test/mass_precision_recall_batched_"
 TICK_LABEL_PT = plot_settings.font_sizes["small"]
 
 
-def _text_extents_pt(contents: list[str], fontsize: float, rotation: float) -> list[tuple[float, float]]:
-    """Measure each string's rendered width and height in points.
-
-    Reuse one figure for all strings at the current style and rotation.
-    """
-    probe = plt.figure(figsize=(1.0, 1.0))
-    renderer = probe.canvas.get_renderer()
-    extents = []
-    for content in contents:
-        text = probe.text(
-            0.0,
-            0.0,
-            content,
-            fontsize=fontsize,
-            rotation=rotation,
-            rotation_mode="anchor",
-            horizontalalignment="right",
-        )
-        # `Bbox` holds numpy scalars; a caller comparing or formatting these should not have to
-        # know that, and a doctest of one reads `np.True_`.
-        extent = text.get_window_extent(renderer=renderer)
-        scale = PT_PER_INCH / probe.dpi
-        extents.append((float(extent.width) * scale, float(extent.height) * scale))
-        text.remove()
-    plt.close(probe)
-    return extents
-
-
 def measure_title_band_pt(captions: list[str]) -> float:
     """Measure the title height and Matplotlib title padding above an axis."""
-    _, height = _text_extents_pt([max(captions, key=len)], plot_settings.axes["title_size"], 0)[0]
-    return height + mpl.rcParams["axes.titlepad"]
+    probe = plt.figure(figsize=(1.0, 1.0))
+    try:
+        title = probe.text(0, 0, max(captions, key=len), fontsize=plot_settings.axes["title_size"])
+        height_pt = float(title.get_window_extent().height) * PT_PER_INCH / probe.dpi
+        return height_pt + mpl.rcParams["axes.titlepad"]
+    finally:
+        plt.close(probe)
 
 
-#: Horizontal gap between the right edge of a horizontal metric axis and its PSM-count column.
+#: Horizontal gap between the last metric axis and the PSM counts.
 COUNT_COLUMN_GAP_PT = 5.0
-
-
-def measure_name_column_pt(labels: list[str]) -> float:
-    """Return the width needed for horizontal y-axis labels, in points.
-
-    Include the widest rendered label, tick length and tick padding.
-
-    Example
-    -------
-    >>> from experiments.benchmark.ptm_holdout_panels import measure_name_column_pt
-    >>> measure_name_column_pt(["GG@K"]) < measure_name_column_pt(["Glc-TA-Succinamide@Any_N-term"])
-    True
-    """
-    widest = max(width for width, _ in _text_extents_pt(labels, TICK_LABEL_PT, 0))
-    return widest + mpl.rcParams["ytick.major.pad"] + mpl.rcParams["ytick.major.size"]
-
-
-def measure_count_column_pt(counts: Sequence[int | float], header: str = "PSMs") -> float:
-    """Return the width needed for exact right-aligned PSM counts beside an axis, in points.
-
-    Example
-    -------
-    >>> from experiments.benchmark.ptm_holdout_panels import measure_count_column_pt
-    >>> measure_count_column_pt([5, 500_000]) > measure_count_column_pt([5])
-    True
-    """
-    assert len(counts) > 0, "a PSM count column requires at least one stratum"
-    labels = [header, *(f"{round(count):,}" for count in counts)]
-    widest = max(width for width, _ in _text_extents_pt(labels, TICK_LABEL_PT, 0))
-    return widest + COUNT_COLUMN_GAP_PT
+PSM_COUNT_HEADER = "PSMs"
 
 
 def stratum_labels(frame: pd.DataFrame, strata: list[str]) -> list[str]:
@@ -449,12 +397,17 @@ def _capability_series(
     return series
 
 
+def format_psm_count(count: float) -> str:
+    """Format an exact reference PSM count for display beside its modification."""
+    return f"{round(count):,}"
+
+
 def draw_horizontal_counts(
     ax: plt.Axes,
     counts: Sequence[int | float],
     count_column_w_pt: float,
     *,
-    header: str = "PSMs",
+    header: str = PSM_COUNT_HEADER,
 ) -> None:
     """Draw exact right-aligned PSM counts in a dedicated strip to the right of ``ax``."""
     assert len(counts) > 0, "count column requires at least one stratum"
@@ -466,7 +419,7 @@ def draw_horizontal_counts(
         ax.text(
             1.0,
             y[index],
-            f"{round(count):,}",
+            format_psm_count(count),
             transform=count_transform,
             ha="right",
             va="center",
