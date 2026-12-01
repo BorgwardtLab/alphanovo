@@ -1,5 +1,6 @@
 """Comprehensive tests for the ModelController class."""
 
+import math
 import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -13,9 +14,11 @@ from lightning.pytorch.strategies import DDPStrategy
 from pyprojroot import here
 
 from alphanovo.model.alphanovo import InferenceOutput
+from alphanovo.model.confidence_head import FEATURE_NAMES, ConfidenceHead
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.runtime.controller import ModelController
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.data import PREDICTION_COLUMN_HEAD_CONFIDENCE
 
 
 @pytest.fixture
@@ -479,6 +482,30 @@ class TestProcessPredictions:
         assert predictions_df["isolation_window_lower_offset"].tolist() == pytest.approx([0.4, 0.4])
         assert predictions_df["isolation_window_upper_offset"].tolist() == pytest.approx([0.6, 0.6])
         assert predictions_df["chosen_direction"].tolist() == ["n_to_c", "c_to_n"]
+
+    def test_process_predictions_adds_head_confidence(self, controller, tmp_path):
+        """A configured head states a confidence for its candidates and leaves score and order alone."""
+        controller.config.model.name = "alphanovo"
+        controller.initialize_trainer()
+        controller.initialize_model(load_weights=False)
+        head = ConfidenceHead(torch.zeros(len(FEATURE_NAMES)), torch.ones(len(FEATURE_NAMES)), 1, 2)
+        torch.save(head.state_dict(), tmp_path / "head.pt")
+        controller.config.inference.confidence_head = str(tmp_path / "head.pt")
+
+        mock_output = InferenceOutput(
+            prediction=torch.tensor([[[1, 5, 6, 7, 2], [1, 5, 6, 8, 2]]]),
+            gt_tokens=torch.tensor([[1, 5, 6, 7, 2]]),
+            precursors=torch.tensor([[500.0, 2.0, 250.0]]),
+            conf=torch.tensor([[0.9, -0.2]]),
+            token_scores=torch.tensor([[[0.0, 0.9, 0.9, 0.9, 0.9], [0.0, 0.9, 0.8, 0.7, 0.9]]]),
+            spec_idx=torch.tensor([0]),
+        )
+
+        predictions_df = controller._process_predictions([mock_output])
+
+        assert predictions_df["score"].tolist() == pytest.approx([0.9, -0.2])
+        assert 0 < predictions_df[PREDICTION_COLUMN_HEAD_CONFIDENCE][0] < 1
+        assert math.isnan(predictions_df[PREDICTION_COLUMN_HEAD_CONFIDENCE][1])
 
     def test_process_predictions_sorts_and_deduplicates_by_spec_idx(self, controller):
         """Duplicate spectra should collapse to the highest-score row per beam."""

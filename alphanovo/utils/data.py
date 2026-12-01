@@ -17,6 +17,7 @@ from loguru import logger
 from tqdm import tqdm
 
 PREDICTION_COLUMN_SCORE = "score"
+PREDICTION_COLUMN_HEAD_CONFIDENCE = "head_confidence"
 PREDICTION_COLUMN_PEPTIDE_UNMODIFIED = "peptide_prediction_detokenized_unmodified"
 PREDICTION_COLUMN_PEPTIDE_MODIFIED = "peptide_prediction_detokenized"
 PREDICTION_COLUMN_BAGS = "sequence_with_bags"

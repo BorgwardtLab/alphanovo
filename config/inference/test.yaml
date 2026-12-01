@@ -17,4 +17,6 @@ min_peptide_len: 4
 compute_metrics: true
 
 output_path: null
+# Fitted confidence head (python -m alphanovo.cli.confidence_head). Adds the head_confidence column to the predictions.
+confidence_head: null
 save_speclib: false

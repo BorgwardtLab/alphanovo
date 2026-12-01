@@ -18,13 +18,19 @@ from loguru import logger
 from alphanovo.dataset.augmentation import AugmentationConfig
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
+from alphanovo.model.confidence_head import ConfidenceHead
 from alphanovo.model.context import ContextConfig
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
-from alphanovo.utils.data import PREDICTION_COLUMN_SCORE, canonicalize_predictions, flatten_lists
+from alphanovo.utils.data import (
+    PREDICTION_COLUMN_HEAD_CONFIDENCE,
+    PREDICTION_COLUMN_SCORE,
+    canonicalize_predictions,
+    flatten_lists,
+)
 from alphanovo.utils.data_tensors import _tensor_to_list, coerce_token_sequences
 from alphanovo.utils.progress import create_progress_bar
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
@@ -555,6 +561,19 @@ class InferenceMixin:
                 output.chosen_direction = output.chosen_direction.unsqueeze(1)
             if output.token_scores is not None and output.token_scores.dim() == 2:
                 output.token_scores = output.token_scores.unsqueeze(1)
+            head_confidence = None
+            if self.config.inference.confidence_head is not None:
+                if output.conf is None or output.token_scores is None or output.precursors is None:
+                    raise ValueError("The confidence head reads the scores, token probabilities and precursors.")
+                head_confidence = ConfidenceHead.load(self.config.inference.confidence_head).confidence(
+                    output.prediction,
+                    output.conf,
+                    output.token_scores,
+                    output.precursors[:, 1],
+                    output.precursors[:, 2],
+                    self.model.alphabet,
+                    tuple(self.config.inference.isotope_error_range),
+                )
 
             num_beams = output.prediction.shape[1]
             batch_size = output.prediction.shape[0]
@@ -589,6 +608,8 @@ class InferenceMixin:
             )
             predictions_df = InferenceOutput.to_df(flat_output)
             predictions_df["beam_rank"] = beam_ranks.tolist()
+            if head_confidence is not None:
+                predictions_df[PREDICTION_COLUMN_HEAD_CONFIDENCE] = head_confidence.reshape(-1).tolist()
             predictions_df.rename(columns={"conf": PREDICTION_COLUMN_SCORE}, inplace=True)
         else:
             predictions = flatten_lists(predictions)
