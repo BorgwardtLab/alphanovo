@@ -12,10 +12,11 @@ uv run python -m experiments.plasma.stages --config experiments/plasma/analysis.
 
 ## Redraw the paper results
 
-On a CPU allocation, run the redraw after preparing the selected DIA evidence and the framework-null summary. The output directory must be new.
+Figure 4, both supplementary figures and Supplementary Data 1 read one shared reference: the analysis root (`PLASMA_ROOT`, by default `/fs/pool/pool-mann-borgwardt/alphanovo/plasma`). Its `report/` and `fdp/` come from the DIA search and entrapment workflow. To update the rest in place, save the analysis profile resolved with `workflow.output_root` set to that root (and `workflow.executor.folder` to a private log directory), run the attribution stages from `projection` through `figure_inputs` with it, and extract the selected observation (step 3 below) into its `figure_inputs/selected_evidence`.
+
+On a CPU allocation, redraw from the reference into a new output directory.
 
 ```bash
-export PLASMA_PAPER_INPUTS=/fs/pool/pool-mann-borgwardt/alphanovo/plasma/data/plasma_20261117
 uv run python -m experiments.plasma.figures.redraw_paper \
     --output-dir output/plasma/paper_redraw
 ```

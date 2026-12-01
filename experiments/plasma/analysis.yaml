@@ -194,7 +194,8 @@ framework_null:
   output_dir: ${workflow.output_root}/framework_null_shared_ncbi
 
 figure_inputs_dir: ${workflow.output_root}/figure_inputs
-figure4_inputs: ${oc.env:PLASMA_PAPER_INPUTS,${roots.analysis}/data/plasma_20261117}
+# Figures and Supplementary Data 1 read only this shared reference; runs update it in place.
+figure4_inputs: ${roots.analysis}
 
 figure4:
   cascade_dir: ${figure4_inputs}/cascade
@@ -202,13 +203,13 @@ figure4:
   imgt_placements: ${figure4_inputs}/airr/numbering/imgt_schematic_peptide_placements.tsv
   search_yield_counts: ${figure4_inputs}/figure_inputs/search_yield/search_yield_counts.tsv
   peptide_search_assignments: ${figure4_inputs}/figure_inputs/search_yield/peptide_search_assignments.tsv
-  cdr_evidence_dir: ${figure_inputs_dir}/selected_evidence
+  cdr_evidence_dir: ${figure4_inputs}/figure_inputs/selected_evidence
   pep_distribution_dir: ${figure4_inputs}/figure_inputs/pep_distribution
   fragment_label_offsets_pt: {y3: -3, b4: 3}
   xic_legend: {loc: upper right, ncols: 2}
 
 supplementary_data:
-  framework_null_summary: ${framework_null.output_dir}/threshold_summary.tsv
-  framework_match_rates: ${framework_null.output_dir}/framework_match_rates.tsv
-  framework_library_by_donor: ${framework_null.output_dir}/framework_library_by_donor.tsv
+  framework_null_summary: ${figure4_inputs}/framework_null_shared_ncbi/threshold_summary.tsv
+  framework_match_rates: ${figure4_inputs}/framework_null_shared_ncbi/framework_match_rates.tsv
+  framework_library_by_donor: ${figure4_inputs}/framework_null_shared_ncbi/framework_library_by_donor.tsv
   entrapment_counts: ${figure4_inputs}/fdp/fdp.tsv
