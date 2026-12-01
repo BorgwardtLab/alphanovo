@@ -237,10 +237,26 @@ def load_pr_catalog(
     return PrCurveCatalog(curves, selected.reset_index(drop=True))
 
 
+def pooled_regime_key(regime: str) -> str:
+    """Return the product directory key for a pooled digest regime.
+
+    Parameters
+    ----------
+    regime : str
+        Digest regime name used in the figure data.
+
+    Returns
+    -------
+    str
+        Name used in the pooled curve and bootstrap products.
+    """
+    return regime.lower().replace("-", "_").replace(" ", "_")
+
+
 def load_saved_regime_curves(
     root: Path,
     dataset: str,
-    groups: list[tuple[str, list[str]]],
+    groups: Sequence[tuple[str, Sequence[str]]],
     models: list[str],
     counts: dict[str, int],
 ) -> dict[str, dict[str, pd.DataFrame]]:
@@ -252,7 +268,7 @@ def load_saved_regime_curves(
         Standard analysis output directory.
     dataset : str
         Dataset identity shared by the saved products and reference counts.
-    groups : list[tuple[str, list[str]]]
+    groups : sequence of (str, sequence of str)
         Display labels and their member species. Pooled configuration keys use
         lowercase labels with spaces and hyphens replaced by underscores.
     models : list[str]
@@ -274,7 +290,7 @@ def load_saved_regime_curves(
     curves = {}
     for label, species_group in groups:
         pooled = len(species_group) > 1
-        key = label.lower().replace("-", "_").replace(" ", "_") if pooled else species_group[0]
+        key = pooled_regime_key(label) if pooled else species_group[0]
         catalog = load_pr_catalog(
             root,
             {dataset: [key]},

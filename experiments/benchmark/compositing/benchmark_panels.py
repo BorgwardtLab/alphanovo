@@ -1,5 +1,6 @@
 """Headers, model labels and legends shared by the species benchmark figures."""
 
+import re
 from collections.abc import Iterable, Sequence
 from itertools import pairwise
 
@@ -11,9 +12,9 @@ from matplotlib.transforms import Bbox
 from alphanovo.utils.figures.bands import validate_stroke_widths, validate_tick_label_sizes
 from alphanovo.utils.figures.defaults import MIN_FONT_PT, plot_settings
 from alphanovo.utils.figures.layout import check_artwork
-from experiments.benchmark.compositing.figure_data import RegimeColumn
-from experiments.benchmark.gallery_figures import italic
+from experiments.benchmark.gallery_figures import RegimeColumn, italic
 from experiments.benchmark.plotting import DISPLAY_LABELS, MODEL_ABBREVIATIONS, model_legend_handles
+from experiments.benchmark.publication_figures import abbreviate_species
 
 FIGURE_TEXT_SIZE_PT = plot_settings.font_sizes["medium"]
 CELL_TICK_LABEL_SIZE_PT = FIGURE_TEXT_SIZE_PT
@@ -26,37 +27,6 @@ PERFORMANCE_MARKER_SIZE_PT = 3.0
 PANEL_LETTER_LEFT_PT = 2.0
 LEGEND_BOTTOM_PAD_PT = 1.5
 LEGEND_COLUMNS = 6
-
-
-def benchmark_header(column: RegimeColumn, total: int) -> tuple[str, str, str]:
-    """Format the regime title, italic species names and reference PSM count.
-
-    Parameters
-    ----------
-    column : RegimeColumn
-        Benchmark regime with a title and parenthesized species on separate lines.
-    total : int
-        Number of reference PSMs in the regime.
-
-    Returns
-    -------
-    tuple of str
-        Title, species and count for the three-line header.
-    """
-    label, _, _ = column
-    head, separator, members = label.partition("\n")
-    if not separator:
-        raise ValueError(f"regime title has no species line: {label!r}")
-    if head == "Tryptic, no enrichment":
-        head = "Tryptic"
-    members = members.strip("()")
-    names = members.split(", ")
-    if len(names) <= 2:
-        species_text = italic(members)
-    else:
-        midpoint = (len(names) + 1) // 2
-        species_text = "\n".join((italic(", ".join(names[:midpoint])), italic(", ".join(names[midpoint:]))))
-    return head, species_text, f"$N$ = {total:,} PSMs"
 
 
 def draw_benchmark_header(ax: Axes, column: RegimeColumn, total: int, header_index: int) -> None:
@@ -73,8 +43,14 @@ def draw_benchmark_header(ax: Axes, column: RegimeColumn, total: int, header_ind
     header_index : int
         Column index used to identify the header during alignment.
     """
-    title, species, count = benchmark_header(column, total)
-    ax.set_title(title, fontsize=FIGURE_TEXT_SIZE_PT)
+    names = [abbreviate_species(re.findall(r"[^_-]+", name) or [name]) for name in column.species]
+    if len(names) <= 2:
+        species = italic(", ".join(names))
+    else:
+        midpoint = (len(names) + 1) // 2
+        species = "\n".join((italic(", ".join(names[:midpoint])), italic(", ".join(names[midpoint:]))))
+    count = f"$N$ = {total:,} PSMs"
+    ax.set_title(column.title, fontsize=FIGURE_TEXT_SIZE_PT)
     for content, size, gid_prefix in (
         (species, BENCHMARK_SPECIES_SIZE_PT, BENCHMARK_SPECIES_GID_PREFIX),
         (count, FIGURE_TEXT_SIZE_PT, BENCHMARK_COUNT_GID_PREFIX),

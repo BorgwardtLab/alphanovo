@@ -11,13 +11,12 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 import numpy as np
 import pandas as pd
 
+from experiments.benchmark.gallery_figures import RegimeColumn
 from experiments.benchmark.plotting import ordered_models
 
 DATASET = "five_deleaked"
 
-type RegimeColumn = tuple[str, Sequence[str], bool]
 type RegimeCurves = Mapping[str, Mapping[str, pd.DataFrame]]
-type RegimeGroup = tuple[str, Sequence[str]]
 
 
 @dataclass(frozen=True)
@@ -28,7 +27,6 @@ class BenchmarkData:
     pooled: pd.DataFrame
     table: pd.DataFrame
     columns: tuple[RegimeColumn, ...]
-    groups: tuple[RegimeGroup, ...]
     regime_curves: RegimeCurves
     totals: tuple[int, ...]
     bootstrap_replicates: int
@@ -56,12 +54,8 @@ class HlaRowData:
     kind: str
     counts: pd.Series
     metric_frames: dict[str, pd.DataFrame]
-    recall_metric: str
-    precision_metric: str
     recovery: pd.DataFrame
     motifs: tuple[MotifData, ...]
-    open_groove: bool
-    motif_xlabel: str
 
 
 @dataclass(frozen=True)
@@ -100,7 +94,7 @@ def load_scored_psms(psm_root: Path, models: Sequence[str]) -> dict[str, pd.Data
 
 def regime_psm_groups(
     data: BenchmarkData, frames: Mapping[str, pd.DataFrame]
-) -> Iterator[tuple[Sequence[str], dict[str, pd.DataFrame]]]:
+) -> Iterator[tuple[RegimeColumn, dict[str, pd.DataFrame]]]:
     """Select the reference PSMs for each benchmark column.
 
     Parameters
@@ -113,13 +107,13 @@ def regime_psm_groups(
     Yields
     ------
     tuple
-        Species and per-model PSMs in benchmark column order.
+        Regime column and per-model PSMs in benchmark column order.
     """
-    for (label, species, _), total in zip(data.columns, data.totals, strict=True):
-        selected = {model: frame.loc[frame["species"].isin(species)] for model, frame in frames.items()}
-        if any(len(frame) != total or set(frame["species"]) != set(species) for frame in selected.values()):
-            raise ValueError(f"{label}: scored PSM population differs from the existing composite")
-        yield species, selected
+    for column, total in zip(data.columns, data.totals, strict=True):
+        selected = {model: frame.loc[frame["species"].isin(column.species)] for model, frame in frames.items()}
+        if any(len(frame) != total or set(frame["species"]) != set(column.species) for frame in selected.values()):
+            raise ValueError(f"{column.regime}: scored PSM population differs from the existing composite")
+        yield column, selected
 
 
 def _store_frame(frames: dict[str, pd.DataFrame], frame: pd.DataFrame) -> str:
@@ -134,12 +128,8 @@ def _pack_hla_row(row: HlaRowData, frames: dict[str, pd.DataFrame]) -> dict[str,
         "counts": _store_frame(frames, row.counts.rename("value").to_frame()),
         "counts_name": row.counts.name,
         "metric_frames": {model: _store_frame(frames, frame) for model, frame in row.metric_frames.items()},
-        "recall_metric": row.recall_metric,
-        "precision_metric": row.precision_metric,
         "recovery": _store_frame(frames, row.recovery),
         "motifs": [(motif.allele, motif.search, motif.prediction, motif.population_counts) for motif in row.motifs],
-        "open_groove": row.open_groove,
-        "motif_xlabel": row.motif_xlabel,
     }
 
 
@@ -154,15 +144,11 @@ def _unpack_hla_row(
         kind=kind,
         counts=counts,
         metric_frames={str(model): frames[str(frame_key)] for model, frame_key in payload["metric_frames"].items()},
-        recall_metric=str(payload["recall_metric"]),
-        precision_metric=str(payload["precision_metric"]),
         recovery=frames[str(payload["recovery"])],
         motifs=tuple(
             MotifData(str(allele), list(search), list(prediction), dict(population_counts))
             for allele, search, prediction, population_counts in payload["motifs"]
         ),
-        open_groove=bool(payload["open_groove"]),
-        motif_xlabel=str(payload["motif_xlabel"]),
     )
 
 
@@ -175,7 +161,6 @@ def _pack_figure_data(data: FigureData) -> tuple[dict[str, Any], dict[str, pd.Da
             "pooled": _store_frame(frames, benchmark.pooled),
             "table": _store_frame(frames, benchmark.table),
             "columns": benchmark.columns,
-            "groups": benchmark.groups,
             "regime_curves": {
                 label: {model: _store_frame(frames, frame) for model, frame in model_frames.items()}
                 for label, model_frames in benchmark.regime_curves.items()
@@ -194,18 +179,14 @@ def _unpack_figure_data(
     frames: Mapping[str, pd.DataFrame],
 ) -> FigureData:
     benchmark_payload = payload["benchmark"]
+    columns = benchmark_payload["columns"]
+    if any(len(column) != 2 for column in columns):
+        raise ValueError("Expected (regime, species) column pairs. Regenerate the figure ZIP with --refresh-data.")
     benchmark = BenchmarkData(
         direct=frames[str(benchmark_payload["direct"])],
         pooled=frames[str(benchmark_payload["pooled"])],
         table=frames[str(benchmark_payload["table"])],
-        columns=tuple(
-            (str(label), tuple(str(species_name) for species_name in species), bool(is_species))
-            for label, species, is_species in benchmark_payload["columns"]
-        ),
-        groups=tuple(
-            (str(label), tuple(str(species_name) for species_name in species))
-            for label, species in benchmark_payload["groups"]
-        ),
+        columns=tuple(RegimeColumn(regime, tuple(species)) for regime, species in columns),
         regime_curves={
             str(label): {str(model): frames[str(frame_key)] for model, frame_key in model_frames.items()}
             for label, model_frames in benchmark_payload["regime_curves"].items()

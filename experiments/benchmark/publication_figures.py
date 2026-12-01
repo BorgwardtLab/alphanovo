@@ -1,6 +1,6 @@
 """Publication figure builders for the de novo benchmark suite."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Literal
 
 import numpy as np
@@ -156,6 +156,23 @@ def draw_precision_cell(
         )
 
 
+def abbreviate_species(words: Sequence[str]) -> str:
+    """Abbreviate the genus of a species name for a figure label.
+
+    Parameters
+    ----------
+    words : sequence of str
+        Genus followed by the remaining words in the species name.
+
+    Returns
+    -------
+    str
+        Plain text with an abbreviated genus or a capitalized single name.
+    """
+    genus, *rest = words
+    return f"{genus[0].upper()}. {' '.join(rest)}" if rest else genus.capitalize()
+
+
 def scientific_species_label(species: str) -> str:
     """Abbreviate the genus and italicize a multiword species name for a panel title.
 
@@ -172,5 +189,5 @@ def scientific_species_label(species: str) -> str:
     words = species.replace("-", "_").split("_")
     if len(words) < 2:
         return DISPLAY_LABELS.get(species, species)
-    abbreviated = r"\ ".join((f"{words[0][0].upper()}.", *words[1:]))
+    abbreviated = abbreviate_species(words).replace(" ", r"\ ")
     return rf"$\it{{{abbreviated}}}$"

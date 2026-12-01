@@ -65,7 +65,6 @@ from experiments.benchmark.compositing.figure_data import (
     FigureData,
     HlaRowData,
     MotifData,
-    RegimeColumn,
     load_scored_psms,
     regime_psm_groups,
     serialize_figure_data,
@@ -75,7 +74,7 @@ from experiments.benchmark.compositing.figure_data import (
 )
 from experiments.benchmark.curve_products import load_psm_counts, load_saved_regime_curves
 from experiments.benchmark.gallery_data import load_bootstrap_evidence
-from experiments.benchmark.gallery_figures import POOLED_REGIME
+from experiments.benchmark.gallery_figures import POOLED_REGIME, RegimeColumn
 from experiments.benchmark.native_score_threshold import (
     attach_peptide_identities,
     count_unique_peptides,
@@ -236,7 +235,7 @@ def _expected_bootstrap_keys(
 ) -> tuple[set[tuple[str, str, str]], set[tuple[str, str, str]]]:
     table_rows = table.loc[table["dataset"].eq(DATASET)]
     models = list(dict.fromkeys(table_rows["model"].dropna().astype(str)))
-    pooled_columns = [set(group_species) for _label, group_species, is_species in columns if not is_species]
+    pooled_columns = [set(column.species) for column in columns if column.pooled]
     if len(pooled_columns) != 1:
         raise ValueError(f"benchmark bars require one pooled column, got {len(pooled_columns)}")
     pooled_species = pooled_columns[0]
@@ -327,20 +326,17 @@ def _load_benchmark_data() -> BenchmarkData:
     if digest is None:
         raise RuntimeError("five_deleaked digest profile is unavailable")
     species_order = list(counts[DATASET])
-    groups = tuple(bars.regime_groups(digest, species_order))
-    columns = tuple(bars.regime_columns(digest, species_order))
-    if len(groups) != 3 or len(columns) != 3:
-        raise ValueError("the benchmark section requires exactly three digest regimes")
+    columns = bars.regime_columns(digest, species_order)
+    if len(columns) != 3 or any(len(column.species) != 1 for column in columns if not column.pooled):
+        raise ValueError("the benchmark requires one non-tryptic group and one species in each tryptic regime")
     regime_curves = load_saved_regime_curves(
         CURVE_ROOT,
         DATASET,
-        list(groups),
+        columns,
         list(models),
         counts[DATASET],
     )
-    totals = tuple(curves.validated_pr_total(label, regime_curves[label]) for label, _ in groups)
-    if any(total is None for total in totals):
-        raise ValueError("every regime curve must carry its reference PSM denominator")
+    totals = tuple(curves.validated_pr_total(label, regime_curves[label]) for label, _ in columns)
     direct_prefixes = tuple(BOOTSTRAP_ROOT / DATASET / species / "bootstrap" for species in species_order)
     direct_evidence = load_bootstrap_evidence(direct_prefixes)
     pooled_evidence = load_bootstrap_evidence((BOOTSTRAP_REGIME_ROOT / DATASET / POOLED_REGIME / "bootstrap",))
@@ -353,9 +349,8 @@ def _load_benchmark_data() -> BenchmarkData:
         pooled=pooled,
         table=table,
         columns=columns,
-        groups=groups,
         regime_curves=regime_curves,
-        totals=tuple(int(total) for total in totals if total is not None),
+        totals=totals,
         bootstrap_replicates=_bootstrap_replicate_count(direct, pooled),
     )
 
@@ -397,12 +392,8 @@ def _load_hla1_data() -> HlaRowData:
         kind="hla1",
         counts=counts,
         metric_frames=metric_frames,
-        recall_metric="novor_recall",
-        precision_metric="novor_precision",
         recovery=recovery,
         motifs=tuple(motifs),
-        open_groove=False,
-        motif_xlabel="Peptide position",
     )
 
 
@@ -420,12 +411,8 @@ def _load_hla2_data() -> HlaRowData:
         kind="hla2",
         counts=counts,
         metric_frames=metric_frames,
-        recall_metric="novor_recall",
-        precision_metric="novor_precision",
         recovery=recovery,
         motifs=motifs,
-        open_groove=True,
-        motif_xlabel="Position relative to predicted binding core",
     )
 
 
@@ -497,11 +484,11 @@ def _score_selection_statistics(
     if peptide_identities is not None:
         identities = pd.read_csv(peptide_identities, dtype=str, keep_default_na=False)
         frames = attach_peptide_identities(frames, identities)
-    for index, (species, selected) in enumerate(regime_psm_groups(data, frames)):
+    for index, (column, selected) in enumerate(regime_psm_groups(data, frames)):
         summary, replicates = summarize_pseudo_fdr(selected, fdr_target)
         if peptide_identities is not None:
             summary = _add_unique_peptide_counts(summary, selected)
-        summaries.append(summary.assign(dataset=DATASET, benchmark=index, species=";".join(species)))
+        summaries.append(summary.assign(dataset=DATASET, benchmark=index, species=";".join(column.species)))
         draws.update({f"{index}__{model}": values for model, values in replicates.items()})
     statistics = pd.concat(summaries, ignore_index=True)
     assert not statistics.duplicated(["model", "benchmark"]).any()
@@ -592,10 +579,10 @@ def _draw_count_group(axes: Sequence[Axes], data: BenchmarkData, statistics: pd.
 
 
 def _draw_curve_group(axes: Sequence[Axes], data: BenchmarkData) -> None:
-    for index, (label, _species) in enumerate(data.groups):
+    for index, column in enumerate(data.columns):
         panel_index = index + 3
         ax = axes[panel_index]
-        frames = data.regime_curves[label]
+        frames = data.regime_curves[column.regime]
         curves.draw_precision_cell(ax, frames, "coverage")
         ax.set_xlim(0, 1)
         ax.set_ylim(0, 1)
@@ -609,7 +596,7 @@ def _draw_curve_group(axes: Sequence[Axes], data: BenchmarkData) -> None:
         else:
             ax.tick_params(axis="y", labelleft=False, pad=0)
             ax.set_xticklabels(["", "50%", "100%"])
-        draw_benchmark_header(ax, data.columns[index], data.totals[index], panel_index)
+        draw_benchmark_header(ax, column, data.totals[index], panel_index)
 
 
 def _draw_benchmark(fig: Figure, axes: Sequence[Axes], data: BenchmarkData, statistics: pd.DataFrame) -> None:
@@ -668,8 +655,8 @@ def _style_hla_axis(ax: Axes) -> None:
 def _draw_length_panels(axes: HlaAxes, data: HlaRowData) -> None:
     draw = hla1.draw_length_metric if data.kind == "hla1" else hla2.draw_length_metric
     for ax, metric, title, ylabel in (
-        (axes.recall, data.recall_metric, "Recall", "Matched / labelled PSMs"),
-        (axes.precision, data.precision_metric, "Precision", "Matched / emitted PSMs"),
+        (axes.recall, "novor_recall", "Recall", "Matched / labelled PSMs"),
+        (axes.precision, "novor_precision", "Precision", "Matched / emitted PSMs"),
     ):
         draw(ax, data.metric_frames, metric, title, data.counts)
         assert len(ax.lines) == len(data.metric_frames)
@@ -688,20 +675,19 @@ def _draw_length_panels(axes: HlaAxes, data: HlaRowData) -> None:
 def _draw_motifs(fig: Figure, axes: HlaAxes, data: HlaRowData, row_bottom: float) -> None:
     if len(data.motifs) != MOTIFS_PER_CLASS:
         raise ValueError(f"{data.kind} requires {MOTIFS_PER_CLASS} motif panels, got {len(data.motifs)}")
+    open_groove = data.kind == "hla2"
     ylim = shared_mirror_ylim((motif.search, motif.prediction) for motif in data.motifs)
     for index, (ax, motif) in enumerate(zip(axes.motifs, data.motifs, strict=True)):
         draw_mirror_logo(
             ax,
             motif.search,
             motif.prediction,
-            open_groove=data.open_groove,
-            core_start=hla2_motifs.FLANK_RESIDUES if data.open_groove else 0,
-            position_labels=hla2_motifs.MOTIF_POSITION_LABELS if data.open_groove else None,
-            context_x=hla2_motifs.CONTEXT_LABEL_X_BY_ALLELE.get(motif.allele) if data.open_groove else None,
+            open_groove=open_groove,
+            core_start=hla2_motifs.FLANK_RESIDUES if open_groove else 0,
+            position_labels=hla2_motifs.MOTIF_POSITION_LABELS if open_groove else None,
+            context_x=hla2_motifs.CONTEXT_LABEL_X_BY_ALLELE.get(motif.allele) if open_groove else None,
             context_alignment=(
-                hla2_motifs.CONTEXT_LABEL_ALIGNMENT_BY_ALLELE.get(motif.allele, "center")
-                if data.open_groove
-                else "center"
+                hla2_motifs.CONTEXT_LABEL_ALIGNMENT_BY_ALLELE.get(motif.allele, "center") if open_groove else "center"
             ),
             ylim=ylim,
             tick_fs=FIGURE_TEXT_SIZE_PT,
@@ -723,7 +709,7 @@ def _draw_motifs(fig: Figure, axes: HlaAxes, data: HlaRowData, row_bottom: float
     xlabel = fig.text(
         (lefts[3] + motif_width / 2) / PANEL_WIDTH_PT,
         (row_bottom + 1.0) / (fig.get_figheight() * 72),
-        data.motif_xlabel,
+        "Position relative to predicted binding core" if open_groove else "Peptide position",
         ha="center",
         va="bottom",
         fontsize=FIGURE_TEXT_SIZE_PT,

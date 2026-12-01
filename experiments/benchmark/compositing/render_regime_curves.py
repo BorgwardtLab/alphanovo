@@ -74,16 +74,15 @@ def _load_curves(data: BenchmarkData, psm_root: Path) -> dict[str, dict[str, pd.
     validate_frames(frames)
     assert sum(data.totals) == len(next(iter(frames.values())))
     grouped = {}
-    for (label, species), (members, selected) in zip(data.groups, regime_psm_groups(data, frames), strict=True):
-        assert tuple(species) == tuple(members)
-        assert set(data.regime_curves[label]) == set(frames)
-        grouped[label] = {model: full_threshold_curve(population) for model, population in selected.items()}
+    for column, selected in regime_psm_groups(data, frames):
+        assert set(data.regime_curves[column.regime]) == set(frames)
+        grouped[column.regime] = {model: full_threshold_curve(population) for model, population in selected.items()}
     return grouped
 
 
 def _make_figure(data: BenchmarkData, frames: RegimeCurves) -> Figure:
-    assert len(data.columns) == len(data.groups) == len(data.totals) == 3
-    assert set(frames) == {label for label, _ in data.groups}
+    assert len(data.columns) == len(data.totals) == 3
+    assert set(frames) == {label for label, _ in data.columns}
     models = data.models
     handles = dict(zip(models, model_legend_handles(models, markers=True), strict=True))
     with mpl.rc_context({"path.simplify": False}):
@@ -91,12 +90,13 @@ def _make_figure(data: BenchmarkData, frames: RegimeCurves) -> Figure:
         fig, grid = create_figure(nrows=3, ncols=3, figsize=(PAGE_WIDTH_PT / 72, PAGE_HEIGHT_PT / 72))
         fig.set_layout_engine(None)
         axes = [[grid.next() for _ in range(3)] for _ in range(3)]
-        for column, ((label, _), heading, total) in enumerate(zip(data.groups, data.columns, data.totals, strict=True)):
-            assert set(frames[label]) == set(models)
+        for column, (heading, total) in enumerate(zip(data.columns, data.totals, strict=True)):
+            model_frames = frames[heading.regime]
+            assert set(model_frames) == set(models)
             for row, (family, x_metric, y_metric) in enumerate(FAMILIES):
                 ax = axes[row][column]
                 for model in models:
-                    points = frames[label][model].sort_values("coverage", kind="stable")
+                    points = model_frames[model].sort_values("coverage", kind="stable")
                     handle = handles[model]
                     ax.plot(
                         points[x_metric],
@@ -165,7 +165,7 @@ def _make_figure(data: BenchmarkData, frames: RegimeCurves) -> Figure:
 
 def _plotted_curves(data: BenchmarkData, frames: RegimeCurves) -> pd.DataFrame:
     points = []
-    for benchmark, ((label, species), total) in enumerate(zip(data.groups, data.totals, strict=True)):
+    for benchmark, ((label, species), total) in enumerate(zip(data.columns, data.totals, strict=True)):
         points.extend(
             frames[label][model]
             .sort_values("coverage", kind="stable")
@@ -173,7 +173,7 @@ def _plotted_curves(data: BenchmarkData, frames: RegimeCurves) -> pd.DataFrame:
                 model=model,
                 dataset=DATASET,
                 benchmark=benchmark,
-                regime=label.split("\n")[0],
+                regime=label,
                 species=";".join(species),
                 reference_entries=total,
             )
@@ -184,7 +184,7 @@ def _plotted_curves(data: BenchmarkData, frames: RegimeCurves) -> pd.DataFrame:
 
 def _curve_summary(data: BenchmarkData, frames: RegimeCurves) -> pd.DataFrame:
     records = []
-    for benchmark, ((label, species), total) in enumerate(zip(data.groups, data.totals, strict=True)):
+    for benchmark, ((label, species), total) in enumerate(zip(data.columns, data.totals, strict=True)):
         for model in ordered_models(frames[label]):
             points = frames[label][model]
             endpoint = (
@@ -204,7 +204,7 @@ def _curve_summary(data: BenchmarkData, frames: RegimeCurves) -> pd.DataFrame:
                     model=model,
                     dataset=DATASET,
                     benchmark=benchmark,
-                    regime=label.split("\n")[0],
+                    regime=label,
                     species=";".join(species),
                     reference_entries=total,
                     threshold_count=len(points),
@@ -226,8 +226,8 @@ def _write_note(output_dir: Path, data: BenchmarkData, psm_root: Path) -> None:
         f"  --output-dir {shlex.quote(str(output_dir))}"
     )
     populations = "\n".join(
-        f"- {label.split(chr(10))[0]}: {', '.join(species)}; N = {total:,} reference PSMs."
-        for (label, species), total in zip(data.groups, data.totals, strict=True)
+        f"- {label}: {', '.join(species)}; N = {total:,} reference PSMs."
+        for (label, species), total in zip(data.columns, data.totals, strict=True)
     )
     note = (
         "# All-threshold benchmark curves\n\n"

@@ -31,7 +31,6 @@ from experiments.benchmark.compositing.benchmark_panels import (
     PANEL_LETTER_LEFT_PT,
     align_bar_model_labels,
     align_benchmark_headers,
-    benchmark_header,
     draw_benchmark_header,
     draw_model_legend,
     model_abbreviations,
@@ -69,9 +68,8 @@ def _statistics(data: BenchmarkData) -> pd.DataFrame:
     keys = pd.MultiIndex.from_product([models, AXIS_LABELS], names=["model", "metric"])
     regimes = []
     for index, (column, total) in enumerate(zip(data.columns, data.totals, strict=True)):
-        _, species, is_species = column
-        key = bars.regime_column_key(species, is_species=is_species)
-        source = data.direct if is_species else data.pooled
+        key = bars.POOLED_REGIME if column.pooled else column.species[0]
+        source = data.pooled if column.pooled else data.direct
         selected = source.loc[
             source["dataset"].eq(DATASET) & source["species"].eq(key) & source["metric"].isin(AXIS_LABELS)
         ].set_index(["model", "metric"], verify_integrity=True)
@@ -88,7 +86,7 @@ def _statistics(data: BenchmarkData) -> pd.DataFrame:
         assert 0 < selected["n_spectra"].iloc[0] <= total
         assert 0 < selected["n_backbones"].iloc[0] <= total
         estimates = selected.loc[keys, ESTIMATES + POPULATION].reset_index()
-        estimates.insert(0, "regime", benchmark_header(column, total)[0])
+        estimates.insert(0, "regime", column.title)
         estimates.insert(0, "benchmark", index)
         regimes.append(estimates)
     result = pd.concat(regimes, ignore_index=True)

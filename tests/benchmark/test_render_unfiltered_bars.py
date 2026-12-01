@@ -7,6 +7,7 @@ import pytest
 
 from experiments.benchmark.compositing import render_unfiltered_bars as bars
 from experiments.benchmark.compositing.figure_data import DATASET, BenchmarkData
+from experiments.benchmark.gallery_figures import RegimeColumn
 from experiments.benchmark.plotting import MODEL_ORDER
 
 
@@ -16,9 +17,9 @@ def benchmark():
         model for model in MODEL_ORDER if model not in {"InstaNovo", "PiHelixNovo", "InstaNovo-P", "PrimeNovo-PTM"}
     ]
     columns = (
-        ("Non-tryptic\n(A. first, B. second)", ["a_first", "b_second"], False),
-        ("Tryptic, phospho-enriched\n(C. third)", ["c_third"], True),
-        ("Tryptic, no enrichment\n(D. fourth)", ["d_fourth"], True),
+        RegimeColumn("Non-tryptic", ("a_first", "b_second")),
+        RegimeColumn("Phospho-rich", ("c_third",)),
+        RegimeColumn("Tryptic", ("d_fourth",)),
     )
     totals = (16, 24, 32)
     records = []
@@ -53,7 +54,6 @@ def benchmark():
         pooled=estimates.loc[pooled],
         table=pd.DataFrame({"model": models, "dataset": DATASET}),
         columns=columns,
-        groups=tuple((label, species) for label, species, _ in columns),
         regime_curves={},
         totals=totals,
         bootstrap_replicates=8,

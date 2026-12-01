@@ -1,6 +1,7 @@
 """Shared bar drawing and digest grouping for benchmark composites."""
 
 from collections.abc import Mapping, Sequence
+from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -8,9 +9,28 @@ from matplotlib.axes import Axes
 
 from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.defaults import plot_settings
+from experiments.benchmark.curve_products import pooled_regime_key
 from experiments.benchmark.plotting import DISPLAY_LABELS
 
-POOLED_REGIME = "non_tryptic"
+NON_TRYPTIC = "Non-tryptic"
+POOLED_REGIME = pooled_regime_key(NON_TRYPTIC)
+
+
+class RegimeColumn(NamedTuple):
+    """Digest regime and reference species represented by one benchmark column."""
+
+    regime: str
+    species: tuple[str, ...]
+
+    @property
+    def pooled(self) -> bool:
+        """Whether the bars use the pooled non-tryptic bootstrap."""
+        return self.regime == NON_TRYPTIC
+
+    @property
+    def title(self) -> str:
+        """Regime heading used in the figure and its unfiltered bar statistics."""
+        return "Tryptic, phospho-enriched" if self.regime == "Phospho-rich" else self.regime
 
 
 def italic(text: str) -> str:
@@ -98,56 +118,26 @@ def regime_of(digest: pd.DataFrame, species: str) -> str:
     return "tryptic"
 
 
-def regime_columns(digest: pd.DataFrame, species_order: Sequence[str]) -> list[tuple[str, list[str], bool]]:
-    """Group non-tryptic species while retaining other species as columns.
+def regime_columns(digest: pd.DataFrame, species_order: Sequence[str]) -> tuple[RegimeColumn, ...]:
+    """Group reference species by digest regime in figure column order.
 
     Parameters
     ----------
     digest : pandas.DataFrame
-        Digest-profile rows used to classify each species' acquisition regime.
-    species_order : collections.abc.Sequence[str]
-        Species in the desired display order.
+        Digest profile used to classify each species.
+    species_order : sequence of str
+        Order of species within each regime.
 
     Returns
     -------
-    list[tuple[str, list[str], bool]]
-        Display label, represented species, and whether the column is a single
-        species rather than the pooled non-tryptic group.
+    tuple
+        Regime names and member species in non-tryptic, phospho-rich and tryptic order.
     """
-
-    # Column titles name the digest regime, not just the species, so a reader does not
-    # have to know that N. crassa is the phospho-enriched cell. Wording matches the
-    # manuscript: non-tryptic / tryptic and phospho-enriched / tryptic without enrichment.
-    def _binomial(key: str) -> str:
-        """``chromera_velia`` -> ``C. velia``; the manuscript's abbreviated form."""
-        parts = [part for part in key.replace("-", "_").split("_") if part]
-        if len(parts) < 2:
-            return parts[0].capitalize() if parts else key
-        genus, *rest = parts
-        return f"{genus[0].upper()}. {' '.join(rest)}"
-
-    non_tryptic = [species for species in species_order if regime_of(digest, species) == "non-tryptic"]
-    columns: list[tuple[str, list[str], bool]] = []
-    if non_tryptic:
-        members = ", ".join(_binomial(name) for name in non_tryptic)
-        columns.append((f"Non-tryptic\n({members})", non_tryptic, False))
+    labels = {"non-tryptic": NON_TRYPTIC, "phospho": "Phospho-rich", "tryptic": "Tryptic"}
+    groups: dict[str, list[str]] = {label: [] for label in labels.values()}
     for species in species_order:
-        regime = regime_of(digest, species)
-        if regime == "non-tryptic":
-            continue
-        descriptor = "Tryptic, phospho-enriched" if regime == "phospho" else "Tryptic, no enrichment"
-        columns.append((f"{descriptor}\n({_binomial(species)})", [species], True))
-    return columns
-
-
-def regime_column_key(group_species: Sequence[str], *, is_species: bool) -> str:
-    """Return the bootstrap-bundle key identifying one regime column.
-
-    Single-species columns are keyed by their species; the pooled non-tryptic
-    column is keyed by :data:`POOLED_REGIME`, which is also the ``species``
-    field written by ``bootstrap_pooled_group``.
-    """
-    return group_species[0] if is_species else POOLED_REGIME
+        groups[labels[regime_of(digest, species)]].append(species)
+    return tuple(RegimeColumn(label, tuple(members)) for label, members in groups.items() if members)
 
 
 def regime_bar_panel(ax: Axes, models: Sequence[str], resolved: Mapping[str, tuple[float, float, float]]) -> None:
@@ -219,12 +209,3 @@ def regime_bar_panel(ax: Axes, models: Sequence[str], resolved: Mapping[str, tup
     )
     ax.set_xlim(-0.5, len(models) - 0.5)
     ax.grid(axis="y", alpha=0.2, zorder=0)
-
-
-def regime_groups(digest: pd.DataFrame, species_order: list[str]) -> list[tuple[str, list[str]]]:
-    """Group species by digest regime under their display labels, in display order."""
-    labels = {"non-tryptic": "Non-tryptic", "phospho": "Phospho-rich", "tryptic": "Tryptic"}
-    groups: dict[str, list[str]] = {regime: [] for regime in labels}
-    for species in species_order:
-        groups[regime_of(digest, species)].append(species)
-    return [(label, groups[regime]) for regime, label in labels.items() if groups[regime]]

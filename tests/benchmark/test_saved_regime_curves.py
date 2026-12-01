@@ -15,6 +15,7 @@ from experiments.benchmark.curve_products import (
     load_saved_regime_curves,
     write_pr_catalog,
 )
+from experiments.benchmark.gallery_figures import regime_columns
 from experiments.benchmark.pr_reporting import PrCurveCatalog
 from experiments.benchmark.registry import ModelSpec
 from experiments.benchmark.report import expected_grid, load_long, merge_expected_results
@@ -59,6 +60,24 @@ def analyzed_regimes(tmp_path, labeled_references):
         root,
         [("Non-tryptic", ["first", "second"]), ("Tryptic", ["third"])],
         dict.fromkeys(("first", "second", "third"), 3),
+    )
+
+
+def test_digest_columns_order_regimes_and_preserve_pooled_membership():
+    digest = pd.DataFrame(
+        [
+            ("tryptic", "cterm", "K", 0.9),
+            ("pooled_b", "cterm", "K", 0.1),
+            ("phospho", "ptm", "Phospho", 0.8),
+            ("pooled_a", "cterm", "R", 0.2),
+        ],
+        columns=["species", "kind", "label", "fraction"],
+    )
+    columns = regime_columns(digest, digest["species"].tolist())
+    assert tuple(columns) == (
+        ("Non-tryptic", ("pooled_b", "pooled_a")),
+        ("Phospho-rich", ("phospho",)),
+        ("Tryptic", ("tryptic",)),
     )
 
 
