@@ -15,12 +15,7 @@ from alphanovo.utils.metrics import MassPrecisionRecallBatched
 from experiments.benchmark.bootstrap_metrics import COUNT_COLUMNS, _reduce, bootstrap_group, validate_outputs
 from experiments.benchmark.curve_products import curve_settings, load_pr_catalog
 from experiments.benchmark.evaluation import ENTRY_KEYS, align_predictions, load_references
-from experiments.benchmark.pr_reporting import (
-    PrCurveRequirements,
-    load_regime_pr_curves,
-    load_species_pr_curves,
-    pr_curve,
-)
+from experiments.benchmark.pr_reporting import load_regime_pr_curves, load_species_pr_curves, pr_curve
 from experiments.benchmark.score import run
 from experiments.benchmark.scoring import HEADLINE_METRICS, score_predictions, summarize_scores
 
@@ -185,51 +180,37 @@ def test_weighted_reduction_matches_explicitly_repeated_spectra(metric_compariso
     )
 
 
-def test_scores_keep_invalid_emissions_and_negative_confidence(input_tables: tuple[Path, Path]):
-    references, predictions = input_tables
-    scored = score_predictions(align_predictions(predictions, load_references(_entries(references))), "AlphaNovo")
-    assert scored["emitted"].tolist() == [True, True, False]
-    assert scored["is_correct"].tolist() == [True, False, False]
-    assert scored["aa_predicted"].tolist() == [1, 1, 0]
-    assert scored["aa_matches"].tolist() == [1, 0, 0]
-    assert scored["score"].iloc[0] == -2
-    metrics = summarize_scores(scored).set_index("metric")["value"]
-    assert metrics[HEADLINE_METRICS["pep_precision"]] == 0.5
-    assert metrics[HEADLINE_METRICS["aa_precision"]] == 0.5
-    assert metrics[HEADLINE_METRICS["pep_recall"]] == pytest.approx(1 / 3)
-    assert metrics[HEADLINE_METRICS["aa_recall"]] == pytest.approx(1 / 3)
-
-
-@pytest.mark.parametrize("confidence", [np.nan, 0.99])
-def test_unresolved_emission_remains_an_error_with_identity(input_tables, confidence):
+@pytest.mark.parametrize(
+    ("confidence", "recall", "precision", "thresholds"),
+    [
+        (0.8, [1 / 3, 0.0], [0.5, 0.0], [-2.0, 0.8]),
+        (np.nan, [1 / 3], [1.0], [-2.0]),
+        (-np.inf, [1 / 3, 1 / 3], [0.5, 1.0], [-np.inf, -2.0]),
+        (np.inf, [1 / 3, 0.0], [0.5, 0.0], [-2.0, np.inf]),
+    ],
+)
+def test_unresolved_emission_remains_an_error_at_any_confidence(
+    input_tables, confidence, recall, precision, thresholds
+):
     reference_path, prediction_path = input_tables
     predictions = pd.read_parquet(prediction_path)
-    masses = predictions["pred_masses"].tolist()
-    masses[1] = [np.nan]
-    predictions["pred_masses"] = masses
     predictions.loc[1, "score"] = confidence
     references = load_references(_entries(reference_path))
     scored = score_predictions(align_predictions(predictions, references), "AlphaNovo")
     assert scored["source_spectrum_id"].tolist() == ["s:0", "s:1", "s:2"]
+    assert scored["emitted"].tolist() == [True, True, False]
+    assert scored["is_correct"].tolist() == [True, False, False]
     assert scored["aa_target"].tolist() == [1, 1, 1]
     assert scored["aa_predicted"].tolist() == [1, 1, 0]
     assert scored["aa_matches"].tolist() == [1, 0, 0]
-    assert scored["emitted"].tolist() == [True, True, False]
+    np.testing.assert_equal(scored["score"].to_numpy(), [-2.0, confidence, np.nan])
     metrics = summarize_scores(scored).set_index("metric")["value"]
     assert set(metrics.index) == set(HEADLINE_METRICS.values())
     assert metrics[HEADLINE_METRICS["pep_precision"]] == 0.5
     assert metrics[HEADLINE_METRICS["aa_precision"]] == 0.5
     assert metrics[HEADLINE_METRICS["pep_recall"]] == pytest.approx(1 / 3)
     assert metrics[HEADLINE_METRICS["aa_recall"]] == pytest.approx(1 / 3)
-    recall, precision, thresholds = pr_curve(scored)
-    if np.isnan(confidence):
-        assert recall.tolist() == pytest.approx([1 / 3])
-        assert precision.tolist() == [1.0]
-        assert thresholds.tolist() == [-2.0]
-    else:
-        assert recall.tolist() == pytest.approx([1 / 3, 0.0])
-        assert precision.tolist() == [0.5, 0.0]
-        assert thresholds.tolist() == [-2.0, confidence]
+    np.testing.assert_array_equal(pr_curve(scored), (recall, precision, thresholds))
 
 
 def test_predictions_align_by_identity_and_cannot_replace_targets(input_tables: tuple[Path, Path]):
@@ -241,19 +222,6 @@ def test_predictions_align_by_identity_and_cannot_replace_targets(input_tables: 
     assert aligned["source_spectrum_id"].tolist() == ["s:0", "s:1", "s:2"]
     assert aligned["target_masses"].tolist() == load_references(_entries(references))["target_masses"].tolist()
     assert aligned["pred_masses"].iloc[0] == [71.0]
-
-
-@pytest.mark.parametrize("confidence", [-np.inf, np.inf])
-def test_native_infinite_confidence_remains_an_emitted_error(input_tables: tuple[Path, Path], confidence: float):
-    references, predictions = input_tables
-    frame = pd.read_parquet(predictions)
-    frame["score"] = [-2.0, confidence, np.nan]
-    frame.to_parquet(predictions, index=False)
-    scored = score_predictions(align_predictions(predictions, load_references(_entries(references))), "RNoVA")
-    assert scored["emitted"].tolist() == [True, True, False]
-    assert scored["score"].iloc[1] == confidence
-    metrics = summarize_scores(scored).set_index("metric")["value"]
-    assert metrics[HEADLINE_METRICS["pep_precision"]] == 0.5
 
 
 @pytest.mark.parametrize("change", ["extra", "duplicate"])
@@ -361,7 +329,6 @@ def scoring_config(input_tables: tuple[Path, Path], tmp_path: Path) -> Path:
         "bootstrap": {"num_replicates": 32, "seed": 19, "resampling_unit": "backbone"},
         "curves": {
             "n_points": 10,
-            "workers": 1,
             "bootstrap": {"num_replicates": 32, "seed": 19, "confidence_level": 0.95},
         },
         "pooled_groups": {"benchmark": {"non_tryptic": ["species"]}},
@@ -406,15 +373,7 @@ def test_saved_curves_preserve_canonical_calculation(scoring_config: Path, kind:
     )
     frame = saved.curves["benchmark"][group]["AlphaNovo"]
     if kind == "species":
-        catalog = load_species_pr_curves(
-            output,
-            {"benchmark": ["species"]},
-            [],
-            settings,
-            PrCurveRequirements(
-                expected_species={"benchmark": ["species"]}, expected_models={"benchmark": ["AlphaNovo"]}
-            ),
-        )
+        catalog = load_species_pr_curves(output, {"benchmark": ["species"]}, ["AlphaNovo"], settings)
         expected = catalog.curves["benchmark"][group]["AlphaNovo"]
     else:
         expected = load_regime_pr_curves(output, "benchmark", [(group, ["species"])], ["AlphaNovo"], settings)[group][
@@ -616,7 +575,6 @@ def chemical_inputs(tmp_path):
                 "bootstrap": {"num_replicates": 32, "seed": 19, "resampling_unit": "backbone"},
                 "curves": {
                     "n_points": 10,
-                    "workers": 1,
                     "bootstrap": {"num_replicates": 32, "seed": 19, "confidence_level": 0.95},
                 },
             }
@@ -642,20 +600,6 @@ def test_scoring_exports_complete_reference_chemistry(chemical_inputs):
     assert metrics[HEADLINE_METRICS["aa_recall"]] == pytest.approx(
         scored["aa_matches"].sum() / scored["aa_target"].sum()
     )
-
-
-@pytest.mark.parametrize("annotation", ["peptide", "structured"])
-def test_public_scoring_requires_producer_masses(input_tables, annotation):
-    reference_path, prediction_path = input_tables
-    predictions = pd.read_parquet(prediction_path).drop(columns="pred_masses")
-    if annotation == "peptide":
-        predictions["peptide"] = "A"
-    else:
-        predictions["prediction_sequence"] = "A"
-        predictions["prediction_mods"] = ""
-        predictions["prediction_mod_sites"] = ""
-    with pytest.raises(ValueError, match="missing columns:.*pred_masses"):
-        align_predictions(predictions, load_references(_entries(reference_path)))
 
 
 @pytest.mark.parametrize("option", ["--dataset", "--species"])

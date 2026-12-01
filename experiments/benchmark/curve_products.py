@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from experiments.benchmark.pr_reporting import PrBootstrapConfig, PrCurveCatalog, PrCurveSettings
+from experiments.benchmark.scoring import safe_name
 
 CurveKind = Literal["species", "regimes"]
 _IDENTITIES = ["dataset", "species", "model"]
@@ -17,12 +18,12 @@ _STATUSES = {"observed", "unsweepable", "insufficient_variation"}
 
 
 def curve_settings(values: Mapping[str, Any]) -> PrCurveSettings:
-    """Read explicitly configured curve resolution, uncertainty and workers.
+    """Read explicitly configured curve resolution and uncertainty.
 
     Parameters
     ----------
     values : mapping
-        ``n_points``, ``workers`` and ``bootstrap``. A bootstrap mapping declares
+        ``n_points`` and ``bootstrap``. A bootstrap mapping declares
         ``num_replicates``, ``confidence_level`` and ``seed``; null omits bands.
 
     Returns
@@ -33,7 +34,6 @@ def curve_settings(values: Mapping[str, Any]) -> PrCurveSettings:
     bootstrap = values["bootstrap"]
     return PrCurveSettings(
         n_points=values["n_points"],
-        workers=values["workers"],
         bootstrap=None
         if bootstrap is None
         else PrBootstrapConfig(**{key: bootstrap[key] for key in ("num_replicates", "confidence_level", "seed")}),
@@ -47,15 +47,7 @@ def _directory(root: Path, kind: CurveKind) -> Path:
 
 
 def _prefix(directory: Path, dataset: str, species: str, model: str) -> Path:
-    for value in (dataset, species, model):
-        if (
-            not isinstance(value, str)
-            or not value
-            or value in {".", ".."}
-            or any(character in value for character in ("/", "\\", "\x00"))
-        ):
-            raise ValueError(f"curve identity must be a safe path component: {value!r}")
-    return directory / dataset / model / species
+    return directory / safe_name(dataset) / safe_name(model) / safe_name(species)
 
 
 def _validate_availability(frame: pd.DataFrame) -> None:
@@ -246,3 +238,58 @@ def load_pr_catalog(
         _validate_curve(frame, expected_counts[row.dataset][row.species], settings)
         curves[row.dataset][row.species][row.model] = frame
     return PrCurveCatalog(curves, selected.reset_index(drop=True))
+
+
+def load_saved_regime_curves(
+    root: Path,
+    dataset: str,
+    groups: list[tuple[str, list[str]]],
+    models: list[str],
+    counts: dict[str, int],
+) -> dict[str, dict[str, pd.DataFrame]]:
+    """Read saved curves for the declared digest groups without recalculation.
+
+    Parameters
+    ----------
+    root : pathlib.Path
+        Standard analysis output directory.
+    dataset : str
+        Dataset identity shared by the saved products and reference counts.
+    groups : list[tuple[str, list[str]]]
+        Display labels and their member species. Pooled configuration keys use
+        lowercase labels with spaces and hyphens replaced by underscores.
+    models : list[str]
+        Required model identities.
+    counts : dict[str, int]
+        Full reference PSM counts by species.
+
+    Returns
+    -------
+    dict[str, dict[str, pandas.DataFrame]]
+        Saved curves keyed by display label and model.
+    """
+    labels = [label for label, _ in groups]
+    if not groups or len(labels) != len(set(labels)) or any(not label or not species for label, species in groups):
+        raise ValueError("Digest groups require unique labels and nonempty species membership")
+    members = [species for _, species_group in groups for species in species_group]
+    if len(members) != len(set(members)) or set(members) != set(counts):
+        raise ValueError("Digest groups must partition the reference species exactly once")
+    curves = {}
+    for label, species_group in groups:
+        pooled = len(species_group) > 1
+        key = label.lower().replace("-", "_").replace(" ", "_") if pooled else species_group[0]
+        catalog = load_pr_catalog(
+            root,
+            {dataset: [key]},
+            {dataset: models},
+            {dataset: {key: sum(counts[species] for species in species_group)}},
+            kind="regimes" if pooled else "species",
+        )
+        unavailable = catalog.availability.loc[~catalog.availability["status"].eq("observed")]
+        if not unavailable.empty:
+            raise ValueError(f"Required saved precision curves are unavailable: {unavailable.to_dict('records')}")
+        selected = catalog.curves[dataset][key]
+        if pooled and any(set(frame.attrs["species_members"]) != set(species_group) for frame in selected.values()):
+            raise ValueError(f"Saved curve members disagree with digest group {label!r}")
+        curves[label] = selected
+    return curves

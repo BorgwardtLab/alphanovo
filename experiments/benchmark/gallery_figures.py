@@ -300,3 +300,12 @@ def _regime_bar_panel(
     ax.set_xlim(-0.5, len(models) - 0.5)
     ax.grid(axis="y", alpha=0.2, zorder=0)
     return represented
+
+
+def regime_groups(digest: pd.DataFrame, species_order: list[str]) -> list[tuple[str, list[str]]]:
+    """Group species by digest regime under their display labels, in display order."""
+    labels = {"non-tryptic": "Non-tryptic", "phospho": "Phospho-rich", "tryptic": "Tryptic"}
+    groups: dict[str, list[str]] = {regime: [] for regime in labels}
+    for species in species_order:
+        groups[regime_of(digest, species)].append(species)
+    return [(label, groups[regime]) for regime, label in labels.items() if groups[regime]]

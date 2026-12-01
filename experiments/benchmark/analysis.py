@@ -13,13 +13,12 @@ from experiments.benchmark.curve_products import curve_settings, write_pr_catalo
 from experiments.benchmark.evaluation import align_predictions, load_references
 from experiments.benchmark.pr_reporting import (
     PrCurveCatalog,
-    PrCurveRequirements,
     PrCurveSettings,
     load_regime_pr_curves,
     load_species_pr_curves,
 )
 from experiments.benchmark.ptm_holdout_bootstrap import write_bootstrap_cell
-from experiments.benchmark.scoring import _safe_name, score_predictions, write_scores
+from experiments.benchmark.scoring import safe_name, score_predictions, write_scores
 from experiments.benchmark.staging import normalize_species
 
 
@@ -54,7 +53,7 @@ def load_scoring_inputs(config_path: Path) -> tuple[dict[str, Any], pd.DataFrame
             raise ValueError("scored outputs must be outside configured source directories")
     references = load_references(config["references"], parent=config_path.parent)
     for name in [*model_paths, *references["dataset"].unique(), *references["species"].unique()]:
-        _safe_name(name)
+        safe_name(name)
     assert len(references) > 0
     return config, references, root, model_paths
 
@@ -63,10 +62,10 @@ def _write_uncertainty(root: Path, frames: dict[str, pd.DataFrame], settings: di
     first = next(iter(frames.values()))
     for dataset in first["dataset"].unique():
         selected = {model: frame.loc[frame["dataset"].eq(dataset)] for model, frame in frames.items()}
-        directory = root / "bootstrap" / "results" / _safe_name(dataset)
+        directory = root / "bootstrap" / "results" / safe_name(dataset)
         for species in first.loc[first["dataset"].eq(dataset), "species"].unique():
             group = {model: frame.loc[frame["species"].eq(species)] for model, frame in selected.items()}
-            bootstrap_group(group, directory / _safe_name(species) / "bootstrap", **settings)
+            bootstrap_group(group, directory / safe_name(species) / "bootstrap", **settings)
         bootstrap_group(selected, directory / "macro" / "bootstrap", macro=True, **settings)
 
 
@@ -78,7 +77,7 @@ def _selected_groups(
         available = set(references.loc[references["dataset"].eq(dataset), "species"])
         wanted = set(selected.loc[selected["dataset"].eq(dataset), "species"])
         for name, species in dataset_groups.items():
-            _safe_name(name)
+            safe_name(name)
             if not species or len(species) != len(set(species)) or not set(species) <= available:
                 raise ValueError(f"pooled group {dataset}/{name} has an invalid reference cohort")
             if set(species) <= wanted:
@@ -95,7 +94,7 @@ def _write_pooled_groups(
                 model: frame.loc[frame["dataset"].eq(dataset) & frame["species"].isin(species)]
                 for model, frame in frames.items()
             }
-            prefix = root / "bootstrap" / "regimes" / _safe_name(dataset) / _safe_name(name) / "bootstrap"
+            prefix = root / "bootstrap" / "regimes" / safe_name(dataset) / safe_name(name) / "bootstrap"
             bootstrap_group(selected, prefix, group_name=name, **settings)
 
 
@@ -111,10 +110,7 @@ def _write_curves(
     names = {dataset: {normalize_species(name): name for name in labels} for dataset, labels in species.items()}
     if any(len(names[dataset]) != len(labels) for dataset, labels in species.items()):
         raise ValueError("reference species identities collide during curve normalization")
-    requirements = PrCurveRequirements(
-        expected_species=species, expected_models={dataset: list(frames) for dataset in species}
-    )
-    catalog = load_species_pr_curves(root, species, [], settings, requirements)
+    catalog = load_species_pr_curves(root, species, list(frames), settings)
     curves = {
         dataset: {names[dataset][name]: models for name, models in cohorts.items()}
         for dataset, cohorts in catalog.curves.items()
@@ -182,7 +178,7 @@ def run_analysis(config_path: Path, cohort: tuple[str, str] | None = None) -> Pa
         selected = references["dataset"].eq(dataset) & references["species"].eq(species)
         if not selected.any():
             raise ValueError(f"reference cohort contains no PSMs for dataset={dataset!r}, species={species!r}")
-        root = root / "species" / _safe_name(dataset) / _safe_name(species)
+        root = root / "species" / safe_name(dataset) / safe_name(species)
     settings = curve_settings(config["curves"])
     bootstrap = {name: config["bootstrap"][name] for name in ("num_replicates", "seed", "resampling_unit")}
     groups = _selected_groups(config.get("pooled_groups", {}), references, references.loc[selected])

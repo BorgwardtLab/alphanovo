@@ -56,7 +56,7 @@ from alphanovo.utils.figures.layout import (
 from experiments.benchmark import bootstrap_metrics
 from experiments.benchmark import gallery_figures as bars
 from experiments.benchmark import publication_figures as curves
-from experiments.benchmark.curve_products import load_psm_counts
+from experiments.benchmark.curve_products import load_psm_counts, load_saved_regime_curves
 from experiments.benchmark.gallery_data import load_bootstrap_evidence
 from experiments.benchmark.gallery_figures import POOLED_REGIME
 from experiments.benchmark.native_score_threshold import (
@@ -79,7 +79,6 @@ from experiments.benchmark.report import (
     load_digest_profile,
     reconcile_direct_intervals,
 )
-from experiments.benchmark.species_precision_curves import _five_species_groups, load_saved_regime_curves
 from experiments.benchmark.staging import temporary_sibling
 from experiments.immunopeptidomics.hla_1 import make_pxd6939_hla1_length_recall as hla1
 from experiments.immunopeptidomics.hla_1 import make_pxd6939_hla1_motif_mirror as hla1_motifs
@@ -460,7 +459,7 @@ def _load_benchmark_data() -> BenchmarkData:
     if digest is None:
         raise RuntimeError("five_deleaked digest profile is unavailable")
     species_order = list(counts[DATASET])
-    groups = tuple(_five_species_groups(digest, species_order))
+    groups = tuple(bars.regime_groups(digest, species_order))
     columns = tuple(bars.regime_columns(digest, species_order))
     if len(groups) != 3 or len(columns) != 3:
         raise ValueError("the benchmark section requires exactly three digest regimes")

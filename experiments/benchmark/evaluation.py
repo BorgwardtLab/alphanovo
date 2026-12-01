@@ -12,7 +12,6 @@ ENTRY_KEYS = ["dataset", "species", "input_file", "input_entry_id"]
 SPECTRUM_KEYS = ["dataset", "species", "source_file", "source_spectrum_id"]
 ACQUISITION_KEYS = ["dataset", "source_file", "source_spectrum_id"]
 PSM_KEYS = [*SPECTRUM_KEYS, "sequence", "mods", "mod_sites"]
-PSM_STATUSES = frozenset({"observed", "correctness_only", "unsweepable"})
 
 
 def read_table(path: Path) -> pd.DataFrame:

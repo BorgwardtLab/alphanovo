@@ -1,6 +1,5 @@
 """Score and save benchmark PSMs through the shared mass metrics."""
 
-import json
 from pathlib import Path
 
 import numpy as np
@@ -83,8 +82,13 @@ def summarize_scores(frame: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(records, columns=["model", "dataset", "species", "metric", "value"])
 
 
-def _safe_name(value: str) -> str:
-    if not value or value in {".", ".."} or any(character in value for character in ("/", "\\", "\x00")):
+def safe_name(value: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not value
+        or value in {".", ".."}
+        or any(character in value for character in ("/", "\\", "\x00"))
+    ):
         raise ValueError(f"benchmark names must be safe path components: {value!r}")
     return value
 
@@ -93,10 +97,8 @@ def _write_model_scores(root: Path, model: str, frame: pd.DataFrame) -> None:
     directory = root / "psm"
     directory.mkdir(parents=True, exist_ok=True)
     for dataset, group in frame.groupby("dataset", sort=False):
-        path = directory / f"{_safe_name(model)}_{_safe_name(dataset)}.csv"
+        path = directory / f"{safe_name(model)}_{safe_name(dataset)}.csv"
         group.to_csv(path, index=False)
-        status = "observed" if "score" in group else "correctness_only"
-        path.with_suffix(".status.json").write_text(json.dumps({"status": status}) + "\n")
 
 
 def write_scores(root: Path, frames: dict[str, pd.DataFrame]) -> None:

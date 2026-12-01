@@ -8,12 +8,17 @@ import pandas as pd
 import pytest
 import yaml
 
-from experiments.benchmark.curve_products import curve_settings, load_pr_catalog, load_psm_counts, write_pr_catalog
+from experiments.benchmark.curve_products import (
+    curve_settings,
+    load_pr_catalog,
+    load_psm_counts,
+    load_saved_regime_curves,
+    write_pr_catalog,
+)
 from experiments.benchmark.pr_reporting import PrCurveCatalog
 from experiments.benchmark.registry import ModelSpec
 from experiments.benchmark.report import expected_grid, load_long, merge_expected_results
 from experiments.benchmark.score import run
-from experiments.benchmark.species_precision_curves import load_saved_regime_curves
 
 
 @pytest.fixture
@@ -43,7 +48,6 @@ def analyzed_regimes(tmp_path, labeled_references):
         "bootstrap": {"num_replicates": 16, "seed": 7, "resampling_unit": "backbone"},
         "curves": {
             "n_points": 20,
-            "workers": 1,
             "bootstrap": {"num_replicates": 16, "confidence_level": 0.95, "seed": 7},
         },
         "pooled_groups": {"benchmark": {"non_tryptic": ["first", "second"]}},

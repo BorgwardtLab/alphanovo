@@ -13,21 +13,8 @@ from experiments.benchmark.bootstrap_metrics import _cluster_layout, _interval
 from experiments.benchmark.evaluation import ENTRY_KEYS
 
 
-def _native_thresholds(
-    models: Sequence[str], threshold: float, models_log_probability: Sequence[str]
-) -> dict[str, float]:
-    if set(models_log_probability).difference(models):
-        raise ValueError("Log-probability models must belong to the scored model roster")
-    if models_log_probability and not 0 < threshold < 1:
-        raise ValueError("A probability threshold must be strictly between zero and one")
-    return {model: float(np.log(threshold)) if model in models_log_probability else threshold for model in models}
-
-
-def _native_scores(frame: pd.DataFrame, *, log_probability: bool) -> np.ndarray:
-    scores = pd.to_numeric(frame["score"], errors="raise").to_numpy(dtype=float)
-    if log_probability and (scores[np.isfinite(scores)] > 0).any():
-        raise ValueError("Log probabilities cannot be positive")
-    return scores
+def _native_scores(frame: pd.DataFrame) -> np.ndarray:
+    return pd.to_numeric(frame["score"], errors="raise").to_numpy(dtype=float)
 
 
 def attach_peptide_identities(frames: Mapping[str, pd.DataFrame], identities: pd.DataFrame) -> dict[str, pd.DataFrame]:
@@ -37,8 +24,7 @@ def attach_peptide_identities(frames: Mapping[str, pd.DataFrame], identities: pd
     ----------
     frames : mapping of str to pandas.DataFrame
         Scored PSMs keyed by model. Entries use the prepared identity columns
-        ``dataset``, ``species``, ``input_file`` and ``input_entry_id``, or the
-        selected older campaign's ``species`` and ``spectrum_id`` columns.
+        ``dataset``, ``species``, ``input_file`` and ``input_entry_id``.
     identities : pandas.DataFrame
         Exactly one identity per model and scored entry, with ``model``, the
         corresponding entry keys and ``predicted_peptide_id``. Identifiers must
@@ -59,23 +45,26 @@ def attach_peptide_identities(frames: Mapping[str, pd.DataFrame], identities: pd
     """
     if not frames:
         raise ValueError("Require at least one scored model")
-    reference = next(iter(frames.values()))
-    keys = ENTRY_KEYS if set(ENTRY_KEYS) <= set(reference) else ["species", "spectrum_id"]
-    required = {"model", *keys, "predicted_peptide_id"}
+    identity_keys = ["model", *ENTRY_KEYS]
+    required = {*identity_keys, "predicted_peptide_id"}
     if not required <= set(identities):
         raise ValueError(f"Peptide identities must contain {sorted(required)}")
     if set(identities["model"]) != set(frames):
         raise ValueError("Peptide identity models must exactly match the scored model roster")
-    if identities[["model", *keys]].isna().any().any() or identities.duplicated(["model", *keys]).any():
+    if identities[identity_keys].isna().any().any() or identities.duplicated(identity_keys).any():
         raise ValueError("Peptide identities require known, unique model and entry keys")
     attached = {}
     for model, frame in frames.items():
         if "predicted_peptide_id" in frame:
             raise ValueError(f"{model}: predicted_peptide_id already exists")
-        if not set(keys) <= set(frame) or frame[keys].isna().any().any() or frame.duplicated(keys).any():
-            raise ValueError(f"{model}: scored entries require known, unique keys {keys}")
-        selected = identities.loc[identities["model"].eq(model)].set_index(keys)["predicted_peptide_id"]
-        entries = pd.MultiIndex.from_frame(frame[keys])
+        if (
+            not set(ENTRY_KEYS) <= set(frame)
+            or frame[ENTRY_KEYS].isna().any().any()
+            or frame.duplicated(ENTRY_KEYS).any()
+        ):
+            raise ValueError(f"{model}: scored entries require known, unique keys {ENTRY_KEYS}")
+        selected = identities.loc[identities["model"].eq(model)].set_index(ENTRY_KEYS)["predicted_peptide_id"]
+        entries = pd.MultiIndex.from_frame(frame[ENTRY_KEYS])
         if len(selected) != len(frame) or not entries.isin(selected.index).all():
             raise ValueError(f"{model}: peptide identities must match every scored entry without extras")
         attached[model] = frame.assign(predicted_peptide_id=selected.reindex(entries).to_numpy())
@@ -117,7 +106,7 @@ def count_unique_peptides(frame: pd.DataFrame, thresholds: Sequence[float] | np.
         raise ValueError(f"Predicted peptide counts require {sorted(required)}")
     if not frame["emitted"].isin([True, False]).all():
         raise ValueError("Prediction emission flags must be binary")
-    scores = _native_scores(frame, log_probability=False)
+    scores = _native_scores(frame)
     counts = np.zeros(cutoffs.shape, dtype=np.int64)
     finite = np.isfinite(cutoffs)
     if not finite.any():
@@ -138,14 +127,12 @@ def _validate_frames(frames: Mapping[str, pd.DataFrame]) -> None:
     if not frames:
         raise ValueError("Require at least one scored model")
     reference = next(iter(frames.values()))
-    # The selected completed campaign predates prepared-entry columns.
-    identity = ENTRY_KEYS if set(ENTRY_KEYS) <= set(reference) else ["species", "spectrum_id"]
-    reference_columns = [*identity, "backbone_id"]
+    reference_columns = [*ENTRY_KEYS, "backbone_id"]
     required = {*reference_columns, "score", "emitted", "is_correct"}
     for model, frame in frames.items():
         if frame.empty or not required <= set(frame):
             raise ValueError(f"{model}: scored PSMs must contain {sorted(required)}")
-        if frame[reference_columns].isna().any().any() or frame.duplicated(identity).any():
+        if frame[reference_columns].isna().any().any() or frame.duplicated(ENTRY_KEYS).any():
             raise ValueError(f"{model}: reference entries must have unique identities and known backbones")
         if (
             not frame[reference_columns]
@@ -210,66 +197,8 @@ def _summarize_selections(
     return pd.DataFrame(records), {model: draws[:, index] for index, model in enumerate(frames)}
 
 
-def summarize_native_scores(
-    frames: Mapping[str, pd.DataFrame],
-    threshold: float,
-    *,
-    models_log_probability: Sequence[str] = (),
-    num_replicates: int = 5000,
-    seed: int = 42,
-) -> tuple[pd.DataFrame, dict[str, np.ndarray]]:
-    """Count retained benchmark entries and bootstrap their mass precision.
-
-    Parameters
-    ----------
-    frames : mapping of str to pandas.DataFrame
-        Scored PSMs for each model on the same reference population. Pool species
-        before calling. Required values are ``species``, ``backbone_id``,
-        ``score``, ``emitted`` and ``is_correct``, with prepared entry identities
-        or the selected campaign's ``spectrum_id`` benchmark-entry identifier.
-    threshold : float
-        Strict lower bound in native units, or probability units for models
-        explicitly listed in ``models_log_probability``.
-    models_log_probability : sequence of str, optional
-        Models whose saved scores are natural log probabilities. Compare their
-        scores directly against ``log(threshold)`` without exponentiation or
-        data-dependent normalization. Other models retain their native cutoff.
-    num_replicates, seed : int
-        Number of paired backbone draws and reproducible random seed.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Entry counts, mass precision and its central 95% percentile interval.
-        Empty selections have undefined precision. Counts have no intervals.
-    dict of str to numpy.ndarray
-        Precision replicates by model, using the same multiplicity for every
-        occurrence of a reference backbone, including across pooled species.
-        Draws with no retained predictions are NaN; the existing interval
-        convention requires complete finite support and nonconstant draws.
-    """
-    if not np.isfinite(threshold):
-        raise ValueError("Require a finite score threshold")
-    _validate_frames(frames)
-    thresholds_native = _native_thresholds(tuple(frames), threshold, models_log_probability)
-    selections = {}
-    for model, frame in frames.items():
-        scores = _native_scores(frame, log_probability=model in models_log_probability)
-        selections[model] = (
-            frame["emitted"].to_numpy(dtype=bool) & np.isfinite(scores) & (scores > thresholds_native[model])
-        )
-    summary, draws = _summarize_selections(frames, selections, num_replicates=num_replicates, seed=seed)
-    return summary.assign(
-        selection_rule="native_score",
-        selection_threshold=threshold,
-        score_transform=["exp" if model in models_log_probability else "identity" for model in frames],
-        native_score_threshold=summary["model"].map(thresholds_native),
-        score_comparison=">",
-    ), draws
-
-
 def _precision_prefix(frame: pd.DataFrame, metric: MassRecallAtFDR) -> tuple[list[dict], np.ndarray, str]:
-    scores = _native_scores(frame, log_probability=False)
+    scores = _native_scores(frame)
     eligible = frame["emitted"].to_numpy(dtype=bool) & np.isfinite(scores)
     if not eligible.any():
         return [], eligible, "no_scored_predictions"
@@ -309,8 +238,9 @@ def summarize_pseudo_fdr(
     Parameters
     ----------
     frames : mapping of str to pandas.DataFrame
-        Aligned scored PSMs, with the same contract as ``summarize_native_scores``.
-        Supply each pooled benchmark population before selecting cutoffs.
+        Pooled scored PSMs aligned across models by ``dataset``, ``species``,
+        ``input_file`` and ``input_entry_id``. Each entry supplies its reference
+        ``backbone_id``, ``score``, ``emitted`` and ``is_correct``.
     fdr_target : float, default=0.05
         Maximum cumulative incorrect fraction, between zero (inclusive) and one.
         Sort finite scores of nonempty predictions from highest to lowest and

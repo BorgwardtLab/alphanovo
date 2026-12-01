@@ -456,10 +456,11 @@ def _save_bundle(
             name: len(arrays["backbone_id"])
             for name, arrays in zip(metadata["species_order"], next(iter(parts.values())), strict=True)
         }
-    _summary_frame(parts, draws, metadata).to_csv(prefix.with_suffix(".csv"), index=False)
+    summary = _summary_frame(parts, draws, metadata)
+    summary.to_csv(prefix.with_suffix(".csv"), index=False)
     np.savez_compressed(prefix.with_suffix(".npz"), **draws)
     prefix.with_suffix(".json").write_text(json.dumps(metadata, indent=2) + "\n")
-    return validate_outputs(prefix)
+    return summary
 
 
 def bootstrap_group(  # noqa: PLR0913 - public scientific sampling controls

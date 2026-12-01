@@ -264,14 +264,26 @@ def build_table(root: Path) -> pd.DataFrame:
     return merge_expected_results(grid, real)
 
 
-def load_digest_profile(root: Path, cell: str, *, path: Path | None = None) -> pd.DataFrame | None:
-    """Read the selected per-species digest profile."""
-    selected = Path(path) if path is not None else root / f"digest_profile_{cell}.csv"
-    if not selected.is_file():
-        if path is not None:
-            raise FileNotFoundError(selected)
-        return None
-    frame = pd.read_csv(selected)
+def load_digest_profile(root: Path, cell: str) -> pd.DataFrame:
+    """Load the per-species digest profile for a benchmark.
+
+    Parameters
+    ----------
+    root : pathlib.Path
+        Benchmark directory containing the digest profiles.
+    cell : str
+        Dataset identity used in the digest profile filename.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Digest profile with normalized species names.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the dataset's digest profile is missing.
+    """
+    frame = pd.read_csv(root / f"digest_profile_{cell}.csv")
     frame["species"] = frame["species"].map(normalize_species)
-    frame.attrs["source_path"] = selected
     return frame

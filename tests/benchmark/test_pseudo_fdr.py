@@ -5,10 +5,11 @@ import pandas as pd
 import pytest
 
 from alphanovo.utils.metrics import MassRecallAtFDR
+from experiments.benchmark.evaluation import ENTRY_KEYS
 from experiments.benchmark.native_score_threshold import (
+    _summarize_selections,
     attach_peptide_identities,
     count_unique_peptides,
-    summarize_native_scores,
     summarize_pseudo_fdr,
 )
 
@@ -19,8 +20,10 @@ def make_entries():
         count = len(correct)
         return pd.DataFrame(
             {
+                "dataset": "five",
                 "species": "one",
-                "spectrum_id": [str(index) for index in range(count)],
+                "input_file": "one.mgf",
+                "input_entry_id": [str(index) for index in range(count)],
                 "backbone_id": ["ACDE"[index % 4] for index in range(count)],
                 "score": np.arange(count, 0, -1, dtype=float) if scores is None else scores,
                 "emitted": True,
@@ -184,17 +187,14 @@ def test_paired_bootstrap_holds_selected_thresholds_fixed(make_entries):
     first = make_entries([True] * 9 + [False] * 2 + [True] * 9 + [False])
     second = first.assign(is_correct=[False] + [True] * 19 + [False])
     frames = {"first": first, "second": second}
-    fixed_frames = {
-        "first": first.assign(score=first.score.ge(2).astype(float)),
-        "second": second.assign(score=second.score.ge(1).astype(float)),
-    }
+    selections = {"first": np.array([True] * 20 + [False]), "second": np.ones(21, dtype=bool)}
     selected, draws_selected = summarize_pseudo_fdr(frames, 0.1, num_replicates=128, seed=42)
-    fixed, draws_fixed = summarize_native_scores(fixed_frames, 0.5, num_replicates=128, seed=42)
+    fixed, draws_fixed = _summarize_selections(frames, selections, num_replicates=128, seed=42)
     assert selected.native_score_threshold.tolist() == [2, 1]
     assert selected.retained_predictions.tolist() == [20, 21]
     assert selected.correct_retained_predictions.tolist() == [18, 19]
-    columns = ["model", "precision", "ci_low", "ci_high", "interval_status", "replicates_finite"]
-    pd.testing.assert_frame_equal(selected[columns], fixed[columns])
+    assert selected.precision.tolist() == [18 / 20, 19 / 21]
+    pd.testing.assert_frame_equal(selected[fixed.columns], fixed)
     for model in frames:
         np.testing.assert_array_equal(draws_selected[model], draws_fixed[model])
 
@@ -261,29 +261,23 @@ def test_unique_peptides_require_identity_column(make_entries):
         count_unique_peptides(make_entries([True]), [0])
 
 
-@pytest.fixture(params=["campaign", "prepared"])
-def peptide_identity_inputs(request, make_entries):
+@pytest.fixture
+def peptide_identity_inputs(make_entries):
     frame = make_entries([True, False, True], [0.9, 0.8, 0.7])
-    keys = ["species", "spectrum_id"]
-    if request.param == "prepared":
-        frame = frame.assign(dataset="five", input_file="one.mgf", input_entry_id=frame.spectrum_id).drop(
-            columns="spectrum_id"
-        )
-        keys = ["dataset", "species", "input_file", "input_entry_id"]
     frame.index = [9, 3, 9]
     frames = {"first": frame, "second": frame.assign(score=[0.1, 0.2, 0.3])}
     identities = pd.concat(
         [
-            value[keys].assign(model=model, predicted_peptide_id=[f"{model}-A", f"{model}-A|mod", f"{model}-B"])
+            value[ENTRY_KEYS].assign(model=model, predicted_peptide_id=[f"{model}-A", f"{model}-A|mod", f"{model}-B"])
             for model, value in frames.items()
         ],
         ignore_index=True,
     ).sample(frac=1, random_state=42)
-    return frames, identities, keys
+    return frames, identities
 
 
 def test_attach_peptide_identities_matches_keys_preserving_scored_frames(peptide_identity_inputs):
-    frames, identities, _ = peptide_identity_inputs
+    frames, identities = peptide_identity_inputs
     attached = attach_peptide_identities(frames, identities)
     assert list(attached) == list(frames)
     for model, frame in frames.items():
@@ -294,15 +288,15 @@ def test_attach_peptide_identities_matches_keys_preserving_scored_frames(peptide
 
 @pytest.mark.parametrize("invalid", ["missing", "extra", "duplicate", "wrong-entry", "models", "keys", "column"])
 def test_attach_peptide_identities_rejects_inexact_entry_mapping(peptide_identity_inputs, invalid):
-    frames, identities, keys = peptide_identity_inputs
-    extra = identities.iloc[:1].assign(**{keys[-1]: "extra"})
+    frames, identities = peptide_identity_inputs
+    extra = identities.iloc[:1].assign(input_entry_id="extra")
     malformed = {
         "missing": identities.iloc[:-1],
         "extra": pd.concat([identities, extra], ignore_index=True),
         "duplicate": pd.concat([identities, identities.iloc[:1]], ignore_index=True),
         "wrong-entry": pd.concat([extra, identities.iloc[1:]], ignore_index=True),
         "models": identities.assign(model="unknown"),
-        "keys": identities.assign(**{keys[-1]: None}),
+        "keys": identities.assign(input_entry_id=None),
         "column": identities.drop(columns="predicted_peptide_id"),
     }[invalid]
     with pytest.raises(ValueError, match="[Pp]eptide"):
@@ -310,7 +304,7 @@ def test_attach_peptide_identities_rejects_inexact_entry_mapping(peptide_identit
 
 
 def test_attach_peptide_identities_rejects_overwrite(peptide_identity_inputs):
-    frames, identities, _ = peptide_identity_inputs
+    frames, identities = peptide_identity_inputs
     frames["first"] = frames["first"].assign(predicted_peptide_id="existing")
     with pytest.raises(ValueError, match="already exists"):
         attach_peptide_identities(frames, identities)

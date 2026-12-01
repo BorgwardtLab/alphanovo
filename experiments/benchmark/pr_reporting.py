@@ -1,10 +1,7 @@
 """Validated precision curves, bootstrap bands, and availability reporting."""
 
 import hashlib
-import json
-import os
-from collections.abc import Collection, Mapping, Sequence
-from concurrent.futures import ProcessPoolExecutor
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -13,7 +10,6 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 
-from experiments.benchmark.evaluation import PSM_STATUSES
 from experiments.benchmark.staging import normalize_species
 
 AvailabilityStatus = Literal[
@@ -22,7 +18,6 @@ AvailabilityStatus = Literal[
     "missing_species",
     "unsweepable",
     "insufficient_variation",
-    "not_evaluated",
 ]
 _AVAILABILITY_COLUMNS = ["dataset", "species", "model", "status", "detail"]
 
@@ -33,34 +28,6 @@ class PrCurveCatalog:
 
     curves: dict[str, dict[str, dict[str, pd.DataFrame]]]
     availability: pd.DataFrame
-
-
-@dataclass(frozen=True)
-class PrCurveRequirements:
-    """Expected inputs and validation policy for precision curves.
-
-    Parameters
-    ----------
-    expected_species : mapping, optional
-        Expected species per benchmark.
-    require_complete : bool, default=False
-        Require complete species coverage, exact PSM denominators, and
-        observed export statuses.
-    expected_models : mapping, optional
-        Expected sweepable models per benchmark. Required in strict mode.
-    expected_counts : mapping, optional
-        Exact per-benchmark, per-species PSM counts. Strict mode reads
-        manifest metadata when these counts are not supplied.
-    evaluated_pairs : collection of tuple, optional
-        Model/benchmark pairs known to have benchmark metrics. Other pairs are
-        reported as ``not_evaluated`` in permissive mode.
-    """
-
-    expected_species: Mapping[str, Collection[str]] | None = None
-    require_complete: bool = False
-    expected_models: Mapping[str, Collection[str]] | None = None
-    expected_counts: Mapping[str, Mapping[str, int]] | None = None
-    evaluated_pairs: Collection[tuple[str, str]] | None = None
 
 
 @dataclass(frozen=True)
@@ -94,7 +61,7 @@ class PrBootstrapConfig:
 
 @dataclass(frozen=True)
 class PrCurveSettings:
-    """Configure precision-curve resolution, uncertainty, and parallelism.
+    """Configure precision-curve resolution and uncertainty.
 
     Parameters
     ----------
@@ -102,20 +69,14 @@ class PrCurveSettings:
         Maximum tied confidence thresholds retained per curve.
     bootstrap : PrBootstrapConfig, optional
         Benchmark-entry bootstrap configuration. ``None`` omits confidence bands.
-    workers : int, default=1
-        Processes used to build per-model curves. Seeds derive from each
-        dataset/species/model key, so scheduling does not affect results.
     """
 
     n_points: int = 200
     bootstrap: PrBootstrapConfig | None = None
-    workers: int = 1
 
     def __post_init__(self) -> None:
         if self.n_points < 1:
             raise ValueError("n_points must be positive")
-        if self.workers < 1:
-            raise ValueError("workers must be positive")
 
 
 def precision_band(
@@ -153,14 +114,6 @@ def precision_band(
         frame[columns[1]].to_numpy(dtype=float),
         frame[columns[2]].to_numpy(dtype=float),
     )
-
-
-@dataclass(frozen=True)
-class _CellPrSpec:
-    expected_species: frozenset[str]
-    denominator_counts: dict[str, int]
-    require_complete: bool
-    require_species: bool
 
 
 def _ranked_scores(frame: pd.DataFrame) -> pd.Series:
@@ -316,88 +269,28 @@ def precision_coverage_curve(
     return coverage, precision, thresholds
 
 
-def _status_sidecar(root: Path, model: str, cell: str) -> Path:
-    return root / "psm" / f"{model}_{cell}.status.json"
+def _read_psm(path: Path) -> tuple[pd.DataFrame | None, AvailabilityStatus, str]:
+    if not path.exists():
+        return None, "missing_export", "per-PSM export is absent"
+    columns = pd.read_csv(path, nrows=0).columns
+    if "score" not in columns:
+        return None, "unsweepable", ""
 
-
-@dataclass(frozen=True)
-class _PsmExportStatus:
-    """Export status after schema and configured scientific checks."""
-
-    status: str
-    detail: str
-
-
-def _read_export_status(root: Path, model: str, cell: str) -> _PsmExportStatus | None:
-    """Read availability from the actual table; descriptive notes are optional."""
-    csv = root / "psm" / f"{model}_{cell}.csv"
-    if csv.is_file():
-        columns = set(pd.read_csv(csv, nrows=0).columns)
-        status = "observed" if "score" in columns else "correctness_only"
-        return _PsmExportStatus(status, "")
-    path = _status_sidecar(root, model, cell)
-    if not path.is_file():
-        return None
-    payload = json.loads(path.read_text())
-    status = payload["status"]
-    if status not in PSM_STATUSES:
-        raise ValueError(f"{path} has invalid export status: {status!r}")
-    return _PsmExportStatus(status, str(payload.get("detail", "")))
-
-
-def _read_psm(
-    path: Path,
-    *,
-    require_species: bool,
-) -> pd.DataFrame:
-    required = {"is_correct", "score", "emitted"} | ({"species"} if require_species else set())
-    frame = pd.read_csv(path, usecols=lambda column: column in required)
-    missing = sorted(required.difference(frame.columns))
+    required = {"is_correct", "score", "emitted", "species"}
+    missing = sorted(required.difference(columns))
     if missing:
         raise ValueError(f"{path} is missing required columns: {', '.join(missing)}")
-    if require_species:
-        present = frame["species"].notna()
-        frame.loc[present, "species"] = frame.loc[present, "species"].map(normalize_species)
-    return frame
+    frame = pd.read_csv(path, usecols=list(required))
+    present = frame["species"].notna()
+    frame.loc[present, "species"] = frame.loc[present, "species"].map(normalize_species)
+    return frame, "observed", ""
 
 
-def _manifest_spectrum_counts(root: Path, cell: str) -> dict[str, int]:
-    path = root / "manifests" / cell / "metadata.json"
-    if not path.exists():
-        raise FileNotFoundError(f"{cell}: missing manifest metadata: {path}")
-    payload = json.loads(path.read_text())
-    outputs = payload.get("outputs")
-    if not isinstance(outputs, dict) or not outputs:
-        raise ValueError(f"{path} has no output PSM counts")
-    counts: dict[str, int] = {}
-    for species, details in outputs.items():
-        if not isinstance(details, dict) or "retained" not in details:
-            raise ValueError(f"{path} has no retained count for {species}")
-        normalized = normalize_species(str(species))
-        if normalized in counts:
-            raise ValueError(f"{path} has duplicate normalized species {normalized}")
-        count = int(details["retained"])
-        if count < 0:
-            raise ValueError(f"{path} has a negative retained count for {species}")
-        counts[normalized] = count
-    recorded_total = int(payload.get("retained", -1))
-    if sum(counts.values()) != recorded_total:
-        raise ValueError(
-            f"{path} retained total is inconsistent: species sum {sum(counts.values())}, recorded {recorded_total}"
-        )
-    return counts
-
-
-def _curve_frame(
-    frame: pd.DataFrame,
-    n_points: int,
-    total: int | None = None,
-) -> pd.DataFrame | None:
+def _curve_frame(frame: pd.DataFrame, n_points: int) -> pd.DataFrame | None:
     scores = _ranked_scores(frame)
     if scores.nunique() < 2:
         return None
-    denominator = len(frame) if total is None else total
-    recall, coverage, precision, thresholds = _ranked_curve(frame, n_points, denominator)
+    recall, coverage, precision, thresholds = _ranked_curve(frame, n_points, len(frame))
     curve = pd.DataFrame(
         {
             "recall": recall,
@@ -408,43 +301,13 @@ def _curve_frame(
     )
     curve.attrs["n_scored"] = int(scores.notna().sum())
     curve.attrs["n_predictions"] = len(frame)
-    curve.attrs["n_total"] = denominator
+    curve.attrs["n_total"] = len(frame)
     return curve
 
 
 def _derived_bootstrap_seed(config: PrBootstrapConfig, key: str) -> int:
     payload = f"{config.seed}:{key}".encode()
     return int.from_bytes(hashlib.sha256(payload).digest()[:8], "little")
-
-
-PR_BAND_CACHE_ENV = "BENCHMARK_PR_BAND_CACHE"
-
-
-def _band_cache_key(
-    strata: Sequence[tuple[pd.DataFrame, int]],
-    thresholds: np.ndarray,
-    config: PrBootstrapConfig,
-    key: str,
-) -> str:
-    """Key the bootstrap cache by its in-memory rows, grid, denominators and configuration."""
-    digest = hashlib.sha256(b"pr-band-v2")
-    digest.update(f"\0{key}\0".encode())
-    digest.update(f"{config.num_replicates}:{config.confidence_level}:{config.seed}:{len(thresholds)}\0".encode())
-    digest.update(thresholds.astype("<f8").tobytes())
-    for stratum, total in strata:
-        digest.update(f"{total}:{len(stratum)}\0".encode())
-        digest.update(_ranked_scores(stratum).to_numpy("<f8").tobytes())
-        digest.update(stratum["is_correct"].to_numpy(bool).tobytes())
-    return digest.hexdigest()
-
-
-def _band_cache_dir() -> Path | None:
-    location = os.environ.get(PR_BAND_CACHE_ENV)
-    if not location:
-        return None
-    path = Path(location)
-    path.mkdir(parents=True, exist_ok=True)
-    return path
 
 
 def _bootstrap_strata(
@@ -616,26 +479,10 @@ def _attach_precision_bands(
     total = int(curve.attrs["n_total"])
     strata = _bootstrap_strata(frame, total, strata_counts)
 
-    # The bootstrap is 62% of a curve render and deterministic in its inputs, so a re-render of
-    # unchanged predictions should not pay for it twice. Six 400-point vectors per curve, ~19 KB,
-    # against 1.35 s of compute.
-    cache_dir = _band_cache_dir()
-    cache_path = None
-    if cache_dir is not None:
-        cache_path = cache_dir / f"{_band_cache_key(strata, thresholds, config, key)}.npz"
-        if cache_path.is_file():
-            with np.load(cache_path) as cached:
-                for x_metric in ("recall", "coverage"):
-                    for suffix in ("low", "high", "support"):
-                        curve[f"{x_metric}_precision_ci_{suffix}"] = cached[f"{x_metric}_{suffix}"]
-            _attach_bootstrap_attrs(curve, config)
-            return
-
     hits, kept = _bootstrap_ranked_counts(strata, thresholds, config, key)
     precision = np.full(hits.shape, np.nan)
     np.divide(hits, kept, out=precision, where=kept > 0)
 
-    bands: dict[str, np.ndarray] = {}
     for x_metric, samples in (("recall", hits / total), ("coverage", kept / total)):
         low, high, support = _interpolated_precision_band(
             samples,
@@ -646,22 +493,7 @@ def _attach_precision_bands(
         curve[f"{x_metric}_precision_ci_low"] = low
         curve[f"{x_metric}_precision_ci_high"] = high
         curve[f"{x_metric}_precision_ci_support"] = support
-        bands[f"{x_metric}_low"] = low
-        bands[f"{x_metric}_high"] = high
-        bands[f"{x_metric}_support"] = support
 
-    if cache_path is not None:
-        # Written through a sibling temp file: several models render concurrently and a reader must
-        # never observe a half-written band.
-        temporary = cache_path.with_suffix(f".{os.getpid()}.tmp.npz")
-        np.savez(temporary, **bands)
-        temporary.replace(cache_path)
-
-    _attach_bootstrap_attrs(curve, config)
-
-
-def _attach_bootstrap_attrs(curve: pd.DataFrame, config: PrBootstrapConfig) -> None:
-    """Attach the same bootstrap metadata to newly computed and cached curves."""
     curve.attrs["bootstrap_method"] = "species-stratified benchmark-entry bootstrap"
     curve.attrs["bootstrap_replicates"] = config.num_replicates
     curve.attrs["bootstrap_confidence_level"] = config.confidence_level
@@ -686,112 +518,18 @@ def _availability_row(
     }
 
 
-def _read_species_model_frame(
-    root: Path,
-    cell: str,
-    model: str,
-    spec: _CellPrSpec,
-    evaluated_pairs: Collection[tuple[str, str]] | None,
-) -> tuple[pd.DataFrame | None, AvailabilityStatus | None, str]:
-    if evaluated_pairs is not None and (model, cell) not in evaluated_pairs:
-        if spec.require_complete:
-            raise ValueError(f"{model}/{cell}: expected model/dataset pair was not evaluated")
-        return None, "not_evaluated", "model/dataset has no observed benchmark metrics"
+def _species_curve(
+    frame: pd.DataFrame, settings: PrCurveSettings, key: str
+) -> tuple[pd.DataFrame | None, AvailabilityStatus, str]:
+    if frame.empty:
+        return None, "missing_species", "species is absent from the per-PSM export"
+    curve = _curve_frame(frame, settings.n_points)
+    if curve is None:
+        return None, "insufficient_variation", "fewer than two distinct non-NaN scores among emitted predictions"
 
-    csv_path = root / "psm" / f"{model}_{cell}.csv"
-    if spec.require_complete:
-        frame = _read_cell_psm(root, cell, (model, csv_path), spec)
-        if frame is None or not _has_expected_cell_counts(frame, cell, model, spec):
-            raise AssertionError("strict PSM validation returned no frame")
-        return frame, None, ""
-
-    export_status = _read_export_status(root, model, cell)
-    if not csv_path.exists():
-        if export_status is not None and export_status.status == "unsweepable":
-            return None, "unsweepable", export_status.detail
-        return None, "missing_export", "per-PSM export is absent"
-    # Correctness-only exports support resampling but have no confidence to rank by.
-    if export_status is not None and export_status.status == "correctness_only":
-        return None, "unsweepable", export_status.detail
-    return _read_psm(csv_path, require_species=True), None, ""
-
-
-def _species_model_curves(
-    frame: pd.DataFrame,
-    model_cell: tuple[str, str],
-    species_order: Sequence[str],
-    spec: _CellPrSpec,
-    settings: PrCurveSettings,
-) -> tuple[dict[str, pd.DataFrame], list[dict[str, str]]]:
-    model, cell = model_cell
-    curves: dict[str, pd.DataFrame] = {}
-    availability: list[dict[str, str]] = []
-    for species in species_order:
-        species_frame = frame.loc[frame["species"].eq(species)].copy()
-        if species_frame.empty:
-            if spec.require_complete:
-                raise ValueError(f"{model}/{cell}: PSM export is missing expected species: {species}")
-            availability.append(
-                _availability_row(
-                    cell,
-                    species,
-                    model,
-                    "missing_species",
-                    "species is absent from the per-PSM export",
-                )
-            )
-            continue
-
-        total = spec.denominator_counts[species] if spec.require_complete else len(species_frame)
-        curve = _curve_frame(species_frame, settings.n_points, total)
-        if curve is None:
-            if spec.require_complete:
-                raise ValueError(f"{model}/{cell}/{species}: insufficient score variation for a precision-recall curve")
-            availability.append(
-                _availability_row(
-                    cell,
-                    species,
-                    model,
-                    "insufficient_variation",
-                    "fewer than two distinct non-NaN scores among emitted predictions",
-                )
-            )
-            continue
-        if settings.bootstrap is not None:
-            _attach_precision_bands(
-                curve,
-                species_frame,
-                {species: total},
-                settings.bootstrap,
-                f"{cell}/{species}/{model}",
-            )
-
-        curves[species] = curve
-        availability.append(
-            _availability_row(
-                cell,
-                species,
-                model,
-                "observed",
-                f"{curve.attrs['n_scored']} scored predictions from {len(species_frame)} reference PSMs",
-            )
-        )
-    return curves, availability
-
-
-def _model_curve_task(
-    task: tuple[Path, str, str, _CellPrSpec, PrCurveSettings, Collection[tuple[str, str]] | None, Sequence[str]],
-) -> tuple[str, AvailabilityStatus | None, str, dict[str, pd.DataFrame] | None, list[dict[str, str]]]:
-    """Build one model's species curves in a process-pool worker.
-
-    Return the model name with its curves so results can be collected in any order.
-    """
-    root, cell, model, spec, settings, evaluated_pairs, species_order = task
-    frame, status, detail = _read_species_model_frame(root, cell, model, spec, evaluated_pairs)
-    if frame is None:
-        return model, status, detail, None, []
-    curves, availability = _species_model_curves(frame, (model, cell), species_order, spec, settings)
-    return model, None, "", curves, availability
+    if settings.bootstrap is not None:
+        _attach_precision_bands(curve, frame, None, settings.bootstrap, key)
+    return curve, "observed", f"{curve.attrs['n_scored']} scored predictions from {len(frame)} reference PSMs"
 
 
 def load_species_pr_curves(
@@ -799,195 +537,42 @@ def load_species_pr_curves(
     expected_species: Mapping[str, Sequence[str]],
     models: Sequence[str],
     settings: PrCurveSettings | None = None,
-    requirements: PrCurveRequirements | None = None,
 ) -> PrCurveCatalog:
-    """Load one curve and availability state for every expected tuple.
-
-    CSV columns determine export availability. A partial CSV contributes curves
-    for species it contains while absent
-    expected species receive ``missing_species`` rows. Configured model/dataset
-    pairs absent from ``requirements.evaluated_pairs`` are reported as
-    ``not_evaluated`` rather than as missing exports.
-
-    Strict mode requires confidence scores and exact per-species PSM counts
-    as curve denominators. It fails on partial comparisons.
+    """Load precision curves and availability for each requested species and model.
 
     Parameters
     ----------
     root : pathlib.Path
-        Benchmark root containing ``psm`` exports and manifest metadata.
+        Benchmark root containing per-model PSM exports.
     expected_species : mapping
-        Expected species per benchmark dataset, in display order.
+        Species per benchmark dataset, in display order.
     models : sequence of str
-        Models considered in permissive mode.
+        Model identities in configuration order.
     settings : PrCurveSettings, optional
         Curve resolution and optional bootstrap-band configuration.
-    requirements : PrCurveRequirements, optional
-        Expected models, PSM counts, evaluated pairs, and strict
-        validation policy.
 
     Returns
     -------
     PrCurveCatalog
-        Species-specific curves and availability records.
-
-    Raises
-    ------
-    ValueError
-        If strict loading finds a missing, partial, stale, or unsweepable
-        expected export.
+        Species-specific curves and an availability record for each requested
+        combination. Exports without a score column are unsweepable.
     """
     settings = settings or PrCurveSettings()
-    requirements = requirements or PrCurveRequirements()
-    if requirements.require_complete and requirements.expected_models is None:
-        raise ValueError("expected_models is required when require_complete=True")
-
     curves: dict[str, dict[str, dict[str, pd.DataFrame]]] = {}
     availability: list[dict[str, str]] = []
-    for cell, configured_species in expected_species.items():
+    for dataset, configured_species in expected_species.items():
         species_order = list(dict.fromkeys(normalize_species(value) for value in configured_species))
-        spec = _cell_pr_spec(root, cell, requirements)
-        if spec.expected_species and set(species_order) != spec.expected_species:
-            raise ValueError(
-                f"{cell}: configured species disagree with curve requirements: "
-                f"configured={sorted(species_order)}, required={sorted(spec.expected_species)}"
-            )
-        curves[cell] = {species: {} for species in species_order}
-        cell_models = requirements.expected_models[cell] if requirements.expected_models is not None else models
-
-        tasks = [
-            (root, cell, model, spec, settings, requirements.evaluated_pairs, species_order)
-            for model in dict.fromkeys(cell_models)
-        ]
-        # One process per model shares the PSM read across species. Seeds derive from
-        # cell/species/model, so partitioning work does not change the result.
-        if settings.workers > 1 and len(tasks) > 1:
-            with ProcessPoolExecutor(max_workers=min(settings.workers, len(tasks))) as pool:
-                results = list(pool.map(_model_curve_task, tasks))
-        else:
-            results = [_model_curve_task(task) for task in tasks]
-
-        assert len(results) == len(tasks), "every model task must return exactly one result"
-        for model, status, detail, model_curves, model_availability in results:
-            if model_curves is None:
-                if status is None:
-                    raise AssertionError("missing species frame has no availability status")
-                availability.extend(
-                    _availability_row(cell, species, model, status, detail) for species in species_order
-                )
-                continue
-            for species, curve in model_curves.items():
-                curves[cell][species][model] = curve
-            availability.extend(model_availability)
-
-    availability_frame = pd.DataFrame(availability, columns=_AVAILABILITY_COLUMNS)
-    return PrCurveCatalog(curves=curves, availability=availability_frame)
-
-
-def _cell_pr_spec(root: Path, cell: str, requirements: PrCurveRequirements) -> _CellPrSpec:
-    expected_species = requirements.expected_species
-    if not requirements.require_complete:
-        species = (
-            frozenset(normalize_species(value) for value in expected_species[cell])
-            if expected_species is not None
-            else frozenset()
-        )
-        return _CellPrSpec(
-            expected_species=species,
-            denominator_counts={},
-            require_complete=False,
-            require_species=expected_species is not None,
-        )
-
-    expected_counts = requirements.expected_counts
-    if expected_counts is None or cell not in expected_counts:
-        denominator_counts = _manifest_spectrum_counts(root, cell)
-    else:
-        denominator_counts = {
-            normalize_species(species): int(count) for species, count in expected_counts[cell].items()
-        }
-        if not denominator_counts or any(count <= 0 for count in denominator_counts.values()):
-            raise ValueError(f"{cell}: expected PSM counts must be positive")
-
-    species = frozenset(denominator_counts)
-    if expected_species is not None:
-        configured = {normalize_species(value) for value in expected_species[cell]}
-        if configured != species:
-            raise ValueError(
-                f"{cell}: configured species disagree with PSM counts: "
-                f"configured={sorted(configured)}, counted={sorted(species)}"
-            )
-    return _CellPrSpec(
-        expected_species=species,
-        denominator_counts=denominator_counts,
-        require_complete=True,
-        require_species=True,
-    )
-
-
-def _read_cell_psm(
-    root: Path,
-    cell: str,
-    model_path: tuple[str, Path],
-    spec: _CellPrSpec,
-) -> pd.DataFrame | None:
-    model, path = model_path
-    if spec.require_complete and not path.exists():
-        raise ValueError(f"{model}/{cell}: missing PSM export: {path}")
-    if path.exists() and spec.require_complete:
-        status = _read_export_status(root, model, cell)
-        if status is None or status.status != "observed":
-            raise ValueError(f"{model}/{cell}: expected an observed export status, found {status}")
-
-    frame = _read_psm(
-        path,
-        require_species=spec.require_species,
-    )
-    if not frame.empty:
-        return frame
-    if spec.require_complete:
-        raise ValueError(f"{model}/{cell}: empty PSM export")
-    logger.warning(f"empty PSM export: {path}")
-    return None
-
-
-def _has_expected_cell_counts(
-    frame: pd.DataFrame,
-    cell: str,
-    model: str,
-    spec: _CellPrSpec,
-) -> bool:
-    if not spec.expected_species:
-        return True
-
-    observed_counts = frame["species"].value_counts().astype(int).to_dict()
-    observed_species = set(observed_counts)
-    if spec.require_complete:
-        unexpected = observed_species - spec.expected_species
-        missing = spec.expected_species - observed_species
-        if missing:
-            raise ValueError(f"{model}/{cell}: PSM export is missing expected species: {sorted(missing)}")
-        excess = {
-            species: count
-            for species, count in observed_counts.items()
-            if species in spec.denominator_counts and count > spec.denominator_counts[species]
-        }
-        if unexpected or excess:
-            raise ValueError(
-                f"{model}/{cell}: PSM predictions exceed the PSM denominator: "
-                f"unexpected_species={sorted(unexpected)}, excess_counts={excess}, "
-                f"expected={spec.denominator_counts}"
-            )
-        return True
-
-    if observed_species == spec.expected_species:
-        return True
-    logger.warning(
-        f"{model}/{cell}: omitting incomplete PSM export "
-        f"({len(observed_species & spec.expected_species)}/"
-        f"{len(spec.expected_species)} expected species)"
-    )
-    return False
+        curves[dataset] = {species: {} for species in species_order}
+        for model in dict.fromkeys(models):
+            frame, status, detail = _read_psm(root / "psm" / f"{model}_{dataset}.csv")
+            for species in species_order:
+                if frame is not None:
+                    species_frame = frame.loc[frame["species"].eq(species)]
+                    curve, status, detail = _species_curve(species_frame, settings, f"{dataset}/{species}/{model}")
+                    if curve is not None:
+                        curves[dataset][species][model] = curve
+                availability.append(_availability_row(dataset, species, model, status, detail))
+    return PrCurveCatalog(curves, pd.DataFrame(availability, columns=_AVAILABILITY_COLUMNS))
 
 
 def load_regime_pr_curves(
@@ -1029,14 +614,13 @@ def load_regime_pr_curves(
     curves: dict[str, dict[str, pd.DataFrame]] = {label: {} for label, _ in regime_groups}
     for model in dict.fromkeys(models):
         csv_path = root / "psm" / f"{model}_{dataset}.csv"
-        if not csv_path.exists():
-            logger.warning(f"{model}/{dataset}: no per-PSM export at {csv_path}; omitting from every regime curve")
+        frame, status, _ = _read_psm(csv_path)
+        if frame is None:
+            if status == "missing_export":
+                logger.warning(f"{model}/{dataset}: no per-PSM export at {csv_path}; omitting from every regime curve")
+            else:
+                logger.warning(f"{model}/{dataset}: correctness-only export has no confidence to rank; omitting")
             continue
-        status = _read_export_status(root, model, dataset)
-        if status is not None and status.status == "correctness_only":
-            logger.warning(f"{model}/{dataset}: correctness-only export has no confidence to rank; omitting")
-            continue
-        frame = _read_psm(csv_path, require_species=True)
         for label, group_species in regime_groups:
             wanted = {normalize_species(value) for value in group_species}
             subset = frame.loc[frame["species"].isin(wanted)]
