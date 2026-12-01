@@ -102,19 +102,6 @@ def headline_points(data: pd.DataFrame) -> pd.DataFrame:
     return points
 
 
-def reference_note(points: pd.DataFrame) -> str:
-    counts = []
-    for species in SPECIES:
-        observed = points.loc[points.species == species, "n_psms"].unique()
-        if len(observed) != 1:
-            raise ValueError(f"{species} has inconsistent reference PSM denominators {observed}")
-        counts.append(f"{int(observed[0]):,}")
-    return (
-        "End-to-end H100 SXM rates pool actual inputs across four species. "
-        f"Reference PSMs in species order are {' / '.join(counts)}."
-    )
-
-
 def legend_item(label: str, color: ColorType, marker: str | None, *, line: bool = False) -> Line2D:
     return Line2D(
         [],
@@ -146,8 +133,8 @@ def frontier_handle() -> Line2D:
 
 
 def panels() -> tuple[plt.Figure, dict[str, Axes], dict[str, Axes]]:
-    fig = plt.figure(figsize=(COLUMN_WIDTHS_MM["double"] / MM_PER_INCH, 197 / MM_PER_INCH))
-    slots = fig.add_gridspec(2, 2, left=0.1, right=0.98, bottom=0.175, top=0.954, wspace=0.26, hspace=0.39)
+    fig = plt.figure(figsize=(COLUMN_WIDTHS_MM["double"] / MM_PER_INCH, 186 / MM_PER_INCH))
+    slots = fig.add_gridspec(2, 2, left=0.1, right=0.98, bottom=0.126, top=0.951, wspace=0.26, hspace=0.39)
     axes, details = {}, {}
     for species, letter, slot in zip(SPECIES, "abcd", slots, strict=True):
         pair = slot.subgridspec(2, 1, height_ratios=(1.85, 1), hspace=0.36)
@@ -281,21 +268,13 @@ def render(points: pd.DataFrame, out_dir: Path) -> pd.DataFrame:
     fig.legend(
         handles=handles,
         loc="lower center",
-        bbox_to_anchor=(0.52, 0.067),
+        bbox_to_anchor=(0.52, 0.012),
         ncol=4,
         fontsize=5.5,
         frameon=False,
         handlelength=2.2,
         columnspacing=1.35,
     )
-    notes = [
-        "Upper bars show throughput range and 95% recall CI. Lower axes expand AlphaNovo estimates "
-        f"and label beam width K at B = {HEADLINE_BATCH}.",
-        reference_note(points),
-    ]
-    if PHASE_ESTIMATE in competitors:
-        notes.append(f"{display_name(PHASE_ESTIMATE)} combines paired phase timings by summing seconds per spectrum.")
-    fig.text(0.095, 0.018, "\n".join(notes), fontsize=5.3, va="bottom", ha="left")
     out_dir.mkdir(parents=True, exist_ok=True)
     for extension in ("png", "pdf"):
         save_figure(fig, f"{FIGURE_NAME}.{extension}", out_dir)
