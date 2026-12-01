@@ -34,6 +34,7 @@ from alphanovo.utils.figures.figure import apply_panel_style, create_figure
 from alphanovo.utils.figures.layout import (
     add_axes_pt,
     panel_letter,
+    save_artwork,
     set_axes_rect_pt,
     set_axis_xlabel_bottom,
     set_text_bottom,
@@ -1006,8 +1007,7 @@ def _write_pseudo_fdr_note(
     (output_dir / "README.md").write_text(note)
 
 
-def _save_composite(data: FigureData, output: Path, statistics: pd.DataFrame) -> None:
-    outputs = [output, output.with_suffix(".png")]
+def _composite_figure(data: FigureData, statistics: pd.DataFrame) -> Figure:
     fig, axm = create_figure(
         nrows=1,
         ncols=PANEL_COLUMNS,
@@ -1032,19 +1032,7 @@ def _save_composite(data: FigureData, output: Path, statistics: pd.DataFrame) ->
         normalize_figure_strokes(fig)
         _draw_panel_letters(fig, benchmark_axes, hla_rows)
         _validate_figure(fig, benchmark_axes, hla_rows)
-    for destination in outputs:
-        fig.savefig(
-            destination,
-            format=destination.suffix.removeprefix("."),
-            dpi=plot_settings.export["dpi"],
-            transparent=False,
-            bbox_inches=None,
-            pad_inches=0,
-        )
-    for destination in outputs:
-        if not destination.is_file() or destination.stat().st_size == 0:
-            raise ValueError(f"Species/HLA benchmark composite output is missing or empty: {destination}")
-    plt.close(fig)
+    return fig
 
 
 @app.command()
@@ -1087,7 +1075,12 @@ def main(
     cache = output.parent / "cache/base_figure_data.zip"
     data = _load_figure_data(cache, figure_data, refresh=refresh_data)
     statistics = _score_selection_statistics(data.benchmark, output.parent, pseudo_fdr, peptide_identities)
-    _save_composite(data, output, statistics)
+    fig = _composite_figure(data, statistics)
+    try:
+        with mpl.rc_context({"savefig.transparent": False}):
+            save_artwork(fig, output)
+    finally:
+        plt.close(fig)
     _write_pseudo_fdr_note(output.parent, statistics, cache, peptide_identities=peptide_identities)
     logger.info("Saved main figure to {} and {}", output, output.with_suffix(".png"))
 

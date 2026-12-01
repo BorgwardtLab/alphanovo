@@ -1,15 +1,11 @@
 """Shared plotting conventions for benchmark publication figures."""
 
 from collections.abc import Iterable
-from pathlib import Path
 
-from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 
-from alphanovo.utils.figures.bands import validate_stroke_widths
 from alphanovo.utils.figures.baselines import BASELINE_COLORS, BASELINE_MARKERS
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import save_figure
 
 MODEL_ORDER = (
     "AlphaNovo",
@@ -117,33 +113,3 @@ def model_legend_handles(models: Iterable[str], *, markers: bool = False) -> lis
             )
         )
     return handles
-
-
-FIGURE_FORMATS = ("pdf", "png")
-
-
-def export_figure_bundle(fig: Figure, name: str, output_dir: Path) -> dict[str, Path]:
-    """Export a publication figure as PDF and 300 dpi PNG.
-
-    Parameters
-    ----------
-    fig : Figure
-        Figure to export.
-    name : str
-        Extension-free deterministic output name.
-    output_dir : Path
-        Destination directory.
-
-    Returns
-    -------
-    dict[str, Path]
-        Paths keyed by ``"pdf"`` and ``"png"``.
-    """
-    output_dir.mkdir(parents=True, exist_ok=True)
-    paths = {suffix: output_dir / f"{name}.{suffix}" for suffix in FIGURE_FORMATS}
-    fig.canvas.draw()
-    fig.set_layout_engine(None)
-    validate_stroke_widths(fig)
-    for path in paths.values():
-        save_figure(fig, path.name, output_dir, dpi=300, transparent=False)
-    return paths

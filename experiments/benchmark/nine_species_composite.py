@@ -17,9 +17,10 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.ticker import PercentFormatter
 
+from alphanovo.utils.figures.bands import validate_stroke_widths
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
-from alphanovo.utils.figures.layout import add_axes_pt, check_artwork
+from alphanovo.utils.figures.layout import add_axes_pt, save_artwork
 from experiments.benchmark.curve_products import load_pr_catalog, load_psm_counts
 from experiments.benchmark.gallery_data import BootstrapEvidence
 from experiments.benchmark.gallery_figures import intervals_from, regime_bar_panel
@@ -27,7 +28,6 @@ from experiments.benchmark.nine_species_products import BAR_METRICS, load_bootst
 from experiments.benchmark.plotting import (
     MAIN_FIGURE_EXCLUDED_MODELS,
     MODEL_ABBREVIATIONS,
-    export_figure_bundle,
     model_legend_handles,
     ordered_models,
 )
@@ -146,11 +146,6 @@ def _uncertainty_caption(curves: dict[str, dict[str, dict[str, pd.DataFrame]]], 
     )
 
 
-def _validate_geometry(figure: Figure) -> None:
-    figure.canvas.draw()
-    check_artwork(figure)
-
-
 def _fit_outer_gutters(figure: Figure) -> None:
     """Center drawn content on the manuscript canvas without scaling the artwork."""
     figure.set_dpi(plot_settings.resolution["dpi"])
@@ -198,15 +193,6 @@ def _fit_outer_gutters(figure: Figure) -> None:
         for legend, (x, y) in zip(figure.legends, legend_positions, strict=True):
             legend.set_bbox_to_anchor(((x + left) / new_width, (y + bottom) / new_height), figure.transFigure)
     assert np.allclose(figure.get_size_inches() * 72, CANVAS_SIZE_PT)
-
-
-def _export(figure: Figure, stem: str, output_dir: Path) -> dict[str, Path]:
-    try:
-        with mpl.rc_context({"savefig.bbox": None}):
-            _validate_geometry(figure)
-            return export_figure_bundle(figure, stem, output_dir)
-    finally:
-        plt.close(figure)
 
 
 def _draw_species_axis(  # noqa: PLR0913 - each axes binds a metric, its validated evidence and its column position
@@ -368,12 +354,20 @@ def render_composites(
     model_order = ordered_models(_curve_models(models)[SOURCE_BENCHMARK])
     species_order = list(counts[SOURCE_BENCHMARK])
     outputs = {}
-    with mpl.rc_context():
+    with mpl.rc_context({"savefig.transparent": False}):
         for benchmark in COMPARISON_BENCHMARKS:
             ordered_counts = {species: counts[benchmark][species] for species in species_order}
             figure = _composite_figure(catalog.curves[benchmark], direct, benchmark, ordered_counts, model_order)
             stem = _OUTPUT_STEMS[benchmark]
-            outputs[stem] = _export(figure, stem, output_dir)
+            pdf_path = output_dir / f"{stem}.pdf"
+            try:
+                figure.canvas.draw()
+                figure.set_layout_engine(None)
+                validate_stroke_widths(figure)
+                save_artwork(figure, pdf_path)
+            finally:
+                plt.close(figure)
+            outputs[stem] = {"pdf": pdf_path, "png": pdf_path.with_suffix(".png")}
     return outputs
 
 

@@ -9,6 +9,7 @@ from loguru import logger
 from matplotlib.patches import Patch
 from matplotlib.ticker import PercentFormatter
 
+from alphanovo.utils.figures.bands import validate_stroke_widths
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure
 from alphanovo.utils.figures.layout import check_artwork
@@ -20,7 +21,6 @@ from experiments.immunopeptidomics.shared.panel_style import (
     model_color,
     model_handles,
     model_marker,
-    save_figure_formats,
 )
 
 __all__ = [
@@ -29,7 +29,6 @@ __all__ = [
     "_subset_masks",
     "confidence_intervals",
     "draw_distances",
-    "save_figure_formats",
 ]
 
 COHORTS = ("HLA-I", "HLA-II", "Non-tryptic")
@@ -321,4 +320,5 @@ def draw_distances(metrics: pd.DataFrame, models: list[str], width: str, height_
     _place_count_labels(figure, regions)
     figure.canvas.draw()
     check_artwork(figure)
+    validate_stroke_widths(figure)
     return figure

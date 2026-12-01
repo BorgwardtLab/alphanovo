@@ -9,18 +9,14 @@ import typer
 from loguru import logger
 from matplotlib.ticker import LogFormatter, PercentFormatter
 
+from alphanovo.utils.figures.bands import validate_stroke_widths
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
-from alphanovo.utils.figures.layout import check_artwork
+from alphanovo.utils.figures.layout import save_artwork
 from alphanovo.utils.logging import configure_logging
 from experiments.benchmark.ptm_holdout_panels import DEFAULT_MIN_PSMS, HEAD_TO_HEAD, load_panel_data
 from experiments.benchmark.registry import DEFAULT_RUNTAG
-from experiments.immunopeptidomics.shared.panel_style import (
-    MODEL_DISPLAY,
-    model_color,
-    model_marker,
-    save_figure_formats,
-)
+from experiments.immunopeptidomics.shared.panel_style import MODEL_DISPLAY, model_color, model_marker
 
 # Adapted from alphanovo_baselines.ptm_support_performance's relationship join and
 # descriptive rank statistics, using current public products and shared styling:
@@ -89,7 +85,7 @@ def _draw_relationships(data: pd.DataFrame, statistics: pd.DataFrame, model: str
     axes[0].set_ylabel("Peptide recall\n(all reference PSMs)")
     axes[0].legend(loc="upper left", frameon=False, borderpad=plot_settings.legend["borderpad"])
     fig.tight_layout(pad=0.3, w_pad=1)
-    check_artwork(fig)
+    validate_stroke_widths(fig)
     return fig
 
 
@@ -138,7 +134,7 @@ def render(
     data.to_csv(out_dir / f"{stem}.csv", index=False)
     statistics.to_csv(out_dir / f"{stem}_statistics.csv", index=False)
     figure = _draw_relationships(data, statistics, model)
-    save_figure_formats(figure, out_dir, f"{stem}_relationships")
+    save_artwork(figure, out_dir / f"{stem}_relationships.pdf")
     plt.close(figure)
     logger.info("Saved relationships for {} modification strata and {}", len(data), MODEL_DISPLAY[model])
 

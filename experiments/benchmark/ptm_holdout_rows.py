@@ -22,7 +22,7 @@ from loguru import logger
 from alphanovo.utils.figures.bands import validate_stroke_widths
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
-from alphanovo.utils.figures.layout import add_axes_pt, check_artwork
+from alphanovo.utils.figures.layout import add_axes_pt, save_artwork
 from alphanovo.utils.figures.units import PT_PER_INCH
 from experiments.benchmark.ptm_holdout_panels import (
     CAPABILITY_COMPARISON_MODELS,
@@ -44,7 +44,7 @@ from experiments.benchmark.ptm_holdout_panels import (
     write_panel_evidence,
 )
 from experiments.benchmark.registry import DEFAULT_RUNTAG
-from experiments.immunopeptidomics.shared.panel_style import MODEL_DISPLAY, save_figure_formats
+from experiments.immunopeptidomics.shared.panel_style import MODEL_DISPLAY
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -217,15 +217,15 @@ def rows(  # noqa: PLR0913 - runtag, cell, family, metric, destination and floor
         fig.canvas.draw()
         validate_stroke_widths(fig)
         validate_legend_height(fig, legend_height_pt)
-        check_artwork(fig)
 
-        out_dir.mkdir(parents=True, exist_ok=True)
         suffix = "" if len(pages) == 1 else f"_part{page}"
-        written = save_figure_formats(fig, out_dir, f"{stem}{suffix}", savefig_kwargs={"bbox_inches": fig.bbox_inches})
+        pdf_path = out_dir / f"{stem}{suffix}.pdf"
+        save_artwork(fig, pdf_path)
         plt.close(fig)
         logger.info(
             f"{len(page_strata)} modifications x {len(columns)} metric(s), full names, "
-            f"{PAGE_W_PT / PT_PER_INCH * 25.4:.1f} x {page_h_pt / PT_PER_INCH * 25.4:.1f} mm -> {written}"
+            f"{PAGE_W_PT / PT_PER_INCH * 25.4:.1f} x {page_h_pt / PT_PER_INCH * 25.4:.1f} mm -> "
+            f"{pdf_path.with_suffix('.png')}"
         )
 
 

@@ -1,33 +1,22 @@
-"""Shared model colours, markers and editable PDF/PNG exports for benchmark panels."""
+"""Shared model styling and legends for benchmark panels."""
 
 import math
-import os
-import tempfile
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from pathlib import Path
 
-import matplotlib as mpl
 import matplotlib.pyplot as plt
-import numpy as np
 from matplotlib.artist import Artist
-from matplotlib.collections import PathCollection
-from matplotlib.text import Text
-from matplotlib.transforms import Bbox, offset_copy
-from mpl_toolkits.mplot3d import Axes3D
+from matplotlib.transforms import offset_copy
 
 from alphanovo.utils.figures.bands import validate_stroke_widths
 from alphanovo.utils.figures.baselines import BASELINE_COLORS, BASELINE_MARKERS
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.labels import compact_count
-from alphanovo.utils.figures.layout import check_artwork, extent_pt
+from alphanovo.utils.figures.layout import extent_pt, save_artwork
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
 
 COL_W = plot_settings.preset_sizes["single"] / 25.4
 DPI = 300
-
-# mkstemp creates 0600; panels live in a group-shared tree whose other artefacts are 0664, and a panel
-# only the renderer can read is useless to whoever assembles the figure.
-TILE_MODE = 0o664
 
 MODEL_ORDER = [
     "AlphaNovo",
@@ -262,119 +251,6 @@ def count_backdrop(
     return bg
 
 
-def save_figure_formats(
-    fig: plt.Figure,
-    out_dir: Path,
-    name: str,
-    *,
-    savefig_kwargs: Mapping[str, object] | None = None,
-) -> Path:
-    """Atomically save one figure as vector PDF and PNG.
-
-    Preserve the authored canvas and reject content outside it before writing.
-    Write through sibling temp files so readers never see a partial export.
-
-    Parameters
-    ----------
-    fig : plt.Figure
-        Figure to save.
-    out_dir : Path
-        Destination directory.
-    name : str
-        Output basename without an extension.
-    savefig_kwargs : Mapping[str, object] | None
-        Extra keyword arguments passed to :meth:`matplotlib.figure.Figure.savefig`.
-
-    Returns
-    -------
-    Path
-        Written PNG path; a vector PDF is written beside it.
-    """
-    kwargs = dict(savefig_kwargs or {})
-    bbox = kwargs.pop("bbox_inches", None)
-    if bbox is not None and (isinstance(bbox, str) or not np.allclose(bbox.extents, fig.bbox_inches.extents)):
-        raise ValueError("figure exports must preserve the authored canvas")
-    original_dpi = fig.dpi
-    export_dpi = kwargs.get("dpi", mpl.rcParams["savefig.dpi"])
-    if export_dpi == "figure":
-        export_dpi = original_dpi
-    try:
-        fig.set_dpi(export_dpi)
-        fig.canvas.draw()
-        validate_stroke_widths(fig)
-        validate_canvas(fig)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        with mpl.rc_context({"savefig.bbox": None}):
-            for ext in ("pdf", "png"):
-                final = out_dir / f"{name}.{ext}"
-                fd, tmp = tempfile.mkstemp(dir=out_dir, prefix=f".{name}.", suffix=f".{ext}")
-                os.close(fd)
-                try:
-                    fig.savefig(tmp, format=ext, **kwargs)
-                    os.chmod(tmp, TILE_MODE)
-                    os.replace(tmp, final)
-                except BaseException:
-                    Path(tmp).unlink(missing_ok=True)
-                    raise
-    finally:
-        fig.set_dpi(original_dpi)
-    return out_dir / f"{name}.png"
-
-
-def validate_canvas(fig: plt.Figure) -> None:
-    """Reject an overwide canvas or rendered content that extends outside it.
-
-    Parameters
-    ----------
-    fig : plt.Figure
-        Drawn figure, at the export resolution. Artist bounds respect their
-        clipping paths, so out-of-view data and ticks do not count as overflow.
-
-    Raises
-    ------
-    AssertionError
-        If the canvas exceeds the shared width or visible content escapes
-        its bounds beyond raster rounding tolerance.
-    """
-    width, height = fig.get_size_inches()
-    assert width * 25.4 <= plot_settings.preset_sizes["double"] + 1e-6, "figure exceeds maximum width"
-    renderer = fig.canvas.get_renderer()
-    artists = [artist for artist in fig.get_children() if artist is not fig.patch and artist not in fig.axes]
-    for ax in fig.axes:
-        if ax.get_visible():
-            artists.extend(artist for artist in ax.get_children() if artist is not ax.patch)
-            if isinstance(ax, Axes3D):
-                artists.extend(axis.pane for axis in (ax.xaxis, ax.yaxis, ax.zaxis))
-    for artist in artists:
-        if not artist.get_visible() or (isinstance(artist, Text) and not artist.get_text()):
-            continue
-        if isinstance(artist, PathCollection):
-            offsets = artist.get_offset_transform().transform(artist.get_offsets())
-            if not len(offsets):
-                continue
-            radius = np.sqrt(artist.get_sizes().max(initial=0)) * fig.dpi / 72 / 2
-            bounds = Bbox.from_extents(
-                *offsets.min(axis=0) - radius,
-                *offsets.max(axis=0) + radius,
-            )
-            if artist.get_clip_on() and artist.get_clip_box() is not None:
-                bounds = Bbox.intersection(bounds, artist.get_clip_box())
-        else:
-            bounds = artist.get_tightbbox(renderer)
-        if bounds is None or not np.isfinite(bounds.extents).all():
-            continue
-        assert all(
-            (
-                bounds.x0 >= -0.5,
-                bounds.y0 >= -0.5,
-                bounds.x1 <= fig.bbox.width + 0.5,
-                bounds.y1 <= fig.bbox.height + 0.5,
-            )
-        ), (
-            f"{type(artist).__name__} overflows the {width:.3f} x {height:.3f} in canvas: {np.asarray(bounds.extents) / fig.dpi} in"
-        )
-
-
 def save_legend_handles(handles: Sequence[Artist], out_dir: Path, name: str, *, ncol: int = 0) -> Path:
     """Save a compact standalone key including the proxies' marker and stroke bounds.
 
@@ -427,9 +303,13 @@ def save_legend_handles(handles: Sequence[Artist], out_dir: Path, name: str, *, 
                 ),
                 transform=fig.transFigure,
             )
-            check_artwork(fig)
-            path = save_figure_formats(fig, out_dir, name)
-            plt.close(fig)
-            return path
+            pdf = out_dir / f"{name}.pdf"
+            try:
+                validate_stroke_widths(fig)
+                with plt.rc_context({"savefig.bbox": None}):
+                    save_artwork(fig, pdf)
+            finally:
+                plt.close(fig)
+            return pdf.with_suffix(".png")
         plt.close(fig)
     raise ValueError("legend does not fit the manuscript width")
