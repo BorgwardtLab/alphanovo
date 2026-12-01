@@ -21,6 +21,7 @@ from experiments.plasma.provenance.provenance_common import load_config
 
 def main(
     config_path: Path = typer.Option(..., exists=True, dir_okay=False),
+    figure_data_dir: Path = typer.Option(..., exists=True, file_okay=False),
     output_dir: Path = typer.Option(..., file_okay=False),
 ) -> None:
     """Export the seven plasma data tables and their source multiplicity summary.
@@ -29,19 +30,20 @@ def main(
     ----------
     config_path : Path
         Figure preparation paths and the completed framework and entrapment data.
+    figure_data_dir : Path
+        Tables written by ``prepare_figure_data``.
     output_dir : Path
         New directory for Supplementary Data 1.
     """
-    run(load_config(config_path), output_dir)
+    run(load_config(config_path), figure_data_dir, output_dir)
 
 
-def run(config: dict, output_dir: Path) -> None:
+def run(config: dict, figure_dir: Path, output_dir: Path) -> None:
     """Export the supplementary tables and manuscript source multiplicities."""
     if output_dir.exists():
         raise typer.BadParameter("Supplementary data directory must not already exist", param_hint="--output-dir")
     figure = config["figure4"]
     data = config["supplementary_data"]
-    figure_dir = Path(figure["output_dir"])
     supplement = figure_dir / "supplementary"
     matching = Path(figure["ig_input_dir"])
     copies = _read_tsv(supplement / "inferred_peptide_framework_copy_counts.tsv")

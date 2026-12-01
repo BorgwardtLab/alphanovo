@@ -202,18 +202,13 @@ figure4:
   imgt_placements: ${figure4_inputs}/airr/numbering/imgt_schematic_peptide_placements.tsv
   search_yield_counts: ${figure4_inputs}/figure_inputs/search_yield/search_yield_counts.tsv
   peptide_search_assignments: ${figure4_inputs}/figure_inputs/search_yield/peptide_search_assignments.tsv
-  output_dir: ${workflow.output_root}/figure4
-
-figure4_layout:
-  fragment_label_offsets_pt: {y3: -3, b4: 3}
-  xic_legend: {loc: upper right, ncols: 2}
-  source_dir: ${figure4.output_dir}
-  output_dir: ${workflow.output_root}/figure4_composite
   cdr_evidence_dir: ${figure_inputs_dir}/selected_evidence
   pep_distribution_dir: ${figure4_inputs}/figure_inputs/pep_distribution
-  framework_null_summary: ${framework_null.output_dir}/threshold_summary.tsv
+  fragment_label_offsets_pt: {y3: -3, b4: 3}
+  xic_legend: {loc: upper right, ncols: 2}
 
 supplementary_data:
+  framework_null_summary: ${framework_null.output_dir}/threshold_summary.tsv
   framework_match_rates: ${framework_null.output_dir}/framework_match_rates.tsv
   framework_library_by_donor: ${framework_null.output_dir}/framework_library_by_donor.tsv
   entrapment_counts: ${figure4_inputs}/fdp/fdp.tsv

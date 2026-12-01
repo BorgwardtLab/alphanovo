@@ -37,16 +37,15 @@ def main(
     config = load_config(config_path)
     output_dir = output_dir.resolve()
     figure_dir = output_dir / "figure_data"
-    config["figure4"]["output_dir"] = str(figure_dir)
-    config["figure4_layout"]["source_dir"] = str(figure_dir)
-    config["figure4_layout"]["output_dir"] = str(output_dir / "figure4")
     output_dir.mkdir(parents=True, exist_ok=False)
-    prepare_figure_data.run(config)
-    render_figure_4.run(config)
+    prepare_figure_data.run(config, figure_dir)
+    render_figure_4.run(config, figure_dir, output_dir / "figure4")
     render_s10.render(figure_dir / "supplementary")
-    render_framework_null.main(Path(config["figure4_layout"]["framework_null_summary"]), figure_dir / "supplementary")
+    render_framework_null.main(
+        Path(config["supplementary_data"]["framework_null_summary"]), figure_dir / "supplementary"
+    )
     tables_dir = output_dir / "supp_data_1"
-    prepare_supplementary_data.run(config, tables_dir)
+    prepare_supplementary_data.run(config, figure_dir, tables_dir)
     write_framework_annotation(
         tables_dir / "framework_match_rates.tsv", figure_dir / "supplementary" / "framework_match_rates.tex"
     )

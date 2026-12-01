@@ -15,7 +15,6 @@ from alphanovo.utils.figures.figure import apply_panel_style, thousands_ticks
 from alphanovo.utils.figures.layout import page_point, page_rect, page_size_pt, panel_letter, save_artwork, text_width
 from alphanovo.utils.figures.units import MM_PER_INCH
 from experiments.plasma.figures.plasma_palette import SEARCH_COLORS
-from experiments.plasma.provenance.provenance_common import load_config
 
 PANELS = (
     (
@@ -50,12 +49,9 @@ COUNT_MARKERS = {
 }
 
 
-def main(
-    config_path: Path = typer.Option(Path("experiments/plasma/analysis.yaml"), exists=True, dir_okay=False),
-) -> None:
+def main(figure_data_dir: Path = typer.Option(..., exists=True, file_okay=False)) -> None:
     """Render S10 beside its prepared donor count table."""
-    directory = Path(load_config(config_path, "figure4")["output_dir"]) / "supplementary"
-    render(directory)
+    render(figure_data_dir / "supplementary")
 
 
 def render(directory: Path) -> None:

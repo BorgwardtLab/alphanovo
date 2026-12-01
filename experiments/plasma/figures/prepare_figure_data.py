@@ -45,9 +45,10 @@ class FrameworkCounts:
 
 def main(
     config_path: Path = typer.Option(Path("experiments/plasma/analysis.yaml"), exists=True, dir_okay=False),
+    output_dir: Path = typer.Option(..., file_okay=False),
 ) -> None:
     """Prepare scientific tables from the configured plasma search and repertoire matches."""
-    run(load_config(config_path))
+    run(load_config(config_path), output_dir)
 
 
 def figure_inputs(config: dict) -> None:
@@ -57,10 +58,9 @@ def figure_inputs(config: dict) -> None:
     select_cdr_example.run(config)
 
 
-def run(config: dict) -> None:
-    """Prepare the provenance, count and coverage tables consumed by the manuscript figures."""
+def run(config: dict, output_dir: Path) -> None:
+    """Prepare the provenance, count and coverage tables consumed by the manuscript figures in a new directory."""
     settings = config["figure4"]
-    output_dir = Path(settings["output_dir"])
     if output_dir.exists():
         raise typer.BadParameter("Figure output directory must not already exist", param_hint="--output-dir")
     output_dir.mkdir(parents=True)

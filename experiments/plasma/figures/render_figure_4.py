@@ -383,10 +383,9 @@ def draw_search_yield(axis: plt.Axes, counts: pd.DataFrame) -> list:
     return labelled
 
 
-def run(config: dict) -> None:
-    """Draw Figure 4 from the scientific tables and the selected raw extraction."""
-    settings = config["figure4_layout"]
-    source = Path(settings["source_dir"])
+def run(config: dict, source: Path, output: Path) -> None:
+    """Draw Figure 4 from the prepared figure tables in ``source`` into ``output``."""
+    settings = config["figure4"]
     pep = Path(settings["pep_distribution_dir"])
     evidence = Path(settings["cdr_evidence_dir"])
     example = json.loads((evidence / "example.json").read_text())
@@ -426,7 +425,7 @@ def run(config: dict) -> None:
         va="bottom",
         fontsize=plot_settings.font_sizes["medium"],
     )
-    labelled = draw_search_yield(axes["search"], pd.read_csv(config["figure4"]["search_yield_counts"], sep="\t"))
+    labelled = draw_search_yield(axes["search"], pd.read_csv(settings["search_yield_counts"], sep="\t"))
     _draw_own_coverage(axes["coverage"], pd.read_csv(source / "own_airr_imgt_coverage.tsv", sep="\t"), lanes)
     draw_distribution(
         axes["pep"],
@@ -446,7 +445,6 @@ def run(config: dict) -> None:
         settings,
     )
     _place_panels(figure, axes, caption, labelled)
-    output = Path(settings["output_dir"])
     output.mkdir(parents=True, exist_ok=True)
     try:
         layout.save_artwork(figure, output / "fig4.pdf")
@@ -604,9 +602,13 @@ def _coverage_size() -> tuple[float, float]:
     return 0.831 * sizes["0.4"] * PT_PER_MM, 0.73 * (sizes["0.2"] * PT_PER_MM + tracks)
 
 
-def main(config_path: Path = typer.Option(Path("experiments/plasma/analysis.yaml"))) -> None:
-    """Render Figure 4 using the configured search, peptide and DIA evidence tables."""
-    run(load_config(config_path))
+def main(
+    figure_data_dir: Path = typer.Option(..., exists=True, file_okay=False),
+    output_dir: Path = typer.Option(..., file_okay=False),
+    config_path: Path = typer.Option(Path("experiments/plasma/analysis.yaml")),
+) -> None:
+    """Render Figure 4 from prepared figure tables and the configured search and DIA evidence."""
+    run(load_config(config_path), figure_data_dir, output_dir)
 
 
 if __name__ == "__main__":
