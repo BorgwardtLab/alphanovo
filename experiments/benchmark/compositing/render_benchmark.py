@@ -72,6 +72,7 @@ from experiments.benchmark.plotting import (
     MAIN_FIGURE_EXCLUDED_MODELS,
     MODEL_ABBREVIATIONS,
     model_legend_handles,
+    ordered_models,
 )
 from experiments.benchmark.registry import CFG, ModelSpec, load_models
 from experiments.benchmark.report import (
@@ -470,7 +471,7 @@ def _load_benchmark_data() -> BenchmarkData:
         list(models),
         counts[DATASET],
     )
-    totals = tuple(curves._validated_pr_total(label, regime_curves[label]) for label, _ in groups)
+    totals = tuple(curves.validated_pr_total(label, regime_curves[label]) for label, _ in groups)
     if any(total is None for total in totals):
         raise ValueError("every regime curve must carry its reference PSM denominator")
     direct_prefixes = tuple(BOOTSTRAP_ROOT / DATASET / species / "bootstrap" for species in species_order)
@@ -888,13 +889,13 @@ def _benchmark_header(column: RegimeColumn, total: int) -> tuple[str, str, str]:
     members = members.strip("()")
     names = members.split(", ")
     if len(names) <= 2:
-        species_text = bars._italic(members)
+        species_text = bars.italic(members)
     else:
         midpoint = (len(names) + 1) // 2
         species_text = "\n".join(
             (
-                bars._italic(", ".join(names[:midpoint])),
-                bars._italic(", ".join(names[midpoint:])),
+                bars.italic(", ".join(names[:midpoint])),
+                bars.italic(", ".join(names[midpoint:])),
             )
         )
     return head, species_text, f"$N$ = {total:,} PSMs"
@@ -931,7 +932,7 @@ def _model_legend_label(model: str) -> str:
 def _score_selection_groups(
     data: BenchmarkData, peptide_identities: Path | None = None
 ) -> Iterator[tuple[int, Sequence[str], dict[str, pd.DataFrame]]]:
-    models = bars._lookups(data.direct, data.table, DATASET, "pep_recall")[0]
+    models = ordered_models(data.table.loc[data.table["dataset"].eq(DATASET), "model"])
     frames = {
         model: pd.read_csv(
             SOURCE_ROOT / "psm" / f"{model}_{DATASET}.csv",
@@ -1036,7 +1037,7 @@ def _draw_count_panel(ax: Axes, statistics: pd.DataFrame) -> None:
 
 def _draw_count_group(axes: AxesGrid, data: BenchmarkData, statistics: pd.DataFrame) -> None:
     assert len(axes) == 1
-    models = bars._lookups(data.direct, data.table, DATASET, "pep_recall")[0]
+    models = ordered_models(data.table.loc[data.table["dataset"].eq(DATASET), "model"])
     target = float(statistics["fdr_target"].iloc[0])
     assert statistics["fdr_target"].eq(target).all()
     for index, column in enumerate(data.columns):
@@ -1068,11 +1069,11 @@ def _draw_curve_group(axes: AxesGrid, data: BenchmarkData) -> None:
         panel_index = index + 3
         ax = axes[0][panel_index]
         frames = data.regime_curves[label]
-        curves._draw_precision_cell(ax, frames, "coverage")
+        curves.draw_precision_cell(ax, frames, "coverage")
         models = curves.ordered_models(frames)
         for model, line in zip(models, ax.lines, strict=True):
             line.set_gid(f"precision-coverage-{model}")
-        band_models = [model for model in models if curves._origin_anchored_band(frames[model], "coverage") is not None]
+        band_models = [model for model in models if curves.origin_anchored_band(frames[model], "coverage") is not None]
         for model, band in zip(band_models, ax.collections, strict=True):
             band.set_gid(f"precision-coverage-band-{model}")
         ax.set_xlim(0, 1)
@@ -1128,7 +1129,7 @@ def _draw_benchmark(fig: Figure, axes: AxesGrid, data: BenchmarkData, statistics
     cell_width = _position_benchmark_axes(axes)
     _draw_count_group(axes, data, statistics)
     _draw_curve_group(axes, data)
-    legend_models = bars._lookups(data.direct, data.table, DATASET, "pep_recall")[0]
+    legend_models = ordered_models(data.table.loc[data.table["dataset"].eq(DATASET), "model"])
     _draw_model_legend(fig, legend_models)
     titles = [text.get_text() for text in _benchmark_header_artists(fig, axes)[0]]
     expected_titles = [_benchmark_header(column, data.totals[index])[0] for index, column in enumerate(data.columns)]

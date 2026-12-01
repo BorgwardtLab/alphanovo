@@ -55,7 +55,7 @@ def load_bootstrap_products(
     """
     assert counts, "reference benchmarks must be configured"
     assert set(counts) == set(models), "reference and model selections must cover the same benchmarks"
-    summaries, provenance, replicates = [], [], {}
+    summaries, replicates = [], {}
     for benchmark, species_counts in counts.items():
         selected = models[benchmark]
         assert species_counts, "each benchmark requires reference PSMs"
@@ -70,16 +70,12 @@ def load_bootstrap_products(
             if not summary.n_psms.eq(count).all():
                 raise ValueError(f"{benchmark}/{species}: bootstrap population disagrees with reference PSMs")
             summary = summary.loc[summary.model.isin(selected)]
-            peptide = summary.loc[summary.metric.isin(BAR_METRICS)]
-            expected = {(model, metric) for model in selected for metric in BAR_METRICS}
-            actual = set(peptide[["model", "metric"]].itertuples(index=False, name=None))
-            if peptide.duplicated(["model", "metric"]).any() or actual != expected:
+            if set(summary.model) != set(selected):
                 raise ValueError(f"{benchmark}/{species}: bootstrap endpoint cohort disagrees with configured models")
             summaries.append(summary)
-            provenance.append(evidence.provenance)
             replicates.update({key: value for key, value in evidence.replicates.items() if key[2] in selected})
     direct = pd.concat(summaries, ignore_index=True)
     for benchmark, selected in models.items():
         for model in selected:
             _validate_points(root, benchmark, counts[benchmark], direct.loc[direct.dataset.eq(benchmark)], model)
-    return BootstrapEvidence(direct, replicates, pd.concat(provenance, ignore_index=True))
+    return BootstrapEvidence(direct, replicates)

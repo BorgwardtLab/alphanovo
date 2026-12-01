@@ -8,39 +8,25 @@ from matplotlib.axes import Axes
 
 from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.defaults import plot_settings
-from experiments.benchmark.plotting import (
-    DISPLAY_LABELS,
-    draw_missing_mark,
-    ordered_models,
-)
+from experiments.benchmark.plotting import DISPLAY_LABELS
 
 POOLED_REGIME = "non_tryptic"
 
-_UNAVAILABLE_ANNOTATION_Y = 0.78
-# Print each bar's point estimate beside it in the regime panels. Off restores the
-# bare-bar look; the interval caps still carry the uncertainty either way.
-REGIME_BAR_VALUE_LABELS = True
 
+def italic(text: str) -> str:
+    """Format a species label in mathtext italics.
 
-_StatusLookup = Mapping[tuple[str, str], str]
-_IntervalLookup = Mapping[tuple[str, str], tuple[float, float, float]]
+    Parameters
+    ----------
+    text : str
+        Single-line species label.
 
-
-def _label(value: str) -> str:
-    return DISPLAY_LABELS.get(value, value.replace("_", " "))
-
-
-def _italic(text: str) -> str:
-    """Render a single-line label as mathtext italic (for species names)."""
-    return "$\\mathit{" + text.replace(" ", r"\ ") + "}$"
-
-
-def _metric_panel_label(metric: str) -> str:
-    """Format a metric name as a single-line axis label.
-
-    Keep rotated y-axis labels on one line to limit their horizontal width.
+    Returns
+    -------
+    str
+        Italic mathtext with spaces preserved.
     """
-    return _label(metric)
+    return "$\\mathit{" + text.replace(" ", r"\ ") + "}$"
 
 
 def _require_columns(frame: pd.DataFrame, required: set[str], frame_name: str) -> None:
@@ -49,10 +35,24 @@ def _require_columns(frame: pd.DataFrame, required: set[str], frame_name: str) -
         raise ValueError(f"{frame_name} is missing required columns: {', '.join(missing)}")
 
 
-def _intervals_from(
-    frame: pd.DataFrame, dataset: str, metric: str
-) -> dict[tuple[str, str], tuple[float, float, float]]:
-    """Index one bootstrap frame's finite, ordered intervals by species and model."""
+def intervals_from(frame: pd.DataFrame, dataset: str, metric: str) -> dict[tuple[str, str], tuple[float, float, float]]:
+    """Index bootstrap estimates for one dataset and metric.
+
+    Parameters
+    ----------
+    frame : pandas.DataFrame
+        Direct bootstrap summary.
+    dataset : str
+        Benchmark dataset.
+    metric : str
+        Metric in the bootstrap summary.
+
+    Returns
+    -------
+    dict
+        Point and interval endpoints keyed by species and model. Endpoints
+        may be missing for a finite point estimate.
+    """
     _require_columns(
         frame,
         {"dataset", "species", "model", "metric", "point", "ci_low", "ci_high"},
@@ -67,40 +67,6 @@ def _intervals_from(
         if np.isfinite(point):
             intervals[(str(row.species), str(row.model))] = (point, low, high)
     return intervals
-
-
-def _lookups(
-    direct: pd.DataFrame,
-    table: pd.DataFrame,
-    dataset: str,
-    metric: str,
-) -> tuple[list[str], dict[tuple[str, str], str], dict[tuple[str, str], tuple[float, float, float]]]:
-    status_column = f"status_{metric}"
-    _require_columns(table, {"dataset", "species", "model", status_column}, "Benchmark table")
-
-    table_rows = table[table["dataset"].eq(dataset)]
-    direct_rows = direct[direct["dataset"].eq(dataset) & direct["metric"].eq(metric)]
-    models = ordered_models([*table_rows["model"].dropna(), *direct_rows["model"].dropna()])
-    statuses = {
-        (str(row.species), str(row.model)): str(getattr(row, status_column))
-        for row in table_rows[["species", "model", status_column]].itertuples(index=False)
-    }
-    return models, statuses, _intervals_from(direct, dataset, metric)
-
-
-def _availability(
-    species: str,
-    model: str,
-    statuses: _StatusLookup,
-    intervals: _IntervalLookup,
-) -> tuple[str, tuple[float, float, float] | None]:
-    status = statuses.get((species, model), "missing")
-    interval = intervals.get((species, model))
-    if interval is not None:
-        return "observed", interval
-    if status != "not_applicable":
-        status = "missing"
-    return status, None
 
 
 def _digest_series(digest: pd.DataFrame, species: str, kind: str) -> dict[str, float]:
@@ -184,56 +150,15 @@ def regime_column_key(group_species: Sequence[str], *, is_species: bool) -> str:
     return group_species[0] if is_species else POOLED_REGIME
 
 
-def _regime_intervals(
-    column: tuple[str, Sequence[str], bool],
-    models: Sequence[str],
-    statuses: _StatusLookup,
-    intervals: _IntervalLookup,
-    pooled: _IntervalLookup,
-) -> tuple[dict[str, tuple[float, float, float]], dict[str, str]]:
-    """Resolve one interval per model for a regime column, plus its fallback status.
-
-    A single-species column reads that species' direct interval; a regime column
-    reads the PSM-pooled interval computed over the concatenated species.
-    """
-    _label_unused, group_species, is_species = column
-    key = regime_column_key(group_species, is_species=is_species)
-    source = intervals if is_species else pooled
-    resolved: dict[str, tuple[float, float, float]] = {}
-    fallbacks: dict[str, str] = {}
-    for model in models:
-        member_states = {_availability(species, model, statuses, intervals)[0] for species in group_species}
-        interval = source.get((key, model))
-        if interval is not None:
-            resolved[model] = interval
-            continue
-        fallbacks[model] = "not_applicable" if member_states == {"not_applicable"} else "missing"
-    return resolved, fallbacks
-
-
-def _regime_bar_panel(
-    ax: Axes,
-    models: Sequence[str],
-    resolved: Mapping[str, tuple[float, float, float]],
-    fallbacks: Mapping[str, str],
-) -> set[str]:
-    represented: set[str] = set()
-    points: list[float] = []
+def regime_bar_panel(ax: Axes, models: Sequence[str], resolved: Mapping[str, tuple[float, float, float]]) -> None:
     lows: list[float] = []
     highs: list[float] = []
-    positions: list[int] = []
     for position, model in enumerate(models):
-        interval = resolved.get(model)
-        if interval is None:
-            status = fallbacks.get(model, "missing")
-            draw_missing_mark(ax, position, _UNAVAILABLE_ANNOTATION_Y, status)
-            represented.add(status)
-            continue
-        point, low, high = interval
+        point, low, high = resolved[model]
         if not np.isfinite([low, high]).all():
             ax.text(
                 position,
-                _UNAVAILABLE_ANNOTATION_Y,
+                0.78,
                 "CI N/A",
                 ha="center",
                 va="top",
@@ -249,33 +174,28 @@ def _regime_bar_panel(
             width=0.7,
             zorder=2,
         )
-        if REGIME_BAR_VALUE_LABELS:
-            # Bars are vertical, so the value sits just above the upper CI cap. Near the
-            # ceiling there is no room, so the label drops inside the bar instead of
-            # overflowing the axes.
-            outside = (high if np.isfinite(high) else point) + 0.03
-            flip = outside > 0.99
-            ax.text(
-                position,
-                point - 0.03 if flip else outside,
-                f"{point:.2f}".lstrip("0") or "0",
-                ha="center",
-                va="top" if flip else "bottom",
-                fontsize=plot_settings.font_sizes["small"],
-                color="white" if flip else "#2e3440",
-                rotation=90,
-                zorder=4,
-            )
-        points.append(point)
+        # Move labels inside the bar when the upper cap is near the ceiling.
+        outside = (high if np.isfinite(high) else point) + 0.03
+        flip = outside > 0.99
+        ax.text(
+            position,
+            point - 0.03 if flip else outside,
+            f"{point:.2f}".lstrip("0") or "0",
+            ha="center",
+            va="top" if flip else "bottom",
+            fontsize=plot_settings.font_sizes["small"],
+            color="white" if flip else "#2e3440",
+            rotation=90,
+            zorder=4,
+        )
         lows.append(low)
         highs.append(high)
-        positions.append(position)
 
-    if points:
+    if lows:
         midpoint = (np.asarray(lows) + np.asarray(highs)) / 2
         errors = (np.asarray(highs) - np.asarray(lows)) / 2
         ax.errorbar(
-            positions,
+            range(len(models)),
             midpoint,
             yerr=errors,
             fmt="none",
@@ -299,7 +219,6 @@ def _regime_bar_panel(
     )
     ax.set_xlim(-0.5, len(models) - 0.5)
     ax.grid(axis="y", alpha=0.2, zorder=0)
-    return represented
 
 
 def regime_groups(digest: pd.DataFrame, species_order: list[str]) -> list[tuple[str, list[str]]]:

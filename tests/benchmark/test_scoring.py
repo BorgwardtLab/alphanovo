@@ -15,7 +15,7 @@ from alphanovo.utils.metrics import MassPrecisionRecallBatched
 from experiments.benchmark.bootstrap_metrics import COUNT_COLUMNS, _reduce, bootstrap_group, validate_outputs
 from experiments.benchmark.curve_products import curve_settings, load_pr_catalog
 from experiments.benchmark.evaluation import ENTRY_KEYS, align_predictions, load_references
-from experiments.benchmark.pr_reporting import load_regime_pr_curves, load_species_pr_curves, pr_curve
+from experiments.benchmark.pr_reporting import full_threshold_curve, load_regime_pr_curves, load_species_pr_curves
 from experiments.benchmark.score import run
 from experiments.benchmark.scoring import HEADLINE_METRICS, score_predictions, summarize_scores
 
@@ -210,7 +210,10 @@ def test_unresolved_emission_remains_an_error_at_any_confidence(
     assert metrics[HEADLINE_METRICS["aa_precision"]] == 0.5
     assert metrics[HEADLINE_METRICS["pep_recall"]] == pytest.approx(1 / 3)
     assert metrics[HEADLINE_METRICS["aa_recall"]] == pytest.approx(1 / 3)
-    np.testing.assert_array_equal(pr_curve(scored), (recall, precision, thresholds))
+    curve = full_threshold_curve(scored)
+    np.testing.assert_array_equal(
+        curve[["recall", "precision", "threshold"]].to_numpy().T, (recall, precision, thresholds)
+    )
 
 
 def test_predictions_align_by_identity_and_cannot_replace_targets(input_tables: tuple[Path, Path]):

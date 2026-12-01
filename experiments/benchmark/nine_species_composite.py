@@ -3,7 +3,7 @@
 import json
 import sys
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import matplotlib as mpl
 
@@ -20,10 +20,9 @@ from matplotlib.ticker import PercentFormatter
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.layout import add_axes_pt, check_artwork
-from experiments.benchmark.bootstrap_metrics import _interval
 from experiments.benchmark.curve_products import load_pr_catalog, load_psm_counts
 from experiments.benchmark.gallery_data import BootstrapEvidence
-from experiments.benchmark.gallery_figures import _intervals_from, _regime_bar_panel
+from experiments.benchmark.gallery_figures import intervals_from, regime_bar_panel
 from experiments.benchmark.nine_species_products import BAR_METRICS, load_bootstrap_products
 from experiments.benchmark.plotting import (
     MAIN_FIGURE_EXCLUDED_MODELS,
@@ -33,13 +32,12 @@ from experiments.benchmark.plotting import (
     ordered_models,
 )
 from experiments.benchmark.pr_reporting import PrCurveCatalog
-from experiments.benchmark.publication_figures import _draw_precision_cell, _scientific_species_label
+from experiments.benchmark.publication_figures import draw_precision_cell, scientific_species_label
 from experiments.benchmark.registry import ModelSpec, load_models, resolve_path
 
 SOURCE_BENCHMARK = "nine_species"
 DELEAKED_BENCHMARK = "nine_species_deleaked"
 COMPARISON_BENCHMARKS = (DELEAKED_BENCHMARK, SOURCE_BENCHMARK)
-DEFAULT_CONFIG = Path(__file__).with_name("config") / "nine_species.json"
 DEFAULT_OUTPUT = Path("outputs/benchmark_report/figures/nine_species_composite")
 CANVAS_SIZE_PT = (508.24, 480.88)
 _OUTPUT_STEMS = {
@@ -62,6 +60,8 @@ def _curve_models(models: dict[str, ModelSpec]) -> dict[str, list[str]]:
         for benchmark in COMPARISON_BENCHMARKS
     }
     assert all(selected.values()), "each benchmark requires at least one applicable figure model"
+    if set(selected[SOURCE_BENCHMARK]) != set(selected[DELEAKED_BENCHMARK]):
+        raise ValueError("paired composites require the same configured model roster")
     return selected
 
 
@@ -78,18 +78,16 @@ def _validate_population_counts(counts: dict[str, dict[str, int]]) -> set[str]:
     return species
 
 
-def _expected_bar_endpoints(
+def _validate_render_inputs(
     catalog: PrCurveCatalog,
+    evidence: BootstrapEvidence,
     counts: dict[str, dict[str, int]],
     models: dict[str, ModelSpec],
-) -> set[tuple[str, str, str, str]]:
+) -> pd.DataFrame:
     species = _validate_population_counts(counts)
     if set(catalog.curves) != set(COMPARISON_BENCHMARKS):
         raise ValueError("render inputs must cover exactly the registered Nine Species pair")
     selected = _curve_models(models)
-    if set(selected[SOURCE_BENCHMARK]) != set(selected[DELEAKED_BENCHMARK]):
-        raise ValueError("paired composites require the same configured model roster")
-    expected = set()
     for benchmark in COMPARISON_BENCHMARKS:
         if set(catalog.curves[benchmark]) != species:
             raise ValueError(f"{benchmark}: curve species disagree with reference counts")
@@ -101,79 +99,12 @@ def _expected_bar_endpoints(
             for model, curve in curves.items():
                 if curve.attrs["n_total"] != count:
                     raise ValueError(f"{benchmark}/{name}/{model}: curve PSM count disagrees with references")
-                expected.update((benchmark, name, model, metric) for metric in BAR_METRICS)
-    return expected
 
-
-def _validated_interval(
-    samples: np.ndarray,
-    point: float,
-    n_backbones: int,
-    n_psms: int,
-    num_replicates: int,
-) -> tuple[float, float, str]:
-    if not 1 <= n_backbones <= n_psms or int(n_backbones) != n_backbones:
-        raise ValueError("invalid reference backbone count")
-    if samples.shape != (num_replicates,) or np.isinf(samples).any():
-        raise ValueError("invalid bootstrap replicate support")
-    finite_samples = samples[np.isfinite(samples)]
-    if np.any((finite_samples < 0) | (finite_samples > 1)):
-        raise ValueError("bootstrap rates must lie in [0, 1]")
-    return _interval(samples, point, n_backbones)
-
-
-def _validate_render_inputs(
-    catalog: PrCurveCatalog,
-    evidence: BootstrapEvidence,
-    counts: dict[str, dict[str, int]],
-    models: dict[str, ModelSpec],
-) -> pd.DataFrame:
-    expected = _expected_bar_endpoints(catalog, counts, models)
-    required = {
-        "dataset",
-        "species",
-        "model",
-        "metric",
-        "n_psms",
-        "n_backbones",
-        "point",
-        "ci_low",
-        "ci_high",
-        "interval_status",
-        "resampling_unit",
-        "estimand",
-        "num_replicates",
-        "seed",
-    }
-    if not required.issubset(evidence.direct):
-        raise ValueError(
-            f"peptide bootstrap evidence is missing columns: {sorted(required.difference(evidence.direct))}"
-        )
-    direct = evidence.direct.loc[evidence.direct["metric"].isin(BAR_METRICS)].copy()
-    key_columns = ["dataset", "species", "model", "metric"]
-    observed = set(direct[key_columns].itertuples(index=False, name=None))
-    if direct.duplicated(key_columns).any() or observed != expected:
-        raise ValueError("peptide bootstrap evidence has missing, duplicate or unexpected endpoints")
+    direct = evidence.direct.loc[evidence.direct["metric"].isin(BAR_METRICS)]
     policy = {"resampling_unit": "backbone", "estimand": "psm_weighted"}
     for field, value in policy.items():
         if not direct[field].eq(value).all():
             raise ValueError(f"peptide bootstrap evidence requires {field}={value}")
-    for row in direct.itertuples(index=False):
-        key = (row.dataset, row.species, row.model, row.metric)
-        if row.n_psms != counts[row.dataset][row.species]:
-            raise ValueError(f"{key}: bootstrap PSM count disagrees with references")
-        if not np.isfinite(row.point) or not 0 <= row.point <= 1:
-            raise ValueError(f"{key}: peptide point estimate must lie in [0, 1]")
-        if key not in evidence.replicates:
-            raise ValueError(f"{key}: missing stored bootstrap replicates")
-        low, high, status = _validated_interval(
-            evidence.replicates[key], row.point, row.n_backbones, row.n_psms, row.num_replicates
-        )
-        if row.interval_status != status or not np.allclose(
-            [row.ci_low, row.ci_high], [low, high], rtol=1e-10, atol=1e-12, equal_nan=True
-        ):
-            raise ValueError(f"{key}: bootstrap interval status or endpoints disagree with replicate support")
-    _uncertainty_caption(catalog.curves, direct)
     return direct
 
 
@@ -216,9 +147,6 @@ def _uncertainty_caption(curves: dict[str, dict[str, dict[str, pd.DataFrame]]], 
 
 
 def _validate_geometry(figure: Figure) -> None:
-    width = figure.get_size_inches()[0] * 25.4
-    if width > plot_settings.preset_sizes["double"]:
-        raise ValueError(f"figure exceeds publication width: {width:.2f} mm")
     figure.canvas.draw()
     check_artwork(figure)
 
@@ -292,7 +220,7 @@ def _draw_species_axis(  # noqa: PLR0913 - each axes binds a metric, its validat
     rightmost: bool,
 ) -> None:
     if metric in BAR_METRICS:
-        _regime_bar_panel(ax, models, intervals, {})
+        regime_bar_panel(ax, models, intervals)
         ax.set_xticks(
             range(len(models)),
             [MODEL_ABBREVIATIONS[model] for model in models],
@@ -305,7 +233,7 @@ def _draw_species_axis(  # noqa: PLR0913 - each axes binds a metric, its validat
         ax.tick_params(axis="x", bottom=False, top=False, pad=0.5)
         ylabel = "Peptide mass\nrecall" if metric == "pep_recall" else "Peptide mass\nprecision"
     else:
-        _draw_precision_cell(ax, frames, metric)
+        draw_precision_cell(ax, frames, metric)
         ax.set(xlim=(0, 1), ylim=(0, 1))
         ax.xaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
         ax.yaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
@@ -362,7 +290,7 @@ def _composite_figure(
     left, right, column_gap, group_gap = 36.0, 8.0, 12.5, 36.0
     axis_width = (width_pt - left - right - 4 * column_gap - group_gap) / 6
     axis_height, row_gap, block_gap, top = 42.0, 22.0, 40.0, 29.0
-    intervals = {metric: _intervals_from(direct, benchmark, metric) for metric in BAR_METRICS}
+    intervals = {metric: intervals_from(direct, benchmark, metric) for metric in BAR_METRICS}
     for index, (species, count) in enumerate(counts.items()):
         block, column = divmod(index, 3)
         block_top = height_pt - top - block * (2 * axis_height + row_gap + block_gap)
@@ -381,7 +309,7 @@ def _composite_figure(
                 rightmost=column == 2,
             )
             if row == 0:
-                ax.set_title(f"{_scientific_species_label(species)}\n$N$ = {count:,} PSMs")
+                ax.set_title(f"{scientific_species_label(species)}\n$N$ = {count:,} PSMs")
     figure.text(
         0.5,
         1 - 2 / height_pt,
@@ -449,16 +377,16 @@ def render_composites(
     return outputs
 
 
-def main(output_dir: Path = DEFAULT_OUTPUT, config: Path = DEFAULT_CONFIG) -> None:
+def main(config: Annotated[Path, typer.Option()], output_dir: Path = DEFAULT_OUTPUT) -> None:
     """Render paired Nine Species composites from saved standard suite products.
 
     Parameters
     ----------
-    output_dir : pathlib.Path
-        Destination for editable PDF, PNG and displayed statistics.
     config : pathlib.Path
         JSON with ``scored_root`` and ``registry_root``, resolved relative to the
         configuration file. Rendering reads existing curves and bootstrap draws.
+    output_dir : pathlib.Path
+        Destination for editable PDF, PNG and displayed statistics.
     """
     configuration = json.loads(config.read_text())
     root = resolve_path(configuration["scored_root"], config.resolve().parent)

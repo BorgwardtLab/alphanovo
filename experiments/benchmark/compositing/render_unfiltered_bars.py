@@ -92,7 +92,7 @@ def _statistics(data: main.BenchmarkData) -> pd.DataFrame:
 def _draw_panel(axis: Axes, estimates: pd.DataFrame) -> None:
     models = estimates["model"].tolist()
     intervals = {r.model: (r.point, r.ci_low, r.ci_high) for r in estimates.itertuples(index=False)}
-    bars._regime_bar_panel(axis, models, intervals, {})
+    bars.regime_bar_panel(axis, models, intervals)
     for text, point in zip(axis.texts, estimates["point"], strict=True):
         text.set_text(f"{point:.2%}")
     axis.xaxis.grid(visible=False)

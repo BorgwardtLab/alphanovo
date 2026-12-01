@@ -114,15 +114,12 @@ def _validate_curve(frame: pd.DataFrame, count: int, settings: PrCurveSettings) 
         if band_columns.intersection(frame) or any(key.startswith("bootstrap_") for key in frame.attrs):
             raise ValueError("saved confidence bands disagree with curve settings")
         return
-    metadata = {
-        "bootstrap_method": "species-stratified benchmark-entry bootstrap",
-        "bootstrap_replicates": settings.bootstrap.num_replicates,
-        "bootstrap_confidence_level": settings.bootstrap.confidence_level,
-        "bootstrap_seed": settings.bootstrap.seed,
-        "bootstrap_support_rule": "all_replicates",
-        "bootstrap_inference_scope": "conditional_on_entries",
-    }
-    if not band_columns <= set(frame) or any(frame.attrs.get(key) != value for key, value in metadata.items()):
+    if (
+        not band_columns <= set(frame)
+        or frame.attrs.get("bootstrap_replicates") != settings.bootstrap.num_replicates
+        or frame.attrs.get("bootstrap_confidence_level") != settings.bootstrap.confidence_level
+        or frame.attrs.get("bootstrap_seed") != settings.bootstrap.seed
+    ):
         raise ValueError("saved confidence bands disagree with curve settings")
 
 

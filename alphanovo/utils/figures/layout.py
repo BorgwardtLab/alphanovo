@@ -32,6 +32,7 @@ TILE_GAP_PT = 12.0
 BAR_LABEL_PAD_PT = plot_settings.font_sizes["medium"] / 3
 LAYOUT_TOLERANCE_PT = 0.01
 LAYOUT_PASSES = 8
+NO_STROKE_STYLE = ("", " ", "None", "none", None)
 
 
 def text_width(text: str, size: float) -> float:
@@ -588,19 +589,44 @@ def _drawn(artist: Artist) -> Iterator[Artist]:
         yield from _drawn(child)
 
 
-def _stroke_width(artist: Artist) -> float:
-    """Widest stroke an artist draws, in points; 0 for fills, invisible edges and unstroked artists."""
+def artist_stroke_widths(artist: Artist) -> list[tuple[str, float]]:
+    """Report nonzero line, marker, patch, and collection stroke widths.
+
+    Absent line styles, absent markers, and fully transparent patch or collection
+    edges are excluded.
+
+    Parameters
+    ----------
+    artist : matplotlib.artist.Artist
+        Artist to inspect.
+
+    Returns
+    -------
+    list of tuple of (str, float)
+        ``(kind, width_pt)`` pairs, where ``kind`` is ``line``, ``marker``, ``patch``
+        or ``collection``. Empty for artists that paint no stroke.
+
+    Example
+    -------
+    >>> from matplotlib.lines import Line2D
+    >>> from alphanovo.utils.figures.layout import artist_stroke_widths
+    >>> line = Line2D([0, 1], [0, 1], linewidth=0.5, marker="o", markeredgewidth=0.1)
+    >>> artist_stroke_widths(line)
+    [('line', 0.5), ('marker', 0.1)]
+    """
     if isinstance(artist, Line2D):
-        line = artist.get_linewidth() if artist.get_linestyle() not in {"None", "none", "", " "} else 0.0
-        marker = artist.get_markeredgewidth() if artist.get_marker() not in {"None", "none", "", " ", None} else 0.0
-        return max(line, marker)
+        widths = []
+        if artist.get_linestyle() not in NO_STROKE_STYLE and artist.get_linewidth() > 0:
+            widths.append(("line", float(artist.get_linewidth())))
+        if artist.get_marker() not in NO_STROKE_STYLE and artist.get_markeredgewidth() > 0:
+            widths.append(("marker", float(artist.get_markeredgewidth())))
+        return widths
     if isinstance(artist, Patch | Collection):
         edges = to_rgba_array(artist.get_edgecolor())
-        widths = np.atleast_1d(artist.get_linewidth())
-        if not len(edges) or not edges[:, 3].any():
-            return 0.0
-        return float(widths.max(initial=0.0))
-    return 0.0
+        if len(edges) and edges[:, 3].any():
+            kind = "patch" if isinstance(artist, Patch) else "collection"
+            return [(kind, float(width)) for width in np.atleast_1d(artist.get_linewidth()) if width > 0]
+    return []
 
 
 def _strokes(fig: Figure) -> list[tuple[float, Bbox]]:
@@ -614,7 +640,7 @@ def _strokes(fig: Figure) -> list[tuple[float, Bbox]]:
     renderer = fig.canvas.get_renderer()
     strokes = []
     for artist in _drawn(fig):
-        width = _stroke_width(artist)
+        width = max((width for _, width in artist_stroke_widths(artist)), default=0.0)
         if width <= 0:
             continue
         extent = artist.get_tightbbox(renderer)
@@ -724,36 +750,6 @@ def save_artwork(fig: Figure, pdf_path: Path) -> None:
     fig.savefig(pdf_path.with_suffix(".png"), dpi=plot_settings.export["dpi"])
 
 
-def rect_pt(fig: Figure, x: float, y: float, width: float, height: float) -> list[float]:
-    """Convert a rectangle from points to figure fractions.
-
-    Parameters
-    ----------
-    fig : matplotlib.figure.Figure
-        Figure supplying the page size.
-    x, y : float
-        Left and bottom edge, in points from the page's bottom-left corner.
-    width, height : float
-        Rectangle size in points.
-
-    Returns
-    -------
-    list of float
-        ``[x, y, width, height]`` in figure fractions.
-
-    Example
-    -------
-    >>> import matplotlib.pyplot as plt
-    >>> from alphanovo.utils.figures.layout import rect_pt
-    >>> fig = plt.figure(figsize=(2.0, 1.0))
-    >>> rect_pt(fig, 36.0, 18.0, 72.0, 36.0)
-    [0.25, 0.25, 0.5, 0.5]
-    >>> plt.close(fig)
-    """
-    page_width_pt, page_height_pt = page_size_pt(fig)
-    return [x / page_width_pt, y / page_height_pt, width / page_width_pt, height / page_height_pt]
-
-
 def add_axes_pt(fig: Figure, x: float, y: float, width: float, height: float) -> Axes:
     """Add axes at a position and size specified in points.
 
@@ -781,7 +777,8 @@ def add_axes_pt(fig: Figure, x: float, y: float, width: float, height: float) ->
     (0.25, 0.25, 0.5, 0.5)
     >>> plt.close(fig)
     """
-    return fig.add_axes(rect_pt(fig, x, y, width, height))
+    page_w, page_h = page_size_pt(fig)
+    return fig.add_axes([x / page_w, y / page_h, width / page_w, height / page_h])
 
 
 def set_axes_rect_pt(ax: Axes, x: float, y: float, width: float, height: float) -> None:
@@ -806,7 +803,8 @@ def set_axes_rect_pt(ax: Axes, x: float, y: float, width: float, height: float) 
     (0.25, 0.25, 0.5, 0.5)
     >>> plt.close(fig)
     """
-    ax.set_position(rect_pt(ax.get_figure(), x, y, width, height))
+    page_w, page_h = page_size_pt(ax.get_figure())
+    ax.set_position([x / page_w, y / page_h, width / page_w, height / page_h])
 
 
 def set_axis_xlabel_bottom(fig: Figure, ax: Axes, y: float) -> None:

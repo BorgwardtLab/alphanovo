@@ -4,12 +4,8 @@ Normalizers adjust artists to the shared settings; validators report violations.
 General text-size and canvas checks live in ``layout.check_artwork``.
 """
 
-import numpy as np
-from matplotlib.artist import Artist
-from matplotlib.collections import Collection
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
-from matplotlib.patches import Patch
 
 from alphanovo.utils.figures.defaults import (
     MAX_LINEWIDTH_PT,
@@ -17,10 +13,7 @@ from alphanovo.utils.figures.defaults import (
     MIN_LINEWIDTH_PT,
     plot_settings,
 )
-
-# Matplotlib spells "no stroke" and "no marker" several ways, and an invisible artist has
-# no width to hold to the band.
-NO_STROKE_STYLE = ("", " ", "None", "none", None)
+from alphanovo.utils.figures.layout import NO_STROKE_STYLE, artist_stroke_widths
 
 
 def _clamp_stroke(width: float) -> float | None:
@@ -99,51 +92,6 @@ def normalize_tick_label_sizes(fig: Figure, size_pt: float = MIN_FONT_PT) -> Non
     """
     for ax in fig.axes:
         ax.tick_params(axis="both", which="both", labelsize=size_pt)
-
-
-def artist_stroke_widths(artist: Artist) -> list[tuple[str, float]]:
-    """Report nonzero line, marker, patch, and collection stroke widths.
-
-    Absent line styles, absent markers, and fully transparent patch or collection
-    edges are excluded.
-
-    Parameters
-    ----------
-    artist : matplotlib.artist.Artist
-        Artist to inspect.
-
-    Returns
-    -------
-    list of tuple of (str, float)
-        ``(kind, width_pt)`` pairs, where ``kind`` is ``line``, ``marker``, ``patch``
-        or ``collection``. Empty for artists that paint no stroke.
-
-    Example
-    -------
-    >>> import matplotlib.pyplot as plt
-    >>> from alphanovo.utils.figures.bands import artist_stroke_widths
-    >>> fig, ax = plt.subplots()
-    >>> line, = ax.plot([0, 1], [0, 1], linewidth=0.5, linestyle="none")
-    >>> artist_stroke_widths(line)
-    []
-    >>> plt.close(fig)
-    """
-    if isinstance(artist, Line2D):
-        widths = []
-        if artist.get_linestyle() not in NO_STROKE_STYLE and artist.get_linewidth() > 0:
-            widths.append(("line", float(artist.get_linewidth())))
-        if artist.get_marker() not in NO_STROKE_STYLE and artist.get_markeredgewidth() > 0:
-            widths.append(("marker", float(artist.get_markeredgewidth())))
-        return widths
-    if isinstance(artist, Patch):
-        edgecolor = np.asarray(artist.get_edgecolor())
-        if edgecolor.size == 4 and edgecolor[-1] > 0 and artist.get_linewidth() > 0:
-            return [("patch", float(artist.get_linewidth()))]
-    if isinstance(artist, Collection):
-        edgecolors = np.asarray(artist.get_edgecolors())
-        if edgecolors.size and np.any(edgecolors[:, -1] > 0):
-            return [("collection", float(width)) for width in artist.get_linewidths() if width > 0]
-    return []
 
 
 def validate_stroke_widths(fig: Figure) -> None:

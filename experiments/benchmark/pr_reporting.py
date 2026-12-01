@@ -236,39 +236,6 @@ def full_threshold_curve(frame: pd.DataFrame) -> pd.DataFrame:
     return curve
 
 
-def pr_curve(
-    frame: pd.DataFrame, n_points: int = 200, total: int | None = None
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Sweep peptide precision and recall without splitting tied scores.
-
-    ``total`` is the full PSM denominator. Abstaining entries and predictions
-    without a non-NaN measured score remain in that denominator but do not enter
-    the confidence sweep. If the number of observed tie groups exceeds
-    ``n_points``, sample operating points uniformly over the ranked groups, retaining the
-    tightest and loosest thresholds.
-
-    Returns the ``recall``, ``precision``, and ascending ``threshold`` arrays.
-    """
-    recall, _, precision, thresholds = _ranked_curve(frame, n_points, total)
-    return recall, precision, thresholds
-
-
-def precision_coverage_curve(
-    frame: pd.DataFrame, n_points: int = 200, total: int | None = None
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Sweep peptide precision and Casanovo-style coverage of reference PSMs.
-
-    Coverage is the number of emitted non-NaN-confidence predictions retained at a
-    threshold divided by ``total``, the number of reference PSMs in the test set.
-    Consequently, a model without a scored prediction for every reference entry ends
-    below 100% coverage. Tied scores always enter together.
-
-    Returns the ``coverage``, ``precision``, and ascending ``threshold`` arrays.
-    """
-    _, coverage, precision, thresholds = _ranked_curve(frame, n_points, total)
-    return coverage, precision, thresholds
-
-
 def _read_psm(path: Path) -> tuple[pd.DataFrame | None, AvailabilityStatus, str]:
     if not path.exists():
         return None, "missing_export", "per-PSM export is absent"

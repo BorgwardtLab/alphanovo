@@ -63,7 +63,7 @@ AXIS_LABELS = {
 
 
 def _load_curves(data: main.BenchmarkData, psm_root: Path) -> dict[str, dict[str, pd.DataFrame]]:
-    models = main.bars._lookups(data.direct, data.table, main.DATASET, "pep_recall")[0]
+    models = ordered_models(data.table.loc[data.table["dataset"].eq(main.DATASET), "model"])
     frames = {
         model: pd.read_csv(
             psm_root / "psm" / f"{model}_{main.DATASET}.csv",
@@ -92,7 +92,7 @@ def _make_figure(
 ) -> tuple[Figure, list[list[Axes]]]:
     assert len(data.columns) == len(data.groups) == len(data.totals) == 3
     assert set(frames) == {label for label, _ in data.groups}
-    models = main.bars._lookups(data.direct, data.table, main.DATASET, "pep_recall")[0]
+    models = ordered_models(data.table.loc[data.table["dataset"].eq(main.DATASET), "model"])
     handles = dict(zip(ordered_models(models), model_legend_handles(models, markers=True), strict=True))
     with mpl.rc_context({"path.simplify": False}):
         apply_panel_style()

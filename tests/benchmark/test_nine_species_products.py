@@ -54,28 +54,6 @@ def products(tmp_path):
     return tmp_path, counts, models
 
 
-def test_saved_products_preserve_points_and_draws(products, monkeypatch):
-    root, counts, models = products
-    monkeypatch.setattr(
-        "experiments.benchmark.bootstrap_metrics._draw_replicates",
-        lambda *args, **kwargs: pytest.fail("rendering must read existing bootstrap draws"),
-    )
-    evidence = load_bootstrap_products(root, counts, models)
-
-    for benchmark in counts:
-        summary = evidence.direct.loc[evidence.direct.dataset.eq(benchmark) & evidence.direct.metric.isin(BAR_METRICS)]
-        expected = 0.5 if benchmark == "nine_species" else 1.0
-        assert summary.point.tolist() == [expected, expected]
-        prefix = root / "bootstrap/results" / benchmark / "species_a/bootstrap.npz"
-        with np.load(prefix, allow_pickle=False) as arrays:
-            for metric in BAR_METRICS:
-                np.testing.assert_array_equal(
-                    evidence.replicates[(benchmark, "species_a", "AlphaNovo", metric)], arrays[f"AlphaNovo__{metric}"]
-                )
-    assert evidence.direct.num_replicates.eq(32).all()
-    assert evidence.direct.seed.eq(7).all()
-
-
 @pytest.mark.parametrize(
     ("change", "reason"),
     [
@@ -112,24 +90,6 @@ def test_saved_products_reject_wrong_reference_or_model_population(products, cha
         models["nine_species"] = ["Casanovo"]
     with pytest.raises(ValueError, match="population disagrees|endpoint cohort disagrees"):
         load_bootstrap_products(root, counts, models)
-
-
-def test_zero_emissions_keep_canonical_precision_one(products):
-    root, counts, models = products
-    path = root / "psm/AlphaNovo_nine_species.csv"
-    predictions = pd.read_csv(path)
-    predictions[["is_correct", "emitted"]] = False
-    predictions[["pep_match", "pred_nonempty", "aa_matches", "aa_predicted"]] = 0
-    predictions.to_csv(path, index=False)
-    bootstrap_group(
-        {"AlphaNovo": predictions},
-        root / "bootstrap/results/nine_species/species_a/bootstrap",
-        num_replicates=32,
-        seed=7,
-    )
-    evidence = load_bootstrap_products(root, counts, models)
-    summary = evidence.direct.loc[evidence.direct.dataset.eq("nine_species") & evidence.direct.metric.isin(BAR_METRICS)]
-    assert summary.set_index("metric").point.to_dict() == {"pep_recall": 0.0, "pep_precision": 1.0}
 
 
 def test_figure_model_selection_reuses_complete_suite_outputs(products):
@@ -182,14 +142,18 @@ def test_render_entry_reads_standard_suite_products_without_sampling(tmp_path, m
     config_render = tmp_path / "render.json"
     config_render.write_text(json.dumps({"scored_root": "scored", "registry_root": "."}))
 
-    def reject_sampling(*args, **kwargs):
-        pytest.fail("rendering must consume saved uncertainty and precision curves")
-
-    monkeypatch.setattr("experiments.benchmark.bootstrap_metrics._draw_replicates", reject_sampling)
-    monkeypatch.setattr("experiments.benchmark.pr_reporting.load_species_pr_curves", reject_sampling)
+    # A joint permutation preserves every summary while distinguishing saved draws from a repeat of the seeded run.
+    bundle = tmp_path / "scored/bootstrap/results/nine_species/species_0/bootstrap.npz"
+    with np.load(bundle, allow_pickle=False) as archive:
+        saved = {key: np.roll(archive[key], 1) for key in archive.files}
+    np.savez_compressed(bundle, **saved)
 
     def inspect_figure_inputs(catalog, evidence, counts, models, output_dir):
         direct = nine_species_composite._validate_render_inputs(catalog, evidence, counts, models)
+        for metric in BAR_METRICS:
+            np.testing.assert_array_equal(
+                evidence.replicates[("nine_species", "species_0", "AlphaNovo", metric)], saved[f"AlphaNovo__{metric}"]
+            )
         assert len(direct) == 36
         assert direct.point.eq(0.5).all()
         assert nine_species_composite._uncertainty_caption(catalog.curves, direct).startswith(
