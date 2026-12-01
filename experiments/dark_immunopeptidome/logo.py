@@ -4,24 +4,17 @@ The calculation follows Thomsen and Nielsen (2012), doi:10.1093/nar/gks469.
 Stretched residue glyphs are paths; all axes and annotations remain editable text.
 """
 
+from typing import cast
+
 import numpy as np
 import pandas as pd
 from matplotlib import pyplot as plt
-from matplotlib.font_manager import FontProperties
-from matplotlib.patches import PathPatch
-from matplotlib.text import TextPath
-from matplotlib.transforms import Affine2D
 
-from alphanovo.utils.figures.colors import RESIDUE_CLASS_HEX
+from alphanovo.utils.figures.logo import draw_logo_letter
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.dark_immunopeptidome import data
-from experiments.dark_immunopeptidome.data import AMINO_ACIDS
+from experiments.dark_immunopeptidome.data import AMINO_ACIDS, RESIDUE_CLASS_BY_RESIDUE
 
-AA_COLORS = {
-    residue: RESIDUE_CLASS_HEX[residue_class] for residue, residue_class in data.RESIDUE_CLASS_BY_RESIDUE.items()
-}
 GLYPH_WIDTH = 0.88
-_GLYPH_FONT = FontProperties(family="sans-serif", weight="bold")
 
 
 def pooled_background(peptides: list[str]) -> pd.Series:
@@ -93,14 +86,6 @@ def logo_values(
     )
 
 
-def _draw_glyph(ax: plt.Axes, letter: str, rect: tuple[float, float, float, float], color: str) -> None:
-    x, y, width, height = rect
-    path = TextPath((0, 0), letter, size=1, prop=_GLYPH_FONT)
-    bbox = path.get_extents()
-    transform = Affine2D().translate(-bbox.x0, -bbox.y0).scale(width / bbox.width, height / bbox.height).translate(x, y)
-    ax.add_patch(PathPatch(transform.transform_path(path), facecolor=color, edgecolor="none", linewidth=0))
-
-
 def draw_logo(ax: plt.Axes, info: pd.DataFrame) -> None:
     """Stack all nonzero enriched and depleted letters on their respective sides of zero."""
     for position, row in info.iterrows():
@@ -109,6 +94,7 @@ def draw_logo(ax: plt.Axes, info: pd.DataFrame) -> None:
             values = row[row * sign > 0].abs().sort_values(kind="stable")
             for residue, height in values.items():
                 bottom = cumulative if sign == 1 else -cumulative - height
-                _draw_glyph(ax, residue, (position - GLYPH_WIDTH / 2, bottom, GLYPH_WIDTH, height), AA_COLORS[residue])
+                rect = (cast("float", position) - GLYPH_WIDTH / 2, bottom, GLYPH_WIDTH, height)
+                draw_logo_letter(ax, residue, rect, RESIDUE_CLASS_BY_RESIDUE)
                 cumulative += height
     ax.set_xlim(0.5, len(info) + 0.5)

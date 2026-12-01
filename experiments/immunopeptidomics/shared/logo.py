@@ -1,37 +1,16 @@
-"""Pure-matplotlib sequence-logo primitives shared across HLA figure panels.
-
-The renderer uses matplotlib and numpy directly, without a logomaker dependency,
-so the retained paired-motif panels share the same glyph geometry.
-"""
+"""Paired HLA motif logos on a shared information-content scale."""
 
 import math
 from collections.abc import Iterable, Sequence
-from functools import cache
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from matplotlib.font_manager import FontProperties
-from matplotlib.patches import PathPatch
-from matplotlib.text import TextPath
-from matplotlib.transforms import Affine2D, Bbox
 
 from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.logo import draw_logo_letter
+from experiments.dark_immunopeptidome.data import RESIDUE_CLASS_BY_RESIDUE
 from experiments.immunopeptidomics.shared.motifs import AA_TO_IDX, AMINO_ACIDS, ic_weighted_similarity, merge_il
-
-AA_COLORS = {
-    aa: color
-    for aas, color in [
-        ("AFILMVWY", "#555555"),  # hydrophobic
-        ("NQST", "#2CA02C"),  # polar uncharged
-        ("HKR", "#1F77B4"),  # basic
-        ("DE", "#D62728"),  # acidic
-        ("C", "#B8860B"),  # cysteine
-        ("G", "#FF7F0E"),  # glycine
-        ("P", "#8C564B"),  # proline
-    ]
-    for aa in aas
-}
 
 Y_MAX_BITS = 4.4
 MIN_LETTER_HEIGHT_BITS = 0.04
@@ -41,7 +20,6 @@ AXIS_LINE_COLOR = "#888888"
 FONT_TICK = plot_settings.axes["tick_size"]
 FONT_LABEL = plot_settings.axes["label_size"]
 
-LOGO_LETTER_FONT = FontProperties(family="sans-serif", weight="bold")
 MIRROR_CONTEXT_COLOR = "#9a9a9a"
 MIRROR_CONTEXT_ALPHA = 0.55
 MIRROR_CONTEXT_Y_FRACTION = 0.86
@@ -62,29 +40,6 @@ def style_axes(ax: plt.Axes) -> None:
         pad=1.5,
         labelsize=FONT_TICK,
     )
-
-
-@cache
-def _logo_letter_path(letter: str) -> tuple[TextPath, Bbox]:
-    text_path = TextPath((0, 0), letter, size=1, prop=LOGO_LETTER_FONT)
-    return text_path, text_path.get_extents()
-
-
-def draw_logo_letter(  # noqa: PLR0913
-    ax: plt.Axes,
-    letter: str,
-    x: float,
-    y: float,
-    width: float,
-    height: float,
-    color: str,
-) -> None:
-    """Render one amino-acid letter scaled to (width, height) at (x, y)."""
-    text_path, bbox = _logo_letter_path(letter)
-    if bbox.width <= 0 or bbox.height <= 0:
-        return
-    transform = Affine2D().translate(-bbox.x0, -bbox.y0).scale(width / bbox.width, height / bbox.height).translate(x, y)
-    ax.add_patch(PathPatch(transform.transform_path(text_path), facecolor=color, edgecolor="none", linewidth=0))
 
 
 def draw_logo_stack(ax: plt.Axes, info: pd.DataFrame, *, direction: int = 1) -> float:
@@ -131,9 +86,8 @@ def draw_logo_stack(ax: plt.Axes, info: pd.DataFrame, *, direction: int = 1) -> 
             if height_bits < MIN_LETTER_HEIGHT_BITS:
                 continue
             y = cumulative if direction > 0 else cumulative - height_bits
-            draw_logo_letter(
-                ax, amino_acid, position - LETTER_WIDTH / 2, y, LETTER_WIDTH, height_bits, AA_COLORS[amino_acid]
-            )
+            rect = (position - LETTER_WIDTH / 2, y, LETTER_WIDTH, height_bits)
+            draw_logo_letter(ax, amino_acid, rect, RESIDUE_CLASS_BY_RESIDUE)
             cumulative += direction * height_bits
         max_total = max(max_total, abs(cumulative))
     return max_total
