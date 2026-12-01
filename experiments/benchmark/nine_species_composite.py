@@ -9,7 +9,6 @@ import matplotlib as mpl
 
 mpl.use("Agg")
 import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
 import typer
 from loguru import logger
@@ -20,7 +19,8 @@ from matplotlib.ticker import PercentFormatter
 from alphanovo.utils.figures.bands import validate_stroke_widths
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
-from alphanovo.utils.figures.layout import add_axes_pt, save_artwork
+from alphanovo.utils.figures.layout import columns, page_rect, save_artwork
+from alphanovo.utils.figures.units import PT_PER_INCH
 from experiments.benchmark.curve_products import load_pr_catalog, load_psm_counts
 from experiments.benchmark.gallery_data import BootstrapEvidence
 from experiments.benchmark.gallery_figures import intervals_from, regime_bar_panel
@@ -146,55 +146,6 @@ def _uncertainty_caption(curves: dict[str, dict[str, dict[str, pd.DataFrame]]], 
     )
 
 
-def _fit_outer_gutters(figure: Figure) -> None:
-    """Center drawn content on the manuscript canvas without scaling the artwork."""
-    figure.set_dpi(plot_settings.resolution["dpi"])
-    pad = 2 * plot_settings.linewidths["emphasis"] / 72
-    for use_ink in (False, True):
-        figure.canvas.draw()
-        width, height = figure.get_size_inches()
-        if use_ink:
-            pixels = np.asarray(figure.canvas.buffer_rgba())
-            rows, columns = np.nonzero(np.min(pixels[..., :3], axis=2) < 245)
-            if not rows.size:
-                raise ValueError("composite contains no visible ink")
-            x0 = columns.min() / figure.dpi
-            y0 = (pixels.shape[0] - rows.max() - 1) / figure.dpi
-            content_width = (columns.max() - columns.min() + 1) / figure.dpi
-            content_height = (rows.max() - rows.min() + 1) / figure.dpi
-        else:
-            bounds = figure.get_tightbbox(figure.canvas.get_renderer())
-            x0, y0, content_width, content_height = bounds.bounds
-        left, bottom = pad - x0, pad - y0
-        rectangles = [ax.get_position(original=True).bounds for ax in figure.axes]
-        positions = [text.get_position() for text in figure.texts]
-        legend_positions = [
-            legend.get_bbox_to_anchor().get_points().mean(axis=0) / figure.dpi for legend in figure.legends
-        ]
-        new_width, new_height = content_width + 2 * pad, content_height + 2 * pad
-        if use_ink:
-            canvas_size_in = np.asarray(CANVAS_SIZE_PT) / 72
-            assert np.all(canvas_size_in + 1e-9 >= [new_width, new_height]), "artwork exceeds the manuscript canvas"
-            left += (canvas_size_in[0] - new_width) / 2
-            bottom += (canvas_size_in[1] - new_height) / 2
-            new_width, new_height = canvas_size_in
-        figure.set_size_inches(new_width, new_height)
-        for ax, (x, y, w, h) in zip(figure.axes, rectangles, strict=True):
-            ax.set_position(
-                [
-                    (x * width + left) / new_width,
-                    (y * height + bottom) / new_height,
-                    w * width / new_width,
-                    h * height / new_height,
-                ]
-            )
-        for text, (x, y) in zip(figure.texts, positions, strict=True):
-            text.set_position(((x * width + left) / new_width, (y * height + bottom) / new_height))
-        for legend, (x, y) in zip(figure.legends, legend_positions, strict=True):
-            legend.set_bbox_to_anchor(((x + left) / new_width, (y + bottom) / new_height), figure.transFigure)
-    assert np.allclose(figure.get_size_inches() * 72, CANVAS_SIZE_PT)
-
-
 def _draw_species_axis(  # noqa: PLR0913 - each axes binds a metric, its validated evidence and its column position
     ax: Axes,
     frames: dict[str, pd.DataFrame],
@@ -245,7 +196,7 @@ def _add_model_legend(figure: Figure, models: list[str]) -> None:
     legend = figure.legend(
         handles=handles,
         loc="lower center",
-        bbox_to_anchor=(0.5, 2 / 72 / figure.get_figheight()),
+        bbox_to_anchor=(0.5, 1 / CANVAS_SIZE_PT[1]),
         ncol=min(6, len(models)),
         frameon=False,
         fontsize=plot_settings.legend["font_size"],
@@ -270,20 +221,23 @@ def _composite_figure(
 ) -> Figure:
     assert len(counts) == 9, "a composite must include all nine species"
     apply_panel_style()
-    width_pt = plot_settings.preset_sizes["double"] / 25.4 * 72
-    height_pt = 170.0 / 25.4 * 72
-    figure = plt.figure(figsize=(width_pt / 72, height_pt / 72), dpi=plot_settings.resolution["dpi"])
-    left, right, column_gap, group_gap = 36.0, 8.0, 12.5, 36.0
-    axis_width = (width_pt - left - right - 4 * column_gap - group_gap) / 6
+    width_pt, height_pt = CANVAS_SIZE_PT
+    figure = plt.figure(figsize=(width_pt / PT_PER_INCH, height_pt / PT_PER_INCH), dpi=plot_settings.resolution["dpi"])
+
+    # The bars and curves each occupy three species columns, with room for y labels between groups.
+    left, right, group_gap = 34.0, 8.0, 36.0
+    group_width = (width_pt - left - right - group_gap) / 2
+    species_columns = columns(group_width, 12.5, [(0, 0, None, 1)] * 3)
     axis_height, row_gap, block_gap, top = 42.0, 22.0, 40.0, 29.0
     intervals = {metric: intervals_from(direct, benchmark, metric) for metric in BAR_METRICS}
     for index, (species, count) in enumerate(counts.items()):
         block, column = divmod(index, 3)
-        block_top = height_pt - top - block * (2 * axis_height + row_gap + block_gap)
+        _, column_left, axis_width = species_columns[column]
+        block_top = top + block * (2 * axis_height + row_gap + block_gap)
         for metric, row, group in (("pep_recall", 0, 0), ("pep_precision", 1, 0), ("coverage", 0, 1), ("recall", 1, 1)):
-            x = left + column * (axis_width + column_gap) + group * (3 * axis_width + 2 * column_gap + group_gap)
-            y = block_top - axis_height - row * (axis_height + row_gap)
-            ax = add_axes_pt(figure, x, y, axis_width, axis_height)
+            panel_left = left + column_left + group * (group_width + group_gap)
+            panel_top = block_top + row * (axis_height + row_gap)
+            ax = figure.add_axes(page_rect(figure, panel_left, panel_top, axis_width, axis_height))
             resolved = {model: intervals[metric][(species, model)] for model in models} if metric in BAR_METRICS else {}
             _draw_species_axis(
                 ax,
@@ -306,7 +260,7 @@ def _composite_figure(
     )
     figure.text(
         0.5,
-        21 / height_pt,
+        20 / height_pt,
         "Recall / coverage: all reference PSMs; bar precision: nonempty predictions; curve precision: retained scored predictions.\n"
         + _uncertainty_caption({benchmark: frames}, direct),
         ha="center",
@@ -314,7 +268,6 @@ def _composite_figure(
         fontsize=plot_settings.font_sizes["small"],
     )
     _add_model_legend(figure, models)
-    _fit_outer_gutters(figure)
     assert len(figure.axes) == 36, "composite must retain every species metric"
     assert len(figure.legends) == 1, "composite must contain one shared model key"
     return figure
