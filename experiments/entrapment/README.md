@@ -154,14 +154,15 @@ acetylation and N-terminal methionine clipping, both of which the DIA library in
 The search inputs go to `search_inputs/` and the FragPipe output to `search/`. Philosopher's
 filter sweep writes `sweep/`, beside the panel receipt `entrapment_sets.json`.
 
-`analyze` and `panels` default to the runs under
-`/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes/vanilla_pseudo_dia/` and count
+`analyze` defaults to the runs under
+`/fs/pool/pool-mann-borgwardt/alphanovo/entrapment_intact/routes/vanilla_pseudo_dia/` and counts
 only panel members of at most `alphanovo.entrapment.panels.SEARCHABLE_MAX_LENGTH` residues, the length limit of both
-searches, as the DIA calibration does. `analyze` writes
-`dda_qsweep.csv` under the output root, and `panels` renders the four calibration tiles through
+searches, as the DIA calibration does. `analyze` writes `dda_qsweep.csv` and the
+within-search intervals `dda_intervals.csv` to the ignored `results/entrapment_dda/`, and
+`panels` renders the four calibration tiles from there through
 `experiments/entrapment/calibration.py`, using the shared Figure 6 style and measured layout.
-The drawing command defaults to the ignored `results/entrapment_dda/`; use `--out-dir` to
-choose another destination.
+`panels --intervals` shades the intervals and writes `entrapment_dda_ci95.pdf`. Both commands
+take `--out-dir` to choose another directory.
 
 ## Shared estimators and calibration plots
 
@@ -178,9 +179,11 @@ uv run python -m experiments.entrapment.panel_bcde_calibration
 
 This reads the `intact_screened_*` searches that `intact.py` ran under
 `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR/`, counts peptides of at most
-`alphanovo.entrapment.panels.SEARCHABLE_MAX_LENGTH` residues, and writes `panel_bcde_calibration.csv` to
-`/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/intact_screened/`; it does not
-submit searches. The supplementary retention figure plots that table's combined FDP against
+`alphanovo.entrapment.panels.SEARCHABLE_MAX_LENGTH` residues, and writes `panel_bcde_calibration.csv`
+and `panel_bcde_intervals.csv` to the ignored `results/entrapment/intact_screened/`; it does not
+submit searches. The interval table holds within-search bootstrap intervals of the mean
+estimate over the nine panels of each arm (`alphanovo/entrapment/intervals.py`).
+`--panel-prefix` and `--out-dir` select another panel generation and destination. The supplementary retention figure plots that table's combined FDP against
 the retained additional targets:
 
 ```bash

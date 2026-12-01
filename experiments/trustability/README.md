@@ -5,7 +5,7 @@
 Tables and figures are stored on the shared filesystem. Run from the repository root:
 
 ```bash
-uv run --frozen --extra dev --extra dark-immunopeptidome python -m experiments.trustability.trustability_figure
+uv run --frozen --extra dev --extra figures python -m experiments.trustability.trustability_figure
 ```
 
 Install missing Arimo fonts from
@@ -23,11 +23,23 @@ loads the configuration with Hydra's compose, which takes `figure_layouts.yaml` 
 configuration file's directory, so a copy kept elsewhere needs a copy of that file beside
 it. Relative paths resolve from the repository root.
 
-As configured, the renderer reads `panel_bcde_calibration.csv` from
-`/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/pseudo_fdr_intact/`, the panel g–j tables from
-`/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/updates/20261027_figure3/` and the
+As configured, the renderer reads `panel_bcde_calibration.csv` and `panel_bcde_intervals.csv`
+from the ignored `results/entrapment/pseudo_fdr_intact/`, which the DIA sweep writes from the
+existing searches:
+
+```bash
+uv run --frozen python -m experiments.entrapment.panel_bcde_calibration --panel-prefix pseudo_fdr_intact --out-dir results/entrapment/pseudo_fdr_intact
+```
+
+It reads the panel g–j tables from `mpnst.outputs.tables` in `figures.yaml` and the
 panel f exemplar from its `exemplar/` subdirectory.
 It writes `trustability_figure.pdf` and `trustability_figure.png` to `results/trustability/`.
+With `--intervals` it writes `trustability_figure_ci95.pdf` and `.png` and shades, in panels
+b–e, the within-search bootstrap interval of the mean over the nine searches at each q-value
+cutoff. The band describes how precisely these nine searches estimate their mean FDP, not how
+FDP varies across other target species. `alphanovo/entrapment/intervals.py` describes the
+resampling; searches without entrapment discoveries add no variability, so the shuffled,
+PEP-filtered band understates the uncertainty of its mean.
 Generated CSVs, receipts and figures are excluded from Git.
 The renderer uses `alphanovo.utils.figures.figure.apply_panel_style` and the shared
 fragment drawing in `alphanovo.utils.figures.spectra`, matching Figure 6. It retains
@@ -91,7 +103,7 @@ After the jobs finish:
 ```bash
 uv run --frozen python -m experiments.trustability.panel_i_fragment_agreement merge
 uv run --frozen python -m experiments.trustability.tables
-uv run --frozen --extra dev --extra dark-immunopeptidome python -m experiments.trustability.trustability_figure
+uv run --frozen --extra dev --extra figures python -m experiments.trustability.trustability_figure
 ```
 
 The slicer uses 30 ppm, predicted fragment intensity >0.01 and b/y ions; the precursor
@@ -105,10 +117,12 @@ peptides intact: nine foreign and nine shuffled panels.
 `experiments/entrapment/panel_bcde_calibration.py` counts distinct I/L-equivalent peptides of
 length 9–30, excludes reference-shared assignments, and writes per-panel FDP estimates. `experiments/entrapment/calibration.py` averages those estimates across panels
 when drawing the curves.
-Foreign entrapment ratios are measured after filtering (0.952–1.067); shuffled ratios are
-one. The paired estimator ranks by PEP. Panels d/e additionally require PEP ≤0.01 at
-every q-value threshold. At q≤0.01 the combined estimates are 1.12%/0.76% before and
-0.48%/0.07% after that filter, with 89.64% pooled retention.
+After length filtering, foreign entrapment ratios range from 0.959 to 1.083 and
+shuffled ratios are one. The paired estimator ranks by PEP. Panels d/e additionally
+require PEP ≤0.01 at every q-value threshold. At q≤0.01 the mean combined FDP is
+1.42% for foreign and 0.58% for shuffled entrapment. With the PEP filter these means
+are 0.56% and 0.06%, respectively. Across both arms the filter retains 48,341 of
+53,166 accepted target peptides counted across searches (90.92%).
 
 `experiments/entrapment/intact.py` runs these searches under `dark/JBMR/`; the entrapment
 README lists its commands.
@@ -121,16 +135,19 @@ after I/L normalization. Source matches and peptides outside the matrix are excl
 contains 771 peptides, including 60 reference-resolved predictions. `tables.py` stops and
 lists the missing selections when the recorded evidence lacks a selected precursor.
 
-| Panel | Function | Noncanonical | Canonical |
-| --- | --- | --- | --- |
-| g, bond coverage | `panel_g_sequence_coverage.coverage_table` | 832 precursors; median 88% | 30,589; median 88% |
-| h, RT | `panel_hj_rt_cv.retention_time_table` | 832 precursors; r=0.960 | 30,589; r=0.967 |
-| i, fragment correlation | `panel_i_fragment_agreement.fragment_agreement_table` | 832 precursors; median r=0.83 | 30,585; median r=0.76 |
-| j, repeat-injection CV | `panel_hj_rt_cv.cv_table` | 770 precursor–well groups; median 20% | 28,798; median 19% |
+| Panel | Function |
+| --- | --- |
+| g, bond coverage | `panel_g_sequence_coverage.coverage_table` |
+| h, RT | `panel_hj_rt_cv.retention_time_table` |
+| i, fragment correlation | `panel_i_fragment_agreement.fragment_agreement_table` |
+| j, repeat-injection CV | `panel_hj_rt_cv.cv_table` |
 
 Panel h uses median observed RT across accepted runs, compared with the library prediction
-for the best-PEP spelling. Panels g/i use the best-PEP run. Panel i requires at least four
-shared fragments, excluding four canonical precursors from the g/h population. Panel j
+for the best-PEP spelling. Panels g/i use the best-PEP run. Panel i correlates every
+fragment of a precursor's spectral-library entry with its measured intensity, so g, h and i
+share one population. The slicer extracts its own AlphaPeptDeep prediction above 1% relative
+intensity and keeps fragments with positive area, so a library fragment absent from the
+extraction counts as zero whether it had no signal or was not extracted. Panel j
 requires three positive quantities per precursor and well.
 
 Panel f reads `panel_f_dia_fragments.csv`, `panel_f_dia_xic.csv` and

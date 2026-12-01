@@ -4,6 +4,10 @@ A tile plots the Wen et al. lower-bound, combined and paired FDP estimates again
 FDR threshold the search was filtered at, on a square axis with the equality diagonal and
 the 1 % working point marked. Both figures draw the tile from here so the estimator
 colours, dash patterns, annotation placement and axis furniture stay identical.
+
+The curves are means over the target species. Shaded bands are the within-search bootstrap
+intervals the sweeps write (:mod:`alphanovo.entrapment.intervals`): they describe how precisely
+these searches estimate their mean, not how FDP varies across other target species.
 """
 
 from typing import NamedTuple
@@ -19,12 +23,13 @@ from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import percent_ticks
 
 ESTIMATOR_STYLE = {
-    "lower_bound": (ORANGE, ":", "lower bound"),
     "combined": (BLUE, "-", "combined"),
     "paired": (TEAL, "--", "paired"),
+    "lower_bound": (ORANGE, ":", "lower bound"),
 }
 CALIBRATION_AXIS_MAX = 2.0
 WORKING_LEVEL = 0.01
+INTERVAL_ALPHA = 0.15
 CALIBRATION_TILES = (
     ("foreign", ("lower_bound", "combined"), "none"),
     ("shuffled", ("lower_bound", "combined", "paired"), "none"),
@@ -54,8 +59,11 @@ def calibration_tile(  # noqa: PLR0913
     evidence_filter: str,
     level_column: str,
     annotation_format: str = ".2f",
+    intervals: pd.DataFrame | None = None,
 ) -> None:
     """Draw the mean estimator curves of one entrapment construction and annotate the 1 % values.
+
+    The annotations list the estimators in the order of :data:`ESTIMATOR_STYLE`, the legend's order.
 
     Parameters
     ----------
@@ -76,6 +84,10 @@ def calibration_tile(  # noqa: PLR0913
     annotation_format : str
         Numeric format for the annotated percentage, allowing small nonzero
         estimates to remain visible.
+    intervals : pd.DataFrame, optional
+        Interval table of the same sweep from :func:`alphanovo.entrapment.intervals.mean_fdp_intervals`,
+        with ``arm``, ``evidence_filter``, ``level_column``, ``estimator``, ``lower`` and ``upper``.
+        When given, shade each interval and annotate its limits at 1 %.
 
     Example
     -------
@@ -108,21 +120,36 @@ def calibration_tile(  # noqa: PLR0913
         zorder=2,
     )
     ax.axvline(WORKING_LEVEL * 100, color=MUTED, linestyle=":", linewidth=widths["small"], zorder=1)
-    values = []
+    labels = {}
     for estimator in estimators:
         color, linestyle, _ = ESTIMATOR_STYLE[estimator]
         mean = subset.groupby(level_column)[estimator].mean()
-        at_working = mean.loc[min(mean.index, key=lambda level: abs(level - WORKING_LEVEL))]
+        working = min(mean.index, key=lambda level: abs(level - WORKING_LEVEL))
         ax.plot(mean.index * 100, mean.values, color=color, linestyle=linestyle, linewidth=widths["large"], zorder=3)
-        values.append((float(at_working), color))
-    for row, (at_working, color) in enumerate(sorted(values)):
+        label = f"{mean.loc[working]:{annotation_format}}%"
+        if intervals is not None:
+            selected = (
+                (intervals.arm == arm)
+                & (intervals.evidence_filter == evidence_filter)
+                & (intervals.estimator == estimator)
+            )
+            band = intervals[selected].set_index(level_column).loc[mean.index]
+            ax.fill_between(
+                mean.index * 100, band.lower, band.upper, color=color, alpha=INTERVAL_ALPHA, linewidth=0, zorder=2
+            )
+            lower, upper = band.lower.loc[working], band.upper.loc[working]
+            label += f" ({lower:{annotation_format}} to {upper:{annotation_format}}%)"
+        labels[estimator] = label
+    for row, estimator in enumerate(estimator for estimator in ESTIMATOR_STYLE if estimator in labels):
+        color = ESTIMATOR_STYLE[estimator][0]
         ax.annotate(
-            f"{at_working:{annotation_format}}% at {WORKING_LEVEL:.0%}",
+            f"{labels[estimator]} at {WORKING_LEVEL:.0%}",
             (0.15, 0.92 - 0.105 * row),
             xycoords="axes fraction",
             ha="left",
             fontsize=small,
             color=color,
+            bbox=None if intervals is None else {"facecolor": "white", "edgecolor": "none", "pad": 0.5},
         )
     square_percent_axes(ax)
 

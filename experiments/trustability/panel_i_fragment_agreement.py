@@ -14,10 +14,13 @@ from experiments.trustability.mpnst_inputs import best_precursors, load_report, 
 app = typer.Typer(add_completion=False)
 
 
-def fragment_agreement_table(
-    best: pd.DataFrame, observed: pd.DataFrame, predicted: pd.DataFrame, min_shared: int
-) -> pd.DataFrame:
-    """Correlate measured b/y fragments with the recorded no-loss library intensities.
+def fragment_agreement_table(best: pd.DataFrame, observed: pd.DataFrame, predicted: pd.DataFrame) -> pd.DataFrame:
+    """Correlate every recorded no-loss library fragment with its measured b/y intensity.
+
+    The slicer extracts its own AlphaPeptDeep prediction above an intensity floor and keeps
+    fragments with a positive extracted area. A library fragment without a measured row
+    therefore either had no signal or was not extracted, and it enters the correlation as
+    zero. Every selected precursor gets a value, and a missing library fragment lowers it.
 
     Parameters
     ----------
@@ -27,32 +30,41 @@ def fragment_agreement_table(
         Measured fragment intensities for the selected precursor/run combinations.
     predicted : pd.DataFrame
         Recorded library fragment predictions.
-    min_shared : int
-        Minimum shared fragments required to report correlation.
 
     Returns
     -------
     pd.DataFrame
-        The precursors with at least ``min_shared`` shared fragments, their shared count and Pearson r.
+        The selected precursors with their library fragment count, the count with signal and Pearson r.
     """
-    shared = observed.merge(
-        predicted.rename(columns={"series": "kind"}),
-        on=["sequence", "precursor_charge", "kind", "fragment_charge", "number"],
-        validate="one_to_one",
+    selected = best.rename(columns={"charge": "precursor_charge"})
+    fragments = (
+        predicted.rename(columns={"series": "kind"})
+        .merge(selected[["sequence", "precursor_charge"]], on=["sequence", "precursor_charge"])
+        .merge(
+            observed[["sequence", "precursor_charge", "kind", "fragment_charge", "number", "measured"]],
+            on=["sequence", "precursor_charge", "kind", "fragment_charge", "number"],
+            how="left",
+            validate="one_to_one",
+        )
     )
+    fragments["with_signal"] = fragments.measured.notna()
+    fragments["measured"] = fragments.measured.fillna(0.0)
     correlations = (
-        shared.groupby(["sequence", "precursor_charge"])
+        fragments.groupby(["sequence", "precursor_charge"])
         .apply(
-            lambda group: pd.Series({"n_shared": len(group), "pearson": group.measured.corr(group.predicted)}),
+            lambda group: pd.Series(
+                {
+                    "n_library": len(group),
+                    "n_with_signal": group.with_signal.sum(),
+                    "pearson": group.measured.corr(group.predicted),
+                }
+            ),
             include_groups=False,
         )
         .reset_index()
-        .astype({"n_shared": int})
+        .astype({"n_library": int, "n_with_signal": int})
     )
-    table = best.rename(columns={"charge": "precursor_charge"}).merge(
-        correlations, on=["sequence", "precursor_charge"], validate="one_to_one"
-    )
-    return table[table.n_shared >= min_shared]
+    return selected.merge(correlations, on=["sequence", "precursor_charge"], validate="one_to_one")
 
 
 @app.command()

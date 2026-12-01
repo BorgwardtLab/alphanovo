@@ -35,9 +35,33 @@ def ax():
     plt.close(fig)
 
 
-def test_tile_annotates_mean_estimates_at_the_working_level_in_ascending_order(ax, sweep) -> None:
+def test_tile_annotates_mean_estimates_at_the_working_level_in_legend_order(ax, sweep) -> None:
     calibration_tile(ax, sweep, "shuffled", ["lower_bound", "combined", "paired"], "none", "fdr_level")
-    assert [text.get_text() for text in ax.texts] == ["1.00% at 1%", "1.50% at 1%", "2.00% at 1%"]
+    assert [text.get_text() for text in ax.texts] == ["2.00% at 1%", "1.50% at 1%", "1.00% at 1%"]
+
+
+@pytest.fixture
+def intervals() -> pd.DataFrame:
+    # Rows out of level order: the tile must align limits by level, not by position.
+    return pd.DataFrame(
+        {
+            "arm": "shuffled",
+            "evidence_filter": "none",
+            "estimator": "combined",
+            "fdr_level": [0.02, 0.005, 0.01],
+            "lower": [3.0, 0.5, 1.5],
+            "upper": [5.0, 1.5, 2.5],
+        }
+    )
+
+
+def test_tile_shades_the_supplied_intervals_and_annotates_their_working_limits(ax, sweep, intervals) -> None:
+    calibration_tile(ax, sweep, "shuffled", ["combined"], "none", "fdr_level", intervals=intervals)
+    assert [text.get_text() for text in ax.texts] == ["2.00% (1.50 to 2.50%) at 1%"]
+    (band,) = ax.collections
+    (polygon,) = band.get_paths()
+    x, y = polygon.vertices.T
+    assert sorted(set(y[x == 1.0])) == [1.5, 2.5]
 
 
 def test_tile_draws_the_diagonal_the_working_point_and_one_mean_curve_per_estimator(ax, sweep) -> None:

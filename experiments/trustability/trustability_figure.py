@@ -384,8 +384,13 @@ def _layout(fig: plt.Figure, axes: dict[str, plt.Axes], layout_settings: dict) -
     return boxes, letters
 
 
-def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False)) -> None:
-    """Write trustability_figure.pdf and its 300 dpi PNG preview."""
+def main(
+    config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False),
+    intervals: bool = typer.Option(  # noqa: FBT001
+        default=False, help="Shade the within-search bootstrap intervals of the sweep in panels b-e."
+    ),
+) -> None:
+    """Write trustability_figure.pdf, or trustability_figure_ci<percent>.pdf with intervals, and a PNG preview."""
     with initialize_config_dir(version_base="1.3", config_dir=str(config.parent.resolve())):
         figures = compose(config.stem)
     cfg = cast("dict", OmegaConf.to_container(figures, resolve=True))
@@ -393,7 +398,8 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     layout_settings = cfg["layout"]["figure3"]
     tables, exemplar = Path(inputs["tables"]), Path(inputs["exemplar"])
     apply_panel_style()
-    sweep = pd.read_csv(inputs["calibration"])
+    sweep = pd.read_csv(here() / inputs["calibration"])
+    interval_table = pd.read_csv(here() / inputs["calibration_intervals"]) if intervals else None
     fragments = pd.read_csv(exemplar / "panel_f_dia_fragments.csv")
     xic = pd.read_csv(exemplar / "panel_f_dia_xic.csv")
     receipt = json.loads((exemplar / "panel_f_dia_evidence_receipt.json").read_text())
@@ -403,7 +409,7 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     axes = {name: fig.add_axes([0, 0, 0.1, 0.1]) for name in AXES_NAMES if name != "ppm"}
     axes["ppm"] = fig.add_axes([0, 0, 0.1, 0.1], sharex=axes["mirror"])
     for letter, (arm, estimators, evidence_filter) in zip("bcde", CALIBRATION_TILES, strict=True):
-        calibration_tile(axes[letter], sweep, arm, list(estimators), evidence_filter, "q_cut")
+        calibration_tile(axes[letter], sweep, arm, list(estimators), evidence_filter, "q_cut", intervals=interval_table)
         axes[letter].set_title(tile_title(arm, evidence_filter, f"PEP ≤ {ACCEPT_PEP}"))
     panel_g_sequence_coverage(axes["g"], tables)
     panel_h_rt(axes["h"], tables)
@@ -430,7 +436,11 @@ def main(config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), e
     panel_a_entrapment(axes["a"], layout_settings["left_column_pt"], layout_settings["row1_pt"])
     fig.canvas.draw()
     layout.write_panel_letters(fig, axes, letters, layout_settings["letter_rows"])
-    layout.save_artwork(fig, here() / cfg["figure3"]["outputs"]["figure"] / "trustability_figure.pdf")
+    name = "trustability_figure"
+    if interval_table is not None:
+        (confidence_level,) = interval_table.confidence_level.unique()
+        name = f"trustability_figure_ci{round(confidence_level * 100)}"
+    layout.save_artwork(fig, here() / cfg["figure3"]["outputs"]["figure"] / f"{name}.pdf")
     plt.close(fig)
 
 
