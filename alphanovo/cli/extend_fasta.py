@@ -95,9 +95,6 @@ class FilterOptions:
     mass_equiv_chunk_size : int or None
         Peptides per mass-equivalent search batch. None searches all candidates
         together; smaller batches limit memory use without changing matches.
-    mass_equiv_batch_workers : int
-        Concurrent mass-equivalent candidate batches, each scanning the complete
-        reference with one process. One retains reference-slice parallelism.
     carbamidomethyl_amines : bool
         The sample is alkylated with iodoacetamide or chloroacetamide. Exclude peptides that
         are a reference sequence plus one glycine at the start or beside a lysine, histidine or
@@ -121,7 +118,6 @@ class FilterOptions:
     use_mass_equiv: bool = True
     mass_equiv_max_substitutions: int = 2
     mass_equiv_chunk_size: int | None = None
-    mass_equiv_batch_workers: int = 1
     carbamidomethyl_amines: bool = True
     require_full_coverage: bool = False
     remove_precursor_penalty: bool = False
@@ -206,12 +202,6 @@ def prediction_sequences(df: pd.DataFrame) -> tuple[list[str], list[str], list[s
     )
 
     return peptides, bags, modified
-
-
-def load_filtered_peptides(path: Path, options: FilterOptions) -> tuple[list[str], list[str], list[str], int, int, int]:
-    """Read selected peptide forms and counts before and after score and coverage filtering."""
-    frame, total, passing_score = load_filtered_prediction_rows(path, options)
-    return *prediction_sequences(frame), total, passing_score, len(frame)
 
 
 def _format_samples(samples: set[str] | None) -> str:
@@ -444,7 +434,8 @@ def _match_reference(  # noqa: PLR0913
             options=MassEquivalentSearchOptions(
                 max_substitutions=options.mass_equiv_max_substitutions,
                 chunk_size=options.mass_equiv_chunk_size,
-                batch_workers=options.mass_equiv_batch_workers,
+                # Each batch scans the reference across all workers.
+                batch_workers=1,
                 carbamidomethyl_amines=options.carbamidomethyl_amines,
             ),
             workers=workers,

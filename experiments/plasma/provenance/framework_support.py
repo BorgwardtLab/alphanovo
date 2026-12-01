@@ -16,7 +16,7 @@ from pathlib import Path
 
 from loguru import logger
 
-from alphanovo.cli.extend_fasta import FilterOptions, load_filtered_peptides
+from alphanovo.cli.extend_fasta import FilterOptions, load_filtered_prediction_rows, prediction_sequences
 from alphanovo.utils.anchor_bag_matcher import element_width, parse_pattern, render_pattern, whole_pattern_match
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.parallel import forked_map, shared_inputs
@@ -50,7 +50,7 @@ def _raw_sources(manifest: dict, wanted: set[str]) -> tuple[dict, dict]:
     if not paths:
         raise ValueError("Canonical configuration contains no raw prediction CSV inputs")
     for path in paths:
-        originals, bags, modifications, *_counts = load_filtered_peptides(path, options)
+        originals, bags, modifications = prediction_sequences(load_filtered_prediction_rows(path, options)[0])
         for index, (original, pattern) in enumerate(zip(originals, bags, strict=True)):
             if original not in wanted:
                 continue
