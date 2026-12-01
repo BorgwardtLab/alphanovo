@@ -94,9 +94,9 @@ def _read_tsv(path):
         return list(csv.DictReader(handle, delimiter="\t"))
 
 
-def test_checkpoint_861759_inventory_outputs(manifests, tmp_path):
+def test_checkpoint_1009357_inventory_outputs(manifests, tmp_path):
     alphabet, directory = manifests
-    checkpoint = "861759/model-epoch07-step091472-peprecall0.5983.ckpt"
+    checkpoint = "1009357/model-epoch07-step115000-peprecall0.6207-shared-mass-basis.ckpt"
     output = tmp_path / "tables"
     inventory.main(alphabet, checkpoint, directory, output)
     first = {path.name: path.read_bytes() for path in output.iterdir()}
@@ -113,10 +113,10 @@ def test_checkpoint_861759_inventory_outputs(manifests, tmp_path):
         alpha["modification_token_count"],
         alpha["site_specific_modification_entry_count"],
         alpha["named_modification_count"],
-    ) == ("20", "164", "166", "86")
+    ) == ("20", "163", "165", "87")
     assert alpha["checkpoint_or_source"] == checkpoint
     assert alpha["modification_summary"] == (
-        "188 tokens including 4 special symbols. Deamidated N and Q share tokens with D and E."
+        "187 tokens including 4 special symbols. Deamidated N and Q share tokens with D and E."
     )
     rnova = summary["RNoVA"]
     assert (rnova["mode"], rnova["canonical_aa_count"], rnova["named_modification_count"]) == (
@@ -126,7 +126,7 @@ def test_checkpoint_861759_inventory_outputs(manifests, tmp_path):
     )
     modifications = _read_tsv(output / "alphanovo_modifications.tsv")
     order = [(entry["modification_name"], entry["target_site"]) for entry in modifications]
-    assert len(order) == 166
+    assert len(order) == 165
     assert order == sorted(set(order))
     equivalents = {
         entry["token"]: entry["smiles_equivalence"]

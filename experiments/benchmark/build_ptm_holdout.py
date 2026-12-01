@@ -68,8 +68,8 @@ def canonical_token(token: str) -> str | None:
     Example
     -------
     >>> from experiments.benchmark.build_ptm_holdout import canonical_token
-    >>> canonical_token("Acetyl@Protein_N-term")
-    'Acetyl@Any_N-term'
+    >>> canonical_token("Amidated@Protein_C-term")
+    'Amidated@Any_C-term'
     >>> canonical_token("Phospho@S")
     'Phospho@S'
     >>> canonical_token("Deamidated@N") is None

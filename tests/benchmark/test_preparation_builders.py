@@ -197,14 +197,14 @@ def stratum_labels():
         {
             "sequence": ["AM", "AM", "EP", "QP", "N", "MS"],
             "mods": [
-                "Acetyl@Protein_N-term",
-                "Acetyl@Any_N-term",
+                "Amidated@Protein_C-term",
+                "Amidated@Any_C-term",
                 "Glu->pyro-Glu@E^Any_N-term",
                 "Gln->pyro-Glu@Q^Any_N-term",
                 "Deamidated@N",
                 "Oxidation@M;Phospho@S",
             ],
-            "mod_sites": ["0", "0", "1", "1", "1", "1;2"],
+            "mod_sites": ["-1", "-1", "1", "1", "1", "1;2"],
             "metadata_project_name": ["project"] * 6,
             "charge": [2] * 6,
         }
@@ -214,16 +214,16 @@ def stratum_labels():
 def test_ptm_strata_merge_isobaric_labels_without_rewriting_chemistry(stratum_labels):
     strata, display, returned = plan_strata(stratum_labels)
     assert strata == {
-        "acetyl_any_n_term": {("project", 2): [0, 1]},
+        "amidated_any_c_term": {("project", 2): [0, 1]},
         "gln_pyro_glu_q_any_n_term": {("project", 2): [2, 3]},
         "oxidation_m": {("project", 2): [5]},
         "phospho_s": {("project", 2): [5]},
     }
-    assert display["acetyl_any_n_term"] == "Acetyl@Any_N-term"
+    assert display["amidated_any_c_term"] == "Amidated@Any_C-term"
     assert returned.equals(stratum_labels)
-    pairs = parse_psm_tokens("Acetyl@Protein_N-term", "0", "AM")
-    assert pairs == [("Acetyl@Protein_N-term", 0)]
-    assert stratum_tokens(pairs) == {"Acetyl@Any_N-term"}
+    pairs = parse_psm_tokens("Amidated@Protein_C-term", "-1", "AM")
+    assert pairs == [("Amidated@Protein_C-term", -1)]
+    assert stratum_tokens(pairs) == {"Amidated@Any_C-term"}
 
 
 @pytest.mark.parametrize(
