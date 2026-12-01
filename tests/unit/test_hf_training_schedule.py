@@ -278,7 +278,7 @@ def test_initialize_trainer_does_not_resolve_hf_training_schedule(test_config, m
     controller.initialize_trainer()
 
     assert captured_kwargs["devices"] == 2
-    assert captured_kwargs["val_check_interval"] == 0.25
+    assert captured_kwargs["val_check_interval"] == config.training.val_check_interval
 
 
 def test_evaluate_does_not_resolve_hf_training_schedule(test_config, monkeypatch: pytest.MonkeyPatch) -> None:

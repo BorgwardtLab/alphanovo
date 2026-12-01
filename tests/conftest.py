@@ -679,6 +679,9 @@ def test_config(hydra_config):
         config.training.max_epochs = 2
         config.loaders.train_batch_size = 32
         config.training.accumulate_grad_batches = 4
+        config.debug.enable = False
+        config.compute.devices = "auto"
+        config.compute.num_nodes = 1
 
         config.logs.wandb.enable = False
         config.logs.comet.enable = False
