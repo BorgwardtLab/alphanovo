@@ -4,7 +4,7 @@ The 18 reference-only DDA FragPipe searches supply labels for calibrating the to
 
 ## Select candidates and build the database
 
-Run from the repository root. The default inputs are the archived checkpoint 861759 predictions. To use a fresh inference export, set `PLASMA_PREDICTIONS` to the directory containing its per-acquisition CSVs. Choose fresh output directories.
+Run from the repository root. The default inputs are the archived checkpoint 861759 predictions. To use a fresh inference export, set `PLASMA_PREDICTIONS` to the directory containing its per-acquisition CSVs. Without the two exports below, the runs write into the shared reference (`$PLASMA_ROOT/dda` and `$PLASMA_ROOT/dia`); move its previous `dda/` and `dia/` aside first. Export fresh directories, as here, to keep the reference unchanged.
 
 ```bash
 export PLASMA_DDA_ROOT="$PWD/output/plasma/dda"

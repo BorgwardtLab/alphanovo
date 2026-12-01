@@ -10,11 +10,11 @@ Each plasma workflow profile declares its Hydra primary config in `search_config
 uv run python -m experiments.plasma.stages --config experiments/plasma/analysis.yaml --from-stage projection --through-stage cascade
 ```
 
-## Redraw the paper results
+## Shared reference
 
-Figure 4, both supplementary figures and Supplementary Data 1 read one shared reference: the analysis root (`PLASMA_ROOT`, by default `/fs/pool/pool-mann-borgwardt/alphanovo/plasma`). Its `report/` and `fdp/` come from the DIA search and entrapment workflow. To update the rest in place, save the analysis profile resolved with `workflow.output_root` set to that root (and `workflow.executor.folder` to a private log directory), run the attribution stages from `projection` through `figure_inputs` with it, and extract the selected observation (step 3 below) into its `figure_inputs/selected_evidence`.
+The current cohort run lives in one shared, undated reference, `PLASMA_ROOT` (by default `/fs/pool/pool-mann-borgwardt/alphanovo/plasma`): `dda/` holds the reference searches and the per-acquisition selection, `dia/` the DIA searches, shuffled controls and `fdp/`, and `dia/analysis/` the attribution, framework null and figure inputs. The search and analysis profiles (`dda_pseudo_fdr`, `dia_pseudo_fdr`) write there by default, so a new checkpoint updates the reference in place. Most stages refuse existing outputs; to replace the reference, first move its `dda/` and `dia/` aside. To keep the reference unchanged, export `PLASMA_DDA_ROOT` and `PLASMA_DIA_ROOT` to a new directory before running the [search commands](dia_search/README.md). Dated directories under `data/` are earlier generations.
 
-On a CPU allocation, redraw from the reference into a new output directory.
+Figures and Supplementary Data 1 read the run root of the profile they are drawn with. On a CPU allocation, redraw the reference into a new output directory; pass `--config-path` with a resolved `dia_pseudo_fdr` configuration to redraw another run.
 
 ```bash
 uv run python -m experiments.plasma.figures.redraw_paper \
@@ -23,7 +23,7 @@ uv run python -m experiments.plasma.figures.redraw_paper \
 
 The redraw writes the assembled Figure 4 under `figure4/`, both supplementary figures and the framework-rate LaTeX annotation under `figure_data/supplementary/`, and the seven TSVs under `supp_data_1/`. The rate annotation and null plot belong together in the manuscript.
 
-To repeat source attribution from the published searches, set `PLASMA_PAPER_SEARCHES` to the directory containing `dda_861759_beam10_ret20_20261113/` and `dia_861759_beam10_ret20_20261113/`. On Hyde these inputs are in the preserved `feat/plasma_take2/output/plasma/` worktree. Fresh analyses use `PLASMA_DDA_ROOT` and `PLASMA_DIA_ROOT` from the search workflow.
+The `analysis` profile repeats source attribution from archived searches: set `PLASMA_PAPER_SEARCHES` to the directory containing `dda_861759_beam10_ret20_20261113/` and `dia_861759_beam10_ret20_20261113/`, and place the search report and FDP table under its run root as `report/report.parquet` and `fdp/fdp.tsv`.
 
 ## Generate the predictions
 
@@ -38,7 +38,7 @@ acquisition=20260301_OA3_Eno03_22p4min_KaKo_SA_Plasma_DDA_Neat_Ind1_A1
 uv run python -m scripts.inference +plasma=inference "inference.peak_path=$PLASMA_DDA_HDF/$acquisition.hdf"
 ```
 
-For the whole cohort, the launcher defaults to the recorded input directory and submits one inference task per file through the shared search launcher. `PLASMA_CHECKPOINT` overrides the checkpoint path. Resource overrides can be passed to the launcher.
+For the whole cohort, the launcher defaults to the recorded input directory and submits one inference task per file through the shared search launcher. `PLASMA_CHECKPOINT` selects another checkpoint; point `PLASMA_PREDICTIONS` at its predictions for the search commands. Resource overrides can be passed to the launcher.
 
 ```bash
 uv run python -m scripts.dia_search +plasma=analysis workflow.from_stage=inference workflow.only_stage=inference \

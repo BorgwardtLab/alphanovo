@@ -34,7 +34,8 @@ bcr:
 workflow:
   output_root: output/plasma
   executor:
-    folder: ${workflow.output_root}/logs/submitit/%j
+    # Scheduler logs stay in the private checkout, also for runs that write the shared reference.
+    folder: output/plasma/logs/submitit/%j
   stages:
     airr_references: &cpu
       name: plasma-airr-reference-fastas
@@ -194,8 +195,8 @@ framework_null:
   output_dir: ${workflow.output_root}/framework_null_shared_ncbi
 
 figure_inputs_dir: ${workflow.output_root}/figure_inputs
-# Figures and Supplementary Data 1 read only this shared reference; runs update it in place.
-figure4_inputs: ${roots.analysis}
+# Figures and Supplementary Data 1 read the run root that produced their inputs.
+figure4_inputs: ${workflow.output_root}
 
 figure4:
   cascade_dir: ${figure4_inputs}/cascade
