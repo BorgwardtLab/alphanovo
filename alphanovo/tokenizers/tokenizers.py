@@ -677,7 +677,7 @@ class Alphabet:
             tokens = [self.mod_to_unmod_idx.get(idx, idx) for idx in tokens]
             tokens = [idx for idx in tokens if idx not in self.unmapped_modification_indices]
         vocabulary = self.idx_to_single_char if to_single_char else self.idx_to_tok
-        return "".join(map(vocabulary.__getitem__, tokens))
+        return "".join(vocabulary[idx] for idx in tokens)
 
     def _strip_special_tokens(self, indices: list[int]) -> list[int]:
         if self.eos_idx in indices:
@@ -717,7 +717,7 @@ class Alphabet:
             Modified peptide, unmodified sequence, modification names and sites.
         """
         tokens = self._strip_special_tokens(indices.tolist() if torch.is_tensor(indices) else indices)
-        modified = "".join(map(self.idx_to_tok.__getitem__, tokens))
+        modified = "".join(self.idx_to_tok[idx] for idx in tokens)
 
         position = 0
         mods: list[str] = []

@@ -107,10 +107,10 @@ def resolved_mask_from_bonds(bond_coverage: np.ndarray) -> np.ndarray:
     return resolved
 
 
-def _iter_bond_segments(sequence: str, boundaries: Iterable[bool]) -> Iterator[str]:
-    """Yield the residues between consecutive cleavage boundaries."""
+def _iter_bond_segments(sequence: str, bond_coverage: np.ndarray) -> Iterator[str]:
+    """Yield the residues between consecutive observed cleavage sites."""
     start = 0
-    for stop, covered in enumerate(boundaries, 1):
+    for stop, covered in enumerate(bond_coverage, 1):
         if covered:
             yield sequence[start:stop]
             start = stop
@@ -145,16 +145,31 @@ def build_anchor_bag(
     if len(sequence) != len(resolved_mask):
         raise ValueError(f"Sequence length {len(sequence)} != mask length {len(resolved_mask)}")
 
-    # A caller-supplied mask can resolve a residue independently of the observed bonds.
-    boundaries = (
-        resolved_mask[i] or (bond_coverage is not None and bond_coverage[i]) or resolved_mask[i + 1]
-        for i in range(len(sequence) - 1)
-    )
     elements: list[str | Counter] = []
-    start = 0
-    for segment in _iter_bond_segments(sequence, boundaries):
-        elements.append(segment if resolved_mask[start] else Counter(segment))
-        start += len(segment)
+    i = 0
+    n_aa = len(sequence)
+
+    while i < n_aa:
+        if resolved_mask[i]:
+            # Resolved residue - add as single char
+            elements.append(sequence[i])
+            i += 1
+        else:
+            # Start of unresolved region
+            # Collect residues until we hit a resolved residue OR an observed cleavage site
+            bag_start = i
+            while i < n_aa and not resolved_mask[i]:
+                # Check if there's an observed cleavage site AFTER this residue that should split the bag
+                # Site i is between residue i and i+1
+                if bond_coverage is not None and i < n_aa - 1 and bond_coverage[i]:
+                    # Observed cleavage after residue i - end this bag here (include residue i)
+                    i += 1
+                    break
+                i += 1
+            # Create bag from this segment
+            bag_residues = sequence[bag_start:i]
+            elements.append(Counter(bag_residues))
+
     return elements
 
 

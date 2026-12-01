@@ -26,8 +26,23 @@ class ObservedSpectra(NamedTuple):
     bounds: np.ndarray
 
 
+class CandidateOffsets(NamedTuple):
+    """Cumulative per-candidate counts of cleavage sites and of observed peaks retained for export.
+
+    Each array starts at zero, so candidate ``i`` owns ``bonds[i]:bonds[i + 1]``.
+    ``peaks`` is empty when no peaks are retained.
+    """
+
+    bonds: np.ndarray
+    peaks: np.ndarray
+
+
 class FragmentAnnotations(NamedTuple):
-    """Per-candidate reductions, covered bonds, and optional dense cell indices and ppm errors per peak."""
+    """Per-candidate metrics and intensity sums, covered bonds, and optional dense cell indices and ppm errors per peak.
+
+    ``metrics`` columns are sequence coverage, Gini, normalized count and mass accuracy.
+    ``intensity_sums`` columns are matched and total intensity, the PIF numerator and denominator.
+    """
 
     metrics: np.ndarray
     intensity_sums: np.ndarray
@@ -36,9 +51,8 @@ class FragmentAnnotations(NamedTuple):
     mass_errors: np.ndarray
 
     def pif(self, intensity_dtype: np.dtype) -> np.ndarray:
-        """Divide matched by total peak intensity using NumPy's source precision."""
-        dtype = intensity_dtype if np.issubdtype(intensity_dtype, np.floating) else np.dtype(np.float64)
-        matched, total = self.intensity_sums.T.astype(dtype, copy=False)
+        """Divide matched by total peak intensity in the source precision, as AlphaBase does."""
+        matched, total = self.intensity_sums.T.astype(intensity_dtype, copy=False)
         nonzero = total != 0
         fraction = np.divide(matched, total, out=np.zeros_like(total), where=nonzero)
         # AlphaBase returns a Python float for empty or zero-total spectra,
@@ -140,11 +154,10 @@ def _precursor_metrics(
 def _annotate_groups(
     fragments: TheoreticalFragments,
     spectra: ObservedSpectra,
-    offsets: tuple[np.ndarray, np.ndarray],
+    offsets: CandidateOffsets,
     output: FragmentAnnotations,
     groups: np.ndarray,
 ) -> None:
-    bond_offsets, peak_offsets = offsets
     for group in groups:
         start, stop = fragments.bounds[group]
         sorted_mz, sorted_cells = _sorted_fragments(fragments.mz[start:stop])
@@ -155,19 +168,31 @@ def _annotate_groups(
             lo, hi = spectra.bounds[i]
             cells, errors = _match_peaks(sorted_mz, sorted_cells, spectra.mz[lo:hi])
             values, covered, sums = _precursor_metrics(spectra.intensity[lo:hi], cells, errors, shape)
-            output.intensity_sums[i] = sums
             output.metrics[i] = values
-            output.covered_bonds[bond_offsets[i] : bond_offsets[i + 1]] = covered
-            if len(peak_offsets):
-                output.matched_cells[peak_offsets[i] : peak_offsets[i + 1]] = cells
-                output.mass_errors[peak_offsets[i] : peak_offsets[i + 1]] = errors
+            output.intensity_sums[i] = sums
+            output.covered_bonds[offsets.bonds[i] : offsets.bonds[i + 1]] = covered
+            if len(offsets.peaks):
+                output.matched_cells[offsets.peaks[i] : offsets.peaks[i + 1]] = cells
+                output.mass_errors[offsets.peaks[i] : offsets.peaks[i + 1]] = errors
+
+
+def _annotation_workers(n_groups: int) -> int:
+    """Return the annotation thread count.
+
+    Annotation is single-threaded unless ``OMP_NUM_THREADS`` requests more threads.
+    The request is capped by the SLURM CPU allocation, the process CPU affinity and
+    the number of peptidoform groups.
+    """
+    requested = int(os.environ.get("OMP_NUM_THREADS", "1").split(",")[0])
+    allocated = int(os.environ.get("SLURM_CPUS_PER_TASK", requested))
+    available = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    return min(requested, allocated, available, n_groups)
 
 
 def annotate_fragments(
     fragments: TheoreticalFragments,
     spectra: ObservedSpectra,
-    bond_offsets: np.ndarray,
-    peak_offsets: np.ndarray,
+    offsets: CandidateOffsets,
 ) -> FragmentAnnotations:
     """Match each candidate once, retaining per-peak assignments only for HDF export.
 
@@ -177,10 +202,8 @@ def annotate_fragments(
         AlphaBase m/z matrices grouped by peptidoform and precursor charge.
     spectra : ObservedSpectra
         Source peaks in acquisition order and a source slice for each candidate.
-    bond_offsets : np.ndarray
-        Cumulative counts of cleavage sites, including the initial zero.
-    peak_offsets : np.ndarray
-        Cumulative counts of observed peaks for export, or an empty array.
+    offsets : CandidateOffsets
+        Per-candidate slices into the covered-bond and retained-peak outputs.
 
     Returns
     -------
@@ -189,20 +212,17 @@ def annotate_fragments(
         normalized count and mass accuracy, with bond coverage and optional peak assignments.
     """
     n_candidates = len(spectra.bounds)
-    retained_size = peak_offsets[-1] if len(peak_offsets) else 0
+    retained_size = offsets.peaks[-1] if len(offsets.peaks) else 0
     output = FragmentAnnotations(
         np.empty((n_candidates, 4), dtype=np.float64),
         np.empty((n_candidates, 2), dtype=np.float64),
-        np.empty(bond_offsets[-1], dtype=np.bool_),
+        np.empty(offsets.bonds[-1], dtype=np.bool_),
         np.empty(retained_size, dtype=np.int32),
         np.empty(retained_size, dtype=np.float32),
     )
     groups = np.arange(len(fragments.bounds))
-    annotate = partial(_annotate_groups, fragments, spectra, (bond_offsets, peak_offsets), output)
-    requested = int(os.environ.get("OMP_NUM_THREADS", "1").split(",")[0])
-    allocated = int(os.environ.get("SLURM_CPUS_PER_TASK", requested))
-    available = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
-    workers = min(requested, allocated, available, len(groups))
+    annotate = partial(_annotate_groups, fragments, spectra, offsets, output)
+    workers = _annotation_workers(len(groups))
     if workers <= 1:
         annotate(groups)
     else:

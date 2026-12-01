@@ -25,6 +25,7 @@ from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.anchor_bag import format_anchor_bag
 from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, PREDICTION_COLUMN_PEPTIDE_MODIFIED, Results
 from alphanovo.utils.fragment_annotation import (
+    CandidateOffsets,
     FragmentAnnotations,
     ObservedSpectra,
     TheoreticalFragments,
@@ -150,18 +151,17 @@ def _populate_library(
     source: SpecLibFlat,
     matches: FragmentAnnotations,
     mz: np.ndarray,
-    offsets: tuple[np.ndarray, np.ndarray],
+    offsets: CandidateOffsets,
 ) -> None:
-    bond_offsets, peak_offsets = offsets
     precursors = library.precursor_df
-    peaks = _flat_peak_table(source, precursors, peak_offsets, matches)
+    peaks = _flat_peak_table(source, precursors, offsets.peaks, matches)
     precursors.drop(columns=["peak_start_idx", "peak_stop_idx"], inplace=True)
-    precursors["frag_start_idx"], precursors["frag_stop_idx"] = bond_offsets[:-1], bond_offsets[1:]
-    precursors["flat_frag_start_idx"], precursors["flat_frag_stop_idx"] = peak_offsets[:-1], peak_offsets[1:]
+    precursors["frag_start_idx"], precursors["frag_stop_idx"] = offsets.bonds[:-1], offsets.bonds[1:]
+    precursors["flat_frag_start_idx"], precursors["flat_frag_stop_idx"] = offsets.peaks[:-1], offsets.peaks[1:]
     intensity = np.zeros_like(mz)
     matched = matches.matched_cells >= 0
     row, col = np.divmod(matches.matched_cells[matched], len(CHARGED_FRAG_TYPES))
-    starts = np.repeat(bond_offsets[:-1], np.diff(peak_offsets))
+    starts = np.repeat(offsets.bonds[:-1], np.diff(offsets.peaks))
     intensity[starts[matched] + row, col] = peaks["intensity"].to_numpy()[matched]
     library._fragment_mz_df = pd.DataFrame(mz, columns=CHARGED_FRAG_TYPES)
     library._fragment_intensity_df = pd.DataFrame(intensity, columns=CHARGED_FRAG_TYPES)
@@ -190,28 +190,28 @@ def attach_annotations(predictions: pd.DataFrame, annotations: pd.DataFrame) -> 
 def annotate_predictions(
     *,
     results: Results,
-    alphabet: Alphabet,
+    decoded: pd.DataFrame,
     speclib_flat: SpecLibFlat,
     build_speclib: bool = False,
-    decoded: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, SpecLibFlat | None]:
     """Match each predicted peptide once and derive its bag and precursor metrics.
 
     Dense cells retain the last matching peak in source order. Bags use the
     positive cleavage-site intensities from the sequence coverage metric.
+    Metrics are computed in the intensity precision. For float32 intensities, which
+    ``InMemoryDataset`` holds, and for float64 intensities, metrics and the exported
+    library match AlphaBase's annotation and precursor metrics exactly.
 
     Parameters
     ----------
     results : Results
-        Predictions containing candidate identity and ``peptide_prediction``.
-    alphabet : Alphabet
-        Token decoder for the predicted peptides.
+        Predictions containing candidate identity.
+    decoded : pd.DataFrame
+        Output of ``decode_prediction_table`` for ``results.predictions``, with the same index and row order.
     speclib_flat : SpecLibFlat
         Source spectra with identity, peak ranges, charge and ``precursor_mz_observed``.
     build_speclib : bool, optional
         Retain annotated peaks for export. The default retains only annotations.
-    decoded : pd.DataFrame, optional
-        Peptides from ``decode_prediction_table`` in the same index order as the predictions.
 
     Returns
     -------
@@ -221,9 +221,7 @@ def annotate_predictions(
         Annotated library with dense matrices, or None when not requested or when
         no candidates meet the peptide-length restriction.
     """
-    if decoded is None:
-        decoded = decode_prediction_table(results.predictions, alphabet)
-    elif not decoded.index.equals(results.predictions.index):
+    if not decoded.index.equals(results.predictions.index):
         raise ValueError("Decoded peptides must have the same index and row order as the predictions")
     predictions = _prepare_predictions_table(results.predictions, decoded)
     if predictions.empty:
@@ -241,28 +239,25 @@ def annotate_predictions(
     bounds = candidates[["peak_start_idx", "peak_stop_idx"]].to_numpy()
     peaks = speclib_flat.fragment_df
     intensity = peaks["intensity"].to_numpy()
-    # NumPy accumulates half-precision intensities in float32 and integer counts
-    # in the platform integer width before returning the result in its output dtype.
-    source_dtype = intensity.dtype
-    if source_dtype == np.float16:
-        intensity = intensity.astype(np.float32)
-    elif source_dtype.kind in "bui":
-        intensity = intensity.astype(np.uint64 if source_dtype.kind == "u" else np.int64, copy=False)
+    if intensity.dtype not in (np.float32, np.float64):
+        raise TypeError(f"Fragment intensities must be float32 or float64, got {intensity.dtype}.")
     spectra = ObservedSpectra(peaks["mz"].to_numpy(), intensity, bounds)
-    bond_offsets = _offsets(candidates["nAA"].to_numpy() - 1)
-    peak_offsets = _offsets(bounds[:, 1] - bounds[:, 0]) if build_speclib else np.array([], dtype=np.int64)
-    matches = annotate_fragments(fragments, spectra, bond_offsets, peak_offsets)
+    offsets = CandidateOffsets(
+        bonds=_offsets(candidates["nAA"].to_numpy() - 1),
+        peaks=_offsets(bounds[:, 1] - bounds[:, 0]) if build_speclib else np.array([], dtype=np.int64),
+    )
+    matches = annotate_fragments(fragments, spectra, offsets)
     if build_speclib:
-        rows = _gather_indices(fragments.bounds[groups, 0], bond_offsets)
-        _populate_library(library, speclib_flat, matches, fragments.mz[rows], (bond_offsets, peak_offsets))
-    candidates["pif"] = matches.pif(source_dtype)
+        rows = _gather_indices(fragments.bounds[groups, 0], offsets.bonds)
+        _populate_library(library, speclib_flat, matches, fragments.mz[rows], offsets)
+    candidates["pif"] = matches.pif(intensity.dtype)
     candidates[list(PRECURSOR_METRICS[1:])] = matches.metrics
     # An unmatched precursor promotes AlphaBase's entire mass-accuracy column to float64.
     if np.isfinite(matches.metrics[:, -1]).all():
         candidates["mass_accuracy"] = candidates["mass_accuracy"].astype(np.float32)
     candidates[PREDICTION_COLUMN_BAGS] = [
         format_anchor_bag(sequence, matches.covered_bonds[start:stop])
-        for sequence, start, stop in zip(candidates["sequence"], bond_offsets[:-1], bond_offsets[1:], strict=True)
+        for sequence, start, stop in zip(candidates["sequence"], offsets.bonds[:-1], offsets.bonds[1:], strict=True)
     ]
     annotations = attach_annotations(
         predictions[CANDIDATE_IDENTITY], candidates[[*CANDIDATE_IDENTITY, *ANNOTATION_COLUMNS]]

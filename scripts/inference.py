@@ -87,35 +87,31 @@ def main(config: DictConfig) -> None:
         raise RuntimeError("Test dataset is not initialized.")
     test_dataset = model_controller.datamodule.test_dataset
 
-    in_memory = isinstance(test_dataset, InMemoryDataset)
-    library = None
-    if in_memory:
+    if isinstance(test_dataset, InMemoryDataset):
         annotations, library = annotate_predictions(
             results=results,
-            alphabet=model_controller.model.alphabet,
+            decoded=decoded,
             speclib_flat=test_dataset.speclib_flat,
             build_speclib=config.inference.save_speclib,
-            decoded=decoded,
         )
         results.predictions = attach_annotations(results.predictions, annotations)
-
-    results.save(output_path)
-    if library is not None:
-        export_predictions_as_speclib(
-            results=results,
-            library=library,
-            output_path=output_path / f"{results.name}.hdf",
+        results.save(output_path)
+        if library is not None:
+            export_predictions_as_speclib(
+                results=results,
+                library=library,
+                output_path=output_path / f"{results.name}.hdf",
+            )
+    else:
+        results.save(output_path)
+        if config.inference.save_speclib:
+            raise TypeError(
+                f"inference.save_speclib needs the spectra in memory (HDF input); got {type(test_dataset).__name__}."
+            )
+        logger.warning(
+            f"{type(test_dataset).__name__} keeps no spectrum table, so {PREDICTION_COLUMN_BAGS} and the precursor "
+            "metrics are not computed; extend_fasta --require-full-coverage cannot use this output."
         )
-    if in_memory:
-        return
-    if config.inference.save_speclib:
-        raise TypeError(
-            f"inference.save_speclib needs the spectra in memory (HDF input); got {type(test_dataset).__name__}."
-        )
-    logger.warning(
-        f"{type(test_dataset).__name__} keeps no spectrum table, so {PREDICTION_COLUMN_BAGS} and the precursor "
-        "metrics are not computed; extend_fasta --require-full-coverage cannot use this output."
-    )
 
 
 if __name__ == "__main__":
