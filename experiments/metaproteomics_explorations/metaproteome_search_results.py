@@ -14,8 +14,11 @@ in the peptide report and its peptide, modified form and charge in the ion repor
 Outputs include accepted matches, their reference/AlphaNovo assignments and
 unique peptides. A unique peptide is a distinct sequence after I/L normalization;
 it counts as reference in a search when any of its rows there is credited to the
-reference. Search-level confidence estimates do not establish an error rate for
-an AlphaNovo-only subset."""
+reference. For each fold, split the accepted matches of the pooled reference-only
+search by injection. Reference reproducibility is the percentage of unique peptides
+in the held-out injections that also occur in the discovery injections. This measures
+repeat identification with a fixed reference across technical injections.
+Search-level confidence estimates do not establish an error rate for an AlphaNovo-only subset."""
 
 import json
 from pathlib import Path
@@ -31,7 +34,8 @@ from alphanovo.utils.io import json2dict
 from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
 
 SOURCE_FLAGS = ("reference_assignment", "appended_assignment")
-POOLED_SEARCHES = {"AN\N{MINUS SIGN}": "pooled_standard", "AN+": "pooled_augmented"}
+REFERENCE_ONLY = "AN\N{MINUS SIGN}"
+POOLED_SEARCHES = {REFERENCE_ONLY: "pooled_standard", "AN+": "pooled_augmented"}
 PSM_COLUMNS = {
     "Spectrum": "spectrum",
     "Peptide": "sequence",
@@ -160,6 +164,49 @@ def heldout_yields(observations: pd.DataFrame) -> list[dict]:
     return rows
 
 
+def reference_reproducibility(accepted: pd.DataFrame, folds: dict[str, dict[str, list[str]]]) -> list[dict]:
+    """Count held-out reference peptides also identified in a fold's discovery runs.
+
+    Parameters
+    ----------
+    accepted : pandas.DataFrame
+        Accepted matches from ``pooled_standard`` with ``run`` and ``normalized_sequence``.
+    folds : dict
+        Held-out and discovery run names for each fold under ``heldout`` and ``discovery``.
+
+    Returns
+    -------
+    list of dict
+        Per fold, the held-out, discovery and shared unique peptide counts and the
+        shared count as a percentage of the held-out count.
+
+    Raises
+    ------
+    ValueError
+        If any run in a fold is absent from the accepted matches.
+    """
+    observed_runs = set(accepted["run"].unique())
+    rows = []
+    for fold, runs in folds.items():
+        heldout_runs, discovery_runs = runs["heldout"], runs["discovery"]
+        missing = set(heldout_runs).union(discovery_runs) - observed_runs
+        if missing:
+            raise ValueError(f"Fold {fold} runs missing from pooled_standard: {', '.join(sorted(missing))}")
+        heldout = set(accepted.loc[accepted["run"].isin(heldout_runs), "normalized_sequence"])
+        discovery = set(accepted.loc[accepted["run"].isin(discovery_runs), "normalized_sequence"])
+        shared = len(heldout & discovery)
+        rows.append(
+            {
+                "fold": fold,
+                "heldout_reference_peptides": len(heldout),
+                "discovery_reference_peptides": len(discovery),
+                "shared_reference_peptides": shared,
+                "reproducibility_percent": 100 * shared / len(heldout),
+            }
+        )
+    return rows
+
+
 def pooled_endpoints(accepted: dict[str, pd.DataFrame], reports: dict[str, pd.DataFrame]) -> dict:
     """Count reference and AlphaNovo PSMs and unique peptides of the two pooled searches.
 
@@ -193,12 +240,12 @@ def pooled_endpoints(accepted: dict[str, pd.DataFrame], reports: dict[str, pd.Da
 
 
 def aggregate_results(run_root: Path, output: Path) -> None:
-    """Combine search results into pooled counts and held-out recovery inputs.
+    """Combine search results into pooled counts, held-out yields and reference reproducibility.
 
     Parameters
     ----------
     run_root : pathlib.Path
-        Analysis directory containing PREPARED.json and ``reporting/searches``.
+        Analysis directory containing PREPARED.json, ``inputs/COMPLETE.json`` and ``reporting/searches``.
     output : pathlib.Path
         New summary directory.
     """
@@ -210,10 +257,17 @@ def aggregate_results(run_root: Path, output: Path) -> None:
         ignore_index=True,
     )
     reinjection.to_parquet(output / "reinjection_observations.parquet", index=False)
-    write_json(output / "reinjection_yields.json", {"per_fold": heldout_yields(reinjection)})
     accepted = {
         search: pd.read_parquet(searches / name / "accepted.parquet") for search, name in POOLED_SEARCHES.items()
     }
+    folds = json2dict(run_root / "inputs" / "COMPLETE.json")["folds"]
+    write_json(
+        output / "reinjection_yields.json",
+        {
+            "per_fold": heldout_yields(reinjection),
+            "reference_per_fold": reference_reproducibility(accepted[REFERENCE_ONLY], folds),
+        },
+    )
     pd.concat(accepted.values(), ignore_index=True).to_parquet(output / "pooled_observations.parquet", index=False)
     reports = {
         search: pd.read_parquet(searches / name / "peptide_report.parquet") for search, name in POOLED_SEARCHES.items()

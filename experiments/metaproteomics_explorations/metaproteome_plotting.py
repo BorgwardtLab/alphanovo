@@ -1,8 +1,9 @@
-"""Draw Figure 5 around AlphaNovo search yield, replication and the taxonomy of gut metaproteomes.
+"""Draw Figure 5 from pooled search results, held-out yields and peptide assignments.
 
-The panels are drawn first, then placed in two rows whose boxes fit the measured ticks, labels
-and titles, as Figures 3 and 6 are. Content whose geometry follows its box (the fold grid, the
-replicate diagrams, bar-label room and the taxonomy wheel) is redrawn at every placement.
+The first row compares reference peptide reproducibility with AlphaNovo yield in held-out
+injections, then shows pooled search yield and replicate design. The second row shows genus
+composition, taxonomic resolution and food-associated peptides. The layout measures the ticks,
+labels and titles before placing each row.
 """
 
 from collections.abc import Sequence
@@ -25,7 +26,6 @@ from alphanovo.utils.figures.figure import draw_violins
 from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH
 from experiments.metaproteomics_explorations.metaproteome_composition import COHORT_GROUPS
 from experiments.metaproteomics_explorations.metaproteome_search_results import POOLED_SEARCHES
-from experiments.metaproteomics_explorations.metaproteome_taxonomy_wheel import TaxonNode, clear_polar, draw_taxonomy
 from experiments.metaproteomics_explorations.ncbi_taxonomy import TAXONOMY_RANKS
 
 TEXT_PT = plot_settings.font_sizes["medium"]
@@ -191,7 +191,7 @@ def labelled_bar_pitch_pt(fig: plt.Figure) -> float:
 
 
 def _fold_headers(folds: dict[str, list[int]]) -> list[str]:
-    return [f"{fold}\n{', '.join(map(str, injections))}" for fold, injections in folds.items()]
+    return [f"{fold} ({', '.join(map(str, injections))})" for fold, injections in folds.items()]
 
 
 def _fold_header_pt(fig: plt.Figure, folds: dict[str, list[int]]) -> float:
@@ -251,21 +251,23 @@ def draw_fold_grid(ax: Axes, width: float, height: float, title: str, folds: dic
 
 
 def _draw_heldout(ax: Axes, yields: dict) -> None:
-    """Bar each fold's additional unique peptides as a share of those from the search of all twelve injections."""
+    """Pair reference peptide reproducibility and AlphaNovo yield within each held-out fold."""
     rows = sorted(yields["per_fold"], key=lambda row: row["fold"])
-    positions = np.arange(len(rows))[::-1]
-    for y, row in zip(positions, rows, strict=True):
-        value = row["yield_percent"]
-        if value is None:
-            ax.text(0, y, "undefined", va="center")
-            continue
-        ax.barh(y, value, height=BAR_HEIGHT, color=BLUE)
-        ax.text(value / 2, y, f"{value:.1f}%", ha="center", va="center", color="white")
-    ax.axvline(100, color=INK, linestyle="--", linewidth=LW["small"], clip_on=False)
-    ax.set_yticks(positions, [f"fold {row['fold']}" for row in rows])
-    longest = max(100, *(row["yield_percent"] or 0 for row in rows))
-    ax.set(xlim=(0, longest), ylim=(-0.5, len(rows) - 0.5), xticks=[0, 50, 100])
-    ax.set_xlabel("additional unique peptides recovered\n(% of 12-injection search)")
+    reference = {row["fold"]: row["reproducibility_percent"] for row in yields["reference_per_fold"]}
+    centres = 2 * np.arange(len(rows))[::-1] + 0.5
+    # Halve the usual gap between bars within a fold.
+    offset = (1 + BAR_HEIGHT) / 4
+    for centre, row in zip(centres, rows, strict=True):
+        for y, value, color in (
+            (centre + offset, reference[row["fold"]], MUTED),
+            (centre - offset, row["yield_percent"], BLUE),
+        ):
+            bars = ax.barh(y, value or 0, height=BAR_HEIGHT, color=color)
+            label = "undefined" if value is None else f"{value:.1f}%"
+            ax.bar_label(bars, labels=[label], padding=layout.BAR_LABEL_PAD_PT, color=INK)
+    ax.set_yticks(centres, [f"fold {row['fold']}" for row in rows])
+    ax.set_ylim(-0.5, 2 * len(rows) - 0.5)
+    ax.set_xlabel("% of held-out unique peptides")
 
 
 def _icon_donor(ax: Axes, x: float, y: float, r: float) -> None:
@@ -447,16 +449,18 @@ def _layout(
 ) -> tuple[dict[str, tuple[float, float, float, float]], dict[str, float]]:
     """Boxes of every axes and the left edge of each panel letter, in page points.
 
-    Bars that carry their label inside take the padded-label pitch, and the fold grid's cells are as thick
-    as those bars, so row 1 is as tall as its taller column needs. The resolution and food charts take
-    the tick-label pitch, and the composition panel takes what remains of the page height.
+    Both rows span the same height including titles, ticks and axis labels. The first
+    must fit the fold grid and labelled bars, the second one tick label per food bar.
     """
-    page_w, page_h = layout.page_size_pt(fig)
+    # Agg rounds the canvas down to whole pixels. Leave room for glyphs at its edges.
+    pixel_pt = PT_PER_INCH / fig.dpi
+    width_px, height_px = fig.canvas.get_width_height()
+    page_w, page_h = (width_px - 2) * pixel_pt, (height_px - 2) * pixel_pt
     dec = {name: layout.decorations_pt(ax) for name, ax in axes.items()}
     left_dec, top_dec, right_dec, bottom_dec = ({name: values[i] for name, values in dec.items()} for i in range(4))
     lead = layout.letter_lead(fig)
     gap, stack_gap = settings["column_gap_pt"], settings["stack_gap_pt"]
-    labelled_pitch = labelled_bar_pitch_pt(fig)
+    tick_pitch = _line_height_pt(fig) + layout.BAR_LABEL_PAD_PT
 
     def most(values: dict, names: str) -> float:
         return max(values[name] for name in names.split())
@@ -467,16 +471,21 @@ def _layout(
     boxes: dict[str, tuple[float, float, float, float]] = {}
     letters: dict[str, float] = {}
     top1 = lead + most(top_dec, "psm design replicates")
-    row1 = layout.columns(page_w, gap, [cell("psm peptides"), cell("design heldout"), cell("replicates")])
-    (letters["a"], yield_left, yield_width), (letters["b"], held_left, held_width), (letters["c"], *replicates) = row1
+    row1 = layout.columns(page_w, gap, [cell("design heldout"), cell("psm peptides"), cell("replicates")])
+    (letters["a"], held_left, held_width), (letters["b"], yield_left, yield_width), (letters["c"], *replicates) = row1
     reserved = (key.get_window_extent().height * PT_PER_INCH / fig.dpi) + layout.LEGEND_GAP_PT
     yield_between = bottom_dec["psm"] + stack_gap + top_dec["peptides"]
-    design_h = _fold_header_pt(fig, folds) + layout.LEGEND_GAP_PT + len(folds) * labelled_pitch * BAR_HEIGHT
+    design_h = _fold_header_pt(fig, folds) + layout.LEGEND_GAP_PT + len(folds) * tick_pitch
     heldout_between = bottom_dec["design"] + stack_gap + top_dec["heldout"]
-    row1_h = max(
-        4 * labelled_pitch + reserved + yield_between,
-        design_h + heldout_between + len(folds) * labelled_pitch,
+    heldout_h = len(folds) * len(YIELD_SOURCES) * tick_pitch + reserved
+    row_height = (page_h - layout.ROW_GAP_PT) / 2
+    row1_h = row_height - top1 - most(bottom_dec, "peptides heldout replicates")
+    required = max(
+        4 * tick_pitch / BAR_HEIGHT + reserved + yield_between,
+        design_h + heldout_between + heldout_h,
     )
+    if row1_h < required:
+        raise ValueError(f"Figure 5 has {row1_h:.1f} pt for the first row and its panels need {required:.1f} pt")
     peptides_h = (row1_h - yield_between - reserved) / 2
     boxes["psm"] = (yield_left, top1, yield_width, peptides_h + reserved)
     boxes["peptides"] = (yield_left, top1 + row1_h - peptides_h, yield_width, peptides_h)
@@ -484,32 +493,23 @@ def _layout(
     heldout_top = top1 + design_h + heldout_between
     boxes["heldout"] = (held_left, heldout_top, held_width, top1 + row1_h - heldout_top)
     boxes["replicates"] = (replicates[0], top1, replicates[1], row1_h)
-    ink1 = top1 + row1_h + most(bottom_dec, "peptides heldout replicates")
 
-    top2 = ink1 + layout.ROW_GAP_PT + lead + most(top_dec, "composition taxonomy")
-    side = page_h - top2 - bottom_dec["taxonomy"]
-    row2 = layout.columns(
-        page_w,
-        gap,
-        [cell("composition resolution foods"), (left_dec["taxonomy"], right_dec["taxonomy"], side, 0.0)],
+    row2_names = ("composition", "resolution", "foods")
+    top2 = row_height + layout.ROW_GAP_PT + lead + max(top_dec[name] for name in row2_names)
+    row2_h = page_h - top2 - max(bottom_dec[name] for name in row2_names)
+    foods_h = len(axes["foods"].patches) * tick_pitch
+    if row2_h < foods_h:
+        raise ValueError(f"Figure 5 has {row2_h:.1f} pt for the second row and the foods chart needs {foods_h:.1f} pt")
+    row2 = layout.columns(page_w, gap, [cell(name) for name in row2_names])
+    for letter, name, (edge, left, width) in zip("def", row2_names, row2, strict=True):
+        letters[letter] = edge
+        boxes[name] = (left, top2, width, row2_h)
+    if any(min(width, height) <= 0 for _, _, width, height in boxes.values()):
+        raise ValueError("Figure 5 panels do not fit the page")
+    return (
+        {name: (left + pixel_pt, top + pixel_pt, width, height) for name, (left, top, width, height) in boxes.items()},
+        {letter: left + pixel_pt for letter, left in letters.items()},
     )
-    (letters["d"], column_left, column_width), (letters["g"], wheel_left, _) = row2
-    letters["e"] = letters["f"] = letters["d"]
-    boxes["taxonomy"] = (wheel_left, top2, side, side)
-    ticked_pitch = _line_height_pt(fig) + layout.BAR_LABEL_PAD_PT
-    resolution_h, foods_h = (len(axes[name].patches) * ticked_pitch for name in ("resolution", "foods"))
-    before_resolution = bottom_dec["composition"] + layout.ROW_GAP_PT + lead + top_dec["resolution"]
-    before_foods = bottom_dec["resolution"] + layout.ROW_GAP_PT + lead + top_dec["foods"]
-    composition_h = page_h - bottom_dec["foods"] - foods_h - before_foods - resolution_h - before_resolution - top2
-    boxes["composition"] = (column_left, top2, column_width, composition_h)
-    resolution_top = top2 + composition_h + before_resolution
-    boxes["resolution"] = (column_left, resolution_top, column_width, resolution_h)
-    boxes["foods"] = (column_left, resolution_top + resolution_h + before_foods, column_width, foods_h)
-    if min(peptides_h, composition_h, column_width) <= 0:
-        raise ValueError(
-            f"Figure 5 does not fit its page: composition {composition_h:.1f} pt, column {column_width:.1f} pt"
-        )
-    return boxes, letters
 
 
 def render(  # noqa: PLR0913
@@ -521,7 +521,6 @@ def render(  # noqa: PLR0913
     ranks: pd.DataFrame,
     denominator: int,
     foods: list[dict],
-    root: TaxonNode,
     settings: dict,
 ) -> None:
     """Draw every panel, fit the rows to the measured decorations and save the lettered figure.
@@ -531,7 +530,8 @@ def render(  # noqa: PLR0913
     output : Path
         Directory receiving ``fig5.pdf`` and its 300 dpi ``fig5.png`` preview.
     endpoints, yields : dict
-        Pooled PSM and unique-peptide counts per search and source; per-fold additional unique-peptide yields.
+        Pooled PSM and unique-peptide counts per search and source, and per-fold reference
+        reproducibility and AlphaNovo yield.
     folds : dict of str to list of int
         Held-out injection numbers of each fold.
     pairs : pandas.DataFrame
@@ -542,20 +542,13 @@ def render(  # noqa: PLR0913
         Peptides with completed UniRef100 hits, the denominator of every rank share.
     foods : list of dict
         Reviewed named food species with ``food_name`` and ``appended_peptides``.
-    root : TaxonNode
-        Taxonomy wheel hub from :func:`build_taxonomy_tree`.
     settings : dict
         Page size, column and stacking gaps, and letter rows.
     """
     fig = plt.figure(figsize=np.array(settings["size_mm"]) / MM_PER_INCH, dpi=plot_settings.export["dpi"])
     page_w, page_h = layout.page_size_pt(fig)
-    names = ("psm", "peptides", "design", "heldout", "replicates", "composition", "resolution", "foods", "taxonomy")
-    axes = {
-        name: fig.add_axes(
-            layout.page_rect(fig, 0, 0, page_w / 2, page_h / 2), projection="polar" if name == "taxonomy" else None
-        )
-        for name in names
-    }
+    names = ("design", "heldout", "psm", "peptides", "replicates", "composition", "resolution", "foods")
+    axes = {name: fig.add_axes(layout.page_rect(fig, 0, 0, page_w / 2, page_h / 2)) for name in names}
     labelled = {
         name: _draw_yield(axes[name], endpoints[category], category)
         for name, category in (("psm", "psm"), ("peptides", "peptides"))
@@ -563,27 +556,27 @@ def render(  # noqa: PLR0913
     yield_key = key(axes["psm"], YIELD_SOURCES)
     axes["psm"].set_title("search yield")
     _draw_heldout(axes["heldout"], yields)
+    heldout_key = key(axes["heldout"], YIELD_SOURCES)
     _draw_composition(axes["composition"], pairs)
     _draw_resolution(axes["resolution"], ranks, denominator)
     _draw_foods(axes["foods"], foods)
-    fold_title = "recovery in held-out injections"
+    fold_title = "recovery with discovery injections"
     for name, title in (("design", fold_title), ("replicates", "replicate design")):
         axes[name].set_axis_off()
         axes[name].set_title(title)
-    clear_polar(axes["taxonomy"])
-    axes["taxonomy"].set_title("common NCBI taxonomy")
 
     def place() -> list[float]:
         boxes, _ = _layout(fig, axes, settings, yield_key, folds)
         coordinates = layout.place_axes(fig, axes, boxes)
         draw_fold_grid(axes["design"], *boxes["design"][2:], fold_title, folds)
         _draw_replicates(axes["replicates"], *boxes["replicates"][2:])
-        draw_taxonomy(axes["taxonomy"], root)
         for name in ("psm", "peptides"):
             _fit_yield(axes[name], labelled[name])
         reserve_key(axes["psm"], yield_key, 2)
-        for name in ("resolution", "foods"):
+        reserve_key(axes["heldout"], heldout_key, len(folds) * len(YIELD_SOURCES))
+        for name in ("heldout", "resolution", "foods"):
             layout.fit_bar_labels(axes[name])
+        axes["heldout"].set_xticks([0, 50, 100])
         return coordinates
 
     layout.settle_layout(fig, place)

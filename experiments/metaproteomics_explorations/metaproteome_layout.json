@@ -22,15 +22,16 @@
     ]
   },
   "main": {
-    "size_mm": [180.0, 170.0],
+    "size_mm": [180.0, 87.0],
     "column_gap_pt": 10.0,
-    "stack_gap_pt": 6.0,
+    "stack_gap_pt": 2.0,
     "letter_rows": [
       ["abc", "psm"],
-      ["dg", "composition"],
-      ["e", "resolution"],
-      ["f", "foods"]
+      ["def", "composition"]
     ]
+  },
+  "taxonomy_wheel": {
+    "size_mm": [108.0, 111.0]
   },
   "supplement": {
     "size_mm": [180.0, 129.0],

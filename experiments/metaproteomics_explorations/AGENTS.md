@@ -71,6 +71,11 @@ accepted PSM of the expanded held-out search carries its I/L-normalized sequence
 mass-equivalent replacement of it, and only candidates the digestion keeps whole can be
 recovered. Technical injections are not biological replicates.
 
+Reference reproducibility uses the accepted PSMs of the single pooled reference-only search
+(`pooled_standard`). For each fold, split those PSMs by run and count distinct I/L-normalized
+peptides in the held-out injections and in the discovery injections. Divide the number present
+in both sets by the number present in the held-out set.
+
 ## Taxonomy and catalogue omissions
 
 Taxonomy maps each I/L-normalized peptide accepted in the expanded pooled search. Its queries are
@@ -93,7 +98,7 @@ Under `paths.output_dir`: `search_inputs/` and `searches/`, `inputs/` (per-acqui
 `candidate_selection/`, eligible predictions, cohort and folds), `sequence_preparation/` (discovery
 filtering), `reporting/summary/` (search yields),
 `taxonomy/`, `validation/{reinjection,pooled}/` (recovery and catalogue omissions) and
-`artwork/{main,supplement}/`. Temporary files go under `scratch_root`.
+`artwork/{main,supplement,taxonomy_wheel}/`. Temporary files go under `scratch_root`.
 
 ## Shuffled entrapment
 

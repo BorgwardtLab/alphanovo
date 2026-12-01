@@ -4,7 +4,7 @@ This analysis asks whether AlphaNovo predictions recover peptides missing from a
 protein catalogue (UHGP-90). It compares a search of the reference alone (AN−) with a search that
 also contains AlphaNovo candidates (AN+), tests whether candidates recur in held-out injections,
 and maps the additional peptides to taxa and catalogue clusters. It produces Figure 5 and its
-supplementary figure.
+supplementary figures, including the standalone taxonomy wheel.
 
 [metaproteome_workflow.py](metaproteome_workflow.py) is the entry point and [metaproteome.yaml](metaproteome.yaml) its
 configuration. [metaproteome_cohort.csv](metaproteome_cohort.csv) lists the 48 acquisitions with their

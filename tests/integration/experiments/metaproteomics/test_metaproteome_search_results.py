@@ -43,9 +43,9 @@ def _tsv(path, fields, rows):
         writer.writerows(rows)
 
 
-def _psm(sequence="PEPTIDEK", scan=1, protein="reference", mapped="", modified="", charge=2):
+def _psm(sequence="PEPTIDEK", scan=1, protein="reference", mapped="", modified="", charge=2, run="run"):
     return {
-        "Spectrum": f"run.{scan:05}.{scan:05}.{charge}",
+        "Spectrum": f"{run}.{scan:05}.{scan:05}.{charge}",
         "Peptide": sequence,
         "Modified Peptide": modified,
         "Charge": str(charge),
@@ -182,6 +182,41 @@ def test_heldout_yields_give_reference_precedence_within_each_search():
     assert yields["A"]["yield_percent"] == 50
     assert yields["B"]["yield_percent"] is None
     assert yields["C"]["yield_percent"] == 50
+
+
+def test_reference_reproducibility_counts_shared_unique_peptides_per_fold(search_report):
+    accepted, _ = search_report(
+        "pooled_standard",
+        [
+            _psm("PEPTIDEK", run="first"),
+            _psm("PEPTIDEK", run="second"),
+            _psm("AGGQK", 2, run="second"),
+            _psm("PEPTLDEK", run="third"),
+        ],
+    )
+    folds = {
+        "A": {"heldout": ["first", "second"], "discovery": ["third"]},
+        "B": {"heldout": ["third"], "discovery": ["first", "second"]},
+    }
+    assert results.reference_reproducibility(accepted, folds) == [
+        {
+            "fold": "A",
+            "heldout_reference_peptides": 2,
+            "discovery_reference_peptides": 1,
+            "shared_reference_peptides": 1,
+            "reproducibility_percent": 50,
+        },
+        {
+            "fold": "B",
+            "heldout_reference_peptides": 1,
+            "discovery_reference_peptides": 2,
+            "shared_reference_peptides": 1,
+            "reproducibility_percent": 100,
+        },
+    ]
+    folds["B"]["discovery"].append("absent")
+    with pytest.raises(ValueError, match=r"Fold B.*absent"):
+        results.reference_reproducibility(accepted, folds)
 
 
 def test_pooled_endpoints_count_psms_and_alphanovo_only_peptides(search_report):
