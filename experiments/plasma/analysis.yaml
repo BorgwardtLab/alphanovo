@@ -182,7 +182,7 @@ ncbi_archive:
 
 framework_null:
   observations_path: ${provenance.airr_matching_dir}/observations.tsv
-  ncbi_framework_pairs_path: ${provenance.output_dir}/inferred_airr/ncbi_framework_pairs.tsv
+  ncbi_framework_pairs_path: ${provenance.output_dir}/ncbi_framework_pairs.tsv
   peptides_path: ${provenance.output_dir}/inferred_airr/input.tsv
   evidence_path: ${projection.output_dir}/01_peptide_mapping_evidence.tsv
   airr_framework_pairs_path: ${workflow.framework_pairs}

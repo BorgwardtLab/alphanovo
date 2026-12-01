@@ -54,9 +54,12 @@ def _airr_stage(_directory: Path, peptides: set[str], _evidence_path: Path, conf
     return dict.fromkeys(peptides.intersection(support.loc[support.evidence.eq("direct"), "peptide"]), "airr")
 
 
+def _ncbi_pairs_path(settings: dict) -> Path | None:
+    """Return the cascade's NCBI framework-pair table, or None when NCBI frameworks are not used."""
+    return None if settings["ncbi_framework"] is None else Path(settings["output_dir"]) / "ncbi_framework_pairs.tsv"
+
+
 def _inference_stage(directory: Path, peptides: set[str], evidence_path: Path, config: dict) -> dict[str, str]:
-    framework = config["ncbi_framework"]
-    ncbi_pairs = None if framework is None else prepare_ncbi_framework_pairs(framework, directory)
     if not peptides:
         return {}
     framework_matching.main(
@@ -68,7 +71,7 @@ def _inference_stage(directory: Path, peptides: set[str], evidence_path: Path, c
             min_total_framework_overlap=config["min_total_framework_overlap"],
             min_overlap_per_bridge_side=config["min_overlap_per_bridge_side"],
             workers=config["framework_workers"],
-            ncbi_framework_pairs_path=ncbi_pairs,
+            ncbi_framework_pairs_path=_ncbi_pairs_path(config),
         )
     )
     remaining = set(read_peptides(directory / "03_non_inferred_airr_peptides.tsv"))
@@ -100,6 +103,9 @@ def run(config: dict) -> None:
     output = Path(settings["output_dir"])
     output.mkdir(parents=True, exist_ok=False)
     configure_logging(output / "run.log")
+    # The framework null reads these pairs even when no peptide reaches framework inference.
+    if (ncbi_pairs := _ncbi_pairs_path(settings)) is not None:
+        prepare_ncbi_framework_pairs(settings["ncbi_framework"], ncbi_pairs.parent)
     for name, assign in STAGES:
         directory = output / name
         directory.mkdir()
