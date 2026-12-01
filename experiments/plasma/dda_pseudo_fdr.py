@@ -98,10 +98,11 @@ def _search(config: DictConfig, acquisition: str) -> None:
     root = Path(config.paths.output_dir)
     directory = root / "reference" / acquisition
     directory.mkdir(parents=True, exist_ok=False)
-    (directory / "extended.fasta").symlink_to((root / "reference.fasta").resolve())
     spectrum = next(Path(path) for path in config.paths.dda_files if Path(path).stem == acquisition)
     search_config = OmegaConf.merge(config, {"paths": {"output_dir": str(directory)}})
-    dda_search._run_search_job(search_config, [spectrum])
+    prepared = dda_search.prepare_search_inputs(search_config, [spectrum], root / "reference.fasta")
+    scratch_root = None if config.paths.scratch_root is None else Path(config.paths.scratch_root)
+    dda_search.run_dda_search(prepared, scratch_root=scratch_root)
 
 
 def _select(config: DictConfig) -> None:
