@@ -9,8 +9,8 @@ def test_donor_counts_keep_any_own_and_own_only_repertoire_matches_distinct(tmp_
     keys = ["peptide", "plasma_donor"]
     observations = pd.DataFrame(
         [
-            ("COMPATIBLE", "Ind1"),
-            ("COMPATIBLE", "Ind2"),
+            ("CANONICAL_DIRECT", "Ind1"),
+            ("CANONICAL_DIRECT", "Ind2"),
             ("PUBLIC_REFERENCE", "Ind2"),
             ("PUBLIC_REFERENCE", "Ind3"),
             ("REPORT_SHARED", "Ind3"),
@@ -21,7 +21,7 @@ def test_donor_counts_keep_any_own_and_own_only_repertoire_matches_distinct(tmp_
     )
     annotations = pd.DataFrame(
         [
-            ("COMPATIBLE", "reference_compatible"),
+            ("CANONICAL_DIRECT", "canonical"),
             ("PUBLIC_REFERENCE", "canonical"),
             ("REPORT_SHARED", "inferred_airr"),
             ("INFERRED", "inferred_airr"),
@@ -34,7 +34,7 @@ def test_donor_counts_keep_any_own_and_own_only_repertoire_matches_distinct(tmp_
     )
     support = pd.DataFrame(
         [
-            ("COMPATIBLE", "Ind1", "direct"),
+            ("CANONICAL_DIRECT", "Ind1", "direct"),
             ("REPORT_SHARED", "Ind3", "direct"),
             ("INFERRED", "Ind1", "relaxed"),
             ("SHARED_REPERTOIRES", "Ind1", "direct"),
@@ -46,10 +46,10 @@ def test_donor_counts_keep_any_own_and_own_only_repertoire_matches_distinct(tmp_
     population = prepare_figure_data._donor_peptide_population(observations, support, annotations, assignments)
     placements = pd.DataFrame(
         [
-            ("COMPATIBLE", "Ind1", "direct", "IGK", "31;32"),
-            ("COMPATIBLE", "Ind1", "direct", "IGK", "32"),
-            ("COMPATIBLE", "Ind1", "direct", "IGH", "32"),
-            ("COMPATIBLE", "Ind2", "direct", "IGK", "32"),
+            ("CANONICAL_DIRECT", "Ind1", "direct", "IGK", "31;32"),
+            ("CANONICAL_DIRECT", "Ind1", "direct", "IGK", "32"),
+            ("CANONICAL_DIRECT", "Ind1", "direct", "IGH", "32"),
+            ("CANONICAL_DIRECT", "Ind2", "direct", "IGK", "32"),
             ("SHARED_REPERTOIRES", "Ind1", "direct", "IGK", "32"),
             ("INFERRED", "Ind1", "direct", "IGL", ""),
         ],
@@ -59,7 +59,7 @@ def test_donor_counts_keep_any_own_and_own_only_repertoire_matches_distinct(tmp_
         population.loc[population.own_repertoire, keys], placements
     )
     assert set(eligible.loc[eligible.placed, ["peptide", "plasma_donor"]].itertuples(index=False, name=None)) == {
-        ("COMPATIBLE", "Ind1"),
+        ("CANONICAL_DIRECT", "Ind1"),
         ("SHARED_REPERTOIRES", "Ind1"),
     }
     assert set(eligible.loc[~eligible.placed, "peptide"]) == {"INFERRED", "REPORT_SHARED"}
@@ -80,7 +80,7 @@ def test_donor_counts_keep_any_own_and_own_only_repertoire_matches_distinct(tmp_
         "public_peptides": [1, 1, 0],
         "private_airr_peptides": [2, 0, 0],
     }
-    assert set(population.loc[population.ig, "peptide"]) == {"COMPATIBLE", "INFERRED", "SHARED_REPERTOIRES"}
+    assert set(population.loc[population.ig, "peptide"]) == {"CANONICAL_DIRECT", "INFERRED", "SHARED_REPERTOIRES"}
     assert set(population.loc[population.private_ig_own, "peptide"]) == {"INFERRED", "SHARED_REPERTOIRES"}
     assert set(population.loc[population.private_ig_own_only, "peptide"]) == {"INFERRED"}
 

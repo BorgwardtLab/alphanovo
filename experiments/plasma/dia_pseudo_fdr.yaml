@@ -56,9 +56,6 @@ projection:
   prediction_evidence:
     fasta_path: ${shuffled_entrapment.fasta}
 
-provenance:
-  reference_fasta: ${pseudo_fdr.dda_root}/reference.fasta
-
 figure4_inputs: ${workflow.output_root}
 
 supplementary_data:

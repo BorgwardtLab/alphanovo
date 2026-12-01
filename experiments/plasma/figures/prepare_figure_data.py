@@ -204,7 +204,7 @@ def _assign_display_categories(annotations: pd.DataFrame, support_categories: di
     inferred = set(annotations.loc[annotations.provenance.eq("inferred_airr"), "peptide"])
     if set(support_categories) != inferred:
         raise ValueError("Inferred IG support categories do not partition the inferred population")
-    display_provenance = annotations.provenance.replace({"canonical": "reference", "reference_compatible": "reference"})
+    display_provenance = annotations.provenance.replace({"canonical": "reference"})
     annotations["inner_category"] = display_provenance.where(
         display_provenance.isin(("reference", "ncbi_ig", "ncbi_other", "airr")),
         "no_direct",

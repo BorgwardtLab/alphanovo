@@ -1,13 +1,12 @@
 """Assign each accepted plasma peptide to the first matching source in the cascade.
 
 Start with canonical assignments and pass the remaining peptide set through
-reference FASTA matching, NCBI, AIRR, partial MMseqs alignments and framework
-inference. Each stage writes its assignments and residual peptides.
+NCBI, AIRR, partial MMseqs alignments and framework inference. Each stage writes
+its assignments and residual peptides.
 """
 
 import csv
 from collections import Counter
-from functools import partial
 from pathlib import Path
 from typing import Annotated
 
@@ -30,21 +29,18 @@ def _write_peptides(path: Path, peptides: set[str]) -> None:
     write_tsv_atomic(pd.DataFrame({"peptide": sorted(peptides)}), path)
 
 
-def _sequence_stage(
-    directory: Path, peptides: set[str], evidence_path: Path, config: dict, *, reference: str
-) -> dict[str, str]:
+def _ncbi_stage(directory: Path, peptides: set[str], evidence_path: Path, config: dict) -> dict[str, str]:
     if not peptides:
         return {}
     evidence = read_mapping_evidence(evidence_path, tuple(sorted(peptides)))
     matches = directory / "matches.tsv"
-    scan_fastas(evidence, [Path(config[reference])], matches, config["workers"])
+    scan_fastas(evidence, [Path(config["ncbi_fasta"])], matches, config["workers"])
     categories = {}
     with matches.open() as handle:
         for row in csv.DictReader(handle, delimiter="\t"):
             peptide = row["peptide"]
-            if reference == "reference_fasta":
-                categories[peptide] = "reference_compatible"
-            elif classify_annotation(row["description"])[0]:
+            # One immunoglobulin record makes the peptide NCBI IG, whatever its other matches.
+            if classify_annotation(row["description"])[0]:
                 categories[peptide] = "ncbi_ig"
             else:
                 categories.setdefault(peptide, "ncbi_other")
@@ -80,8 +76,7 @@ def _inference_stage(directory: Path, peptides: set[str], evidence_path: Path, c
 
 
 STAGES = (
-    ("reference_compatible", partial(_sequence_stage, reference="reference_fasta")),
-    ("ncbi", partial(_sequence_stage, reference="ncbi_fasta")),
+    ("ncbi", _ncbi_stage),
     ("airr", _airr_stage),
     ("mmseqs", mmseqs.assign),
     ("inferred_airr", _inference_stage),

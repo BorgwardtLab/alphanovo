@@ -69,7 +69,6 @@ def configured_pipeline(tmp_path, hydra_config):
             f"predictions.selected_directory={tmp_path / 'predictions'}",
             f"projection.prediction_evidence.fasta_path={targets / 'searched_panel.fasta'}",
             f"bcr.fasta.root={tmp_path / 'airr'}",
-            f"provenance.reference_fasta={tmp_path / 'reference.fasta'}",
             f"references.ncbi.fasta={tmp_path / 'ncbi.fasta'}",
             f"workflow.framework_pairs={tmp_path / 'frameworks.tsv'}",
             f"workflow.mmseqs={tmp_path / 'mmseqs'}",
