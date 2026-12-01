@@ -143,8 +143,6 @@ def resolve_hf_training_schedule(  # noqa: PLR0913
 ) -> tuple[int, int]:
     """Resolve HF iterable training schedule from epoch-style inputs.
 
-    The validation interval is rounded to whole optimizer steps.
-
     Parameters
     ----------
     train_examples : int
