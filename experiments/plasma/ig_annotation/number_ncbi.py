@@ -81,6 +81,12 @@ def _number_batch(records: tuple[dict, ...], numberer: Anarcii, classifier: Clas
     return domains
 
 
+def _shard_path(directory: Path, task: int) -> Path:
+    path = directory / "shards" / str(task) / "numbered_domains.jsonl.gz"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def run(settings: dict, task: int) -> None:
     """Number matched sequences assigned to one deterministic hash partition.
 
@@ -107,7 +113,7 @@ def run(settings: dict, task: int) -> None:
     classifier = Classifii(batch_size=size, device=model.device)
     with (
         (directory / "matched_sequences.fasta").open() as source,
-        gzip.open(directory / f"numbered_domains_{task}.jsonl.gz", "wt", compresslevel=1) as handle,
+        gzip.open(_shard_path(directory, task), "wt", compresslevel=1) as handle,
     ):
         records = (
             {"sequence_id": key, "sequence": sequence}

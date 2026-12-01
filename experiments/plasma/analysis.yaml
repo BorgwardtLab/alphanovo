@@ -135,12 +135,9 @@ provenance:
   airr_matching_dir: ${workflow.output_root}/airr/matching
   framework_pairs: ${workflow.framework_pairs}
   ncbi_framework:
-    reference_accessions_path: ${workflow.ncbi_coverage}/reference_accessions.tsv.gz
-    numbering_files:
-      - ${workflow.ncbi_coverage}/shards/0/numbered_domains.jsonl.gz
-      - ${workflow.ncbi_coverage}/shards/1/numbered_domains.jsonl.gz
-      - ${workflow.ncbi_coverage}/shards/2/numbered_domains.jsonl.gz
-      - ${workflow.ncbi_coverage}/shards/3/numbered_domains.jsonl.gz
+    # Numbered NCBI domains in the layout the ncbi stages write; set to ${ncbi_archive.output_dir} to use a rerun.
+    directory: ${workflow.ncbi_coverage}
+    shards: ${ncbi_archive.shards}
   workers: 128
   threads: 128
   framework_workers: 32

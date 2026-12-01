@@ -30,13 +30,14 @@ def _paired_regions(domain: dict) -> Iterator[tuple[str, ...]]:
 def prepare_ncbi_framework_pairs(config: dict, output_dir: Path) -> Path:
     """Collect accession, domain and sequence IDs for each literal same-domain pair."""
     selected = defaultdict(set)
-    with gzip.open(config["reference_accessions_path"], "rt") as handle:
+    directory = Path(config["directory"])
+    with gzip.open(directory / "reference_accessions.tsv.gz", "rt") as handle:
         for row in csv.DictReader(handle, delimiter="\t"):
             if classify_annotation(row["description"])[0]:
                 selected[row["sequence_id"]].add(row["accession"])
 
     pairs = {}
-    for path in config["numbering_files"]:
+    for path in (directory / "shards" / str(shard) / "numbered_domains.jsonl.gz" for shard in range(config["shards"])):
         with gzip.open(path, "rt") as handle:
             for domain in map(json.loads, handle):
                 members = selected.get(domain["sequence_id"])

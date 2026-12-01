@@ -61,12 +61,14 @@ def test_framework_support_links_flank_to_its_peptide(overlap_config):
 def test_ncbi_framework_pairs_use_configured_numbering_paths(tmp_path):
     sequence = ("ACDEFGHIKLMNPQRSTVWY" * 7)[:128]
     sequence_id = hashlib.sha256(sequence.encode("ascii")).hexdigest()
-    accessions = tmp_path / "reference_accessions.tsv.gz"
+    directory = tmp_path / "ncbi"
+    (directory / "shards" / "0").mkdir(parents=True)
+    accessions = directory / "reference_accessions.tsv.gz"
     with gzip.open(accessions, "wt") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
         writer.writerow(("sequence_id", "accession", "description"))
         writer.writerow((sequence_id, "antibody_1", "immunoglobulin heavy chain"))
-    numbering = tmp_path / "numbered_domains.jsonl.gz"
+    numbering = directory / "shards" / "0" / "numbered_domains.jsonl.gz"
     domain = {
         "sequence_id": sequence_id,
         "domain_id": sequence_id,
@@ -92,10 +94,7 @@ def test_ncbi_framework_pairs_use_configured_numbering_paths(tmp_path):
     }
     with gzip.open(numbering, "wt") as handle:
         handle.write(json.dumps(domain) + "\n")
-    config = {
-        "reference_accessions_path": str(accessions),
-        "numbering_files": [str(numbering)],
-    }
+    config = {"directory": str(directory), "shards": 1}
     pairs = ncbi.prepare_ncbi_framework_pairs(config, tmp_path)
     with pairs.open() as handle:
         rows = list(csv.DictReader(handle, delimiter="\t"))
