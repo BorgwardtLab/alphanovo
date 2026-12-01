@@ -44,6 +44,14 @@ RING_SCALE = 0.8
 # wider tiles leave the search-yield columns too narrow for their labels.
 RING_TILE_WIDTH = 0.62
 
+HEADINGS = (
+    ("a", "Search yield"),
+    ("b", "Peptide provenance"),
+    ("c", "Own-donor BCR V-domain coverage"),
+    ("d", "PEP distributions"),
+    ("e", "Peptide evidence"),
+    ("f", "DIA fragments"),
+)
 CATEGORY_LABELS = {
     "reference": "Reference",
     "airr": "Direct IG",
@@ -452,18 +460,16 @@ def run(config: dict, source: Path, output: Path) -> None:
         plt.close(figure)
 
 
-def _chart_margins(figure: plt.Figure, axes: dict[str, plt.Axes], labelled: list) -> tuple[dict, float]:
-    # The chart presets are fitted at the interactive resolution; dense ring and ion labels
-    # are measured at the export resolution so adjacent labels remain distinguishable.
-    figure.set_dpi(plt.rcParams["figure.dpi"])
+def _measure(figure: plt.Figure, axes: dict[str, plt.Axes], labelled: list) -> dict:
+    """Fit the search-yield labels, then measure the chart margins and the ring once at export resolution."""
     figure.canvas.draw()
     # The fitted columns hold their change label, which therefore adds no margin.
     search_yield.fit_search_yield(axes["search"], labelled, vertical=True)
-    margins = {name: layout.decorations_pt(axes[name]) for name in ("search", "coverage", "pep")}
-    ascent = layout.line_ascent(figure, plot_settings.font_sizes["medium"])
-    figure.set_dpi(plot_settings.export["dpi"])
-    figure.canvas.draw()
-    return margins, ascent
+    return {
+        "margins": {name: layout.decorations_pt(axes[name]) for name in ("search", "coverage", "pep")},
+        "ascent": layout.line_ascent(figure, plot_settings.font_sizes["medium"]),
+        "ring": _ring_size(axes["ring"]),
+    }
 
 
 def _ring_size(axis: plt.Axes) -> tuple[float, float, float, float]:
@@ -520,79 +526,85 @@ def _evidence_row(figure: plt.Figure, axes: dict[str, plt.Axes], top: float, pep
     return boxes, edges, (inset + pep[1] + pep[2], legend_top), top + height
 
 
-def _place_panels(figure: plt.Figure, axes: dict[str, plt.Axes], caption: plt.Text, labelled: list) -> None:
+def _layout(figure: plt.Figure, axes: dict[str, plt.Axes], caption: plt.Text, headings: list, measured: dict) -> dict:
+    """Return panel boxes, caption and legend anchors and heading rows, in page points."""
     width, _ = layout.page_size_pt(figure)
-    font = plot_settings.font_sizes["medium"]
+    scale = PT_PER_INCH / figure.dpi
     pad = plot_settings.font_sizes["small"] * 0.2
     gap = 2 * pad
-    margins, ascent = _chart_margins(figure, axes, labelled)
-    ring_width, ring_height, ring_center, ring_depth = _ring_size(axes["ring"])
+    margins = measured["margins"]
+    ring_width, ring_height, ring_center, ring_depth = measured["ring"]
     cov_width, cov_height = _coverage_size()
-    headings = (
-        ("Search yield", "Peptide provenance", "Own-donor BCR V-domain coverage"),
-        ("PEP distributions", "Peptide evidence", "DIA fragments"),
+    title_band = max(
+        float(plot_settings.panel_label["size"]),
+        *(title.get_window_extent().height * scale for _, title in headings),
     )
-    first_axes = (axes["search"], axes["pep"])
-    for axis, titles in zip(first_axes, headings, strict=True):
-        title = axis.set_title(titles[0], y=1, ha="left", va="baseline", pad=0, fontsize=font)
-        title.set_transform(figure.transFigure)
-    row_edges = []
+    top = title_band + gap + pad
+    search, provenance, coverage = layout.columns(
+        width,
+        gap,
+        [
+            (margins["search"][0] + pad, margins["search"][2] + pad, None, 1),
+            (pad, pad, ring_width, 0),
+            (margins["coverage"][0] + pad, margins["coverage"][2] + pad, cov_width, 0),
+        ],
+    )
+    caption_height = caption.get_window_extent().height * scale
+    caption_bottom = top + ring_depth + plot_settings.font_sizes["small"] * 0.25 + caption_height
+    coverage_top = top + measured["ascent"] + gap
+    # The coverage and search-yield plot boxes stretch until the coverage axis label ends
+    # level with the provenance caption.
+    plot_height = max(cov_height, caption_bottom - coverage_top - margins["coverage"][3])
+    first_bottom = max(caption_bottom, coverage_top + plot_height + margins["coverage"][3]) + pad
+    second_baseline = first_bottom + gap + title_band
+    boxes, lower_edges, legend_anchor, height = _evidence_row(figure, axes, second_baseline + gap, margins["pep"])
+    boxes.update(
+        search=(search[1], coverage_top, search[2], plot_height),
+        ring=(provenance[1], top, ring_width, ring_height),
+        coverage=(coverage[1], coverage_top, cov_width, plot_height),
+    )
+    return {
+        "boxes": boxes,
+        "height": height,
+        "caption": (provenance[1] + ring_width * ring_center, caption_bottom),
+        "legend": legend_anchor,
+        "rows": ((title_band, [c[0] + gap for c in (search, provenance, coverage)]), (second_baseline, lower_edges)),
+    }
+
+
+def _place_headings(figure: plt.Figure, headings: list, rows: tuple) -> None:
+    """Put each panel letter on its row's baseline and its title one space after the letter."""
+    renderer = figure.canvas.get_renderer()
+    scale = PT_PER_INCH / figure.dpi
+    lefts = [(baseline, x) for baseline, edges in rows for x in edges]
+    for (mark, title), (baseline, x) in zip(headings, lefts, strict=True):
+        mark.set_position(layout.page_point(figure, x, baseline))
+        space = renderer.get_text_width_height_descent(" ", mark.get_fontproperties(), ismath=False)[0]
+        offset = (mark.get_window_extent(renderer).width + space) * scale
+        title.set_position(layout.page_point(figure, x + offset, baseline))
+
+
+def _place_panels(figure: plt.Figure, axes: dict[str, plt.Axes], caption: plt.Text, labelled: list) -> None:
+    font = plot_settings.font_sizes["medium"]
+    headings = [
+        (layout.panel_letter(figure, 0, 0, letter), figure.text(0, 0, title, ha="left", va="baseline", fontsize=font))
+        for letter, title in HEADINGS
+    ]
+    measured = _measure(figure, axes, labelled)
 
     def place() -> list[float]:
-        title_band = max(
-            float(plot_settings.panel_label["size"]),
-            *(ax.title.get_window_extent().height * PT_PER_INCH / figure.dpi for ax in first_axes),
-        )
-        top = title_band + gap + pad
-        search, provenance, coverage = layout.columns(
-            width,
-            gap,
-            [
-                (margins["search"][0] + pad, margins["search"][2] + pad, None, 1),
-                (pad, pad, ring_width, 0),
-                (margins["coverage"][0] + pad, margins["coverage"][2] + pad, cov_width, 0),
-            ],
-        )
-        caption_height = caption.get_window_extent().height * PT_PER_INCH / figure.dpi
-        caption_bottom = top + ring_depth + plot_settings.font_sizes["small"] * 0.25 + caption_height
-        coverage_top = top + ascent + gap
-        # The coverage and search-yield plot boxes stretch until the coverage axis label ends
-        # level with the provenance caption.
-        plot_height = max(cov_height, caption_bottom - coverage_top - margins["coverage"][3])
-        first_bottom = max(caption_bottom, coverage_top + plot_height + margins["coverage"][3]) + pad
-        second_baseline = first_bottom + gap + title_band
-        boxes, lower_edges, legend_anchor, height = _evidence_row(figure, axes, second_baseline + gap, margins["pep"])
-        boxes.update(
-            search=(search[1], coverage_top, search[2], plot_height),
-            ring=(provenance[1], top, ring_width, ring_height),
-            coverage=(coverage[1], coverage_top, cov_width, plot_height),
-        )
-        figure.set_figheight(height / PT_PER_INCH)
-        coordinates = layout.place_axes(figure, axes, boxes)
+        plan = _layout(figure, axes, caption, headings, measured)
+        figure.set_figheight(plan["height"] / PT_PER_INCH)
+        coordinates = layout.place_axes(figure, axes, plan["boxes"])
         search_yield.fit_search_yield(axes["search"], labelled, vertical=True)
-        caption.set_position(layout.page_point(figure, provenance[1] + ring_width * ring_center, caption_bottom))
+        caption.set_position(layout.page_point(figure, *plan["caption"]))
         axes["pep"].get_legend().set_bbox_to_anchor(
-            layout.page_point(figure, *legend_anchor), transform=figure.transFigure
+            layout.page_point(figure, *plan["legend"]), transform=figure.transFigure
         )
-        for ax, baseline in zip(first_axes, (title_band, second_baseline), strict=True):
-            ax.title.set_position(layout.page_point(figure, 0, baseline))
-        row_edges[:] = [[c[0] + gap for c in (search, provenance, coverage)], lower_edges]
-        return [height, *coordinates]
+        _place_headings(figure, headings, plan["rows"])
+        return [plan["height"], *coordinates]
 
     layout.settle_layout(figure, place)
-    for ax, titles, letters, edges in zip(first_axes, headings, ("abc", "def"), row_edges, strict=True):
-        baseline = layout.title_baseline_pt(ax)
-        for index, (letter, title, x) in enumerate(zip(letters, titles, edges, strict=True)):
-            mark = layout.panel_letter(figure, x, baseline, letter)
-            renderer = figure.canvas.get_renderer()
-            spacing = renderer.get_text_width_height_descent(" ", mark.get_fontproperties(), ismath=False)[0]
-            title_x = x + (mark.get_window_extent(renderer).width + spacing) * PT_PER_INCH / figure.dpi
-            if index == 0:
-                ax.title.set_x(title_x / width)
-            else:
-                figure.text(
-                    *layout.page_point(figure, title_x, baseline), title, ha="left", va="baseline", fontsize=font
-                )
 
 
 def _coverage_size() -> tuple[float, float]:
