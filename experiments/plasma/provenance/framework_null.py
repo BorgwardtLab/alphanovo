@@ -1,4 +1,4 @@
-"""Query-residue randomization against fixed own-donor frameworks."""
+"""Query-residue randomization against fixed own-donor and shared NCBI frameworks."""
 
 import json
 import pickle
@@ -503,7 +503,7 @@ def summarize(config: dict) -> None:
 
 
 def export_rates(results_dir: Path, output_path: Path) -> None:
-    """Export own-donor match percentages for maximum support bins and minimum thresholds.
+    """Export match percentages against own-donor and NCBI frameworks for maximum support bins and minimum thresholds.
 
     Parameters
     ----------

@@ -1,4 +1,4 @@
-"""Render the own-donor framework shuffle comparison from its threshold summary.
+"""Render the framework shuffle comparison against own-donor and NCBI frameworks from its threshold summary.
 
 The three panels count observed and shuffled peptide-donor matches across
 minimum support thresholds, using the pooled occurrence rows and their
