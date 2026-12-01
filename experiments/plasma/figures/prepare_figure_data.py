@@ -140,7 +140,6 @@ def _inferred_support_analysis(cascade_dir: Path) -> FrameworkCounts:
                 chunk[f"{side}_overlap_length"].gt(0), ["peptide", "framework_source", "locus", region, sequence]
             ]
             rows = rows.rename(columns={region: "framework_region", sequence: "framework_sequence"})
-            rows["framework_region"] = rows.framework_region.str.replace("FWR", "FR")
             counts.append(rows.groupby(association_keys).size())
     maximum = pd.concat(maxima).groupby(level=0).max().to_dict()
     categories = {peptide: _support_display_category(support) for peptide, support in maximum.items()}
