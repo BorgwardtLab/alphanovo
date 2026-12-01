@@ -46,15 +46,15 @@ class MassEquivalentSearchOptions:
         are searched together.
     carbamidomethyl_amines : bool
         Also search each peptide without one glycine at its start or beside a lysine
-        or histidine, for alkylated samples. See
-        :func:`carbamidomethyl_amine_reversions`. The removal takes one of the
-        ``max_substitutions``, so it composes with one swap-table substitution fewer.
+        or histidine. See :func:`carbamidomethyl_amine_reversions`. Turn it off for
+        samples without alkylation. The removal takes one of the ``max_substitutions``,
+        so it composes with one swap-table substitution fewer.
     """
 
     max_substitutions: int = 1
     include_exact: bool = False
     chunk_size: int | None = None
-    carbamidomethyl_amines: bool = False
+    carbamidomethyl_amines: bool = True
 
 
 def _mass_equivalent_pairs() -> list[tuple[str, str]]:

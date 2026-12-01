@@ -135,7 +135,7 @@ def test_carbamidomethyl_on_an_amine_is_read_as_a_glycine(
     matches = find_mass_equivalent_matches(
         {peptide},
         REFERENCE_WITH_AND_WITHOUT_ALANINE,
-        options=MassEquivalentSearchOptions(max_substitutions=max_substitutions, carbamidomethyl_amines=True),
+        options=MassEquivalentSearchOptions(max_substitutions=max_substitutions),
     )
 
     assert matches == expected
@@ -143,7 +143,9 @@ def test_carbamidomethyl_on_an_amine_is_read_as_a_glycine(
 
 def test_added_glycine_stays_unexplained_without_the_carbamidomethyl_rule() -> None:
     matches = find_mass_equivalent_matches(
-        {"GPEPTIDEK"}, REFERENCE_WITH_AND_WITHOUT_ALANINE, options=MassEquivalentSearchOptions(max_substitutions=2)
+        {"GPEPTIDEK"},
+        REFERENCE_WITH_AND_WITHOUT_ALANINE,
+        options=MassEquivalentSearchOptions(max_substitutions=2, carbamidomethyl_amines=False),
     )
 
     assert matches == set()

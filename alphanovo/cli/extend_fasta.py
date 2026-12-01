@@ -99,8 +99,9 @@ class FilterOptions:
     carbamidomethyl_amines : bool
         Exclude peptides that are a reference sequence plus one glycine at the start or
         beside a lysine or histidine, which is how a prediction spells carbamidomethyl
-        on a peptide N-terminus or on a lysine or histidine side chain. For alkylated
-        samples. The glycine takes one of the ``mass_equiv_max_substitutions``.
+        on a peptide N-terminus or on a lysine or histidine side chain. Turn it off for
+        samples without alkylation. The glycine takes one of the
+        ``mass_equiv_max_substitutions``.
     require_full_coverage : bool
         Append a novel peptide only when one of its predictions has no unresolved
         anchor bag. A noncanonical match is written in the reference's spelling,
@@ -116,7 +117,7 @@ class FilterOptions:
     use_anchor_bags: bool = True
     use_mass_equiv: bool = True
     mass_equiv_max_substitutions: int = 2
-    carbamidomethyl_amines: bool = False
+    carbamidomethyl_amines: bool = True
     require_full_coverage: bool = False
     remove_precursor_penalty: bool = False
     canonical_prefixes: tuple[str, ...] | None = None
@@ -895,10 +896,10 @@ def main(  # noqa: PLR0913
         "variant count by roughly an order of magnitude.",
     ),
     carbamidomethyl_amines: bool = typer.Option(  # noqa: FBT001
-        default=False,
+        default=True,
         help="Remove peptides that are a reference sequence plus one glycine at the start or beside a lysine "
-        "or histidine, the spelling of carbamidomethyl on an amine in alkylated samples. The glycine takes "
-        "one of the mass-equivalent substitutions.",
+        "or histidine, the spelling of carbamidomethyl on an amine. Turn it off for samples without "
+        "alkylation. The glycine takes one of the mass-equivalent substitutions.",
     ),
     remove_precursor_penalty: bool = typer.Option(  # noqa: FBT001
         default=False,
