@@ -9,7 +9,7 @@ import pandas as pd
 
 from alphanovo.peptides.annotations import RESIDUES
 from alphanovo.utils.bootstrap import paired_cluster_sums, percentile_interval
-from alphanovo.utils.mass_metrics import precision_recall_from_counts
+from alphanovo.utils.mass_metrics import population_precision_recall, precision_recall_from_counts
 from experiments.benchmark.evaluation import ACQUISITION_KEYS, ENTRY_KEYS
 
 RACE_METRICS = ("pep_recall", "pep_precision", "aa_recall", "aa_precision")
@@ -437,14 +437,17 @@ def _draw_replicates(
 
 def _peptide_points(correct: np.ndarray, predicted: np.ndarray, backbones: np.ndarray) -> dict[str, object]:
     _, balanced, n_backbones = cluster_layout(backbones, "backbone")
-    hits, emitted = float(correct.sum()), float(predicted.sum())
-    balanced_emitted = float(balanced @ predicted)
-    balanced_hits = float(balanced @ correct)
+    precision, recall = population_precision_recall(
+        target=len(correct), emitted=float(predicted.sum()), matched=float(correct.sum())
+    )
+    balanced_precision, balanced_recall = population_precision_recall(
+        target=float(balanced.sum()), emitted=float(balanced @ predicted), matched=float(balanced @ correct)
+    )
     return {
-        "pep_recall": hits / len(correct),
-        "pep_precision": hits / emitted if emitted else 1.0,
-        "pep_recall_backbone_balanced": balanced_hits / balanced.sum(),
-        "pep_precision_backbone_balanced": balanced_hits / balanced_emitted if balanced_emitted else 1.0,
+        "pep_recall": recall,
+        "pep_precision": precision,
+        "pep_recall_backbone_balanced": balanced_recall,
+        "pep_precision_backbone_balanced": balanced_precision,
         "n_psms": len(correct),
         "n_backbones": n_backbones,
         "estimand": "psm_weighted",

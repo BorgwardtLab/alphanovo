@@ -23,6 +23,8 @@ from typing import overload
 import numpy as np
 import torch
 
+type _Count = float | torch.Tensor | np.ndarray
+
 
 def mass_aa_match_count(
     target_masses: Sequence[float],
@@ -189,25 +191,47 @@ def mass_match_counts(
 
 
 @overload
-def _ratio(matched: float, total: float, empty: float) -> float: ...
+def population_precision_recall(*, target: float, emitted: float, matched: float) -> tuple[float, float]: ...
 
 
 @overload
-def _ratio(matched: torch.Tensor, total: torch.Tensor, empty: float) -> torch.Tensor: ...
+def population_precision_recall(
+    *, target: torch.Tensor, emitted: torch.Tensor, matched: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]: ...
 
 
 @overload
-def _ratio(matched: np.ndarray, total: np.ndarray, empty: float) -> np.ndarray: ...
+def population_precision_recall(
+    *, target: np.ndarray, emitted: np.ndarray, matched: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]: ...
 
 
-def _ratio(
-    matched: float | torch.Tensor | np.ndarray, total: float | torch.Tensor | np.ndarray, empty: float
-) -> float | torch.Tensor | np.ndarray:
-    if isinstance(total, torch.Tensor):
-        return torch.where(total != 0, matched / total, empty)
-    if isinstance(total, np.ndarray):
-        return np.divide(matched, total, out=np.full(total.shape, empty), where=total != 0)
-    return matched / total if total else empty
+def population_precision_recall(*, target: _Count, emitted: _Count, matched: _Count) -> tuple[_Count, _Count]:
+    """Compute precision and recall for one peptide or residue population.
+
+    Parameters
+    ----------
+    target, emitted, matched : float, torch.Tensor or numpy.ndarray
+        Reference, emitted and matched counts with the same type and shape.
+
+    Returns
+    -------
+    tuple
+        Precision and recall. Both are NaN for an empty reference population.
+        With a positive reference count and no emissions, precision is one.
+    """
+    has_target = target != 0
+    if isinstance(target, torch.Tensor):
+        precision = torch.where(emitted != 0, matched / emitted, 1.0)
+        return torch.where(has_target, precision, np.nan), torch.where(has_target, matched / target, np.nan)
+    if isinstance(target, np.ndarray):
+        precision = np.where(has_target, 1.0, np.nan)
+        np.divide(matched, emitted, out=precision, where=has_target & (emitted != 0))
+        recall = np.divide(matched, target, out=np.full(target.shape, np.nan), where=has_target)
+        return precision, recall
+    if not has_target:
+        return np.nan, np.nan
+    return (matched / emitted if emitted else 1.0), matched / target
 
 
 def precision_recall_from_counts[Count: (float, torch.Tensor, np.ndarray)](  # noqa: PLR0913 - explicit population counts
@@ -235,17 +259,21 @@ def precision_recall_from_counts[Count: (float, torch.Tensor, np.ndarray)](  # n
     -------
     dict[str, float, torch.Tensor or numpy.ndarray]
         ``aa_prec``, ``aa_recall``, ``pep_recall`` and ``pep_precision``.
-        Precision is one when its emission denominator is zero. Recall is
-        NaN when its reference denominator is zero. Tensor inputs produce
-        tensor ratios on their original device, including empty populations.
-        NumPy inputs produce float64 arrays without dividing empty denominators.
+        Both rates are NaN when their reference denominator is zero. With
+        references but no emissions, precision is one. Tensor ratios retain
+        their device. NumPy inputs produce float64 arrays without division by zero.
+
+    Examples
+    --------
+    >>> from alphanovo.utils.mass_metrics import precision_recall_from_counts
+    >>> precision_recall_from_counts(
+    ...     aa_target=0, aa_predicted=0, aa_matched=0, pep_target=1, pep_emitted=0, pep_matched=0
+    ... )
+    {'aa_prec': nan, 'aa_recall': nan, 'pep_recall': 0.0, 'pep_precision': 1.0}
     """
-    return {
-        "aa_prec": _ratio(aa_matched, aa_predicted, 1.0),
-        "aa_recall": _ratio(aa_matched, aa_target, float("nan")),
-        "pep_recall": _ratio(pep_matched, pep_target, float("nan")),
-        "pep_precision": _ratio(pep_matched, pep_emitted, 1.0),
-    }
+    aa_precision, aa_recall = population_precision_recall(target=aa_target, emitted=aa_predicted, matched=aa_matched)
+    pep_precision, pep_recall = population_precision_recall(target=pep_target, emitted=pep_emitted, matched=pep_matched)
+    return {"aa_prec": aa_precision, "aa_recall": aa_recall, "pep_recall": pep_recall, "pep_precision": pep_precision}
 
 
 def mass_precision_recall(
@@ -275,8 +303,9 @@ def mass_precision_recall(
     dict[str, float]
         ``aa_prec``, ``aa_recall``, ``pep_recall`` and ``pep_precision``.
         Recall includes every reference spectrum and residue. Precision
-        includes every emitted peptide and residue. Precision is one when
-        nothing is emitted; recall is NaN for an empty reference denominator.
+        includes every emitted peptide and residue. An empty reference
+        denominator gives NaN for both rates. With references but no
+        emissions, precision is one.
 
     Raises
     ------

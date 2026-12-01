@@ -972,8 +972,8 @@ class MassPrecisionRecallBatched(MassMetrics):
         -------
         dict[str, torch.Tensor]
             ``aa_prec``, ``aa_recall``, ``pep_recall`` and ``pep_precision``
-            on the metric device, with unit precision for no emissions and
-            NaN recall for empty reference denominators.
+            on the metric device, using the reference and emission conventions
+            of :func:`~alphanovo.utils.mass_metrics.precision_recall_from_counts`.
         """
         return mass_metrics.precision_recall_from_counts(
             aa_target=self.n_targ_aa,

@@ -12,6 +12,7 @@ from loguru import logger
 
 from alphanovo.peptides import reference_residue_masses
 from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.mass_metrics import precision_recall_from_counts
 from experiments.benchmark.evaluation import ENTRY_KEYS, align_predictions
 from experiments.benchmark.scoring import score_predictions as score_mass_predictions
 from experiments.immunopeptidomics.shared import denovo_spectra as ds
@@ -153,6 +154,14 @@ def summarize(frame: pd.DataFrame) -> dict:
     n_target = int(frame["aa_target"].sum())
     n_prediction = int(frame["aa_predicted"].sum())
     n_match = int(frame["aa_matches"].sum())
+    rates = precision_recall_from_counts(
+        aa_target=n_target,
+        aa_predicted=n_prediction,
+        aa_matched=n_match,
+        pep_target=labeled,
+        pep_emitted=emitted,
+        pep_matched=matched,
+    )
     unranked = int((frame["emitted"] & frame["score"].isna()).sum())
     return {
         "n_labeled": labeled,
@@ -168,10 +177,10 @@ def summarize(frame: pd.DataFrame) -> dict:
         "aa_predicted": n_prediction,
         "aa_matches": n_match,
         "coverage": emitted / labeled if labeled else math.nan,
-        "peptide_recall": matched / labeled if labeled else math.nan,
-        "peptide_precision": (matched / emitted if emitted else 1.0) if labeled else math.nan,
-        "aa_recall": n_match / n_target if n_target else math.nan,
-        "aa_precision": (n_match / n_prediction if n_prediction else 1.0) if labeled else math.nan,
+        "peptide_recall": rates["pep_recall"],
+        "peptide_precision": rates["pep_precision"],
+        "aa_recall": rates["aa_recall"],
+        "aa_precision": rates["aa_prec"],
         "confidence_curve_status": "missing_confidence" if unranked else ("ok" if emitted else "no_emissions"),
         "metric_endpoint": METRIC_ENDPOINT,
     }

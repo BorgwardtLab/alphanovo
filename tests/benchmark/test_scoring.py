@@ -508,7 +508,7 @@ def test_species_cli_rejects_unknown_cohorts(scoring_config: Path, dataset: str,
     assert not (scoring_config.parent / "results").exists()
 
 
-def test_empty_prediction_populations_have_unit_precision(input_tables: tuple[Path, Path]):
+def test_zero_emissions_with_references_have_unit_precision(input_tables: tuple[Path, Path]):
     references, predictions = input_tables
     frame = pd.read_parquet(predictions)
     frame["pred_masses"] = [[] for _ in range(len(frame))]
@@ -518,6 +518,7 @@ def test_empty_prediction_populations_have_unit_precision(input_tables: tuple[Pa
     assert metrics[HEADLINE_METRICS["pep_precision"]] == 1.0
     assert metrics[HEADLINE_METRICS["aa_precision"]] == 1.0
     assert metrics[HEADLINE_METRICS["pep_recall"]] == 0.0
+    assert metrics[HEADLINE_METRICS["aa_recall"]] == 0.0
 
 
 @pytest.fixture

@@ -69,8 +69,9 @@ def test_mass_tolerances_are_exclusive(target, prediction, tolerances, matched):
 @pytest.mark.parametrize(
     ("targets", "predictions", "expected"),
     [
-        ([], [], {"aa_prec": 1.0, "aa_recall": np.nan, "pep_recall": np.nan, "pep_precision": 1.0}),
-        ([[]], [[]], {"aa_prec": 1.0, "aa_recall": np.nan, "pep_recall": 0.0, "pep_precision": 1.0}),
+        ([], [], {"aa_prec": np.nan, "aa_recall": np.nan, "pep_recall": np.nan, "pep_precision": np.nan}),
+        ([[]], [[]], {"aa_prec": np.nan, "aa_recall": np.nan, "pep_recall": 0.0, "pep_precision": 1.0}),
+        ([[]], [[100.0]], {"aa_prec": np.nan, "aa_recall": np.nan, "pep_recall": 0.0, "pep_precision": 0.0}),
         ([[100.0]], [[]], {"aa_prec": 1.0, "aa_recall": 0.0, "pep_recall": 0.0, "pep_precision": 1.0}),
         (
             [[345.678, 123.456], [100.0, 110.0], [100.0, 110.0], [100.0]],
@@ -91,9 +92,8 @@ def test_scalar_array_and_tensor_reductions_share_empty_and_emitted_denominators
     with np.errstate(divide="raise", invalid="raise"):
         result = precision_recall_from_counts(**arrays)
     for name, values in result.items():
-        empty = 1.0 if name in {"aa_prec", "pep_precision"} else np.nan
         assert values.dtype == np.float64
-        np.testing.assert_array_equal(values, [expected[name], empty])
+        np.testing.assert_array_equal(values, [expected[name], np.nan])
 
 
 @pytest.mark.parametrize("targets", [[], [[100.0], [110.0]]])
@@ -119,7 +119,7 @@ def test_batched_updates_invalidate_computed_values_and_reset_counts(alphabet):
     assert metric.update_count == 0
     assert all(count.device == metric.device and count.item() == 0 for count in metric.metric_state.values())
     metric.update([], [])
-    empty = {"aa_prec": 1.0, "aa_recall": np.nan, "pep_recall": np.nan, "pep_precision": 1.0}
+    empty = dict.fromkeys(expected, np.nan)
     assert {name: float(value) for name, value in metric.compute().items()} == pytest.approx(empty, nan_ok=True)
     metric.update(predictions, targets)
     assert {name: float(value) for name, value in metric.compute().items()} == pytest.approx(expected)
