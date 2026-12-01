@@ -15,6 +15,7 @@ filter:
   use_anchor_bags: true
   mass_equiv: true
   mass_equiv_max_substitutions: 2
+  carbamidomethyl_amines: false
   require_full_coverage: false
   remove_precursor_penalty: false
 

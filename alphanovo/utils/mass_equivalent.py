@@ -3,10 +3,12 @@
 De novo sequencing can confuse mass-equivalent amino acid combinations:
 single AA <-> di-AA pairs (e.g. N <-> GG, Q <-> AG) and di-AA <-> di-AA
 pairs (e.g. AD <-> EG), plus one-directional deamidation reversions
-(predicted D -> reference N, predicted E -> reference Q). This module
-generates the mass-equivalent variants of a peptide, optionally composing
-several substitutions, and can check them against a set of known sequences or
-a FASTA proteome.
+(predicted D -> reference N, predicted E -> reference Q). Carbamidomethyl on
+an amine has the composition of a glycine residue, so a prediction can also
+carry one glycine that the reference lacks. This module generates the
+mass-equivalent variants of a peptide, optionally composing several
+substitutions, and can check them against a set of known sequences or a FASTA
+proteome.
 """
 
 from collections import defaultdict
@@ -42,11 +44,17 @@ class MassEquivalentSearchOptions:
     chunk_size : int | None
         Original peptides expanded per search batch. By default, all peptides
         are searched together.
+    carbamidomethyl_amines : bool
+        Also search each peptide without one glycine at its start or beside a lysine
+        or histidine, for alkylated samples. See
+        :func:`carbamidomethyl_amine_reversions`. The removal takes one of the
+        ``max_substitutions``, so it composes with one swap-table substitution fewer.
     """
 
     max_substitutions: int = 1
     include_exact: bool = False
     chunk_size: int | None = None
+    carbamidomethyl_amines: bool = False
 
 
 def _mass_equivalent_pairs() -> list[tuple[str, str]]:
@@ -277,6 +285,39 @@ def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
     return {"".join(parts) for parts in product(*alternatives)}
 
 
+def carbamidomethyl_amine_reversions(peptide: str) -> set[str]:
+    """Remove one glycine that may be a carbamidomethyl group on an amine.
+
+    Alkylation of cysteines also adds carbamidomethyl to peptide N-termini and to lysine
+    and histidine side chains. The group has the composition of a glycine residue, so a
+    prediction spells it as a leading ``G`` or as a ``G`` on either side of the ``K`` or
+    ``H``.
+
+    Parameters
+    ----------
+    peptide : str
+        Peptide sequence.
+
+    Returns
+    -------
+    set[str]
+        The peptide without its leading glycine and without each glycine next to a
+        lysine or histidine, one removal per sequence.
+
+    Example
+    -------
+    >>> from alphanovo.utils.mass_equivalent import carbamidomethyl_amine_reversions
+    >>> sorted(carbamidomethyl_amine_reversions("GAGKGDGHE"))
+    ['AGKGDGHE', 'GAGKDGHE', 'GAGKGDHE', 'GAKGDGHE']
+    """
+    positions = [
+        position
+        for position, residue in enumerate(peptide)
+        if residue == "G" and (position == 0 or not {"K", "H"}.isdisjoint(peptide[position - 1 : position + 2]))
+    ]
+    return {peptide[:position] + peptide[position + 1 :] for position in positions}
+
+
 def variant_map(
     peptides: list[str],
     table: dict[str, tuple[str, ...]],
@@ -297,7 +338,8 @@ def variant_map(
     peptide_to_modified : dict of str to set of str, or None
         Modified prediction strings giving modification-specific variants.
     options : MassEquivalentSearchOptions
-        Substitution depth and whether to include the exact sequence.
+        Substitution depth, whether to include the exact sequence and whether to
+        remove a glycine written for carbamidomethyl on an amine.
 
     Returns
     -------
@@ -309,9 +351,13 @@ def variant_map(
         normalized = normalize_peptide_sequence(peptide)
         if options.include_exact:
             variant_to_peptides.setdefault(normalized, set()).add(peptide)
-        if options.max_substitutions:
-            for variant in generate_variants(normalized, table, options.max_substitutions):
-                variant_to_peptides.setdefault(variant, set()).add(peptide)
+        depths = list(variants_by_depth(normalized, table, options.max_substitutions))
+        for variant in set().union(*depths):
+            variant_to_peptides.setdefault(variant, set()).add(peptide)
+        if options.carbamidomethyl_amines and options.max_substitutions:
+            for spelling in {normalized}.union(*depths[: options.max_substitutions - 1]):
+                for variant in carbamidomethyl_amine_reversions(spelling):
+                    variant_to_peptides.setdefault(variant, set()).add(peptide)
         if peptide_to_modified:
             for modified in peptide_to_modified.get(peptide, ()):
                 for variant in generate_modified_mass_equivalent_variants(modified):

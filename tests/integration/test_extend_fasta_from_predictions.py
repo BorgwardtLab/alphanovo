@@ -159,6 +159,23 @@ def test_coverage_requirement_keeps_bag_spellings_as_reference_explanations(exte
     assert read_fasta_entries(output_path) == {"prot1": "MKAAWQMFYHPTIDEKAAGG"}
 
 
+@pytest.mark.parametrize(("carbamidomethyl_amines", "appended"), [(True, ["AAGPTIDER"]), (False, None)])
+def test_carbamidomethyl_amine_rule_keeps_reference_peptides_with_an_added_glycine_out(
+    extend_fasta_paths, carbamidomethyl_amines, appended
+) -> None:
+    """Only a glycine at the start or beside a lysine or histidine is read as carbamidomethyl."""
+    fasta_path, predictions_path, output_path = extend_fasta_paths
+    write_fasta(fasta_path, {"prot1": "MKAAPTIDERWWPEKTHDER"})
+    predictions = ["GAAPTIDER", "WWPEGKTHDER", "WWPEKTHGDER", "AAGPTIDER"]
+    pd.DataFrame({"peptide_prediction_detokenized_unmodified": predictions, "score": [0.9] * len(predictions)}).to_csv(
+        predictions_path, index=False
+    )
+    options = FilterOptions(score_min=0.5, use_anchor_bags=False, carbamidomethyl_amines=carbamidomethyl_amines)
+    extend_fasta([str(predictions_path)], [fasta_path], output_path, options)
+    entries = read_fasta_entries(output_path)
+    assert sorted(sequence for name, sequence in entries.items() if name != "prot1") == sorted(appended or predictions)
+
+
 def test_extend_fasta_no_peptides_pass_filter(extend_fasta_paths: tuple[Path, Path, Path], test_peptide_with_k) -> None:
     fasta_path, predictions_path, output_path = extend_fasta_paths
     write_fasta(fasta_path, {"prot1": test_peptide_with_k})

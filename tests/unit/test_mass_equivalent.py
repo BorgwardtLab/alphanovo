@@ -109,3 +109,41 @@ def test_exact_matches_join_the_substitution_matches_of_the_requested_depth(
     )
 
     assert explained == expected
+
+
+REFERENCE_WITH_AND_WITHOUT_ALANINE = {"first": "XXPEPTIDEKXX", "second": "XXAPEPTHDEKXX"}
+
+
+@pytest.mark.parametrize(
+    ("peptide", "max_substitutions", "expected"),
+    [
+        ("GPEPTIDEK", 1, {"GPEPTIDEK"}),
+        ("PEPTIDEGK", 1, {"PEPTIDEGK"}),
+        ("PEPTIDEKG", 1, {"PEPTIDEKG"}),
+        ("APEPTGHDEK", 1, {"APEPTGHDEK"}),
+        ("APEPTHGDEK", 1, {"APEPTHGDEK"}),
+        ("PEGPTIDEK", 2, set()),
+        ("GPEPTIDEK", 0, set()),
+        ("QPEPTHDEK", 1, set()),
+        ("QPEPTHDEK", 2, {"QPEPTHDEK"}),
+    ],
+)
+def test_carbamidomethyl_on_an_amine_is_read_as_a_glycine(
+    peptide: str, max_substitutions: int, expected: set[str]
+) -> None:
+    """The glycine takes one substitution, also when it is merged with a neighbour into Q."""
+    matches = find_mass_equivalent_matches(
+        {peptide},
+        REFERENCE_WITH_AND_WITHOUT_ALANINE,
+        options=MassEquivalentSearchOptions(max_substitutions=max_substitutions, carbamidomethyl_amines=True),
+    )
+
+    assert matches == expected
+
+
+def test_added_glycine_stays_unexplained_without_the_carbamidomethyl_rule() -> None:
+    matches = find_mass_equivalent_matches(
+        {"GPEPTIDEK"}, REFERENCE_WITH_AND_WITHOUT_ALANINE, options=MassEquivalentSearchOptions(max_substitutions=2)
+    )
+
+    assert matches == set()

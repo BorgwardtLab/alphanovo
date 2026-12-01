@@ -96,6 +96,11 @@ class FilterOptions:
         variants. Two reaches reference peptides differing by two independent
         confusions, such as doubly deamidated peptidoforms; every further level
         multiplies the variant count by roughly an order of magnitude.
+    carbamidomethyl_amines : bool
+        Exclude peptides that are a reference sequence plus one glycine at the start or
+        beside a lysine or histidine, which is how a prediction spells carbamidomethyl
+        on a peptide N-terminus or on a lysine or histidine side chain. For alkylated
+        samples. The glycine takes one of the ``mass_equiv_max_substitutions``.
     require_full_coverage : bool
         Append a novel peptide only when one of its predictions has no unresolved
         anchor bag. A noncanonical match is written in the reference's spelling,
@@ -111,6 +116,7 @@ class FilterOptions:
     use_anchor_bags: bool = True
     use_mass_equiv: bool = True
     mass_equiv_max_substitutions: int = 2
+    carbamidomethyl_amines: bool = False
     require_full_coverage: bool = False
     remove_precursor_penalty: bool = False
     canonical_prefixes: tuple[str, ...] | None = None
@@ -419,7 +425,10 @@ def _match_reference(  # noqa: PLR0913
             pending,
             build_swap_table(),
             peptide_to_modified,
-            MassEquivalentSearchOptions(max_substitutions=options.mass_equiv_max_substitutions),
+            MassEquivalentSearchOptions(
+                max_substitutions=options.mass_equiv_max_substitutions,
+                carbamidomethyl_amines=options.carbamidomethyl_amines,
+            ),
         )
         for variant in matched_peptides(variants, reference, normalize_peptide_sequence, workers):
             for peptide in variants[variant]:
@@ -885,6 +894,12 @@ def main(  # noqa: PLR0913
         "by two confusions, such as doubly deamidated peptidoforms; each further level multiplies the "
         "variant count by roughly an order of magnitude.",
     ),
+    carbamidomethyl_amines: bool = typer.Option(  # noqa: FBT001
+        default=False,
+        help="Remove peptides that are a reference sequence plus one glycine at the start or beside a lysine "
+        "or histidine, the spelling of carbamidomethyl on an amine in alkylated samples. The glycine takes "
+        "one of the mass-equivalent substitutions.",
+    ),
     remove_precursor_penalty: bool = typer.Option(  # noqa: FBT001
         default=False,
         help="Add +1 to negative scores before filtering (removes the precursor-mass mismatch penalty). "
@@ -905,6 +920,7 @@ def main(  # noqa: PLR0913
         use_anchor_bags=use_anchor_bags,
         use_mass_equiv=mass_equiv,
         mass_equiv_max_substitutions=mass_equiv_max_substitutions,
+        carbamidomethyl_amines=carbamidomethyl_amines,
         require_full_coverage=require_full_coverage,
         remove_precursor_penalty=remove_precursor_penalty,
     )
