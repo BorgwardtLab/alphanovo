@@ -92,6 +92,13 @@ uv run python scripts/preprocessing/filter_validation_arrow.py \
 
 ### Loading
 
+Default streaming training uses `data=dais_metaptcm_merged_training_20261128_hf`
+for the calibration-holdout training split and the *Monodelphis domestica*
+validation split. This preset selects `instrument` precursor input. The default
+augmentation swaps in the isolation centre with 25% probability per eligible
+training read. Test and prediction read the acquisition-reported precursor m/z
+stored in `precursor_mz_observed`.
+
 - Model inputs, precursor-peak removal and exported prediction libraries read `precursor_mz_observed`. An HDF file or Arrow shard without that column is rejected, and `precursor_mz` is never used in its place. AlphaBase raw-spectrum annotation writes the same column. [AlphaBase v1.10.2 annotation](https://github.com/MannLabs/alphabase/blob/d3deb8886d15e51021a8d3610369d30f6db1b70c/alphabase/spectral_library/annotate.py#L97-L110)
 - **Streaming precursor input:** `data.hf_streaming.precursor_input` chooses the stored value that the model reads as the observed precursor m/z during training and validation. `observed` keeps `precursor_mz_observed`. `ms1_peak` reads `precursor_ms1_peak_mz`, the measured MS1 peak of the label's lowest isotope, and keeps `precursor_mz_observed` where that column is NaN. `instrument` gives rows of the peptide the instrument selected (`precursor_selected`) the monoisotopic m/z the instrument stored (`precursor_instrument_mono_mz`), or the isolation centre where it stored none, which is the value an acquisition reports at inference. Other rows read `precursor_ms1_peak_mz` as under `ms1_peak`. `augmentation.isolation_centre_swap_prob` makes that share of training rows with a stored monoisotopic m/z read the isolation centre instead. The training-set build outside this repository writes these three columns.
 - **Inference:** test/prediction loaders skip and log missing/zero charges; no usable charges means no prediction file. Keep skipped benchmark references as recall misses. Output metrics cover retained entries; training/validation remain strict.

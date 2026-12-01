@@ -1,0 +1,9 @@
+# Use the v0.8.3 TTO context from the training run.
+defaults:
+  - dais_metaptcm_v083_hf
+  - _self_
+
+training_data_path: ${data.dais_prefix}merged_training_20261128/final_with_calibration_holdout/train
+validation_data_path: ${data.dais_prefix}merged_training_20261128/validation/Monodelphis_domestica
+hf_streaming:
+  precursor_input: instrument

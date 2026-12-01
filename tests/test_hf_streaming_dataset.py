@@ -430,6 +430,25 @@ def test_hf_streaming_dataset_isolation_centre_swap_needs_instrument_input(
         )
 
 
+def test_datamodule_trains_on_observed_precursors_with_augmentation(hf_split_with_metadata: Path) -> None:
+    datamodule = DeNovoDataModule(
+        train_paths=str(hf_split_with_metadata),
+        dataset_type="streaming",
+        preprocessing=PreprocessingConfig(),
+        alphabet=Alphabet(),
+        is_preprocessed=True,
+        n_workers=0,
+        hf_shuffle_buffer_size=100,
+        precursor_match_mode="ppm",
+        precursor_input="observed",
+        augmentation_config=AugmentationConfig(enabled=True, isolation_centre_swap_prob=0.25),
+    )
+    datamodule.setup("fit")
+
+    model_inputs = sorted(float(item["model_precursor_mz"]) for item in datamodule.train_dataset)
+    assert model_inputs == [float(np.float32(500.2)), float(np.float32(599.8))]
+
+
 def test_datamodule_swaps_the_isolation_centre_on_the_training_split_only(
     hf_split_with_instrument_precursor: Path,
 ) -> None:
