@@ -1,11 +1,12 @@
-import json
-
 import numpy as np
 import pandas as pd
 import pytest
 
 from alphanovo.utils.metrics import MassRecallAtFDR
+from experiments.benchmark.compositing import render_benchmark
+from experiments.benchmark.compositing.figure_data import DATASET, BenchmarkData
 from experiments.benchmark.evaluation import ENTRY_KEYS
+from experiments.benchmark.gallery_figures import RegimeColumn
 from experiments.benchmark.native_score_threshold import (
     _summarize_selections,
     attach_peptide_identities,
@@ -35,21 +36,16 @@ def make_entries():
 
 
 @pytest.mark.parametrize(
-    ("correct", "scores", "ranges_expected", "fdr_target"),
+    ("correct", "scores", "fdr_target", "expected"),
     [
-        ([True] * 19 + [False], None, [(1, 20, 1, 20, 19, 1.0, 0.95)], 0.05),
-        ([False] + [True] * 9, None, [(1, 10, 1, 10, 9, 0.0, 0.9)], 0.1),
-        ([True] * 9 + [False] * 2, None, [(1, 10, 2, 11, 9, 1.0, 0.9)], 0.1),
-        ([True] * 9 + [False] * 2, [2] * 10 + [1], [(1, 10, 2, 2, 9, 0.9, 0.9)], 0.1),
-        ([True] * 9 + [False] * 2, [2] * 9 + [1] * 2, [(1, 9, 2, 2, 9, 1.0, 1.0)], 0.1),
-        (
-            [True] * 9 + [False] * 2 + [True] * 9 + [False],
-            None,
-            [(1, 20, 2, 21, 18, 1.0, 0.9)],
-            0.1,
-        ),
-        ([True] * 3 + [False] * 7, [1] * 10, [(1, 10, 1, 1, 3, 0.3, 0.3)], np.nextafter(0.7, 1)),
-        ([True, True], [1, 1], [(1, 2, 1, 1, 2, 1.0, 1.0)], 0.0),
+        ([True] * 19 + [False], None, 0.05, (1, 20, 20, 19, 1.0, 0.95)),
+        ([False] + [True] * 9, None, 0.1, (1, 10, 10, 9, 0.0, 0.9)),
+        ([True] * 9 + [False] * 2, None, 0.1, (2, 11, 10, 9, 1.0, 0.9)),
+        ([True] * 9 + [False] * 2, [2] * 10 + [1], 0.1, (2, 2, 10, 9, 0.9, 0.9)),
+        ([True] * 9 + [False] * 2, [2] * 9 + [1] * 2, 0.1, (2, 2, 9, 9, 1.0, 1.0)),
+        ([True] * 9 + [False] * 2 + [True] * 9 + [False], None, 0.1, (2, 21, 20, 18, 1.0, 0.9)),
+        ([True] * 3 + [False] * 7, [1] * 10, np.nextafter(0.7, 1), (1, 1, 10, 3, 0.3, 0.3)),
+        ([True, True], [1, 1], 0.0, (1, 1, 2, 2, 1.0, 1.0)),
     ],
     ids=[
         "exact-boundary",
@@ -62,35 +58,19 @@ def make_entries():
         "zero-fdr",
     ],
 )
-def test_select_longest_qualifying_complete_tie_prefix(
-    make_entries, alphabet, correct, scores, ranges_expected, fdr_target
-):
+def test_select_longest_qualifying_complete_tie_prefix(make_entries, alphabet, correct, scores, fdr_target, expected):
     frame = make_entries(correct, scores).sample(frac=1, random_state=42)
     summary, _ = summarize_pseudo_fdr({"model": frame}, fdr_target, num_replicates=32)
     result = summary.iloc[0]
-    intervals_expected = [
-        {
-            "rank_start": start,
-            "rank_stop": stop,
-            "score_low": low,
-            "score_high": high,
-            "retained_predictions": stop - start + 1,
-            "correct_retained_predictions": matched,
-            "precision_cumulative_start": precision_start,
-            "precision_cumulative_end": precision_end,
-        }
-        for start, stop, low, high, matched, precision_start, precision_end in ranges_expected
-    ]
-    assert json.loads(result.score_intervals) == intervals_expected
-    assert result.retained_predictions == sum(item["retained_predictions"] for item in intervals_expected)
-    assert result.correct_retained_predictions == sum(
-        item["correct_retained_predictions"] for item in intervals_expected
-    )
-    assert result.precision == result.correct_retained_predictions / result.retained_predictions
-    assert result.interval_count == 1
-    assert result.native_score_threshold == intervals_expected[0]["score_low"]
+    low, high, retained, matched, precision_start, precision_end = expected
+    assert result.score_low == low
+    assert result.score_high == high
+    assert result.retained_predictions == retained
+    assert result.correct_retained_predictions == matched
+    assert result.precision_cumulative_start == precision_start
+    assert result.precision_cumulative_end == precision_end
+    assert result.precision == matched / retained
     assert result.selection_rule == "pseudo_fdr"
-    assert result.selection_geometry == "score_prefix"
     assert result.selection_status == "selected"
     assert result.fdr_target == fdr_target
     assert result.precision_target == 1 - fdr_target
@@ -99,7 +79,7 @@ def test_select_longest_qualifying_complete_tie_prefix(
     recall, cutoff = MassRecallAtFDR(alphabet, fdr=fdr_target).find_recall_at_fdr(
         frame.is_correct.to_numpy(), frame.score.to_numpy()
     )
-    assert result.native_score_threshold == cutoff
+    assert result.native_score_threshold == result.score_low == cutoff
     assert result.correct_retained_predictions / result.reference_entries == recall
 
 
@@ -121,14 +101,56 @@ def test_empty_selection_is_unavailable(make_entries, correct, scores, emitted, 
     assert result.retained_predictions == 0
     assert result.correct_retained_predictions == 0
     assert result.selection_status == status_expected
-    assert np.isnan(result.precision)
-    assert np.isnan(result.native_score_threshold)
-    assert json.loads(result.score_intervals) == []
-    assert result.interval_count == 0
-    assert np.isnan(result.ci_low)
-    assert np.isnan(result.ci_high)
+    undefined = [
+        "score_low",
+        "score_high",
+        "native_score_threshold",
+        "precision",
+        "precision_cumulative_start",
+        "precision_cumulative_end",
+        "ci_low",
+        "ci_high",
+    ]
+    assert result[undefined].isna().all()
     assert result.interval_status == "undefined_point"
     assert np.isnan(draws["model"]).all()
+
+
+def test_interval_export_omits_empty_selections(make_entries, tmp_path, monkeypatch):
+    psms = make_entries([True, True, False, False]).assign(dataset=DATASET, species=["one", "one", "two", "two"])
+    data = BenchmarkData(
+        direct=pd.DataFrame(),
+        pooled=pd.DataFrame(),
+        table=pd.DataFrame({"model": ["AlphaNovo"], "dataset": DATASET}),
+        columns=(RegimeColumn("non-tryptic", ("one",)), RegimeColumn("tryptic", ("two",))),
+        regime_curves={},
+        totals=(2, 2),
+        bootstrap_replicates=5000,
+    )
+    monkeypatch.setattr(render_benchmark, "SOURCE_ROOT", tmp_path)
+    (tmp_path / "psm").mkdir()
+    psms.to_csv(tmp_path / "psm" / f"AlphaNovo_{DATASET}.csv", index=False)
+    (tmp_path / "cache").mkdir()
+    render_benchmark._score_selection_statistics(data, tmp_path, 0.05)
+
+    statistics = pd.read_csv(tmp_path / "statistics.csv")
+    intervals = pd.read_csv(tmp_path / "score_intervals.csv")
+    assert statistics.retained_predictions.tolist() == [2, 0]
+    assert {"score_intervals", "interval_count", "selection_geometry", "rank_start", "rank_stop"}.isdisjoint(statistics)
+    assert intervals.to_dict("records") == [
+        {
+            "model": "AlphaNovo",
+            "dataset": DATASET,
+            "benchmark": 0,
+            "species": "one",
+            "score_low": 3,
+            "score_high": 4,
+            "retained_predictions": 2,
+            "correct_retained_predictions": 2,
+            "precision_cumulative_start": 1.0,
+            "precision_cumulative_end": 1.0,
+        }
+    ]
 
 
 def test_selection_excludes_nonfinite_scores_and_empty_predictions(make_entries):
@@ -139,12 +161,8 @@ def test_selection_excludes_nonfinite_scores_and_empty_predictions(make_entries)
     result = summary.iloc[0]
     assert result.retained_predictions == 20
     assert result.correct_retained_predictions == 19
-    interval = json.loads(result.score_intervals)[0]
-    assert interval["score_low"] == 6
-    assert interval["score_high"] == 25
-    assert interval["rank_start"] == 1
-    assert interval["rank_stop"] == 20
-    assert result.native_score_threshold == 6
+    assert result.score_low == 6
+    assert result.score_high == 25
     assert result.precision == 0.95
     assert result.reference_entries == 25
 
@@ -173,13 +191,8 @@ def test_selection_and_draws_are_invariant_to_increasing_score_transforms(make_e
     assert summary.retained_predictions.tolist() == [20, 20]
     assert summary.correct_retained_predictions.tolist() == [18, 18]
     assert summary.precision.tolist() == [0.9, 0.9]
-    assert summary.interval_count.tolist() == [1, 1]
-    for row, scores in zip(summary.itertuples(), (probabilities, scores_transformed), strict=True):
-        intervals = json.loads(row.score_intervals)
-        assert [(item["score_low"], item["score_high"]) for item in intervals] == [
-            (scores[19], scores[0]),
-        ]
-        assert row.native_score_threshold == scores[19]
+    assert summary.score_low.tolist() == [probabilities[19], scores_transformed[19]]
+    assert summary.score_high.tolist() == [probabilities[0], scores_transformed[0]]
     np.testing.assert_array_equal(draws["probability"], draws["transformed"])
 
 

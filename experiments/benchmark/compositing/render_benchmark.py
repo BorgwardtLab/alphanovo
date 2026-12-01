@@ -1,6 +1,5 @@
 """Render the main species/HLA figure with pseudo-FDR counts and precision-coverage curves."""
 
-import json
 import os
 import shlex
 import sys
@@ -497,29 +496,15 @@ def _score_selection_statistics(
         "dataset",
         "benchmark",
         "species",
-        "interval",
         "score_low",
         "score_high",
-        "rank_start",
-        "rank_stop",
         "retained_predictions",
         "correct_retained_predictions",
         "precision_cumulative_start",
         "precision_cumulative_end",
     ]
-    intervals = [
-        {
-            "model": item.model,
-            "dataset": item.dataset,
-            "benchmark": item.benchmark,
-            "species": item.species,
-            "interval": index,
-            **interval,
-        }
-        for item in statistics.itertuples()
-        for index, interval in enumerate(json.loads(item.score_intervals), start=1)
-    ]
-    pd.DataFrame(intervals, columns=interval_columns).to_csv(output_dir / "score_intervals.csv", index=False)
+    intervals = statistics.loc[statistics["retained_predictions"].gt(0), interval_columns]
+    intervals.to_csv(output_dir / "score_intervals.csv", index=False)
     np.savez_compressed(output_dir / "cache" / "precision_bootstrap.npz", **draws)
     return statistics
 
@@ -990,10 +975,10 @@ def _write_pseudo_fdr_note(
         "intervals under the existing convention. Counts have no intervals; each benchmark regime uses "
         "its own linear count-axis range with labelled ticks.\n\n"
         "statistics.csv records native cutoffs, selection status, counts, precision, empirical error fraction, "
-        "confidence intervals and the retained score range. score_intervals.csv records each selected "
-        "prefix's inclusive score bounds and ranks, starting at one among eligible predictions. Cumulative "
-        "precision at its start/end is measured at the endpoints of its first/last whole score group; "
-        "the start may be below the target. The isolated cache/ directory contains the original composite plot data "
+        "confidence intervals and the retained score range. score_intervals.csv lists the inclusive bounds, "
+        "retained and correct PSM counts, and cumulative precision after the highest and lowest retained "
+        "score groups for each nonempty selection. The highest-scoring group may have precision below target. "
+        "The isolated cache/ directory contains the original composite plot data "
         "and precision replicates. The model roster, populations, benchmark curves and HLA panels reuse "
         "the supplied composite cache. Inputs are the selected suite's psm/<model>_five_deleaked.csv tables.\n\n"
         + _unique_peptide_note(peptide_identities)

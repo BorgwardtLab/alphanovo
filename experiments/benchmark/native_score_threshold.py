@@ -1,6 +1,5 @@
 """Score-based selection with paired reference-backbone uncertainty."""
 
-import json
 from collections.abc import Mapping, Sequence
 
 import numpy as np
@@ -207,37 +206,27 @@ def _summarize_selections(
     return pd.DataFrame(records), {model: draws[:, index] for index, model in enumerate(frames)}
 
 
-def _precision_prefix(frame: pd.DataFrame, metric: MassRecallAtFDR) -> tuple[list[dict], np.ndarray, str]:
+def _precision_prefix(frame: pd.DataFrame, metric: MassRecallAtFDR) -> tuple[np.ndarray, dict[str, float | str]]:
     scores = _native_scores(frame)
     eligible = frame["emitted"].to_numpy(dtype=bool) & np.isfinite(scores)
-    if not eligible.any():
-        return [], eligible, "no_scored_predictions"
     matches = frame["is_correct"].to_numpy(dtype=bool)
     _, cutoff = metric.find_recall_at_fdr(matches[eligible], scores[eligible])
-    if cutoff == float("inf"):
-        return [], np.zeros(len(frame), dtype=bool), "no_qualifying_cutoff"
-    assert np.isfinite(cutoff)
     retained = eligible & (scores >= cutoff)
-    count = int(retained.sum())
-    assert 0 < count <= eligible.sum()
-    correct = int(matches[retained].sum())
-    precision = correct / count
-    assert precision >= 1 - metric.fdr
-    score_max = float(scores[eligible].max())
-    intervals = [
-        {
-            "score_low": cutoff,
-            "score_high": score_max,
-            "rank_start": 1,
-            "rank_stop": count,
-            "retained_predictions": count,
-            "correct_retained_predictions": correct,
-            "precision_cumulative_start": float(matches[eligible & (scores == score_max)].mean()),
-            "precision_cumulative_end": precision,
-        }
-    ]
-    assert not (retained & ~eligible).any()
-    return intervals, retained, "selected"
+    if retained.any():
+        assert scores[retained].min() == cutoff
+        score_high = float(scores[retained].max())
+        precision_start = float(matches[retained & (scores == score_high)].mean())
+        status = "selected"
+    else:
+        assert cutoff == float("inf")
+        cutoff = score_high = precision_start = np.nan
+        status = "no_qualifying_cutoff" if eligible.any() else "no_scored_predictions"
+    return retained, {
+        "score_low": cutoff,
+        "score_high": score_high,
+        "precision_cumulative_start": precision_start,
+        "selection_status": status,
+    }
 
 
 def summarize_pseudo_fdr(
@@ -264,15 +253,13 @@ def summarize_pseudo_fdr(
     Returns
     -------
     pandas.DataFrame
-        Retained entry counts, recomputed subset precision, empirical error
-        fractions, native cutoffs and one JSON-encoded score interval per nonempty
-        prefix. Bounds are inclusive and ranks are one-based among eligible
-        predictions. Cumulative precision at the interval's start/end refers to
-        the endpoints of its first/last whole score group; the start can be below
-        target. Empty selections have no score intervals, count zero and
-        undefined precision/error fraction. Confidence intervals condition on
-        the selected cutoffs; same-cohort selection uncertainty is not
-        included and this does not establish out-of-sample FDR control.
+        One summary per model with retained PSM counts, precision, empirical
+        error fraction and inclusive native score bounds. Cumulative precision
+        is measured after the highest and lowest retained score groups. The
+        first group can have precision below target. Empty selections have zero
+        counts and undefined score bounds, precision and error fraction.
+        Confidence intervals hold the selected cutoff fixed. The empirical
+        error fraction describes the cohort used to fit that cutoff.
     dict of str to numpy.ndarray
         Paired fixed-selection precision replicates, one array per model.
     """
@@ -281,23 +268,20 @@ def summarize_pseudo_fdr(
     validate_frames(frames)
     precision_target = 1 - fdr_target
     metric = MassRecallAtFDR(Alphabet(), fdr=fdr_target)
-    selected = {model: _precision_prefix(frame, metric) for model, frame in frames.items()}
-    selections = {model: values[1] for model, values in selected.items()}
+    selections, prefixes = {}, {}
+    for model, frame in frames.items():
+        selections[model], prefixes[model] = _precision_prefix(frame, metric)
     summary, draws = _summarize_selections(frames, selections, num_replicates=num_replicates, seed=seed)
+    summary = summary.join(pd.DataFrame.from_dict(prefixes, orient="index"), on="model", validate="one_to_one")
     retained, correct = summary["retained_predictions"], summary["correct_retained_predictions"]
     assert summary.loc[retained.gt(0), "precision"].ge(precision_target).all()
     return summary.assign(
         selection_rule="pseudo_fdr",
-        selection_geometry="score_prefix",
         fdr_target=fdr_target,
         precision_target=precision_target,
-        native_score_threshold=[
-            values[0][0]["score_low"] if values[0] else float("nan") for values in selected.values()
-        ],
-        score_intervals=[json.dumps(values[0], allow_nan=False) for values in selected.values()],
-        interval_count=[len(values[0]) for values in selected.values()],
+        native_score_threshold=summary["score_low"],
+        precision_cumulative_end=summary["precision"],
         score_comparison=">=",
-        selection_status=[values[2] for values in selected.values()],
         empirical_fdr=(retained - correct) / retained.where(retained.gt(0)),
         threshold_fitting="same_benchmark",
         interval_conditioning="selected_threshold_fixed",
