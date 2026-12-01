@@ -21,7 +21,7 @@ import json
 import math
 import re
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import batched, chain
 from pathlib import Path
@@ -1108,22 +1108,8 @@ def build_query_indexes(
     bag_seed_length = min(seed_length, config.min_total_framework_overlap)
     chunk_size = min(32, max(1, math.ceil(len(peptides) / (config.workers * 4))))
     chunks = iter((start, min(start + chunk_size, len(peptides))) for start in range(0, len(peptides), chunk_size))
-    bag_variants = []
+    ordered_variants, bag_variants = [], []
     associations = (SideAssociations({}, {}), SideAssociations({}, {}))
-
-    def prepared_variants(ordered_map: Callable) -> Iterator[OrderedVariant]:
-        for ordered, bags, prepared in ordered_map(_prepare_query_chunk, chunks):
-            offset = len(bag_variants)
-            bag_variants.extend(bags)
-            for destination, source in zip(associations, prepared, strict=True):
-                for seed, prefixes in source.anchors.items():
-                    merged = destination.anchors.setdefault(seed, {})
-                    for identity, indexes in prefixes.items():
-                        merged.setdefault(identity, []).extend(index + offset for index in indexes)
-                for signature, indexes in source.counters.items():
-                    destination.counters.setdefault(signature, set()).update(index + offset for index in indexes)
-            yield from ordered
-
     shared = {
         "config": config,
         "evidence": evidence,
@@ -1132,10 +1118,31 @@ def build_query_indexes(
         "seed_length": bag_seed_length,
     }
     with forked_map(shared, config.workers) as ordered_map:
-        # The parent alone assigns global IDs and inserts native trie words, in original peptide order.
-        ordered_index = build_ordered_index(prepared_variants(ordered_map), seed_length)
+        for ordered, bags, chunk_associations in ordered_map(_prepare_query_chunk, chunks):
+            ordered_variants.extend(ordered)
+            _append_bag_chunk(bag_variants, associations, bags, chunk_associations)
+    # The parent alone assigns global IDs and inserts native trie words, in original peptide order.
+    ordered_index = build_ordered_index(ordered_variants, seed_length)
     bag_index = build_bag_index(tuple(bag_variants), bag_seed_length, associations)
     return ordered_index, bag_index
+
+
+def _append_bag_chunk(
+    variants: list[BagVariant],
+    associations: tuple[SideAssociations, SideAssociations],
+    bags: tuple[BagVariant, ...],
+    chunk_associations: tuple[SideAssociations, SideAssociations],
+) -> None:
+    """Append one chunk's bag variants, shifting its chunk-local variant indexes to global ones."""
+    offset = len(variants)
+    variants.extend(bags)
+    for destination, source in zip(associations, chunk_associations, strict=True):
+        for seed, prefixes in source.anchors.items():
+            merged = destination.anchors.setdefault(seed, {})
+            for identity, indexes in prefixes.items():
+                merged.setdefault(identity, []).extend(index + offset for index in indexes)
+        for signature, indexes in source.counters.items():
+            destination.counters.setdefault(signature, set()).update(index + offset for index in indexes)
 
 
 def _match_library_chunk(bounds: tuple[int, int]) -> tuple[tuple[int, tuple[CandidateMatch, ...]], ...]:
