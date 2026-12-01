@@ -8,13 +8,17 @@ import numpy as np
 import pandas as pd
 
 from alphanovo.peptides.annotations import RESIDUES
-from alphanovo.utils.bootstrap import multinomial_weights, percentile_interval
+from alphanovo.utils.bootstrap import paired_cluster_sums, percentile_interval
 from alphanovo.utils.mass_metrics import precision_recall_from_counts
 from experiments.benchmark.evaluation import ACQUISITION_KEYS, ENTRY_KEYS
 
 RACE_METRICS = ("pep_recall", "pep_precision", "aa_recall", "aa_precision")
 OUTPUT_SCHEMA_VERSION = 7
 COUNT_COLUMNS = ("pep_match", "pred_nonempty", "aa_matches", "aa_predicted", "aa_target")
+
+
+type PeptideGroup = tuple[np.ndarray, np.ndarray, np.ndarray]
+type PeptideGroups = dict[tuple[str, str], PeptideGroup]
 
 
 def _reduce(arrays: dict[str, np.ndarray], weights: np.ndarray) -> dict[str, float]:
@@ -35,7 +39,23 @@ def _reduce(arrays: dict[str, np.ndarray], weights: np.ndarray) -> dict[str, flo
     }
 
 
-def _interval(samples: np.ndarray, point: float, n_units: int) -> tuple[float, float, str]:
+def interval(samples: np.ndarray, point: float, n_units: int) -> tuple[float, float, str]:
+    """Give the central 95% interval and its availability for an observed estimate.
+
+    Parameters
+    ----------
+    samples : numpy.ndarray
+        Bootstrap estimates in replicate order.
+    point : float
+        Direct estimate for the observed population.
+    n_units : int
+        Number of resampling units observed in this population.
+
+    Returns
+    -------
+    tuple of float, float and str
+        Lower and upper bounds and interval status. Unavailable bounds are NaN.
+    """
     if not np.isfinite(point):
         return float("nan"), float("nan"), "undefined_point"
     if n_units < 2:
@@ -43,7 +63,21 @@ def _interval(samples: np.ndarray, point: float, n_units: int) -> tuple[float, f
     return percentile_interval(samples, n_units)
 
 
-def _cluster_layout(backbones: np.ndarray, resampling_unit: str) -> tuple[np.ndarray, np.ndarray, int]:
+def cluster_layout(backbones: np.ndarray, resampling_unit: str) -> tuple[np.ndarray, np.ndarray, int]:
+    """Identify resampling units and equal-backbone weights for reference PSMs.
+
+    Parameters
+    ----------
+    backbones : numpy.ndarray
+        Reference backbone for each PSM in input order.
+    resampling_unit : {"backbone", "entry"}
+        Draw distinct backbones or individual benchmark entries.
+
+    Returns
+    -------
+    tuple of numpy.ndarray, numpy.ndarray and int
+        Unit index and inverse backbone frequency per PSM, and number of units.
+    """
     if resampling_unit not in {"backbone", "entry"}:
         raise ValueError("resampling_unit must be 'backbone' or 'entry'")
     _, inverse, counts = np.unique(backbones, return_inverse=True, return_counts=True)
@@ -51,6 +85,12 @@ def _cluster_layout(backbones: np.ndarray, resampling_unit: str) -> tuple[np.nda
     if resampling_unit == "entry":
         return np.arange(len(backbones)), balanced, len(backbones)
     return inverse, balanced, len(counts)
+
+
+def _stratum_layout(references: list[np.ndarray], resampling_unit: str) -> tuple[list[np.ndarray], int]:
+    membership, _, n_units = cluster_layout(np.concatenate(references), resampling_unit)
+    offsets = np.cumsum([len(part) for part in references])[:-1]
+    return np.split(membership, offsets), n_units
 
 
 def _summary_row(  # noqa: PLR0913 - preserve explicit statistical axes and settings
@@ -71,7 +111,7 @@ def _summary_row(  # noqa: PLR0913 - preserve explicit statistical axes and sett
     resampling_unit: str,
     estimand: str = "psm_weighted",
 ) -> dict[str, object]:
-    low, high, status = _interval(samples, point, n_units)
+    low, high, status = interval(samples, point, n_units)
     return {
         "model": model,
         "dataset": dataset,
@@ -100,7 +140,19 @@ def _summary_row(  # noqa: PLR0913 - preserve explicit statistical axes and sett
     }
 
 
-def _validate_arrays(arrays: dict[str, np.ndarray]) -> None:
+def validate_arrays(arrays: dict[str, np.ndarray]) -> None:
+    """Check aligned PSM counts against their peptide populations and backbone identities.
+
+    Parameters
+    ----------
+    arrays : dict of str to numpy.ndarray
+        Per-PSM count columns and I/L-normalized reference backbone identifiers.
+
+    Raises
+    ------
+    ValueError
+        If counts, populations or reference identities are invalid.
+    """
     required = {*COUNT_COLUMNS, "backbone_id"}
     if not required <= arrays.keys():
         raise ValueError(f"scored PSM counts are missing: {sorted(required.difference(arrays))}")
@@ -141,7 +193,7 @@ def _source_arrays(record: dict[str, object], bundle_dir: Path) -> list[dict[str
             raise ValueError(f"bootstrap count path {path} must be relative to its bundle {bundle_dir}")
         with np.load(bundle_dir / path, allow_pickle=False) as archive:
             arrays = {name: archive[name] for name in archive.files}
-        _validate_arrays(arrays)
+        validate_arrays(arrays)
         parts.append(arrays)
     if not parts:
         raise ValueError("bootstrap group has no scored reference PSMs")
@@ -217,7 +269,7 @@ def _point_parts(
         parts = [{name: np.concatenate([part[name] for part in parts]) for name in names}]
     direct, balanced, units = [], [], []
     for arrays in parts:
-        _, weights, count = _cluster_layout(arrays["backbone_id"], unit)
+        _, weights, count = cluster_layout(arrays["backbone_id"], unit)
         direct.append(_reduce(arrays, np.ones(len(weights))))
         balanced.append(_reduce(arrays, weights))
         units.append(count)
@@ -255,7 +307,7 @@ def _check_endpoints(
             samples = archive[f"{model}__{row.metric}"]
             if samples.shape != (metadata["num_replicates"],) or np.isinf(samples).any():
                 raise ValueError("bootstrap replicate count or values are invalid")
-            low, high, status = _interval(samples, direct[row.metric], units)
+            low, high, status = interval(samples, direct[row.metric], units)
             actual = [
                 row.point,
                 row.point_backbone_balanced,
@@ -329,7 +381,7 @@ def _scored_parts(frames: Mapping[str, pd.DataFrame]) -> tuple[list[str], dict[s
             arrays["backbone_id"] = selected["backbone_id"].to_numpy(dtype=str)
             for key in [*ENTRY_KEYS, "source_file", "source_spectrum_id"]:
                 arrays[key] = selected[key].to_numpy(dtype=str)
-            _validate_arrays(arrays)
+            validate_arrays(arrays)
             parts[model].append(arrays)
     return species, parts
 
@@ -342,62 +394,136 @@ def _draw_replicates(
     resampling_unit: str,
     macro: bool,
 ) -> dict[str, np.ndarray]:
-    references = next(iter(parts.values()))
-    backbones = np.concatenate([part["backbone_id"] for part in references])
-    inverse, _, units = _cluster_layout(backbones, resampling_unit)
-    offsets = np.cumsum([len(part["backbone_id"]) for part in references])[:-1]
-    memberships = np.split(inverse, offsets)
+    references = [part["backbone_id"] for part in next(iter(parts.values()))]
+    memberships, units = _stratum_layout(references, resampling_unit)
     if not macro:
+        memberships = [np.concatenate(memberships)]
         parts = {
-            model: [{name: np.concatenate([part[name] for part in values]) for name in COUNT_COLUMNS}]
-            for model, values in parts.items()
+            model: [{name: np.concatenate([part[name] for part in sources]) for name in COUNT_COLUMNS}]
+            for model, sources in parts.items()
         }
-        memberships = [inverse]
-    reduced = {}
+    counts = {}
     for model, sources in parts.items():
-        reduced[model] = []
-        for arrays, membership in zip(sources, memberships, strict=True):
-            counts = np.column_stack(
-                [np.ones(len(membership), dtype=np.int64), *[arrays[name] for name in COUNT_COLUMNS]]
+        for i, (membership, arrays) in enumerate(zip(memberships, sources, strict=True)):
+            psms = np.ones(len(membership), dtype=np.int64)
+            counts[model, i] = membership, np.column_stack([psms, *[arrays[name] for name in COUNT_COLUMNS]])
+    sampled = paired_cluster_sums(counts, units, num_replicates, np.random.default_rng(seed))
+
+    draws = {}
+    for model, sources in parts.items():
+        reductions = []
+        for i in range(len(sources)):
+            psms, matched, emitted, aa_matches, aa_predicted, aa_target = sampled[model, i].T
+            values = precision_recall_from_counts(
+                aa_target=aa_target,
+                aa_predicted=aa_predicted,
+                aa_matched=aa_matches,
+                pep_target=psms,
+                pep_emitted=emitted,
+                pep_matched=matched,
             )
-            if resampling_unit == "entry":
-                present, totals = membership, np.asfortranarray(counts)
-            else:
-                present, local = np.unique(membership, return_inverse=True)
-                totals = np.zeros((len(present), counts.shape[1]), dtype=counts.dtype, order="F")
-                np.add.at(totals, local, counts)
-            selection = slice(present[0], present[-1] + 1) if present[-1] - present[0] + 1 == len(present) else present
-            reduced[model].append((selection, totals))
-    draws = {f"{model}__{metric}": np.empty(num_replicates) for model in parts for metric in RACE_METRICS}
-    index = 0
-    rng = np.random.default_rng(seed)
-    for chunk in multinomial_weights(units, num_replicates, rng):
-        stop = index + len(chunk)
-        for model, sources in reduced.items():
-            reductions = []
-            for present, totals in sources:
-                psms, matched, emitted, aa_matches, aa_predicted, aa_target = (chunk[:, present] @ totals).T
-                values = precision_recall_from_counts(
-                    aa_target=aa_target,
-                    aa_predicted=aa_predicted,
-                    aa_matched=aa_matches,
-                    pep_target=psms,
-                    pep_emitted=emitted,
-                    pep_matched=matched,
-                )
-                metrics = np.column_stack(
-                    [values["pep_recall"], values["pep_precision"], values["aa_recall"], values["aa_prec"]]
-                )
-                metrics[psms == 0] = np.nan
-                metrics[emitted == 0, 1] = np.nan
-                metrics[emitted == 0, 3] = np.nan
-                reductions.append(metrics)
-            samples = np.stack(reductions, axis=-1).mean(axis=-1)
-            for metric, values in zip(RACE_METRICS, samples.T, strict=True):
-                draws[f"{model}__{metric}"][index:stop] = values
-        index = stop
-    assert index == num_replicates
+            metrics = np.column_stack(
+                [values["pep_recall"], values["pep_precision"], values["aa_recall"], values["aa_prec"]]
+            )
+            metrics[psms == 0] = np.nan
+            metrics[emitted == 0, 1] = np.nan
+            metrics[emitted == 0, 3] = np.nan
+            reductions.append(metrics)
+        samples = np.stack(reductions, axis=-1).mean(axis=-1)
+        for metric, values in zip(RACE_METRICS, samples.T, strict=True):
+            draws[f"{model}__{metric}"] = values.copy()
     return draws
+
+
+def _peptide_points(correct: np.ndarray, predicted: np.ndarray, backbones: np.ndarray) -> dict[str, object]:
+    _, balanced, n_backbones = cluster_layout(backbones, "backbone")
+    hits, emitted = float(correct.sum()), float(predicted.sum())
+    balanced_emitted = float(balanced @ predicted)
+    balanced_hits = float(balanced @ correct)
+    return {
+        "pep_recall": hits / len(correct),
+        "pep_precision": hits / emitted if emitted else 1.0,
+        "pep_recall_backbone_balanced": balanced_hits / balanced.sum(),
+        "pep_precision_backbone_balanced": balanced_hits / balanced_emitted if balanced_emitted else 1.0,
+        "n_psms": len(correct),
+        "n_backbones": n_backbones,
+        "estimand": "psm_weighted",
+        "balanced_estimand": "equal_backbone_psm_weighted_ratio",
+    }
+
+
+def bootstrap_peptide_groups(
+    groups: PeptideGroups, replicates: int, rng: np.random.Generator, resampling_unit: str
+) -> pd.DataFrame:
+    """Estimate paired peptide recall and precision for overlapping strata.
+
+    Parameters
+    ----------
+    groups : dict
+        Each (model, stratum) maps to aligned correctness, emission and reference
+        backbone vectors. Models sharing a stratum must use the same PSM order.
+    replicates : int
+        Number of bootstrap draws, at least two.
+    rng : numpy.random.Generator
+        Caller-owned generator shared across models and strata.
+    resampling_unit : {"backbone", "entry"}
+        A backbone shared across strata receives one multiplicity per draw.
+        Entry resampling assigns distinct units to the PSMs of each stratum.
+
+    Returns
+    -------
+    pandas.DataFrame
+        PSM-weighted estimates, backbone-balanced points and percentile
+        intervals with availability statuses for each supplied model and stratum.
+    """
+    if replicates < 2:
+        raise ValueError("replicates must be at least two")
+    # One representative per stratum supplies the reference universe. Models
+    # never multiply cluster counts, even if they happen to have identical errors.
+    references = {}
+    for (_, stratum), (_, _, backbones) in groups.items():
+        if stratum in references and not np.array_equal(references[stratum], backbones):
+            raise ValueError(f"model reference backbone alignment differs for {stratum}")
+        references[stratum] = backbones
+    strata = sorted(references)
+    layout, n_units = _stratum_layout([references[stratum] for stratum in strata], resampling_unit)
+    memberships = dict(zip(strata, layout, strict=True))
+    # All models in a stratum share its integer PSM denominator.
+    counts: dict[str | tuple[str, str], tuple[np.ndarray, np.ndarray]] = {
+        stratum: (membership, np.ones((len(membership), 1), dtype=np.int64))
+        for stratum, membership in memberships.items()
+    }
+    for (model, stratum), (correct, predicted, _) in groups.items():
+        counts[model, stratum] = memberships[stratum], np.column_stack((correct, predicted)).astype(np.float64)
+    sampled = paired_cluster_sums(counts, n_units, replicates, rng)
+    records = []
+    for (model, stratum), (correct, predicted, backbones) in groups.items():
+        stats = _peptide_points(correct, predicted, backbones)
+        n_local_units = stats["n_backbones"] if resampling_unit == "backbone" else len(correct)
+        statuses = []
+        total = sampled[stratum][:, 0]
+        matched, answered = sampled[model, stratum].T
+        for metric, denominator in (("pep_recall", total), ("pep_precision", answered)):
+            samples = np.divide(matched, denominator, out=np.full(replicates, np.nan), where=denominator > 0)
+            low, high, status = interval(samples, stats[metric], n_local_units)
+            if metric == "pep_precision" and not predicted.any():
+                status = "undefined_point"
+            stats.update({f"{metric}_lo": low, f"{metric}_hi": high, f"{metric}_interval_status": status})
+            statuses.append(status)
+        records.append(
+            {
+                "model": model,
+                "stratum": stratum,
+                **stats,
+                "interval_status": "estimable"
+                if all(status == "estimable" for status in statuses)
+                else "non_estimable",
+                "resampling_unit": resampling_unit,
+                "num_replicates": replicates,
+                "inference_scope": "backbone_cluster" if resampling_unit == "backbone" else "conditional_on_entries",
+            }
+        )
+    return pd.DataFrame(records)
 
 
 def _write_counts(parts: dict[str, list[dict[str, np.ndarray]]], species: list[str], prefix: Path) -> dict[str, object]:

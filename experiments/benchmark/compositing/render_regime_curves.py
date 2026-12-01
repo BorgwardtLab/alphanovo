@@ -40,7 +40,7 @@ from experiments.benchmark.compositing.figure_data import (
     load_scored_psms,
     regime_psm_groups,
 )
-from experiments.benchmark.native_score_threshold import _validate_frames
+from experiments.benchmark.native_score_threshold import validate_frames
 from experiments.benchmark.plotting import model_legend_handles, ordered_models
 from experiments.benchmark.pr_reporting import full_threshold_curve
 
@@ -71,7 +71,7 @@ AXIS_LABELS = {
 
 def _load_curves(data: BenchmarkData, psm_root: Path) -> dict[str, dict[str, pd.DataFrame]]:
     frames = load_scored_psms(psm_root, data.models)
-    _validate_frames(frames)
+    validate_frames(frames)
     assert sum(data.totals) == len(next(iter(frames.values())))
     grouped = {}
     for (label, species), (members, selected) in zip(data.groups, regime_psm_groups(data, frames), strict=True):

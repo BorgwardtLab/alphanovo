@@ -10,10 +10,10 @@ from experiments.benchmark.analysis import score_predictions
 from experiments.benchmark.bootstrap_metrics import (
     COUNT_COLUMNS,
     RACE_METRICS,
-    _cluster_layout,
     _draw_replicates,
     _reduce,
     bootstrap_group,
+    cluster_layout,
     validate_outputs,
 )
 
@@ -60,7 +60,7 @@ def resampling_parts():
 def _scalar_draws(parts, *, num_replicates, seed, resampling_unit, macro):
     references = next(iter(parts.values()))
     backbones = np.concatenate([part["backbone_id"] for part in references])
-    membership, _, units = _cluster_layout(backbones, resampling_unit)
+    membership, _, units = cluster_layout(backbones, resampling_unit)
     offsets = np.cumsum([len(part["backbone_id"]) for part in references])[:-1]
     memberships = np.split(membership, offsets)
     if not macro:

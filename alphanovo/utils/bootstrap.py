@@ -1,6 +1,6 @@
 """Shared multinomial resampling, cluster means and percentile intervals."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -122,6 +122,62 @@ def multinomial_weights(n_units: int, n_replicates: int, rng: np.random.Generato
     probabilities = np.full(n_units, 1.0 / n_units)
     for start in range(0, n_replicates, BATCH_SIZE):
         yield rng.multinomial(n_units, probabilities, size=min(BATCH_SIZE, n_replicates - start))
+
+
+def paired_cluster_sums[Group](
+    groups: Mapping[Group, tuple[np.ndarray, np.ndarray]],
+    n_units: int,
+    n_replicates: int,
+    rng: np.random.Generator,
+) -> dict[Group, np.ndarray]:
+    """Sum count columns for every group on the same cluster bootstrap draws.
+
+    Parameters
+    ----------
+    groups : mapping
+        Each group supplies a vector of integer cluster indices and an aligned
+        observation-by-column count matrix. Indices refer to the same universe
+        across groups. Groups may overlap or cover only some clusters. Integer
+        sums must fit the corresponding signed or unsigned 64-bit type.
+    n_units : int
+        Size of the cluster universe, with indices from zero through ``n_units - 1``.
+    n_replicates : int
+        Number of full-size draws with replacement, at least two.
+    rng : numpy.random.Generator
+        Caller-owned generator advanced in replicate order.
+
+    Returns
+    -------
+    dict
+        A replicate-by-column matrix of sampled sums for each group. A group
+        absent from a draw has zero counts in that replicate.
+    """
+    reduced = {}
+    draws = {}
+    for key, (membership, counts) in groups.items():
+        if counts.ndim != 2 or not all(counts.shape) or membership.shape != (len(counts),):
+            raise ValueError("Supply a nonempty count matrix and one cluster index per observation.")
+        if membership.dtype.kind not in "iu" or membership.min() < 0 or membership.max() >= n_units:
+            raise ValueError("Cluster indices must be integers in the shared resampling universe.")
+        present, local = np.unique(membership, return_inverse=True)
+        dtype = np.result_type(counts.dtype, np.uint64 if counts.dtype.kind == "u" else np.int64)
+        totals = np.zeros((len(present), counts.shape[1]), dtype=dtype, order="F")
+        np.add.at(totals, local, counts)
+        # A slice avoids copying the weights for groups spanning a contiguous range.
+        first, stop = int(present[0]), int(present[-1]) + 1
+        selection = slice(first, stop) if stop - first == len(present) else present
+        reduced[key] = selection, totals
+        draws[key] = np.empty((n_replicates, counts.shape[1]), dtype=dtype)
+
+    start = 0
+    for weights in multinomial_weights(n_units, n_replicates, rng):
+        stop = start + len(weights)
+        for key, (selection, totals) in reduced.items():
+            local_weights = weights[:, selection].astype(totals.dtype, copy=False)
+            draws[key][start:stop] = local_weights @ totals
+        start = stop
+    assert start == n_replicates
+    return draws
 
 
 def cluster_bootstrap(

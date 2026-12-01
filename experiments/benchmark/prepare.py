@@ -72,7 +72,7 @@ def _mgf_identifiers(source: Path) -> list[str]:
     return [mgf_identity(params, source)["source_spectrum_id"] for params in iter_mgf_metadata(source)]
 
 
-def _count_values(values: np.ndarray, dtype: np.dtype) -> np.ndarray:
+def count_values(values: np.ndarray, dtype: np.dtype) -> np.ndarray:
     """Preserve the existing count dtype when it represents every new value exactly."""
     converted = values.astype(dtype)
     return converted if np.array_equal(converted, values) else values
@@ -143,8 +143,8 @@ def _write_native_files(
     frame: pd.DataFrame, fragments: pd.DataFrame, path_hdf: Path, path_mgf: Path, rt_unit: Literal["seconds", "minutes"]
 ) -> None:
     starts_prepared, stops_prepared, indices = _fragment_indices(frame, len(fragments))
-    frame["flat_frag_start_idx"] = _count_values(starts_prepared, frame.flat_frag_start_idx.dtype)
-    frame["flat_frag_stop_idx"] = _count_values(stops_prepared, frame.flat_frag_stop_idx.dtype)
+    frame["flat_frag_start_idx"] = count_values(starts_prepared, frame.flat_frag_start_idx.dtype)
+    frame["flat_frag_stop_idx"] = count_values(stops_prepared, frame.flat_frag_stop_idx.dtype)
     prepared = SpecLibFlat()
     prepared._precursor_df = frame
     prepared._fragment_df = fragments.iloc[indices].reset_index(drop=True)
@@ -310,12 +310,23 @@ def finish_preparation(
         Workflow-specific preparation report written to summary.json.
     """
     (staging / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    _finish_preparation_tables(staging, output, references, mappings)
+    finish_preparation_tables(staging, output, references, mappings)
 
 
-def _finish_preparation_tables(
+def finish_preparation_tables(
     staging: Path, output: Path, references: list[pd.DataFrame], mappings: list[pd.DataFrame]
 ) -> None:
+    """Write the prepared reference and input-mapping tables, then move the staging directory into place.
+
+    Parameters
+    ----------
+    staging : pathlib.Path
+        Temporary directory holding the prepared inputs.
+    output : pathlib.Path
+        Final preparation directory, which must not exist yet.
+    references, mappings : list of pandas.DataFrame
+        Per-input reference PSMs and input mappings to concatenate.
+    """
     reference = pd.concat([frame for frame in references if not frame.empty], ignore_index=True)
     mapping = pd.concat([frame for frame in mappings if not frame.empty], ignore_index=True)
     assert not reference.empty, "preparation retained no PSMs"

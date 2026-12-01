@@ -8,6 +8,7 @@ from alphanovo.utils.bootstrap import (
     BootstrapSettings,
     cluster_bootstrap,
     multinomial_weights,
+    paired_cluster_sums,
     percentile_interval,
 )
 
@@ -28,6 +29,22 @@ def test_continuous_observations_use_weighted_shared_cluster_draws(monkeypatch):
     np.testing.assert_array_equal(result.upper, [2.5, 3])
     assert result.statuses == ("estimable", "estimable")
     assert result.n_units == 2
+
+
+def test_paired_sums_share_cluster_weights_between_overlapping_groups():
+    large_count = 2**53 + 1
+    groups = {
+        "one": (np.array([2, 0, 0]), np.array([[1], [70], [90]], dtype=np.int8)),
+        "two": (np.array([1, 2]), np.array([[0.0, 1.0], [1.0, 0.0]])),
+        "rare": (np.array([127], dtype=np.int8), np.array([[large_count]], dtype=np.uint64)),
+    }
+    replicates = BATCH_SIZE + 1
+    draws = paired_cluster_sums(groups, 128, replicates, np.random.default_rng(42))
+    weights = np.random.default_rng(42).multinomial(128, np.full(128, 1 / 128), size=replicates)
+
+    np.testing.assert_array_equal(draws["one"][:, 0], 160 * weights[:, 0] + weights[:, 2], strict=True)
+    np.testing.assert_array_equal(draws["two"], weights[:, [2, 1]].astype(float), strict=True)
+    np.testing.assert_array_equal(draws["rare"][:, 0], weights[:, 127].astype(np.uint64) * large_count, strict=True)
 
 
 @pytest.mark.parametrize(("confidence_level", "expected"), [(0.5, (25, 75)), (0.8, (10, 90)), (0.95, (2.5, 97.5))])

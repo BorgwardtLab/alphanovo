@@ -17,16 +17,17 @@ import typer
 from loguru import logger
 from numpy.typing import ArrayLike
 
-from alphanovo.utils.bootstrap import multinomial_weights
-from experiments.benchmark.bootstrap_metrics import _cluster_layout, _interval
+from experiments.benchmark.bootstrap_metrics import (
+    PeptideGroup,
+    PeptideGroups,
+    bootstrap_peptide_groups,
+)
 from experiments.benchmark.evaluation import ENTRY_KEYS, SPECTRUM_KEYS, read_table
 from experiments.benchmark.registry import DEFAULT_RUNTAG
 from experiments.benchmark.staging import bench_root, temporary_sibling
 
 app = typer.Typer(add_completion=False, help=__doc__)
 METRICS = ("pep_recall", "pep_precision")
-type _GroupArrays = tuple[np.ndarray, np.ndarray, np.ndarray]
-type _Groups = dict[tuple[str, str], _GroupArrays]
 
 
 def _boolean(values: ArrayLike, name: str) -> np.ndarray:
@@ -36,7 +37,7 @@ def _boolean(values: ArrayLike, name: str) -> np.ndarray:
     return array.astype(bool)
 
 
-def _prepare(correct: ArrayLike, predicted: ArrayLike, backbones: ArrayLike) -> _GroupArrays:
+def _prepare(correct: ArrayLike, predicted: ArrayLike, backbones: ArrayLike) -> PeptideGroup:
     correct, predicted = _boolean(correct, "correct"), _boolean(predicted, "emitted")
     backbones = np.asarray(backbones, dtype=str)
     if correct.shape != predicted.shape or backbones.shape != correct.shape or not correct.size:
@@ -48,92 +49,7 @@ def _prepare(correct: ArrayLike, predicted: ArrayLike, backbones: ArrayLike) -> 
     return correct, predicted, backbones
 
 
-def _points(correct: np.ndarray, predicted: np.ndarray, backbones: np.ndarray) -> dict[str, object]:
-    _, balanced, _ = _cluster_layout(backbones, "backbone")
-    hits, emitted = float(correct.sum()), float(predicted.sum())
-    balanced_emitted = float(balanced @ predicted)
-    balanced_hits = float(balanced @ correct)
-    return {
-        "pep_recall": hits / len(correct),
-        "pep_precision": hits / emitted if emitted else 1.0,
-        "pep_recall_backbone_balanced": balanced_hits / balanced.sum(),
-        "pep_precision_backbone_balanced": balanced_hits / balanced_emitted if balanced_emitted else 1.0,
-        "n_psms": len(correct),
-        "n_backbones": len(np.unique(backbones)),
-        "estimand": "psm_weighted",
-        "balanced_estimand": "equal_backbone_psm_weighted_ratio",
-    }
-
-
-def _bootstrap_groups(groups: _Groups, replicates: int, rng: np.random.Generator, resampling_unit: str) -> pd.DataFrame:
-    if replicates < 2:
-        raise ValueError("replicates must be at least two")
-    # One representative per stratum supplies the reference universe. Models
-    # never multiply cluster counts, even if they happen to have identical errors.
-    references = {}
-    for (_, stratum), (_, _, backbones) in groups.items():
-        if stratum in references and not np.array_equal(references[stratum], backbones):
-            raise ValueError(f"model reference backbone alignment differs for {stratum}")
-        references[stratum] = backbones
-    strata = sorted(references)
-    all_backbones = np.concatenate([references[stratum] for stratum in strata])
-    inverse, _, n_units = _cluster_layout(all_backbones, resampling_unit)
-    offsets = np.cumsum([0, *[len(references[stratum]) for stratum in strata]])
-    memberships = {
-        stratum: inverse[left:right] for stratum, left, right in zip(strata, offsets[:-1], offsets[1:], strict=True)
-    }
-    reduced = {}
-    for key, (correct, predicted, _) in groups.items():
-        membership = memberships[key[1]]
-        present, local = np.unique(membership, return_inverse=True)
-        reduced[key] = (
-            present,
-            np.bincount(local),
-            np.bincount(local, weights=correct),
-            np.bincount(local, weights=predicted),
-        )
-    samples = {key: np.empty((replicates, 2)) for key in groups}
-    start = 0
-    for weights in multinomial_weights(n_units, replicates, rng):
-        stop = start + len(weights)
-        for key, (present, sizes, hits, emitted) in reduced.items():
-            local_weights = weights[:, present]
-            total, matched, answered = local_weights @ sizes, local_weights @ hits, local_weights @ emitted
-            recalls = np.divide(matched, total, out=np.full(stop - start, np.nan), where=total > 0)
-            # Empty emissions have no estimable precision interval; the canonical
-            # metric defines the corresponding direct precision point as one.
-            precision = np.divide(matched, answered, out=np.full(stop - start, np.nan), where=answered > 0)
-            samples[key][start:stop] = np.column_stack((recalls, precision))
-        start = stop
-    assert start == replicates
-    records = []
-    for (model, stratum), (correct, predicted, backbones) in groups.items():
-        stats = _points(correct, predicted, backbones)
-        n_local_units = stats["n_backbones"] if resampling_unit == "backbone" else len(correct)
-        statuses = []
-        for index, metric in enumerate(METRICS):
-            low, high, status = _interval(samples[(model, stratum)][:, index], stats[metric], n_local_units)
-            if metric == "pep_precision" and not predicted.any():
-                status = "undefined_point"
-            stats.update({f"{metric}_lo": low, f"{metric}_hi": high, f"{metric}_interval_status": status})
-            statuses.append(status)
-        records.append(
-            {
-                "model": model,
-                "stratum": stratum,
-                **stats,
-                "interval_status": "estimable"
-                if all(status == "estimable" for status in statuses)
-                else "non_estimable",
-                "resampling_unit": resampling_unit,
-                "num_replicates": replicates,
-                "inference_scope": "backbone_cluster" if resampling_unit == "backbone" else "conditional_on_entries",
-            }
-        )
-    return pd.DataFrame(records)
-
-
-def _load_groups(psm_dir: Path, cell: str) -> tuple[_Groups, dict[tuple[str, str], int]]:
+def _load_groups(psm_dir: Path, cell: str) -> tuple[PeptideGroups, dict[tuple[str, str], int]]:
     groups, identities, spectra = {}, {}, {}
     paths = sorted(Path(psm_dir).glob(f"*_{cell}.csv"))
     for path in paths:
@@ -164,7 +80,7 @@ def bootstrap_cell(
 ) -> pd.DataFrame:
     """Bootstrap all models/strata on one shared cluster stream, using emission masks."""
     groups, spectra = _load_groups(psm_dir, cell)
-    result = _bootstrap_groups(groups, replicates, np.random.default_rng(seed), resampling_unit)
+    result = bootstrap_peptide_groups(groups, replicates, np.random.default_rng(seed), resampling_unit)
     result["seed"] = seed
     result["n_spectra"] = [spectra[(row.model, row.stratum)] for row in result.itertuples(index=False)]
     return result

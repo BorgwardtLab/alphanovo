@@ -12,7 +12,7 @@ from matplotlib.ticker import PercentFormatter
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure
 from alphanovo.utils.figures.layout import check_artwork
-from experiments.benchmark.ptm_holdout_bootstrap import _bootstrap_groups
+from experiments.benchmark.bootstrap_metrics import bootstrap_peptide_groups
 from experiments.immunopeptidomics.shared.panel_style import (
     BACKDROP_COLOR,
     compact_facet_rows,
@@ -133,7 +133,7 @@ def confidence_intervals(frame: pd.DataFrame, replicates: int, seed: int, distan
                         selected.pred_nonempty.to_numpy(dtype=bool),
                         selected.seq_il.to_numpy(dtype=str),
                     )
-        result = _bootstrap_groups(groups, replicates, rng, "backbone")
+        result = bootstrap_peptide_groups(groups, replicates, rng, "backbone")
         result["cohort"] = cohort
         records.append(result)
         logger.info("Bootstrapped {}: {} model/subset estimates, {} draws", cohort, len(result), replicates)

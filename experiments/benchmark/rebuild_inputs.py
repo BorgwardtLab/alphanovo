@@ -29,8 +29,8 @@ from experiments.benchmark.curated_inputs import validate_hdf
 from experiments.benchmark.prepare import (
     PSM_KEYS,
     CohortSelection,
-    _count_values,
-    _finish_preparation_tables,
+    count_values,
+    finish_preparation_tables,
     set_model_precursor_mz,
     write_prepared_inputs,
 )
@@ -294,8 +294,8 @@ def _prepare_reference(
     assert result.spec_idx.tolist() == frame.spec_idx.tolist(), "Reference order changed"
     lengths = acquired_spectra.mzs.map(len).to_numpy(dtype=np.int64)
     stops = np.cumsum(lengths, dtype=np.int64)
-    result["flat_frag_start_idx"] = _count_values(np.concatenate(([0], stops[:-1])), result.flat_frag_start_idx.dtype)
-    result["flat_frag_stop_idx"] = _count_values(stops, result.flat_frag_stop_idx.dtype)
+    result["flat_frag_start_idx"] = count_values(np.concatenate(([0], stops[:-1])), result.flat_frag_start_idx.dtype)
+    result["flat_frag_stop_idx"] = count_values(stops, result.flat_frag_stop_idx.dtype)
     annotations = [
         peptide_annotations(sequence, mods, sites)
         for sequence, mods, sites in result[["sequence", "mods", "mod_sites"]].itertuples(index=False, name=None)
@@ -429,7 +429,7 @@ def rebuild(config_path: Path, output_root: Path) -> list[dict[str, Any]]:
         assert len(reports) == len(config["benchmarks"])
         assert references_all, "acquisition preparation retained no PSMs"
         (staging / "summary.json").write_text(json.dumps(reports, indent=2) + "\n")
-        _finish_preparation_tables(staging, output_root, references_all, mappings_all)
+        finish_preparation_tables(staging, output_root, references_all, mappings_all)
     return reports
 
 

@@ -7,9 +7,9 @@ import numpy as np
 import pandas as pd
 
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.bootstrap import multinomial_weights
+from alphanovo.utils.bootstrap import paired_cluster_sums
 from alphanovo.utils.metrics import MassRecallAtFDR
-from experiments.benchmark.bootstrap_metrics import _cluster_layout, _interval
+from experiments.benchmark.bootstrap_metrics import cluster_layout, interval
 from experiments.benchmark.evaluation import ENTRY_KEYS
 
 
@@ -123,7 +123,19 @@ def count_unique_peptides(frame: pd.DataFrame, thresholds: Sequence[float] | np.
     return counts
 
 
-def _validate_frames(frames: Mapping[str, pd.DataFrame]) -> None:
+def validate_frames(frames: Mapping[str, pd.DataFrame]) -> None:
+    """Check that every model scored the same reference PSMs.
+
+    Parameters
+    ----------
+    frames : mapping of str to pandas.DataFrame
+        Scored PSMs for each model, with entry identities, backbones, scores and correctness.
+
+    Raises
+    ------
+    ValueError
+        If a model is missing columns or its reference population differs from the first model's.
+    """
     if not frames:
         raise ValueError("Require at least one scored model")
     reference = next(iter(frames.values()))
@@ -159,24 +171,22 @@ def _summarize_selections(
     for model, frame in frames.items():
         retained = selections[model]
         selected_counts.extend((retained, retained & frame["is_correct"].to_numpy(dtype=bool)))
-    membership, _, units = _cluster_layout(reference["backbone_id"].to_numpy(dtype=str), "backbone")
-    totals = np.zeros((units, len(selected_counts)))
-    np.add.at(totals, membership, np.column_stack(selected_counts))
-    counts = totals.sum(axis=0).reshape(-1, 2).astype(np.int64)
+    membership, _, units = cluster_layout(reference["backbone_id"].to_numpy(dtype=str), "backbone")
+    # Retained and correct counts occupy adjacent columns for each model.
+    selected = np.column_stack(selected_counts).astype(np.float64)
+    counts = selected.sum(axis=0).reshape(-1, 2).astype(np.int64)
     assert ((counts[:, 1] >= 0) & (counts[:, 1] <= counts[:, 0]) & (counts[:, 0] <= len(reference))).all()
+    sampled = paired_cluster_sums(
+        {"selected": (membership, selected)}, units, num_replicates, np.random.default_rng(seed)
+    )
+    answered, matched = sampled["selected"].reshape(num_replicates, len(frames), 2).transpose(2, 0, 1)
     draws = np.full((num_replicates, len(frames)), np.nan)
-    start = 0
-    for weights in multinomial_weights(units, num_replicates, np.random.default_rng(seed)):
-        stop = start + len(weights)
-        sampled = weights @ totals
-        np.divide(sampled[:, 1::2], sampled[:, ::2], out=draws[start:stop], where=sampled[:, ::2] > 0)
-        start = stop
-    assert start == num_replicates
+    np.divide(matched, answered, out=draws, where=answered > 0)
     assert not np.isinf(draws).any()
     records = []
     for index, (model, (retained, correct)) in enumerate(zip(frames, counts, strict=True)):
         precision = float(correct / retained) if retained else float("nan")
-        low, high, status = _interval(draws[:, index], precision, units)
+        low, high, status = interval(draws[:, index], precision, units)
         records.append(
             {
                 "model": model,
@@ -268,7 +278,7 @@ def summarize_pseudo_fdr(
     """
     if not np.isfinite(fdr_target) or not 0 <= fdr_target < 1:
         raise ValueError("Require a finite pseudo-FDR target in [0, 1)")
-    _validate_frames(frames)
+    validate_frames(frames)
     precision_target = 1 - fdr_target
     metric = MassRecallAtFDR(Alphabet(), fdr=fdr_target)
     selected = {model: _precision_prefix(frame, metric) for model, frame in frames.items()}
