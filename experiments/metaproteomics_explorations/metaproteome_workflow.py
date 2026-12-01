@@ -163,7 +163,9 @@ def _job_arguments(config: dict, stage: Stage, search_name: str | None) -> tuple
 def submit(config: DictConfig) -> dict[str, str]:
     """Submit the selected Figure 5 stages as a SLURM dependency chain.
 
-    A chain skips the reference search when ``reference_searches`` is set.
+    A chain skips the reference search when ``reference_searches`` is set. The output
+    directory may already exist, for example holding ``source_inputs`` or an ``archive``
+    of an earlier run; each stage refuses to overwrite its own outputs.
     The candidates and search stages run one array task per discovery set or search.
 
     Parameters
@@ -187,7 +189,7 @@ def submit(config: DictConfig) -> dict[str, str]:
         steps = tuple(step for step in steps if step != Stage.REFERENCE_SEARCH)
     stage_calls = {step.value: (_run_job, _job_arguments(configuration, step, search_name)) for step in steps}
     if Stage.REFERENCE_PREPARE in steps:
-        root.mkdir(parents=True, exist_ok=False)
+        root.mkdir(parents=True, exist_ok=True)
     return submit_stages(
         config,
         steps,

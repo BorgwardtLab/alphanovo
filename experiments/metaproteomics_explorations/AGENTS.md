@@ -12,8 +12,9 @@ come from `config/dda_search.yaml`, which the search stage composes on top of Fr
 `Default.workflow`. Configured paths and stage outputs are trusted: stages whose outputs later
 stages locate write a `COMPLETE.json` with those paths, and stage order is enforced
 by the `afterok` chain that `submit` queues through `submit_stages`, not by re-reading or re-validating
-earlier outputs. Stage outputs are written
-once; a rerun of a stage writes to a new directory.
+earlier outputs. Stage outputs are written once. `paths.output_dir` is the shared Figure 5
+data folder and also holds `source_inputs/`; before rerunning a stage there, move its previous
+outputs into `archive/<date>_<label>/`.
 
 ## Candidates
 

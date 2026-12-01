@@ -1,8 +1,8 @@
 cohort: experiments/metaproteomics_explorations/metaproteome_cohort.csv
 paths:
-  output_dir: /fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/figure5
-scratch_root: /fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/figure5_scratch
-reference_searches: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5_20261104/searches
+  output_dir: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5
+scratch_root: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5_scratch
+reference_searches: null
 
 selection:
   predicted_error: 0.05
@@ -55,7 +55,7 @@ workflow:
   stages:
     reference-prepare: &stage
       name: metaproteome-reference-prepare
-      slurm_partition: p.hpcl93
+      slurm_partition: p.hpcl94c
       tasks_per_node: 1
       cpus_per_task: 8
       mem_gb: 16
@@ -71,7 +71,7 @@ workflow:
       cpus_per_task: 128
       mem_gb: 460
       timeout_min: 1440
-      slurm_array_parallelism: 4
+      slurm_array_parallelism: 2
     inputs:
       <<: *stage
       name: metaproteome-inputs
