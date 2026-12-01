@@ -13,9 +13,9 @@ from alphanovo.peptides import format_sequence_with_mods, parse_modified_sequenc
 from alphanovo.utils.mass_metrics import mass_precision_recall
 from alphanovo.utils.metrics import MassPrecisionRecallBatched
 from experiments.benchmark.bootstrap_metrics import COUNT_COLUMNS, _reduce, bootstrap_group, validate_outputs
-from experiments.benchmark.curve_products import curve_settings, load_pr_catalog
+from experiments.benchmark.curve_products import load_pr_catalog
 from experiments.benchmark.evaluation import ENTRY_KEYS, align_predictions, load_references
-from experiments.benchmark.pr_reporting import full_threshold_curve, load_regime_pr_curves, load_species_pr_curves
+from experiments.benchmark.pr_reporting import full_threshold_curve
 from experiments.benchmark.score import run
 from experiments.benchmark.scoring import HEADLINE_METRICS, score_predictions, summarize_scores
 
@@ -366,28 +366,30 @@ def test_scoring_cli_writes_reconcilable_figure_products(scoring_config: Path, i
             assert np.array_equal(archive["AlphaNovo__pep_recall"], archive["Casanovo__pep_recall"])
 
 
-@pytest.mark.parametrize("kind", ["species", "regimes"])
-def test_saved_curves_preserve_canonical_calculation(scoring_config: Path, kind: str):
+def test_saved_curves_preserve_species_and_regime_bootstrap_keys(scoring_config: Path, input_tables):
+    group = "Test-Species"
+    config = yaml.safe_load(scoring_config.read_text())
+    config["references"][0]["species"] = group
+    config["pooled_groups"] = {"benchmark": {group: [group]}}
+    scoring_config.write_text(yaml.safe_dump(config))
+    _, predictions = input_tables
+    pd.read_parquet(predictions).assign(species=group).to_parquet(predictions, index=False)
     output = run(scoring_config)
-    settings = curve_settings(yaml.safe_load(scoring_config.read_text())["curves"])
-    group = "species" if kind == "species" else "non_tryptic"
-    saved = load_pr_catalog(
-        output, {"benchmark": [group]}, {"benchmark": ["AlphaNovo"]}, {"benchmark": {group: 3}}, kind=kind
-    )
-    frame = saved.curves["benchmark"][group]["AlphaNovo"]
-    if kind == "species":
-        catalog = load_species_pr_curves(output, {"benchmark": ["species"]}, ["AlphaNovo"], settings)
-        expected = catalog.curves["benchmark"][group]["AlphaNovo"]
-    else:
-        expected = load_regime_pr_curves(output, "benchmark", [(group, ["species"])], ["AlphaNovo"], settings)[group][
-            "AlphaNovo"
-        ]
-        expected.attrs["species_members"] = ["species"]
-    pd.testing.assert_frame_equal(frame, expected, check_exact=True)
-    assert frame.attrs == expected.attrs
-    assert frame.attrs["n_total"] == 3
-    assert frame["coverage"].max() == pytest.approx(2 / 3)
-    assert saved.availability["status"].tolist() == ["observed"]
+
+    # Of the 32 replicates, these counts reach each recall for the species
+    # seed key "test_species" and the configured regime seed key "Test-Species".
+    for kind, supported in (("species", [15, 21]), ("regimes", [18, 20])):
+        saved = load_pr_catalog(
+            output, {"benchmark": [group]}, {"benchmark": ["AlphaNovo"]}, {"benchmark": {group: 3}}, kind=kind
+        )
+        frame = saved.curves["benchmark"][group]["AlphaNovo"]
+        np.testing.assert_array_equal(frame["recall_precision_ci_support"] * 32, supported)
+        np.testing.assert_array_equal(frame["threshold"], [-2.0, 0.8])
+        np.testing.assert_array_equal(frame["coverage"], [2 / 3, 1 / 3])
+        np.testing.assert_array_equal(frame["recall"], [1 / 3, 0.0])
+        np.testing.assert_array_equal(frame["precision"], [0.5, 0.0])
+        assert frame.attrs.get("species_members") == ([group] if kind == "regimes" else None)
+        assert saved.availability["status"].tolist() == ["observed"]
 
 
 @pytest.mark.parametrize("change", ["population", "settings", "missing_curve", "duplicate_availability"])

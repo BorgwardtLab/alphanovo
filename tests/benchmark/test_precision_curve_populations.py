@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -24,15 +22,14 @@ def scored_spectra() -> pd.DataFrame:
     return score_predictions(references, "Model")
 
 
-def _catalog(root: Path, frame: pd.DataFrame) -> pr_reporting.PrCurveCatalog:
-    directory = root / "psm"
-    directory.mkdir()
-    frame.to_csv(directory / "Model_benchmark.csv", index=False)
-    return pr_reporting.load_species_pr_curves(root, {"benchmark": ["species"]}, ["Model"])
+def _catalog(frame: pd.DataFrame) -> pr_reporting.PrCurveCatalog:
+    return pr_reporting.compute_pr_curves(
+        {"Model": frame}, {"benchmark": {"species": ["species"]}}, pr_reporting.PrCurveSettings()
+    )
 
 
-def test_precision_curve_preserves_all_reference_spectra(tmp_path: Path, scored_spectra: pd.DataFrame) -> None:
-    catalog = _catalog(tmp_path, scored_spectra)
+def test_precision_curve_preserves_all_reference_spectra(scored_spectra: pd.DataFrame) -> None:
+    catalog = _catalog(scored_spectra)
     curve = catalog.curves["benchmark"]["species"]["Model"]
 
     np.testing.assert_array_equal(curve["threshold"], [0.8, 0.9])
@@ -42,16 +39,27 @@ def test_precision_curve_preserves_all_reference_spectra(tmp_path: Path, scored_
     assert curve.attrs["n_scored"] == 2
     assert curve.attrs["n_total"] == 4
     assert catalog.availability["status"].tolist() == ["observed"]
-    saved = pd.read_csv(tmp_path / "psm" / "Model_benchmark.csv").set_index("spectrum_id")
-    assert saved.loc["abstention", "score"] == 1.0
-    assert np.isnan(saved.loc["unscored", "score"])
+
+
+@pytest.mark.parametrize(
+    "scores",
+    [pd.Series([0.1, np.nextafter(0.1, np.inf)]), pd.Series([2**53, 2**53 + 1, None], dtype="Int64")],
+    ids=["float", "nullable_integer"],
+)
+def test_adjacent_scores_tied_by_the_psm_export_preserve_insufficient_variation(scores: pd.Series) -> None:
+    frame = pd.DataFrame(
+        {"dataset": "benchmark", "species": "species", "score": scores, "emitted": True, "is_correct": False}
+    )
+    catalog = _catalog(frame)
+    assert catalog.availability["status"].tolist() == ["insufficient_variation"]
+    assert catalog.curves["benchmark"]["species"] == {}
 
 
 def test_precision_bootstrap_keeps_unranked_spectra_in_sampling_population(
     scored_spectra: pd.DataFrame,
 ) -> None:
     hits, kept = pr_reporting._bootstrap_ranked_counts(
-        [(scored_spectra, 4)],
+        [scored_spectra],
         np.array([0.8, 0.9]),
         pr_reporting.PrBootstrapConfig(num_replicates=1000),
         "benchmark/species/Model",
@@ -63,15 +71,13 @@ def test_precision_bootstrap_keeps_unranked_spectra_in_sampling_population(
     assert np.all(kept[:, 0] <= 4)
 
 
-def test_missing_emitted_confidence_cannot_be_replaced_by_abstention_scores(
-    tmp_path: Path, scored_spectra: pd.DataFrame
-) -> None:
+def test_missing_emitted_confidence_cannot_be_replaced_by_abstention_scores(scored_spectra: pd.DataFrame) -> None:
     frame = pd.concat(
         [scored_spectra, scored_spectra.iloc[[2]].assign(spectrum_id="abstention_2", score=0.8)],
         ignore_index=True,
     )
     frame.loc[frame["emitted"], "score"] = np.nan
-    catalog = _catalog(tmp_path, frame)
+    catalog = _catalog(frame)
 
     assert catalog.curves["benchmark"]["species"] == {}
     assert catalog.availability["status"].tolist() == ["insufficient_variation"]

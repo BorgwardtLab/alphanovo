@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
+from loguru import logger
 
 from experiments.benchmark.pr_reporting import PrBootstrapConfig, PrCurveCatalog, PrCurveSettings
 from experiments.benchmark.scoring import safe_name
@@ -124,7 +125,11 @@ def _validate_curve(frame: pd.DataFrame, count: int, settings: PrCurveSettings) 
 
 
 def write_pr_catalog(
-    root: Path, catalog: PrCurveCatalog, settings: PrCurveSettings, *, kind: CurveKind = "species"
+    root: Path,
+    catalog: PrCurveCatalog,
+    settings: PrCurveSettings,
+    *,
+    regime_groups: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
 ) -> None:
     """Persist calculated curves, their metadata and every availability outcome.
 
@@ -136,9 +141,9 @@ def write_pr_catalog(
         Calculated curves and explicit outcomes for every configured combination.
     settings : PrCurveSettings
         Settings used for the calculation, stored once for rendering.
-    kind : {"species", "regimes"}
-        Write under ``curves`` or ``regime_curves``; regime names occupy the
-        catalog's species field.
+    regime_groups : mapping, optional
+        Member species to record for each regime in ``regime_curves``.
+        Omit for individual species products in ``curves``.
     """
     _validate_availability(catalog.availability)
     observed = {
@@ -155,7 +160,7 @@ def write_pr_catalog(
     if actual != observed:
         raise ValueError("saved curves disagree with their availability outcomes")
     counts = catalog.availability.set_index(_IDENTITIES)["n_total"]
-    directory = _directory(root, kind)
+    directory = _directory(root, "species" if regime_groups is None else "regimes")
     directory.mkdir(parents=True, exist_ok=True)
     for dataset, species, model in sorted(actual):
         frame = catalog.curves[dataset][species][model]
@@ -163,10 +168,23 @@ def write_pr_catalog(
         prefix = _prefix(directory, dataset, species, model)
         prefix.parent.mkdir(parents=True, exist_ok=True)
         frame.to_csv(prefix.parent / f"{prefix.name}.csv", index=False, float_format="%.17g")
+        attributes = frame.attrs.copy()
+        if regime_groups is not None:
+            attributes["species_members"] = list(regime_groups[dataset][species])
         (prefix.parent / f"{prefix.name}.attrs.json").write_text(
-            json.dumps(frame.attrs, indent=2, allow_nan=False) + "\n"
+            json.dumps(attributes, indent=2, allow_nan=False) + "\n"
         )
-    catalog.availability.to_csv(directory / "availability.csv", index=False)
+    availability = catalog.availability
+    if regime_groups is not None:
+        for (dataset, model), outcomes in availability.groupby(["dataset", "model"], sort=False):
+            if outcomes["status"].eq("unsweepable").all():
+                logger.warning(f"{model}/{dataset}: correctness-only export has no confidence to rank; omitting")
+            for label in outcomes.loc[outcomes["status"].eq("insufficient_variation"), "species"]:
+                logger.warning(f"{model}/{label}: insufficient score variation for a precision-recall curve")
+        # Regime products list every model together under its configured group.
+        availability = pd.concat([group for _, group in availability.groupby(["dataset", "species"], sort=False)])
+        availability = availability[[*_IDENTITIES, "n_total", "status", "detail"]]
+    availability.to_csv(directory / "availability.csv", index=False)
     (directory / "settings.json").write_text(json.dumps(asdict(settings), indent=2, allow_nan=False) + "\n")
 
 

@@ -1,30 +1,17 @@
 """Validated precision curves, bootstrap bands, and availability reporting."""
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Literal
 
 import numpy as np
 import pandas as pd
-from loguru import logger
-
-from experiments.benchmark.staging import normalize_species
-
-AvailabilityStatus = Literal[
-    "observed",
-    "missing_export",
-    "missing_species",
-    "unsweepable",
-    "insufficient_variation",
-]
-_AVAILABILITY_COLUMNS = ["dataset", "species", "model", "status", "detail"]
 
 
 @dataclass(frozen=True)
 class PrCurveCatalog:
-    """Species-specific PR curves and explicit availability states."""
+    """Group precision curves and availability for each dataset and model."""
 
     curves: dict[str, dict[str, dict[str, pd.DataFrame]]]
     availability: pd.DataFrame
@@ -236,67 +223,13 @@ def full_threshold_curve(frame: pd.DataFrame) -> pd.DataFrame:
     return curve
 
 
-def _read_psm(path: Path) -> tuple[pd.DataFrame | None, AvailabilityStatus, str]:
-    if not path.exists():
-        return None, "missing_export", "per-PSM export is absent"
-    columns = pd.read_csv(path, nrows=0).columns
-    if "score" not in columns:
-        return None, "unsweepable", ""
-
-    required = {"is_correct", "score", "emitted", "species"}
-    missing = sorted(required.difference(columns))
-    if missing:
-        raise ValueError(f"{path} is missing required columns: {', '.join(missing)}")
-    frame = pd.read_csv(path, usecols=list(required))
-    present = frame["species"].notna()
-    frame.loc[present, "species"] = frame.loc[present, "species"].map(normalize_species)
-    return frame, "observed", ""
-
-
-def _curve_frame(frame: pd.DataFrame, n_points: int) -> pd.DataFrame | None:
-    scores = _ranked_scores(frame)
-    if scores.nunique() < 2:
-        return None
-    recall, coverage, precision, thresholds = _ranked_curve(frame, n_points, len(frame))
-    curve = pd.DataFrame(
-        {
-            "recall": recall,
-            "coverage": coverage,
-            "precision": precision,
-            "threshold": thresholds,
-        }
-    )
-    curve.attrs["n_scored"] = int(scores.notna().sum())
-    curve.attrs["n_predictions"] = len(frame)
-    curve.attrs["n_total"] = len(frame)
-    return curve
-
-
 def _derived_bootstrap_seed(config: PrBootstrapConfig, key: str) -> int:
     payload = f"{config.seed}:{key}".encode()
     return int.from_bytes(hashlib.sha256(payload).digest()[:8], "little")
 
 
-def _bootstrap_strata(
-    frame: pd.DataFrame,
-    total: int,
-    strata_counts: Mapping[str, int] | None,
-) -> list[tuple[pd.DataFrame, int]]:
-    if strata_counts is None:
-        return [(frame, total)]
-    if "species" not in frame:
-        raise ValueError("stratified precision bootstrap requires a species column")
-
-    strata = [(frame.loc[frame["species"].eq(species)], count) for species, count in strata_counts.items()]
-    if sum(len(stratum) for stratum, _ in strata) != len(frame):
-        raise ValueError("precision bootstrap strata do not partition the PSM frame")
-    if sum(count for _, count in strata) != total:
-        raise ValueError("precision bootstrap strata do not sum to the curve denominator")
-    return strata
-
-
 def _bootstrap_ranked_counts(
-    strata: Sequence[tuple[pd.DataFrame, int]],
+    strata: Sequence[pd.DataFrame],
     thresholds: np.ndarray,
     config: PrBootstrapConfig,
     key: str,
@@ -307,9 +240,8 @@ def _bootstrap_ranked_counts(
     kept = np.zeros_like(hits)
     rng = np.random.default_rng(_derived_bootstrap_seed(config, key))
 
-    for stratum, stratum_total in strata:
-        if stratum_total <= 0 or len(stratum) > stratum_total:
-            raise ValueError("precision bootstrap stratum has an invalid PSM denominator")
+    for stratum in strata:
+        stratum_total = len(stratum)
 
         scores = _ranked_scores(stratum).to_numpy(dtype=float)
         scored = ~np.isnan(scores)
@@ -420,7 +352,6 @@ def _interpolated_precision_band(
 def _attach_precision_bands(
     curve: pd.DataFrame,
     frame: pd.DataFrame,
-    strata_counts: Mapping[str, int] | None,
     config: PrBootstrapConfig,
     key: str,
 ) -> None:
@@ -444,7 +375,10 @@ def _attach_precision_bands(
     """
     thresholds = curve["threshold"].to_numpy(dtype=float)
     total = int(curve.attrs["n_total"])
-    strata = _bootstrap_strata(frame, total, strata_counts)
+    # Species population order determines which multinomial draws each stratum receives.
+    species_order = frame["species"].astype(object).value_counts().index
+    strata = [frame.loc[frame["species"].eq(species)] for species in species_order]
+    assert sum(map(len, strata)) == total
 
     hits, kept = _bootstrap_ranked_counts(strata, thresholds, config, key)
     precision = np.full(hits.shape, np.nan)
@@ -469,146 +403,89 @@ def _attach_precision_bands(
     curve.attrs["bootstrap_inference_scope"] = "conditional_on_entries"
 
 
-def _availability_row(
-    dataset: str,
-    species: str,
-    model: str,
-    status: AvailabilityStatus,
-    detail: str,
-) -> dict[str, str]:
-    return {
-        "dataset": dataset,
-        "species": species,
-        "model": model,
-        "status": status,
-        "detail": detail,
-    }
+def _curve_scores(scores: pd.Series) -> pd.Series:
+    """Retain the numeric ties of decimal PSM confidence values."""
+    if pd.api.types.is_bool_dtype(scores):
+        return scores
+    # Incomplete signed integer ranks were stored as floating-point values.
+    if pd.api.types.is_integer_dtype(scores) and scores.hasnans and scores.le(np.iinfo(np.int64).max).all():
+        return scores.astype(float)
+    # Adjacent native floats can share a precision-curve threshold after decimal parsing.
+    return pd.to_numeric(scores.astype(str), errors="coerce")
 
 
-def _species_curve(
-    frame: pd.DataFrame, settings: PrCurveSettings, key: str
-) -> tuple[pd.DataFrame | None, AvailabilityStatus, str]:
-    if frame.empty:
-        return None, "missing_species", "species is absent from the per-PSM export"
-    curve = _curve_frame(frame, settings.n_points)
-    if curve is None:
+def _group_curve(psms: pd.DataFrame, settings: PrCurveSettings, seed_key: str) -> tuple[pd.DataFrame | None, str, str]:
+    if "score" not in psms:
+        return None, "unsweepable", "model has no confidence score column"
+
+    scores = _ranked_scores(psms)
+    if scores.nunique() < 2:
         return None, "insufficient_variation", "fewer than two distinct non-NaN scores among emitted predictions"
 
+    recall, coverage, precision, thresholds = _ranked_curve(psms, settings.n_points, len(psms))
+    curve = pd.DataFrame({"recall": recall, "coverage": coverage, "precision": precision, "threshold": thresholds})
+    n_scored = int(scores.notna().sum())
+    curve.attrs.update(n_scored=n_scored, n_predictions=len(psms), n_total=len(psms))
     if settings.bootstrap is not None:
-        _attach_precision_bands(curve, frame, None, settings.bootstrap, key)
-    return curve, "observed", f"{curve.attrs['n_scored']} scored predictions from {len(frame)} reference PSMs"
+        _attach_precision_bands(curve, psms, settings.bootstrap, seed_key)
+    return curve, "observed", f"{n_scored} scored predictions from {len(psms)} reference PSMs"
 
 
-def load_species_pr_curves(
-    root: Path,
-    expected_species: Mapping[str, Sequence[str]],
-    models: Sequence[str],
-    settings: PrCurveSettings | None = None,
+def compute_pr_curves(
+    frames: Mapping[str, pd.DataFrame],
+    groups: Mapping[str, Mapping[str, Sequence[str]]],
+    settings: PrCurveSettings,
+    *,
+    seed_label: Callable[[str], str] = str,
 ) -> PrCurveCatalog:
-    """Load precision curves and availability for each requested species and model.
+    """Calculate precision curves on complete groups of scored reference PSMs.
 
     Parameters
     ----------
-    root : pathlib.Path
-        Benchmark root containing per-model PSM exports.
-    expected_species : mapping
-        Species per benchmark dataset, in display order.
-    models : sequence of str
-        Model identities in configuration order.
-    settings : PrCurveSettings, optional
-        Curve resolution and optional bootstrap-band configuration.
+    frames : mapping
+        Scored PSMs for each model, aligned to the same reference entries.
+    groups : mapping
+        Group labels and their member species within each dataset. Species
+        curves use a group containing just that species.
+    settings : PrCurveSettings
+        Threshold resolution and optional species-stratified confidence bands.
+    seed_label : callable, optional
+        Spelling of a group label in the bootstrap key. Species use their
+        normalized name and configured regimes use their label verbatim.
 
     Returns
     -------
     PrCurveCatalog
-        Species-specific curves and an availability record for each requested
-        combination. Exports without a score column are unsweepable.
+        Curves for groups with at least two distinct emitted scores, plus
+        availability and the full reference denominator for every group and model.
     """
-    settings = settings or PrCurveSettings()
     curves: dict[str, dict[str, dict[str, pd.DataFrame]]] = {}
-    availability: list[dict[str, str]] = []
-    for dataset, configured_species in expected_species.items():
-        species_order = list(dict.fromkeys(normalize_species(value) for value in configured_species))
-        curves[dataset] = {species: {} for species in species_order}
-        for model in dict.fromkeys(models):
-            frame, status, detail = _read_psm(root / "psm" / f"{model}_{dataset}.csv")
-            for species in species_order:
-                if frame is not None:
-                    species_frame = frame.loc[frame["species"].eq(species)]
-                    curve, status, detail = _species_curve(species_frame, settings, f"{dataset}/{species}/{model}")
-                    if curve is not None:
-                        curves[dataset][species][model] = curve
-                availability.append(_availability_row(dataset, species, model, status, detail))
-    return PrCurveCatalog(curves, pd.DataFrame(availability, columns=_AVAILABILITY_COLUMNS))
-
-
-def load_regime_pr_curves(
-    root: Path,
-    dataset: str,
-    regime_groups: Sequence[tuple[str, Sequence[str]]],
-    models: Sequence[str],
-    settings: PrCurveSettings | None = None,
-) -> dict[str, dict[str, pd.DataFrame]]:
-    """Pool per-PSM exports into one precision-recall curve per digest regime.
-
-    Each regime group's species are concatenated into a single frame per model,
-    so a group such as the three non-tryptic species yields one pooled curve with
-    a shared recall denominator rather than three separate curves.
-
-    Parameters
-    ----------
-    root : pathlib.Path
-        Benchmark suite root containing ``psm/<model>_<dataset>.csv`` exports.
-    dataset : str
-        Benchmark dataset whose per-PSM exports are pooled.
-    regime_groups : collections.abc.Sequence[tuple[str, collections.abc.Sequence[str]]]
-        Ordered ``(label, species)`` groups; each group's species are pooled.
-    models : collections.abc.Sequence[str]
-        Models to consider, in configuration order.
-    settings : PrCurveSettings, optional
-        Curve resolution and optional bootstrap-band configuration.
-
-    Returns
-    -------
-    dict[str, dict[str, pandas.DataFrame]]
-        ``{regime_label: {model: curve}}`` with one pooled curve per model that
-        covers every one of the group's species with a scorable export. A model
-        missing its export, missing any of the group's species, or lacking score
-        variation is omitted with a warning rather than plotted against a
-        smaller recall denominator than its neighbours.
-    """
-    settings = settings or PrCurveSettings()
-    curves: dict[str, dict[str, pd.DataFrame]] = {label: {} for label, _ in regime_groups}
-    for model in dict.fromkeys(models):
-        csv_path = root / "psm" / f"{model}_{dataset}.csv"
-        frame, status, _ = _read_psm(csv_path)
-        if frame is None:
-            if status == "missing_export":
-                logger.warning(f"{model}/{dataset}: no per-PSM export at {csv_path}; omitting from every regime curve")
-            else:
-                logger.warning(f"{model}/{dataset}: correctness-only export has no confidence to rank; omitting")
-            continue
-        for label, group_species in regime_groups:
-            wanted = {normalize_species(value) for value in group_species}
-            subset = frame.loc[frame["species"].isin(wanted)]
-            observed = set(subset["species"].dropna())
-            if observed != wanted:
-                logger.warning(
-                    f"{model}/{label}: omitting incomplete PSM export ({len(observed)}/{len(wanted)} regime species)"
+    availability = []
+    for dataset, dataset_groups in groups.items():
+        curves[dataset] = {label: {} for label in dataset_groups}
+        seed_labels = {label: seed_label(label) for label in dataset_groups}
+        if len(set(seed_labels.values())) != len(seed_labels):
+            raise ValueError(f"{dataset}: group labels collide during curve normalization")
+        for model, frame in frames.items():
+            columns = frame.columns.intersection(["species", "emitted", "is_correct", "score"])
+            psms = frame.loc[frame["dataset"].eq(dataset), columns]
+            if "score" in psms:
+                psms["score"] = _curve_scores(psms["score"])
+            for label, members in dataset_groups.items():
+                subset = psms.loc[psms["species"].isin(members)]
+                if subset.empty or set(subset["species"]) != set(members):
+                    raise ValueError(f"{dataset}/{label}/{model}: scored PSMs do not cover the declared species")
+                curve, status, detail = _group_curve(subset, settings, f"{dataset}/{seed_labels[label]}/{model}")
+                if curve is not None:
+                    curves[dataset][label][model] = curve
+                availability.append(
+                    {
+                        "dataset": dataset,
+                        "species": label,
+                        "model": model,
+                        "status": status,
+                        "detail": detail,
+                        "n_total": len(subset),
+                    }
                 )
-                continue
-            curve = _curve_frame(subset, settings.n_points)
-            if curve is None:
-                logger.warning(f"{model}/{label}: insufficient score variation for a precision-recall curve")
-                continue
-            if settings.bootstrap is not None:
-                strata_counts = subset["species"].value_counts().astype(int).to_dict()
-                _attach_precision_bands(
-                    curve,
-                    subset,
-                    strata_counts,
-                    settings.bootstrap,
-                    f"{dataset}/{label}/{model}",
-                )
-            curves[label][model] = curve
-    return curves
+    return PrCurveCatalog(curves, pd.DataFrame(availability))

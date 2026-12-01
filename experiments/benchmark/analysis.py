@@ -11,12 +11,7 @@ from loguru import logger
 from experiments.benchmark.bootstrap_metrics import bootstrap_group
 from experiments.benchmark.curve_products import curve_settings, write_pr_catalog
 from experiments.benchmark.evaluation import align_predictions, load_references
-from experiments.benchmark.pr_reporting import (
-    PrCurveCatalog,
-    PrCurveSettings,
-    load_regime_pr_curves,
-    load_species_pr_curves,
-)
+from experiments.benchmark.pr_reporting import PrCurveSettings, compute_pr_curves
 from experiments.benchmark.ptm_holdout_bootstrap import write_bootstrap_cell
 from experiments.benchmark.scoring import safe_name, score_predictions, write_scores
 from experiments.benchmark.staging import normalize_species
@@ -102,53 +97,15 @@ def _write_curves(
     root: Path, frames: dict[str, pd.DataFrame], settings: PrCurveSettings, groups: dict[str, dict[str, list[str]]]
 ) -> None:
     reference = next(iter(frames.values()))
-    counts = {
-        dataset: group.groupby("species", sort=False).size().to_dict()
-        for dataset, group in reference.groupby("dataset", sort=False)
+    species = {
+        dataset: {name: [name] for name in cohort["species"].unique()}
+        for dataset, cohort in reference.groupby("dataset", sort=False)
     }
-    species = {dataset: list(count) for dataset, count in counts.items()}
-    names = {dataset: {normalize_species(name): name for name in labels} for dataset, labels in species.items()}
-    if any(len(names[dataset]) != len(labels) for dataset, labels in species.items()):
-        raise ValueError("reference species identities collide during curve normalization")
-    catalog = load_species_pr_curves(root, species, list(frames), settings)
-    curves = {
-        dataset: {names[dataset][name]: models for name, models in cohorts.items()}
-        for dataset, cohorts in catalog.curves.items()
-    }
-    availability = catalog.availability.copy()
-    availability["species"] = [names[row.dataset][row.species] for row in availability.itertuples(index=False)]
-    availability["n_total"] = [counts[row.dataset][row.species] for row in availability.itertuples(index=False)]
-    for dataset, cohorts in curves.items():
-        for name, models in cohorts.items():
-            assert all(frame.attrs["n_total"] == counts[dataset][name] for frame in models.values())
-    write_pr_catalog(root, PrCurveCatalog(curves, availability), settings)
-    if not groups:
-        return
-    pooled, outcomes = {}, []
-    for dataset, dataset_groups in groups.items():
-        pooled[dataset] = load_regime_pr_curves(root, dataset, list(dataset_groups.items()), list(frames), settings)
-        for name, members in dataset_groups.items():
-            total = sum(counts[dataset][member] for member in members)
-            for model, frame in frames.items():
-                curve = pooled[dataset][name].get(model)
-                if curve is not None:
-                    assert curve.attrs["n_total"] == total
-                    curve.attrs["species_members"] = members
-                outcomes.append(
-                    {
-                        "dataset": dataset,
-                        "species": name,
-                        "model": model,
-                        "n_total": total,
-                        "status": "observed"
-                        if curve is not None
-                        else "insufficient_variation"
-                        if "score" in frame
-                        else "unsweepable",
-                        "detail": "" if curve is not None else "no confidence curve for the complete reference cohort",
-                    }
-                )
-    write_pr_catalog(root, PrCurveCatalog(pooled, pd.DataFrame(outcomes)), settings, kind="regimes")
+    catalog = compute_pr_curves(frames, species, settings, seed_label=normalize_species)
+    write_pr_catalog(root, catalog, settings)
+    if groups:
+        pooled = compute_pr_curves(frames, groups, settings)
+        write_pr_catalog(root, pooled, settings, regime_groups=groups)
 
 
 def run_analysis(config_path: Path, cohort: tuple[str, str] | None = None) -> Path:
