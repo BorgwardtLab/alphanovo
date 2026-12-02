@@ -72,6 +72,8 @@ tools:
 
 filter:
   require_full_coverage: true
+  # HLA ligands are measured intact, without reduction or alkylation.
+  carbamidomethyl_amines: false
 
 speclib:
   mode: hla

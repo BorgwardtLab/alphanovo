@@ -67,7 +67,7 @@ def test_category_counts_follow_panel_order(matrix):
 def test_screen_overlap_reaches_il_and_two_substitutions(matrix):
     matrix = pd.concat([matrix, matrix.iloc[[2]].assign(peptide="AGGGG")], ignore_index=True)
     screen = pd.DataFrame({"peptide": ["DARKL", "CANA", "ANN", "OTHER"], "is_binder": [True, False, True, False]})
-    overlap = screen_overlap(screen, matrix, set(), 2)
+    overlap = screen_overlap(screen, matrix, set(), 2, carbamidomethyl_amines=False)
     assert overlap.in_noncanonical.tolist() == [True, False, True, False]
     assert overlap.in_canonical.tolist() == [False, True, False, False]
 
@@ -261,7 +261,7 @@ def test_earliest_matches_stop_at_the_first_depth_that_reaches_a_protein(max_sub
 def test_screen_source_match_cannot_return_through_unexcluded_mass_equivalent():
     screen = pd.DataFrame({"peptide": ["KLAELPQGA", "ILWPVEITL"], "is_binder": [True, True]})
     matrix = pd.DataFrame({"peptide": ["KAIEIPQGA", "IIWPVEITI"], "population": mpnst_dia.NONCANONICAL})
-    overlap = screen_overlap(screen, matrix, {"KIAEIPQGA"}, 2)
+    overlap = screen_overlap(screen, matrix, {"KIAEIPQGA"}, 2, carbamidomethyl_amines=False)
     assert overlap.source_match.tolist() == [True, False]
     assert overlap.in_noncanonical.tolist() == [False, True]
     assert overlap.is_binder.tolist() == [True, True]
@@ -296,9 +296,15 @@ def test_line_detections_pool_both_wells_of_each_line(matrix, figure_settings):
 def test_epi_scan_matching_runs_from_ms_to_assay():
     screen = pd.DataFrame({"peptide": ["NNPEPTIDE", "DDPEPTIDE"], "is_binder": [True, True]})
     matrix = pd.DataFrame({"peptide": ["DDPEPTIDE"], "population": [mpnst_dia.NONCANONICAL]})
-    assert screen_overlap(screen, matrix, set(), 2).in_noncanonical.tolist() == [True, True]
+    assert screen_overlap(screen, matrix, set(), 2, carbamidomethyl_amines=False).in_noncanonical.tolist() == [
+        True,
+        True,
+    ]
     matrix["peptide"] = "NNPEPTIDE"
-    assert screen_overlap(screen, matrix, set(), 2).in_noncanonical.tolist() == [True, False]
+    assert screen_overlap(screen, matrix, set(), 2, carbamidomethyl_amines=False).in_noncanonical.tolist() == [
+        True,
+        False,
+    ]
 
 
 @pytest.fixture

@@ -78,7 +78,7 @@ def test_annotation_keeps_each_peptidoform_of_one_scan_and_orders_modifications_
     )
 
 
-def test_queries_keep_shared_variants_per_peptide_and_cam_variants_per_modified_form():
+def test_queries_keep_shared_variants_per_peptide_without_cam_cysteine_expansion():
     psms = pd.DataFrame(
         {
             "norm": ["NGPEPTIDEK", "GGGPEPTIDEK", "ACDEFGHK"],
@@ -91,9 +91,9 @@ def test_queries_keep_shared_variants_per_peptide_and_cam_variants_per_modified_
     queries = taxonomy.peptide_queries(psms)
     sequences = queries.loc[queries["kind"].eq("sequence")].groupby("value")["norm"].agg(set)
     assert sequences["GGGPEPTIDEK"] == {"NGPEPTIDEK", "GGGPEPTIDEK"}
-    cam_only = set(sequences.index) - set(taxonomy.peptide_queries(psms.assign(mods="", mod_sites=""))["value"])
-    assert cam_only
-    assert all(sequences[value] == {"ACDEFGHK"} for value in cam_only)
+    # The accepted PSMs come from alkylated samples, so a carbamidomethyl cysteine is not read as CG or GC.
+    unmodified = taxonomy.peptide_queries(psms.assign(mods="", mod_sites=""))
+    assert set(sequences.index) == set(unmodified.loc[unmodified["kind"].eq("sequence"), "value"])
     assert queries.loc[queries["kind"].eq("bag"), ["norm", "value"]].to_numpy().tolist() == [
         ["GGGPEPTIDEK", "GGG[EP]PTIDEK"]
     ]

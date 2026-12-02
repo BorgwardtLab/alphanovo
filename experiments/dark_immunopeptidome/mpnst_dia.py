@@ -198,7 +198,12 @@ def earliest_matches(peptides: set[str], proteins: dict[str, str], max_substitut
 
 
 def reference_explanations(
-    peptides: set[str], fasta_path: Path, contaminants: set[str], max_substitutions: int
+    peptides: set[str],
+    fasta_path: Path,
+    contaminants: set[str],
+    max_substitutions: int,
+    *,
+    carbamidomethyl_amines: bool,
 ) -> dict[str, str]:
     """Kind of protein that explains each peptide, canonical before contaminant.
 
@@ -212,6 +217,9 @@ def reference_explanations(
         Contaminant identifiers as DIA-NN writes them.
     max_substitutions : int
         Mass-equivalent substitutions allowed between a peptide and a protein.
+    carbamidomethyl_amines : bool
+        Whether the sample is alkylated, so that an added glycine may be carbamidomethyl; see
+        :class:`alphanovo.utils.mass_equivalent.MassEquivalentSearchOptions`.
 
     Returns
     -------
@@ -224,7 +232,9 @@ def reference_explanations(
         kind = identifier_kind(identifier, contaminants)
         if kind in proteins:
             proteins[kind][identifier] = sequence
-    options = MassEquivalentSearchOptions(max_substitutions=max_substitutions, include_exact=True)
+    options = MassEquivalentSearchOptions(
+        max_substitutions=max_substitutions, include_exact=True, carbamidomethyl_amines=carbamidomethyl_amines
+    )
     kinds: dict[str, str] = {}
     for kind, reference in proteins.items():
         kinds |= dict.fromkeys(find_mass_equivalent_matches(peptides - kinds.keys(), reference, options=options), kind)
@@ -285,11 +295,20 @@ def detection_matrix(  # noqa: PLR0913
     report["kind"] = report["peptide"].map(peptide_kind)
 
     predicted = accepted_peptides(accepted_predictions)
-    options = MassEquivalentSearchOptions(max_substitutions=settings["max_substitutions"], include_exact=True)
+    carbamidomethyl_amines = settings["extension"]["carbamidomethyl_amines"]
+    options = MassEquivalentSearchOptions(
+        max_substitutions=settings["max_substitutions"],
+        include_exact=True,
+        carbamidomethyl_amines=carbamidomethyl_amines,
+    )
     reached = report["peptide"].isin(set(variant_map(list(predicted), build_swap_table(), None, options)))
     candidates = report["kind"].eq("alphanovo") | (report["kind"].eq("other") & reached)
     explained = reference_explanations(
-        set(report.loc[candidates, "peptide"]), fasta_path, contaminants, settings["max_substitutions"]
+        set(report.loc[candidates, "peptide"]),
+        fasta_path,
+        contaminants,
+        settings["max_substitutions"],
+        carbamidomethyl_amines=carbamidomethyl_amines,
     )
     report["kind"] = report["peptide"].map(explained).fillna(report["kind"])
     report.loc[report["kind"].eq("other") & reached, "kind"] = "folded"
