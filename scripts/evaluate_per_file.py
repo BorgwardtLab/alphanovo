@@ -37,7 +37,7 @@ app = typer.Typer(add_completion=False)
 def build_config(checkpoint: Path, overrides: list[str]) -> DictConfig:
     """Compose the inference config with the checkpoint bound.
 
-    min_intensity=0.0 comes from ``config/inference.yaml`` and is asserted by the caller rather
+    min_intensity=0.0 comes from ``config/inference_settings.yaml`` and is asserted by the caller rather
     than re-set here, so a config drift fails loudly instead of being silently papered over. Decode
     settings are left to overrides and recorded per row, since both beam and greedy are valid.
     """
