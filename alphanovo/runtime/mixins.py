@@ -26,8 +26,8 @@ from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metr
 from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
-from alphanovo.utils.data import PREDICTION_COLUMN_SCORE, canonicalize_predictions, flatten_lists
-from alphanovo.utils.data_tensors import _tensor_to_list, coerce_token_sequences
+from alphanovo.utils.data import PREDICTION_COLUMN_SCORE, canonicalize_predictions
+from alphanovo.utils.data_tensors import coerce_token_sequences
 from alphanovo.utils.metrics import MassAlignment, MassMetrics
 from alphanovo.utils.progress import create_progress_bar
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
@@ -572,9 +572,6 @@ class InferenceMixin:
         pd.DataFrame
             Processed predictions with predicted_mz and tensors converted to lists
         """
-        if self.config.model.name != "alphanovo":
-            yield self._process_list_predictions(predictions)
-            return
         output = InferenceOutput.concat(predictions, self.model.alphabet)
         predictions.clear()
         if output.prediction.dim() == 2:
@@ -632,28 +629,6 @@ class InferenceMixin:
         predictions_df["beam_rank"] = beam_ranks.tolist()
         predictions_df.rename(columns={"conf": PREDICTION_COLUMN_SCORE}, inplace=True)
         predictions_df["predicted_mz"] = predicted_mz.tolist()
-        return canonicalize_predictions(predictions_df, beam_zero_only=False)
-
-    def _process_list_predictions(self, predictions: list) -> pd.DataFrame:
-        predictions = flatten_lists(predictions)
-        predictions_df = pd.DataFrame(
-            predictions,
-            columns=[
-                "truth",
-                "prec_charge",
-                "prec_mz",
-                "peptide_prediction",
-                PREDICTION_COLUMN_SCORE,
-                "aa_scores",
-                "spec_idx",
-            ],
-        )
-        predictions_df["beam_rank"] = 0
-        predictions_df = predictions_df.map(_tensor_to_list)
-        predictions_df["predicted_mz"] = [
-            self.alphabet.get_sequence_mass(seq, int(charge))
-            for seq, charge in zip(predictions_df["peptide_prediction"], predictions_df["prec_charge"], strict=True)
-        ]
         return canonicalize_predictions(predictions_df, beam_zero_only=False)
 
     def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, float]:

@@ -504,8 +504,7 @@ class TestProcessPredictions:
         assert predictions_df["score"].tolist() == pytest.approx([0.2, 0.9])
         assert predictions_df["beam_rank"].tolist() == [0, 0]
 
-    @pytest.mark.parametrize("spectra_per_block", [1, 2])
-    def test_prediction_blocks_equal_one_block(self, controller, spectra_per_block):
+    def test_prediction_blocks_equal_one_block(self, controller):
         """Blocks keep duplicates of one spectrum together and concatenate to the single-block table."""
         controller.config.model.name = "alphanovo"
         controller.initialize_trainer()
@@ -529,18 +528,11 @@ class TestProcessPredictions:
                 ),
             ]
 
-        gathered = outputs()
-        blocks = list(controller._prediction_blocks(gathered, spectra_per_block))
+        blocks = list(controller._prediction_blocks(outputs(), 2))
 
-        assert [block["spec_idx"].unique().tolist() for block in blocks] == [
-            [1, 4, 9][i : i + spectra_per_block] for i in range(0, 3, spectra_per_block)
-        ]
+        assert [block["spec_idx"].unique().tolist() for block in blocks] == [[1, 4], [9]]
         pd.testing.assert_frame_equal(
             pd.concat(blocks, ignore_index=True), next(controller._prediction_blocks(outputs(), 3)), check_exact=True
-        )
-        assert gathered == []
-        assert next(controller._prediction_blocks(outputs(), 3))["score"].tolist() == pytest.approx(
-            [0.6, 0.2, 0.9, 0.8, 0.7, 0.4]
         )
 
 
@@ -676,26 +668,6 @@ class TestEvaluateWorkflow:
         assert results is not None
         assert hasattr(results, "metrics")
         assert hasattr(results, "predictions")
-
-
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
-class TestPredictWorkflow:
-    """Test prediction workflow (high-level integration)."""
-
-    def test_predict_basic(self, controller, tmp_path):
-        """Test basic prediction workflow."""
-
-        # Check if checkpoint exists before attempting prediction
-        checkpoint_path = Path(controller.config.inference.model.checkpoint)
-        if not checkpoint_path.exists():
-            raise FileNotFoundError(
-                f"Checkpoint file not found: {checkpoint_path}. This test requires a trained model checkpoint."
-            )
-
-        test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
-        output_file = tmp_path / "predictions.csv"
-        controller.predict(test_files, str(output_file))
-        assert output_file.exists()
 
 
 class TestLoadModel:

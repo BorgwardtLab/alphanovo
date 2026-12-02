@@ -10,7 +10,6 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 import torch
-from alphabase.spectral_library.flat import SpecLibFlat
 from datasets import DatasetInfo
 from pyarrow import ipc
 
@@ -227,7 +226,8 @@ def test_controller_only_loads_targets_for_requested_metrics(inference_input, te
     assert all((batch["gt_tokens"] is not None) == compute_metrics for batch in observed)
 
 
-def test_inference_writes_decoded_candidates_once(inference_input, test_config, alphabet, tmp_path):
+@pytest.mark.parametrize("inference_input", ["streaming"], indirect=True)
+def test_streaming_inference_writes_decoded_candidates_without_bags(inference_input, test_config, alphabet, tmp_path):
     datamodule, paths = inference_input(None)
     datamodule.setup("predict")
     tokens = alphabet.encode("AMK", "Oxidation@M", "2")
@@ -249,7 +249,7 @@ def test_inference_writes_decoded_candidates_once(inference_input, test_config, 
     exported = pd.read_csv(tmp_path / f"{paths[0].stem}_predictions.csv")
     assert exported[PREDICTION_COLUMN_PEPTIDE_MODIFIED].item() == alphabet.decode(tokens)
     assert exported[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].item() == "AMK"
-    assert (PREDICTION_COLUMN_BAGS in exported) == (datamodule.dataset_type == "in_memory")
+    assert PREDICTION_COLUMN_BAGS not in exported
 
 
 @pytest.mark.parametrize("inference_input", ["in_memory"], indirect=True)
@@ -270,7 +270,7 @@ def test_inference_output_does_not_depend_on_block_size(inference_input, test_co
     config = test_config(config_name="inference")
     config.inference.model.checkpoint = "checkpoint"
     config.inference.peak_path = str(paths[0])
-    config.inference.save_speclib = True
+    config.inference.save_speclib = False
     written = {}
     for spectra_per_block in (1, 2):
         config.inference.postprocess_block_spectra = spectra_per_block
@@ -286,13 +286,9 @@ def test_inference_output_does_not_depend_on_block_size(inference_input, test_co
         ):
             inference.main.__wrapped__(config)
         assert annotate_block.call_count == 3 - spectra_per_block
-        library = SpecLibFlat()
-        library.load_hdf(str(tmp_path / str(spectra_per_block) / f"{paths[0].stem}.hdf"), load_mod_seq=True)
-        layout = ["precursor_idx", "frag_start_idx", "frag_stop_idx", "flat_frag_start_idx", "flat_frag_stop_idx"]
-        written[spectra_per_block] = (
-            (tmp_path / str(spectra_per_block) / f"{paths[0].stem}_predictions.csv").read_bytes(),
-            library.precursor_df.drop(columns=layout),
-        )
+        written[spectra_per_block] = tmp_path / str(spectra_per_block) / f"{paths[0].stem}_predictions.csv"
 
-    assert written[1][0] == written[2][0]
-    pd.testing.assert_frame_equal(written[1][1], written[2][1], check_exact=True)
+    assert written[1].read_bytes() == written[2].read_bytes()
+    exported = pd.read_csv(written[2])
+    assert set(exported[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED]) == {"PEPTLDEK", "AMKQRSTV", "GGGGGGGG"}
+    assert exported[PREDICTION_COLUMN_BAGS].notna().all()

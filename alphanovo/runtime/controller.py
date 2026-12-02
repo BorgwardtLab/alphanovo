@@ -357,8 +357,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         """Evaluate peptide sequence predictions from a trained model.
 
         This method requires annotated data (ground truth peptide sequences) to compute
-        performance metrics. Use `predict()` instead for unannotated data where no
-        ground truth is available.
+        performance metrics. ``scripts/inference.py`` predicts unannotated data.
 
         In DDP, each rank only holds predictions for its own data shard. This
         method gathers predictions from all ranks so that rank 0 can build the
@@ -385,7 +384,6 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
 
         See Also
         --------
-        predict : For making predictions on unannotated data without computing metrics.
         prepare_inference, evaluate_prepared : For running many evaluation passes
             without reloading the checkpoint each time.
         """
@@ -479,40 +477,6 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         """
         for block in self._prediction_blocks(predictions, self.config.inference.postprocess_block_spectra):
             yield self._restore_spectrum_identity(block)
-
-    def predict(self, peak_path: Iterable[str], output: str) -> None:
-        """Predict peptide sequences with a trained model.
-
-        This method works with unannotated data (no ground truth required) and does not
-        compute performance metrics. Use `evaluate()` instead if you have annotated data
-        and want to assess model performance.
-
-        Parameters
-        ----------
-        peak_path : iterable of str
-            The path with the MS data files for predicting peptide sequences.
-            Ground truth annotations are not required.
-        output : str
-            Where the predictions should be saved.
-
-        Returns
-        -------
-        None
-
-        See Also
-        --------
-        evaluate : For evaluating model performance on annotated data with metrics.
-        """
-        self.prepare_inference()
-        self.initialize_data_module(test_paths=peak_path)
-        self.datamodule.setup(stage="predict")
-        predictions = self.trainer.predict(self.model, dataloaders=self.datamodule.predict_dataloader())
-
-        # Gather from all DDP ranks; see comment in evaluate().
-        predictions = gather_all_predictions(predictions)
-        if predictions:
-            predictions_df = self._restore_spectrum_identity(self._process_predictions(predictions))
-            predictions_df.to_csv(output, index=False)
 
     def _restore_spectrum_identity(self, predictions_df: pd.DataFrame) -> pd.DataFrame:
         """Replace the row positions in ``spec_idx`` by the stored spectrum identity.
