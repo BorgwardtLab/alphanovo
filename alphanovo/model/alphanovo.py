@@ -13,7 +13,14 @@ from transformers.utils.generic import ModelOutput
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.cache import DecoderCache
-from alphanovo.model.confidence_head import CandidateEvidence, ConfidenceHead, scored_tokens
+from alphanovo.model.confidence_head import (
+    CandidateEvidence,
+    ConfidenceHead,
+    ConfidenceHeadConfig,
+    candidate_labels,
+    scored_tokens,
+    validation_spectra,
+)
 from alphanovo.model.context import ContextConfig, build_context_components, project_context
 from alphanovo.model.decoder import DecoderOutput, PeptideDecoder, PrecursorEncodingMode
 from alphanovo.model.denovo import DeNovoModel
@@ -1036,3 +1043,47 @@ class AlphaNovo(
         nodes = self.trainer.num_nodes
 
         return batch_size * accumulate * devices * nodes
+
+
+class ConfidenceHeadEvidence(pl.LightningModule):
+    """Predict-only module that decodes labelled spectra into what a confidence head is fitted on.
+
+    Each prediction is one batch's candidate tokens, decoder states at every token but padding (half precision),
+    token features, labels of :func:`candidate_labels`, decoder confidence and generating direction of the
+    candidates, precursors, and the held-out mask of :func:`validation_spectra`.
+
+    Parameters
+    ----------
+    model : AlphaNovo
+        The trained model that decodes the spectra.
+    config : ConfidenceHeadConfig
+        Candidate count, token-feature floor and label settings of the fit.
+    """
+
+    def __init__(self, model: AlphaNovo, config: ConfidenceHeadConfig) -> None:
+        super().__init__()
+        self.model = model
+        self.config = config
+
+    def predict_step(self, batch: BatchDict, *_args: Any) -> dict[str, torch.Tensor]:
+        """Decode one labelled batch and label its best candidates."""
+        alphabet = self.model.alphabet
+        targets = batch["gt_tokens"]
+        decoded, evidence = self.model.decode_with_evidence(
+            {**batch, "gt_tokens": None},
+            self.config.n_candidates,
+            log_probability_min=self.config.features.log_probability_min,
+        )
+        n_spectra, best = evidence.tokens.shape[:2]
+        residue_correct, correct = candidate_labels(alphabet, evidence.tokens, targets, label_config=self.config.labels)
+        return {
+            "tokens": evidence.tokens,
+            "states": evidence.states[evidence.tokens != alphabet.padding_idx].half(),
+            "token_features": evidence.token_features.float(),
+            "residue_correct": residue_correct,
+            "correct": correct,
+            "conf": decoded.conf.reshape(n_spectra, -1)[:, :best].float(),
+            "generating_direction": decoded.chosen_direction.reshape(n_spectra, -1)[:, :best],
+            "precursors": batch["precursors"],
+            "validation": validation_spectra(alphabet, targets, label_config=self.config.labels),
+        }

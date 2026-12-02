@@ -3,10 +3,10 @@
 import os
 import signal
 import time
-from collections import defaultdict
 from collections.abc import Iterable
 from datetime import timedelta
 from pathlib import Path
+from typing import cast
 
 import lightning.pytorch as pl
 import pandas as pd
@@ -18,17 +18,16 @@ from omegaconf import DictConfig
 
 from alphanovo.dataset.arrow_dataset import read_hf_split_num_examples
 from alphanovo.dataset.dataset import InMemoryDataset
+from alphanovo.model.alphanovo import ConfidenceHeadEvidence
 from alphanovo.model.confidence_head import (
     ConfidenceHead,
     ConfidenceHeadConfig,
-    candidate_labels,
     checkpoint_with_head,
     concatenated,
     cut_list_features,
     fit,
     fit_trainer,
     stacked,
-    validation_spectra,
 )
 from alphanovo.model.distributed import gather_all_predictions, log_rank_zero
 from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
@@ -401,31 +400,19 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             callbacks=[LearningRateMonitor(logging_interval="step")] if self.loggers else None,
             default_root_dir=self.config.logs.path,
         )
-        device = trainer.strategy.root_device
-        model = self.model.to(device).eval()
+        model = self.model
         alphabet = model.alphabet
-
-        parts: defaultdict[str, list[torch.Tensor]] = defaultdict(list)
-        for batch in self.datamodule.predict_dataloader(include_labels=True):
-            targets = batch["gt_tokens"]
-            decode_batch = model.transfer_batch_to_device({**batch, "gt_tokens": None}, device, dataloader_idx=0)
-            decoded, evidence = model.decode_with_evidence(
-                decode_batch,
-                resolved_config.n_candidates,
-                log_probability_min=resolved_config.features.log_probability_min,
-            )
-            tokens = evidence.tokens.cpu()
-            n_spectra, best = tokens.shape[:2]
-            residue_correct, correct = candidate_labels(alphabet, tokens, targets, label_config=resolved_config.labels)
-            parts["tokens"].append(tokens)
-            parts["states"].append(evidence.states[evidence.tokens != alphabet.padding_idx].half().cpu())
-            parts["token_features"].append(evidence.token_features.float().cpu())
-            parts["residue_correct"].append(residue_correct)
-            parts["correct"].append(correct)
-            parts["conf"].append(decoded.conf.reshape(n_spectra, -1)[:, :best].float().cpu())
-            parts["generating_direction"].append(decoded.chosen_direction.reshape(n_spectra, -1)[:, :best].cpu())
-            parts["precursors"].append(batch["precursors"])
-            parts["validation"].append(validation_spectra(alphabet, targets, label_config=resolved_config.labels))
+        # One dataloader on one device: predict returns one prediction per batch.
+        predictions = cast(
+            "list[dict[str, torch.Tensor]]",
+            trainer.predict(
+                ConfidenceHeadEvidence(model, resolved_config),
+                dataloaders=self.datamodule.predict_dataloader(include_labels=True),
+            ),
+        )
+        parts = {name: [prediction[name] for prediction in predictions] for name in predictions[0]}
+        # The trainer's predict loop holds this same list; clearing it lets concatenated() free each batch.
+        predictions.clear()
 
         tokens = stacked(parts["tokens"], alphabet.padding_idx)
         states = concatenated(parts["states"])

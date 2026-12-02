@@ -1166,8 +1166,8 @@ def fit_trainer(
 ) -> pl.Trainer:
     """Trainer of :func:`fit` on one device.
 
-    The decode of the labelled spectra runs on ``trainer.strategy.root_device`` before the fit, so the head is fitted
-    on the device that decoded its evidence.
+    The same trainer first decodes the labelled spectra with ``trainer.predict``, so the head is fitted on the device
+    that decoded its evidence.
 
     Parameters
     ----------
