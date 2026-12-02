@@ -5,7 +5,7 @@ row for the pool. This script evaluates each file separately so that every input
 metrics row.
 
 The model is loaded once and reused across files; only the data module is rebuilt per file. Metrics
-come from ``_compute_dataset_metrics``, i.e. exactly the ``alphanovo.utils.metrics`` set that
+come from ``compute_dataset_metrics``, i.e. exactly the ``alphanovo.utils.metrics`` set that
 ``inference.py`` reports, computed on beam rank 0.
 
 Usage
@@ -29,6 +29,7 @@ from pyprojroot import here
 
 import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.runtime.controller import ModelController
+from alphanovo.runtime.mixins import DATASET_METRIC_COLUMNS
 from alphanovo.utils.data import format_metrics
 from alphanovo.utils.logging import configure_logging
 
@@ -82,6 +83,10 @@ def main(
     paths = discover_units(peak_dir)
 
     config = build_config(checkpoint, list(overrides or []))
+    if not config.inference.compute_metrics:
+        raise ValueError(
+            "Per-file evaluation scores labelled spectra; drop the inference.compute_metrics=false override."
+        )
     if float(config.preprocessing.min_intensity) != 0.0:
         raise ValueError(f"Expected min_intensity=0.0 (no filtering), got {config.preprocessing.min_intensity}")
     if config.model.prediction_method == "greedy" and int(config.model.n_beams) != 1:
@@ -105,9 +110,13 @@ def main(
         if not predictions:
             raise RuntimeError(f"No predictions returned for {path}")
         best = pd.concat(
-            [block[block["beam_rank"] == 0] for block in controller.prediction_blocks(predictions)], ignore_index=True
+            [
+                block.loc[block["beam_rank"] == 0, block.columns.intersection(DATASET_METRIC_COLUMNS)]
+                for block in controller.prediction_blocks(predictions)
+            ],
+            ignore_index=True,
         )
-        metrics = format_metrics(controller._compute_dataset_metrics(best))
+        metrics = format_metrics(controller.compute_dataset_metrics(best))
         rows.append(
             {
                 "unit": path.name,

@@ -356,8 +356,14 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         """Initialize the inference trainer and load model weights once.
 
         Call this once before ``predict_prepared`` passes, so that several inputs
-        share one checkpoint load.
+        share one checkpoint load. ``inference.export_block_spectra`` is checked first,
+        so an invalid value fails before any decoding.
         """
+        export_block_spectra = self.config.inference.export_block_spectra
+        if not isinstance(export_block_spectra, int) or export_block_spectra < 1:
+            raise ValueError(
+                f"inference.export_block_spectra must be a positive integer, got {export_block_spectra!r}."
+            )
         self._initialize_inference_trainer()
         self.initialize_model(load_weights=True)
 
@@ -387,7 +393,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         return gather_all_predictions(predictions), timedelta(seconds=toc - tic)
 
     def prediction_blocks(self, predictions: list) -> Iterator[pd.DataFrame]:
-        """Process gathered outputs into prediction tables of ``inference.postprocess_block_spectra`` spectra.
+        """Process gathered outputs into prediction tables of ``inference.export_block_spectra`` spectra.
 
         Parameters
         ----------
@@ -401,7 +407,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             candidates of one spectrum share a block, so the concatenated blocks do not
             depend on the block size.
         """
-        for block in self._prediction_blocks(predictions, self.config.inference.postprocess_block_spectra):
+        for block in self._split_prediction_blocks(predictions, self.config.inference.export_block_spectra):
             yield self._restore_spectrum_identity(block)
 
     def _restore_spectrum_identity(self, predictions_df: pd.DataFrame) -> pd.DataFrame:

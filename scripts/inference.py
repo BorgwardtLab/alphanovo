@@ -14,6 +14,7 @@ import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset
 from alphanovo.model.distributed import teardown_distributed
 from alphanovo.runtime import ModelController
+from alphanovo.runtime.mixins import DATASET_METRIC_COLUMNS
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
@@ -106,7 +107,7 @@ def main(config: DictConfig) -> None:
     Main function to run inference.
 
     Predictions are decoded, annotated and written to the CSV and HDF in blocks of
-    ``inference.postprocess_block_spectra`` spectra, so that memory after decoding
+    ``inference.export_block_spectra`` spectra, so that memory after decoding
     holds one block of prediction lists and annotated spectra. The CSV does not depend on
     the block size, and the HDF holds the same candidates and fragments.
     """
@@ -135,12 +136,13 @@ def main(config: DictConfig) -> None:
             if block_library is not None:
                 speclib_writer.write(block_library)
             if config.inference.compute_metrics:
-                top_beams.append(annotated[annotated["beam_rank"] == 0])
+                metric_columns = annotated.columns.intersection(DATASET_METRIC_COLUMNS)
+                top_beams.append(annotated.loc[annotated["beam_rank"] == 0, metric_columns])
             annotated.to_csv(csv_file, header=index == 0, index=False)
             del block, annotated, block_library
 
     if top_beams:
-        metrics = model_controller._compute_dataset_metrics(pd.concat(top_beams, ignore_index=True))
+        metrics = model_controller.compute_dataset_metrics(pd.concat(top_beams, ignore_index=True))
         format_metrics(metrics).to_csv(output_path / f"{name}_metrics.csv")
 
 

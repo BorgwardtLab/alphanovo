@@ -433,7 +433,7 @@ class TestPredictionBlocks:
             spec_idx=torch.tensor([0]),
         )
 
-        predictions_df = next(controller._prediction_blocks([mock_output], 1))
+        predictions_df = next(controller._split_prediction_blocks([mock_output], 1))
 
         assert isinstance(predictions_df, pd.DataFrame)
         assert "peptide_prediction" in predictions_df.columns
@@ -459,7 +459,7 @@ class TestPredictionBlocks:
             chosen_direction=torch.tensor([[0, 1]]),
         )
 
-        predictions_df = next(controller._prediction_blocks([mock_output], 1))
+        predictions_df = next(controller._split_prediction_blocks([mock_output], 1))
 
         assert predictions_df["isolation_window_target_mz"].tolist() == pytest.approx([250.1, 250.1])
         assert predictions_df["isolation_window_lower_offset"].tolist() == pytest.approx([0.4, 0.4])
@@ -498,7 +498,7 @@ class TestPredictionBlocks:
             spec_idx=torch.tensor([5, 2, 5]),
         )
 
-        predictions_df = next(controller._prediction_blocks([mock_output], 2))
+        predictions_df = next(controller._split_prediction_blocks([mock_output], 2))
 
         assert predictions_df["spec_idx"].tolist() == [2, 5]
         assert predictions_df["score"].tolist() == pytest.approx([0.2, 0.9])
@@ -528,11 +528,13 @@ class TestPredictionBlocks:
                 ),
             ]
 
-        blocks = list(controller._prediction_blocks(outputs(), 2))
+        blocks = list(controller._split_prediction_blocks(outputs(), 2))
 
         assert [block["spec_idx"].unique().tolist() for block in blocks] == [[1, 4], [9]]
         pd.testing.assert_frame_equal(
-            pd.concat(blocks, ignore_index=True), next(controller._prediction_blocks(outputs(), 3)), check_exact=True
+            pd.concat(blocks, ignore_index=True),
+            next(controller._split_prediction_blocks(outputs(), 3)),
+            check_exact=True,
         )
 
 
@@ -652,15 +654,25 @@ class TestTrainWorkflow:
 class TestPredictWorkflow:
     """Decode a checkpoint and compute metrics from the prediction blocks."""
 
+    @pytest.mark.parametrize("export_block_spectra", [0, -2500, 2.5])
+    def test_prepare_inference_rejects_invalid_export_block(self, controller, export_block_spectra):
+        controller.config.inference.export_block_spectra = export_block_spectra
+        with (
+            patch.object(controller, "initialize_model") as initialize_model,
+            pytest.raises(ValueError, match=r"inference\.export_block_spectra"),
+        ):
+            controller.prepare_inference()
+        initialize_model.assert_not_called()
+
     def test_metrics_from_prediction_blocks(self, controller):
-        controller.config.inference.postprocess_block_spectra = 2
+        controller.config.inference.export_block_spectra = 2
         controller.prepare_inference()
         predictions, _ = controller.predict_prepared([str(here() / "tests/test_data/Homo_sapiens.hdf")])
         blocks = list(controller.prediction_blocks(predictions))
-        best = pd.concat(blocks, ignore_index=True)
+        best = pd.concat(blocks, ignore_index=True).query("beam_rank == 0")
         n_spectra = len(controller.datamodule.test_dataset)
 
-        metrics = format_metrics(controller._compute_dataset_metrics(best))
+        metrics = format_metrics(controller.compute_dataset_metrics(best))
 
         assert len(blocks) == -(-n_spectra // 2)
         assert len(best) == best["spec_idx"].nunique() == n_spectra

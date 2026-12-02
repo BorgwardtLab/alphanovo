@@ -32,6 +32,16 @@ from alphanovo.utils.metrics import MassAlignment, MassMetrics
 from alphanovo.utils.progress import create_progress_bar
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
+# Prediction columns read by InferenceMixin.compute_dataset_metrics.
+DATASET_METRIC_COLUMNS = (
+    "peptide_prediction",
+    "truth",
+    "prec_mz",
+    "prec_charge",
+    PREDICTION_COLUMN_SCORE,
+    *ISOLATION_WINDOW_COLUMNS,
+)
+
 _INFERENCE_IGNORED_CHECKPOINT_PREFIXES = (
     "peptide_encoder.",
     "contrastive_loss.",
@@ -532,7 +542,7 @@ class InferenceMixin:
     model: Any
     alphabet: "Alphabet"
 
-    def _prediction_blocks(self, predictions: list, spectra_per_block: int) -> Iterator[pd.DataFrame]:
+    def _split_prediction_blocks(self, predictions: list, spectra_per_block: int) -> Iterator[pd.DataFrame]:
         """Process raw predictions into DataFrames of at most ``spectra_per_block`` spectra.
 
         Beam-search outputs are expanded so that each beam becomes a separate
@@ -623,8 +633,21 @@ class InferenceMixin:
         predictions_df["predicted_mz"] = predicted_mz.tolist()
         return canonicalize_predictions(predictions_df, beam_zero_only=False)
 
-    def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, float]:
-        """Compute metrics for the dataset predictions."""
+    def compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, Any]:
+        """Compute the dataset metrics of the top-ranked candidates.
+
+        Parameters
+        ----------
+        predictions_df : pd.DataFrame
+            Labelled predictions with ``DATASET_METRIC_COLUMNS``; rows with a
+            ``beam_rank`` other than 0 are ignored.
+
+        Returns
+        -------
+        dict[str, Any]
+            Metric values by name, as scalars or, for metrics with several
+            outputs, dicts of scalars; ``format_metrics`` flattens them.
+        """
         if "beam_rank" in predictions_df.columns:
             predictions_df = predictions_df[predictions_df["beam_rank"] == 0].reset_index(drop=True)
         metric_values = {}

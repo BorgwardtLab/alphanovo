@@ -22,7 +22,7 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
 )
-from scripts import inference
+from scripts import evaluate_per_file, inference
 
 
 @pytest.fixture(params=["in_memory", "streaming"])
@@ -273,7 +273,7 @@ def test_inference_output_does_not_depend_on_block_size(inference_input, test_co
     config.inference.save_speclib = False
     written = {}
     for spectra_per_block in (1, 2):
-        config.inference.postprocess_block_spectra = spectra_per_block
+        config.inference.export_block_spectra = spectra_per_block
         config.inference.output_path = str(tmp_path / str(spectra_per_block))
         controller = ModelController(config)
         controller.model = SimpleNamespace(alphabet=alphabet)
@@ -292,3 +292,19 @@ def test_inference_output_does_not_depend_on_block_size(inference_input, test_co
     exported = pd.read_csv(written[2])
     assert set(exported[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED]) == {"PEPTLDEK", "AMKQRSTV", "GGGGGGGG"}
     assert exported[PREDICTION_COLUMN_BAGS].notna().all()
+
+
+def test_per_file_evaluation_rejects_disabled_labels_before_loading(tmp_path):
+    (tmp_path / "spectra.hdf").touch()
+    with (
+        patch.object(evaluate_per_file, "configure_logging"),
+        patch.object(evaluate_per_file, "ModelController") as controller,
+        pytest.raises(ValueError, match="compute_metrics"),
+    ):
+        evaluate_per_file.main(
+            checkpoint=tmp_path / "model.ckpt",
+            peak_dir=tmp_path,
+            output_csv=tmp_path / "metrics.csv",
+            overrides=["inference.compute_metrics=false"],
+        )
+    controller.assert_not_called()
