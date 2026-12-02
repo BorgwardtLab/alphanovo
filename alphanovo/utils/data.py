@@ -4,16 +4,12 @@ This script contains utility functions for parallel processing.
 """
 
 import contextlib
-import datetime
 from collections.abc import Callable, Generator, Iterable
-from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 import joblib
 import pandas as pd
 from joblib import Parallel, delayed
-from loguru import logger
 from tqdm import tqdm
 
 PREDICTION_COLUMN_SCORE = "score"
@@ -206,46 +202,25 @@ def distribute_function(  # noqa: PLR0913 # Too many arguments
     return xt
 
 
-@dataclass
-class Results:
-    """Results of a model evaluation."""
+def format_metrics(metrics: dict[str, Any]) -> pd.DataFrame:
+    """Flatten dataset metrics into a one-column table.
 
-    metrics: dict[str, float] | None
-    predictions: pd.DataFrame = field(default_factory=pd.DataFrame)
-    timestamp: str = datetime.datetime.now(tz=datetime.UTC).strftime("%Y-%m-%d_%H-%M-%S")
-    name: str | None = None
-    runtime: datetime.timedelta | None = None
+    Parameters
+    ----------
+    metrics : dict
+        Metric values by name. A dict-valued metric contributes one row per entry,
+        named ``<metric>_<key>``.
 
-    def __post_init__(self) -> None:
-        if self.metrics is not None:
-            self.metrics_df = self.format_metrics(self.metrics)
+    Returns
+    -------
+    pd.DataFrame
+        One ``value`` column indexed by metric name.
+    """
+    flat_metrics = {}
+    for metric_name, value in metrics.items():
+        if isinstance(value, dict):
+            for key, entry in value.items():
+                flat_metrics[f"{metric_name}_{key}"] = entry
         else:
-            self.metrics_df = None
-
-    def format_metrics(self, metrics: dict[str, float]) -> pd.DataFrame:
-        """Flatten the metrics dictionary."""
-        flat_metrics = {}
-        for metric_name, value in metrics.items():
-            if isinstance(value, dict):
-                for k, v in value.items():
-                    flat_metrics[f"{metric_name}_{k}"] = v
-            else:
-                flat_metrics[metric_name] = value
-        return pd.DataFrame.from_dict(flat_metrics, orient="index", columns=["value"])
-
-    def save(self, path: Path) -> None:
-        path.mkdir(parents=True, exist_ok=True)
-        if self.metrics_df is not None:
-            self.metrics_df.to_csv(path / f"{self.name}_metrics.csv")
-        self.predictions.to_csv(path / f"{self.name}_predictions.csv", index=False)
-
-    def log_results(self) -> None:
-        logger.info(f"Results for {self.name}:")
-        logger.info(f"Timestamp: {self.timestamp}")
-        for metric_name, value in self.metrics_df.to_dict().items():
-            if isinstance(value, dict):
-                logger.info(f"{metric_name}:")
-                for k, v in value.items():
-                    logger.info(f"  {k}: {v}")
-            else:
-                logger.info(f"{metric_name}: {value}")
+            flat_metrics[metric_name] = value
+    return pd.DataFrame.from_dict(flat_metrics, orient="index", columns=["value"])

@@ -220,7 +220,7 @@ def test_controller_only_loads_targets_for_requested_metrics(inference_input, te
     controller.trainer = PredictionTrainer()
     input_path = paths[0] if datamodule.dataset_type == "in_memory" else paths[0].parent
 
-    assert controller.evaluate_prepared([input_path]) is None
+    assert controller.predict_prepared([input_path])[0] == []
 
     assert observed
     assert all((batch["gt_tokens"] is not None) == compute_metrics for batch in observed)

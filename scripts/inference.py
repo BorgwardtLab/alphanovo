@@ -19,7 +19,7 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
-    Results,
+    format_metrics,
 )
 from alphanovo.utils.prediction_speclib_writer import (
     annotate_predictions,
@@ -144,7 +144,7 @@ def main(config: DictConfig) -> None:
 
     if top_beams:
         metrics = model_controller._compute_dataset_metrics(pd.concat(top_beams, ignore_index=True))
-        Results(metrics=metrics, name=name).metrics_df.to_csv(output_path / f"{name}_metrics.csv")
+        format_metrics(metrics).to_csv(output_path / f"{name}_metrics.csv")
     if library is not None:
         export_predictions_as_speclib(library=library, output_path=output_path / f"{name}.hdf")
 

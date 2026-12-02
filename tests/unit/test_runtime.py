@@ -1,7 +1,6 @@
 """Comprehensive tests for the ModelController class."""
 
 import os
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import omegaconf
@@ -415,10 +414,10 @@ class TestGetStrategy:
         assert isinstance(strategy, DDPStrategy)
 
 
-class TestProcessPredictions:
+class TestPredictionBlocks:
     """Test prediction processing."""
 
-    def test_process_predictions_alphanovo(self, controller):
+    def test_prediction_blocks_alphanovo(self, controller):
         """Test processing AlphaNovo predictions."""
         controller.config.model.name = "alphanovo"
         controller.initialize_trainer()
@@ -433,13 +432,13 @@ class TestProcessPredictions:
             spec_idx=torch.tensor([0]),
         )
 
-        predictions_df = controller._process_predictions([mock_output])
+        predictions_df = next(controller._prediction_blocks([mock_output], 1))
 
         assert isinstance(predictions_df, pd.DataFrame)
         assert "peptide_prediction" in predictions_df.columns
         assert "predicted_mz" in predictions_df.columns
 
-    def test_process_predictions_preserves_isolation_windows_per_beam(self, controller):
+    def test_prediction_blocks_preserve_isolation_windows_per_beam(self, controller):
         """Each beam of a spectrum must carry that spectrum's isolation window.
 
         Window-mode dataset metrics read these columns back off the DataFrame, so dropping
@@ -459,14 +458,14 @@ class TestProcessPredictions:
             chosen_direction=torch.tensor([[0, 1]]),
         )
 
-        predictions_df = controller._process_predictions([mock_output])
+        predictions_df = next(controller._prediction_blocks([mock_output], 1))
 
         assert predictions_df["isolation_window_target_mz"].tolist() == pytest.approx([250.1, 250.1])
         assert predictions_df["isolation_window_lower_offset"].tolist() == pytest.approx([0.4, 0.4])
         assert predictions_df["isolation_window_upper_offset"].tolist() == pytest.approx([0.6, 0.6])
         assert predictions_df["chosen_direction"].tolist() == ["n_to_c", "c_to_n"]
 
-    def test_process_predictions_sorts_and_deduplicates_by_spec_idx(self, controller):
+    def test_prediction_blocks_sort_and_deduplicate_by_spec_idx(self, controller):
         """Duplicate spectra should collapse to the highest-score row per beam."""
         controller.config.model.name = "alphanovo"
         controller.initialize_trainer()
@@ -498,7 +497,7 @@ class TestProcessPredictions:
             spec_idx=torch.tensor([5, 2, 5]),
         )
 
-        predictions_df = controller._process_predictions([mock_output])
+        predictions_df = next(controller._prediction_blocks([mock_output], 2))
 
         assert predictions_df["spec_idx"].tolist() == [2, 5]
         assert predictions_df["score"].tolist() == pytest.approx([0.2, 0.9])
@@ -649,25 +648,20 @@ class TestTrainWorkflow:
         assert controller.trainer is not None
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
-class TestEvaluateWorkflow:
-    """Test evaluation workflow (high-level integration)."""
+class TestPredictWorkflow:
+    """Decode a checkpoint and compute metrics from the prediction blocks."""
 
-    def test_evaluate_basic(self, controller):
-        """Test basic evaluation workflow."""
-        checkpoint_path = Path(controller.config.inference.model.checkpoint)
+    def test_metrics_from_prediction_blocks(self, controller):
+        controller.config.inference.postprocess_block_spectra = 2
+        controller.prepare_inference()
+        predictions, _ = controller.predict_prepared([str(here() / "tests/test_data/Homo_sapiens.hdf")])
+        blocks = list(controller.prediction_blocks(predictions))
+        best = pd.concat(blocks, ignore_index=True)
+        n_spectra = len(controller.datamodule.test_dataset)
 
-        # Check if checkpoint exists before attempting evaluation
-        if not checkpoint_path.exists():
-            raise FileNotFoundError(
-                f"Checkpoint file not found: {checkpoint_path}. This test requires a trained model checkpoint."
-            )
-
-        test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
-        results = controller.evaluate(test_files, name="test")
-        assert results is not None
-        assert hasattr(results, "metrics")
-        assert hasattr(results, "predictions")
+        assert len(blocks) == -(-n_spectra // 2)
+        assert len(best) == best["spec_idx"].nunique() == n_spectra
+        assert "test/pep_acc" in controller._compute_dataset_metrics(best)
 
 
 class TestLoadModel:

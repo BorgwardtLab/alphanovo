@@ -2,7 +2,6 @@
 
 from types import SimpleNamespace
 
-import pandas as pd
 import pytest
 from datasets import DatasetInfo
 
@@ -281,7 +280,7 @@ def test_initialize_trainer_does_not_resolve_hf_training_schedule(test_config, m
     assert captured_kwargs["val_check_interval"] == config.training.val_check_interval
 
 
-def test_evaluate_does_not_resolve_hf_training_schedule(test_config, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_inference_does_not_resolve_hf_training_schedule(test_config, monkeypatch: pytest.MonkeyPatch) -> None:
     config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
     config.data.training_data_path = "/definitely/missing/train"
     config.compute.accelerator = "gpu"
@@ -290,7 +289,7 @@ def test_evaluate_does_not_resolve_hf_training_schedule(test_config, monkeypatch
     config.logs.comet.enable = False
 
     def _unexpected_schedule_read(_path: str) -> int:
-        raise AssertionError("Evaluation should not read the HF training split metadata.")
+        raise AssertionError("Inference should not read the HF training split metadata.")
 
     class _TrainerStub:
         def predict(self, model, *, dataloaders):
@@ -314,12 +313,11 @@ def test_evaluate_does_not_resolve_hf_training_schedule(test_config, monkeypatch
     controller = ModelController(config)
     controller.initialize_model = lambda *, load_weights: setattr(controller, "model", SimpleNamespace())
     controller.initialize_data_module = lambda test_paths: setattr(controller, "datamodule", _DataModuleStub())
-    controller._process_predictions = lambda predictions: pd.DataFrame({"spec_idx": [0]})
 
-    result = controller.evaluate(["/test/split"], name="test")
+    controller.prepare_inference()
+    predictions, _ = controller.predict_prepared(["/test/split"])
 
-    assert result is not None
-    assert result.name == "test"
+    assert predictions == ["batch"]
 
 
 def test_model_controller_hf_schedule_uses_devices_and_num_nodes(test_config, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -29,6 +29,7 @@ from pyprojroot import here
 
 import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.runtime.controller import ModelController
+from alphanovo.utils.data import format_metrics
 from alphanovo.utils.logging import configure_logging
 
 app = typer.Typer(add_completion=False)
@@ -73,7 +74,6 @@ def main(
     checkpoint: Annotated[Path, typer.Option(help="Checkpoint to evaluate.")],
     peak_dir: Annotated[Path, typer.Option(help="Directory of speclib HDFs, or of Arrow split subdirectories.")],
     output_csv: Annotated[Path, typer.Option(help="Destination per-file metrics CSV.")],
-    predictions_dir: Annotated[Path | None, typer.Option(help="Optional directory for per-file predictions.")] = None,
     overrides: Annotated[list[str] | None, typer.Option("--override", help="Extra Hydra overrides.")] = None,
 ) -> None:
     """Write one metrics row per evaluation unit in ``peak_dir``."""
@@ -98,19 +98,16 @@ def main(
     controller = ModelController(config)
     controller.prepare_inference()
 
-    if predictions_dir is not None:
-        predictions_dir.mkdir(parents=True, exist_ok=True)
-
     rows: list[dict] = []
     for index, path in enumerate(paths, start=1):
         tic = time.time()
-        result = controller.evaluate_prepared([path], name=path.stem)
-        if result is None or result.metrics is None:
-            raise RuntimeError(f"No annotated predictions returned for {path}")
-        frame = result.predictions
-        # Results.format_metrics is the repo's flattener for dict-valued metrics; reusing it keeps
-        # these column names identical to every other metrics CSV inference.py writes.
-        best = frame[frame["beam_rank"] == 0] if "beam_rank" in frame.columns else frame
+        predictions, _ = controller.predict_prepared([path])
+        if not predictions:
+            raise RuntimeError(f"No predictions returned for {path}")
+        best = pd.concat(
+            [block[block["beam_rank"] == 0] for block in controller.prediction_blocks(predictions)], ignore_index=True
+        )
+        metrics = format_metrics(controller._compute_dataset_metrics(best))
         rows.append(
             {
                 "unit": path.name,
@@ -120,12 +117,10 @@ def main(
                 "n_beams": int(config.model.n_beams),
                 "n_spectra": len(best),
                 "seconds": round(time.time() - tic, 1),
-                # metrics_df holds 0-dim torch tensors; cast so the CSV has real numbers.
-                **{name: float(value) for name, value in result.metrics_df["value"].items()},
+                # The metrics are 0-dim torch tensors, cast so the CSV has real numbers.
+                **{name: float(value) for name, value in metrics["value"].items()},
             }
         )
-        if predictions_dir is not None:
-            frame.to_parquet(predictions_dir / f"{path.stem}.parquet", index=False)
         # Free this unit's dataset before the next one loads, so two datasets
         # are never resident at once.
         controller.release_inference_data()
@@ -137,7 +132,7 @@ def main(
             path.name[:52],
             len(best),
             rows[-1]["seconds"],
-            {k: round(float(v), 4) for k, v in result.metrics_df["value"].items() if "recall" in k or "acc" in k},
+            {k: round(float(v), 4) for k, v in metrics["value"].items() if "recall" in k or "acc" in k},
         )
 
     logger.info("Wrote {} rows to {}", len(rows), output_csv)

@@ -47,12 +47,14 @@ ln -s /fs/pool/pool-mann-borgwardt/alphapeptseq ./data
 python scripts/running.py
 ```
 
-6. To run inference, you can run the following command:
+6. To compute metrics on labelled HDFs, one row per file, run:
 ```bash
-python experiments/species_benchmark/single_species_inference_benchmark.py logs.wandb.enable=false
+uv run python scripts/evaluate_per_file.py \
+  --checkpoint outputs/checkpoints/model.ckpt \
+  --peak-dir data/evaluation \
+  --output-csv outputs/evaluation/per_file_metrics.csv
 ```
-
-The config for the checkpoint is available at `experiments/species_benchmark/nine_species_benchmark.yaml`
+`scripts/inference.py` writes the predictions, as described in the inference notes below.
 
 Inference defaults to `hardware=h100`. Pass `hardware=<card>` to select the
 inference batch size, precision and attention settings for your GPU. For example,

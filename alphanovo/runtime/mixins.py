@@ -532,22 +532,6 @@ class InferenceMixin:
     model: Any
     alphabet: "Alphabet"
 
-    def _process_predictions(self, predictions: list) -> pd.DataFrame:
-        """Process raw predictions into one DataFrame.
-
-        Parameters
-        ----------
-        predictions : list
-            Raw predictions from trainer.predict()
-
-        Returns
-        -------
-        pd.DataFrame
-            The blocks of ``_prediction_blocks`` in order, which equals processing all spectra at once.
-        """
-        blocks = self._prediction_blocks(predictions, self.config.inference.postprocess_block_spectra)
-        return pd.concat(blocks, ignore_index=True)
-
     def _prediction_blocks(self, predictions: list, spectra_per_block: int) -> Iterator[pd.DataFrame]:
         """Process raw predictions into DataFrames of at most ``spectra_per_block`` spectra.
 
