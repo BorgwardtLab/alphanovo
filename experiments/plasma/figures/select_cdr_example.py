@@ -1,10 +1,13 @@
-"""Select an accepted exact-median Direct IG precursor with own-donor DDA and AIRR evidence.
+"""Collect accepted Direct IG precursors near the median PEP with own-donor DDA and AIRR evidence.
 
-The median uses all accepted DIA observations assigned to Direct IG. Among tied observations
-we select an unmodified precursor with a same-donor prediction and a CDR-overlapping AIRR
-alignment that can be displayed residue by residue. Ties use run, precursor and read ID.
-The JSON records the literal AIRR span and the DIA spelling; the mini report retains the
-selected observation's complete DIA-NN record for the shared Thermo raw extractor.
+The median uses all accepted DIA observations assigned to Direct IG. Observations of unmodified
+precursors with a same-donor prediction and a CDR-overlapping AIRR alignment that can be displayed
+residue by residue are eligible. The ``CANDIDATES_MAX`` eligible observations closest to the
+median PEP become candidates, numbered by that distance, then by run and precursor; the alignment
+of each peptide is its first read ID. Each candidate's JSON records the literal AIRR span, the DIA
+spelling and the PEP percentile among Direct IG observations, and its mini report retains the
+complete DIA-NN record for the shared Thermo raw extractor, which chooses among the candidates by
+their extracted evidence.
 """
 
 import json
@@ -14,9 +17,12 @@ from pathlib import Path
 import pandas as pd
 import typer
 
+from experiments.plasma.figures.cdr_candidates import CANDIDATES
 from experiments.plasma.imgt import AIRR_REGION_COLUMNS
 from experiments.plasma.provenance.airr_inputs import donor_from_run
 from experiments.plasma.provenance.provenance_common import load_config
+
+CANDIDATES_MAX = 24
 
 
 def residue_differences(example: dict) -> list[dict]:
@@ -136,7 +142,7 @@ def _alignments(directory: Path, donor: str, peptides: set[str]) -> dict[str, di
 
 
 def run(config: dict) -> None:
-    """Write the selected precursor, its alignment and the mini report for raw extraction."""
+    """Write each candidate precursor, its alignment and its mini report for raw extraction."""
     directory = Path(config["figure_inputs_dir"]) / "selected_evidence"
     pep_dir = Path(config["figure_inputs_dir"]) / "pep_distribution"
     hits = pd.read_csv(
@@ -146,16 +152,18 @@ def run(config: dict) -> None:
         usecols=["Run", "Precursor.Id", "PEP", "provenance"],
     )
     direct = hits.loc[hits.provenance.eq("airr")]
-    ties = direct.loc[direct.PEP.eq(direct.PEP.median()), ["Run", "Precursor.Id"]]
+    direct = direct.assign(
+        pep_percentile=100 * direct.PEP.rank(pct=True), median_distance=(direct.PEP - direct.PEP.median()).abs()
+    )[["Run", "Precursor.Id", "pep_percentile", "median_distance"]]
     report = Path(config["projection"]["report_path"])
     selected = pd.read_parquet(
         report,
         filters=[
-            ("Run", "in", ties.Run.unique().tolist()),
-            ("Precursor.Id", "in", ties["Precursor.Id"].unique().tolist()),
+            ("Run", "in", direct.Run.unique().tolist()),
+            ("Precursor.Id", "in", direct["Precursor.Id"].unique().tolist()),
         ],
     )
-    eligible = selected.merge(ties, on=["Run", "Precursor.Id"], validate="one_to_one")
+    eligible = selected.merge(direct, on=["Run", "Precursor.Id"], validate="one_to_one")
     eligible = eligible.loc[
         eligible["Precursor.Charge"].ge(2) & eligible["Modified.Sequence"].eq(eligible["Stripped.Sequence"])
     ].copy()
@@ -178,28 +186,34 @@ def run(config: dict) -> None:
         for donor, group in eligible.groupby("donor")
         for peptide, alignment in _alignments(matching, donor, set(group.peptide)).items()
     }
-    for row in eligible.sort_values(["Run", "Precursor.Id"]).to_dict("records"):
-        alignment = alignments.get((row["donor"], row["peptide"]))
-        if alignment is not None:
-            example = {
-                **alignment,
-                "donor": row["donor"],
-                "dia_run": row["Run"],
-                "raw": str(Path(config["mass_spectrometry"]["dia"]["directory"]) / (row["Run"] + ".raw")),
-                "dia_pep": row["PEP"],
-                "dia_charge": row["Precursor.Charge"],
-            }
-            directory.mkdir(parents=True, exist_ok=True)
-            (directory / "example.json").write_text(json.dumps(example, indent=2) + "\n")
-            selected.loc[selected.Run.eq(row["Run"]) & selected["Precursor.Id"].eq(row["Precursor.Id"])].to_parquet(
-                directory / "mini_report.parquet", index=False
-            )
-            return
-    raise ValueError("No exact-median Direct IG observation has an eligible own-donor CDR alignment")
+    rows = [
+        (row, alignments[row["donor"], row["peptide"]])
+        for row in eligible.sort_values(["median_distance", "Run", "Precursor.Id"]).to_dict("records")
+        if (row["donor"], row["peptide"]) in alignments
+    ][:CANDIDATES_MAX]
+    if not rows:
+        raise ValueError("No Direct IG observation has an eligible own-donor CDR alignment")
+    (directory / CANDIDATES).mkdir(parents=True)
+    for index, (row, alignment) in enumerate(rows):
+        candidate = directory / CANDIDATES / f"{index:02d}"
+        candidate.mkdir()
+        example = {
+            **alignment,
+            "donor": row["donor"],
+            "dia_run": row["Run"],
+            "raw": str(Path(config["mass_spectrometry"]["dia"]["directory"]) / (row["Run"] + ".raw")),
+            "dia_pep": row["PEP"],
+            "dia_pep_percentile": row["pep_percentile"],
+            "dia_charge": row["Precursor.Charge"],
+        }
+        (candidate / "example.json").write_text(json.dumps(example, indent=2) + "\n")
+        selected.loc[selected.Run.eq(row["Run"]) & selected["Precursor.Id"].eq(row["Precursor.Id"])].to_parquet(
+            candidate / "mini_report.parquet", index=False
+        )
 
 
 def main(config_path: Path = typer.Option(Path("experiments/plasma/analysis.yaml"))) -> None:
-    """Select the CDR example from the completed PEP, projection and matching stages."""
+    """Collect the CDR example candidates from the completed PEP, projection and matching stages."""
     run(load_config(config_path))
 
 

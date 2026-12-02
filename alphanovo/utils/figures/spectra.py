@@ -212,7 +212,7 @@ def draw_fragment_labels(ax: plt.Axes, measured: pd.DataFrame, offsets: dict[str
         )
 
 
-def draw_mirror(ax: plt.Axes, table: pd.DataFrame, sequence: str, label_offsets: dict[str, float]) -> None:
+def draw_mirror(ax: plt.Axes, table: pd.DataFrame, sequence: str | None, label_offsets: dict[str, float]) -> None:
     """Mirror observed DIA fragment areas against their recorded prediction.
 
     Parameters
@@ -221,18 +221,21 @@ def draw_mirror(ax: plt.Axes, table: pd.DataFrame, sequence: str, label_offsets:
         Spectrum axes.
     table : pd.DataFrame
         Normalized intensities and annotations from ``prepare_mirror``.
-    sequence : str
-        Displayed peptide spelling.
+    sequence : str or None
+        Displayed peptide spelling, marked with its fragment coverage above the peaks; ``None``
+        when the figure shows the coverage elsewhere.
     label_offsets : dict of str to float
         Horizontal label offsets in points.
     """
-    ax.set_ylim(-1.4, 2.2)
+    # The coverage annotation occupies the space above the observed peak labels.
+    ax.set_ylim(*((-1.5, 1.5) if sequence is None else (-1.4, 2.2)))
     ax.set_xlim(0, 1.08 * table.mz.max())
     ax.axhline(0, color=MUTED, linewidth=LW["small"], linestyle="--")
     for column, sign in (("intensity", 1), ("predicted_intensity", -1)):
         for series, group in table.groupby("series"):
             ax.vlines(group.mz, 0, sign * group[column], colors=ION_COLORS[series], linewidth=LW["large"])
-    draw_sequence_coverage(ax, sequence, table)
+    if sequence is not None:
+        draw_sequence_coverage(ax, sequence, table)
     ax.set_yticks([1.0, 0.5, 0, -0.5, -1.0])
     ax.set_yticklabels(["1.0", "0.5", "0", "\u22120.5", "\u22121.0"])
     ax.set_ylabel("intensity (a.u.)")
@@ -409,7 +412,7 @@ def draw_evidence(  # noqa: PLR0913
     axes: dict[str, plt.Axes],
     fragments: pd.DataFrame,
     xic: pd.DataFrame,
-    sequence: str,
+    sequence: str | None,
     title: str,
     layout: dict,
 ) -> None:
@@ -425,8 +428,9 @@ def draw_evidence(  # noqa: PLR0913
     xic : pd.DataFrame
         Retention time in minutes and one column per extracted fragment; only fragments in
         ``fragments`` are drawn.
-    sequence : str
-        Peptide sequence for the coverage annotation.
+    sequence : str or None
+        Peptide sequence for the coverage annotation, or ``None`` when the figure shows the
+        coverage elsewhere.
     title : str
         Mirror title.
     layout : dict

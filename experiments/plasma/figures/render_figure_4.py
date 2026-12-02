@@ -448,7 +448,7 @@ def run(config: dict, source: Path, output: Path) -> None:
         axes,
         fragments,
         xic,
-        example["dia_sequence"],
+        None,
         f"PEP {example['dia_pep']:.4g}, r = {receipt['mirror_pearson']:.2f}",
         settings,
     )
@@ -514,7 +514,7 @@ def _evidence_row(figure: plt.Figure, axes: dict[str, plt.Axes], top: float, pep
     pep_top = legend_top + legend_height + 2 * pad
     boxes = {"pep": (inset + pep[1], pep_top, pep[2], top + height - (pad + pep_margin[3]) * scale - pep_top)}
     for group, (_, left, span), margins, weights in zip(
-        groups, columns, overhead, ((0.11, 0.24, 0.50, 0.15), (1.0,)), strict=True
+        groups, columns, overhead, ((0.11, 0.35, 0.39, 0.15), (1.0,)), strict=True
     ):
         cursor = top + gap
         room = height - (len(group) + 1) * gap - margins

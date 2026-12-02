@@ -7,7 +7,6 @@ from matplotlib.patches import ConnectionPatch, Rectangle
 from alphanovo.utils.figures.colors import BLUE, INK, ION_COLORS, MUTED
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.spectra import (
-    FRAGMENT_SIDES,
     draw_fragment_mark,
     fragment_bonds,
     ion_label,
@@ -18,23 +17,38 @@ from experiments.plasma.figures.plasma_palette import CDR_COLORS, FRAMEWORK_COLO
 from experiments.plasma.figures.select_cdr_example import residue_differences
 
 SMALL = plot_settings.font_sizes["medium"]
+FRAGMENT_LABEL_SIZE = plot_settings.font_sizes["small"]
 LINEWIDTHS = plot_settings.linewidths
-# Sequence-zoom rows in data units: residue centers of the donor BCR and DIA rows,
-# the region band above the BCR row and the zoom's upper edge, which the link joins.
+# Sequence-zoom rows in data units: residue centers of the donor BCR and DIA rows, the
+# region band above the BCR row, the sequence edges the DIA fragment marks rise from, the
+# fragment-label centers, the box around the matched span and the zoom's vertical limits;
+# the link joins the upper limit.
 BCR_ROW = 4.30
-DIA_ROW = 2.25
+DIA_ROW = 2.40
 REGION_BAND = (3.90, 0.8)
 REGION_LABEL = 4.80
+FRAGMENT_BASES = {"b": 2.82, "y": 1.98}
+FRAGMENT_STEM = 0.3
+FRAGMENT_LABEL_ROWS = {"b": 3.50, "y": 1.30}
+MATCHED_SPAN = (0.95, 3.75)
 ZOOM_FRAME = (3.85, 1.65)
+ZOOM_BOTTOM = 0.85
 ZOOM_TOP = 5.50
-ZOOM_FLANK = 4  # residues shown on each side of the matched span
+# Residue slots across the zoom: the matched span plus as many flanking BCR residues as fit,
+# so that a two-digit fragment label stays narrower than one residue.
+ZOOM_RESIDUES = 16
+# Regions with fewer visible residues than this leave too little room for their name.
+REGION_LABEL_MIN_RESIDUES = 2
+# Gap between the zoom's left edge and its right-aligned row labels, in residues.
+ROW_LABEL_GAP = 0.3
 
 
 def _zoom_window(example: dict) -> tuple[int, int]:
     """Return the half-open BCR residue window shown in the zoom."""
+    flank = max(0, (ZOOM_RESIDUES - (example["peptide_end"] - example["peptide_start"])) // 2)
     return (
-        max(0, example["peptide_start"] - ZOOM_FLANK),
-        min(len(example["alignment_sequence"]), example["peptide_end"] + ZOOM_FLANK),
+        max(0, example["peptide_start"] - flank),
+        min(len(example["alignment_sequence"]), example["peptide_end"] + flank),
     )
 
 
@@ -119,6 +133,8 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
                 edgecolor="none",
             )
         )
+        if hi - lo < REGION_LABEL_MIN_RESIDUES:
+            continue
         ax.text(
             (lo + hi) / 2,
             REGION_LABEL,
@@ -129,9 +145,9 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
         )
     ax.add_patch(
         Rectangle(
-            (start, 0.55),
+            (start, MATCHED_SPAN[0]),
             stop - start,
-            4.15,
+            MATCHED_SPAN[1],
             fill=False,
             edgecolor=BLUE,
             linewidth=LINEWIDTHS["small"],
@@ -162,22 +178,21 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
         )
     _outline_residue_differences(ax, [*differences, *isobaric])
     covered = {parse_fragment_label(label)[:2] for label in fragments.fragment}
-    bases = {"b": 2.65, "y": 1.85}
     for series, bond, number in fragment_bonds(len(dia), covered):
-        draw_fragment_mark(ax, series, (start + bond, bases[series]), 0.3, 0.4)
+        draw_fragment_mark(ax, series, (start + bond, FRAGMENT_BASES[series]), FRAGMENT_STEM, 0.4)
         ax.text(
             start + bond,
-            bases[series] + FRAGMENT_SIDES[series] * 0.8,
+            FRAGMENT_LABEL_ROWS[series],
             ion_label(series, number, 1),
             ha="center",
             va="center",
             color=ION_COLORS[series],
-            fontsize=SMALL,
+            fontsize=FRAGMENT_LABEL_SIZE,
         )
     for series, direction in (("b", "b →"), ("y", "← y")):
         ax.text(
-            start - 0.7,
-            bases[series] + FRAGMENT_SIDES[series] * 0.8,
+            left - ROW_LABEL_GAP,
+            FRAGMENT_LABEL_ROWS[series],
             direction,
             ha="right",
             va="center",
@@ -185,17 +200,9 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
             fontsize=SMALL,
         )
     for label, y in (("BCR", BCR_ROW), ("DIA", DIA_ROW)):
-        ax.text(left - 0.8, y, label, ha="right", va="center", fontsize=SMALL)
-    outlined = " and ".join(relation for relation, rows in (("D/N", differences), ("I/L", isobaric)) if rows)
-    ax.text(
-        (left + right) / 2,
-        0.25,
-        f"BCR {left + 1}-{right}" + (f"    {outlined} outlined" if outlined else ""),
-        ha="center",
-        va="top",
-        fontsize=SMALL,
-    )
-    ax.set(xlim=(left - 4.5, right + 0.5), ylim=(-0.6, ZOOM_TOP))
+        ax.text(left - ROW_LABEL_GAP, y, label, ha="right", va="center", fontsize=SMALL)
+    # The row labels extend into the empty margin left of the axes; the pad keeps the frame strokes.
+    ax.set(xlim=(left - 0.1, right + 0.1), ylim=(ZOOM_BOTTOM, ZOOM_TOP))
     ax.set_axis_off()
 
 
