@@ -1,0 +1,17 @@
+# Decoding settings of the roots that decode with a trained checkpoint (scripts/inference.py,
+# scripts/fit_confidence_head.py). They apply after the base group defaults and yield to CLI args
+# (e.g. model.n_beams=5 model.num_return_sequences=10; num_return_sequences may be at most 2 * n_beams).
+model:
+  n_beams: 10
+  num_return_sequences: 20
+  prediction_method: constrained
+preprocessing:
+  min_intensity: 0.0
+training:
+  multi_objective:
+    enabled: false
+logs:
+  comet:
+    enable: false
+  wandb:
+    enable: false

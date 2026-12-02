@@ -29,22 +29,26 @@ candidates the head does not describe.
 
 ## Fit
 
-The fit command decodes labelled spectra, a spectrum library (HDF) or an Arrow data set, with the Hydra overrides after
-`--`, as `scripts/inference.py` does, fits the head on the result and writes the checkpoint with the head added. A head
-the checkpoint already holds is replaced.
+A trained checkpoint gets its head before it is used for inference: train, fit the head, infer.
+`scripts/fit_confidence_head.py` decodes labelled spectra, a spectrum library (HDF) or an Arrow data set, with the
+settings of `scripts/inference.py` (`config/inference_settings.yaml`), fits the head on the result and writes the
+checkpoint with the head added. A head the checkpoint already holds is replaced. The data settings are those of
+inference: `data.dataset_type=in_memory` for a spectrum library, and `data.dataset_type=streaming` with
+`inference.sort_by_precursor_mass=false` for an Arrow data set.
 
 ```bash
-uv run python -m alphanovo.cli.confidence_head labelled_spectra.hdf --output model_with_head.ckpt -- \
-    inference.model.checkpoint=model.ckpt model.n_beams=10 model.num_return_sequences=20 \
-    model.use_constraints=false model.prediction_method=constrained \
-    inference.precursor_match_mode=window preprocessing.min_intensity=0
+uv run python scripts/fit_confidence_head.py \
+    inference.model.checkpoint=model.ckpt \
+    confidence_head.spectra=labelled_spectra.hdf \
+    confidence_head.output=model_with_head.ckpt \
+    data.dataset_type=in_memory
 ```
 
 A decode with fewer beams returns fewer candidates, which changes the numbers of the candidate list. One head therefore
-learns from the candidate list of every spectrum cut to its first 1, 2, ..., 20 candidates (`--n-candidates`). A list of
+learns from the candidate list of every spectrum cut to its first 1, 2, ..., 20 candidates (`confidence_head.n_candidates`). A list of
 k candidates gives the fit k rows, one per candidate, and each row weighs 1/k in the loss, so the short lists weigh as
 much as the long ones, which hold most rows. A candidate counts as right when every residue has the mass of the reference's within 0.001 Da. A fifth of the peptides,
-chosen by hash, stays out of the fit and reports its loss. The command keeps the decoder states of every described
+chosen by hash, stays out of the fit and reports its loss. The fit keeps the decoder states of every described
 candidate in memory, so its memory grows with the number of labelled spectra.
 
 ## Inference

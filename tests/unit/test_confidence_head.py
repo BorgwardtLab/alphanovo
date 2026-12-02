@@ -5,9 +5,8 @@ import pytest
 import torch
 from hydra import compose, initialize_config_dir
 from pyprojroot import here
-from typer.testing import CliRunner
+from torch.nn import functional
 
-from alphanovo.cli.confidence_head import app
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model import confidence_head
 from alphanovo.model.alphanovo import AlphaNovo
@@ -27,6 +26,7 @@ from alphanovo.model.confidence_head import (
 from alphanovo.model.outputs import InferenceOutput
 from alphanovo.runtime.controller import ModelController
 from alphanovo.tokenizers import Alphabet
+from scripts import fit_confidence_head
 
 DIM_MODEL = 8
 
@@ -220,7 +220,17 @@ def test_predictions_leave_the_residue_probabilities_of_undescribed_candidates_e
     assert output.to_df()["aa_scores"].tolist() == [[0.0, pytest.approx(0.9), pytest.approx(0.8)], []]
 
 
-def test_fit_command_adds_the_head_to_the_checkpoint_inference_loads(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+def test_stacked_pads_every_batch_to_the_longest_candidate() -> None:
+    batches = [torch.arange(n * 2 * length).reshape(n, 2, length) for n, length in ((3, 4), (2, 6), (1, 5))]
+    expected = torch.cat([functional.pad(batch, (0, 6 - batch.size(2)), value=-1) for batch in batches])
+
+    result = fit_confidence_head.stacked(batches, padding_value=-1)
+
+    assert torch.equal(result, expected)
+    assert batches == []
+
+
+def test_fit_adds_the_head_to_the_checkpoint_inference_loads(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.setattr(confidence_head, "BATCH_SPECTRA", 2)
     checkpoint = here() / "tests/test_data/tiny_alphanovo.ckpt"
     overrides = [
@@ -233,30 +243,27 @@ def test_fit_command_adds_the_head_to_the_checkpoint_inference_loads(monkeypatch
         "model.num_return_sequences=2",
         f"logs.path={tmp_path / 'logs'}",
     ]
+    with initialize_config_dir(config_dir=str(here() / "config"), version_base="1.3"):
+        fit_config = compose(
+            config_name="confidence_head",
+            overrides=[
+                f"confidence_head.spectra={here() / 'tests/test_data/Homo_sapiens.hdf'}",
+                f"confidence_head.output={tmp_path / 'with_head.ckpt'}",
+                "confidence_head.n_candidates=3",
+                f"inference.model.checkpoint={checkpoint}",
+                *overrides,
+            ],
+        )
+        inference_config = compose(
+            config_name="inference", overrides=[f"inference.model.checkpoint={tmp_path / 'with_head.ckpt'}", *overrides]
+        )
 
-    result = CliRunner().invoke(
-        app,
-        [
-            str(here() / "tests/test_data/Homo_sapiens.hdf"),
-            "--output",
-            str(tmp_path / "with_head.ckpt"),
-            "--n-candidates",
-            "3",
-            "--",
-            f"inference.model.checkpoint={checkpoint}",
-            *overrides,
-        ],
-    )
+    fit_confidence_head.main.__wrapped__(fit_config)
 
-    assert result.exit_code == 0, result.output
     original = torch.load(checkpoint, map_location="cpu", weights_only=False)["state_dict"]
     written = torch.load(tmp_path / "with_head.ckpt", map_location="cpu", weights_only=False)["state_dict"]
     assert all(torch.equal(written[key], value) for key, value in original.items())
-    with initialize_config_dir(config_dir=str(here() / "config"), version_base="1.3"):
-        config = compose(
-            config_name="inference", overrides=[f"inference.model.checkpoint={tmp_path / 'with_head.ckpt'}", *overrides]
-        )
-    controller = ModelController(config)
+    controller = ModelController(inference_config)
     controller.initialize_model(load_weights=True)
     # The decode returns two candidates, fewer than asked for.
     assert int(controller.model.confidence_head.n_candidates) == 2

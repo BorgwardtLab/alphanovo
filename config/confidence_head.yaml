@@ -1,0 +1,16 @@
+# Root of scripts/fit_confidence_head.py: decodes labelled spectra as scripts/inference.py does and adds the
+# fitted confidence head to the checkpoint.
+defaults:
+  - base
+  - inference_settings
+  - _self_
+
+hydra:
+  searchpath:
+    - file://experiments
+
+confidence_head:
+  spectra: ???
+  output: ???
+  n_candidates: 20
+  seed: 0

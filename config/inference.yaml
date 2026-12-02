@@ -1,25 +1,9 @@
-# Inference entry-point root (scripts/inference.py). Overrides below apply via _self_,
-# so they beat the base group defaults but still yield to CLI args (e.g. model.n_beams=5
-# model.num_return_sequences=10; num_return_sequences may be at most 2 * n_beams).
+# Inference entry-point root (scripts/inference.py).
 defaults:
   - base
+  - inference_settings
   - _self_
 
 hydra:
   searchpath:
     - file://experiments
-
-model:
-  n_beams: 10
-  num_return_sequences: 20
-  prediction_method: constrained
-preprocessing:
-  min_intensity: 0.0
-training:
-  multi_objective:
-    enabled: false
-logs:
-  comet:
-    enable: false
-  wandb:
-    enable: false

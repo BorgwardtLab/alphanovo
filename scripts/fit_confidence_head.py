@@ -1,15 +1,14 @@
+#!/usr/bin/env python3
 """Fit the confidence head on labelled spectra decoded by a trained checkpoint and add it to that checkpoint."""
 
 from collections import defaultdict
 from pathlib import Path
-from typing import Annotated
 
+import hydra
 import torch
-import typer
-from hydra import compose, initialize_config_dir
 from loguru import logger
+from omegaconf import DictConfig
 from pyprojroot import here
-from torch.nn import functional
 
 import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.model.confidence_head import (
@@ -20,41 +19,43 @@ from alphanovo.model.confidence_head import (
     fit,
     validation_spectra,
 )
-from alphanovo.runtime.controller import ModelController
+from alphanovo.runtime import ModelController
 from alphanovo.utils.logging import configure_logging
-
-app = typer.Typer(add_completion=False)
 
 
 def stacked(batches: list[torch.Tensor], padding_value: float) -> torch.Tensor:
-    """Concatenate per-batch tensors of shape ``(B, N, L, ...)``, padded to the longest ``L``."""
+    """Move per-batch tensors of shape ``(B, N, L, ...)`` into one tensor padded to the longest ``L``.
+
+    Each batch is released as soon as it is copied, so the batches and the stacked tensor never both exist in full.
+    ``batches`` is empty afterwards.
+    """
+    first = batches[0]
     length = max(batch.size(2) for batch in batches)
-    return torch.cat(
-        [
-            functional.pad(batch.movedim(2, -1), (0, length - batch.size(2)), value=padding_value).movedim(-1, 2)
-            for batch in batches
-        ]
+    result = torch.empty(
+        (sum(len(batch) for batch in batches), first.size(1), length, *first.shape[3:]), dtype=first.dtype
     )
+    end = len(result)
+    while batches:
+        batch = batches.pop()
+        start = end - len(batch)
+        result[start:end, :, : batch.size(2)] = batch
+        result[start:end, :, batch.size(2) :] = padding_value
+        end = start
+    return result
 
 
-@app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
-def main(
-    context: typer.Context,
-    spectra: Annotated[Path, typer.Argument(help="Labelled spectra: a spectrum library (HDF) or an Arrow data set.")],
-    output: Annotated[Path, typer.Option(help="Checkpoint written: the decoding checkpoint with the fitted head.")],
-    n_candidates: Annotated[int, typer.Option(help="Most best candidates of a spectrum the head describes.")] = 20,
-    seed: int = 0,
-) -> None:
+@hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="confidence_head")
+def main(config: DictConfig) -> None:
     """Decode labelled spectra, fit the head on their candidate lists cut to the first 1 to n candidates, and write
     the checkpoint with the head.
 
-    ``n`` is ``n_candidates`` or the number of candidates the decode returns, whichever is smaller. Hydra overrides
-    after ``--`` choose the checkpoint, the decoding and the data as for ``scripts/inference.py``. A head the
-    checkpoint already holds is replaced.
+    ``n`` is ``confidence_head.n_candidates`` or the number of candidates the decode returns, whichever is smaller.
+    The checkpoint, the decoding and the data are configured as for ``scripts/inference.py``. A head the checkpoint
+    already holds is replaced.
     """
-    configure_logging(output.with_suffix(".log"))
-    with initialize_config_dir(config_dir=str(here() / "config"), version_base="1.3"):
-        config = compose(config_name="inference", overrides=context.args)
+    spectra = Path(config.confidence_head.spectra)
+    output = Path(config.confidence_head.output)
+    configure_logging(output.with_suffix(".log"), level=config.logs.level)
     controller = ModelController(config)
     controller.initialize_model(load_weights=True)
     controller.initialize_data_module(test_paths=[str(spectra)])
@@ -69,7 +70,9 @@ def main(
         on_device = {
             key: value.to(device) if isinstance(value, torch.Tensor) else value for key, value in batch.items()
         }
-        decoded, evidence = model.decode_with_evidence({**on_device, "gt_tokens": None}, n_candidates)
+        decoded, evidence = model.decode_with_evidence(
+            {**on_device, "gt_tokens": None}, config.confidence_head.n_candidates
+        )
         n_spectra, best = evidence.tokens.shape[:2]
         residue_correct, correct = candidate_labels(alphabet, evidence.tokens.cpu(), batch["gt_tokens"])
         parts["tokens"].append(evidence.tokens.cpu())
@@ -101,7 +104,7 @@ def main(
         correct,
         validation.to(device),
         alphabet,
-        seed,
+        config.confidence_head.seed,
     )
     checkpoint = torch.load(
         controller._get_latest_checkpoint(config.inference.model.checkpoint), map_location="cpu", weights_only=False
@@ -117,4 +120,4 @@ def main(
 
 
 if __name__ == "__main__":
-    app()
+    main()
