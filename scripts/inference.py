@@ -103,19 +103,11 @@ def main(config: DictConfig) -> None:
     if not predictions:
         return
 
-    decoded = decode_prediction_table(results.predictions, model_controller.model.alphabet)
-    results.predictions[PREDICTION_COLUMN_PEPTIDE_MODIFIED] = decoded[PREDICTION_COLUMN_PEPTIDE_MODIFIED]
-    results.predictions[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED] = decoded["sequence"]
-    output_path = Path(config.inference.output_path)
-
-    if not config.inference.annotate_predictions:
-        results.save(output_path)
-        logger.info("Saved candidates; prediction annotation is disabled.")
-        return
-
     if model_controller.datamodule is None or model_controller.datamodule.test_dataset is None:
         raise RuntimeError("Test dataset is not initialized.")
-    speclib_flat = _source_spectra(model_controller.datamodule.test_dataset, config)
+    # Candidate-only decodes skip annotation and write the decoded candidates alone.
+    test_dataset = model_controller.datamodule.test_dataset
+    speclib_flat = _source_spectra(test_dataset, config) if config.inference.annotate_predictions else None
     output_path = Path(config.inference.output_path)
     output_path.mkdir(parents=True, exist_ok=True)
     speclib_writer = SpecLibWriter(output_path / f"{name}.hdf")

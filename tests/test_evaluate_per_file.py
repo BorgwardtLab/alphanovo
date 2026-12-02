@@ -4,7 +4,6 @@ import pandas as pd
 from omegaconf import OmegaConf
 from typer.testing import CliRunner
 
-from alphanovo.utils.data import Results
 from scripts import evaluate_per_file
 
 
@@ -29,20 +28,26 @@ def test_cli_evaluates_each_input(tmp_path, monkeypatch):
         def prepare_inference(self):
             pass
 
-        def evaluate_prepared(self, paths, name):
+        def predict_prepared(self, paths):
             assert self.config.inference.compute_metrics
-            assert paths == [inputs / f"{name}.hdf"]
-            captured.append(name)
-            return Results(
-                metrics={"test/mass_precision_recall": {"pep_recall": 0.5}},
-                predictions=pd.DataFrame({"beam_rank": [0]}),
-                name=name,
-            )
+            assert len(paths) == 1
+            assert paths[0].parent == inputs
+            captured.append(paths[0].stem)
+            return ["batch"], None
+
+        def prediction_blocks(self, predictions):
+            assert predictions == ["batch"]
+            yield pd.DataFrame({"beam_rank": [0, 1]})
+
+        def compute_dataset_metrics(self, best):
+            assert len(best) == 1
+            return {"test/mass_precision_recall": {"pep_recall": 0.5}}
 
         def release_inference_data(self):
             pass
 
     monkeypatch.setattr(evaluate_per_file, "build_config", lambda *_args: config)
+    monkeypatch.setattr(evaluate_per_file, "configure_logging", lambda _path: None)
     monkeypatch.setattr(evaluate_per_file, "ModelController", Controller)
     destination = tmp_path / "metrics.csv"
     result = CliRunner().invoke(

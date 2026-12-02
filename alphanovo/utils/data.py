@@ -4,18 +4,13 @@ This script contains utility functions for parallel processing.
 """
 
 import contextlib
-import datetime
 from collections.abc import Callable, Generator, Iterable
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any, SupportsFloat
+from typing import Any
 
 import joblib
 import pandas as pd
 from joblib import Parallel, delayed
 from tqdm import tqdm
-
-type MetricValues = dict[str, SupportsFloat | dict[str, SupportsFloat]]
 
 PREDICTION_COLUMN_SCORE = "score"
 PREDICTION_COLUMN_PEPTIDE_UNMODIFIED = "peptide_prediction_detokenized_unmodified"
@@ -207,15 +202,14 @@ def distribute_function(  # noqa: PLR0913 # Too many arguments
     return xt
 
 
-@dataclass
-class Results:
-    """Results of a model evaluation."""
+def format_metrics(metrics: dict[str, Any]) -> pd.DataFrame:
+    """Flatten dataset metrics into a one-column table.
 
-    metrics: MetricValues | None
-    predictions: pd.DataFrame = field(default_factory=pd.DataFrame)
-    timestamp: str = datetime.datetime.now(tz=datetime.UTC).strftime("%Y-%m-%d_%H-%M-%S")
-    name: str | None = None
-    runtime: datetime.timedelta | None = None
+    Parameters
+    ----------
+    metrics : dict
+        Metric values by name, as floats or scalar tensors. A dict-valued metric
+        contributes one row per entry, named ``<metric>_<key>``.
 
     Returns
     -------
@@ -228,58 +222,5 @@ class Results:
             for key, entry in value.items():
                 flat_metrics[f"{metric_name}_{key}"] = float(entry)
         else:
-            self.metrics_df = None
-
-    def format_metrics(self, metrics: MetricValues) -> pd.DataFrame:
-        """Convert scalar metrics to a single-column table.
-
-        Parameters
-        ----------
-        metrics : MetricValues
-            Scalar metrics or one level of nested metric dictionaries. Numeric values
-            and scalar tensors are converted to floats.
-
-        Returns
-        -------
-        pd.DataFrame
-            A numeric ``value`` column indexed by metric name. Nested names become
-            ``metric_subkey``.
-        """
-        flat_metrics: dict[str, float] = {}
-        for metric_name, value in metrics.items():
-            if isinstance(value, dict):
-                for k, v in value.items():
-                    flat_metrics[f"{metric_name}_{k}"] = float(v)
-            else:
-                flat_metrics[metric_name] = float(value)
-        return pd.DataFrame.from_dict(flat_metrics, orient="index", columns=["value"])
-
-    def save(self, path: Path) -> None:
-        """Save prediction and metric CSVs.
-
-        When metrics are absent, save predictions and remove any existing metrics CSV.
-
-        Parameters
-        ----------
-        path : Path
-            Output directory, created if needed.
-        """
-        path.mkdir(parents=True, exist_ok=True)
-        prediction_path = path / f"{self.name}_predictions.csv"
-        metrics_path = path / f"{self.name}_metrics.csv"
-        self.predictions.to_csv(prediction_path, index=False)
-        if self.metrics_df is None:
-            metrics_path.unlink(missing_ok=True)
-        else:
-            self.metrics_df.to_csv(metrics_path)
-
-    def log_results(self) -> None:
-        logger.info(f"Results for {self.name}:")
-        logger.info(f"Timestamp: {self.timestamp}")
-        for metric_name, value in self.metrics_df.to_dict().items():
-            if isinstance(value, dict):
-                logger.info(f"{metric_name}:")
-                for k, v in value.items():
-                    logger.info(f"  {k}: {v}")
-            else:
-                logger.info(f"{metric_name}: {value}")
+            flat_metrics[metric_name] = float(value)
+    return pd.DataFrame.from_dict(flat_metrics, orient="index", columns=["value"])

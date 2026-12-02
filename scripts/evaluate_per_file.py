@@ -5,7 +5,7 @@ row for the pool. This script evaluates each file separately so that every input
 metrics row.
 
 The model is loaded once and reused across files; only the data module is rebuilt per file. Metrics
-come from ``_compute_dataset_metrics``, i.e. exactly the ``alphanovo.utils.metrics`` set that
+come from ``compute_dataset_metrics``, i.e. exactly the ``alphanovo.utils.metrics`` set that
 ``inference.py`` reports, computed on beam rank 0.
 
 Usage

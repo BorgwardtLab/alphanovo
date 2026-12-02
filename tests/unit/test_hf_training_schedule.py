@@ -281,7 +281,7 @@ def test_initialize_trainer_does_not_resolve_hf_training_schedule(test_config, m
 
 
 @pytest.mark.parametrize("compute_metrics", [False, True])
-def test_evaluate_does_not_resolve_hf_training_schedule(
+def test_inference_does_not_resolve_hf_training_schedule(
     test_config, monkeypatch: pytest.MonkeyPatch, *, compute_metrics: bool
 ) -> None:
     config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
@@ -323,7 +323,6 @@ def test_evaluate_does_not_resolve_hf_training_schedule(
         controller.datamodule = _DataModuleStub()
 
     controller.initialize_data_module = initialize_data_module
-    controller._process_predictions = lambda predictions: pd.DataFrame({"spec_idx": [0]})
 
     controller.prepare_inference()
     predictions, _ = controller.predict_prepared(["/test/split"])

@@ -163,7 +163,7 @@ def test_attach_annotations_distinguishes_beams_for_same_spectrum():
 
 @pytest.fixture
 def inference_output(tmp_path, alphabet, annotation_inputs, monkeypatch):
-    results, library = annotation_inputs
+    predictions, library = annotation_inputs
     library._protein_df = pd.DataFrame()
     library.precursor_df["sequence"] = "PEPTIDEK"
     library.precursor_df["mods"] = ""
@@ -178,9 +178,8 @@ def inference_output(tmp_path, alphabet, annotation_inputs, monkeypatch):
         model=SimpleNamespace(alphabet=alphabet),
         datamodule=SimpleNamespace(test_dataset=dataset),
     )
-    controller.evaluate.side_effect = lambda *args, **kwargs: Results(
-        metrics=None, predictions=results.predictions.copy(deep=True), name=source.stem
-    )
+    controller.predict_prepared.return_value = (["batch"], None)
+    controller.prediction_blocks.side_effect = lambda _batches: iter([predictions.copy(deep=True)])
     monkeypatch.setattr(inference, "ModelController", lambda config: controller)
     return OmegaConf.create(
         {
@@ -190,6 +189,7 @@ def inference_output(tmp_path, alphabet, annotation_inputs, monkeypatch):
                 "output_path": str(tmp_path / "predictions"),
                 "annotate_predictions": True,
                 "save_speclib": False,
+                "compute_metrics": False,
                 "annotation_workers": 1,
             }
         }
@@ -457,7 +457,7 @@ def test_annotation_source_contract(alphabet, annotation_inputs, invalid_source)
         source._precursor_df = pd.concat([source.precursor_df, source.precursor_df.iloc[:1]], ignore_index=True)
         error, match = pd.errors.MergeError, "not a many-to-one merge"
     elif invalid_source == "missing":
-        results.predictions.loc[0, "spec_idx"] = 999
+        predictions.loc[0, "spec_idx"] = 999
         error, match = ValueError, "No spectrum"
     else:
         source._precursor_df = source.precursor_df.drop(columns="charge")
@@ -467,10 +467,10 @@ def test_annotation_source_contract(alphabet, annotation_inputs, invalid_source)
 
 
 def test_annotation_retains_length_restriction(alphabet, encode_tokens, annotation_inputs):
-    results, source = annotation_inputs
-    results.predictions.index = [7, 3, 9]
-    results.predictions["peptide_prediction"] = [[], encode_tokens("A" * 50), encode_tokens("A" * 51)]
-    annotations, library = _annotate(results, alphabet, source, build_speclib=True)
+    predictions, source = annotation_inputs
+    predictions.index = [7, 3, 9]
+    predictions["peptide_prediction"] = [[], encode_tokens("A" * 50), encode_tokens("A" * 51)]
+    annotations, library = _annotate(predictions, alphabet, source, build_speclib=True)
     assert annotations[["spec_idx", "beam_rank"]].to_numpy().tolist() == [[7, 1]]
     assert library.precursor_df["sequence"].tolist() == ["A" * 50]
     predictions = predictions.drop(index=3)

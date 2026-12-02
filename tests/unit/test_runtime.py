@@ -1,7 +1,6 @@
 """Comprehensive tests for the ModelController class."""
 
 import os
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import omegaconf
@@ -507,6 +506,39 @@ class TestPredictionBlocks:
         assert predictions_df["score"].tolist() == pytest.approx([0.2, 0.9])
         assert predictions_df["beam_rank"].tolist() == [0, 0]
 
+    def test_prediction_blocks_equal_one_block(self, controller):
+        """Blocks keep duplicates of one spectrum together and concatenate to the single-block table."""
+        controller.config.model.name = "alphanovo"
+        controller.initialize_trainer()
+        controller.initialize_model(load_weights=False)
+
+        def outputs():
+            return [
+                InferenceOutput(
+                    prediction=torch.tensor([[[1, 2, 3, 0], [1, 2, 4, 0]], [[5, 6, 7, 0], [5, 7, 6, 0]]]),
+                    precursors=torch.tensor([[600.0, 2.0, 301.0], [500.0, 2.0, 251.0]]),
+                    conf=torch.tensor([[0.5, 0.4], [0.9, 0.8]]),
+                    token_scores=torch.tensor([[[0.5, 0.6, 0.7, 0.0]] * 2, [[0.9, 0.8, 0.7, 0.0]] * 2]),
+                    spec_idx=torch.tensor([9, 4]),
+                ),
+                InferenceOutput(
+                    prediction=torch.tensor([[[1, 3, 2, 0], [1, 2, 3, 0]], [[8, 9, 0, 0], [9, 8, 0, 0]]]),
+                    precursors=torch.tensor([[600.0, 2.0, 301.0], [400.0, 2.0, 201.0]]),
+                    conf=torch.tensor([[0.7, 0.3], [0.6, 0.2]]),
+                    token_scores=torch.tensor([[[0.4, 0.4, 0.4, 0.0]] * 2, [[0.3, 0.3, 0.0, 0.0]] * 2]),
+                    spec_idx=torch.tensor([9, 1]),
+                ),
+            ]
+
+        blocks = list(controller._split_prediction_blocks(outputs(), 2))
+
+        assert [block["spec_idx"].unique().tolist() for block in blocks] == [[1, 4], [9]]
+        pd.testing.assert_frame_equal(
+            pd.concat(blocks, ignore_index=True),
+            next(controller._split_prediction_blocks(outputs(), 3)),
+            check_exact=True,
+        )
+
 
 class TestGetLatestCheckpoint:
     """Test latest checkpoint retrieval."""
@@ -621,29 +653,6 @@ class TestTrainWorkflow:
         assert controller.trainer is not None
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
-class TestEvaluateWorkflow:
-    """Test evaluation workflow (high-level integration)."""
-
-    def test_evaluate_basic(self, controller):
-        """Test basic evaluation workflow."""
-        checkpoint_path = Path(controller.config.inference.model.checkpoint)
-
-        # Check if checkpoint exists before attempting evaluation
-        if not checkpoint_path.exists():
-            raise FileNotFoundError(
-                f"Checkpoint file not found: {checkpoint_path}. This test requires a trained model checkpoint."
-            )
-
-        test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
-        results = controller.evaluate(test_files, name="test")
-        assert results is not None
-        assert results.metrics is not None
-        assert "test/mass_precision_recall_batched" in results.metrics
-        assert results.predictions["truth"].notna().all()
-
-
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 class TestPredictWorkflow:
     """Decode a checkpoint and compute metrics from the prediction blocks."""
 
@@ -842,22 +851,3 @@ def test_committed_checkpoint_loads_into_current_model(controller) -> None:
     controller.initialize_model(load_weights=True)
 
     assert controller.model.decoder.token_masses.shape[0] == controller.alphabet.vocab_size
-
-
-@pytest.mark.parametrize(
-    ("operation", "compute_metrics", "include_targets"),
-    [("predict", True, False), ("evaluate", False, False), ("evaluate", True, True)],
-)
-def test_controller_selects_target_loading(controller, tmp_path, operation, compute_metrics, include_targets):
-    controller.config.inference.compute_metrics = compute_metrics
-    controller.trainer = MagicMock()
-    controller.trainer.predict.return_value = []
-    paths = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
-    if operation == "predict":
-        with patch.object(controller, "prepare_inference"):
-            controller.predict(paths, str(tmp_path / "predictions.csv"))
-    else:
-        assert controller.evaluate_prepared(paths) is None
-    loader = controller.trainer.predict.call_args.kwargs["dataloaders"]
-    assert ("sequence" in loader.dataset[0]) is include_targets
-    assert (next(iter(loader))["gt_tokens"] is not None) is include_targets
