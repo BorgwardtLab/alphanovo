@@ -316,7 +316,7 @@ def test_evaluate_does_not_resolve_hf_training_schedule(
     monkeypatch.setattr("alphanovo.runtime.controller.pl.Trainer", _trainer_stub)
 
     controller = ModelController(config)
-    controller.initialize_model = lambda *, load_weights: setattr(controller, "model", object())
+    controller.initialize_model = lambda *, load_weights: setattr(controller, "model", SimpleNamespace())
 
     def initialize_data_module(test_paths):
         assert test_paths == ["/test/split"]

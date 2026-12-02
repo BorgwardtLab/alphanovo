@@ -8,11 +8,10 @@ Batchable metrics reduce registered torchmetrics states across ranks. MassAUC
 computes its precision/recall curve over the complete population.
 """
 
-import inspect
 import warnings
 from abc import ABC, abstractmethod
 from collections import Counter
-from typing import Any, cast
+from typing import Any, cast, override
 
 import jiwer
 import numpy as np
@@ -27,6 +26,45 @@ from alphanovo.utils.window_scoring import (
     compute_isotope_adjusted_precursor_bounds,
     validate_isolation_window_tensor,
 )
+
+
+def novor_matched_residues(
+    masses_targ: list[float], masses_pred: list[float], cum_mass_threshold: float, ind_mass_threshold: float
+) -> np.ndarray:
+    """Mark the predicted residues that match the reference with the Novor method.
+
+    Both peptides are walked from the N-terminus. Where their cumulative masses agree, the predicted residue
+    matches if its own mass also agrees with the reference residue.
+
+    Parameters
+    ----------
+    masses_targ, masses_pred : list[float]
+        Residue masses of the reference and of the predicted peptide.
+    cum_mass_threshold : float
+        Largest cumulative-mass difference in Daltons for two positions to align.
+    ind_mass_threshold : float
+        Largest residue-mass difference in Daltons for aligned residues to match.
+
+    Returns
+    -------
+    np.ndarray
+        Whether each predicted residue matches, shape ``(len(masses_pred),)``.
+    """
+    matched = np.zeros(len(masses_pred), dtype=bool)
+    cum_mass_targ = np.cumsum(masses_targ)
+    cum_mass_pred = np.cumsum(masses_pred)
+
+    i, j = 0, 0
+    while i < len(masses_targ) and j < len(masses_pred):
+        if abs(cum_mass_targ[i] - cum_mass_pred[j]) < cum_mass_threshold:
+            matched[j] = abs(masses_targ[i] - masses_pred[j]) < ind_mass_threshold
+            i += 1
+            j += 1
+        elif cum_mass_pred[j] > cum_mass_targ[i]:
+            i += 1
+        else:
+            j += 1
+    return matched
 
 
 class AbstractPeptideMetric(torchmetrics.Metric, ABC):
@@ -580,41 +618,6 @@ class AminoAcidMetric(AbstractPeptideMetric):
         self.metric_count = torch.tensor(0, device=self.metric_count.device)
 
 
-class MassAlignment(NamedTuple):
-    """Per-spectrum NOVOR counts for one set of peptide pairs and mass tolerances."""
-
-    target_lengths: np.ndarray
-    pred_lengths: np.ndarray
-    matched_residues: np.ndarray
-
-    @property
-    def peptide_matches(self) -> np.ndarray:
-        """Whether a nonempty prediction matches every residue of its target."""
-        return (
-            (self.pred_lengths > 0)
-            & (self.pred_lengths == self.target_lengths)
-            & (self.matched_residues == self.target_lengths)
-        )
-
-    def counts(
-        self, conf: torch.Tensor | np.ndarray | list[float] | None, threshold: float | None
-    ) -> tuple[int, int, int, int, int]:
-        """Count target residues, accepted residues, residue matches, accepted peptides and peptide matches."""
-        accepted = self.pred_lengths > 0
-        if conf is not None and threshold is not None:
-            scores = conf.cpu().numpy() if isinstance(conf, torch.Tensor) else np.asarray(conf)
-            if len(scores) < len(accepted):
-                raise IndexError(f"Only {len(scores)} confidence scores for {len(accepted)} peptide pairs")
-            accepted &= scores[: len(accepted)] >= threshold
-        return (
-            int(self.target_lengths.sum()),
-            int(self.pred_lengths[accepted].sum()),
-            int(self.matched_residues[accepted].sum()),
-            int(accepted.sum()),
-            int((self.peptide_matches & accepted).sum()),
-        )
-
-
 class MassMetrics(AbstractPeptideMetric):
     """Base for peptide mass metrics, adapted from InstaNovo's ``Metrics`` [1]_.
 
@@ -640,9 +643,6 @@ class MassMetrics(AbstractPeptideMetric):
     .. [1] InstaNovo, ``Metrics``.
        https://github.com/instadeepai/InstaNovo/blob/55a9a3ff7c18e2748c0ef7fc6ba3213002ad6a0f/instanovo/utils/metrics.py#L12-L30
     """
-
-    # Whether ``update`` or ``compute_unbatched`` accepts a precomputed ``alignment``.
-    accepts_alignment: ClassVar[bool] = False
 
     def __init__(
         self,
@@ -722,8 +722,6 @@ class MassMetrics(AbstractPeptideMetric):
 
 
 class MassAUC(MassMetrics):
-    accepts_alignment = True
-
     def __init__(self, alphabet: Alphabet, **kwargs) -> None:
         super().__init__(alphabet, **kwargs)
 
@@ -757,15 +755,13 @@ class MassAUC(MassMetrics):
         """Not available: MassAUC needs the whole dataset, see ``compute_unbatched``."""
         raise NotImplementedError("MassAUC cannot be computed from batch state; use compute_unbatched().")
 
-    def compute_unbatched(  # noqa: PLR0913 - shared metric inputs plus the optional NOVOR alignment
+    def compute_unbatched(
         self,
         preds: torch.Tensor | list[torch.Tensor],
         targets: torch.Tensor | list[torch.Tensor],
         prec_mz: torch.Tensor | None = None,
         prec_charge: torch.Tensor | None = None,
         conf: torch.Tensor | None = None,
-        *,
-        alignment: MassAlignment | None = None,
     ) -> float:
         if conf is None:
             raise ValueError("Confidence vector is not provided")
@@ -797,7 +793,8 @@ class MassAUC(MassMetrics):
         .. [1] InstaNovo, ``Metrics.calc_auc`` and ``Metrics._get_pr_curve``.
            https://github.com/instadeepai/InstaNovo/blob/55a9a3ff7c18e2748c0ef7fc6ba3213002ad6a0f/instanovo/utils/metrics.py#L129-L195
         """
-        scores = conf.detach().cpu().numpy()
+        # Upcasting is exact, so cutoffs compare as before and NumPy accepts low-precision scores.
+        scores = conf.detach().cpu().double().numpy()
         emitted = np.array([bool(row) for row in preds]) & np.isfinite(scores)
         ordered = np.flatnonzero(emitted)[np.argsort(scores[emitted])]
         if not len(ordered):
@@ -947,8 +944,6 @@ class MassPrecisionRecallBatched(MassMetrics):
         prec_mz: torch.Tensor | list[torch.Tensor] | None = None,
         prec_charge: torch.Tensor | list[torch.Tensor] | None = None,
         conf: torch.Tensor | list[float] | None = None,
-        *,
-        alignment: MassAlignment | None = None,
     ) -> None:
         counts = mass_metrics.mass_match_counts(
             self.alphabet.get_residue_masses(targets),
@@ -984,7 +979,7 @@ class MassPrecisionRecallBatched(MassMetrics):
 
     def reset(self) -> None:
         """Reset counts and cached results, retaining the metric device."""
-        # The abstract peptide bases have no-op reset hooks.
+        # MassMetrics.reset is a no-op hook.
         torchmetrics.Metric.reset(self)
 
 
@@ -1103,6 +1098,43 @@ class MassMatchesPrecursor(MassMetrics):
         self.delta_mass_ppm_preds_isotope_1 = torch.tensor(0.0, device=self.delta_mass_ppm_preds_isotope_1.device)
         self.count = torch.tensor(0, device=self.count.device)
 
+    def _mass_errors_ppm(
+        self,
+        sequences: torch.Tensor,
+        prec_mz: torch.Tensor,
+        prec_charge: torch.Tensor,
+    ) -> torch.Tensor:
+        """Apply isotope offsets in double precision to the alphabet's float32 precursor m/z."""
+        # MPS supports float32 peptide masses. Apply the double-precision ppm arithmetic on CPU there.
+        ppm_device = torch.device("cpu") if sequences.device.type == "mps" else sequences.device
+        isotopes = torch.tensor(
+            list(range(self.isotope_error_range[0], self.isotope_error_range[1] + 1)),
+            dtype=torch.float64,
+            device=ppm_device,
+        )
+        if sequences.size(1) == 0:
+            return isotopes.new_full((len(sequences), len(isotopes)), torch.inf)
+        if len(isotopes) and ((prec_charge == 0).any() or (prec_mz == 0).any()):
+            raise ZeroDivisionError("Cannot calculate ppm error with zero precursor m/z or charge")
+        peptide_charges = prec_charge.long().to(sequences.device)
+        # Accelerator reductions can change single-peptide rounding at the ppm cutoff.
+        batch_size = max(len(sequences), 1) if sequences.device.type == "cpu" else 1
+        theoretical = (
+            torch.cat(
+                [
+                    self.alphabet.calc_mass_batch_from_tokens(batch, batch_charges)
+                    for batch, batch_charges in zip(
+                        sequences.split(batch_size), peptide_charges.split(batch_size), strict=True
+                    )
+                ]
+            )
+            .to(ppm_device)
+            .double()
+        )
+        observed = prec_mz.to(ppm_device).double().unsqueeze(1)
+        adjusted = observed - isotopes * MASS_ISOTOPE / prec_charge.to(ppm_device).double().unsqueeze(1)
+        return ((theoretical.unsqueeze(1) - adjusted) / observed * 1e6).abs()
+
     def batched_matches_precursor(
         self,
         tokenized_sequences: torch.Tensor,
@@ -1123,28 +1155,16 @@ class MassMatchesPrecursor(MassMetrics):
         tuple[torch.Tensor, torch.Tensor]
             Boolean matches of shape ``(batch,)`` and absolute ppm errors of
             shape ``(batch, isotope_count)``, both on the token device. Errors
-            use the default floating dtype; matching uses their float64 values.
+            use the default floating dtype (float32 on MPS); matching uses their
+            float64 values.
         """
         assert tokenized_sequences.ndim == 2
         assert prec_mz.shape == prec_charge.shape == tokenized_sequences.shape[:1]
-        isotope_min, isotope_max = self.isotope_error_range
-        isotope_count = len(range(isotope_min, isotope_max + 1))
-        if tokenized_sequences.shape[1] == 0:
-            errors_ppm = torch.full(
-                (tokenized_sequences.shape[0], isotope_count),
-                float("inf"),
-                device=tokenized_sequences.device,
-                dtype=torch.float64,
-            )
-        else:
-            charges = prec_charge.to(device=tokenized_sequences.device)
-            mz_theoretical = self.alphabet.calc_mass_batch_from_tokens(tokenized_sequences, charges.long()).double()
-            mz_measured = prec_mz.to(device=tokenized_sequences.device, dtype=torch.float64)
-            isotopes = torch.arange(isotope_count, device=tokenized_sequences.device, dtype=torch.float64) + isotope_min
-            isotope_shift = isotopes[None, :] * MASS_ISOTOPE / charges.double()[:, None]
-            delta_mz = mz_theoretical[:, None] - (mz_measured[:, None] - isotope_shift)
-            errors_ppm = (delta_mz / mz_measured[:, None] * 10**6).abs()
-        return (errors_ppm < self.match_tolerance).any(dim=1), errors_ppm.to(torch.get_default_dtype())
+        errors = self._mass_errors_ppm(tokenized_sequences, prec_mz, prec_charge)
+        matches = (errors < self.match_tolerance).any(dim=1)
+        device = tokenized_sequences.device
+        dtype = torch.float32 if device.type == "mps" else torch.get_default_dtype()
+        return matches.to(device), errors.to(dtype).to(device)
 
 
 class PrecursorMatchRate(MassMetrics):

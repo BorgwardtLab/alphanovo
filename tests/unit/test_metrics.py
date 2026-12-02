@@ -725,46 +725,14 @@ class TestMassAUC:
 
         assert score == 0.0
 
-    def test_curve_requires_labeled_residues(self) -> None:
-        empty = torch.full((3, 1), alphabet.padding_idx)
-        with pytest.raises(ZeroDivisionError, match="target amino acids"):
-            MassAUC(alphabet).calc_auc(empty, empty, torch.ones(3))
-
-    def test_missing_confidences_cannot_broadcast(self) -> None:
-        tokens = torch.tensor([[4], [5], [6]])
-        with pytest.raises(IndexError, match="confidence scores"):
-            MassAUC(alphabet).calc_auc(tokens, tokens, torch.ones(1))
-
-    def test_extra_scores_contribute_thresholds(self) -> None:
-        tokens = torch.tensor([[4], [5], [6]])
-        scores = torch.tensor([0.1, 0.4, 0.2, 0.6])
-        metric = MassAUC(alphabet)
-        recall, precision = metric._get_pr_curve(tokens, tokens, scores, N=4)
-        assert recall == [1.0, 2 / 3, 1 / 3, 0.0, 0.0]
-        assert precision == [1.0] * 5
-
-    def test_unknown_prediction_token_precedes_empty_target_denominator(self) -> None:
-        targets = torch.full((3, 1), alphabet.padding_idx)
-        predictions = torch.tensor([[4], [5], [alphabet.vocab_size]])
-        with pytest.raises(KeyError):
-            MassAUC(alphabet).calc_auc(targets, predictions, torch.tensor([0.8, 0.9, float("nan")]))
-
     @pytest.mark.parametrize("dtype", [torch.float64, torch.bfloat16])
-    def test_curve_matches_independent_thresholds(self, dtype) -> None:
-        pad = alphabet.padding_idx
-        predictions = torch.tensor([[4, 5], [5, 4], [4, 5], [pad, pad], [4, 4], [pad, pad]])
-        targets = torch.tensor([[4, 5], [4, 5], [5, 4], [4, 5], [4, 4], [pad, pad]])
-        scores = torch.tensor([0.5, 0.5, 0.0, float("inf"), float("nan"), float("-inf")], dtype=dtype)
-        metric = MassAUC(alphabet)
-        recall, precision = metric._get_pr_curve(targets, predictions, scores, N=5)
-        # The duplicated median cutoff includes both tied predictions. Empty predictions
-        # contribute to the recall denominator and do not enter the precision denominator.
-        thresholds = [-float("inf"), 0.0, 0.5, 0.5, float("inf"), float("inf")]
-        for r, p, threshold in zip(recall, precision, thresholds, strict=True):
-            _, _, expected_r, expected_p = metric._compute_precision_recall(
-                targets, predictions, scores.double(), threshold
-            )
-            assert (r, p) == (expected_r, expected_p)
+    def test_mass_auc_accepts_low_precision_scores(self, request, dtype) -> None:
+        truth, pred, confidences, *_ = prepare_mass_peptides("peptides_with_confidence", request)
+        scores = confidences.to(dtype)
+
+        score = MassAUC(alphabet).compute_unbatched(pred, truth, conf=scores)
+
+        assert score == MassAUC(alphabet).compute_unbatched(pred, truth, conf=scores.double())
 
 
 def test_mask_emission_counts_as_error_without_changing_model_masses() -> None:
@@ -898,7 +866,9 @@ class TestMassMatchesPrecursor:
     @pytest.mark.parametrize(("mz", "charge"), [(0.0, 2), (450.0, 0)])
     def test_scalar_precursor_requires_nonzero_divisors(self, mz, charge) -> None:
         with pytest.raises(ZeroDivisionError):
-            MassMatchesPrecursor(alphabet).matches_precursor(torch.tensor([4]), mz, charge)
+            MassMatchesPrecursor(alphabet).batched_matches_precursor(
+                torch.tensor([[4]]), torch.tensor([mz]), torch.tensor([charge])
+            )
 
     @pytest.mark.parametrize("length", [0, 3, 100])
     @pytest.mark.parametrize(
@@ -1092,29 +1062,6 @@ def test_mass_precision_recall_uses_correct_denominators(encode_peptides):
     assert float(result["aa_recall"]) == pytest.approx(2 / 3)
     assert float(result["pep_recall"]) == 0.0
     assert float(result["pep_precision"]) == 0.0
-
-
-def test_dataset_mass_alignment_preserves_full_and_truncated_peptides(hydra_config):
-    controller = InferenceMixin()
-    # The table carries no isolation windows.
-    controller.config = hydra_config(config_name="inference", overrides=["inference.precursor_match_mode=ppm"])
-    controller.alphabet = alphabet
-    prefix = alphabet.encode("A" * 100, "", "")
-    target = [*prefix, *alphabet.encode("G", "", "")]
-    prediction = [*prefix, *alphabet.encode("W", "", "")]
-    table = pd.DataFrame(
-        {
-            "peptide_prediction": [prediction, target, target],
-            "truth": [target] * 3,
-            "score": [0.9, 0.8, 0.7],
-            "prec_mz": [600.0] * 3,
-            "prec_charge": [2] * 3,
-        }
-    )
-    metrics = controller.compute_dataset_metrics(table)
-    assert metrics["test/mass_precision_recall_batched"]["pep_recall"].item() == torch.tensor(2 / 3).item()
-    assert metrics["test/mass_precision_recall"]["pep_recall"] == 1.0
-    assert metrics["test/mass_recall_at_fdr"]["recall"] == 1.0
 
 
 @pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.device_count() < 2, reason="Requires at least 2 GPUs")

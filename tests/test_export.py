@@ -19,6 +19,7 @@ from alphanovo.utils.data import PREDICTION_COLUMN_BAGS
 from alphanovo.utils.fragment_annotation import annotate_fragments
 from alphanovo.utils.prediction_speclib_writer import (
     ANNOTATION_COLUMNS,
+    CANDIDATE_IDENTITY,
     PRECURSOR_METRICS,
     SPECTRUM_IDENTITY,
     SpecLibWriter,
@@ -189,6 +190,7 @@ def inference_output(tmp_path, alphabet, annotation_inputs, monkeypatch):
                 "output_path": str(tmp_path / "predictions"),
                 "annotate_predictions": True,
                 "save_speclib": False,
+                "annotation_workers": 1,
             }
         }
     )
@@ -468,9 +470,7 @@ def test_annotation_retains_length_restriction(alphabet, encode_tokens, annotati
     results, source = annotation_inputs
     results.predictions.index = [7, 3, 9]
     results.predictions["peptide_prediction"] = [[], encode_tokens("A" * 50), encode_tokens("A" * 51)]
-    annotations, library = annotate_predictions(
-        results=results, alphabet=alphabet, speclib_flat=source, build_speclib=True
-    )
+    annotations, library = _annotate(results, alphabet, source, build_speclib=True)
     assert annotations[["spec_idx", "beam_rank"]].to_numpy().tolist() == [[7, 1]]
     assert library.precursor_df["sequence"].tolist() == ["A" * 50]
     predictions = predictions.drop(index=3)

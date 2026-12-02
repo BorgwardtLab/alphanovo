@@ -573,6 +573,8 @@ class InferenceMixin:
                 output.chosen_direction = output.chosen_direction.unsqueeze(1)
             if output.token_scores is not None and output.token_scores.dim() == 2:
                 output.token_scores = output.token_scores.unsqueeze(1)
+            if output.head_confidence is not None and output.head_confidence.dim() == 1:
+                output.head_confidence = output.head_confidence.unsqueeze(1)
 
             num_beams = output.prediction.shape[1]
             batch_size = output.prediction.shape[0]
@@ -585,9 +587,12 @@ class InferenceMixin:
             token_scores_flat = (
                 output.token_scores.reshape(batch_size * num_beams, -1) if output.token_scores is not None else None
             )
+            head_confidence_flat = (
+                output.head_confidence.reshape(batch_size * num_beams) if output.head_confidence is not None else None
+            )
             spec_idx_flat = output.spec_idx.repeat_interleave(num_beams)
             gt_flat = output.gt_tokens.repeat_interleave(num_beams, dim=0) if output.gt_tokens is not None else None
-            prec_flat = output.precursors.repeat_interleave(num_beams, dim=0) if output.precursors is not None else None
+            prec_flat = output.precursors.repeat_interleave(num_beams, dim=0)
             isolation_windows_flat = (
                 output.isolation_windows.repeat_interleave(num_beams, dim=0)
                 if output.isolation_windows is not None
@@ -604,10 +609,13 @@ class InferenceMixin:
                 isolation_windows=isolation_windows_flat,
                 chosen_direction=chosen_direction_flat,
                 token_scores=token_scores_flat,
+                head_confidence=head_confidence_flat,
             )
+            predicted_mz = self.alphabet.calc_mass_batch_from_tokens(pred_flat, prec_flat[:, 1].long())
             predictions_df = InferenceOutput.to_df(flat_output)
             predictions_df["beam_rank"] = beam_ranks.tolist()
             predictions_df.rename(columns={"conf": PREDICTION_COLUMN_SCORE}, inplace=True)
+            predictions_df["predicted_mz"] = predicted_mz.tolist()
         else:
             predictions = flatten_lists(predictions)
             predictions_df = pd.DataFrame(
@@ -623,17 +631,13 @@ class InferenceMixin:
                 ],
             )
             predictions_df["beam_rank"] = 0
-
-        if "peptide_prediction" in predictions_df.columns and "prec_charge" in predictions_df.columns:
-            predictions_df = canonicalize_predictions(predictions_df, beam_zero_only=False)
+            predictions_df = predictions_df.map(_tensor_to_list)
             predictions_df["predicted_mz"] = [
                 self.alphabet.get_sequence_mass(seq, int(charge))
-                for seq, charge in zip(
-                    predictions_df["peptide_prediction"], predictions_df["prec_charge"], strict=False
-                )
+                for seq, charge in zip(predictions_df["peptide_prediction"], predictions_df["prec_charge"], strict=True)
             ]
 
-        return predictions_df.map(_tensor_to_list)
+        return canonicalize_predictions(predictions_df, beam_zero_only=False)
 
     def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, float]:
         """Compute metrics for the dataset predictions."""
@@ -641,7 +645,7 @@ class InferenceMixin:
             predictions_df = predictions_df[predictions_df["beam_rank"] == 0].reset_index(drop=True)
         metric_values = {}
         logger.info(f"Computing metrics for {len(predictions_df)} predictions")
-        batchable_metrics = get_batchable_metrics(
+        metrics = get_batchable_metrics(
             "test",
             self.alphabet,
             precursor_mass_tol=self.config.inference.precursor_mass_tol,
@@ -651,10 +655,14 @@ class InferenceMixin:
                 int(self.config.inference.isotope_error_range[1]),
             ),
         )
-        unbatchable_metrics = get_unbatchable_metrics("test", self.alphabet)
+        metrics.update(get_unbatchable_metrics("test", self.alphabet))
 
-        pred_sequences = coerce_token_sequences(predictions_df["peptide_prediction"].tolist())
-        target_sequences = coerce_token_sequences(predictions_df["truth"].tolist())
+        def padded_tokens(column: str) -> torch.Tensor:
+            sequences = coerce_token_sequences(predictions_df[column])
+            return pad_sequence(sequences, batch_first=True, padding_value=self.alphabet.padding_idx)
+
+        pred_sequences = padded_tokens("peptide_prediction")
+        target_sequences = padded_tokens("truth")
         prec_mz = torch.tensor(predictions_df["prec_mz"].values)
         prec_charge = torch.tensor(predictions_df["prec_charge"].values)
         scores = torch.as_tensor(pd.to_numeric(predictions_df[PREDICTION_COLUMN_SCORE], errors="coerce").to_numpy())
@@ -665,38 +673,23 @@ class InferenceMixin:
             else None
         )
 
+        inputs: dict[str, torch.Tensor | None] = {
+            "preds": pred_sequences,
+            "targets": target_sequences,
+            "prec_mz": prec_mz,
+            "prec_charge": prec_charge,
+            "conf": scores,
+        }
         with create_progress_bar(show_progress=True) as progress:
-            task = progress.add_task(
-                "[cyan]Computing metrics...",
-                total=len(batchable_metrics) + len(unbatchable_metrics),
-            )
-            for metric in batchable_metrics:
-                progress.update(task, advance=1, description=f"[cyan]Computing {metric}...")
-                extra = (
-                    {"isolation_windows": isolation_windows}
-                    if batchable_metrics[metric].isolation_windows_required
-                    else {}
-                )
-                batchable_metrics[metric].update(
-                    preds=pred_sequences,
-                    targets=target_sequences,
-                    prec_mz=prec_mz,
-                    prec_charge=prec_charge,
-                    conf=scores,
-                    **extra,
-                )
-                metric_values[metric] = batchable_metrics[metric].compute()
-            for metric in unbatchable_metrics:
-                progress.update(
-                    task,
-                    advance=1,
-                    description=f"[cyan]Computing {metric}...",
-                )
-                metric_values[metric] = unbatchable_metrics[metric].compute_unbatched(
-                    preds=pred_sequences,
-                    targets=target_sequences,
-                    prec_mz=prec_mz,
-                    prec_charge=prec_charge,
-                    conf=scores,
-                )
+            task = progress.add_task("[cyan]Computing metrics...", total=len(metrics))
+            for name, metric in metrics.items():
+                progress.update(task, advance=1, description=f"[cyan]Computing {name}...")
+                kwargs = inputs.copy()
+                if metric.isolation_windows_required:
+                    kwargs["isolation_windows"] = isolation_windows
+                if metric.is_batchable:
+                    metric.update(**kwargs)
+                    metric_values[name] = metric.compute()
+                else:
+                    metric_values[name] = metric.compute_unbatched(**kwargs)
         return metric_values

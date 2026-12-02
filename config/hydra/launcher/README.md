@@ -1,7 +1,9 @@
 # Slurm launchers
 
 Hydra/Submitit presets define cluster partitions, GPU requests, CPU/memory,
-wall time and node counts. Select one from the repository root:
+wall time and node counts. Training batch sizes come from `config/train.yaml`, and
+`hardware=<card>` selects inference batch sizes, precision and attention settings.
+Select a preset from the repository root:
 
 ```bash
 uv run python scripts/train.py hydra/launcher=slurm_raven_a100_gpu1 --multirun

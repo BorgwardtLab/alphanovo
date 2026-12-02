@@ -1,6 +1,6 @@
 # @package _global_
 defaults:
-  - override /loaders: h100
+  - override /hardware: h100
   - override /hydra/launcher: slurm_mpib_h100_hpcl91
 
 inference:

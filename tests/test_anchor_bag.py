@@ -118,6 +118,8 @@ class TestPartiallyResolvedSequence:
         assert (ab.n_resolved, ab.n_unresolved) == (4, 3)
         assert ab.resolution_ratio == pytest.approx(4 / 7)
         assert ab.bond_coverage_ratio == pytest.approx(4 / 6)
+        ab.elements[2] = Counter("M")
+        assert ab.to_string() == "PE[M]DE"
 
     def test_n_bags(self):
         """Count of bag segments."""

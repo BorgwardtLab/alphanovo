@@ -109,6 +109,7 @@ def main(config: DictConfig) -> None:
     output_path = Path(config.inference.output_path)
 
     if not config.inference.annotate_predictions:
+        results.save(output_path)
         logger.info("Saved candidates; prediction annotation is disabled.")
         return
 
