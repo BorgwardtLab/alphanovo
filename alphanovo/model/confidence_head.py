@@ -116,6 +116,26 @@ def residue_tokens(tokens: torch.Tensor, padding_idx: int, eos_idx: int) -> torc
     return scored_tokens(tokens, padding_idx) & (tokens != eos_idx)
 
 
+def _precursor_error_ppm(
+    precursor_mz: torch.Tensor,
+    candidate_mz: torch.Tensor,
+    charge: torch.Tensor,
+    isotopes: torch.Tensor,
+) -> torch.Tensor:
+    """Compute signed precursor mass error in ppm across candidate isotope offsets in float64."""
+    device = candidate_mz.device
+    # MPS does not support float64; move to CPU before casting to float64 to preserve precision.
+    compute_device = torch.device("cpu") if device.type == "mps" else device
+    precursor_mz_f64 = precursor_mz.to(compute_device).double()[:, None, None]
+    charge_f64 = charge.to(compute_device).double()[:, None, None]
+    isotopes_f64 = isotopes.to(compute_device).double()
+    candidate_mz_f64 = candidate_mz.to(compute_device).double()
+
+    observed_mz = precursor_mz_f64 - isotopes_f64 * MASS_ISOTOPE / charge_f64
+    error_ppm = (observed_mz - candidate_mz_f64) / candidate_mz_f64 * 1e6
+    return error_ppm.float().to(device) if device.type == "mps" else error_ppm
+
+
 def candidate_features(  # noqa: PLR0913 # the decode output and the precursor, one argument each
     tokens: torch.Tensor,
     token_features: torch.Tensor,
@@ -179,10 +199,7 @@ def candidate_features(  # noqa: PLR0913 # the decode output and the precursor, 
         tokens.flatten(0, 1), charge.float().repeat_interleave(n_candidates)
     ).view(n_spectra, n_candidates, 1)
     isotopes = torch.arange(isotope_error_range[0], isotope_error_range[1] + 1, device=tokens.device)
-    observed_mz = (
-        precursor_mz.double()[:, None, None] - isotopes.double() * MASS_ISOTOPE / charge.double()[:, None, None]
-    )
-    error_ppm = (observed_mz - candidate_mz.double()) / candidate_mz.double() * 1e6
+    error_ppm = _precursor_error_ppm(precursor_mz, candidate_mz, charge, isotopes)
     nearest = error_ppm.abs().argmin(dim=-1, keepdim=True)
     precursor_error = (error_ppm.gather(-1, nearest).squeeze(-1) / PRECURSOR_ERROR_UNIT_PPM).float()
     precursor_error = precursor_error.clamp(-PRECURSOR_ERROR_UNITS_MAX, PRECURSOR_ERROR_UNITS_MAX)
