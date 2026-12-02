@@ -661,10 +661,17 @@ class InferenceHelpersMixin:
         return val_targets, val_logits
 
     def _validate_forward_inputs(
-        self, encoder_outputs: BaseModelOutput | None, precursors: torch.Tensor | None
+        self,
+        encoder_outputs: BaseModelOutput | None,
+        precursors: torch.Tensor | None,
+        encoder_attention_mask: torch.Tensor | None,
     ) -> None:
         """Validate the inputs to the forward method."""
         if encoder_outputs is None:
             raise ValueError("encoder_outputs must be provided.")
         if precursors is None:
             raise ValueError("precursors must be provided to condition generation.")
+        if encoder_attention_mask is None:
+            raise ValueError(
+                "encoder_attention_mask must be provided; encode_inputs returns it with the encoder outputs."
+            )

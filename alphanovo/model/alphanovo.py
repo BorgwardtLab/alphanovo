@@ -482,8 +482,8 @@ class AlphaNovo(
             contains only the newest token.
         encoder_outputs : BaseModelOutput, optional
             Encoded spectrum representations.
-        encoder_attention_mask : torch.Tensor, optional
-            Boolean encoder padding mask of shape ``(B, S)``.
+        encoder_attention_mask : torch.Tensor
+            Boolean encoder padding mask of shape ``(B, S)``, True at padded peaks. Required.
         precursors : torch.Tensor, optional
             Precursor features of shape ``(B, 3)`` or ``(B, 4)``.
         encoder_mz : torch.Tensor, optional
@@ -516,7 +516,7 @@ class AlphaNovo(
         The `context` parameter is the projected context vector, already transformed from
         raw context_dim to dim_model. It is prepared via `_get_context()`.
         """
-        self._validate_forward_inputs(encoder_outputs, precursors)
+        self._validate_forward_inputs(encoder_outputs, precursors, encoder_attention_mask)
 
         memory: torch.Tensor = cast("torch.Tensor", encoder_outputs.last_hidden_state)
         memory_key_padding_mask = encoder_attention_mask
