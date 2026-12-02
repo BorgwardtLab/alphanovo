@@ -19,6 +19,7 @@ from loguru import logger
 from matplotlib.axes import Axes
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
+from matplotlib.markers import MarkerStyle
 from matplotlib.ticker import FuncFormatter, LogLocator, MaxNLocator, NullFormatter
 from matplotlib.transforms import Bbox
 from matplotlib.typing import ColorType
@@ -49,16 +50,16 @@ MAIN_TO_DETAIL_HEIGHT = 1.85
 LEGEND_COLUMNS = 6
 X = "throughput_median"
 MARKERS = {
-    "AdaNovo": "h",
-    "Casanovo": "o",
-    "ContraNovo": "s",
-    "InstaNovo": "d",
-    "InstaNovo+": "D",
-    "ModaNovo": "p",
-    "PiPrimeNovo": "P",
-    "RefineNovo": "X",
-    "RNoVA": "<",
-    "XuanjiNovo": ">",
+    "AdaNovo": "v",
+    "Casanovo": "D",
+    "ContraNovo": "<",
+    "InstaNovo": "s",
+    "InstaNovo+": "^",
+    "ModaNovo": "P",
+    "PiPrimeNovo": "X",
+    "RefineNovo": ">",
+    "RNoVA": "*",
+    "XuanjiNovo": "x",
 }
 # RNoVA's rate combines separately timed workflow phases instead of one end-to-end run.
 PHASE_ESTIMATE = "RNoVA"
@@ -116,7 +117,15 @@ def headline_points(data: pd.DataFrame) -> pd.DataFrame:
     return points
 
 
+def marker_edge(marker: str | None, color: ColorType) -> tuple[ColorType, float]:
+    """Outline filled markers in ink and draw line-only markers, such as ``x``, in the model colour."""
+    if marker is None or MarkerStyle(marker).is_filled():
+        return INK, 0.35
+    return color, 0.8
+
+
 def legend_item(label: str, color: ColorType, marker: str | None, *, line: bool = False) -> Line2D:
+    edge, edge_width = marker_edge(marker, color)
     return Line2D(
         [],
         [],
@@ -124,8 +133,8 @@ def legend_item(label: str, color: ColorType, marker: str | None, *, line: bool 
         color=color,
         marker=marker,
         markersize=4,
-        markeredgewidth=0.35,
-        markeredgecolor=INK,
+        markeredgewidth=edge_width,
+        markeredgecolor=edge,
         lw=0.8,
         linestyle="-" if line else "none",
     )
@@ -240,7 +249,8 @@ def throughput_limits(axis: Axes, rates: pd.Series) -> None:
 def draw_interval(ax: Axes, row: pd.Series, color: ColorType, marker: str) -> None:
     """Draw a point with its repeat throughput range and 95% recall interval."""
     x, y = row[X], 100 * row.recall
-    ax.plot(x, y, marker=marker, color=color, ms=3.7, mec=INK, mew=0.35, ls="none", zorder=4)
+    edge, edge_width = marker_edge(marker, color)
+    ax.plot(x, y, marker=marker, color=color, ms=3.7, mec=edge, mew=edge_width, ls="none", zorder=4)
     if pd.notna(row.throughput_min) and pd.notna(row.throughput_max):
         ax.plot(
             [row.throughput_min, row.throughput_max],
