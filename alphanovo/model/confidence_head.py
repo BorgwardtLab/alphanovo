@@ -117,6 +117,11 @@ def scored_tokens(tokens: torch.Tensor, padding_idx: int) -> torch.Tensor:
     return scored
 
 
+def residue_tokens(tokens: torch.Tensor, padding_idx: int, eos_idx: int) -> torch.Tensor:
+    """Positions of the residues: the scored tokens but the EOS token."""
+    return scored_tokens(tokens, padding_idx) & (tokens != eos_idx)
+
+
 def candidate_features(  # noqa: PLR0913 # the decode output and the precursor, one argument each
     evidence: CandidateEvidence,
     conf: torch.Tensor,
@@ -363,36 +368,40 @@ class ConfidenceHead(nn.Module):
         self.score_weight = nn.Parameter(torch.ones(()))
 
     def forward(
-        self, evidence: CandidateEvidence, features: torch.Tensor, padding_idx: int, eos_idx: int
+        self, evidence: CandidateEvidence, features: torch.Tensor, rank: torch.Tensor, padding_idx: int, eos_idx: int
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Residue and candidate logits.
+        """Residue and candidate logits of rows that each describe one candidate in one candidate list.
+
+        The tokens of a candidate are described once and shared by every row of the candidate.
 
         Parameters
         ----------
         evidence : CandidateEvidence
-            Evidence for candidates with any leading shape ``S`` in place of ``(B, N)``.
+            Evidence for ``N`` candidates of ``B`` spectra.
         features : torch.Tensor
-            ``FEATURE_NAMES`` of the candidates, shape ``(*S, len(FEATURE_NAMES))``.
+            ``FEATURE_NAMES`` of the rows, shape ``(B, M, len(FEATURE_NAMES))``.
+        rank : torch.Tensor
+            Candidate every row describes, shape ``(M,)``.
         padding_idx, eos_idx : int
             Padding and EOS token ids of the vocabulary.
 
         Returns
         -------
         residue_logits : torch.Tensor
-            Logit that each token is right, meaningful at residues only, shape ``(*S, L)``.
+            Logit that each token is right, meaningful at residues only, shape ``(B, M, L)``.
         logits : torch.Tensor
-            Logit that each candidate is right, shape ``S``.
+            Logit that each row's candidate is right, shape ``(B, M)``.
         """
-        tokens = evidence.tokens
-        standardised = (features - self.feature_mean) / self.feature_deviation
         token_features = (evidence.token_features.float() - self.token_feature_mean) / self.token_feature_deviation
-        hidden = (
-            self.feature_projection(standardised).unsqueeze(-2)
-            + self.token_feature_projection(token_features)
+        described = (
+            self.token_feature_projection(token_features)
             + self.state_projection(self.state_norm(evidence.states.float()))
-            + self.token_embedding(tokens)
+            + self.token_embedding(evidence.tokens)
         )
-        residues = (scored_tokens(tokens, padding_idx) & (tokens != eos_idx)).unsqueeze(-1).float()
+        tokens = evidence.tokens[:, rank]
+        standardised = (features - self.feature_mean) / self.feature_deviation
+        hidden = self.feature_projection(standardised).unsqueeze(-2) + described[:, rank]
+        residues = residue_tokens(tokens, padding_idx, eos_idx).unsqueeze(-1).float()
         pooled = (hidden * residues).sum(dim=-2) / residues.sum(dim=-2).clamp_min(1.0)
         after_last = ((tokens != padding_idx).sum(dim=-1, keepdim=True) - 1).clamp_min(0)
         final = hidden.gather(-2, after_last.unsqueeze(-1).expand(*hidden.shape[:-2], 1, hidden.size(-1))).squeeze(-2)
@@ -435,18 +444,21 @@ class ConfidenceHead(nn.Module):
     def confidence(  # noqa: PLR0913 # the decode output and the precursor, one argument each
         self,
         evidence: CandidateEvidence,
+        prediction: torch.Tensor,
         conf: torch.Tensor,
         chosen_direction: torch.Tensor,
         precursors: torch.Tensor,
         alphabet: Alphabet,
         isotope_error_range: tuple[int, int],
-    ) -> torch.Tensor:
-        """Confidence of every returned candidate.
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Confidence of every returned candidate and of each of its residues.
 
         Parameters
         ----------
         evidence : CandidateEvidence
             Evidence for the best ``min(N, n_candidates)`` candidates of every spectrum.
+        prediction : torch.Tensor
+            Token ids of all returned candidates, shape ``(B, N, L)`` or ``(B, L)``.
         conf, chosen_direction : torch.Tensor
             Scores and generating decoders of all returned candidates, shape ``(B, N)`` or ``(B,)``.
         precursors : torch.Tensor
@@ -456,10 +468,13 @@ class ConfidenceHead(nn.Module):
 
         Returns
         -------
-        torch.Tensor
+        probability : torch.Tensor
             Probability that each candidate is right, NaN behind the described ones, shaped like ``conf``.
+        residue_probability : torch.Tensor
+            Probability that each residue is right, aligned with ``prediction`` and shaped like it, 0.0 at the CLS
+            and EOS tokens and at padding, NaN for the candidates behind the described ones.
         """
-        n_spectra, best = evidence.tokens.shape[:2]
+        n_spectra, best, length = evidence.tokens.shape
         returned_conf = conf.reshape(n_spectra, -1)
         with torch.autocast(device_type=conf.device.type, enabled=False):
             features = candidate_features(
@@ -471,8 +486,16 @@ class ConfidenceHead(nn.Module):
                 alphabet,
                 isotope_error_range,
             )
-            probability = self(evidence, features, alphabet.padding_idx, alphabet.eos_idx)[1].sigmoid()
-        return functional.pad(probability, (0, returned_conf.size(1) - best), value=math.nan).reshape(conf.shape)
+            rank = torch.arange(best, device=features.device)
+            residue_logits, logits = self(evidence, features, rank, alphabet.padding_idx, alphabet.eos_idx)
+        residues = residue_tokens(evidence.tokens, alphabet.padding_idx, alphabet.eos_idx)
+        residue_probability = torch.full(
+            (n_spectra, returned_conf.size(1), prediction.size(-1)), math.nan, device=prediction.device
+        )
+        residue_probability[:, :best] = 0.0
+        residue_probability[:, :best, :length] = residue_logits.sigmoid() * residues
+        probability = functional.pad(logits.sigmoid(), (0, returned_conf.size(1) - best), value=math.nan)
+        return probability.reshape(conf.shape), residue_probability.reshape(prediction.shape)
 
 
 def fit(  # noqa: PLR0913 # the evidence, its features and its labels, one argument each
@@ -515,9 +538,10 @@ def fit(  # noqa: PLR0913 # the evidence, its features and its labels, one argum
     head : ConfidenceHead
         The fitted head in evaluation mode.
     validation_loss : float
-        Candidate loss on the ``validation`` spectra.
+        Candidate loss on the ``validation`` spectra, NaN without any.
     """
     device = features.device
+    rank = rank.to(device)
     fitted = (~validation).nonzero().squeeze(1).cpu()
     scored = scored_tokens(evidence.tokens[fitted], alphabet.padding_idx)
     token_features = evidence.token_features[fitted][scored].float()
@@ -541,16 +565,22 @@ def fit(  # noqa: PLR0913 # the evidence, its features and its labels, one argum
     )
 
     def losses(spectra: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        rows = (spectra[:, None], rank[None, :])
+        length = int((evidence.tokens[spectra] != alphabet.padding_idx).sum(dim=-1).max())
         batch = CandidateEvidence(
-            *(field[rows].to(device) for field in (evidence.tokens, evidence.states, evidence.token_features))
+            *(
+                field[spectra, :, :length].to(device)
+                for field in (evidence.tokens, evidence.states, evidence.token_features)
+            )
         )
-        residue_logits, logits = head(batch, features[spectra.to(device)], alphabet.padding_idx, alphabet.eos_idx)
-        residues = scored_tokens(batch.tokens, alphabet.padding_idx) & (batch.tokens != alphabet.eos_idx)
+        residue_logits, logits = head(batch, features[spectra.to(device)], rank, alphabet.padding_idx, alphabet.eos_idx)
+        residues = residue_tokens(batch.tokens[:, rank], alphabet.padding_idx, alphabet.eos_idx)
         residue_loss = functional.binary_cross_entropy_with_logits(
-            residue_logits[residues], residue_correct[rows].to(device)[residues].float()
+            residue_logits[residues], residue_correct[spectra, :, :length].to(device)[:, rank][residues].float()
         )
-        return functional.binary_cross_entropy_with_logits(logits, correct[rows].to(device).float()), residue_loss
+        candidate_loss = functional.binary_cross_entropy_with_logits(
+            logits, correct[spectra].to(device)[:, rank].float()
+        )
+        return candidate_loss, residue_loss
 
     generator = np.random.default_rng(seed)
     steps_per_epoch = len(fitted) // BATCH_SPECTRA
@@ -575,6 +605,10 @@ def fit(  # noqa: PLR0913 # the evidence, its features and its labels, one argum
     head.eval()
     held_out = validation.nonzero().squeeze(1).cpu()
     with torch.no_grad():
-        validation_loss = torch.stack([losses(spectra)[0] for spectra in held_out.split(EVALUATION_SPECTRA)]).mean()
+        validation_loss = (
+            torch.stack([losses(spectra)[0] for spectra in held_out.split(EVALUATION_SPECTRA)]).mean()
+            if len(held_out)
+            else torch.tensor(math.nan)
+        )
     logger.info("Fitted on {:,} spectra in {:,} steps", len(fitted), n_steps)
     return head, float(validation_loss)

@@ -23,7 +23,9 @@ A small network averages the token descriptions over the residues, reads them to
 residue, where both decoders have read the whole candidate, and with the candidate's numbers. Its output adds to the score
 on the log-odds scale. A second network states whether each residue is right, and its loss shapes the token descriptions
 during the fit. The head leaves the order of the candidates unchanged and writes its probability to the `head_confidence`
-column of the predictions.
+column of the predictions. The `aa_scores` column then holds the second network's probability that each residue is right,
+0.0 at the CLS and EOS tokens and at padding, in place of the decoder's token probabilities, and an empty list for the
+candidates the head does not describe.
 
 ## Fit
 

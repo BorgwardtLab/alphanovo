@@ -1,5 +1,6 @@
 """Dataclasses for the de novo peptide sequencing model."""
 
+import math
 from dataclasses import dataclass
 from typing import Any, Self
 
@@ -49,7 +50,9 @@ class InferenceOutput(ModelOutput):
     token_scores : torch.Tensor | None
         Per-token probability of each predicted token, aligned index-for-index
         with ``prediction`` (same shape); unscored positions (padding, and the
-        leading CLS of beam outputs) hold 0.0.
+        leading CLS of beam outputs) hold 0.0. With a confidence head, the head's
+        probability that each residue is right, 0.0 at the CLS and EOS tokens and
+        at padding, NaN for the candidates behind those the head describes.
     head_confidence : torch.Tensor | None
         Probability from the confidence head that each prediction is right, shaped like ``conf``; NaN for the
         candidates behind those the head describes. ``None`` without a head.
@@ -239,6 +242,7 @@ class InferenceOutput(ModelOutput):
             - peptide_prediction: Predicted peptide tokens
             - conf: Confidence scores (1D for greedy, 2D for beam search)
             - spec_idx: Spectrum indices
+            - aa_scores: ``token_scores`` of each prediction, an empty list where ``head_confidence`` is NaN
             - head_confidence: Confidence-head probability, omitted without a head
             - chosen_direction: Decode direction that produced each fused
               prediction (``"n_to_c"``/``"c_to_n"``), omitted for unfused outputs
@@ -264,6 +268,11 @@ class InferenceOutput(ModelOutput):
             data["aa_scores"] = self.token_scores.tolist()
         if self.head_confidence is not None:
             data["head_confidence"] = self.head_confidence.tolist()
+            if self.token_scores is not None:
+                data["aa_scores"] = [
+                    [] if math.isnan(confidence) else scores
+                    for scores, confidence in zip(data["aa_scores"], data["head_confidence"], strict=True)
+                ]
         if self.chosen_direction is not None:
             data["chosen_direction"] = [
                 DECODER_DIRECTIONS[row] if isinstance(row, int) else [DECODER_DIRECTIONS[i] for i in row]

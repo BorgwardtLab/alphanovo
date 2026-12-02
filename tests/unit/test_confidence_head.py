@@ -19,7 +19,9 @@ from alphanovo.model.confidence_head import (
     candidate_labels,
     cut_list_features,
     fit,
+    residue_tokens,
 )
+from alphanovo.model.outputs import InferenceOutput
 from alphanovo.tokenizers import Alphabet
 
 DIM_MODEL = 8
@@ -91,6 +93,21 @@ def test_cut_list_features_describe_every_shorter_list(alphabet: Alphabet, decod
     assert feature(features, "has_lower_ranked_alternative") == [0.0, 0.0, 0.0, 1.0, 1.0, 0.0]
 
 
+def test_rows_of_one_candidate_read_the_same_tokens_as_a_copy_per_row(alphabet: Alphabet, decode: dict) -> None:
+    features, rank = cut_list_features(**decode, alphabet=alphabet, isotope_error_range=(0, 1))
+    evidence = decode["evidence"]
+    copies = CandidateEvidence(
+        *(field[:, rank] for field in (evidence.tokens, evidence.states, evidence.token_features))
+    )
+    head = untrained_head(alphabet, DIM_MODEL, 3)
+
+    shared = head(evidence, features, rank, alphabet.padding_idx, alphabet.eos_idx)
+    copied = head(copies, features, torch.arange(len(rank)), alphabet.padding_idx, alphabet.eos_idx)
+
+    for values, expected in zip(shared, copied, strict=True):
+        torch.testing.assert_close(values, expected)
+
+
 def test_candidate_labels_take_lysine_and_glutamine_apart(alphabet: Alphabet) -> None:
     candidates = torch.tensor([[peptide_tokens(alphabet, peptide) for peptide in ("PEPTLDEK", "PEPTIDEQ")]])
 
@@ -127,7 +144,9 @@ def test_fit_learns_what_the_score_misses(alphabet: Alphabet, monkeypatch: pytes
 
     held_out = evidence.tokens[validation], evidence.states[validation], evidence.token_features[validation]
     with torch.no_grad():
-        logits = loaded(CandidateEvidence(*held_out), features[validation], alphabet.padding_idx, alphabet.eos_idx)[1]
+        logits = loaded(
+            CandidateEvidence(*held_out), features[validation], torch.arange(2), alphabet.padding_idx, alphabet.eos_idx
+        )[1]
     assert ((logits > 0) == correct[validation]).float().mean() > 0.9
 
 
@@ -179,6 +198,22 @@ def test_predict_step_states_the_head_confidence_of_the_best_candidates(
     torch.testing.assert_close(output.prediction, without_head.prediction)
     assert ((output.head_confidence[:, :2] > 0) & (output.head_confidence[:, :2] < 1)).all()
     assert output.head_confidence[:, 2:].isnan().all()
+    described = output.prediction[:, :2]
+    residues = residue_tokens(described, beam_model.alphabet.padding_idx, beam_model.alphabet.eos_idx)
+    assert output.token_scores.shape == output.prediction.shape
+    assert ((output.token_scores[:, :2][residues] > 0) & (output.token_scores[:, :2][residues] < 1)).all()
+    assert (output.token_scores[:, :2][~residues] == 0).all()
+    assert output.token_scores[:, 2:].isnan().all()
+
+
+def test_predictions_leave_the_residue_probabilities_of_undescribed_candidates_empty() -> None:
+    output = InferenceOutput(
+        prediction=torch.tensor([[5, 6, 7], [5, 7, 6]]),
+        token_scores=torch.tensor([[0.0, 0.9, 0.8], [math.nan, math.nan, math.nan]]),
+        head_confidence=torch.tensor([0.7, math.nan]),
+    )
+
+    assert output.to_df()["aa_scores"].tolist() == [[0.0, pytest.approx(0.9), pytest.approx(0.8)], []]
 
 
 def test_fit_command_writes_a_head_for_the_checkpoint(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
