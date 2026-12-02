@@ -1,8 +1,8 @@
 """Peptide recall against end-to-end throughput for AlphaNovo and the benchmark competitors.
 
 Each species panel plots every model's recall on the held-out ``five_deleaked`` species against
-its spectra/s on one H100 SXM GPU type. AlphaNovo appears at its H100 batch preset (B = 256) for
-each beam width K, with the expanded lower axes resolving its recall differences. The dashed
+its spectra/s on one H100 SXM GPU type. AlphaNovo appears at the batch size of its H100 hardware
+preset for each beam width K, with the expanded lower axes resolving its recall differences. The dashed
 step marks the Pareto frontier of throughput and recall in each species.
 
 Throughput is pooled over the four species, so each model has one rate shared by all panels.
@@ -17,16 +17,20 @@ import pandas as pd
 import typer
 from loguru import logger
 from matplotlib.axes import Axes
+from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.ticker import FuncFormatter, LogLocator, MaxNLocator, NullFormatter
 from matplotlib.transforms import Bbox
 from matplotlib.typing import ColorType
+from omegaconf import OmegaConf
+from pyprojroot import here
 
+from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.colors import INK, LIGHT_GREY, MUTED
-from alphanovo.utils.figures.defaults import COLUMN_WIDTHS_MM
-from alphanovo.utils.figures.figure import apply_panel_style, save_figure
-from alphanovo.utils.figures.units import MM_PER_INCH
+from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.figure import apply_panel_style
+from alphanovo.utils.figures.units import PT_PER_INCH, PT_PER_MM
 from alphanovo.utils.logging import configure_logging
 
 REFERENCE_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_runtime/speed_frontier")
@@ -38,7 +42,11 @@ SPECIES = {
     "oryzias_latipes": "Oryzias latipes",
     "phaeodactylum_tricornutum": "Phaeodactylum tricornutum",
 }
-HEADLINE_BATCH = 256
+HEADLINE_BATCH = OmegaConf.load(here("config/hardware/h100.yaml")).loaders.val_batch_size
+PAGE_W_PT = plot_settings.preset_sizes["double"] * PT_PER_MM
+PAGE_H_PT = 170 * PT_PER_MM
+MAIN_TO_DETAIL_HEIGHT = 1.85
+LEGEND_COLUMNS = 6
 X = "throughput_median"
 MARKERS = {
     "AdaNovo": "h",
@@ -99,6 +107,12 @@ def headline_points(data: pd.DataFrame) -> pd.DataFrame:
     points = timed[~alpha | (timed.batch == HEADLINE_BATCH)]
     if set(points.species) != set(SPECIES):
         raise ValueError(f"Plot data must cover {sorted(SPECIES)}; found {sorted(set(points.species))}")
+    preset_species = set(points[points.model == "AlphaNovo"].species)
+    if preset_species != set(SPECIES):
+        raise ValueError(
+            f"AlphaNovo needs timed rows at the H100 preset batch {HEADLINE_BATCH} for {sorted(SPECIES)}; "
+            f"found {sorted(preset_species)}"
+        )
     return points
 
 
@@ -133,29 +147,86 @@ def frontier_handle() -> Line2D:
 
 
 def panels() -> tuple[plt.Figure, dict[str, Axes], dict[str, Axes]]:
-    fig = plt.figure(figsize=(COLUMN_WIDTHS_MM["double"] / MM_PER_INCH, 186 / MM_PER_INCH))
-    slots = fig.add_gridspec(2, 2, left=0.1, right=0.98, bottom=0.126, top=0.951, wspace=0.26, hspace=0.39)
+    fig = plt.figure(figsize=(PAGE_W_PT / PT_PER_INCH, PAGE_H_PT / PT_PER_INCH), dpi=plot_settings.export["dpi"])
     axes, details = {}, {}
-    for species, letter, slot in zip(SPECIES, "abcd", slots, strict=True):
-        pair = slot.subgridspec(2, 1, height_ratios=(1.85, 1), hspace=0.36)
-        ax, detail = fig.add_subplot(pair[0]), fig.add_subplot(pair[1])
+    for species, name in SPECIES.items():
+        ax, detail = fig.add_axes((0, 0, 0.1, 0.1)), fig.add_axes((0, 0, 0.1, 0.1))
         axes[species], details[species] = ax, detail
-        ax.set_title(SPECIES[species], loc="left", fontstyle="italic", fontsize=7, pad=5)
-        ax.text(-0.175, 1.048, letter, transform=ax.transAxes, ha="left", va="bottom", fontweight="bold")
+        ax.set_title(name, fontstyle="italic")
         ax.set_ylabel("Peptide recall (%)")
-        detail.set_ylabel("AlphaNovo recall (%)", fontsize=5.8)
+        detail.set_ylabel("AlphaNovo recall (%)")
         detail.set_xlabel("Throughput (spectra/s)")
         for axis in (ax, detail):
             axis.set_xscale("log")
             axis.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{x:g}"))
             axis.xaxis.set_minor_formatter(NullFormatter())
             axis.yaxis.set_major_locator(MaxNLocator(nbins=4 if axis is ax else 3))
-            axis.tick_params(labelsize=5.4)
-            axis.grid(axis="y", color=LIGHT_GREY, lw=0.4, zorder=0)
+            axis.grid(axis="y", color=LIGHT_GREY, lw=plot_settings.linewidths["small"], zorder=0)
             axis.margins(y=0.13 if axis is ax else 0.3)
-            for side in ["top", "right"]:
-                axis.spines[side].set_visible(False)
     return fig, axes, details
+
+
+def block_layout(
+    fig: plt.Figure, axes: dict[str, Axes], details: dict[str, Axes], legend: Legend
+) -> tuple[dict[str, tuple[float, float, float, float]], dict[str, float], float]:
+    """Size the species blocks from their drawn decorations so blocks and legend fill the page.
+
+    Parameters
+    ----------
+    fig : plt.Figure
+        Drawn figure.
+    axes, details : dict of str to Axes
+        Main and AlphaNovo detail axes by species.
+    legend : Legend
+        Figure legend placed under the blocks.
+
+    Returns
+    -------
+    tuple
+        Left, top, width and height in points by axes name, the left edge of each panel letter,
+        and the top of the legend.
+    """
+    rooms = {ax: layout.decorations_pt(ax) for ax in [*axes.values(), *details.values()]}
+    species = list(SPECIES)
+    rows = [species[:2], species[2:]]
+    cells = layout.columns(
+        PAGE_W_PT,
+        layout.TILE_GAP_PT,
+        [
+            (
+                max(rooms[ax][0] for name in column for ax in (axes[name], details[name])),
+                max(rooms[ax][2] for name in column for ax in (axes[name], details[name])),
+                None,
+                1.0,
+            )
+            for column in zip(*rows, strict=True)
+        ],
+    )
+    lead = layout.letter_lead(fig)
+    row_rooms = [
+        (
+            max(rooms[axes[name]][1] for name in row) + lead,
+            max(rooms[axes[name]][3] for name in row)
+            + layout.ROW_GAP_PT
+            + max(rooms[details[name]][1] for name in row),
+            max(rooms[details[name]][3] for name in row),
+        )
+        for row in rows
+    ]
+    _, legend_top, _, legend_bottom = layout.extent_pt(fig, [legend])
+    fixed = sum(map(sum, row_rooms)) + layout.TILE_GAP_PT * (len(rows) - 1) + layout.LEGEND_GAP_PT
+    detail_h = (PAGE_H_PT - fixed - (legend_bottom - legend_top)) / (len(rows) * (1 + MAIN_TO_DETAIL_HEIGHT))
+    main_h = MAIN_TO_DETAIL_HEIGHT * detail_h
+    boxes, letters, top = {}, {}, 0.0
+    for row, (above, between, below), letter_row in zip(rows, row_rooms, ("ab", "cd"), strict=True):
+        main_top = top + above
+        detail_top = main_top + main_h + between
+        for name, letter, (cell_left, box_left, box_w) in zip(row, letter_row, cells, strict=True):
+            boxes[name] = (box_left, main_top, box_w, main_h)
+            boxes[f"{name} detail"] = (box_left, detail_top, box_w, detail_h)
+            letters[letter] = cell_left
+        top = detail_top + detail_h + below + layout.TILE_GAP_PT
+    return boxes, letters, top - layout.TILE_GAP_PT + layout.LEGEND_GAP_PT
 
 
 def throughput_limits(axis: Axes, rates: pd.Series) -> None:
@@ -187,14 +258,15 @@ def draw_interval(ax: Axes, row: pd.Series, color: ColorType, marker: str) -> No
 def draw_frontier(ax: Axes, points: pd.DataFrame) -> None:
     coordinates = points[[X, "recall"]].drop_duplicates()
     ax.step(coordinates[X], coordinates.recall * 100, where="pre", color=INK, ls=(0, (3, 2)), lw=0.65, zorder=3.35)
-    ax.scatter(
+    ax.plot(
         coordinates[X],
         coordinates.recall * 100,
+        ls="none",
         marker="o",
-        s=38,
-        facecolors="none",
-        edgecolors=INK,
-        linewidths=0.5,
+        ms=6.2,
+        mfc="none",
+        mec=INK,
+        mew=0.5,
         zorder=5,
     )
 
@@ -213,7 +285,14 @@ def label_beam_widths(ax: Axes, labels: list[tuple[float, float, str]]) -> None:
     candidates = [(r * dx, r * dy) for r in (6, 9, 12, 16, 21, 28, 35, 44, 54) for dx, dy in directions]
     for x, y, label in labels:
         text = ax.annotate(
-            label, (x, y), xytext=(0, 0), textcoords="offset points", va="center", ha="center", fontsize=5.1, zorder=8
+            label,
+            (x, y),
+            xytext=(0, 0),
+            textcoords="offset points",
+            va="center",
+            ha="center",
+            fontsize=plot_settings.font_sizes["small"],
+            zorder=8,
         )
         for offset in candidates:
             text.set_position(offset)
@@ -258,26 +337,24 @@ def render(points: pd.DataFrame, out_dir: Path) -> pd.DataFrame:
         draw_frontier(detail, members[members.model == "AlphaNovo"])
         throughput_limits(ax, pd.concat([subset[X], subset.throughput_min, subset.throughput_max]).dropna())
         throughput_limits(detail, alpha[X])
-    fig.canvas.draw()
-    for species, labels in beam_labels.items():
-        label_beam_widths(details[species], labels)
     competitors = sorted(set(points.model) - {"AlphaNovo"})
     handles = [legend_item(f"AlphaNovo B = {HEADLINE_BATCH}", alpha_color, None, line=True)]
     handles += [legend_item(display_name(m), BASELINE_COLORS[m], MARKERS[m]) for m in competitors]
     handles.append(frontier_handle())
-    fig.legend(
-        handles=handles,
-        loc="lower center",
-        bbox_to_anchor=(0.52, 0.012),
-        ncol=4,
-        fontsize=5.5,
-        frameon=False,
-        handlelength=2.2,
-        columnspacing=1.35,
-    )
-    out_dir.mkdir(parents=True, exist_ok=True)
-    for extension in ("png", "pdf"):
-        save_figure(fig, f"{FIGURE_NAME}.{extension}", out_dir)
+    legend = fig.legend(handles=handles, loc="upper center", ncol=LEGEND_COLUMNS, bbox_transform=fig.transFigure)
+    named = {**axes, **{f"{name} detail": detail for name, detail in details.items()}}
+
+    def place() -> list[float]:
+        boxes, _, legend_top = block_layout(fig, axes, details, legend)
+        legend.set_bbox_to_anchor(layout.page_point(fig, PAGE_W_PT / 2, legend_top), transform=fig.transFigure)
+        return [legend_top, *layout.place_axes(fig, named, boxes)]
+
+    layout.settle_layout(fig, place)
+    for species, labels in beam_labels.items():
+        label_beam_widths(details[species], labels)
+    _, letters, _ = block_layout(fig, axes, details, legend)
+    layout.write_panel_letters(fig, axes, letters, [("ab", "chromera_velia"), ("cd", "oryzias_latipes")])
+    layout.save_artwork(fig, out_dir / f"{FIGURE_NAME}.pdf")
     plt.close(fig)
     return pd.concat(frontiers, ignore_index=True)
 

@@ -34,3 +34,9 @@ def test_headline_points_keep_only_the_preset_alphanovo_batch():
 def test_headline_points_reject_mixed_gpu_types():
     with pytest.raises(ValueError, match="one GPU type"):
         headline_points(_plot_rows({"AlphaNovo": "H100 SXM", "Casanovo": "H100 PCIe"}))
+
+
+def test_headline_points_reject_data_without_the_preset_batch():
+    rows = _plot_rows({"AlphaNovo": "H100", "Casanovo": "H100"})
+    with pytest.raises(ValueError, match="preset batch"):
+        headline_points(rows[(rows.model != "AlphaNovo") | (rows.batch != HEADLINE_BATCH)])
