@@ -1,6 +1,7 @@
 import math
 from unittest.mock import MagicMock
 
+import lightning.pytorch as pl
 import pytest
 import torch
 from hydra import compose, initialize_config_dir
@@ -14,6 +15,7 @@ from alphanovo.model.confidence_head import (
     TOKEN_FEATURE_NAMES,
     CandidateEvidence,
     ConfidenceHead,
+    ConfidenceHeadBatch,
     ConfidenceHeadConfig,
     ConfidenceHeadFeatureConfig,
     ConfidenceHeadLabelConfig,
@@ -21,11 +23,13 @@ from alphanovo.model.confidence_head import (
     candidate_features,
     candidate_labels,
     checkpoint_with_head,
+    concatenated,
     cut_list_features,
     fit,
     list_length_weights,
     padded_states,
     residue_tokens,
+    stacked,
 )
 from alphanovo.model.outputs import InferenceOutput
 from alphanovo.runtime.controller import ModelController
@@ -45,6 +49,7 @@ def untrained_head(
     n_candidates: int,
     *,
     feature_config: ConfidenceHeadFeatureConfig = ConfidenceHeadFeatureConfig(),
+    training_config: ConfidenceHeadTrainingConfig = ConfidenceHeadTrainingConfig(),
 ) -> ConfidenceHead:
     n_features = len(feature_config.feature_names)
     scale = (
@@ -53,7 +58,14 @@ def untrained_head(
         torch.zeros(len(TOKEN_FEATURE_NAMES)),
         torch.ones(len(TOKEN_FEATURE_NAMES)),
     )
-    return ConfidenceHead(dim_model, alphabet.vocab_size, scale, n_candidates, feature_config=feature_config).eval()
+    return ConfidenceHead(
+        dim_model,
+        alphabet.vocab_size,
+        scale,
+        n_candidates,
+        feature_config=feature_config,
+        training_config=training_config,
+    ).eval()
 
 
 @pytest.fixture
@@ -78,6 +90,11 @@ def decode(alphabet: Alphabet) -> dict:
         "charge": charge,
         "precursor_mz": alphabet.calc_mass_batch_from_tokens(tokens[0, :1], charge),
     }
+
+
+def evidence_of(decode: dict) -> CandidateEvidence:
+    tokens = decode["tokens"]
+    return CandidateEvidence(tokens, torch.randn(*tokens.shape, 2 * DIM_MODEL), decode["token_features"])
 
 
 def feature(features: torch.Tensor, name: str) -> list[float]:
@@ -112,8 +129,7 @@ def test_cut_list_features_describe_every_shorter_list(alphabet: Alphabet, decod
 
 def test_rows_of_one_candidate_read_the_same_tokens_as_a_copy_per_row(alphabet: Alphabet, decode: dict) -> None:
     features, rank = cut_list_features(**decode, alphabet=alphabet, isotope_error_range=(0, 1))
-    tokens = decode["tokens"]
-    evidence = CandidateEvidence(tokens, torch.randn(*tokens.shape, 2 * DIM_MODEL), decode["token_features"])
+    evidence = evidence_of(decode)
     copies = CandidateEvidence(
         *(field[:, rank] for field in (evidence.tokens, evidence.states, evidence.token_features))
     )
@@ -173,6 +189,24 @@ def test_fit_learns_what_the_score_misses(alphabet: Alphabet) -> None:
             CandidateEvidence(*held_out), features[validation], torch.arange(2), alphabet.padding_idx, alphabet.eos_idx
         )[1]
     assert ((logits > 0) == correct[validation]).float().mean() > 0.9
+
+
+def test_fit_raises_when_all_spectra_are_held_out_for_validation(alphabet: Alphabet, decode: dict) -> None:
+    features, rank = cut_list_features(**decode, alphabet=alphabet, isotope_error_range=(0, 1))
+    evidence = evidence_of(decode)
+
+    with pytest.raises(ValueError, match="no training spectra"):
+        fit(
+            evidence.tokens,
+            evidence.states[evidence.tokens != alphabet.padding_idx],
+            evidence.token_features,
+            features,
+            rank,
+            torch.zeros(evidence.tokens.shape, dtype=torch.bool),
+            torch.tensor([[True, False, False]]),
+            torch.tensor([True]),
+            alphabet,
+        )
 
 
 @pytest.fixture
@@ -262,7 +296,7 @@ def test_stacked_pads_every_batch_to_the_longest_candidate() -> None:
     batches = [torch.arange(n * 2 * length).reshape(n, 2, length) for n, length in ((3, 4), (2, 6), (1, 5))]
     expected = torch.cat([functional.pad(batch, (0, 6 - batch.size(2)), value=-1) for batch in batches])
 
-    result = fit_confidence_head.stacked(batches, padding_value=-1)
+    result = stacked(batches, padding_value=-1)
 
     assert torch.equal(result, expected)
 
@@ -271,7 +305,7 @@ def test_concatenated_releases_every_batch_it_copies() -> None:
     batches = [torch.randn(n, 4) for n in (3, 2, 5)]
     expected = torch.cat(batches)
 
-    result = fit_confidence_head.concatenated(batches)
+    result = concatenated(batches)
 
     assert torch.equal(result, expected)
     assert batches == []
@@ -291,6 +325,122 @@ def test_padded_states_hold_the_states_of_any_spectra_as_padded_evidence(alphabe
     result = padded_states(states[present], starts[spectra], tokens[spectra, :, :length], alphabet.padding_idx)
 
     assert torch.equal(result, (states * present.unsqueeze(-1))[spectra, :, :length])
+
+
+def test_confidence_head_lightning_steps_and_optimizer(
+    alphabet: Alphabet, decode: dict, mock_trainer: MagicMock
+) -> None:
+    features, rank = cut_list_features(**decode, alphabet=alphabet, isotope_error_range=(0, 1))
+    evidence = evidence_of(decode)
+    training_config = ConfidenceHeadTrainingConfig(lr=2e-3, weight_decay=0.05, warmup_steps=10)
+    head = untrained_head(alphabet, DIM_MODEL, 3, training_config=training_config)
+    mock_trainer.estimated_stepping_batches = 40
+    mock_trainer.fit_loop.total_batch_idx = 1
+    mock_trainer.global_step = 0
+    head._trainer = mock_trainer
+    head.log = MagicMock()
+    head.log_dict = MagicMock()
+    batch = ConfidenceHeadBatch(
+        evidence=evidence,
+        features=features,
+        rank=rank,
+        residue_correct=torch.zeros(evidence.tokens.shape, dtype=torch.bool),
+        correct=torch.tensor([[True, True, False]]),
+        padding_idx=alphabet.padding_idx,
+        eos_idx=alphabet.eos_idx,
+    )
+
+    assert isinstance(head, pl.LightningModule)
+    train_loss = head.training_step(batch, 0)
+    head.validation_step(batch, 0)
+    assert train_loss.ndim == 0
+    assert torch.isfinite(train_loss)
+    assert torch.isfinite(head.val_candidate_loss.compute())
+    assert torch.isfinite(head.val_residue_loss.compute())
+    logged_names = {call.args[0] for call in head.log.call_args_list}
+    assert logged_names == {
+        "train/candidate_loss",
+        "train/residue_loss",
+        "train/loss",
+        "val/candidate_loss",
+        "val/residue_loss",
+    }
+    head.log_dict.assert_called_once_with(
+        {
+            "train/forward_step": 1.0,
+            "train/backward_step": 1.0,
+            "train/optimizer_step": 0.0,
+            "train/samples_seen": 1.0,
+            "train/batch_size": 1.0,
+            "train/world_size": 1.0,
+        },
+        on_step=True,
+        on_epoch=False,
+    )
+
+    opt_cfg = head.configure_optimizers()
+    param_groups = opt_cfg["optimizer"].param_groups
+    assert [group["weight_decay"] for group in param_groups] == [0.05, 0.0]
+    assert opt_cfg["lr_scheduler"]["interval"] == "step"
+
+
+def test_validation_loss_matches_full_validation_set_across_uneven_batches(alphabet: Alphabet) -> None:
+    generator = torch.Generator().manual_seed(3)
+    peptides = ("PEK", "PEPTIDEK", "PEPTLDEKAA", "PEK", "PEPTIDEK")
+    max_len = max(len(peptide_tokens(alphabet, peptide)) for peptide in peptides)
+    tokens = torch.zeros((len(peptides), 2, max_len), dtype=torch.long)
+    for idx, peptide in enumerate(peptides):
+        row = torch.tensor(peptide_tokens(alphabet, peptide))
+        tokens[idx, :, : len(row)] = row
+    evidence = CandidateEvidence(
+        tokens,
+        torch.randn(*tokens.shape, 2 * DIM_MODEL, generator=generator),
+        torch.randn(*tokens.shape, len(TOKEN_FEATURE_NAMES), generator=generator),
+    )
+    rank = torch.tensor([0, 0, 1])
+    features = torch.randn(len(peptides), len(rank), len(FEATURE_NAMES), generator=generator)
+    residue_correct = torch.randint(0, 2, tokens.shape, generator=generator, dtype=torch.bool)
+    correct = torch.randint(0, 2, (len(peptides), 2), generator=generator, dtype=torch.bool)
+
+    head = untrained_head(alphabet, DIM_MODEL, 2)
+    full_batch = ConfidenceHeadBatch(
+        evidence=evidence,
+        features=features,
+        rank=rank,
+        residue_correct=residue_correct,
+        correct=correct,
+        padding_idx=alphabet.padding_idx,
+        eos_idx=alphabet.eos_idx,
+    )
+    cand_bce, cand_w, res_bce, res_w = head._loss_terms(full_batch)
+    expected_candidate_loss = (cand_bce * cand_w).sum() / cand_w.sum()
+    expected_residue_loss = (res_bce * res_w).sum() / res_w.sum()
+
+    head.log = MagicMock()
+    # Split 5 variable-length spectra unevenly into batches of sizes 2, 2, and 1.
+    for start, stop in ((0, 2), (2, 4), (4, 5)):
+        sub_tokens = tokens[start:stop]
+        sub_len = int((sub_tokens != alphabet.padding_idx).sum(dim=-1).max())
+        head.validation_step(
+            ConfidenceHeadBatch(
+                evidence=CandidateEvidence(
+                    sub_tokens[:, :, :sub_len],
+                    evidence.states[start:stop, :, :sub_len],
+                    evidence.token_features[start:stop, :, :sub_len],
+                ),
+                features=features[start:stop],
+                rank=rank,
+                residue_correct=residue_correct[start:stop, :, :sub_len],
+                correct=correct[start:stop],
+                padding_idx=alphabet.padding_idx,
+                eos_idx=alphabet.eos_idx,
+            ),
+            batch_idx=start,
+        )
+
+    torch.testing.assert_close(head.val_candidate_loss.compute(), expected_candidate_loss)
+    torch.testing.assert_close(head.val_residue_loss.compute(), expected_residue_loss)
+    assert not any(key.startswith("val_") for key in head.state_dict())
 
 
 def test_hydra_confidence_head_config_parses_to_defaults() -> None:
@@ -335,6 +485,41 @@ def test_confidence_head_configs_reject_invalid_values(config_cls: type, kwargs:
         config_cls(**kwargs)
 
 
+@pytest.mark.parametrize(
+    ("overrides", "expected_field"),
+    [
+        (
+            ["confidence_head.spectra=spectra.hdf", "confidence_head.output=with_head.ckpt"],
+            "inference.model.checkpoint",
+        ),
+        (["inference.model.checkpoint=model.ckpt", "confidence_head.output=with_head.ckpt"], "confidence_head.spectra"),
+        (["inference.model.checkpoint=model.ckpt", "confidence_head.spectra=spectra.hdf"], "confidence_head.output"),
+        (
+            [
+                "inference.model.checkpoint=model.ckpt",
+                "confidence_head.spectra=null",
+                "confidence_head.output=with_head.ckpt",
+            ],
+            "confidence_head.spectra",
+        ),
+        (
+            [
+                "inference.model.checkpoint=model.ckpt",
+                "confidence_head.spectra=spectra.hdf",
+                "confidence_head.output=null",
+            ],
+            "confidence_head.output",
+        ),
+    ],
+)
+def test_fit_script_requires_post_training_inputs(overrides: list[str], expected_field: str) -> None:
+    with initialize_config_dir(config_dir=str(here() / "config"), version_base="1.3"):
+        config = compose(config_name="confidence_head", overrides=overrides)
+
+    with pytest.raises(ValueError, match=expected_field):
+        fit_confidence_head._validate_config(config)
+
+
 def test_fit_adds_or_replaces_the_head_inference_loads(tmp_path) -> None:
     checkpoint = here() / "tests/test_data/tiny_alphanovo.ckpt"
     overrides = [
@@ -343,6 +528,7 @@ def test_fit_adds_or_replaces_the_head_inference_loads(tmp_path) -> None:
         "preprocessing=test",
         "compute=test",
         "loaders=test",
+        "logs=test",
         "model.n_beams=2",
         "model.num_return_sequences=2",
         f"logs.path={tmp_path / 'logs'}",
@@ -361,7 +547,8 @@ def test_fit_adds_or_replaces_the_head_inference_loads(tmp_path) -> None:
             ],
         )
         inference_config = compose(
-            config_name="inference", overrides=[f"inference.model.checkpoint={tmp_path / 'with_head.ckpt'}", *overrides]
+            config_name="inference",
+            overrides=[f"inference.model.checkpoint={tmp_path / 'with_head.ckpt'}", *overrides],
         )
         refit_config = compose(
             config_name="confidence_head",

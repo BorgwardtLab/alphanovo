@@ -3,7 +3,8 @@
 import os
 import signal
 import time
-from collections.abc import Iterable
+from collections import defaultdict
+from collections.abc import Iterable, Sequence
 from datetime import timedelta
 from pathlib import Path
 
@@ -17,6 +18,17 @@ from omegaconf import DictConfig
 
 from alphanovo.dataset.arrow_dataset import read_hf_split_num_examples
 from alphanovo.dataset.dataset import InMemoryDataset
+from alphanovo.model.confidence_head import (
+    ConfidenceHead,
+    ConfidenceHeadConfig,
+    candidate_labels,
+    checkpoint_with_head,
+    concatenated,
+    cut_list_features,
+    fit,
+    stacked,
+    validation_spectra,
+)
 from alphanovo.model.distributed import gather_all_predictions, log_rank_zero
 from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
 from alphanovo.runtime.schedule import TrainingSchedule
@@ -352,6 +364,153 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             weights_only=False,
         )
         log_rank_zero("info", "Wrapped up training loop.")
+
+    def _resolve_single_device(self) -> torch.device:
+        """Resolve a single compute device from ``config.compute`` for single-process workflows."""
+        if int(self.config.compute.num_nodes) > 1:
+            raise ValueError(
+                "Confidence-head fitting runs on a single device; set compute.num_nodes=1 "
+                f"(got {self.config.compute.num_nodes})."
+            )
+        accelerator = str(self.config.compute.accelerator).lower()
+        devices = self.config.compute.devices
+        device_index = (
+            int(devices[0]) if isinstance(devices, Sequence) and not isinstance(devices, str) and devices else 0
+        )
+        if accelerator == "cpu":
+            return torch.device("cpu")
+        if accelerator == "mps":
+            if not torch.backends.mps.is_available():
+                raise RuntimeError("compute.accelerator='mps' requested, but MPS is not available.")
+            return torch.device("mps")
+        if accelerator in {"gpu", "cuda"}:
+            if not torch.cuda.is_available():
+                raise RuntimeError(f"compute.accelerator={accelerator!r} requested, but CUDA is not available.")
+            return torch.device("cuda", device_index)
+        if accelerator == "auto":
+            if torch.cuda.is_available():
+                return torch.device("cuda", device_index)
+            if torch.backends.mps.is_available():
+                return torch.device("mps")
+            return torch.device("cpu")
+        raise ValueError(f"Unsupported compute.accelerator for confidence-head fitting: {accelerator!r}.")
+
+    def fit_confidence_head(
+        self,
+        spectra: str | Path | Iterable[str | Path],
+        output_path: str | Path,
+        head_config: ConfidenceHeadConfig | None = None,
+    ) -> tuple[ConfidenceHead, float]:
+        """Fit a confidence head post-training on labelled spectra and write the updated checkpoint.
+
+        Parameters
+        ----------
+        spectra : str | Path | Iterable[str | Path]
+            Labelled HDF spectrum library path(s) or Arrow split directory.
+        output_path : str | Path
+            Destination Lightning checkpoint path with the fitted head added or replaced.
+        head_config : ConfidenceHeadConfig | None, optional
+            Feature, labeling, and training configuration. Defaults to ``self.config.confidence_head``.
+
+        Returns
+        -------
+        head : ConfidenceHead
+            The fitted confidence head on CPU in evaluation mode.
+        validation_loss : float
+            Weighted candidate loss on the held-out validation spectra, or NaN without any.
+        """
+        resolved_config = (
+            head_config if head_config is not None else ConfidenceHeadConfig.from_mapping(self.config.confidence_head)
+        )
+        test_paths = [str(spectra)] if isinstance(spectra, (str, Path)) else [str(path) for path in spectra]
+        self.initialize_model(load_weights=True)
+        self.initialize_data_module(test_paths=test_paths)
+        self.datamodule.setup(stage="test")
+        device = self._resolve_single_device()
+        model = self.model.to(device).eval()
+        alphabet = model.alphabet
+
+        parts: defaultdict[str, list[torch.Tensor]] = defaultdict(list)
+        for batch in self.datamodule.predict_dataloader(include_labels=True):
+            targets = batch["gt_tokens"]
+            if targets is None:
+                raise ValueError(
+                    f"Fitting the confidence head requires labelled spectra. Found missing labels in {spectra}."
+                )
+            decode_batch = model.transfer_batch_to_device({**batch, "gt_tokens": None}, device, dataloader_idx=0)
+            decoded, evidence = model.decode_with_evidence(
+                decode_batch,
+                resolved_config.n_candidates,
+                log_probability_min=resolved_config.features.log_probability_min,
+            )
+            tokens = evidence.tokens.cpu()
+            n_spectra, best = tokens.shape[:2]
+            residue_correct, correct = candidate_labels(alphabet, tokens, targets, label_config=resolved_config.labels)
+            parts["tokens"].append(tokens)
+            parts["states"].append(evidence.states[evidence.tokens != alphabet.padding_idx].half().cpu())
+            parts["token_features"].append(evidence.token_features.float().cpu())
+            parts["residue_correct"].append(residue_correct)
+            parts["correct"].append(correct)
+            parts["conf"].append(decoded.conf.reshape(n_spectra, -1)[:, :best].float().cpu())
+            parts["generating_direction"].append(decoded.chosen_direction.reshape(n_spectra, -1)[:, :best].cpu())
+            parts["precursors"].append(batch["precursors"])
+            parts["validation"].append(validation_spectra(alphabet, targets, label_config=resolved_config.labels))
+
+        if not parts["tokens"]:
+            raise ValueError(f"No labelled spectra found in {spectra}.")
+
+        tokens = stacked(parts["tokens"], alphabet.padding_idx)
+        states = concatenated(parts["states"])
+        token_features = stacked(parts["token_features"], 0.0)
+        residue_correct = stacked(parts["residue_correct"], padding_value=False)
+        conf, generating_direction, precursors, correct, validation = (
+            torch.cat(parts[name]) for name in ("conf", "generating_direction", "precursors", "correct", "validation")
+        )
+        parts.clear()
+
+        features, rank = cut_list_features(
+            tokens,
+            token_features,
+            conf,
+            generating_direction,
+            precursors[:, 1],
+            precursors[:, 2],
+            alphabet,
+            model.isotope_error_range,
+            feature_config=resolved_config.features,
+        )
+        fit_callbacks = [LearningRateMonitor(logging_interval="step")] if self.loggers else None
+        head, validation_loss = fit(
+            tokens,
+            states,
+            token_features,
+            features.to(device),
+            rank,
+            residue_correct,
+            correct,
+            validation.to(device),
+            alphabet,
+            resolved_config.seed,
+            feature_config=resolved_config.features,
+            training_config=resolved_config.training,
+            loggers=self.loggers or False,
+            callbacks=fit_callbacks,
+            default_root_dir=self.config.logs.path,
+        )
+        checkpoint_path = self._get_latest_checkpoint(self.config.inference.model.checkpoint)
+        checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+        destination = Path(output_path)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        head = head.cpu().eval()
+        torch.save(checkpoint_with_head(checkpoint, head), destination)
+        logger.info(
+            "Fitted on {:,} spectra, {:,} more left out; validation loss {:.4f}; written to {}",
+            int((~validation).sum()),
+            int(validation.sum()),
+            validation_loss,
+            destination,
+        )
+        return head, validation_loss
 
     def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results | None:
         """Evaluate peptide sequence predictions from a trained model.

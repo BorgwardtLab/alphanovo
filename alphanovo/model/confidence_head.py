@@ -9,17 +9,24 @@ The order of the candidates stays the decode's.
 
 import math
 import zlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, fields
+from pathlib import Path
 from typing import Any, Self
 
-import numpy as np
+import lightning.pytorch as pl
 import torch
 from alphabase.constants.atom import MASS_ISOTOPE
+from lightning.pytorch.callbacks import Callback
+from lightning.pytorch.loggers import Logger
+from lightning.pytorch.utilities.types import OptimizerLRSchedulerConfig
 from loguru import logger
 from torch import nn
 from torch.nn import functional
+from torch.utils.data import DataLoader, Dataset
+from torchmetrics.aggregation import MeanMetric
 
+from alphanovo.model.mixins import TrainingStepLoggingMixin
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.metrics import novor_matched_residues
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -243,6 +250,58 @@ class CandidateEvidence:
     tokens: torch.Tensor
     states: torch.Tensor
     token_features: torch.Tensor
+
+
+def stacked(batches: list[torch.Tensor], padding_value: float) -> torch.Tensor:
+    """Concatenate per-batch tensors of shape ``(B, N, L, ...)``, padded to the longest ``L``."""
+    length = max(batch.size(2) for batch in batches)
+    return torch.cat(
+        [
+            functional.pad(batch.movedim(2, -1), (0, length - batch.size(2)), value=padding_value).movedim(-1, 2)
+            for batch in batches
+        ]
+    )
+
+
+def concatenated(batches: list[torch.Tensor]) -> torch.Tensor:
+    """Move per-batch tensors into one along the first dimension.
+
+    Each batch is released as soon as it is copied, so the batches and the result never both exist in full.
+    ``batches`` is empty afterwards.
+    """
+    result = torch.empty((sum(len(batch) for batch in batches), *batches[0].shape[1:]), dtype=batches[0].dtype)
+    end = len(result)
+    while batches:
+        batch = batches.pop()
+        result[end - len(batch) : end] = batch
+        end -= len(batch)
+    return result
+
+
+def padded_states(states: torch.Tensor, starts: torch.Tensor, tokens: torch.Tensor, padding_idx: int) -> torch.Tensor:
+    """Decoder states kept without padding, padded as the tokens of some of the candidates are.
+
+    Parameters
+    ----------
+    states : torch.Tensor
+        Decoder states at every token but padding of all candidates, shape ``(T, 2 * D)``.
+    starts : torch.Tensor
+        Row of ``states`` that holds the first token of each of the candidates, shape ``(B, N)``.
+    tokens : torch.Tensor
+        Tokens of the same candidates, shape ``(B, N, L)``.
+    padding_idx : int
+        Padding token id.
+
+    Returns
+    -------
+    torch.Tensor
+        States of the candidates, 0.0 at padding, shape ``(B, N, L, 2 * D)``.
+    """
+    present = tokens != padding_idx
+    rows = starts.unsqueeze(-1) + present.cumsum(dim=-1) - 1
+    padded = states.new_zeros(*tokens.shape, states.size(-1))
+    padded[present] = states[rows[present]]
+    return padded
 
 
 def log_odds(log_probability: torch.Tensor) -> torch.Tensor:
@@ -625,7 +684,135 @@ def validation_spectra(
     )
 
 
-class ConfidenceHead(nn.Module):
+@dataclass
+class ConfidenceHeadBatch:
+    """One batch of candidate evidence, cut-list features, and ground-truth labels."""
+
+    evidence: CandidateEvidence
+    features: torch.Tensor
+    rank: torch.Tensor
+    residue_correct: torch.Tensor
+    correct: torch.Tensor
+    padding_idx: int
+    eos_idx: int
+
+
+class ConfidenceHeadDataset(Dataset[int]):
+    """Spectrum-index dataset for batching candidate evidence without per-item copies."""
+
+    def __init__(self, indices: torch.Tensor) -> None:
+        self.indices = indices.tolist()
+
+    def __len__(self) -> int:
+        return len(self.indices)
+
+    def __getitem__(self, index: int) -> int:
+        return self.indices[index]
+
+
+class ConfidenceHeadDataModule(pl.LightningDataModule):
+    """DataModule batching candidate evidence on CPU and trimming each batch to its longest candidate.
+
+    Parameters
+    ----------
+    tokens, token_features : torch.Tensor
+        Tokens and token features of :class:`CandidateEvidence` for the ``N`` best candidates of ``B`` labelled
+        spectra.
+    states : torch.Tensor
+        Decoder states of :class:`CandidateEvidence` at every token but padding, in the order of
+        ``tokens != padding_idx``, shape ``(T, 2 * D)``. Each batch pads its own with :func:`padded_states`.
+    features : torch.Tensor
+        Candidate features of the cut lists of :func:`cut_list_features`, shape ``(B, M, F)``.
+    rank : torch.Tensor
+        Candidate every row of ``features`` describes, shape ``(M,)``.
+    residue_correct, correct : torch.Tensor
+        Labels of :func:`candidate_labels`, shapes ``(B, N, L)`` and ``(B, N)``.
+    validation : torch.Tensor
+        Boolean mask selecting held-out validation spectra, shape ``(B,)``.
+    padding_idx, eos_idx : int
+        Padding and EOS token ids of the vocabulary.
+    training_config : ConfidenceHeadTrainingConfig, optional
+        Batch-size and evaluation-row settings.
+    seed : int, optional
+        Random seed controlling training batch shuffling.
+    """
+
+    def __init__(  # noqa: PLR0913 # the evidence, its features, its labels and batching settings
+        self,
+        tokens: torch.Tensor,
+        states: torch.Tensor,
+        token_features: torch.Tensor,
+        features: torch.Tensor,
+        rank: torch.Tensor,
+        residue_correct: torch.Tensor,
+        correct: torch.Tensor,
+        validation: torch.Tensor,
+        padding_idx: int,
+        eos_idx: int,
+        *,
+        training_config: ConfidenceHeadTrainingConfig = ConfidenceHeadTrainingConfig(),
+        seed: int = 0,
+    ) -> None:
+        super().__init__()
+        self.tokens = tokens.cpu()
+        self.states = states.cpu()
+        self.token_features = token_features.cpu()
+        self.counts = (self.tokens != padding_idx).sum(dim=-1)
+        self.starts = self.counts.flatten().cumsum(dim=0).view(self.counts.shape) - self.counts
+        self.features = features.cpu()
+        self.rank = rank.cpu()
+        self.residue_correct = residue_correct.cpu()
+        self.correct = correct.cpu()
+        self.padding_idx = padding_idx
+        self.eos_idx = eos_idx
+        self.train_batch_size = training_config.batch_size
+        self.eval_batch_size = max(1, training_config.eval_rows // len(self.rank))
+        self.seed = seed
+        validation_cpu = validation.cpu()
+        self.train_indices = (~validation_cpu).nonzero().squeeze(1)
+        self.val_indices = validation_cpu.nonzero().squeeze(1)
+
+    def _collate(self, indices: list[int]) -> ConfidenceHeadBatch:
+        spectra = torch.tensor(indices, dtype=torch.long)
+        length = max(1, int(self.counts[spectra].max()))
+        tokens = self.tokens[spectra, :, :length]
+        batch_evidence = CandidateEvidence(
+            tokens,
+            padded_states(self.states, self.starts[spectra], tokens, self.padding_idx),
+            self.token_features[spectra, :, :length],
+        )
+        return ConfidenceHeadBatch(
+            evidence=batch_evidence,
+            features=self.features[spectra],
+            rank=self.rank,
+            residue_correct=self.residue_correct[spectra, :, :length],
+            correct=self.correct[spectra],
+            padding_idx=self.padding_idx,
+            eos_idx=self.eos_idx,
+        )
+
+    def train_dataloader(self) -> DataLoader[int]:
+        generator = torch.Generator().manual_seed(self.seed)
+        return DataLoader(
+            ConfidenceHeadDataset(self.train_indices),
+            batch_size=self.train_batch_size,
+            shuffle=True,
+            drop_last=True,
+            collate_fn=self._collate,
+            generator=generator,
+        )
+
+    def val_dataloader(self) -> DataLoader[int]:
+        return DataLoader(
+            ConfidenceHeadDataset(self.val_indices),
+            batch_size=self.eval_batch_size,
+            shuffle=False,
+            drop_last=False,
+            collate_fn=self._collate,
+        )
+
+
+class ConfidenceHead(pl.LightningModule, TrainingStepLoggingMixin):
     """Probability that a candidate is right, from its evidence and candidate features.
 
     Every token is described by the projected decoder states, its token embedding, its ``TOKEN_FEATURE_NAMES`` and
@@ -647,6 +834,8 @@ class ConfidenceHead(nn.Module):
         Longest candidate list the head was fitted on, so the most best candidates of a spectrum it describes.
     feature_config : ConfidenceHeadFeatureConfig, optional
         Feature-extraction settings bound to this head.
+    training_config : ConfidenceHeadTrainingConfig, optional
+        Optimizer and learning-rate schedule settings used when fitting this head.
     """
 
     feature_mean: torch.Tensor
@@ -655,7 +844,7 @@ class ConfidenceHead(nn.Module):
     token_feature_deviation: torch.Tensor
     n_candidates: torch.Tensor
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 # model dims, feature scaling, and head configs
         self,
         dim_model: int,
         vocab_size: int,
@@ -663,9 +852,11 @@ class ConfidenceHead(nn.Module):
         n_candidates: int,
         *,
         feature_config: ConfidenceHeadFeatureConfig = ConfidenceHeadFeatureConfig(),
+        training_config: ConfidenceHeadTrainingConfig = ConfidenceHeadTrainingConfig(),
     ) -> None:
         super().__init__()
         self.feature_config = feature_config
+        self.training_config = training_config
         feature_names = feature_config.feature_names
         n_features = len(feature_names)
         self._score_odds_index = feature_names.index("score_odds")
@@ -686,6 +877,99 @@ class ConfidenceHead(nn.Module):
             nn.Linear(2 * dim_model + n_features, dim_model), nn.GELU(), nn.Linear(dim_model, 1)
         )
         self.score_weight = nn.Parameter(torch.ones(()))
+        self.val_candidate_loss = MeanMetric()
+        self.val_residue_loss = MeanMetric()
+
+    def _loss_terms(self, batch: ConfidenceHeadBatch) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Compute elementwise candidate and residue BCE losses with list-length weights."""
+        row_weights = list_length_weights(batch.rank)
+        residue_logits, logits = self(batch.evidence, batch.features, batch.rank, batch.padding_idx, batch.eos_idx)
+        residues = residue_tokens(batch.evidence.tokens[:, batch.rank], batch.padding_idx, batch.eos_idx)
+        residue_weights = row_weights[None, :, None].expand_as(residues)[residues]
+        residue_bce = functional.binary_cross_entropy_with_logits(
+            residue_logits[residues],
+            batch.residue_correct[:, batch.rank][residues].float(),
+            reduction="none",
+        )
+        candidate_weights = row_weights.expand_as(logits)
+        candidate_bce = functional.binary_cross_entropy_with_logits(
+            logits,
+            batch.correct[:, batch.rank].float(),
+            reduction="none",
+        )
+        return candidate_bce, candidate_weights, residue_bce, residue_weights
+
+    def training_step(self, batch: ConfidenceHeadBatch, batch_idx: int) -> torch.Tensor:
+        """Compute and log the joint candidate and residue loss for one training batch."""
+        candidate_bce, candidate_weights, residue_bce, residue_weights = self._loss_terms(batch)
+        candidate_loss = (candidate_bce * candidate_weights).sum() / candidate_weights.sum()
+        residue_loss = (residue_bce * residue_weights).sum() / residue_weights.sum()
+        loss = candidate_loss + residue_loss
+        batch_size = batch.features.size(0)
+        self.log(
+            "train/candidate_loss",
+            candidate_loss.detach(),
+            on_step=True,
+            on_epoch=False,
+            batch_size=batch_size,
+            sync_dist=True,
+            prog_bar=True,
+        )
+        self.log(
+            "train/residue_loss",
+            residue_loss.detach(),
+            on_step=True,
+            on_epoch=False,
+            batch_size=batch_size,
+            sync_dist=True,
+        )
+        self.log(
+            "train/loss",
+            loss.detach(),
+            on_step=True,
+            on_epoch=False,
+            batch_size=batch_size,
+            sync_dist=True,
+        )
+        self._log_step_counters(batch_size=batch_size)
+        return loss
+
+    @torch.inference_mode()
+    def validation_step(self, batch: ConfidenceHeadBatch, batch_idx: int) -> None:
+        """Accumulate weighted candidate and residue losses over the full validation set."""
+        candidate_bce, candidate_weights, residue_bce, residue_weights = self._loss_terms(batch)
+        self.val_candidate_loss.update(candidate_bce.detach(), weight=candidate_weights.detach())
+        self.val_residue_loss.update(residue_bce.detach(), weight=residue_weights.detach())
+        self.log("val/candidate_loss", self.val_candidate_loss, on_step=False, on_epoch=True)
+        self.log("val/residue_loss", self.val_residue_loss, on_step=False, on_epoch=True)
+
+    def configure_optimizers(self) -> OptimizerLRSchedulerConfig:
+        """Configure AdamW with matrix-only weight decay and linear warm-up plus cosine decay."""
+        cfg = self.training_config
+        optimizer = torch.optim.AdamW(
+            [
+                {"params": [p for p in self.parameters() if p.dim() >= 2], "weight_decay": cfg.weight_decay},
+                {"params": [p for p in self.parameters() if p.dim() < 2], "weight_decay": 0.0},
+            ],
+            lr=cfg.lr,
+            betas=cfg.betas,
+        )
+        total_steps = max(1, int(self.trainer.estimated_stepping_batches))
+
+        def lr_lambda(step: int) -> float:
+            cosine = 0.5 * (1 + math.cos(math.pi * step / total_steps))
+            return min(1.0, (step + 1) / cfg.warmup_steps) * (
+                cfg.cosine_end_lr_factor + (1.0 - cfg.cosine_end_lr_factor) * cosine
+            )
+
+        return {
+            "optimizer": optimizer,
+            "lr_scheduler": {
+                "scheduler": torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda),
+                "interval": "step",
+                "name": "lr",
+            },
+        }
 
     def forward(
         self, evidence: CandidateEvidence, features: torch.Tensor, rank: torch.Tensor, padding_idx: int, eos_idx: int
@@ -876,33 +1160,16 @@ def checkpoint_with_head(checkpoint: Mapping[str, Any], head: ConfidenceHead) ->
     }
 
 
-def padded_states(states: torch.Tensor, starts: torch.Tensor, tokens: torch.Tensor, padding_idx: int) -> torch.Tensor:
-    """Decoder states kept without padding, padded as the tokens of some of the candidates are.
-
-    Parameters
-    ----------
-    states : torch.Tensor
-        Decoder states at every token but padding of all candidates, shape ``(T, 2 * D)``.
-    starts : torch.Tensor
-        Row of ``states`` that holds the first token of each of the candidates, shape ``(B, N)``.
-    tokens : torch.Tensor
-        Tokens of the same candidates, shape ``(B, N, L)``.
-    padding_idx : int
-        Padding token id.
-
-    Returns
-    -------
-    torch.Tensor
-        States of the candidates, 0.0 at padding, shape ``(B, N, L, 2 * D)``.
-    """
-    present = tokens != padding_idx
-    rows = starts.unsqueeze(-1) + present.cumsum(dim=-1) - 1
-    padded = states.new_zeros(*tokens.shape, states.size(-1))
-    padded[present] = states[rows[present]]
-    return padded
+def _trainer_device_kwargs(device: torch.device) -> tuple[str, int | list[int]]:
+    """Map a single target device to PyTorch Lightning ``accelerator`` and ``devices`` arguments."""
+    if device.type == "cuda":
+        return "gpu", [device.index or 0]
+    if device.type == "mps":
+        return "mps", 1
+    return "cpu", 1
 
 
-def fit(  # noqa: PLR0913 # the evidence, its features, its labels and the configs
+def fit(  # noqa: PLR0913 # the evidence, its features, labels, configs, and trainer wiring
     tokens: torch.Tensor,
     states: torch.Tensor,
     token_features: torch.Tensor,
@@ -916,14 +1183,16 @@ def fit(  # noqa: PLR0913 # the evidence, its features, its labels and the confi
     *,
     feature_config: ConfidenceHeadFeatureConfig = ConfidenceHeadFeatureConfig(),
     training_config: ConfidenceHeadTrainingConfig = ConfidenceHeadTrainingConfig(),
+    loggers: Logger | Sequence[Logger] | bool = False,
+    callbacks: list[Callback] | None = None,
+    default_root_dir: str | Path | None = None,
 ) -> tuple[ConfidenceHead, float]:
     """Fit a head on the cut candidate lists of labelled spectra.
 
-    ``training_config.max_epochs`` passes in batches of ``training_config.batch_size`` spectra with all their cut
-    lists, a linear warm-up and a cosine decay of the learning rate, weight decay on the weight matrices only and
-    clipped gradients. The head after the
-    last step is kept. The loss adds the residue loss to the candidate loss, both weighted by
-    :func:`list_length_weights`.
+    Runs ``training_config.max_epochs`` passes in batches of ``training_config.batch_size`` spectra with all
+    their cut lists, linear warm-up and cosine learning-rate decay, weight decay on weight matrices only, and
+    gradient norm clipping. The head after the last step is kept. The loss sums the candidate and residue
+    losses, both weighted by :func:`list_length_weights`.
 
     The decoder states are kept without padding and padded batch by batch, so the evidence of many spectra fits in
     memory.
@@ -955,6 +1224,12 @@ def fit(  # noqa: PLR0913 # the evidence, its features, its labels and the confi
         Feature-extraction settings bound to the fitted head.
     training_config : ConfidenceHeadTrainingConfig, optional
         Optimization, batching, and schedule hyperparameters.
+    loggers : Logger | Sequence[Logger] | bool, optional
+        Lightning logger(s) for tracking training and validation losses.
+    callbacks : list[Callback] | None, optional
+        Optional Lightning callbacks passed to the trainer.
+    default_root_dir : str | Path | None, optional
+        Root directory for Lightning trainer outputs.
 
     Returns
     -------
@@ -964,92 +1239,67 @@ def fit(  # noqa: PLR0913 # the evidence, its features, its labels and the confi
         Weighted candidate loss on the ``validation`` spectra, NaN without any.
     """
     device = features.device
-    rank = rank.to(device)
-    row_weights = list_length_weights(rank)
     fitted = (~validation).nonzero().squeeze(1).cpu()
+    if len(fitted) == 0:
+        raise ValueError("Cannot fit confidence head: no training spectra remain after holding out validation spectra.")
     scored = scored_tokens(tokens[fitted], alphabet.padding_idx)
     fitted_token_features = token_features[fitted][scored].float()
-    fitted_features = features[fitted.to(device)].flatten(0, 1)
+    fitted_features = features[fitted.to(device)].flatten(0, 1).cpu()
     scale = (
         fitted_features.mean(dim=0),
         fitted_features.std(dim=0).clamp_min(1e-3),
-        fitted_token_features.mean(dim=0).to(device),
-        fitted_token_features.std(dim=0).clamp_min(1e-3).to(device),
+        fitted_token_features.mean(dim=0),
+        fitted_token_features.std(dim=0).clamp_min(1e-3),
     )
-    counts = (tokens != alphabet.padding_idx).sum(dim=-1)
-    starts = counts.flatten().cumsum(dim=0).view(counts.shape) - counts
     torch.manual_seed(seed)
     head = ConfidenceHead(
-        states.size(-1) // 2, alphabet.vocab_size, scale, tokens.size(1), feature_config=feature_config
+        states.size(-1) // 2,
+        alphabet.vocab_size,
+        scale,
+        tokens.size(1),
+        feature_config=feature_config,
+        training_config=training_config,
     )
-    head = head.to(device)
-    optimizer = torch.optim.AdamW(
-        [
-            {"params": [p for p in head.parameters() if p.dim() >= 2], "weight_decay": training_config.weight_decay},
-            {"params": [p for p in head.parameters() if p.dim() < 2], "weight_decay": 0.0},
-        ],
-        lr=training_config.lr,
-        betas=training_config.betas,
+    datamodule = ConfidenceHeadDataModule(
+        tokens=tokens,
+        states=states,
+        token_features=token_features,
+        features=features,
+        rank=rank,
+        residue_correct=residue_correct,
+        correct=correct,
+        validation=validation,
+        padding_idx=alphabet.padding_idx,
+        eos_idx=alphabet.eos_idx,
+        training_config=training_config,
+        seed=seed,
     )
-
-    def losses(spectra: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        length = int(counts[spectra].max())
-        batch_tokens = tokens[spectra, :, :length]
-        batch = CandidateEvidence(
-            batch_tokens.to(device),
-            padded_states(states, starts[spectra], batch_tokens, alphabet.padding_idx).to(device),
-            token_features[spectra, :, :length].to(device),
-        )
-        residue_logits, logits = head(batch, features[spectra.to(device)], rank, alphabet.padding_idx, alphabet.eos_idx)
-        residues = residue_tokens(batch.tokens[:, rank], alphabet.padding_idx, alphabet.eos_idx)
-        residue_weights = row_weights[None, :, None].expand_as(residues)[residues]
-        residue_loss = (
-            functional.binary_cross_entropy_with_logits(
-                residue_logits[residues],
-                residue_correct[spectra, :, :length].to(device)[:, rank][residues].float(),
-                weight=residue_weights,
-                reduction="sum",
-            )
-            / residue_weights.sum()
-        )
-        candidate_weights = row_weights.expand_as(logits)
-        candidate_loss = (
-            functional.binary_cross_entropy_with_logits(
-                logits, correct[spectra].to(device)[:, rank].float(), weight=candidate_weights, reduction="sum"
-            )
-            / candidate_weights.sum()
-        )
-        return candidate_loss, residue_loss
-
-    generator = np.random.default_rng(seed)
+    has_validation = len(datamodule.val_indices) > 0
+    accelerator, devices = _trainer_device_kwargs(device)
+    trainer = pl.Trainer(
+        accelerator=accelerator,
+        devices=devices,
+        max_epochs=training_config.max_epochs,
+        gradient_clip_val=training_config.gradient_clip_val,
+        logger=loggers,
+        callbacks=callbacks,
+        default_root_dir=default_root_dir,
+        enable_checkpointing=False,
+        enable_model_summary=False,
+        enable_progress_bar=False,
+        num_sanity_val_steps=0,
+        limit_val_batches=1.0 if has_validation else 0,
+    )
     steps_per_epoch = len(fitted) // training_config.batch_size
     n_steps = training_config.max_epochs * steps_per_epoch
-    head.train()
-    for step in range(n_steps):
-        if step % steps_per_epoch == 0:
-            order = torch.from_numpy(generator.permutation(fitted.numpy()))
-        cosine = 0.5 * (1 + math.cos(math.pi * step / n_steps))
-        for group in optimizer.param_groups:
-            group["lr"] = (
-                training_config.lr
-                * min(1.0, (step + 1) / training_config.warmup_steps)
-                * (training_config.cosine_end_lr_factor + (1 - training_config.cosine_end_lr_factor) * cosine)
-            )
-        start = step % steps_per_epoch * training_config.batch_size
-        candidate_loss, residue_loss = losses(order[start : start + training_config.batch_size])
-        optimizer.zero_grad()
-        (candidate_loss + residue_loss).backward()
-        torch.nn.utils.clip_grad_norm_(head.parameters(), training_config.gradient_clip_val)
-        optimizer.step()
-    head.eval()
-    held_out = validation.nonzero().squeeze(1).cpu()
-    with torch.no_grad():
-        validation_loss = (
-            torch.stack(
-                [losses(spectra)[0] for spectra in held_out.split(max(1, training_config.eval_rows // len(rank)))]
-            ).mean()
-            if len(held_out)
-            else torch.tensor(math.nan)
-        )
+    if n_steps > 0:
+        trainer.fit(head, datamodule=datamodule)
+        validation_loss = float(trainer.callback_metrics["val/candidate_loss"]) if has_validation else math.nan
+    elif has_validation:
+        results = trainer.validate(head, datamodule=datamodule, verbose=False)
+        validation_loss = float(results[0]["val/candidate_loss"])
+    else:
+        validation_loss = math.nan
+    head = head.to(device).eval()
     logger.info("Fitted on {:,} spectra in {:,} steps", len(fitted), n_steps)
-    return head, float(validation_loss)
+    return head, validation_loss
