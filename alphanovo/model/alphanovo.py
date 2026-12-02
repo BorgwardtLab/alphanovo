@@ -13,6 +13,14 @@ from transformers.utils.generic import ModelOutput
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.cache import DecoderCache
+from alphanovo.model.confidence_head import (
+    CandidateEvidence,
+    ConfidenceHead,
+    ConfidenceHeadConfig,
+    candidate_labels,
+    scored_tokens,
+    validation_spectra,
+)
 from alphanovo.model.context import ContextConfig, build_context_components, project_context
 from alphanovo.model.decoder import DecoderOutput, PeptideDecoder, PrecursorEncodingMode
 from alphanovo.model.denovo import DeNovoModel
@@ -35,6 +43,7 @@ from alphanovo.tokenizers import (
     DECODER_DIRECTIONS,
     Alphabet,
     DecodeDirection,
+    aligned_values_to_canonical_order,
     validate_decode_direction,
 )
 from alphanovo.utils.window_metadata import PrecursorMatchMode, validate_precursor_match_mode
@@ -311,6 +320,7 @@ class AlphaNovo(
                 for direction in DECODER_DIRECTIONS
             }
         )
+        self.confidence_head: ConfidenceHead | None = None
         self.softmax = torch.nn.Softmax(2)
         self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(
             ignore_index=self.padding_idx,
@@ -786,12 +796,98 @@ class AlphaNovo(
         batch: BatchDict,
         *_args: Any,
     ) -> InferenceOutput:
-        """Return each spectrum's highest-scoring candidates merged across both directions."""
+        """Return each spectrum's highest-scoring candidates merged across both directions.
+
+        With a ``confidence_head`` the output also holds its confidence of the best candidates (``head_confidence``),
+        and ``token_scores`` holds its probability that each of their residues is right in place of the decoder's.
+        """
         gt_tokens = batch.get("gt_tokens")
         inference_batch: BatchDict = {**batch, "gt_tokens": None}
-        output = self.inference_step(inference_batch, prediction_method=self.prediction_method)
+        if self.confidence_head is None:
+            output = self.inference_step(inference_batch, prediction_method=self.prediction_method)
+        else:
+            output, evidence = self.decode_with_evidence(
+                inference_batch,
+                int(self.confidence_head.n_candidates),
+                log_probability_min=self.confidence_head.feature_config.log_probability_min,
+            )
+            output.head_confidence, output.token_scores = self.confidence_head.confidence(
+                evidence,
+                output.prediction,
+                output.conf,
+                output.chosen_direction,
+                inference_batch["precursors"],
+                self.alphabet,
+                self.isotope_error_range,
+            )
         output.gt_tokens = gt_tokens
         return output
+
+    @torch.no_grad()
+    def decode_with_evidence(
+        self,
+        batch: BatchDict,
+        n_candidates: int,
+        *,
+        log_probability_min: float,
+    ) -> tuple[InferenceOutput, CandidateEvidence]:
+        """Decode spectra and pass their best candidates through both decoders once more with teacher forcing.
+
+        Parameters
+        ----------
+        batch : BatchDict
+            Spectra and precursors without labels.
+        n_candidates : int
+            Most best candidates of every spectrum that pass the decoders again.
+        log_probability_min : float
+            Lower floor applied to each token's teacher-forced log-probability.
+
+        Returns
+        -------
+        output : InferenceOutput
+            The output of :meth:`inference_step` with ``self.prediction_method``.
+        evidence : CandidateEvidence
+            Evidence for the best ``min(N, n_candidates)`` candidates of every spectrum.
+        """
+        encoder_output, context = self._encode_batch(batch)
+        output = self._fuse_direction_outputs(
+            self._directional_inference_step(
+                batch, prediction_method=self.prediction_method, encoder_output=encoder_output, context=context
+            )
+        )
+        prediction = cast("torch.Tensor", output.prediction)
+        candidates = (prediction if prediction.dim() == 3 else prediction.unsqueeze(1))[:, :n_candidates]
+        candidates = candidates[..., : int((candidates != self.padding_idx).sum(dim=-1).max())]
+        n_spectra, n_best, length = candidates.shape
+        positions = torch.arange(length, device=candidates.device).expand(n_spectra * n_best, -1)
+        states, log_probabilities, entropies = [], [], []
+        for direction in DECODER_DIRECTIONS:
+            direction_tokens = self._tokens_for_direction(candidates, direction)
+            logits, hidden = self.decoders[direction].forward_candidates(
+                direction_tokens,
+                batch["precursors"],
+                encoder_output.last_hidden_state,
+                encoder_output.attention_mask,
+                encoder_output.encoder_mz,
+                context,
+                mass_basis=self.mass_basis,
+            )
+            direction_tokens = direction_tokens.flatten(0, 1)
+            canonical = aligned_values_to_canonical_order(positions, direction_tokens, direction, self.alphabet)
+            log_probability = torch.log_softmax(logits[:, :length].float(), dim=-1)
+            entropy = -(log_probability.exp() * log_probability).sum(dim=-1)
+            token_log_probability = log_probability.gather(-1, direction_tokens.unsqueeze(-1)).squeeze(-1)
+            hidden = hidden[:, :length]
+            states.append(hidden.gather(1, canonical.unsqueeze(-1).expand(-1, -1, hidden.size(-1))))
+            log_probabilities.append(token_log_probability.gather(1, canonical).clamp_min(log_probability_min))
+            entropies.append(entropy.gather(1, canonical))
+        scored = scored_tokens(candidates, self.padding_idx).unsqueeze(-1)
+        return output, CandidateEvidence(
+            tokens=candidates,
+            states=torch.cat(states, dim=-1).unflatten(0, (n_spectra, n_best)),
+            token_features=torch.stack([*log_probabilities, *entropies], dim=-1).unflatten(0, (n_spectra, n_best))
+            * scored,
+        )
 
     def on_train_epoch_end(self) -> None:
         """Hook called at the end of each training epoch.
@@ -947,3 +1043,47 @@ class AlphaNovo(
         nodes = self.trainer.num_nodes
 
         return batch_size * accumulate * devices * nodes
+
+
+class ConfidenceHeadEvidence(pl.LightningModule):
+    """Predict-only module that decodes labelled spectra into what a confidence head is fitted on.
+
+    Each prediction is one batch's candidate tokens, decoder states at every token but padding (half precision),
+    token features, labels of :func:`candidate_labels`, decoder confidence and generating direction of the
+    candidates, precursors, and the held-out mask of :func:`validation_spectra`.
+
+    Parameters
+    ----------
+    model : AlphaNovo
+        The trained model that decodes the spectra.
+    config : ConfidenceHeadConfig
+        Candidate count, token-feature floor and label settings of the fit.
+    """
+
+    def __init__(self, model: AlphaNovo, config: ConfidenceHeadConfig) -> None:
+        super().__init__()
+        self.model = model
+        self.config = config
+
+    def predict_step(self, batch: BatchDict, *_args: Any) -> dict[str, torch.Tensor]:
+        """Decode one labelled batch and label its best candidates."""
+        alphabet = self.model.alphabet
+        targets = batch["gt_tokens"]
+        decoded, evidence = self.model.decode_with_evidence(
+            {**batch, "gt_tokens": None},
+            self.config.n_candidates,
+            log_probability_min=self.config.features.log_probability_min,
+        )
+        n_spectra, best = evidence.tokens.shape[:2]
+        residue_correct, correct = candidate_labels(alphabet, evidence.tokens, targets, label_config=self.config.labels)
+        return {
+            "tokens": evidence.tokens,
+            "states": evidence.states[evidence.tokens != alphabet.padding_idx].half(),
+            "token_features": evidence.token_features.float(),
+            "residue_correct": residue_correct,
+            "correct": correct,
+            "conf": decoded.conf.reshape(n_spectra, -1)[:, :best].float(),
+            "generating_direction": decoded.chosen_direction.reshape(n_spectra, -1)[:, :best],
+            "precursors": batch["precursors"],
+            "validation": validation_spectra(alphabet, targets, label_config=self.config.labels),
+        }

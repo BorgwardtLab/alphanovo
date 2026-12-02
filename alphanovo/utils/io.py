@@ -365,3 +365,39 @@ def read_fasta_records(fasta_path: str | Path) -> Iterator[tuple[str, str]]:
                 sequence.append(line)
     if header is not None:
         yield header, "".join(sequence)
+
+
+def resolve_peak_paths(peak_path: str | Path) -> tuple[list[Path], str]:
+    """Resolve spectrum inputs from HDF files, HDF directories, or Arrow split directories.
+
+    Parameters
+    ----------
+    peak_path : str | pathlib.Path
+        Single HDF file, directory of HDF files, Arrow split directory containing
+        ``data-*-of-*.arrow`` shards, or parent directory containing a ``validation``,
+        ``test``, or ``train`` Arrow split.
+
+    Returns
+    -------
+    tuple[list[pathlib.Path], str]
+        Resolved list of input paths and stem name derived from ``peak_path``.
+    """
+    path = Path(peak_path)
+    if path.is_dir():
+        hdf_files = sorted(path.glob("*.hdf"))
+        if hdf_files:
+            return hdf_files, path.stem
+
+        arrow_shards = sorted(path.glob("data-*-of-*.arrow"))
+        if arrow_shards:
+            return [path], path.stem
+
+        for split_name in ("validation", "test", "train"):
+            split_dir = path / split_name
+            split_arrows = sorted(split_dir.glob("data-*-of-*.arrow"))
+            if split_arrows:
+                return [split_dir], path.stem
+
+        raise FileNotFoundError(f"No HDF files or Arrow shards found in {path}")
+
+    return [path], path.stem

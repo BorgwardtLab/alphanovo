@@ -1,0 +1,35 @@
+# Default post-training confidence-head fitting settings (selected by config/inference.yaml).
+spectra: ???
+output: ???
+n_candidates: 20
+seed: 0
+
+features:
+  weak_probabilities: [0.5, 0.9, 0.99]
+  # Candidates whose aligned residues all lie within the Novor residue tolerance
+  # (MassMetrics.ind_mass_threshold) represent the same answer (e.g. I vs L).
+  same_residue_mass_da: 0.1
+  # Floor on per-token and summed log-probabilities so extreme lows do not dominate feature scale.
+  log_probability_min: -10.0
+  total_log_probability_min: -50.0
+  precursor_error_unit_ppm: 10.0
+  precursor_error_units_max: 5.0
+  residue_count_unit: 20.0
+
+labels:
+  # Residue match tolerance separates K and Q (0.036 Da apart); alignment matches MassMetrics.
+  residue_mass_tolerance_da: 0.001
+  cumulative_mass_tolerance_da: 0.5
+  # Spectra whose normalized peptide hashes to 0 modulo this value are held out for validation.
+  validation_peptide_folds: 5
+
+training:
+  lr: 1.0e-3
+  weight_decay: 0.01
+  betas: [0.9, 0.98]
+  batch_size: 256
+  max_epochs: 4
+  warmup_iters: 50
+  cosine_end_lr_factor: 0.05
+  gradient_clip_val: 1.0
+  eval_rows: 20480
