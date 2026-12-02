@@ -56,5 +56,7 @@ The head reads the decoder states, so it belongs to the checkpoint it was fitted
 fitted on as well, because the precursor match mode changes the score. The head describes the best 20 candidates of a
 decode, or all of them when the decode returns fewer, so one fitted head scores decodes with any number of beams.
 Candidates behind the 20th get no confidence. A decode that returns a single candidate leaves the head no candidate list
-to compare, and the head then separates right from wrong candidates less well than on a longer list. The second pass runs both
-decoders once more for every described candidate, which adds to the decoding time.
+to compare, and the head then separates right from wrong candidates less well than on a longer list. The second pass reads
+the described candidates of a spectrum in one call per decoder (`PeptideDecoder.forward_candidates`), against the
+spectrum's encoder keys and values projected once, as cached decoding does. It adds to the decoding time in proportion
+to the number of described candidates.

@@ -537,7 +537,7 @@ class PeptideDecoder(nn.Module):
         tgt, mass = self._embed_inputs(tokens, precursors, context)
         cache.div_term = mass_basis.log_div_term.exp()
         self_rope_q, cross_rope_q = self._cached_query_rotations(mass, precursors, cache.div_term)
-        self._cache_encoder(cache, memory, memory_key_padding_mask, encoder_mz)
+        self._cache_encoder(cache, memory, memory_key_padding_mask, encoder_mz, self.pos_embedding.num_embeddings)
         cache.projections = [layer.pack_projections(cache.cross_kv.dtype) for layer in self.layers]
         for i, layer in enumerate(self.layers):
             tgt = layer.prefill_cached(tgt, self_rope_q, cross_rope_q, cache, i)
@@ -557,16 +557,72 @@ class PeptideDecoder(nn.Module):
             MassBasis.from_divisors(coordinates.reshape(*mass.shape, -1), divisors),
         )
 
+    def forward_candidates(  # noqa: PLR0913
+        self,
+        tokens: torch.Tensor,
+        precursors: torch.Tensor,
+        memory: torch.Tensor,
+        memory_key_padding_mask: torch.Tensor,
+        encoder_mz: torch.Tensor,
+        context: torch.Tensor | None,
+        *,
+        mass_basis: MassBasis,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Read several candidates of every spectrum with teacher forcing, projecting its peaks once.
+
+        Every candidate gets the logits and hidden states :meth:`forward` gives it alone. The candidates of a
+        spectrum attend to its encoder keys and values, projected once per spectrum and layer as in cached decoding.
+
+        Parameters
+        ----------
+        tokens : torch.Tensor
+            Candidates in this decoder's order, shape ``(spectra, candidates, L)``.
+        precursors, memory, memory_key_padding_mask, encoder_mz, context
+            One row per spectrum, as for :meth:`forward`.
+        mass_basis : MassBasis
+            Shared RoPE basis.
+
+        Returns
+        -------
+        logits : torch.Tensor
+            One row per candidate, the candidates of a spectrum adjacent, shape ``(spectra * candidates, L + 1, V)``.
+            Position 0 is the precursor.
+        hidden_states : torch.Tensor
+            The states the logits are projected from, shape ``(spectra * candidates, L + 1, dim_model)``.
+        """
+        candidates = tokens.size(1)
+        tgt, mass = self._embed_inputs(
+            tokens.flatten(0, 1),
+            precursors.repeat_interleave(candidates, dim=0),
+            None if context is None else context.repeat_interleave(candidates, dim=0),
+        )
+        cache = DecoderCache(candidates)
+        cache.div_term = mass_basis.log_div_term.exp()
+        self_rope_q, cross_rope_q = self._cached_query_rotations(mass, precursors, cache.div_term)
+        self._cache_encoder(cache, memory, memory_key_padding_mask, encoder_mz, 0)
+        cache.projections = [layer.pack_projections(cache.cross_kv.dtype) for layer in self.layers]
+        for i, layer in enumerate(self.layers):
+            tgt = layer.teacher_forced_cached(tgt, self_rope_q, cross_rope_q, cache, i)
+        return self._project_logits(tgt)
+
     def _cache_encoder(
-        self, cache: DecoderCache, memory: torch.Tensor, padding_mask: torch.Tensor, encoder_mz: torch.Tensor
+        self,
+        cache: DecoderCache,
+        memory: torch.Tensor,
+        padding_mask: torch.Tensor,
+        encoder_mz: torch.Tensor,
+        capacity: int,
     ) -> None:
-        """Project and rotate each layer's encoder keys and values once per spectrum."""
+        """Project and rotate each layer's encoder keys and values once per spectrum.
+
+        ``capacity`` is the number of peptide positions the cache keeps for each beam.
+        """
         cross_rope_k = MassBasis.from_divisors(peak_key_coordinates(encoder_mz), cache.div_term)
         for i, layer in enumerate(self.layers):
             keys, values = layer.project_cross_keys(memory, cross_rope_k)
             if i == 0:
                 # The first projection sets the storage dtype under autocast.
-                cache.allocate(layers=len(self.layers), capacity=self.pos_embedding.num_embeddings, cross_keys=keys)
+                cache.allocate(layers=len(self.layers), capacity=capacity, cross_keys=keys)
                 cache.cross_mask.masked_fill_(padding_mask[:, None, None, :], -torch.inf)
             cache.cross_kv[0, i] = keys
             cache.cross_kv[1, i] = values

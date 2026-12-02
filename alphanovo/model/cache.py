@@ -20,6 +20,8 @@ class DecoderCache:
     Prefill runs once per spectrum and copies its seed keys and values to every beam.
     Each later step appends one position per beam. Encoder keys, values and the peak
     padding mask are stored once per spectrum and shared by its beams.
+    ``PeptideDecoder.forward_candidates`` reads whole candidates as beams and keeps no
+    peptide history.
 
     Parameters
     ----------

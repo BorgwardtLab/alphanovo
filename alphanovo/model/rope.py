@@ -886,6 +886,32 @@ class RoPEDecoderLayer(nn.Module):
         out = F.scaled_dot_product_attention(q, keys[..., :history, :], values[..., :history, :])
         return self._finish_cached_layer(tgt, out, cross_rope_q, cache, layer)
 
+    def teacher_forced_cached(
+        self, tgt: Tensor, self_rope_q: Tensor, cross_rope_q: Tensor, cache: DecoderCache, layer: int
+    ) -> Tensor:
+        """Attend over each row's own tokens and to its spectrum's cached encoder keys and values.
+
+        Parameters
+        ----------
+        tgt : Tensor
+            Precursor and token embeddings of shape ``(spectra * beams, steps, dim_model)``, the rows of a spectrum
+            adjacent.
+        self_rope_q, cross_rope_q : Tensor
+            Signed cumulative mass and theoretical fragment m/z rotations at every position.
+        cache : DecoderCache
+            Encoder keys and values and packed projections. The peptide history is neither read nor written.
+        layer : int
+            Index of this layer in the decoder stack.
+
+        Returns
+        -------
+        Tensor
+            Layer output of the same shape as ``tgt``.
+        """
+        q, k, v = self._cached_self_projections(tgt, self_rope_q, cache.projections[layer])
+        out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        return self._finish_cached_layer(tgt, out, cross_rope_q, cache, layer)
+
     def _cached_self_projections(
         self, tgt: Tensor, self_rope_q: Tensor, projections: PackedProjections
     ) -> tuple[Tensor, Tensor, Tensor]:

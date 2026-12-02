@@ -839,34 +839,35 @@ class AlphaNovo(
         prediction = cast("torch.Tensor", output.prediction)
         candidates = (prediction if prediction.dim() == 3 else prediction.unsqueeze(1))[:, :n_candidates]
         candidates = candidates[..., : int((candidates != self.padding_idx).sum(dim=-1).max())]
-        length = candidates.size(-1)
-        positions = torch.arange(length, device=candidates.device).expand(len(candidates), -1)
-        states, token_features = [], []
-        for tokens in candidates.unbind(dim=1):
-            tokens_by_direction = {
-                direction: self._tokens_for_direction(tokens, direction) for direction in DECODER_DIRECTIONS
-            }
-            decoder_outputs = self._decode_teacher_forced(
-                encoder_output, batch["precursors"], tokens_by_direction, context=context, return_aux_cache=True
+        n_spectra, n_best, length = candidates.shape
+        positions = torch.arange(length, device=candidates.device).expand(n_spectra * n_best, -1)
+        states, log_probabilities, entropies = [], [], []
+        for direction in DECODER_DIRECTIONS:
+            direction_tokens = self._tokens_for_direction(candidates, direction)
+            logits, hidden = self.decoders[direction].forward_candidates(
+                direction_tokens,
+                batch["precursors"],
+                encoder_output.last_hidden_state,
+                encoder_output.attention_mask,
+                encoder_output.encoder_mz,
+                context,
+                mass_basis=self.mass_basis,
             )
-            rank_states, log_probabilities, entropies = [], [], []
-            for direction, decoder_output in decoder_outputs.items():
-                direction_tokens = tokens_by_direction[direction]
-                canonical = aligned_values_to_canonical_order(positions, direction_tokens, direction, self.alphabet)
-                log_probability = torch.log_softmax(decoder_output.logits[:, :length].float(), dim=-1)
-                entropy = -(log_probability.exp() * log_probability).sum(dim=-1)
-                token_log_probability = log_probability.gather(-1, direction_tokens.unsqueeze(-1)).squeeze(-1)
-                hidden = decoder_output.aux.hidden_states[:, :length]
-                rank_states.append(hidden.gather(1, canonical.unsqueeze(-1).expand(-1, -1, hidden.size(-1))))
-                log_probabilities.append(token_log_probability.gather(1, canonical).clamp_min(LOG_PROBABILITY_MIN))
-                entropies.append(entropy.gather(1, canonical))
-            states.append(torch.cat(rank_states, dim=-1))
-            token_features.append(torch.stack([*log_probabilities, *entropies], dim=-1))
+            direction_tokens = direction_tokens.flatten(0, 1)
+            canonical = aligned_values_to_canonical_order(positions, direction_tokens, direction, self.alphabet)
+            log_probability = torch.log_softmax(logits[:, :length].float(), dim=-1)
+            entropy = -(log_probability.exp() * log_probability).sum(dim=-1)
+            token_log_probability = log_probability.gather(-1, direction_tokens.unsqueeze(-1)).squeeze(-1)
+            hidden = hidden[:, :length]
+            states.append(hidden.gather(1, canonical.unsqueeze(-1).expand(-1, -1, hidden.size(-1))))
+            log_probabilities.append(token_log_probability.gather(1, canonical).clamp_min(LOG_PROBABILITY_MIN))
+            entropies.append(entropy.gather(1, canonical))
         scored = scored_tokens(candidates, self.padding_idx).unsqueeze(-1)
         return output, CandidateEvidence(
             tokens=candidates,
-            states=torch.stack(states, dim=1),
-            token_features=torch.stack(token_features, dim=1) * scored,
+            states=torch.cat(states, dim=-1).unflatten(0, (n_spectra, n_best)),
+            token_features=torch.stack([*log_probabilities, *entropies], dim=-1).unflatten(0, (n_spectra, n_best))
+            * scored,
         )
 
     def on_train_epoch_end(self) -> None:

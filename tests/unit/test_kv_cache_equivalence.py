@@ -103,6 +103,39 @@ def test_kv_cache_packs_weights_in_the_autocast_dtype(make_model, create_test_ba
 
 
 @pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("activation", ["swiglu", "gelu"])
+@torch.no_grad()
+def test_candidates_read_together_match_each_candidate_read_alone(make_model, create_test_batch, activation, device):
+    model = make_model(activation=activation).to(device)
+    batch = create_test_batch(batch_size=3, n_peaks=200)
+    peptides = batch["gt_tokens"][:, : model.decoder.pos_embedding.num_embeddings - 1].to(device)
+    candidates = torch.stack([peptides.roll(shift, dims=0) for shift in range(3)], dim=1)
+    batch = batch_on_device(batch, device)
+    encoder_output, context = model._encode_batch(batch)
+    encoder = (encoder_output.last_hidden_state, encoder_output.attention_mask, encoder_output.encoder_mz)
+    for direction, decoder in model.decoders.items():
+        tokens = model._tokens_for_direction(candidates, direction)
+        logits, hidden_states = decoder.forward_candidates(
+            tokens, batch["precursors"], *encoder, context, mass_basis=model.mass_basis
+        )
+        alone = [
+            decoder(
+                candidate,
+                batch["precursors"],
+                *encoder,
+                context=context,
+                mass_basis=model.mass_basis,
+                return_aux_cache=True,
+            )
+            for candidate in tokens.unbind(dim=1)
+        ]
+        torch.testing.assert_close(logits, torch.stack([output.logits for output in alone], dim=1).flatten(0, 1))
+        torch.testing.assert_close(
+            hidden_states, torch.stack([output.aux.hidden_states for output in alone], dim=1).flatten(0, 1)
+        )
+
+
+@pytest.mark.parametrize("device", DEVICES)
 def test_reorder_preserves_live_history_and_storage(device):
     cache = DecoderCache(beams=3)
     cache.allocate(layers=2, capacity=8, cross_keys=torch.empty((2, 4, 7, 4), device=device))
