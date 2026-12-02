@@ -42,14 +42,14 @@ def encode_tokens(alphabet):
     ("sequence", "mods", "mod_sites"),
     [
         ("ACDM", "Oxidation@M", "4"),
-        ("PEPTIDE", "Acetyl@Protein_N-term;Amidated@Any_C-term", "0;-1"),
+        ("PEPTIDE", "Acetyl@Any_N-term;Amidated@Any_C-term", "0;-1"),
         ("QPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", "1"),
         ("TEST", "", ""),
         ("ACMSDK", "Oxidation@M;Phospho@S", "3;4"),
         ("PEPTMIDEK", "Oxidation@M;Acetyl@K", "5;9"),
-        ("PEPTMIDE", "Acetyl@Protein_N-term;Oxidation@M", "0;5"),
+        ("PEPTMIDE", "Acetyl@Any_N-term;Oxidation@M", "0;5"),
         ("PEPTMIDE", "Oxidation@M;Amidated@Any_C-term", "5;-1"),
-        ("PEPTMIDE", "Acetyl@Protein_N-term;Oxidation@M;Amidated@Any_C-term", "0;5;-1"),
+        ("PEPTMIDE", "Acetyl@Any_N-term;Oxidation@M;Amidated@Any_C-term", "0;5;-1"),
         ("ACMSDMKM", "Oxidation@M;Oxidation@M;Oxidation@M", "3;6;8"),
     ],
 )

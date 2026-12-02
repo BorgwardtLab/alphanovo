@@ -9,8 +9,11 @@ from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset, read_hf_split_num_examples
+from alphanovo.dataset.augmentation import AugmentationConfig
 from alphanovo.dataset.collate import Collator
+from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.errors import IsolationWindowMissing
+from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
@@ -308,6 +311,153 @@ def test_invalid_observed_arrow_precursor_identifies_spectrum(tmp_path) -> None:
     dataset = StreamingDataset(root, is_preprocessed=True, shuffle_buffer_size=10, seed=42)
     with pytest.raises(ValueError, match=r"run\.raw, spectrum 0: expected a finite positive precursor m/z"):
         next(iter(dataset))
+
+
+@pytest.fixture
+def hf_split_with_precursor_ms1_peak_mz(tmp_path: Path) -> Path:
+    data = _sample_shard_data()
+    data["precursor_ms1_peak_mz"] = [499.7, float("nan")]
+    return _make_hf_split(tmp_path, "hf_precursor_mono", [data])
+
+
+@pytest.mark.parametrize(
+    ("precursor_input", "precursor_mz_observed_expected"),
+    [("ms1_peak", [499.7, 599.8]), ("observed", [500.2, 599.8])],
+)
+def test_hf_streaming_dataset_uses_precursor_ms1_peak_mz_where_present(
+    hf_split_with_precursor_ms1_peak_mz: Path,
+    precursor_input: str,
+    precursor_mz_observed_expected: list[float],
+) -> None:
+    dataset = StreamingDataset(
+        root_dir=hf_split_with_precursor_ms1_peak_mz,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+        precursor_input=precursor_input,
+    )
+
+    items = list(dataset)
+    expected = [float(np.float32(value)) for value in precursor_mz_observed_expected]
+    assert [float(item["precursor_mz_observed"]) for item in items] == expected
+    assert [float(item["model_precursor_mz"]) for item in items] == expected
+
+
+def test_hf_streaming_dataset_precursor_ms1_peak_mz_requires_column(hf_split_with_metadata: Path) -> None:
+    with pytest.raises(ValueError, match="precursor_ms1_peak_mz"):
+        StreamingDataset(
+            root_dir=hf_split_with_metadata,
+            is_preprocessed=True,
+            shuffle_buffer_size=100,
+            seed=42,
+            precursor_input="ms1_peak",
+        )
+
+
+@pytest.fixture
+def hf_split_with_instrument_precursor(tmp_path: Path) -> Path:
+    """Three rows of one charge: a stored value, no stored value, and a peptide the instrument did not select."""
+    data = {name: [*values, values[0]] for name, values in _sample_shard_data().items()}
+    data["precursor_mz_observed"] = [500.7, 599.8, 500.7]
+    data["precursor_instrument_mono_mz"] = [500.2, float("nan"), 500.2]
+    data["precursor_ms1_peak_mz"] = [float("nan"), 599.3, 501.4]
+    data["precursor_selected"] = [True, True, False]
+    return _make_hf_split(tmp_path, "hf_instrument_precursor", [data])
+
+
+@pytest.mark.parametrize(
+    ("isolation_centre_swap_prob", "precursor_mz_observed_expected"),
+    [(0.0, [500.2, 599.8, 501.4]), (1.0, [500.7, 599.8, 501.4])],
+)
+def test_hf_streaming_dataset_instrument_precursor_input(
+    hf_split_with_instrument_precursor: Path,
+    isolation_centre_swap_prob: float,
+    precursor_mz_observed_expected: list[float],
+) -> None:
+    dataset = StreamingDataset(
+        root_dir=hf_split_with_instrument_precursor,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+        precursor_input="instrument",
+        isolation_centre_swap_prob=isolation_centre_swap_prob,
+    )
+
+    items = list(dataset)
+    expected = [float(np.float32(value)) for value in precursor_mz_observed_expected]
+    assert [float(item["precursor_mz_observed"]) for item in items] == expected
+    assert [float(item["model_precursor_mz"]) for item in items] == expected
+
+
+def test_hf_streaming_dataset_isolation_centre_swap_share(hf_split_with_instrument_precursor: Path) -> None:
+    dataset = StreamingDataset(
+        root_dir=hf_split_with_instrument_precursor,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+        precursor_input="instrument",
+        isolation_centre_swap_prob=0.25,
+    )
+
+    stored_row = [float(next(iter(dataset))["model_precursor_mz"]) for _ in range(400)]
+    swapped = sum(value == float(np.float32(500.7)) for value in stored_row)
+    assert set(stored_row) == {float(np.float32(500.2)), float(np.float32(500.7))}
+    assert 60 <= swapped <= 140
+
+
+def test_hf_streaming_dataset_instrument_precursor_requires_columns(hf_split_with_precursor_ms1_peak_mz: Path) -> None:
+    with pytest.raises(ValueError, match="precursor_instrument_mono_mz"):
+        StreamingDataset(
+            root_dir=hf_split_with_precursor_ms1_peak_mz,
+            is_preprocessed=True,
+            shuffle_buffer_size=100,
+            seed=42,
+            precursor_input="instrument",
+        )
+
+
+def test_hf_streaming_dataset_isolation_centre_swap_needs_instrument_input(
+    hf_split_with_precursor_ms1_peak_mz: Path,
+) -> None:
+    with pytest.raises(ValueError, match="isolation_centre_swap_prob"):
+        StreamingDataset(
+            root_dir=hf_split_with_precursor_ms1_peak_mz,
+            is_preprocessed=True,
+            shuffle_buffer_size=100,
+            seed=42,
+            precursor_input="ms1_peak",
+            isolation_centre_swap_prob=0.25,
+        )
+
+
+def test_datamodule_reads_instrument_precursors_in_every_split_and_swaps_only_in_training(
+    hf_split_with_instrument_precursor: Path,
+) -> None:
+    datamodule = DeNovoDataModule(
+        train_paths=str(hf_split_with_instrument_precursor),
+        valid_paths=str(hf_split_with_instrument_precursor),
+        test_paths=str(hf_split_with_instrument_precursor),
+        dataset_type="streaming",
+        preprocessing=PreprocessingConfig(),
+        alphabet=Alphabet(),
+        is_preprocessed=True,
+        n_workers=0,
+        hf_shuffle_buffer_size=100,
+        precursor_match_mode="ppm",
+        precursor_input="instrument",
+        augmentation_config=AugmentationConfig(enabled=True, isolation_centre_swap_prob=1.0),
+    )
+    datamodule.setup("fit")
+
+    def model_inputs(dataset: StreamingDataset) -> list[float]:
+        return sorted(float(item["model_precursor_mz"]) for item in itertools.islice(dataset, 3))
+
+    instrument_inputs = sorted(float(np.float32(value)) for value in (500.2, 599.8, 501.4))
+    assert model_inputs(datamodule.train_dataset) == sorted(float(np.float32(value)) for value in (500.7, 599.8, 501.4))
+    assert model_inputs(datamodule.valid_dataset) == instrument_inputs
+    for stage in ("test", "predict"):
+        datamodule.setup(stage)
+        assert model_inputs(datamodule.test_dataset) == instrument_inputs
 
 
 def test_hf_streaming_dataset_max_length_filter(hf_split_with_metadata: Path, caplog) -> None:

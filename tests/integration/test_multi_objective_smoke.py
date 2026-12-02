@@ -39,9 +39,9 @@ def test_default_config_uses_winning_multi_objective_setup(hydra_config):
     assert cfg.augmentation.enabled is True
     assert cfg.augmentation.peak_mask_prob == 0.1
     assert cfg.model.context_conditioning.enabled is False
-    assert cfg.training.max_epochs == 15
-    assert cfg.training.max_steps == 58020
-    assert cfg.training.accumulate_grad_batches == 2
+    assert cfg.training.max_epochs == 8
+    assert cfg.training.max_steps == 115000
+    assert cfg.training.accumulate_grad_batches == 1
     assert cfg.training.checkpoint.save_top_k == 5
     assert cfg.training.multi_objective.enabled is True
     assert cfg.training.multi_objective.contrastive.enabled is False

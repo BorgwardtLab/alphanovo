@@ -18,7 +18,6 @@ AMINO_ACIDS: tuple[str, ...] = tuple("ACDEFGHIKLMNPQRSTVWY")
 MODIFICATION_NAMES: tuple[str, ...] = (
     "Acetyl@Any_N-term",
     "Acetyl@K",
-    "Acetyl@Protein_N-term",
     "Amidated@Any_C-term",
     "Amidated@Protein_C-term",
     "Ammonia-loss@C^Any_N-term",
@@ -30,8 +29,8 @@ MODIFICATION_NAMES: tuple[str, ...] = (
     "Benzyl-TA@K",
     "Benzyl@Any_N-term",
     "Benzyl@K",
+    "Biotin@Any_N-term",
     "Biotin@K",
-    "Biotin@Protein_N-term",
     "Butyryl@K",
     "Carbamidomethyl@C",
     "Carbamidomethyl@M",
@@ -75,7 +74,6 @@ MODIFICATION_NAMES: tuple[str, ...] = (
     "Formyl@T",
     "GG@Any_N-term",
     "GG@K",
-    "GG@Protein_N-term",
     "GG@S",
     "GG@T",
     "Glc-TA-Succinamide@Any_N-term",
@@ -85,6 +83,7 @@ MODIFICATION_NAMES: tuple[str, ...] = (
     "Gln->pyro-Glu@Q^Any_N-term",
     "Glu->pyro-Glu@E^Any_N-term",
     "Glutarylation@K",
+    "Glutathione@C",
     "Hex@S",
     "Hex@T",
     "Hex@W",
@@ -188,8 +187,6 @@ MODIFICATIONS: dict[str, float] = {f"[{name}]": float(MOD_MASS[name]) for name i
 
 # Chemical equivalences based on molecular structure
 # These represent tokens that are chemically equivalent
-# TODO: Give Acetyl@Protein_N-term and Acetyl@Any_N-term one model token in the
-# next vocabulary revision. Existing checkpoints use separate decoder IDs for them.
 SMILES_EQUIVALENCES = {
     "[Deamidated@N]": "D",  # Deamidated asparagine → aspartic acid
     "[Deamidated@Q]": "E",  # Deamidated glutamine → glutamic acid

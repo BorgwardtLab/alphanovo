@@ -334,11 +334,9 @@ class TrainingMixin:
         test_paths : str, optional
             A spectrum index for evaluation or inference.
         """
-        hf_shuffle_buffer_size = (
-            int(self.config.data.hf_streaming.shuffle_buffer_size)
-            if self.config.data.dataset_type == "streaming"
-            else 1
-        )
+        streaming = self.config.data.dataset_type == "streaming"
+        hf_shuffle_buffer_size = int(self.config.data.hf_streaming.shuffle_buffer_size) if streaming else 1
+        precursor_input = str(self.config.data.hf_streaming.precursor_input) if streaming else "observed"
         preprocessing = PreprocessingConfig(
             n_peaks=int(self.config.preprocessing.n_peaks),
             min_mz=float(self.config.preprocessing.min_mz),
@@ -386,6 +384,7 @@ class TrainingMixin:
             shuffle_train=self.config.loaders.train_shuffle,
             shuffle_val=self.config.loaders.val_shuffle,
             hf_shuffle_buffer_size=hf_shuffle_buffer_size,
+            precursor_input=precursor_input,
             augmentation_config=augmentation_config,
             train_peak_field_columns=train_peak_field_columns,
             enable_peak_features=self.config.model.enable_peak_features,
