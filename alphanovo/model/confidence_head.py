@@ -27,6 +27,7 @@ from torch.utils.data import DataLoader
 from torchmetrics.aggregation import MeanMetric
 
 from alphanovo.model.mixins import TrainingStepLoggingMixin
+from alphanovo.model.schedulers import SchedulerConfig, create_lr_scheduler
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.metrics import novor_matched_residues
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -1101,7 +1102,7 @@ class ConfidenceHeadFit(pl.LightningModule, TrainingStepLoggingMixin):
         self.log("val/residue_loss", self.val_residue_loss, on_step=False, on_epoch=True)
 
     def configure_optimizers(self) -> OptimizerLRSchedulerConfig:
-        """Configure AdamW with matrix-only weight decay and linear warm-up plus cosine decay."""
+        """Configure AdamW with matrix-only weight decay and the cosine schedule of :func:`create_lr_scheduler`."""
         cfg = self.training_config
         optimizer = torch.optim.AdamW(
             [
@@ -1111,18 +1112,17 @@ class ConfidenceHeadFit(pl.LightningModule, TrainingStepLoggingMixin):
             lr=cfg.lr,
             betas=cfg.betas,
         )
-        total_steps = max(1, int(self.trainer.estimated_stepping_batches))
-
-        def lr_lambda(step: int) -> float:
-            cosine = 0.5 * (1 + math.cos(math.pi * step / total_steps))
-            return min(1.0, (step + 1) / cfg.warmup_iters) * (
-                cfg.cosine_end_lr_factor + (1.0 - cfg.cosine_end_lr_factor) * cosine
-            )
-
+        scheduler = create_lr_scheduler(
+            optimizer,
+            self.trainer,
+            SchedulerConfig(
+                schedule_type="cosine", warmup_iters=cfg.warmup_iters, end_lr_factor=cfg.cosine_end_lr_factor
+            ),
+        )
         return {
             "optimizer": optimizer,
             "lr_scheduler": {
-                "scheduler": torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda),
+                "scheduler": scheduler,
                 "interval": "step",
                 "name": "lr",
             },
