@@ -8,7 +8,9 @@ search_config: dia_search
 
 roots:
   analysis: ${oc.env:PLASMA_ROOT,/fs/pool/pool-mann-borgwardt/alphanovo/plasma}
-  paper_searches: ${oc.env:PLASMA_PAPER_SEARCHES,output/plasma}
+  # Run roots of the cohort DDA and DIA searches: the shared reference unless exported elsewhere.
+  dda: ${oc.env:PLASMA_DDA_ROOT,${roots.analysis}/dda}
+  dia: ${oc.env:PLASMA_DIA_ROOT,${roots.analysis}/dia}
   cohort: /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort
 
 results: ${roots.analysis}/results
@@ -109,7 +111,6 @@ workflow:
       cpus_per_task: 32
   airr_tables: ${roots.analysis}/data/airr_tables
   reference_report: ${results}/dia_search/corrected_digestion_peptidoforms_20260922/uniprot_contaminants/search_LabCohort_Neat_diann/report.parquet
-  paper_dia: ${roots.paper_searches}/dia_861759_beam10_ret20_20261113
   ncbi_coverage: ${roots.analysis}/data/review_fixes_20261020/ncbi_coverage
   framework_pairs: ${workflow.output_root}/airr_framework_pairs.tsv
   mmseqs: ${results}/combined_provenance_20260910T051100Z/tools/mmseqs/bin/mmseqs
@@ -122,9 +123,9 @@ projection:
   acceptance_policy: ${acceptance_policy}
   workers: 32
   prediction_evidence:
-    prediction_dir: ${workflow.paper_dia}/inputs/predictions
+    prediction_dir: ${roots.dia}/inputs/predictions
     prediction_pattern: ${predictions.pattern}
-    fasta_path: ${workflow.paper_dia}/target/uniprot_contaminants_an_shuffled.fasta
+    fasta_path: ${roots.dia}/target/uniprot_contaminants_an_shuffled.fasta
     score_min: null
     mass_equiv_max_substitutions: 2
 

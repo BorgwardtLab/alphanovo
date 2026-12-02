@@ -23,11 +23,11 @@ uv run python -m experiments.plasma.figures.redraw_paper \
 
 The redraw writes the assembled Figure 4 under `figure4/`, both supplementary figures and the framework-rate LaTeX annotation under `figure_data/supplementary/`, and the seven TSVs under `supp_data_1/`. The rate annotation and null plot belong together in the manuscript.
 
-The `analysis` profile repeats source attribution from archived searches: set `PLASMA_PAPER_SEARCHES` to the directory containing `dda_861759_beam10_ret20_20261113/` and `dia_861759_beam10_ret20_20261113/`, and place the search report and FDP table under its run root as `report/report.parquet` and `fdp/fdp.tsv`.
+The `analysis` profile reads the searched FASTAs and selected predictions from the cohort run roots, `PLASMA_DDA_ROOT` and `PLASMA_DIA_ROOT` (by default `dda/` and `dia/` of the shared reference). To repeat source attribution with it, place the search report and FDP table under its run root as `report/report.parquet` and `fdp/fdp.tsv`.
 
 ## Generate the predictions
 
-Checkpoint 861759 uses its stored token order and residue masses. Its encoder uses precursor-complement peak coordinates, and its decoder uses theoretical N- and C-terminal fragment coordinates. The preset preserves the recorded `model.decode_direction=c_to_n` setting. Inference runs both directional decoders and merges their candidates by score. It uses isolation-window matching, ten beams and twenty returned candidates per spectrum.
+Checkpoint 1009357 uses its stored token order and residue masses. Its encoder uses precursor-complement peak coordinates, and its decoder uses theoretical N- and C-terminal fragment coordinates. The preset preserves the recorded `model.decode_direction=c_to_n` setting. Inference runs both directional decoders and merges their candidates by score. It uses isolation-window matching, ten beams and twenty returned candidates per spectrum.
 
 To run one acquisition on a GPU allocation, supply its DDA HDF to the shared inference entry point. The HDF must contain the measured isolation windows.
 

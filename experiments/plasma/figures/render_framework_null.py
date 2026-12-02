@@ -7,7 +7,7 @@ pointwise shuffle intervals.
 From the repository root, pass the completed summary and a fresh output directory::
 
     uv run python -m experiments.plasma.figures.render_framework_null \
-        output/plasma/dia_861759_beam10_ret20_20261113/analysis/framework_null/threshold_summary.tsv \
+        "$PLASMA_ROOT/dia/analysis/framework_null_shared_ncbi/threshold_summary.tsv" \
         output/plasma/framework_null_redraw
 """
 

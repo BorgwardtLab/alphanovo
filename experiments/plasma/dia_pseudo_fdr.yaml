@@ -7,8 +7,8 @@ search_config: dia_search
 
 pseudo_fdr:
   # The shared reference by default; export both roots to another directory to keep it unchanged.
-  root: ${oc.env:PLASMA_DIA_ROOT,${roots.analysis}/dia}
-  dda_root: ${oc.env:PLASMA_DDA_ROOT,${roots.analysis}/dda}
+  root: ${roots.dia}
+  dda_root: ${roots.dda}
 
 paths:
   target_space: uniprot_contaminants_an_shuffled

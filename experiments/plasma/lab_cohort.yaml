@@ -5,9 +5,9 @@ defaults:
 
 paths:
   hdf_dir: ${oc.env:PLASMA_DDA_HDF,/fs/pool/pool-mann-projects/Lebedev/plasma_unconstrained_window_20261112/hdf_isowin}
-  checkpoint: ${oc.env:PLASMA_CHECKPOINT,/fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/861759/model-epoch07-step091472-peprecall0.5983-shared-mass-basis.ckpt}
+  checkpoint: ${oc.env:PLASMA_CHECKPOINT,/fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/1009357/model-epoch07-step115000-peprecall0.6207-shared-mass-basis.ckpt}
   target_space: uniprot_contaminants
-  extended_fasta: ${roots.paper_searches}/dda_861759_beam10_ret20_20261113/reference.fasta
+  extended_fasta: ${roots.dda}/reference.fasta
   search_root: ${oc.env:PLASMA_SEARCH_ROOT,output/plasma/dia_search}
   output_dir: ${paths.search_root}/${paths.target_space}
   dia_name: LabCohort_Neat
