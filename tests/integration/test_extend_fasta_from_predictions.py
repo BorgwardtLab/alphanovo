@@ -53,6 +53,7 @@ def invoke_extend_fasta(
     score_min: str | float,
     use_anchor_bags: bool,
     mass_equiv: bool | None = None,
+    carbamidomethyl_amines: bool | None = None,
     log_file: Path | None = None,
 ):
     args = [
@@ -68,6 +69,8 @@ def invoke_extend_fasta(
     args.append("--use-anchor-bags" if use_anchor_bags else "--no-use-anchor-bags")
     if mass_equiv is not None:
         args.append("--mass-equiv" if mass_equiv else "--no-mass-equiv")
+    if carbamidomethyl_amines is not None:
+        args.append("--carbamidomethyl-amines" if carbamidomethyl_amines else "--no-carbamidomethyl-amines")
     if log_file is not None:
         args.extend(["--log-file", str(log_file)])
 
@@ -528,7 +531,7 @@ class TestIndependentPeptideFiltering:
     def test_cam_modification_counts_as_mass_equivalent(
         self, extend_fasta_paths, reference_peptide, unmodified, modified
     ):
-        """CAM-modified cysteine variants should be handled by mass equivalence."""
+        """Without alkylation, a predicted CAM cysteine may be a free cysteine beside a glycine."""
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": f"XYZ{reference_peptide}XYZ"})
 
@@ -546,6 +549,7 @@ class TestIndependentPeptideFiltering:
             output_path,
             score_min="0.9",
             use_anchor_bags=False,
+            carbamidomethyl_amines=False,
         )
 
         entries = read_fasta_entries(output_path)
@@ -603,6 +607,7 @@ class TestIndependentPeptideFiltering:
             score_min="0.9",
             use_anchor_bags=False,
             mass_equiv=False,
+            carbamidomethyl_amines=False,
         )
 
         entries = read_fasta_entries(output_path)

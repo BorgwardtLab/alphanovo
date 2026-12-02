@@ -79,7 +79,7 @@ def resolve_prediction_paths(patterns: Iterable[str]) -> list[Path]:
     return paths
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, kw_only=True)
 class FilterOptions:
     """Options for the peptide filtering pipeline.
 
@@ -97,11 +97,12 @@ class FilterOptions:
         confusions, such as doubly deamidated peptidoforms; every further level
         multiplies the variant count by roughly an order of magnitude.
     carbamidomethyl_amines : bool
-        Exclude peptides that are a reference sequence plus one glycine at the start or
-        beside a lysine or histidine, which is how a prediction spells carbamidomethyl
-        on a peptide N-terminus or on a lysine or histidine side chain. Turn it off for
-        samples without alkylation. The glycine takes one of the
-        ``mass_equiv_max_substitutions``.
+        The sample is alkylated with iodoacetamide or chloroacetamide. Exclude peptides that
+        are a reference sequence plus one glycine at the start or beside a lysine, histidine or
+        methionine, which is how a prediction spells carbamidomethyl on a peptide N-terminus or
+        on one of these residues; the glycine takes one of the ``mass_equiv_max_substitutions``.
+        A predicted carbamidomethyl cysteine is not read as ``CG`` or ``GC``. Turn it off
+        for samples without alkylation.
     require_full_coverage : bool
         Append a novel peptide only when one of its predictions has no unresolved
         anchor bag. A noncanonical match is written in the reference's spelling,
@@ -897,9 +898,11 @@ def main(  # noqa: PLR0913
     ),
     carbamidomethyl_amines: bool = typer.Option(  # noqa: FBT001
         default=True,
-        help="Remove peptides that are a reference sequence plus one glycine at the start or beside a lysine "
-        "or histidine, the spelling of carbamidomethyl on an amine. Turn it off for samples without "
-        "alkylation. The glycine takes one of the mass-equivalent substitutions.",
+        help="The sample is alkylated with iodoacetamide or chloroacetamide. Remove peptides that are a "
+        "reference sequence plus one glycine at the start or beside a lysine, histidine or methionine, the "
+        "spelling of carbamidomethyl on these sites; the glycine takes one of the mass-equivalent "
+        "substitutions. A predicted carbamidomethyl cysteine is not read as CG or GC. Turn it off for samples "
+        "without alkylation.",
     ),
     remove_precursor_penalty: bool = typer.Option(  # noqa: FBT001
         default=False,

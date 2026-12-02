@@ -111,7 +111,12 @@ def test_exact_matches_join_the_substitution_matches_of_the_requested_depth(
     assert explained == expected
 
 
-REFERENCE_WITH_AND_WITHOUT_ALANINE = {"first": "XXPEPTIDEKXX", "second": "XXAPEPTHDEKXX"}
+REFERENCE_WITH_AND_WITHOUT_ALANINE = {
+    "first": "XXPEPTIDEKXX",
+    "second": "XXAPEPTHDEKXX",
+    "third": "XXTWWAKVVXX",
+    "fourth": "XXPEPMFVRXX",
+}
 
 
 @pytest.mark.parametrize(
@@ -126,12 +131,17 @@ REFERENCE_WITH_AND_WITHOUT_ALANINE = {"first": "XXPEPTIDEKXX", "second": "XXAPEP
         ("GPEPTIDEK", 0, set()),
         ("QPEPTHDEK", 1, set()),
         ("QPEPTHDEK", 2, {"QPEPTHDEK"}),
+        ("TWWKGAVV", 1, set()),
+        ("TWWKGAVV", 2, {"TWWKGAVV"}),
+        ("G", 1, set()),
+        ("PEPMGFVR", 1, {"PEPMGFVR"}),
+        ("PEPGMFVR", 1, {"PEPGMFVR"}),
     ],
 )
 def test_carbamidomethyl_on_an_amine_is_read_as_a_glycine(
     peptide: str, max_substitutions: int, expected: set[str]
 ) -> None:
-    """The glycine takes one substitution, also when it is merged with a neighbour into Q."""
+    """The glycine takes one substitution and composes with a swap in either order."""
     matches = find_mass_equivalent_matches(
         {peptide},
         REFERENCE_WITH_AND_WITHOUT_ALANINE,
@@ -149,3 +159,21 @@ def test_added_glycine_stays_unexplained_without_the_carbamidomethyl_rule() -> N
     )
 
     assert matches == set()
+
+
+def test_negative_substitution_budget_fails_loudly() -> None:
+    with pytest.raises(ValueError, match="non-negative"):
+        MassEquivalentSearchOptions(max_substitutions=-1)
+
+
+@pytest.mark.parametrize(("carbamidomethyl_amines", "expected"), [(False, {"PEPCIDE"}), (True, set())])
+def test_carbamidomethyl_cysteine_reads_as_cg_only_without_alkylation(carbamidomethyl_amines, expected) -> None:
+    """An alkylated reference CG would weigh one carbamidomethyl more than the prediction."""
+    matches = find_mass_equivalent_matches(
+        {"PEPCIDE"},
+        {"prot": "XXPEPCGIDEXX"},
+        peptide_to_modified={"PEPCIDE": {"PEP[Carbamidomethyl@C]IDE"}},
+        options=MassEquivalentSearchOptions(carbamidomethyl_amines=carbamidomethyl_amines),
+    )
+
+    assert matches == expected
