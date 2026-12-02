@@ -208,19 +208,19 @@ def format_metrics(metrics: dict[str, Any]) -> pd.DataFrame:
     Parameters
     ----------
     metrics : dict
-        Metric values by name. A dict-valued metric contributes one row per entry,
-        named ``<metric>_<key>``.
+        Metric values by name, as floats or scalar tensors. A dict-valued metric
+        contributes one row per entry, named ``<metric>_<key>``.
 
     Returns
     -------
     pd.DataFrame
-        One ``value`` column indexed by metric name.
+        One float ``value`` column indexed by metric name.
     """
-    flat_metrics = {}
+    flat_metrics: dict[str, float] = {}
     for metric_name, value in metrics.items():
         if isinstance(value, dict):
             for key, entry in value.items():
-                flat_metrics[f"{metric_name}_{key}"] = entry
+                flat_metrics[f"{metric_name}_{key}"] = float(entry)
         else:
-            flat_metrics[metric_name] = value
+            flat_metrics[metric_name] = float(value)
     return pd.DataFrame.from_dict(flat_metrics, orient="index", columns=["value"])

@@ -117,8 +117,7 @@ def main(
                 "n_beams": int(config.model.n_beams),
                 "n_spectra": len(best),
                 "seconds": round(time.time() - tic, 1),
-                # The metrics are 0-dim torch tensors, cast so the CSV has real numbers.
-                **{name: float(value) for name, value in metrics["value"].items()},
+                **metrics["value"].to_dict(),
             }
         )
         # Free this unit's dataset before the next one loads, so two datasets
@@ -132,7 +131,7 @@ def main(
             path.name[:52],
             len(best),
             rows[-1]["seconds"],
-            {k: round(float(v), 4) for k, v in metrics["value"].items() if "recall" in k or "acc" in k},
+            {k: round(v, 4) for k, v in metrics["value"].items() if "recall" in k or "acc" in k},
         )
 
     logger.info("Wrote {} rows to {}", len(rows), output_csv)

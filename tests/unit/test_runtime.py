@@ -15,6 +15,7 @@ from alphanovo.model.alphanovo import InferenceOutput
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.runtime.controller import ModelController
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.data import format_metrics
 
 
 @pytest.fixture
@@ -659,9 +660,12 @@ class TestPredictWorkflow:
         best = pd.concat(blocks, ignore_index=True)
         n_spectra = len(controller.datamodule.test_dataset)
 
+        metrics = format_metrics(controller._compute_dataset_metrics(best))
+
         assert len(blocks) == -(-n_spectra // 2)
         assert len(best) == best["spec_idx"].nunique() == n_spectra
-        assert "test/pep_acc" in controller._compute_dataset_metrics(best)
+        assert "test/pep_acc" in metrics.index
+        assert metrics["value"].dtype == float
 
 
 class TestLoadModel:
