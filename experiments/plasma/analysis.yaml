@@ -66,17 +66,19 @@ workflow:
       name: plasma-provenance-cascade
       cpus_per_task: ${provenance.workers}
       # The full MMseqs search loads the target index in addition to its working memory.
-      mem_gb: 830
+      mem_gb: 540
       timeout_min: 720
     null_prepare: &null
       <<: *cpu
       name: plasma-framework-null-prepare
-      mem_gb: 48
+      mem_gb: 16
       timeout_min: 360
     null_replicates:
       <<: *null
       name: plasma-framework-null-replicates
-      slurm_array_parallelism: 4
+      mem_gb: 20
+      # One task per replicate, all at once.
+      slurm_array_parallelism: ${framework_null.replicates}
     null_summary:
       <<: *cpu
       name: plasma-framework-null-summary
@@ -86,7 +88,7 @@ workflow:
       <<: *cpu
       name: plasma-figure-inputs
       cpus_per_task: 4
-      mem_gb: 64
+      mem_gb: 8
     ncbi_match:
       <<: *cpu
       name: plasma-ncbi-peptide-matching

@@ -396,25 +396,24 @@ def _load_prepared(output: Path) -> dict:
     return {"indexes": indexes, "library": library, "seeds": seeds, **donors, **metadata}
 
 
-def replicates(config: dict, start: int, stop: int) -> None:
-    """Evaluate a half-open range of replicates; the range starting at zero also counts observed matches.
+def replicates(config: dict, replicate: int) -> None:
+    """Evaluate one shuffled replicate; replicate zero also counts the observed matches.
 
     Parameters
     ----------
     config : dict
         Resolved plasma configuration used for preparation, with the ``null_replicates`` worker count.
-    start, stop : int
-        Zero-based replicate range.
+    replicate : int
+        Zero-based replicate index.
     """
     workers = config["workflow"]["stages"]["null_replicates"]["cpus_per_task"]
-    settings, output = _settings(config, f"run-{start:05d}")
-    if not 0 <= start <= stop <= settings["replicates"]:
-        raise ValueError("Replicate range is outside the configured total")
+    settings, output = _settings(config, f"replicate-{replicate:05d}")
+    if not 0 <= replicate < settings["replicates"]:
+        raise ValueError(f"Replicate {replicate} is outside the configured {settings['replicates']} replicates")
     prepared = _load_prepared(output)
     overlap = _overlap_config(settings, workers)
     thresholds = range(settings["minimum_threshold"], prepared["maximum_threshold"] + 1)
-    # The first replicate range also counts the observed, unshuffled matches.
-    if start == 0 and not (output / "observed_counts.tsv").exists():
+    if replicate == 0 and not (output / "observed_counts.tsv").exists():
         maxima, _ = _evaluate(prepared, overlap)
         write_tsv_atomic(
             count_populations(maxima, prepared["membership"], prepared["donors"], thresholds),
@@ -422,17 +421,16 @@ def replicates(config: dict, start: int, stop: int) -> None:
         )
     destination = output / "replicates"
     destination.mkdir(exist_ok=True)
-    for replicate in range(start, stop):
-        path = destination / f"{replicate:05d}.tsv"
-        if path.exists():
-            continue
-        maxima, timing = _evaluate_replicate(prepared, overlap, settings["seed"], replicate)
-        counts = count_populations(maxima, prepared["membership"], prepared["donors"], thresholds)
-        counts.insert(0, "replicate", replicate)
-        write_tsv_atomic(counts, path)
-        logger.success(
-            "replicate {} complete in {:.1f}s: {}", replicate, timing["elapsed_seconds"], counts.iloc[0].to_dict()
-        )
+    path = destination / f"{replicate:05d}.tsv"
+    if path.exists():
+        return
+    maxima, timing = _evaluate_replicate(prepared, overlap, settings["seed"], replicate)
+    counts = count_populations(maxima, prepared["membership"], prepared["donors"], thresholds)
+    counts.insert(0, "replicate", replicate)
+    write_tsv_atomic(counts, path)
+    logger.success(
+        "replicate {} complete in {:.1f}s: {}", replicate, timing["elapsed_seconds"], counts.iloc[0].to_dict()
+    )
 
 
 def _summarize_counts(
@@ -558,10 +556,12 @@ def prepare_command(config_path: ConfigPath) -> None:
 
 
 @app.command("run")
-def run_command(config_path: ConfigPath, start: int = 0, stop: int | None = None) -> None:
-    """Evaluate replicates ``start`` up to ``stop`` (default: all configured replicates)."""
+def run_command(config_path: ConfigPath, replicate: int | None = None) -> None:
+    """Evaluate one replicate, or every configured replicate in turn when none is given."""
     config = load_config(config_path)
-    replicates(config, start, config["framework_null"]["replicates"] if stop is None else stop)
+    indices = range(config["framework_null"]["replicates"]) if replicate is None else [replicate]
+    for index in indices:
+        replicates(config, index)
 
 
 @app.command("summarize")

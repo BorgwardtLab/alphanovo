@@ -317,9 +317,9 @@ def test_analysis_cli_prepares_runs_and_summarizes(tmp_path, null_case):
     runner = CliRunner()
     for command in (
         ["prepare"],
-        ["run", "--start", "0", "--stop", "1"],
-        ["run", "--start", "1", "--stop", "3"],
-        ["run", "--start", "0", "--stop", "3"],
+        ["run", "--replicate", "0"],
+        ["run", "--replicate", "2"],
+        ["run"],
         ["summarize"],
     ):
         result = runner.invoke(null.app, [*command, "--config-path", str(path)])

@@ -1,5 +1,8 @@
 """Submit the plasma attribution or NCBI numbering stages from a resolved analysis configuration.
 
+Attribution stages wait only for the stages whose outputs they read, so donor AIRR numbering and
+the framework null run beside the cascade's successors, and each null replicate is its own task.
+
 Run from the repository root with `uv run python -m experiments.plasma.stages --config analysis.yaml`.
 For the archived NCBI domain preparation, add `--group ncbi`.
 """
@@ -40,6 +43,19 @@ class Stage(StrEnum):
     PREPARE_CONTROLS = "prepare_controls"
 
 
+# Attribution stages whose outputs each attribution stage reads.
+ATTRIBUTION_DEPENDENCIES = {
+    Stage.FRAMEWORK_PAIRS: (Stage.AIRR_REFERENCES,),
+    Stage.AIRR_MATCH: (Stage.AIRR_REFERENCES, Stage.PROJECTION),
+    Stage.CASCADE: (Stage.PROJECTION, Stage.AIRR_MATCH, Stage.FRAMEWORK_PAIRS),
+    Stage.NULL_PREPARE: (Stage.PROJECTION, Stage.AIRR_MATCH, Stage.FRAMEWORK_PAIRS, Stage.CASCADE),
+    Stage.NULL_REPLICATES: (Stage.NULL_PREPARE,),
+    Stage.NULL_SUMMARY: (Stage.NULL_REPLICATES,),
+    Stage.AIRR_NUMBER: (Stage.AIRR_MATCH,),
+    Stage.FIGURE_INPUTS: (Stage.PROJECTION, Stage.AIRR_MATCH, Stage.CASCADE),
+}
+
+
 class Group(StrEnum):
     """Independent workflows using the configured inputs."""
 
@@ -61,6 +77,7 @@ def main(
 ) -> None:
     """Queue a contiguous range of stages and record their scheduler IDs."""
     settings = OmegaConf.create(load_config(config))
+    dependencies = None
     if group == Group.NCBI:
         calls = {
             Stage.NCBI_MATCH: (match_ncbi.run, ()),
@@ -77,11 +94,12 @@ def main(
             Stage.AIRR_MATCH: (match_and_number_airr.match, ()),
             Stage.CASCADE: (run_cascade.run, ()),
             Stage.NULL_PREPARE: (framework_null.prepare, ()),
-            Stage.NULL_REPLICATES: (framework_null.replicates, [(i, min(i + 10, n)) for i in range(0, n, 10)]),
+            Stage.NULL_REPLICATES: (framework_null.replicates, [(i,) for i in range(n)]),
             Stage.NULL_SUMMARY: (framework_null.summarize, ()),
             Stage.AIRR_NUMBER: (match_and_number_airr.number, ()),
             Stage.FIGURE_INPUTS: (figure_inputs, ()),
         }
+        dependencies = ATTRIBUTION_DEPENDENCIES
     calls = {stage: (partial(_with_settings, function), arguments) for stage, (function, arguments) in calls.items()}
     stages = tuple(calls)
     start = stages.index(from_stage) if from_stage is not None else 0
@@ -90,7 +108,7 @@ def main(
         raise typer.BadParameter("The final stage must follow the first stage")
     stages = stages[start:stop]
     settings.paths.output_dir = settings.workflow.output_root
-    submit_stages(settings, stages, calls, f"{stages[0]}_to_{stages[-1]}_jobs.json")
+    submit_stages(settings, stages, calls, f"{stages[0]}_to_{stages[-1]}_jobs.json", dependencies)
 
 
 if __name__ == "__main__":
