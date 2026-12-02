@@ -195,6 +195,9 @@ SMILES_EQUIVALENCES = {
 # Residue combinations whose masses differ by less than this are indistinguishable at instrument resolution
 INSTRUMENT_MASS_TOL_DA = 0.02
 
+# Fragment annotation reproduces AlphaBase's annotate_fragments_flat at its default tolerance
+FRAGMENT_MASS_TOL_PPM = 20.0
+
 CHARGED_FRAG_TYPES = filter_valid_charged_frag_types(
     get_charged_frag_types(
         ["a", "x", "b", "y", "c", "z", "b_NH3", "y_NH3", "b_H2O", "y_H2O", "c_lossH", "z_addH"],
@@ -205,6 +208,7 @@ CHARGED_FRAG_TYPES = filter_valid_charged_frag_types(
 __all__ = [
     "AMINO_ACIDS",
     "CHARGED_FRAG_TYPES",
+    "FRAGMENT_MASS_TOL_PPM",
     "INSTRUMENT_MASS_TOL_DA",
     "MODIFICATIONS",
     "MODIFICATION_NAMES",

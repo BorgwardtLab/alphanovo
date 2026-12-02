@@ -10,7 +10,7 @@ from alphabase.spectral_library.annotate import annotate_fragments_flat
 from alphabase.spectral_library.flat import SpecLibFlat
 from alphabase.spectral_library.metrics import apply_precursor_metrics
 
-from alphanovo.constants import CHARGED_FRAG_TYPES
+from alphanovo.constants import CHARGED_FRAG_TYPES, FRAGMENT_MASS_TOL_PPM
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.utils.anchor_bag import compute_anchor_bag
 from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, Results
@@ -59,11 +59,12 @@ def test_tokens_to_mod_annotations_preserve_chemistry_and_positions(alphabet, en
     assert alphabet.tokens_to_mod_annotations(tokens) == (sequence, mods, mod_sites)
 
 
-def _annotate(results, alphabet, speclib_flat, *, build_speclib=False):
+def _annotate(results, alphabet, speclib_flat, *, build_speclib=False, workers=1):
     return annotate_predictions(
         results=results,
         decoded=decode_prediction_table(results.predictions, alphabet),
         speclib_flat=speclib_flat,
+        workers=workers,
         build_speclib=build_speclib,
     )
 
@@ -380,7 +381,7 @@ def test_annotation_requires_decoded_rows_in_prediction_order(alphabet, annotati
     results.predictions.index = [7, 7, 3]
     decoded = decode_prediction_table(results.predictions, alphabet)
     with pytest.raises(ValueError, match="same index and row order"):
-        annotate_predictions(results=results, decoded=decoded.iloc[::-1], speclib_flat=source)
+        annotate_predictions(results=results, decoded=decoded.iloc[::-1], speclib_flat=source, workers=1)
 
 
 def _reference_library(results, alphabet, source):
@@ -397,7 +398,7 @@ def _reference_library(results, alphabet, source):
     reference._precursor_df, reference._fragment_df = flatten_fragments(
         reference.precursor_df, reference.fragment_mz_df, pd.DataFrame()
     )
-    reference = annotate_fragments_flat(reference, source.fragment_df)
+    reference = annotate_fragments_flat(reference, source.fragment_df, mass_error_ppm=FRAGMENT_MASS_TOL_PPM)
     reference.charged_frag_types = CHARGED_FRAG_TYPES
     reference._fragment_df["precursor_idx"] = np.repeat(
         reference.precursor_df.precursor_idx.to_numpy(),
@@ -415,7 +416,8 @@ def _reference_library(results, alphabet, source):
 
 # InMemoryDataset holds float32 intensities.
 @pytest.mark.parametrize("intensity_dtype", [np.float32, np.float64])
-def test_annotation_matches_alphabase(alphabet, encode_tokens, annotation_inputs, intensity_dtype):
+@pytest.mark.parametrize("workers", [1, 2])
+def test_annotation_matches_alphabase(alphabet, encode_tokens, annotation_inputs, intensity_dtype, workers):
     results, source = annotation_inputs
     variant = source.precursor_df.iloc[[0]].assign(source_file="other.hdf", charge=1)
     source._precursor_df = pd.concat([source.precursor_df, variant], ignore_index=True)
@@ -430,7 +432,7 @@ def test_annotation_matches_alphabase(alphabet, encode_tokens, annotation_inputs
     # A matched zero-intensity peak still contributes to the median mass error.
     # Reversing source order distinguishes the last matching peak from the closest one.
     peaks = source.fragment_df.iloc[::-1].reset_index(drop=True)
-    boundary = peaks["mz"].iloc[-1] * (1 + 20e-6)
+    boundary = peaks["mz"].iloc[-1] * (1 + FRAGMENT_MASS_TOL_PPM * 1e-6)
     near_tolerance = pd.DataFrame({"mz": [np.nextafter(boundary, 0), np.nextafter(boundary, np.inf)]})
     precursor = pd.DataFrame({"sequence": ["PEPTIDEK"], "mods": [""], "mod_sites": [""], "charge": [2]})
     masses = create_fragment_mz_dataframe(precursor, CHARGED_FRAG_TYPES).to_numpy().ravel()
@@ -450,7 +452,7 @@ def test_annotation_matches_alphabase(alphabet, encode_tokens, annotation_inputs
     columns = [PREDICTION_COLUMN_BAGS, *PRECURSOR_METRICS]
     annotations = expected.precursor_df.set_index(CANDIDATE_IDENTITY)[columns].sort_index()
     for build_speclib in (False, True):
-        actual, library = _annotate(results, alphabet, source, build_speclib=build_speclib)
+        actual, library = _annotate(results, alphabet, source, build_speclib=build_speclib, workers=workers)
         pd.testing.assert_frame_equal(actual.set_index(CANDIDATE_IDENTITY).sort_index(), annotations, check_exact=True)
         if library is not None:
             pd.testing.assert_frame_equal(library.fragment_df, expected.fragment_df, check_exact=True)

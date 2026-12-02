@@ -92,6 +92,7 @@ def main(config: DictConfig) -> None:
             results=results,
             decoded=decoded,
             speclib_flat=test_dataset.speclib_flat,
+            workers=config.inference.annotation_workers,
             build_speclib=config.inference.save_speclib,
         )
         results.predictions = attach_annotations(results.predictions, annotations)

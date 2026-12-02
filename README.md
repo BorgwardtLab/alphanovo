@@ -135,8 +135,8 @@ unique sequence, modification pattern and precursor charge. It matches observed
 peaks within 20 ppm and retains the last
 matching peak per dense cell. CSV annotation computes the precursor metrics
 directly. HDF export retains the same matches and their dense matrices.
-Annotation uses one CPU thread by default. Set `OMP_NUM_THREADS` to process
-independent peptidoforms concurrently within the available CPU allocation.
+Annotation uses one CPU thread by default. Set `inference.annotation_workers` to process
+independent peptidoforms concurrently, up to the CPUs available to the process.
 All observed peaks and available source metadata are preserved in the export.
 Annotation and export retain AlphaNovo's restriction to peptides of 1–50
 residues. For a single residue, alphabase returns NaN for sequence coverage and

@@ -8,6 +8,8 @@ from typing import NamedTuple
 import numpy as np
 from numba import njit
 
+from alphanovo.constants import FRAGMENT_MASS_TOL_PPM
+
 
 class TheoreticalFragments(NamedTuple):
     """Dense m/z rows per peptidoform and charge, with slices into the grouped candidate indices."""
@@ -108,7 +110,7 @@ def _match_peaks(masses: np.ndarray, cells: np.ndarray, observed: np.ndarray) ->
         for neighbor in (right, right - 1):
             if 0 <= neighbor < len(masses):
                 error = abs(mz - masses[neighbor]) / masses[neighbor] * 1e6
-                if error <= 20 and error < best:
+                if error <= FRAGMENT_MASS_TOL_PPM and error < best:
                     matches[i] = cells[neighbor]
                     errors[i] = error
                     best = error
@@ -176,23 +178,12 @@ def _annotate_groups(
                 output.mass_errors[offsets.peaks[i] : offsets.peaks[i + 1]] = errors
 
 
-def _annotation_workers(n_groups: int) -> int:
-    """Return the annotation thread count.
-
-    Annotation is single-threaded unless ``OMP_NUM_THREADS`` requests more threads.
-    The request is capped by the SLURM CPU allocation, the process CPU affinity and
-    the number of peptidoform groups.
-    """
-    requested = int(os.environ.get("OMP_NUM_THREADS", "1").split(",")[0])
-    allocated = int(os.environ.get("SLURM_CPUS_PER_TASK", requested))
-    available = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
-    return min(requested, allocated, available, n_groups)
-
-
 def annotate_fragments(
     fragments: TheoreticalFragments,
     spectra: ObservedSpectra,
     offsets: CandidateOffsets,
+    *,
+    workers: int,
 ) -> FragmentAnnotations:
     """Match each candidate once, retaining per-peak assignments only for HDF export.
 
@@ -204,6 +195,9 @@ def annotate_fragments(
         Source peaks in acquisition order and a source slice for each candidate.
     offsets : CandidateOffsets
         Per-candidate slices into the covered-bond and retained-peak outputs.
+    workers : int
+        Threads that annotate independent peptidoform groups concurrently. The count is
+        capped by the CPUs available to the process and by the number of groups.
 
     Returns
     -------
@@ -222,7 +216,9 @@ def annotate_fragments(
     )
     groups = np.arange(len(fragments.bounds))
     annotate = partial(_annotate_groups, fragments, spectra, offsets, output)
-    workers = _annotation_workers(len(groups))
+    if workers < 1:
+        raise ValueError(f"Annotation needs at least one worker, got {workers}.")
+    workers = min(workers, len(os.sched_getaffinity(0)), len(groups))
     if workers <= 1:
         annotate(groups)
     else:

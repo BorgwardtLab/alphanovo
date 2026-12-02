@@ -23,3 +23,5 @@ compute_metrics: false
 
 output_path: null
 save_speclib: false
+# CPU threads that annotate predicted peptidoforms concurrently after decoding.
+annotation_workers: 1

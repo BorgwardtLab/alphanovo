@@ -192,6 +192,7 @@ def annotate_predictions(
     results: Results,
     decoded: pd.DataFrame,
     speclib_flat: SpecLibFlat,
+    workers: int,
     build_speclib: bool = False,
 ) -> tuple[pd.DataFrame, SpecLibFlat | None]:
     """Match each predicted peptide once and derive its bag and precursor metrics.
@@ -210,6 +211,8 @@ def annotate_predictions(
         Output of ``decode_prediction_table`` for ``results.predictions``, with the same index and row order.
     speclib_flat : SpecLibFlat
         Source spectra with identity, peak ranges, charge and ``precursor_mz_observed``.
+    workers : int
+        Threads that annotate independent peptidoforms concurrently.
     build_speclib : bool, optional
         Retain annotated peaks for export. The default retains only annotations.
 
@@ -246,7 +249,7 @@ def annotate_predictions(
         bonds=_offsets(candidates["nAA"].to_numpy() - 1),
         peaks=_offsets(bounds[:, 1] - bounds[:, 0]) if build_speclib else np.array([], dtype=np.int64),
     )
-    matches = annotate_fragments(fragments, spectra, offsets)
+    matches = annotate_fragments(fragments, spectra, offsets, workers=workers)
     if build_speclib:
         rows = _gather_indices(fragments.bounds[groups, 0], offsets.bonds)
         _populate_library(library, speclib_flat, matches, fragments.mz[rows], offsets)
