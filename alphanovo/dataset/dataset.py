@@ -1,3 +1,4 @@
+from functools import cached_property
 from typing import Any
 
 import numpy as np
@@ -348,6 +349,14 @@ class InMemoryDataset(BaseSpectraDataset):
             If ``(source_file, spec_idx)`` repeats among the loaded spectra, because a
             prediction could then not be attributed to one spectrum.
         """
+        return self._spectrum_identities.iloc[rows].reset_index(drop=True)
+
+    @cached_property
+    def _spectrum_identities(self) -> pd.DataFrame:
+        """Identity of every loaded spectrum, checked for repeats on first use only.
+
+        Training needs no identity, so files that repeat ``spec_idx`` still load.
+        """
         identity = self.speclib_flat.precursor_df[["source_file", "spec_idx"]]
         duplicated = identity.duplicated()
         if duplicated.any():
@@ -355,7 +364,7 @@ class InMemoryDataset(BaseSpectraDataset):
             raise ValueError(
                 f"{int(duplicated.sum())} spectra repeat their (source_file, spec_idx) identity, e.g. {examples}."
             )
-        return identity.iloc[rows].reset_index(drop=True)
+        return identity
 
     def __getitem__(self, index: int) -> dict[str, Any]:
         """

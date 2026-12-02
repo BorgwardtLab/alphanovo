@@ -1122,7 +1122,7 @@ def test_dataset_mass_alignment_preserves_full_and_truncated_peptides(hydra_conf
             "prec_charge": [2] * 3,
         }
     )
-    metrics = controller._compute_dataset_metrics(table)
+    metrics = controller.compute_dataset_metrics(table)
     assert metrics["test/mass_precision_recall_batched"]["pep_recall"].item() == torch.tensor(2 / 3).item()
     assert metrics["test/mass_precision_recall"]["pep_recall"] == 1.0
     assert metrics["test/mass_recall_at_fdr"]["recall"] == 1.0

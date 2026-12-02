@@ -1,5 +1,6 @@
 """Prediction uses spectra independently of stored peptide annotations."""
 
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -14,14 +15,14 @@ from pyarrow import ipc
 
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.datamodule import DeNovoDataModule
+from alphanovo.model.outputs import InferenceOutput
 from alphanovo.runtime.controller import ModelController
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
-    Results,
 )
-from scripts import inference
+from scripts import evaluate_per_file, inference
 
 
 @pytest.fixture(params=["in_memory", "streaming"])
@@ -219,39 +220,91 @@ def test_controller_only_loads_targets_for_requested_metrics(inference_input, te
     controller.trainer = PredictionTrainer()
     input_path = paths[0] if datamodule.dataset_type == "in_memory" else paths[0].parent
 
-    assert controller.evaluate_prepared([input_path]) is None
+    assert controller.predict_prepared([input_path])[0] == []
 
     assert observed
     assert all((batch["gt_tokens"] is not None) == compute_metrics for batch in observed)
 
 
-def test_inference_writes_decoded_candidates_once(inference_input, test_config, alphabet, tmp_path):
+@pytest.mark.parametrize("inference_input", ["streaming"], indirect=True)
+def test_streaming_inference_writes_decoded_candidates_without_bags(inference_input, test_config, alphabet, tmp_path):
     datamodule, paths = inference_input(None)
     datamodule.setup("predict")
     tokens = alphabet.encode("AMK", "Oxidation@M", "2")
-    results = Results(
-        metrics=None,
-        name="peptides",
-        predictions=pd.DataFrame(
-            {"source_file": ["spectra.raw"], "spec_idx": [17], "beam_rank": [0], "peptide_prediction": [tokens]}
-        ),
+    predictions = pd.DataFrame(
+        {"source_file": ["spectra.raw"], "spec_idx": [17], "beam_rank": [0], "peptide_prediction": [tokens]}
     )
     config = test_config()
     config.inference.model.checkpoint = "checkpoint"
     config.inference.peak_path = str(paths[0])
     config.inference.output_path = str(tmp_path)
     config.inference.save_speclib = False
-    with (
-        patch.object(inference, "ModelController") as controller,
-        patch.object(results, "save", wraps=results.save) as save,
-    ):
-        controller.return_value.evaluate.return_value = results
+    with patch.object(inference, "ModelController") as controller:
+        controller.return_value.predict_prepared.return_value = ([predictions], timedelta(0))
+        controller.return_value.prediction_blocks.return_value = iter([predictions])
         controller.return_value.model.alphabet = alphabet
         controller.return_value.datamodule = datamodule
         inference.main.__wrapped__(config)
 
-    save.assert_called_once_with(tmp_path)
-    exported = pd.read_csv(tmp_path / "peptides_predictions.csv")
+    exported = pd.read_csv(tmp_path / f"{paths[0].stem}_predictions.csv")
     assert exported[PREDICTION_COLUMN_PEPTIDE_MODIFIED].item() == alphabet.decode(tokens)
     assert exported[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].item() == "AMK"
-    assert (PREDICTION_COLUMN_BAGS in exported) == (datamodule.dataset_type == "in_memory")
+    assert PREDICTION_COLUMN_BAGS not in exported
+
+
+@pytest.mark.parametrize("inference_input", ["in_memory"], indirect=True)
+def test_inference_output_does_not_depend_on_block_size(inference_input, test_config, alphabet, tmp_path):
+    datamodule, paths = inference_input(None)
+    datamodule.setup("predict")
+    peptides = [
+        [alphabet.cls_idx, *alphabet.encode(sequence, "", ""), alphabet.eos_idx, alphabet.padding_idx]
+        for sequence in ("PEPTIDEK", "PEPTLDEK", "AMKQRSTV", "GGGGGGGG")
+    ]
+    output = InferenceOutput(
+        prediction=torch.tensor([[peptides[0], peptides[1]], [peptides[2], peptides[3]], [peptides[1], peptides[0]]]),
+        precursors=torch.tensor([[1197.6, 3.0, 600.0], [998.0, 2.0, 500.0], [1197.6, 3.0, 600.0]]),
+        conf=torch.tensor([[0.9, 0.8], [0.7, 0.6], [0.95, 0.5]]),
+        token_scores=torch.linspace(0, 1, 3 * 2 * len(peptides[0])).reshape(3, 2, -1),
+        spec_idx=torch.tensor([1, 0, 1]),
+    )
+    config = test_config(config_name="inference")
+    config.inference.model.checkpoint = "checkpoint"
+    config.inference.peak_path = str(paths[0])
+    config.inference.save_speclib = False
+    written = {}
+    for spectra_per_block in (1, 2):
+        config.inference.export_block_spectra = spectra_per_block
+        config.inference.output_path = str(tmp_path / str(spectra_per_block))
+        controller = ModelController(config)
+        controller.model = SimpleNamespace(alphabet=alphabet)
+        controller.datamodule = datamodule
+        with (
+            patch.object(inference, "ModelController", return_value=controller),
+            patch.object(controller, "prepare_inference"),
+            patch.object(controller, "predict_prepared", return_value=([output], timedelta(0))),
+            patch.object(inference, "_annotate_block", wraps=inference._annotate_block) as annotate_block,
+        ):
+            inference.main.__wrapped__(config)
+        assert annotate_block.call_count == 3 - spectra_per_block
+        written[spectra_per_block] = tmp_path / str(spectra_per_block) / f"{paths[0].stem}_predictions.csv"
+
+    assert written[1].read_bytes() == written[2].read_bytes()
+    exported = pd.read_csv(written[2])
+    assert set(exported[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED]) == {"PEPTLDEK", "AMKQRSTV", "GGGGGGGG"}
+    assert exported[PREDICTION_COLUMN_BAGS].notna().all()
+
+
+def test_per_file_evaluation_rejects_disabled_labels_before_loading(tmp_path):
+    (tmp_path / "spectra.hdf").touch()
+    with (
+        patch.object(evaluate_per_file, "configure_logging"),
+        patch.object(evaluate_per_file, "ModelController") as controller,
+        pytest.raises(ValueError, match="compute_metrics"),
+    ):
+        evaluate_per_file.main(
+            checkpoint=tmp_path / "model.ckpt",
+            peak_dir=tmp_path,
+            output_csv=tmp_path / "metrics.csv",
+            overrides=["inference.compute_metrics=false"],
+        )
+    controller.assert_not_called()

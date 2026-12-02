@@ -62,7 +62,7 @@ def test_mass_sorted_predictions_restore_all_candidates(prediction_controller, w
             for partition in _prediction_loaders(loader, world_size)
             for batch in partition
         ]
-        frames.append(controller._restore_spectrum_identity(controller._process_predictions(outputs)))
+        frames.append(pd.concat(controller.prediction_blocks(outputs), ignore_index=True))
 
     original, sorted_predictions = frames
     # Changing the padded peak width can round token and peptide scores differently.

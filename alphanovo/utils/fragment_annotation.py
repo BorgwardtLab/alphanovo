@@ -53,13 +53,9 @@ class FragmentAnnotations(NamedTuple):
     mass_errors: np.ndarray
 
     def pif(self, intensity_dtype: np.dtype) -> np.ndarray:
-        """Divide matched by total peak intensity in the source precision, as AlphaBase does."""
+        """Divide matched by total intensity in the source precision as AlphaBase does, giving 0 without intensity."""
         matched, total = self.intensity_sums.T.astype(intensity_dtype, copy=False)
-        nonzero = total != 0
-        fraction = np.divide(matched, total, out=np.zeros_like(total), where=nonzero)
-        # AlphaBase returns a Python float for empty or zero-total spectra,
-        # promoting the entire column when one of those rows is present.
-        return fraction if nonzero.all() else fraction.astype(np.float64)
+        return np.divide(matched, total, out=np.zeros_like(total), where=total != 0)
 
 
 @njit

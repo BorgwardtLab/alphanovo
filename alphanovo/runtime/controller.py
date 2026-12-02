@@ -3,7 +3,7 @@
 import os
 import signal
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from datetime import timedelta
 from pathlib import Path
 from typing import cast
@@ -34,7 +34,6 @@ from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
 from alphanovo.runtime.schedule import TrainingSchedule
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import SetEpoch
-from alphanovo.utils.data import Results
 
 
 def find_latest_checkpoint(checkpoint_dir: str | Path) -> str | None:
@@ -463,74 +462,35 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         )
         return head, validation_loss
 
-    def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results | None:
-        """Evaluate peptide sequence predictions from a trained model.
-
-        This method requires annotated data (ground truth peptide sequences) to compute
-        performance metrics. Use `predict()` instead for unannotated data where no
-        ground truth is available.
-
-        In DDP, each rank only holds predictions for its own data shard. This
-        method gathers predictions from all ranks so that rank 0 can build the
-        full DataFrame and compute metrics. Non-rank-0 processes receive an
-        empty prediction list and return ``None``.
-
-        Parameters
-        ----------
-        peak_path : iterable of str or Path
-            The path with MS data files for predicting peptide sequences.
-            The data must include ground truth peptide sequence annotations.
-        name : str, optional
-            Name for this evaluation run, used in the returned Results object.
-
-        Returns
-        -------
-        Results | None
-            On rank 0, an object containing:
-            - metrics: Dictionary of performance metrics (precision, recall, etc.)
-            - predictions: DataFrame with predicted sequences and ground truth
-            - name: The name provided or None
-            - runtime: Time taken for prediction
-            Returns ``None`` on non-rank-0 processes in distributed settings.
-
-        See Also
-        --------
-        predict : For making predictions on unannotated data without computing metrics.
-        prepare_inference, evaluate_prepared : For running many evaluation passes
-            without reloading the checkpoint each time.
-        """
-        self.prepare_inference()
-        return self.evaluate_prepared(peak_path, name=name)
-
     def prepare_inference(self) -> None:
         """Initialize the inference trainer and load model weights once.
 
-        Call this before repeated ``evaluate_prepared`` passes to amortize
-        checkpoint loading; ``evaluate`` and ``predict`` call it themselves.
+        Call this once before ``predict_prepared`` passes, so that several inputs
+        share one checkpoint load. ``inference.export_block_spectra`` is checked first,
+        so an invalid value fails before any decoding.
         """
+        export_block_spectra = self.config.inference.export_block_spectra
+        if not isinstance(export_block_spectra, int) or export_block_spectra < 1:
+            raise ValueError(
+                f"inference.export_block_spectra must be a positive integer, got {export_block_spectra!r}."
+            )
         self._initialize_inference_trainer()
         self.initialize_model(load_weights=True)
 
-    def evaluate_prepared(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results | None:
-        """Run one evaluation pass with an already-prepared trainer and model.
-
-        Rebuilds the data module for ``peak_path`` and runs the same
-        predict-gather-metrics pipeline as ``evaluate``, but assumes
-        ``prepare_inference`` has already run so the checkpoint is not reloaded.
+    def predict_prepared(self, peak_path: Iterable[str | Path]) -> tuple[list, timedelta]:
+        """Decode ``peak_path`` with an already-prepared trainer and model and gather the outputs on rank 0.
 
         Parameters
         ----------
         peak_path : iterable of str or Path
             The path with MS data files for predicting peptide sequences.
-        name : str, optional
-            Name for this evaluation run, used in the returned Results object.
 
         Returns
         -------
-        Results | None
-            Metrics (when ``inference.compute_metrics`` is set), predictions,
-            name, and runtime on rank 0; ``None`` on
-            non-rank-0 processes in distributed settings.
+        list
+            Raw outputs of all ranks on rank 0, and an empty list on other ranks.
+        timedelta
+            Time spent in ``trainer.predict``.
         """
         self.initialize_data_module(test_paths=peak_path)
 
@@ -540,56 +500,25 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         tic = time.time()
         predictions = self.trainer.predict(self.model, dataloaders=loader)
         toc = time.time()
+        return gather_all_predictions(predictions), timedelta(seconds=toc - tic)
 
-        predictions = gather_all_predictions(predictions)
-        if not predictions:
-            return None
-
-        predictions_df = self._restore_spectrum_identity(self._process_predictions(predictions))
-
-        metrics = None
-        if "truth" in predictions_df.columns and self.config.inference.compute_metrics:
-            metrics = self._compute_dataset_metrics(predictions_df)
-        return Results(
-            metrics=metrics,
-            predictions=predictions_df,
-            name=name,
-            runtime=timedelta(seconds=toc - tic),
-        )
-
-    def predict(self, peak_path: Iterable[str], output: str) -> None:
-        """Predict peptide sequences with a trained model.
-
-        This method works with unannotated data (no ground truth required) and does not
-        compute performance metrics. Use `evaluate()` instead if you have annotated data
-        and want to assess model performance.
+    def prediction_blocks(self, predictions: list) -> Iterator[pd.DataFrame]:
+        """Process gathered outputs into prediction tables of ``inference.export_block_spectra`` spectra.
 
         Parameters
         ----------
-        peak_path : iterable of str
-            The path with the MS data files for predicting peptide sequences.
-            Ground truth annotations are not required.
-        output : str
-            Where the predictions should be saved.
+        predictions : list
+            Outputs returned by ``predict_prepared``.
 
-        Returns
-        -------
-        None
-
-        See Also
-        --------
-        evaluate : For evaluating model performance on annotated data with metrics.
+        Yields
+        ------
+        pd.DataFrame
+            Candidates of consecutive spectra with their stored spectrum identity. All
+            candidates of one spectrum share a block, so the concatenated blocks do not
+            depend on the block size.
         """
-        self.prepare_inference()
-        self.initialize_data_module(test_paths=peak_path)
-        self.datamodule.setup(stage="predict")
-        predictions = self.trainer.predict(self.model, dataloaders=self.datamodule.predict_dataloader())
-
-        # Gather from all DDP ranks; see comment in evaluate().
-        predictions = gather_all_predictions(predictions)
-        if predictions:
-            predictions_df = self._restore_spectrum_identity(self._process_predictions(predictions))
-            predictions_df.to_csv(output, index=False)
+        for block in self._split_prediction_blocks(predictions, self.config.inference.export_block_spectra):
+            yield self._restore_spectrum_identity(block)
 
     def _restore_spectrum_identity(self, predictions_df: pd.DataFrame) -> pd.DataFrame:
         """Replace the row positions in ``spec_idx`` by the stored spectrum identity.
@@ -612,7 +541,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
     def release_inference_data(self) -> None:
         """Drop the current data module and rebuild the inference trainer.
 
-        Frees the previous pass's dataset before ``evaluate_prepared`` loads
+        Frees the previous pass's dataset before ``predict_prepared`` loads
         the next one; the fresh trainer also drops the dataloader references
         Lightning keeps after ``predict``. The loaded model is untouched.
         """

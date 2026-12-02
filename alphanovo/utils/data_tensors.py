@@ -1,9 +1,9 @@
 """Tensor coercion helpers for prediction tables.
 
-These helpers convert raw prediction/target columns into ``torch`` tensors, and back into
-plain Python lists. They live apart from :mod:`alphanovo.utils.data` so that the parallelism
-helpers there (``distribute_function``, ``make_chunks``, ``tqdm_joblib``) stay importable
-without paying the cost of importing ``torch``.
+These helpers convert raw prediction/target columns into ``torch`` tensors. They live apart
+from :mod:`alphanovo.utils.data` so that the parallelism helpers there
+(``distribute_function``, ``make_chunks``, ``tqdm_joblib``) stay importable without paying
+the cost of importing ``torch``.
 """
 
 import ast
@@ -12,10 +12,6 @@ from typing import Any
 
 import pandas as pd
 import torch
-
-
-def _tensor_to_list(val: torch.Tensor | list) -> list:
-    return val.tolist() if isinstance(val, torch.Tensor) else val
 
 
 def coerce_token_sequences(values: Iterable[Any], *, dtype: torch.dtype = torch.long) -> list[torch.Tensor]:
