@@ -1,0 +1,57 @@
+# Confidence head
+
+The decode ranks candidates by their score, the geometric mean of their token probabilities lowered by 1.0 outside the
+precursor window. The confidence head states the probability that a candidate is the peptide of its spectrum. After the
+decode, the best candidates of every spectrum pass once more through both decoders with teacher forcing
+(`AlphaNovo.decode_with_evidence`), so every token carries what both decoders make of it:
+
+- the hidden state of each decoder at the position that predicts the token,
+- the probability each decoder gives the token and the entropy of each decoder's prediction,
+- the token itself.
+
+Every candidate is also described by a few numbers:
+
+- the score and whether the candidate fits the precursor,
+- the mean and lowest log-probability under each decoder,
+- the token probabilities of the decoder that generated the candidate: the second and third weakest token, the share of
+  tokens below 0.5, 0.9 and 0.99, the summed log-probability, also as a share among the candidates, and the mean and
+  largest entropy,
+- the candidate list: rank, whether a lower-ranked candidate with other residue masses exists, and the score gap to it,
+- the precursor error at the nearest allowed isotope, that isotope, and the number of residues.
+
+A small network averages the token descriptions over the residues, reads them together with the position after the last
+residue, where both decoders have read the whole candidate, and with the candidate's numbers. Its output adds to the score
+on the log-odds scale. A second network states whether each residue is right, and its loss shapes the token descriptions
+during the fit. The head leaves the order of the candidates unchanged and writes its probability to the `head_confidence`
+column of the predictions.
+
+## Fit
+
+The fit command decodes labelled spectra, a spectrum library (HDF) or an Arrow data set, with the Hydra overrides after
+`--`, as `scripts/inference.py` does, and fits the head on the result:
+
+```bash
+uv run python -m alphanovo.cli.confidence_head labelled_spectra.hdf --output confidence_head.pt -- \
+    inference.model.checkpoint=model.ckpt model.n_beams=10 model.num_return_sequences=20 \
+    model.use_constraints=false model.prediction_method=constrained \
+    inference.precursor_match_mode=window preprocessing.min_intensity=0
+```
+
+A decode with fewer beams returns fewer candidates, which changes the numbers of the candidate list. One head therefore
+learns from the candidate list of every spectrum cut to its first one, two, three and four candidates (`--n-candidates`).
+A candidate counts as right when every residue has the mass of the reference's within 0.001 Da. A fifth of the peptides,
+chosen by hash, stays out of the fit and reports its loss. The command keeps the decoder states of every described
+candidate in memory, so its memory grows with the number of labelled spectra.
+
+## Inference
+
+```bash
+uv run python scripts/inference.py ... inference.confidence_head=confidence_head.pt
+```
+
+The head reads the decoder states, so it belongs to the checkpoint it was fitted on. Decode with the decoding it was
+fitted on as well, because the precursor match mode changes the score. The head describes the best four candidates of a
+decode, or all of them when the decode returns fewer, so one fitted head scores decodes with any number of beams.
+Candidates behind the fourth get no confidence. A decode that returns a single candidate leaves the head no candidate list
+to compare, and the head then separates right from wrong candidates less well than on four. The second pass runs both
+decoders once more for every described candidate, which adds to the decoding time.
