@@ -75,7 +75,7 @@ EPOCHS = 4
 WARM_UP_STEPS = 50
 FINAL_RATE_SHARE = 0.05
 GRADIENT_NORM_MAX = 1.0
-EVALUATION_SPECTRA = 2048
+EVALUATION_ROWS = 20480
 
 
 @dataclass
@@ -261,6 +261,27 @@ def cut_list_features(  # noqa: PLR0913 # as candidate_features
         for length in lengths
     ]
     return torch.cat(features, dim=1), torch.cat([torch.arange(length) for length in lengths])
+
+
+def list_length_weights(rank: torch.Tensor) -> torch.Tensor:
+    """Weight of every row of the cut lists in the loss: 1 over the length of its list.
+
+    A list of k candidates gives k rows, so without weights the long lists would hold most of the loss and the head
+    would fit short lists, those of decodes with few beams, less well. With these weights every list weighs the same.
+
+    Parameters
+    ----------
+    rank : torch.Tensor
+        Rank of the candidate every row describes, the rows of each list together and starting at rank 0, as
+        :func:`cut_list_features` orders them, shape ``(M,)``.
+
+    Returns
+    -------
+    torch.Tensor
+        Weight of every row, shape ``(M,)``.
+    """
+    lists = (rank == 0).cumsum(0) - 1
+    return 1.0 / torch.bincount(lists)[lists].float()
 
 
 def candidate_labels(
@@ -512,7 +533,8 @@ def fit(  # noqa: PLR0913 # the evidence, its features and its labels, one argum
 
     ``EPOCHS`` passes in batches of ``BATCH_SPECTRA`` spectra with all their cut lists, a linear warm-up and a cosine
     decay of the learning rate, weight decay on the weight matrices only and clipped gradients. The head after the
-    last step is kept. The loss adds the residue loss to the candidate loss.
+    last step is kept. The loss adds the residue loss to the candidate loss, both weighted by
+    :func:`list_length_weights`.
 
     Parameters
     ----------
@@ -522,7 +544,7 @@ def fit(  # noqa: PLR0913 # the evidence, its features and its labels, one argum
     features : torch.Tensor
         ``FEATURE_NAMES`` of the cut lists of :func:`cut_list_features`, shape ``(B, M, len(FEATURE_NAMES))``.
     rank : torch.Tensor
-        Candidate every row of ``features`` describes, shape ``(M,)``.
+        Candidate every row of ``features`` describes, in the order of :func:`cut_list_features`, shape ``(M,)``.
     residue_correct, correct : torch.Tensor
         Labels of :func:`candidate_labels`, shapes ``(B, N, L)`` and ``(B, N)``.
     validation : torch.Tensor
@@ -538,10 +560,11 @@ def fit(  # noqa: PLR0913 # the evidence, its features and its labels, one argum
     head : ConfidenceHead
         The fitted head in evaluation mode.
     validation_loss : float
-        Candidate loss on the ``validation`` spectra, NaN without any.
+        Weighted candidate loss on the ``validation`` spectra, NaN without any.
     """
     device = features.device
     rank = rank.to(device)
+    row_weights = list_length_weights(rank)
     fitted = (~validation).nonzero().squeeze(1).cpu()
     scored = scored_tokens(evidence.tokens[fitted], alphabet.padding_idx)
     token_features = evidence.token_features[fitted][scored].float()
@@ -574,11 +597,22 @@ def fit(  # noqa: PLR0913 # the evidence, its features and its labels, one argum
         )
         residue_logits, logits = head(batch, features[spectra.to(device)], rank, alphabet.padding_idx, alphabet.eos_idx)
         residues = residue_tokens(batch.tokens[:, rank], alphabet.padding_idx, alphabet.eos_idx)
-        residue_loss = functional.binary_cross_entropy_with_logits(
-            residue_logits[residues], residue_correct[spectra, :, :length].to(device)[:, rank][residues].float()
+        residue_weights = row_weights[None, :, None].expand_as(residues)[residues]
+        residue_loss = (
+            functional.binary_cross_entropy_with_logits(
+                residue_logits[residues],
+                residue_correct[spectra, :, :length].to(device)[:, rank][residues].float(),
+                weight=residue_weights,
+                reduction="sum",
+            )
+            / residue_weights.sum()
         )
-        candidate_loss = functional.binary_cross_entropy_with_logits(
-            logits, correct[spectra].to(device)[:, rank].float()
+        candidate_weights = row_weights.expand_as(logits)
+        candidate_loss = (
+            functional.binary_cross_entropy_with_logits(
+                logits, correct[spectra].to(device)[:, rank].float(), weight=candidate_weights, reduction="sum"
+            )
+            / candidate_weights.sum()
         )
         return candidate_loss, residue_loss
 
@@ -606,7 +640,7 @@ def fit(  # noqa: PLR0913 # the evidence, its features and its labels, one argum
     held_out = validation.nonzero().squeeze(1).cpu()
     with torch.no_grad():
         validation_loss = (
-            torch.stack([losses(spectra)[0] for spectra in held_out.split(EVALUATION_SPECTRA)]).mean()
+            torch.stack([losses(spectra)[0] for spectra in held_out.split(max(1, EVALUATION_ROWS // len(rank)))]).mean()
             if len(held_out)
             else torch.tensor(math.nan)
         )

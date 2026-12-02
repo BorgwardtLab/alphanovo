@@ -41,7 +41,7 @@ def main(
     context: typer.Context,
     spectra: Annotated[Path, typer.Argument(help="Labelled spectra: a spectrum library (HDF) or an Arrow data set.")],
     output: Annotated[Path, typer.Option(help="File the fitted head is written to.")],
-    n_candidates: Annotated[int, typer.Option(help="Most best candidates of a spectrum the head describes.")] = 4,
+    n_candidates: Annotated[int, typer.Option(help="Most best candidates of a spectrum the head describes.")] = 20,
     seed: int = 0,
 ) -> None:
     """Decode labelled spectra and fit the head on their candidate lists cut to the first 1 to n candidates.

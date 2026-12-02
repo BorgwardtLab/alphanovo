@@ -19,6 +19,7 @@ from alphanovo.model.confidence_head import (
     candidate_labels,
     cut_list_features,
     fit,
+    list_length_weights,
     residue_tokens,
 )
 from alphanovo.model.outputs import InferenceOutput
@@ -88,6 +89,7 @@ def test_cut_list_features_describe_every_shorter_list(alphabet: Alphabet, decod
     features, rank = cut_list_features(**decode, alphabet=alphabet, isotope_error_range=(0, 1))
 
     assert rank.tolist() == [0, 0, 1, 0, 1, 2]
+    assert list_length_weights(rank).tolist() == pytest.approx([1.0, 1 / 2, 1 / 2, 1 / 3, 1 / 3, 1 / 3])
     assert features.shape == (1, 6, len(FEATURE_NAMES))
     # Alone in its list, the first candidate has no alternative; the third candidate supplies one in the full list.
     assert feature(features, "has_lower_ranked_alternative") == [0.0, 0.0, 0.0, 1.0, 1.0, 0.0]

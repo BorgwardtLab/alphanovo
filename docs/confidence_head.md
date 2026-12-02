@@ -40,8 +40,9 @@ uv run python -m alphanovo.cli.confidence_head labelled_spectra.hdf --output con
 ```
 
 A decode with fewer beams returns fewer candidates, which changes the numbers of the candidate list. One head therefore
-learns from the candidate list of every spectrum cut to its first one, two, three and four candidates (`--n-candidates`).
-A candidate counts as right when every residue has the mass of the reference's within 0.001 Da. A fifth of the peptides,
+learns from the candidate list of every spectrum cut to its first 1, 2, ..., 20 candidates (`--n-candidates`). A list of
+k candidates gives the fit k rows, one per candidate, and each row weighs 1/k in the loss, so the short lists weigh as
+much as the long ones, which hold most rows. A candidate counts as right when every residue has the mass of the reference's within 0.001 Da. A fifth of the peptides,
 chosen by hash, stays out of the fit and reports its loss. The command keeps the decoder states of every described
 candidate in memory, so its memory grows with the number of labelled spectra.
 
@@ -52,8 +53,8 @@ uv run python scripts/inference.py ... inference.confidence_head=confidence_head
 ```
 
 The head reads the decoder states, so it belongs to the checkpoint it was fitted on. Decode with the decoding it was
-fitted on as well, because the precursor match mode changes the score. The head describes the best four candidates of a
+fitted on as well, because the precursor match mode changes the score. The head describes the best 20 candidates of a
 decode, or all of them when the decode returns fewer, so one fitted head scores decodes with any number of beams.
-Candidates behind the fourth get no confidence. A decode that returns a single candidate leaves the head no candidate list
-to compare, and the head then separates right from wrong candidates less well than on four. The second pass runs both
+Candidates behind the 20th get no confidence. A decode that returns a single candidate leaves the head no candidate list
+to compare, and the head then separates right from wrong candidates less well than on a longer list. The second pass runs both
 decoders once more for every described candidate, which adds to the decoding time.
