@@ -8,13 +8,16 @@ from pyprojroot import here
 from torch.nn import functional
 
 from alphanovo.dataset.types import BatchDict
-from alphanovo.model import confidence_head
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.confidence_head import (
     FEATURE_NAMES,
     TOKEN_FEATURE_NAMES,
     CandidateEvidence,
     ConfidenceHead,
+    ConfidenceHeadConfig,
+    ConfidenceHeadFeatureConfig,
+    ConfidenceHeadLabelConfig,
+    ConfidenceHeadTrainingConfig,
     candidate_features,
     candidate_labels,
     checkpoint_with_head,
@@ -36,14 +39,21 @@ def peptide_tokens(alphabet: Alphabet, peptide: str) -> list[int]:
     return [alphabet.cls_idx, *[alphabet.tok_to_idx[residue] for residue in peptide], alphabet.eos_idx, 0]
 
 
-def untrained_head(alphabet: Alphabet, dim_model: int, n_candidates: int) -> ConfidenceHead:
+def untrained_head(
+    alphabet: Alphabet,
+    dim_model: int,
+    n_candidates: int,
+    *,
+    feature_config: ConfidenceHeadFeatureConfig = ConfidenceHeadFeatureConfig(),
+) -> ConfidenceHead:
+    n_features = len(feature_config.feature_names)
     scale = (
-        torch.zeros(len(FEATURE_NAMES)),
-        torch.ones(len(FEATURE_NAMES)),
+        torch.zeros(n_features),
+        torch.ones(n_features),
         torch.zeros(len(TOKEN_FEATURE_NAMES)),
         torch.ones(len(TOKEN_FEATURE_NAMES)),
     )
-    return ConfidenceHead(dim_model, alphabet.vocab_size, scale, n_candidates).eval()
+    return ConfidenceHead(dim_model, alphabet.vocab_size, scale, n_candidates, feature_config=feature_config).eval()
 
 
 @pytest.fixture
@@ -128,9 +138,7 @@ def test_candidate_labels_take_lysine_and_glutamine_apart(alphabet: Alphabet) ->
     assert not residue_correct[..., [0, 9, 10]].any()
 
 
-def test_fit_learns_what_the_score_misses(alphabet: Alphabet, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(confidence_head, "BATCH_SPECTRA", 8)
-    monkeypatch.setattr(confidence_head, "EPOCHS", 10)
+def test_fit_learns_what_the_score_misses(alphabet: Alphabet) -> None:
     generator = torch.Generator().manual_seed(0)
     n_spectra = 1000
     tokens = torch.tensor(peptide_tokens(alphabet, "PEPTIDEK")).expand(n_spectra, 2, -1)
@@ -154,8 +162,10 @@ def test_fit_learns_what_the_score_misses(alphabet: Alphabet, monkeypatch: pytes
         correct,
         validation,
         alphabet,
+        training_config=ConfidenceHeadTrainingConfig(batch_size=8, max_epochs=10),
     )
     loaded = ConfidenceHead.from_model_state(checkpoint_with_head({"state_dict": {}}, head)["state_dict"])
+    assert loaded is not None
 
     held_out = evidence.tokens[validation], evidence.states[validation], evidence.token_features[validation]
     with torch.no_grad():
@@ -221,6 +231,23 @@ def test_predict_step_states_the_head_confidence_of_the_best_candidates(
     assert output.token_scores[:, 2:].isnan().all()
 
 
+def test_custom_feature_config_round_trips_through_checkpoint_and_predict(
+    beam_model: AlphaNovo, create_test_batch: callable
+) -> None:
+    custom_features = ConfidenceHeadFeatureConfig(weak_probabilities=(0.5, 0.9), log_probability_min=-8.0)
+    head = untrained_head(beam_model.alphabet, beam_model.dim_model, 2, feature_config=custom_features)
+    checkpoint = checkpoint_with_head({"state_dict": {}}, head)
+
+    loaded = ConfidenceHead.from_checkpoint(checkpoint)
+    assert loaded is not None
+    assert loaded.feature_config == custom_features
+
+    beam_model.confidence_head = loaded
+    output = beam_model.predict_step(create_test_batch(batch_size=2, n_peaks=20), 0)
+    assert ((output.head_confidence[:, :2] > 0) & (output.head_confidence[:, :2] < 1)).all()
+    assert output.head_confidence[:, 2:].isnan().all()
+
+
 def test_predictions_leave_the_residue_probabilities_of_undescribed_candidates_empty() -> None:
     output = InferenceOutput(
         prediction=torch.tensor([[5, 6, 7], [5, 7, 6]]),
@@ -266,8 +293,49 @@ def test_padded_states_hold_the_states_of_any_spectra_as_padded_evidence(alphabe
     assert torch.equal(result, (states * present.unsqueeze(-1))[spectra, :, :length])
 
 
-def test_fit_adds_or_replaces_the_head_inference_loads(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    monkeypatch.setattr(confidence_head, "BATCH_SPECTRA", 2)
+def test_hydra_confidence_head_config_parses_to_defaults() -> None:
+    with initialize_config_dir(config_dir=str(here() / "config"), version_base="1.3"):
+        config = compose(config_name="confidence_head")
+
+    parsed = ConfidenceHeadConfig.from_mapping(config.confidence_head)
+    assert parsed == ConfidenceHeadConfig()
+
+
+@pytest.mark.parametrize(
+    ("config_cls", "kwargs", "expected_field"),
+    [
+        (ConfidenceHeadFeatureConfig, {"weak_probabilities": (0.5, 1.0)}, "weak_probabilities"),
+        (ConfidenceHeadFeatureConfig, {"weak_probabilities": (math.nan,)}, "weak_probabilities"),
+        (ConfidenceHeadFeatureConfig, {"same_residue_mass_da": 0.0}, "same_residue_mass_da"),
+        (ConfidenceHeadFeatureConfig, {"same_residue_mass_da": math.nan}, "same_residue_mass_da"),
+        (ConfidenceHeadFeatureConfig, {"log_probability_min": 0.0}, "log_probability_min"),
+        (ConfidenceHeadFeatureConfig, {"total_log_probability_min": 1.0}, "total_log_probability_min"),
+        (ConfidenceHeadFeatureConfig, {"precursor_error_unit_ppm": -1.0}, "precursor_error_unit_ppm"),
+        (ConfidenceHeadFeatureConfig, {"precursor_error_units_max": 0.0}, "precursor_error_units_max"),
+        (ConfidenceHeadFeatureConfig, {"residue_count_unit": 0.0}, "residue_count_unit"),
+        (ConfidenceHeadLabelConfig, {"residue_mass_tolerance_da": 0.0}, "residue_mass_tolerance_da"),
+        (ConfidenceHeadLabelConfig, {"cumulative_mass_tolerance_da": math.nan}, "cumulative_mass_tolerance_da"),
+        (ConfidenceHeadLabelConfig, {"validation_peptide_folds": 0}, "validation_peptide_folds"),
+        (ConfidenceHeadTrainingConfig, {"lr": 0.0}, "lr"),
+        (ConfidenceHeadTrainingConfig, {"weight_decay": -0.01}, "weight_decay"),
+        (ConfidenceHeadTrainingConfig, {"betas": (0.9,)}, "betas"),
+        (ConfidenceHeadTrainingConfig, {"betas": (0.9, 1.0)}, "betas"),
+        (ConfidenceHeadTrainingConfig, {"betas": (0.9, math.nan)}, "betas"),
+        (ConfidenceHeadTrainingConfig, {"batch_size": 0}, "batch_size"),
+        (ConfidenceHeadTrainingConfig, {"max_epochs": 0}, "max_epochs"),
+        (ConfidenceHeadTrainingConfig, {"warmup_steps": 0}, "warmup_steps"),
+        (ConfidenceHeadTrainingConfig, {"cosine_end_lr_factor": 1.1}, "cosine_end_lr_factor"),
+        (ConfidenceHeadTrainingConfig, {"cosine_end_lr_factor": math.nan}, "cosine_end_lr_factor"),
+        (ConfidenceHeadTrainingConfig, {"gradient_clip_val": -1.0}, "gradient_clip_val"),
+        (ConfidenceHeadTrainingConfig, {"eval_rows": 0}, "eval_rows"),
+    ],
+)
+def test_confidence_head_configs_reject_invalid_values(config_cls: type, kwargs: dict, expected_field: str) -> None:
+    with pytest.raises(ValueError, match=expected_field):
+        config_cls(**kwargs)
+
+
+def test_fit_adds_or_replaces_the_head_inference_loads(tmp_path) -> None:
     checkpoint = here() / "tests/test_data/tiny_alphanovo.ckpt"
     overrides = [
         "data=test",
@@ -283,9 +351,11 @@ def test_fit_adds_or_replaces_the_head_inference_loads(monkeypatch: pytest.Monke
         fit_config = compose(
             config_name="confidence_head",
             overrides=[
+                "confidence_head=test",
                 f"confidence_head.spectra={here() / 'tests/test_data/Homo_sapiens.hdf'}",
                 f"confidence_head.output={tmp_path / 'with_head.ckpt'}",
                 "confidence_head.n_candidates=3",
+                "confidence_head.features.weak_probabilities=[0.5,0.9]",
                 f"inference.model.checkpoint={checkpoint}",
                 *overrides,
             ],
@@ -296,9 +366,11 @@ def test_fit_adds_or_replaces_the_head_inference_loads(monkeypatch: pytest.Monke
         refit_config = compose(
             config_name="confidence_head",
             overrides=[
+                "confidence_head=test",
                 f"confidence_head.spectra={here() / 'tests/test_data/Homo_sapiens.hdf'}",
                 f"confidence_head.output={tmp_path / 'refitted.ckpt'}",
                 "confidence_head.n_candidates=3",
+                "confidence_head.features.weak_probabilities=[0.5,0.9]",
                 f"inference.model.checkpoint={tmp_path / 'with_head.ckpt'}",
                 *overrides,
             ],
@@ -316,4 +388,6 @@ def test_fit_adds_or_replaces_the_head_inference_loads(monkeypatch: pytest.Monke
     controller = ModelController(inference_config)
     controller.initialize_model(load_weights=True)
     # The decode returns two candidates, fewer than asked for.
+    assert controller.model.confidence_head is not None
     assert int(controller.model.confidence_head.n_candidates) == 2
+    assert controller.model.confidence_head.feature_config.weak_probabilities == (0.5, 0.9)

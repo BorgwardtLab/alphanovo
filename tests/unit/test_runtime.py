@@ -85,6 +85,21 @@ class TestInferenceConfig:
         assert cfg.model.use_constraints is True
         assert cfg.inference.precursor_match_mode == "ppm"
 
+    def test_confidence_head_inherits_inference_defaults(self):
+        config_dir = str(here() / "config")
+        with initialize_config_dir(version_base="1.3", config_dir=config_dir):
+            cfg = compose(config_name="confidence_head", overrides=["confidence_head.training.batch_size=16"])
+
+        assert cfg.model.n_beams == 10
+        assert cfg.model.num_return_sequences == 20
+        assert cfg.model.prediction_method == "constrained"
+        assert cfg.training.multi_objective.enabled is False
+        assert cfg.logs.wandb.enable is False
+        assert cfg.logs.comet.enable is False
+        assert cfg.confidence_head.n_candidates == 20
+        assert cfg.confidence_head.training.batch_size == 16
+        assert list(cfg.confidence_head.features.weak_probabilities) == [0.5, 0.9, 0.99]
+
 
 class TestModelControllerInit:
     """Test ModelController initialization."""

@@ -509,7 +509,7 @@ class TrainingMixin:
         # This ensures PyTorch Lightning can properly place tensors on correct devices
         state_dict = {k: v.cpu() for k, v in state_dict.items()}
 
-        self.model.confidence_head = ConfidenceHead.from_model_state(state_dict)
+        self.model.confidence_head = ConfidenceHead.from_checkpoint(checkpoint, state_dict=state_dict)
         result = self.model.load_state_dict(state_dict, strict=False)
         if result.missing_keys:
             raise RuntimeError(f"Checkpoint is missing required model weights: {result.missing_keys}")

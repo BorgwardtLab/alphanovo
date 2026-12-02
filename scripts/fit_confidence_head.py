@@ -13,6 +13,7 @@ from torch.nn import functional
 
 import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.model.confidence_head import (
+    ConfidenceHeadConfig,
     candidate_labels,
     checkpoint_with_head,
     cut_list_features,
@@ -58,6 +59,7 @@ def main(config: DictConfig) -> None:
     The checkpoint, the decoding and the data are configured as for ``scripts/inference.py``. A head the checkpoint
     already holds is replaced.
     """
+    head_config = ConfidenceHeadConfig.from_mapping(config.confidence_head)
     spectra = Path(config.confidence_head.spectra)
     output = Path(config.confidence_head.output)
     configure_logging(output.with_suffix(".log"), level=config.logs.level)
@@ -76,10 +78,14 @@ def main(config: DictConfig) -> None:
             key: value.to(device) if isinstance(value, torch.Tensor) else value for key, value in batch.items()
         }
         decoded, evidence = model.decode_with_evidence(
-            {**on_device, "gt_tokens": None}, config.confidence_head.n_candidates
+            {**on_device, "gt_tokens": None},
+            head_config.n_candidates,
+            log_probability_min=head_config.features.log_probability_min,
         )
         n_spectra, best = evidence.tokens.shape[:2]
-        residue_correct, correct = candidate_labels(alphabet, evidence.tokens.cpu(), batch["gt_tokens"])
+        residue_correct, correct = candidate_labels(
+            alphabet, evidence.tokens.cpu(), batch["gt_tokens"], label_config=head_config.labels
+        )
         parts["tokens"].append(evidence.tokens.cpu())
         parts["states"].append(evidence.states[evidence.tokens != alphabet.padding_idx].half().cpu())
         parts["token_features"].append(evidence.token_features.float().cpu())
@@ -88,7 +94,7 @@ def main(config: DictConfig) -> None:
         parts["conf"].append(decoded.conf.reshape(n_spectra, -1)[:, :best].float().cpu())
         parts["generating_direction"].append(decoded.chosen_direction.reshape(n_spectra, -1)[:, :best].cpu())
         parts["precursors"].append(batch["precursors"])
-        parts["validation"].append(validation_spectra(alphabet, batch["gt_tokens"]))
+        parts["validation"].append(validation_spectra(alphabet, batch["gt_tokens"], label_config=head_config.labels))
 
     tokens = stacked(parts["tokens"], alphabet.padding_idx)
     token_features = stacked(parts["token_features"], 0.0)
@@ -104,6 +110,7 @@ def main(config: DictConfig) -> None:
         precursors[:, 2],
         alphabet,
         model.isotope_error_range,
+        feature_config=head_config.features,
     )
     head, validation_loss = fit(
         tokens,
@@ -115,7 +122,9 @@ def main(config: DictConfig) -> None:
         correct,
         validation.to(device),
         alphabet,
-        config.confidence_head.seed,
+        head_config.seed,
+        feature_config=head_config.features,
+        training_config=head_config.training,
     )
     checkpoint = torch.load(
         controller._get_latest_checkpoint(config.inference.model.checkpoint), map_location="cpu", weights_only=False

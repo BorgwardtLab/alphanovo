@@ -13,7 +13,12 @@ from transformers.utils.generic import ModelOutput
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.cache import DecoderCache
-from alphanovo.model.confidence_head import LOG_PROBABILITY_MIN, CandidateEvidence, ConfidenceHead, scored_tokens
+from alphanovo.model.confidence_head import (
+    CandidateEvidence,
+    ConfidenceHead,
+    ConfidenceHeadFeatureConfig,
+    scored_tokens,
+)
 from alphanovo.model.context import ContextConfig, build_context_components, project_context
 from alphanovo.model.decoder import DecoderOutput, PeptideDecoder, PrecursorEncodingMode
 from alphanovo.model.denovo import DeNovoModel
@@ -799,7 +804,11 @@ class AlphaNovo(
         if self.confidence_head is None:
             output = self.inference_step(inference_batch, prediction_method=self.prediction_method)
         else:
-            output, evidence = self.decode_with_evidence(inference_batch, int(self.confidence_head.n_candidates))
+            output, evidence = self.decode_with_evidence(
+                inference_batch,
+                int(self.confidence_head.n_candidates),
+                log_probability_min=self.confidence_head.feature_config.log_probability_min,
+            )
             output.head_confidence, output.token_scores = self.confidence_head.confidence(
                 evidence,
                 output.prediction,
@@ -813,7 +822,13 @@ class AlphaNovo(
         return output
 
     @torch.no_grad()
-    def decode_with_evidence(self, batch: BatchDict, n_candidates: int) -> tuple[InferenceOutput, CandidateEvidence]:
+    def decode_with_evidence(
+        self,
+        batch: BatchDict,
+        n_candidates: int,
+        *,
+        log_probability_min: float = ConfidenceHeadFeatureConfig().log_probability_min,
+    ) -> tuple[InferenceOutput, CandidateEvidence]:
         """Decode spectra and pass their best candidates through both decoders once more with teacher forcing.
 
         Parameters
@@ -822,6 +837,8 @@ class AlphaNovo(
             Spectra and precursors without labels.
         n_candidates : int
             Most best candidates of every spectrum that pass the decoders again.
+        log_probability_min : float, optional
+            Lower floor applied to each token's teacher-forced log-probability.
 
         Returns
         -------
@@ -860,7 +877,7 @@ class AlphaNovo(
             token_log_probability = log_probability.gather(-1, direction_tokens.unsqueeze(-1)).squeeze(-1)
             hidden = hidden[:, :length]
             states.append(hidden.gather(1, canonical.unsqueeze(-1).expand(-1, -1, hidden.size(-1))))
-            log_probabilities.append(token_log_probability.gather(1, canonical).clamp_min(LOG_PROBABILITY_MIN))
+            log_probabilities.append(token_log_probability.gather(1, canonical).clamp_min(log_probability_min))
             entropies.append(entropy.gather(1, canonical))
         scored = scored_tokens(candidates, self.padding_idx).unsqueeze(-1)
         return output, CandidateEvidence(

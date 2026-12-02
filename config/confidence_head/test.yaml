@@ -1,0 +1,8 @@
+# Lightweight confidence-head fitting overrides for fixture-sized tests.
+defaults:
+  - default
+  - _self_
+
+training:
+  batch_size: 2
+  max_epochs: 2

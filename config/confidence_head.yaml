@@ -3,14 +3,9 @@
 defaults:
   - base
   - inference_settings
+  - confidence_head: default
   - _self_
 
 hydra:
   searchpath:
     - file://experiments
-
-confidence_head:
-  spectra: ???
-  output: ???
-  n_candidates: 20
-  seed: 0

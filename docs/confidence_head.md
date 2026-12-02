@@ -44,6 +44,9 @@ uv run python scripts/fit_confidence_head.py \
     data.dataset_type=in_memory
 ```
 
+Feature-extraction, labeling, and optimization hyperparameters live in `config/confidence_head/default.yaml`
+(overridable via `confidence_head.features.*`, `confidence_head.labels.*`, and `confidence_head.training.*`).
+
 A decode with fewer beams returns fewer candidates, which changes the numbers of the candidate list. One head therefore
 learns from the candidate list of every spectrum cut to its first 1, 2, ..., 20 candidates (`confidence_head.n_candidates`). A list of
 k candidates gives the fit k rows, one per candidate, and each row weighs 1/k in the loss, so the short lists weigh as
@@ -54,7 +57,8 @@ described candidate in memory, without padding, so its memory grows with the num
 ## Inference
 
 The head reads the decoder states, so it belongs to the checkpoint it was fitted on and is stored in it, under
-`confidence_head.` in the state dict. Inference runs the head whenever the checkpoint holds one. A checkpoint without a
+`confidence_head.` in the state dict (with its feature settings under `alphanovo_confidence_head_feature_config` so
+inference reproduces the fit-time features automatically). Inference runs the head whenever the checkpoint holds one. A checkpoint without a
 head decodes without the `head_confidence` column, with the decoder's token probabilities in `aa_scores`. Decode with the
 decoding the head was fitted on, because the precursor match mode changes the score. The head describes the best 20 candidates of a
 decode, or all of them when the decode returns fewer, so one fitted head scores decodes with any number of beams.
