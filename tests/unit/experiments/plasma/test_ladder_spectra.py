@@ -13,9 +13,15 @@ def test_ladder_counts_use_each_search_and_the_same_residue_ladder_scans(tmp_pat
         [("run.a", 1, 6, 4), ("run.b", 1, 5, 3), ("run.b", 2, 4, 2), ("run.b", 3, 3, 6)],
         columns=["run", "scan", "ladder", "control_ladder"],
     ).to_parquet(ladder_table, index=False)
-    reference, expanded = tmp_path / "reference.tsv", tmp_path / "expanded.tsv"
-    pd.DataFrame({"Spectrum": ["run.b.1.1.2"]}).to_csv(reference, sep="\t", index=False)
-    pd.DataFrame({"Spectrum": ["run.a.1.1.2", "run.a.1.1.3"]}).to_csv(expanded, sep="\t", index=False)
+    reference, expanded = tmp_path / "reference", tmp_path / "expanded"
+    # The expanded search writes one report per part; both count.
+    for report, spectra in (
+        (reference / "pooled", ["run.b.1.1.2"]),
+        (expanded / "part1", ["run.a.1.1.2"]),
+        (expanded / "part2", ["run.a.1.1.3"]),
+    ):
+        report.mkdir(parents=True)
+        pd.DataFrame({"Spectrum": spectra}).to_csv(report / "psm.tsv", sep="\t", index=False)
 
     output = tmp_path / "summary" / "counts.tsv"
     fragment_ladders.count_ladder_spectra(ladder_table, reference, expanded, output)

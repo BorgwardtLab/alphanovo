@@ -23,6 +23,8 @@ from numba import njit
 from pyteomics.mass import calculate_mass, std_aa_mass
 from pyteomics.mzml import MzML
 
+from alphanovo.cli.dda_search import find_psm_reports
+
 # I and L have the same mass. Each shift is attached to its historical residue.
 CONTROL_SHIFTS_DA = {
     "G": 2,
@@ -117,8 +119,8 @@ SCAN_KEY = ["run", "scan"]
 @app.command("count")
 def count_ladder_spectra(
     ladder_table: Path,
-    reference_psms: Path,
-    expanded_psms: Path,
+    reference_search: Path,
+    expanded_search: Path,
     output: Path = Path("output/plasma/ladder_spectra/counts.tsv"),
 ) -> None:
     """Write scan counts and percentages for five-, six- and seven-peak ladders.
@@ -127,19 +129,20 @@ def count_ladder_spectra(
     ----------
     ladder_table : pathlib.Path
         Parquet with one row per acquisition and scan. Both ladder columns count mass differences.
-    reference_psms, expanded_psms : pathlib.Path
-        Accepted target PSM reports for the reference and AlphaNovo-expanded searches.
+    reference_search, expanded_search : pathlib.Path
+        Reference and AlphaNovo-expanded search directories. Every accepted target PSM report
+        beneath each counts, so one pooled search and one search per acquisition both work.
     output : pathlib.Path
         Destination TSV with one row per minimum peak count.
     """
     scans = pd.read_parquet(ladder_table, columns=[*SCAN_KEY, "ladder", "control_ladder"]).set_index(
         SCAN_KEY, verify_integrity=True
     )
-    for column, report in (("reference_unexplained", reference_psms), ("expanded_unexplained", expanded_psms)):
-        identified = _identified_scans(report)
+    for column, search in (("reference_unexplained", reference_search), ("expanded_unexplained", expanded_search)):
+        identified = _identified_scans(find_psm_reports(search))
         missing = identified.difference(scans.index)
         if len(missing):
-            raise ValueError(f"{report} contains {len(missing)} scans absent from {ladder_table}")
+            raise ValueError(f"{search} reports {len(missing)} scans absent from {ladder_table}")
         scans[column] = ~scans.index.isin(identified)
 
     rows = []
@@ -165,8 +168,8 @@ def count_ladder_spectra(
     pd.DataFrame(rows).to_csv(output, sep="\t", index=False, float_format="%.6f")
 
 
-def _identified_scans(report: Path) -> pd.MultiIndex:
-    spectra = pd.read_csv(report, sep="\t", usecols=["Spectrum"])["Spectrum"]
+def _identified_scans(reports: list[Path]) -> pd.MultiIndex:
+    spectra = pd.concat([pd.read_csv(report, sep="\t", usecols=["Spectrum"])["Spectrum"] for report in reports])
     fields = spectra.str.extract(r"^(?P<run>.+)\.(?P<scan>\d+)\.\d+\.\d+$")
     return pd.MultiIndex.from_frame(fields.astype({"scan": int})).unique()
 
