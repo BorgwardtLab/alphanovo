@@ -108,8 +108,12 @@ def test_kv_cache_packs_weights_in_the_autocast_dtype(make_model, create_test_ba
 def test_candidates_read_together_match_each_candidate_read_alone(make_model, create_test_batch, activation, device):
     model = make_model(activation=activation).to(device)
     batch = create_test_batch(batch_size=3, n_peaks=200)
-    peptides = batch["gt_tokens"][:, : model.decoder.pos_embedding.num_embeddings - 1].to(device)
+    length = model.decoder.pos_embedding.num_embeddings - 1
+    peptides = batch["gt_tokens"][:, :length]
     candidates = torch.stack([peptides.roll(shift, dims=0) for shift in range(3)], dim=1)
+    residues = length - 3 * (torch.arange(3)[:, None] + torch.arange(3)).remainder(3)
+    candidates[torch.arange(length) >= residues[..., None]] = model.padding_idx
+    candidates = candidates.to(device)
     batch = batch_on_device(batch, device)
     encoder_output, context = model._encode_batch(batch)
     encoder = (encoder_output.last_hidden_state, encoder_output.attention_mask, encoder_output.encoder_mz)
