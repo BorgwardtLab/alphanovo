@@ -10,7 +10,7 @@ The order of the candidates stays the decode's.
 import math
 import zlib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Self
 
@@ -23,7 +23,7 @@ from lightning.pytorch.utilities.types import OptimizerLRSchedulerConfig
 from loguru import logger
 from torch import nn
 from torch.nn import functional
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader
 from torchmetrics.aggregation import MeanMetric
 
 from alphanovo.model.mixins import TrainingStepLoggingMixin
@@ -34,7 +34,6 @@ from alphanovo.utils.peptides import normalize_peptide_sequence
 CHECKPOINT_PREFIX = "confidence_head."
 CHECKPOINT_FEATURE_CONFIG_KEY = "alphanovo_confidence_head_feature_config"
 TOKEN_FEATURE_NAMES = ("n_to_c_log_probability", "c_to_n_log_probability", "n_to_c_entropy", "c_to_n_entropy")
-_DEFAULT_WEAK_PROBABILITIES = (0.5, 0.9, 0.99)
 _BASE_FEATURE_NAMES_BEFORE_WEAK = (
     "score_without_precursor_penalty",
     "matches_precursor",
@@ -61,28 +60,23 @@ _BASE_FEATURE_NAMES_AFTER_WEAK = (
     "log_mean_entropy",
     "log_max_entropy",
 )
-FEATURE_NAMES = (
-    *_BASE_FEATURE_NAMES_BEFORE_WEAK,
-    *(f"tokens_below_{prob:g}" for prob in _DEFAULT_WEAK_PROBABILITIES),
-    *_BASE_FEATURE_NAMES_AFTER_WEAK,
-)
 
 
 @dataclass(frozen=True, slots=True)
 class ConfidenceHeadFeatureConfig:
     """Feature-extraction settings shared between fitting and inference.
 
-    Saved inside the fitted confidence head so inference reproduces the exact
-    feature transform used during fitting.
+    Stored in the checkpoint beside the head's weights, so inference reproduces the features of the fit. The values
+    come from ``config/confidence_head/``.
     """
 
-    weak_probabilities: tuple[float, ...] = _DEFAULT_WEAK_PROBABILITIES
-    same_residue_mass_da: float = 0.1
-    log_probability_min: float = -10.0
-    total_log_probability_min: float = -50.0
-    precursor_error_unit_ppm: float = 10.0
-    precursor_error_units_max: float = 5.0
-    residue_count_unit: float = 20.0
+    weak_probabilities: tuple[float, ...]
+    same_residue_mass_da: float
+    log_probability_min: float
+    total_log_probability_min: float
+    precursor_error_unit_ppm: float
+    precursor_error_units_max: float
+    residue_count_unit: float
 
     def __post_init__(self) -> None:
         for field_info in fields(self):
@@ -135,9 +129,9 @@ class ConfidenceHeadFeatureConfig:
 class ConfidenceHeadLabelConfig:
     """Candidate labeling and validation split settings used during fitting."""
 
-    residue_mass_tolerance_da: float = 0.001
-    cumulative_mass_tolerance_da: float = 0.5
-    validation_peptide_folds: int = 5
+    residue_mass_tolerance_da: float
+    cumulative_mass_tolerance_da: float
+    validation_peptide_folds: int
 
     def __post_init__(self) -> None:
         for field_info in fields(self):
@@ -156,17 +150,21 @@ class ConfidenceHeadLabelConfig:
 
 @dataclass(frozen=True, slots=True)
 class ConfidenceHeadTrainingConfig:
-    """Optimization and batching settings for fitting :class:`ConfidenceHead`."""
+    """Optimization and batching settings for fitting :class:`ConfidenceHead`.
 
-    lr: float = 1e-3
-    weight_decay: float = 0.01
-    betas: tuple[float, float] = (0.9, 0.98)
-    batch_size: int = 256
-    max_epochs: int = 4
-    warmup_steps: int = 50
-    cosine_end_lr_factor: float = 0.05
-    gradient_clip_val: float = 1.0
-    eval_rows: int = 20480
+    ``warmup_iters`` and ``cosine_end_lr_factor`` set the cosine schedule of :func:`create_lr_scheduler`, as the
+    keys of the same names do for training.
+    """
+
+    lr: float
+    weight_decay: float
+    betas: tuple[float, float]
+    batch_size: int
+    max_epochs: int
+    warmup_iters: float
+    cosine_end_lr_factor: float
+    gradient_clip_val: float
+    eval_rows: int
 
     def __post_init__(self) -> None:
         for field_info in fields(self):
@@ -180,10 +178,8 @@ class ConfidenceHeadTrainingConfig:
                     continue
                 case "betas", value:
                     raise ValueError(f"{name} must be a 2-tuple in [0, 1), got {value}")
-                case "batch_size" | "max_epochs" | "warmup_steps" | "eval_rows", value if not value >= 1:
+                case "batch_size" | "max_epochs" | "eval_rows", value if not value >= 1:
                     raise ValueError(f"{name} must be >= 1, got {value}")
-                case "cosine_end_lr_factor", value if not 0.0 <= value <= 1.0:
-                    raise ValueError(f"{name} must be in [0, 1], got {value}")
 
     @classmethod
     def from_mapping(cls, values: Mapping[str, Any]) -> Self:
@@ -201,11 +197,11 @@ class ConfidenceHeadTrainingConfig:
 class ConfidenceHeadConfig:
     """Complete post-training confidence-head configuration from ``config/confidence_head/``."""
 
-    n_candidates: int = 20
-    seed: int = 0
-    features: ConfidenceHeadFeatureConfig = field(default_factory=ConfidenceHeadFeatureConfig)
-    labels: ConfidenceHeadLabelConfig = field(default_factory=ConfidenceHeadLabelConfig)
-    training: ConfidenceHeadTrainingConfig = field(default_factory=ConfidenceHeadTrainingConfig)
+    n_candidates: int
+    seed: int
+    features: ConfidenceHeadFeatureConfig
+    labels: ConfidenceHeadLabelConfig
+    training: ConfidenceHeadTrainingConfig
 
     def __post_init__(self) -> None:
         if self.n_candidates < 1:
@@ -511,7 +507,7 @@ def candidate_features(  # noqa: PLR0913 # the decode output, precursor, alphabe
     alphabet: Alphabet,
     isotope_error_range: tuple[int, int],
     *,
-    feature_config: ConfidenceHeadFeatureConfig = ConfidenceHeadFeatureConfig(),
+    feature_config: ConfidenceHeadFeatureConfig,
 ) -> torch.Tensor:
     """Describe every candidate of a spectrum by ``feature_config.feature_names``.
 
@@ -533,7 +529,7 @@ def candidate_features(  # noqa: PLR0913 # the decode output, precursor, alphabe
         Vocabulary of the checkpoint that decoded the candidates.
     isotope_error_range : tuple[int, int]
         Lowest and highest isotope of the precursor a candidate may explain.
-    feature_config : ConfidenceHeadFeatureConfig, optional
+    feature_config : ConfidenceHeadFeatureConfig
         Thresholds and scaling units used to build candidate features.
 
     Returns
@@ -563,7 +559,7 @@ def cut_list_features(  # noqa: PLR0913 # as candidate_features
     alphabet: Alphabet,
     isotope_error_range: tuple[int, int],
     *,
-    feature_config: ConfidenceHeadFeatureConfig = ConfidenceHeadFeatureConfig(),
+    feature_config: ConfidenceHeadFeatureConfig,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Describe the candidates of the lists cut to their first 1, 2, ..., N candidates.
 
@@ -628,7 +624,7 @@ def candidate_labels(
     candidates: torch.Tensor,
     targets: torch.Tensor,
     *,
-    label_config: ConfidenceHeadLabelConfig = ConfidenceHeadLabelConfig(),
+    label_config: ConfidenceHeadLabelConfig,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Label candidates against the reference peptides of their spectra.
 
@@ -640,7 +636,7 @@ def candidate_labels(
         Candidate token ids, shape ``(B, N, L)``.
     targets : torch.Tensor
         Reference token ids of every spectrum, shape ``(B, T)``.
-    label_config : ConfidenceHeadLabelConfig, optional
+    label_config : ConfidenceHeadLabelConfig
         Mass tolerances used for residue alignment and matching.
 
     Returns
@@ -672,7 +668,7 @@ def validation_spectra(
     alphabet: Alphabet,
     targets: torch.Tensor,
     *,
-    label_config: ConfidenceHeadLabelConfig = ConfidenceHeadLabelConfig(),
+    label_config: ConfidenceHeadLabelConfig,
 ) -> torch.Tensor:
     """Spectra left out of the fit: ``1 / validation_peptide_folds`` of peptides by hash (I/L folded)."""
     peptides = alphabet.decode(targets, remove_special_tokens=True, remove_modifications=True)
@@ -697,19 +693,6 @@ class ConfidenceHeadBatch:
     eos_idx: int
 
 
-class ConfidenceHeadDataset(Dataset[int]):
-    """Spectrum-index dataset for batching candidate evidence without per-item copies."""
-
-    def __init__(self, indices: torch.Tensor) -> None:
-        self.indices = indices.tolist()
-
-    def __len__(self) -> int:
-        return len(self.indices)
-
-    def __getitem__(self, index: int) -> int:
-        return self.indices[index]
-
-
 class ConfidenceHeadDataModule(pl.LightningDataModule):
     """DataModule batching candidate evidence on CPU and trimming each batch to its longest candidate.
 
@@ -731,9 +714,9 @@ class ConfidenceHeadDataModule(pl.LightningDataModule):
         Boolean mask selecting held-out validation spectra, shape ``(B,)``.
     padding_idx, eos_idx : int
         Padding and EOS token ids of the vocabulary.
-    training_config : ConfidenceHeadTrainingConfig, optional
+    training_config : ConfidenceHeadTrainingConfig
         Batch-size and evaluation-row settings.
-    seed : int, optional
+    seed : int
         Random seed controlling training batch shuffling.
     """
 
@@ -750,8 +733,8 @@ class ConfidenceHeadDataModule(pl.LightningDataModule):
         padding_idx: int,
         eos_idx: int,
         *,
-        training_config: ConfidenceHeadTrainingConfig = ConfidenceHeadTrainingConfig(),
-        seed: int = 0,
+        training_config: ConfidenceHeadTrainingConfig,
+        seed: int,
     ) -> None:
         super().__init__()
         self.tokens = tokens.cpu()
@@ -769,8 +752,8 @@ class ConfidenceHeadDataModule(pl.LightningDataModule):
         self.eval_batch_size = max(1, training_config.eval_rows // len(self.rank))
         self.seed = seed
         validation_cpu = validation.cpu()
-        self.train_indices = (~validation_cpu).nonzero().squeeze(1)
-        self.val_indices = validation_cpu.nonzero().squeeze(1)
+        self.train_indices = (~validation_cpu).nonzero().squeeze(1).tolist()
+        self.val_indices = validation_cpu.nonzero().squeeze(1).tolist()
 
     def _collate(self, indices: list[int]) -> ConfidenceHeadBatch:
         spectra = torch.tensor(indices, dtype=torch.long)
@@ -791,10 +774,10 @@ class ConfidenceHeadDataModule(pl.LightningDataModule):
             eos_idx=self.eos_idx,
         )
 
-    def train_dataloader(self) -> DataLoader[int]:
+    def train_dataloader(self) -> DataLoader:
         generator = torch.Generator().manual_seed(self.seed)
         return DataLoader(
-            ConfidenceHeadDataset(self.train_indices),
+            self.train_indices,
             batch_size=self.train_batch_size,
             shuffle=True,
             drop_last=True,
@@ -802,9 +785,9 @@ class ConfidenceHeadDataModule(pl.LightningDataModule):
             generator=generator,
         )
 
-    def val_dataloader(self) -> DataLoader[int]:
+    def val_dataloader(self) -> DataLoader:
         return DataLoader(
-            ConfidenceHeadDataset(self.val_indices),
+            self.val_indices,
             batch_size=self.eval_batch_size,
             shuffle=False,
             drop_last=False,
@@ -812,7 +795,7 @@ class ConfidenceHeadDataModule(pl.LightningDataModule):
         )
 
 
-class ConfidenceHead(pl.LightningModule, TrainingStepLoggingMixin):
+class ConfidenceHead(nn.Module):
     """Probability that a candidate is right, from its evidence and candidate features.
 
     Every token is described by the projected decoder states, its token embedding, its ``TOKEN_FEATURE_NAMES`` and
@@ -832,10 +815,8 @@ class ConfidenceHead(pl.LightningModule, TrainingStepLoggingMixin):
         ``TOKEN_FEATURE_NAMES`` over their scored tokens.
     n_candidates : int
         Longest candidate list the head was fitted on, so the most best candidates of a spectrum it describes.
-    feature_config : ConfidenceHeadFeatureConfig, optional
-        Feature-extraction settings bound to this head.
-    training_config : ConfidenceHeadTrainingConfig, optional
-        Optimizer and learning-rate schedule settings used when fitting this head.
+    feature_config : ConfidenceHeadFeatureConfig
+        Feature-extraction settings the head reads its candidate features with.
     """
 
     feature_mean: torch.Tensor
@@ -844,19 +825,17 @@ class ConfidenceHead(pl.LightningModule, TrainingStepLoggingMixin):
     token_feature_deviation: torch.Tensor
     n_candidates: torch.Tensor
 
-    def __init__(  # noqa: PLR0913 # model dims, feature scaling, and head configs
+    def __init__(
         self,
         dim_model: int,
         vocab_size: int,
         scale: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
         n_candidates: int,
         *,
-        feature_config: ConfidenceHeadFeatureConfig = ConfidenceHeadFeatureConfig(),
-        training_config: ConfidenceHeadTrainingConfig = ConfidenceHeadTrainingConfig(),
+        feature_config: ConfidenceHeadFeatureConfig,
     ) -> None:
         super().__init__()
         self.feature_config = feature_config
-        self.training_config = training_config
         feature_names = feature_config.feature_names
         n_features = len(feature_names)
         self._score_odds_index = feature_names.index("score_odds")
@@ -877,13 +856,191 @@ class ConfidenceHead(pl.LightningModule, TrainingStepLoggingMixin):
             nn.Linear(2 * dim_model + n_features, dim_model), nn.GELU(), nn.Linear(dim_model, 1)
         )
         self.score_weight = nn.Parameter(torch.ones(()))
+
+    def forward(
+        self, evidence: CandidateEvidence, features: torch.Tensor, rank: torch.Tensor, padding_idx: int, eos_idx: int
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Residue and candidate logits of rows that each describe one candidate in one candidate list.
+
+        The tokens of a candidate are described once and shared by every row of the candidate.
+
+        Parameters
+        ----------
+        evidence : CandidateEvidence
+            Evidence for ``N`` candidates of ``B`` spectra.
+        features : torch.Tensor
+            ``feature_config.feature_names`` of the rows, shape ``(B, M, len(feature_config.feature_names))``.
+        rank : torch.Tensor
+            Candidate every row describes, shape ``(M,)``.
+        padding_idx, eos_idx : int
+            Padding and EOS token ids of the vocabulary.
+
+        Returns
+        -------
+        residue_logits : torch.Tensor
+            Logit that each token is right, meaningful at residues only, shape ``(B, M, L)``.
+        logits : torch.Tensor
+            Logit that each row's candidate is right, shape ``(B, M)``.
+        """
+        tokens = evidence.tokens[:, rank]
+        standardised = (features - self.feature_mean) / self.feature_deviation
+        hidden = self.feature_projection(standardised).unsqueeze(-2) + self._describe_tokens(evidence)[:, rank]
+        summary = torch.cat(
+            [
+                self.pooled_norm(mean_over_residues(hidden, tokens, padding_idx, eos_idx)),
+                self.final_norm(at_last_token(hidden, tokens, padding_idx)),
+                standardised,
+            ],
+            dim=-1,
+        )
+        score_odds = features[..., self._score_odds_index]
+        logits = self.peptide_head(summary).squeeze(-1) + self.score_weight * score_odds
+        return self.residue_head(hidden).squeeze(-1), logits
+
+    def _describe_tokens(self, evidence: CandidateEvidence) -> torch.Tensor:
+        """Description of every token of every candidate, shape ``(B, N, L, D)``.
+
+        A token is described by its standardised ``TOKEN_FEATURE_NAMES``, the hidden states of both decoders and its
+        embedding.
+        """
+        token_features = (evidence.token_features.float() - self.token_feature_mean) / self.token_feature_deviation
+        return (
+            self.token_feature_projection(token_features)
+            + self.state_projection(self.state_norm(evidence.states.float()))
+            + self.token_embedding(evidence.tokens)
+        )
+
+    @classmethod
+    def from_model_state(
+        cls,
+        state_dict: Mapping[str, torch.Tensor],
+        *,
+        feature_config: ConfidenceHeadFeatureConfig,
+    ) -> "ConfidenceHead | None":
+        """The head stored under ``CHECKPOINT_PREFIX`` in a model's state dict, or None if it holds none.
+
+        The head belongs to the checkpoint whose decoder states it was fitted on, so it is stored in that checkpoint
+        and shares its vocabulary.
+        """
+        state = {
+            key.removeprefix(CHECKPOINT_PREFIX): value
+            for key, value in state_dict.items()
+            if key.startswith(CHECKPOINT_PREFIX)
+        }
+        if not state:
+            return None
+        scale = tuple(
+            state[name]
+            for name in ("feature_mean", "feature_deviation", "token_feature_mean", "token_feature_deviation")
+        )
+        head = cls(
+            state["state_norm.weight"].numel() // 2,
+            state["token_embedding.weight"].size(0),
+            scale,
+            int(state["n_candidates"]),
+            feature_config=feature_config,
+        )
+        head.load_state_dict(state)
+        return head.eval()
+
+    @classmethod
+    def from_checkpoint(
+        cls,
+        checkpoint: Mapping[str, Any],
+        state_dict: Mapping[str, torch.Tensor] | None = None,
+    ) -> "ConfidenceHead | None":
+        """Read the confidence head and its feature configuration from a Lightning checkpoint, if present."""
+        resolved_state = state_dict if state_dict is not None else checkpoint["state_dict"]
+        if not any(key.startswith(CHECKPOINT_PREFIX) for key in resolved_state):
+            return None
+        feature_config = ConfidenceHeadFeatureConfig.from_mapping(checkpoint[CHECKPOINT_FEATURE_CONFIG_KEY])
+        return cls.from_model_state(resolved_state, feature_config=feature_config)
+
+    @torch.no_grad()
+    def confidence(  # noqa: PLR0913 # the decode output and the precursor, one argument each
+        self,
+        evidence: CandidateEvidence,
+        prediction: torch.Tensor,
+        conf: torch.Tensor,
+        chosen_direction: torch.Tensor,
+        precursors: torch.Tensor,
+        alphabet: Alphabet,
+        isotope_error_range: tuple[int, int],
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Confidence of every returned candidate and of each of its residues.
+
+        Parameters
+        ----------
+        evidence : CandidateEvidence
+            Evidence for the best ``min(N, n_candidates)`` candidates of every spectrum.
+        prediction : torch.Tensor
+            Token ids of all returned candidates, shape ``(B, N, L)`` or ``(B, L)``.
+        conf, chosen_direction : torch.Tensor
+            Scores and generating decoders of all returned candidates, shape ``(B, N)`` or ``(B,)``.
+        precursors : torch.Tensor
+            Precursor columns ``[neutral_mass, charge, precursor_mz_observed]`` of every spectrum, shape ``(B, >=3)``.
+        alphabet, isotope_error_range
+            As for :func:`candidate_features`.
+
+        Returns
+        -------
+        probability : torch.Tensor
+            Probability that each candidate is right, NaN behind the described ones, shaped like ``conf``.
+        residue_probability : torch.Tensor
+            Probability that each residue is right, aligned with ``prediction`` and shaped like it, 0.0 at the CLS
+            and EOS tokens and at padding, NaN for the candidates behind the described ones.
+        """
+        n_spectra, best, length = evidence.tokens.shape
+        returned_conf = conf.reshape(n_spectra, -1)
+        with torch.autocast(device_type=conf.device.type, enabled=False):
+            features = candidate_features(
+                evidence.tokens,
+                evidence.token_features,
+                returned_conf[:, :best],
+                chosen_direction.reshape(n_spectra, -1)[:, :best],
+                precursors[:, 1],
+                precursors[:, 2],
+                alphabet,
+                isotope_error_range,
+                feature_config=self.feature_config,
+            )
+            rank = torch.arange(best, device=features.device)
+            residue_logits, logits = self(evidence, features, rank, alphabet.padding_idx, alphabet.eos_idx)
+        residues = residue_tokens(evidence.tokens, alphabet.padding_idx, alphabet.eos_idx)
+        residue_probability = torch.full(
+            (n_spectra, returned_conf.size(1), prediction.size(-1)), math.nan, device=prediction.device
+        )
+        residue_probability[:, :best] = 0.0
+        residue_probability[:, :best, :length] = residue_logits.sigmoid() * residues
+        probability = functional.pad(logits.sigmoid(), (0, returned_conf.size(1) - best), value=math.nan)
+        return probability.reshape(conf.shape), residue_probability.reshape(prediction.shape)
+
+
+class ConfidenceHeadFit(pl.LightningModule, TrainingStepLoggingMixin):
+    """Fit of a :class:`ConfidenceHead` on the cut candidate lists of labelled spectra.
+
+    The loss sums the candidate and residue losses, both weighted by :func:`list_length_weights`. The validation
+    losses are the weighted means over all held-out spectra.
+
+    Parameters
+    ----------
+    head : ConfidenceHead
+        The head to fit.
+    training_config : ConfidenceHeadTrainingConfig
+        Optimizer and learning-rate schedule settings.
+    """
+
+    def __init__(self, head: ConfidenceHead, training_config: ConfidenceHeadTrainingConfig) -> None:
+        super().__init__()
+        self.head = head
+        self.training_config = training_config
         self.val_candidate_loss = MeanMetric()
         self.val_residue_loss = MeanMetric()
 
     def _loss_terms(self, batch: ConfidenceHeadBatch) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Compute elementwise candidate and residue BCE losses with list-length weights."""
         row_weights = list_length_weights(batch.rank)
-        residue_logits, logits = self(batch.evidence, batch.features, batch.rank, batch.padding_idx, batch.eos_idx)
+        residue_logits, logits = self.head(batch.evidence, batch.features, batch.rank, batch.padding_idx, batch.eos_idx)
         residues = residue_tokens(batch.evidence.tokens[:, batch.rank], batch.padding_idx, batch.eos_idx)
         residue_weights = row_weights[None, :, None].expand_as(residues)[residues]
         residue_bce = functional.binary_cross_entropy_with_logits(
@@ -958,7 +1115,7 @@ class ConfidenceHead(pl.LightningModule, TrainingStepLoggingMixin):
 
         def lr_lambda(step: int) -> float:
             cosine = 0.5 * (1 + math.cos(math.pi * step / total_steps))
-            return min(1.0, (step + 1) / cfg.warmup_steps) * (
+            return min(1.0, (step + 1) / cfg.warmup_iters) * (
                 cfg.cosine_end_lr_factor + (1.0 - cfg.cosine_end_lr_factor) * cosine
             )
 
@@ -970,167 +1127,6 @@ class ConfidenceHead(pl.LightningModule, TrainingStepLoggingMixin):
                 "name": "lr",
             },
         }
-
-    def forward(
-        self, evidence: CandidateEvidence, features: torch.Tensor, rank: torch.Tensor, padding_idx: int, eos_idx: int
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Residue and candidate logits of rows that each describe one candidate in one candidate list.
-
-        The tokens of a candidate are described once and shared by every row of the candidate.
-
-        Parameters
-        ----------
-        evidence : CandidateEvidence
-            Evidence for ``N`` candidates of ``B`` spectra.
-        features : torch.Tensor
-            ``feature_config.feature_names`` of the rows, shape ``(B, M, len(feature_config.feature_names))``.
-        rank : torch.Tensor
-            Candidate every row describes, shape ``(M,)``.
-        padding_idx, eos_idx : int
-            Padding and EOS token ids of the vocabulary.
-
-        Returns
-        -------
-        residue_logits : torch.Tensor
-            Logit that each token is right, meaningful at residues only, shape ``(B, M, L)``.
-        logits : torch.Tensor
-            Logit that each row's candidate is right, shape ``(B, M)``.
-        """
-        tokens = evidence.tokens[:, rank]
-        standardised = (features - self.feature_mean) / self.feature_deviation
-        hidden = self.feature_projection(standardised).unsqueeze(-2) + self._describe_tokens(evidence)[:, rank]
-        summary = torch.cat(
-            [
-                self.pooled_norm(mean_over_residues(hidden, tokens, padding_idx, eos_idx)),
-                self.final_norm(at_last_token(hidden, tokens, padding_idx)),
-                standardised,
-            ],
-            dim=-1,
-        )
-        score_odds = features[..., self._score_odds_index]
-        logits = self.peptide_head(summary).squeeze(-1) + self.score_weight * score_odds
-        return self.residue_head(hidden).squeeze(-1), logits
-
-    def _describe_tokens(self, evidence: CandidateEvidence) -> torch.Tensor:
-        """Description of every token of every candidate, shape ``(B, N, L, D)``.
-
-        A token is described by its standardised ``TOKEN_FEATURE_NAMES``, the hidden states of both decoders and its
-        embedding.
-        """
-        token_features = (evidence.token_features.float() - self.token_feature_mean) / self.token_feature_deviation
-        return (
-            self.token_feature_projection(token_features)
-            + self.state_projection(self.state_norm(evidence.states.float()))
-            + self.token_embedding(evidence.tokens)
-        )
-
-    @classmethod
-    def from_model_state(
-        cls,
-        state_dict: Mapping[str, torch.Tensor],
-        *,
-        feature_config: ConfidenceHeadFeatureConfig = ConfidenceHeadFeatureConfig(),
-    ) -> "ConfidenceHead | None":
-        """The head stored under ``CHECKPOINT_PREFIX`` in a model's state dict, or None if it holds none.
-
-        The head belongs to the checkpoint whose decoder states it was fitted on, so it is stored in that checkpoint
-        and shares its vocabulary.
-        """
-        state = {
-            key.removeprefix(CHECKPOINT_PREFIX): value
-            for key, value in state_dict.items()
-            if key.startswith(CHECKPOINT_PREFIX)
-        }
-        if not state:
-            return None
-        scale = tuple(
-            state[name]
-            for name in ("feature_mean", "feature_deviation", "token_feature_mean", "token_feature_deviation")
-        )
-        head = cls(
-            state["state_norm.weight"].numel() // 2,
-            state["token_embedding.weight"].size(0),
-            scale,
-            int(state["n_candidates"]),
-            feature_config=feature_config,
-        )
-        head.load_state_dict(state)
-        return head.eval()
-
-    @classmethod
-    def from_checkpoint(
-        cls,
-        checkpoint: Mapping[str, Any],
-        state_dict: Mapping[str, torch.Tensor] | None = None,
-    ) -> "ConfidenceHead | None":
-        """Read the confidence head and its feature configuration from a Lightning checkpoint, if present."""
-        raw_feature_config = checkpoint.get(CHECKPOINT_FEATURE_CONFIG_KEY)
-        feature_config = (
-            ConfidenceHeadFeatureConfig.from_mapping(raw_feature_config)
-            if raw_feature_config is not None
-            else ConfidenceHeadFeatureConfig()
-        )
-        resolved_state = state_dict if state_dict is not None else checkpoint["state_dict"]
-        return cls.from_model_state(resolved_state, feature_config=feature_config)
-
-    @torch.no_grad()
-    def confidence(  # noqa: PLR0913 # the decode output and the precursor, one argument each
-        self,
-        evidence: CandidateEvidence,
-        prediction: torch.Tensor,
-        conf: torch.Tensor,
-        chosen_direction: torch.Tensor,
-        precursors: torch.Tensor,
-        alphabet: Alphabet,
-        isotope_error_range: tuple[int, int],
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Confidence of every returned candidate and of each of its residues.
-
-        Parameters
-        ----------
-        evidence : CandidateEvidence
-            Evidence for the best ``min(N, n_candidates)`` candidates of every spectrum.
-        prediction : torch.Tensor
-            Token ids of all returned candidates, shape ``(B, N, L)`` or ``(B, L)``.
-        conf, chosen_direction : torch.Tensor
-            Scores and generating decoders of all returned candidates, shape ``(B, N)`` or ``(B,)``.
-        precursors : torch.Tensor
-            Precursor columns ``[neutral_mass, charge, precursor_mz_observed]`` of every spectrum, shape ``(B, >=3)``.
-        alphabet, isotope_error_range
-            As for :func:`candidate_features`.
-
-        Returns
-        -------
-        probability : torch.Tensor
-            Probability that each candidate is right, NaN behind the described ones, shaped like ``conf``.
-        residue_probability : torch.Tensor
-            Probability that each residue is right, aligned with ``prediction`` and shaped like it, 0.0 at the CLS
-            and EOS tokens and at padding, NaN for the candidates behind the described ones.
-        """
-        n_spectra, best, length = evidence.tokens.shape
-        returned_conf = conf.reshape(n_spectra, -1)
-        with torch.autocast(device_type=conf.device.type, enabled=False):
-            features = candidate_features(
-                evidence.tokens,
-                evidence.token_features,
-                returned_conf[:, :best],
-                chosen_direction.reshape(n_spectra, -1)[:, :best],
-                precursors[:, 1],
-                precursors[:, 2],
-                alphabet,
-                isotope_error_range,
-                feature_config=self.feature_config,
-            )
-            rank = torch.arange(best, device=features.device)
-            residue_logits, logits = self(evidence, features, rank, alphabet.padding_idx, alphabet.eos_idx)
-        residues = residue_tokens(evidence.tokens, alphabet.padding_idx, alphabet.eos_idx)
-        residue_probability = torch.full(
-            (n_spectra, returned_conf.size(1), prediction.size(-1)), math.nan, device=prediction.device
-        )
-        residue_probability[:, :best] = 0.0
-        residue_probability[:, :best, :length] = residue_logits.sigmoid() * residues
-        probability = functional.pad(logits.sigmoid(), (0, returned_conf.size(1) - best), value=math.nan)
-        return probability.reshape(conf.shape), residue_probability.reshape(prediction.shape)
 
 
 def checkpoint_with_head(checkpoint: Mapping[str, Any], head: ConfidenceHead) -> dict[str, Any]:
@@ -1160,16 +1156,53 @@ def checkpoint_with_head(checkpoint: Mapping[str, Any], head: ConfidenceHead) ->
     }
 
 
-def _trainer_device_kwargs(device: torch.device) -> tuple[str, int | list[int]]:
-    """Map a single target device to PyTorch Lightning ``accelerator`` and ``devices`` arguments."""
-    if device.type == "cuda":
-        return "gpu", [device.index or 0]
-    if device.type == "mps":
-        return "mps", 1
-    return "cpu", 1
+def fit_trainer(
+    training_config: ConfidenceHeadTrainingConfig,
+    *,
+    accelerator: str,
+    loggers: Logger | Sequence[Logger] | bool,
+    callbacks: list[Callback] | None,
+    default_root_dir: str | Path,
+) -> pl.Trainer:
+    """Trainer of :func:`fit` on one device.
+
+    The decode of the labelled spectra runs on ``trainer.strategy.root_device`` before the fit, so the head is fitted
+    on the device that decoded its evidence.
+
+    Parameters
+    ----------
+    training_config : ConfidenceHeadTrainingConfig
+        Epochs and gradient clipping of the fit.
+    accelerator : str
+        Lightning accelerator, as ``compute.accelerator``.
+    loggers : Logger | Sequence[Logger] | bool
+        Lightning loggers of the losses and the learning rate, or False.
+    callbacks : list[Callback] | None
+        Lightning callbacks.
+    default_root_dir : str | Path
+        Root directory of the trainer's outputs.
+
+    Returns
+    -------
+    pl.Trainer
+        A trainer on one device without checkpoints, model summary, progress bar or sanity validation.
+    """
+    return pl.Trainer(
+        accelerator=accelerator,
+        devices=1,
+        max_epochs=training_config.max_epochs,
+        gradient_clip_val=training_config.gradient_clip_val,
+        logger=loggers,
+        callbacks=callbacks,
+        default_root_dir=default_root_dir,
+        enable_checkpointing=False,
+        enable_model_summary=False,
+        enable_progress_bar=False,
+        num_sanity_val_steps=0,
+    )
 
 
-def fit(  # noqa: PLR0913 # the evidence, its features, labels, configs, and trainer wiring
+def fit(  # noqa: PLR0913 # the evidence, its features, its labels, the configs and the trainer
     tokens: torch.Tensor,
     states: torch.Tensor,
     token_features: torch.Tensor,
@@ -1179,20 +1212,16 @@ def fit(  # noqa: PLR0913 # the evidence, its features, labels, configs, and tra
     correct: torch.Tensor,
     validation: torch.Tensor,
     alphabet: Alphabet,
-    seed: int = 0,
+    seed: int,
     *,
-    feature_config: ConfidenceHeadFeatureConfig = ConfidenceHeadFeatureConfig(),
-    training_config: ConfidenceHeadTrainingConfig = ConfidenceHeadTrainingConfig(),
-    loggers: Logger | Sequence[Logger] | bool = False,
-    callbacks: list[Callback] | None = None,
-    default_root_dir: str | Path | None = None,
+    feature_config: ConfidenceHeadFeatureConfig,
+    training_config: ConfidenceHeadTrainingConfig,
+    trainer: pl.Trainer,
 ) -> tuple[ConfidenceHead, float]:
     """Fit a head on the cut candidate lists of labelled spectra.
 
     Runs ``training_config.max_epochs`` passes in batches of ``training_config.batch_size`` spectra with all
-    their cut lists, linear warm-up and cosine learning-rate decay, weight decay on weight matrices only, and
-    gradient norm clipping. The head after the last step is kept. The loss sums the candidate and residue
-    losses, both weighted by :func:`list_length_weights`.
+    their cut lists, with :class:`ConfidenceHeadFit`. The head after the last step is kept.
 
     The decoder states are kept without padding and padded batch by batch, so the evidence of many spectra fits in
     memory.
@@ -1201,11 +1230,10 @@ def fit(  # noqa: PLR0913 # the evidence, its features, labels, configs, and tra
     ----------
     tokens, token_features : torch.Tensor
         Tokens and token features of :class:`CandidateEvidence` for the ``N`` best candidates of ``B`` labelled
-        spectra.
+        spectra, on the CPU.
     states : torch.Tensor
         Decoder states of :class:`CandidateEvidence` at every token but padding, in the order of
-        ``tokens != padding_idx``, shape ``(T, 2 * D)``. The evidence may stay on the CPU, and the batches go to the
-        device of ``features``.
+        ``tokens != padding_idx``, shape ``(T, 2 * D)``, on the CPU. The batches go to the trainer's device.
     features : torch.Tensor
         Candidate features of the cut lists of :func:`cut_list_features`,
         shape ``(B, M, len(feature_config.feature_names))``.
@@ -1218,33 +1246,26 @@ def fit(  # noqa: PLR0913 # the evidence, its features, labels, configs, and tra
         among the other spectra.
     alphabet : Alphabet
         Vocabulary of the candidates.
-    seed : int, optional
+    seed : int
         Seed of the initial weights and of the order of the spectra.
-    feature_config : ConfidenceHeadFeatureConfig, optional
+    feature_config : ConfidenceHeadFeatureConfig
         Feature-extraction settings bound to the fitted head.
-    training_config : ConfidenceHeadTrainingConfig, optional
-        Optimization, batching, and schedule hyperparameters.
-    loggers : Logger | Sequence[Logger] | bool, optional
-        Lightning logger(s) for tracking training and validation losses.
-    callbacks : list[Callback] | None, optional
-        Optional Lightning callbacks passed to the trainer.
-    default_root_dir : str | Path | None, optional
-        Root directory for Lightning trainer outputs.
+    training_config : ConfidenceHeadTrainingConfig
+        Optimization, batching and schedule settings.
+    trainer : pl.Trainer
+        Trainer of :func:`fit_trainer`.
 
     Returns
     -------
     head : ConfidenceHead
-        The fitted head in evaluation mode.
+        The fitted head on the CPU in evaluation mode.
     validation_loss : float
-        Weighted candidate loss on the ``validation`` spectra, NaN without any.
+        Weighted candidate loss on the ``validation`` spectra.
     """
-    device = features.device
-    fitted = (~validation).nonzero().squeeze(1).cpu()
-    if len(fitted) == 0:
-        raise ValueError("Cannot fit confidence head: no training spectra remain after holding out validation spectra.")
+    fitted = (~validation).nonzero().squeeze(1)
     scored = scored_tokens(tokens[fitted], alphabet.padding_idx)
     fitted_token_features = token_features[fitted][scored].float()
-    fitted_features = features[fitted.to(device)].flatten(0, 1).cpu()
+    fitted_features = features[fitted].flatten(0, 1)
     scale = (
         fitted_features.mean(dim=0),
         fitted_features.std(dim=0).clamp_min(1e-3),
@@ -1253,12 +1274,7 @@ def fit(  # noqa: PLR0913 # the evidence, its features, labels, configs, and tra
     )
     torch.manual_seed(seed)
     head = ConfidenceHead(
-        states.size(-1) // 2,
-        alphabet.vocab_size,
-        scale,
-        tokens.size(1),
-        feature_config=feature_config,
-        training_config=training_config,
+        states.size(-1) // 2, alphabet.vocab_size, scale, tokens.size(1), feature_config=feature_config
     )
     datamodule = ConfidenceHeadDataModule(
         tokens=tokens,
@@ -1274,32 +1290,6 @@ def fit(  # noqa: PLR0913 # the evidence, its features, labels, configs, and tra
         training_config=training_config,
         seed=seed,
     )
-    has_validation = len(datamodule.val_indices) > 0
-    accelerator, devices = _trainer_device_kwargs(device)
-    trainer = pl.Trainer(
-        accelerator=accelerator,
-        devices=devices,
-        max_epochs=training_config.max_epochs,
-        gradient_clip_val=training_config.gradient_clip_val,
-        logger=loggers,
-        callbacks=callbacks,
-        default_root_dir=default_root_dir,
-        enable_checkpointing=False,
-        enable_model_summary=False,
-        enable_progress_bar=False,
-        num_sanity_val_steps=0,
-        limit_val_batches=1.0 if has_validation else 0,
-    )
-    steps_per_epoch = len(fitted) // training_config.batch_size
-    n_steps = training_config.max_epochs * steps_per_epoch
-    if n_steps > 0:
-        trainer.fit(head, datamodule=datamodule)
-        validation_loss = float(trainer.callback_metrics["val/candidate_loss"]) if has_validation else math.nan
-    elif has_validation:
-        results = trainer.validate(head, datamodule=datamodule, verbose=False)
-        validation_loss = float(results[0]["val/candidate_loss"])
-    else:
-        validation_loss = math.nan
-    head = head.to(device).eval()
-    logger.info("Fitted on {:,} spectra in {:,} steps", len(fitted), n_steps)
-    return head, validation_loss
+    trainer.fit(ConfidenceHeadFit(head, training_config), datamodule=datamodule)
+    logger.info("Fitted on {:,} spectra in {:,} steps", len(fitted), trainer.global_step)
+    return head.eval(), float(trainer.callback_metrics["val/candidate_loss"])

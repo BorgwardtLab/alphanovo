@@ -9,7 +9,7 @@ cut candidate lists, and writes the checkpoint with the head added (replacing an
 from pathlib import Path
 
 import hydra
-from omegaconf import DictConfig, OmegaConf
+from omegaconf import DictConfig
 from pyprojroot import here
 
 import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
@@ -19,15 +19,9 @@ from alphanovo.utils.logging import configure_logging
 
 
 def _validate_config(config: DictConfig) -> None:
-    """Fail loudly when required post-training inputs are missing."""
-    if OmegaConf.is_missing(config.inference.model, "checkpoint") or config.inference.model.checkpoint is None:
+    """Fail loudly without a checkpoint, which ``config/inference/default.yaml`` leaves null."""
+    if config.inference.model.checkpoint is None:
         raise ValueError("Confidence-head fitting requires a trained checkpoint via inference.model.checkpoint=<path>.")
-    if OmegaConf.is_missing(config.confidence_head, "spectra") or config.confidence_head.spectra is None:
-        raise ValueError("Confidence-head fitting requires labelled spectra via confidence_head.spectra=<path>.")
-    if OmegaConf.is_missing(config.confidence_head, "output") or config.confidence_head.output is None:
-        raise ValueError(
-            "Confidence-head fitting requires a destination checkpoint path via confidence_head.output=<path>."
-        )
 
 
 @hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="confidence_head")

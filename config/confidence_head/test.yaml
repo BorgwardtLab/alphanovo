@@ -6,3 +6,6 @@ defaults:
 training:
   batch_size: 2
   max_epochs: 2
+
+labels:
+  validation_peptide_folds: 2

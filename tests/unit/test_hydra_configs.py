@@ -43,9 +43,10 @@ def preset_settings(card: str) -> dict[str, object]:
     return {f"{group}.{key}": value for group, settings in preset.items() for key, value in settings.items()}
 
 
+@pytest.mark.parametrize("root", ["inference", "confidence_head"])
 @pytest.mark.parametrize("card", CARDS)
-def test_inference_applies_hardware_preset(hydra_config, card: str) -> None:
-    cfg = hydra_config(config_name="inference", overrides=[f"hardware={card}"])
+def test_inference_applies_hardware_preset(hydra_config, root: str, card: str) -> None:
+    cfg = hydra_config(config_name=root, overrides=[f"hardware={card}"])
 
     for key, value in preset_settings(card).items():
         assert OmegaConf.select(cfg, key) == value
@@ -76,14 +77,6 @@ def test_cli_batch_size_overrides_hardware(hydra_config, root: str) -> None:
     cfg = hydra_config(config_name=root, overrides=["hardware=rtx5000", "loaders.val_batch_size=7"])
     assert cfg.loaders.val_batch_size == 7
     assert cfg.model.varlen is False
-
-
-@pytest.mark.parametrize("card", CARDS)
-def test_confidence_head_applies_hardware_preset(hydra_config, card: str) -> None:
-    cfg = hydra_config(config_name="confidence_head", overrides=[f"hardware={card}"])
-
-    for key, value in preset_settings(card).items():
-        assert OmegaConf.select(cfg, key) == value
 
 
 def test_test_root_keeps_fixture_batch_sizes(hydra_config) -> None:

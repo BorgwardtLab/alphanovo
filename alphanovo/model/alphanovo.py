@@ -13,12 +13,7 @@ from transformers.utils.generic import ModelOutput
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.cache import DecoderCache
-from alphanovo.model.confidence_head import (
-    CandidateEvidence,
-    ConfidenceHead,
-    ConfidenceHeadFeatureConfig,
-    scored_tokens,
-)
+from alphanovo.model.confidence_head import CandidateEvidence, ConfidenceHead, scored_tokens
 from alphanovo.model.context import ContextConfig, build_context_components, project_context
 from alphanovo.model.decoder import DecoderOutput, PeptideDecoder, PrecursorEncodingMode
 from alphanovo.model.denovo import DeNovoModel
@@ -827,7 +822,7 @@ class AlphaNovo(
         batch: BatchDict,
         n_candidates: int,
         *,
-        log_probability_min: float = ConfidenceHeadFeatureConfig().log_probability_min,
+        log_probability_min: float,
     ) -> tuple[InferenceOutput, CandidateEvidence]:
         """Decode spectra and pass their best candidates through both decoders once more with teacher forcing.
 
@@ -837,7 +832,7 @@ class AlphaNovo(
             Spectra and precursors without labels.
         n_candidates : int
             Most best candidates of every spectrum that pass the decoders again.
-        log_probability_min : float, optional
+        log_probability_min : float
             Lower floor applied to each token's teacher-forced log-probability.
 
         Returns
