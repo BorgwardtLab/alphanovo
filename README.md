@@ -139,10 +139,12 @@ matching peak per dense cell. CSV annotation computes the precursor metrics
 directly. HDF export retains the same matches and their dense matrices.
 Annotation uses one CPU thread by default. Set `inference.annotation_workers` to process
 independent peptidoforms concurrently, up to the CPUs available to the process.
-After decoding, predictions are converted to table rows, annotated and written in blocks of
-`inference.postprocess_block_spectra` spectra, so memory holds the Python lists of one block
-at a time. The CSV does not depend on the block size, and the HDF holds the same candidates
-and fragments.
+After decoding, predictions are converted to table rows, annotated and written to the CSV and
+HDF in blocks of `inference.postprocess_block_spectra` spectra, so memory holds the prediction
+lists and annotated spectra of one block at a time. The CSV does not depend on the block size.
+The HDF holds the same candidates and fragments; its rows are sorted by spectrum identity and
+score within each block, and blocks follow the order of the loaded spectra. The log reports each
+finished block and the spectra remaining, so an interrupted run shows how far both files got.
 All observed peaks and available source metadata are preserved in the export.
 Annotation and export retain AlphaNovo's restriction to peptides of 1–50
 residues. For a single residue, alphabase returns NaN for sequence coverage and

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from alphabase.io.hdf import HDF_File
 from alphabase.peptide.fragment import (
     FRAGMENT_TYPES,
     UNANNOTATED_TYPE,
@@ -277,41 +278,68 @@ def annotate_predictions(
     return annotations, library
 
 
-def append_speclib(library: SpecLibFlat, block: SpecLibFlat) -> None:
-    """Append the library of a later block of spectra in place.
+class SpecLibWriter:
+    """Write the annotated candidate libraries of consecutive blocks of spectra into one HDF.
+
+    The first block creates the file and later blocks are appended to its tables, so
+    memory holds one block's library at a time. Candidate and fragment indices continue
+    after the rows already written, as one library of all blocks would number them.
+    Rows are sorted by spectrum identity and score within each block, and blocks keep
+    the order in which they are written. Only actual source metadata is carried
+    through; acquisition defaults and duplicate observed masses are not generated.
 
     Parameters
     ----------
-    library : SpecLibFlat
-        Library of the earlier blocks, returned by ``annotate_predictions(build_speclib=True)``.
-    block : SpecLibFlat
-        Library of the next block. Its ``precursor_idx`` is numbered on after the
-        candidates already in ``library``, as one call on all blocks would number them.
-    """
-    offset = len(library.precursor_df)
-    block.precursor_df["precursor_idx"] += offset
-    block.fragment_df["precursor_idx"] += offset
-    library.append(block)
-
-
-def export_predictions_as_speclib(*, library: SpecLibFlat, output_path: Path) -> None:
-    """Write an annotated candidate library without repeating fragment matching.
-
-    Parameters
-    ----------
-    library : SpecLibFlat
-        Library returned by ``annotate_predictions(build_speclib=True)``, possibly
-        extended with ``append_speclib``. Only actual source metadata is carried
-        through; acquisition defaults and duplicate observed masses are not generated.
     output_path : Path
-        Destination HDF file.
+        Destination HDF file, replaced by the first block.
     """
-    library._precursor_df = library.precursor_df.sort_values(
-        [*SPECTRUM_IDENTITY, "score"], ascending=[True, True, False], ignore_index=True
-    )
-    output_path = Path(output_path)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    library.save_hdf(str(output_path))
-    logger.info(
-        f"Saved SpecLib with {len(library.precursor_df)} precursors and {len(library.fragment_df)} fragments to {output_path}"
-    )
+
+    def __init__(self, output_path: Path) -> None:
+        self.output_path = Path(output_path)
+        self._rows_written: tuple[int, int, int] | None = None
+
+    def write(self, library: SpecLibFlat) -> None:
+        """Write one block's library returned by ``annotate_predictions(build_speclib=True)``."""
+        precursors, dense, peaks = len(library.precursor_df), len(library.fragment_mz_df), len(library.fragment_df)
+        if self._rows_written is None:
+            self._sort(library)
+            self.output_path.parent.mkdir(parents=True, exist_ok=True)
+            library.save_hdf(str(self.output_path))
+            written = (precursors, dense, peaks)
+        else:
+            self._append(library, self._rows_written)
+            written = (
+                self._rows_written[0] + precursors,
+                self._rows_written[1] + dense,
+                self._rows_written[2] + peaks,
+            )
+        self._rows_written = written
+        logger.info(
+            f"Wrote {precursors} precursors and {peaks} fragments to {self.output_path}, "
+            f"{written[0]} precursors in total"
+        )
+
+    def _append(self, library: SpecLibFlat, rows_written: tuple[int, int, int]) -> None:
+        precursors, dense, peaks = rows_written
+        library.precursor_df["precursor_idx"] += precursors
+        library.fragment_df["precursor_idx"] += precursors
+        library.precursor_df[["frag_start_idx", "frag_stop_idx"]] += dense
+        library.precursor_df[["flat_frag_start_idx", "flat_frag_stop_idx"]] += peaks
+        self._sort(library)
+        library.hash_precursor_df()
+        tables = HDF_File(str(self.output_path), read_only=False).library
+        columns = list(tables.precursor_df.dataset_names)
+        if set(columns) != set(library.precursor_df.columns):
+            raise ValueError(
+                f"Precursor columns {sorted(library.precursor_df.columns)} differ from the columns "
+                f"{sorted(columns)} already written to {self.output_path}."
+            )
+        tables.precursor_df.append(library.precursor_df[columns])
+        for name in ("fragment_df", "fragment_mz_df", "fragment_intensity_df"):
+            getattr(tables, name).append(getattr(library, name))
+
+    @staticmethod
+    def _sort(library: SpecLibFlat) -> None:
+        library._precursor_df = library.precursor_df.sort_values(
+            [*SPECTRUM_IDENTITY, "score"], ascending=[True, True, False], ignore_index=True
+        )

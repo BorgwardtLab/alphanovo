@@ -19,11 +19,10 @@ from alphanovo.utils.prediction_speclib_writer import (
     CANDIDATE_IDENTITY,
     PRECURSOR_METRICS,
     SPECTRUM_IDENTITY,
+    SpecLibWriter,
     annotate_predictions,
-    append_speclib,
     attach_annotations,
     decode_prediction_table,
-    export_predictions_as_speclib,
 )
 
 TEST_DATA = Path(__file__).resolve().parent / "test_data"
@@ -103,7 +102,7 @@ def test_export_predictions_as_speclib_preserves_beam_identity(tmp_path, alphabe
     predictions_df = attach_annotations(predictions_df, annotations)
 
     output_path = tmp_path / "test_export.hdf"
-    export_predictions_as_speclib(library=library, output_path=output_path)
+    SpecLibWriter(output_path).write(library)
 
     exported = SpecLibFlat()
     exported.load_hdf(str(output_path), load_mod_seq=True)
@@ -281,7 +280,7 @@ def test_annotation_matches_once_and_exports_shared_metrics(
         if build_speclib:
             predictions = attach_annotations(predictions, annotations)
             output = tmp_path / "predictions.hdf"
-            export_predictions_as_speclib(library=library, output_path=output)
+            SpecLibWriter(output).write(library)
             matcher.assert_called_once()
             exported = SpecLibFlat()
             exported.load_hdf(str(output), load_mod_seq=True)
@@ -325,8 +324,8 @@ def _candidate_tables(library):
     ]
 
 
-def test_annotation_in_blocks_matches_one_call(alphabet, annotation_inputs):
-    """Each block annotates as the same rows of one call.
+def test_annotation_in_blocks_matches_one_call(tmp_path, alphabet, annotation_inputs):
+    """Each block annotates and exports as the same rows of one call.
 
     The first block holds only matched candidates, the second an unmatched candidate and
     an empty spectrum, which make AlphaBase change the mass accuracy and PIF dtypes.
@@ -334,15 +333,22 @@ def test_annotation_in_blocks_matches_one_call(alphabet, annotation_inputs):
     predictions, source = annotation_inputs
     source.fragment_df["intensity"] = source.fragment_df["intensity"].astype(np.float32)
     whole, library = _annotate(predictions, alphabet, source, build_speclib=True)
+    SpecLibWriter(tmp_path / "whole.hdf").write(library)
 
-    (first, collected), (second, block) = (
-        _annotate(predictions[rows], alphabet, source, build_speclib=True) for rows in (slice(1), slice(1, None))
-    )
-    append_speclib(collected, block)
+    writer = SpecLibWriter(tmp_path / "blocks.hdf")
+    blocks = []
+    for rows in (slice(1), slice(1, None)):
+        annotations, block = _annotate(predictions[rows], alphabet, source, build_speclib=True)
+        writer.write(block)
+        blocks.append(annotations)
 
-    pd.testing.assert_frame_equal(first, whole[:1], check_exact=True)
-    pd.testing.assert_frame_equal(second, whole[1:].reset_index(drop=True), check_exact=True)
-    for actual, expected in zip(_candidate_tables(collected), _candidate_tables(library), strict=True):
+    pd.testing.assert_frame_equal(blocks[0], whole[:1], check_exact=True)
+    pd.testing.assert_frame_equal(blocks[1], whole[1:].reset_index(drop=True), check_exact=True)
+    exported = []
+    for name in ("blocks.hdf", "whole.hdf"):
+        exported.append(SpecLibFlat())
+        exported[-1].load_hdf(str(tmp_path / name), load_mod_seq=True)
+    for actual, expected in zip(*(_candidate_tables(lib) for lib in exported), strict=True):
         pd.testing.assert_frame_equal(actual, expected, check_exact=True)
 
 
@@ -363,7 +369,7 @@ def test_export_with_all_spectra_empty(tmp_path, alphabet, encode_tokens, annota
     assert np.isinf(annotations["mass_accuracy"]).all()
     predictions = attach_annotations(predictions, annotations)
     output = tmp_path / "empty_peaks.hdf"
-    export_predictions_as_speclib(library=library, output_path=output)
+    SpecLibWriter(output).write(library)
     exported = SpecLibFlat()
     exported.load_hdf(str(output), load_mod_seq=True)
     assert len(exported.precursor_df) == len(predictions)

@@ -22,11 +22,10 @@ from alphanovo.utils.data import (
     format_metrics,
 )
 from alphanovo.utils.prediction_speclib_writer import (
+    SpecLibWriter,
     annotate_predictions,
-    append_speclib,
     attach_annotations,
     decode_prediction_table,
-    export_predictions_as_speclib,
 )
 
 
@@ -106,10 +105,10 @@ def main(config: DictConfig) -> None:
     """
     Main function to run inference.
 
-    Predictions are decoded, annotated and written in blocks of
+    Predictions are decoded, annotated and written to the CSV and HDF in blocks of
     ``inference.postprocess_block_spectra`` spectra, so that memory after decoding
-    holds one block of prediction lists. The CSV does not depend on the block size, and the
-    HDF holds the same candidates and fragments.
+    holds one block of prediction lists and annotated spectra. The CSV does not depend on
+    the block size, and the HDF holds the same candidates and fragments.
     """
     logger.info(f"Config: {OmegaConf.to_yaml(config)}")
     _validate_config(config)
@@ -128,25 +127,21 @@ def main(config: DictConfig) -> None:
     speclib_flat = _source_spectra(model_controller.datamodule.test_dataset, config)
     output_path = Path(config.inference.output_path)
     output_path.mkdir(parents=True, exist_ok=True)
-    library = None
+    speclib_writer = SpecLibWriter(output_path / f"{name}.hdf")
     top_beams = []
     with (output_path / f"{name}_predictions.csv").open("w", newline="") as csv_file:
         for index, block in enumerate(model_controller.prediction_blocks(predictions)):
             annotated, block_library = _annotate_block(block, config, model_controller.model.alphabet, speclib_flat)
-            if library is None:
-                library = block_library
-            elif block_library is not None:
-                append_speclib(library, block_library)
+            if block_library is not None:
+                speclib_writer.write(block_library)
             if config.inference.compute_metrics:
                 top_beams.append(annotated[annotated["beam_rank"] == 0])
             annotated.to_csv(csv_file, header=index == 0, index=False)
-            del block, annotated
+            del block, annotated, block_library
 
     if top_beams:
         metrics = model_controller._compute_dataset_metrics(pd.concat(top_beams, ignore_index=True))
         format_metrics(metrics).to_csv(output_path / f"{name}_metrics.csv")
-    if library is not None:
-        export_predictions_as_speclib(library=library, output_path=output_path / f"{name}.hdf")
 
 
 if __name__ == "__main__":

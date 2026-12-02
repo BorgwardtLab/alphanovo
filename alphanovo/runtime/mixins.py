@@ -541,7 +541,8 @@ class InferenceMixin:
         so spectra are converted block by block. Blocks follow ``spec_idx``, and
         all rows of one ``spec_idx``, including duplicates gathered from several
         ranks, share a block, so the concatenated blocks equal processing all
-        spectra at once.
+        spectra at once. Once the caller has finished a block, the spectra done and
+        remaining are logged, so an interrupted run shows how far its outputs got.
 
         Parameters
         ----------
@@ -573,8 +574,15 @@ class InferenceMixin:
         block_ends = rows_per_spectrum.cumsum(0)[spectra_per_block - 1 :: spectra_per_block].tolist()
         if not block_ends or block_ends[-1] != len(order):
             block_ends.append(len(order))
-        for start, stop in pairwise([0, *block_ends]):
+        n_spectra = len(rows_per_spectrum)
+        for number, (start, stop) in enumerate(pairwise([0, *block_ends]), start=1):
             yield self._expand_beams(output.select(order[start:stop]))
+            # The caller has finished the block when the generator resumes.
+            spectra_done = min(number * spectra_per_block, n_spectra)
+            logger.info(
+                f"Finished block {number} of {len(block_ends)}: {spectra_done} of {n_spectra} spectra "
+                f"post-processed, {n_spectra - spectra_done} remaining."
+            )
 
     def _expand_beams(self, output: InferenceOutput) -> pd.DataFrame:
         num_beams = output.prediction.shape[1]
