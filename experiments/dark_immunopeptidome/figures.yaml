@@ -101,6 +101,8 @@ figure6:
     extension:
       require_full_coverage: true
       canonical_prefixes: ["sp|", "tr|", "NP_"]
+      # HLA ligands are measured intact, without reduction or alkylation.
+      carbamidomethyl_amines: false
     # Hydra overrides of config/dia_search.yaml.
     search_overrides:
       - dia_search/dataset=humanp1
