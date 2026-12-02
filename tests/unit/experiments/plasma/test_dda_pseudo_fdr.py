@@ -165,33 +165,42 @@ def test_fasta_candidates_preserve_rows_and_exclude_non_residues(tmp_path, seque
         pd.testing.assert_frame_equal(exclusions.drop(columns="exclusion_reason"), expected)
 
 
-def test_reference_search_submits_one_task_per_acquisition(plasma_config, monkeypatch):
+def test_searches_submit_one_task_per_acquisition(plasma_config, monkeypatch):
     path, _ = plasma_config
     dda_pseudo_fdr.prepare(path)
     executors = [Mock() for _ in dda_pseudo_fdr.Stage]
-    executors[0].map_array.return_value = [Mock(job_id="100_0"), Mock(job_id="100_1")]
-    for index, executor in enumerate(executors[1:], 101):
+    for index, executor in enumerate(executors, 100):
+        executor.map_array.return_value = [Mock(job_id=f"{index}_0"), Mock(job_id=f"{index}_1")]
         executor.submit.return_value = Mock(job_id=str(index))
     monkeypatch.setattr(search.submitit, "AutoExecutor", Mock(side_effect=executors))
     dda_pseudo_fdr.submit(path, dda_pseudo_fdr.Stage.REFERENCE)
-    function, configs, acquisitions = executors[0].map_array.call_args.args
-    assert function is dda_pseudo_fdr._search
-    assert len(configs) == len(acquisitions) == 2
-    assert tuple(acquisitions) == ("run.a", "run.b")
-    executors[1].update_parameters.assert_any_call(slurm_dependency="afterok:100")
-    executors[2].update_parameters.assert_any_call(slurm_dependency="afterok:101")
+    for executor, database in ((executors[0], "reference"), (executors[3], "extended")):
+        function, configs, databases, acquisitions = executor.map_array.call_args.args
+        assert function is dda_pseudo_fdr._search
+        assert len(configs) == 2
+        assert set(databases) == {database}
+        assert tuple(acquisitions) == ("run.a", "run.b")
+    for index, executor in enumerate(executors[1:], 100):
+        executor.update_parameters.assert_any_call(slurm_dependency=f"afterok:{index}")
 
 
-def test_reference_search_uses_the_acquisitions_reference_and_scratch(plasma_config, monkeypatch):
+@pytest.mark.parametrize(("database", "fasta"), [("reference", "reference.fasta"), ("extended", "extended.fasta")])
+def test_searches_use_their_database_and_scratch(plasma_config, monkeypatch, database, fasta):
     path, config = plasma_config
     dda_pseudo_fdr.prepare(path)
     root = Path(config.paths.output_dir)
+    (root / "selection").mkdir()
+    (root / "selection/extended.fasta").write_text(
+        (root / "reference.fasta").read_text() + ">a|alphanovo_1\nVVVVVVVVK\n"
+    )
     search_job = Mock()
     monkeypatch.setattr(dda_pseudo_fdr.dda_search, "run_dda_search", search_job)
-    dda_pseudo_fdr._search(OmegaConf.load(root / "config.yaml"), "run.a")
+    dda_pseudo_fdr._search(OmegaConf.load(root / "config.yaml"), database, "run.a")
     prepared = search_job.call_args.args[0]
     assert search_job.call_args.kwargs["scratch_root"] == Path(config.paths.scratch_root)
-    assert Path(prepared.paths.output_dir) == root / "reference/run.a/search"
-    assert "PEPTIDEK" in parse_fasta(prepared.paths.target_decoy_fasta).values()
+    assert Path(prepared.paths.output_dir) == root / f"{database}/run.a/search"
+    searched = parse_fasta(prepared.paths.target_decoy_fasta).values()
+    assert "PEPTIDEK" in searched
+    assert ("VVVVVVVVK" in searched) == (fasta == "extended.fasta")
     manifest = Path(prepared.paths.fragpipe_manifest).read_text().split("\t")
     assert manifest[0] == str(Path(config.plasma.acquisition_dir) / "run.a.mzML")

@@ -5,6 +5,8 @@ reference-only FragPipe search per acquisition supplies accepted spectrum labels
 pseudo-FDR method selects a score cutoff for each acquisition and removes labelled
 disagreements. A separate stage reads these saved predictions and extends the
 human and contaminant FASTA with retained novel predictions for cohort DIA.
+Each acquisition is then searched again against the extended FASTA, and a final
+stage summarizes both searches for the DDA reassignment and ladder comparisons.
 The shared DDA search runner prepares each acquisition and stages its spectra in the configured scratch directory.
 
 Run from the repository root::
@@ -21,6 +23,7 @@ Thresholds are written to ``selection/thresholds.csv`` under the output root.
 import json
 from dataclasses import asdict
 from enum import StrEnum
+from importlib import import_module
 from pathlib import Path
 from typing import Annotated
 
@@ -49,6 +52,12 @@ class Stage(StrEnum):
     REFERENCE = "reference"
     SELECTION = "selection"
     FASTA = "fasta"
+    EXTENDED = "extended"
+    REPORT = "report"
+
+
+# Searched FASTA of each per-acquisition search, relative to the output root.
+SEARCH_FASTAS = {Stage.REFERENCE.value: "reference.fasta", Stage.EXTENDED.value: "selection/extended.fasta"}
 
 
 def _load_config(path: Path) -> DictConfig:
@@ -94,13 +103,14 @@ def prepare(config: Annotated[Path, typer.Option()] = CONFIG) -> None:
     logger.info("Prepared {} acquisitions at {}", len(acquisitions), root)
 
 
-def _search(config: DictConfig, acquisition: str) -> None:
+def _search(config: DictConfig, database: str, acquisition: str) -> None:
     root = Path(config.paths.output_dir)
-    directory = root / "reference" / acquisition
+    directory = root / database / acquisition
     directory.mkdir(parents=True, exist_ok=False)
+    fasta = root / SEARCH_FASTAS[database]
     spectrum = next(Path(path) for path in config.paths.dda_files if Path(path).stem == acquisition)
     search_config = OmegaConf.merge(config, {"paths": {"output_dir": str(directory)}})
-    prepared = dda_search.prepare_search_inputs(search_config, [spectrum], root / "reference.fasta")
+    prepared = dda_search.prepare_search_inputs(search_config, [spectrum], fasta)
     scratch_root = None if config.paths.scratch_root is None else Path(config.paths.scratch_root)
     dda_search.run_dda_search(prepared, scratch_root=scratch_root)
 
@@ -155,6 +165,14 @@ def _extend(config: DictConfig) -> None:
     logger.info("Appended {} peptides to {}", result.stats.appended, target)
 
 
+def _report(config: DictConfig) -> None:
+    root = Path(config.paths.output_dir)
+    directory = root / "reports"
+    directory.mkdir(exist_ok=False)
+    for database in SEARCH_FASTAS:
+        dda_search.analyze_dda_reports(root / database, directory / f"{database}.txt")
+
+
 @app.command()
 def submit(
     config: Annotated[Path, typer.Option()] = CONFIG,
@@ -178,12 +196,16 @@ def submit(
     configuration.workflow.from_stage = from_stage.value
     steps = select_steps(configuration, tuple(Stage))
     calls = {
-        Stage.REFERENCE: (_search, [(name,) for name in configuration.acquisitions]),
+        Stage.REFERENCE: (_search, [(Stage.REFERENCE.value, name) for name in configuration.acquisitions]),
         Stage.SELECTION: (_select, ()),
         Stage.FASTA: (_extend, ()),
+        Stage.EXTENDED: (_search, [(Stage.EXTENDED.value, name) for name in configuration.acquisitions]),
+        Stage.REPORT: (_report, ()),
     }
     submit_stages(configuration, steps, calls, manifest)
 
 
 if __name__ == "__main__":
-    app()
+    # Submitit pickles functions of a module run as __main__ by value, together with the open log
+    # file; running the importable module's app makes it pickle them by reference.
+    import_module("experiments.plasma.dda_pseudo_fdr").app()
