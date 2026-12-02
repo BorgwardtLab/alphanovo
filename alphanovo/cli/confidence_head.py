@@ -1,4 +1,4 @@
-"""Fit the confidence head on labelled spectra decoded by a trained checkpoint."""
+"""Fit the confidence head on labelled spectra decoded by a trained checkpoint and add it to that checkpoint."""
 
 from collections import defaultdict
 from pathlib import Path
@@ -15,6 +15,7 @@ import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.model.confidence_head import (
     CandidateEvidence,
     candidate_labels,
+    checkpoint_with_head,
     cut_list_features,
     fit,
     validation_spectra,
@@ -40,14 +41,16 @@ def stacked(batches: list[torch.Tensor], padding_value: float) -> torch.Tensor:
 def main(
     context: typer.Context,
     spectra: Annotated[Path, typer.Argument(help="Labelled spectra: a spectrum library (HDF) or an Arrow data set.")],
-    output: Annotated[Path, typer.Option(help="File the fitted head is written to.")],
+    output: Annotated[Path, typer.Option(help="Checkpoint written: the decoding checkpoint with the fitted head.")],
     n_candidates: Annotated[int, typer.Option(help="Most best candidates of a spectrum the head describes.")] = 20,
     seed: int = 0,
 ) -> None:
-    """Decode labelled spectra and fit the head on their candidate lists cut to the first 1 to n candidates.
+    """Decode labelled spectra, fit the head on their candidate lists cut to the first 1 to n candidates, and write
+    the checkpoint with the head.
 
     ``n`` is ``n_candidates`` or the number of candidates the decode returns, whichever is smaller. Hydra overrides
-    after ``--`` choose the checkpoint, the decoding and the data as for ``scripts/inference.py``.
+    after ``--`` choose the checkpoint, the decoding and the data as for ``scripts/inference.py``. A head the
+    checkpoint already holds is replaced.
     """
     configure_logging(output.with_suffix(".log"))
     with initialize_config_dir(config_dir=str(here() / "config"), version_base="1.3"):
@@ -100,7 +103,10 @@ def main(
         alphabet,
         seed,
     )
-    head.cpu().save(output, alphabet)
+    checkpoint = torch.load(
+        controller._get_latest_checkpoint(config.inference.model.checkpoint), map_location="cpu", weights_only=False
+    )
+    torch.save(checkpoint_with_head(checkpoint, head), output)
     logger.info(
         "Fitted on {:,} spectra, {:,} more left out; validation loss {:.4f}; written to {}",
         int((~validation).sum()),

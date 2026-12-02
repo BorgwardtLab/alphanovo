@@ -3,6 +3,7 @@ from unittest.mock import MagicMock
 
 import pytest
 import torch
+from hydra import compose, initialize_config_dir
 from pyprojroot import here
 from typer.testing import CliRunner
 
@@ -17,12 +18,14 @@ from alphanovo.model.confidence_head import (
     ConfidenceHead,
     candidate_features,
     candidate_labels,
+    checkpoint_with_head,
     cut_list_features,
     fit,
     list_length_weights,
     residue_tokens,
 )
 from alphanovo.model.outputs import InferenceOutput
+from alphanovo.runtime.controller import ModelController
 from alphanovo.tokenizers import Alphabet
 
 DIM_MODEL = 8
@@ -122,7 +125,7 @@ def test_candidate_labels_take_lysine_and_glutamine_apart(alphabet: Alphabet) ->
     assert not residue_correct[..., [0, 9, 10]].any()
 
 
-def test_fit_learns_what_the_score_misses(alphabet: Alphabet, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+def test_fit_learns_what_the_score_misses(alphabet: Alphabet, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(confidence_head, "BATCH_SPECTRA", 8)
     monkeypatch.setattr(confidence_head, "EPOCHS", 10)
     generator = torch.Generator().manual_seed(0)
@@ -141,8 +144,7 @@ def test_fit_learns_what_the_score_misses(alphabet: Alphabet, monkeypatch: pytes
     head, _ = fit(
         evidence, features, torch.arange(2), torch.zeros(tokens.shape, dtype=torch.bool), correct, validation, alphabet
     )
-    head.save(tmp_path / "head.pt", alphabet)
-    loaded = ConfidenceHead.load(tmp_path / "head.pt", alphabet)
+    loaded = ConfidenceHead.from_model_state(checkpoint_with_head({"state_dict": {}}, head)["state_dict"])
 
     held_out = evidence.tokens[validation], evidence.states[validation], evidence.token_features[validation]
     with torch.no_grad():
@@ -218,32 +220,43 @@ def test_predictions_leave_the_residue_probabilities_of_undescribed_candidates_e
     assert output.to_df()["aa_scores"].tolist() == [[0.0, pytest.approx(0.9), pytest.approx(0.8)], []]
 
 
-def test_fit_command_writes_a_head_for_the_checkpoint(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+def test_fit_command_adds_the_head_to_the_checkpoint_inference_loads(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.setattr(confidence_head, "BATCH_SPECTRA", 2)
     checkpoint = here() / "tests/test_data/tiny_alphanovo.ckpt"
+    overrides = [
+        "data=test",
+        "model=test",
+        "preprocessing=test",
+        "compute=test",
+        "loaders=test",
+        "model.n_beams=2",
+        "model.num_return_sequences=2",
+        f"logs.path={tmp_path / 'logs'}",
+    ]
 
     result = CliRunner().invoke(
         app,
         [
             str(here() / "tests/test_data/Homo_sapiens.hdf"),
             "--output",
-            str(tmp_path / "head.pt"),
+            str(tmp_path / "with_head.ckpt"),
             "--n-candidates",
             "3",
             "--",
             f"inference.model.checkpoint={checkpoint}",
-            "data=test",
-            "model=test",
-            "preprocessing=test",
-            "compute=test",
-            "loaders=test",
-            "model.n_beams=2",
-            "model.num_return_sequences=2",
-            f"logs.path={tmp_path / 'logs'}",
+            *overrides,
         ],
     )
 
     assert result.exit_code == 0, result.output
-    alphabet = Alphabet.from_checkpoint(torch.load(checkpoint, map_location="cpu", weights_only=False))
+    original = torch.load(checkpoint, map_location="cpu", weights_only=False)["state_dict"]
+    written = torch.load(tmp_path / "with_head.ckpt", map_location="cpu", weights_only=False)["state_dict"]
+    assert all(torch.equal(written[key], value) for key, value in original.items())
+    with initialize_config_dir(config_dir=str(here() / "config"), version_base="1.3"):
+        config = compose(
+            config_name="inference", overrides=[f"inference.model.checkpoint={tmp_path / 'with_head.ckpt'}", *overrides]
+        )
+    controller = ModelController(config)
+    controller.initialize_model(load_weights=True)
     # The decode returns two candidates, fewer than asked for.
-    assert int(ConfidenceHead.load(tmp_path / "head.pt", alphabet).n_candidates) == 2
+    assert int(controller.model.confidence_head.n_candidates) == 2

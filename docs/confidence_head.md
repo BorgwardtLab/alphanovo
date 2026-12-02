@@ -30,10 +30,11 @@ candidates the head does not describe.
 ## Fit
 
 The fit command decodes labelled spectra, a spectrum library (HDF) or an Arrow data set, with the Hydra overrides after
-`--`, as `scripts/inference.py` does, and fits the head on the result:
+`--`, as `scripts/inference.py` does, fits the head on the result and writes the checkpoint with the head added. A head
+the checkpoint already holds is replaced.
 
 ```bash
-uv run python -m alphanovo.cli.confidence_head labelled_spectra.hdf --output confidence_head.pt -- \
+uv run python -m alphanovo.cli.confidence_head labelled_spectra.hdf --output model_with_head.ckpt -- \
     inference.model.checkpoint=model.ckpt model.n_beams=10 model.num_return_sequences=20 \
     model.use_constraints=false model.prediction_method=constrained \
     inference.precursor_match_mode=window preprocessing.min_intensity=0
@@ -48,12 +49,10 @@ candidate in memory, so its memory grows with the number of labelled spectra.
 
 ## Inference
 
-```bash
-uv run python scripts/inference.py ... inference.confidence_head=confidence_head.pt
-```
-
-The head reads the decoder states, so it belongs to the checkpoint it was fitted on. Decode with the decoding it was
-fitted on as well, because the precursor match mode changes the score. The head describes the best 20 candidates of a
+The head reads the decoder states, so it belongs to the checkpoint it was fitted on and is stored in it, under
+`confidence_head.` in the state dict. Inference runs the head whenever the checkpoint holds one. A checkpoint without a
+head decodes without the `head_confidence` column, with the decoder's token probabilities in `aa_scores`. Decode with the
+decoding the head was fitted on, because the precursor match mode changes the score. The head describes the best 20 candidates of a
 decode, or all of them when the decode returns fewer, so one fitted head scores decodes with any number of beams.
 Candidates behind the 20th get no confidence. A decode that returns a single candidate leaves the head no candidate list
 to compare, and the head then separates right from wrong candidates less well than on a longer list. The second pass reads

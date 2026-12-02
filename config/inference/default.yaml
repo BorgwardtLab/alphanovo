@@ -22,8 +22,6 @@ sort_by_precursor_mass: true
 compute_metrics: false
 
 output_path: null
-# Fitted confidence head (python -m alphanovo.cli.confidence_head). Adds the head_confidence column to the predictions.
-confidence_head: null
 save_speclib: false
 # CPU threads that annotate predicted peptidoforms concurrently after decoding.
 annotation_workers: 1

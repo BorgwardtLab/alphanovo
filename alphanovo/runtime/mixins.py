@@ -19,6 +19,7 @@ from torch.nn.utils.rnn import pad_sequence
 from alphanovo.dataset.augmentation import AugmentationConfig
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
+from alphanovo.model.confidence_head import ConfidenceHead
 from alphanovo.model.context import ContextConfig
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
@@ -491,7 +492,7 @@ class TrainingMixin:
         return str(other_lasts[1])
 
     def _load_model(self) -> None:
-        """Build the model with the checkpoint's vocabulary and load its weights."""
+        """Build the model with the checkpoint's vocabulary and load its weights, with its confidence head if any."""
         check_point_path = self._get_latest_checkpoint(self.config.inference.model.checkpoint)
         logger.info(f"Loading model from {check_point_path}")
         checkpoint = torch.load(check_point_path, map_location="cpu", weights_only=False)
@@ -508,6 +509,7 @@ class TrainingMixin:
         # This ensures PyTorch Lightning can properly place tensors on correct devices
         state_dict = {k: v.cpu() for k, v in state_dict.items()}
 
+        self.model.confidence_head = ConfidenceHead.from_model_state(state_dict)
         result = self.model.load_state_dict(state_dict, strict=False)
         if result.missing_keys:
             raise RuntimeError(f"Checkpoint is missing required model weights: {result.missing_keys}")

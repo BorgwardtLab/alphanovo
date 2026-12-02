@@ -10,7 +10,6 @@ The order of the candidates stays the decode's.
 import math
 import zlib
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 import torch
@@ -19,10 +18,11 @@ from loguru import logger
 from torch import nn
 from torch.nn import functional
 
-from alphanovo.tokenizers import ALPHABET_CHECKPOINT_KEY, Alphabet
+from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.metrics import novor_matched_residues
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
+CHECKPOINT_PREFIX = "confidence_head."
 TOKEN_FEATURE_NAMES = ("n_to_c_log_probability", "c_to_n_log_probability", "n_to_c_entropy", "c_to_n_entropy")
 FEATURE_NAMES = (
     "score_without_precursor_penalty",
@@ -431,23 +431,20 @@ class ConfidenceHead(nn.Module):
         logits = self.peptide_head(summary).squeeze(-1) + self.score_weight * score_odds
         return self.residue_head(hidden).squeeze(-1), logits
 
-    def save(self, path: str | Path, alphabet: Alphabet) -> None:
-        """Write the head with the vocabulary it was fitted on, whose token ids it embeds."""
-        torch.save({"head": self.state_dict(), ALPHABET_CHECKPOINT_KEY: alphabet.checkpoint_state()}, path)
-
     @classmethod
-    def load(cls, path: str | Path, alphabet: Alphabet) -> "ConfidenceHead":
-        """Read a head written by :meth:`save` for a model with ``alphabet``.
+    def from_model_state(cls, state_dict: dict[str, torch.Tensor]) -> "ConfidenceHead | None":
+        """The head stored under ``CHECKPOINT_PREFIX`` in a model's state dict, or None if it holds none.
 
-        Raises
-        ------
-        ValueError
-            If the head was fitted with another vocabulary.
+        The head belongs to the checkpoint whose decoder states it was fitted on, so it is stored in that checkpoint
+        and shares its vocabulary.
         """
-        saved = torch.load(path, map_location="cpu")
-        if saved[ALPHABET_CHECKPOINT_KEY] != alphabet.checkpoint_state():
-            raise ValueError(f"The confidence head {path} was fitted with another vocabulary than the model's.")
-        state = saved["head"]
+        state = {
+            key.removeprefix(CHECKPOINT_PREFIX): value
+            for key, value in state_dict.items()
+            if key.startswith(CHECKPOINT_PREFIX)
+        }
+        if not state:
+            return None
         scale = tuple(
             state[name]
             for name in ("feature_mean", "feature_deviation", "token_feature_mean", "token_feature_deviation")
@@ -517,6 +514,28 @@ class ConfidenceHead(nn.Module):
         residue_probability[:, :best, :length] = residue_logits.sigmoid() * residues
         probability = functional.pad(logits.sigmoid(), (0, returned_conf.size(1) - best), value=math.nan)
         return probability.reshape(conf.shape), residue_probability.reshape(prediction.shape)
+
+
+def checkpoint_with_head(checkpoint: dict, head: ConfidenceHead) -> dict:
+    """A Lightning checkpoint of :class:`AlphaNovo` with ``head`` in place of the head it may hold.
+
+    Parameters
+    ----------
+    checkpoint : dict
+        The checkpoint whose decoder states the head was fitted on.
+    head : ConfidenceHead
+        The fitted head.
+
+    Returns
+    -------
+    dict
+        ``checkpoint`` with the head's weights under ``CHECKPOINT_PREFIX`` in its state dict.
+    """
+    state_dict = {
+        key: value for key, value in checkpoint["state_dict"].items() if not key.startswith(CHECKPOINT_PREFIX)
+    }
+    head_state = {CHECKPOINT_PREFIX + key: value.cpu() for key, value in head.state_dict().items()}
+    return {**checkpoint, "state_dict": {**state_dict, **head_state}}
 
 
 def fit(  # noqa: PLR0913 # the evidence, its features and its labels, one argument each
