@@ -289,6 +289,37 @@ def test_preflight_requires_the_appended_forms_file(cross_species_config, tmp_pa
         dia_search.validate_static_inputs(config, search.select_steps(config, dia_search.DIA_SEARCH_STEPS))
 
 
+def _write_forms(path: Path, mods: list[str], sites: list[str]) -> Path:
+    pd.DataFrame({"sequence": "QAMSK", "mods": mods, "mod_sites": sites}).to_csv(path, sep="\t", index=False)
+    return path
+
+
+def test_search_declares_appended_form_accessions_the_digestion_leaves_undeclared(
+    cross_species_config, tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: {0}, raising=False)
+    forms = _write_forms(
+        tmp_path / "appended_forms.tsv", ["Gln->pyro-Glu@Q^Any_N-term;Oxidation@M", "Crotonyl@K", ""], ["1;3", "5", ""]
+    )
+    config = cross_species_config(f"speclib.appended_forms={forms}")
+
+    command = dia_search.build_diann_command(config, [Path("a.raw")])
+
+    # Oxidation@M is declared as a variable modification.
+    assert [command[index + 1] for index, value in enumerate(command) if value == "--mod"] == [
+        "UniMod:1363,68.026215",
+        "UniMod:28,-17.026549",
+    ]
+
+
+def test_preflight_rejects_appended_forms_without_a_unimod_accession(cross_species_config, tmp_path: Path) -> None:
+    forms = _write_forms(tmp_path / "appended_forms.tsv", ["Oxidation@M", "Lactyl@K"], ["3", "5"])
+    config = cross_species_config("workflow.only_stage=speclib", f"speclib.appended_forms={forms}")
+
+    with pytest.raises(ValueError, match=r"without a UniMod accession.*Lactyl@K"):
+        dia_search.validate_static_inputs(config, search.select_steps(config, dia_search.DIA_SEARCH_STEPS))
+
+
 def test_preflight_rejects_appended_forms_in_hla_mode(dia_config, tmp_path: Path) -> None:
     dia_config.workflow.only_stage = "speclib"
     dia_config.speclib.appended_forms = str(tmp_path / "appended_forms.tsv")

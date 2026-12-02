@@ -57,7 +57,7 @@ class ControlPreparationOptions:
 def supported_target_forms(
     peptides: list[str], prediction_paths: list[Path]
 ) -> tuple[dict[str, set[tuple[tuple[int, str], ...]]], pd.DataFrame]:
-    """Collect supported predicted forms, retaining literal FASTA sequence identities.
+    """Collect the predicted forms DIA-NN can search, retaining literal FASTA sequence identities.
 
     Parameters
     ----------
@@ -69,7 +69,7 @@ def supported_target_forms(
     Returns
     -------
     tuple[dict[str, set[tuple[tuple[int, str], ...]]], pandas.DataFrame]
-        Supported target modification sets and targets left without a supported form.
+        Searchable target modification sets and targets left without a searchable form.
     """
     predicted = predicted_forms(prediction_paths, set(peptides), min_score=None, use_exported_names=True)
     kept, unsearchable = searchable_forms(pd.DataFrame(form_rows(dict.fromkeys(peptides, "target"), predicted)))
@@ -189,7 +189,6 @@ def prepare_panel(
     excluded_records = {header: sequence for header, sequence in targets.items() if sequence in excluded}
     peptides = sorted(target_forms)
     unsearchable.to_csv(output_dir / "unsearchable_targets.tsv", sep="\t", index=False)
-    logger.info("Excluded {} targets without a supported predicted form", len(excluded))
     if not peptides:
         raise ValueError("No targets have a supported predicted form")
     logger.info(
@@ -206,7 +205,7 @@ def prepare_panel(
             {"record": header, "sequence": sequence, "reason": reason}
             for reason, removed in (
                 ("outside_library_length", outside_length),
-                ("no_supported_form", excluded_records),
+                ("no_searchable_form", excluded_records),
                 ("no_accepted_shuffle", unpaired_records),
             )
             for header, sequence in removed.items()

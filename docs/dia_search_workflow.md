@@ -190,7 +190,7 @@ Before submitting the `speclib` stage, the workflow builds this environment with
 
 In HLA mode, `speclib.binding_model=null` uses peptdeep's built-in human pretrained HLA model. To use another peptdeep-compatible HLA classifier checkpoint, pass `speclib.binding_model=/path/to/model`; the workflow loads that path with peptdeep's `HLA1_Binding_Classifier.load` method.
 
-In tryptic mode, `speclib.appended_forms=/path/to/forms.tsv` restricts appended peptides to listed modified forms. The tab-separated table has `sequence`, `mods`, and `mod_sites` columns in AlphaBase notation, with fixed modifications written explicitly. The library's fixed and variable modification rules then apply to reference peptides only, and library generation fails on an appended sequence within the length bounds that has no listed form.
+In tryptic mode, `speclib.appended_forms=/path/to/forms.tsv` restricts appended peptides to listed modified forms. The tab-separated table has `sequence`, `mods`, and `mod_sites` columns in AlphaBase notation, with fixed modifications written explicitly. The library's fixed and variable modification rules then apply to reference peptides only, and library generation fails on an appended sequence within the length bounds that has no listed form. Every listed modification needs a UniMod accession in AlphaBase: the search declares each accession with `--mod` and its AlphaBase mass, because DIA-NN otherwise reports an unknown modification and turns off fragmentation-based scoring for the whole search. Submission fails on a modification without an accession; the entrapment form writers exclude such forms with a warning.
 
 ## Outputs
 

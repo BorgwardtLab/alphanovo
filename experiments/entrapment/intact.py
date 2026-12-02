@@ -22,12 +22,12 @@ from pathlib import Path
 
 import pandas as pd
 import typer
-from alphabase.spectral_library.translate import mod_to_unimod_dict
 from hydra import compose, initialize_config_dir
 from loguru import logger
 from pyprojroot import here
 
 from alphanovo.cli.dda_search import DDASearchStep, read_dda_files
+from alphanovo.cli.dia_search import diann_library_accession
 from alphanovo.cli.pseudo_fdr import encode_predictions
 from alphanovo.cli.search import submit_stages
 from alphanovo.constants.search import APPENDED_PREFIX
@@ -60,9 +60,6 @@ DIA_SEARCH_OVERRIDES = (
     "diann.individual_windows=true",
     "diann.no_norm=true",
     "diann.qvalue=0.1",
-)
-DIANN_KNOWN_UNIMOD = frozenset(
-    {"UniMod:1", "UniMod:4", "UniMod:21", "UniMod:35", "UniMod:121", "UniMod:312", "UniMod:888"}
 )
 ALPHABET = Alphabet()
 
@@ -177,21 +174,16 @@ def transfer_forms(
 
 def form_rows(fasta_sequence: dict[str, str], forms: dict[str, set[tuple[tuple[int, str], ...]]]) -> list[dict]:
     """Write one record per peptide form with its panel side and AlphaBase modification sites."""
-    rows = []
-    for sequence, side in fasta_sequence.items():
-        for form in sorted(forms[sequence]):
-            for _, name in form:
-                if name not in mod_to_unimod_dict:
-                    raise ValueError(f"{name} on {sequence} has no UniMod accession")
-            rows.append(
-                {
-                    "sequence": sequence,
-                    "mods": ";".join(name for _, name in form),
-                    "mod_sites": ";".join(str(site) for site, _ in form),
-                    "side": side,
-                }
-            )
-    return rows
+    return [
+        {
+            "sequence": sequence,
+            "mods": ";".join(name for _, name in form),
+            "mod_sites": ";".join(str(site) for site, _ in form),
+            "side": side,
+        }
+        for sequence, side in fasta_sequence.items()
+        for form in sorted(forms[sequence])
+    ]
 
 
 def panel_forms(receipt: dict) -> pd.DataFrame:
@@ -221,7 +213,11 @@ def panel_forms(receipt: dict) -> pd.DataFrame:
 
 
 def searchable_forms(forms: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Split forms into those DIA-NN can search and those with an unknown modification.
+    """Split forms into those DIA-NN can search and those with a modification it cannot.
+
+    DIA-NN can search a modification to which AlphaBase assigns a UniMod accession
+    (:func:`alphanovo.cli.dia_search.diann_library_accession`). Excluded forms are logged as a
+    warning, by modification.
 
     Parameters
     ----------
@@ -233,12 +229,20 @@ def searchable_forms(forms: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     tuple[pandas.DataFrame, pandas.DataFrame]
         Searchable forms, and the appended sequences (``sequence``, ``side``) left with none.
     """
-    known = forms["mods"].map(
-        lambda mods: all(mod_to_unimod_dict[name] in DIANN_KNOWN_UNIMOD for name in mods.split(";") if name)
-    )
-    kept = forms.loc[known]
+    names = forms["mods"].str.split(";").explode()
+    names = names[names.ne("")]
+    unsupported = names[names.map(diann_library_accession).isna()]
+    kept = forms.drop(index=unsupported.index.unique())
     sides = forms[["sequence", "side"]].drop_duplicates()
     unsearchable = sides.loc[~sides["sequence"].isin(kept["sequence"])].reset_index(drop=True)
+    if not unsupported.empty:
+        counts = ", ".join(f"{name} ({count:,})" for name, count in unsupported.value_counts().items())
+        logger.warning(
+            "Excluded {:,} forms with modifications DIA-NN cannot search, leaving {:,} sequences without a form: {}",
+            len(forms) - len(kept),
+            len(unsearchable),
+            counts,
+        )
     return kept.reset_index(drop=True), unsearchable
 
 
