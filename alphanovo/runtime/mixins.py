@@ -562,7 +562,8 @@ class InferenceMixin:
         Parameters
         ----------
         predictions : list
-            Raw predictions from trainer.predict()
+            Raw predictions from trainer.predict(). The list is emptied once its
+            outputs are concatenated, so that the per-batch tensors can be freed.
         spectra_per_block : int
             Distinct ``spec_idx`` values per block.
 
@@ -575,6 +576,7 @@ class InferenceMixin:
             yield self._process_list_predictions(predictions)
             return
         output = InferenceOutput.concat(predictions, self.model.alphabet)
+        predictions.clear()
         if output.prediction.dim() == 2:
             output.prediction = output.prediction.unsqueeze(1)
         if output.conf is not None and output.conf.dim() == 1:
