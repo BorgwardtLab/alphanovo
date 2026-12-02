@@ -43,10 +43,9 @@ def preset_settings(card: str) -> dict[str, object]:
     return {f"{group}.{key}": value for group, settings in preset.items() for key, value in settings.items()}
 
 
-@pytest.mark.parametrize("root", ["inference", "confidence_head"])
 @pytest.mark.parametrize("card", CARDS)
-def test_inference_applies_hardware_preset(hydra_config, root: str, card: str) -> None:
-    cfg = hydra_config(config_name=root, overrides=[f"hardware={card}"])
+def test_inference_applies_hardware_preset(hydra_config, card: str) -> None:
+    cfg = hydra_config(config_name="inference", overrides=[f"hardware={card}"])
 
     for key, value in preset_settings(card).items():
         assert OmegaConf.select(cfg, key) == value
@@ -72,7 +71,7 @@ def test_loader_selection_overrides_hardware(hydra_config) -> None:
     assert cfg.loaders.val_batch_size == fixture.val_batch_size
 
 
-@pytest.mark.parametrize("root", ["train", "inference", "confidence_head"])
+@pytest.mark.parametrize("root", ["train", "inference"])
 def test_cli_batch_size_overrides_hardware(hydra_config, root: str) -> None:
     cfg = hydra_config(config_name=root, overrides=["hardware=rtx5000", "loaders.val_batch_size=7"])
     assert cfg.loaders.val_batch_size == 7
@@ -96,7 +95,7 @@ def test_only_shared_inference_presets_exist_in_config() -> None:
     assert names == {"default.yaml", "test.yaml"}
 
 
-@pytest.mark.parametrize("config_name", ["train", "inference", "confidence_head"])
+@pytest.mark.parametrize("config_name", ["train", "inference"])
 def test_nine_sp_filtered_composes_from_experiments(hydra_config, config_name: str) -> None:
     cfg = hydra_config(config_name=config_name, overrides=["inference=nine_sp_filtered"])
 

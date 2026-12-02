@@ -1,4 +1,4 @@
-# Default post-training confidence-head fitting settings (used by config/confidence_head.yaml).
+# Default post-training confidence-head fitting settings (selected by config/inference.yaml).
 spectra: ???
 output: ???
 n_candidates: 20

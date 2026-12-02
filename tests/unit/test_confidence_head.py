@@ -44,7 +44,7 @@ def peptide_tokens(alphabet: Alphabet, peptide: str) -> list[int]:
 @pytest.fixture
 def head_config(hydra_config: callable) -> ConfidenceHeadConfig:
     return ConfidenceHeadConfig.from_mapping(
-        hydra_config(config_name="confidence_head", overrides=["confidence_head=test"]).confidence_head
+        hydra_config(config_name="inference", overrides=["confidence_head=test"]).confidence_head
     )
 
 
@@ -348,7 +348,7 @@ def test_fit_adds_or_replaces_the_head_inference_loads(tmp_path) -> None:
     ]
     with initialize_config_dir(config_dir=str(here() / "config"), version_base="1.3"):
         fit_config = compose(
-            config_name="confidence_head",
+            config_name="inference",
             overrides=[
                 "confidence_head=test",
                 f"confidence_head.spectra={here() / 'tests/test_data/Homo_sapiens.hdf'}",
@@ -364,7 +364,7 @@ def test_fit_adds_or_replaces_the_head_inference_loads(tmp_path) -> None:
             overrides=[f"inference.model.checkpoint={tmp_path / 'with_head.ckpt'}", *overrides],
         )
         refit_config = compose(
-            config_name="confidence_head",
+            config_name="inference",
             overrides=[
                 "confidence_head=test",
                 f"confidence_head.spectra={here() / 'tests/test_data/Homo_sapiens.hdf'}",

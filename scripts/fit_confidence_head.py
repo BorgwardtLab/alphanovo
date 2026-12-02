@@ -2,7 +2,7 @@
 """Post-training entry point for fitting a confidence head and storing it in the checkpoint.
 
 Run this script after ``scripts/train.py`` on labelled spectra. It decodes the spectra using the
-inference configuration (``config/inference_settings.yaml``), fits a :class:`ConfidenceHead` on
+inference configuration (``config/inference.yaml``), fits a :class:`ConfidenceHead` on
 cut candidate lists, and writes the checkpoint with the head added (replacing any existing head).
 """
 
@@ -24,7 +24,7 @@ def _validate_config(config: DictConfig) -> None:
         raise ValueError("Confidence-head fitting requires a trained checkpoint via inference.model.checkpoint=<path>.")
 
 
-@hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="confidence_head")
+@hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="inference")
 def main(config: DictConfig) -> None:
     """Decode labelled spectra, fit the confidence head, and write the updated checkpoint."""
     _validate_config(config)
