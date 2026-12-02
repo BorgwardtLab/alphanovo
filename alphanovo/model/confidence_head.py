@@ -98,12 +98,6 @@ class CandidateEvidence:
     states: torch.Tensor
     token_features: torch.Tensor
 
-    def best(self, n_candidates: int) -> "CandidateEvidence":
-        """Evidence for the ``n_candidates`` best candidates of every spectrum."""
-        return CandidateEvidence(
-            self.tokens[:, :n_candidates], self.states[:, :n_candidates], self.token_features[:, :n_candidates]
-        )
-
 
 def log_odds(log_probability: torch.Tensor) -> torch.Tensor:
     """Stretch a log-probability where it nears zero, ``-log(-log p)``, so 0.99 and 0.999 stay apart."""
@@ -123,7 +117,8 @@ def residue_tokens(tokens: torch.Tensor, padding_idx: int, eos_idx: int) -> torc
 
 
 def candidate_features(  # noqa: PLR0913 # the decode output and the precursor, one argument each
-    evidence: CandidateEvidence,
+    tokens: torch.Tensor,
+    token_features: torch.Tensor,
     conf: torch.Tensor,
     generating_direction: torch.Tensor,
     charge: torch.Tensor,
@@ -138,8 +133,9 @@ def candidate_features(  # noqa: PLR0913 # the decode output and the precursor, 
 
     Parameters
     ----------
-    evidence : CandidateEvidence
-        Evidence for ``N`` candidates of ``B`` spectra, ranked by descending score.
+    tokens, token_features : torch.Tensor
+        Tokens and token features of :class:`CandidateEvidence` for ``N`` candidates of ``B`` spectra, ranked by
+        descending score.
     conf : torch.Tensor
         Scores of the candidates, lowered by 1.0 where a candidate misses the precursor, shape ``(B, N)``.
     generating_direction : torch.Tensor
@@ -156,11 +152,10 @@ def candidate_features(  # noqa: PLR0913 # the decode output and the precursor, 
     torch.Tensor
         One row of ``FEATURE_NAMES`` per candidate, shape ``(B, N, len(FEATURE_NAMES))``.
     """
-    tokens = evidence.tokens
     n_spectra, n_candidates, _ = tokens.shape
     scored = scored_tokens(tokens, alphabet.padding_idx)
     n_scored = scored.sum(dim=-1).clamp_min(1)
-    token_features = evidence.token_features.float()
+    token_features = token_features.float()
     log_probability = token_features[..., :2].unbind(-1)
     generating = generating_direction.long()[..., None, None].expand(-1, -1, tokens.size(-1), 1)
     own_log_probability = token_features[..., :2].gather(-1, generating).squeeze(-1)
@@ -222,7 +217,8 @@ def candidate_features(  # noqa: PLR0913 # the decode output and the precursor, 
 
 
 def cut_list_features(  # noqa: PLR0913 # as candidate_features
-    evidence: CandidateEvidence,
+    tokens: torch.Tensor,
+    token_features: torch.Tensor,
     conf: torch.Tensor,
     generating_direction: torch.Tensor,
     charge: torch.Tensor,
@@ -237,7 +233,7 @@ def cut_list_features(  # noqa: PLR0913 # as candidate_features
 
     Parameters
     ----------
-    evidence, conf, generating_direction, charge, precursor_mz, alphabet, isotope_error_range
+    tokens, token_features, conf, generating_direction, charge, precursor_mz, alphabet, isotope_error_range
         As for :func:`candidate_features`, with the ``N`` best candidates of every spectrum.
 
     Returns
@@ -247,10 +243,11 @@ def cut_list_features(  # noqa: PLR0913 # as candidate_features
     rank : torch.Tensor
         Rank of the candidate every row of ``features`` describes, shape ``(N * (N + 1) / 2,)``.
     """
-    lengths = range(1, evidence.tokens.size(1) + 1)
+    lengths = range(1, tokens.size(1) + 1)
     features = [
         candidate_features(
-            evidence.best(length),
+            tokens[:, :length],
+            token_features[:, :length],
             conf[:, :length],
             generating_direction[:, :length],
             charge,
@@ -496,7 +493,8 @@ class ConfidenceHead(nn.Module):
         returned_conf = conf.reshape(n_spectra, -1)
         with torch.autocast(device_type=conf.device.type, enabled=False):
             features = candidate_features(
-                evidence,
+                evidence.tokens,
+                evidence.token_features,
                 returned_conf[:, :best],
                 chosen_direction.reshape(n_spectra, -1)[:, :best],
                 precursors[:, 1],
@@ -538,8 +536,36 @@ def checkpoint_with_head(checkpoint: dict, head: ConfidenceHead) -> dict:
     return {**checkpoint, "state_dict": {**state_dict, **head_state}}
 
 
+def padded_states(states: torch.Tensor, starts: torch.Tensor, tokens: torch.Tensor, padding_idx: int) -> torch.Tensor:
+    """Decoder states kept without padding, padded as the tokens of some of the candidates are.
+
+    Parameters
+    ----------
+    states : torch.Tensor
+        Decoder states at every token but padding of all candidates, shape ``(T, 2 * D)``.
+    starts : torch.Tensor
+        Row of ``states`` that holds the first token of each of the candidates, shape ``(B, N)``.
+    tokens : torch.Tensor
+        Tokens of the same candidates, shape ``(B, N, L)``.
+    padding_idx : int
+        Padding token id.
+
+    Returns
+    -------
+    torch.Tensor
+        States of the candidates, 0.0 at padding, shape ``(B, N, L, 2 * D)``.
+    """
+    present = tokens != padding_idx
+    rows = starts.unsqueeze(-1) + present.cumsum(dim=-1) - 1
+    padded = states.new_zeros(*tokens.shape, states.size(-1))
+    padded[present] = states[rows[present]]
+    return padded
+
+
 def fit(  # noqa: PLR0913 # the evidence, its features and its labels, one argument each
-    evidence: CandidateEvidence,
+    tokens: torch.Tensor,
+    states: torch.Tensor,
+    token_features: torch.Tensor,
     features: torch.Tensor,
     rank: torch.Tensor,
     residue_correct: torch.Tensor,
@@ -555,11 +581,18 @@ def fit(  # noqa: PLR0913 # the evidence, its features and its labels, one argum
     last step is kept. The loss adds the residue loss to the candidate loss, both weighted by
     :func:`list_length_weights`.
 
+    The decoder states are kept without padding and padded batch by batch, so the evidence of many spectra fits in
+    memory.
+
     Parameters
     ----------
-    evidence : CandidateEvidence
-        Evidence for the ``N`` best candidates of ``B`` labelled spectra. It may stay on the CPU, and the batches go
-        to the device of ``features``.
+    tokens, token_features : torch.Tensor
+        Tokens and token features of :class:`CandidateEvidence` for the ``N`` best candidates of ``B`` labelled
+        spectra.
+    states : torch.Tensor
+        Decoder states of :class:`CandidateEvidence` at every token but padding, in the order of
+        ``tokens != padding_idx``, shape ``(T, 2 * D)``. The evidence may stay on the CPU, and the batches go to the
+        device of ``features``.
     features : torch.Tensor
         ``FEATURE_NAMES`` of the cut lists of :func:`cut_list_features`, shape ``(B, M, len(FEATURE_NAMES))``.
     rank : torch.Tensor
@@ -585,17 +618,19 @@ def fit(  # noqa: PLR0913 # the evidence, its features and its labels, one argum
     rank = rank.to(device)
     row_weights = list_length_weights(rank)
     fitted = (~validation).nonzero().squeeze(1).cpu()
-    scored = scored_tokens(evidence.tokens[fitted], alphabet.padding_idx)
-    token_features = evidence.token_features[fitted][scored].float()
+    scored = scored_tokens(tokens[fitted], alphabet.padding_idx)
+    fitted_token_features = token_features[fitted][scored].float()
     fitted_features = features[fitted.to(device)].flatten(0, 1)
     scale = (
         fitted_features.mean(dim=0),
         fitted_features.std(dim=0).clamp_min(1e-3),
-        token_features.mean(dim=0).to(device),
-        token_features.std(dim=0).clamp_min(1e-3).to(device),
+        fitted_token_features.mean(dim=0).to(device),
+        fitted_token_features.std(dim=0).clamp_min(1e-3).to(device),
     )
+    counts = (tokens != alphabet.padding_idx).sum(dim=-1)
+    starts = counts.flatten().cumsum(dim=0).view(counts.shape) - counts
     torch.manual_seed(seed)
-    head = ConfidenceHead(evidence.states.size(-1) // 2, alphabet.vocab_size, scale, evidence.tokens.size(1))
+    head = ConfidenceHead(states.size(-1) // 2, alphabet.vocab_size, scale, tokens.size(1))
     head = head.to(device)
     optimizer = torch.optim.AdamW(
         [
@@ -607,12 +642,12 @@ def fit(  # noqa: PLR0913 # the evidence, its features and its labels, one argum
     )
 
     def losses(spectra: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        length = int((evidence.tokens[spectra] != alphabet.padding_idx).sum(dim=-1).max())
+        length = int(counts[spectra].max())
+        batch_tokens = tokens[spectra, :, :length]
         batch = CandidateEvidence(
-            *(
-                field[spectra, :, :length].to(device)
-                for field in (evidence.tokens, evidence.states, evidence.token_features)
-            )
+            batch_tokens.to(device),
+            padded_states(states, starts[spectra], batch_tokens, alphabet.padding_idx).to(device),
+            token_features[spectra, :, :length].to(device),
         )
         residue_logits, logits = head(batch, features[spectra.to(device)], rank, alphabet.padding_idx, alphabet.eos_idx)
         residues = residue_tokens(batch.tokens[:, rank], alphabet.padding_idx, alphabet.eos_idx)

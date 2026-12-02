@@ -48,8 +48,8 @@ A decode with fewer beams returns fewer candidates, which changes the numbers of
 learns from the candidate list of every spectrum cut to its first 1, 2, ..., 20 candidates (`confidence_head.n_candidates`). A list of
 k candidates gives the fit k rows, one per candidate, and each row weighs 1/k in the loss, so the short lists weigh as
 much as the long ones, which hold most rows. A candidate counts as right when every residue has the mass of the reference's within 0.001 Da. A fifth of the peptides,
-chosen by hash, stays out of the fit and reports its loss. The fit keeps the decoder states of every described
-candidate in memory, so its memory grows with the number of labelled spectra.
+chosen by hash, stays out of the fit and reports its loss. The fit keeps the decoder states of every token of every
+described candidate in memory, without padding, so its memory grows with the number of labelled spectra.
 
 ## Inference
 

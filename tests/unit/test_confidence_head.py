@@ -21,6 +21,7 @@ from alphanovo.model.confidence_head import (
     cut_list_features,
     fit,
     list_length_weights,
+    padded_states,
     residue_tokens,
 )
 from alphanovo.model.outputs import InferenceOutput
@@ -60,7 +61,8 @@ def decode(alphabet: Alphabet) -> dict:
     token_features = torch.cat([log_probability, -log_probability], dim=-1) * scored.unsqueeze(-1)
     charge = torch.tensor([2.0])
     return {
-        "evidence": CandidateEvidence(tokens, torch.randn(*tokens.shape, 2 * DIM_MODEL), token_features),
+        "tokens": tokens,
+        "token_features": token_features,
         "conf": torch.tensor([[0.9, 0.8, 0.7 - 1.0]]),
         "generating_direction": torch.tensor([[0, 1, 0]]),
         "charge": charge,
@@ -100,7 +102,8 @@ def test_cut_list_features_describe_every_shorter_list(alphabet: Alphabet, decod
 
 def test_rows_of_one_candidate_read_the_same_tokens_as_a_copy_per_row(alphabet: Alphabet, decode: dict) -> None:
     features, rank = cut_list_features(**decode, alphabet=alphabet, isotope_error_range=(0, 1))
-    evidence = decode["evidence"]
+    tokens = decode["tokens"]
+    evidence = CandidateEvidence(tokens, torch.randn(*tokens.shape, 2 * DIM_MODEL), decode["token_features"])
     copies = CandidateEvidence(
         *(field[:, rank] for field in (evidence.tokens, evidence.states, evidence.token_features))
     )
@@ -142,7 +145,15 @@ def test_fit_learns_what_the_score_misses(alphabet: Alphabet, monkeypatch: pytes
     validation = torch.arange(n_spectra) % 5 == 0
 
     head, _ = fit(
-        evidence, features, torch.arange(2), torch.zeros(tokens.shape, dtype=torch.bool), correct, validation, alphabet
+        tokens,
+        evidence.states[tokens != alphabet.padding_idx],
+        evidence.token_features,
+        features,
+        torch.arange(2),
+        torch.zeros(tokens.shape, dtype=torch.bool),
+        correct,
+        validation,
+        alphabet,
     )
     loaded = ConfidenceHead.from_model_state(checkpoint_with_head({"state_dict": {}}, head)["state_dict"])
 
@@ -227,7 +238,32 @@ def test_stacked_pads_every_batch_to_the_longest_candidate() -> None:
     result = fit_confidence_head.stacked(batches, padding_value=-1)
 
     assert torch.equal(result, expected)
+
+
+def test_concatenated_releases_every_batch_it_copies() -> None:
+    batches = [torch.randn(n, 4) for n in (3, 2, 5)]
+    expected = torch.cat(batches)
+
+    result = fit_confidence_head.concatenated(batches)
+
+    assert torch.equal(result, expected)
     assert batches == []
+
+
+def test_padded_states_hold_the_states_of_any_spectra_as_padded_evidence(alphabet: Alphabet) -> None:
+    generator = torch.Generator().manual_seed(0)
+    lengths = torch.randint(1, 9, (6, 3), generator=generator)
+    tokens = torch.where(torch.arange(9) < lengths.unsqueeze(-1), alphabet.eos_idx, alphabet.padding_idx)
+    states = torch.randn(*tokens.shape, 4, generator=generator)
+    present = tokens != alphabet.padding_idx
+    counts = present.sum(dim=-1)
+    starts = counts.flatten().cumsum(dim=0).view(counts.shape) - counts
+    spectra = torch.tensor([4, 0, 2])
+    length = int(counts[spectra].max())
+
+    result = padded_states(states[present], starts[spectra], tokens[spectra, :, :length], alphabet.padding_idx)
+
+    assert torch.equal(result, (states * present.unsqueeze(-1))[spectra, :, :length])
 
 
 def test_fit_adds_or_replaces_the_head_inference_loads(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
