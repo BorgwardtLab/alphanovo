@@ -426,7 +426,7 @@ def main(
         campaign=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite
         uv run python -m experiments.benchmark.vocabulary_inventory \\
           --alphanovo-alphabet "$campaign/config/alphabet.json" \\
-          --alphanovo-checkpoint "861759/model-epoch07-step091472-peprecall0.5983.ckpt" \\
+          --alphanovo-checkpoint "1009357/model-epoch07-step115000-peprecall0.6207-shared-mass-basis.ckpt" \\
           --comparator-vocab-dir "$campaign/config/vocabularies" \\
           --output-dir "outputs/benchmark_report/vocabulary_inventory"
     """

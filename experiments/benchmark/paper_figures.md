@@ -1,13 +1,13 @@
-# Checkpoint 861759 figure reproduction
+# Paper benchmark figures
 
 Render Figure 2, the regime-curve supplement and both Nine Species composites
-from the checkpoint 861759 benchmark scores.
+from the checkpoint 1009357 benchmark scores.
 
 ## Inputs
 
 The shared suite holds the species scores under `scored/species/` and the HLA
 references, scores, predictions and binding annotations selected by
-`config/hla_render.json`. Nine Species uses the suite's
+`config/hla.json`. Nine Species uses the suite's
 `config/nine_species/figure.json` for the full and strict held-out populations.
 See the [suite README](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/README.md).
 
@@ -23,7 +23,7 @@ export CAMPAIGN_ROOT=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite
 export FIGURE_OUTPUT_ROOT="$PWD/outputs/benchmark_report/reproduced_figures"
 export BENCHMARK_SUITE_ROOT="$CAMPAIGN_ROOT/scored/species"
 export BENCHMARK_CONFIG_ROOT="$PWD/experiments/benchmark/config"
-export HLA_CAMPAIGN_CONFIG="$CAMPAIGN_ROOT/config/hla_render.json"
+export HLA_CAMPAIGN_CONFIG="$CAMPAIGN_ROOT/config/hla.json"
 
 uv run --no-sync python - --refresh-data --pseudo-fdr 0.05 \
   --output-dir "$FIGURE_OUTPUT_ROOT/species_hla" <<'PY'
@@ -57,7 +57,8 @@ corresponding suite tables by benchmark population and model.
 
 ## Producing inference
 
-The suite retains `inputs/checkpoint/model-epoch07-step091472-peprecall0.5983.ckpt`
-and the resolved HLA settings in `provenance/inference/checkpoint_861759_hla.yaml`.
-For the decoder settings and candidate selection, see
-[AlphaNovo inference](methodology.md#alphanovo-inference).
+The suite retains `inputs/checkpoint/model-epoch07-step115000-peprecall0.6207-shared-mass-basis.ckpt`.
+The PTM and Nine Species candidates come from [`run_alphanovo.yaml`](run_alphanovo.yaml)
+with `model.decode_direction=c_to_n model.varlen=false`; the suite README records the
+source of the species and held-out HLA candidates. For the decoder settings and
+candidate selection, see [AlphaNovo inference](methodology.md#alphanovo-inference).

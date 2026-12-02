@@ -8,7 +8,7 @@ External model execution and all native prediction adapters live in the private
 [baselines repository](https://github.com/BorgwardtLab/alphanovo_baselines).
 
 For the current main figure and Nine Species supplement, use the
-[checkpoint 861759 reproduction recipe](checkpoint_861759.md), which identifies
+[paper figure recipe](paper_figures.md), which identifies
 the retained campaign inputs and exact rendering commands.
 
 Start in the repository root after `uv sync --extra dev`. The
@@ -279,7 +279,7 @@ evaluated AlphaNovo checkpoint alongside the comparator vocabularies.
 ```bash
 uv run python -m experiments.benchmark.vocabulary_inventory \
   --alphanovo-alphabet "$CAMPAIGN_ROOT/config/alphabet.json" \
-  --alphanovo-checkpoint "861759/model-epoch07-step091472-peprecall0.5983.ckpt" \
+  --alphanovo-checkpoint "1009357/model-epoch07-step115000-peprecall0.6207-shared-mass-basis.ckpt" \
   --comparator-vocab-dir "$CAMPAIGN_ROOT/config/vocabularies" \
   --output-dir "$CAMPAIGN_ROOT/tables/vocabulary_inventory"
 ```
