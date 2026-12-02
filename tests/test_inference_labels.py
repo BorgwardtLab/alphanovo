@@ -74,6 +74,7 @@ def inference_input(tmp_path_factory, alphabet, request):
             valid_paths=str(path),
             test_paths=str(path),
             dataset_type=request.param,
+            sort_by_precursor_mass=request.param == "in_memory",
             alphabet=alphabet,
             n_workers=0,
             is_preprocessed=True,
@@ -88,6 +89,16 @@ def inference_input(tmp_path_factory, alphabet, request):
         return datamodule, source_paths
 
     return create
+
+
+@pytest.mark.parametrize("inference_input", ["streaming"], indirect=True)
+def test_sorting_streaming_prediction_input_raises(inference_input):
+    datamodule, _ = inference_input([("PEPTIDE", "", ""), ("PEPTIDE", "", "")])
+    datamodule.sort_by_precursor_mass = True
+    datamodule.setup("predict")
+
+    with pytest.raises(ValueError, match="sort_by_precursor_mass=false"):
+        datamodule.predict_dataloader()
 
 
 @pytest.mark.parametrize(
@@ -190,6 +201,7 @@ def test_controller_only_loads_targets_for_requested_metrics(inference_input, te
     datamodule, paths = inference_input([("PEPTIDE", "", ""), ("PEPTIDE", "", "")])
     config = test_config(config_name="inference")
     config.data.dataset_type = datamodule.dataset_type
+    config.inference.sort_by_precursor_mass = datamodule.sort_by_precursor_mass
     config.inference.compute_metrics = compute_metrics
     config.compute.n_workers = 0
     config.model.context_conditioning.enabled = False

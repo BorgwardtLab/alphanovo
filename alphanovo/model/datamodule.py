@@ -66,7 +66,8 @@ class DeNovoDataModule(pl.LightningDataModule):
         loaded for the validation/test splits only when this is ``'window'``; the
         training split never loads them.
     sort_by_precursor_mass : bool
-        Batch spectra by increasing neutral precursor mass for in-memory prediction.
+        Batch spectra by increasing neutral precursor mass for prediction. Needs an
+        in-memory dataset: the prediction loader raises for streaming input.
     precursor_input : {"observed", "ms1_peak", "instrument"}
         Streaming datasets only: which stored value becomes the observed precursor m/z in
         every split, see ``StreamingDataset``. Only the training split draws the isolation
@@ -411,7 +412,12 @@ class DeNovoDataModule(pl.LightningDataModule):
             raise RuntimeError(f"Predict dataset is not initialized. Call setup(stage={stage!r}) first.")
 
         dataset = self.test_dataset
-        if self.sort_by_precursor_mass and isinstance(dataset, InMemoryDataset):
+        if self.sort_by_precursor_mass:
+            if not isinstance(dataset, InMemoryDataset):
+                raise ValueError(
+                    f"inference.sort_by_precursor_mass needs spectra in memory, but {type(dataset).__name__} "
+                    "does not hold them. Set inference.sort_by_precursor_mass=false for streaming input."
+                )
             dataset = Subset(dataset, dataset.indices_by_precursor_mass())
         num_workers = self._resolve_num_workers(dataset, evaluation=True)
         return DataLoader(
