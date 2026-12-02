@@ -73,8 +73,7 @@ def candidate_features(  # noqa: PLR0913 # one argument per field of the decode 
 ) -> torch.Tensor:
     """Describe every candidate of a spectrum by ``FEATURE_NAMES``.
 
-    Rank, score gap and share are taken among the candidates passed, so pass the same number of best candidates
-    per spectrum as the head was fitted on.
+    Rank, score gap and share are taken among the candidates passed.
 
     Parameters
     ----------
@@ -162,6 +161,48 @@ def candidate_features(  # noqa: PLR0913 # one argument per field of the decode 
     )
 
 
+def cut_list_features(  # noqa: PLR0913 # one argument per field of the decode output
+    prediction: torch.Tensor,
+    conf: torch.Tensor,
+    token_scores: torch.Tensor,
+    charge: torch.Tensor,
+    precursor_mz: torch.Tensor,
+    alphabet: Alphabet,
+    isotope_error_range: tuple[int, int],
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Describe the candidates of the lists cut to their first 1, 2, ..., N candidates.
+
+    A decode with fewer beams returns fewer candidates, and the features of the candidate list change with their
+    number. A head fitted on every cut list scores a decode with any number of candidates up to N.
+
+    Parameters
+    ----------
+    prediction, conf, token_scores, charge, precursor_mz, alphabet, isotope_error_range
+        As for :func:`candidate_features`, with the ``N`` best candidates of every spectrum.
+
+    Returns
+    -------
+    features : torch.Tensor
+        ``FEATURE_NAMES`` of the candidates of every cut list, shape ``(B, N * (N + 1) / 2, len(FEATURE_NAMES))``.
+    rank : torch.Tensor
+        Rank of the candidate every row of ``features`` describes, shape ``(N * (N + 1) / 2,)``.
+    """
+    lengths = range(1, prediction.size(1) + 1)
+    features = [
+        candidate_features(
+            prediction[:, :length],
+            conf[:, :length],
+            token_scores[:, :length],
+            charge,
+            precursor_mz,
+            alphabet,
+            isotope_error_range,
+        )
+        for length in lengths
+    ]
+    return torch.cat(features, dim=1), torch.cat([torch.arange(length) for length in lengths])
+
+
 class ConfidenceHead(nn.Module):
     """Probability that a candidate is right, from its ``FEATURE_NAMES``.
 
@@ -173,23 +214,18 @@ class ConfidenceHead(nn.Module):
     mean, deviation : torch.Tensor
         Mean and standard deviation of every feature over the fitted candidates, shape ``(len(FEATURE_NAMES),)``.
     n_candidates : int
-        Best candidates of every spectrum the head was fitted on and describes.
-    n_returned : int
-        Candidates per spectrum the decode returned (``model.num_return_sequences``). Rank, gap and share among
-        the candidates may mean something else at another count, so :meth:`confidence` refuses one.
+        Longest candidate list the head was fitted on, so the most best candidates of a spectrum it describes.
     """
 
     mean: torch.Tensor
     deviation: torch.Tensor
     n_candidates: torch.Tensor
-    n_returned: torch.Tensor
 
-    def __init__(self, mean: torch.Tensor, deviation: torch.Tensor, n_candidates: int, n_returned: int) -> None:
+    def __init__(self, mean: torch.Tensor, deviation: torch.Tensor, n_candidates: int) -> None:
         super().__init__()
         self.register_buffer("mean", mean)
         self.register_buffer("deviation", deviation)
         self.register_buffer("n_candidates", torch.tensor(n_candidates))
-        self.register_buffer("n_returned", torch.tensor(n_returned))
         self.network = nn.Sequential(nn.Linear(len(FEATURE_NAMES), HIDDEN_WIDTH), nn.GELU(), nn.Linear(HIDDEN_WIDTH, 1))
         self.score_weight = nn.Parameter(torch.ones(()))
 
@@ -202,7 +238,7 @@ class ConfidenceHead(nn.Module):
     def load(cls, path: str | Path) -> "ConfidenceHead":
         """Read a head written with ``torch.save(head.state_dict(), path)``."""
         state = torch.load(path, map_location="cpu")
-        head = cls(state["mean"], state["deviation"], int(state["n_candidates"]), int(state["n_returned"]))
+        head = cls(state["mean"], state["deviation"], int(state["n_candidates"]))
         head.load_state_dict(state)
         return head.eval()
 
@@ -219,22 +255,14 @@ class ConfidenceHead(nn.Module):
     ) -> torch.Tensor:
         """Confidence of every returned candidate; the arguments are those of :func:`candidate_features`.
 
+        The head reads the best ``n_candidates`` candidates of a decode, or all of them where it returned fewer.
+
         Returns
         -------
         torch.Tensor
             Probability that each candidate is right, NaN behind the ``n_candidates`` best, shape ``(B, N)``.
-
-        Raises
-        ------
-        ValueError
-            If the decode returned another number of candidates per spectrum than the head was fitted on.
         """
-        if prediction.size(1) != self.n_returned:
-            raise ValueError(
-                f"The confidence head was fitted on decodes returning {int(self.n_returned)} candidates per "
-                f"spectrum, this decode returned {prediction.size(1)} (model.num_return_sequences)."
-            )
-        best = int(self.n_candidates)
+        best = min(prediction.size(1), int(self.n_candidates))
         features = candidate_features(
             prediction[:, :best],
             conf[:, :best],
@@ -251,7 +279,7 @@ def fit(
     features: torch.Tensor,
     correct: torch.Tensor,
     validation: torch.Tensor,
-    n_returned: int,
+    n_candidates: int,
     seed: int = 0,
 ) -> tuple[ConfidenceHead, float]:
     """Fit a head and keep the epoch with the lowest loss on the validation candidates.
@@ -259,13 +287,14 @@ def fit(
     Parameters
     ----------
     features : torch.Tensor
-        ``FEATURE_NAMES`` of the best candidates of labelled spectra, shape ``(B, N, len(FEATURE_NAMES))``.
+        ``FEATURE_NAMES`` of candidates of labelled spectra, for example of :func:`cut_list_features`, shape
+        ``(B, M, len(FEATURE_NAMES))``.
     correct : torch.Tensor
-        Whether each candidate is the peptide of its spectrum, shape ``(B, N)``.
+        Whether each described candidate is the peptide of its spectrum, shape ``(B, M)``.
     validation : torch.Tensor
         Spectra that select the epoch, shape ``(B,)``. Their peptides should not occur among the other spectra.
-    n_returned : int
-        Candidates per spectrum the decode returned.
+    n_candidates : int
+        Longest candidate list among ``features``.
     seed : int
         Seed of the initial weights and of the order of the candidates.
 
@@ -279,7 +308,7 @@ def fit(
     torch.manual_seed(seed)
     fitted, fitted_correct = features[~validation].flatten(0, 1), correct[~validation].flatten().float()
     held, held_correct = features[validation].flatten(0, 1), correct[validation].flatten().float()
-    head = ConfidenceHead(fitted.mean(dim=0), fitted.std(dim=0).clamp_min(1e-3), features.size(1), n_returned)
+    head = ConfidenceHead(fitted.mean(dim=0), fitted.std(dim=0).clamp_min(1e-3), n_candidates)
     head = head.to(features.device)
     optimizer = torch.optim.AdamW(head.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
     best_loss, best_state, epochs_without_gain = math.inf, head.state_dict(), 0
