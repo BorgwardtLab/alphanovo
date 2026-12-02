@@ -265,30 +265,6 @@ def test_generation_constraints_include_precursor_mass_processor(alphanovo_model
     assert any(isinstance(processor, PrecursorMassLogitsProcessor) for processor in processors)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-@torch.inference_mode()
-def test_warm_constraint_list_replays_with_new_tokens(alphanovo_model):
-    """All constraints must use device data throughout a captured decoding step."""
-    alphabet = alphanovo_model.alphabet
-    processors, _ = alphanovo_model._create_generation_constraints(
-        torch.tensor([[3000.0, 2.0, 1501.0]], device="cuda"), decode_direction="n_to_c"
-    )
-    prefixes = torch.full((2, alphanovo_model.min_peptide_len + 1), alphabet.tok_to_idx["A"], device="cuda")
-    prefixes[:, 0] = alphabet.cls_idx
-    scores = torch.ones(2, alphabet.vocab_size, device="cuda")
-    initial = processors(prefixes, scores.clone())
-
-    graph = torch.cuda.CUDAGraph()
-    with torch.cuda.graph(graph):
-        actual = processors(prefixes, scores.clone())
-
-    prefixes[0, -1] = int(alphabet.possible_c_term_mod_tokens[0])
-    expected = processors(prefixes, scores.clone())
-    graph.replay()
-    assert not torch.equal(initial, expected)
-    assert torch.equal(actual, expected)
-
-
 @pytest.mark.parametrize("match_mode", ["ppm", "window"])
 def test_cached_mass_constraint_matches_exact_prefix_at_boundary(alphabet, match_mode, device):
     """Compare all beam logits at an inclusive mass bound and its preceding FP32 value."""

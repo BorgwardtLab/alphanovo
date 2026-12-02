@@ -46,7 +46,7 @@ class EncoderDecoderGenerationMixin:
     _is_stateful: bool = True
     _supports_cache_class: bool = False
 
-    def _create_kv_cache(self, beams: int = 1) -> DecoderCache:
+    def _create_kv_cache(self, beams: int) -> DecoderCache:
         """Create per-call generation state, sized for the number of beam histories."""
         return DecoderCache(beams)
 

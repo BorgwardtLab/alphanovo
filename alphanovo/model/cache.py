@@ -35,7 +35,7 @@ class DecoderCache:
         self.self_kv: Tensor
         self.cross_kv: Tensor
         self.cross_mask: Tensor
-        self.reorder_scratch: Tensor | None
+        self.reorder_scratch: Tensor | None = None
 
     def allocate(self, *, layers: int, capacity: int, cross_keys: Tensor) -> None:
         """Allocate storage on the device and in the dtype of the first layer's encoder keys.
@@ -53,7 +53,6 @@ class DecoderCache:
         self.self_kv = cross_keys.new_zeros((2, layers, spectra * self.beams, heads, capacity, head_dim))
         self.cross_kv = cross_keys.new_zeros((2, layers, spectra, heads, peaks, head_dim))
         self.cross_mask = cross_keys.new_zeros((spectra, 1, 1, peaks))
-        self.reorder_scratch = torch.empty_like(self.self_kv) if self.beams > 1 else None
 
     def get_seq_length(self) -> int:
         """Return the number of populated peptide positions for Hugging Face generation."""
@@ -62,7 +61,8 @@ class DecoderCache:
     @torch.inference_mode()
     def reorder_cache(self, beam_idx: Tensor) -> None:
         """Gather each surviving beam's history from its parent after Hugging Face beam selection."""
-        assert self.reorder_scratch is not None
+        if self.reorder_scratch is None:
+            self.reorder_scratch = torch.empty_like(self.self_kv)
         history = self.self_kv[..., : self.length, :]
         scratch = self.reorder_scratch[..., : self.length, :]
         parents = beam_idx.view(1, 1, -1, 1, 1, 1).expand_as(history)

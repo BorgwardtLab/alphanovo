@@ -150,7 +150,7 @@ class InferenceHelpersMixin:
         finished = torch.zeros(batch_size, dtype=torch.bool, device=self.device)
 
         use_cache = self.use_kv_cache
-        cache = self._create_kv_cache() if use_cache else None
+        cache = self._create_kv_cache(1) if use_cache else None
         next_token = decoder_input[:, -1:]
 
         # Decode autoregressively

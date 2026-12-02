@@ -151,7 +151,7 @@ def _apply_tricky_pattern_to_row(
         return
 
     if pattern == 1:
-        # One side empty, should be skipped by legacy aggregation.
+        # One side empty, which the aggregation skips.
         target_row.fill_(alphabet.padding_idx)
         target_row[0] = alphabet.cls_idx
         target_row[1] = alphabet.eos_idx
@@ -467,7 +467,9 @@ def test_amino_acid_metric_aggregation_across_multiple_updates_matches_single_up
 
 @pytest.mark.parametrize("metric_class", [MulticlassAccuracy, MulticlassF1Score, MulticlassPrecision, MulticlassRecall])
 @pytest.mark.parametrize("device", METRIC_DEVICES)
-def test_amino_acid_metric_aggregation_matches_legacy_on_generated_edge_case_batches(metric_class, device) -> None:
+def test_amino_acid_metric_aggregation_matches_torchmetrics_on_generated_edge_case_batches(
+    metric_class, device
+) -> None:
     """Each torchmetrics micro average, applied per pair, is an oracle on tricky edge cases."""
     metric = AminoAcidMetric(alphabet).to(device)
 

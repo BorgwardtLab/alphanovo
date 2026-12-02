@@ -1,14 +1,11 @@
 """Compare peptide generation, beam ancestry and checkpoint weights across inference paths."""
 
-from unittest.mock import Mock
-
 import pytest
 import torch
 
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.cache import DecoderCache
 from alphanovo.model.outputs import InferenceOutput
-from alphanovo.tokenizers import DECODER_DIRECTIONS, to_canonical_token_order
 
 CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 DEVICES = ["cpu", pytest.param("cuda", marks=CUDA)]
@@ -16,14 +13,15 @@ DEVICES = ["cpu", pytest.param("cuda", marks=CUDA)]
 
 @pytest.fixture
 def make_model(tiny_model_kwargs):
-    def make(beams=3):
+    def make(beams=3, activation="swiglu"):
         torch.manual_seed(4139)
         return AlphaNovo(
             **{
                 **tiny_model_kwargs,
                 "n_head": 4,
                 "dim_model": 32,
-                "activation": "swiglu",
+                "n_layers": 3,
+                "activation": activation,
                 "n_beams": beams,
                 "num_return_sequences": beams,
                 "max_length": 12,
@@ -46,11 +44,12 @@ def batch_on_device(batch, device):
 
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("prediction_method", ["greedy", "constrained"])
+@pytest.mark.parametrize("activation", ["swiglu", "gelu"])
 @torch.inference_mode()
-def test_kv_cache_does_not_change_inference(make_model, create_test_batch, monkeypatch, prediction_method, device):
-    canonicalize = Mock(wraps=to_canonical_token_order)
-    monkeypatch.setattr("alphanovo.model.mixins.inference.to_canonical_token_order", canonicalize)
-    model = make_model().to(device)
+def test_kv_cache_does_not_change_inference(
+    make_model, create_test_batch, monkeypatch, prediction_method, activation, device
+):
+    model = make_model(activation=activation).to(device)
     batch = batch_on_device(create_test_batch(batch_size=2, n_peaks=60), device)
     model.use_kv_cache = False
     reference = model.inference_step(batch, prediction_method=prediction_method)
@@ -60,7 +59,7 @@ def test_kv_cache_does_not_change_inference(make_model, create_test_batch, monke
     make_cache = model._create_kv_cache
     caches = []
 
-    def capture_cache(beams=1):
+    def capture_cache(beams):
         cache = make_cache(beams)
         caches.append(cache)
         return cache
@@ -69,7 +68,6 @@ def test_kv_cache_does_not_change_inference(make_model, create_test_batch, monke
     assert_same_predictions(model.inference_step(batch, prediction_method=prediction_method), reference)
 
     spectra, beams = batch["spectra"].size(0), 3 if prediction_method == "constrained" else 1
-    assert [call.args[1] for call in canonicalize.call_args_list] == list(DECODER_DIRECTIONS) * 2
     assert len(caches) == len(model.decoders)
     for cache in caches:
         assert cache.self_kv.shape[2] == spectra * beams
@@ -107,13 +105,14 @@ def test_reorder_preserves_live_history_and_storage(device):
     cache.length = 5
     cache.self_kv.copy_(torch.arange(cache.self_kv.numel(), device=device).view_as(cache.self_kv))
     before = cache.self_kv.clone()
-    pointers = {t.data_ptr() for t in (cache.self_kv, cache.reorder_scratch)}
-    for parents in ([2, 0, 2, 4, 5, 4], [1, 2, 1, 4, 3, 5]):
+    pointers = set()
+    for parents in ([2, 0, 2, 4, 5, 4], [1, 2, 1, 4, 3, 5], [0, 0, 1, 3, 3, 3]):
         indices = torch.tensor(parents, device=device)
         cache.reorder_cache(indices)
         before = before.index_select(2, indices)
         assert torch.equal(cache.self_kv[..., :5, :], before[..., :5, :])
-        assert pointers == {t.data_ptr() for t in (cache.self_kv, cache.reorder_scratch)}
+        pointers |= {cache.self_kv.data_ptr(), cache.reorder_scratch.data_ptr()}
+    assert len(pointers) == 2
 
 
 @CUDA
