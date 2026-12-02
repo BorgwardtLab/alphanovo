@@ -93,7 +93,11 @@ def test_kv_cache_packs_weights_in_the_autocast_dtype(make_model, create_test_ba
             return caches[-1]
 
         monkeypatch.setattr(model, "_create_kv_cache", capture_cache)
-        assert_same_predictions(model.inference_step(batch, prediction_method="constrained"), reference)
+        cached = model.inference_step(batch, prediction_method="constrained")
+    assert torch.equal(cached.prediction, reference.prediction)
+    assert torch.equal(cached.chosen_direction, reference.chosen_direction)
+    torch.testing.assert_close(cached.token_scores, reference.token_scores, atol=1e-2, rtol=0.0)
+    torch.testing.assert_close(cached.conf, reference.conf, atol=1e-2, rtol=0.0)
     packed = [tensor for cache in caches for layer in cache.projections for tensor in layer]
     assert {tensor.dtype for tensor in packed} == {cache.cross_kv.dtype for cache in caches} == {torch.bfloat16}
 
