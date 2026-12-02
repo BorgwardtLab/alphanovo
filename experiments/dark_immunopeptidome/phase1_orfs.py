@@ -61,7 +61,12 @@ def canonical_sequences(reference_fasta: Path, contaminant_fastas: list[Path]) -
 
 
 def match_peptides(
-    peptides: set[str], orfs: pd.DataFrame, canonical: dict[str, str], max_substitutions: int
+    peptides: set[str],
+    orfs: pd.DataFrame,
+    canonical: dict[str, str],
+    max_substitutions: int,
+    *,
+    carbamidomethyl_amines: bool,
 ) -> pd.DataFrame:
     """Select the earliest ORF match only if no canonical explanation exists at any allowed depth.
 
@@ -76,6 +81,9 @@ def match_peptides(
     max_substitutions : int
         Maximum directional substitutions from MS sequence toward source proteins.
         Zero searches only exact I/L-normalized sequences.
+    carbamidomethyl_amines : bool
+        Whether the sample is alkylated, so that an added glycine may be carbamidomethyl; see
+        :class:`alphanovo.utils.mass_equivalent.MassEquivalentSearchOptions`.
 
     Returns
     -------
@@ -86,7 +94,9 @@ def match_peptides(
     orf_candidates = peptides - find_mass_equivalent_matches(
         peptides,
         canonical,
-        options=MassEquivalentSearchOptions(max_substitutions=max_substitutions, include_exact=True),
+        options=MassEquivalentSearchOptions(
+            max_substitutions=max_substitutions, include_exact=True, carbamidomethyl_amines=carbamidomethyl_amines
+        ),
     )
 
     hits = mpnst_dia.earliest_matches(

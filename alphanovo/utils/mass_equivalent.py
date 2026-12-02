@@ -3,10 +3,12 @@
 De novo sequencing can confuse mass-equivalent amino acid combinations:
 single AA <-> di-AA pairs (e.g. N <-> GG, Q <-> AG) and di-AA <-> di-AA
 pairs (e.g. AD <-> EG), plus one-directional deamidation reversions
-(predicted D -> reference N, predicted E -> reference Q). This module
-generates the mass-equivalent variants of a peptide, optionally composing
-several substitutions, and can check them against a set of known sequences or
-a FASTA proteome.
+(predicted D -> reference N, predicted E -> reference Q). Carbamidomethyl on
+an amine or a methionine has the composition of a glycine residue, so a
+prediction can also carry one glycine that the reference lacks. This module generates the
+mass-equivalent variants of a peptide, optionally composing several
+substitutions, and can check them against a set of known sequences or a FASTA
+proteome.
 """
 
 from collections import defaultdict
@@ -25,6 +27,20 @@ AA_MASS: dict[str, float] = {
     aa: float(mass) for aa, mass in zip(STANDARD_AMINO_ACIDS, calc_AA_masses(STANDARD_AMINO_ACIDS), strict=True)
 }
 CAM_MODIFICATION = "Carbamidomethyl@C"
+# Alkylation of cysteines with iodoacetamide or chloroacetamide also adds carbamidomethyl to
+# peptide N-termini, to lysine and histidine side chains and to methionine. The group has the
+# composition of a glycine residue, so a prediction spells it as a leading G ("^" anchors a
+# fragment to the peptide start) or as a G on either side of the modified residue. Each entry
+# removes that glycine.
+CARBAMIDOMETHYL_REVERSIONS: dict[str, tuple[str, ...]] = {
+    "^G": ("",),
+    "GK": ("K",),
+    "KG": ("K",),
+    "GH": ("H",),
+    "HG": ("H",),
+    "GM": ("M",),
+    "MG": ("M",),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,11 +58,24 @@ class MassEquivalentSearchOptions:
     chunk_size : int | None
         Original peptides expanded per search batch. By default, all peptides
         are searched together.
+    carbamidomethyl_amines : bool
+        The sample is alkylated with iodoacetamide or chloroacetamide. Each peptide is also
+        searched without one glycine at its start or beside a lysine, histidine or methionine
+        (:data:`CARBAMIDOMETHYL_REVERSIONS`); the removal is one of the
+        ``max_substitutions`` and composes with swaps in either order. A predicted
+        carbamidomethyl cysteine is not expanded into ``CG`` or ``GC``, because that
+        spelling needs a free reference cysteine. Turn it off for samples without
+        alkylation.
     """
 
     max_substitutions: int = 1
     include_exact: bool = False
     chunk_size: int | None = None
+    carbamidomethyl_amines: bool = True
+
+    def __post_init__(self) -> None:
+        if self.max_substitutions < 0:
+            raise ValueError(f"max_substitutions must be non-negative, got {self.max_substitutions}")
 
 
 def _mass_equivalent_pairs() -> list[tuple[str, str]]:
@@ -109,23 +138,38 @@ def build_swap_table() -> dict[str, tuple[str, ...]]:
 
 
 def _single_substitution_variants(peptide: str, swap_table: dict[str, tuple[str, ...]]) -> set[str]:
-    """Apply every table substitution once, at every position."""
+    """Apply every table substitution once, at every position.
+
+    A fragment prefixed with ``^`` is replaced only at the peptide start. Empty
+    variants are dropped.
+    """
     variants: set[str] = set()
     length = len(peptide)
     for pos in range(length):
         for fragment_len in (1, 2):
             if pos + fragment_len > length:
                 break
-            replacements = swap_table.get(peptide[pos : pos + fragment_len])
-            if replacements is None:
-                continue
+            fragment = peptide[pos : pos + fragment_len]
+            replacements = swap_table.get(fragment, ())
+            if pos == 0:
+                replacements += swap_table.get("^" + fragment, ())
             prefix = peptide[:pos]
             suffix = peptide[pos + fragment_len :]
             for replacement in replacements:
                 variant = prefix + replacement + suffix
-                if variant != peptide:
+                if variant and variant != peptide:
                     variants.add(variant)
     return variants
+
+
+def _with_reversions(
+    swap_table: dict[str, tuple[str, ...]], reversions: dict[str, tuple[str, ...]]
+) -> dict[str, tuple[str, ...]]:
+    """Add one-directional reversions to a swap table without dropping its own replacements."""
+    merged = dict(swap_table)
+    for fragment, replacements in reversions.items():
+        merged[fragment] = tuple(sorted({*merged.get(fragment, ()), *replacements}))
+    return merged
 
 
 def generate_variants(
@@ -234,7 +278,8 @@ def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
     """Generate mass-equivalent variants from a modified peptide string.
 
     Carbamidomethylated cysteine is expanded independently into ``CG`` and
-    ``GC`` at each modified site. Other residue-specific modification tokens are
+    ``GC`` at each modified site, which assumes a free cysteine in the reference
+    and so applies to samples without alkylation. Other residue-specific modification tokens are
     restored to their underlying amino acid, so ``[Oxidation@M]`` contributes
     ``M`` instead of being stripped.
 
@@ -297,22 +342,24 @@ def variant_map(
     peptide_to_modified : dict of str to set of str, or None
         Modified prediction strings giving modification-specific variants.
     options : MassEquivalentSearchOptions
-        Substitution depth and whether to include the exact sequence.
+        Substitution depth, whether to include the exact sequence and whether the
+        sample is alkylated.
 
     Returns
     -------
     dict of str to set of str
         Variant mapped to the peptides that generate it.
     """
+    if options.carbamidomethyl_amines:
+        table = _with_reversions(table, CARBAMIDOMETHYL_REVERSIONS)
     variant_to_peptides: dict[str, set[str]] = {}
     for peptide in peptides:
         normalized = normalize_peptide_sequence(peptide)
         if options.include_exact:
             variant_to_peptides.setdefault(normalized, set()).add(peptide)
-        if options.max_substitutions:
-            for variant in generate_variants(normalized, table, options.max_substitutions):
-                variant_to_peptides.setdefault(variant, set()).add(peptide)
-        if peptide_to_modified:
+        for variant in set().union(*variants_by_depth(normalized, table, options.max_substitutions)):
+            variant_to_peptides.setdefault(variant, set()).add(peptide)
+        if peptide_to_modified and not options.carbamidomethyl_amines:
             for modified in peptide_to_modified.get(peptide, ()):
                 for variant in generate_modified_mass_equivalent_variants(modified):
                     normalized_variant = normalize_peptide_sequence(variant)

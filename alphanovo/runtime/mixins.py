@@ -20,6 +20,7 @@ from torch.nn.utils.rnn import pad_sequence
 from alphanovo.dataset.augmentation import AugmentationConfig
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
+from alphanovo.model.confidence_head import ConfidenceHead
 from alphanovo.model.context import ContextConfig
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
@@ -502,7 +503,7 @@ class TrainingMixin:
         return str(other_lasts[1])
 
     def _load_model(self) -> None:
-        """Build the model with the checkpoint's vocabulary and load its weights."""
+        """Build the model with the checkpoint's vocabulary and load its weights, with its confidence head if any."""
         check_point_path = self._get_latest_checkpoint(self.config.inference.model.checkpoint)
         logger.info(f"Loading model from {check_point_path}")
         checkpoint = torch.load(check_point_path, map_location="cpu", weights_only=False)
@@ -519,6 +520,7 @@ class TrainingMixin:
         # This ensures PyTorch Lightning can properly place tensors on correct devices
         state_dict = {k: v.cpu() for k, v in state_dict.items()}
 
+        self.model.confidence_head = ConfidenceHead.from_checkpoint(checkpoint, state_dict=state_dict)
         result = self.model.load_state_dict(state_dict, strict=False)
         if result.missing_keys:
             raise RuntimeError(f"Checkpoint is missing required model weights: {result.missing_keys}")
@@ -577,6 +579,8 @@ class InferenceMixin:
             output.chosen_direction = output.chosen_direction.unsqueeze(1)
         if output.token_scores is not None and output.token_scores.dim() == 2:
             output.token_scores = output.token_scores.unsqueeze(1)
+        if output.head_confidence is not None and output.head_confidence.dim() == 1:
+            output.head_confidence = output.head_confidence.unsqueeze(1)
         if output.spec_idx is None:
             raise ValueError("Predictions without spec_idx cannot be split into blocks of spectra.")
         order = torch.argsort(output.spec_idx, stable=True)
@@ -606,6 +610,9 @@ class InferenceMixin:
         token_scores_flat = (
             output.token_scores.reshape(batch_size * num_beams, -1) if output.token_scores is not None else None
         )
+        head_confidence_flat = (
+            output.head_confidence.reshape(batch_size * num_beams) if output.head_confidence is not None else None
+        )
         spec_idx_flat = output.spec_idx.repeat_interleave(num_beams)
         gt_flat = output.gt_tokens.repeat_interleave(num_beams, dim=0) if output.gt_tokens is not None else None
         prec_flat = output.precursors.repeat_interleave(num_beams, dim=0)
@@ -625,6 +632,7 @@ class InferenceMixin:
             isolation_windows=isolation_windows_flat,
             chosen_direction=chosen_direction_flat,
             token_scores=token_scores_flat,
+            head_confidence=head_confidence_flat,
         )
         predicted_mz = self.alphabet.calc_mass_batch_from_tokens(pred_flat, prec_flat[:, 1].long())
         predictions_df = InferenceOutput.to_df(flat_output)

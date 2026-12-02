@@ -1,0 +1,12 @@
+# Lightweight confidence-head fitting overrides for fixture-sized tests.
+defaults:
+  - default
+  - _self_
+
+training:
+  batch_size: 2
+  max_epochs: 2
+  warmup_iters: 0.1
+
+labels:
+  validation_peptide_folds: 2

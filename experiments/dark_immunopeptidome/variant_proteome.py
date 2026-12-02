@@ -694,7 +694,8 @@ def shuffled_controls(targets: list[str], proteins: dict[str, str], settings: di
         Reference proteins the controls are screened against.
     settings : dict
         ``control_replicates``, ``control_seed``, ``control_max_rounds``, ``control_chunk_size``
-        (draws expanded per batch of the reference screen) and ``max_substitutions``.
+        (draws expanded per batch of the reference screen), ``max_substitutions`` and
+        ``extension.carbamidomethyl_amines``.
     workers : int
         Processes screening batches of draws against the reference.
 
@@ -705,7 +706,10 @@ def shuffled_controls(targets: list[str], proteins: dict[str, str], settings: di
     """
     replicates = settings["control_replicates"]
     screen = MassEquivalentSearchOptions(
-        max_substitutions=settings["max_substitutions"], include_exact=True, chunk_size=settings["control_chunk_size"]
+        max_substitutions=settings["max_substitutions"],
+        include_exact=True,
+        chunk_size=settings["control_chunk_size"],
+        carbamidomethyl_amines=settings["extension"]["carbamidomethyl_amines"],
     )
     rng = np.random.default_rng(settings["control_seed"])
     residues = {target: np.array(list(target)) for target in targets}

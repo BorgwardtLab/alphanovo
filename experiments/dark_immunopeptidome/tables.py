@@ -113,7 +113,12 @@ def category_counts(matrix: pd.DataFrame) -> pd.DataFrame:
 
 
 def screen_overlap(
-    screen: pd.DataFrame, matrix: pd.DataFrame, source_exclusions: set[str], max_substitutions: int
+    screen: pd.DataFrame,
+    matrix: pd.DataFrame,
+    source_exclusions: set[str],
+    max_substitutions: int,
+    *,
+    carbamidomethyl_amines: bool,
 ) -> pd.DataFrame:
     """Which screened peptides the re-searched noncanonical population reaches."""
     normalized = screen["peptide"].map(normalize_peptide_sequence)
@@ -122,7 +127,9 @@ def screen_overlap(
         for name in (mpnst_dia.CANONICAL, mpnst_dia.NONCANONICAL)
     }
     source_match = normalized.isin(source_exclusions)
-    options = MassEquivalentSearchOptions(max_substitutions=max_substitutions, include_exact=True)
+    options = MassEquivalentSearchOptions(
+        max_substitutions=max_substitutions, include_exact=True, carbamidomethyl_amines=carbamidomethyl_amines
+    )
     reached = {
         name: set(normalized) & variant_map(list(peptides), build_swap_table(), None, options).keys()
         for name, peptides in populations.items()
@@ -278,6 +285,7 @@ def main(
         orfs,
         reference_proteins,
         settings["max_substitutions"],
+        carbamidomethyl_amines=settings["extension"]["carbamidomethyl_amines"],
     )
     recovery = phase1_orfs.recovery_by_tier(hits, orfs)
     screen = mark_phase1_orfs(screen, hits)
@@ -301,7 +309,13 @@ def main(
     mapped = scanned & set(targets)
     hits_per_replicate = variant_proteome.control_hits(controls, scanned)
     matrix = assign_sources(matrix, dict.fromkeys(mapped, mpnst_dia.MAPPED))
-    overlap = screen_overlap(screen, matrix, source_peptides, settings["max_substitutions"])
+    overlap = screen_overlap(
+        screen,
+        matrix,
+        source_peptides,
+        settings["max_substitutions"],
+        carbamidomethyl_amines=settings["extension"]["carbamidomethyl_amines"],
+    )
     reidentified = reidentified_screen(overlap)
     outputs = {
         "mpnst_detections": matrix,

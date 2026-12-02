@@ -150,6 +150,19 @@ Annotation and export retain AlphaNovo's restriction to peptides of 1–50
 residues. For a single residue, alphabase returns NaN for sequence coverage and
 normalized count because there are no cleavage sites.
 
+A checkpoint gets its confidence head between training and inference: train, fit the head,
+infer. `scripts/fit_confidence_head.py` decodes labelled spectra with the inference settings and writes the
+checkpoint with the head added. Inference then runs the head whenever the checkpoint holds one and writes its
+probability to `head_confidence`. See [the confidence head](docs/confidence_head.md).
+
+```bash
+uv run python scripts/fit_confidence_head.py \
+  inference.model.checkpoint=outputs/checkpoints/model.ckpt \
+  confidence_head.spectra=data/labelled.hdf \
+  confidence_head.output=outputs/checkpoints/model_with_head.ckpt \
+  data.dataset_type=in_memory
+```
+
 For one metrics row per input file, use `scripts/evaluate_per_file.py`.
 
 ## Spectrum conversion

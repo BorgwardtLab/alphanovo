@@ -257,6 +257,7 @@ def control_settings():
             "control_max_rounds": max_rounds,
             "control_chunk_size": 2,
             "max_substitutions": max_substitutions,
+            "extension": {"carbamidomethyl_amines": False},
         }
 
     return build

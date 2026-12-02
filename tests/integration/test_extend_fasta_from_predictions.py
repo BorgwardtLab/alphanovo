@@ -53,6 +53,7 @@ def invoke_extend_fasta(
     score_min: str | float,
     use_anchor_bags: bool,
     mass_equiv: bool | None = None,
+    carbamidomethyl_amines: bool | None = None,
     log_file: Path | None = None,
 ):
     args = [
@@ -68,6 +69,8 @@ def invoke_extend_fasta(
     args.append("--use-anchor-bags" if use_anchor_bags else "--no-use-anchor-bags")
     if mass_equiv is not None:
         args.append("--mass-equiv" if mass_equiv else "--no-mass-equiv")
+    if carbamidomethyl_amines is not None:
+        args.append("--carbamidomethyl-amines" if carbamidomethyl_amines else "--no-carbamidomethyl-amines")
     if log_file is not None:
         args.extend(["--log-file", str(log_file)])
 
@@ -157,6 +160,23 @@ def test_coverage_requirement_keeps_bag_spellings_as_reference_explanations(exte
     options = FilterOptions(score_min=0.5, use_mass_equiv=False, require_full_coverage=True)
     extend_fasta([str(predictions_path)], [fasta_path], output_path, options)
     assert read_fasta_entries(output_path) == {"prot1": "MKAAWQMFYHPTIDEKAAGG"}
+
+
+@pytest.mark.parametrize(("carbamidomethyl_amines", "appended"), [(True, ["AAGPTIDER"]), (False, None)])
+def test_carbamidomethyl_amine_rule_keeps_reference_peptides_with_an_added_glycine_out(
+    extend_fasta_paths, carbamidomethyl_amines, appended
+) -> None:
+    """Only a glycine at the start or beside a lysine or histidine is read as carbamidomethyl."""
+    fasta_path, predictions_path, output_path = extend_fasta_paths
+    write_fasta(fasta_path, {"prot1": "MKAAPTIDERWWPEKTHDER"})
+    predictions = ["GAAPTIDER", "WWPEGKTHDER", "WWPEKTHGDER", "AAGPTIDER"]
+    pd.DataFrame({"peptide_prediction_detokenized_unmodified": predictions, "score": [0.9] * len(predictions)}).to_csv(
+        predictions_path, index=False
+    )
+    options = FilterOptions(score_min=0.5, use_anchor_bags=False, carbamidomethyl_amines=carbamidomethyl_amines)
+    extend_fasta([str(predictions_path)], [fasta_path], output_path, options)
+    entries = read_fasta_entries(output_path)
+    assert sorted(sequence for name, sequence in entries.items() if name != "prot1") == sorted(appended or predictions)
 
 
 def test_extend_fasta_no_peptides_pass_filter(extend_fasta_paths: tuple[Path, Path, Path], test_peptide_with_k) -> None:
@@ -511,7 +531,7 @@ class TestIndependentPeptideFiltering:
     def test_cam_modification_counts_as_mass_equivalent(
         self, extend_fasta_paths, reference_peptide, unmodified, modified
     ):
-        """CAM-modified cysteine variants should be handled by mass equivalence."""
+        """Without alkylation, a predicted CAM cysteine may be a free cysteine beside a glycine."""
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": f"XYZ{reference_peptide}XYZ"})
 
@@ -529,6 +549,7 @@ class TestIndependentPeptideFiltering:
             output_path,
             score_min="0.9",
             use_anchor_bags=False,
+            carbamidomethyl_amines=False,
         )
 
         entries = read_fasta_entries(output_path)
@@ -586,6 +607,7 @@ class TestIndependentPeptideFiltering:
             score_min="0.9",
             use_anchor_bags=False,
             mass_equiv=False,
+            carbamidomethyl_amines=False,
         )
 
         entries = read_fasta_entries(output_path)

@@ -6,6 +6,7 @@ import time
 from collections.abc import Iterable, Iterator
 from datetime import timedelta
 from pathlib import Path
+from typing import cast
 
 import lightning.pytorch as pl
 import pandas as pd
@@ -17,6 +18,17 @@ from omegaconf import DictConfig
 
 from alphanovo.dataset.arrow_dataset import read_hf_split_num_examples
 from alphanovo.dataset.dataset import InMemoryDataset
+from alphanovo.model.alphanovo import ConfidenceHeadEvidence
+from alphanovo.model.confidence_head import (
+    ConfidenceHead,
+    ConfidenceHeadConfig,
+    checkpoint_with_head,
+    concatenated,
+    cut_list_features,
+    fit,
+    fit_trainer,
+    stacked,
+)
 from alphanovo.model.distributed import gather_all_predictions, log_rank_zero
 from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
 from alphanovo.runtime.schedule import TrainingSchedule
@@ -351,6 +363,104 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             weights_only=False,
         )
         log_rank_zero("info", "Wrapped up training loop.")
+
+    def fit_confidence_head(
+        self,
+        spectra: str | Path | Iterable[str | Path],
+        output_path: str | Path,
+    ) -> tuple[ConfidenceHead, float]:
+        """Fit a confidence head post-training on labelled spectra and write the updated checkpoint.
+
+        Parameters
+        ----------
+        spectra : str | Path | Iterable[str | Path]
+            Labelled HDF spectrum library path(s) or Arrow split directory.
+        output_path : str | Path
+            Destination Lightning checkpoint path with the fitted head added or replaced.
+
+        The fit reads ``self.config.confidence_head`` and runs on one device of ``compute.accelerator``.
+
+        Returns
+        -------
+        head : ConfidenceHead
+            The fitted confidence head on CPU in evaluation mode.
+        validation_loss : float
+            Weighted candidate loss on the held-out validation spectra.
+        """
+        resolved_config = ConfidenceHeadConfig.from_mapping(self.config.confidence_head)
+        test_paths = [str(spectra)] if isinstance(spectra, (str, Path)) else [str(path) for path in spectra]
+        self.initialize_model(load_weights=True)
+        self.initialize_data_module(test_paths=test_paths)
+        self.datamodule.setup(stage="test")
+        trainer = fit_trainer(
+            resolved_config.training,
+            accelerator=self.config.compute.accelerator,
+            loggers=self.loggers or False,
+            callbacks=[LearningRateMonitor(logging_interval="step")] if self.loggers else None,
+            default_root_dir=self.config.logs.path,
+        )
+        model = self.model
+        alphabet = model.alphabet
+        # One dataloader on one device: predict returns one prediction per batch.
+        predictions = cast(
+            "list[dict[str, torch.Tensor]]",
+            trainer.predict(
+                ConfidenceHeadEvidence(model, resolved_config),
+                dataloaders=self.datamodule.predict_dataloader(include_labels=True),
+            ),
+        )
+        parts = {name: [prediction[name] for prediction in predictions] for name in predictions[0]}
+        # The trainer's predict loop holds this same list; clearing it lets concatenated() free each batch.
+        predictions.clear()
+
+        tokens = stacked(parts["tokens"], alphabet.padding_idx)
+        states = concatenated(parts["states"])
+        token_features = stacked(parts["token_features"], 0.0)
+        residue_correct = stacked(parts["residue_correct"], padding_value=False)
+        conf, generating_direction, precursors, correct, validation = (
+            torch.cat(parts[name]) for name in ("conf", "generating_direction", "precursors", "correct", "validation")
+        )
+        parts.clear()
+
+        features, rank = cut_list_features(
+            tokens,
+            token_features,
+            conf,
+            generating_direction,
+            precursors[:, 1],
+            precursors[:, 2],
+            alphabet,
+            model.isotope_error_range,
+            feature_config=resolved_config.features,
+        )
+        head, validation_loss = fit(
+            tokens,
+            states,
+            token_features,
+            features,
+            rank,
+            residue_correct,
+            correct,
+            validation,
+            alphabet,
+            resolved_config.seed,
+            feature_config=resolved_config.features,
+            training_config=resolved_config.training,
+            trainer=trainer,
+        )
+        checkpoint_path = self._get_latest_checkpoint(self.config.inference.model.checkpoint)
+        checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+        destination = Path(output_path)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(checkpoint_with_head(checkpoint, head), destination)
+        logger.info(
+            "Fitted on {:,} spectra, {:,} more left out; validation loss {:.4f}; written to {}",
+            int((~validation).sum()),
+            int(validation.sum()),
+            validation_loss,
+            destination,
+        )
+        return head, validation_loss
 
     def prepare_inference(self) -> None:
         """Initialize the inference trainer and load model weights once.
