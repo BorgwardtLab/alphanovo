@@ -13,6 +13,7 @@ from transformers.modeling_outputs import BaseModelOutput
 from transformers.utils.generic import ModelOutput
 
 from alphanovo.dataset.types import BatchDict
+from alphanovo.model.confidence_head import LOG_PROBABILITY_MIN, CandidateEvidence, ConfidenceHead, scored_tokens
 from alphanovo.model.context import ContextConfig, build_context_components, project_context
 from alphanovo.model.decoder import DecoderOutput, PeptideDecoder, PrecursorEncodingMode
 from alphanovo.model.denovo import DeNovoModel
@@ -35,6 +36,7 @@ from alphanovo.tokenizers import (
     DECODER_DIRECTIONS,
     Alphabet,
     DecodeDirection,
+    aligned_values_to_canonical_order,
     validate_decode_direction,
 )
 from alphanovo.utils.window_metadata import PrecursorMatchMode, validate_precursor_match_mode
@@ -311,6 +313,7 @@ class AlphaNovo(
                 for direction in DECODER_DIRECTIONS
             }
         )
+        self.confidence_head: ConfidenceHead | None = None
         self.softmax = torch.nn.Softmax(2)
         self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(
             ignore_index=self.padding_idx,
@@ -786,12 +789,83 @@ class AlphaNovo(
         batch: BatchDict,
         *_args: Any,
     ) -> InferenceOutput:
-        """Return each spectrum's highest-scoring candidates merged across both directions."""
+        """Return each spectrum's highest-scoring candidates merged across both directions.
+
+        With a ``confidence_head`` the output also holds its confidence of the best candidates (``head_confidence``).
+        """
         gt_tokens = batch.get("gt_tokens")
         inference_batch: BatchDict = {**batch, "gt_tokens": None}
-        output = self.inference_step(inference_batch, prediction_method=self.prediction_method)
+        if self.confidence_head is None:
+            output = self.inference_step(inference_batch, prediction_method=self.prediction_method)
+        else:
+            output, evidence = self.decode_with_evidence(inference_batch, int(self.confidence_head.n_candidates))
+            output.head_confidence = self.confidence_head.confidence(
+                evidence,
+                output.conf,
+                output.chosen_direction,
+                inference_batch["precursors"],
+                self.alphabet,
+                self.isotope_error_range,
+            )
         output.gt_tokens = gt_tokens
         return output
+
+    @torch.no_grad()
+    def decode_with_evidence(self, batch: BatchDict, n_candidates: int) -> tuple[InferenceOutput, CandidateEvidence]:
+        """Decode spectra and pass their best candidates through both decoders once more with teacher forcing.
+
+        Parameters
+        ----------
+        batch : BatchDict
+            Spectra and precursors without labels.
+        n_candidates : int
+            Most best candidates of every spectrum that pass the decoders again.
+
+        Returns
+        -------
+        output : InferenceOutput
+            The output of :meth:`inference_step` with ``self.prediction_method``.
+        evidence : CandidateEvidence
+            Evidence for the best ``min(N, n_candidates)`` candidates of every spectrum.
+        """
+        encoder_output, context = self._encode_batch(batch)
+        output = self._fuse_direction_outputs(
+            self._directional_inference_step(
+                batch, prediction_method=self.prediction_method, encoder_output=encoder_output, context=context
+            )
+        )
+        prediction = cast("torch.Tensor", output.prediction)
+        candidates = (prediction if prediction.dim() == 3 else prediction.unsqueeze(1))[:, :n_candidates]
+        candidates = candidates[..., : int((candidates != self.padding_idx).sum(dim=-1).max())]
+        length = candidates.size(-1)
+        positions = torch.arange(length, device=candidates.device).expand(len(candidates), -1)
+        states, token_features = [], []
+        for tokens in candidates.unbind(dim=1):
+            tokens_by_direction = {
+                direction: self._tokens_for_direction(tokens, direction) for direction in DECODER_DIRECTIONS
+            }
+            decoder_outputs = self._decode_teacher_forced(
+                encoder_output, batch["precursors"], tokens_by_direction, context=context, return_aux_cache=True
+            )
+            rank_states, log_probabilities, entropies = [], [], []
+            for direction, decoder_output in decoder_outputs.items():
+                direction_tokens = tokens_by_direction[direction]
+                canonical = aligned_values_to_canonical_order(positions, direction_tokens, direction, self.alphabet)
+                log_probability = torch.log_softmax(decoder_output.logits[:, :length].float(), dim=-1)
+                entropy = -(log_probability.exp() * log_probability).sum(dim=-1)
+                token_log_probability = log_probability.gather(-1, direction_tokens.unsqueeze(-1)).squeeze(-1)
+                hidden = decoder_output.aux.hidden_states[:, :length]
+                rank_states.append(hidden.gather(1, canonical.unsqueeze(-1).expand(-1, -1, hidden.size(-1))))
+                log_probabilities.append(token_log_probability.gather(1, canonical).clamp_min(LOG_PROBABILITY_MIN))
+                entropies.append(entropy.gather(1, canonical))
+            states.append(torch.cat(rank_states, dim=-1))
+            token_features.append(torch.stack([*log_probabilities, *entropies], dim=-1))
+        scored = scored_tokens(candidates, self.padding_idx).unsqueeze(-1)
+        return output, CandidateEvidence(
+            tokens=candidates,
+            states=torch.stack(states, dim=1),
+            token_features=torch.stack(token_features, dim=1) * scored,
+        )
 
     def on_train_epoch_end(self) -> None:
         """Hook called at the end of each training epoch.

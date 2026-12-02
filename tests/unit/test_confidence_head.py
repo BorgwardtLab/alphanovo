@@ -1,0 +1,212 @@
+import math
+from unittest.mock import MagicMock
+
+import pytest
+import torch
+from pyprojroot import here
+from typer.testing import CliRunner
+
+from alphanovo.cli.confidence_head import app
+from alphanovo.dataset.types import BatchDict
+from alphanovo.model import confidence_head
+from alphanovo.model.alphanovo import AlphaNovo
+from alphanovo.model.confidence_head import (
+    FEATURE_NAMES,
+    TOKEN_FEATURE_NAMES,
+    CandidateEvidence,
+    ConfidenceHead,
+    candidate_features,
+    candidate_labels,
+    cut_list_features,
+    fit,
+)
+from alphanovo.tokenizers import Alphabet
+
+DIM_MODEL = 8
+
+
+def peptide_tokens(alphabet: Alphabet, peptide: str) -> list[int]:
+    return [alphabet.cls_idx, *[alphabet.tok_to_idx[residue] for residue in peptide], alphabet.eos_idx, 0]
+
+
+def untrained_head(alphabet: Alphabet, dim_model: int, n_candidates: int) -> ConfidenceHead:
+    scale = (
+        torch.zeros(len(FEATURE_NAMES)),
+        torch.ones(len(FEATURE_NAMES)),
+        torch.zeros(len(TOKEN_FEATURE_NAMES)),
+        torch.ones(len(TOKEN_FEATURE_NAMES)),
+    )
+    return ConfidenceHead(dim_model, alphabet.vocab_size, scale, n_candidates).eval()
+
+
+@pytest.fixture
+def decode(alphabet: Alphabet) -> dict:
+    """One spectrum, three candidates: a peptide, its leucine spelling, and one with another residue mass.
+
+    The second candidate comes from the C-to-N decoder, which gives none of its tokens less than 0.99.
+    """
+    tokens = torch.tensor([[peptide_tokens(alphabet, peptide) for peptide in ("PEPTIDEK", "PEPTLDEK", "PEPSIDEK")]])
+    scored = (tokens != 0) & (torch.arange(tokens.size(-1)) > 0)
+    n_to_c = torch.full(tokens.shape, 0.995)
+    n_to_c[..., 3] = 0.4
+    c_to_n = torch.full(tokens.shape, 0.99)
+    log_probability = torch.stack([n_to_c, c_to_n], dim=-1).log()
+    token_features = torch.cat([log_probability, -log_probability], dim=-1) * scored.unsqueeze(-1)
+    charge = torch.tensor([2.0])
+    return {
+        "evidence": CandidateEvidence(tokens, torch.randn(*tokens.shape, 2 * DIM_MODEL), token_features),
+        "conf": torch.tensor([[0.9, 0.8, 0.7 - 1.0]]),
+        "generating_direction": torch.tensor([[0, 1, 0]]),
+        "charge": charge,
+        "precursor_mz": alphabet.calc_mass_batch_from_tokens(tokens[0, :1], charge),
+    }
+
+
+def feature(features: torch.Tensor, name: str) -> list[float]:
+    return features[0, :, FEATURE_NAMES.index(name)].tolist()
+
+
+def test_candidate_features_read_both_decoders_and_the_list(alphabet: Alphabet, decode: dict) -> None:
+    features = candidate_features(**decode, alphabet=alphabet, isotope_error_range=(0, 1))
+
+    assert feature(features, "matches_precursor") == [1.0, 1.0, 0.0]
+    assert feature(features, "score_without_precursor_penalty") == pytest.approx([0.9, 0.8, 0.7])
+    assert feature(features, "n_to_c_min_log_probability")[0] == pytest.approx(math.log(0.4))
+    assert feature(features, "c_to_n_mean_log_probability")[0] == pytest.approx(math.log(0.99))
+    # The probability features read the decoder that generated each candidate.
+    assert feature(features, "tokens_below_0.5") == pytest.approx([1 / 9, 0.0, 1 / 9])
+    assert feature(features, "candidate_rank") == pytest.approx([0.0, 1 / 3, 2 / 3])
+    # The leucine spelling is the same answer, so the alternative to the first candidate is the third.
+    assert feature(features, "has_lower_ranked_alternative") == [1.0, 1.0, 0.0]
+    assert feature(features, "score_gap_to_alternative")[0] == pytest.approx(0.9 - (0.7 - 1.0))
+    assert feature(features, "precursor_error")[0] == pytest.approx(0.0, abs=1e-3)
+
+
+def test_cut_list_features_describe_every_shorter_list(alphabet: Alphabet, decode: dict) -> None:
+    features, rank = cut_list_features(**decode, alphabet=alphabet, isotope_error_range=(0, 1))
+
+    assert rank.tolist() == [0, 0, 1, 0, 1, 2]
+    assert features.shape == (1, 6, len(FEATURE_NAMES))
+    # Alone in its list, the first candidate has no alternative; the third candidate supplies one in the full list.
+    assert feature(features, "has_lower_ranked_alternative") == [0.0, 0.0, 0.0, 1.0, 1.0, 0.0]
+
+
+def test_candidate_labels_take_lysine_and_glutamine_apart(alphabet: Alphabet) -> None:
+    candidates = torch.tensor([[peptide_tokens(alphabet, peptide) for peptide in ("PEPTLDEK", "PEPTIDEQ")]])
+
+    residue_correct, correct = candidate_labels(
+        alphabet, candidates, torch.tensor([peptide_tokens(alphabet, "PEPTIDEK")])
+    )
+
+    assert correct.tolist() == [[True, False]]
+    assert residue_correct[0, 1, 1:9].tolist() == [True] * 7 + [False]
+    assert not residue_correct[..., [0, 9, 10]].any()
+
+
+def test_fit_learns_what_the_score_misses(alphabet: Alphabet, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    monkeypatch.setattr(confidence_head, "BATCH_SPECTRA", 8)
+    monkeypatch.setattr(confidence_head, "EPOCHS", 10)
+    generator = torch.Generator().manual_seed(0)
+    n_spectra = 1000
+    tokens = torch.tensor(peptide_tokens(alphabet, "PEPTIDEK")).expand(n_spectra, 2, -1)
+    evidence = CandidateEvidence(
+        tokens,
+        torch.randn(*tokens.shape, 2 * DIM_MODEL, generator=generator),
+        torch.randn(*tokens.shape, len(TOKEN_FEATURE_NAMES), generator=generator),
+    )
+    features = torch.randn(n_spectra, 2, len(FEATURE_NAMES), generator=generator)
+    features[..., FEATURE_NAMES.index("score_odds")] = 0.0
+    correct = features[..., FEATURE_NAMES.index("tokens_below_0.99")] < 0
+    validation = torch.arange(n_spectra) % 5 == 0
+
+    head, _ = fit(
+        evidence, features, torch.arange(2), torch.zeros(tokens.shape, dtype=torch.bool), correct, validation, alphabet
+    )
+    head.save(tmp_path / "head.pt", alphabet)
+    loaded = ConfidenceHead.load(tmp_path / "head.pt", alphabet)
+
+    held_out = evidence.tokens[validation], evidence.states[validation], evidence.token_features[validation]
+    with torch.no_grad():
+        logits = loaded(CandidateEvidence(*held_out), features[validation], alphabet.padding_idx, alphabet.eos_idx)[1]
+    assert ((logits > 0) == correct[validation]).float().mean() > 0.9
+
+
+@pytest.fixture
+def beam_model(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> AlphaNovo:
+    """A beam decode whose token probabilities are the decoders' own.
+
+    Before ``min_peptide_len`` residues the decode blocks EOS and renormalises the probabilities of the other tokens.
+    """
+    model = AlphaNovo(
+        **{
+            **tiny_model_kwargs,
+            "num_return_sequences": 4,
+            "n_beams": 4,
+            "use_constraints": False,
+            "prediction_method": "constrained",
+            "min_peptide_len": 0,
+        }
+    )
+    model._trainer = mock_trainer
+    return model.eval()
+
+
+def test_second_pass_reproduces_the_decode_token_probabilities(
+    beam_model: AlphaNovo, create_test_batch: callable
+) -> None:
+    batch: BatchDict = {**create_test_batch(batch_size=3, n_peaks=20), "gt_tokens": None}
+
+    output, evidence = beam_model.decode_with_evidence(batch, 3)
+
+    generating = output.chosen_direction[:, :3, None, None].expand(-1, -1, evidence.tokens.size(-1), 1)
+    probability = evidence.token_features[..., :2].gather(-1, generating).squeeze(-1).exp()
+    token_scores = output.token_scores[:, :3, : evidence.tokens.size(-1)]
+    scored = token_scores > 0
+    assert evidence.states.shape == (*evidence.tokens.shape, 2 * beam_model.dim_model)
+    torch.testing.assert_close(probability[scored], token_scores[scored])
+
+
+def test_predict_step_states_the_head_confidence_of_the_best_candidates(
+    beam_model: AlphaNovo, create_test_batch: callable
+) -> None:
+    batch = create_test_batch(batch_size=3, n_peaks=20)
+    without_head = beam_model.predict_step(batch, 0)
+    beam_model.confidence_head = untrained_head(beam_model.alphabet, beam_model.dim_model, 2)
+
+    output = beam_model.predict_step(batch, 0)
+
+    torch.testing.assert_close(output.conf, without_head.conf)
+    torch.testing.assert_close(output.prediction, without_head.prediction)
+    assert ((output.head_confidence[:, :2] > 0) & (output.head_confidence[:, :2] < 1)).all()
+    assert output.head_confidence[:, 2:].isnan().all()
+
+
+def test_fit_command_writes_a_head_for_the_checkpoint(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    monkeypatch.setattr(confidence_head, "BATCH_SPECTRA", 2)
+    checkpoint = here() / "tests/test_data/tiny_alphanovo.ckpt"
+
+    result = CliRunner().invoke(
+        app,
+        [
+            str(here() / "tests/test_data/Homo_sapiens.hdf"),
+            "--output",
+            str(tmp_path / "head.pt"),
+            "--n-candidates",
+            "3",
+            "--",
+            f"inference.model.checkpoint={checkpoint}",
+            "data=test",
+            "model=test",
+            "preprocessing=test",
+            "compute=test",
+            "loaders=test",
+            "model.n_beams=2",
+            "model.num_return_sequences=2",
+            f"logs.path={tmp_path / 'logs'}",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    alphabet = Alphabet.from_checkpoint(torch.load(checkpoint, map_location="cpu", weights_only=False))
+    # The decode returns two candidates, fewer than asked for.
+    assert int(ConfidenceHead.load(tmp_path / "head.pt", alphabet).n_candidates) == 2

@@ -17,6 +17,7 @@ from omegaconf import DictConfig
 
 from alphanovo.dataset.arrow_dataset import read_hf_split_num_examples
 from alphanovo.dataset.dataset import InMemoryDataset
+from alphanovo.model.confidence_head import ConfidenceHead
 from alphanovo.model.distributed import gather_all_predictions, log_rank_zero
 from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
 from alphanovo.runtime.schedule import TrainingSchedule
@@ -400,6 +401,8 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         """
         self._initialize_inference_trainer()
         self.initialize_model(load_weights=True)
+        if self.config.inference.confidence_head is not None:
+            self.model.confidence_head = ConfidenceHead.load(self.config.inference.confidence_head, self.model.alphabet)
 
     def evaluate_prepared(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results | None:
         """Run one evaluation pass with an already-prepared trainer and model.

@@ -50,6 +50,9 @@ class InferenceOutput(ModelOutput):
         Per-token probability of each predicted token, aligned index-for-index
         with ``prediction`` (same shape); unscored positions (padding, and the
         leading CLS of beam outputs) hold 0.0.
+    head_confidence : torch.Tensor | None
+        Probability from the confidence head that each prediction is right, shaped like ``conf``; NaN for the
+        candidates behind those the head describes. ``None`` without a head.
     """
 
     logits: torch.Tensor | None = None
@@ -63,6 +66,7 @@ class InferenceOutput(ModelOutput):
     logits_decode_direction: DecodeDirection | None = None
     chosen_direction: torch.Tensor | None = None
     token_scores: torch.Tensor | None = None
+    head_confidence: torch.Tensor | None = None
 
     def __post_init__(self) -> None:
         """Validate tensor coordinate-system metadata."""
@@ -90,6 +94,7 @@ class InferenceOutput(ModelOutput):
             logits_decode_direction=self.logits_decode_direction,
             chosen_direction=_cpu(self.chosen_direction),
             token_scores=_cpu(self.token_scores),
+            head_confidence=_cpu(self.head_confidence),
         )
 
     @classmethod
@@ -218,6 +223,7 @@ class InferenceOutput(ModelOutput):
             logits_decode_direction=logits_decode_direction,
             chosen_direction=cls._gather_attribute(outputs_cpu, "chosen_direction"),
             token_scores=cls._gather_attribute_unequal_shape(outputs_cpu, alphabet, "token_scores"),
+            head_confidence=cls._gather_attribute(outputs_cpu, "head_confidence"),
         )
 
     def to_df(self) -> pd.DataFrame:
@@ -233,6 +239,7 @@ class InferenceOutput(ModelOutput):
             - peptide_prediction: Predicted peptide tokens
             - conf: Confidence scores (1D for greedy, 2D for beam search)
             - spec_idx: Spectrum indices
+            - head_confidence: Confidence-head probability, omitted without a head
             - chosen_direction: Decode direction that produced each fused
               prediction (``"n_to_c"``/``"c_to_n"``), omitted for unfused outputs
             - isolation_window_target_mz: Isolation-window center m/z, if available
@@ -255,6 +262,8 @@ class InferenceOutput(ModelOutput):
         }
         if self.token_scores is not None:
             data["aa_scores"] = self.token_scores.tolist()
+        if self.head_confidence is not None:
+            data["head_confidence"] = self.head_confidence.tolist()
         if self.chosen_direction is not None:
             data["chosen_direction"] = [
                 DECODER_DIRECTIONS[row] if isinstance(row, int) else [DECODER_DIRECTIONS[i] for i in row]
