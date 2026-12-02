@@ -33,6 +33,8 @@ peptides, chosen by hash, selects the epoch.
 uv run python scripts/inference.py ... inference.confidence_head=confidence_head.pt
 ```
 
-The head reads the best four candidates of a decode, or all of them when the decode returns fewer, so it serves any
-number of beams without a refit. Candidates behind the fourth get no confidence. Decode with the precursor match mode
+The head reads the best four candidates of a decode, or all of them when the decode returns fewer, so one fitted head
+scores decodes with any number of beams. A decode that returns a single candidate leaves the head no candidate list to
+compare, and the head then separates right from wrong candidates less well than on four. Candidates behind the fourth get
+no confidence. Decode with the precursor match mode
 the head was fitted on, because the head cannot check it and it changes the score.
