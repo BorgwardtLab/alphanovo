@@ -230,7 +230,7 @@ def test_stacked_pads_every_batch_to_the_longest_candidate() -> None:
     assert batches == []
 
 
-def test_fit_adds_the_head_to_the_checkpoint_inference_loads(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+def test_fit_adds_or_replaces_the_head_inference_loads(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.setattr(confidence_head, "BATCH_SPECTRA", 2)
     checkpoint = here() / "tests/test_data/tiny_alphanovo.ckpt"
     overrides = [
@@ -257,12 +257,26 @@ def test_fit_adds_the_head_to_the_checkpoint_inference_loads(monkeypatch: pytest
         inference_config = compose(
             config_name="inference", overrides=[f"inference.model.checkpoint={tmp_path / 'with_head.ckpt'}", *overrides]
         )
+        refit_config = compose(
+            config_name="confidence_head",
+            overrides=[
+                f"confidence_head.spectra={here() / 'tests/test_data/Homo_sapiens.hdf'}",
+                f"confidence_head.output={tmp_path / 'refitted.ckpt'}",
+                "confidence_head.n_candidates=3",
+                f"inference.model.checkpoint={tmp_path / 'with_head.ckpt'}",
+                *overrides,
+            ],
+        )
 
     fit_confidence_head.main.__wrapped__(fit_config)
+    fit_confidence_head.main.__wrapped__(refit_config)
 
     original = torch.load(checkpoint, map_location="cpu", weights_only=False)["state_dict"]
     written = torch.load(tmp_path / "with_head.ckpt", map_location="cpu", weights_only=False)["state_dict"]
     assert all(torch.equal(written[key], value) for key, value in original.items())
+    refitted = torch.load(tmp_path / "refitted.ckpt", map_location="cpu", weights_only=False)["state_dict"]
+    assert refitted.keys() == written.keys()
+    assert all(torch.equal(refitted[key], value) for key, value in written.items())
     controller = ModelController(inference_config)
     controller.initialize_model(load_weights=True)
     # The decode returns two candidates, fewer than asked for.
