@@ -8,8 +8,8 @@ import importlib.util
 import json
 import os
 import pickle
+import secrets
 import shutil
-import tempfile
 import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -157,11 +157,13 @@ def write_tsv_atomic(frame: pd.DataFrame, path: Path) -> None:
 
 @contextmanager
 def atomic_output_path(path: Path) -> Iterator[Path]:
-    """Yield a sibling temporary path and replace the destination after a successful write."""
+    """Yield a hidden sibling path, then rename it over ``path`` once the block succeeds.
+
+    The caller creates the file at that path, so it gets the permissions and default ACLs of a
+    file written directly to ``path``.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    os.close(descriptor)
-    temporary_path = Path(temporary)
+    temporary_path = path.with_name(f".{path.name}.{secrets.token_hex(8)}")
     try:
         yield temporary_path
         temporary_path.replace(path)
