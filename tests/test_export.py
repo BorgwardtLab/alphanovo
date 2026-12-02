@@ -13,13 +13,14 @@ from alphabase.spectral_library.metrics import apply_precursor_metrics
 from alphanovo.constants import CHARGED_FRAG_TYPES, FRAGMENT_MASS_TOL_PPM
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.utils.anchor_bag import compute_anchor_bag
-from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, Results
+from alphanovo.utils.data import PREDICTION_COLUMN_BAGS
 from alphanovo.utils.fragment_annotation import annotate_fragments
 from alphanovo.utils.prediction_speclib_writer import (
     CANDIDATE_IDENTITY,
     PRECURSOR_METRICS,
     SPECTRUM_IDENTITY,
     annotate_predictions,
+    append_speclib,
     attach_annotations,
     decode_prediction_table,
     export_predictions_as_speclib,
@@ -59,10 +60,10 @@ def test_tokens_to_mod_annotations_preserve_chemistry_and_positions(alphabet, en
     assert alphabet.tokens_to_mod_annotations(tokens) == (sequence, mods, mod_sites)
 
 
-def _annotate(results, alphabet, speclib_flat, *, build_speclib=False, workers=1):
+def _annotate(predictions, alphabet, speclib_flat, *, build_speclib=False, workers=1):
     return annotate_predictions(
-        results=results,
-        decoded=decode_prediction_table(results.predictions, alphabet),
+        predictions=predictions,
+        decoded=decode_prediction_table(predictions, alphabet),
         speclib_flat=speclib_flat,
         workers=workers,
         build_speclib=build_speclib,
@@ -98,16 +99,11 @@ def test_export_predictions_as_speclib_preserves_beam_identity(tmp_path, alphabe
             "predicted_mz": [float(precursor["precursor_mz_observed"])] * 2,
         }
     )
-    results = Results(metrics=None, predictions=predictions_df, name="test_export")
-    annotations, library = _annotate(results, alphabet, dataset.speclib_flat, build_speclib=True)
-    results.predictions = attach_annotations(results.predictions, annotations)
+    annotations, library = _annotate(predictions_df, alphabet, dataset.speclib_flat, build_speclib=True)
+    predictions_df = attach_annotations(predictions_df, annotations)
 
     output_path = tmp_path / "test_export.hdf"
-    export_predictions_as_speclib(
-        results=results,
-        library=library,
-        output_path=output_path,
-    )
+    export_predictions_as_speclib(library=library, output_path=output_path)
 
     exported = SpecLibFlat()
     exported.load_hdf(str(output_path), load_mod_seq=True)
@@ -128,7 +124,7 @@ def test_export_predictions_as_speclib_preserves_beam_identity(tmp_path, alphabe
     assert prec_df["source_file"].eq(source_file).all()
     assert "source_spec_idx" not in prec_df.columns
     assert prec_df["score"].notna().all()
-    expected = results.predictions.set_index("beam_rank")
+    expected = predictions_df.set_index("beam_rank")
     assert by_beam[PREDICTION_COLUMN_BAGS].to_dict() == expected[PREDICTION_COLUMN_BAGS].to_dict()
     for metric in PRECURSOR_METRICS:
         assert by_beam[metric].to_dict() == pytest.approx(expected[metric].to_dict())
@@ -186,17 +182,11 @@ def test_annotate_predictions_keeps_files_apart_when_spec_idx_repeats(alphabet, 
         _top_candidate(pooled, "Mus_musculus.hdf", 0, tokens),
     ]
 
-    together, _ = _annotate(Results(metrics=None, predictions=pd.DataFrame(candidates)), alphabet, pooled.speclib_flat)
+    together, _ = _annotate(pd.DataFrame(candidates), alphabet, pooled.speclib_flat)
 
     for candidate, name in zip(candidates, ("Apis_mellifera.hdf", "Mus_musculus.hdf"), strict=True):
-        alone, _ = _annotate(
-            Results(metrics=None, predictions=pd.DataFrame([candidate])),
-            alphabet,
-            InMemoryDataset(str(TEST_DATA / name)).speclib_flat,
-        )
-        pd.testing.assert_frame_equal(
-            together[together["source_file"] == name].reset_index(drop=True), alone, check_dtype=False
-        )
+        alone, _ = _annotate(pd.DataFrame([candidate]), alphabet, InMemoryDataset(str(TEST_DATA / name)).speclib_flat)
+        pd.testing.assert_frame_equal(together[together["source_file"] == name].reset_index(drop=True), alone)
     assert together[PREDICTION_COLUMN_BAGS].nunique() == 2
 
 
@@ -252,14 +242,12 @@ def annotation_inputs(alphabet, encode_tokens, peptidek_fragment_mz):
             "prec_mz": [466.7, 466.7, 466.7],
         }
     )
-    results = Results(metrics=None, predictions=predictions, name="bags")
-
-    return results, speclib
+    return predictions, speclib
 
 
 def test_annotate_predictions_marks_sites_with_positive_annotated_peaks(alphabet, annotation_inputs):
-    results, speclib = annotation_inputs
-    annotations, library = _annotate(results, alphabet, speclib)
+    predictions, speclib = annotation_inputs
+    annotations, library = _annotate(predictions, alphabet, speclib)
     assert library is None
 
     assert annotations[["spec_idx", "beam_rank"]].to_numpy().tolist() == [[7, 0], [7, 1], [8, 0]]
@@ -282,18 +270,18 @@ def test_annotate_predictions_marks_sites_with_positive_annotated_peaks(alphabet
 def test_annotation_matches_once_and_exports_shared_metrics(
     tmp_path, alphabet, encode_tokens, annotation_inputs, build_speclib
 ):
-    results, source = annotation_inputs
-    results.predictions.loc[[1], "peptide_prediction"] = pd.Series([encode_tokens("PEP")], index=[1])
+    predictions, source = annotation_inputs
+    predictions.loc[[1], "peptide_prediction"] = pd.Series([encode_tokens("PEP")], index=[1])
     source.precursor_df["nce"] = 27.0
     source_before = source.precursor_df.copy(deep=True)
     peaks_before = source.fragment_df.copy(deep=True)
     with patch("alphanovo.utils.prediction_speclib_writer.annotate_fragments", wraps=annotate_fragments) as matcher:
-        annotations, library = _annotate(results, alphabet, source, build_speclib=build_speclib)
+        annotations, library = _annotate(predictions, alphabet, source, build_speclib=build_speclib)
         matcher.assert_called_once()
         if build_speclib:
-            results.predictions = attach_annotations(results.predictions, annotations)
+            predictions = attach_annotations(predictions, annotations)
             output = tmp_path / "predictions.hdf"
-            export_predictions_as_speclib(results=results, library=library, output_path=output)
+            export_predictions_as_speclib(library=library, output_path=output)
             matcher.assert_called_once()
             exported = SpecLibFlat()
             exported.load_hdf(str(output), load_mod_seq=True)
@@ -319,14 +307,53 @@ def test_annotation_matches_once_and_exports_shared_metrics(
     pd.testing.assert_frame_equal(source.fragment_df, peaks_before)
 
 
+def _candidate_tables(library):
+    """Order a library's tables by candidate, independent of the row layout the library chose."""
+    precursors = library.precursor_df.sort_values("precursor_idx", ignore_index=True)
+    dense = np.concatenate(
+        [np.arange(*bounds) for bounds in precursors[["frag_start_idx", "frag_stop_idx"]].to_numpy()]
+    )
+    peaks = np.concatenate(
+        [np.arange(*bounds) for bounds in precursors[["flat_frag_start_idx", "flat_frag_stop_idx"]].to_numpy()]
+    )
+    layout = ["frag_start_idx", "frag_stop_idx", "flat_frag_start_idx", "flat_frag_stop_idx"]
+    return [
+        precursors.drop(columns=layout),
+        library.fragment_mz_df.iloc[dense].reset_index(drop=True),
+        library.fragment_intensity_df.iloc[dense].reset_index(drop=True),
+        library.fragment_df.iloc[peaks].reset_index(drop=True),
+    ]
+
+
+def test_annotation_in_blocks_matches_one_call(alphabet, annotation_inputs):
+    """Each block annotates as the same rows of one call.
+
+    The first block holds only matched candidates, the second an unmatched candidate and
+    an empty spectrum, which make AlphaBase change the mass accuracy and PIF dtypes.
+    """
+    predictions, source = annotation_inputs
+    source.fragment_df["intensity"] = source.fragment_df["intensity"].astype(np.float32)
+    whole, library = _annotate(predictions, alphabet, source, build_speclib=True)
+
+    (first, collected), (second, block) = (
+        _annotate(predictions[rows], alphabet, source, build_speclib=True) for rows in (slice(1), slice(1, None))
+    )
+    append_speclib(collected, block)
+
+    pd.testing.assert_frame_equal(first, whole[:1], check_exact=True)
+    pd.testing.assert_frame_equal(second, whole[1:].reset_index(drop=True), check_exact=True)
+    for actual, expected in zip(_candidate_tables(collected), _candidate_tables(library), strict=True):
+        pd.testing.assert_frame_equal(actual, expected, check_exact=True)
+
+
 @pytest.mark.parametrize("sequence", ["PEPTIDEK", "P"])
 def test_export_with_all_spectra_empty(tmp_path, alphabet, encode_tokens, annotation_inputs, sequence):
-    results, source = annotation_inputs
-    results.predictions["peptide_prediction"] = [encode_tokens(sequence) for _ in range(len(results.predictions))]
+    predictions, source = annotation_inputs
+    predictions["peptide_prediction"] = [encode_tokens(sequence) for _ in range(len(predictions))]
     source._fragment_df = source.fragment_df.iloc[:0]
     source.precursor_df[["flat_frag_start_idx", "flat_frag_stop_idx"]] = 0
-    annotations, library = _annotate(results, alphabet, source, build_speclib=True)
-    fast_annotations, _ = _annotate(results, alphabet, source)
+    annotations, library = _annotate(predictions, alphabet, source, build_speclib=True)
+    fast_annotations, _ = _annotate(predictions, alphabet, source)
     pd.testing.assert_frame_equal(fast_annotations, annotations, check_exact=True)
     if len(sequence) == 1:
         assert annotations[["sequence_coverage", "normalized_count"]].isna().all().all()
@@ -334,62 +361,60 @@ def test_export_with_all_spectra_empty(tmp_path, alphabet, encode_tokens, annota
         assert annotations[["sequence_coverage", "normalized_count"]].eq(0).all().all()
     assert annotations["sequence_gini"].eq(1).all()
     assert np.isinf(annotations["mass_accuracy"]).all()
-    results.predictions = attach_annotations(results.predictions, annotations)
+    predictions = attach_annotations(predictions, annotations)
     output = tmp_path / "empty_peaks.hdf"
-    export_predictions_as_speclib(results=results, library=library, output_path=output)
+    export_predictions_as_speclib(library=library, output_path=output)
     exported = SpecLibFlat()
     exported.load_hdf(str(output), load_mod_seq=True)
-    assert len(exported.precursor_df) == len(results.predictions)
+    assert len(exported.precursor_df) == len(predictions)
     assert exported.fragment_df.empty
     assert exported.fragment_intensity_df.shape == (
-        (len(sequence) - 1) * len(results.predictions),
+        (len(sequence) - 1) * len(predictions),
         len(CHARGED_FRAG_TYPES),
     )
 
 
 @pytest.mark.parametrize("invalid_source", ["duplicate", "missing", "missing_charge"])
 def test_annotation_source_contract(alphabet, annotation_inputs, invalid_source):
-    results, source = annotation_inputs
+    predictions, source = annotation_inputs
     if invalid_source == "duplicate":
         source._precursor_df = pd.concat([source.precursor_df, source.precursor_df.iloc[:1]], ignore_index=True)
         error, match = pd.errors.MergeError, "not a many-to-one merge"
     elif invalid_source == "missing":
-        results.predictions.loc[0, "spec_idx"] = 999
+        predictions.loc[0, "spec_idx"] = 999
         error, match = ValueError, "No spectrum"
     else:
         source._precursor_df = source.precursor_df.drop(columns="charge")
         error, match = KeyError, "charge"
     with pytest.raises(error, match=match):
-        _annotate(results, alphabet, source)
+        _annotate(predictions, alphabet, source)
 
 
 def test_annotation_retains_length_restriction(alphabet, encode_tokens, annotation_inputs):
-    results, source = annotation_inputs
-    results.predictions.index = [7, 3, 9]
-    results.predictions["peptide_prediction"] = [[], encode_tokens("A" * 50), encode_tokens("A" * 51)]
-    annotations, library = _annotate(results, alphabet, source, build_speclib=True)
+    predictions, source = annotation_inputs
+    predictions.index = [7, 3, 9]
+    predictions["peptide_prediction"] = [[], encode_tokens("A" * 50), encode_tokens("A" * 51)]
+    annotations, library = _annotate(predictions, alphabet, source, build_speclib=True)
     assert annotations[["spec_idx", "beam_rank"]].to_numpy().tolist() == [[7, 1]]
     assert library.precursor_df["sequence"].tolist() == ["A" * 50]
-    results.predictions = results.predictions.drop(index=3)
-    annotations, library = _annotate(results, alphabet, source, build_speclib=True)
+    predictions = predictions.drop(index=3)
+    annotations, library = _annotate(predictions, alphabet, source, build_speclib=True)
     assert annotations.empty
     assert library is None
 
 
 def test_annotation_requires_decoded_rows_in_prediction_order(alphabet, annotation_inputs):
-    results, source = annotation_inputs
-    results.predictions.index = [7, 7, 3]
-    decoded = decode_prediction_table(results.predictions, alphabet)
+    predictions, source = annotation_inputs
+    predictions.index = [7, 7, 3]
+    decoded = decode_prediction_table(predictions, alphabet)
     with pytest.raises(ValueError, match="same index and row order"):
-        annotate_predictions(results=results, decoded=decoded.iloc[::-1], speclib_flat=source, workers=1)
+        annotate_predictions(predictions=predictions, decoded=decoded.iloc[::-1], speclib_flat=source, workers=1)
 
 
-def _reference_library(results, alphabet, source):
-    decoded = [alphabet.tokens_to_mod_annotations(tokens) for tokens in results.predictions["peptide_prediction"]]
+def _reference_library(predictions, alphabet, source):
+    decoded = [alphabet.tokens_to_mod_annotations(tokens) for tokens in predictions["peptide_prediction"]]
     chemistry = pd.DataFrame(decoded, columns=["sequence", "mods", "mod_sites"])
-    precursors = (
-        results.predictions[CANDIDATE_IDENTITY].join(chemistry).merge(source.precursor_df, on=SPECTRUM_IDENTITY)
-    )
+    precursors = predictions[CANDIDATE_IDENTITY].join(chemistry).merge(source.precursor_df, on=SPECTRUM_IDENTITY)
     reference = SpecLibFlat(charged_frag_types=CHARGED_FRAG_TYPES)
     reference.precursor_df = precursors.rename(
         columns={"flat_frag_start_idx": "peak_start_idx", "flat_frag_stop_idx": "peak_stop_idx"}
@@ -418,17 +443,17 @@ def _reference_library(results, alphabet, source):
 @pytest.mark.parametrize("intensity_dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("workers", [1, 2])
 def test_annotation_matches_alphabase(alphabet, encode_tokens, annotation_inputs, intensity_dtype, workers):
-    results, source = annotation_inputs
+    predictions, source = annotation_inputs
     variant = source.precursor_df.iloc[[0]].assign(source_file="other.hdf", charge=1)
     source._precursor_df = pd.concat([source.precursor_df, variant], ignore_index=True)
     modified = encode_tokens("MPEPTIDEK", "Oxidation@M", "1")
-    alternate = results.predictions.iloc[[0]].assign(source_file="other.hdf")
-    duplicate = results.predictions.iloc[[0]].assign(beam_rank=2)
+    alternate = predictions.iloc[[0]].assign(source_file="other.hdf")
+    duplicate = predictions.iloc[[0]].assign(beam_rank=2)
     short = duplicate.assign(beam_rank=3)
     extra = pd.concat([alternate, alternate.assign(beam_rank=1), duplicate, short], ignore_index=True)
-    peptide = results.predictions.peptide_prediction.iloc[0]
+    peptide = predictions.peptide_prediction.iloc[0]
     extra["peptide_prediction"] = [modified, peptide, peptide, encode_tokens("P")]
-    results.predictions = pd.concat([results.predictions, extra], ignore_index=True)
+    predictions = pd.concat([predictions, extra], ignore_index=True)
     # A matched zero-intensity peak still contributes to the median mass error.
     # Reversing source order distinguishes the last matching peak from the closest one.
     peaks = source.fragment_df.iloc[::-1].reset_index(drop=True)
@@ -448,11 +473,12 @@ def test_annotation_matches_alphabase(alphabet, encode_tokens, annotation_inputs
     )
     source._fragment_df = peaks
 
-    expected = _reference_library(results, alphabet, source)
+    expected = _reference_library(predictions, alphabet, source)
     columns = [PREDICTION_COLUMN_BAGS, *PRECURSOR_METRICS]
     annotations = expected.precursor_df.set_index(CANDIDATE_IDENTITY)[columns].sort_index()
+    annotations["pif"] = annotations["pif"].astype(intensity_dtype)
     for build_speclib in (False, True):
-        actual, library = _annotate(results, alphabet, source, build_speclib=build_speclib, workers=workers)
+        actual, library = _annotate(predictions, alphabet, source, build_speclib=build_speclib, workers=workers)
         pd.testing.assert_frame_equal(actual.set_index(CANDIDATE_IDENTITY).sort_index(), annotations, check_exact=True)
         if library is not None:
             pd.testing.assert_frame_equal(library.fragment_df, expected.fragment_df, check_exact=True)

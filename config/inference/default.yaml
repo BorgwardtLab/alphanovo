@@ -25,3 +25,6 @@ output_path: null
 save_speclib: false
 # CPU threads that annotate predicted peptidoforms concurrently after decoding.
 annotation_workers: 1
+# Spectra whose predictions are converted, annotated and written together after decoding.
+# Smaller blocks lower peak memory. The CSV does not depend on the block size.
+postprocess_block_spectra: 50000

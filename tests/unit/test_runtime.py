@@ -504,6 +504,41 @@ class TestProcessPredictions:
         assert predictions_df["score"].tolist() == pytest.approx([0.2, 0.9])
         assert predictions_df["beam_rank"].tolist() == [0, 0]
 
+    @pytest.mark.parametrize("spectra_per_block", [1, 2])
+    def test_prediction_blocks_equal_one_block(self, controller, spectra_per_block):
+        """Blocks keep duplicates of one spectrum together and concatenate to the single-block table."""
+        controller.config.model.name = "alphanovo"
+        controller.initialize_trainer()
+        controller.initialize_model(load_weights=False)
+        outputs = [
+            InferenceOutput(
+                prediction=torch.tensor([[[1, 2, 3, 0], [1, 2, 4, 0]], [[5, 6, 7, 0], [5, 7, 6, 0]]]),
+                precursors=torch.tensor([[600.0, 2.0, 301.0], [500.0, 2.0, 251.0]]),
+                conf=torch.tensor([[0.5, 0.4], [0.9, 0.8]]),
+                token_scores=torch.tensor([[[0.5, 0.6, 0.7, 0.0]] * 2, [[0.9, 0.8, 0.7, 0.0]] * 2]),
+                spec_idx=torch.tensor([9, 4]),
+            ),
+            InferenceOutput(
+                prediction=torch.tensor([[[1, 3, 2, 0], [1, 2, 3, 0]], [[8, 9, 0, 0], [9, 8, 0, 0]]]),
+                precursors=torch.tensor([[600.0, 2.0, 301.0], [400.0, 2.0, 201.0]]),
+                conf=torch.tensor([[0.7, 0.3], [0.6, 0.2]]),
+                token_scores=torch.tensor([[[0.4, 0.4, 0.4, 0.0]] * 2, [[0.3, 0.3, 0.0, 0.0]] * 2]),
+                spec_idx=torch.tensor([9, 1]),
+            ),
+        ]
+
+        blocks = list(controller._prediction_blocks(outputs, spectra_per_block))
+
+        assert [block["spec_idx"].unique().tolist() for block in blocks] == [
+            [1, 4, 9][i : i + spectra_per_block] for i in range(0, 3, spectra_per_block)
+        ]
+        pd.testing.assert_frame_equal(
+            pd.concat(blocks, ignore_index=True), next(controller._prediction_blocks(outputs, 3)), check_exact=True
+        )
+        assert next(controller._prediction_blocks(outputs, 3))["score"].tolist() == pytest.approx(
+            [0.6, 0.2, 0.9, 0.8, 0.7, 0.4]
+        )
+
 
 class TestGetLatestCheckpoint:
     """Test latest checkpoint retrieval."""

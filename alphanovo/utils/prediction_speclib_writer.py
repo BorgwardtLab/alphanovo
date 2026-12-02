@@ -23,7 +23,7 @@ from alphanovo.constants import CHARGED_FRAG_TYPES
 from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.anchor_bag import format_anchor_bag
-from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, PREDICTION_COLUMN_PEPTIDE_MODIFIED, Results
+from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, PREDICTION_COLUMN_PEPTIDE_MODIFIED
 from alphanovo.utils.fragment_annotation import (
     CandidateOffsets,
     FragmentAnnotations,
@@ -189,7 +189,7 @@ def attach_annotations(predictions: pd.DataFrame, annotations: pd.DataFrame) -> 
 
 def annotate_predictions(
     *,
-    results: Results,
+    predictions: pd.DataFrame,
     decoded: pd.DataFrame,
     speclib_flat: SpecLibFlat,
     workers: int,
@@ -199,39 +199,45 @@ def annotate_predictions(
 
     Dense cells retain the last matching peak in source order. Bags use the
     positive cleavage-site intensities from the sequence coverage metric.
-    Metrics are computed in the intensity precision. For float32 intensities, which
-    ``InMemoryDataset`` holds, and for float64 intensities, metrics and the exported
-    library match AlphaBase's annotation and precursor metrics exactly.
+    Matching, bags and metric values follow AlphaBase's annotation and precursor
+    metrics exactly for float32 intensities, which ``InMemoryDataset`` holds, and
+    for float64 intensities. Metric dtypes do not depend on which candidates are
+    annotated together, so blocks of spectra give the same values as one call:
+    PIF keeps the intensity precision and the other metrics are float64. AlphaBase
+    instead promotes PIF to float64 when a spectrum has no intensity and rounds mass
+    accuracy to float32 when every candidate matches a peak.
 
     Parameters
     ----------
-    results : Results
+    predictions : pd.DataFrame
         Predictions containing candidate identity.
     decoded : pd.DataFrame
-        Output of ``decode_prediction_table`` for ``results.predictions``, with the same index and row order.
+        Output of ``decode_prediction_table`` for ``predictions``, with the same index and row order.
     speclib_flat : SpecLibFlat
         Source spectra with identity, peak ranges, charge and ``precursor_mz_observed``.
     workers : int
         Threads that annotate independent peptidoforms concurrently.
     build_speclib : bool, optional
-        Retain annotated peaks for export. The default retains only annotations.
+        Retain annotated peaks and the prediction columns for export. The default retains only annotations.
 
     Returns
     -------
     pd.DataFrame
         Candidate identity, ``sequence_with_bags`` and ``PRECURSOR_METRICS``.
     SpecLibFlat or None
-        Annotated library with dense matrices, or None when not requested or when
-        no candidates meet the peptide-length restriction.
+        Annotated library with dense matrices and the serializable prediction columns,
+        where source fields take precedence over prediction columns of the same name,
+        or None when not requested or when no candidates meet the peptide-length
+        restriction. Candidates are numbered from zero in ``precursor_idx``.
     """
-    if not decoded.index.equals(results.predictions.index):
+    if not decoded.index.equals(predictions.index):
         raise ValueError("Decoded peptides must have the same index and row order as the predictions")
-    predictions = _prepare_predictions_table(results.predictions, decoded)
-    if predictions.empty:
+    prepared = _prepare_predictions_table(predictions, decoded)
+    if prepared.empty:
         if build_speclib:
             logger.warning("No predictions within the peptide-length range; skipping SpecLib export.")
         return pd.DataFrame(columns=[*CANDIDATE_IDENTITY, *ANNOTATION_COLUMNS]), None
-    candidates = _attach_source_metadata(predictions, speclib_flat.precursor_df).rename(
+    candidates = _attach_source_metadata(prepared, speclib_flat.precursor_df).rename(
         columns={"flat_frag_start_idx": "peak_start_idx", "flat_frag_stop_idx": "peak_stop_idx"}
     )
     candidates["precursor_idx"] = np.arange(len(candidates))
@@ -255,41 +261,54 @@ def annotate_predictions(
         _populate_library(library, speclib_flat, matches, fragments.mz[rows], offsets)
     candidates["pif"] = matches.pif(intensity.dtype)
     candidates[list(PRECURSOR_METRICS[1:])] = matches.metrics
-    # An unmatched precursor promotes AlphaBase's entire mass-accuracy column to float64.
-    if np.isfinite(matches.metrics[:, -1]).all():
-        candidates["mass_accuracy"] = candidates["mass_accuracy"].astype(np.float32)
     candidates[PREDICTION_COLUMN_BAGS] = [
         format_anchor_bag(sequence, matches.covered_bonds[start:stop])
         for sequence, start, stop in zip(candidates["sequence"], offsets.bonds[:-1], offsets.bonds[1:], strict=True)
     ]
     annotations = attach_annotations(
-        predictions[CANDIDATE_IDENTITY], candidates[[*CANDIDATE_IDENTITY, *ANNOTATION_COLUMNS]]
+        prepared[CANDIDATE_IDENTITY], candidates[[*CANDIDATE_IDENTITY, *ANNOTATION_COLUMNS]]
     )
-    return annotations, library if build_speclib else None
+    if not build_speclib:
+        return annotations, None
+    columns = predictions.columns.difference([*candidates.columns, "peptide_prediction", "aa_scores", "truth"])
+    library._precursor_df = candidates.join(
+        predictions.set_index(CANDIDATE_IDENTITY)[columns], on=CANDIDATE_IDENTITY, validate="one_to_one"
+    )
+    return annotations, library
 
 
-def export_predictions_as_speclib(*, results: Results, library: SpecLibFlat, output_path: Path) -> None:
+def append_speclib(library: SpecLibFlat, block: SpecLibFlat) -> None:
+    """Append the library of a later block of spectra in place.
+
+    Parameters
+    ----------
+    library : SpecLibFlat
+        Library of the earlier blocks, returned by ``annotate_predictions(build_speclib=True)``.
+    block : SpecLibFlat
+        Library of the next block. Its ``precursor_idx`` is numbered on after the
+        candidates already in ``library``, as one call on all blocks would number them.
+    """
+    offset = len(library.precursor_df)
+    block.precursor_df["precursor_idx"] += offset
+    block.fragment_df["precursor_idx"] += offset
+    library.append(block)
+
+
+def export_predictions_as_speclib(*, library: SpecLibFlat, output_path: Path) -> None:
     """Write an annotated candidate library without repeating fragment matching.
 
     Parameters
     ----------
-    results : Results
-        Predictions with attached annotations and scores. Serializable prediction
-        columns are joined by candidate identity; prepared source fields take precedence.
     library : SpecLibFlat
-        Prepared library returned by ``annotate_predictions(build_speclib=True)``.
+        Library returned by ``annotate_predictions(build_speclib=True)``, possibly
+        extended with ``append_speclib``. Only actual source metadata is carried
+        through; acquisition defaults and duplicate observed masses are not generated.
     output_path : Path
-        Destination HDF file. Only actual source metadata is carried through;
-        acquisition defaults and duplicate observed masses are not generated.
+        Destination HDF file.
     """
-    columns = results.predictions.columns.difference(
-        [*library.precursor_df.columns, "peptide_prediction", "aa_scores", "truth"]
+    library._precursor_df = library.precursor_df.sort_values(
+        [*SPECTRUM_IDENTITY, "score"], ascending=[True, True, False], ignore_index=True
     )
-    library._precursor_df = library.precursor_df.join(
-        results.predictions.set_index(CANDIDATE_IDENTITY)[columns],
-        on=CANDIDATE_IDENTITY,
-        validate="one_to_one",
-    ).sort_values([*SPECTRUM_IDENTITY, "score"], ascending=[True, True, False], ignore_index=True)
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     library.save_hdf(str(output_path))

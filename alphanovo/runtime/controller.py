@@ -3,7 +3,7 @@
 import os
 import signal
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from datetime import timedelta
 from pathlib import Path
 
@@ -422,16 +422,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             name, and runtime on rank 0; ``None`` on
             non-rank-0 processes in distributed settings.
         """
-        self.initialize_data_module(test_paths=peak_path)
-
-        stage = "test" if self.config.inference.compute_metrics else "predict"
-        self.datamodule.setup(stage=stage)
-        loader = self.datamodule.predict_dataloader(include_labels=self.config.inference.compute_metrics)
-        tic = time.time()
-        predictions = self.trainer.predict(self.model, dataloaders=loader)
-        toc = time.time()
-
-        predictions = gather_all_predictions(predictions)
+        predictions, runtime = self.predict_prepared(peak_path)
         if not predictions:
             return None
 
@@ -444,8 +435,50 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             metrics=metrics,
             predictions=predictions_df,
             name=name,
-            runtime=timedelta(seconds=toc - tic),
+            runtime=runtime,
         )
+
+    def predict_prepared(self, peak_path: Iterable[str | Path]) -> tuple[list, timedelta]:
+        """Decode ``peak_path`` with an already-prepared trainer and model and gather the outputs on rank 0.
+
+        Parameters
+        ----------
+        peak_path : iterable of str or Path
+            The path with MS data files for predicting peptide sequences.
+
+        Returns
+        -------
+        list
+            Raw outputs of all ranks on rank 0, and an empty list on other ranks.
+        timedelta
+            Time spent in ``trainer.predict``.
+        """
+        self.initialize_data_module(test_paths=peak_path)
+
+        stage = "test" if self.config.inference.compute_metrics else "predict"
+        self.datamodule.setup(stage=stage)
+        loader = self.datamodule.predict_dataloader(include_labels=self.config.inference.compute_metrics)
+        tic = time.time()
+        predictions = self.trainer.predict(self.model, dataloaders=loader)
+        toc = time.time()
+        return gather_all_predictions(predictions), timedelta(seconds=toc - tic)
+
+    def prediction_blocks(self, predictions: list) -> Iterator[pd.DataFrame]:
+        """Process gathered outputs into prediction tables of ``inference.postprocess_block_spectra`` spectra.
+
+        Parameters
+        ----------
+        predictions : list
+            Outputs returned by ``predict_prepared``.
+
+        Yields
+        ------
+        pd.DataFrame
+            Candidates of consecutive spectra with their stored spectrum identity. The
+            concatenated blocks equal the predictions of ``evaluate_prepared``.
+        """
+        for block in self._prediction_blocks(predictions, self.config.inference.postprocess_block_spectra):
+            yield self._restore_spectrum_identity(block)
 
     def predict(self, peak_path: Iterable[str], output: str) -> None:
         """Predict peptide sequences with a trained model.

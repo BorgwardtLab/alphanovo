@@ -1,8 +1,9 @@
 """Mixin classes for the ModelController."""
 
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import timedelta
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, cast
 
@@ -532,11 +533,7 @@ class InferenceMixin:
     alphabet: "Alphabet"
 
     def _process_predictions(self, predictions: list) -> pd.DataFrame:
-        """Process raw predictions into a DataFrame.
-
-        Beam-search outputs are expanded so that each beam becomes a separate
-        row. A ``beam_rank`` column (0 = best) identifies the beam within each
-        spectrum.
+        """Process raw predictions into one DataFrame.
 
         Parameters
         ----------
@@ -546,76 +543,115 @@ class InferenceMixin:
         Returns
         -------
         pd.DataFrame
+            The blocks of ``_prediction_blocks`` in order, which equals processing all spectra at once.
+        """
+        blocks = self._prediction_blocks(predictions, self.config.inference.postprocess_block_spectra)
+        return pd.concat(blocks, ignore_index=True)
+
+    def _prediction_blocks(self, predictions: list, spectra_per_block: int) -> Iterator[pd.DataFrame]:
+        """Process raw predictions into DataFrames of at most ``spectra_per_block`` spectra.
+
+        Beam-search outputs are expanded so that each beam becomes a separate
+        row. A ``beam_rank`` column (0 = best) identifies the beam within each
+        spectrum. Converting tokens to Python lists dominates memory after decoding,
+        so spectra are converted block by block. Blocks follow ``spec_idx``, and
+        all rows of one ``spec_idx``, including duplicates gathered from several
+        ranks, share a block, so the concatenated blocks equal processing all
+        spectra at once.
+
+        Parameters
+        ----------
+        predictions : list
+            Raw predictions from trainer.predict()
+        spectra_per_block : int
+            Distinct ``spec_idx`` values per block.
+
+        Yields
+        ------
+        pd.DataFrame
             Processed predictions with predicted_mz and tensors converted to lists
         """
-        if self.config.model.name == "alphanovo":
-            output = InferenceOutput.concat(predictions, self.model.alphabet)
-            if output.prediction.dim() == 2:
-                output.prediction = output.prediction.unsqueeze(1)
-            if output.conf is not None and output.conf.dim() == 1:
-                output.conf = output.conf.unsqueeze(1)
-            if output.chosen_direction is not None and output.chosen_direction.dim() == 1:
-                output.chosen_direction = output.chosen_direction.unsqueeze(1)
-            if output.token_scores is not None and output.token_scores.dim() == 2:
-                output.token_scores = output.token_scores.unsqueeze(1)
+        if self.config.model.name != "alphanovo":
+            yield self._process_list_predictions(predictions)
+            return
+        output = InferenceOutput.concat(predictions, self.model.alphabet)
+        if output.prediction.dim() == 2:
+            output.prediction = output.prediction.unsqueeze(1)
+        if output.conf is not None and output.conf.dim() == 1:
+            output.conf = output.conf.unsqueeze(1)
+        if output.chosen_direction is not None and output.chosen_direction.dim() == 1:
+            output.chosen_direction = output.chosen_direction.unsqueeze(1)
+        if output.token_scores is not None and output.token_scores.dim() == 2:
+            output.token_scores = output.token_scores.unsqueeze(1)
+        if output.spec_idx is None:
+            raise ValueError("Predictions without spec_idx cannot be split into blocks of spectra.")
+        order = torch.argsort(output.spec_idx, stable=True)
+        _, rows_per_spectrum = torch.unique_consecutive(output.spec_idx[order], return_counts=True)
+        block_ends = rows_per_spectrum.cumsum(0)[spectra_per_block - 1 :: spectra_per_block].tolist()
+        if not block_ends or block_ends[-1] != len(order):
+            block_ends.append(len(order))
+        for start, stop in pairwise([0, *block_ends]):
+            yield self._expand_beams(output.select(order[start:stop]))
 
-            num_beams = output.prediction.shape[1]
-            batch_size = output.prediction.shape[0]
+    def _expand_beams(self, output: InferenceOutput) -> pd.DataFrame:
+        num_beams = output.prediction.shape[1]
+        batch_size = output.prediction.shape[0]
 
-            pred_flat = output.prediction.reshape(batch_size * num_beams, -1)
-            conf_flat = output.conf.reshape(batch_size * num_beams) if output.conf is not None else None
-            chosen_direction_flat = (
-                output.chosen_direction.reshape(batch_size * num_beams) if output.chosen_direction is not None else None
-            )
-            token_scores_flat = (
-                output.token_scores.reshape(batch_size * num_beams, -1) if output.token_scores is not None else None
-            )
-            spec_idx_flat = output.spec_idx.repeat_interleave(num_beams)
-            gt_flat = output.gt_tokens.repeat_interleave(num_beams, dim=0) if output.gt_tokens is not None else None
-            prec_flat = output.precursors.repeat_interleave(num_beams, dim=0)
-            isolation_windows_flat = (
-                output.isolation_windows.repeat_interleave(num_beams, dim=0)
-                if output.isolation_windows is not None
-                else None
-            )
-            beam_ranks = torch.arange(num_beams).repeat(batch_size)
+        pred_flat = output.prediction.reshape(batch_size * num_beams, -1)
+        conf_flat = output.conf.reshape(batch_size * num_beams) if output.conf is not None else None
+        chosen_direction_flat = (
+            output.chosen_direction.reshape(batch_size * num_beams) if output.chosen_direction is not None else None
+        )
+        token_scores_flat = (
+            output.token_scores.reshape(batch_size * num_beams, -1) if output.token_scores is not None else None
+        )
+        spec_idx_flat = output.spec_idx.repeat_interleave(num_beams)
+        gt_flat = output.gt_tokens.repeat_interleave(num_beams, dim=0) if output.gt_tokens is not None else None
+        prec_flat = output.precursors.repeat_interleave(num_beams, dim=0)
+        isolation_windows_flat = (
+            output.isolation_windows.repeat_interleave(num_beams, dim=0)
+            if output.isolation_windows is not None
+            else None
+        )
+        beam_ranks = torch.arange(num_beams).repeat(batch_size)
 
-            flat_output = InferenceOutput(
-                prediction=pred_flat,
-                conf=conf_flat,
-                spec_idx=spec_idx_flat,
-                gt_tokens=gt_flat,
-                precursors=prec_flat,
-                isolation_windows=isolation_windows_flat,
-                chosen_direction=chosen_direction_flat,
-                token_scores=token_scores_flat,
-            )
-            predicted_mz = self.alphabet.calc_mass_batch_from_tokens(pred_flat, prec_flat[:, 1].long())
-            predictions_df = InferenceOutput.to_df(flat_output)
-            predictions_df["beam_rank"] = beam_ranks.tolist()
-            predictions_df.rename(columns={"conf": PREDICTION_COLUMN_SCORE}, inplace=True)
-            predictions_df["predicted_mz"] = predicted_mz.tolist()
-        else:
-            predictions = flatten_lists(predictions)
-            predictions_df = pd.DataFrame(
-                predictions,
-                columns=[
-                    "truth",
-                    "prec_charge",
-                    "prec_mz",
-                    "peptide_prediction",
-                    PREDICTION_COLUMN_SCORE,
-                    "aa_scores",
-                    "spec_idx",
-                ],
-            )
-            predictions_df["beam_rank"] = 0
-            predictions_df = predictions_df.map(_tensor_to_list)
-            predictions_df["predicted_mz"] = [
-                self.alphabet.get_sequence_mass(seq, int(charge))
-                for seq, charge in zip(predictions_df["peptide_prediction"], predictions_df["prec_charge"], strict=True)
-            ]
+        flat_output = InferenceOutput(
+            prediction=pred_flat,
+            conf=conf_flat,
+            spec_idx=spec_idx_flat,
+            gt_tokens=gt_flat,
+            precursors=prec_flat,
+            isolation_windows=isolation_windows_flat,
+            chosen_direction=chosen_direction_flat,
+            token_scores=token_scores_flat,
+        )
+        predicted_mz = self.alphabet.calc_mass_batch_from_tokens(pred_flat, prec_flat[:, 1].long())
+        predictions_df = InferenceOutput.to_df(flat_output)
+        predictions_df["beam_rank"] = beam_ranks.tolist()
+        predictions_df.rename(columns={"conf": PREDICTION_COLUMN_SCORE}, inplace=True)
+        predictions_df["predicted_mz"] = predicted_mz.tolist()
+        return canonicalize_predictions(predictions_df, beam_zero_only=False)
 
+    def _process_list_predictions(self, predictions: list) -> pd.DataFrame:
+        predictions = flatten_lists(predictions)
+        predictions_df = pd.DataFrame(
+            predictions,
+            columns=[
+                "truth",
+                "prec_charge",
+                "prec_mz",
+                "peptide_prediction",
+                PREDICTION_COLUMN_SCORE,
+                "aa_scores",
+                "spec_idx",
+            ],
+        )
+        predictions_df["beam_rank"] = 0
+        predictions_df = predictions_df.map(_tensor_to_list)
+        predictions_df["predicted_mz"] = [
+            self.alphabet.get_sequence_mass(seq, int(charge))
+            for seq, charge in zip(predictions_df["peptide_prediction"], predictions_df["prec_charge"], strict=True)
+        ]
         return canonicalize_predictions(predictions_df, beam_zero_only=False)
 
     def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, float]:

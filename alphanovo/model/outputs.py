@@ -1,6 +1,6 @@
 """Dataclasses for the de novo peptide sequencing model."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Any, Self
 
 import pandas as pd
@@ -90,6 +90,24 @@ class InferenceOutput(ModelOutput):
             logits_decode_direction=self.logits_decode_direction,
             chosen_direction=_cpu(self.chosen_direction),
             token_scores=_cpu(self.token_scores),
+        )
+
+    def select(self, index: torch.Tensor) -> Self:
+        """Return the spectra at ``index``.
+
+        Parameters
+        ----------
+        index : torch.Tensor
+            Positions along the batch dimension.
+
+        Returns
+        -------
+        InferenceOutput
+            Every tensor indexed along its first dimension, with the configuration fields shared.
+        """
+        values = {field.name: getattr(self, field.name) for field in fields(self)}
+        return type(self)(
+            **{name: value[index] if isinstance(value, torch.Tensor) else value for name, value in values.items()}
         )
 
     @classmethod

@@ -4,21 +4,26 @@
 from pathlib import Path
 
 import hydra
+import pandas as pd
+from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
 import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
-from alphanovo.dataset.dataset import InMemoryDataset
+from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset
 from alphanovo.model.distributed import teardown_distributed
 from alphanovo.runtime import ModelController
+from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
+    Results,
 )
 from alphanovo.utils.prediction_speclib_writer import (
     annotate_predictions,
+    append_speclib,
     attach_annotations,
     decode_prediction_table,
     export_predictions_as_speclib,
@@ -62,57 +67,86 @@ def _resolve_peak_paths(peak_path: str) -> tuple[list[Path], str]:
     return [path], path.stem
 
 
+def _annotate_block(
+    block: pd.DataFrame, config: DictConfig, alphabet: Alphabet, speclib_flat: SpecLibFlat | None
+) -> tuple[pd.DataFrame, SpecLibFlat | None]:
+    """Attach decoded peptides and, with spectra in memory, fragment annotations to one block of predictions."""
+    decoded = decode_prediction_table(block, alphabet)
+    block[PREDICTION_COLUMN_PEPTIDE_MODIFIED] = decoded[PREDICTION_COLUMN_PEPTIDE_MODIFIED]
+    block[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED] = decoded["sequence"]
+    if speclib_flat is None:
+        return block, None
+    annotations, library = annotate_predictions(
+        predictions=block,
+        decoded=decoded,
+        speclib_flat=speclib_flat,
+        workers=config.inference.annotation_workers,
+        build_speclib=config.inference.save_speclib,
+    )
+    return attach_annotations(block, annotations), library
+
+
+def _source_spectra(test_dataset: BaseSpectraDataset, config: DictConfig) -> SpecLibFlat | None:
+    """Return the spectra that annotation matches against, or None for datasets that keep no spectrum table."""
+    if isinstance(test_dataset, InMemoryDataset):
+        return test_dataset.speclib_flat
+    if config.inference.save_speclib:
+        raise TypeError(
+            f"inference.save_speclib needs the spectra in memory (HDF input); got {type(test_dataset).__name__}."
+        )
+    logger.warning(
+        f"{type(test_dataset).__name__} keeps no spectrum table, so {PREDICTION_COLUMN_BAGS} and the precursor "
+        "metrics are not computed; extend_fasta --require-full-coverage cannot use this output."
+    )
+    return None
+
+
 @hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="inference")
 def main(config: DictConfig) -> None:
     """
     Main function to run inference.
+
+    Predictions are decoded, annotated and written in blocks of
+    ``inference.postprocess_block_spectra`` spectra, so that memory after decoding
+    holds one block of prediction lists. The CSV does not depend on the block size, and the
+    HDF holds the same candidates and fragments.
     """
     logger.info(f"Config: {OmegaConf.to_yaml(config)}")
     _validate_config(config)
     model_controller = ModelController(config)
     peak_paths, name = _resolve_peak_paths(config.inference.peak_path)
-    results = model_controller.evaluate(peak_paths, name=name)
+    model_controller.prepare_inference()
+    predictions, _ = model_controller.predict_prepared(peak_paths)
     teardown_distributed()
 
-    # Only rank 0 receives results; other ranks exit after prediction gathering.
-    if results is None:
+    # Only rank 0 receives predictions; other ranks exit after prediction gathering.
+    if not predictions:
         return
-
-    decoded = decode_prediction_table(results.predictions, model_controller.model.alphabet)
-    results.predictions[PREDICTION_COLUMN_PEPTIDE_MODIFIED] = decoded[PREDICTION_COLUMN_PEPTIDE_MODIFIED]
-    results.predictions[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED] = decoded["sequence"]
-    output_path = Path(config.inference.output_path)
 
     if model_controller.datamodule is None or model_controller.datamodule.test_dataset is None:
         raise RuntimeError("Test dataset is not initialized.")
-    test_dataset = model_controller.datamodule.test_dataset
+    speclib_flat = _source_spectra(model_controller.datamodule.test_dataset, config)
+    output_path = Path(config.inference.output_path)
+    output_path.mkdir(parents=True, exist_ok=True)
+    library = None
+    top_beams = []
+    with (output_path / f"{name}_predictions.csv").open("w", newline="") as csv_file:
+        for index, block in enumerate(model_controller.prediction_blocks(predictions)):
+            annotated, block_library = _annotate_block(block, config, model_controller.model.alphabet, speclib_flat)
+            if library is None:
+                library = block_library
+            elif block_library is not None:
+                append_speclib(library, block_library)
+            if config.inference.compute_metrics:
+                top_beams.append(annotated[annotated["beam_rank"] == 0])
+            annotated.to_csv(csv_file, header=index == 0, index=False)
+            del block, annotated
 
-    if isinstance(test_dataset, InMemoryDataset):
-        annotations, library = annotate_predictions(
-            results=results,
-            decoded=decoded,
-            speclib_flat=test_dataset.speclib_flat,
-            workers=config.inference.annotation_workers,
-            build_speclib=config.inference.save_speclib,
-        )
-        results.predictions = attach_annotations(results.predictions, annotations)
-        results.save(output_path)
-        if library is not None:
-            export_predictions_as_speclib(
-                results=results,
-                library=library,
-                output_path=output_path / f"{results.name}.hdf",
-            )
-    else:
-        results.save(output_path)
-        if config.inference.save_speclib:
-            raise TypeError(
-                f"inference.save_speclib needs the spectra in memory (HDF input); got {type(test_dataset).__name__}."
-            )
-        logger.warning(
-            f"{type(test_dataset).__name__} keeps no spectrum table, so {PREDICTION_COLUMN_BAGS} and the precursor "
-            "metrics are not computed; extend_fasta --require-full-coverage cannot use this output."
-        )
+    if top_beams:
+        metrics = model_controller._compute_dataset_metrics(pd.concat(top_beams, ignore_index=True))
+        Results(metrics=metrics, name=name).metrics_df.to_csv(output_path / f"{name}_metrics.csv")
+    if library is not None:
+        export_predictions_as_speclib(library=library, output_path=output_path / f"{name}.hdf")
 
 
 if __name__ == "__main__":
