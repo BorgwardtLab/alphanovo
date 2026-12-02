@@ -6,7 +6,6 @@ for neural network models.
 """
 
 from collections.abc import Sequence
-from itertools import takewhile
 from pathlib import Path
 from typing import Any, ClassVar, TypedDict, cast
 
@@ -681,11 +680,10 @@ class Alphabet:
         return "".join(vocabulary[idx] for idx in tokens)
 
     def _strip_special_tokens(self, indices: list[int]) -> list[int]:
-        return [
-            idx
-            for idx in takewhile(lambda idx: idx != self.eos_idx, indices)
-            if idx not in (self.cls_idx, self.padding_idx)
-        ]
+        if self.eos_idx in indices:
+            indices = indices[: indices.index(self.eos_idx)]
+        skipped = (self.cls_idx, self.padding_idx)
+        return [idx for idx in indices if idx not in skipped]
 
     def tokens_to_mod_annotations(self, indices: torch.Tensor | list[int]) -> tuple[str, str, str]:
         """
@@ -703,7 +701,23 @@ class Alphabet:
             A tuple with the unmodified amino acid sequence, the semicolon-delimited
             modification names, and the corresponding modification sites.
         """
+        return self.decode_peptidoform(indices)[1:]
+
+    def decode_peptidoform(self, indices: torch.Tensor | list[int]) -> tuple[str, str, str, str]:
+        """Decode the CSV peptide and AlphaBase chemistry from the same token sequence.
+
+        Parameters
+        ----------
+        indices : torch.Tensor or list of int
+            Predicted peptide tokens, optionally framed by CLS, EOS and padding.
+
+        Returns
+        -------
+        tuple of str
+            Modified peptide, unmodified sequence, modification names and sites.
+        """
         tokens = self._strip_special_tokens(indices.tolist() if torch.is_tensor(indices) else indices)
+        modified = "".join(self.idx_to_tok[idx] for idx in tokens)
 
         position = 0
         mods: list[str] = []
@@ -722,7 +736,8 @@ class Alphabet:
             mods.append(modification.name)
             mod_sites.append(str(site))
 
-        return cast("str", self.decode(tokens, remove_modifications=True)), ";".join(mods), ";".join(mod_sites)
+        sequence = cast("str", self.decode(tokens, remove_modifications=True)) if mods else modified
+        return modified, sequence, ";".join(mods), ";".join(mod_sites)
 
     def trim_after_eos(self, tokens: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """

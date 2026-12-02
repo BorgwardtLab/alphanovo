@@ -20,6 +20,7 @@ from alphanovo.utils.data import (
 from alphanovo.utils.prediction_speclib_writer import (
     annotate_predictions,
     attach_annotations,
+    decode_prediction_table,
     export_predictions_as_speclib,
 )
 
@@ -77,17 +78,10 @@ def main(config: DictConfig) -> None:
     if results is None:
         return
 
-    alphabet = model_controller.model.alphabet
-
-    results.predictions[PREDICTION_COLUMN_PEPTIDE_MODIFIED] = results.predictions["peptide_prediction"].apply(
-        lambda tokens: alphabet.decode(tokens, remove_special_tokens=True)
-    )
-    results.predictions[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED] = results.predictions["peptide_prediction"].apply(
-        lambda x: alphabet.decode(x, remove_special_tokens=True, remove_modifications=True)
-    )
-
+    decoded = decode_prediction_table(results.predictions, model_controller.model.alphabet)
+    results.predictions[PREDICTION_COLUMN_PEPTIDE_MODIFIED] = decoded[PREDICTION_COLUMN_PEPTIDE_MODIFIED]
+    results.predictions[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED] = decoded["sequence"]
     output_path = Path(config.inference.output_path)
-    results.save(output_path)
 
     if model_controller.datamodule is None or model_controller.datamodule.test_dataset is None:
         raise RuntimeError("Test dataset is not initialized.")
@@ -96,8 +90,9 @@ def main(config: DictConfig) -> None:
     if isinstance(test_dataset, InMemoryDataset):
         annotations, library = annotate_predictions(
             results=results,
-            alphabet=alphabet,
+            decoded=decoded,
             speclib_flat=test_dataset.speclib_flat,
+            workers=config.inference.annotation_workers,
             build_speclib=config.inference.save_speclib,
         )
         results.predictions = attach_annotations(results.predictions, annotations)
@@ -108,11 +103,12 @@ def main(config: DictConfig) -> None:
                 library=library,
                 output_path=output_path / f"{results.name}.hdf",
             )
-    elif config.inference.save_speclib:
-        raise TypeError(
-            f"inference.save_speclib needs the spectra in memory (HDF input); got {type(test_dataset).__name__}."
-        )
     else:
+        results.save(output_path)
+        if config.inference.save_speclib:
+            raise TypeError(
+                f"inference.save_speclib needs the spectra in memory (HDF input); got {type(test_dataset).__name__}."
+            )
         logger.warning(
             f"{type(test_dataset).__name__} keeps no spectrum table, so {PREDICTION_COLUMN_BAGS} and the precursor "
             "metrics are not computed; extend_fasta --require-full-coverage cannot use this output."

@@ -41,6 +41,7 @@ def charge_datamodule(tmp_path, alphabet, request):
         datamodule = DeNovoDataModule(
             **{path_key[stage]: str(path)},
             dataset_type=request.param,
+            sort_by_precursor_mass=request.param == "in_memory",
             alphabet=alphabet,
             n_workers=0,
             is_preprocessed=True,

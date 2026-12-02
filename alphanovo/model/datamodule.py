@@ -9,7 +9,7 @@ import lightning.pytorch as pl
 import torch
 import torch.distributed as dist
 from loguru import logger
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 from torch.utils.data.distributed import DistributedSampler
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset
@@ -65,6 +65,9 @@ class DeNovoDataModule(pl.LightningDataModule):
         Precursor matching mode (``'ppm'`` or ``'window'``). Isolation windows are
         loaded for the validation/test splits only when this is ``'window'``; the
         training split never loads them.
+    sort_by_precursor_mass : bool
+        Batch spectra by increasing neutral precursor mass for prediction. Needs an
+        in-memory dataset: the prediction loader raises for streaming input.
     precursor_input : {"observed", "ms1_peak", "instrument"}
         Streaming datasets only: which stored value becomes the observed precursor m/z in
         every split, see ``StreamingDataset``. Only the training split draws the isolation
@@ -98,6 +101,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         precursor_match_mode: str,
         shuffle_train: bool = True,
         shuffle_val: bool = False,
+        sort_by_precursor_mass: bool = True,
         is_preprocessed: bool = False,
         include_rt: bool = False,
         hf_shuffle_buffer_size: int,
@@ -123,6 +127,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         self._test_include_labels: bool | None = None
         self.shuffle_train = shuffle_train
         self.shuffle_val = shuffle_val
+        self.sort_by_precursor_mass = sort_by_precursor_mass
         self.dataset_type = dataset_type
         if self.dataset_type not in DATASET_CLASSES:
             raise ValueError(f"Unsupported dataset type: {self.dataset_type}, must be one of {sorted(DATASET_CLASSES)}")
@@ -406,16 +411,22 @@ class DeNovoDataModule(pl.LightningDataModule):
             stage = "test" if include_labels else "predict"
             raise RuntimeError(f"Predict dataset is not initialized. Call setup(stage={stage!r}) first.")
 
-        sampler = None
-        num_workers = self._resolve_num_workers(self.test_dataset, evaluation=True)
+        dataset = self.test_dataset
+        if self.sort_by_precursor_mass:
+            if not isinstance(dataset, InMemoryDataset):
+                raise ValueError(
+                    f"inference.sort_by_precursor_mass needs spectra in memory, but {type(dataset).__name__} "
+                    "does not hold them. Set inference.sort_by_precursor_mass=false for streaming input."
+                )
+            dataset = Subset(dataset, dataset.indices_by_precursor_mass())
+        num_workers = self._resolve_num_workers(dataset, evaluation=True)
         return DataLoader(
-            self.test_dataset,
+            dataset,
             batch_size=self.eval_batch_size,
             collate_fn=self.collate_fn if include_labels else self.predict_collate_fn,
             pin_memory=True,
             num_workers=num_workers,
             persistent_workers=num_workers > 0,
-            sampler=sampler,
             worker_init_fn=seed_worker,
             generator=self._generator,
             drop_last=False,

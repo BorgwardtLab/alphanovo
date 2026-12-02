@@ -150,7 +150,7 @@ class InferenceHelpersMixin:
         finished = torch.zeros(batch_size, dtype=torch.bool, device=self.device)
 
         use_cache = self.use_kv_cache
-        cache = self._create_kv_cache() if use_cache else None
+        cache = self._create_kv_cache(1) if use_cache else None
         next_token = decoder_input[:, -1:]
 
         # Decode autoregressively
@@ -504,8 +504,8 @@ class InferenceHelpersMixin:
             ),
             # Keep standalone terminal modifications at the correct model-order boundary.
             TerminalModificationLogitsProcessor(
-                n_term_indices=self.alphabet.possible_n_term_mod_tokens,
-                c_term_indices=self.alphabet.possible_c_term_mod_tokens,
+                n_term_indices=self.alphabet.possible_n_term_mod_tokens.to(precursors.device),
+                c_term_indices=self.alphabet.possible_c_term_mod_tokens.to(precursors.device),
                 eos_token_id=self.alphabet.eos_idx,
                 min_length=self.min_peptide_len,
                 decode_direction=decode_direction,
@@ -519,6 +519,7 @@ class InferenceHelpersMixin:
                 precursor_mass_tol=self.precursor_mass_tol,
                 isotope_error_range=self.isotope_error_range,
                 eos_token_id=self.alphabet.eos_idx,
+                num_beams=self.generation_config.num_beams,
                 isolation_windows=isolation_windows,
                 precursor_match_mode=self.precursor_match_mode,
             )
@@ -599,7 +600,7 @@ class InferenceHelpersMixin:
         use_cache = self.use_kv_cache
         gen_kwargs["use_cache"] = use_cache
         if use_cache:
-            gen_kwargs["past_key_values"] = self._create_kv_cache()
+            gen_kwargs["past_key_values"] = self._create_kv_cache(self.generation_config.num_beams)
 
         gen_output = self.generate(**gen_kwargs)
 
@@ -660,10 +661,17 @@ class InferenceHelpersMixin:
         return val_targets, val_logits
 
     def _validate_forward_inputs(
-        self, encoder_outputs: BaseModelOutput | None, precursors: torch.Tensor | None
+        self,
+        encoder_outputs: BaseModelOutput | None,
+        precursors: torch.Tensor | None,
+        encoder_attention_mask: torch.Tensor | None,
     ) -> None:
         """Validate the inputs to the forward method."""
         if encoder_outputs is None:
             raise ValueError("encoder_outputs must be provided.")
         if precursors is None:
             raise ValueError("precursors must be provided to condition generation.")
+        if encoder_attention_mask is None:
+            raise ValueError(
+                "encoder_attention_mask must be provided; encode_inputs returns it with the encoder outputs."
+            )

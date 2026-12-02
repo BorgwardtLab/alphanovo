@@ -5,11 +5,18 @@ and PartiallyResolvedSequence dataclass.
 """
 
 from collections import Counter
+from itertools import product
 
 import numpy as np
 import pytest
 
-from alphanovo.utils.anchor_bag import PartiallyResolvedSequence, build_anchor_bag, resolved_mask_from_bonds
+from alphanovo.utils.anchor_bag import (
+    PartiallyResolvedSequence,
+    build_anchor_bag,
+    compute_anchor_bag,
+    format_anchor_bag,
+    resolved_mask_from_bonds,
+)
 
 
 class TestResolvedMaskFromBonds:
@@ -114,6 +121,18 @@ class TestBuildAnchorBag:
         result = build_anchor_bag(sequence, resolved, bonds)
         assert result == ["P", "E", Counter("PTI"), "D", "E"]
 
+    @pytest.mark.parametrize(
+        ("bonds", "expected"),
+        [
+            (None, [Counter("A"), "B", Counter("CD")]),
+            ([True, False, True], [Counter("A"), "B", Counter("C"), Counter("D")]),
+        ],
+    )
+    def test_custom_resolved_mask(self, bonds, expected):
+        resolved = np.array([False, True, False, False])
+        coverage = None if bonds is None else np.array(bonds)
+        assert build_anchor_bag("ABCD", resolved, coverage) == expected
+
     def test_length_mismatch_raises(self):
         """Sequence and mask length mismatch raises ValueError."""
         sequence = "ABCD"
@@ -139,6 +158,8 @@ class TestPartiallyResolvedSequence:
             resolved_mask=np.array([True, True, False, False, False, True, True]),
         )
         assert ab.to_string() == "PE[IPT]DE"
+        ab.elements[2] = Counter("M")
+        assert ab.to_string() == "PE[M]DE"
 
     def test_n_resolved(self):
         """Count of resolved residues."""
@@ -264,3 +285,10 @@ class TestIntegration:
             resolved_mask=resolved,
         )
         assert ab.to_string() == "A"
+
+
+def test_direct_bag_formatting_preserves_every_cleavage_pattern():
+    sequence = "PEPTIDEK"
+    for mask in product((False, True), repeat=len(sequence) - 1):
+        coverage = np.array(mask)
+        assert format_anchor_bag(sequence, coverage) == compute_anchor_bag(sequence, coverage).to_string()

@@ -13,7 +13,6 @@ from datetime import timedelta
 import pytest
 import torch
 import torch.distributed as dist
-from torchmetrics.classification import MulticlassF1Score
 
 from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.metrics import (
@@ -82,13 +81,7 @@ _METRIC_SPECS: dict[str, _MetricSpec] = {
     "peptide_jaccard_count": _MetricSpec(lambda: PeptideJaccardCount(alphabet), _seq_inputs),
     "mass_er": _MetricSpec(lambda: MassER(alphabet), _seq_inputs),
     "amino_acid_f1": _MetricSpec(
-        lambda: AminoAcidMetric(
-            MulticlassF1Score,
-            alphabet=alphabet,
-            num_classes=len(alphabet.tokens),
-            ignore_index=alphabet.padding_idx,
-            average="micro",
-        ),
+        lambda: AminoAcidMetric(alphabet),
         _seq_inputs,
     ),
     "mass_precision_recall_batched": _MetricSpec(lambda: MassPrecisionRecallBatched(alphabet), _pr_batched_inputs),

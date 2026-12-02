@@ -1,6 +1,4 @@
-# Debug batch size
 is_preprocessed: false
 train_shuffle: true
-train_batch_size: 8
+train_batch_size: 128
 val_shuffle: false
-val_batch_size: 8

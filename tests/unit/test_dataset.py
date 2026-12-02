@@ -511,13 +511,16 @@ def test_in_memory_dataset_filters_peptides_exceeding_max_length(test_data) -> N
         max_length=max_length,
     )
 
-    assert len(filtered) < len(unfiltered), "fixture should contain at least one over-length peptide"
-
-    df = filtered.speclib_flat.precursor_df
-    for i in range(len(filtered)):
-        row = df.iloc[i]
-        encoded_len = len(alphabet.encode(row["sequence"], row["mods"], row["mod_sites"]))
-        assert encoded_len + 3 <= max_length + 2
+    retained = [
+        item
+        for item in unfiltered
+        if decoder_position_count(alphabet, item["sequence"], item["mods"], item["mod_sites"]) <= max_length + 2
+    ]
+    assert 0 < len(retained) < len(unfiltered)
+    for index, (expected, actual) in enumerate(zip(retained, filtered, strict=True)):
+        assert actual["spec_idx"] == index
+        for key in expected.keys() - {"spec_idx"}:
+            np.testing.assert_array_equal(actual[key], expected[key])
 
 
 def test_datamodule_filters_train_dataset_by_max_length(test_data) -> None:

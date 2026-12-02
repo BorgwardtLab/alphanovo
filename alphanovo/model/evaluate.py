@@ -1,12 +1,6 @@
 """Methods to evaluate peptide-spectrum predictions."""
 
 import torchmetrics
-from torchmetrics.classification import (
-    MulticlassAccuracy,
-    MulticlassF1Score,
-    MulticlassPrecision,
-    MulticlassRecall,
-)
 
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.metrics import (
@@ -60,34 +54,11 @@ def get_batchable_metrics(  # noqa: PLR0913
         that are batchable.
     """
     metrics: dict[str, torchmetrics.Metric] = {
-        f"{prefix}/f1": AminoAcidMetric(
-            metric_class=MulticlassF1Score,
-            alphabet=alphabet,
-            num_classes=len(alphabet.tokens),
-            ignore_index=alphabet.padding_idx,
-            average="micro",
-        ),
-        f"{prefix}/precision": AminoAcidMetric(
-            metric_class=MulticlassPrecision,
-            alphabet=alphabet,
-            num_classes=len(alphabet.tokens),
-            ignore_index=alphabet.padding_idx,
-            average="micro",
-        ),
-        f"{prefix}/recall": AminoAcidMetric(
-            metric_class=MulticlassRecall,
-            alphabet=alphabet,
-            num_classes=len(alphabet.tokens),
-            ignore_index=alphabet.padding_idx,
-            average="micro",
-        ),
-        f"{prefix}/acc": AminoAcidMetric(
-            metric_class=MulticlassAccuracy,
-            alphabet=alphabet,
-            num_classes=len(alphabet.tokens),
-            ignore_index=alphabet.padding_idx,
-            average="micro",
-        ),
+        # Micro-averaged amino acid F1, precision, recall and accuracy coincide.
+        f"{prefix}/f1": AminoAcidMetric(alphabet),
+        f"{prefix}/precision": AminoAcidMetric(alphabet),
+        f"{prefix}/recall": AminoAcidMetric(alphabet),
+        f"{prefix}/acc": AminoAcidMetric(alphabet),
         f"{prefix}/pep_acc": PeptideRecovery(alphabet=alphabet),
         f"{prefix}/editdist": PeptideLevenshtein(alphabet=alphabet),
         f"{prefix}/jaccard": PeptideJaccard(alphabet=alphabet),

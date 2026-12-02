@@ -1,22 +1,7 @@
-# Test inference configuration
-model:
-  checkpoint: null
-
-peak_path: null
-
-# Ppm tolerance for ppm-mode precursor matching
-precursor_mass_tol: 50  # ppm
+defaults:
+  - default
+  - _self_
 
 precursor_match_mode: window
-# Isotopes to consider when comparing predicted and observed precursor m/z's
-isotope_error_range: [0, 1]
-
-# The minimum length of predicted peptides
 min_peptide_len: 4
-
 compute_metrics: true
-
-output_path: null
-# Fitted confidence head (python -m alphanovo.cli.confidence_head). Adds the head_confidence column to the predictions.
-confidence_head: null
-save_speclib: false

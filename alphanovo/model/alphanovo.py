@@ -8,11 +8,11 @@ import torch
 from lightning.pytorch.utilities.types import OptimizerLRSchedulerConfig
 from loguru import logger
 from transformers import GenerationConfig, GenerationMixin, PretrainedConfig
-from transformers.cache_utils import EncoderDecoderCache
 from transformers.modeling_outputs import BaseModelOutput
 from transformers.utils.generic import ModelOutput
 
 from alphanovo.dataset.types import BatchDict
+from alphanovo.model.cache import DecoderCache
 from alphanovo.model.confidence_head import LOG_PROBABILITY_MIN, CandidateEvidence, ConfidenceHead, scored_tokens
 from alphanovo.model.context import ContextConfig, build_context_components, project_context
 from alphanovo.model.decoder import DecoderOutput, PeptideDecoder, PrecursorEncodingMode
@@ -471,7 +471,7 @@ class AlphaNovo(
         encoder_mz: torch.Tensor | None = None,  # shape (batch, n_peaks+1)
         context: torch.Tensor | None = None,  # projected context vectors, shape (batch, dim_model)
         decode_direction: DecodeDirection | None = None,
-        past_key_values: EncoderDecoderCache | None = None,
+        past_key_values: DecoderCache | None = None,
         step_mass_last: torch.Tensor | None = None,
         beam_scorer: Any | None = None,
         **kwargs,
@@ -485,8 +485,8 @@ class AlphaNovo(
             contains only the newest token.
         encoder_outputs : BaseModelOutput, optional
             Encoded spectrum representations.
-        encoder_attention_mask : torch.Tensor, optional
-            Boolean encoder padding mask of shape ``(B, S)``.
+        encoder_attention_mask : torch.Tensor
+            Boolean encoder padding mask of shape ``(B, S)``, True at padded peaks. Required.
         precursors : torch.Tensor, optional
             Precursor features of shape ``(B, 3)`` or ``(B, 4)``.
         encoder_mz : torch.Tensor, optional
@@ -495,7 +495,7 @@ class AlphaNovo(
             Projected context vectors of shape ``(B, D)``.
         decode_direction : DecodeDirection or None, optional
             Direction-specific decoder to run. ``None`` uses the configured default.
-        past_key_values : EncoderDecoderCache, optional
+        past_key_values : DecoderCache, optional
             Mutable self- and cross-attention cache. An empty cache triggers
             prefill; a populated cache triggers a single-token increment.
         step_mass_last : torch.Tensor, optional
@@ -519,7 +519,7 @@ class AlphaNovo(
         The `context` parameter is the projected context vector, already transformed from
         raw context_dim to dim_model. It is prepared via `_get_context()`.
         """
-        self._validate_forward_inputs(encoder_outputs, precursors)
+        self._validate_forward_inputs(encoder_outputs, precursors, encoder_attention_mask)
 
         memory: torch.Tensor = cast("torch.Tensor", encoder_outputs.last_hidden_state)
         memory_key_padding_mask = encoder_attention_mask

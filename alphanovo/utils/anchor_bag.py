@@ -20,6 +20,7 @@ Result: ['P', 'E', Counter({P:1,T:1,I:1}), 'D', 'E']
 """
 
 from collections import Counter
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
 import numpy as np
@@ -72,13 +73,7 @@ class PartiallyResolvedSequence:
 
     def to_string(self) -> str:
         """Format as human-readable string with bags in brackets, e.g. 'PE[IPT]DE'."""
-        parts = []
-        for e in self.elements:
-            if isinstance(e, str):
-                parts.append(e)
-            else:
-                parts.append(f"[{''.join(sorted(e.elements()))}]")
-        return "".join(parts)
+        return "".join(e if isinstance(e, str) else _format_bag(e.elements()) for e in self.elements)
 
     def __repr__(self) -> str:
         return f"PartiallyResolvedSequence({self.to_string()}, resolution={self.resolution_ratio:.1%})"
@@ -110,6 +105,20 @@ def resolved_mask_from_bonds(bond_coverage: np.ndarray) -> np.ndarray:
     resolved[1:-1] = bond_coverage[:-1] & bond_coverage[1:]  # Internal: need both adjacent
 
     return resolved
+
+
+def _iter_bond_segments(sequence: str, bond_coverage: np.ndarray) -> Iterator[str]:
+    """Yield the residues between consecutive observed cleavage sites."""
+    start = 0
+    for stop, covered in enumerate(bond_coverage, 1):
+        if covered:
+            yield sequence[start:stop]
+            start = stop
+    yield sequence[start:]
+
+
+def _format_bag(residues: Iterable[str]) -> str:
+    return f"[{''.join(sorted(residues))}]"
 
 
 def build_anchor_bag(
@@ -162,6 +171,31 @@ def build_anchor_bag(
             elements.append(Counter(bag_residues))
 
     return elements
+
+
+def format_anchor_bag(sequence: str, bond_coverage: np.ndarray) -> str:
+    """Format anchors and alphabetically sorted bags between observed cleavage sites.
+
+    Parameters
+    ----------
+    sequence : str
+        Unmodified peptide sequence.
+    bond_coverage : np.ndarray
+        Boolean array of length nAA - 1, indexed from the N terminus.
+
+    Returns
+    -------
+    str
+        Resolved residues and bracketed unresolved segments.
+    """
+    if not sequence:
+        return ""
+    if len(sequence) != len(bond_coverage) + 1:
+        raise ValueError(f"Sequence length {len(sequence)} != mask length {len(bond_coverage) + 1}")
+    return "".join(
+        segment if len(segment) == 1 else _format_bag(segment)
+        for segment in _iter_bond_segments(sequence, bond_coverage)
+    )
 
 
 def compute_anchor_bag(sequence: str, bond_coverage: np.ndarray) -> PartiallyResolvedSequence:
