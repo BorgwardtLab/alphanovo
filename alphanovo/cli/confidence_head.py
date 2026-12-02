@@ -10,7 +10,7 @@ import typer
 from loguru import logger
 from torch.nn.utils.rnn import pad_sequence
 
-from alphanovo.model.confidence_head import candidate_features, fit
+from alphanovo.model.confidence_head import cut_list_features, fit
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import PREDICTION_COLUMN_SCORE
 from alphanovo.utils.data_tensors import coerce_token_sequences
@@ -35,15 +35,15 @@ def as_tensor(values: pd.Series, dtype: torch.dtype, padding_value: float) -> to
 def main(  # noqa: PLR0913 # one argument per CLI option
     predictions: Annotated[list[Path], typer.Argument(help="Predictions CSVs of labelled spectra.")],
     output: Annotated[Path, typer.Option(help="File the fitted head is written to.")],
-    n_candidates: Annotated[int, typer.Option(help="Best candidates of every spectrum the head describes.")] = 4,
+    n_candidates: Annotated[int, typer.Option(help="Most best candidates of a spectrum the head describes.")] = 4,
     isotope_min: Annotated[int, typer.Option(help="inference.isotope_error_range of the decode, lowest.")] = 0,
     isotope_max: Annotated[int, typer.Option(help="inference.isotope_error_range of the decode, highest.")] = 1,
     seed: int = 0,
 ) -> None:
-    """Fit the confidence head on the best candidates of labelled spectra.
+    """Fit the confidence head on the candidate lists of labelled spectra cut to their first 1 to n candidates.
 
-    Every spectrum must hold all candidates the decode returned. A fifth of the peptides, chosen by hash,
-    selects the epoch.
+    ``n`` is ``n_candidates`` or the number of candidates the decode returned, whichever is smaller. Every spectrum
+    must hold all candidates the decode returned. A fifth of the peptides, chosen by hash, selects the epoch.
     """
     configure_logging(output.with_suffix(".log"))
     alphabet = Alphabet()
@@ -54,13 +54,17 @@ def main(  # noqa: PLR0913 # one argument per CLI option
     if not (table.groupby(spectrum).beam_rank.size() == n_returned).all():
         raise ValueError(f"Every spectrum must hold the {n_returned} candidates the decode returned.")
     if table.truth.isna().any():
-        raise ValueError("The head is fitted on labelled spectra only, and some predictions have no truth.")
+        raise ValueError(
+            "The head is fitted on labelled spectra only, and some predictions have no truth. "
+            "Decode labelled spectra with inference.compute_metrics=true."
+        )
+    n_candidates = min(n_candidates, n_returned)
     table = table[table.beam_rank < n_candidates]
     first = table[table.beam_rank == 0]
     prediction = as_tensor(table.peptide_prediction, torch.long, alphabet.padding_idx).view(
         len(first), n_candidates, -1
     )
-    features = candidate_features(
+    features, rank = cut_list_features(
         prediction,
         torch.tensor(table[PREDICTION_COLUMN_SCORE].to_numpy()).view(len(first), n_candidates),
         as_tensor(table.aa_scores, torch.float32, 0.0).view(len(first), n_candidates, -1),
@@ -80,9 +84,9 @@ def main(  # noqa: PLR0913 # one argument per CLI option
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     head, validation_loss = fit(
         features.to(device),
-        torch.tensor(correct).view(len(first), n_candidates).to(device),
+        torch.tensor(correct).view(len(first), n_candidates)[:, rank].to(device),
         validation.to(device),
-        n_returned,
+        n_candidates,
         seed,
     )
     torch.save(head.cpu().state_dict(), output)

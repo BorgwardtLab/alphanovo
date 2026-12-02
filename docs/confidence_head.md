@@ -15,14 +15,17 @@ unchanged and writes its probability to the `head_confidence` column of the pred
 
 ## Fit
 
-Decode labelled spectra with `scripts/inference.py` and fit the head on the predictions it writes:
+Decode labelled spectra with `scripts/inference.py ... inference.compute_metrics=true`, which writes the labels to the
+`truth` column, and fit the head on the predictions:
 
 ```bash
 uv run python -m alphanovo.cli.confidence_head predictions/*_predictions.csv --output confidence_head.pt
 ```
 
-The head describes the four best candidates of every spectrum (`--n-candidates`). A candidate counts as right when every
-residue has the mass of the reference's within 0.001 Da. A fifth of the peptides, chosen by hash, selects the epoch.
+A decode with fewer beams returns fewer candidates, which changes the features of the candidate list. One head therefore
+learns from the candidate list of every spectrum cut to its first one, two, three and four candidates (`--n-candidates`).
+A candidate counts as right when every residue has the mass of the reference's within 0.001 Da. A fifth of the
+peptides, chosen by hash, selects the epoch.
 
 ## Inference
 
@@ -30,6 +33,6 @@ residue has the mass of the reference's within 0.001 Da. A fifth of the peptides
 uv run python scripts/inference.py ... inference.confidence_head=confidence_head.pt
 ```
 
-Decode with the settings the head was fitted on. The head refuses a decode that returns another number of candidates per
-spectrum. It cannot check the number of beams or the precursor match mode, which also change its features. Candidates
-behind the fitted ones get no confidence.
+The head reads the best four candidates of a decode, or all of them when the decode returns fewer, so it serves any
+number of beams without a refit. Candidates behind the fourth get no confidence. Decode with the precursor match mode
+the head was fitted on, because the head cannot check it and it changes the score.

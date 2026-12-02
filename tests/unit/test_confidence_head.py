@@ -6,7 +6,7 @@ import torch
 from typer.testing import CliRunner
 
 from alphanovo.cli.confidence_head import app
-from alphanovo.model.confidence_head import FEATURE_NAMES, ConfidenceHead, candidate_features, fit
+from alphanovo.model.confidence_head import FEATURE_NAMES, ConfidenceHead, candidate_features, cut_list_features, fit
 from alphanovo.tokenizers import Alphabet
 
 
@@ -56,8 +56,11 @@ def test_candidate_features_read_the_decode_output(alphabet: Alphabet, decode: d
     assert feature(features, "precursor_isotope")[0] == 0.0
 
 
-def test_confidence_covers_the_fitted_candidates_only(alphabet: Alphabet, decode: dict, tmp_path) -> None:
-    head = ConfidenceHead(torch.zeros(len(FEATURE_NAMES)), torch.ones(len(FEATURE_NAMES)), 2, 3)
+@pytest.mark.parametrize(("n_candidates", "described"), [(2, 2), (4, 3)])
+def test_confidence_reads_the_best_candidates_of_any_decode(
+    alphabet: Alphabet, decode: dict, tmp_path, n_candidates: int, described: int
+) -> None:
+    head = ConfidenceHead(torch.zeros(len(FEATURE_NAMES)), torch.ones(len(FEATURE_NAMES)), n_candidates)
     torch.save(head.state_dict(), tmp_path / "head.pt")
 
     confidence = ConfidenceHead.load(tmp_path / "head.pt").confidence(
@@ -65,15 +68,17 @@ def test_confidence_covers_the_fitted_candidates_only(alphabet: Alphabet, decode
     )
 
     assert confidence.shape == (1, 3)
-    assert ((confidence[0, :2] > 0) & (confidence[0, :2] < 1)).all()
-    assert confidence[0, 2].isnan()
+    assert ((confidence[0, :described] > 0) & (confidence[0, :described] < 1)).all()
+    assert confidence[0, described:].isnan().all()
 
 
-def test_confidence_refuses_another_candidate_count(alphabet: Alphabet, decode: dict) -> None:
-    head = ConfidenceHead(torch.zeros(len(FEATURE_NAMES)), torch.ones(len(FEATURE_NAMES)), 2, 20)
+def test_cut_list_features_describe_every_shorter_list(alphabet: Alphabet, decode: dict) -> None:
+    features, rank = cut_list_features(**decode, alphabet=alphabet, isotope_error_range=(0, 1))
 
-    with pytest.raises(ValueError, match="returning 20 candidates"):
-        head.confidence(**decode, alphabet=alphabet, isotope_error_range=(0, 1))
+    assert rank.tolist() == [0, 0, 1, 0, 1, 2]
+    assert features.shape == (1, 6, len(FEATURE_NAMES))
+    # Alone in its list, the first candidate has no alternative; the third candidate supplies one in the full list.
+    assert feature(features, "has_lower_ranked_alternative") == [0.0, 0.0, 0.0, 1.0, 1.0, 0.0]
 
 
 def test_fit_learns_what_the_score_misses() -> None:
@@ -82,14 +87,15 @@ def test_fit_learns_what_the_score_misses() -> None:
     correct = features[..., FEATURE_NAMES.index("tokens_below_0.99")] < 0
     validation = torch.arange(4000) % 5 == 0
 
-    head, _ = fit(features, correct, validation, n_returned=20)
+    head, _ = fit(features, correct, validation, n_candidates=2)
 
     with torch.no_grad():
         logits = head(features[validation])
     assert ((logits > 0) == correct[validation]).float().mean() > 0.95
 
 
-def test_fit_command_writes_a_head_for_the_decode(alphabet: Alphabet, tmp_path) -> None:
+@pytest.mark.parametrize(("asked", "described"), [("2", 2), ("5", 3)])
+def test_fit_command_writes_a_head_for_the_decode(alphabet: Alphabet, tmp_path, asked: str, described: int) -> None:
     residues = "ACDEFGHKLMNPQRSTVWY"
     rows = []
     for spectrum in range(40):
@@ -114,9 +120,8 @@ def test_fit_command_writes_a_head_for_the_decode(alphabet: Alphabet, tmp_path) 
     pd.DataFrame(rows).to_csv(tmp_path / "predictions.csv", index=False)
 
     result = CliRunner().invoke(
-        app, [str(tmp_path / "predictions.csv"), "--output", str(tmp_path / "head.pt"), "--n-candidates", "2"]
+        app, [str(tmp_path / "predictions.csv"), "--output", str(tmp_path / "head.pt"), "--n-candidates", asked]
     )
 
     assert result.exit_code == 0, result.output
-    head = ConfidenceHead.load(tmp_path / "head.pt")
-    assert (int(head.n_candidates), int(head.n_returned)) == (2, 3)
+    assert int(ConfidenceHead.load(tmp_path / "head.pt").n_candidates) == described

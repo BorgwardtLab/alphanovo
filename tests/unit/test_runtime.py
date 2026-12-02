@@ -488,7 +488,7 @@ class TestProcessPredictions:
         controller.config.model.name = "alphanovo"
         controller.initialize_trainer()
         controller.initialize_model(load_weights=False)
-        head = ConfidenceHead(torch.zeros(len(FEATURE_NAMES)), torch.ones(len(FEATURE_NAMES)), 1, 2)
+        head = ConfidenceHead(torch.zeros(len(FEATURE_NAMES)), torch.ones(len(FEATURE_NAMES)), 1)
         torch.save(head.state_dict(), tmp_path / "head.pt")
         controller.config.inference.confidence_head = str(tmp_path / "head.pt")
 
