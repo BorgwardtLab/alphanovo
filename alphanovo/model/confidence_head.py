@@ -116,6 +116,119 @@ def residue_tokens(tokens: torch.Tensor, padding_idx: int, eos_idx: int) -> torc
     return scored_tokens(tokens, padding_idx) & (tokens != eos_idx)
 
 
+def mean_over_residues(hidden: torch.Tensor, tokens: torch.Tensor, padding_idx: int, eos_idx: int) -> torch.Tensor:
+    """Mean of ``hidden``, shape ``(..., L, D)``, over the residues of ``tokens``, shape ``(..., L)``."""
+    residues = residue_tokens(tokens, padding_idx, eos_idx).unsqueeze(-1).float()
+    return (hidden * residues).sum(dim=-2) / residues.sum(dim=-2).clamp_min(1.0)
+
+
+def at_last_token(hidden: torch.Tensor, tokens: torch.Tensor, padding_idx: int) -> torch.Tensor:
+    """``hidden``, shape ``(..., L, D)``, at the last token of ``tokens``, shape ``(..., L)``.
+
+    The last token is the EOS token, the one position at which both decoders have read every residue.
+    """
+    last = ((tokens != padding_idx).sum(dim=-1) - 1).clamp_min(0)
+    return hidden.gather(-2, last[..., None, None].expand(*hidden.shape[:-2], 1, hidden.size(-1))).squeeze(-2)
+
+
+def _select_generating_decoder_features(
+    token_features: torch.Tensor,
+    generating_direction: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Gather token log-probabilities and entropies from the decoder that generated each candidate."""
+    index = generating_direction.long()[..., None, None].expand(-1, -1, token_features.size(2), 1)
+    own_log_prob = token_features[..., :2].gather(-1, index).squeeze(-1)
+    own_entropy = token_features[..., 2:].gather(-1, index).squeeze(-1)
+    return own_log_prob, own_entropy
+
+
+def _log_share_among_candidates(total_log_probability: torch.Tensor) -> torch.Tensor:
+    """Log of each candidate's share of the probability of all candidates of its spectrum, shape ``(B, N)``."""
+    return total_log_probability - torch.logsumexp(total_log_probability, dim=1, keepdim=True)
+
+
+def _weakest_first(log_probability: torch.Tensor, scored: torch.Tensor) -> torch.Tensor:
+    """Log-probabilities of the scored tokens of every candidate from the weakest up, then 0.0, shape ``(B, N, L)``."""
+    return log_probability.masked_fill(~scored, torch.inf).sort(dim=-1).values.clamp_max(0.0)
+
+
+def _decoder_probability_features(
+    token_features: torch.Tensor,
+    generating_direction: torch.Tensor,
+    scored: torch.Tensor,
+) -> dict[str, torch.Tensor]:
+    """Summarize per-token log-probabilities and entropies across both decoders."""
+    token_features_f32 = token_features.float()
+    n_to_c_log_prob, c_to_n_log_prob = token_features_f32[..., :2].unbind(-1)
+    own_log_prob, own_entropy = _select_generating_decoder_features(token_features_f32, generating_direction)
+
+    n_scored = scored.sum(dim=-1).clamp_min(1)
+    n_to_c_min = n_to_c_log_prob.amin(dim=-1)
+    c_to_n_min = c_to_n_log_prob.amin(dim=-1)
+
+    total_log_prob = own_log_prob.sum(dim=-1).clamp_min(TOTAL_LOG_PROBABILITY_MIN)
+    candidate_share = _log_share_among_candidates(total_log_prob)
+    weakest_first = _weakest_first(own_log_prob, scored)
+
+    return {
+        "n_to_c_mean_log_probability": n_to_c_log_prob.sum(dim=-1) / n_scored,
+        "c_to_n_mean_log_probability": c_to_n_log_prob.sum(dim=-1) / n_scored,
+        "n_to_c_min_log_probability": n_to_c_min,
+        "c_to_n_min_log_probability": c_to_n_min,
+        "weakest_token_odds": log_odds(torch.minimum(n_to_c_min, c_to_n_min)),
+        "total_odds": log_odds(total_log_prob),
+        "share_among_candidates": -torch.log((-candidate_share).clamp_min(1e-6)),
+        "second_weakest_token_odds": log_odds(weakest_first[..., 1]),
+        "third_weakest_token_odds": log_odds(weakest_first[..., 2]),
+        **{
+            f"tokens_below_{prob:g}": (own_log_prob < math.log(prob)).sum(dim=-1) / n_scored
+            for prob in WEAK_PROBABILITIES
+        },
+        "log_mean_entropy": torch.log(own_entropy.sum(dim=-1) / n_scored + 1e-6),
+        "log_max_entropy": torch.log(own_entropy.amax(dim=-1) + 1e-6),
+    }
+
+
+def _distinct_lower_ranked_candidates(
+    tokens: torch.Tensor, alphabet: Alphabet, same_residue_mass_da: float
+) -> torch.Tensor:
+    """Whether candidate ``j`` ranks below candidate ``i`` and is a different peptide, shape ``(B, N, N)``.
+
+    Two candidates are different peptides when the masses at some position differ by more than
+    ``same_residue_mass_da``, so a leucine for an isoleucine does not make one.
+    """
+    masses = alphabet.token_masses.to(tokens.device)[tokens]
+    max_residue_mass_diff = (masses.unsqueeze(2) - masses.unsqueeze(1)).abs().amax(dim=-1)
+    is_different_sequence = max_residue_mass_diff > same_residue_mass_da
+    is_lower_ranked = torch.ones_like(is_different_sequence[0]).triu(1)
+    return is_different_sequence & is_lower_ranked
+
+
+def _lower_ranked_alternative_features(
+    tokens: torch.Tensor,
+    conf: torch.Tensor,
+    alphabet: Alphabet,
+    same_residue_mass_da: float,
+) -> dict[str, torch.Tensor]:
+    """Compare each candidate against the best lower-ranked candidate with a distinct residue-mass sequence."""
+    alternatives = _distinct_lower_ranked_candidates(tokens, alphabet, same_residue_mass_da)
+    has_alternative = alternatives.any(dim=2)
+    first_alternative_idx = alternatives.float().argmax(dim=2)
+    score_gap = (conf - conf.gather(1, first_alternative_idx)).float().masked_fill(~has_alternative, 0.0)
+    return {
+        "has_lower_ranked_alternative": has_alternative.float(),
+        "score_gap_to_alternative": score_gap,
+    }
+
+
+def _candidate_mz(tokens: torch.Tensor, charge: torch.Tensor, alphabet: Alphabet) -> torch.Tensor:
+    """Compute theoretical precursor m/z for every candidate, shape ``(B, N, 1)``."""
+    n_spectra, n_candidates, _ = tokens.shape
+    return alphabet.calc_mass_batch_from_tokens(
+        tokens.flatten(0, 1), charge.float().repeat_interleave(n_candidates)
+    ).view(n_spectra, n_candidates, 1)
+
+
 def _precursor_error_ppm(
     precursor_mz: torch.Tensor,
     candidate_mz: torch.Tensor,
@@ -134,6 +247,50 @@ def _precursor_error_ppm(
     observed_mz = precursor_mz_f64 - isotopes_f64 * MASS_ISOTOPE / charge_f64
     error_ppm = (observed_mz - candidate_mz_f64) / candidate_mz_f64 * 1e6
     return error_ppm.float().to(device) if device.type == "mps" else error_ppm
+
+
+def _precursor_mass_features(
+    candidate_mz: torch.Tensor,
+    charge: torch.Tensor,
+    precursor_mz: torch.Tensor,
+    isotope_error_range: tuple[int, int],
+) -> dict[str, torch.Tensor]:
+    """Compute scaled precursor mass error and best-matching isotope offset for each candidate."""
+    isotopes = torch.arange(isotope_error_range[0], isotope_error_range[1] + 1, device=candidate_mz.device)
+    error_ppm = _precursor_error_ppm(precursor_mz, candidate_mz, charge, isotopes)
+    nearest_idx = error_ppm.abs().argmin(dim=-1, keepdim=True)
+    nearest_error_ppm = error_ppm.gather(-1, nearest_idx).squeeze(-1)
+    precursor_error = (
+        (nearest_error_ppm / PRECURSOR_ERROR_UNIT_PPM)
+        .float()
+        .clamp(-PRECURSOR_ERROR_UNITS_MAX, PRECURSOR_ERROR_UNITS_MAX)
+    )
+    return {
+        "precursor_error": precursor_error,
+        "absolute_precursor_error": precursor_error.abs(),
+        "precursor_isotope": isotopes[nearest_idx.squeeze(-1)].float(),
+    }
+
+
+def _candidate_score_and_rank_features(
+    tokens: torch.Tensor,
+    conf: torch.Tensor,
+    alphabet: Alphabet,
+) -> dict[str, torch.Tensor]:
+    """Compute candidate score, rank, precursor-match flag, and normalized residue count."""
+    n_spectra, n_candidates, _ = tokens.shape
+    matches_precursor = conf > 0
+    score = conf.float() + (~matches_precursor).float()
+    rank = torch.arange(n_candidates, device=tokens.device).expand(n_spectra, -1)
+    n_residues = residue_tokens(tokens, alphabet.padding_idx, alphabet.eos_idx).sum(dim=-1)
+    return {
+        "score_without_precursor_penalty": score,
+        "matches_precursor": matches_precursor.float(),
+        "is_best_candidate": (rank == 0).float(),
+        "n_residues": n_residues / RESIDUE_COUNT_UNIT,
+        "candidate_rank": rank / n_candidates,
+        "score_odds": log_odds(score.clamp_min(1e-30).log()),
+    }
 
 
 def candidate_features(  # noqa: PLR0913 # the decode output and the precursor, one argument each
@@ -172,65 +329,15 @@ def candidate_features(  # noqa: PLR0913 # the decode output and the precursor, 
     torch.Tensor
         One row of ``FEATURE_NAMES`` per candidate, shape ``(B, N, len(FEATURE_NAMES))``.
     """
-    n_spectra, n_candidates, _ = tokens.shape
     scored = scored_tokens(tokens, alphabet.padding_idx)
-    n_scored = scored.sum(dim=-1).clamp_min(1)
-    token_features = token_features.float()
-    log_probability = token_features[..., :2].unbind(-1)
-    generating = generating_direction.long()[..., None, None].expand(-1, -1, tokens.size(-1), 1)
-    own_log_probability = token_features[..., :2].gather(-1, generating).squeeze(-1)
-    own_entropy = token_features[..., 2:].gather(-1, generating).squeeze(-1)
-
-    total = own_log_probability.sum(dim=-1).clamp_min(TOTAL_LOG_PROBABILITY_MIN)
-    share = total - torch.logsumexp(total, dim=1, keepdim=True)
-    weakest_first = own_log_probability.masked_fill(~scored, torch.inf).sort(dim=-1).values.clamp_max(0.0)
-    lowest = [values.amin(dim=-1) for values in log_probability]
-
-    matches_precursor = conf > 0
-    score = conf.float() + (~matches_precursor).float()
-    masses = alphabet.token_masses.to(tokens.device)[tokens]
-    other_answer = (masses.unsqueeze(2) - masses.unsqueeze(1)).abs().amax(dim=-1) > SAME_RESIDUE_MASS_DA
-    alternative = other_answer & torch.ones_like(other_answer[0]).triu(1)
-    has_alternative = alternative.any(dim=2)
-    first_alternative = alternative.float().argmax(dim=2)
-    score_gap = (conf - conf.gather(1, first_alternative)).float().masked_fill(~has_alternative, 0.0)
-
-    candidate_mz = alphabet.calc_mass_batch_from_tokens(
-        tokens.flatten(0, 1), charge.float().repeat_interleave(n_candidates)
-    ).view(n_spectra, n_candidates, 1)
-    isotopes = torch.arange(isotope_error_range[0], isotope_error_range[1] + 1, device=tokens.device)
-    error_ppm = _precursor_error_ppm(precursor_mz, candidate_mz, charge, isotopes)
-    nearest = error_ppm.abs().argmin(dim=-1, keepdim=True)
-    precursor_error = (error_ppm.gather(-1, nearest).squeeze(-1) / PRECURSOR_ERROR_UNIT_PPM).float()
-    precursor_error = precursor_error.clamp(-PRECURSOR_ERROR_UNITS_MAX, PRECURSOR_ERROR_UNITS_MAX)
-    rank = torch.arange(n_candidates, device=tokens.device).expand(n_spectra, -1)
-
-    return torch.stack(
-        [
-            score,
-            matches_precursor.float(),
-            *[values.sum(dim=-1) / n_scored for values in log_probability],
-            *lowest,
-            (rank == 0).float(),
-            has_alternative.float(),
-            score_gap,
-            precursor_error,
-            precursor_error.abs(),
-            isotopes[nearest.squeeze(-1)].float(),
-            (scored & (tokens != alphabet.eos_idx)).sum(dim=-1) / RESIDUE_COUNT_UNIT,
-            rank / n_candidates,
-            log_odds(score.clamp_min(1e-30).log()),
-            log_odds(torch.minimum(*lowest)),
-            log_odds(total),
-            -torch.log((-share).clamp_min(1e-6)),
-            log_odds(weakest_first[..., 1]),
-            log_odds(weakest_first[..., 2]),
-            *[(own_log_probability < math.log(p)).sum(dim=-1) / n_scored for p in WEAK_PROBABILITIES],
-            torch.log(own_entropy.sum(dim=-1) / n_scored + 1e-6),
-            torch.log(own_entropy.amax(dim=-1) + 1e-6),
-        ],
-        dim=-1,
-    )
+    candidate_mz = _candidate_mz(tokens, charge, alphabet)
+    features = {
+        **_candidate_score_and_rank_features(tokens, conf, alphabet),
+        **_decoder_probability_features(token_features, generating_direction, scored),
+        **_lower_ranked_alternative_features(tokens, conf, alphabet, SAME_RESIDUE_MASS_DA),
+        **_precursor_mass_features(candidate_mz, charge, precursor_mz, isotope_error_range),
+    }
+    return torch.stack([features[name] for name in FEATURE_NAMES], dim=-1)
 
 
 def cut_list_features(  # noqa: PLR0913 # as candidate_features
@@ -427,23 +534,33 @@ class ConfidenceHead(nn.Module):
         logits : torch.Tensor
             Logit that each row's candidate is right, shape ``(B, M)``.
         """
+        tokens = evidence.tokens[:, rank]
+        standardised = (features - self.feature_mean) / self.feature_deviation
+        hidden = self.feature_projection(standardised).unsqueeze(-2) + self._describe_tokens(evidence)[:, rank]
+        summary = torch.cat(
+            [
+                self.pooled_norm(mean_over_residues(hidden, tokens, padding_idx, eos_idx)),
+                self.final_norm(at_last_token(hidden, tokens, padding_idx)),
+                standardised,
+            ],
+            dim=-1,
+        )
+        score_odds = features[..., FEATURE_NAMES.index("score_odds")]
+        logits = self.peptide_head(summary).squeeze(-1) + self.score_weight * score_odds
+        return self.residue_head(hidden).squeeze(-1), logits
+
+    def _describe_tokens(self, evidence: CandidateEvidence) -> torch.Tensor:
+        """Description of every token of every candidate, shape ``(B, N, L, D)``.
+
+        A token is described by its standardised ``TOKEN_FEATURE_NAMES``, the hidden states of both decoders and its
+        embedding.
+        """
         token_features = (evidence.token_features.float() - self.token_feature_mean) / self.token_feature_deviation
-        described = (
+        return (
             self.token_feature_projection(token_features)
             + self.state_projection(self.state_norm(evidence.states.float()))
             + self.token_embedding(evidence.tokens)
         )
-        tokens = evidence.tokens[:, rank]
-        standardised = (features - self.feature_mean) / self.feature_deviation
-        hidden = self.feature_projection(standardised).unsqueeze(-2) + described[:, rank]
-        residues = residue_tokens(tokens, padding_idx, eos_idx).unsqueeze(-1).float()
-        pooled = (hidden * residues).sum(dim=-2) / residues.sum(dim=-2).clamp_min(1.0)
-        after_last = ((tokens != padding_idx).sum(dim=-1, keepdim=True) - 1).clamp_min(0)
-        final = hidden.gather(-2, after_last.unsqueeze(-1).expand(*hidden.shape[:-2], 1, hidden.size(-1))).squeeze(-2)
-        summary = torch.cat([self.pooled_norm(pooled), self.final_norm(final), standardised], dim=-1)
-        score_odds = features[..., FEATURE_NAMES.index("score_odds")]
-        logits = self.peptide_head(summary).squeeze(-1) + self.score_weight * score_odds
-        return self.residue_head(hidden).squeeze(-1), logits
 
     @classmethod
     def from_model_state(cls, state_dict: dict[str, torch.Tensor]) -> "ConfidenceHead | None":
