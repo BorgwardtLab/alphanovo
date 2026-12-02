@@ -447,29 +447,26 @@ def build_foreign_panel(  # noqa: PLR0913
 def _shuffle(
     peptide: str,
     rng: random.Random,
-    forbidden: set[str],
-    mass_equiv_exclusions: set[str],
-    universe_lookup_table: dict[str, tuple[str, ...]],
+    rejected: Callable[[str], bool],
+    *,
+    fixed_n_terminus: bool = False,
 ) -> str | None:
-    """Draw a shuffle of one peptide that the target never proposed.
+    """Draw a shuffle of one peptide whose I/L-normalized spelling ``rejected`` does not reject.
 
-    The C-terminal residue stays put so the shuffle remains a tryptic peptide. A draw is rejected
-    when the target predicted it, either exactly or up to an equal-mass substitution, for the same
-    reason a foreign candidate is: the target's own evidence would support the "false" discovery.
+    The C-terminal residue stays put so the shuffle remains a tryptic peptide. With
+    ``fixed_n_terminus``, the N-terminal residue also stays put, so a modification that requires
+    that residue at the N-terminus, such as pyro-Glu, can be carried over.
     """
     if len(peptide) < 3:
         return None
-    head = list(peptide[:-1])
+    prefix = peptide[:1] if fixed_n_terminus else ""
+    middle = list(peptide[len(prefix) : -1])
     tail = peptide[-1]
     for _ in range(SHUFFLE_ATTEMPTS):
-        rng.shuffle(head)
-        candidate = "".join(head) + tail
-        normalized = normalize_peptide_sequence(candidate)
-        if normalized in forbidden:
-            continue
-        if _candidate_is_explained_by_universe(normalized, mass_equiv_exclusions, universe_lookup_table):
-            continue
-        return candidate
+        rng.shuffle(middle)
+        candidate = prefix + "".join(middle) + tail
+        if not rejected(normalize_peptide_sequence(candidate)):
+            return candidate
     return None
 
 
@@ -519,6 +516,7 @@ def build_shuffled_pairs(
     screen: Callable[[list[tuple[str, str]]], set[str]],
     *,
     exclude_previous_draw_variants: bool = True,
+    fixed_n_terminal_targets: frozenset[str] = frozenset(),
 ) -> tuple[list[tuple[str, str]], list[dict[str, object]], list[str]]:
     """Pair targets with screened, C-terminus-preserving shuffled controls.
 
@@ -539,6 +537,8 @@ def build_shuffled_pairs(
     exclude_previous_draw_variants : bool
         Exclude mass-equivalent variants of earlier draws as well as predictions.
         The plasma panel applies this exclusion to original predictions only.
+    fixed_n_terminal_targets : frozenset of str
+        Literal targets whose shuffles also keep the N-terminal residue in place.
 
     Returns
     -------
@@ -552,6 +552,15 @@ def build_shuffled_pairs(
     universe_lookup_table = _invert_swap_table(build_swap_table())
     predicted = normalized_targets | {normalize_peptide_sequence(p) for p in all_target_predictions}
     forbidden = predicted.copy()
+    mass_equiv_exclusions = forbidden if exclude_previous_draw_variants else predicted
+
+    def rejected(normalized: str) -> bool:
+        # A draw the target predicted, exactly or up to an equal-mass substitution, would let the
+        # target's own evidence support the "false" discovery, as for a foreign candidate.
+        return normalized in forbidden or _candidate_is_explained_by_universe(
+            normalized, mass_equiv_exclusions, universe_lookup_table
+        )
+
     pairs: dict[str, str] = {}
     active_targets = set(target_peptides)
     rejection_counts: defaultdict[str, int] = defaultdict(int)
@@ -562,13 +571,7 @@ def build_shuffled_pairs(
         for target in sorted(active_targets):
             if target in pairs:
                 continue
-            candidate = _shuffle(
-                target,
-                rng,
-                forbidden,
-                forbidden if exclude_previous_draw_variants else predicted,
-                universe_lookup_table,
-            )
+            candidate = _shuffle(target, rng, rejected, fixed_n_terminus=target in fixed_n_terminal_targets)
             if candidate is None:
                 active_targets.remove(target)
                 dropped_targets.add(target)

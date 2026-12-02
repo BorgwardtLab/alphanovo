@@ -32,6 +32,7 @@ from alphanovo.cli.pseudo_fdr import encode_predictions
 from alphanovo.cli.search import submit_stages
 from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.entrapment.panels import MIN_SCORE, SEARCHABLE_MAX_LENGTH
+from alphanovo.peptides import modification_metadata
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
@@ -124,6 +125,18 @@ def predicted_forms(
     return dict(forms)
 
 
+def requires_n_terminus(name: str) -> bool:
+    """Return whether AlphaBase defines a modification only on the peptide's first residue.
+
+    Example
+    -------
+    >>> from experiments.entrapment.intact import requires_n_terminus
+    >>> requires_n_terminus("Gln->pyro-Glu@Q^Any_N-term"), requires_n_terminus("Acetyl@Any_N-term")
+    (True, False)
+    """
+    return modification_metadata(name).position == 1
+
+
 def transfer_forms(
     parent: str, shuffle: str, forms: set[tuple[tuple[int, str], ...]]
 ) -> set[tuple[tuple[int, str], ...]]:
@@ -132,7 +145,8 @@ def transfer_forms(
     The shuffle permutes every residue but the C-terminal one. The permutation is not stored,
     so the k-th occurrence of a residue in the parent is taken to the k-th occurrence of the
     same residue in the shuffle, which is one permutation consistent with both sequences.
-    Terminal modifications stay on their terminus.
+    Terminal modifications stay on their terminus. A modification of the N-terminal residue that
+    requires the N-terminus moves only if the shuffle kept that residue first.
 
     Parameters
     ----------
@@ -151,6 +165,8 @@ def transfer_forms(
     >>> from experiments.entrapment.intact import transfer_forms
     >>> transfer_forms("MAMSK", "SMAMK", {((1, "Oxidation@M"), (4, "Phospho@S"))})
     {((1, 'Phospho@S'), (2, 'Oxidation@M'))}
+    >>> transfer_forms("QAMSK", "QMSAK", {((1, "Gln->pyro-Glu@Q^Any_N-term"), (3, "Oxidation@M"))})
+    {((1, 'Gln->pyro-Glu@Q^Any_N-term'), (2, 'Oxidation@M'))}
     """
     if sorted(parent[:-1]) != sorted(shuffle[:-1]) or parent[-1] != shuffle[-1]:
         raise ValueError(f"{shuffle} is not a C-terminus-preserving shuffle of {parent}")
@@ -165,8 +181,8 @@ def transfer_forms(
 
     transferred = set()
     for form in forms:
-        for site, name in form:
-            if site == 1 and "^" in name:
+        for _, name in form:
+            if requires_n_terminus(name) and site_map[1] != 1:
                 raise ValueError(f"{name} on {parent} depends on its N-terminal position and cannot move")
         transferred.add(tuple(sorted((site_map[site], name) for site, name in form)))
     return transferred

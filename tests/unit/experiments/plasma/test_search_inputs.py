@@ -4,7 +4,9 @@ import pandas as pd
 import pytest
 
 from alphanovo.entrapment.controls import prediction_universe
+from alphanovo.entrapment.panels import build_shuffled_pairs
 from alphanovo.utils.dia_report import DIAReportPolicy
+from experiments.entrapment.intact import transfer_forms
 from experiments.plasma.dia_search import pooled_bcr_comparison as bcr
 from experiments.plasma.dia_search import shuffled_entrapment as controls
 
@@ -30,6 +32,22 @@ def test_selected_forms_read_exported_residue_names_and_keep_scan_rank(tmp_path)
     forms, excluded = controls.supported_target_forms(["IMK"], paths)
     assert forms == {"IMK": {((2, "Oxidation@M"),), ()}}
     assert excluded.empty
+
+
+def test_pyro_glu_targets_keep_their_modified_n_terminus_in_the_control():
+    forms = {"QAMSTVWEK": {((1, "Gln->pyro-Glu@Q^Any_N-term"), (3, "Oxidation@M"))}, "AQMSTVWEK": {()}}
+    fixed = controls.n_terminal_residue_targets(forms)
+    pairs, _, dropped = build_shuffled_pairs(
+        sorted(forms), set(), lambda drawn: {control for _, control in drawn}, fixed_n_terminal_targets=fixed
+    )
+    controls_by_target = dict(pairs)
+    assert fixed == {"QAMSTVWEK"}
+    assert not dropped
+    control = controls_by_target["QAMSTVWEK"]
+    assert (control[0], control[-1]) == ("Q", "K")
+    assert transfer_forms("QAMSTVWEK", control, forms["QAMSTVWEK"]) == {
+        ((1, "Gln->pyro-Glu@Q^Any_N-term"), (control.index("M") + 1, "Oxidation@M"))
+    }
 
 
 def test_bcr_omissions_use_empirical_target_sequences_and_final_observations(tmp_path):

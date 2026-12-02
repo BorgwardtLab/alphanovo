@@ -20,6 +20,7 @@ from experiments.entrapment.intact import (
     FORMS_NAME,
     form_rows,
     predicted_forms,
+    requires_n_terminus,
     searchable_forms,
     transfer_forms,
 )
@@ -81,6 +82,25 @@ def supported_target_forms(
     return dict(supported), unsearchable
 
 
+def n_terminal_residue_targets(forms: dict[str, set[tuple[tuple[int, str], ...]]]) -> frozenset[str]:
+    """Return targets with a form whose modification AlphaBase defines only on the first residue.
+
+    Example
+    -------
+    >>> from experiments.plasma.dia_search.shuffled_entrapment import n_terminal_residue_targets
+    >>> sorted(n_terminal_residue_targets({
+    ...     "QAMSK": {((1, "Gln->pyro-Glu@Q^Any_N-term"),)},
+    ...     "MAQSK": {((1, "Oxidation@M"),), ((0, "Acetyl@Any_N-term"),)},
+    ... }))
+    ['QAMSK']
+    """
+    return frozenset(
+        target
+        for target, target_forms in forms.items()
+        if any(requires_n_terminus(name) for form in target_forms for _, name in form)
+    )
+
+
 def _write_augmented_fasta(source_fasta: Path, destination: Path, excluded: set[str], controls: list[str]) -> None:
     with source_fasta.open() as source, destination.open("x") as output:
         for header, sequence in SimpleFastaParser(source):
@@ -91,7 +111,7 @@ def _write_augmented_fasta(source_fasta: Path, destination: Path, excluded: set[
 
 
 def _shuffled_controls(
-    targets: list[str],
+    target_forms: dict[str, set[tuple[tuple[int, str], ...]]],
     universe: set[str],
     patterns: set[str],
     reference: dict[str, str],
@@ -101,7 +121,8 @@ def _shuffled_controls(
 
     Shuffles are screened against every prediction's bag patterns, then against
     the reference. Only original predictions, not earlier draws, exclude
-    mass-equivalent shuffles.
+    mass-equivalent shuffles. Shuffles of targets with an N-terminal residue modification keep
+    that residue, so the control carries the modification.
     """
     ambiguity = group_patterns(patterns)
     screens = []
@@ -127,7 +148,13 @@ def _shuffled_controls(
             mass_equiv_batch_workers=options.mass_equiv_batch_workers,
         )
 
-    pairs, iterations, dropped = build_shuffled_pairs(targets, universe, screen, exclude_previous_draw_variants=False)
+    pairs, iterations, dropped = build_shuffled_pairs(
+        sorted(target_forms),
+        universe,
+        screen,
+        exclude_previous_draw_variants=False,
+        fixed_n_terminal_targets=n_terminal_residue_targets(target_forms),
+    )
     passes = iter(screens)
     for iteration in iterations:
         iteration["filter"] = next(passes) if iteration["screened_candidate_count"] else {}
@@ -190,14 +217,16 @@ def prepare_panel(
     peptides = sorted(target_forms)
     unsearchable.to_csv(output_dir / "unsearchable_targets.tsv", sep="\t", index=False)
     if not peptides:
-        raise ValueError("No targets have a supported predicted form")
+        raise ValueError("No targets have a searchable predicted form")
+    fixed_n_terminal = n_terminal_residue_targets(target_forms)
+    logger.info("Keeping the N-terminal residue in the shuffles of {} targets", len(fixed_n_terminal))
     logger.info(
         "Pairing {} targets against {} predictions and {} reference records",
         len(peptides),
         len(universe),
         len(reference),
     )
-    pairs, audit, dropped = _shuffled_controls(peptides, universe, prediction_bags, reference, options)
+    pairs, audit, dropped = _shuffled_controls(target_forms, universe, prediction_bags, reference, options)
     dropped_set = set(dropped)
     unpaired_records = {header: sequence for header, sequence in targets.items() if sequence in dropped_set}
     pd.DataFrame(
@@ -225,8 +254,9 @@ def prepare_panel(
         "pairs": pairs,
         "unpaired_targets": dropped,
         "unpaired_records": unpaired_records,
-        "excluded_unsearchable_records": excluded_records,
         "excluded_length_records": outside_length,
+        "excluded_unsearchable_records": excluded_records,
+        "fixed_n_terminal_targets": sorted(fixed_n_terminal),
         "library_length_bounds": {"min": options.min_length, "max": options.max_length},
         "shuffle_filter_iterations": audit,
         "inputs": {
