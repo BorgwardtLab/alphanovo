@@ -1,10 +1,7 @@
-# Test loader configuration - small batch sizes for testing.
-# The committed test fixture has 16 train/val samples; train uses drop_last=True,
-# so the batch size must stay well below 16 to yield at least one full batch.
-is_preprocessed: false
+defaults:
+  - default
+  - _self_
 
-train_shuffle: true
+# Training drops partial batches, so the fixture needs a full batch.
 train_batch_size: 8
-
-val_shuffle: false
 val_batch_size: 8

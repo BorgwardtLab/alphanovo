@@ -1,6 +1,8 @@
 # SLURM launcher configs
 
-Keep one launcher per cluster and partition. Select it from the repository root:
+Keep one launcher per cluster and partition. From the repository root, select the
+launcher for the allocation. Training batch sizes come from `config/train.yaml`, and
+`hardware=<card>` selects inference batch sizes, precision and attention settings.
 
 ```bash
 uv run python scripts/train.py hydra/launcher=slurm_dais_h200_gpu1 -m
@@ -62,14 +64,16 @@ uv run python scripts/train.py hydra/launcher=slurm_dais_h200_gpu1 \
   hydra.launcher.additional_parameters.gres=gpu:h200:2 compute.devices=2 -m
 ```
 
-MIG selections use the `p.hpcl91` preset with an explicit slice type:
+MIG selections use the `p.hpcl91` preset with an explicit slice type. A slice holds
+fewer spectra than the default training batch, so set the batch sizes explicitly:
 
 ```bash
 uv run python scripts/train.py hydra/launcher=slurm_mpib_h100_hpcl91 \
+  loaders.train_batch_size=16 loaders.val_batch_size=96 \
   hydra.launcher.gpus_per_node=6 hydra.launcher.gpus_per_task=6 \
   +hydra.launcher.additional_parameters.gres=gpu:h100_pcie_2g.20gb:6 \
   compute.devices=6 -m
 ```
 
-Use `gpu:h100_pcie_1g.10gb:16` and set both GPU counts and `compute.devices` to
-`16` for the smaller slices. Keep MIG jobs on one node.
+For the smaller slices, use `gpu:h100_pcie_1g.10gb:16` with smaller batch sizes,
+and set both GPU counts and `compute.devices` to `16`. Keep MIG jobs on one node.

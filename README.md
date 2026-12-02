@@ -54,6 +54,15 @@ python experiments/species_benchmark/single_species_inference_benchmark.py logs.
 
 The config for the checkpoint is available at `experiments/species_benchmark/nine_species_benchmark.yaml`
 
+Inference defaults to `hardware=h100`. Pass `hardware=<card>` to select the
+inference batch size, precision and attention settings for your GPU. For example,
+`hardware=rtx5000 loaders.val_batch_size=16` selects the RTX 5000 preset and
+overrides its inference batch size. Use `hardware=debug` for small inference
+batches. A selected `loaders=<option>` takes precedence over the preset's batch
+size. Training batch sizes come from `config/train.yaml`, so pass
+`loaders.train_batch_size` and `loaders.val_batch_size` to train on a smaller card.
+See the [hardware presets](config/hardware/).
+
 ### Inference notes
 
 AlphaNovo inference defaults to unconstrained beam search
@@ -75,9 +84,16 @@ through `config/train.yaml`.
 See [Precursor matching](docs/precursor_matching.md) for guidance on choosing
 between isolation-window and ppm precursor matching during inference.
 
-Autoregressive inference uses the decoder KV cache by default. Set
-`model.use_kv_cache=false` to use full-prefix recomputation, for example when
-comparing numerical behavior or performance.
+Autoregressive inference caches peptide history per beam and encoder projections
+per spectrum. Set `model.use_kv_cache=false` for full-prefix recomputation.
+`inference.deterministic=true` requests deterministic PyTorch algorithms.
+Inference defaults to `false`. Training uses `training.deterministic`.
+
+In-memory prediction batches spectra by increasing neutral precursor mass
+(`inference.sort_by_precursor_mass=true`). Export restores each candidate's
+original `source_file`, `spec_idx` and beam rank. Changing the padded peak
+width can change floating-point scores. Set the option to `false` to process
+spectra in file order, including the order of random draws when sampling.
 
 AlphaNovo checkpoints contain one shared spectrum encoder and two direction-specific
 peptide decoders. Training evaluates the encoder once per batch and optimizes the
@@ -114,9 +130,13 @@ residues whose order the fragments do not resolve, and `pif`, `sequence_coverage
 `sequence_gini`, `normalized_count` and `mass_accuracy` describe how well the candidate's
 fragments explain the spectrum. `inference.save_speclib=true` additionally writes
 `<name>.hdf`, an alphabase SpecLibFlat holding the candidate spectra with dense fragment
-matrices. Both outputs use the existing alphabase matching, dense conversion and
-precursor metrics, with its default tolerance and last matching peak per dense cell.
-Annotation prepares one library; HDF export saves its existing dense matrices.
+matrices. AlphaNovo uses AlphaBase to calculate theoretical fragments once per
+unique sequence, modification pattern and precursor charge. It matches observed
+peaks within 20 ppm and retains the last
+matching peak per dense cell. CSV annotation computes the precursor metrics
+directly. HDF export retains the same matches and their dense matrices.
+Annotation uses one CPU thread by default. Set `inference.annotation_workers` to process
+independent peptidoforms concurrently, up to the CPUs available to the process.
 All observed peaks and available source metadata are preserved in the export.
 Annotation and export retain AlphaNovo's restriction to peptides of 1–50
 residues. For a single residue, alphabase returns NaN for sequence coverage and
