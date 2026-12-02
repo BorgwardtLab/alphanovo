@@ -796,14 +796,26 @@ class RoPEDecoderLayer(nn.Module):
         return self.dropout2(self.cross_o(out))
 
     @torch.no_grad()
-    def pack_projections(self) -> PackedProjections:
-        """Concatenate the current self-attention and SwiGLU input weights for cached decoding."""
+    def pack_projections(self, dtype: torch.dtype) -> PackedProjections:
+        """Concatenate the current self-attention and SwiGLU input weights for cached decoding.
+
+        Parameters
+        ----------
+        dtype : torch.dtype
+            Dtype the decoding steps compute in. Autocast recasts weights of other dtypes
+            at every step, because it caches casts only for weights that require gradients.
+
+        Returns
+        -------
+        PackedProjections
+            Concatenated weights and biases in ``dtype``.
+        """
         gate_up = None
         if isinstance(self.ffn, SwiGLUFFN):
-            gate_up = torch.cat((self.ffn.w_gate.weight, self.ffn.w_up.weight))
+            gate_up = torch.cat((self.ffn.w_gate.weight, self.ffn.w_up.weight)).to(dtype)
         return PackedProjections(
-            self_weight=torch.cat((self.self_q.weight, self.self_k.weight, self.self_v.weight)),
-            self_bias=torch.cat((self.self_q.bias, self.self_k.bias, self.self_v.bias)),
+            self_weight=torch.cat((self.self_q.weight, self.self_k.weight, self.self_v.weight)).to(dtype),
+            self_bias=torch.cat((self.self_q.bias, self.self_k.bias, self.self_v.bias)).to(dtype),
             gate_up=gate_up,
         )
 

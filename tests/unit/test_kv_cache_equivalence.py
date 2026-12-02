@@ -79,6 +79,27 @@ def test_kv_cache_does_not_change_inference(make_model, create_test_batch, monke
     assert model.state_dict().keys() == checkpoint_keys
 
 
+@torch.inference_mode()
+def test_kv_cache_packs_weights_in_the_autocast_dtype(make_model, create_test_batch, monkeypatch):
+    model = make_model()
+    batch = batch_on_device(create_test_batch(batch_size=2, n_peaks=60), "cpu")
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        model.use_kv_cache = False
+        reference = model.inference_step(batch, prediction_method="constrained")
+        model.use_kv_cache = True
+        make_cache = model._create_kv_cache
+        caches = []
+
+        def capture_cache(beams):
+            caches.append(make_cache(beams))
+            return caches[-1]
+
+        monkeypatch.setattr(model, "_create_kv_cache", capture_cache)
+        assert_same_predictions(model.inference_step(batch, prediction_method="constrained"), reference)
+    packed = [tensor for cache in caches for layer in cache.projections for tensor in layer]
+    assert {tensor.dtype for tensor in packed} == {cache.cross_kv.dtype for cache in caches} == {torch.bfloat16}
+
+
 @pytest.mark.parametrize("device", DEVICES)
 def test_reorder_preserves_live_history_and_storage(device):
     cache = DecoderCache(beams=3)
@@ -86,13 +107,13 @@ def test_reorder_preserves_live_history_and_storage(device):
     cache.length = 5
     cache.self_kv.copy_(torch.arange(cache.self_kv.numel(), device=device).view_as(cache.self_kv))
     before = cache.self_kv.clone()
-    pointers = [t.data_ptr() for t in (cache.self_kv, cache.reorder_scratch)]
+    pointers = {t.data_ptr() for t in (cache.self_kv, cache.reorder_scratch)}
     for parents in ([2, 0, 2, 4, 5, 4], [1, 2, 1, 4, 3, 5]):
         indices = torch.tensor(parents, device=device)
         cache.reorder_cache(indices)
-        before[..., :5, :] = before.index_select(2, indices)[..., :5, :]
-        assert torch.equal(cache.self_kv, before)
-        assert pointers == [t.data_ptr() for t in (cache.self_kv, cache.reorder_scratch)]
+        before = before.index_select(2, indices)
+        assert torch.equal(cache.self_kv[..., :5, :], before[..., :5, :])
+        assert pointers == {t.data_ptr() for t in (cache.self_kv, cache.reorder_scratch)}
 
 
 @CUDA

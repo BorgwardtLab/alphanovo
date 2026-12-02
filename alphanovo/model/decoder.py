@@ -538,7 +538,7 @@ class PeptideDecoder(nn.Module):
         cache.div_term = mass_basis.log_div_term.exp()
         self_rope_q, cross_rope_q = self._cached_query_rotations(mass, precursors, cache.div_term)
         self._cache_encoder(cache, memory, memory_key_padding_mask, encoder_mz)
-        cache.projections = [layer.pack_projections() for layer in self.layers]
+        cache.projections = [layer.pack_projections(cache.cross_kv.dtype) for layer in self.layers]
         for i, layer in enumerate(self.layers):
             tgt = layer.prefill_cached(tgt, self_rope_q, cross_rope_q, cache, i)
         cache.length = tgt.size(1)

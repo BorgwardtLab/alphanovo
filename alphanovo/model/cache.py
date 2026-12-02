@@ -68,4 +68,4 @@ class DecoderCache:
         parents = beam_idx.view(1, 1, -1, 1, 1, 1).expand_as(history)
         # Gather into scratch first: parents may be overwritten before they are read.
         torch.gather(history, 2, parents, out=scratch)
-        history.copy_(scratch)
+        self.self_kv, self.reorder_scratch = self.reorder_scratch, self.self_kv
