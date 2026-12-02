@@ -1,7 +1,6 @@
 # @package _global_
 
 loaders:
-  train_batch_size: 16
   val_batch_size: 64
 
 model:

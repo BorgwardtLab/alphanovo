@@ -1,10 +1,11 @@
 # SLURM launcher configs
 
 Keep one launcher per cluster and partition. From the repository root, select the
-launcher for the allocation and `hardware=<card>` for its training or inference settings.
+launcher for the allocation. Training batch sizes come from `config/train.yaml`, and
+`hardware=<card>` selects inference batch sizes, precision and attention settings.
 
 ```bash
-uv run python scripts/train.py hydra/launcher=slurm_dais_h200_gpu1 hardware=h200 -m
+uv run python scripts/train.py hydra/launcher=slurm_dais_h200_gpu1 -m
 ```
 
 ## Queue presets
@@ -41,7 +42,7 @@ Use overrides for GPU types, node counts, tests, and experiment resources.
 Select a B200 on DAIS with the shared queue preset:
 
 ```bash
-uv run python scripts/train.py hydra/launcher=slurm_dais_h200_gpu1 hardware=b200 \
+uv run python scripts/train.py hydra/launcher=slurm_dais_h200_gpu1 \
   hydra.launcher.additional_parameters.gres=gpu:b200:1 -m
 ```
 
@@ -56,21 +57,23 @@ For two H200 GPUs with one SLURM task per GPU, remove the preset's per-node and
 per-task GPU fields and specify the total through `gres`:
 
 ```bash
-uv run python scripts/train.py hydra/launcher=slurm_dais_h200_gpu1 hardware=h200 \
+uv run python scripts/train.py hydra/launcher=slurm_dais_h200_gpu1 \
   hydra.launcher.cpus_per_task=8 hydra.launcher.tasks_per_node=2 \
   hydra.launcher.mem_gb=480 \
   '~hydra.launcher.gpus_per_node' '~hydra.launcher.gpus_per_task' \
   hydra.launcher.additional_parameters.gres=gpu:h200:2 compute.devices=2 -m
 ```
 
-MIG selections use the `p.hpcl91` preset with an explicit slice type:
+MIG selections use the `p.hpcl91` preset with an explicit slice type. A slice holds
+fewer spectra than the default training batch, so set the batch sizes explicitly:
 
 ```bash
-uv run python scripts/train.py hydra/launcher=slurm_mpib_h100_hpcl91 hardware=mig_2g \
+uv run python scripts/train.py hydra/launcher=slurm_mpib_h100_hpcl91 \
+  loaders.train_batch_size=16 loaders.val_batch_size=96 \
   hydra.launcher.gpus_per_node=6 hydra.launcher.gpus_per_task=6 \
   +hydra.launcher.additional_parameters.gres=gpu:h100_pcie_2g.20gb:6 \
   compute.devices=6 -m
 ```
 
-For the smaller slices, use `hardware=mig_1g` and `gpu:h100_pcie_1g.10gb:16`,
+For the smaller slices, use `gpu:h100_pcie_1g.10gb:16` with smaller batch sizes,
 and set both GPU counts and `compute.devices` to `16`. Keep MIG jobs on one node.

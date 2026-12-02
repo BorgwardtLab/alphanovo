@@ -35,23 +35,40 @@ def test_v083_data_and_two_gpu_overrides_compose() -> None:
     assert cfg.hydra.launcher.additional_parameters.gres == "gpu:h200:2"
 
 
-@pytest.mark.parametrize(("root", "beams"), [("train", 1), ("inference", 10)])
-@pytest.mark.parametrize("card", sorted(path.stem for path in here("config/hardware").glob("*.yaml")))
-def test_hardware_composition(hydra_config, root: str, beams: int, card: str) -> None:
-    cfg = hydra_config(config_name=root, overrides=[f"hardware={card}"])
-    config_dir = here("config")
-    loader_defaults = OmegaConf.load(config_dir / "loaders/default.yaml")
-    preset = OmegaConf.load(config_dir / "hardware" / f"{card}.yaml")
+CARDS = sorted(path.stem for path in here("config/hardware").glob("*.yaml"))
 
-    assert set(cfg.loaders) == set(loader_defaults)
-    assert cfg.loaders == OmegaConf.merge(loader_defaults, preset.loaders)
-    assert cfg.loaders.train_batch_size == preset.loaders.train_batch_size > 0
-    assert cfg.loaders.val_batch_size == preset.loaders.val_batch_size > 0
-    if card == "debug":
-        assert cfg.loaders.train_batch_size == cfg.loaders.val_batch_size == 8
-    assert cfg.training.precision == ("16-mixed" if card == "rtx5000" else "bf16-mixed")
-    assert cfg.model.varlen is (card != "rtx5000")
-    assert cfg.model.n_beams == beams
+
+def preset_settings(card: str) -> dict[str, object]:
+    preset = OmegaConf.load(here("config/hardware") / f"{card}.yaml")
+    return {f"{group}.{key}": value for group, settings in preset.items() for key, value in settings.items()}
+
+
+@pytest.mark.parametrize("card", CARDS)
+def test_inference_applies_hardware_preset(hydra_config, card: str) -> None:
+    cfg = hydra_config(config_name="inference", overrides=[f"hardware={card}"])
+
+    for key, value in preset_settings(card).items():
+        assert OmegaConf.select(cfg, key) == value
+
+
+@pytest.mark.parametrize("card", CARDS)
+def test_training_batch_sizes_come_from_train_root(hydra_config, card: str) -> None:
+    cfg = hydra_config(config_name="train", overrides=[f"hardware={card}"])
+    train_root = OmegaConf.load(here("config/train.yaml"))
+
+    assert cfg.loaders.train_batch_size == train_root.loaders.train_batch_size
+    assert cfg.loaders.val_batch_size == train_root.loaders.val_batch_size
+    for key, value in preset_settings(card).items():
+        if not key.startswith("loaders."):
+            assert OmegaConf.select(cfg, key) == value
+
+
+def test_loader_selection_overrides_hardware(hydra_config) -> None:
+    cfg = hydra_config(config_name="inference", overrides=["hardware=h100", "loaders=test"])
+    fixture = OmegaConf.load(here("config/loaders/test.yaml"))
+
+    assert cfg.loaders.train_batch_size == fixture.train_batch_size
+    assert cfg.loaders.val_batch_size == fixture.val_batch_size
 
 
 @pytest.mark.parametrize("root", ["train", "inference"])

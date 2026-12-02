@@ -8,11 +8,11 @@ defaults:
   - optimizer: muon
   - inference: default
   - logs: default
+  - hardware: h100
   - loaders: default
   - compute: default
   - debug: default
   - augmentation: default
-  - hardware: h100
   - _self_
 
 hydra:

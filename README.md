@@ -54,12 +54,14 @@ python experiments/species_benchmark/single_species_inference_benchmark.py logs.
 
 The config for the checkpoint is available at `experiments/species_benchmark/nine_species_benchmark.yaml`
 
-Training and inference default to `hardware=h100`. Pass `hardware=<card>` to select
-batch sizes, precision and attention settings for your GPU. For example,
+Inference defaults to `hardware=h100`. Pass `hardware=<card>` to select the
+inference batch size, precision and attention settings for your GPU. For example,
 `hardware=rtx5000 loaders.val_batch_size=16` selects the RTX 5000 preset and
-overrides its validation and inference batch size. Use `hardware=debug` for
-small batches during training and inference. See the
-[hardware presets](config/hardware/).
+overrides its inference batch size. Use `hardware=debug` for small inference
+batches. A selected `loaders=<option>` takes precedence over the preset's batch
+size. Training batch sizes come from `config/train.yaml`, so pass
+`loaders.train_batch_size` and `loaders.val_batch_size` to train on a smaller card.
+See the [hardware presets](config/hardware/).
 
 ### Inference notes
 

@@ -1,5 +1,4 @@
 # @package _global_
 
 loaders:
-  train_batch_size: 128
   val_batch_size: 256
