@@ -218,7 +218,7 @@ def annotate_fragments(
     annotate = partial(_annotate_groups, fragments, spectra, offsets, output)
     if workers < 1:
         raise ValueError(f"Annotation needs at least one worker, got {workers}.")
-    workers = min(workers, len(os.sched_getaffinity(0)), len(groups))
+    workers = min(workers, os.process_cpu_count() or 1, len(groups))
     if workers <= 1:
         annotate(groups)
     else:
