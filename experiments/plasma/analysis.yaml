@@ -118,6 +118,7 @@ workflow:
 
 projection:
   report_path: ${figure4_inputs}/report/report.parquet
+  library_reference_forms: ${figure4_inputs}/report/speclib.reference_forms.tsv
   output_dir: ${workflow.output_root}/canonical
   project: LabCohort_Neat
   acceptance_policy: ${acceptance_policy}

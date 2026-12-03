@@ -22,8 +22,14 @@ SOURCES = (("reference", MUTED), ("AlphaNovo", BLUE))
 SEARCHES = ("reference-only", "expanded")
 
 
-def draw_search_yield(
-    ax: Axes, searches: Sequence[Sequence[float]], unit: float, suffix: str, *, vertical: bool = False
+def draw_search_yield(  # noqa: PLR0913
+    ax: Axes,
+    searches: Sequence[Sequence[float]],
+    unit: float,
+    suffix: str,
+    *,
+    sources: Sequence[tuple[str, str]] = SOURCES,
+    vertical: bool = False,
 ) -> list[tuple[Rectangle, Text]]:
     """Stack each search's hits by source and mark the expanded search's change.
 
@@ -32,11 +38,13 @@ def draw_search_yield(
     ax : Axes
         Destination.
     searches : sequence of sequence of float
-        Reference and AlphaNovo hit counts of the reference-only search, then of the expanded search.
+        Hit counts of the reference-only search, then of the expanded search, one per source.
     unit : float
         Hits per displayed unit, such as ``1e3``.
     suffix : str
         Unit suffix of each segment label, such as ``"k"``.
+    sources : sequence of tuple of (str, str)
+        Label and colour of each source, stacked in this order from the axis.
     vertical : bool
         Draw columns from left to right instead of bars from top to bottom.
 
@@ -62,7 +70,7 @@ def draw_search_yield(
     labelled = []
     for position, counts in zip(positions, searches, strict=True):
         start = 0.0
-        for count, (_, color) in zip(counts, SOURCES, strict=True):
+        for count, (_, color) in zip(counts, sources, strict=True):
             value = count / unit
             if not value:
                 continue

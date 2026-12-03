@@ -27,6 +27,7 @@ workflow:
 
 speclib:
   appended_forms: ${shuffled_entrapment.appended_forms}
+  reference_forms: ${shuffled_entrapment.reference_forms}
 
 shuffled_entrapment:
   root: ${pseudo_fdr.root}
@@ -34,6 +35,7 @@ shuffled_entrapment:
   prediction_dir: ${predictions.directory}
   prediction_pattern: ${predictions.pattern}
   selected_predictions_csv: ${pseudo_fdr.dda_root}/selection/fasta_candidates.csv
+  reference_forms: ${pseudo_fdr.dda_root}/selection/extended.reference_forms.tsv
   form_prediction_dir: ${pseudo_fdr.root}/inputs/predictions
   library_min_length: ${speclib.min_len}
   library_max_length: ${speclib.max_len}
@@ -46,10 +48,12 @@ shuffled_entrapment:
   appended_forms: ${shuffled_entrapment.target_dir}/appended_forms.tsv
   search_dir: ${shuffled_entrapment.root}/search/uniprot_contaminants_an_shuffled
   report: ${shuffled_entrapment.search_dir}/search_LabCohort_Neat_diann/report.parquet
+  library_reference_forms: ${shuffled_entrapment.search_dir}/speclib.reference_forms.tsv
   analysis_dir: ${shuffled_entrapment.root}/fdp
 
 projection:
   report_path: ${shuffled_entrapment.report}
+  library_reference_forms: ${shuffled_entrapment.library_reference_forms}
   prediction_evidence:
     prediction_dir: ${shuffled_entrapment.form_prediction_dir}
     fasta_path: ${shuffled_entrapment.fasta}

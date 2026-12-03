@@ -117,6 +117,7 @@ def _donor_evidence(observations: pd.DataFrame, direct: pd.DataFrame) -> pd.Data
 
 def _pooled_entrapment(path: Path, plasma_donors: set[str]) -> pd.DataFrame:
     counts = _read_tsv(path)
+    counts = counts.loc[counts.panel.eq("alphanovo")]
     donors = set(counts.loc[counts.scope.eq("run"), "Run"].map(airr_inputs.donor_from_run))
     if donors != plasma_donors:
         raise ValueError(f"Entrapment runs and plasma observations differ by donor: {sorted(donors ^ plasma_donors)}")

@@ -19,7 +19,7 @@ from matplotlib.transforms import Bbox
 from scipy.optimize import isotonic_regression
 
 from alphanovo.utils.figures import layout, search_yield, spectra
-from alphanovo.utils.figures.colors import MUTED
+from alphanovo.utils.figures.colors import HIGHLIGHT_COLORS, MUTED
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH, PT_PER_MM
@@ -40,6 +40,11 @@ IMGT_LIMITS = (IMGT_TICKS[0] - 0.5, IMGT_TICKS[-1] + 0.5)
 
 
 RING_SCALE = 0.8
+SEARCH_YIELD_SOURCES = (
+    search_yield.SOURCES[0],
+    ("reference forms", HIGHLIGHT_COLORS["high"]),
+    search_yield.SOURCES[1],
+)
 # Width of the provenance ring's tile as a share of the page. The ring's radius scales with it, and
 # wider tiles leave the search-yield columns too narrow for their labels.
 RING_TILE_WIDTH = 0.62
@@ -377,8 +382,8 @@ def draw_search_yield(axis: plt.Axes, counts: pd.DataFrame) -> list:
     axis : matplotlib.axes.Axes
         Destination for one column per search.
     counts : pandas.DataFrame
-        Frozen unique literal peptide counts of each search, split into reference/shared and
-        AlphaNovo-only peptides.
+        Frozen unique literal peptide counts of each search, split into reference/shared,
+        reference-form-only and AlphaNovo-only peptides.
 
     Returns
     -------
@@ -386,11 +391,13 @@ def draw_search_yield(axis: plt.Axes, counts: pd.DataFrame) -> list:
         Column segments with their labels, for ``search_yield.fit_search_yield``.
     """
     values = counts.set_index("search_space").loc[
-        ["Reference", "+ AlphaNovo"], ["reference_or_shared", "alpha_novo_only"]
+        ["Reference", "+ AlphaNovo"], ["reference_or_shared", "reference_form_only", "alpha_novo_only"]
     ]
-    labelled = search_yield.draw_search_yield(axis, values.to_numpy(), 1e3, "k", vertical=True)
+    labelled = search_yield.draw_search_yield(
+        axis, values.to_numpy(), 1e3, "k", sources=SEARCH_YIELD_SOURCES, vertical=True
+    )
     axis.set_ylabel("thousand unique peptides")
-    layout.bar_key(axis, search_yield.SOURCES, ncols=1)
+    layout.bar_key(axis, SEARCH_YIELD_SOURCES, ncols=1)
     return labelled
 
 

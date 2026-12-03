@@ -1,6 +1,6 @@
 # Plasma search
 
-The 18 reference-only DDA FragPipe searches supply labels for calibrating the top prediction in each acquisition. The selected peptides extend a shared database for the paired neat-plasma DIA searches. Shuffled controls use all returned candidates for collision screening, including predictions below the selection cutoff. Each DIA search pools the 18 runs for match-between-runs.
+Each acquisition's top predictions are accepted from the highest calibrated score down while their mean predicted error stays at or below 5%. The 18 reference-only DDA FragPipe searches supply labels that remove accepted predictions they contradict. The selected peptides extend a shared database for the paired neat-plasma DIA searches. Shuffled controls use all returned candidates for collision screening, including predictions below the selection cutoff. Each DIA search pools the 18 runs for match-between-runs.
 
 ## Select candidates and build the database
 
@@ -13,9 +13,9 @@ uv run python -m experiments.plasma.dda_pseudo_fdr prepare
 uv run python -m experiments.plasma.dda_pseudo_fdr submit
 ```
 
-`submit` queues the reference searches, per-acquisition 1% pseudo-FDR selection, and pooled FASTA extension in dependency order. Its final job produces `selection/extended.fasta`. Each acquisition’s threshold measures agreement with its available reference labels. The fixed-score historical DDA ladder comparison has its own search inputs.
+`submit` queues the reference searches, per-acquisition candidate selection, and pooled FASTA extension in dependency order. The FASTA job produces `selection/extended.fasta` and `selection/extended.reference_forms.tsv`, the reference spellings that explain predictions in the forms the predictions are read as. Each acquisition's threshold reports agreement with its available reference labels. The fixed-score historical DDA ladder comparison has its own search inputs.
 
-Compose the DIA configuration and run the control preparation after the FASTA job has completed. It recovers the selected prediction rows by acquisition, scan and beam, then writes the searched FASTA, paired modification forms, excluded targets and paired sequences under `$PLASMA_DIA_ROOT/target/`.
+Compose the DIA configuration and run the control preparation after the FASTA job has completed. It recovers the selected prediction rows by acquisition, scan and beam, then writes the searched FASTA, paired modification forms, excluded targets and paired sequences under `$PLASMA_DIA_ROOT/target/`. The same shuffling pass pairs every reference spelling of `extended.reference_forms.tsv` with a control appended as `entrap_reference_form_<n>`, and `reference_form_pairs.tsv` lists each reference form beside the form its control carries.
 
 ```bash
 mkdir -p "$PLASMA_DIA_ROOT"
@@ -25,7 +25,7 @@ uv run python -m experiments.plasma.stages --group controls --config "$PLASMA_DI
 
 ## Search the paired DIA acquisitions
 
-Submit the reference search with the prepared reference FASTA and the expanded search with the completed target/control FASTA. The shared Hydra entry point generates the spectral library, submits the two-pass DIA-NN search and summarizes the report. The expanded library digests reference proteins and retains candidate and control peptides intact in their supported prediction-derived modification forms.
+Submit the reference search with the prepared reference FASTA and the expanded search with the completed target/control FASTA. The shared Hydra entry point generates the spectral library, submits the two-pass DIA-NN search and summarizes the report. The expanded library digests reference proteins, adds the reference forms to the reference proteins that contain them, and retains candidate and control peptides intact in their supported prediction-derived modification forms. `speclib.reference_forms.tsv` marks the reference forms that the reference digestion writes anyway (`in_digest`).
 
 ```bash
 uv run python scripts/dia_search.py +plasma=analysis \
@@ -33,7 +33,7 @@ uv run python scripts/dia_search.py +plasma=analysis \
 uv run python scripts/dia_search.py +plasma=dia_pseudo_fdr
 ```
 
-After the expanded search, derive the eligible paired population and observed target and control peptides. The paper analyses consume the complete final report and filter each precursor observation before pooling.
+After the expanded search, derive the eligible paired population and observed target and control peptides. `fdp.tsv` holds one set of rows per `panel`: `alphanovo` for the appended peptides, and `reference_forms` for the reference forms outside the reference digestion, matched by peptidoform, with their controls. The paper analyses consume the complete final report and filter each precursor observation before pooling.
 
 ```bash
 uv run python -m experiments.plasma.dia_search.shuffled_entrapment analyze \
