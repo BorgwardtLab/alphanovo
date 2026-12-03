@@ -6,7 +6,7 @@ defaults:
   - _self_
 storage: /fs/pool/pool-mann-projects/Lebedev/dark
 inference: /fs/pool/pool-mann-projects/Lebedev/inference_1009357_head_mpnst_plasma_20261202
-output_root: ${inference}/figure6/predicted_error_${predicted_error}
+output_root: /fs/pool/pool-mann-projects/Lebedev/paper_rerun_20261203/mpnst/figure6/predicted_error_${predicted_error}
 search_dir: ${output_root}/search
 contaminants: ${storage}/fig6_mpnst/inputs/contaminants
 added_reference: ${storage}/shared/beam10_window_bags_novel_blast/added_reference
