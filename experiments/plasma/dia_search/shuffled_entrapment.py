@@ -426,7 +426,7 @@ def write_selected_predictions(source: Path, prediction_paths: list[Path], direc
     Parameters
     ----------
     source : pathlib.Path
-        Pooled pseudo-FDR candidate CSV containing raw_name, spec_idx and beam_rank.
+        Pooled candidate CSV of the DDA selection containing raw_name, spec_idx and beam_rank.
     prediction_paths : list[pathlib.Path]
         Original prediction tables, including the exported modified sequences.
     directory : pathlib.Path

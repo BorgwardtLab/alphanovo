@@ -11,8 +11,8 @@ The shared DDA search runner prepares each acquisition and stages its spectra in
 
 Run from the repository root::
 
-    uv run python -m experiments.plasma.dda_pseudo_fdr prepare
-    uv run python -m experiments.plasma.dda_pseudo_fdr submit
+    uv run python -m experiments.plasma.dda_selection prepare
+    uv run python -m experiments.plasma.dda_selection submit
 
 ``prepare`` validates inputs and writes the reference FASTA and resolved
 configuration without submitting work. ``submit`` queues acquisition arrays
@@ -208,4 +208,4 @@ def submit(
 if __name__ == "__main__":
     # Submitit pickles functions of a module run as __main__ by value, together with the open log
     # file; running the importable module's app makes it pickle them by reference.
-    import_module("experiments.plasma.dda_pseudo_fdr").app()
+    import_module("experiments.plasma.dda_selection").app()

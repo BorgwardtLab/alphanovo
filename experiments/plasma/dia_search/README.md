@@ -9,8 +9,8 @@ Run from the repository root. The default inputs are the checkpoint 1009357 pred
 ```bash
 export PLASMA_DDA_ROOT="$PWD/output/plasma/dda"
 export PLASMA_DIA_ROOT="$PWD/output/plasma/dia"
-uv run python -m experiments.plasma.dda_pseudo_fdr prepare
-uv run python -m experiments.plasma.dda_pseudo_fdr submit
+uv run python -m experiments.plasma.dda_selection prepare
+uv run python -m experiments.plasma.dda_selection submit
 ```
 
 `submit` queues the reference searches, per-acquisition candidate selection, and pooled FASTA extension in dependency order. The FASTA job produces `selection/extended.fasta` and `selection/extended.reference_forms.tsv`, the reference spellings that explain predictions in the forms the predictions are read as. Each acquisition's threshold reports agreement with its available reference labels. The fixed-score historical DDA ladder comparison has its own search inputs.
@@ -19,7 +19,7 @@ Compose the DIA configuration and run the control preparation after the FASTA jo
 
 ```bash
 mkdir -p "$PLASMA_DIA_ROOT"
-uv run python scripts/dia_search.py +plasma=dia_pseudo_fdr --cfg job --resolve > "$PLASMA_DIA_ROOT/config.yaml"
+uv run python scripts/dia_search.py +plasma=dia_entrapment --cfg job --resolve > "$PLASMA_DIA_ROOT/config.yaml"
 uv run python -m experiments.plasma.stages --group controls --config "$PLASMA_DIA_ROOT/config.yaml"
 ```
 
@@ -30,7 +30,7 @@ Submit the reference search with the prepared reference FASTA and the expanded s
 ```bash
 uv run python scripts/dia_search.py +plasma=analysis \
   paths.extended_fasta="$PLASMA_DDA_ROOT/reference.fasta" paths.output_dir="$PLASMA_DIA_ROOT/search/uniprot_contaminants"
-uv run python scripts/dia_search.py +plasma=dia_pseudo_fdr
+uv run python scripts/dia_search.py +plasma=dia_entrapment
 ```
 
 After the expanded search, derive the eligible paired population and observed target and control peptides. `fdp.tsv` holds one set of rows per `panel`: `alphanovo` for the appended peptides, and `reference_forms` for the reference forms outside the reference digestion, matched by peptidoform, with their controls. The paper analyses consume the complete final report and filter each precursor observation before pooling.

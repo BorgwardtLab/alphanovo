@@ -16,7 +16,7 @@ from experiments.plasma.provenance.airr_inputs import DONORS
 from experiments.plasma.provenance.provenance_common import load_config
 
 
-@pytest.mark.parametrize("name", ["dda_pseudo_fdr", "analysis"])
+@pytest.mark.parametrize("name", ["dda_selection", "analysis"])
 def test_load_renamed_profile_and_resolved_config(tmp_path, name):
     source = here() / "experiments/plasma"
     group = tmp_path / "cohort"

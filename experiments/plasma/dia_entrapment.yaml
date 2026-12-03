@@ -5,19 +5,14 @@ defaults:
 
 search_config: dia_search
 
-pseudo_fdr:
-  # The shared reference by default; export both roots to another directory to keep it unchanged.
-  root: ${roots.dia}
-  dda_root: ${roots.dda}
-
 paths:
   target_space: uniprot_contaminants_an_shuffled
   extended_fasta: ${shuffled_entrapment.fasta}
-  search_root: ${pseudo_fdr.root}/search
+  search_root: ${roots.dia}/search
   output_dir: ${shuffled_entrapment.search_dir}
 
 workflow:
-  output_root: ${pseudo_fdr.root}/analysis
+  output_root: ${roots.dia}/analysis
   reference_report: ${paths.search_root}/uniprot_contaminants/search_LabCohort_Neat_diann/report.parquet
   stages:
     speclib:
@@ -30,13 +25,13 @@ speclib:
   reference_forms: ${shuffled_entrapment.reference_forms}
 
 shuffled_entrapment:
-  root: ${pseudo_fdr.root}
-  source_fasta: ${pseudo_fdr.dda_root}/selection/extended.fasta
+  root: ${roots.dia}
+  source_fasta: ${roots.dda}/selection/extended.fasta
   prediction_dir: ${predictions.directory}
   prediction_pattern: ${predictions.pattern}
-  selected_predictions_csv: ${pseudo_fdr.dda_root}/selection/fasta_candidates.csv
-  reference_forms: ${pseudo_fdr.dda_root}/selection/extended.reference_forms.tsv
-  form_prediction_dir: ${pseudo_fdr.root}/inputs/predictions
+  selected_predictions_csv: ${roots.dda}/selection/fasta_candidates.csv
+  reference_forms: ${roots.dda}/selection/extended.reference_forms.tsv
+  form_prediction_dir: ${roots.dia}/inputs/predictions
   library_min_length: ${speclib.min_len}
   library_max_length: ${speclib.max_len}
   mass_equiv_chunk_size: 5000

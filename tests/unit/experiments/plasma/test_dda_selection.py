@@ -11,7 +11,7 @@ from omegaconf import OmegaConf
 from alphanovo.cli import search
 from alphanovo.utils.data import PREDICTION_COLUMN_PEPTIDE_UNMODIFIED
 from alphanovo.utils.fasta_mapping import parse_fasta
-from experiments.plasma import dda_pseudo_fdr
+from experiments.plasma import dda_selection
 
 
 @pytest.fixture
@@ -71,7 +71,7 @@ def plasma_config(tmp_path):
             "workflow": {
                 "only_stage": None,
                 "executor": {"folder": str(tmp_path / "logs")},
-                "stages": {stage.value: {"cpus_per_task": 1} for stage in dda_pseudo_fdr.Stage},
+                "stages": {stage.value: {"cpus_per_task": 1} for stage in dda_selection.Stage},
             },
         }
     )
@@ -88,10 +88,10 @@ def test_prepare_pairs_predictions_with_exact_acquisitions(plasma_config, missin
     if missing_spectrum:
         missing.unlink()
         with pytest.raises(FileNotFoundError, match=r"run\.b\.mzML"):
-            dda_pseudo_fdr.prepare(path)
+            dda_selection.prepare(path)
         assert not output.exists()
     else:
-        dda_pseudo_fdr.prepare(path)
+        dda_selection.prepare(path)
         prepared = OmegaConf.load(output / "config.yaml")
         assert set(prepared.acquisitions) == {"run.a", "run.b"}
         assert [Path(item).stem for item in prepared.paths.dda_files] == list(prepared.acquisitions)
@@ -101,7 +101,7 @@ def test_prepare_pairs_predictions_with_exact_acquisitions(plasma_config, missin
 
 def test_selection_uses_each_acquisition_cutoff_in_extended_fasta(plasma_config):
     path, config = plasma_config
-    dda_pseudo_fdr.prepare(path)
+    dda_selection.prepare(path)
     output = Path(config.paths.output_dir)
     for name in ("run.a", "run.b"):
         reports = output / "reference" / name / "search"
@@ -122,13 +122,13 @@ def test_selection_uses_each_acquisition_cutoff_in_extended_fasta(plasma_config)
             ],
         ).to_csv(reports / "psm.tsv", sep="\t", index=False)
     prepared = OmegaConf.load(output / "config.yaml")
-    dda_pseudo_fdr._select(prepared)
+    dda_selection._select(prepared)
     accepted = pd.read_csv(output / "selection/accepted_predictions.csv")
     assert list(zip(accepted.raw_name, accepted.spec_idx, strict=True)) == [("run.a", 1), ("run.a", 3), ("run.b", 1)]
     thresholds = pd.read_csv(output / "selection/thresholds.csv", index_col="group")
     assert thresholds.loc[["run.a", "run.b"], "threshold"].tolist() == pytest.approx([0.9, 0.99])
     assert not (output / "selection/extended.fasta").exists()
-    dda_pseudo_fdr._extend(prepared)
+    dda_selection._extend(prepared)
     entries = parse_fasta(output / "selection/extended.fasta")
     assert set(entries.values()) == {"PEPTIDEK", "AAAAAAAAR"}
     assert json.loads((output / "selection/fasta_stats.json").read_text())["appended"] == 1
@@ -155,7 +155,7 @@ def test_fasta_candidates_preserve_rows_and_exclude_non_residues(tmp_path, seque
         accepted, index=False
     )
     expected = pd.read_csv(accepted, keep_default_na=False, na_values=[""])
-    candidates = pd.read_csv(dda_pseudo_fdr._prepare_fasta_candidates(tmp_path), keep_default_na=False, na_values=[""])
+    candidates = pd.read_csv(dda_selection._prepare_fasta_candidates(tmp_path), keep_default_na=False, na_values=[""])
     exclusions = pd.read_csv(tmp_path / "invalid_prediction_exclusions.csv", keep_default_na=False, na_values=[""])
     if reason is None:
         pd.testing.assert_frame_equal(candidates, expected)
@@ -168,16 +168,16 @@ def test_fasta_candidates_preserve_rows_and_exclude_non_residues(tmp_path, seque
 
 def test_searches_submit_one_task_per_acquisition(plasma_config, monkeypatch):
     path, _ = plasma_config
-    dda_pseudo_fdr.prepare(path)
-    executors = [Mock() for _ in dda_pseudo_fdr.Stage]
+    dda_selection.prepare(path)
+    executors = [Mock() for _ in dda_selection.Stage]
     for index, executor in enumerate(executors, 100):
         executor.map_array.return_value = [Mock(job_id=f"{index}_0"), Mock(job_id=f"{index}_1")]
         executor.submit.return_value = Mock(job_id=str(index))
     monkeypatch.setattr(search.submitit, "AutoExecutor", Mock(side_effect=executors))
-    dda_pseudo_fdr.submit(path, dda_pseudo_fdr.Stage.REFERENCE)
+    dda_selection.submit(path, dda_selection.Stage.REFERENCE)
     for executor, database in ((executors[0], "reference"), (executors[3], "extended")):
         function, configs, databases, acquisitions = executor.map_array.call_args.args
-        assert function is dda_pseudo_fdr._search
+        assert function is dda_selection._search
         assert len(configs) == 2
         assert set(databases) == {database}
         assert tuple(acquisitions) == ("run.a", "run.b")
@@ -188,15 +188,15 @@ def test_searches_submit_one_task_per_acquisition(plasma_config, monkeypatch):
 @pytest.mark.parametrize(("database", "fasta"), [("reference", "reference.fasta"), ("extended", "extended.fasta")])
 def test_searches_use_their_database_and_scratch(plasma_config, monkeypatch, database, fasta):
     path, config = plasma_config
-    dda_pseudo_fdr.prepare(path)
+    dda_selection.prepare(path)
     root = Path(config.paths.output_dir)
     (root / "selection").mkdir()
     (root / "selection/extended.fasta").write_text(
         (root / "reference.fasta").read_text() + ">a|alphanovo_1\nVVVVVVVVK\n"
     )
     search_job = Mock()
-    monkeypatch.setattr(dda_pseudo_fdr.dda_search, "run_dda_search", search_job)
-    dda_pseudo_fdr._search(OmegaConf.load(root / "config.yaml"), database, "run.a")
+    monkeypatch.setattr(dda_selection.dda_search, "run_dda_search", search_job)
+    dda_selection._search(OmegaConf.load(root / "config.yaml"), database, "run.a")
     prepared = search_job.call_args.args[0]
     assert search_job.call_args.kwargs["scratch_root"] == Path(config.paths.scratch_root)
     assert Path(prepared.paths.output_dir) == root / f"{database}/run.a/search"
