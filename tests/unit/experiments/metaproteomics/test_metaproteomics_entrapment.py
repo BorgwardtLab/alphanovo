@@ -103,7 +103,7 @@ def control_inputs(tmp_path):
     prepared = {
         "candidate_populations": {"pooled": {"targets": str(targets), "retention": str(source / "retention.json")}},
         "common_reference": str(reference),
-        "selection": {"fdr": 0.05},
+        "selection": {"predicted_error": 0.05},
     }
     return config, prepared
 

@@ -12,6 +12,25 @@ prediction CSVs and mzML files. Searches run stock FragPipe through the
 [shared DDA workflow](../../docs/dda_search_workflow.md) with the settings in
 `config/dda_search.yaml`. [AGENTS.md](AGENTS.md) records the counting rules.
 
+The predictions come from run 1009357 with its confidence head
+(`checkpoints/1009357/model-epoch07-step115000-peprecall0.6207-shared-mass-basis-confidence-head.ckpt`),
+decoded with the settings the head was fitted on: unconstrained beam search matched to the
+isolation window, 10 beams, 20 returned candidates, no intensity cut, the C-to-N decoder and
+fixed-length batches. One H100 decodes each acquisition:
+
+```bash
+uv run python scripts/inference.py -m hydra/launcher=slurm_mpib_h100_hpcl94g \
+  'hydra.launcher.partition="p.hpcl94g,p.hpcl91"' hydra.launcher.gpus_per_node=null \
+  hydra.launcher.gpus_per_task=null +hydra.launcher.gres=gpu:h100:1 hydra.launcher.cpus_per_task=18 \
+  hydra.launcher.mem_gb=240 hydra.launcher.timeout_min=480 \
+  inference.peak_path=<comma-separated HDFs> inference.output_path=<predictions folder> \
+  inference.model.checkpoint=<checkpoint> model.decode_direction=c_to_n model.varlen=false \
+  model.prediction_method=constrained model.use_constraints=false model.n_beams=10 \
+  model.num_return_sequences=20 inference.precursor_match_mode=window preprocessing.min_intensity=0 \
+  preprocessing.min_sequence_coverage=0 inference.save_speclib=false inference.annotation_workers=36 \
+  data.dataset_type=in_memory loaders.val_batch_size=32
+```
+
 From the repository root, submit the stages:
 
 ```bash
@@ -24,12 +43,15 @@ The candidates and search stages run one array task per discovery set or search.
 chain at a stage, set `workflow.from_stage`. To submit a single stage on existing inputs, set
 `workflow.only_stage`. For one named search, use `workflow.only_stage=search workflow.search_name=all12_B`.
 
-The reference-only searches do not depend on the predictions, so `reference_searches` can name the `searches` directory of an earlier run with the same references
-and acquisitions. `reference-prepare` then links those searches, and `submit` leaves out
-`reference-search`. `inputs` keeps the predictions of each acquisition at a 5% predicted error
+`inputs` keeps the predictions of each acquisition at a 5% predicted error
 (`selection.predicted_error`) through the
-[candidate selection](../../docs/dda_search_workflow.md#candidate-selection). Rendering requires the
-Arimo font.
+[candidate selection](../../docs/dda_search_workflow.md#candidate-selection). A run at another level
+writes to its own `figure5/predicted_error_<level>`.
+
+The reference-only searches do not depend on the predictions, so every run links the searches in
+`figure5/searches` through `reference_searches`; `reference-prepare` links them and `submit` leaves
+out `reference-search`. Set `reference_searches=null` to search the references again. Rendering
+requires the Arimo font.
 
 ## Terms
 

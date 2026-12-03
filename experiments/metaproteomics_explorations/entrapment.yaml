@@ -1,6 +1,6 @@
-source_root: /fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/figure5
+source_root: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/predicted_error_0.05
 paths:
-  output_dir: /fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/entrapment_shuffled
+  output_dir: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/predicted_error_0.05/entrapment_shuffled
 scratch_root: ${paths.output_dir}/scratch
 workflow:
   executor:

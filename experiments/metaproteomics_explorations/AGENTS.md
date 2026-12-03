@@ -12,25 +12,28 @@ come from `config/dda_search.yaml`, which the search stage composes on top of Fr
 `Default.workflow`. Configured paths and stage outputs are trusted: stages whose outputs later
 stages locate write a `COMPLETE.json` with those paths, and stage order is enforced
 by the `afterok` chain that `submit` queues through `submit_stages`, not by re-reading or re-validating
-earlier outputs. Stage outputs are written once. `paths.output_dir` is the shared Figure 5
-data folder and also holds `source_inputs/`; before rerunning a stage there, move its previous
-outputs into `archive/<date>_<label>/`.
+earlier outputs. Stage outputs are written once. The shared Figure 5 data folder holds
+`source_inputs/`, the reference-only searches in `searches/` and the run at the Figure 5 predicted
+error in `predicted_error_0.05/` (`paths.output_dir`), which links those searches through `reference_searches`.
+Before rerunning a stage, move its previous outputs into `archive/<date>_<label>/`.
 
 ## Candidates
 
-The score cutoff comes from the calibrated score, the confidence head's probability that a prediction
-is right (user, 2026-12-03, replacing the pseudo-FDR cutoff of 2026-11-10). For each acquisition
-separately, `alphanovo.cli.candidate_selection` accepts the top predictions from the highest calibrated
-score down while their mean predicted error, 1 − calibrated score, stays at or below
-`selection.predicted_error`. Selection reads no reference-search matches, so an accepted prediction
-that disagrees with the reference-only search of its spectrum is kept (user, 2026-12-03). Because
-cutoffs are per acquisition, every discovery set is the union of its acquisitions and no held-out
-injection informs a cutoff used to build the candidates it tests. Only the top prediction of each
-spectrum is considered.
+Predictions come from run 1009357 with its confidence head. The score cutoff comes from the
+calibrated score, the confidence head's probability that a prediction is right (user, 2026-12-03,
+replacing the pseudo-FDR cutoff of 2026-11-10 and the fixed cutoff of 2026-12-02). For each
+acquisition separately, `alphanovo.cli.candidate_selection` accepts the top predictions from the
+highest calibrated score down while their mean predicted error, 1 − calibrated score, stays at or
+below `selection.predicted_error`; Figure 5 uses 0.05 (user, 2026-12-03). Predictions outside their
+isolation window are not removed separately (user, 2026-12-03). Selection reads no reference-search
+matches, so an accepted prediction that disagrees with the reference-only search of its spectrum is
+kept (user, 2026-12-03). Because cutoffs are per acquisition, every discovery set is the union of its
+acquisitions and no held-out injection informs a cutoff used to build the candidates it tests. Only
+the top prediction of each spectrum is considered.
 
 An accepted prediction is eligible with length ≥ `selection.min_length` and at least
 `selection.min_resolved` residues outside ambiguity bags. Repeated predictions stay separate when
-checking whether a candidate has any reference explanation. Score is cut in this one place; the
+checking whether a candidate has any reference explanation. Confidence is cut in this one place; the
 discovery filter applies no score threshold of its own.
 
 Discovery uses the shared `extend_fasta` filter: exact I/L-equivalent substrings, ambiguity bags

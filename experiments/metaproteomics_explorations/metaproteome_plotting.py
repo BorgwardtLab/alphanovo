@@ -13,10 +13,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
+from matplotlib.colors import same_color
 from matplotlib.font_manager import FontProperties
 from matplotlib.legend import Legend
 from matplotlib.patches import Arc, Ellipse, FancyBboxPatch, Patch, Polygon, Rectangle
-from matplotlib.text import Text
+from matplotlib.text import Annotation
 from matplotlib.ticker import MaxNLocator, MultipleLocator, StrMethodFormatter
 
 from alphanovo.utils.figures import layout
@@ -75,10 +76,10 @@ def rank_assignments(lca: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def _draw_yield(ax: Axes, rows: dict, key: str) -> list[tuple[Rectangle, Text]]:
+def _draw_yield(ax: Axes, rows: dict, key: str) -> list[tuple[Rectangle, Annotation]]:
     """Stack each search's PSMs or unique peptides by source and mark the expanded search's change.
 
-    Returns each drawn segment with its label, for :func:`_fit_yield`.
+    Returns each drawn segment with its label, for :func:`_fit_yield` to place.
     """
     unit, suffix, xlabel, ylabel = YIELD_SCALES[key]
     labelled = []
@@ -89,13 +90,8 @@ def _draw_yield(ax: Axes, rows: dict, key: str) -> list[tuple[Rectangle, Text]]:
             if not value:
                 continue
             (bar,) = ax.barh(y, value, left=left, height=BAR_HEIGHT, color=color)
-            label = ax.text(
-                left + value / 2,
-                y,
-                f"{value:.2f}{suffix}",
-                ha="center",
-                va="center",
-                color="white" if color == BLUE else INK,
+            label = ax.annotate(
+                f"{value:.2f}{suffix}", (left + value / 2, y), xytext=(0, 0), textcoords="offset points", va="center"
             )
             labelled.append((bar, label))
             left += value
@@ -110,15 +106,50 @@ def _draw_yield(ax: Axes, rows: dict, key: str) -> list[tuple[Rectangle, Text]]:
     return labelled
 
 
-def _fit_yield(ax: Axes, labelled: list[tuple[Rectangle, Text]]) -> None:
-    """Widen the x axis to hold the change label, then require every segment label to fit its bar."""
+def _fit_yield(ax: Axes, labelled: list[tuple[Rectangle, Annotation]]) -> None:
+    """Place segment labels inside their bars, moving a bar's last label past the bar end if it does not fit.
+
+    A moved label takes its segment's colour and precedes the change label of its row. The x axis widens
+    to hold every row's labels after the bar end. A label that fits neither inside nor after its bar
+    raises ``ValueError``.
+    """
     renderer = ax.figure.canvas.get_renderer()
+    px_per_pt = ax.figure.dpi / PT_PER_INCH
+    padding = layout.BAR_LABEL_PAD_PT * px_per_pt
     change = next(text for text in ax.texts if text not in {label for _, label in labelled})
-    ax.set_xlim(0, layout.label_room_limit(ax, change.xy[0], change))
-    padding = layout.BAR_LABEL_PAD_PT * ax.figure.dpi / PT_PER_INCH
+    row_ends: dict[float, float] = {}
     for bar, label in labelled:
-        if label.get_window_extent(renderer).width + 2 * padding > bar.get_window_extent(renderer).width:
-            raise ValueError(f"Search-yield label {label.get_text()} does not fit its bar")
+        row = label.xy[1]
+        row_ends[row] = max(row_ends.get(row, 0.0), bar.get_x() + bar.get_width())
+        label.xy = (bar.get_x() + bar.get_width() / 2, row)
+        label.xyann = (0, 0)
+        label.set(ha="center", color="white" if same_color(bar.get_facecolor(), BLUE) else INK)
+    outside: dict[float, Annotation] = {}
+    while True:
+        limit = 0.0
+        for row, end in row_ends.items():
+            after = [text for text in (outside.get(row), change if change.xy[1] == row else None) if text is not None]
+            offset = padding
+            for text in after:
+                text.xyann = (offset / px_per_pt, 0)
+                offset += text.get_window_extent(renderer).width + padding
+            limit = max(limit, end / (1 - offset / ax.bbox.width))
+        ax.set_xlim(0, limit)
+        crowded = [
+            (bar, label)
+            for bar, label in labelled
+            if label not in outside.values()
+            and label.get_window_extent(renderer).width + 2 * padding > bar.get_window_extent(renderer).width
+        ]
+        if not crowded:
+            return
+        for bar, label in crowded:
+            row = label.xy[1]
+            if row in outside or bar.get_x() + bar.get_width() < row_ends[row]:
+                raise ValueError(f"Search-yield label {label.get_text()} does not fit its bar")
+            label.xy = (row_ends[row], row)
+            label.set(ha="left", color=bar.get_facecolor())
+            outside[row] = label
 
 
 def key(ax: Axes, entries: Sequence[tuple[str, str]], ncols: int | None = None) -> Legend:

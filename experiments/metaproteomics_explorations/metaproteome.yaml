@@ -1,8 +1,8 @@
 cohort: experiments/metaproteomics_explorations/metaproteome_cohort.csv
 paths:
-  output_dir: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5
-scratch_root: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5_scratch
-reference_searches: null
+  output_dir: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/predicted_error_${selection.predicted_error}
+scratch_root: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5_scratch/predicted_error_${selection.predicted_error}
+reference_searches: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/searches
 
 selection:
   predicted_error: 0.05
