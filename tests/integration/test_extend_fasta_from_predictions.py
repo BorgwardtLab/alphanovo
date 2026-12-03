@@ -157,6 +157,44 @@ def test_peptides_reaching_only_noncanonical_entries_are_appended_in_reference_s
     assert manifest["alphanovo_1"]["class"] == "novel"
 
 
+PYRO_Q = "[Gln->pyro-Glu@Q^Any_N-term]"
+
+
+@pytest.mark.parametrize(
+    ("prediction", "bags", "noncanonical_window", "appended"),
+    [
+        (f"{PYRO_Q}GSGEGDFIAEGGGVR", "QGSGEGDFIAEGGGVR", "QGSGEGDFIAEGGGVR", ("alphanovo_nc_1", "QGSGEGDFIAEGGGVR")),
+        (f"{PYRO_Q}GSGEGDFIAEGGGVR", "QGSGEGDFIAEGGGVR", "EGSGEGDFIAEGGGVR", ("alphanovo_nc_1", "EGSGEGDFIAEGGGVR")),
+        (f"{PYRO_Q}GSGEGDFIAEGGGVR", "QGSGEGDFIAEGGGVR", "AGGSGEGDFIAEGGGVR", ("alphanovo_1", "QGSGEGDFIAEGGGVR")),
+        (f"{PYRO_Q}GSGEGDFIAEGGGVR", "QGSGEGDFIAEGGGVR", "ADSGEGDFIAEGGGVR", ("alphanovo_1", "QGSGEGDFIAEGGGVR")),
+        (f"{PYRO_Q}WHYPTIDEK", "Q[WHY]PTIDEK", "QYHWPTIDEK", ("alphanovo_nc_1", "QYHWPTIDEK")),
+        (f"{PYRO_Q}WHYPTIDEK", "[QW]HYPTIDEK", "WQHYPTIDEK", ("alphanovo_1", "QWHYPTIDEK")),
+    ],
+)
+def test_noncanonical_match_needs_a_spelling_the_predicted_form_fits(
+    extend_fasta_paths, prediction: str, bags: str, noncanonical_window: str, appended: tuple[str, str]
+) -> None:
+    """A pyroglutamate prediction matches a noncanonical window only when the window starts with Q or E."""
+    fasta_path, predictions_path, output_path = extend_fasta_paths
+    write_fasta(fasta_path, {"sp|P1|A_HUMAN": "MKPEPTLDEK", "orf_1": f"GGK{noncanonical_window}KK"})
+    write_predictions(
+        predictions_path,
+        {
+            "peptide_prediction_detokenized_unmodified": [prediction.replace(PYRO_Q, "Q")],
+            "peptide_prediction_detokenized": [prediction],
+            "sequence_with_bags": [bags],
+            "uncalibrated_score": [0.9],
+        },
+    )
+    extend_fasta(
+        [str(predictions_path)], [fasta_path], output_path, FilterOptions(score_min=0.5, canonical_prefixes=("sp|",))
+    )
+    name, sequence = appended
+    assert {
+        header.split()[0]: entry for header, entry in read_fasta_entries(output_path).items() if header[:2] == "a|"
+    } == {f"a|{name}|{name}": sequence}
+
+
 def test_coverage_requirement_keeps_bag_spellings_as_reference_explanations(extend_fasta_paths) -> None:
     fasta_path, predictions_path, output_path = extend_fasta_paths
     write_fasta(fasta_path, {"prot1": "MKAAWQMFYHPTIDEKAAGG"})
