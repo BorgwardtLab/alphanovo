@@ -19,6 +19,8 @@ msfragger:
   workflow_template: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/workflows/Default.workflow
   database_slices: 1
   ram_gb: 48
+  # MSFragger heap of each slice task when workflow.stages.search_slices is set.
+  slice_ram_gb: null
   experiment: dda
   # Digestion and modifications of the DIA searches: 7-30 residues, one missed cleavage, at most
   # one variable modification, no methionine clipping and no protein N-terminal acetylation,
@@ -56,6 +58,9 @@ workflow:
       slurm_signal_delay_s: 120
       slurm_setup:
         - export SLURM_CPU_BIND=none
+    # Resources of each MSFragger database slice, searched as one job array task while the search
+    # job waits; null searches the slices one after another inside the search job.
+    search_slices: null
     analysis:
       slurm_partition: ${workflow.hardware.cpu_partition}
       timeout_min: 30

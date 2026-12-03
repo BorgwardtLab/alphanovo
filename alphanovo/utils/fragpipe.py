@@ -5,6 +5,7 @@ the acquisitions from a private directory: copies on local scratch when a
 scratch directory is available, and links to the originals otherwise.
 """
 
+import json
 import os
 import shutil
 import sys
@@ -13,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from alphanovo.errors import InputFileError
+from alphanovo.utils.msfragger_slices import SETTINGS_NAME, SLICE_SCRIPT_NAME
 
 
 @dataclass(frozen=True)
@@ -67,6 +69,46 @@ def fragpipe_command(runtime: FragPipeRuntime, workflow: Path, manifest: Path, s
         "--threads",
         str(runtime.threads),
     ]
+
+
+def slice_array_tools(tools: Path, destination: Path, heap_gb: int, executor: dict, resources: dict) -> Path:
+    """Build a FragPipe tools folder whose slice script searches database slices as a job array.
+
+    FragPipe runs ``msfragger_pep_split.py`` from its tools folder. The new folder links every
+    installed tool and replaces only that script with a launcher for
+    :func:`alphanovo.utils.msfragger_slices.run_slice_array`, so the installation stays unchanged.
+
+    Parameters
+    ----------
+    tools : pathlib.Path
+        Installed FragPipe tools folder.
+    destination : pathlib.Path
+        Tools folder to create.
+    heap_gb : int
+        MSFragger heap of each slice task.
+    executor, resources : dict
+        submitit executor arguments and the resources of each slice task.
+
+    Returns
+    -------
+    pathlib.Path
+        The new tools folder.
+    """
+    script = tools / SLICE_SCRIPT_NAME
+    if not script.is_file():
+        raise FileNotFoundError(f"FragPipe tools folder has no {SLICE_SCRIPT_NAME}: {tools}")
+    destination.mkdir(mode=0o700, exist_ok=False)
+    for tool in tools.iterdir():
+        if tool.name != SLICE_SCRIPT_NAME:
+            (destination / tool.name).symlink_to(tool)
+    settings = {"script": str(script), "heap_gb": heap_gb, "executor": executor, "resources": resources}
+    (destination / SETTINGS_NAME).write_text(json.dumps(settings, indent=1) + "\n")
+    (destination / SLICE_SCRIPT_NAME).write_text(
+        "from pathlib import Path\n\n"
+        "from alphanovo.utils.msfragger_slices import SETTINGS_NAME, run_slice_array\n\n"
+        "run_slice_array(Path(__file__).with_name(SETTINGS_NAME))\n"
+    )
+    return destination
 
 
 def fragpipe_environment(java_home: Path, stage: Path, temporary_root: Path) -> dict[str, str]:
