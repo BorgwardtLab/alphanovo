@@ -58,13 +58,13 @@ Experiment code can prepare specialized candidate FASTAs and search populations,
 The output directory contains `predictions/`, `extended.fasta`, prepared search files under `search_inputs/`, MSFragger and confidence reports under `search/`, and the summary `dda_search_report.txt`.
 Permanent outputs use normal directory permissions, allowing the parent's default ACLs or the process umask to govern sharing. Temporary working directories remain private.
 
-## Pseudo-FDR filtering
+## Candidate selection
 
-`uv run python -m alphanovo.cli.pseudo_fdr --config /path/to/pseudo_fdr.yaml` filters AlphaNovo predictions with a score cutoff calibrated on reference-search labels. Example configuration:
+`uv run python -m alphanovo.cli.candidate_selection --config /path/to/candidate_selection.yaml` selects AlphaNovo predictions by their `calibrated_score`, the confidence head's probability that a prediction is right. Example configuration:
 
 ```yaml
 paths:
-  output_dir: /path/to/pseudo_fdr
+  output_dir: /path/to/candidate_selection
 acquisitions:
   sample.a: /path/to/sample.a_predictions.csv
   sample.b: /path/to/sample.b_predictions.csv
@@ -74,7 +74,7 @@ groups: {condition_a: [sample.a], condition_b: [sample.b]}
 
 Acquisition keys are the basenames in FragPipe's `Spectrum` column, each with its own prediction CSV. Labels are PSMs from reference-only `psm.tsv` reports with `Probability >= 0.99` and a target protein. Set `search` to a prepared DDA YAML to run the reference search first, and omit `psm_reports`.
 
-The cutoff is the lowest score with at least `1 - fdr` agreement between top predictions and labels (default `fdr: 0.05`). Residue order inside a prediction's anchor bags is not compared with the label. With `mass_equiv_max_substitutions` above its default of 0, a prediction also agrees when its unmodified sequence reaches the label's through up to that many isobaric substitutions, as `extend_fasta` matches candidates to a reference. A prediction with the label's sequence and different modifications still disagrees. `filtering: pooled`, the default, applies one cutoff, and `filtering: group` applies each group's own. Predictions at or above the cutoff go to `accepted_predictions.csv`, except those that contradict their label. `thresholds.csv` reports cutoffs and counts.
+Only the top prediction of each spectrum is selected, and every top prediction needs a `calibrated_score`, so the predictions must come from a checkpoint with a confidence head. The predicted error of a prediction is 1 − `calibrated_score`. The cutoff accepts top predictions from the highest calibrated score down while their mean predicted error stays at or below `predicted_error` (default 0.05), and predictions tied with the last accepted one are accepted with it. Labels do not set the cutoff. They remove accepted predictions that contradict them, and `thresholds.csv` reports how often the accepted labelled predictions agree with their labels. Residue order inside a prediction's anchor bags is not compared with the label. With `mass_equiv_max_substitutions` above its default of 0, a prediction also agrees when its unmodified sequence reaches the label's through up to that many isobaric substitutions, as `extend_fasta` matches candidates to a reference. A prediction with the label's sequence and different modifications still disagrees. `filtering: pooled`, the default, applies one cutoff, and `filtering: group` applies each group's own. Predictions at or above the cutoff go to `accepted_predictions.csv`, except those that contradict their label. `thresholds.csv` reports cutoffs and counts.
 
 To append the accepted peptides to a reference FASTA, add:
 

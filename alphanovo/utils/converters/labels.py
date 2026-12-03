@@ -22,6 +22,8 @@ PEPTIDE_METADATA_COLUMNS = frozenset(
         "pif",
         "sequence_with_bags",
         "score",
+        "uncalibrated_score",
+        "calibrated_score",
         "beam_rank",
     }
 )

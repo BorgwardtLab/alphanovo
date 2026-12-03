@@ -112,6 +112,8 @@ def peptide_metadata(sample_data):
         "pif": [0.9] * spectrum_count,
         "sequence_with_bags": sample_data["sequences"],
         "score": [0.95] * spectrum_count,
+        "uncalibrated_score": [0.9] * spectrum_count,
+        "calibrated_score": [0.8] * spectrum_count,
         "beam_rank": [0] * spectrum_count,
         "mod_seq_hash": list(range(101, 101 + spectrum_count)),
         "mod_seq_charge_hash": list(range(201, 201 + spectrum_count)),

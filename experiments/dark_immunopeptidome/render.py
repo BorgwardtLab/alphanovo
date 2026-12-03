@@ -93,11 +93,11 @@ def _prepare_logo(
 @app.command()
 def main(
     config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False),
-    fdr: float = typer.Option(..., help="Pseudo-FDR level of the predictions"),
+    predicted_error: float = typer.Option(..., help="Predicted error level of the predictions"),
 ) -> None:
     """Render configured MS tables, measured flow events, RNA and the selected DIA example."""
     with hydra.initialize_config_dir(version_base="1.3", config_dir=str(config.parent.resolve())):
-        figures = hydra.compose(config.stem, overrides=[f"+fdr={fdr}"])
+        figures = hydra.compose(config.stem, overrides=[f"+predicted_error={predicted_error}"])
     cfg = cast("dict", OmegaConf.to_container(figures, resolve=True))
     layout_settings = cfg["layout"]["figure6"]
     inputs, settings, outputs = (cfg["figure6"][key] for key in ("inputs", "settings", "outputs"))
