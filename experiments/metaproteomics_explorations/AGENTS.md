@@ -38,8 +38,12 @@ discovery filter applies no score threshold of its own.
 
 Discovery uses the shared `extend_fasta` filter: exact I/L-equivalent substrings, ambiguity bags
 with resolved ends, and mass-equivalent alternatives with up to two substitutions, including
-D→N/E→Q reversions and alternatives involving carbamidomethylated cysteine. A candidate is
-excluded when any of its predictions matches a reference under these rules.
+D→N/E→Q reversions, carbamidomethyl read as a glycine at the N-terminus or beside K or H, and
+alternatives involving carbamidomethylated cysteine. An N-terminal pyroglutamate prediction also
+matches the reference spelled with the other residue that forms it. A matching prediction counts
+as reference only when one of its predicted modification forms can be placed on the reference
+spelling it matches (user, 2026-12-03, PR #358). A candidate is excluded when any of its
+predictions counts as reference under these rules.
 
 ## Searches and counting
 
