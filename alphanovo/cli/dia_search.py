@@ -203,7 +203,11 @@ def _diann_form_mod_args(config: DictConfig) -> list[str]:
     forms_paths = _forms_paths(config)
     if not forms_paths:
         return []
-    declared = {"UniMod:4", *(DIANN_VAR_MOD_VALUES[str(name)].split(",")[0] for name in config.speclib.var_mods)}
+    declared = (
+        set()
+        if config.speclib.mode == SpecLibMode.HLA
+        else {"UniMod:4", *(DIANN_VAR_MOD_VALUES[str(name)].split(",")[0] for name in config.speclib.var_mods)}
+    )
     arguments = []
     for accession, mass in sorted(form_accessions(forms_paths).items()):
         if accession not in declared:
@@ -432,8 +436,6 @@ def _speclib_inputs(config: DictConfig) -> list[tuple[str, Path]]:
     inputs = []
     if config.speclib.binding_model is not None:
         inputs.append(("binding model", Path(config.speclib.binding_model)))
-    if config.speclib.mode == SpecLibMode.HLA and _forms_paths(config):
-        raise ValueError("speclib.appended_forms and speclib.reference_forms apply to tryptic mode only.")
     if config.speclib.appended_forms is not None:
         inputs.append(("appended forms", Path(config.speclib.appended_forms)))
     return inputs
@@ -502,10 +504,14 @@ def validate_static_inputs(config: DictConfig, steps: tuple[DIASearchStep, ...])
     """
     static_inputs, hdf_files, raw_files = _static_inputs(config, steps)
     search.require_files(static_inputs)
-    if config.speclib.reference_forms is not None and config.diann.reannotate:
+    if (
+        config.speclib.mode == SpecLibMode.TRYPTIC
+        and config.speclib.reference_forms is not None
+        and config.diann.reannotate
+    ):
         raise ValueError(
-            "speclib.reference_forms requires diann.reannotate=false: reannotation assigns proteins by DIA-NN's "
-            "own digestion, which leaves reference forms outside it without their reference protein."
+            "speclib.reference_forms in tryptic mode requires diann.reannotate=false: reannotation assigns proteins "
+            "by DIA-NN's own digestion, which leaves reference forms outside it without their reference protein."
         )
     # The library stage writes these modifications, so reject unsearchable ones before it runs.
     if DIASearchStep.SPECLIB in steps and config.speclib.appended_forms is not None:

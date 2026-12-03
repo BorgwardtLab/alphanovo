@@ -335,13 +335,26 @@ def test_preflight_requires_the_appended_forms_file(cross_species_config, tmp_pa
         dia_search.validate_static_inputs(config, search.select_steps(config, dia_search.DIA_SEARCH_STEPS))
 
 
-@pytest.mark.parametrize("forms", ["appended_forms", "reference_forms"])
-def test_preflight_rejects_forms_in_hla_mode(dia_config, tmp_path: Path, forms: str) -> None:
+def test_hla_search_with_reference_forms_keeps_reannotation_and_declares_their_accessions(
+    dia_config, tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: {0}, raising=False)
+    reference = _write_forms(
+        tmp_path / "reference_forms.tsv", ["Gln->pyro-Glu@Q^Any_N-term;Oxidation@M", ""], ["1;3", ""]
+    )
+    dia_config.speclib.reference_forms = str(reference)
     dia_config.workflow.only_stage = "speclib"
-    dia_config.speclib[forms] = str(tmp_path / f"{forms}.tsv")
+    dia_search.validate_static_inputs(dia_config, search.select_steps(dia_config, dia_search.DIA_SEARCH_STEPS))
 
-    with pytest.raises(ValueError, match="tryptic mode only"):
-        dia_search.validate_static_inputs(dia_config, search.select_steps(dia_config, dia_search.DIA_SEARCH_STEPS))
+    command = dia_search.build_diann_command(dia_config, [Path("a.raw")])
+
+    assert "--reannotate" in command
+    assert [command[index + 1] for index, value in enumerate(command) if value == "--mod"] == [
+        "Cysteinyl,119.004099",
+        "Cysteinyl@C,119.004099",
+        "UniMod:28,-17.026549",
+        "UniMod:35,15.994915",
+    ]
 
 
 def test_preflight_rejects_reference_forms_with_reannotation(cross_species_config) -> None:
