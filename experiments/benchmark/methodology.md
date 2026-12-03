@@ -20,6 +20,12 @@ CSVs with reference metrics and prediction annotation disabled. Formatting
 decodes the candidates with the checkpoint vocabulary and selects rank 0 from
 the twenty candidates returned for each reference PSM.
 
+Decodes are reproducible bit for bit on the same kind of GPU node, but not
+across GPU models or node types. Floating-point differences between them can
+reorder near-tied beams, which changes some candidates, their beam scores and
+their confidence-head probabilities. Compare AlphaNovo decodes only when they
+ran on the same kind of GPU node.
+
 ## Matching and denominators
 
 Novor alignment requires cumulative mass differences below 0.5 Da and aligned
