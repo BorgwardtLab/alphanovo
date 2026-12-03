@@ -200,7 +200,7 @@ def test_carbamidomethyl_cysteine_reads_as_cg_only_without_alkylation(carbamidom
         ("QFTPPVQAAYQK", "QFTPPVQAAYQK", "XYZKEFTPPVQAAYQKXYZ", 2, False),
         ("QFTPPVNAAYQK", "[Gln->pyro-Glu@Q^Any_N-term]FTPPVNAAYQK", "XYZKEFTPPVDAAYQKXYZ", 1, False),
         ("QFTPPVDAAYQK", "[Gln->pyro-Glu@Q^Any_N-term]FTPPVDAAYQK", "XYZKEFTPPVNAAYQKXYZ", 1, True),
-        ("QGSGEGDFIAEGGGVR", "[Gln->pyro-Glu@Q^Any_N-term]GSGEGDFIAEGGGVR", "XYZKADSGEGDFIAEGGGVRXYZ", 2, False),
+        ("QGSGEGDFIAEGGGVR", "[Gln->pyro-Glu@Q^Any_N-term]GSGEGDFIAEGGGVR", "XYZKADSGEGDFIAEGGGVRXYZ", 2, True),
     ],
 )
 def test_pyroglutamate_reads_as_either_residue_at_no_substitution(
@@ -210,7 +210,10 @@ def test_pyroglutamate_reads_as_either_residue_at_no_substitution(
     max_substitutions: int,
     matched: bool,  # noqa: FBT001
 ) -> None:
-    """Pyroglutamate from Q is the molecule E forms, and the rest of the other spelling expands like the peptide."""
+    """Pyroglutamate from Q is the molecule E forms, and the other spelling expands like the peptide.
+
+    The search also substitutes the first residue. ``reference_forms`` keeps it in place and rejects that match.
+    """
     matches = find_mass_equivalent_matches(
         {peptide},
         {"prot": reference},
