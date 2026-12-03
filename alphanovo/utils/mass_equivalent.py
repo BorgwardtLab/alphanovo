@@ -350,21 +350,24 @@ def _pyroglutamate_reading(peptide: str, modified: set[str]) -> str | None:
 def _peptide_variants(
     peptide: str, modified: set[str], table: dict[str, tuple[str, ...]], options: MassEquivalentSearchOptions
 ) -> set[str]:
-    """Search spellings of one I/L-normalized peptide, excluding the peptide unless requested."""
-    variants = {peptide} if options.include_exact else set()
-    variants.update(*variants_by_depth(peptide, table, options.max_substitutions))
+    """Search spellings of one I/L-normalized peptide, excluding the peptide unless requested.
+
+    A pyroglutamate prediction is expanded from both residues that form it. The search does not
+    keep its first residue in place; :func:`reference_forms` does, and decides the match.
+    """
+    variants = set().union(*variants_by_depth(peptide, table, options.max_substitutions))
     reading = _pyroglutamate_reading(peptide, modified)
     if reading is not None:
-        rest = {fragment: values for fragment, values in table.items() if not fragment.startswith("^")}
         variants.add(reading)
-        variants.update(
-            reading[0] + variant
-            for variant in set().union(*variants_by_depth(reading[1:], rest, options.max_substitutions))
-        )
+        variants.update(*variants_by_depth(reading, table, options.max_substitutions))
     if not options.carbamidomethyl_amines:
         for string in modified:
             if f"[{CAM_MODIFICATION}]" in string:
                 variants.update(map(normalize_peptide_sequence, generate_modified_mass_equivalent_variants(string)))
+    if options.include_exact:
+        variants.add(peptide)
+    else:
+        variants.discard(peptide)
     return variants
 
 
@@ -521,7 +524,8 @@ def reference_forms(
     carbamidomethyl reading puts its modification on the residue it writes or on the N-terminus,
     and a predicted pyroglutamate is also read as the pyroglutamate of the other residue that
     forms it. A modified residue is never rewritten, only moved by a swap that reorders it with
-    its neighbour, so the reference form weighs what the predicted form weighs.
+    its neighbour, and the first residue of a pyroglutamate prediction stays in place, so the
+    reference form weighs what the predicted form weighs.
 
     Parameters
     ----------
