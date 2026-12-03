@@ -45,6 +45,7 @@ from alphanovo.utils.mass_equivalent import (
     PYROGLUTAMATE,
     READINGS,
     MassEquivalentSearchOptions,
+    anchor_bag_reference_forms,
     build_swap_table,
     reference_forms,
     variant_map,
@@ -664,8 +665,13 @@ def _reference_form_rows(
             sequence, form = decoded[modified]
             if normalize_peptide_sequence(sequence) != peptide:
                 raise ValueError(f"Prediction {modified} does not spell {peptide}")
-            for spelling, unordered in spellings:
-                for placed in reference_forms(sequence, form, spelling, table, search, unordered=unordered):
+            for spelling, from_anchor_bag in spellings:
+                placements = (
+                    anchor_bag_reference_forms(sequence, form, spelling)
+                    if from_anchor_bag
+                    else reference_forms(sequence, form, spelling, table, search)
+                )
+                for placed in placements:
                     names = ";".join(name for _, name in placed)
                     sites = ";".join(str(site) for site, _ in placed)
                     written = {name for _, name in placed} <= LIBRARY_FORM_MODIFICATIONS
