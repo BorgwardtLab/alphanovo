@@ -1,9 +1,9 @@
-"""Select plasma predictions by their calibrated scores using reference DDA searches.
+"""Select plasma predictions by their calibrated scores and compare reference and extended DDA searches.
 
-The existing plasma prediction CSVs identify the measured DDA mzML inputs. A
-reference-only FragPipe search per acquisition supplies accepted spectrum labels. Shared
-candidate selection sets a calibrated score cutoff for each acquisition and removes labelled
-disagreements. A separate stage reads these saved predictions and extends the
+The existing plasma prediction CSVs identify the measured DDA mzML inputs. Shared candidate
+selection sets a calibrated score cutoff for each acquisition. A reference-only FragPipe search
+per acquisition serves the DDA reassignment comparison. A separate stage reads the saved
+predictions and extends the
 human and contaminant FASTA with retained novel predictions for cohort DIA.
 Each acquisition is then searched again against the extended FASTA, and a final
 stage summarizes both searches for the DDA reassignment and ladder comparisons.
@@ -121,10 +121,8 @@ def _select(config: DictConfig) -> None:
         "paths": {"output_dir": str(root / "selection")},
         "acquisitions": config.acquisitions,
         "groups": {name: [name] for name in config.acquisitions},
-        "psm_reports": [str(path) for path in dda_search.find_psm_reports(root / "reference")],
         "predicted_error": config.selection.predicted_error,
         "filtering": config.selection.filtering,
-        "mass_equiv_max_substitutions": config.selection.mass_equiv_max_substitutions,
     }
     path = root / "selection.yaml"
     OmegaConf.save(OmegaConf.create(selection), path, resolve=True)

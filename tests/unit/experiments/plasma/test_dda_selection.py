@@ -103,35 +103,22 @@ def test_selection_uses_each_acquisition_cutoff_in_extended_fasta(plasma_config)
     path, config = plasma_config
     dda_selection.prepare(path)
     output = Path(config.paths.output_dir)
-    for name in ("run.a", "run.b"):
-        reports = output / "reference" / name / "search"
-        reports.mkdir(parents=True)
-        pd.DataFrame(
-            [
-                (f"{name}.{scan}.{scan}.2", "PEPTIDEK", "", 499.0 + scan, 0.999, "sp|REF|REFERENCE", "")
-                for scan in (1, 2)
-            ],
-            columns=[
-                "Spectrum",
-                "Peptide",
-                "Assigned Modifications",
-                "Observed M/Z",
-                "Probability",
-                "Protein",
-                "Mapped Proteins",
-            ],
-        ).to_csv(reports / "psm.tsv", sep="\t", index=False)
     prepared = OmegaConf.load(output / "config.yaml")
     dda_selection._select(prepared)
     accepted = pd.read_csv(output / "selection/accepted_predictions.csv")
-    assert list(zip(accepted.raw_name, accepted.spec_idx, strict=True)) == [("run.a", 1), ("run.a", 3), ("run.b", 1)]
+    assert list(zip(accepted.raw_name, accepted.spec_idx, strict=True)) == [
+        ("run.a", 1),
+        ("run.a", 2),
+        ("run.a", 3),
+        ("run.b", 1),
+    ]
     thresholds = pd.read_csv(output / "selection/thresholds.csv", index_col="group")
     assert thresholds.loc[["run.a", "run.b"], "threshold"].tolist() == pytest.approx([0.9, 0.99])
     assert not (output / "selection/extended.fasta").exists()
     dda_selection._extend(prepared)
     entries = parse_fasta(output / "selection/extended.fasta")
-    assert set(entries.values()) == {"PEPTIDEK", "AAAAAAAAR"}
-    assert json.loads((output / "selection/fasta_stats.json").read_text())["appended"] == 1
+    assert set(entries.values()) == {"PEPTIDEK", "AAAAAAAAR", "IIIIIIIIK"}
+    assert json.loads((output / "selection/fasta_stats.json").read_text())["appended"] == 2
     pd.testing.assert_frame_equal(accepted, pd.read_csv(output / "selection/accepted_predictions.csv"))
     pd.testing.assert_frame_equal(thresholds, pd.read_csv(output / "selection/thresholds.csv", index_col="group"))
 
