@@ -196,7 +196,7 @@ Render Figure 2 and its supplements from the scored species and HLA cohorts.
 
 ```bash
 export BENCHMARK_SUITE_ROOT="$CAMPAIGN_ROOT/scored/species"
-export BENCHMARK_CONFIG_ROOT="$CAMPAIGN_ROOT/config/figures"
+export BENCHMARK_CONFIG_ROOT="$PWD/experiments/benchmark/config"
 figure_dir="$CAMPAIGN_ROOT/figures/species_hla"
 
 export render_hla='
