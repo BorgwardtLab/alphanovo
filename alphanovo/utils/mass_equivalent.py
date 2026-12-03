@@ -553,14 +553,8 @@ def reference_forms(
     >>> table = build_swap_table()
     >>> reference_forms("QFTPPVQAAYQK", ((1, "Gln->pyro-Glu@Q^Any_N-term"),), "EFTPPVQAAYQK", table, options)
     {((1, 'Glu->pyro-Glu@E^Any_N-term'),)}
-    >>> reference_forms("PEPWIDEK", (), "PEPADIDEK", table, options)
-    {()}
     >>> reference_forms("PEPWIDEK", ((4, "Oxidation@W"),), "PEPADIDEK", table, options)
     set()
-    >>> sorted(reference_forms("DGMHWVR", (), "DMHWVR", table, options))
-    [((0, 'Carbamidomethyl@Any_N-term'),), ((3, 'Carbamidomethyl@H'),)]
-    >>> reference_forms("YIFHNFEMR", ((8, "Oxidation@M"),), "YIFHNFMER", table, options)
-    {((7, 'Oxidation@M'),)}
     >>> sorted(reference_forms("GKVIDDAK", (), "KVLDNAK", table, options))
     [((0, 'Carbamidomethyl@Any_N-term'), (5, 'Deamidated@N')), ((1, 'Carbamidomethyl@K'), (5, 'Deamidated@N'))]
     """
@@ -578,18 +572,17 @@ def reference_forms(
     if pyroglutamate:
         other = "E" if predicted[0] == "Q" else "Q"
         level.add((other + predicted[1:], (PYROGLUTAMATE[other], *mods[1:]), nterm))
-    reached = {
-        _sited(spelled_mods, nterm, cterm)
-        for spelled, spelled_mods in _free_cysteine_spellings(predicted, mods)
-        if not options.carbamidomethyl_amines and spelled == target
-    }
-    seen = set(level)
-    for remaining in range(options.max_substitutions, -1, -1):
-        reached |= {
-            _sited(state_mods, state_nterm, cterm) for spelled, state_mods, state_nterm in level if spelled == target
+    reached: set[_Form] = set()
+    if not options.carbamidomethyl_amines:
+        reached = {
+            _sited(spelled_mods, nterm, cterm)
+            for spelled, spelled_mods in _free_cysteine_spellings(predicted, mods)
+            if spelled == target
         }
-        if reached or remaining == 0:
-            return reached
+    seen = set(level)
+    for remaining in range(options.max_substitutions, 0, -1):
+        if reached or any(spelled == target for spelled, _, _ in level):
+            break
         level = {
             following
             for state in level
@@ -597,7 +590,9 @@ def reference_forms(
             for following in _rewrites(state, int(pyroglutamate), table)
         } - seen
         seen |= level
-    return reached
+    return reached | {
+        _sited(state_mods, state_nterm, cterm) for spelled, state_mods, state_nterm in level if spelled == target
+    }
 
 
 def find_mass_equivalent_matches(

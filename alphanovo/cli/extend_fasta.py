@@ -643,8 +643,6 @@ def _reference_form_rows(
     modification still counts as reference. Returns the written forms, the peptides that have a
     form, and the number of forms left out.
     """
-    if not matches.queries:
-        return pd.DataFrame(columns=REFERENCE_FORM_COLUMNS), set(), 0
     windows = _query_windows(set().union(*matches.queries.values()), reference)
     decoded = _decoded_forms(set().union(*(peptide_to_modified[peptide] for peptide in matches.queries)))
     table = build_swap_table()
