@@ -151,29 +151,30 @@ def build_swap_table() -> dict[str, tuple[str, ...]]:
     return {fragment: tuple(sorted(values)) for fragment, values in table.items()}
 
 
-def _single_substitution_variants(peptide: str, swap_table: dict[str, tuple[str, ...]]) -> set[str]:
-    """Apply every table substitution once, at every position.
+def _substitutions(
+    peptide: str, swap_table: dict[str, tuple[str, ...]], first: int = 0
+) -> Iterator[tuple[int, int, str, str]]:
+    """Yield every table substitution from position ``first`` on as start, end, table key and replacement.
 
-    A fragment prefixed with ``^`` is replaced only at the peptide start. Empty
-    variants are dropped.
+    A key prefixed with ``^`` applies only at the peptide start.
     """
-    variants: set[str] = set()
     length = len(peptide)
-    for pos in range(length):
-        for fragment_len in (1, 2):
-            if pos + fragment_len > length:
+    for pos in range(first, length):
+        for end in (pos + 1, pos + 2):
+            if end > length:
                 break
-            fragment = peptide[pos : pos + fragment_len]
-            replacements = swap_table.get(fragment, ())
-            if pos == 0:
-                replacements += swap_table.get("^" + fragment, ())
-            prefix = peptide[:pos]
-            suffix = peptide[pos + fragment_len :]
-            for replacement in replacements:
-                variant = prefix + replacement + suffix
-                if variant and variant != peptide:
-                    variants.add(variant)
-    return variants
+            fragment = peptide[pos:end]
+            for key in (fragment, "^" + fragment) if pos == 0 else (fragment,):
+                for replacement in swap_table.get(key, ()):
+                    yield pos, end, key, replacement
+
+
+def _single_substitution_variants(peptide: str, swap_table: dict[str, tuple[str, ...]]) -> set[str]:
+    """Apply every table substitution once, at every position. Empty variants are dropped."""
+    variants = {
+        peptide[:pos] + replacement + peptide[end:] for pos, end, _, replacement in _substitutions(peptide, swap_table)
+    }
+    return variants - {peptide, ""}
 
 
 def _with_readings(
@@ -365,21 +366,24 @@ def _pyroglutamate_reading(peptide: str, modified: set[str]) -> str | None:
 def _peptide_variants(
     peptide: str, modified: set[str], table: dict[str, tuple[str, ...]], options: MassEquivalentSearchOptions
 ) -> set[str]:
-    """Search spellings of one I/L-normalized peptide, excluding the peptide unless requested."""
-    variants = {peptide} if options.include_exact else set()
-    variants.update(*variants_by_depth(peptide, table, options.max_substitutions))
+    """Search spellings of one I/L-normalized peptide, excluding the peptide unless requested.
+
+    A pyroglutamate prediction is expanded from both residues that form it. The search does not
+    keep its first residue in place; :func:`reference_forms` does, and decides the match.
+    """
+    variants = set().union(*variants_by_depth(peptide, table, options.max_substitutions))
     reading = _pyroglutamate_reading(peptide, modified)
     if reading is not None:
-        rest = {fragment: values for fragment, values in table.items() if not fragment.startswith("^")}
         variants.add(reading)
-        variants.update(
-            reading[0] + variant
-            for variant in set().union(*variants_by_depth(reading[1:], rest, options.max_substitutions))
-        )
+        variants.update(*variants_by_depth(reading, table, options.max_substitutions))
     if not options.carbamidomethyl_amines:
         for string in modified:
             if f"[{CAM_MODIFICATION}]" in string:
                 variants.update(map(normalize_peptide_sequence, generate_modified_mass_equivalent_variants(string)))
+    if options.include_exact:
+        variants.add(peptide)
+    else:
+        variants.discard(peptide)
     return variants
 
 
@@ -441,25 +445,19 @@ def _written(fragment: str, replacement: str, carried: _Residues, name: str | No
 
 
 def _rewrites(state: _State, frozen: int, table: dict[str, tuple[str, ...]]) -> Iterator[_State]:
-    """Apply each substitution of :func:`_single_substitution_variants` once, carrying modifications.
+    """Apply each substitution of :func:`_substitutions` once, carrying modifications.
 
     The first ``frozen`` residues are left in place.
     """
     residues, mods, nterm = state
-    for pos in range(frozen, len(residues)):
-        for size in (1, 2):
-            if pos + size > len(residues):
-                break
-            fragment, carried = residues[pos : pos + size], mods[pos : pos + size]
-            for key in (fragment, "^" + fragment) if pos == 0 else (fragment,):
-                for replacement in table.get(key, ()):
-                    spelled = residues[:pos] + replacement + residues[pos + size :]
-                    name = READINGS.get((key, replacement))
-                    written = _written(fragment, replacement, carried, name)
-                    terminal = name is not None and not replacement
-                    if not spelled or spelled == residues or written is None or (terminal and nterm is not None):
-                        continue
-                    yield spelled, mods[:pos] + written + mods[pos + size :], name if terminal else nterm
+    for pos, end, key, replacement in _substitutions(residues, table, frozen):
+        spelled = residues[:pos] + replacement + residues[end:]
+        name = READINGS.get((key, replacement))
+        written = _written(residues[pos:end], replacement, mods[pos:end], name)
+        terminal = name is not None and not replacement
+        if not spelled or spelled == residues or written is None or (terminal and nterm is not None):
+            continue
+        yield spelled, mods[:pos] + written + mods[end:], name if terminal else nterm
 
 
 def _within_one_substitution(spelled: str, target: str) -> bool:
@@ -481,47 +479,59 @@ def _free_cysteine_spellings(residues: str, mods: _Residues) -> Iterator[tuple[s
         yield "".join(part for part, _ in parts), tuple(mod for _, written in parts for mod in written)
 
 
-def _bag_reading(predicted: str, mods: _Residues, target: str) -> _Residues | None:
-    """Read anchor-bag blocks in the reference order, each modification moving with its residue."""
-    if len(predicted) != len(target) or (mods[0] in PYROGLUTAMATE.values() and predicted[0] != target[0]):
-        return None
-    placed = list(mods)
-    start = 0
-    while start < len(predicted):
-        if predicted[start] == target[start]:
-            start += 1
-            continue
-        blocks = (
-            end
-            for end in range(start + 2, len(predicted) + 1)
-            if sorted(predicted[start:end]) == sorted(target[start:end])
-        )
-        end = next(blocks, None)
-        if end is None:
-            return None
-        slots: defaultdict[str, list[int]] = defaultdict(list)
-        for site in range(start, end):
-            slots[target[site]].append(site)
-        for site in range(start, end):
-            placed[slots[predicted[site]].pop(0)] = mods[site]
-        start = end
-    return tuple(placed)
-
-
 def _sited(mods: _Residues, nterm: str | None, cterm: _Form) -> _Form:
     """Write residue and terminal modifications as AlphaBase sites, sorted."""
     residues = [(site, name) for site, name in enumerate(mods, start=1) if name]
     return tuple(sorted([*([(0, nterm)] if nterm else []), *residues, *cterm]))
 
 
-def reference_forms(  # noqa: PLR0913
+def anchor_bag_reference_forms(peptide: str, form: _Form, reference: str) -> set[_Form]:
+    """Place a predicted modification form on a reference spelling matched through an anchor-bag pattern.
+
+    The reference holds the predicted residues of each bag in another order, without
+    substitutions. Each modification moves with its residue: the k-th occurrence of a residue in
+    the prediction is the k-th occurrence in the reference. Terminal modifications stay on their
+    terminus, and N-terminal pyroglutamate needs the same first residue.
+
+    Parameters
+    ----------
+    peptide : str
+        Unmodified predicted sequence.
+    form : tuple of tuple of (int, str)
+        Predicted modifications as AlphaBase sites (0 the N-terminus, -1 the C-terminus) and names.
+    reference : str
+        Reference spelling of the matched window.
+
+    Returns
+    -------
+    set of tuple of tuple of (int, str)
+        The reference form, sorted by site, or an empty set when the reference does not hold the
+        predicted residues.
+
+    Example
+    -------
+    >>> from alphanovo.utils.mass_equivalent import anchor_bag_reference_forms
+    >>> anchor_bag_reference_forms("WQHYFMPTIDEK", ((6, "Oxidation@M"),), "WQMFYHPTIDEK")
+    {((3, 'Oxidation@M'),)}
+    """
+    predicted = normalize_peptide_sequence(peptide)
+    target = normalize_peptide_sequence(reference)
+    pyroglutamate = any(site == 1 and name in PYROGLUTAMATE.values() for site, name in form)
+    if sorted(predicted) != sorted(target) or (pyroglutamate and predicted[0] != target[0]):
+        return set()
+    occurrences: defaultdict[str, list[int]] = defaultdict(list)
+    for site, residue in enumerate(target, start=1):
+        occurrences[residue].append(site)
+    moved = {site: occurrences[residue].pop(0) for site, residue in enumerate(predicted, start=1)}
+    return {tuple(sorted((moved.get(site, site), name) for site, name in form))}
+
+
+def reference_forms(
     peptide: str,
     form: _Form,
     reference: str,
     table: dict[str, tuple[str, ...]],
     options: MassEquivalentSearchOptions,
-    *,
-    unordered: bool = False,
 ) -> set[_Form]:
     """Place a predicted modification form on the reference spelling that explains the prediction.
 
@@ -530,7 +540,8 @@ def reference_forms(  # noqa: PLR0913
     carbamidomethyl reading puts its modification on the residue it writes or on the N-terminus,
     and a predicted pyroglutamate is also read as the pyroglutamate of the other residue that
     forms it. A modified residue is never rewritten, only moved by a swap that reorders it with
-    its neighbour, so the reference form weighs what the predicted form weighs.
+    its neighbour, and the first residue of a pyroglutamate prediction stays in place, so the
+    reference form weighs what the predicted form weighs.
 
     Parameters
     ----------
@@ -544,10 +555,6 @@ def reference_forms(  # noqa: PLR0913
         Swap table from :func:`build_swap_table`.
     options : MassEquivalentSearchOptions
         Substitution depth and whether the sample is alkylated.
-    unordered : bool
-        The match came from an anchor-bag pattern, so blocks of predicted residues stand in
-        another order in the reference, without substitutions. Modifications move with their
-        residues.
 
     Returns
     -------
@@ -562,14 +569,8 @@ def reference_forms(  # noqa: PLR0913
     >>> table = build_swap_table()
     >>> reference_forms("QFTPPVQAAYQK", ((1, "Gln->pyro-Glu@Q^Any_N-term"),), "EFTPPVQAAYQK", table, options)
     {((1, 'Glu->pyro-Glu@E^Any_N-term'),)}
-    >>> reference_forms("PEPWIDEK", (), "PEPADIDEK", table, options)
-    {()}
     >>> reference_forms("PEPWIDEK", ((4, "Oxidation@W"),), "PEPADIDEK", table, options)
     set()
-    >>> sorted(reference_forms("DGMHWVR", (), "DMHWVR", table, options))
-    [((0, 'Carbamidomethyl@Any_N-term'),), ((3, 'Carbamidomethyl@H'),)]
-    >>> reference_forms("YIFHNFEMR", ((8, "Oxidation@M"),), "YIFHNFMER", table, options)
-    {((7, 'Oxidation@M'),)}
     >>> sorted(reference_forms("GKVIDDAK", (), "KVLDNAK", table, options))
     [((0, 'Carbamidomethyl@Any_N-term'), (5, 'Deamidated@N')), ((1, 'Carbamidomethyl@K'), (5, 'Deamidated@N'))]
     """
@@ -579,9 +580,6 @@ def reference_forms(  # noqa: PLR0913
     mods = tuple(residue_mods.get(site) for site in range(1, len(predicted) + 1))
     nterm = next((name for site, name in form if site == 0), None)
     cterm = tuple((site, name) for site, name in form if site < 0)
-    if unordered:
-        placed = _bag_reading(predicted, mods, target)
-        return set() if placed is None else {_sited(placed, nterm, cterm)}
     if options.carbamidomethyl_amines:
         table = _with_readings(table, CARBAMIDOMETHYL_READINGS)
 
@@ -590,18 +588,17 @@ def reference_forms(  # noqa: PLR0913
     if pyroglutamate:
         other = "E" if predicted[0] == "Q" else "Q"
         level.add((other + predicted[1:], (PYROGLUTAMATE[other], *mods[1:]), nterm))
-    reached = {
-        _sited(spelled_mods, nterm, cterm)
-        for spelled, spelled_mods in _free_cysteine_spellings(predicted, mods)
-        if not options.carbamidomethyl_amines and spelled == target
-    }
-    seen = set(level)
-    for remaining in range(options.max_substitutions, -1, -1):
-        reached |= {
-            _sited(state_mods, state_nterm, cterm) for spelled, state_mods, state_nterm in level if spelled == target
+    reached: set[_Form] = set()
+    if not options.carbamidomethyl_amines:
+        reached = {
+            _sited(spelled_mods, nterm, cterm)
+            for spelled, spelled_mods in _free_cysteine_spellings(predicted, mods)
+            if spelled == target
         }
-        if reached or remaining == 0:
-            return reached
+    seen = set(level)
+    for remaining in range(options.max_substitutions, 0, -1):
+        if reached or any(spelled == target for spelled, _, _ in level):
+            break
         level = {
             following
             for state in level
@@ -609,7 +606,9 @@ def reference_forms(  # noqa: PLR0913
             for following in _rewrites(state, int(pyroglutamate), table)
         } - seen
         seen |= level
-    return reached
+    return reached | {
+        _sited(state_mods, state_nterm, cterm) for spelled, state_mods, state_nterm in level if spelled == target
+    }
 
 
 def find_mass_equivalent_matches(

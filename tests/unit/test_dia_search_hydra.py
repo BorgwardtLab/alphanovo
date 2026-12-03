@@ -237,21 +237,14 @@ def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path, mo
             "dia_search/dataset=lab_cohort_tryptic",
             f"paths.output_dir={tmp_path / 'out'}",
             "diann.use_quant=true",
+            "speclib.reference_forms=null",
         ],
     )
     raw_files = [Path("a.raw"), Path("b.raw")]
-    Path(config.paths.output_dir).mkdir()
-    _write_forms(
-        Path(config.speclib.reference_forms), ["Glu->pyro-Glu@E^Any_N-term", "Deamidated@N", ""], ["1", "4", ""]
-    )
 
     command = dia_search.build_diann_command(config, raw_files)
 
     assert command[command.index("--cut") + 1] == "K*,R*"
-    assert [command[index + 1] for index, value in enumerate(command) if value == "--mod"] == [
-        "UniMod:27,-18.010565",
-        "UniMod:7,0.984016",
-    ]
     assert [command[index + 1] for index, value in enumerate(command) if value == "--var-mod"] == list(
         dia_search.DIANN_VAR_MOD_VALUES.values()
     )

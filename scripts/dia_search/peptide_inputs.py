@@ -74,6 +74,12 @@ def report_library_keys(modified_sequences: pd.Series) -> pd.Series:
     return modified_sequences.map(keys)
 
 
+def _joined_sources(protein_idxes: pd.Series) -> str:
+    """Join the distinct protein indices of several rows in numeric order."""
+    sources = {token for value in protein_idxes for token in value.split(";")}
+    return ";".join(sorted(sources, key=int))
+
+
 def _merge_duplicate_precursors(precursors: pd.DataFrame) -> None:
     """Merge rows of one library precursor in place, retaining all sources.
 
@@ -89,15 +95,16 @@ def _merge_duplicate_precursors(precursors: pd.DataFrame) -> None:
     precursors[LIBRARY_KEY] = library_keys(precursors)
     keys = [LIBRARY_KEY, "charge"]
     keys.extend(column for column in ("decoy", "labeling_channel") if column in precursors)
-    duplicate_mask = precursors.duplicated(keys, keep=False)
-    duplicates = precursors.loc[duplicate_mask]
-    for _, group in duplicates.groupby(keys, sort=False, dropna=False):
-        first = group.index[0]
-        sources = {token for value in group["protein_idxes"] for token in value.split(";")}
-        precursors.loc[first, "protein_idxes"] = ";".join(sorted(sources, key=int))
-        for column in ("is_prot_nterm", "is_prot_cterm"):
-            precursors.loc[first, column] = group[column].any()
-    precursors.drop(index=duplicates.index[duplicates.duplicated(keys)], inplace=True)
+    duplicates = precursors.loc[precursors.duplicated(keys, keep=False)]
+    merged = duplicates.groupby(keys, sort=False, dropna=False).agg(
+        protein_idxes=("protein_idxes", _joined_sources),
+        is_prot_nterm=("is_prot_nterm", "any"),
+        is_prot_cterm=("is_prot_cterm", "any"),
+    )
+    repeated = duplicates.duplicated(keys)
+    for column in merged:
+        precursors.loc[duplicates.index[~repeated], column] = merged[column].to_numpy()
+    precursors.drop(index=duplicates.index[repeated], inplace=True)
     precursors.drop(columns=LIBRARY_KEY, inplace=True)
     precursors.reset_index(drop=True, inplace=True)
 
