@@ -32,7 +32,7 @@ from alphanovo.utils.fragpipe import (
     fragpipe_environment,
     prepare_acquisitions,
     read_fragpipe_manifest,
-    slice_array_tools,
+    slice_array_python,
     write_fragpipe_manifest,
 )
 from alphanovo.utils.io import dict2json, read_fasta_records
@@ -226,16 +226,22 @@ def _execute_search(config: DictConfig, *, scratch_root: Path | None = None) -> 
             len(os.sched_getaffinity(0)) if "SLURM_JOB_ID" in os.environ else threads_configured,
             PERCOLATOR_MAX_THREADS,
         )
-        tools = Path(config.tools.tools_folder)
+        python = Path(sys.executable)
         if config.workflow.stages.search_slices is not None:
-            tools = slice_array_tools(
-                tools,
-                execution_root / "fragpipe_tools",
+            python = slice_array_python(
+                execution_root / "slice_array",
                 config.msfragger.slice_ram_gb,
                 {**OmegaConf.to_container(config.workflow.executor), "folder": str(stage / "slices" / "%j")},
                 OmegaConf.to_container(config.workflow.stages.search_slices),
             )
-        runtime = FragPipeRuntime(Path(config.tools.fragpipe), tools, Path(config.tools.java_home), ram_gb, threads)
+        runtime = FragPipeRuntime(
+            Path(config.tools.fragpipe),
+            Path(config.tools.tools_folder),
+            Path(config.tools.java_home),
+            python,
+            ram_gb,
+            threads,
+        )
         workflow = _search_workflow(config, stage)
         command = fragpipe_command(runtime, workflow, Path(manifest), stage)
         environment = fragpipe_environment(Path(config.tools.java_home), stage, execution_root)

@@ -2,8 +2,8 @@
 
 import json
 import os
-import runpy
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from alphanovo.utils import msfragger_slices
-from alphanovo.utils.fragpipe import slice_array_tools
+from alphanovo.utils.fragpipe import slice_array_python
 
 # Stands in for MSFragger: records how it was called, then acts as behaviour.json says for its slice.
 FAKE_MSFRAGGER = """
@@ -114,24 +114,38 @@ def test_failed_slice_raises_without_waiting_for_the_others(tmp_path, capsys):
     assert "slice 1 failed" in capsys.readouterr().out
 
 
-def test_tools_folder_runs_fragpipe_script_through_the_slice_array(tmp_path, monkeypatch):
-    tools = tmp_path / "tools"
-    (tools / "Philosopher").mkdir(parents=True)
-    (tools / "MSFragger-4.1.jar").write_text("jar")
-    (tools / msfragger_slices.SLICE_SCRIPT_NAME).write_text(FAKE_SLICE_SCRIPT)
+def test_slice_script_runs_with_fragpipe_loop_replaced_by_the_array(tmp_path, monkeypatch):
+    script = tmp_path / msfragger_slices.SLICE_SCRIPT_NAME
+    script.write_text(FAKE_SLICE_SCRIPT)
     work = tmp_path / "work"
     work.mkdir()
     _slices(work, {"0": "wait_for_1"}, count=0)
-    settings = _settings(tmp_path)
-
-    folder = slice_array_tools(tools, tmp_path / "fragpipe_tools", settings["heap_gb"], settings["executor"], {})
-    # FragPipe runs the folder's slice script with its own arguments, as it runs the installed script.
-    monkeypatch.setattr(sys, "argv", [str(folder / msfragger_slices.SLICE_SCRIPT_NAME), str(work)])
+    settings = tmp_path / "slice_array.json"
+    settings.write_text(json.dumps(_settings(tmp_path)))
     monkeypatch.setattr(signal, "signal", lambda *_: None)
+    monkeypatch.setattr(sys, "argv", list(sys.argv))
     monkeypatch.delitem(sys.modules, "msfragger_pep_split", raising=False)
-    runpy.run_path(str(folder / msfragger_slices.SLICE_SCRIPT_NAME), run_name="__main__")
 
-    assert sorted(path.name for path in folder.iterdir() if path.is_symlink()) == ["MSFragger-4.1.jar", "Philosopher"]
-    assert (folder / "Philosopher").resolve() == (tools / "Philosopher").resolve()
+    msfragger_slices.main([str(settings), str(script), str(work)])
+
     assert _started(work, 0)["heap"] == _started(work, 1)["heap"] == "-Xmx100G"
     assert (work / "merged").read_text() == "merged"
+
+
+def test_wrapper_hands_only_the_slice_script_to_the_launcher(tmp_path):
+    # FragPipe's script records which loop it would call, so no slice needs to run.
+    script = tmp_path / msfragger_slices.SLICE_SCRIPT_NAME
+    script.write_text(
+        "import sys\nfrom pathlib import Path\n\n"
+        "def run_msfragger(infiles):\n    pass\n\n"
+        "def main():\n    Path(sys.argv[1]).write_text(run_msfragger.__module__)\n"
+    )
+    settings = _settings(tmp_path)
+    wrapper = slice_array_python(tmp_path / "slice_array", settings["heap_gb"], settings["executor"], {})
+
+    passed_through = [wrapper, "-c", "import sys; print(sys.executable)"]
+    other = subprocess.run(passed_through, capture_output=True, text=True, check=True)  # noqa: S603
+    subprocess.run([wrapper, script, tmp_path / "loop"], check=True)  # noqa: S603
+
+    assert other.stdout.strip() == sys.executable
+    assert (tmp_path / "loop").read_text() == "alphanovo.utils.msfragger_slices"

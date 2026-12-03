@@ -1,13 +1,14 @@
 """Search MSFragger database slices as tasks of one job array inside FragPipe's slice script.
 
-FragPipe splits a large database with ``tools/msfragger_pep_split.py`` and searches the slices
-one after another in the search job. The slices are independent until FragPipe merges their
-scores, so this launcher runs that script with only the loop that starts the slices replaced:
-every slice becomes one task of a submitit job array with its own CPUs and heap, and the
-search job waits for the array before FragPipe merges the slices. Splitting, expect-value
-fitting and merging stay FragPipe's code, so the merged pepXML and pin files match a
-sequential search. The tasks read the slice folders and acquisitions of the search job, so
-both must be on storage every node can reach. Validated with ``calibrate_mass = 0``.
+FragPipe splits a large database with ``msfragger_pep_split.py`` from its own tools folder and
+searches the slices one after another in the search job. The slices are independent until
+FragPipe merges their scores. FragPipe runs the script with the Python it is configured with,
+so a wrapper in that place hands the call to :func:`main`, which runs the script with only the
+loop that starts the slices replaced: every slice becomes one task of a submitit job array with
+its own CPUs and heap, and the search job waits for the array before FragPipe merges the slices.
+Splitting, expect-value fitting and merging stay FragPipe's code, so the merged pepXML and pin
+files match a sequential search. The tasks read the slice folders and acquisitions of the search
+job, so both must be on storage every node can reach. Validated with ``calibrate_mass = 0``.
 """
 
 import importlib.util
@@ -23,7 +24,6 @@ from types import ModuleType
 import submitit
 
 SLICE_SCRIPT_NAME = "msfragger_pep_split.py"
-SETTINGS_NAME = "slice_array.json"
 HEAP_OPTION = re.compile(r"-Xmx\d+G")
 THREADS_LINE = re.compile(r"^num_threads\s*=\s*\d+", re.MULTILINE)
 POLL_SECONDS = 30
@@ -159,18 +159,20 @@ def _stop(signal_number: int, _frame: object) -> None:
     raise SystemExit(128 + signal_number)
 
 
-def run_slice_array(settings_path: Path) -> None:
+def main(arguments: list[str]) -> None:
     """Run FragPipe's slice script with every slice searched as a job array task.
 
     Parameters
     ----------
-    settings_path : pathlib.Path
-        JSON with FragPipe's ``script`` and the array ``heap_gb``, ``executor`` and ``resources``;
-        the script reads FragPipe's arguments from ``sys.argv``.
+    arguments : list of str
+        A JSON file with the array's ``heap_gb``, submitit ``executor`` arguments and task
+        ``resources``, then FragPipe's slice script and the arguments FragPipe passes to it.
     """
+    settings_path, script, *script_arguments = arguments
+    settings = json.loads(Path(settings_path).read_text())
     # Slurm stops a cancelled search with SIGTERM; leaving through Python cancels the array.
     signal.signal(signal.SIGTERM, _stop)
-    settings = json.loads(settings_path.read_text())
-    module = load_slice_script(Path(settings["script"]))
+    sys.argv = [script, *script_arguments]
+    module = load_slice_script(Path(script))
     module.run_msfragger = lambda infiles: search_slice_array(module, infiles, settings)
     module.main()
