@@ -1,8 +1,9 @@
 """Assign each accepted plasma peptide to the first matching source in the cascade.
 
 Start with canonical assignments and pass the remaining peptide set through
-NCBI, AIRR, partial MMseqs alignments and framework inference. Each stage writes
-its assignments and residual peptides.
+donor AIRR repertoires, NCBI, partial MMseqs alignments and framework inference. Each stage writes
+its assignments and residual peptides. The NCBI stage records matches for every peptide outside
+the reference, so peptides assigned to AIRR keep their NCBI evidence.
 """
 
 import csv
@@ -30,9 +31,8 @@ def _write_peptides(path: Path, peptides: set[str]) -> None:
 
 
 def _ncbi_stage(directory: Path, peptides: set[str], evidence_path: Path, config: dict) -> dict[str, str]:
-    if not peptides:
-        return {}
-    evidence = read_mapping_evidence(evidence_path, tuple(sorted(peptides)))
+    noncanonical = read_peptides(Path(config["stage1_dir"]) / "01_noncanonical_peptides.tsv")
+    evidence = read_mapping_evidence(evidence_path, tuple(sorted(noncanonical)))
     matches = directory / "matches.tsv"
     scan_fastas(evidence, [Path(config["ncbi_fasta"])], matches, config["workers"])
     categories = {}
@@ -44,7 +44,7 @@ def _ncbi_stage(directory: Path, peptides: set[str], evidence_path: Path, config
                 categories[peptide] = "ncbi_ig"
             else:
                 categories.setdefault(peptide, "ncbi_other")
-    return categories
+    return {peptide: category for peptide, category in categories.items() if peptide in peptides}
 
 
 def _airr_stage(_directory: Path, peptides: set[str], _evidence_path: Path, config: dict) -> dict[str, str]:
@@ -79,8 +79,8 @@ def _inference_stage(directory: Path, peptides: set[str], evidence_path: Path, c
 
 
 STAGES = (
-    ("ncbi", _ncbi_stage),
     ("airr", _airr_stage),
+    ("ncbi", _ncbi_stage),
     ("mmseqs", mmseqs.assign),
     ("inferred_airr", _inference_stage),
 )

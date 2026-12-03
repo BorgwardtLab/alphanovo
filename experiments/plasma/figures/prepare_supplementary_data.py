@@ -142,6 +142,7 @@ def _data_summary(
     airr = direct.loc[direct.peptide.isin(assigned)].groupby("peptide").candidate_targets.sum()
     record_keys = ["peptide", "source_fasta", "accession", "sequence_id"]
     ncbi = pd.read_csv(ncbi_matches_path, sep="\t", usecols=record_keys, keep_default_na=False)
+    ncbi = ncbi.loc[ncbi.peptide.isin(peptides.loc[peptides.provenance.isin(("ncbi_ig", "ncbi_other")), "peptide"])]
     source_counts = {"airr": airr, "ncbi": ncbi.drop_duplicates().groupby("peptide").size()}
     copies = peptides.distinct_framework_records.dropna()
     return {

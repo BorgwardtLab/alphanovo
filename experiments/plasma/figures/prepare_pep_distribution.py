@@ -10,7 +10,7 @@ from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
 from experiments.plasma.protein_origins import split_entrapment_observations
 from experiments.plasma.provenance.provenance_common import load_config
 
-GROUPS = {"canonical": "Reference/shared hits", "airr": "Direct IG", "inferred_airr": "Possible IG"}
+GROUPS = {"canonical": "Reference/shared hits", "airr": "Donor BCR sequencing", "inferred_airr": "Possible IG"}
 
 
 def _join_hits(report: pd.DataFrame, provenance: pd.DataFrame) -> pd.DataFrame:

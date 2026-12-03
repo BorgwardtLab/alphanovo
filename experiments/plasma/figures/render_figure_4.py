@@ -54,7 +54,7 @@ HEADINGS = (
 )
 CATEGORY_LABELS = {
     "reference": "Reference",
-    "airr": "Direct IG",
+    "airr": "\n".join(GROUPS["airr"].rsplit(" ", 1)),
     "no_direct": "No direct evidence",
     "inferred_airr_fwr5": "FWR: 5",
     "inferred_airr_fwr6": "FWR: 6",
@@ -95,7 +95,7 @@ def _draw_rings(axis: plt.Axes, counts: pd.DataFrame) -> None:
                     )
                 )
                 if category != "no_direct":
-                    middle = math.radians((angle + end) / 2)
+                    middle = math.radians((angle + (max(end, -90) if angle > -90 else end)) / 2)
                     anchor = (radius * math.cos(middle), radius * math.sin(middle))
                     labels.append((category, int(count), anchor))
             angle = end

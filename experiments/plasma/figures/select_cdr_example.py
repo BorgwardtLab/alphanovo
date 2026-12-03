@@ -1,11 +1,12 @@
-"""Collect accepted Direct IG precursors near the median PEP with own-donor DDA and AIRR evidence.
+"""Collect accepted donor BCR precursors without an NCBI match near their median PEP.
 
-The median uses all accepted DIA observations assigned to Direct IG. Observations of unmodified
+The median uses all accepted DIA observations of peptides assigned to the donor AIRR repertoires
+that match no human NCBI protein, so the example needs the donors' BCR sequencing. Observations of unmodified
 precursors with a same-donor prediction and a CDR-overlapping AIRR alignment that can be displayed
 residue by residue are eligible. The ``CANDIDATES_MAX`` eligible observations closest to the
 median PEP become candidates, numbered by that distance, then by run and precursor; the alignment
 of each peptide is its first read ID. Each candidate's JSON records the literal AIRR span, the DIA
-spelling and the PEP percentile among Direct IG observations, and its mini report retains the
+spelling and the PEP percentile among these observations, and its mini report retains the
 complete DIA-NN record for the shared Thermo raw extractor, which chooses among the candidates by
 their extracted evidence.
 """
@@ -149,9 +150,10 @@ def run(config: dict) -> None:
         pep_dir / "accepted_hits.tsv.gz",
         sep="\t",
         float_precision="round_trip",
-        usecols=["Run", "Precursor.Id", "PEP", "provenance"],
+        usecols=["Run", "Precursor.Id", "PEP", "provenance", "peptide"],
     )
-    direct = hits.loc[hits.provenance.eq("airr")]
+    ncbi = pd.read_csv(Path(config["provenance"]["output_dir"]) / "ncbi" / "matches.tsv", sep="\t", usecols=["peptide"])
+    direct = hits.loc[hits.provenance.eq("airr") & ~hits.peptide.isin(ncbi.peptide)]
     direct = direct.assign(
         pep_percentile=100 * direct.PEP.rank(pct=True), median_distance=(direct.PEP - direct.PEP.median()).abs()
     )[["Run", "Precursor.Id", "pep_percentile", "median_distance"]]
