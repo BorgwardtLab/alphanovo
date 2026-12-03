@@ -159,6 +159,7 @@ def test_prepare_maps_declared_hdf_acquisition_columns(fragment_library, source_
                 "dataset": "test",
                 "species": "mouse",
                 "psms_input": 3,
+                "psms_label_rejected": 0,
                 "psms_excluded": 0,
                 "backbones_excluded": 0,
                 "psms_deduplicated": 0,
@@ -193,6 +194,7 @@ def test_prepared_formats_preserve_two_labels_and_overlapping_native_ids(prepare
                 "dataset": "test",
                 "species": "mouse",
                 "psms_input": 4,
+                "psms_label_rejected": 0,
                 "psms_excluded": 0,
                 "backbones_excluded": 0,
                 "psms_deduplicated": 1,
@@ -260,6 +262,7 @@ def test_exclusions_are_applied_once_during_preparation(
             "dataset": "test",
             "species": "mouse",
             "psms_input": 4,
+            "psms_label_rejected": 0,
             "psms_excluded": psms_excluded,
             "backbones_excluded": backbones_excluded,
             "psms_deduplicated": psms_deduplicated,
@@ -412,3 +415,81 @@ def test_preparation_preserves_and_excludes_chemically_known_model_unsupported_r
     reference = pd.read_parquet(tmp_path / "excluded/references.parquet")
     assert reference.sequence.tolist() == ["PEPTIDE", "ACDE"]
     assert summary["selection"][0]["psms_excluded"] == 1
+
+
+def _fragpipe_psms(rows):
+    return pd.DataFrame(
+        [
+            {"Spectrum": f"{raw}.{scan}.{scan}.2", "Peptide": peptide, "Probability": value}
+            for raw, scan, peptide, value in rows
+        ]
+    )
+
+
+def _maxquant_evidence(rows):
+    columns = ["Raw file", "MS/MS scan number", "Sequence", "PEP", "Reverse"]
+    return pd.DataFrame(rows, columns=columns)
+
+
+def _search_labels(prepared_config, table, engine):
+    table.to_csv(prepared_config.parent / "search.tsv", sep="\t", index=False)
+    config = yaml.safe_load(prepared_config.read_text())
+    for entry in config["inputs"]:
+        entry["label_search"] = {
+            "path": "search.tsv",
+            "engine": engine,
+            "raw_file_column": "source_file",
+            "scan_offset": 1,
+            "probability_min": 0.99,
+        }
+    prepared_config.write_text(yaml.safe_dump(config))
+
+
+@pytest.mark.parametrize(
+    ("engine", "table", "sequences", "rejected"),
+    [
+        # The threshold is inclusive; ACDE falls below it.
+        (
+            "fragpipe",
+            _fragpipe_psms(
+                [("first.raw", 8, "PEPTIDE", 0.99), ("first.raw", 8, "ACDE", 0.989), ("second.raw", 8, "MPEP", 0.999)]
+            ),
+            ["PEPTIDE", "MPEP"],
+            1,
+        ),
+        # ACDE is a decoy; the lower of the two MPEP evidence rows is below the threshold; a match without MS/MS is
+        # ignored.
+        (
+            "maxquant",
+            _maxquant_evidence(
+                [
+                    ("first.raw", 8, "PEPTIDE", 0.005, None),
+                    ("first.raw", 8, "ACDE", 0.0, "+"),
+                    ("second.raw", 8, "MPEP", 0.001, None),
+                    ("second.raw", 8, "MPEP", 0.02, None),
+                    ("second.raw", None, "MPEP", 0.0, None),
+                ]
+            ),
+            ["PEPTIDE"],
+            2,
+        ),
+    ],
+)
+def test_label_search_removes_decoy_and_low_probability_labels(
+    prepared_config, tmp_path, engine, table, sequences, rejected
+):
+    _search_labels(prepared_config, table, engine)
+    summary = prepare(prepared_config)
+    reference = pd.read_parquet(tmp_path / "prepared/references.parquet")
+    assert reference.sequence.tolist() == sequences
+    assert reference.input_entry_id.tolist() == ["0"] * len(sequences)
+    assert summary["selection"][0]["psms_label_rejected"] == rejected
+    assert summary["selection"][0]["psms_deduplicated"] == 1
+
+
+def test_label_search_requires_a_search_row_for_every_label(prepared_config, tmp_path):
+    table = _fragpipe_psms([("first.raw", 8, "PEPTIDE", 0.999), ("first.raw", 8, "ACDE", 0.999)])
+    _search_labels(prepared_config, table, "fragpipe")
+    with pytest.raises(ValueError, match=r"1 reference labels have no search row.*'second\.raw'"):
+        prepare(prepared_config)
+    assert not (tmp_path / "prepared").exists()

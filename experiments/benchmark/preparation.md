@@ -53,13 +53,32 @@ uv run python scripts/preprocessing/convert_hdf_arrow.py arrow-to-hdf \
   --input /shared/curated/arrow --output outputs/curated.hdf
 ```
 
+### Label confidence
+
+An input with `label_search` keeps only labels that its search engine reports as
+targets with a probability of at least `probability_min`. FragPipe `psm.tsv` supplies
+`Probability`; MaxQuant `evidence.txt` supplies `1 - PEP` and flags decoys with
+`Reverse`. Labels join their search row by raw file (`raw_file_column`, the name the
+search engine used), scan (`source_spectrum_id + scan_offset`) and bare sequence.
+A label without a search row stops preparation. The four species benchmarks keep
+labels from 0.99, 45,572 of 73,877 reference PSMs.
+
+```yaml
+    label_search:
+      path: ../inputs/species_search/N_crassa_maxquant_evidence.txt
+      engine: maxquant
+      raw_file_column: raw_name
+      scan_offset: 1
+      probability_min: 0.99
+```
+
 ### PSM selection
 
-Preparation reports excluded PSMs and distinct backbones separately from duplicate
-PSMs in each dataset/species cohort in `summary.json`. Training exclusion builds
-fail if any selected training label cannot be parsed.
+Preparation reports rejected labels, excluded PSMs and distinct backbones separately
+from duplicate PSMs in each dataset/species cohort in `summary.json`. Training
+exclusion builds fail if any selected training label cannot be parsed.
 
-Preparation applies exclusions, then retains the first exact PSM occurrence
+Preparation removes rejected labels and applies exclusions, then retains the first exact PSM occurrence
 within each dataset/species, keyed by `source_file`, `source_spectrum_id`,
 `sequence`, `mods` and `mod_sites`. Two labels for one spectrum remain two
 entries. Every prepared file gets unique native entry IDs; acquisition IDs stay

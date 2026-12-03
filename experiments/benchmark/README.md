@@ -24,8 +24,9 @@ mkdir -p "$CAMPAIGN_ROOT/logs"
 
 ## Preparation
 
-Declare source spectra, exclusions, output names and retention-time units in
-`$CAMPAIGN_ROOT/config/prepare.yaml`, with a fresh `output_dir`. Run:
+Declare source spectra, exclusions, label-confidence filters, output names and
+retention-time units in `$CAMPAIGN_ROOT/config/prepare.yaml`, with a fresh
+`output_dir`. Run:
 
 ```bash
 uv run python -m experiments.benchmark.prepare "$CAMPAIGN_ROOT/config/prepare.yaml"
@@ -33,7 +34,8 @@ uv run python -m experiments.benchmark.prepare "$CAMPAIGN_ROOT/config/prepare.ya
 
 This writes equivalent labeled HDF/MGF inputs, `references.parquet`,
 `input_mapping.parquet`, `references.yaml` and a population summary. See the
-preparation guide for the [PSM selection rule](preparation.md#psm-selection),
+preparation guide for the [label-confidence filter](preparation.md#label-confidence),
+the [PSM selection rule](preparation.md#psm-selection),
 YAML schema, acquisition reconstruction, Nine Species and PTM construction.
 
 ## Model inference

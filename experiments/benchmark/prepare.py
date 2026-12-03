@@ -25,6 +25,7 @@ from experiments.benchmark.spectrum_identity import iter_mgf_metadata, mgf_ident
 app = typer.Typer(add_completion=False)
 ENTRY_KEYS = ["dataset", "species", "input_file", "input_entry_id"]
 PSM_KEYS = ["source_file", "source_spectrum_id", "sequence", "mods", "mod_sites"]
+SEARCH_KEYS = ["raw_file", "scan", "sequence"]
 
 
 @dataclass
@@ -33,9 +34,117 @@ class CohortSelection:
 
     seen_psms: set[tuple] = field(default_factory=set)
     psms_input: int = 0
+    psms_label_rejected: int = 0
     psms_excluded: int = 0
     psms_deduplicated: int = 0
     backbones_excluded: set[str] = field(default_factory=set)
+
+
+@dataclass(frozen=True)
+class LabelFilter:
+    """Keep reference labels that their search engine reports as confident target PSMs.
+
+    Attributes
+    ----------
+    labels : pandas.DataFrame
+        One row per searched raw file, scan and bare sequence with ``label_probability`` and ``decoy_label``.
+    raw_file_column : str
+        Input column holding the raw file name as the search engine reports it. Acquisition identities can spell
+        it differently.
+    scan_offset : int
+        Scan number minus the input's ``source_spectrum_id``; 1 for spectrum indices counted from 0.
+    probability_min : float
+        Lowest search probability of a kept label.
+    source : str
+        Search table name for error messages.
+    """
+
+    labels: pd.DataFrame
+    raw_file_column: str
+    scan_offset: int
+    probability_min: float
+    source: str
+
+    def kept(self, frame: pd.DataFrame) -> np.ndarray:
+        """Return which PSMs carry a target label at or above ``probability_min``.
+
+        Every PSM must match one searched row by raw file, scan and bare sequence, so a label that the search table
+        cannot explain stops preparation instead of being kept or dropped silently.
+        """
+        keys = pd.DataFrame(
+            {
+                "raw_file": frame[self.raw_file_column].astype(str).to_numpy(),
+                "scan": frame["source_spectrum_id"].astype(np.int64).to_numpy() + self.scan_offset,
+                "sequence": frame["sequence"].to_numpy(),
+            }
+        )
+        joined = keys.merge(self.labels, on=SEARCH_KEYS, how="left", validate="many_to_one")
+        missing = joined["label_probability"].isna()
+        if missing.any():
+            first = joined.loc[missing, SEARCH_KEYS].iloc[0].to_dict()
+            raise ValueError(f"{self.source}: {int(missing.sum())} reference labels have no search row, first {first}")
+        kept = (~joined["decoy_label"].astype(bool) & joined["label_probability"].ge(self.probability_min)).to_numpy()
+        assert kept.shape == (len(frame),)
+        return kept
+
+
+def read_search_labels(path: Path, engine: Literal["fragpipe", "maxquant"]) -> pd.DataFrame:
+    """Read the search probability and decoy flag of every searched PSM.
+
+    FragPipe ``psm.tsv`` lists target PSMs with the PeptideProphet ``Probability``; its ``Spectrum`` holds the raw
+    file and scan. MaxQuant ``evidence.txt`` reports the posterior error probability ``PEP`` and marks decoys with
+    ``Reverse``, so the probability is ``1 - PEP``. MaxQuant evidence rows that share a scan and bare sequence (other
+    modifications or matches without MS/MS) are represented by their lowest probability and any decoy flag; rows
+    without an MS/MS scan cannot label a spectrum and are dropped.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        Search output table.
+    engine : {"fragpipe", "maxquant"}
+        Search engine that wrote ``path``.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Unique ``raw_file``, ``scan`` and ``sequence`` with ``label_probability`` and ``decoy_label``.
+    """
+    if engine == "fragpipe":
+        table = pd.read_csv(path, sep="\t", usecols=["Spectrum", "Peptide", "Probability"])
+        spectrum = table["Spectrum"].str.rsplit(".", n=3, expand=True)
+        labels = pd.DataFrame(
+            {
+                "raw_file": spectrum[0],
+                "scan": spectrum[1].astype(np.int64),
+                "sequence": table["Peptide"],
+                "label_probability": table["Probability"].astype(np.float64),
+                "decoy_label": False,
+            }
+        )
+    elif engine == "maxquant":
+        table = pd.read_csv(
+            path, sep="\t", usecols=["Raw file", "MS/MS scan number", "Sequence", "PEP", "Reverse"], low_memory=False
+        )
+        table = table.dropna(subset=["MS/MS scan number"])
+        labels = pd.DataFrame(
+            {
+                "raw_file": table["Raw file"],
+                "scan": table["MS/MS scan number"].astype(np.int64),
+                "sequence": table["Sequence"],
+                "label_probability": 1 - table["PEP"].astype(np.float64),
+                "decoy_label": table["Reverse"].eq("+"),
+            }
+        )
+        labels = labels.groupby(SEARCH_KEYS, as_index=False, sort=False).agg(
+            label_probability=("label_probability", "min"), decoy_label=("decoy_label", "any")
+        )
+    else:
+        raise ValueError(f"{path}: unknown search engine {engine!r}; expected 'fragpipe' or 'maxquant'")
+    if labels.duplicated(SEARCH_KEYS).any():
+        raise ValueError(f"{path}: search rows must be unique by raw file, scan and sequence")
+    if not labels["label_probability"].between(0, 1).all():
+        raise ValueError(f"{path}: search probabilities must lie between 0 and 1")
+    return labels
 
 
 def _read_exclusions(path: Path) -> set[str]:
@@ -119,13 +228,19 @@ def _fragment_indices(frame: pd.DataFrame, fragments_count: int) -> tuple[np.nda
     return starts_prepared, stops_prepared, indices
 
 
-def _select_psms(frame: pd.DataFrame, excluded_backbones: set[str], selection: CohortSelection) -> pd.DataFrame:
+def _select_psms(
+    frame: pd.DataFrame, excluded_backbones: set[str], selection: CohortSelection, labels_kept: np.ndarray
+) -> pd.DataFrame:
     # TODO: User review pending: compare exact peaks and precursor metadata here
     # before assigning entry IDs, retaining distinct reference labels. Review
     # cross-acquisition merging and spectrum counts; see preparation.md.
+    assert labels_kept.shape == (len(frame),)
     selection.psms_input += len(frame)
     retained = []
     for position, psm in enumerate(frame[PSM_KEYS].itertuples(index=False, name=None)):
+        if not labels_kept[position]:
+            selection.psms_label_rejected += 1
+            continue
         backbone = psm[2].replace("I", "L")
         if backbone in excluded_backbones:
             selection.psms_excluded += 1
@@ -175,6 +290,7 @@ def write_prepared_inputs(  # noqa: PLR0913 - explicit cohort, selection and sou
     excluded_backbones: set[str],
     selection: CohortSelection,
     source_input_positions: np.ndarray | None = None,
+    label_filter: LabelFilter | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Write equivalent labeled HDF/MGF inputs after cohort selection.
 
@@ -198,6 +314,9 @@ def write_prepared_inputs(  # noqa: PLR0913 - explicit cohort, selection and sou
         Original spectrum positions when a reference-defined subset has already
         been selected from the source library. Repeated positions retain
         distinct labels for one acquisition spectrum.
+    label_filter : LabelFilter, optional
+        Search evidence that removes decoy and low-probability labels before
+        backbone exclusion and deduplication. Without it every label is kept.
 
     Returns
     -------
@@ -223,7 +342,8 @@ def write_prepared_inputs(  # noqa: PLR0913 - explicit cohort, selection and sou
     )
     validate_spectrum_identity(frame, where=name)
     set_model_precursor_mz(frame, source=name)
-    frame = _select_psms(frame, excluded_backbones, selection)
+    labels_kept = np.ones(len(frame), dtype=bool) if label_filter is None else label_filter.kept(frame)
+    frame = _select_psms(frame, excluded_backbones, selection, labels_kept)
     if frame.empty:
         references = pd.DataFrame(columns=[*ENTRY_KEYS, *PSM_KEYS])
         mapping = pd.DataFrame(
@@ -330,6 +450,22 @@ def finish_preparation(
     staging.rename(output)
 
 
+def _load_label_filter(entry: dict, config_dir: Path) -> LabelFilter | None:
+    if "label_search" not in entry:
+        return None
+    search = entry["label_search"]
+    assert set(search) == {"path", "engine", "raw_file_column", "scan_offset", "probability_min"}, search
+    assert 0 < search["probability_min"] <= 1, search
+    path = (config_dir / search["path"]).resolve()
+    return LabelFilter(
+        labels=read_search_labels(path, search["engine"]),
+        raw_file_column=search["raw_file_column"],
+        scan_offset=int(search["scan_offset"]),
+        probability_min=float(search["probability_min"]),
+        source=f"{entry['name']} against {path.name}",
+    )
+
+
 def _load_input(entry: dict, config_dir: Path, staging: Path) -> tuple[SpecLibFlat, set[str]]:
     source = (config_dir / entry["path"]).resolve()
     exclusions = set()
@@ -376,12 +512,15 @@ def _selection_summary(reference: pd.DataFrame, selections: dict[tuple[str, str]
         retained = len(counts.seen_psms)
         if not retained:
             raise ValueError(f"{dataset}/{species}: preparation retained no PSMs")
-        assert counts.psms_input == counts.psms_excluded + counts.psms_deduplicated + retained
+        assert (
+            counts.psms_input == counts.psms_label_rejected + counts.psms_excluded + counts.psms_deduplicated + retained
+        )
         cohorts.append(
             {
                 "dataset": dataset,
                 "species": species,
                 "psms_input": counts.psms_input,
+                "psms_label_rejected": counts.psms_label_rejected,
                 "psms_excluded": counts.psms_excluded,
                 "backbones_excluded": len(counts.backbones_excluded),
                 "psms_deduplicated": counts.psms_deduplicated,
@@ -389,9 +528,11 @@ def _selection_summary(reference: pd.DataFrame, selections: dict[tuple[str, str]
             }
         )
         logger.info(
-            "{}/{}: excluded {} PSMs across {} backbones; deduplicated {} PSMs; retained {} PSMs",
+            "{}/{}: rejected {} decoy or low-probability labels; excluded {} PSMs across {} backbones; "
+            "deduplicated {} PSMs; retained {} PSMs",
             dataset,
             species,
+            counts.psms_label_rejected,
             counts.psms_excluded,
             len(counts.backbones_excluded),
             counts.psms_deduplicated,
@@ -407,13 +548,18 @@ def prepare(config_path: Path) -> dict:
     ----------
     config_path : pathlib.Path
         YAML with output_dir and inputs (path, dataset, species, name,
-        rt_unit, exclusions). Exclusions are bare peptide backbones. Loading normalizes I to L.
+        rt_unit, exclusions, optional source_identity and label_search).
+        Exclusions are bare peptide backbones. Loading normalizes I to L.
+        ``label_search`` (path, engine, raw_file_column, scan_offset,
+        probability_min) keeps
+        only labels that the search table reports as targets at or above
+        ``probability_min``.
 
     Returns
     -------
     dict
         Retained PSM and unique acquisition-spectrum counts, with per-cohort
-        exclusion and deduplication counts.
+        label rejection, exclusion and deduplication counts.
     """
     config_path = config_path.resolve()
     config = yaml.safe_load(config_path.read_text())
@@ -441,6 +587,7 @@ def prepare(config_path: Path) -> dict:
                 rt_unit=entry["rt_unit"],
                 excluded_backbones=exclusions,
                 selection=selections[cohort],
+                label_filter=_load_label_filter(entry, config_path.parent),
             )
             references_all.append(references)
             mapping_all.append(mapping)
