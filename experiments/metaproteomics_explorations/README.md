@@ -39,7 +39,8 @@ uv run python -m experiments.metaproteomics_explorations.metaproteome_workflow
 
 The workflow prints the job IDs for the submitted SLURM chain. Each stage starts once the
 previous stage succeeds and requests the CPUs, memory and time in its `workflow.stages` entry.
-The candidates and search stages run one array task per discovery set or search. To resume the
+The candidates and search stages run one array task per discovery set or search, and each search
+runs its MSFragger database slices as a further array (`workflow.stages.search_slices`). To resume the
 chain at a stage, set `workflow.from_stage`. To submit a single stage on existing inputs, set
 `workflow.only_stage`. For one named search, use `workflow.only_stage=search workflow.search_name=all12_B`;
 in a resumed chain, `workflow.search_name` limits the search stage to that search.

@@ -284,9 +284,11 @@ def _search_config(config: dict, database: Path, name: str, resources: dict) -> 
     }
     config_dir = here() / "config"
     with initialize_config_dir(version_base="1.3", config_dir=str(config_dir)):
-        return compose(
+        search_config = compose(
             config_name="dda_search", overrides=[f"{key}={json.dumps(value)}" for key, value in overrides.items()]
         )
+    search_config.workflow.stages.search_slices = config["workflow"]["stages"]["search_slices"]
+    return search_config
 
 
 def _prepare_search(config: dict, population: dict, runs: list[dict], database: Path, resources: dict) -> dict:
