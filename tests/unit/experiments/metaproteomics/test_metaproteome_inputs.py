@@ -106,7 +106,6 @@ def test_inputs_filter_each_acquisition_at_its_own_calibrated_score_cutoff(tmp_p
         "Technical_1": [(1, 0.99, "EPPTIDELK"), (2, 0.97, "ACDEFGHIK")],
         "Inter_1": [(1, 0.99, "PEPTIDELK"), (2, 0.98, "AAAAAAAAK"), (3, 0.8, "ACDEFGHIK")],
     }
-    labelled = {"Technical_1": [1], "Inter_1": [1, 2]}
     cohort = []
     for sample, rows in predictions.items():
         frame = pd.DataFrame(rows, columns=["spec_idx", PREDICTION_COLUMN_CALIBRATED_SCORE, "sequence"])
@@ -128,24 +127,6 @@ def test_inputs_filter_each_acquisition_at_its_own_calibrated_score_cutoff(tmp_p
             }
         )
     pd.DataFrame(cohort).to_csv(tmp_path / "cohort.csv", index=False)
-    report = tmp_path / "output" / "searches" / "pooled_standard" / "figure5" / "psm.tsv"
-    report.parent.mkdir(parents=True)
-    pd.DataFrame(
-        [
-            (f"{sample}.{scan}.{scan}.2", "PEPTIDELK", "", 500.0 + scan, 0.99, "ref", "")
-            for sample, scans in labelled.items()
-            for scan in scans
-        ],
-        columns=[
-            "Spectrum",
-            "Peptide",
-            "Assigned Modifications",
-            "Observed M/Z",
-            "Probability",
-            "Protein",
-            "Mapped Proteins",
-        ],
-    ).to_csv(report, sep="\t", index=False)
     config = {
         **metaproteome_config,
         "cohort": str(tmp_path / "cohort.csv"),
@@ -164,6 +145,6 @@ def test_inputs_filter_each_acquisition_at_its_own_calibrated_score_cutoff(tmp_p
     assert thresholds.threshold[list(predictions)].tolist() == [0.97, 0.98]
     observations = {run["sample"]: pd.read_parquet(run["observations"]) for run in complete["runs"]}
     assert {sample: frame.normalized_sequence.tolist() for sample, frame in observations.items()} == {
-        "Inter_1": ["PEPTIDEIK"],
+        "Inter_1": ["PEPTIDEIK", "AAAAAAAAK"],
         "Technical_1": ["EPPTIDEIK", "ACDEFGHIK"],
     }
