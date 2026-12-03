@@ -164,7 +164,7 @@ def form_accessions(forms_paths: list[Path]) -> dict[str, float]:
     ------
     ValueError
         If a modification has no accession, since DIA-NN would refuse it and turn off its
-        fragmentation-based scoring for the whole search, or if an accession has several masses.
+        fragmentation-based scoring for the whole search.
     """
     names = {
         name
@@ -173,19 +173,20 @@ def form_accessions(forms_paths: list[Path]) -> dict[str, float]:
         for name in mods.split(";")
         if name
     }
-    unsupported = sorted(name for name in names if diann_library_accession(name) is None)
+    masses: dict[str, float] = {}
+    unsupported = []
+    for name in sorted(names):
+        accession = diann_library_accession(name)
+        if accession is None:
+            unsupported.append(name)
+        else:
+            masses[accession] = round(modification_metadata(name).mass_shift, 6)
     if unsupported:
         raise ValueError(
             f"{', '.join(map(str, forms_paths))} list modifications without a UniMod accession, which DIA-NN "
             f"cannot search: {', '.join(unsupported)}. Exclude their forms when writing the table."
         )
-    masses: dict[str, set[float]] = {}
-    for name in names:
-        masses.setdefault(diann_library_accession(name), set()).add(round(modification_metadata(name).mass_shift, 6))
-    several = {accession: sorted(mass) for accession, mass in masses.items() if len(mass) != 1}
-    if several:
-        raise ValueError(f"{', '.join(map(str, forms_paths))} give accessions several masses: {several}")
-    return {accession: mass.pop() for accession, mass in masses.items()}
+    return masses
 
 
 def _forms_paths(config: DictConfig) -> list[Path]:
