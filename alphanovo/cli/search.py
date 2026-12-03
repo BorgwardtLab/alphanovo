@@ -12,8 +12,10 @@ which every stage waits for the previous one to succeed.
 import csv
 import json
 import subprocess
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from enum import StrEnum
+from glob import glob, has_magic
+from itertools import pairwise
 from pathlib import Path
 
 import submitit
@@ -77,7 +79,7 @@ def read_acquisition_files(source: str | list[str] | ListConfig) -> list[Path]:
     ----------
     source : str, list of str or omegaconf.ListConfig
         Acquisition paths, or the path of a CSV whose rows hold a sample name
-        and an acquisition path. Blank rows are skipped.
+        and an acquisition path, or a glob matching acquisitions in filename order.
 
     Returns
     -------
@@ -86,6 +88,8 @@ def read_acquisition_files(source: str | list[str] | ListConfig) -> list[Path]:
     """
     if isinstance(source, (list, ListConfig)):
         files = [Path(path) for path in source if path]
+    elif has_magic(source):
+        files = sorted(map(Path, glob(source)))
     else:
         with Path(source).open(newline="", encoding="utf-8") as handle:
             rows = csv.reader(handle)
@@ -238,16 +242,15 @@ def submit_stages(
     steps: tuple[StrEnum, ...],
     stage_calls: dict[str, tuple[Callable[..., None], tuple | list[tuple]]],
     manifest_name: str,
+    dependencies: Mapping[str, tuple[str, ...]] | None = None,
 ) -> dict[str, str]:
-    """Submit the selected stages, each depending on the success of the previous one.
+    """Submit the selected stages, each depending on the success of its prerequisites.
 
     Every stage runs ``function(config, *arguments)`` from ``stage_calls`` with
-    the resolved configuration. A list of argument tuples submits the stage as
-    an array with one task per tuple, and the next stage waits for every task.
-    Inference runs this way, one task per HDF input, and later stages read its
-    prediction CSVs. Once every stage is submitted, the job IDs are written to
-    ``paths.output_dir/manifest_name``. The file is a record of what was queued
-    and no stage reads it to decide what to run.
+    the resolved configuration. A tuple supplies one job's arguments. A list
+    of argument tuples supplies one job per array task. The job IDs are saved
+    in ``paths.output_dir/manifest_name`` as a record of what was
+    queued and no stage reads it to decide what to run.
 
     Parameters
     ----------
@@ -261,6 +264,10 @@ def submit_stages(
         argument tuples for an array.
     manifest_name : str
         File name of the submission record.
+    dependencies : mapping of str to tuple of str, optional
+        Prerequisite stages of each stage, listed before it in ``steps``. A stage waits for the
+        selected prerequisites; unselected ones must already have completed. Without a mapping,
+        each stage waits for the one before it.
 
     Returns
     -------
@@ -270,21 +277,27 @@ def submit_stages(
     resolved = OmegaConf.create(OmegaConf.to_container(config, resolve=True))
     if INFERENCE in steps:
         resolved.paths.predictions = [str(Path(resolved.paths.output_dir) / "predictions" / "*_predictions.csv")]
+    if dependencies is None:
+        dependencies = {step.value: (previous.value,) for previous, step in pairwise(steps)}
     job_ids: dict[str, str] = {}
-    previous_job_id: str | None = None
     for step in steps:
         executor = submitit.AutoExecutor(**OmegaConf.to_container(resolved.workflow.executor))
         executor.update_parameters(**OmegaConf.to_container(resolved.workflow.stages[step.value]))
-        if previous_job_id is not None:
-            executor.update_parameters(slurm_dependency=f"afterok:{previous_job_id}")
+        selected = [stage for stage in dependencies.get(step.value, ()) if stage in steps]
+        if missing := [stage for stage in selected if stage not in job_ids]:
+            raise ValueError(f"Stage {step} is listed before its prerequisites {missing}")
+        prerequisites = [job_ids[stage] for stage in selected]
+        if prerequisites:
+            executor.update_parameters(slurm_dependency="afterok:" + ":".join(prerequisites))
         function, arguments = stage_calls[step.value]
         if isinstance(arguments, list):
-            columns = [list(column) for column in zip(*arguments, strict=True)]
-            job_id = _base_job_id(executor.map_array(function, [resolved] * len(arguments), *columns)[0])
+            if not arguments:
+                raise ValueError(f"No array tasks supplied for {step}")
+            jobs = executor.map_array(function, [resolved] * len(arguments), *zip(*arguments, strict=True))
+            job_id = _base_job_id(jobs[0])
         else:
             job_id = _base_job_id(executor.submit(function, resolved, *arguments))
         job_ids[step.value] = job_id
-        previous_job_id = job_id
         logger.info("Submitted {} as SLURM job {}.", step.value, job_id)
     manifest_path = Path(resolved.paths.output_dir) / manifest_name
     manifest_path.parent.mkdir(parents=True, exist_ok=True)

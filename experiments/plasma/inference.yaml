@@ -1,0 +1,23 @@
+# @package _global_
+model:
+  decode_direction: c_to_n
+  use_constraints: false
+  n_beams: 10
+  num_return_sequences: 20
+  varlen: false
+
+data:
+  dataset_type: in_memory
+
+inference:
+  model:
+    checkpoint: ${oc.env:PLASMA_CHECKPOINT,/fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/1009357/model-epoch07-step115000-peprecall0.6207-shared-mass-basis.ckpt}
+  precursor_match_mode: window
+  output_path: ${oc.env:PLASMA_PREDICTIONS,output/plasma/predictions}
+
+loaders:
+  val_batch_size: 32
+
+training:
+  multi_objective:
+    enabled: true

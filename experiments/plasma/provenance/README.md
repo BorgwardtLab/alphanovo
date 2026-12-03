@@ -1,0 +1,55 @@
+# Plasma peptide provenance
+
+The cascade assigns each accepted DIA peptide to the first matching source in the following order.
+
+1. Canonical protein or contaminant assignments in the search report.
+2. Other sequences compatible with the searched reference.
+3. Donor B-cell receptor sequences from the AIRR repertoires.
+4. Human NCBI proteins.
+5. Partial NCBI or UniRef90 alignments to the complete predicted peptide.
+6. Paired immunoglobulin framework sequences.
+
+The projection retains the mass-equivalent and anchor-bag evidence for the literal reported peptide. AIRR matching also records donor, read count and coordinates for peptides assigned earlier in the cascade. The NCBI stage records its matches for every peptide outside the reference, so `ncbi/matches.tsv` shows which AIRR-assigned peptides also match a human NCBI protein. For partial matches, MMseqs uses the configured identity and query coverage thresholds on ungapped I/L-equivalent alignments.
+
+## Run the analysis
+
+Compose the [plasma search configuration](../dia_search/README.md) with the searched FASTA, selected predictions, reports and output paths. Submit the attribution stages from the repository root.
+
+```bash
+uv run python -m experiments.plasma.stages --config "$CONFIG" \
+    --from-stage projection --through-stage figure_inputs
+```
+
+The final assignments are in `cascade/peptide_provenance.tsv` under `workflow.output_root`. Set `provenance.mmseqs_accepted_hits` to a completed search of the same predictions to replay its alignments. For replay, set `workflow.stages.cascade.mem_gb` to the memory needed for sequence and framework matching. The full-search preset includes memory for the MMseqs target index. To count alignment endpoints, run
+
+```bash
+stage="$ANALYSIS/cascade/mmseqs"
+uv run python -m experiments.plasma.provenance.summarize_partial_alignments \
+    "$stage" "$stage/accepted_hits.tsv.gz" "$ANALYSIS/partial_alignments.tsv"
+```
+
+## Reference libraries
+
+The configured AIRR FASTAs contain the donors' translated reads and aligned V(D)J sequences. Each AIRR flank pair comes from two framework regions on the same aligned read. To generate both FASTAs and the cohort table from the annotated AIRR inputs, configure their destinations and submit the reference stages.
+
+```bash
+uv run python -m experiments.plasma.stages --config "$CONFIG" \
+    --from-stage airr_references --through-stage framework_pairs
+```
+
+The cascade reads the archived NCBI accession map and numbered domains. To reproduce them, the NCBI stages apply the snapshot report's run and global precursor q-value limits to select peptides, search each distinct reference protein, and number matched proteins with ANARCII and Classifii. The numbering array partitions proteins by sequence ID.
+
+```bash
+uv run python -m experiments.plasma.stages --config "$CONFIG" --group ncbi
+```
+
+## Shuffled framework matches
+
+For each peptide–donor observation, the null searches that donor's AIRR pairs and the shared NCBI pairs from the cascade. It deduplicates identical normalized sequence pairs across the two sources. Each replicate shuffles query residue order while preserving the framework sequences and donor memberships, peptide composition, bag positions and coherent sets of supported residues. The denominator for the pooled chance-hit rates is the number of distinct peptide–donor observations entering framework inference.
+
+```bash
+uv run python -m experiments.plasma.stages --config "$CONFIG" \
+    --from-stage null_prepare --through-stage null_summary
+```
+
+The summary under `framework_null_shared_ncbi/` writes `framework_match_rates.tsv` and `framework_library_by_donor.tsv`. The latter gives each donor's AIRR library size and the shared NCBI library size.

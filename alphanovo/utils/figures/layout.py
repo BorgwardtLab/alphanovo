@@ -16,6 +16,7 @@ from matplotlib.collections import Collection
 from matplotlib.colors import to_rgba_array
 from matplotlib.figure import Figure
 from matplotlib.font_manager import FontProperties
+from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.spines import Spine
@@ -30,6 +31,8 @@ ROW_GAP_PT = 8.0
 LEGEND_GAP_PT = 4.0
 TILE_GAP_PT = 12.0
 BAR_LABEL_PAD_PT = plot_settings.font_sizes["medium"] / 3
+# Share of a bar's row or column pitch that the bar fills.
+BAR_HEIGHT = 0.6
 LAYOUT_TOLERANCE_PT = 0.01
 LAYOUT_PASSES = 8
 
@@ -334,6 +337,44 @@ def key_transform(ax: Axes) -> Transform:
     return ax.transAxes + ScaledTranslation(LEGEND_GAP_PT / PT_PER_INCH, 0, ax.figure.dpi_scale_trans)
 
 
+def bar_key(ax: Axes, entries: Sequence[tuple[str, str]], ncols: int | None = None) -> Legend:
+    """Key bar series inside the top of an axes, one legend gap right of its y axis.
+
+    Parameters
+    ----------
+    ax : Axes
+        Bar chart to key.
+    entries : sequence of tuple of (str, str)
+        Label and colour of each series.
+    ncols : int, optional
+        Entries per row; all entries share one row by default.
+
+    Returns
+    -------
+    Legend
+        The key, anchored at the upper left of the axes.
+
+    Example
+    -------
+    >>> import matplotlib.pyplot as plt
+    >>> from alphanovo.utils.figures.layout import bar_key
+    >>> fig, ax = plt.subplots()
+    >>> key = bar_key(ax, [("reference", "grey"), ("AlphaNovo", "blue")])
+    >>> [text.get_text() for text in key.get_texts()]
+    ['reference', 'AlphaNovo']
+    >>> plt.close(fig)
+    """
+    handles = [Patch(facecolor=color, label=label) for label, color in entries]
+    return ax.legend(
+        handles=handles,
+        loc="upper left",
+        bbox_to_anchor=(0, 1),
+        bbox_transform=key_transform(ax),
+        ncols=len(handles) if ncols is None else ncols,
+        **plot_settings.legend["compact"],
+    )
+
+
 def panel_letter(fig: Figure, left: float, baseline: float, letter: str) -> Text:
     """Write a panel letter in the shared panel-label style.
 
@@ -464,8 +505,8 @@ def columns(
     return placed
 
 
-def label_room_limit(ax: Axes, end: float, label: Text) -> float:
-    """Return the x-axis upper limit from zero that leaves room for a label after a bar end.
+def label_room_limit(ax: Axes, end: float, label: Text, *, vertical: bool = False, occupied_px: float = 0.0) -> float:
+    """Return the value-axis upper limit from zero that leaves room for a label after a bar end.
 
     Parameters
     ----------
@@ -475,11 +516,15 @@ def label_room_limit(ax: Axes, end: float, label: Text) -> float:
         Bar end in data units.
     label : Text
         Label drawn after the bar end, padded by ``BAR_LABEL_PAD_PT`` on both sides.
+    vertical : bool
+        Fit the label's height above a vertical bar instead of its width beside a horizontal bar.
+    occupied_px : float
+        Display pixels at the far end of the value axis that the label must also clear, such as a key's depth.
 
     Returns
     -------
     float
-        Upper x limit at which the padded label ends at the right edge of the axes.
+        Upper x limit, or y limit for a vertical bar, at which the padded label ends at the axes edge.
 
     Example
     -------
@@ -494,8 +539,9 @@ def label_room_limit(ax: Axes, end: float, label: Text) -> float:
     >>> plt.close(fig)
     """
     padding = BAR_LABEL_PAD_PT * ax.figure.dpi / PT_PER_INCH
-    width = label.get_window_extent(ax.figure.canvas.get_renderer()).width
-    return end / (1 - (width + 2 * padding) / ax.bbox.width)
+    extent = label.get_window_extent(ax.figure.canvas.get_renderer())
+    size, room = (extent.height, ax.bbox.height) if vertical else (extent.width, ax.bbox.width)
+    return end / (1 - (size + 2 * padding + occupied_px) / room)
 
 
 def fit_bar_labels(ax: Axes) -> None:

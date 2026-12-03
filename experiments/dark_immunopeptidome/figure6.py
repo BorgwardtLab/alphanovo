@@ -19,7 +19,7 @@ from matplotlib.transforms import ScaledTranslation
 from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.colors import BLUE, INK, LIGHT_GREY, MUTED, RESIDUE_CLASS_HEX
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import legend_layer
+from alphanovo.utils.figures.figure import legend_layer, thousands_ticks
 from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH, PT_PER_MM
 from experiments.dark_immunopeptidome import data, mpnst_dia, phase1_orfs
 from experiments.dark_immunopeptidome.data import EXAMPLE_PEPTIDE
@@ -147,7 +147,7 @@ def _draw_counts(upper: Axes, lower: Axes, counts: pd.DataFrame, totals: dict[st
         for pos, value in zip(locations, values, strict=True):
             ax.text(pos, value, f"{value:,}", rotation=90, ha="center", va="bottom", color=text_color)
         ax.set(xlim=(-0.4, 3.78), ylim=(0, ceiling), yticks=[0, ceiling / 2, ceiling])
-        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:,.0f}"))
+        thousands_ticks(ax.yaxis)
         ax.set_ylabel(f"{population.lower()}\n(n = {totals[population]:,})")
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()

@@ -452,31 +452,37 @@ def build_foreign_panel(  # noqa: PLR0913
 def _shuffle(
     peptide: str,
     rng: random.Random,
-    forbidden: set[str],
-    universe_lookup_table: dict[str, tuple[str, ...]],
+    rejected: Callable[[str], bool],
+    *,
+    fixed_n_terminus: bool = False,
 ) -> str | None:
-    """Draw a shuffle of one peptide that the target never proposed.
+    """Draw a shuffle of one peptide whose I/L-normalized spelling ``rejected`` does not reject.
 
-    The C-terminal residue stays put so the shuffle remains a tryptic peptide. A draw is rejected
-    when the target predicted it, either exactly or up to an equal-mass substitution, for the same
-    reason a foreign candidate is: the target's own evidence would support the "false" discovery.
+    The C-terminal residue stays put so the shuffle remains a tryptic peptide. With
+    ``fixed_n_terminus``, the N-terminal residue also stays put, so a modification that requires
+    that residue at the N-terminus, such as pyro-Glu, can be carried over.
     """
     if len(peptide) < 3:
         return None
-    head = list(peptide[:-1])
+    prefix = peptide[:1] if fixed_n_terminus else ""
+    middle = list(peptide[len(prefix) : -1])
     tail = peptide[-1]
     for _ in range(SHUFFLE_ATTEMPTS):
-        rng.shuffle(head)
-        candidate = "".join(head) + tail
-        if candidate == peptide or candidate in forbidden:
-            continue
-        if _candidate_is_explained_by_universe(candidate, forbidden, universe_lookup_table):
-            continue
-        return candidate
+        rng.shuffle(middle)
+        candidate = prefix + "".join(middle) + tail
+        if not rejected(normalize_peptide_sequence(candidate)):
+            return candidate
     return None
 
 
-def unexplained_by_reference(sequences: set[str], reference: dict[str, str], workers: int = 1) -> set[str]:
+def unexplained_by_reference(
+    sequences: set[str],
+    reference: dict[str, str],
+    workers: int = 1,
+    *,
+    mass_equiv_chunk_size: int | None = None,
+    mass_equiv_batch_workers: int = 1,
+) -> set[str]:
     """Keep the sequences the reference explains neither exactly nor by mass-equivalent substitutions.
 
     A shuffle has no anchor bag and no modification, so the reference screen of the predictions
@@ -485,18 +491,27 @@ def unexplained_by_reference(sequences: set[str], reference: dict[str, str], wor
     Parameters
     ----------
     sequences : set of str
-        I/L-normalized candidate sequences.
+        Candidate sequences in their original spelling.
     reference : dict of str to str
         Reference proteins by header.
     workers : int
         Processes scanning the reference.
+    mass_equiv_chunk_size : int or None
+        Candidates per reference search batch.
+    mass_equiv_batch_workers : int
+        Concurrent batches scanning the complete reference.
 
     Returns
     -------
     set of str
         The sequences no reference protein contains, exactly or as a variant.
     """
-    options = MassEquivalentSearchOptions(max_substitutions=MASS_EQUIV_MAX_SUBSTITUTIONS, include_exact=True)
+    options = MassEquivalentSearchOptions(
+        max_substitutions=MASS_EQUIV_MAX_SUBSTITUTIONS,
+        include_exact=True,
+        chunk_size=mass_equiv_chunk_size,
+        batch_workers=mass_equiv_batch_workers,
+    )
     return sequences - find_mass_equivalent_matches(sequences, reference, options=options, workers=workers)
 
 
@@ -504,33 +519,53 @@ def build_shuffled_pairs(
     target_peptides: list[str],
     all_target_predictions: set[str],
     screen: Callable[[list[tuple[str, str]]], set[str]],
+    *,
+    exclude_previous_draw_variants: bool = True,
+    fixed_n_terminal_targets: frozenset[str] = frozenset(),
 ) -> tuple[list[tuple[str, str]], list[dict[str, object]], list[str]]:
     """Pair targets with screened, C-terminus-preserving shuffled controls.
 
     Every pass draws one shuffle for each target still without a control and
     screens the new draws. A target is dropped when no permitted shuffle can be
     drawn or after ``MAX_SHUFFLE_FILTER_ATTEMPTS`` screened shuffles are rejected.
-    A drawn shuffle is never proposed again, and later draws may not be
-    mass-equivalent to it.
+    A drawn shuffle is never proposed again.
 
     Parameters
     ----------
     target_peptides : list of str
-        Distinct I/L-normalized candidates.
+        Literal candidates with distinct I/L-normalized identities.
     all_target_predictions : set of str
         Predictions excluded exactly and by mass-equivalent alternatives.
     screen : callable
         Screen newly drawn (target, control) pairs and return the accepted
         control sequences.
+    exclude_previous_draw_variants : bool
+        Exclude mass-equivalent variants of earlier draws as well as predictions.
+        The plasma panel applies this exclusion to original predictions only.
+    fixed_n_terminal_targets : frozenset of str
+        Literal targets whose shuffles also keep the N-terminal residue in place.
 
     Returns
     -------
     tuple
         Sorted pairs, one record per pass and the sorted dropped targets.
     """
+    normalized_targets = {normalize_peptide_sequence(peptide) for peptide in target_peptides}
+    if len(normalized_targets) != len(target_peptides):
+        raise ValueError("Shuffle targets must have unique I/L-normalized identities")
     rng = random.Random(SHUFFLED_SEED)  # noqa: S311 - deterministic entrapment shuffling
     universe_lookup_table = _invert_swap_table(build_swap_table())
-    forbidden = set(target_peptides) | all_target_predictions
+    predicted = normalized_targets | {normalize_peptide_sequence(p) for p in all_target_predictions}
+    forbidden = predicted.copy()
+    mass_equiv_exclusions = forbidden if exclude_previous_draw_variants else predicted
+
+    def rejected(normalized: str) -> bool:
+        # A draw the target predicted, exactly or up to an equal-mass substitution, would let the
+        # target's own evidence support the "false" discovery, as for a foreign candidate.
+        return normalized in forbidden or _candidate_is_explained_by_universe(
+            normalized, mass_equiv_exclusions, universe_lookup_table
+        )
+
     pairs: dict[str, str] = {}
     active_targets = set(target_peptides)
     rejection_counts: defaultdict[str, int] = defaultdict(int)
@@ -541,13 +576,13 @@ def build_shuffled_pairs(
         for target in sorted(active_targets):
             if target in pairs:
                 continue
-            candidate = _shuffle(target, rng, forbidden, universe_lookup_table)
+            candidate = _shuffle(target, rng, rejected, fixed_n_terminus=target in fixed_n_terminal_targets)
             if candidate is None:
                 active_targets.remove(target)
                 dropped_targets.add(target)
                 continue
             drawn.append((target, candidate))
-            forbidden.add(candidate)
+            forbidden.add(normalize_peptide_sequence(candidate))
         accepted = screen(drawn) if drawn else set()
         rejected_targets = {target for target, candidate in drawn if candidate not in accepted}
         pairs.update((target, candidate) for target, candidate in drawn if candidate in accepted)
@@ -560,6 +595,7 @@ def build_shuffled_pairs(
             {
                 "iteration": iteration + 1,
                 "candidate_count": len(pairs) + len(rejected_targets),
+                "screened_candidate_count": len(drawn),
                 "accepted_count": len(pairs),
                 "rejected_count": len(rejected_targets),
                 "rejected_targets": sorted(rejected_targets),

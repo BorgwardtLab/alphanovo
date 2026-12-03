@@ -34,16 +34,15 @@ def _parse_label(label: str) -> tuple[str, int, int]:
     return kind, int(number), int(charge)
 
 
-def load_dia(report: Path, raw: Path) -> tuple[pd.DataFrame, SpectrumSlicer]:
-    """Load one DIA run and predict its fragment grid without spawning prediction workers."""
-    data = Thermo(str(raw))
+def load_dia(report: Path, data: Thermo, run: str) -> tuple[pd.DataFrame, SpectrumSlicer]:
+    """Predict the fragment grid of one loaded DIA run without spawning prediction workers."""
     nce = float(data.spectrum_df.nce.max())
     register_readers()
     reader = psm_reader_provider.get_reader(
         "diann", modification_mapping={"Phospho@S": "S(Phospho)", "Phospho@T": "T(Phospho)", "Phospho@Y": "Y(Phospho)"}
     )
     precursors = reader.import_file(str(report))
-    precursors = precursors[precursors.raw_name == raw.stem].copy()
+    precursors = precursors[precursors.raw_name == run].copy()
     precursors["instrument"] = "Orbitrap"
     precursors["nce"] = nce
     precursors = hash_precursor_df(precursors)
@@ -79,7 +78,7 @@ def slice_runs(
 
     frames = []
     for run, wanted in best[best.Run.isin(runs)].groupby("Run"):
-        precursor_df, slicer = load_dia(work / "mini_report.parquet", raw_dir / f"{run}.raw")
+        precursor_df, slicer = load_dia(work / "mini_report.parquet", Thermo(str(raw_dir / f"{run}.raw")), run)
         keys = set(zip(wanted.sequence, wanted.charge, strict=True))
         entries = precursor_df[
             [(s, c) in keys for s, c in zip(precursor_df.sequence, precursor_df.charge, strict=True)]
@@ -128,10 +127,34 @@ def exemplar(
     cfg = cast("dict", OmegaConf.to_container(figures.mpnst, resolve=True))
     raw_dir, work = Path(cfg["inputs"]["raw_directory"]), Path(cfg["outputs"]["work"])
     out_dir = Path(cfg["outputs"]["exemplar"])
-    out_dir.mkdir(parents=True, exist_ok=True)
     identification = accepted_exemplar(pd.read_parquet(work / "accepted.parquet"), cfg["settings"]["exemplars"])
     sequence, charge, run = identification.sequence, int(identification.charge), identification.Run
-    precursor_df, slicer = load_dia(work / "mini_report.parquet", raw_dir / f"{run}.raw")
+    raw = raw_dir / f"{run}.raw"
+    write_exemplar(
+        work / "mini_report.parquet", raw, (sequence, charge, identification.PEP), out_dir, data=Thermo(str(raw))
+    )
+
+
+def write_exemplar(
+    report: Path, raw: Path, identification: tuple[str, int, float], out_dir: Path, *, data: Thermo
+) -> None:
+    """Extract b/y chromatograms and fragment evidence for one selected DIA precursor.
+
+    Parameters
+    ----------
+    report, raw : Path
+        DIA-NN mini report and the corresponding Thermo RAW file.
+    identification : tuple[str, int, float]
+        Literal peptide sequence, precursor charge and PEP of the selected identification.
+    out_dir : Path
+        Destination for both CSV tables and the extraction receipt.
+    data : Thermo
+        The loaded ``raw`` file, which candidates from the same run share.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    run = raw.stem
+    sequence, charge, pep = identification
+    precursor_df, slicer = load_dia(report, data, run)
     hits = precursor_df[
         (precursor_df.sequence == sequence) & (precursor_df.charge == charge) & (precursor_df.raw_name == run)
     ]
@@ -182,11 +205,11 @@ def exemplar(
     receipt = {
         "sequence": sequence,
         "charge": charge,
-        "report": str(work / "mini_report.parquet"),
-        "raw": str(raw_dir / f"{run}.raw"),
+        "report": str(report),
+        "raw": str(raw),
         "raw_name": run,
         "fdr": float(entry.fdr),
-        "pep": float(identification.PEP),
+        "pep": float(pep),
         "rt_window_min": [round(float(entry.rt_start) / 60, 3), round(float(entry.rt_stop) / 60, 3)],
         "dense_slice_shape": [int(v) for v in spectrum_slice.shape],
         "ion_kinds_kept": ["b", "y"],

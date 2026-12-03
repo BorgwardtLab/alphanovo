@@ -1,0 +1,81 @@
+# @package _global_
+defaults:
+  - prediction_inputs
+  - _self_
+
+search_config: dda_search
+
+plasma:
+  acquisition_dir: /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA/mzML
+
+acquisitions: {}
+
+paths:
+  # The shared reference by default; export PLASMA_DDA_ROOT to another directory to keep it unchanged.
+  output_dir: ${oc.env:PLASMA_DDA_ROOT,${oc.env:PLASMA_ROOT,/fs/pool/pool-mann-borgwardt/alphanovo/plasma}/dda}
+  scratch_root: /scratch
+  reference_fastas:
+    - /fs/pool/pool-mann-borgwardt/alphanovo/plasma/references/UP000005640.fasta
+    - /fs/pool/pool-mann-borgwardt/alphanovo/plasma/references/contaminants/crap_ccp.fasta
+    - /fs/pool/pool-mann-borgwardt/alphanovo/plasma/references/contaminants/haogroup_universal.fasta
+
+selection:
+  predicted_error: 0.05
+  filtering: group
+  mass_equiv_max_substitutions: 2
+  options:
+    mass_equiv_chunk_size: 10000
+    mass_equiv_max_substitutions: ${selection.mass_equiv_max_substitutions}
+
+msfragger:
+  experiment: LabCohort_Neat
+  workflow_overrides:
+    msfragger.misc.fragger.enzyme-dropdown-1: stricttrypsin
+    msfragger.search_enzyme_name_1: stricttrypsin
+    msfragger.search_enzyme_cut_1: KR
+    msfragger.search_enzyme_nocut_1: ''
+    msfragger.search_enzyme_sense_1: C
+
+workflow:
+  stages:
+    analysis:
+      name: plasma-dda-score-selection
+    search:
+      name: plasma-dda-reference-search
+      slurm_array_parallelism: 4
+      cpus_per_task: 20
+      slurm_additional_parameters:
+        threads-per-core: 2
+    extend_fasta:
+      name: plasma-dda-extend-fasta
+      cpus_per_task: 8
+      mem_gb: 64
+      timeout_min: 120
+    reference: ${workflow.stages.search}
+    selection: ${workflow.stages.analysis}
+    fasta: ${workflow.stages.extend_fasta}
+    # The per-acquisition and report stages reuse the search and analysis resources under their own job names.
+    extended:
+      name: plasma-dda-extended-search
+      slurm_partition: ${workflow.stages.search.slurm_partition}
+      nodes: ${workflow.stages.search.nodes}
+      tasks_per_node: ${workflow.stages.search.tasks_per_node}
+      cpus_per_task: ${workflow.stages.search.cpus_per_task}
+      mem_gb: ${workflow.stages.search.mem_gb}
+      timeout_min: ${workflow.stages.search.timeout_min}
+      gpus_per_node: ${workflow.stages.search.gpus_per_node}
+      slurm_gpus_per_task: ${workflow.stages.search.slurm_gpus_per_task}
+      slurm_signal_delay_s: ${workflow.stages.search.slurm_signal_delay_s}
+      slurm_setup: ${workflow.stages.search.slurm_setup}
+      slurm_array_parallelism: ${workflow.stages.search.slurm_array_parallelism}
+      slurm_additional_parameters: ${workflow.stages.search.slurm_additional_parameters}
+    report:
+      name: plasma-dda-search-report
+      slurm_partition: ${workflow.stages.analysis.slurm_partition}
+      timeout_min: ${workflow.stages.analysis.timeout_min}
+      cpus_per_task: ${workflow.stages.analysis.cpus_per_task}
+      gpus_per_node: ${workflow.stages.analysis.gpus_per_node}
+      slurm_gpus_per_task: ${workflow.stages.analysis.slurm_gpus_per_task}
+      tasks_per_node: ${workflow.stages.analysis.tasks_per_node}
+      mem_gb: ${workflow.stages.analysis.mem_gb}
+      slurm_signal_delay_s: ${workflow.stages.analysis.slurm_signal_delay_s}

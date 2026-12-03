@@ -67,6 +67,10 @@ class MassEquivalentSearchOptions:
     chunk_size : int | None
         Original peptides expanded per search batch. By default, all peptides
         are searched together.
+    batch_workers : int | None
+        Concurrent candidate batches, each generating variants and searching the
+        full reference. One uses reference-slice parallelism. By default,
+        chunked searches distribute candidate batches across the requested workers.
     carbamidomethyl_amines : bool
         The sample is alkylated with iodoacetamide or chloroacetamide. Each peptide is also
         searched without one glycine at its start or beside a lysine or histidine
@@ -80,6 +84,7 @@ class MassEquivalentSearchOptions:
     max_substitutions: int = 1
     include_exact: bool = False
     chunk_size: int | None = None
+    batch_workers: int | None = None
     carbamidomethyl_amines: bool = True
 
     def __post_init__(self) -> None:
@@ -271,8 +276,19 @@ def variants_by_depth(
         yield frontier
 
 
-def _modified_token_residue(token: str) -> str:
-    """Return the modified residue encoded by an alphabase-style token."""
+def modified_token_residue(token: str) -> str:
+    """Return the modified residue encoded by an alphabase-style token.
+
+    Parameters
+    ----------
+    token : str
+        Modification token without brackets, such as ``Oxidation@M``.
+
+    Returns
+    -------
+    str
+        The modified residue, or an empty string for a terminal modification.
+    """
     if "@" not in token:
         raise ValueError(f"Modified peptide token is missing '@': [{token}]")
     location = token.rsplit("@", maxsplit=1)[1]
@@ -333,7 +349,7 @@ def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
         if token == CAM_MODIFICATION:
             alternatives.append(("CG", "GC"))
         else:
-            alternatives.append((_modified_token_residue(token),))
+            alternatives.append((modified_token_residue(token),))
         index = end + 1
 
     return {"".join(parts) for parts in product(*alternatives)}
@@ -616,34 +632,70 @@ def find_mass_equivalent_matches(
     options : MassEquivalentSearchOptions | None, optional
         Variant generation and batching settings.
     workers : int, optional
-        Forked processes. Without ``chunk_size`` they scan disjoint slices of the
-        reference for one search of every variant. With ``chunk_size`` each one
-        expands and searches whole batches against the full reference, which
-        spreads the variant generation when there are many peptides.
+        Processes used for reference or batch parallelism. With explicit
+        ``batch_workers``, one batch worker enables parallel reference scans.
+        Otherwise chunked searches split batches across these workers.
 
     Returns
     -------
     set[str]
         Original peptides explained by the FASTA.
     """
+    return set(matching_mass_equivalent_variants(peptides, fasta, peptide_to_modified, options, workers))
+
+
+def matching_mass_equivalent_variants(
+    peptides: set[str] | list[str],
+    fasta: dict[str, str],
+    peptide_to_modified: dict[str, set[str]] | None = None,
+    options: MassEquivalentSearchOptions | None = None,
+    workers: int = 1,
+) -> dict[str, set[str]]:
+    """Map original peptides to their mass-equivalent variants found in a FASTA.
+
+    Parameters
+    ----------
+    peptides : set or list of str
+        Original peptides to attribute to the FASTA.
+    fasta : dict of str to str
+        Reference protein sequences keyed by identifier.
+    peptide_to_modified : dict of str to set of str, optional
+        Modified prediction strings giving modification-specific variants.
+    options : MassEquivalentSearchOptions, optional
+        Variant generation and batching settings.
+    workers : int, optional
+        Processes available for reference scans or batch parallelism.
+
+    Returns
+    -------
+    dict of str to set of str
+        Each explained peptide mapped to its I/L-normalized matching variants.
+    """
     if not peptides:
-        return set()
+        return {}
     options = options or MassEquivalentSearchOptions()
     if options.chunk_size is not None and options.chunk_size < 1:
         raise ValueError(f"chunk_size must be positive, got {options.chunk_size}")
+    if options.batch_workers is not None and options.batch_workers < 1:
+        raise ValueError(f"batch_workers must be positive, got {options.batch_workers}")
 
     table = build_swap_table()
     ordered = sorted(peptides)
+    batch_size = options.chunk_size or len(ordered)
+    batch_workers = options.batch_workers
+    if batch_workers is None:
+        batch_workers = workers if options.chunk_size is not None else 1
+    reference_workers = 1 if batch_workers > 1 else workers
 
-    def explained(batch: list[str], scan_workers: int) -> set[str]:
-        variant_to_peptides = variant_map(batch, table, peptide_to_modified, options)
-        matched = matched_peptides(variant_to_peptides, fasta, normalize_peptide_sequence, scan_workers)
-        return {peptide for variant in matched for peptide in variant_to_peptides[variant]}
+    def scan_chunks(starts: list[int]) -> dict[str, set[str]]:
+        explained: dict[str, set[str]] = defaultdict(set)
+        for start in starts:
+            variants = variant_map(ordered[start : start + batch_size], table, peptide_to_modified, options)
+            for variant in matched_peptides(variants, fasta, normalize_peptide_sequence, reference_workers):
+                for peptide in variants[variant]:
+                    explained[peptide].add(variant)
+        return explained
 
-    if options.chunk_size is None:
-        return explained(ordered, workers)
-    batches = [ordered[start : start + options.chunk_size] for start in range(0, len(ordered), options.chunk_size)]
-    parts = scan_protein_slices(
-        lambda slice_: set().union(*(explained(batch, 1) for batch in slice_)), batches, workers
-    )
-    return set().union(*parts)
+    starts = list(range(0, len(ordered), batch_size))
+    parts = scan_protein_slices(scan_chunks, starts, min(batch_workers, len(starts)))
+    return {peptide: variants for explained in parts for peptide, variants in explained.items()}

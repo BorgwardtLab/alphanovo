@@ -112,13 +112,7 @@ Set the log directory with `workflow.executor.folder`.
 
 ## Search CPU allocation
 
-`build_diann_command` sets DIA-NN's `--threads` to `len(os.sched_getaffinity(0))`,
-the number of hardware threads available in the job's CPU affinity mask.
-
-SLURM allocates whole cores under `CR_CORE_MEMORY`. On a hyperthreaded node
-such as `p.hpcl94c` (`ThreadsPerCore=2`), `cpus_per_task=64` yields a 128-CPU mask and DIA-NN runs
-128 threads; on a non-hyperthreaded node such as `p.hpcl8` the same request yields 64. Deriving the
-count from the mask gives DIA-NN the available hardware-thread count on either node.
+DIA-NN uses the smaller of the configured search CPU count and the number of hardware threads in the job’s CPU affinity mask.
 
 The search stage sets `slurm_setup: ["export SLURM_CPU_BIND=none"]`. Submitit runs each stage under
 `srun`, which otherwise binds the step to one hardware thread per core and would strand half of a
@@ -196,7 +190,7 @@ Before submitting the `speclib` stage, the workflow builds this environment with
 
 In HLA mode, `speclib.binding_model=null` uses peptdeep's built-in human pretrained HLA model. To use another peptdeep-compatible HLA classifier checkpoint, pass `speclib.binding_model=/path/to/model`; the workflow loads that path with peptdeep's `HLA1_Binding_Classifier.load` method.
 
-In tryptic mode, `speclib.appended_forms=/path/to/forms.tsv` restricts appended peptides to listed modified forms. The tab-separated table has `sequence`, `mods`, and `mod_sites` columns in AlphaBase notation, with fixed modifications written explicitly. The library's fixed and variable modification rules then apply to reference peptides only, and library generation fails on an appended sequence within the length bounds that has no listed form.
+In tryptic mode, `speclib.appended_forms=/path/to/forms.tsv` restricts appended peptides to listed modified forms. The tab-separated table has `sequence`, `mods`, and `mod_sites` columns in AlphaBase notation, with fixed modifications written explicitly. The library's fixed and variable modification rules then apply to reference peptides only, and library generation fails on an appended sequence within the length bounds that has no listed form. Every listed modification needs a UniMod accession in AlphaBase: the search declares each accession with `--mod` and its AlphaBase mass, because DIA-NN otherwise reports an unknown modification and turns off fragmentation-based scoring for the whole search. Submission fails on a modification without an accession; the entrapment form writers exclude such forms with a warning.
 
 FASTA extension writes `extended.reference_forms.tsv` beside the extended FASTA. For every prediction the reference explains, it lists the reference spelling with the modifications that make it weigh what the predicted peptidoform weighs. The substitutions that matched the prediction are replayed on its modifications: a mass-equivalent swap writes unmodified residues, a predicted pyroglutamate becomes the pyroglutamate of the other residue that forms it, a predicted D or E read as N or Q becomes a deamidated N or Q, and a predicted glycine read as carbamidomethyl puts carbamidomethyl on the N-terminus, lysine or histidine. A modified predicted residue is only moved, never rewritten, and a match without such a form is appended as a candidate. A form carrying a predicted modification that the library neither writes nor reads from a prediction, such as phospho or cysteinyl, is left out of the table, and its peptide still counts as reference. In tryptic mode, `speclib.reference_forms` adds each listed form as written on every reference protein that contains its spelling, so DIA-NN can identify the reference peptide of a prediction even when tryptic digestion with the variable modifications does not produce it. The tryptic dataset profiles set it to the table of their FASTA extension stage. The library stage writes `speclib.reference_forms.tsv` with the forms the library holds and `in_digest`, whether digestion produced the same precursor. The search declares every UniMod accession of appended and reference forms that the digestion arguments leave undeclared.
 
@@ -210,4 +204,4 @@ The workflow writes its main artifacts below `paths.output_dir`:
 - `speclib.tsv`: predicted spectral library.
 - `speclib.reference_forms.tsv`: reference forms in the library, with `in_digest`.
 - `search_<name>_diann/`: DIA-NN report, generated library, matrices, and related search outputs. `<name>` is `paths.dia_name`, or the stem of the `paths.dia_files` list when that is unset.
-- `dia_search_report.txt`: concise analysis summary.
+- `dia_search_report.txt` reports target observation and peptide counts under the configured `analysis` thresholds. The default run precursor q-value limit is 0.01.
