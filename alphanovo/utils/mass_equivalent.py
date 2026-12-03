@@ -146,29 +146,30 @@ def build_swap_table() -> dict[str, tuple[str, ...]]:
     return {fragment: tuple(sorted(values)) for fragment, values in table.items()}
 
 
-def _single_substitution_variants(peptide: str, swap_table: dict[str, tuple[str, ...]]) -> set[str]:
-    """Apply every table substitution once, at every position.
+def _substitutions(
+    peptide: str, swap_table: dict[str, tuple[str, ...]], first: int = 0
+) -> Iterator[tuple[int, int, str, str]]:
+    """Yield every table substitution from position ``first`` on as start, end, table key and replacement.
 
-    A fragment prefixed with ``^`` is replaced only at the peptide start. Empty
-    variants are dropped.
+    A key prefixed with ``^`` applies only at the peptide start.
     """
-    variants: set[str] = set()
     length = len(peptide)
-    for pos in range(length):
-        for fragment_len in (1, 2):
-            if pos + fragment_len > length:
+    for pos in range(first, length):
+        for end in (pos + 1, pos + 2):
+            if end > length:
                 break
-            fragment = peptide[pos : pos + fragment_len]
-            replacements = swap_table.get(fragment, ())
-            if pos == 0:
-                replacements += swap_table.get("^" + fragment, ())
-            prefix = peptide[:pos]
-            suffix = peptide[pos + fragment_len :]
-            for replacement in replacements:
-                variant = prefix + replacement + suffix
-                if variant and variant != peptide:
-                    variants.add(variant)
-    return variants
+            fragment = peptide[pos:end]
+            for key in (fragment, "^" + fragment) if pos == 0 else (fragment,):
+                for replacement in swap_table.get(key, ()):
+                    yield pos, end, key, replacement
+
+
+def _single_substitution_variants(peptide: str, swap_table: dict[str, tuple[str, ...]]) -> set[str]:
+    """Apply every table substitution once, at every position. Empty variants are dropped."""
+    variants = {
+        peptide[:pos] + replacement + peptide[end:] for pos, end, _, replacement in _substitutions(peptide, swap_table)
+    }
+    return variants - {peptide, ""}
 
 
 def _with_readings(
@@ -425,25 +426,19 @@ def _written(fragment: str, replacement: str, carried: _Residues, name: str | No
 
 
 def _rewrites(state: _State, frozen: int, table: dict[str, tuple[str, ...]]) -> Iterator[_State]:
-    """Apply each substitution of :func:`_single_substitution_variants` once, carrying modifications.
+    """Apply each substitution of :func:`_substitutions` once, carrying modifications.
 
     The first ``frozen`` residues are left in place.
     """
     residues, mods, nterm = state
-    for pos in range(frozen, len(residues)):
-        for size in (1, 2):
-            if pos + size > len(residues):
-                break
-            fragment, carried = residues[pos : pos + size], mods[pos : pos + size]
-            for key in (fragment, "^" + fragment) if pos == 0 else (fragment,):
-                for replacement in table.get(key, ()):
-                    spelled = residues[:pos] + replacement + residues[pos + size :]
-                    name = READINGS.get((key, replacement))
-                    written = _written(fragment, replacement, carried, name)
-                    terminal = name is not None and not replacement
-                    if not spelled or spelled == residues or written is None or (terminal and nterm is not None):
-                        continue
-                    yield spelled, mods[:pos] + written + mods[pos + size :], name if terminal else nterm
+    for pos, end, key, replacement in _substitutions(residues, table, frozen):
+        spelled = residues[:pos] + replacement + residues[end:]
+        name = READINGS.get((key, replacement))
+        written = _written(residues[pos:end], replacement, mods[pos:end], name)
+        terminal = name is not None and not replacement
+        if not spelled or spelled == residues or written is None or (terminal and nterm is not None):
+            continue
+        yield spelled, mods[:pos] + written + mods[end:], name if terminal else nterm
 
 
 def _within_one_substitution(spelled: str, target: str) -> bool:
