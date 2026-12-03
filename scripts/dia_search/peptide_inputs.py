@@ -1,5 +1,6 @@
 """Prepare native spectral-library inputs without digesting appended peptides."""
 
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -10,13 +11,28 @@ from alphabase.spectral_library.translate import mod_to_unimod_dict
 APPENDED_PREFIX = "a|"
 FORM_COLUMNS = ["sequence", "mods", "mod_sites"]
 LIBRARY_KEY = "library_key"
+REPORT_TOKEN = re.compile(r"\(UniMod:(\d+)\)|([A-Z])")
 
 
-def _library_keys(precursors: pd.DataFrame) -> pd.Series:
+def library_keys(precursors: pd.DataFrame) -> pd.Series:
     """Name each peptidoform as DIA-NN reads it: the sequence and its UniMod accessions by site.
 
     AlphaBase names that share an accession, such as ``Acetyl@Any_N-term`` and
     ``Acetyl@Protein_N-term``, give one key, whatever order the names are listed in.
+
+    Examples
+    --------
+    >>> import pandas as pd
+    >>> from scripts.dia_search.peptide_inputs import library_keys
+    >>> forms = pd.DataFrame(
+    ...     {
+    ...         "sequence": ["QAMSK", "LHCK"],
+    ...         "mods": ["Oxidation@M;Gln->pyro-Glu@Q^Any_N-term", ""],
+    ...         "mod_sites": ["3;1", ""],
+    ...     }
+    ... )
+    >>> library_keys(forms).tolist()
+    ['QAMSK|1:UniMod:28;3:UniMod:35', 'LHCK|']
     """
     patterns = {}
     for mods, sites in set(zip(precursors["mods"], precursors["mod_sites"], strict=True)):
@@ -31,19 +47,46 @@ def _library_keys(precursors: pd.DataFrame) -> pd.Series:
     return precursors["sequence"].astype(str) + "|" + placed
 
 
+def report_library_keys(modified_sequences: pd.Series) -> pd.Series:
+    """Name DIA-NN report precursors as :func:`library_keys` names library peptidoforms.
+
+    The report writes each accession after the residue it modifies and an N-terminal one before
+    the first residue, so the site is the number of residues before the accession, as in AlphaBase.
+
+    Examples
+    --------
+    >>> import pandas as pd
+    >>> from scripts.dia_search.peptide_inputs import report_library_keys
+    >>> report_library_keys(pd.Series(["Q(UniMod:28)AM(UniMod:35)SK", "(UniMod:4)LHVDPENFR"])).tolist()
+    ['QAMSK|1:UniMod:28;3:UniMod:35', 'LHVDPENFR|0:UniMod:4']
+    """
+    keys = {}
+    for modified in modified_sequences.unique():
+        if REPORT_TOKEN.sub("", modified):
+            raise ValueError(f"{modified!r} holds text other than residues and UniMod accessions")
+        residues, placed = [], []
+        for accession, residue in REPORT_TOKEN.findall(modified):
+            if residue:
+                residues.append(residue)
+            else:
+                placed.append((len(residues), f"UniMod:{accession}"))
+        keys[modified] = "".join(residues) + "|" + ";".join(f"{site}:{accession}" for site, accession in sorted(placed))
+    return modified_sequences.map(keys)
+
+
 def _merge_duplicate_precursors(precursors: pd.DataFrame) -> None:
     """Merge rows of one library precursor in place, retaining all sources.
 
     Reference digestion, intact appended inputs and reference forms can produce the same
     precursor. Combine their semicolon-separated protein indices only when the peptidoform as
-    DIA-NN reads it (:func:`_library_keys`), charge, decoy status, and labeling channel agree.
+    DIA-NN reads it (:func:`library_keys`), charge, decoy status, and labeling channel agree.
     Terminal eligibility is the union of the contributing rows.
 
     This runs after modification expansion: an appended-only acetylated precursor
     must not acquire a reference source that produced only the unmodified form.
     Distinct sequences, including substring predictions, are never merged.
     """
-    precursors[LIBRARY_KEY] = _library_keys(precursors)
+    precursors[LIBRARY_KEY] = library_keys(precursors)
     keys = [LIBRARY_KEY, "charge"]
     keys.extend(column for column in ("decoy", "labeling_channel") if column in precursors)
     duplicate_mask = precursors.duplicated(keys, keep=False)
@@ -225,7 +268,7 @@ def prepare_tryptic_library(  # noqa: PLR0913
     speclib.add_modifications()
     speclib.add_special_modifications()
     speclib.add_peptide_labeling()
-    digested = set(_library_keys(speclib.precursor_df))
+    digested = set(library_keys(speclib.precursor_df))
     listed = [speclib.precursor_df]
     if appended_forms is not None:
         listed.append(_predicted_form_precursors(peptides, appended_forms))
@@ -239,6 +282,6 @@ def prepare_tryptic_library(  # noqa: PLR0913
     speclib.calc_and_clip_precursor_mz()
     _merge_duplicate_precursors(speclib.precursor_df)
 
-    keys = _library_keys(forms)
-    in_library = keys.isin(set(_library_keys(speclib.precursor_df)))
+    keys = library_keys(forms)
+    in_library = keys.isin(set(library_keys(speclib.precursor_df)))
     return forms.loc[in_library].assign(in_digest=keys.loc[in_library].isin(digested)).reset_index(drop=True)
