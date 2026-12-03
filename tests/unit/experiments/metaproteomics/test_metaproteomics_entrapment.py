@@ -40,7 +40,7 @@ def test_prediction_exclusion_includes_low_scores_and_every_beam(tmp_path):
         {
             "peptide_prediction_detokenized_unmodified": ["ACDEFGHIK", "PEPTAGIDEK", "PEPTGAIDEK"],
             "sequence_with_bags": ["ACDE[FG]HIK", "PEPT[AG]IDEK", "[PEPTGAIDEK]"],
-            "score": [0.99, 0.1, -0.7],
+            "uncalibrated_score": [0.99, 0.1, -0.7],
             "beam_rank": [0, 5, 9],
         }
     ).to_csv(path, index=False)
@@ -90,7 +90,7 @@ def control_inputs(tmp_path):
         {
             "peptide_prediction_detokenized_unmodified": ["ACDEFGHIK", "ESDNFPFFER", "INAEHSNIHK"],
             "sequence_with_bags": ["ACDE[FG]HIK", "[ESDNFPFFER]", "[INAEHSNIH]K"],
-            "score": [0.99, 0.99, 0.99],
+            "uncalibrated_score": [0.99, 0.99, 0.99],
         }
     ).to_csv(predictions, index=False)
     (source / "inputs" / "COMPLETE.json").write_text(json.dumps({"runs": [{"prediction": str(predictions)}]}))

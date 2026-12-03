@@ -10,14 +10,14 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
-from alphanovo.cli import dda_search, pseudo_fdr
+from alphanovo.cli import candidate_selection, dda_search
 from alphanovo.constants.search import APPENDED_PREFIX, DECOY_PREFIX
 from alphanovo.utils.anchor_bag_matcher import parse_pattern
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
-    PREDICTION_COLUMN_SCORE,
+    PREDICTION_COLUMN_UNCALIBRATED_SCORE,
 )
 from alphanovo.utils.fragpipe import write_fragpipe_manifest
 from alphanovo.utils.io import concatenate_files, json2dict
@@ -29,7 +29,7 @@ PREDICTION_COLUMNS = frozenset(
         PREDICTION_COLUMN_BAGS,
         PREDICTION_COLUMN_PEPTIDE_MODIFIED,
         PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
-        PREDICTION_COLUMN_SCORE,
+        PREDICTION_COLUMN_UNCALIBRATED_SCORE,
     }
 )
 
@@ -183,7 +183,7 @@ def extract_observations(predictions: pd.DataFrame, selection: dict) -> pd.DataF
     Parameters
     ----------
     predictions : pandas.DataFrame
-        Predictions of one acquisition that passed its pseudo-FDR score cutoff.
+        Predictions of one acquisition that passed its calibrated score cutoff.
     selection : dict
         ``min_length`` and ``min_resolved`` thresholds.
 
@@ -208,12 +208,12 @@ def extract_observations(predictions: pd.DataFrame, selection: dict) -> pd.DataF
 
 
 def prepare_inputs(config: dict) -> Path:
-    """Filter predictions at the configured pseudo-FDR and save the eligible ones per acquisition.
+    """Filter predictions at the configured predicted error and save the eligible ones per acquisition.
 
-    Labels are the accepted matches of the pooled reference-only search. Each acquisition gets its
-    own score cutoff from its own labelled spectra, so every discovery set is the union of its
-    acquisitions and a held-out acquisition never informs the cutoff of a discovery one. A
-    prediction agrees with its label under the reference matching rule of ``discovery``.
+    Each acquisition gets its own calibrated score cutoff from its own predictions, so every discovery
+    set is the union of its acquisitions and a held-out acquisition never informs the cutoff of a
+    discovery one. Labels are the accepted matches of the pooled reference-only search. An accepted
+    prediction that disagrees with its label under the reference matching rule of ``discovery`` is dropped.
 
     Parameters
     ----------
@@ -234,15 +234,15 @@ def prepare_inputs(config: dict) -> Path:
     for row in rows:
         row["prediction"] = row.pop("prediction_csv")
 
-    filtered = destination / "pseudo_fdr"
-    pseudo_fdr.run(
+    filtered = destination / "candidate_selection"
+    candidate_selection.run(
         {
             "paths": {"output_dir": str(filtered)},
             "acquisitions": {row["sample"]: row["prediction"] for row in rows},
             "psm_reports": [str(path) for path in dda_search.find_psm_reports(root / "searches" / "pooled_standard")],
             "groups": {row["sample"]: [row["sample"]] for row in rows},
             "filtering": "group",
-            "fdr": config["selection"]["fdr"],
+            "predicted_error": config["selection"]["predicted_error"],
             "mass_equiv_max_substitutions": config["discovery"]["mass_equiv_max_substitutions"],
         }
     )

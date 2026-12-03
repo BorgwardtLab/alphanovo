@@ -89,7 +89,7 @@ def test_extend_fasta_appends_only_novel_peptides(
     pd.DataFrame(
         {
             "peptide_prediction_detokenized_unmodified": ["peptidek", "EPTID", "TIDEK", "NEWPEP"],
-            "score": [0.92, 0.85, 0.82, 0.95],
+            "uncalibrated_score": [0.92, 0.85, 0.82, 0.95],
         }
     ).to_csv(predictions_path, index=False)
 
@@ -117,7 +117,7 @@ def test_peptides_reaching_only_noncanonical_entries_are_appended_in_reference_s
     pd.DataFrame(
         {
             "peptide_prediction_detokenized_unmodified": ["PEPTIDE", "WALLNGK", "NEWPEPK", "KKNEWK"],
-            "score": [0.9] * 4,
+            "uncalibrated_score": [0.9] * 4,
             "sequence_with_bags": ["PEPTIDE", "WA[LL]NGK", "NEW[EP]PK", "KKNEWK"],
         }
     ).to_csv(predictions_path, index=False)
@@ -153,7 +153,7 @@ def test_coverage_requirement_keeps_bag_spellings_as_reference_explanations(exte
     pd.DataFrame(
         {
             "peptide_prediction_detokenized_unmodified": ["WQHYFMPTIDEK"] * 2,
-            "score": [0.9] * 2,
+            "uncalibrated_score": [0.9] * 2,
             "sequence_with_bags": ["WQHYFMPTIDEK", "WQ[HYFM]PTIDEK"],
         }
     ).to_csv(predictions_path, index=False)
@@ -170,9 +170,9 @@ def test_carbamidomethyl_amine_rule_keeps_reference_peptides_with_an_added_glyci
     fasta_path, predictions_path, output_path = extend_fasta_paths
     write_fasta(fasta_path, {"prot1": "MKAAPTIDERWWPEKTHDER"})
     predictions = ["GAAPTIDER", "WWPEGKTHDER", "WWPEKTHGDER", "AAGPTIDER"]
-    pd.DataFrame({"peptide_prediction_detokenized_unmodified": predictions, "score": [0.9] * len(predictions)}).to_csv(
-        predictions_path, index=False
-    )
+    pd.DataFrame(
+        {"peptide_prediction_detokenized_unmodified": predictions, "uncalibrated_score": [0.9] * len(predictions)}
+    ).to_csv(predictions_path, index=False)
     options = FilterOptions(score_min=0.5, use_anchor_bags=False, carbamidomethyl_amines=carbamidomethyl_amines)
     extend_fasta([str(predictions_path)], [fasta_path], output_path, options)
     entries = read_fasta_entries(output_path)
@@ -186,7 +186,7 @@ def test_extend_fasta_no_peptides_pass_filter(extend_fasta_paths: tuple[Path, Pa
     pd.DataFrame(
         {
             "peptide_prediction_detokenized_unmodified": [test_peptide_with_k, "EPTID"],
-            "score": [0.5, 0.4],
+            "uncalibrated_score": [0.5, 0.4],
         }
     ).to_csv(predictions_path, index=False)
 
@@ -212,7 +212,7 @@ def test_extend_fasta_writes_requested_log_file(extend_fasta_paths: tuple[Path, 
     pd.DataFrame(
         {
             "peptide_prediction_detokenized_unmodified": ["NOVELPEP"],
-            "score": [0.95],
+            "uncalibrated_score": [0.95],
         }
     ).to_csv(predictions_path, index=False)
     log_path = tmp_path / "logs" / "custom.log"
@@ -274,7 +274,7 @@ class TestIndependentPeptideFiltering:
             {
                 "peptide_prediction_detokenized_unmodified": ["ACDEFGHI"] * 2,
                 "sequence_with_bags": bags,
-                "score": [0.95] * 2,
+                "uncalibrated_score": [0.95] * 2,
             }
         ).to_csv(predictions_path, index=False)
 
@@ -298,7 +298,7 @@ class TestIndependentPeptideFiltering:
             sample: pd.DataFrame(
                 {
                     "peptide_prediction_detokenized_unmodified": peptides,
-                    "score": [0.95] * len(peptides),
+                    "uncalibrated_score": [0.95] * len(peptides),
                     "raw_name": f"20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_{sample}",
                 }
             )
@@ -341,7 +341,7 @@ class TestIndependentPeptideFiltering:
         pd.DataFrame(
             {
                 "peptide_prediction_detokenized_unmodified": ["PEPTIDEK", "MPEPTIDEK"],
-                "score": [0.95, 0.95],
+                "uncalibrated_score": [0.95, 0.95],
                 "sequence_with_bags": ["[PEPTIDEK]", "MPEPTIDEK"],
             }
         ).to_csv(predictions_path, index=False)
@@ -366,7 +366,7 @@ class TestIndependentPeptideFiltering:
         pd.DataFrame(
             {
                 "peptide_prediction_detokenized_unmodified": ["ABCDEFGHIJ", "XXABCDEFGHIJXX"],
-                "score": [0.95, 0.95],
+                "uncalibrated_score": [0.95, 0.95],
                 "sequence_with_bags": ["ABCD[EFGH]IJ", "XXABCDEFGHIJXX"],
             }
         ).to_csv(predictions_path, index=False)
@@ -390,7 +390,7 @@ class TestIndependentPeptideFiltering:
         pd.DataFrame(
             {
                 "peptide_prediction_detokenized_unmodified": ["   ", "ABCDEFGHIJ"],
-                "score": [0.95, 0.95],
+                "uncalibrated_score": [0.95, 0.95],
                 "sequence_with_bags": ["UNUSED", "ABCD[EFGH]IJ"],
             }
         ).to_csv(predictions_path, index=False)
@@ -417,7 +417,7 @@ class TestIndependentPeptideFiltering:
         pd.DataFrame(
             {
                 "peptide_prediction_detokenized_unmodified": ["ABCDEFGHIJ", "XXABCDEFGHIJXX"],
-                "score": [0.95, 0.95],
+                "uncalibrated_score": [0.95, 0.95],
                 "sequence_with_bags": ["ABCD[EFGH]IJ", "XXABCDEFGHIJXX"],
             }
         ).to_csv(predictions_path, index=False)
@@ -443,7 +443,7 @@ class TestIndependentPeptideFiltering:
         pd.DataFrame(
             {
                 "peptide_prediction_detokenized_unmodified": ["ABCDEFGHIJ", "XXABCDEFGHIJXX"],
-                "score": [0.95, 0.95],
+                "uncalibrated_score": [0.95, 0.95],
             }
         ).to_csv(predictions_path, index=False)
 
@@ -473,7 +473,7 @@ class TestIndependentPeptideFiltering:
                     "XXABCDEFGHIJXX",
                     "TOTALLYNOVEL",
                 ],
-                "score": [0.95, 0.95, 0.95],
+                "uncalibrated_score": [0.95, 0.95, 0.95],
             }
         ).to_csv(predictions_path, index=False)
 
@@ -501,7 +501,7 @@ class TestIndependentPeptideFiltering:
         pd.DataFrame(
             {
                 "peptide_prediction_detokenized_unmodified": ["PENTIDE", "XXPENTIDEXX"],
-                "score": [0.95, 0.95],
+                "uncalibrated_score": [0.95, 0.95],
             }
         ).to_csv(predictions_path, index=False)
 
@@ -539,7 +539,7 @@ class TestIndependentPeptideFiltering:
             {
                 "peptide_prediction_detokenized_unmodified": [unmodified],
                 "peptide_prediction_detokenized": [modified],
-                "score": [0.95],
+                "uncalibrated_score": [0.95],
             }
         ).to_csv(predictions_path, index=False)
 
@@ -567,7 +567,7 @@ class TestIndependentPeptideFiltering:
             {
                 "peptide_prediction_detokenized_unmodified": ["ACDCE"],
                 "peptide_prediction_detokenized": ["A[Carbamidomethyl@C]D[Carbamidomethyl@C]E"],
-                "score": [0.95],
+                "uncalibrated_score": [0.95],
             }
         ).to_csv(predictions_path, index=False)
 
@@ -596,7 +596,7 @@ class TestIndependentPeptideFiltering:
             {
                 "peptide_prediction_detokenized_unmodified": ["PEPCIDE"],
                 "peptide_prediction_detokenized": ["PEP[Carbamidomethyl@C]IDE"],
-                "score": [0.95],
+                "uncalibrated_score": [0.95],
             }
         ).to_csv(predictions_path, index=False)
 
@@ -628,7 +628,7 @@ def test_extend_fasta_copies_gzipped_input_fasta(tmp_path):
     pd.DataFrame(
         {
             "peptide_prediction_detokenized_unmodified": ["NEWPEP"],
-            "score": [0.95],
+            "uncalibrated_score": [0.95],
         }
     ).to_csv(predictions_path, index=False)
 
@@ -661,9 +661,9 @@ def multiple_reference_inputs(tmp_path: Path):
     ccp.write_text(">sp|CCP|CONTAMINANT description\nEEEEEKFFFFFR\n")
     predictions = tmp_path / "predictions.csv"
     peptides = ["AAAAAK", "CCCCCK", "EEEEEK", "PEPTIDEK", "MPEPTIDEK"]
-    pd.DataFrame({"peptide_prediction_detokenized_unmodified": peptides, "score": [0.95] * len(peptides)}).to_csv(
-        predictions, index=False
-    )
+    pd.DataFrame(
+        {"peptide_prediction_detokenized_unmodified": peptides, "uncalibrated_score": [0.95] * len(peptides)}
+    ).to_csv(predictions, index=False)
     return predictions, [reference, crap, ccp], tmp_path / "extended.fasta"
 
 

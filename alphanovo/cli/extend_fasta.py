@@ -31,7 +31,7 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
-    PREDICTION_COLUMN_SCORE,
+    PREDICTION_COLUMN_UNCALIBRATED_SCORE,
 )
 from alphanovo.utils.fasta_mapping import matched_peptides, parse_fasta, peptide_search, validate_fasta_format
 from alphanovo.utils.logging import configure_logging
@@ -153,7 +153,7 @@ def _load_filtered_peptides(
     The sample of each row is the well of its ``raw_name`` acquisition when the file pools
     acquisitions, and the sample of the file otherwise.
     """
-    prediction_cols = [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_SCORE]
+    prediction_cols = [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_UNCALIBRATED_SCORE]
     prediction_cols_with_bags = [*prediction_cols, PREDICTION_COLUMN_BAGS]
 
     load_bags = options.use_anchor_bags or options.require_full_coverage
@@ -169,7 +169,7 @@ def _load_filtered_peptides(
     df = pd.read_csv(path, usecols=columns)
     df = df.dropna(subset=prediction_cols)
 
-    scores = df[PREDICTION_COLUMN_SCORE]
+    scores = df[PREDICTION_COLUMN_UNCALIBRATED_SCORE]
     rows_total = len(df)
     if options.remove_precursor_penalty:
         scores = scores.where(scores >= 0, scores + 1)

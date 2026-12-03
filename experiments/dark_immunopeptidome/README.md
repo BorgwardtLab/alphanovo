@@ -1,27 +1,28 @@
 # Figure 6
 
 Figure 6 shows the noncanonical HLA class I peptides of four MPNST cell lines. The run
-861759 de novo predictions of the DDA runs are accepted at a pseudo-FDR level, appended to the
+1009357 de novo predictions of the DDA runs are accepted at a predicted error level, appended to the
 reference FASTA, and searched in the 23 DIA runs with DIA-NN. A DIA detection is
 noncanonical when no canonical protein explains it. Noncanonical peptides that match bovine,
 construct or reagent-bacterial proteins form a separate source-match population. The others
 are attributed to annotated ORFs, single genomic variants of the detecting cell line, or an
 exact genome or transcriptome frame, and the remainder are unassigned.
 
-Submit one SLURM chain per pseudo-FDR level from the repository root:
+Submit one SLURM chain per predicted error level from the repository root:
 
 ```bash
 uv sync --extra dev --extra figures
-uv run python -m experiments.dark_immunopeptidome.figure6_workflow --fdr 0.005 --fdr 0.01
+uv run python -m experiments.dark_immunopeptidome.figure6_workflow --predicted-error 0.05
 ```
 
 The chain runs the prediction selection and FASTA extension, the spectral library, the DIA
 search, the tables, the DIA example of panel l and the figure. `--from-stage` resubmits from a
 later stage. Each level writes to the `output_root` named in
-`figures.yaml`, which ends in `fdr_<level>/`. `tables` and `render` take the level as `--fdr` when run alone, for example:
+`figures.yaml`, which ends in `predicted_error_<level>/`. `tables` and `render` take the level as `--predicted-error` when run
+alone, for example:
 
 ```bash
-uv run python -m experiments.dark_immunopeptidome.render --fdr 0.01
+uv run python -m experiments.dark_immunopeptidome.render --predicted-error 0.05
 ```
 
 `figures.yaml` holds the inputs, outputs, settings and stage resources. Relative paths resolve

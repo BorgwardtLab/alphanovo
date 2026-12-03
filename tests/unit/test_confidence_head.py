@@ -250,7 +250,7 @@ def test_second_pass_reproduces_the_decode_token_probabilities(
     torch.testing.assert_close(probability[scored], token_scores[scored])
 
 
-def test_predict_step_states_the_head_confidence_of_the_best_candidates(
+def test_predict_step_states_the_calibrated_score_of_the_best_candidates(
     beam_model: AlphaNovo, create_test_batch: callable, head_config: ConfidenceHeadConfig
 ) -> None:
     batch = create_test_batch(batch_size=3, n_peaks=20)
@@ -261,8 +261,8 @@ def test_predict_step_states_the_head_confidence_of_the_best_candidates(
 
     torch.testing.assert_close(output.conf, without_head.conf)
     torch.testing.assert_close(output.prediction, without_head.prediction)
-    assert ((output.head_confidence[:, :2] > 0) & (output.head_confidence[:, :2] < 1)).all()
-    assert output.head_confidence[:, 2:].isnan().all()
+    assert ((output.calibrated_score[:, :2] > 0) & (output.calibrated_score[:, :2] < 1)).all()
+    assert output.calibrated_score[:, 2:].isnan().all()
     described = output.prediction[:, :2]
     residues = residue_tokens(described, beam_model.alphabet.padding_idx, beam_model.alphabet.eos_idx)
     assert output.token_scores.shape == output.prediction.shape
@@ -284,15 +284,15 @@ def test_custom_feature_config_round_trips_through_checkpoint_and_predict(
 
     beam_model.confidence_head = loaded
     output = beam_model.predict_step(create_test_batch(batch_size=2, n_peaks=20), 0)
-    assert ((output.head_confidence[:, :2] > 0) & (output.head_confidence[:, :2] < 1)).all()
-    assert output.head_confidence[:, 2:].isnan().all()
+    assert ((output.calibrated_score[:, :2] > 0) & (output.calibrated_score[:, :2] < 1)).all()
+    assert output.calibrated_score[:, 2:].isnan().all()
 
 
 def test_predictions_leave_the_residue_probabilities_of_undescribed_candidates_empty() -> None:
     output = InferenceOutput(
         prediction=torch.tensor([[5, 6, 7], [5, 7, 6]]),
         token_scores=torch.tensor([[0.0, 0.9, 0.8], [math.nan, math.nan, math.nan]]),
-        head_confidence=torch.tensor([0.7, math.nan]),
+        calibrated_score=torch.tensor([0.7, math.nan]),
     )
 
     assert output.to_df()["aa_scores"].tolist() == [[0.0, pytest.approx(0.9), pytest.approx(0.8)], []]

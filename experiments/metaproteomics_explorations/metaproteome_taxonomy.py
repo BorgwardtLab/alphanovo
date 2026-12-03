@@ -28,7 +28,7 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 
-from alphanovo.cli.pseudo_fdr import translate_modifications
+from alphanovo.cli.candidate_selection import translate_modifications
 from alphanovo.constants import CHARGED_FRAG_TYPES
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern

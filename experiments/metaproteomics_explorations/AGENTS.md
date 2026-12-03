@@ -17,10 +17,12 @@ once; a rerun of a stage writes to a new directory.
 
 ## Candidates
 
-The score cutoff is a pseudo-FDR, not a fixed score (user, 2026-11-10). The reference-only
-searches run first, and `alphanovo.cli.pseudo_fdr` takes the accepted matches of `pooled_standard`
-as labels. For each acquisition separately, the cutoff is the lowest score at which at least
-1 − `selection.fdr` of its labelled top predictions agree with their label. A prediction agrees
+The score cutoff comes from the calibrated score, the confidence head's probability that a prediction
+is right (user, 2026-12-03, replacing the pseudo-FDR cutoff of 2026-11-10). For each acquisition
+separately, `alphanovo.cli.candidate_selection` accepts the top predictions from the highest calibrated
+score down while their mean predicted error, 1 − calibrated score, stays at or below
+`selection.predicted_error`. The reference-only searches run first, and their accepted matches of
+`pooled_standard` are the labels. Labels do not set the cutoff. A prediction agrees
 when it has the label's residues and modifications, with I and L equivalent and residue order
 inside its own bags ignored, or when its unmodified sequence reaches the label's through up to
 `discovery.mass_equiv_max_substitutions` isobaric substitutions. The label's sequence with
@@ -92,7 +94,7 @@ b/y fragments at the expanded search's fragment tolerance.
 ## Outputs
 
 Under `paths.output_dir`: `search_inputs/` and `searches/`, `inputs/` (per-acquisition cutoffs under
-`pseudo_fdr/`, eligible predictions, cohort and folds), `sequence_preparation/` (discovery
+`candidate_selection/`, eligible predictions, cohort and folds), `sequence_preparation/` (discovery
 filtering), `reporting/summary/` (search yields),
 `taxonomy/`, `validation/{reinjection,pooled}/` (recovery and catalogue omissions) and
 `artwork/{main,supplement}/`. Temporary files go under `scratch_root`.

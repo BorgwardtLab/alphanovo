@@ -67,11 +67,13 @@ def test_mass_sorted_predictions_restore_all_candidates(prediction_controller, w
     original, sorted_predictions = frames
     # Changing the padded peak width can round token and peptide scores differently.
     pd.testing.assert_frame_equal(
-        original.drop(columns=["score", "aa_scores"]),
-        sorted_predictions.drop(columns=["score", "aa_scores"]),
+        original.drop(columns=["uncalibrated_score", "aa_scores"]),
+        sorted_predictions.drop(columns=["uncalibrated_score", "aa_scores"]),
         check_exact=True,
     )
-    np.testing.assert_allclose(original["score"], sorted_predictions["score"], rtol=0, atol=score_atol)
+    np.testing.assert_allclose(
+        original["uncalibrated_score"], sorted_predictions["uncalibrated_score"], rtol=0, atol=score_atol
+    )
     np.testing.assert_allclose(
         np.stack(original["aa_scores"]), np.stack(sorted_predictions["aa_scores"]), rtol=0, atol=score_atol
     )

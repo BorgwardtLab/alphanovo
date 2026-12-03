@@ -87,9 +87,9 @@ def predicted_forms(prediction_csv: Path, sequences: set[str]) -> dict[str, set[
     """
     frame = pd.read_csv(
         prediction_csv,
-        usecols=["peptide_prediction", "peptide_prediction_detokenized_unmodified", "score"],
+        usecols=["peptide_prediction", "peptide_prediction_detokenized_unmodified", "uncalibrated_score"],
     ).dropna()
-    frame = frame.loc[frame["score"] >= MIN_SCORE]
+    frame = frame.loc[frame["uncalibrated_score"] >= MIN_SCORE]
     normalized = frame["peptide_prediction_detokenized_unmodified"].map(normalize_peptide_sequence)
     forms: defaultdict[str, set[tuple[tuple[int, str], ...]]] = defaultdict(set)
     for sequence, tokens in zip(normalized, frame["peptide_prediction"], strict=True):

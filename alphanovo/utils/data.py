@@ -12,7 +12,8 @@ import pandas as pd
 from joblib import Parallel, delayed
 from tqdm import tqdm
 
-PREDICTION_COLUMN_SCORE = "score"
+PREDICTION_COLUMN_UNCALIBRATED_SCORE = "uncalibrated_score"
+PREDICTION_COLUMN_CALIBRATED_SCORE = "calibrated_score"
 PREDICTION_COLUMN_PEPTIDE_UNMODIFIED = "peptide_prediction_detokenized_unmodified"
 PREDICTION_COLUMN_PEPTIDE_MODIFIED = "peptide_prediction_detokenized"
 PREDICTION_COLUMN_BAGS = "sequence_with_bags"
@@ -29,7 +30,7 @@ def canonicalize_predictions(
     Parameters
     ----------
     df : pd.DataFrame
-        Prediction table with ``spec_idx`` and ``score`` columns.
+        Prediction table with ``spec_idx`` and ``uncalibrated_score`` columns.
     beam_zero_only : bool, optional
         If ``True`` (default), filter to ``beam_rank == 0`` and deduplicate on
         ``spec_idx``.  If ``False``, keep all beams and deduplicate on
@@ -40,12 +41,12 @@ def canonicalize_predictions(
     pd.DataFrame
         Sorted and deduplicated prediction table.
     """
-    missing = {"spec_idx", PREDICTION_COLUMN_SCORE} - set(df.columns)
+    missing = {"spec_idx", PREDICTION_COLUMN_UNCALIBRATED_SCORE} - set(df.columns)
     if missing:
         raise ValueError(f"Predictions DataFrame missing required columns: {sorted(missing)}")
 
     df = df.copy()
-    df[PREDICTION_COLUMN_SCORE] = pd.to_numeric(df[PREDICTION_COLUMN_SCORE], errors="raise")
+    df[PREDICTION_COLUMN_UNCALIBRATED_SCORE] = pd.to_numeric(df[PREDICTION_COLUMN_UNCALIBRATED_SCORE], errors="raise")
 
     if beam_zero_only and "beam_rank" in df.columns:
         df = df[df["beam_rank"] == 0]
@@ -61,7 +62,7 @@ def canonicalize_predictions(
         ascending.append(True)
         dedup_subset.append("beam_rank")
 
-    sort_by.append(PREDICTION_COLUMN_SCORE)
+    sort_by.append(PREDICTION_COLUMN_UNCALIBRATED_SCORE)
     ascending.append(False)
 
     df = df.sort_values(

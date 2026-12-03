@@ -457,7 +457,7 @@ class TestPredictionBlocks:
             conf=torch.tensor([[0.9, 0.8]]),
             spec_idx=torch.tensor([0]),
             chosen_direction=torch.tensor([[0, 1]]),
-            head_confidence=torch.tensor([[0.7, float("nan")]]),
+            calibrated_score=torch.tensor([[0.7, float("nan")]]),
         )
 
         predictions_df = next(controller._split_prediction_blocks([mock_output], 1))
@@ -466,7 +466,7 @@ class TestPredictionBlocks:
         assert predictions_df["isolation_window_lower_offset"].tolist() == pytest.approx([0.4, 0.4])
         assert predictions_df["isolation_window_upper_offset"].tolist() == pytest.approx([0.6, 0.6])
         assert predictions_df["chosen_direction"].tolist() == ["n_to_c", "c_to_n"]
-        assert predictions_df["head_confidence"].tolist() == pytest.approx([0.7, float("nan")], nan_ok=True)
+        assert predictions_df["calibrated_score"].tolist() == pytest.approx([0.7, float("nan")], nan_ok=True)
 
     def test_prediction_blocks_sort_and_deduplicate_by_spec_idx(self, controller):
         """Duplicate spectra should collapse to the highest-score row per beam."""
@@ -503,7 +503,7 @@ class TestPredictionBlocks:
         predictions_df = next(controller._split_prediction_blocks([mock_output], 2))
 
         assert predictions_df["spec_idx"].tolist() == [2, 5]
-        assert predictions_df["score"].tolist() == pytest.approx([0.2, 0.9])
+        assert predictions_df["uncalibrated_score"].tolist() == pytest.approx([0.2, 0.9])
         assert predictions_df["beam_rank"].tolist() == [0, 0]
 
     def test_prediction_blocks_equal_one_block(self, controller):

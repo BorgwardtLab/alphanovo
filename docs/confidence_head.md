@@ -9,7 +9,8 @@ After the decode, both decoders read the best candidates of each spectrum (up to
 the decoders report about each residue with candidate-level evidence, such as the decode score, the precursor mass error
 and how the candidate compares with the other candidates of its spectrum. It writes two outputs:
 
-- `head_confidence`: the probability that the candidate is the peptide of its spectrum.
+- `calibrated_score`: the probability that the candidate is the peptide of its spectrum. The decode score stays in
+  `uncalibrated_score`.
 - `aa_scores`: the probability that each residue is correct, in place of the decoder's token probabilities.
 
 The head does not reorder candidates. Candidates behind the 20th get no confidence.
@@ -34,6 +35,6 @@ For an Arrow data set, use `data.dataset_type=streaming inference.sort_by_precur
 
 ## Inference
 
-Inference runs the head whenever the checkpoint holds one. Without a head, predictions have no `head_confidence` column
+Inference runs the head whenever the checkpoint holds one. Without a head, predictions have no `calibrated_score` column
 and `aa_scores` holds the decoder's token probabilities. Decode with the settings the head was fitted on, because the
 precursor match mode changes the scores the head reads.
