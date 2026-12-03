@@ -313,8 +313,7 @@ def _prepare_search(config: dict, population: dict, runs: list[dict], database: 
 def prepare_reference_searches(config: dict) -> Path:
     """Build the reference target/decoy FASTA and configurations of the reference-only searches.
 
-    These searches need no candidates, and their accepted matches label the spectra on which the
-    prediction score cutoffs are calibrated, so they are prepared and run first. When
+    These searches need no predictions or candidates, so they are prepared and run first. When
     ``reference_searches`` names the ``searches`` directory of an earlier run with the same
     references and acquisitions, its reference-only searches are linked under ``searches``
     instead of being searched again.
