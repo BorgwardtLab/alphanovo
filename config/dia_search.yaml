@@ -41,6 +41,7 @@ workflow:
 
 speclib:
   appended_forms: null
+  reference_forms: null
 
 diann:
   qvalue: 0.01

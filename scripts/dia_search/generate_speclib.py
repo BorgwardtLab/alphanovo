@@ -194,15 +194,19 @@ def _build_tryptic_speclib(  # noqa: PLR0913
     var_mods: list[str],
     max_var_mods: int,
     appended_forms: Path | None,
+    reference_forms: Path | None,
     device: str,
 ) -> None:
-    """Digest reference proteins natively and add intact appended peptides.
+    """Digest reference proteins natively and add reference forms and intact appended peptides.
 
     Internal cleavage sites never fragment or exclude appended peptides, and
     leading methionines are retained. Reference digestion and modification rules
     are unchanged. With ``appended_forms``, appended peptides enter only in the
-    listed modified forms. Modifications are written as UniMod accessions so
-    DIA-NN reads every library modification without name declarations.
+    listed modified forms. With ``reference_forms``, the forms ``extend_fasta`` explains
+    predictions by also enter on the reference proteins that contain them, and the forms in
+    the library are written beside it as ``<output stem>.reference_forms.tsv``. Modifications
+    are written as UniMod accessions so DIA-NN reads every library modification without
+    name declarations.
     """
     logger.info("Step 1: Loading generic spectral prediction models...")
     model_mgr = ModelManager(device=device)
@@ -230,8 +234,23 @@ def _build_tryptic_speclib(  # noqa: PLR0913
         missed_cleavages,
     )
     forms = None if appended_forms is None else pd.read_csv(appended_forms, sep="\t", dtype=str, keep_default_na=False)
-    prepare_tryptic_library(speclib, fasta, min_len=min_len, max_len=max_len, appended_forms=forms)
+    references = (
+        None if reference_forms is None else pd.read_csv(reference_forms, sep="\t", dtype=str, keep_default_na=False)
+    )
+    placed = prepare_tryptic_library(
+        speclib, fasta, min_len=min_len, max_len=max_len, appended_forms=forms, reference_forms=references
+    )
     logger.info("  Reference + appended precursors: {:,}", len(speclib.precursor_df))
+    if references is not None:
+        placed_path = output_dir / f"{Path(output_name).stem}.reference_forms.tsv"
+        placed.to_csv(placed_path, sep="\t", index=False)
+        logger.info(
+            "  Reference forms: {:,} listed, {:,} in the library, {:,} of them outside the digestion, written to {}",
+            len(references[["sequence", "mods", "mod_sites"]].drop_duplicates()),
+            len(placed),
+            int((~placed["in_digest"]).sum()),
+            placed_path,
+        )
 
     logger.info("Step 3: Predicting RT/CCS/MS2 for {:,} precursors...", len(speclib.precursor_df))
     speclib.predict_all()
@@ -264,6 +283,9 @@ def main(  # noqa: PLR0913
     appended_forms: Path | None = typer.Option(
         None, help="[tryptic] TSV of appended-peptide forms (sequence, mods, mod_sites); replaces their mod expansion"
     ),
+    reference_forms: Path | None = typer.Option(
+        None, help="[tryptic] TSV of reference forms from extend_fasta (sequence, mods, mod_sites), added as written"
+    ),
     min_len: int = typer.Option(8, help="Minimum peptide length"),
     max_len: int = typer.Option(14, help="Maximum peptide length"),
     charge_min: int = typer.Option(1, help="Minimum charge state"),
@@ -273,8 +295,8 @@ def main(  # noqa: PLR0913
     """Generate a DIA library with reference-only digestion and intact appended peptides."""
     if mode not in ("hla", "tryptic"):
         raise typer.BadParameter(f"mode must be 'hla' or 'tryptic', got {mode!r}")
-    if mode == "hla" and appended_forms is not None:
-        raise typer.BadParameter("--appended-forms applies to tryptic mode only")
+    if mode == "hla" and (appended_forms is not None or reference_forms is not None):
+        raise typer.BadParameter("--appended-forms and --reference-forms apply to tryptic mode only")
 
     output_dir.mkdir(parents=True, exist_ok=True)
     configure_logging(output_dir / "generate_speclib.log")
@@ -313,6 +335,7 @@ def main(  # noqa: PLR0913
         logger.info(f"  Fixed mods: {TRYPTIC_FIX_MODS}")
         logger.info(f"  Variable mods (<= {max_var_mods}): {parsed_var_mods}")
         logger.info(f"  Appended forms: {appended_forms or 'library modification rules'}")
+        logger.info(f"  Reference forms: {reference_forms or 'none'}")
         _build_tryptic_speclib(
             fasta,
             output_dir,
@@ -326,6 +349,7 @@ def main(  # noqa: PLR0913
             parsed_var_mods,
             max_var_mods,
             appended_forms,
+            reference_forms,
             device,
         )
 

@@ -19,6 +19,14 @@ def write_fasta(path: Path, entries: dict[str, str]) -> None:
             handle.write(f">{ident}\n{sequence}\n")
 
 
+def write_predictions(path: Path, columns: dict[str, list]) -> None:
+    """Write predictions, each unmodified prediction standing for its own detokenized prediction unless given."""
+    frame = pd.DataFrame(columns)
+    if "peptide_prediction_detokenized" not in frame:
+        frame["peptide_prediction_detokenized"] = frame["peptide_prediction_detokenized_unmodified"].str.upper()
+    frame.to_csv(path, index=False)
+
+
 def read_fasta_entries(path: Path) -> dict[str, str]:
     entries: dict[str, str] = {}
     current_id = None
@@ -86,12 +94,13 @@ def test_extend_fasta_appends_only_novel_peptides(
     fasta_path, predictions_path, output_path = extend_fasta_paths
     write_fasta(fasta_path, {"prot1": test_peptide_with_k, "prot2": test_peptide_acdil})
 
-    pd.DataFrame(
+    write_predictions(
+        predictions_path,
         {
             "peptide_prediction_detokenized_unmodified": ["peptidek", "EPTID", "TIDEK", "NEWPEP"],
             "uncalibrated_score": [0.92, 0.85, 0.82, 0.95],
-        }
-    ).to_csv(predictions_path, index=False)
+        },
+    )
 
     invoke_extend_fasta(
         predictions_path,
@@ -114,13 +123,14 @@ def test_extend_fasta_appends_only_novel_peptides(
 def test_peptides_reaching_only_noncanonical_entries_are_appended_in_reference_spelling(extend_fasta_paths) -> None:
     fasta_path, predictions_path, output_path = extend_fasta_paths
     write_fasta(fasta_path, {"sp|P1|A_HUMAN": "MKPEPTLDEK", "orf_1": "GGKWAILNGKGG", "orf_2": "RRWAILNGKRR"})
-    pd.DataFrame(
+    write_predictions(
+        predictions_path,
         {
             "peptide_prediction_detokenized_unmodified": ["PEPTIDE", "WALLNGK", "NEWPEPK", "KKNEWK"],
             "uncalibrated_score": [0.9] * 4,
             "sequence_with_bags": ["PEPTIDE", "WA[LL]NGK", "NEW[EP]PK", "KKNEWK"],
-        }
-    ).to_csv(predictions_path, index=False)
+        },
+    )
     options = FilterOptions(
         score_min=0.5,
         use_anchor_bags=False,
@@ -147,16 +157,55 @@ def test_peptides_reaching_only_noncanonical_entries_are_appended_in_reference_s
     assert manifest["alphanovo_1"]["class"] == "novel"
 
 
+PYRO_Q = "[Gln->pyro-Glu@Q^Any_N-term]"
+
+
+@pytest.mark.parametrize(
+    ("prediction", "bags", "noncanonical_window", "appended"),
+    [
+        (f"{PYRO_Q}GSGEGDFIAEGGGVR", "QGSGEGDFIAEGGGVR", "QGSGEGDFIAEGGGVR", ("alphanovo_nc_1", "QGSGEGDFIAEGGGVR")),
+        (f"{PYRO_Q}GSGEGDFIAEGGGVR", "QGSGEGDFIAEGGGVR", "EGSGEGDFIAEGGGVR", ("alphanovo_nc_1", "EGSGEGDFIAEGGGVR")),
+        (f"{PYRO_Q}GSGEGDFIAEGGGVR", "QGSGEGDFIAEGGGVR", "AGGSGEGDFIAEGGGVR", ("alphanovo_1", "QGSGEGDFIAEGGGVR")),
+        (f"{PYRO_Q}GSGEGDFIAEGGGVR", "QGSGEGDFIAEGGGVR", "ADSGEGDFIAEGGGVR", ("alphanovo_1", "QGSGEGDFIAEGGGVR")),
+        (f"{PYRO_Q}WHYPTIDEK", "Q[WHY]PTIDEK", "QYHWPTIDEK", ("alphanovo_nc_1", "QYHWPTIDEK")),
+        (f"{PYRO_Q}WHYPTIDEK", "[QW]HYPTIDEK", "WQHYPTIDEK", ("alphanovo_1", "QWHYPTIDEK")),
+    ],
+)
+def test_noncanonical_match_needs_a_spelling_the_predicted_form_fits(
+    extend_fasta_paths, prediction: str, bags: str, noncanonical_window: str, appended: tuple[str, str]
+) -> None:
+    """A pyroglutamate prediction matches a noncanonical window only when the window starts with Q or E."""
+    fasta_path, predictions_path, output_path = extend_fasta_paths
+    write_fasta(fasta_path, {"sp|P1|A_HUMAN": "MKPEPTLDEK", "orf_1": f"GGK{noncanonical_window}KK"})
+    write_predictions(
+        predictions_path,
+        {
+            "peptide_prediction_detokenized_unmodified": [prediction.replace(PYRO_Q, "Q")],
+            "peptide_prediction_detokenized": [prediction],
+            "sequence_with_bags": [bags],
+            "uncalibrated_score": [0.9],
+        },
+    )
+    extend_fasta(
+        [str(predictions_path)], [fasta_path], output_path, FilterOptions(score_min=0.5, canonical_prefixes=("sp|",))
+    )
+    name, sequence = appended
+    assert {
+        header.split()[0]: entry for header, entry in read_fasta_entries(output_path).items() if header[:2] == "a|"
+    } == {f"a|{name}|{name}": sequence}
+
+
 def test_coverage_requirement_keeps_bag_spellings_as_reference_explanations(extend_fasta_paths) -> None:
     fasta_path, predictions_path, output_path = extend_fasta_paths
     write_fasta(fasta_path, {"prot1": "MKAAWQMFYHPTIDEKAAGG"})
-    pd.DataFrame(
+    write_predictions(
+        predictions_path,
         {
             "peptide_prediction_detokenized_unmodified": ["WQHYFMPTIDEK"] * 2,
             "uncalibrated_score": [0.9] * 2,
             "sequence_with_bags": ["WQHYFMPTIDEK", "WQ[HYFM]PTIDEK"],
-        }
-    ).to_csv(predictions_path, index=False)
+        },
+    )
     options = FilterOptions(score_min=0.5, use_mass_equiv=False, require_full_coverage=True)
     extend_fasta([str(predictions_path)], [fasta_path], output_path, options)
     assert read_fasta_entries(output_path) == {"prot1": "MKAAWQMFYHPTIDEKAAGG"}
@@ -170,25 +219,66 @@ def test_carbamidomethyl_amine_rule_keeps_reference_peptides_with_an_added_glyci
     fasta_path, predictions_path, output_path = extend_fasta_paths
     write_fasta(fasta_path, {"prot1": "MKAAPTIDERWWPEKTHDER"})
     predictions = ["GAAPTIDER", "WWPEGKTHDER", "WWPEKTHGDER", "AAGPTIDER"]
-    pd.DataFrame(
-        {"peptide_prediction_detokenized_unmodified": predictions, "uncalibrated_score": [0.9] * len(predictions)}
-    ).to_csv(predictions_path, index=False)
+    write_predictions(
+        predictions_path,
+        {"peptide_prediction_detokenized_unmodified": predictions, "uncalibrated_score": [0.9] * len(predictions)},
+    )
     options = FilterOptions(score_min=0.5, use_anchor_bags=False, carbamidomethyl_amines=carbamidomethyl_amines)
     extend_fasta([str(predictions_path)], [fasta_path], output_path, options)
     entries = read_fasta_entries(output_path)
     assert sorted(sequence for name, sequence in entries.items() if name != "prot1") == sorted(appended or predictions)
 
 
+def test_reference_forms_list_library_forms_and_keep_left_out_peptides_as_reference(extend_fasta_paths) -> None:
+    """A form whose modification neither the library writes nor a reading explains is not listed."""
+    fasta_path, predictions_path, output_path = extend_fasta_paths
+    write_fasta(fasta_path, {"prot1": "MKEFTPPVQAAYQKWWPEKTHDERSPEPTIDEKAA"})
+    write_predictions(
+        predictions_path,
+        {
+            "peptide_prediction_detokenized_unmodified": ["QFTPPVQAAYQK", "WWPEGKTHDER", "SPEPTIDEK", "NEWPEPK"],
+            "peptide_prediction_detokenized": [
+                "[Gln->pyro-Glu@Q^Any_N-term]FTPPVQAAYQK",
+                "WWPEGKTHDER",
+                "[Phospho@S]PEPTIDEK",
+                "NEWPEPK",
+            ],
+            "uncalibrated_score": [0.9] * 4,
+        },
+    )
+    result = extend_fasta(
+        [str(predictions_path)], [fasta_path], output_path, FilterOptions(score_min=0.5, use_anchor_bags=False)
+    )
+    forms = pd.read_csv(output_path.with_suffix(".reference_forms.tsv"), sep="\t", dtype=str, keep_default_na=False)
+    assert forms.to_dict("records") == [
+        {
+            "sequence": "EFTPPVQAAYQK",
+            "mods": "Glu->pyro-Glu@E^Any_N-term",
+            "mod_sites": "1",
+            "peptide_prediction_detokenized": "[Gln->pyro-Glu@Q^Any_N-term]FTPPVQAAYQK",
+        },
+        {
+            "sequence": "WWPEKTHDER",
+            "mods": "Carbamidomethyl@K",
+            "mod_sites": "5",
+            "peptide_prediction_detokenized": "WWPEGKTHDER",
+        },
+    ]
+    assert result.stats.reference_forms_left_out == 1
+    assert [sequence for name, sequence in read_fasta_entries(output_path).items() if name != "prot1"] == ["NEWPEPK"]
+
+
 def test_extend_fasta_no_peptides_pass_filter(extend_fasta_paths: tuple[Path, Path, Path], test_peptide_with_k) -> None:
     fasta_path, predictions_path, output_path = extend_fasta_paths
     write_fasta(fasta_path, {"prot1": test_peptide_with_k})
 
-    pd.DataFrame(
+    write_predictions(
+        predictions_path,
         {
             "peptide_prediction_detokenized_unmodified": [test_peptide_with_k, "EPTID"],
             "uncalibrated_score": [0.5, 0.4],
-        }
-    ).to_csv(predictions_path, index=False)
+        },
+    )
 
     result = invoke_extend_fasta(
         predictions_path,
@@ -209,12 +299,13 @@ def test_extend_fasta_no_peptides_pass_filter(extend_fasta_paths: tuple[Path, Pa
 def test_extend_fasta_writes_requested_log_file(extend_fasta_paths: tuple[Path, Path, Path], tmp_path: Path) -> None:
     fasta_path, predictions_path, output_path = extend_fasta_paths
     write_fasta(fasta_path, {"prot1": "PEPTIDE"})
-    pd.DataFrame(
+    write_predictions(
+        predictions_path,
         {
             "peptide_prediction_detokenized_unmodified": ["NOVELPEP"],
             "uncalibrated_score": [0.95],
-        }
-    ).to_csv(predictions_path, index=False)
+        },
+    )
     log_path = tmp_path / "logs" / "custom.log"
     log_path.parent.mkdir()
 
@@ -270,13 +361,14 @@ class TestIndependentPeptideFiltering:
         bags = ["ACDEF[GH]I", "ACDEFGHI"]
         if reverse:
             bags.reverse()
-        pd.DataFrame(
+        write_predictions(
+            predictions_path,
             {
                 "peptide_prediction_detokenized_unmodified": ["ACDEFGHI"] * 2,
                 "sequence_with_bags": bags,
                 "uncalibrated_score": [0.95] * 2,
-            }
-        ).to_csv(predictions_path, index=False)
+            },
+        )
 
         invoke_extend_fasta(
             predictions_path,
@@ -298,6 +390,7 @@ class TestIndependentPeptideFiltering:
             sample: pd.DataFrame(
                 {
                     "peptide_prediction_detokenized_unmodified": peptides,
+                    "peptide_prediction_detokenized": peptides,
                     "uncalibrated_score": [0.95] * len(peptides),
                     "raw_name": f"20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_{sample}",
                 }
@@ -338,13 +431,14 @@ class TestIndependentPeptideFiltering:
     def test_unsearchable_substring_does_not_remove_superstring(self, extend_fasta_paths):
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "AAAAAKGGGGGR"})
-        pd.DataFrame(
+        write_predictions(
+            predictions_path,
             {
                 "peptide_prediction_detokenized_unmodified": ["PEPTIDEK", "MPEPTIDEK"],
                 "uncalibrated_score": [0.95, 0.95],
                 "sequence_with_bags": ["[PEPTIDEK]", "MPEPTIDEK"],
-            }
-        ).to_csv(predictions_path, index=False)
+            },
+        )
 
         invoke_extend_fasta(
             predictions_path,
@@ -361,15 +455,16 @@ class TestIndependentPeptideFiltering:
     def test_substring_bag_match_does_not_remove_superstring(self, extend_fasta_paths):
         """A bag match excludes only the peptide associated with that pattern."""
         fasta_path, predictions_path, output_path = extend_fasta_paths
-        write_fasta(fasta_path, {"prot1": "XYZABCDHGFEIJXYZ"})
+        write_fasta(fasta_path, {"prot1": "XYZAWCDHGFEIKXYZ"})
 
-        pd.DataFrame(
+        write_predictions(
+            predictions_path,
             {
-                "peptide_prediction_detokenized_unmodified": ["ABCDEFGHIJ", "XXABCDEFGHIJXX"],
+                "peptide_prediction_detokenized_unmodified": ["AWCDEFGHIK", "PPAWCDEFGHIKPP"],
                 "uncalibrated_score": [0.95, 0.95],
-                "sequence_with_bags": ["ABCD[EFGH]IJ", "XXABCDEFGHIJXX"],
-            }
-        ).to_csv(predictions_path, index=False)
+                "sequence_with_bags": ["AWCD[EFGH]IK", "PPAWCDEFGHIKPP"],
+            },
+        )
 
         invoke_extend_fasta(
             predictions_path,
@@ -382,18 +477,19 @@ class TestIndependentPeptideFiltering:
         entries = read_fasta_entries(output_path)
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
 
-        assert list(novel_entries.values()) == ["XXABCDEFGHIJXX"]
+        assert list(novel_entries.values()) == ["PPAWCDEFGHIKPP"]
 
     def test_empty_peptide_keeps_anchor_bag_alignment(self, extend_fasta_paths):
         fasta_path, predictions_path, output_path = extend_fasta_paths
-        write_fasta(fasta_path, {"prot1": "XYZABCDHGFEIJXYZ"})
-        pd.DataFrame(
+        write_fasta(fasta_path, {"prot1": "XYZAWCDHGFEIKXYZ"})
+        write_predictions(
+            predictions_path,
             {
-                "peptide_prediction_detokenized_unmodified": ["   ", "ABCDEFGHIJ"],
+                "peptide_prediction_detokenized_unmodified": ["   ", "AWCDEFGHIK"],
                 "uncalibrated_score": [0.95, 0.95],
-                "sequence_with_bags": ["UNUSED", "ABCD[EFGH]IJ"],
-            }
-        ).to_csv(predictions_path, index=False)
+                "sequence_with_bags": ["UNUSED", "AWCD[EFGH]IK"],
+            },
+        )
 
         result = invoke_extend_fasta(
             predictions_path,
@@ -414,13 +510,14 @@ class TestIndependentPeptideFiltering:
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XYZUNRELATEDXYZ"})
 
-        pd.DataFrame(
+        write_predictions(
+            predictions_path,
             {
-                "peptide_prediction_detokenized_unmodified": ["ABCDEFGHIJ", "XXABCDEFGHIJXX"],
+                "peptide_prediction_detokenized_unmodified": ["AWCDEFGHIK", "PPAWCDEFGHIKPP"],
                 "uncalibrated_score": [0.95, 0.95],
-                "sequence_with_bags": ["ABCD[EFGH]IJ", "XXABCDEFGHIJXX"],
-            }
-        ).to_csv(predictions_path, index=False)
+                "sequence_with_bags": ["AWCD[EFGH]IK", "PPAWCDEFGHIKPP"],
+            },
+        )
 
         invoke_extend_fasta(
             predictions_path,
@@ -433,19 +530,20 @@ class TestIndependentPeptideFiltering:
         entries = read_fasta_entries(output_path)
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
 
-        assert list(novel_entries.values()) == ["ABCDEFGHIJ", "XXABCDEFGHIJXX"]
+        assert list(novel_entries.values()) == ["AWCDEFGHIK", "PPAWCDEFGHIKPP"]
 
     def test_exact_match_of_substring_does_not_remove_superstring(self, extend_fasta_paths):
         """An exact match excludes only the matching prediction."""
         fasta_path, predictions_path, output_path = extend_fasta_paths
-        write_fasta(fasta_path, {"prot1": "XYZABCDEFGHIJXYZ"})
+        write_fasta(fasta_path, {"prot1": "XYZAWCDEFGHIKXYZ"})
 
-        pd.DataFrame(
+        write_predictions(
+            predictions_path,
             {
-                "peptide_prediction_detokenized_unmodified": ["ABCDEFGHIJ", "XXABCDEFGHIJXX"],
+                "peptide_prediction_detokenized_unmodified": ["AWCDEFGHIK", "PPAWCDEFGHIKPP"],
                 "uncalibrated_score": [0.95, 0.95],
-            }
-        ).to_csv(predictions_path, index=False)
+            },
+        )
 
         invoke_extend_fasta(
             predictions_path,
@@ -459,23 +557,24 @@ class TestIndependentPeptideFiltering:
         entries = read_fasta_entries(output_path)
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
 
-        assert list(novel_entries.values()) == ["XXABCDEFGHIJXX"]
+        assert list(novel_entries.values()) == ["PPAWCDEFGHIKPP"]
 
     def test_superstring_found_does_not_cover_unrelated_peptide(self, extend_fasta_paths):
         """Finding a superstring does NOT cover unrelated peptides."""
         fasta_path, predictions_path, output_path = extend_fasta_paths
-        write_fasta(fasta_path, {"prot1": "XXABCDEFGHIJXX"})
+        write_fasta(fasta_path, {"prot1": "PPAWCDEFGHIKPP"})
 
-        pd.DataFrame(
+        write_predictions(
+            predictions_path,
             {
                 "peptide_prediction_detokenized_unmodified": [
-                    "ABCDEFGHIJ",
-                    "XXABCDEFGHIJXX",
+                    "AWCDEFGHIK",
+                    "PPAWCDEFGHIKPP",
                     "TOTALLYNOVEL",
                 ],
                 "uncalibrated_score": [0.95, 0.95, 0.95],
-            }
-        ).to_csv(predictions_path, index=False)
+            },
+        )
 
         invoke_extend_fasta(
             predictions_path,
@@ -498,12 +597,13 @@ class TestIndependentPeptideFiltering:
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XYZPEGGTIDEXYZ"})
 
-        pd.DataFrame(
+        write_predictions(
+            predictions_path,
             {
                 "peptide_prediction_detokenized_unmodified": ["PENTIDE", "XXPENTIDEXX"],
                 "uncalibrated_score": [0.95, 0.95],
-            }
-        ).to_csv(predictions_path, index=False)
+            },
+        )
 
         result = invoke_extend_fasta(
             predictions_path,
@@ -535,13 +635,14 @@ class TestIndependentPeptideFiltering:
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": f"XYZ{reference_peptide}XYZ"})
 
-        pd.DataFrame(
+        write_predictions(
+            predictions_path,
             {
                 "peptide_prediction_detokenized_unmodified": [unmodified],
                 "peptide_prediction_detokenized": [modified],
                 "uncalibrated_score": [0.95],
-            }
-        ).to_csv(predictions_path, index=False)
+            },
+        )
 
         result = invoke_extend_fasta(
             predictions_path,
@@ -563,13 +664,14 @@ class TestIndependentPeptideFiltering:
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XYZACDGCEXYZ"})
 
-        pd.DataFrame(
+        write_predictions(
+            predictions_path,
             {
                 "peptide_prediction_detokenized_unmodified": ["ACDCE"],
                 "peptide_prediction_detokenized": ["A[Carbamidomethyl@C]D[Carbamidomethyl@C]E"],
                 "uncalibrated_score": [0.95],
-            }
-        ).to_csv(predictions_path, index=False)
+            },
+        )
 
         result = invoke_extend_fasta(
             predictions_path,
@@ -592,13 +694,14 @@ class TestIndependentPeptideFiltering:
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XYZPEPCGIDEXYZ"})
 
-        pd.DataFrame(
+        write_predictions(
+            predictions_path,
             {
                 "peptide_prediction_detokenized_unmodified": ["PEPCIDE"],
                 "peptide_prediction_detokenized": ["PEP[Carbamidomethyl@C]IDE"],
                 "uncalibrated_score": [0.95],
-            }
-        ).to_csv(predictions_path, index=False)
+            },
+        )
 
         result = invoke_extend_fasta(
             predictions_path,
@@ -625,12 +728,13 @@ def test_extend_fasta_copies_gzipped_input_fasta(tmp_path):
         handle.write(">prot1\nPEPTIDEK\n")
 
     predictions_path = tmp_path / "predictions.csv"
-    pd.DataFrame(
+    write_predictions(
+        predictions_path,
         {
             "peptide_prediction_detokenized_unmodified": ["NEWPEP"],
             "uncalibrated_score": [0.95],
-        }
-    ).to_csv(predictions_path, index=False)
+        },
+    )
 
     output_path = tmp_path / "extended.fasta"
 
@@ -661,9 +765,10 @@ def multiple_reference_inputs(tmp_path: Path):
     ccp.write_text(">sp|CCP|CONTAMINANT description\nEEEEEKFFFFFR\n")
     predictions = tmp_path / "predictions.csv"
     peptides = ["AAAAAK", "CCCCCK", "EEEEEK", "PEPTIDEK", "MPEPTIDEK"]
-    pd.DataFrame(
-        {"peptide_prediction_detokenized_unmodified": peptides, "uncalibrated_score": [0.95] * len(peptides)}
-    ).to_csv(predictions, index=False)
+    write_predictions(
+        predictions,
+        {"peptide_prediction_detokenized_unmodified": peptides, "uncalibrated_score": [0.95] * len(peptides)},
+    )
     return predictions, [reference, crap, ccp], tmp_path / "extended.fasta"
 
 

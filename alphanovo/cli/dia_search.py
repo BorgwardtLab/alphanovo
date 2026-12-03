@@ -10,10 +10,12 @@ from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
 
+import pandas as pd
 from loguru import logger
 from omegaconf import DictConfig, ListConfig
 
 from alphanovo.cli import search
+from alphanovo.peptides import modification_metadata
 from alphanovo.utils.dia_report import read_diann_report
 
 ALL_20_CUT = "K*,R*,G*,A*,V*,L*,I*,P*,F*,W*,M*,S*,T*,C*,Y*,H*,D*,E*,N*,Q*"
@@ -125,6 +127,89 @@ def _diann_digest_args(config: DictConfig) -> list[str]:
     return arguments
 
 
+def diann_library_accession(name: str) -> str | None:
+    """Return the UniMod accession that names an AlphaBase modification in a DIA-NN library.
+
+    Tryptic libraries name modifications by UniMod accession, and the search declares each
+    accession with its AlphaBase mass, so DIA-NN can search every modification to which AlphaBase
+    assigns an accession. AlphaBase chemistry without one has no library name.
+
+    Examples
+    --------
+    >>> from alphanovo.cli.dia_search import diann_library_accession
+    >>> diann_library_accession("Gln->pyro-Glu@Q^Any_N-term")
+    'UniMod:28'
+    >>> diann_library_accession("Lactyl@K") is None
+    True
+    """
+    unimod_id = modification_metadata(name).unimod_id
+    return None if unimod_id is None else f"UniMod:{unimod_id}"
+
+
+def form_accessions(forms_paths: list[Path]) -> dict[str, float]:
+    """Return the accession and AlphaBase mass of every modification in forms tables.
+
+    Parameters
+    ----------
+    forms_paths : list of pathlib.Path
+        Appended-forms or reference-forms TSVs with a ``mods`` column of semicolon-separated
+        AlphaBase names.
+
+    Returns
+    -------
+    dict[str, float]
+        Mass shift in Da, rounded to 1e-6, keyed by UniMod accession.
+
+    Raises
+    ------
+    ValueError
+        If a modification has no accession, since DIA-NN would refuse it and turn off its
+        fragmentation-based scoring for the whole search.
+    """
+    names = {
+        name
+        for path in forms_paths
+        for mods in pd.read_csv(path, sep="\t", usecols=["mods"], keep_default_na=False)["mods"]
+        for name in mods.split(";")
+        if name
+    }
+    masses: dict[str, float] = {}
+    unsupported = []
+    for name in sorted(names):
+        accession = diann_library_accession(name)
+        if accession is None:
+            unsupported.append(name)
+        else:
+            masses[accession] = round(modification_metadata(name).mass_shift, 6)
+    if unsupported:
+        raise ValueError(
+            f"{', '.join(map(str, forms_paths))} list modifications without a UniMod accession, which DIA-NN "
+            f"cannot search: {', '.join(unsupported)}. Exclude their forms when writing the table."
+        )
+    return masses
+
+
+def _forms_paths(config: DictConfig) -> list[Path]:
+    return [Path(path) for path in (config.speclib.appended_forms, config.speclib.reference_forms) if path is not None]
+
+
+def _diann_form_mod_args(config: DictConfig) -> list[str]:
+    """Declare the modifications of listed forms that the digestion arguments leave undeclared.
+
+    DIA-NN refuses library modifications it was not told about. Declaring an accession it already
+    knows repeats the UniMod mass.
+    """
+    forms_paths = _forms_paths(config)
+    if not forms_paths:
+        return []
+    declared = {"UniMod:4", *(DIANN_VAR_MOD_VALUES[str(name)].split(",")[0] for name in config.speclib.var_mods)}
+    arguments = []
+    for accession, mass in sorted(form_accessions(forms_paths).items()):
+        if accession not in declared:
+            arguments.extend(("--mod", f"{accession},{mass}"))
+    return arguments
+
+
 def _diann_search_args(config: DictConfig) -> list[str]:
     arguments = []
     if config.diann.gen_lib:
@@ -219,9 +304,11 @@ def build_diann_command(
     if config.diann.full_unimod:
         command.append("--full-unimod")
     command.extend(_diann_digest_args(config))
+    command.extend(_diann_form_mod_args(config))
     command.extend(_diann_search_args(config))
+    command.extend(("--fasta", str(Path(config.paths.output_dir) / "extended.fasta")))
     if config.diann.reannotate:
-        command.extend(("--reannotate", "--fasta", str(Path(config.paths.output_dir) / "extended.fasta")))
+        command.append("--reannotate")
     for raw_file in raw_files:
         command.extend(("--f", str(raw_file)))
     return command
@@ -336,9 +423,9 @@ def _speclib_inputs(config: DictConfig) -> list[tuple[str, Path]]:
     inputs = []
     if config.speclib.binding_model is not None:
         inputs.append(("binding model", Path(config.speclib.binding_model)))
+    if config.speclib.mode == SpecLibMode.HLA and _forms_paths(config):
+        raise ValueError("speclib.appended_forms and speclib.reference_forms apply to tryptic mode only.")
     if config.speclib.appended_forms is not None:
-        if config.speclib.mode == SpecLibMode.HLA:
-            raise ValueError("speclib.appended_forms applies to tryptic mode only.")
         inputs.append(("appended forms", Path(config.speclib.appended_forms)))
     return inputs
 
@@ -371,12 +458,16 @@ def _static_inputs(
 
 def _restart_inputs(config: DictConfig, first: DIASearchStep) -> tuple[tuple[str, Path], ...]:
     output_dir = Path(config.paths.output_dir)
+    reference_forms = (
+        () if config.speclib.reference_forms is None else (("reference forms", Path(config.speclib.reference_forms)),)
+    )
     if first is DIASearchStep.SPECLIB:
-        return (("extended FASTA", output_dir / "extended.fasta"),)
+        return (("extended FASTA", output_dir / "extended.fasta"), *reference_forms)
     if first is DIASearchStep.SEARCH:
         return (
             ("extended FASTA", output_dir / "extended.fasta"),
             ("spectral library", output_dir / "speclib.tsv"),
+            *reference_forms,
         )
     if first is DIASearchStep.ANALYSIS:
         return (
@@ -403,6 +494,13 @@ def validate_static_inputs(config: DictConfig, steps: tuple[DIASearchStep, ...])
     """
     static_inputs, hdf_files, raw_files = _static_inputs(config, steps)
     search.require_files(static_inputs)
+    if config.speclib.reference_forms is not None and config.diann.reannotate:
+        raise ValueError(
+            "speclib.reference_forms requires diann.reannotate=false: reannotation assigns proteins by DIA-NN's "
+            "own digestion, which leaves reference forms outside it without their reference protein."
+        )
+    if DIASearchStep.SPECLIB in steps and config.speclib.appended_forms is not None:
+        form_accessions([Path(config.speclib.appended_forms)])
     if raw_files:
         _assert_supported_diann_version(config)
         validate_dotnet_runtime(config)
@@ -497,6 +595,8 @@ def run_speclib_job(config: DictConfig, repository_root: Path, python: Path) -> 
         command.extend(("--binding-model", str(config.speclib.binding_model)))
     if config.speclib.appended_forms is not None:
         command.extend(("--appended-forms", str(config.speclib.appended_forms)))
+    if config.speclib.reference_forms is not None:
+        command.extend(("--reference-forms", str(config.speclib.reference_forms)))
     subprocess.run(command, cwd=repository_root, check=True)  # noqa: S603
 
 

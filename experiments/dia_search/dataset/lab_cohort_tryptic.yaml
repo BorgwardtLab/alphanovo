@@ -14,6 +14,9 @@ tools:
   # Shared Hyde installation for Thermo RAW support.
   dotnet_root: /fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8
 
+diann:
+  reannotate: false
+
 filter:
   min_score: 0.9
   require_full_coverage: true
@@ -21,6 +24,7 @@ filter:
 
 speclib:
   mode: tryptic
+  reference_forms: ${paths.output_dir}/extended.reference_forms.tsv
   hla_threshold: 0.9
   # In HLA mode, null uses peptdeep's built-in human pretrained HLA model.
   # Override speclib.binding_model=/path/to/model for another peptdeep-compatible HLA classifier checkpoint.
