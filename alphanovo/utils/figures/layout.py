@@ -505,7 +505,7 @@ def columns(
     return placed
 
 
-def label_room_limit(ax: Axes, end: float, label: Text, *, vertical: bool = False) -> float:
+def label_room_limit(ax: Axes, end: float, label: Text, *, vertical: bool = False, occupied_px: float = 0.0) -> float:
     """Return the value-axis upper limit from zero that leaves room for a label after a bar end.
 
     Parameters
@@ -518,6 +518,8 @@ def label_room_limit(ax: Axes, end: float, label: Text, *, vertical: bool = Fals
         Label drawn after the bar end, padded by ``BAR_LABEL_PAD_PT`` on both sides.
     vertical : bool
         Fit the label's height above a vertical bar instead of its width beside a horizontal bar.
+    occupied_px : float
+        Display pixels at the far end of the value axis that the label must also clear, such as a key's depth.
 
     Returns
     -------
@@ -539,7 +541,7 @@ def label_room_limit(ax: Axes, end: float, label: Text, *, vertical: bool = Fals
     padding = BAR_LABEL_PAD_PT * ax.figure.dpi / PT_PER_INCH
     extent = label.get_window_extent(ax.figure.canvas.get_renderer())
     size, room = (extent.height, ax.bbox.height) if vertical else (extent.width, ax.bbox.width)
-    return end / (1 - (size + 2 * padding) / room)
+    return end / (1 - (size + 2 * padding + occupied_px) / room)
 
 
 def fit_bar_labels(ax: Axes) -> None:

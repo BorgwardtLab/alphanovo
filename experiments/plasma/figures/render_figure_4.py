@@ -47,7 +47,7 @@ SEARCH_YIELD_SOURCES = (
 )
 # Width of the provenance ring's tile as a share of the page. The ring's radius scales with it, and
 # wider tiles leave the search-yield columns too narrow for their labels.
-RING_TILE_WIDTH = 0.62
+RING_TILE_WIDTH = 0.58
 
 HEADINGS = (
     ("a", "Search yield"),
