@@ -14,7 +14,7 @@ Pass several prediction files by repeating ``--predictions`` or by one quoted gl
 import gzip
 import json
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from glob import glob
 from pathlib import Path
@@ -125,7 +125,8 @@ class FilterOptions:
         Remove the negative precursor-mass penalty before score filtering.
     canonical_prefixes : tuple of str or None
         Protein ID prefixes of the entries that explain a peptide. None lets every
-        reference entry explain it and appends novel peptides only.
+        reference entry explain it and appends novel peptides only. Another entry is a
+        noncanonical match only where a predicted form of the peptide fits its spelling.
     """
 
     score_min: float | None = None
@@ -150,7 +151,8 @@ class ReferenceMatch:
         Entry the spelling is taken from: the first matched entry, in sorted order,
         where a matching query locates.
     proteins : tuple of str
-        Every noncanonical entry the peptide reaches in its matching layer.
+        Every noncanonical entry with a window, reached in the peptide's matching layer,
+        that a predicted form of the peptide fits.
     """
 
     sequence: str
@@ -627,36 +629,31 @@ def _decoded_forms(modified: set[str]) -> dict[str, tuple[str, tuple[tuple[int, 
     return decoded
 
 
-def _reference_form_rows(
-    matches: _ReferenceMatches,
+def _placed_forms(
+    queries: dict[str, set[str]],
+    windows: dict[str, dict[str, tuple[int, int]]],
     peptide_to_modified: dict[str, set[str]],
     reference: dict[str, str],
     options: FilterOptions,
-) -> tuple[pd.DataFrame, set[str], int]:
-    """Place every predicted form of the matched peptides on each reference spelling that matches.
+) -> Iterator[tuple[str, str, str, tuple[tuple[int, str], ...]]]:
+    """Yield peptide, reference spelling, prediction and placed form wherever a predicted form fits.
 
     Each window a matching query reaches gives a literal spelling, so a library attaching forms by
     literal containment sees every I/L spelling the match covers. A spelling found through an
-    anchor-bag pattern may hold a bag's residues in another order. A form is written only when the
-    library writes its modifications itself or a reading explains them
-    (:data:`LIBRARY_FORM_MODIFICATIONS`). A peptide whose forms all carry another predicted
-    modification still counts as reference. Returns the written forms, the peptides that have a
-    form, and the number of forms left out.
+    anchor-bag pattern may hold a bag's residues in another order. A spelling yields nothing for a
+    prediction whose form :func:`reference_forms` or :func:`anchor_bag_reference_forms` cannot
+    place on it.
     """
-    windows = _query_windows(set().union(*matches.queries.values()), reference)
-    decoded = _decoded_forms(set().union(*(peptide_to_modified[peptide] for peptide in matches.queries)))
+    decoded = _decoded_forms(set().union(*(peptide_to_modified[peptide] for peptide in queries)))
     table = build_swap_table()
     search = MassEquivalentSearchOptions(
         max_substitutions=options.mass_equiv_max_substitutions if options.use_mass_equiv else 0,
         carbamidomethyl_amines=options.carbamidomethyl_amines,
     )
-    rows = set()
-    left_out = set()
-    formed = set()
-    for peptide, queries in matches.queries.items():
+    for peptide, peptide_queries in queries.items():
         spellings = {
             (reference[protein][start:end], "[" in query)
-            for query in queries
+            for query in peptide_queries
             for protein, (start, end) in windows[query].items()
         }
         for modified in peptide_to_modified[peptide]:
@@ -670,11 +667,34 @@ def _reference_form_rows(
                     else reference_forms(sequence, form, spelling, table, search)
                 )
                 for placed in placements:
-                    names = ";".join(name for _, name in placed)
-                    sites = ";".join(str(site) for site, _ in placed)
-                    written = {name for _, name in placed} <= LIBRARY_FORM_MODIFICATIONS
-                    (rows if written else left_out).add((spelling, names, sites, modified))
-                    formed.add(peptide)
+                    yield peptide, spelling, modified, placed
+
+
+def _reference_form_rows(
+    matches: _ReferenceMatches,
+    peptide_to_modified: dict[str, set[str]],
+    reference: dict[str, str],
+    options: FilterOptions,
+) -> tuple[pd.DataFrame, set[str], int]:
+    """Place every predicted form of the matched peptides on each reference spelling that matches.
+
+    A form is written only when the library writes its modifications itself or a reading explains
+    them (:data:`LIBRARY_FORM_MODIFICATIONS`). A peptide whose forms all carry another predicted
+    modification still counts as reference. Returns the written forms, the peptides that have a
+    form, and the number of forms left out.
+    """
+    windows = _query_windows(set().union(*matches.queries.values()), reference)
+    rows = set()
+    left_out = set()
+    formed = set()
+    for peptide, spelling, modified, placed in _placed_forms(
+        matches.queries, windows, peptide_to_modified, reference, options
+    ):
+        names = ";".join(name for _, name in placed)
+        sites = ";".join(str(site) for site, _ in placed)
+        written = {name for _, name in placed} <= LIBRARY_FORM_MODIFICATIONS
+        (rows if written else left_out).add((spelling, names, sites, modified))
+        formed.add(peptide)
     return pd.DataFrame(sorted(rows), columns=REFERENCE_FORM_COLUMNS), formed, len(left_out)
 
 
@@ -689,16 +709,32 @@ def _noncanonical_matches(  # noqa: PLR0913
     """Match peptides without a canonical explanation to the noncanonical entries.
 
     The layered search of :func:`_match_reference` decides which queries explain each
-    peptide. Only those queries are then located in the entries, once, to name the entries
-    and take the reference spelling.
+    peptide. Only those queries are then located in the entries, once. A window counts when
+    one of the peptide's predicted forms fits its spelling (:func:`_placed_forms`), and those
+    windows name the entries and give the reference spelling.
     """
     queries = _match_reference(peptides, peptide_to_bag, peptide_to_modified, reference, options, workers).queries
     if not queries:
         return {}
     windows = _query_windows(set().union(*queries.values()), reference)
-    return {
-        peptide: _reference_spelling(queries[peptide], windows, reference) for peptide in peptides if peptide in queries
-    }
+    fitting: defaultdict[str, set[str]] = defaultdict(set)
+    for peptide, spelling, _, _ in _placed_forms(queries, windows, peptide_to_modified, reference, options):
+        fitting[peptide].add(spelling)
+    matches = {}
+    for peptide in peptides:
+        if peptide not in fitting:
+            continue
+        located = {
+            query: {
+                protein: (start, end)
+                for protein, (start, end) in windows[query].items()
+                if reference[protein][start:end] in fitting[peptide]
+            }
+            for query in queries[peptide]
+        }
+        located = {query: entries for query, entries in located.items() if entries}
+        matches[peptide] = _reference_spelling(set(located), located, reference)
+    return matches
 
 
 def filter_novel_peptides(
