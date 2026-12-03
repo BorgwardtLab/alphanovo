@@ -15,8 +15,12 @@ uv sync --extra dev --extra figures
 uv run python -m experiments.dark_immunopeptidome.figure6_workflow --predicted-error 0.05
 ```
 
-The chain runs the prediction selection and FASTA extension, the spectral library, the DIA
-search, the tables, the DIA example of panel l and the figure. `--from-stage` resubmits from a
+The chain runs the prediction selection and FASTA extension, the shuffled controls, the spectral
+library, the DIA search, the false discovery proportion of the controls, the tables, the DIA
+example of panel l and the figure. The controls stage pairs every appended peptide and every
+reference form with a shuffle, as for plasma, and the search reads the FASTA that carries them.
+The library holds the appended peptides and their controls only in their predicted forms, and the
+tables leave the control rows out. `--from-stage` resubmits from a
 later stage. Each level writes to the `output_root` named in
 `figures.yaml`, which ends in `predicted_error_<level>/`. `tables` and `render` take the level as `--predicted-error` when run
 alone, for example:

@@ -55,3 +55,17 @@ def test_figure6_workflow_adds_its_stages_and_selection_to_the_dia_search():
     ).figure6.settings.cell_line_wells
     wells = {name.rsplit("_", 1)[1] for name in config.selection.acquisitions}
     assert wells == {well for pair in cell_line_wells.values() for well in pair}
+
+
+def test_figure6_search_reads_the_controls_and_forms_the_controls_stage_writes():
+    config = figure6_workflow.workflow_config(0.05)
+    controls = config.shuffled_entrapment
+    assert Path(config.paths.extended_fasta).parent == Path(controls.target_dir)
+    assert Path(config.speclib.appended_forms).parent == Path(controls.target_dir)
+    assert Path(controls.source_fasta) == Path(config.paths.output_dir) / "extended.fasta"
+    assert config.speclib.reference_forms == controls.reference_forms
+    assert (controls.library_min_length, controls.library_max_length) == (
+        config.speclib.min_len,
+        config.speclib.max_len,
+    )
+    assert Path(controls.library_reference_forms).parent == Path(config.paths.output_dir)

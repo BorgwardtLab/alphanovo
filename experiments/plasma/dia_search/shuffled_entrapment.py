@@ -1,7 +1,8 @@
-"""Add shuffled controls to the searched plasma FASTA and score their DIA-NN hits.
+"""Add shuffled controls to a searched FASTA and score their DIA-NN hits.
 
-Two panels share one shuffling pass. AlphaNovo targets are the appended peptides, and their
-controls replace nothing in the reference. Reference-form targets are the reference spellings
+The plasma and the Figure 6 MPNST searches use these controls. Two panels share one shuffling
+pass. AlphaNovo targets are the appended peptides, and their controls replace nothing in the
+reference. Reference-form targets are the reference spellings
 ``extend_fasta`` explains predictions by, in the forms the predictions are read as. Their controls
 are appended as ``entrap_reference_form`` records carrying the same forms, and only forms the
 reference digestion leaves out of the library count.
@@ -35,7 +36,6 @@ from experiments.entrapment.intact import (
 from experiments.plasma.provenance.provenance_common import load_config
 from scripts.dia_search.peptide_inputs import FORM_COLUMNS, library_keys, report_library_keys
 
-FASTA_NAME = "uniprot_contaminants_an_shuffled.fasta"
 REFERENCE_FORM_PAIRS_NAME = "reference_form_pairs.tsv"
 PAIR_SIDES = ("target", "control")
 app = typer.Typer(add_completion=False)
@@ -66,8 +66,36 @@ class ControlPreparationOptions:
     workers: int = 1
 
 
+def noncanonical_forms(manifest: dict) -> dict[str, set[tuple[tuple[int, str], ...]]]:
+    """Read the predicted forms ``extend_fasta`` placed on each noncanonical entry's spelling.
+
+    Example
+    -------
+    >>> from experiments.plasma.dia_search.shuffled_entrapment import noncanonical_forms
+    >>> noncanonical_forms({
+    ...     "alphanovo_1": {"class": "novel", "sequence": "PEPTIDEK"},
+    ...     "alphanovo_nc_1": {
+    ...         "class": "noncanonical",
+    ...         "sequence": "EGSGEGDFLK",
+    ...         "forms": [{"mods": "Glu->pyro-Glu@E^Any_N-term", "mod_sites": "1"}],
+    ...     },
+    ... })
+    {'EGSGEGDFLK': {((1, 'Glu->pyro-Glu@E^Any_N-term'),)}}
+    """
+    forms = defaultdict(set)
+    for entry in manifest.values():
+        if entry["class"] == "noncanonical":
+            for form in entry["forms"]:
+                names = form["mods"].split(";") if form["mods"] else []
+                sites = [int(site) for site in form["mod_sites"].split(";")] if form["mod_sites"] else []
+                forms[entry["sequence"]].add(tuple(sorted(zip(sites, names, strict=True))))
+    return dict(forms)
+
+
 def supported_target_forms(
-    peptides: list[str], prediction_paths: list[Path]
+    peptides: list[str],
+    prediction_paths: list[Path],
+    placed_forms: dict[str, set[tuple[tuple[int, str], ...]]],
 ) -> tuple[dict[str, set[tuple[tuple[int, str], ...]]], pd.DataFrame]:
     """Collect the predicted forms DIA-NN can search, retaining literal FASTA sequence identities.
 
@@ -76,14 +104,20 @@ def supported_target_forms(
     peptides : list[str]
         Literal target peptides from the searched FASTA.
     prediction_paths : list[pathlib.Path]
-        Plasma prediction tables supplying modification forms.
+        Prediction tables supplying the modification forms of novel targets.
+    placed_forms : dict[str, set[tuple[tuple[int, str], ...]]]
+        Forms of the noncanonical targets, which are spelled as the reference window rather
+        than as the prediction (:func:`noncanonical_forms`).
 
     Returns
     -------
     tuple[dict[str, set[tuple[tuple[int, str], ...]]], pandas.DataFrame]
         Searchable target modification sets and targets left without a searchable form.
     """
-    predicted = predicted_forms(prediction_paths, set(peptides), min_score=None, use_exported_names=True)
+    novel = set(peptides) - placed_forms.keys()
+    predicted = predicted_forms(prediction_paths, novel, min_score=None, use_exported_names=True) | {
+        peptide: placed_forms[peptide] for peptide in peptides if peptide not in novel
+    }
     kept, unsearchable = searchable_forms(pd.DataFrame(form_rows(dict.fromkeys(peptides, "target"), predicted)))
     supported = defaultdict(set)
     for row in kept.itertuples(index=False):
@@ -260,6 +294,9 @@ def prepare_panel(  # noqa: PLR0913
     *,
     form_prediction_paths: list[Path],
     reference_forms: Path,
+    manifest: Path,
+    target: str,
+    fasta_name: str,
     options: ControlPreparationOptions,
 ) -> dict:
     """Append controls for supported targets, preserving retained FASTA identifiers and sequence spelling.
@@ -267,9 +304,9 @@ def prepare_panel(  # noqa: PLR0913
     Parameters
     ----------
     source_fasta : pathlib.Path
-        Existing UniProt, contaminants and AlphaNovo FASTA.
+        Existing reference, contaminant and AlphaNovo FASTA.
     prediction_paths : list[pathlib.Path]
-        All plasma prediction CSVs, used without score filtering for collision checks.
+        All prediction CSVs of the searched samples, used without score filtering for collision checks.
     output_dir : pathlib.Path
         Fresh directory for the augmented FASTA, appended forms and pairing receipt.
     form_prediction_paths : list[pathlib.Path]
@@ -277,6 +314,12 @@ def prepare_panel(  # noqa: PLR0913
     reference_forms : pathlib.Path
         ``extended.reference_forms.tsv`` of the source FASTA. Every reference spelling within the
         library length bounds is paired with a shuffle in the same pass as the AlphaNovo targets.
+    manifest : pathlib.Path
+        ``extended.extend_manifest.json`` of the source FASTA, giving the forms of noncanonical targets.
+    target : str
+        Name of the searched samples in the receipt.
+    fasta_name : str
+        File name of the augmented FASTA in ``output_dir``.
     options : ControlPreparationOptions
         Form selection, library length bounds and screening batch size.
 
@@ -297,7 +340,7 @@ def prepare_panel(  # noqa: PLR0913
     if not targets or not reference or len(targets) + len(reference) != len(records):
         raise ValueError("Expected reference proteins and only AlphaNovo appended records in the source FASTA")
     if not prediction_paths:
-        raise ValueError("No plasma prediction CSVs found")
+        raise ValueError("No prediction CSVs found")
     outside_length = {
         header: sequence
         for header, sequence in targets.items()
@@ -308,7 +351,9 @@ def prepare_panel(  # noqa: PLR0913
 
     output_dir.mkdir(parents=True, exist_ok=False)
     configure_logging(output_dir / "prepare.log")
-    target_forms, unsearchable = supported_target_forms(peptides, form_prediction_paths)
+    target_forms, unsearchable = supported_target_forms(
+        peptides, form_prediction_paths, noncanonical_forms(json.loads(manifest.read_text()))
+    )
     excluded = set(unsearchable["sequence"])
     excluded_records = {header: sequence for header, sequence in targets.items() if sequence in excluded}
     peptides = sorted(target_forms)
@@ -347,7 +392,7 @@ def prepare_panel(  # noqa: PLR0913
     ).to_csv(output_dir / "excluded_targets.tsv", sep="\t", index=False)
     receipt = {
         "complete": False,
-        "target": "plasma",
+        "target": target,
         "entrap": "shuffled",
         "shuffle_seed": SHUFFLED_SEED,
         "n_target_requested": len(peptides),
@@ -407,7 +452,7 @@ def prepare_panel(  # noqa: PLR0913
     }
     _write_augmented_fasta(
         source_fasta,
-        output_dir / FASTA_NAME,
+        output_dir / fasta_name,
         set(outside_length) | set(excluded_records) | set(unpaired_records),
         receipt["E_A"],
         list(dict.fromkeys(reference_controls["sequence"])),
@@ -597,12 +642,13 @@ def summarize_report(  # noqa: PLR0913
 
 
 def prepare(config: dict) -> None:
-    """Prepare one accepted control per retained plasma target and record all exclusions.
+    """Prepare one accepted control per retained target and record all exclusions.
 
     Parameters
     ----------
     config : dict
-        Resolved plasma configuration; the stage reads its ``shuffled_entrapment`` section.
+        Resolved configuration; the stage reads its ``shuffled_entrapment`` section, whose
+        ``fasta`` lies in ``target_dir``.
     """
     settings = config["shuffled_entrapment"]
     prediction_paths = sorted(Path(settings["prediction_dir"]).glob(settings["prediction_pattern"]))
@@ -615,6 +661,9 @@ def prepare(config: dict) -> None:
         Path(settings["target_dir"]),
         form_prediction_paths=form_paths,
         reference_forms=Path(settings["reference_forms"]),
+        manifest=Path(settings["manifest"]),
+        target=settings["target"],
+        fasta_name=Path(settings["fasta"]).name,
         options=ControlPreparationOptions(
             min_length=settings["library_min_length"],
             max_length=settings["library_max_length"],
@@ -631,7 +680,7 @@ def analyze(settings: dict) -> None:
     Parameters
     ----------
     settings : dict
-        Resolved plasma configuration with the ``shuffled_entrapment`` and ``acceptance_policy`` sections.
+        Resolved configuration with the ``shuffled_entrapment`` and ``acceptance_policy`` sections.
     """
     config = settings["shuffled_entrapment"]
     policy = DIAReportPolicy(**settings["acceptance_policy"])

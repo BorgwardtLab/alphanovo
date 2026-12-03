@@ -29,8 +29,9 @@ def test_selected_forms_read_exported_residue_names_and_keep_scan_rank(tmp_path)
     paths = controls.write_selected_predictions(selected, [original], tmp_path / "selected")
     retained = pd.read_csv(paths[0])
     assert list(zip(retained.spec_idx, retained.beam_rank, strict=True)) == [(22, 0), (11, 0)]
-    forms, excluded = controls.supported_target_forms(["IMK"], paths)
-    assert forms == {"IMK": {((2, "Oxidation@M"),), ()}}
+    placed = {"QAILNGK": {((1, "Gln->pyro-Glu@Q^Any_N-term"),), ()}}
+    forms, excluded = controls.supported_target_forms(["IMK", "QAILNGK"], paths, placed)
+    assert forms == {"IMK": {((2, "Oxidation@M"),), ()}, **placed}
     assert excluded.empty
 
 

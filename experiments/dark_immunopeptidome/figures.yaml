@@ -71,9 +71,36 @@ figure6:
     search: ${search_dir}
     tables: ${output_root}/tables
     figure: ${output_root}/figure6
+  # Shuffled controls of the appended peptides and of the reference forms, searched with them
+  # (experiments.plasma.dia_search.shuffled_entrapment). The workflow adds the library length bounds.
+  shuffled_entrapment:
+    target: MPNST
+    source_fasta: ${figure6.inputs.reference_fasta}
+    prediction_dir: ${figure6.inputs.predictions}
+    prediction_pattern: "*_predictions.csv"
+    selected_predictions_csv: ${figure6.inputs.accepted_predictions}
+    reference_forms: ${search_dir}/extended.reference_forms.tsv
+    manifest: ${figure6.inputs.manifest}
+    form_prediction_dir: ${search_dir}/selected_predictions
+    mass_equiv_chunk_size: 5000
+    mass_equiv_batch_workers: ${figure6.settings.stages.controls.cpus_per_task}
+    workers: ${figure6.settings.stages.controls.cpus_per_task}
+    target_dir: ${search_dir}/controls
+    fasta: ${figure6.shuffled_entrapment.target_dir}/extended_shuffled.fasta
+    receipt: ${figure6.shuffled_entrapment.target_dir}/entrapment_sets.json
+    appended_forms: ${figure6.shuffled_entrapment.target_dir}/appended_forms.tsv
+    report: ${figure6.inputs.report}
+    library_reference_forms: ${search_dir}/speclib.reference_forms.tsv
+    analysis_dir: ${output_root}/fdp
   settings:
     max_pep: 0.01
     min_length: 9
+    # Acceptance of the fdp stage, as for plasma.
+    acceptance_policy:
+      q_value_max: 0.01
+      global_q_value_max: null
+      pep_value_max: ${figure6.settings.max_pep}
+      min_peptide_length: ${figure6.settings.min_length}
     max_substitutions: 2
     bacterial_source: bacteria (UHGP-100)
     bacterial_max_substitutions: 1
@@ -120,6 +147,18 @@ figure6:
         cpus_per_task: 16
         mem_gb: 64
         name: figure6-select
+      controls:
+        slurm_partition: p.hpcl93
+        timeout_min: 120
+        cpus_per_task: 32
+        mem_gb: 64
+        name: figure6-controls
+      fdp:
+        slurm_partition: p.hpcl93
+        timeout_min: 30
+        cpus_per_task: 2
+        mem_gb: 16
+        name: figure6-fdp
       tables:
         slurm_partition: p.hpcl93
         timeout_min: 480

@@ -65,7 +65,7 @@ _SMORF_TYPES = {
     "lncRNA": NCRNA,
     "Pseudogene": NCRNA,
 }
-_KIND_PRIORITY = ("canonical", "contaminant", "alphanovo", "other")
+_KIND_PRIORITY = ("canonical", "contaminant", "alphanovo", "control", "other")
 _UNIPROT = re.compile(r"^([OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9]([A-Z][A-Z0-9]{2}[0-9]){1,2})(-\d+)?$")
 _ALPHANOVO = re.compile(r"alphanovo_\w+")
 _NUORFDB = re.compile(r"GN=\S*\s+(.*?)\|nuORFdb_human")
@@ -93,6 +93,8 @@ def identifier_kind(identifier: str, contaminants: set[str]) -> str:
     """Classify one ``Protein.Ids`` identifier."""
     if _ALPHANOVO.search(identifier):
         return "alphanovo"
+    if "entrap_" in identifier:
+        return "control"
     if identifier in contaminants or identifier.startswith(("cRAP", "Cont_")):
         return "contaminant"
     # DIA-NN writes sp|/tr| records as the bare accession; bare accessions carrying a
