@@ -7,7 +7,7 @@ import pytest
 from alphabase.protein.fasta import SpecLibFasta
 
 from alphanovo.entrapment.panels import _write_augmented_fastas
-from scripts.dia_search.peptide_inputs import load_fasta_split, prepare_tryptic_library
+from scripts.dia_search.peptide_inputs import load_fasta_split, prepare_hla_library, prepare_tryptic_library
 
 PRECURSOR_KEYS = ["sequence", "mods", "mod_sites", "charge"]
 
@@ -220,3 +220,62 @@ def test_reference_forms_outside_the_reference_proteins_are_rejected(tmp_path: P
 
     with pytest.raises(ValueError, match="NEWPEPTIDEK"):
         prepare_tryptic_library(_library(), fasta, min_len=5, max_len=30, reference_forms=forms)
+
+
+@pytest.mark.parametrize("listed_appended_forms", [False, True])
+def test_hla_library_adds_reference_forms_without_the_binding_filter(tmp_path: Path, listed_appended_forms) -> None:
+    fasta = _fasta(
+        tmp_path,
+        "hla.fasta",
+        [("sp|REF0|FIRST_HUMAN", "MKSAMPLEKEFTPPVQAAYQKGGR"), ("sp|REF1|SECOND_HUMAN", "AAQTPPVQAAYKFTPPVQAAYR")],
+    )
+    reference, _ = load_fasta_split([str(fasta)])
+    reference_proteins = pd.DataFrame.from_dict(reference, orient="index").reset_index(drop=True)
+    binders = pd.DataFrame({"sequence": ["SAMPLEKEF", "SAMPLEKEF"], "nAA": [9, 9]})
+    appended = pd.DataFrame({"sequence": ["NEWPEPTMDEK"], "nAA": [11]})
+    appended_forms = pd.DataFrame({"sequence": ["NEWPEPTMDEK"], "mods": ["Deamidated@N"], "mod_sites": ["1"]})
+    forms = pd.DataFrame(
+        {
+            "sequence": ["FTPPVQAAY", "QTPPVQAAY", "SAMPLEKEF", "SAMPLEKEFTPPVQAAY"],
+            "mods": ["", "Gln->pyro-Glu@Q^Any_N-term", "Oxidation@M", ""],
+            "mod_sites": ["", "1", "3", ""],
+        }
+    )
+    library = SpecLibFasta(fix_mods=[], precursor_charge_min=1, precursor_charge_max=2)
+
+    placed = prepare_hla_library(
+        library,
+        binders,
+        appended,
+        reference_proteins,
+        min_len=8,
+        max_len=14,
+        appended_forms=appended_forms if listed_appended_forms else None,
+        reference_forms=forms,
+    )
+    library.append_protein_name()
+
+    rows = library.precursor_df
+    assert not rows.duplicated(PRECURSOR_KEYS).any()
+    assert set(rows["charge"]) == {1, 2}
+    proteins = {
+        (sequence, mods): names
+        for sequence, mods, names in zip(rows["sequence"], rows["mods"], rows["proteins"], strict=True)
+    }
+    appended_rows = (
+        {("NEWPEPTMDEK", "Deamidated@N"): "1"}
+        if listed_appended_forms
+        else {("NEWPEPTMDEK", ""): "1", ("NEWPEPTMDEK", "Oxidation@M"): "1"}
+    )
+    assert proteins == {
+        ("SAMPLEKEF", ""): "0",
+        ("SAMPLEKEF", "Oxidation@M"): "0;REF0",
+        ("FTPPVQAAY", ""): "REF0;REF1",
+        ("QTPPVQAAY", "Gln->pyro-Glu@Q^Any_N-term"): "REF1",
+        **appended_rows,
+    }
+    assert placed.to_dict("records") == [
+        {"sequence": "FTPPVQAAY", "mods": "", "mod_sites": "", "in_digest": False},
+        {"sequence": "QTPPVQAAY", "mods": "Gln->pyro-Glu@Q^Any_N-term", "mod_sites": "1", "in_digest": False},
+        {"sequence": "SAMPLEKEF", "mods": "Oxidation@M", "mod_sites": "3", "in_digest": True},
+    ]

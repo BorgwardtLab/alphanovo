@@ -142,9 +142,15 @@ def _predicted_form_precursors(peptides: pd.DataFrame, appended_forms: pd.DataFr
     return peptides.drop(columns=["mods", "mod_sites"]).merge(forms, on="sequence", how="inner")
 
 
-def _reference_form_precursors(forms: pd.DataFrame, proteins: pd.DataFrame) -> pd.DataFrame:
+def _in_range_forms(reference_forms: pd.DataFrame, min_len: int, max_len: int) -> pd.DataFrame:
+    forms = reference_forms[FORM_COLUMNS].drop_duplicates()
+    return forms.loc[forms["sequence"].str.len().between(min_len, max_len)].reset_index(drop=True)
+
+
+def _reference_form_precursors(forms: pd.DataFrame, proteins: pd.DataFrame, offset: int) -> pd.DataFrame:
     """Attach reference forms to every reference protein that contains their spelling.
 
+    ``offset`` is the position of the first reference protein in the library's protein table.
     Forms carry their modifications explicitly, so protein-terminal eligibility, which only
     drives modification expansion, is left false.
     """
@@ -153,7 +159,7 @@ def _reference_form_precursors(forms: pd.DataFrame, proteins: pd.DataFrame) -> p
     if unplaced.any():
         examples = sorted(located.loc[unplaced, "sequence"].unique())[:5]
         raise ValueError(f"{unplaced.sum():,} reference forms are in no reference protein, e.g. {examples}")
-    index = {protein_id: str(position) for position, protein_id in enumerate(proteins["protein_id"])}
+    index = {protein_id: str(position) for position, protein_id in enumerate(proteins["protein_id"], offset)}
     return pd.DataFrame(
         {
             "sequence": located["sequence"],
@@ -281,14 +287,107 @@ def prepare_tryptic_library(  # noqa: PLR0913
         listed.append(_predicted_form_precursors(peptides, appended_forms))
     forms = pd.DataFrame(columns=FORM_COLUMNS)
     if reference_forms is not None:
-        forms = reference_forms[FORM_COLUMNS].drop_duplicates()
-        forms = forms.loc[forms["sequence"].str.len().between(min_len, max_len)].reset_index(drop=True)
-        listed.append(_reference_form_precursors(forms, reference_proteins))
+        forms = _in_range_forms(reference_forms, min_len, max_len)
+        listed.append(_reference_form_precursors(forms, reference_proteins, 0))
     speclib.precursor_df = pd.concat(listed, ignore_index=True)
     speclib.add_charge()
     speclib.calc_and_clip_precursor_mz()
     _merge_duplicate_precursors(speclib.precursor_df)
+    return _library_forms(forms, speclib.precursor_df, digested)
 
+
+def _library_forms(forms: pd.DataFrame, precursors: pd.DataFrame, digested: set[str]) -> pd.DataFrame:
     keys = library_keys(forms)
-    in_library = keys.isin(set(library_keys(speclib.precursor_df)))
+    in_library = keys.isin(set(library_keys(precursors)))
     return forms.loc[in_library].assign(in_digest=keys.loc[in_library].isin(digested)).reset_index(drop=True)
+
+
+def _candidate_precursors(peptides: pd.DataFrame, protein_idxes: dict[str, str]) -> pd.DataFrame:
+    unique = peptides[["sequence", "nAA"]].drop_duplicates("sequence").reset_index(drop=True)
+    return unique.assign(
+        protein_idxes=unique["sequence"].map(protein_idxes),
+        is_prot_nterm=False,
+        is_prot_cterm=False,
+        mods="",
+        mod_sites="",
+    )
+
+
+def prepare_hla_library(  # noqa: PLR0913
+    speclib: SpecLibFasta,
+    binders: pd.DataFrame,
+    appended: pd.DataFrame,
+    reference_proteins: pd.DataFrame,
+    *,
+    min_len: int,
+    max_len: int,
+    appended_forms: pd.DataFrame | None = None,
+    reference_forms: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """Populate an HLA library with binders, intact appended peptides and the reference forms.
+
+    Each distinct binder or appended sequence is its own library protein. The search reannotates
+    library peptides with the FASTA proteins that contain them.
+
+    Parameters
+    ----------
+    speclib : SpecLibFasta
+        Library configured with the modification and charge settings. Its protein and
+        precursor tables are replaced.
+    binders : pandas.DataFrame
+        Reference peptides the binding filter keeps, with ``sequence`` and ``nAA``.
+    appended : pandas.DataFrame
+        Appended peptides within the length bounds, with ``sequence`` and ``nAA``.
+    reference_proteins : pandas.DataFrame
+        AlphaBase protein table of the reference proteins.
+    min_len, max_len : int
+        Inclusive length bounds of the reference forms.
+    appended_forms : pandas.DataFrame, optional
+        Columns ``sequence``, ``mods`` and ``mod_sites`` in AlphaBase notation. When given,
+        every appended sequence enters the library only in its listed forms, and the library's
+        modification rules apply to binders alone.
+    reference_forms : pandas.DataFrame, optional
+        Reference spellings with the forms ``extend_fasta`` explains predictions by, in the same
+        columns. Each enters the library as written, without the binding filter, on every
+        reference protein that contains its spelling.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The reference forms in the library, in the same columns, and ``in_digest``, whether the
+        peptides the modification rules apply to hold the same precursor.
+
+    Raises
+    ------
+    ValueError
+        If an appended sequence has no listed form or a reference form is in no reference protein.
+    """
+    candidates = pd.concat([binders, appended], ignore_index=True)[["sequence", "nAA"]].drop_duplicates("sequence")
+    protein_ids = [str(position) for position in range(len(candidates))]
+    speclib.protein_df = pd.DataFrame(
+        {
+            "sequence": candidates["sequence"].to_numpy(),
+            "protein_id": protein_ids,
+            "nAA": candidates["nAA"].to_numpy(),
+            "full_name": protein_ids,
+            "gene_org": protein_ids,
+            "gene_name": protein_ids,
+        }
+    )
+    index = dict(zip(candidates["sequence"], protein_ids, strict=True))
+    speclib.precursor_df = _candidate_precursors(candidates if appended_forms is None else binders, index)
+    speclib.add_modifications()
+    digested = set(library_keys(speclib.precursor_df))
+    listed = [speclib.precursor_df]
+    if appended_forms is not None:
+        listed.append(_predicted_form_precursors(_candidate_precursors(appended, index), appended_forms))
+    forms = pd.DataFrame(columns=FORM_COLUMNS)
+    if reference_forms is not None:
+        forms = _in_range_forms(reference_forms, min_len, max_len)
+        offset = len(speclib.protein_df)
+        speclib.protein_df = pd.concat([speclib.protein_df, reference_proteins], ignore_index=True)
+        listed.append(_reference_form_precursors(forms, reference_proteins, offset))
+    speclib.precursor_df = pd.concat(listed, ignore_index=True)
+    speclib.add_charge()
+    _merge_duplicate_precursors(speclib.precursor_df)
+    return _library_forms(forms, speclib.precursor_df, digested)
