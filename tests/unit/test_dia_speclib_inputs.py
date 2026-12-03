@@ -179,3 +179,44 @@ def test_appended_sequences_without_a_form_are_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="SAMPLECK"):
         prepare_tryptic_library(library, fasta, min_len=5, max_len=30, appended_forms=forms)
+
+
+def test_reference_forms_enter_on_every_reference_protein_that_contains_them(tmp_path: Path) -> None:
+    references = [
+        ("sp|REF0|FIRST_HUMAN GN=FIRST", "SAMPLEKEFTPPVQAAYQKGGR"),
+        ("sp|REF1|SECOND_HUMAN", "AAREFTPPVQAAYQKR"),
+    ]
+    fasta = _fasta(tmp_path, "reference_forms.fasta", [*references, ("a|alphanovo_1|alphanovo_1", "NEWPEPTIDEK")])
+    forms = pd.DataFrame(
+        {
+            "sequence": ["EFTPPVQAAYQK", "EFTPPVQAAYQK", "FTPPVQAAYQK", "SAMPLEK", "SAMPLEKEF"],
+            "mods": ["Glu->pyro-Glu@E^Any_N-term", "", "", "Acetyl@Any_N-term", ""],
+            "mod_sites": ["1", "", "", "0", ""],
+        }
+    )
+    library = _library()
+    placed = prepare_tryptic_library(library, fasta, min_len=7, max_len=12, reference_forms=forms)
+
+    rows = library.precursor_df
+    assert not rows.duplicated(PRECURSOR_KEYS).any()
+    pyroglutamate = rows.loc[rows["mods"] == "Glu->pyro-Glu@E^Any_N-term"]
+    assert set(pyroglutamate["protein_idxes"]) == {"0;1"}
+    assert set(pyroglutamate["charge"]) == {2, 3}
+    assert set(rows.loc[rows["sequence"] == "FTPPVQAAYQK", "protein_idxes"]) == {"0;1"}
+    assert "Acetyl@Protein_N-term" in set(rows["mods"])
+    assert "Acetyl@Any_N-term" not in set(rows["mods"])
+    assert placed.to_dict("records") == [
+        {"sequence": "EFTPPVQAAYQK", "mods": "Glu->pyro-Glu@E^Any_N-term", "mod_sites": "1", "in_digest": False},
+        {"sequence": "EFTPPVQAAYQK", "mods": "", "mod_sites": "", "in_digest": True},
+        {"sequence": "FTPPVQAAYQK", "mods": "", "mod_sites": "", "in_digest": False},
+        {"sequence": "SAMPLEK", "mods": "Acetyl@Any_N-term", "mod_sites": "0", "in_digest": True},
+        {"sequence": "SAMPLEKEF", "mods": "", "mod_sites": "", "in_digest": False},
+    ]
+
+
+def test_reference_forms_outside_the_reference_proteins_are_rejected(tmp_path: Path) -> None:
+    fasta = _fasta(tmp_path, "reference.fasta", [("sp|REF0|FIRST_HUMAN", "SAMPLEKEFTPPVQAAYQKGGR")])
+    forms = pd.DataFrame({"sequence": ["NEWPEPTIDEK"], "mods": [""], "mod_sites": [""]})
+
+    with pytest.raises(ValueError, match="NEWPEPTIDEK"):
+        prepare_tryptic_library(_library(), fasta, min_len=5, max_len=30, reference_forms=forms)
