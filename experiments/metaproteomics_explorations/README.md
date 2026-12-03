@@ -24,13 +24,13 @@ The candidates and search stages run one array task per discovery set or search.
 chain at a stage, set `workflow.from_stage`. To submit a single stage on existing inputs, set
 `workflow.only_stage`. For one named search, use `workflow.only_stage=search workflow.search_name=all12_B`.
 
-The reference-only searches come first because their accepted matches label the spectra on which
-the prediction score cutoffs are calibrated. They do not depend on the predictions, so
+The reference-only searches come first because their accepted matches are the labels that remove
+selected predictions contradicting them. They do not depend on the predictions, so
 `reference_searches` can name the `searches` directory of an earlier run with the same references
 and acquisitions. `reference-prepare` then links those searches, and `submit` leaves out
-`reference-search`. `inputs` keeps the predictions of each acquisition at a 5% pseudo-FDR
-(`selection.fdr`) through the
-[pseudo-FDR filter](../../docs/dda_search_workflow.md#pseudo-fdr-filtering). Rendering requires the
+`reference-search`. `inputs` keeps the predictions of each acquisition at a 5% predicted error
+(`selection.predicted_error`) through the
+[candidate selection](../../docs/dda_search_workflow.md#candidate-selection). Rendering requires the
 Arimo font.
 
 ## Terms

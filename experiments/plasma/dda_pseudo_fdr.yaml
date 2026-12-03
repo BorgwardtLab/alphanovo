@@ -20,7 +20,7 @@ paths:
     - /fs/pool/pool-mann-borgwardt/alphanovo/plasma/references/contaminants/haogroup_universal.fasta
 
 selection:
-  fdr: 0.01
+  predicted_error: 0.05
   filtering: group
   mass_equiv_max_substitutions: 2
   options:

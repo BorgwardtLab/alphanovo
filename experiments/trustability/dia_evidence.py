@@ -117,10 +117,12 @@ def slice_runs(
 @app.command()
 def exemplar(
     config: Path = typer.Option(Path(__file__).with_name("figures.yaml"), exists=True, dir_okay=False),
-    fdr: float | None = typer.Option(None, help="Pseudo-FDR level, for a configuration whose paths name one"),
+    predicted_error: float | None = typer.Option(
+        None, help="Predicted error level, for a configuration whose paths name one"
+    ),
 ) -> None:
     """Fragment XICs, apex mass errors and integrated intensities of one precursor in its best-PEP run."""
-    overrides = [] if fdr is None else [f"+fdr={fdr}"]
+    overrides = [] if predicted_error is None else [f"+predicted_error={predicted_error}"]
     with initialize_config_dir(version_base="1.3", config_dir=str(config.parent.resolve())):
         figures = compose(config.stem, overrides=overrides)
     cfg = cast("dict", OmegaConf.to_container(figures.mpnst, resolve=True))

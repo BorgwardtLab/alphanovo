@@ -21,17 +21,17 @@ def compose_figures(experiment: str, overrides: list[str]):
 def test_repository_config_chains_each_level_from_selection_to_figure():
     with pytest.raises(InterpolationKeyError):
         OmegaConf.resolve(compose_figures("dark_immunopeptidome", []))
-    config = compose_figures("dark_immunopeptidome", ["+fdr=0.005"])
+    config = compose_figures("dark_immunopeptidome", ["+predicted_error=0.05"])
     inputs, outputs = config.figure6.inputs, config.figure6.outputs
     search, tables = Path(outputs.search), Path(outputs.tables)
-    assert {Path(path).parent.name for path in outputs.values()} == {"fdr_0.005"}
+    assert {Path(path).parent.name for path in outputs.values()} == {"predicted_error_0.05"}
     assert len(set(outputs.values())) == len(outputs)
     for name in ("accepted_predictions", "reference_fasta", "manifest"):
         assert Path(inputs[name]).parent == search
     assert Path(inputs.report).parent.parent == search
     assert config.mpnst.inputs.report == inputs.report
     assert Path(config.mpnst.inputs.detections) == tables / "mpnst_detections.csv"
-    assert Path(config.mpnst.outputs.exemplar).parent.parent.name == "fdr_0.005"
+    assert Path(config.mpnst.outputs.exemplar).parent.parent.name == "predicted_error_0.05"
     for name in ("schematic", "sorting_display", "gating"):
         assert (REPOSITORY / inputs[name]).is_file()
 
@@ -44,12 +44,14 @@ def test_figure3_reads_the_tables_its_producers_write():
 
 
 def test_figure6_workflow_adds_its_stages_and_selection_to_the_dia_search():
-    config = figure6_workflow.workflow_config(0.005)
+    config = figure6_workflow.workflow_config(0.05)
     output_dir = Path(config.paths.output_dir)
-    assert output_dir.parent.name == "fdr_0.005"
+    assert output_dir.parent.name == "predicted_error_0.05"
     assert set(figure6_workflow.Stage) <= set(config.workflow.stages)
-    assert config.selection.fdr == 0.005
+    assert config.selection.predicted_error == 0.05
     assert Path(config.selection.paths.output_dir) == output_dir
-    cell_line_wells = compose_figures("dark_immunopeptidome", ["+fdr=0.005"]).figure6.settings.cell_line_wells
+    cell_line_wells = compose_figures(
+        "dark_immunopeptidome", ["+predicted_error=0.05"]
+    ).figure6.settings.cell_line_wells
     wells = {name.rsplit("_", 1)[1] for name in config.selection.acquisitions}
     assert wells == {well for pair in cell_line_wells.values() for well in pair}

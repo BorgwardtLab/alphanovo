@@ -292,7 +292,12 @@ def test_analysis_cli_prepares_runs_and_summarizes(tmp_path, null_case):
     _pair_frame([("ACDEFAC", "ACD")]).to_csv(config.airr_framework_pairs_path, sep="\t", index=False)
     source = tmp_path / "sample_predictions.csv"
     pd.DataFrame(
-        {"peptide_prediction_detokenized_unmodified": [peptide], "score": [1.0], "sequence_with_bags": [peptide]}
+        {
+            "peptide_prediction_detokenized": [peptide],
+            "peptide_prediction_detokenized_unmodified": [peptide],
+            "uncalibrated_score": [1.0],
+            "sequence_with_bags": [peptide],
+        }
     ).to_csv(source, index=False)
     (tmp_path / "01_provenance_manifest.json").write_text(
         json.dumps({"score_min": None, "inputs": [str(source)], "mass_equiv_max_substitutions": 2})

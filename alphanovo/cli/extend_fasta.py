@@ -1,9 +1,12 @@
 """Append peptide predictions that the reference does not explain to a FASTA.
 
 A prediction is explained when its I/L-normalised sequence, one of its anchor-bag patterns or a
-mass-equivalent variant occurs in the reference. Unexplained predictions above the score cutoff
-are appended as ``{prefix}_{n}`` entries. ``<output>.extend_manifest.json`` maps every appended
-entry to the predicted sequences and samples behind it.
+mass-equivalent variant occurs in the reference, and one of its predicted modification forms can
+be placed on that reference spelling. Unexplained predictions above the score cutoff are appended
+as ``{prefix}_{n}`` entries. ``<output>.extend_manifest.json`` maps every appended entry to the
+predicted sequences and samples behind it. ``<output>.reference_forms.tsv`` lists, for every
+explained prediction, the reference spelling with the modifications that make it weigh what the
+predicted form weighs, so a spectral library can search the reference peptide as it was predicted.
 
 Pass several prediction files by repeating ``--predictions`` or by one quoted glob pattern.
 """
@@ -21,6 +24,8 @@ import typer
 from loguru import logger
 
 from alphanovo.constants.search import APPENDED_PREFIX
+from alphanovo.tokenizers import Alphabet
+from alphanovo.tokenizers.tokenizers import encode_predictions
 from alphanovo.utils.anchor_bag_matcher import (
     anchor_bag_locations,
     anchor_bag_matches,
@@ -31,13 +36,25 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
-    PREDICTION_COLUMN_SCORE,
+    PREDICTION_COLUMN_UNCALIBRATED_SCORE,
 )
 from alphanovo.utils.fasta_mapping import matched_peptides, parse_fasta, peptide_search, validate_fasta_format
 from alphanovo.utils.logging import configure_logging
-from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, matching_mass_equivalent_variants
+from alphanovo.utils.mass_equivalent import (
+    CAM_MODIFICATION,
+    PYROGLUTAMATE,
+    READINGS,
+    MassEquivalentSearchOptions,
+    build_swap_table,
+    matching_mass_equivalent_variants,
+    reference_forms,
+)
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from alphanovo.utils.plate_wells import row_samples
+
+REFERENCE_FORM_COLUMNS = ["sequence", "mods", "mod_sites", PREDICTION_COLUMN_PEPTIDE_MODIFIED]
+ALPHABET = Alphabet()
+LIBRARY_FORM_MODIFICATIONS = frozenset({*READINGS.values(), *PYROGLUTAMATE.values(), CAM_MODIFICATION, "Oxidation@M"})
 
 
 def resolve_prediction_paths(patterns: Iterable[str]) -> list[Path]:
@@ -97,9 +114,9 @@ class FilterOptions:
         together; smaller batches limit memory use without changing matches.
     carbamidomethyl_amines : bool
         The sample is alkylated with iodoacetamide or chloroacetamide. Exclude peptides that
-        are a reference sequence plus one glycine at the start or beside a lysine, histidine or
-        methionine, which is how a prediction spells carbamidomethyl on a peptide N-terminus or
-        on one of these residues; the glycine takes one of the ``mass_equiv_max_substitutions``.
+        are a reference sequence plus one glycine at the start or beside a lysine or histidine,
+        which is how a prediction spells carbamidomethyl on a peptide N-terminus or on one of
+        these residues; the glycine takes one of the ``mass_equiv_max_substitutions``.
         A predicted carbamidomethyl cysteine is not read as ``CG`` or ``GC``. Turn it off
         for samples without alkylation.
     require_full_coverage : bool
@@ -148,15 +165,16 @@ def _scored_prediction_rows(
     path: Path, options: FilterOptions, extra_columns: tuple[str, ...] = ()
 ) -> tuple[pd.DataFrame, int, pd.Series]:
     """Read rows passing the score filter and mark the fully covered observations."""
-    prediction_cols = [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_SCORE]
+    prediction_cols = [
+        PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
+        PREDICTION_COLUMN_PEPTIDE_MODIFIED,
+        PREDICTION_COLUMN_UNCALIBRATED_SCORE,
+    ]
     prediction_cols_with_bags = [*prediction_cols, PREDICTION_COLUMN_BAGS]
 
     load_bags = options.use_anchor_bags or options.require_full_coverage
     columns = [*(prediction_cols_with_bags if load_bags else prediction_cols), *extra_columns]
     available_columns = set(pd.read_csv(path, nrows=0).columns)
-    load_modified = options.use_mass_equiv and PREDICTION_COLUMN_PEPTIDE_MODIFIED in available_columns
-    if load_modified:
-        columns = [*columns, PREDICTION_COLUMN_PEPTIDE_MODIFIED]
     pooled = PREDICTION_COLUMN_ACQUISITION in available_columns
     if pooled and PREDICTION_COLUMN_ACQUISITION not in columns:
         columns = [*columns, PREDICTION_COLUMN_ACQUISITION]
@@ -164,7 +182,7 @@ def _scored_prediction_rows(
     df = pd.read_csv(path, usecols=columns)
     df = df.dropna(subset=prediction_cols)
 
-    scores = df[PREDICTION_COLUMN_SCORE]
+    scores = df[PREDICTION_COLUMN_UNCALIBRATED_SCORE]
     rows_total = len(df)
     if options.remove_precursor_penalty:
         scores = scores.where(scores >= 0, scores + 1)
@@ -487,10 +505,9 @@ def _aggregate_predictions(
         for pep, sample in zip(file_peptides, file_samples, strict=True):
             if pep:
                 peptide_to_samples[pep].add(sample)
-        if file_modified:
-            for unmodified, modified in zip(file_peptides, file_modified, strict=True):
-                if unmodified and "[Carbamidomethyl@C]" in modified:
-                    peptide_to_modified[unmodified].add(modified)
+        for unmodified, modified in zip(file_peptides, file_modified, strict=True):
+            if unmodified:
+                peptide_to_modified[unmodified].add(modified)
         peptides.extend(file_peptides)
         bags.extend(file_bags)
         summary_entries.append(
@@ -539,7 +556,10 @@ class FilterStats:
     bag_patterns_searched: int
     unsearchable_skipped: int
     match_mass_equiv: int
+    match_without_form: int
     match_noncanonical: int
+    reference_forms: int
+    reference_forms_left_out: int
     appended: int
 
 
@@ -551,6 +571,7 @@ class FilterResult:
     peptide_to_samples: dict[str, set[str]]
     stats: FilterStats
     noncanonical: dict[str, ReferenceMatch]
+    reference_forms: pd.DataFrame
     summary_entries: list[str]
     options: FilterOptions
 
@@ -598,6 +619,66 @@ def _reference_spelling(
     protein = proteins[0]
     start, end = windows[min(query for query in queries if protein in windows[query])][protein]
     return ReferenceMatch(reference[protein][start:end], protein, tuple(proteins))
+
+
+def _decoded_forms(modified: set[str]) -> dict[str, tuple[str, tuple[tuple[int, str], ...]]]:
+    """Read each detokenized prediction as its sequence and AlphaBase modification sites."""
+    ordered = sorted(modified)
+    decoded = {}
+    for string, tokens in zip(ordered, encode_predictions(ordered, ALPHABET), strict=True):
+        _, sequence, mods, sites = ALPHABET.decode_peptidoform(tokens)
+        names = [name for name in mods.split(";") if name]
+        positions = [int(site) for site in sites.split(";") if site]
+        decoded[string] = (sequence, tuple(sorted(zip(positions, names, strict=True))))
+    return decoded
+
+
+def _reference_form_rows(
+    matches: _ReferenceMatches,
+    peptide_to_modified: dict[str, set[str]],
+    reference: dict[str, str],
+    options: FilterOptions,
+) -> tuple[pd.DataFrame, set[str], int]:
+    """Place every predicted form of the matched peptides on each reference spelling that matches.
+
+    Each window a matching query reaches gives a literal spelling, so a library attaching forms by
+    literal containment sees every I/L spelling the match covers. A spelling found through an
+    anchor-bag pattern may hold a bag's residues in another order. A form is written only when the
+    library writes its modifications itself or a reading explains them
+    (:data:`LIBRARY_FORM_MODIFICATIONS`). A peptide whose forms all carry another predicted
+    modification still counts as reference. Returns the written forms, the peptides that have a
+    form, and the number of forms left out.
+    """
+    if not matches.queries:
+        return pd.DataFrame(columns=REFERENCE_FORM_COLUMNS), set(), 0
+    windows = _query_windows(set().union(*matches.queries.values()), reference)
+    decoded = _decoded_forms(set().union(*(peptide_to_modified[peptide] for peptide in matches.queries)))
+    table = build_swap_table()
+    search = MassEquivalentSearchOptions(
+        max_substitutions=options.mass_equiv_max_substitutions if options.use_mass_equiv else 0,
+        carbamidomethyl_amines=options.carbamidomethyl_amines,
+    )
+    rows = set()
+    left_out = set()
+    formed = set()
+    for peptide, queries in matches.queries.items():
+        spellings = {
+            (reference[protein][start:end], "[" in query)
+            for query in queries
+            for protein, (start, end) in windows[query].items()
+        }
+        for modified in peptide_to_modified[peptide]:
+            sequence, form = decoded[modified]
+            if normalize_peptide_sequence(sequence) != peptide:
+                raise ValueError(f"Prediction {modified} does not spell {peptide}")
+            for spelling, unordered in spellings:
+                for placed in reference_forms(sequence, form, spelling, table, search, unordered=unordered):
+                    names = ";".join(name for _, name in placed)
+                    sites = ";".join(str(site) for site, _ in placed)
+                    written = {name for _, name in placed} <= LIBRARY_FORM_MODIFICATIONS
+                    (rows if written else left_out).add((spelling, names, sites, modified))
+                    formed.add(peptide)
+    return pd.DataFrame(sorted(rows), columns=REFERENCE_FORM_COLUMNS), formed, len(left_out)
 
 
 def _noncanonical_matches(  # noqa: PLR0913
@@ -667,7 +748,10 @@ def filter_novel_peptides(
             bag_patterns_searched=0,
             unsearchable_skipped=0,
             match_mass_equiv=0,
+            match_without_form=0,
             match_noncanonical=0,
+            reference_forms=0,
+            reference_forms_left_out=0,
             appended=0,
         )
         return FilterResult(
@@ -675,6 +759,7 @@ def filter_novel_peptides(
             peptide_to_samples={},
             stats=empty_stats,
             noncanonical={},
+            reference_forms=pd.DataFrame(columns=REFERENCE_FORM_COLUMNS),
             summary_entries=data.summary_entries,
             options=options,
         )
@@ -690,10 +775,9 @@ def filter_novel_peptides(
     canonical = _match_reference(
         unique_peptides, peptide_to_bag, data.peptide_to_modified, explaining, options, workers
     )
+    forms, formed, left_out = _reference_form_rows(canonical, data.peptide_to_modified, explaining, options)
     unexplained = [
-        peptide
-        for peptide in unique_peptides
-        if peptide not in canonical.queries and peptide not in canonical.unsearchable
+        peptide for peptide in unique_peptides if peptide not in formed and peptide not in canonical.unsearchable
     ]
     noncanonical = (
         {}
@@ -716,7 +800,10 @@ def filter_novel_peptides(
         bag_patterns_searched=canonical.bag_patterns_searched,
         unsearchable_skipped=len(canonical.unsearchable),
         match_mass_equiv=len(canonical.mass_equiv),
+        match_without_form=len(canonical.queries.keys() - formed),
         match_noncanonical=len(noncanonical),
+        reference_forms=len(forms),
+        reference_forms_left_out=left_out,
         appended=len(novel_peptides) + len({match.sequence for match in noncanonical.values()}),
     )
 
@@ -725,6 +812,7 @@ def filter_novel_peptides(
         peptide_to_samples={peptide: data.peptide_to_samples[peptide] for peptide in [*novel_peptides, *noncanonical]},
         stats=stats,
         noncanonical=noncanonical,
+        reference_forms=forms,
         summary_entries=data.summary_entries,
         options=options,
     )
@@ -754,8 +842,10 @@ def _log_filter_summary(result: FilterResult, output_path: Path) -> None:
         parts.append(f"match_bag={stats.match_bag:,} (of {stats.bag_patterns_searched:,} searched)")
         parts.append(f"unsearchable_skipped={stats.unsearchable_skipped:,}")
     parts.append(f"match_mass_equiv={stats.match_mass_equiv:,}")
+    parts.append(f"match_without_form={stats.match_without_form:,}")
     if result.options.canonical_prefixes is not None:
         parts.append(f"match_noncanonical={stats.match_noncanonical:,}")
+    parts.append(f"reference_forms={stats.reference_forms:,} (left out {stats.reference_forms_left_out:,})")
     parts.append(f"appended={stats.appended:,}")
     logger.info(" | ".join(parts))
     logger.info(f"Wrote augmented FASTA to {output_path}")
@@ -856,6 +946,7 @@ def extend_fasta(  # noqa: PLR0913
         noncanonical=result.noncanonical,
     )
     output_fasta_path.with_suffix(".extend_manifest.json").write_text(json.dumps(entries, indent=1) + "\n")
+    result.reference_forms.to_csv(output_fasta_path.with_suffix(".reference_forms.tsv"), sep="\t", index=False)
     return result
 
 
@@ -902,7 +993,7 @@ def main(  # noqa: PLR0913
     carbamidomethyl_amines: bool = typer.Option(  # noqa: FBT001
         default=True,
         help="The sample is alkylated with iodoacetamide or chloroacetamide. Remove peptides that are a "
-        "reference sequence plus one glycine at the start or beside a lysine, histidine or methionine, the "
+        "reference sequence plus one glycine at the start or beside a lysine or histidine, the "
         "spelling of carbamidomethyl on these sites; the glycine takes one of the mass-equivalent "
         "substitutions. A predicted carbamidomethyl cysteine is not read as CG or GC. Turn it off for samples "
         "without alkylation.",

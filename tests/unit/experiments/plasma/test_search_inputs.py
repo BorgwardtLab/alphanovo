@@ -21,7 +21,7 @@ def test_selected_forms_read_exported_residue_names_and_keep_scan_rank(tmp_path)
             "peptide_prediction": ["[5,6]", "[5,7]", "[5,8]"],
             "peptide_prediction_detokenized": ["I[Oxidation@M]K", "C[Oxidation@M]K", "LMK"],
             "peptide_prediction_detokenized_unmodified": ["IMK", "CMK", "LMK"],
-            "score": [0.82, 0.8, 0.95],
+            "uncalibrated_score": [0.82, 0.8, 0.95],
         }
     )
     rows.to_csv(original, index=False)

@@ -1,8 +1,8 @@
-"""Calibrate plasma prediction scores using reference DDA searches.
+"""Select plasma predictions by their calibrated scores using reference DDA searches.
 
 The existing plasma prediction CSVs identify the measured DDA mzML inputs. A
-reference-only FragPipe search per acquisition supplies accepted spectrum labels. The shared
-pseudo-FDR method selects a score cutoff for each acquisition and removes labelled
+reference-only FragPipe search per acquisition supplies accepted spectrum labels. Shared
+candidate selection sets a calibrated score cutoff for each acquisition and removes labelled
 disagreements. A separate stage reads these saved predictions and extends the
 human and contaminant FASTA with retained novel predictions for cohort DIA.
 Each acquisition is then searched again against the extended FASTA, and a final
@@ -33,7 +33,7 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
-from alphanovo.cli import dda_search, pseudo_fdr
+from alphanovo.cli import candidate_selection, dda_search
 from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta, load_reference_fasta
 from alphanovo.cli.search import require_files, select_steps, submit_stages
 from alphanovo.utils.data import PREDICTION_COLUMN_PEPTIDE_UNMODIFIED
@@ -122,13 +122,13 @@ def _select(config: DictConfig) -> None:
         "acquisitions": config.acquisitions,
         "groups": {name: [name] for name in config.acquisitions},
         "psm_reports": [str(path) for path in dda_search.find_psm_reports(root / "reference")],
-        "fdr": config.selection.fdr,
+        "predicted_error": config.selection.predicted_error,
         "filtering": config.selection.filtering,
         "mass_equiv_max_substitutions": config.selection.mass_equiv_max_substitutions,
     }
     path = root / "selection.yaml"
     OmegaConf.save(OmegaConf.create(selection), path, resolve=True)
-    pseudo_fdr.main(path)
+    candidate_selection.main(path)
 
 
 def _prepare_fasta_candidates(directory: Path) -> Path:

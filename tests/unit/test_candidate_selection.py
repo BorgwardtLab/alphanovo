@@ -1,49 +1,39 @@
 from pathlib import Path
 from unittest.mock import Mock
 
+import numpy as np
 import pandas as pd
 import pytest
 from omegaconf import OmegaConf
 
-from alphanovo.cli import pseudo_fdr
+from alphanovo.cli import candidate_selection
+from alphanovo.utils.data import PREDICTION_COLUMN_CALIBRATED_SCORE, PREDICTION_COLUMN_UNCALIBRATED_SCORE
 from alphanovo.utils.fasta_mapping import parse_fasta
-from alphanovo.utils.metrics import MassRecallAtFDR
 
 
 @pytest.mark.parametrize(
-    ("matches", "scores", "fdr", "threshold", "recall"),
+    ("scores", "predicted_error", "threshold"),
     [
-        ([True] * 19 + [False], list(range(20, 0, -1)), 0.05, 1, 0.95),
-        ([False] + [True] * 19, list(range(20, 0, -1)), 0.05, 1, 0.95),
-        ([True, False], [0.9, 0.9], 0.05, float("inf"), 0),
-        ([False, True], [0.9, 0.9], 0.05, float("inf"), 0),
-        ([False], [1.0], 0.05, float("inf"), 0),
-        ([True, True], [1.0, 1.0], 0.05, 1.0, 1.0),
-        ([True, False], [0.9, 0.8], 0, 0.9, 0.5),
-        ([True, False], [0.9, 0.8], 0.5, 0.8, 0.5),
-        ([False], [-0.2], 1, -0.2, 0),
+        ([0.99, 0.97, 0.9], 0.05, 0.9),
+        ([0.9, 0.99, 0.8, 0.97], 0.05, 0.9),
+        ([1.0, 0.9, 0.9], 0.05, 0.9),
+        ([1.0, 0.99], 0, 1.0),
+        ([0.9], 0.05, float("inf")),
+        ([], 0.05, float("inf")),
     ],
 )
-def test_inclusive_cutoff(matches, scores, fdr, threshold, recall, alphabet, batch_converter):
-    """Preserve mass matching and evaluate only inclusive score boundaries."""
-    labels = {"mods": [""] * len(matches), "mod_sites": [""] * len(matches)}
-    _, targets = batch_converter({"sequence": ["PEPTIDE"] * len(matches), **labels})
-    _, predictions = batch_converter({"sequence": ["PEPTIDE" if match else "AAAAAAA" for match in matches], **labels})
-    metric = MassRecallAtFDR(alphabet, fdr=fdr)
-    peptide_matches = metric.get_peptide_matches(targets, predictions)
-    assert peptide_matches == matches
-    assert metric.find_recall_at_fdr(peptide_matches, scores) == pytest.approx((recall, threshold))
+def test_calibrated_score_cutoff(scores, predicted_error, threshold):
+    """Accept from the highest score down while the mean predicted error stays within the bound.
+
+    The cutoff is inclusive, so predictions tied with the last accepted one are accepted with it.
+    """
+    assert candidate_selection._calibrated_score_cutoff(np.array(scores), predicted_error) == threshold
 
 
-def test_empty_population_has_no_cutoff(alphabet):
-    """An empty labelled population accepts nothing."""
-    assert MassRecallAtFDR(alphabet).find_recall_at_fdr([], []) == (0, float("inf"))
-
-
-def run_pseudo_fdr(config, path) -> pd.DataFrame:
+def run_candidate_selection(config, path) -> pd.DataFrame:
     """Save the configuration, run it and return the cutoff of every group."""
     OmegaConf.save(config, path)
-    pseudo_fdr.main(path)
+    candidate_selection.main(path)
     return pd.read_csv(f"{config.paths.output_dir}/thresholds.csv", index_col="group")
 
 
@@ -61,19 +51,28 @@ def rewrite_predictions(config, acquisition: str, **columns) -> None:
 
 
 @pytest.fixture
-def pseudo_fdr_config(tmp_path):
-    """Write one prediction CSV per acquisition, with modified, wrong and missing labels."""
+def selection_config(tmp_path):
+    """Write one prediction CSV per acquisition, with modified, wrong and missing labels.
+
+    The uncalibrated scores rank opposite to the calibrated ones, so a cutoff read from them would differ.
+    """
     report = tmp_path / "psm.tsv"
     acquisitions = {}
-    for name, scores in {"run.a": [0.9] * 19 + [0.8], "run.b": [0.8, 1.0], "run.c": [1.0]}.items():
-        frame = pd.DataFrame({"spec_idx": range(1, len(scores) + 1), "score": scores})
+    for name, scores in {"run.a": [0.99] * 19 + [0.0], "run.b": [0.97, 0.9], "run.c": [1.0]}.items():
+        frame = pd.DataFrame(
+            {
+                "spec_idx": range(1, len(scores) + 1),
+                PREDICTION_COLUMN_CALIBRATED_SCORE: scores,
+                PREDICTION_COLUMN_UNCALIBRATED_SCORE: [1 - score for score in scores],
+            }
+        )
         frame["prec_mz"] = 500.0 + frame.spec_idx
         frame["beam_rank"] = 0
         frame["peptide_prediction_detokenized_unmodified"] = "PEPTIDEM"
         frame["peptide_prediction_detokenized"] = "PEPTIDE[Oxidation@M]"
         frame["sequence_with_bags"] = "PEPTIDEM"
         if name == "run.a":
-            frame = pd.concat([frame, frame.iloc[[0]].assign(beam_rank=1, score=1)])
+            frame = pd.concat([frame, frame.iloc[[0]].assign(beam_rank=1, **{PREDICTION_COLUMN_CALIBRATED_SCORE: 1.0})])
         acquisitions[name] = str(tmp_path / f"{name}.csv")
         frame.to_csv(acquisitions[name], index=False)
     rows = [("run.a", scan, "8M(15.9949)", 0.99, "rev_ref") for scan in range(1, 20)]
@@ -110,13 +109,13 @@ def pseudo_fdr_config(tmp_path):
             "groups": {"a": ["run.a"], "b": ["run.b"], "c": ["run.c"]},
         }
     )
-    return config, tmp_path / "pseudo_fdr.yaml"
+    return config, tmp_path / "candidate_selection.yaml"
 
 
 @pytest.fixture
-def pseudo_fdr_fasta_config(pseudo_fdr_config):
+def selection_fasta_config(selection_config):
     """Add unlabelled peptides spanning cutoffs and the existing FASTA filters."""
-    config, path = pseudo_fdr_config
+    config, path = selection_config
     reference = path.with_name("reference.fasta")
     reference.write_text(">sp|REF|REFERENCE\nPEPTLDEMPPPPPPPPKACDEFGQK\n")
     candidates = pd.DataFrame(
@@ -131,8 +130,14 @@ def pseudo_fdr_fasta_config(pseudo_fdr_config):
             ("run.b", 3, 0.9, "FFFFFFFFK"),
             ("run.c", 2, 1.0, "TTTTTTTTK"),
         ],
-        columns=["raw_name", "spec_idx", "score", "peptide_prediction_detokenized_unmodified"],
+        columns=[
+            "raw_name",
+            "spec_idx",
+            PREDICTION_COLUMN_CALIBRATED_SCORE,
+            "peptide_prediction_detokenized_unmodified",
+        ],
     )
+    candidates[PREDICTION_COLUMN_UNCALIBRATED_SCORE] = 0.5
     sequences = candidates.peptide_prediction_detokenized_unmodified
     candidates["peptide_prediction_detokenized"] = sequences
     candidates["sequence_with_bags"] = sequences.replace({"KLMNPQRST": "KLMN[PQ]RST"})
@@ -145,16 +150,16 @@ def pseudo_fdr_fasta_config(pseudo_fdr_config):
     return config, path
 
 
-@pytest.mark.parametrize(("filtering", "count"), [("pooled", 22), ("group", 20)])
+@pytest.mark.parametrize(("filtering", "count"), [("pooled", 21), ("group", 20)])
 @pytest.mark.parametrize("search", [False, True])
-def test_pseudo_fdr_groups_and_search(pseudo_fdr_config, monkeypatch, filtering, count, search):
-    """Apply pooled or group cutoffs, with or without a preceding search."""
-    config, path = pseudo_fdr_config
+def test_selection_groups_and_search(selection_config, monkeypatch, filtering, count, search):
+    """Apply pooled or group cutoffs, with or without a preceding search, and drop contradicted predictions."""
+    config, path = selection_config
     config.filtering = filtering
     report = config.psm_reports[0]
     submit, worker = Mock(), Mock()
-    monkeypatch.setattr(pseudo_fdr, "submit_stages", submit)
-    monkeypatch.setattr(pseudo_fdr, "run_dda_search", worker)
+    monkeypatch.setattr(candidate_selection, "submit_stages", submit)
+    monkeypatch.setattr(candidate_selection, "run_dda_search", worker)
     if search:
         search_path = path.with_name("search.yaml")
         OmegaConf.save(
@@ -163,12 +168,12 @@ def test_pseudo_fdr_groups_and_search(pseudo_fdr_config, monkeypatch, filtering,
         config.search = str(search_path)
         del config.psm_reports
         finder = Mock(return_value=[report])
-        monkeypatch.setattr(pseudo_fdr, "find_psm_reports", finder)
+        monkeypatch.setattr(candidate_selection, "find_psm_reports", finder)
     OmegaConf.save(config, path)
-    pseudo_fdr.main(path)
+    candidate_selection.main(path)
     if search:
         submitted, steps, calls, _ = submit.call_args.args
-        assert steps == (pseudo_fdr.DDASearchStep.SEARCH,)
+        assert steps == (candidate_selection.DDASearchStep.SEARCH,)
         function, arguments = calls["search"]
         function(submitted, *arguments)
         worker.assert_called_once_with(submitted.search, scratch_root=None)
@@ -182,34 +187,29 @@ def test_pseudo_fdr_groups_and_search(pseudo_fdr_config, monkeypatch, filtering,
     assert accepted.beam_rank.eq(0).all()
     assert set(accepted.raw_name) == ({"run.a", "run.b", "run.c"} if filtering == "pooled" else {"run.a", "run.c"})
     assert 1 not in set(accepted.spec_idx[accepted.raw_name == "run.b"])
-    assert summary.threshold.tolist() == [0.8, 0.9, float("inf"), 1.0]
+    assert summary.threshold.tolist() == [0.9, 0.99, 0.97, 1.0]
     assert summary.labelled["pooled"] == summary.accepted_labelled["pooled"] == 21
-    assert summary.accepted["pooled"] == 22
+    assert summary.accepted["pooled"] == 21
     assert (summary.accepted["pooled"] if filtering == "pooled" else summary.accepted.drop("pooled").sum()) == count
     assert summary.agreement["pooled"] == pytest.approx(20 / 21)
 
 
 @pytest.mark.parametrize(
-    ("filtering", "fdr", "full_coverage", "score_offset", "expected"),
+    ("filtering", "predicted_error", "full_coverage", "expected"),
     [
-        ("pooled", 0.05, False, 0, {"ACDEFGHIK", "VVVVVVVVK", "KIMNPQRST", "FFFFFFFFK", "TTTTTTTTK"}),
-        ("group", 0.05, False, 0, {"ACDEFGHIK", "KIMNPQRST", "TTTTTTTTK"}),
-        ("group", 0.05, True, 0, {"ACDEFGHIK", "TTTTTTTTK"}),
-        ("pooled", 0, False, 0, {"ACDEFGHIK", "KIMNPQRST", "FFFFFFFFK", "TTTTTTTTK"}),
-        ("group", 0.05, False, -1, {"ACDEFGHIK", "KIMNPQRST", "TTTTTTTTK"}),
+        ("pooled", 0.05, False, {"ACDEFGHIK", "VVVVVVVVK", "KIMNPQRST", "FFFFFFFFK", "TTTTTTTTK"}),
+        ("group", 0.05, False, {"ACDEFGHIK", "VVVVVVVVK", "KIMNPQRST", "TTTTTTTTK"}),
+        ("group", 0.05, True, {"ACDEFGHIK", "VVVVVVVVK", "TTTTTTTTK"}),
+        ("pooled", 0, False, {"TTTTTTTTK"}),
     ],
 )
-def test_pseudo_fdr_extends_one_fasta(pseudo_fdr_fasta_config, filtering, fdr, full_coverage, score_offset, expected):
+def test_selection_extends_one_fasta(selection_fasta_config, filtering, predicted_error, full_coverage, expected):
     """Append the accepted union after reference matching, I/L deduplication and coverage filtering."""
-    config, path = pseudo_fdr_fasta_config
+    config, path = selection_fasta_config
     config.filtering = filtering
-    config.fdr = fdr
+    config.predicted_error = predicted_error
     config.extend_fasta.options.require_full_coverage = full_coverage
-    for prediction_path in config.acquisitions.values():
-        predictions = pd.read_csv(prediction_path)
-        predictions["score"] += score_offset
-        predictions.to_csv(prediction_path, index=False)
-    run_pseudo_fdr(config, path)
+    run_candidate_selection(config, path)
     reference = parse_fasta(config.extend_fasta.reference_fastas[0])
     extended = parse_fasta(f"{config.paths.output_dir}/extended.fasta")
     assert {header: extended[header] for header in reference} == reference
@@ -228,17 +228,23 @@ def test_pseudo_fdr_extends_one_fasta(pseudo_fdr_fasta_config, filtering, fdr, f
         ("group", "partition"),
         ("unknown_residue", "Unresolved reference residue sequence.*PEPTXDEM"),
         ("unknown_token", "tokens outside the alphabet: PEPTIDE\\[Unknown@M\\]"),
+        ("calibrated_score", "1 top predictions in .*run.b.csv have no calibrated_score"),
         ("rejected_report", "No accepted labels for configured acquisitions"),
     ],
 )
-def test_invalid_labels_and_groups_fail(pseudo_fdr_config, invalid_input, message):
+def test_invalid_labels_and_groups_fail(selection_config, invalid_input, message):
     """Reject ambiguous or unsupported labels, unknown prediction tokens and inconsistent groups."""
-    config, path = pseudo_fdr_config
+    config, path = selection_config
     labels = read_labels(config)
     if invalid_input == "group":
         config.groups.b.append("run.a")
     elif invalid_input == "unknown_token":
         rewrite_predictions(config, "run.b", peptide_prediction_detokenized="PEPTIDE[Unknown@M]")
+    elif invalid_input == "calibrated_score":
+        path_b = config.acquisitions["run.b"]
+        predictions = pd.read_csv(path_b)
+        predictions.loc[0, PREDICTION_COLUMN_CALIBRATED_SCORE] = np.nan
+        predictions.to_csv(path_b, index=False)
     elif invalid_input in ("appended", "precursor", "same_site"):
         column, value = {
             "appended": ("Protein", "a|alphanovo_1"),
@@ -254,16 +260,16 @@ def test_invalid_labels_and_groups_fail(pseudo_fdr_config, invalid_input, messag
         labels = pd.concat([labels, labels.iloc[[0]].assign(Peptide="AAAAAAAM")])
     write_labels(config, labels)
     with pytest.raises(ValueError, match=message):
-        run_pseudo_fdr(config, path)
+        run_candidate_selection(config, path)
 
 
 @pytest.mark.parametrize(
     ("search_output", "keep_reports", "message"),
     [("search", True, "remove psm_reports"), (None, False, "output directories must differ")],
 )
-def test_search_settings_fail_before_submission(pseudo_fdr_config, monkeypatch, search_output, keep_reports, message):
+def test_search_settings_fail_before_submission(selection_config, monkeypatch, search_output, keep_reports, message):
     """Reject report paths the search writes itself, and a shared output directory, before submitting."""
-    config, path = pseudo_fdr_config
+    config, path = selection_config
     search_path = path.with_name("search.yaml")
     output = search_output or config.paths.output_dir
     OmegaConf.save(
@@ -273,48 +279,59 @@ def test_search_settings_fail_before_submission(pseudo_fdr_config, monkeypatch, 
     if not keep_reports:
         del config.psm_reports
     submit = Mock()
-    monkeypatch.setattr(pseudo_fdr, "submit_stages", submit)
+    monkeypatch.setattr(candidate_selection, "submit_stages", submit)
     with pytest.raises(ValueError, match=message):
-        run_pseudo_fdr(config, path)
+        run_candidate_selection(config, path)
     submit.assert_not_called()
 
 
+def assert_run_b_agreement(config, path, *, agrees: bool) -> None:
+    """Group b accepts its labelled scan only when the prediction agrees with the label, whose agreement it reports."""
+    config.filtering = "group"
+    summary = run_candidate_selection(config, path)
+    accepted = pd.read_csv(f"{config.paths.output_dir}/accepted_predictions.csv")
+    assert summary.threshold["b"] == 0.97
+    assert summary.agreement["b"] == float(agrees)
+    assert accepted.spec_idx[accepted.raw_name == "run.b"].tolist() == ([1] if agrees else [])
+    assert "label_sequence" not in accepted.columns
+
+
 @pytest.mark.parametrize(
-    ("assigned", "prediction", "bags", "threshold"),
+    ("assigned", "prediction", "bags", "agrees"),
     [
-        ("", "EPPTIDEM", "[EP]PTIDEM", 0.8),
-        ("", "EPPTIDEM", "EPPTIDEM", float("inf")),
-        ("", "PEPTDIEM", "[EP]PTDIEM", float("inf")),
-        ("N-term(42.0106)", "[Acetyl@Any_N-term]EPPTIDEM", "[EP]PTIDEM", 0.8),
-        ("C-term(-0.9840)", "EPPTIDEM[Amidated@Any_C-term]", "[EP]PTIDEM", 0.8),
-        ("C-term(-0.9840)", "PEPTDIEM[Amidated@Any_C-term]", "[EP]PTDIEM", float("inf")),
+        ("", "EPPTIDEM", "[EP]PTIDEM", True),
+        ("", "EPPTIDEM", "EPPTIDEM", False),
+        ("", "PEPTDIEM", "[EP]PTDIEM", False),
+        ("N-term(42.0106)", "[Acetyl@Any_N-term]EPPTIDEM", "[EP]PTIDEM", True),
+        ("C-term(-0.9840)", "EPPTIDEM[Amidated@Any_C-term]", "[EP]PTIDEM", True),
+        ("C-term(-0.9840)", "PEPTDIEM[Amidated@Any_C-term]", "[EP]PTDIEM", False),
     ],
 )
-def test_residue_order_inside_bags_is_not_compared(pseudo_fdr_config, assigned, prediction, bags, threshold):
+def test_residue_order_inside_bags_is_not_compared(selection_config, assigned, prediction, bags, agrees):
     """Agree with a label when the prediction differs from it only by residue order inside its own bags."""
-    config, path = pseudo_fdr_config
+    config, path = selection_config
     labels = read_labels(config)
     labels.loc[labels.Spectrum == "run.b.1.1.2", "Assigned Modifications"] = assigned
     write_labels(config, labels)
     rewrite_predictions(config, "run.b", peptide_prediction_detokenized=prediction, sequence_with_bags=bags)
-    assert run_pseudo_fdr(config, path).threshold["b"] == threshold
+    assert_run_b_agreement(config, path, agrees=agrees)
 
 
 @pytest.mark.parametrize(
-    ("prediction", "substitutions", "threshold"),
+    ("prediction", "substitutions", "agrees"),
     [
-        ("EPPTIDEM", 0, float("inf")),
-        ("EPPTIDEM", 1, 0.8),
-        ("EPPITDEM", 1, float("inf")),
-        ("EPPITDEM", 2, 0.8),
-        ("EPPTIDE[Oxidation@M]", 1, 0.8),
-        ("PEPTIDE[Oxidation@M]", 2, float("inf")),
-        ("AAAAAAAA", 2, float("inf")),
+        ("EPPTIDEM", 0, False),
+        ("EPPTIDEM", 1, True),
+        ("EPPITDEM", 1, False),
+        ("EPPITDEM", 2, True),
+        ("EPPTIDE[Oxidation@M]", 1, True),
+        ("PEPTIDE[Oxidation@M]", 2, False),
+        ("AAAAAAAA", 2, False),
     ],
 )
-def test_isobaric_substitutions_agree_with_the_label(pseudo_fdr_config, prediction, substitutions, threshold):
+def test_isobaric_substitutions_agree_with_the_label(selection_config, prediction, substitutions, agrees):
     """Agree with a label reached by isobaric substitutions, not with its sequence under other modifications."""
-    config, path = pseudo_fdr_config
+    config, path = selection_config
     config.mass_equiv_max_substitutions = substitutions
     unmodified = prediction.replace("[Oxidation@M]", "M")
     rewrite_predictions(
@@ -324,16 +341,16 @@ def test_isobaric_substitutions_agree_with_the_label(pseudo_fdr_config, predicti
         peptide_prediction_detokenized_unmodified=unmodified,
         sequence_with_bags=unmodified,
     )
-    assert run_pseudo_fdr(config, path).threshold["b"] == threshold
-    accepted = pd.read_csv(f"{config.paths.output_dir}/accepted_predictions.csv")
-    assert "label_sequence" not in accepted.columns
+    assert_run_b_agreement(config, path, agrees=agrees)
 
 
-def test_no_valid_cutoff_keeps_reference_fasta(pseudo_fdr_fasta_config):
-    """Labels that never agree accept no predictions and leave the reference FASTA unchanged."""
-    config, path = pseudo_fdr_fasta_config
-    write_labels(config, read_labels(config).assign(Peptide="AAAAAAAA", **{"Assigned Modifications": ""}))
-    run_pseudo_fdr(config, path)
+def test_no_valid_cutoff_keeps_reference_fasta(selection_fasta_config):
+    """Predictions whose predicted error exceeds the bound from the first one accept nothing and leave the
+    reference FASTA unchanged."""
+    config, path = selection_fasta_config
+    for name in config.acquisitions:
+        rewrite_predictions(config, name, **{PREDICTION_COLUMN_CALIBRATED_SCORE: 0.5})
+    run_candidate_selection(config, path)
     assert pd.read_csv(f"{config.paths.output_dir}/accepted_predictions.csv").empty
     assert parse_fasta(f"{config.paths.output_dir}/extended.fasta") == parse_fasta(
         config.extend_fasta.reference_fastas[0]

@@ -1,5 +1,9 @@
-"""Select de novo score thresholds from reference-label agreement at a target pseudo-FDR, pooled or by group.
-Apply the resulting cutoffs to all predictions and optionally extend a FASTA.
+"""Select de novo predictions by their calibrated scores, pooled or by group, and optionally extend a FASTA.
+
+The calibrated score is the confidence head's probability that a prediction is right, so 1 - score is its
+predicted error. The cutoff of a population accepts its predictions from the highest calibrated score down while
+their mean predicted error stays at or below ``predicted_error``. Labels from a reference-only search do not set
+the cutoff. They remove accepted predictions that contradict them and give the reported agreement.
 """
 
 import re
@@ -22,11 +26,13 @@ from alphanovo.constants import MODIFICATION_NAMES
 from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.entrapment.accepted_psms import iter_accepted_psms
 from alphanovo.tokenizers import Alphabet
+from alphanovo.tokenizers.tokenizers import encode_predictions
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
+    PREDICTION_COLUMN_CALIBRATED_SCORE,
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
-    PREDICTION_COLUMN_SCORE,
+    PREDICTION_COLUMN_UNCALIBRATED_SCORE,
     canonicalize_predictions,
 )
 from alphanovo.utils.data_tensors import coerce_token_sequences
@@ -39,7 +45,8 @@ PRECURSOR_MZ_TOLERANCE = 0.01
 BAG_PATTERN = re.compile(r"\[([A-Z]+)\]|[A-Z]")
 PREDICTION_COLUMNS = [
     "spec_idx",
-    PREDICTION_COLUMN_SCORE,
+    PREDICTION_COLUMN_UNCALIBRATED_SCORE,
+    PREDICTION_COLUMN_CALIBRATED_SCORE,
     "beam_rank",
     "prec_mz",
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
@@ -132,27 +139,17 @@ def _read_labels(reports: Iterable[str | Path], alphabet: Alphabet) -> pd.DataFr
 
 
 def _read_predictions(acquisitions: DictConfig) -> pd.DataFrame:
-    """Read each acquisition's CSV and keep its top prediction per scan."""
+    """Read each acquisition's CSV and keep its top prediction per scan, which must have a calibrated score."""
     frames = []
     for raw_name, path in acquisitions.items():
-        predictions = pd.read_csv(path, usecols=PREDICTION_COLUMNS, engine="pyarrow")
-        frames.append(canonicalize_predictions(predictions).assign(raw_name=raw_name))
+        predictions = canonicalize_predictions(pd.read_csv(path, usecols=PREDICTION_COLUMNS, engine="pyarrow"))
+        missing = predictions[PREDICTION_COLUMN_CALIBRATED_SCORE].isna()
+        if missing.any():
+            raise ValueError(
+                f"{int(missing.sum())} top predictions in {path} have no {PREDICTION_COLUMN_CALIBRATED_SCORE}"
+            )
+        frames.append(predictions.assign(raw_name=raw_name))
     return pd.concat(frames, ignore_index=True)
-
-
-def encode_predictions(sequences: pd.Series, alphabet: Alphabet) -> list[list[int]]:
-    """Encode detokenized predictions with the current alphabet.
-
-    Token IDs stored at inference follow the alphabet of that time, so the token names are read instead.
-    """
-    token_pattern = re.compile("|".join(map(re.escape, sorted(alphabet.tok_to_idx, key=len, reverse=True))))
-    encoded = {}
-    for sequence in sequences.unique():
-        tokens = token_pattern.findall(sequence)
-        if sum(map(len, tokens)) != len(sequence):
-            raise ValueError(f"Prediction contains tokens outside the alphabet: {sequence}")
-        encoded[sequence] = [alphabet.tok_to_idx[token] for token in tokens]
-    return [encoded[sequence] for sequence in sequences]
 
 
 def _sort_bag_tokens(
@@ -219,11 +216,24 @@ def _isobaric_agreement(predictions: pd.DataFrame, max_substitutions: int) -> np
     return np.array([agreement[pair] for pair in pairs], dtype=bool)
 
 
+def _calibrated_score_cutoff(scores: np.ndarray, predicted_error: float) -> float:
+    """Lowest calibrated score of the predictions accepted from the highest score down while their mean
+    predicted error, 1 - score, stays at or below ``predicted_error``; infinite when none qualifies."""
+    ordered = np.sort(scores)[::-1]
+    mean_error = np.cumsum(1.0 - ordered) / np.arange(1, len(ordered) + 1)
+    within = np.flatnonzero(mean_error <= predicted_error)
+    return float(ordered[within[-1]]) if len(within) else float("inf")
+
+
 def _select_thresholds(
-    predictions: pd.DataFrame, metric: MassRecallAtFDR, groups: DictConfig, max_substitutions: int
+    predictions: pd.DataFrame,
+    metric: MassRecallAtFDR,
+    groups: DictConfig,
+    predicted_error: float,
+    max_substitutions: int,
 ) -> tuple[pd.DataFrame, np.ndarray]:
     """Match labelled spectra once, then calculate pooled and group cutoffs and counts."""
-    scores = predictions.score.to_numpy()
+    scores = predictions[PREDICTION_COLUMN_CALIBRATED_SCORE].to_numpy()
     labelled = predictions.target.notna().to_numpy()
     matches = np.zeros(len(predictions), dtype=bool)
     if labelled.any():
@@ -245,7 +255,7 @@ def _select_thresholds(
         group_scores = scores[indices]
         group_matches = matches[indices]
         group_labelled = labelled[indices]
-        _, threshold = metric.find_recall_at_fdr(group_matches[group_labelled], group_scores[group_labelled])
+        threshold = _calibrated_score_cutoff(group_scores, predicted_error)
         accepted_labelled = (group_scores >= threshold) & group_labelled
         rows.append(
             {
@@ -274,7 +284,7 @@ def _validate_config(config: DictConfig) -> None:
         if "psm_reports" in config:
             raise ValueError("Reports come from the configured search; remove psm_reports")
         if Path(config.search.paths.output_dir).resolve() == Path(config.paths.output_dir).resolve():
-            raise ValueError("The search and pseudo-FDR output directories must differ")
+            raise ValueError("The search and candidate selection output directories must differ")
 
 
 def _label_reports(config: DictConfig) -> Iterable[str | Path]:
@@ -286,28 +296,32 @@ def _label_reports(config: DictConfig) -> Iterable[str | Path]:
     return find_psm_reports(Path(config.search.paths.output_dir))
 
 
-def _run_pseudo_fdr(config: DictConfig) -> None:
-    """Run the configured search, select score thresholds and optionally extend the FASTA."""
+def _run_candidate_selection(config: DictConfig) -> None:
+    """Run the configured search, select calibrated score cutoffs and optionally extend the FASTA."""
     output = Path(config.paths.output_dir)
-    configure_logging(output / "pseudo_fdr.log")
+    configure_logging(output / "candidate_selection.log")
     alphabet = Alphabet()
-    metric = MassRecallAtFDR(alphabet, fdr=config.fdr)
+    metric = MassRecallAtFDR(alphabet)
     predictions = _read_predictions(config.acquisitions)
     labels = _read_labels(_label_reports(config), alphabet)
     predictions = _join_labels(predictions, labels, config.acquisitions)
     group_names = {name: group for group, acquisitions in config.groups.items() for name in acquisitions}
     predictions["group"] = predictions.raw_name.map(group_names)
-    summary, matches = _select_thresholds(predictions, metric, config.groups, config.mass_equiv_max_substitutions)
+    summary, matches = _select_thresholds(
+        predictions, metric, config.groups, config.predicted_error, config.mass_equiv_max_substitutions
+    )
     thresholds = (
         predictions.group.map(summary.threshold)
         if Filtering(config.filtering) is Filtering.GROUP
         else summary.threshold["pooled"]
     )
     contradicted = predictions.target.notna().to_numpy() & ~matches
-    accepted = predictions[(predictions.score >= thresholds) & ~contradicted].drop(columns=["target", "label_sequence"])
+    accepted = predictions[(predictions[PREDICTION_COLUMN_CALIBRATED_SCORE] >= thresholds) & ~contradicted].drop(
+        columns=["target", "label_sequence"]
+    )
     accepted.to_csv(output / "accepted_predictions.csv", index=False)
     summary.to_csv(output / "thresholds.csv")
-    OmegaConf.save(config, output / "pseudo_fdr.yaml", resolve=True)
+    OmegaConf.save(config, output / "candidate_selection.yaml", resolve=True)
     logger.info("{}\nAccepted {} predictions using {} thresholds", summary.to_string(), len(accepted), config.filtering)
     if "extend_fasta" in config:
         extension = config.extend_fasta
@@ -322,15 +336,15 @@ def _run_pseudo_fdr(config: DictConfig) -> None:
 
 
 def run(config: DictConfig | dict) -> None:
-    """Run pseudo-FDR filtering and optional FASTA extension.
+    """Run candidate selection and optional FASTA extension.
 
     Parameters
     ----------
     config : omegaconf.DictConfig or dict
-        Acquisitions, PSM reports or search, groups and output directory.
+        Acquisitions, PSM reports or search, groups, ``predicted_error`` and output directory.
     """
     defaults = {
-        "fdr": 0.05,
+        "predicted_error": 0.05,
         "filtering": Filtering.POOLED.value,
         "groups": {},
         "search": None,
@@ -341,19 +355,19 @@ def run(config: DictConfig | dict) -> None:
         configuration.search = OmegaConf.to_container(OmegaConf.load(configuration.search), resolve=True)
     _validate_config(configuration)
     if configuration.search is None:
-        _run_pseudo_fdr(configuration)
+        _run_candidate_selection(configuration)
     else:
         configuration.workflow = configuration.search.workflow
         submit_stages(
             configuration,
             (DDASearchStep.SEARCH,),
-            {"search": (_run_pseudo_fdr, ())},
-            "pseudo_fdr_jobs.json",
+            {"search": (_run_candidate_selection, ())},
+            "candidate_selection_jobs.json",
         )
 
 
 def main(config: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
-    """Run pseudo-FDR filtering on the settings of a YAML file; see :func:`run`."""
+    """Run candidate selection on the settings of a YAML file; see :func:`run`."""
     run(OmegaConf.load(config))
 
 

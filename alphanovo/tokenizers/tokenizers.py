@@ -5,7 +5,8 @@ It transforms biochemical constants into a token-based representation suitable
 for neural network models.
 """
 
-from collections.abc import Sequence
+import re
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any, ClassVar, TypedDict, cast
 
@@ -1018,3 +1019,36 @@ class Alphabet:
         This is the size of the vocabulary accounting for smiles equivalences.
         """
         return len(self.idx_to_tok)
+
+
+def encode_predictions(sequences: Iterable[str], alphabet: Alphabet) -> list[list[int]]:
+    """Encode detokenized predictions with the current alphabet.
+
+    Token IDs stored at inference follow the alphabet of that time, so the token names are read instead.
+
+    Parameters
+    ----------
+    sequences : Iterable[str]
+        Detokenized predictions, such as ``[Gln->pyro-Glu@Q^Any_N-term]DPQGK``.
+    alphabet : Alphabet
+        Vocabulary whose token names the predictions are written in.
+
+    Returns
+    -------
+    list[list[int]]
+        Token indices of each prediction, in input order.
+
+    Raises
+    ------
+    ValueError
+        If a prediction contains a token the alphabet lacks.
+    """
+    token_pattern = re.compile("|".join(map(re.escape, sorted(alphabet.tok_to_idx, key=len, reverse=True))))
+    encoded: dict[str, list[int]] = {}
+    ordered = list(sequences)
+    for sequence in dict.fromkeys(ordered):
+        tokens = token_pattern.findall(sequence)
+        if sum(map(len, tokens)) != len(sequence):
+            raise ValueError(f"Prediction contains tokens outside the alphabet: {sequence}")
+        encoded[sequence] = [alphabet.tok_to_idx[token] for token in tokens]
+    return [encoded[sequence] for sequence in ordered]

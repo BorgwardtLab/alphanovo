@@ -25,7 +25,7 @@ from alphanovo.cli.extend_fasta import (
     filter_novel_peptides,
     load_reference_fasta,
 )
-from alphanovo.utils.data import PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_SCORE
+from alphanovo.utils.data import PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_UNCALIBRATED_SCORE
 from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.mass_equivalent import (
     MassEquivalentSearchOptions,
@@ -208,9 +208,14 @@ def _filter_options() -> FilterOptions:
 
 def _best_score_map(prediction_csv: Path) -> dict[str, float]:
     scores = {}
-    for frame in prediction_frames([prediction_csv], [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_SCORE]):
+    for frame in prediction_frames(
+        [prediction_csv], [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_UNCALIBRATED_SCORE]
+    ):
         for peptide, score in (
-            frame.dropna().groupby(PREDICTION_COLUMN_PEPTIDE_UNMODIFIED)[PREDICTION_COLUMN_SCORE].max().items()
+            frame.dropna()
+            .groupby(PREDICTION_COLUMN_PEPTIDE_UNMODIFIED)[PREDICTION_COLUMN_UNCALIBRATED_SCORE]
+            .max()
+            .items()
         ):
             scores[peptide] = max(scores.get(peptide, float("-inf")), score)
     return scores

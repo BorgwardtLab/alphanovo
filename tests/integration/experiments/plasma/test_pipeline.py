@@ -129,8 +129,9 @@ def framework_and_alignment_pipeline(configured_pipeline):
     predictions.mkdir()
     pd.DataFrame(
         {
+            "peptide_prediction_detokenized": originals,
             "peptide_prediction_detokenized_unmodified": originals,
-            "score": [0.99] * 3,
+            "uncalibrated_score": [0.99] * 3,
             "raw_name": ["plasma_Ind1_A1"] * 3,
             "sequence_with_bags": ["MACDEF[GHIK]QG", "MACDEF[GHIK]RG", originals[-1]],
         }
@@ -250,8 +251,9 @@ def test_projection_uses_configured_retained_fasta_without_control_or_dropped_pa
     predictions.mkdir()
     pd.DataFrame(
         {
+            "peptide_prediction_detokenized": ["ALVPFTYVK", "ALVPFTYVKAAA"],
             "peptide_prediction_detokenized_unmodified": ["ALVPFTYVK", "ALVPFTYVKAAA"],
-            "score": [score, score],
+            "uncalibrated_score": [score, score],
             "raw_name": ["plasma_Ind1_A1"] * 2,
             "sequence_with_bags": ["ALVPF[TY]VK", "ALVP[FTY]VKAAA"],
         }

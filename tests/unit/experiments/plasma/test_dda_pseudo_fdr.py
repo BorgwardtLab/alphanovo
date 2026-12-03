@@ -20,12 +20,13 @@ def plasma_config(tmp_path):
     predictions.mkdir()
     spectra.mkdir()
     scratch.mkdir()
-    for name, scores in {"run.a": [0.8, 0.7, 0.85], "run.b": [0.95, 0.8, 0.9]}.items():
+    for name, scores in {"run.a": [0.97, 0.9, 0.99], "run.b": [0.99, 0.9, 0.85]}.items():
         sequences = ["PEPTIDEK", "LLLLLLLLK", "AAAAAAAAR"]
         pd.DataFrame(
             {
                 "spec_idx": [1, 2, 3],
-                "score": scores,
+                "uncalibrated_score": scores,
+                "calibrated_score": scores,
                 "prec_mz": [500.0, 501.0, 502.0],
                 "beam_rank": 0,
                 "peptide_prediction_detokenized": sequences,
@@ -62,7 +63,7 @@ def plasma_config(tmp_path):
                 "experiment": "plasma",
             },
             "selection": {
-                "fdr": 0.05,
+                "predicted_error": 0.05,
                 "filtering": "group",
                 "mass_equiv_max_substitutions": 2,
                 "options": {"score_min": None},
@@ -125,7 +126,7 @@ def test_selection_uses_each_acquisition_cutoff_in_extended_fasta(plasma_config)
     accepted = pd.read_csv(output / "selection/accepted_predictions.csv")
     assert list(zip(accepted.raw_name, accepted.spec_idx, strict=True)) == [("run.a", 1), ("run.a", 3), ("run.b", 1)]
     thresholds = pd.read_csv(output / "selection/thresholds.csv", index_col="group")
-    assert thresholds.loc[["run.a", "run.b"], "threshold"].tolist() == pytest.approx([0.8, 0.95])
+    assert thresholds.loc[["run.a", "run.b"], "threshold"].tolist() == pytest.approx([0.9, 0.99])
     assert not (output / "selection/extended.fasta").exists()
     dda_pseudo_fdr._extend(prepared)
     entries = parse_fasta(output / "selection/extended.fasta")
@@ -150,7 +151,7 @@ def test_selection_uses_each_acquisition_cutoff_in_extended_fasta(plasma_config)
 )
 def test_fasta_candidates_preserve_rows_and_exclude_non_residues(tmp_path, sequence, reason):
     accepted = tmp_path / "accepted_predictions.csv"
-    pd.DataFrame({"spec_idx": [1], PREDICTION_COLUMN_PEPTIDE_UNMODIFIED: [sequence], "score": [0.8]}).to_csv(
+    pd.DataFrame({"spec_idx": [1], PREDICTION_COLUMN_PEPTIDE_UNMODIFIED: [sequence], "calibrated_score": [0.8]}).to_csv(
         accepted, index=False
     )
     expected = pd.read_csv(accepted, keep_default_na=False, na_values=[""])

@@ -28,16 +28,15 @@ from pyprojroot import here
 
 from alphanovo.cli.dda_search import DDASearchStep, read_dda_files
 from alphanovo.cli.dia_search import diann_library_accession
-from alphanovo.cli.pseudo_fdr import encode_predictions
 from alphanovo.cli.search import submit_stages
 from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.entrapment.panels import MIN_SCORE, SEARCHABLE_MAX_LENGTH
 from alphanovo.peptides import modification_metadata
-from alphanovo.tokenizers.tokenizers import Alphabet
+from alphanovo.tokenizers.tokenizers import Alphabet, encode_predictions
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
-    PREDICTION_COLUMN_SCORE,
+    PREDICTION_COLUMN_UNCALIBRATED_SCORE,
 )
 from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -104,12 +103,12 @@ def predicted_forms(
     token_column = PREDICTION_COLUMN_PEPTIDE_MODIFIED if use_exported_names else "peptide_prediction"
     columns = [token_column, PREDICTION_COLUMN_PEPTIDE_UNMODIFIED]
     if min_score is not None:
-        columns.append(PREDICTION_COLUMN_SCORE)
+        columns.append(PREDICTION_COLUMN_UNCALIBRATED_SCORE)
     forms = defaultdict(set)
     for path in prediction_paths:
         frame = pd.read_csv(path, usecols=columns, keep_default_na=False, na_values=[""]).dropna()
         if min_score is not None:
-            frame = frame.loc[frame[PREDICTION_COLUMN_SCORE] >= min_score]
+            frame = frame.loc[frame[PREDICTION_COLUMN_UNCALIBRATED_SCORE] >= min_score]
         normalized = frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].map(normalize_peptide_sequence)
         selected = normalized.isin(targets)
         exported = frame.loc[selected, token_column]

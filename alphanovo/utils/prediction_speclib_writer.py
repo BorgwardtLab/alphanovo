@@ -24,7 +24,11 @@ from alphanovo.constants import CHARGED_FRAG_TYPES
 from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.anchor_bag import format_anchor_bag
-from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, PREDICTION_COLUMN_PEPTIDE_MODIFIED
+from alphanovo.utils.data import (
+    PREDICTION_COLUMN_BAGS,
+    PREDICTION_COLUMN_PEPTIDE_MODIFIED,
+    PREDICTION_COLUMN_UNCALIBRATED_SCORE,
+)
 from alphanovo.utils.fragment_annotation import (
     CandidateOffsets,
     FragmentAnnotations,
@@ -341,5 +345,5 @@ class SpecLibWriter:
     @staticmethod
     def _sort(library: SpecLibFlat) -> None:
         library._precursor_df = library.precursor_df.sort_values(
-            [*SPECTRUM_IDENTITY, "score"], ascending=[True, True, False], ignore_index=True
+            [*SPECTRUM_IDENTITY, PREDICTION_COLUMN_UNCALIBRATED_SCORE], ascending=[True, True, False], ignore_index=True
         )
