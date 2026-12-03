@@ -460,47 +460,59 @@ def _free_cysteine_spellings(residues: str, mods: _Residues) -> Iterator[tuple[s
         yield "".join(part for part, _ in parts), tuple(mod for _, written in parts for mod in written)
 
 
-def _bag_reading(predicted: str, mods: _Residues, target: str) -> _Residues | None:
-    """Read anchor-bag blocks in the reference order, each modification moving with its residue."""
-    if len(predicted) != len(target) or (mods[0] in PYROGLUTAMATE.values() and predicted[0] != target[0]):
-        return None
-    placed = list(mods)
-    start = 0
-    while start < len(predicted):
-        if predicted[start] == target[start]:
-            start += 1
-            continue
-        blocks = (
-            end
-            for end in range(start + 2, len(predicted) + 1)
-            if sorted(predicted[start:end]) == sorted(target[start:end])
-        )
-        end = next(blocks, None)
-        if end is None:
-            return None
-        slots: defaultdict[str, list[int]] = defaultdict(list)
-        for site in range(start, end):
-            slots[target[site]].append(site)
-        for site in range(start, end):
-            placed[slots[predicted[site]].pop(0)] = mods[site]
-        start = end
-    return tuple(placed)
-
-
 def _sited(mods: _Residues, nterm: str | None, cterm: _Form) -> _Form:
     """Write residue and terminal modifications as AlphaBase sites, sorted."""
     residues = [(site, name) for site, name in enumerate(mods, start=1) if name]
     return tuple(sorted([*([(0, nterm)] if nterm else []), *residues, *cterm]))
 
 
-def reference_forms(  # noqa: PLR0913
+def anchor_bag_reference_forms(peptide: str, form: _Form, reference: str) -> set[_Form]:
+    """Place a predicted modification form on a reference spelling matched through an anchor-bag pattern.
+
+    The reference holds the predicted residues of each bag in another order, without
+    substitutions. Each modification moves with its residue: the k-th occurrence of a residue in
+    the prediction is the k-th occurrence in the reference. Terminal modifications stay on their
+    terminus, and N-terminal pyroglutamate needs the same first residue.
+
+    Parameters
+    ----------
+    peptide : str
+        Unmodified predicted sequence.
+    form : tuple of tuple of (int, str)
+        Predicted modifications as AlphaBase sites (0 the N-terminus, -1 the C-terminus) and names.
+    reference : str
+        Reference spelling of the matched window.
+
+    Returns
+    -------
+    set of tuple of tuple of (int, str)
+        The reference form, sorted by site, or an empty set when the reference does not hold the
+        predicted residues.
+
+    Example
+    -------
+    >>> from alphanovo.utils.mass_equivalent import anchor_bag_reference_forms
+    >>> anchor_bag_reference_forms("WQHYFMPTIDEK", ((6, "Oxidation@M"),), "WQMFYHPTIDEK")
+    {((3, 'Oxidation@M'),)}
+    """
+    predicted = normalize_peptide_sequence(peptide)
+    target = normalize_peptide_sequence(reference)
+    pyroglutamate = any(site == 1 and name in PYROGLUTAMATE.values() for site, name in form)
+    if sorted(predicted) != sorted(target) or (pyroglutamate and predicted[0] != target[0]):
+        return set()
+    occurrences: defaultdict[str, list[int]] = defaultdict(list)
+    for site, residue in enumerate(target, start=1):
+        occurrences[residue].append(site)
+    moved = {site: occurrences[residue].pop(0) for site, residue in enumerate(predicted, start=1)}
+    return {tuple(sorted((moved.get(site, site), name) for site, name in form))}
+
+
+def reference_forms(
     peptide: str,
     form: _Form,
     reference: str,
     table: dict[str, tuple[str, ...]],
     options: MassEquivalentSearchOptions,
-    *,
-    unordered: bool = False,
 ) -> set[_Form]:
     """Place a predicted modification form on the reference spelling that explains the prediction.
 
@@ -523,10 +535,6 @@ def reference_forms(  # noqa: PLR0913
         Swap table from :func:`build_swap_table`.
     options : MassEquivalentSearchOptions
         Substitution depth and whether the sample is alkylated.
-    unordered : bool
-        The match came from an anchor-bag pattern, so blocks of predicted residues stand in
-        another order in the reference, without substitutions. Modifications move with their
-        residues.
 
     Returns
     -------
@@ -558,9 +566,6 @@ def reference_forms(  # noqa: PLR0913
     mods = tuple(residue_mods.get(site) for site in range(1, len(predicted) + 1))
     nterm = next((name for site, name in form if site == 0), None)
     cterm = tuple((site, name) for site, name in form if site < 0)
-    if unordered:
-        placed = _bag_reading(predicted, mods, target)
-        return set() if placed is None else {_sited(placed, nterm, cterm)}
     if options.carbamidomethyl_amines:
         table = _with_readings(table, CARBAMIDOMETHYL_READINGS)
 
