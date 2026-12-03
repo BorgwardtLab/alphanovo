@@ -33,13 +33,25 @@ def _whole_pattern_match(elements: list[str | Counter], sequence: str) -> bool:
     return offset == len(sequence)
 
 
-def _group_patterns(patterns: set[str]) -> dict[str, list[list[str | Counter]]]:
-    """Group complete patterns by composition, which every matching sequence must share."""
-    grouped = defaultdict(list)
-    for original in sorted(patterns):
+def _composition(sequence: str) -> str:
+    return "".join(sorted(sequence.replace("[", "").replace("]", "")))
+
+
+def _group_patterns(patterns: set[str], compositions: set[str]) -> dict[str, list[list[str | Counter]]]:
+    """Group the complete patterns of the given compositions by composition.
+
+    A pattern only matches sequences with its own composition, so patterns of other compositions
+    can never match and are not parsed.
+    """
+    kept = {}
+    for original in patterns:
         pattern = normalize_peptide_sequence(original)
-        sequence = pattern.replace("[", "").replace("]", "")
-        grouped["".join(sorted(sequence))].append(parse_pattern(pattern))
+        composition = _composition(pattern)
+        if composition in compositions:
+            kept[pattern] = composition
+    grouped = defaultdict(list)
+    for pattern in sorted(kept):
+        grouped[kept[pattern]].append(parse_pattern(pattern))
     return dict(grouped)
 
 
@@ -47,7 +59,7 @@ def _matching_patterns(sequences: set[str], patterns: dict) -> set[str]:
     return {
         sequence
         for sequence in sequences
-        if any(_whole_pattern_match(elements, sequence) for elements in patterns.get("".join(sorted(sequence)), ()))
+        if any(_whole_pattern_match(elements, sequence) for elements in patterns.get(_composition(sequence), ()))
     }
 
 
@@ -112,7 +124,8 @@ def shuffled_controls(
     tuple
         Sorted (candidate, control) pairs, one screening record per pass and the dropped candidates.
     """
-    ambiguity = _group_patterns(patterns)
+    # Every control is a permutation of its candidate, so only patterns of candidate compositions can match one.
+    ambiguity = _group_patterns(patterns, {_composition(target) for target in targets})
 
     def screen(candidates: list[tuple[str, str]]) -> set[str]:
         sequences = {sequence for _, sequence in candidates}

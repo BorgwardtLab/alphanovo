@@ -7,6 +7,7 @@ from pyteomics import fasta
 
 from alphanovo.entrapment.accepted_psms import Source
 from alphanovo.entrapment.controls import (
+    _composition,
     _group_patterns,
     _matching_patterns,
     prediction_universe,
@@ -31,7 +32,7 @@ from experiments.metaproteomics_explorations.metaproteome_search_results import 
     ],
 )
 def test_controls_exclude_complete_patterns_even_without_anchors(pattern, control, matches):
-    patterns = _group_patterns({pattern})
+    patterns = _group_patterns({pattern}, {_composition(control)})
     assert (control in _matching_patterns({control}, patterns)) is matches
 
 
@@ -48,7 +49,7 @@ def test_prediction_exclusion_includes_low_scores_and_every_beam(tmp_path):
     sequences, patterns = prediction_universe([path], workers=1)
     assert sequences == {"ACDEFGHIK", "PEPTAGIDEK", "PEPTGAIDEK"}
     assert patterns == {"ACDE[FG]HIK", "PEPT[AG]IDEK", "[PEPTGAIDEK]"}
-    assert _matching_patterns({"PEPTGAIDEK"}, _group_patterns(patterns)) == {"PEPTGAIDEK"}
+    assert _matching_patterns({"PEPTGAIDEK"}, _group_patterns(patterns, {_composition("PEPTGAIDEK")})) == {"PEPTGAIDEK"}
 
 
 def test_shuffle_redraw_is_deterministic_and_keeps_all_targets():
@@ -60,7 +61,7 @@ def test_shuffle_redraw_is_deterministic_and_keeps_all_targets():
     first, _, _ = build_shuffled_pairs(targets, set(targets), accept)
     control = first[0][1]
     patterns = {control[:2] + "[" + control[2:4] + "]" + control[4:]}
-    patterns = _group_patterns(patterns)
+    patterns = _group_patterns(patterns, {_composition(target) for target in targets})
 
     def reject_compatible(candidates):
         sequences = {sequence for _, sequence in candidates}
