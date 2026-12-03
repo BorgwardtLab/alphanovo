@@ -21,7 +21,7 @@ from matplotlib.ticker import FuncFormatter, MaxNLocator, PercentFormatter
 from matplotlib.transforms import Bbox
 
 from alphanovo.utils.figures.bands import normalize_tick_label_sizes
-from alphanovo.utils.figures.baselines import BASELINE_COLORS, bold_alphanovo
+from alphanovo.utils.figures.baselines import BASELINE_COLORS, BASELINE_HATCHES, bold_alphanovo
 from alphanovo.utils.figures.defaults import (
     MIN_FONT_PT,
     plot_settings,
@@ -496,7 +496,19 @@ def _draw_count_panel(ax: Axes, statistics: pd.DataFrame) -> None:
     counts = statistics["retained_predictions"].to_numpy()
     assert len(models) > 0
     assert (counts >= 0).all()
-    ax.bar(range(len(models)), counts, color=[BASELINE_COLORS[model] for model in models], width=0.7, zorder=2)
+    colors = [BASELINE_COLORS[model] for model in models]
+    hatches = [BASELINE_HATCHES[model] for model in models]
+    # A hatched bar is an outline whose hatch carries the model colour on a white face.
+    ax.bar(
+        range(len(models)),
+        counts,
+        color=["white" if hatch else color for color, hatch in zip(colors, hatches, strict=True)],
+        edgecolor=[color if hatch else "none" for color, hatch in zip(colors, hatches, strict=True)],
+        linewidth=[plot_settings.linewidths["medium"] if hatch else 0 for hatch in hatches],
+        hatch=hatches,
+        width=0.7,
+        zorder=2,
+    )
     ax.set_xlim(-0.5, len(models) - 0.5)
     ax.set_ylim(0, max(1, int(counts.max())) * 1.5)
     ax.yaxis.set_major_locator(MaxNLocator(nbins=3, integer=True))

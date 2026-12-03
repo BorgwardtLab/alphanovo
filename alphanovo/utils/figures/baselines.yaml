@@ -1,5 +1,8 @@
-# Models in Figure 2 display order. A display override is needed only for a typeset name.
+# Models in Figure 2 display order. A display override is needed only for a typeset or qualified name.
+# A hatch draws the model's bars as outlines filled with that pattern, and a linestyle dashes its curves; both are
+# for an entry that shares another model's colour.
 AlphaNovo:     {abbreviation: AN,   color: "#4477AA", marker: "o"}
+AlphaNovo-head: {abbreviation: AN-C, color: "#4477AA", marker: "H", display: "AlphaNovo calibrated", hatch: "//////", linestyle: "--"}
 Casanovo:      {abbreviation: CN,   color: "#EE6677", marker: "D"}
 InstaNovo:     {abbreviation: IN,   color: "#228833", marker: "s"}
 InstaNovo+:    {abbreviation: IN+,  color: "#CCBB44", marker: "^"}

@@ -14,6 +14,8 @@ class _ModelStyle(TypedDict):
     color: str
     marker: str
     display: NotRequired[str]
+    hatch: NotRequired[str]
+    linestyle: NotRequired[str]
 
 
 _MODELS: dict[str, _ModelStyle] = yaml.safe_load(Path(__file__).with_suffix(".yaml").read_text())
@@ -22,6 +24,8 @@ MODEL_DISPLAY = {model: style.get("display", model) for model, style in _MODELS.
 MODEL_ABBREVIATIONS = {model: style["abbreviation"] for model, style in _MODELS.items()}
 BASELINE_COLORS = {model: to_rgba(style["color"]) for model, style in _MODELS.items()}
 BASELINE_MARKERS = {model: style["marker"] for model, style in _MODELS.items()}
+BASELINE_HATCHES = {model: style.get("hatch", "") for model, style in _MODELS.items()}
+BASELINE_LINESTYLES = {model: style.get("linestyle", "-") for model, style in _MODELS.items()}
 # The palette also accepts this spelling in historical data.
 BASELINE_COLORS["CasaNovo"] = BASELINE_COLORS["Casanovo"]
 

@@ -35,6 +35,7 @@ from experiments.benchmark.compositing.benchmark_panels import (
     validate_composite_layout,
 )
 from experiments.benchmark.compositing.figure_data import DATASET, BenchmarkData, deserialize_figure_data
+from experiments.benchmark.plotting import RESCORED_MODELS
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -58,7 +59,8 @@ PAGE_HEIGHT_PT = PANEL_BOTTOM_PT + 2 * PANEL_HEIGHT_PT + ROW_GAP_PT + HEADER_HEI
 
 
 def _statistics(data: BenchmarkData) -> pd.DataFrame:
-    models = data.models
+    # Recall and precision without a score cutoff do not depend on the score, so rescored models are omitted.
+    models = [model for model in data.models if model not in RESCORED_MODELS]
     assert models
     assert len(data.columns) == 3
     keys = pd.MultiIndex.from_product([models, AXIS_LABELS], names=["model", "metric"])
@@ -67,7 +69,10 @@ def _statistics(data: BenchmarkData) -> pd.DataFrame:
         key = bars.POOLED_REGIME if column.pooled else column.species[0]
         source = data.pooled if column.pooled else data.direct
         selected = source.loc[
-            source["dataset"].eq(DATASET) & source["species"].eq(key) & source["metric"].isin(AXIS_LABELS)
+            source["dataset"].eq(DATASET)
+            & source["species"].eq(key)
+            & source["metric"].isin(AXIS_LABELS)
+            & ~source["model"].isin(RESCORED_MODELS)
         ].set_index(["model", "metric"], verify_integrity=True)
         assert set(selected.index) == set(keys), f"incomplete model/metric grid for {key}"
         assert selected["resampling_unit"].eq("backbone").all()

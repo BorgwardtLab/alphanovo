@@ -5,6 +5,9 @@ models:
     - ptm_holdout
     - nine_species
     - nine_species_deleaked
+  AlphaNovo-head:
+    applicable_cells:
+    - five_deleaked
   Casanovo:
     applicable_cells:
     - five_deleaked

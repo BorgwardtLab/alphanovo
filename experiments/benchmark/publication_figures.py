@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
 
-from alphanovo.utils.figures.baselines import BASELINE_COLORS, ordered_models
+from alphanovo.utils.figures.baselines import BASELINE_COLORS, BASELINE_LINESTYLES, ordered_models
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.benchmark.pr_reporting import precision_band
 
@@ -148,7 +148,7 @@ def draw_precision_cell(
             x_values,
             precision,
             color=color,
-            linestyle="-",
+            linestyle=BASELINE_LINESTYLES[model],
             marker="None",
             linewidth=plot_settings.linewidths["emphasis" if is_alphanovo else "large"],
             zorder=4 if is_alphanovo else 3,

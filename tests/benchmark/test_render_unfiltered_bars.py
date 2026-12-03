@@ -9,6 +9,7 @@ from alphanovo.utils.figures.baselines import MODEL_ORDER
 from experiments.benchmark.compositing import render_unfiltered_bars as bars
 from experiments.benchmark.compositing.figure_data import DATASET, BenchmarkData
 from experiments.benchmark.gallery_figures import RegimeColumn
+from experiments.benchmark.plotting import RESCORED_MODELS
 
 
 @pytest.fixture
@@ -22,11 +23,14 @@ def benchmark():
         RegimeColumn("Tryptic", ("d_fourth",)),
     )
     totals = (16, 24, 32)
+    # Rescored models share AlphaNovo's predictions and therefore its estimates without a score cutoff.
+    drawn = [model for model in models if model not in RESCORED_MODELS]
+    position = {model: drawn.index("AlphaNovo" if model in RESCORED_MODELS else model) for model in models}
     records = []
     for regime, (species, total) in enumerate(zip(["non_tryptic", "c_third", "d_fourth"], totals, strict=True)):
-        for index, model in enumerate(models):
+        for model in models:
             for metric_index, metric in enumerate(["pep_recall", "pep_precision"]):
-                point = (1 + regime + index + metric_index) / total
+                point = (1 + regime + position[model] + metric_index) / total
                 records.append(
                     {
                         "model": model,
@@ -70,9 +74,14 @@ def test_render_exports_every_plotted_interval_and_population(benchmark, tmp_pat
     assert actual[["benchmark", "regime"]].drop_duplicates().to_numpy().tolist() == [
         list(pair) for pair in enumerate(regimes)
     ]
-    saved = pd.concat([benchmark.pooled, benchmark.direct]).assign(
-        regime=lambda frame: frame["species"].map(
-            dict(zip(["non_tryptic", "c_third", "d_fourth"], regimes, strict=True))
+    # The fixture includes every registered model; rescored ones repeat AlphaNovo and are not drawn.
+    saved = (
+        pd.concat([benchmark.pooled, benchmark.direct])
+        .loc[lambda frame: ~frame["model"].isin(RESCORED_MODELS)]
+        .assign(
+            regime=lambda frame: frame["species"].map(
+                dict(zip(["non_tryptic", "c_third", "d_fourth"], regimes, strict=True))
+            )
         )
     )
     keys = ["regime", "model", "metric"]

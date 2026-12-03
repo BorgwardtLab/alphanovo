@@ -99,6 +99,7 @@ def _make_figure(data: BenchmarkData, frames: RegimeCurves) -> Figure:
                         points[x_metric],
                         points[y_metric],
                         color=handle.get_color(),
+                        linestyle=handle.get_linestyle(),
                         linewidth=handle.get_linewidth(),
                         marker=handle.get_marker(),
                         markersize=handle.get_markersize(),
