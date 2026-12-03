@@ -6,13 +6,15 @@ the controls. Every bag pattern is checked by its residue composition and
 resolved positions, including patterns without a usable anchor.
 """
 
+import multiprocessing
 import shutil
 from collections import Counter, defaultdict
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from alphanovo.cli import dda_search
 from alphanovo.cli.extend_fasta import appended_accession
-from alphanovo.constants.search import DECOY_PREFIX
+from alphanovo.constants.search import CONTROL_TAG, DECOY_PREFIX
 from alphanovo.entrapment.panels import build_shuffled_pairs, prediction_frames, unexplained_by_reference
 from alphanovo.utils.anchor_bag_matcher import parse_pattern
 from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, PREDICTION_COLUMN_PEPTIDE_UNMODIFIED
@@ -49,13 +51,25 @@ def _matching_patterns(sequences: set[str], patterns: dict) -> set[str]:
     }
 
 
-def prediction_universe(predictions: list[Path]) -> tuple[set[str], set[str]]:
+def _file_universe(path: Path) -> tuple[set[str], set[str]]:
+    sequences: set[str] = set()
+    patterns: set[str] = set()
+    for frame in prediction_frames([path], [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_BAGS]):
+        sequences.update(frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].dropna())
+        bags = frame[PREDICTION_COLUMN_BAGS].dropna().astype(str).str.strip().str.upper()
+        patterns.update(bags[bags.str.contains("[", regex=False)].map(normalize_peptide_sequence))
+    return sequences, patterns
+
+
+def prediction_universe(predictions: list[Path], workers: int) -> tuple[set[str], set[str]]:
     """Read predictions at every score and beam, without the candidate selection filters.
 
     Parameters
     ----------
     predictions : list of pathlib.Path
         Original prediction CSVs.
+    workers : int
+        Processes reading the CSVs, one file each at a time.
 
     Returns
     -------
@@ -64,11 +78,10 @@ def prediction_universe(predictions: list[Path]) -> tuple[set[str], set[str]]:
     """
     sequences: set[str] = set()
     patterns: set[str] = set()
-    columns = [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_BAGS]
-    for frame in prediction_frames(predictions, columns):
-        sequences.update(frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].dropna())
-        bags = frame[PREDICTION_COLUMN_BAGS].dropna().astype(str).str.strip().str.upper()
-        patterns.update(bags[bags.str.contains("[", regex=False)].map(normalize_peptide_sequence))
+    with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("fork")) as pool:
+        for file_sequences, file_patterns in pool.map(_file_universe, predictions):
+            sequences |= file_sequences
+            patterns |= file_patterns
     return sequences, patterns
 
 
@@ -109,7 +122,7 @@ def shuffled_controls(
 
 
 def write_interleaved_database(source_targets: Path, reference_decoys: Path, pairs: list, destination: Path) -> None:
-    """Place each candidate beside its control, followed by their search decoys.
+    """Place each candidate beside its control, if it has one, followed by their search decoys.
 
     Parameters
     ----------
@@ -118,17 +131,19 @@ def write_interleaved_database(source_targets: Path, reference_decoys: Path, pai
     reference_decoys : pathlib.Path
         Existing reference target/decoy FASTA, copied unchanged.
     pairs : list of tuple
-        Complete candidate/control pairing.
+        Candidate/control pairs; candidates without a control are written alone.
     destination : pathlib.Path
-        New search database. Temporary appended FASTAs are written beside it.
+        New search database. Temporary appended FASTAs are written beside it and removed.
     """
     records = list(read_fasta_records(source_targets))
     controls = dict(pairs)
     appended = destination.with_name("appended.faa")
     with appended.open("x") as handle:
         for header, sequence in records:
-            control = controls[normalize_peptide_sequence(sequence)]
-            handle.write(f">{header}\n{sequence}\n>{appended_accession(f'entrap_pooled_{sequence}')}\n{control}\n")
+            handle.write(f">{header}\n{sequence}\n")
+            control = controls.get(normalize_peptide_sequence(sequence))
+            if control is not None:
+                handle.write(f">{appended_accession(f'{CONTROL_TAG}pooled_{sequence}')}\n{control}\n")
     decoys = destination.with_name("appended_target_decoy.faa")
     dda_search.prepare_target_decoys(appended, decoys)
     appended_records = dict(read_fasta_records(decoys))
@@ -136,7 +151,9 @@ def write_interleaved_database(source_targets: Path, reference_decoys: Path, pai
         shutil.copyfileobj(reference, output, 8 * 1024 * 1024)
         output.write(b"\n")
         for header, sequence in records:
-            control_header = appended_accession(f"entrap_pooled_{sequence}")
+            control_header = appended_accession(f"{CONTROL_TAG}pooled_{sequence}")
             for accession in (header, control_header, f"{DECOY_PREFIX}{header}", f"{DECOY_PREFIX}{control_header}"):
                 if accession in appended_records:
                     output.write(f">{accession}\n{appended_records[accession]}\n".encode())
+    appended.unlink()
+    decoys.unlink()

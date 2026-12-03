@@ -59,3 +59,25 @@ def test_submit_one_search_queues_a_single_task(config, submitted):
     assert call["steps"] == (Stage.SEARCH,)
     assert call["stage_calls"]["search"][1] == [(Stage.SEARCH, "all12_B")]
     assert call["manifest_name"] == "submitted_search.json"
+
+
+def test_resumed_chain_searches_only_the_named_search(config, submitted):
+    config.workflow.from_stage = "prepare"
+    config.workflow.search_name = "pooled_augmented"
+    workflow.submit(config)
+
+    (call,) = submitted
+    assert call["steps"] == tuple(Stage)[list(Stage).index(Stage.PREPARE) :]
+    assert call["stage_calls"]["search"][1] == [(Stage.SEARCH, "pooled_augmented")]
+
+
+@pytest.mark.parametrize(
+    ("from_stage", "search_name", "message"),
+    [("prepare", "pooled_standard", "not a search of stage search"), ("report", "pooled_augmented", "needs a")],
+)
+def test_search_name_must_name_a_search_of_a_selected_search_stage(config, submitted, from_stage, search_name, message):
+    config.workflow.from_stage = from_stage
+    config.workflow.search_name = search_name
+    with pytest.raises(ValueError, match=message):
+        workflow.submit(config)
+    assert not submitted

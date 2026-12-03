@@ -45,14 +45,23 @@ excluded when any of its predictions matches a reference under these rules.
 
 AN− searches `references.microbial`, `references.human` and `references.contaminant`; AN+ also
 searches the retained candidates. MSFragger digests reference proteins and appended candidates
-with the same rule, so a candidate with internal cleavage sites is searched as its pieces.
+with the same rule, so a candidate with internal cleavage sites is searched as its pieces. The
+pooled AN+ search also contains the shuffled entrapment controls; the held-out and all-12
+searches do not (user, 2026-12-03).
 
 - A PSM is credited to AlphaNovo only when every target protein it maps to is an appended entry;
   otherwise it is credited to the reference. Decoy-only rows are excluded, not credited. Peptides
   MSFragger digests from appended entries keep this credit; they are not screened against the
   references again.
+- In the pooled AN+ search, a PSM without a reference protein is an entrapment hit when every
+  target protein is a control (`a|entrap_`), and shared when it maps to both a candidate and a
+  control. Credit is resolved per I/L-normalized peptide: a peptide whose non-reference rows name
+  both candidates and controls is shared. Shared hits count for neither side, and entrapment and
+  shared hits leave every Figure 5 count: yields, taxonomy, composition and catalogue omissions
+  (user, 2026-12-03).
 - Each scan counts once: when a scan is accepted at several charges, the row with the higher
-  reported `Probability` is kept (the earlier report row on ties).
+  reported `Probability` is kept (the earlier report row on ties). Credit is assigned after this
+  choice, so a scan won by a control is not handed to a weaker candidate row.
 - An I/L-normalized peptide of the expanded pooled search counts as reference when any of its
   accepted PSMs is credited to the reference, and as AlphaNovo only when none is. The pooled
   cohort, taxonomy, species and food counts and the catalogue-omission population follow this
@@ -100,17 +109,21 @@ b/y fragments at the expanded search's fragment tolerance.
 
 Under `paths.output_dir`: `search_inputs/` and `searches/`, `inputs/` (per-acquisition cutoffs under
 `candidate_selection/`, eligible predictions, cohort and folds), `sequence_preparation/` (discovery
-filtering), `reporting/summary/` (search yields),
+filtering), `reporting/summary/` (search yields and `entrapment.json`),
 `taxonomy/`, `validation/{reinjection,pooled}/` (recovery and catalogue omissions) and
 `artwork/{main,supplement,taxonomy_wheel}/`. Temporary files go under `scratch_root`.
 
 ## Shuffled entrapment
 
-The pooled entrapment experiment uses the prepared pooled candidates, including
-partially resolved backbones. It
-searches the same acquisitions with the saved FragPipe settings. Count complete
-candidate/control sequences of 9–30 residues;
-digestion products do not enter the entrapment estimates.
+Entrapment is measured in the pooled AN+ search itself, not in a separate search (user,
+2026-12-03). The prepare stage pairs the pooled candidates, including partially resolved
+backbones, with shuffled controls and writes them into the pooled AN+ database. Candidates
+without a control stay in the search unpaired, outside the entrapment panel. The report stage
+counts complete candidate/control sequences of 9–30 residues; digestion products do not enter the
+entrapment estimates. Estimates come from the search's own Philosopher reports at 1% FDR, with and
+without the `Probability >= 0.99` cutoff; there is no FDR sweep and no calibration plot (user,
+2026-12-03). Every paired candidate counted at the cutoff must also be an AlphaNovo-only peptide
+of the pooled AN+ peptide report; the report stage fails otherwise.
 
 Every shuffled control must be incompatible with its parent's ambiguity pattern
 and every other proposed sequence and ambiguity pattern, across all scores and
@@ -119,16 +132,13 @@ retained candidates. Patterns without a searchable anchor must still be checked.
 
 Use one shuffle routine for every figure: `build_shuffled_pairs` in
 `alphanovo/entrapment/panels.py`, with the draws that produced the Figure 3
-controls. It draws one random shuffle per candidate per pass and drops a
+controls. It draws one random shuffle per candidate per pass and gives up on a
 candidate after 20 rejected shuffles, recording it under
 `dropped_unshufflable_targets`. Do not add extra retries, exhaustive
 enumeration or named exclusion lists for one experiment (user, 2026-11-10).
-A dropped candidate's sequences and bags still exclude matching controls.
+An unpaired candidate's sequences and bags still exclude matching controls.
 
 Interleave each candidate and shuffled entrapment in the FASTA. In the search
 database, order each appended group as candidate, entrapment, candidate's reversed
 search decoy, entrapment's reversed search decoy, omitting only the decoys excluded
 by the shared decoy builder. Preserve the reference entries and their decoys.
-
-Keep all generated outputs, scratch and caches under the configured
-project-storage output root.

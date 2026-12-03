@@ -41,7 +41,8 @@ The workflow prints the job IDs for the submitted SLURM chain. Each stage starts
 previous stage succeeds and requests the CPUs, memory and time in its `workflow.stages` entry.
 The candidates and search stages run one array task per discovery set or search. To resume the
 chain at a stage, set `workflow.from_stage`. To submit a single stage on existing inputs, set
-`workflow.only_stage`. For one named search, use `workflow.only_stage=search workflow.search_name=all12_B`.
+`workflow.only_stage`. For one named search, use `workflow.only_stage=search workflow.search_name=all12_B`;
+in a resumed chain, `workflow.search_name` limits the search stage to that search.
 
 `inputs` keeps the predictions of each acquisition at a 5% predicted error
 (`selection.predicted_error`) through the
@@ -64,37 +65,26 @@ requires the Arimo font.
 
 ## Pooled shuffled entrapment
 
-The entrapment experiment pairs pooled candidates, including candidates with
-unresolved residue order, with one shuffled control each. Controls preserve
-composition, length and the C-terminal residue. They exclude reference matches,
-all proposed sequences and mass-equivalent alternatives, and all proposed
-ambiguity patterns at every score and beam.
+The pooled AN+ search carries its own entrapment controls. The prepare stage pairs each pooled
+candidate, including candidates with unresolved residue order, with one shuffled control that
+keeps its composition, length and C-terminal residue. Controls exclude reference matches, every
+sequence and mass-equivalent alternative AlphaNovo proposed, and every proposed ambiguity
+pattern, at every score and beam. Pairs come from `alphanovo.entrapment.panels.build_shuffled_pairs`,
+the routine of the cross-species entrapment panels; a candidate without a control after 20
+rejected shuffles is searched unpaired. `search_inputs/pooled_controls.json` records the pairs and
+the unpaired candidates. Each candidate sits next to its control in the FASTA, followed by their
+reversed search decoys.
 
-Controls come from `alphanovo.entrapment.panels.build_shuffled_pairs`, the
-routine of the cross-species entrapment panels: every pass draws one random
-shuffle for each candidate still without a control and screens the new draws.
-A candidate is dropped from the entrapment search after 20 rejected shuffles.
-Its predictions remain in the control exclusion checks. The pairing receipt records the original candidate count and the
-dropped candidates.
+A PSM explained only by controls is an entrapment hit, and one explained by both a candidate and a
+control is credited to neither. Neither enters the Figure 5 counts. The report stage writes
+`reporting/summary/entrapment.json`: the lower, combined and paired estimates of the false
+discovery proportion among paired intact candidates of 9–30 residues, at the search's 1% FDR filter
+with and without requiring PSM probability ≥0.99, and the control and shared matches it excluded.
+
+To rerun only the pooled AN+ search and the stages after it, resume at `prepare` and name the
+search:
 
 ```bash
-uv run python -m experiments.metaproteomics_explorations.entrapment submit \
-  --config experiments/metaproteomics_explorations/entrapment.yaml
+uv run python -m experiments.metaproteomics_explorations.metaproteome_workflow \
+  workflow.from_stage=prepare workflow.search_name=pooled_augmented
 ```
-
-The configuration selects the saved Figure 5 run (`source_root`) and the output directory
-(`paths.output_dir`).
-The shared search executor chains preparation, one search, analysis and rendering
-on the configured partition. Use `submit --stage prepare` to generate and check inputs without
-submitting a search. Each stage's resources use the shared `workflow.stages` format.
-The saved FragPipe settings and pooled rescoring population are reused. Each
-candidate sits next to its control in the FASTA, followed by their reversed
-search decoys; entrapment controls are ordinary search targets.
-
-Analysis refilters the scored search at the existing DDA FDR thresholds and reports
-the shared lower, combined and paired estimates, before and after requiring PSM
-probability ≥0.99. Counts use distinct complete I/L-equivalent candidate/control
-sequences of 9–30 residues. The denominator excludes reference-shared assignments
-and shorter digestion products. The output directory holds the pairing receipt,
-the pooled sweep CSV and editable PDF/PNG calibration plots. Temporary files and
-caches also stay in that directory.

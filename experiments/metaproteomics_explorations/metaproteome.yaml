@@ -86,6 +86,9 @@ workflow:
     prepare:
       <<: *stage
       name: metaproteome-prepare
+      cpus_per_task: 32
+      mem_gb: 460
+      timeout_min: 240
     search:
       <<: *search
       name: metaproteome-search

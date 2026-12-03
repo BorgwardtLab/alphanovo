@@ -4,18 +4,21 @@ FragPipe writes one row per peptide-spectrum match to ``psm.tsv``. A row is
 accepted when its reported ``Probability`` is at least ``ACCEPT_PROBABILITY``.
 Its target proteins are the non-decoy accessions in ``Protein`` and
 ``Mapped Proteins``; the row is credited to AlphaNovo only when every target
-protein is an appended ``a|`` entry, and to the reference otherwise.
+protein is an appended ``a|`` entry, and to the reference otherwise. A search that
+also appends shuffled controls splits the appended credit into candidate, control
+and shared matches.
 """
 
 import math
 from collections.abc import Iterable, Iterator
+from enum import StrEnum
 from pathlib import Path
 
 import pandas as pd
 from alphabase.psm_reader.msfragger_reader import MSFraggerModificationTranslator
 
 from alphanovo.constants import MODIFICATION_NAMES
-from alphanovo.constants.search import ACCEPT_PROBABILITY, APPENDED_PREFIX, DECOY_PREFIX
+from alphanovo.constants.search import ACCEPT_PROBABILITY, APPENDED_PREFIX, CONTROL_PREFIX, DECOY_PREFIX
 
 
 def passes_percolator_probability(probability: str | float) -> bool:
@@ -187,3 +190,43 @@ def translate_modifications(assigned: pd.Series) -> pd.DataFrame:
         ordered, index=modifications.index, columns=["mods", "mod_sites"]
     )
     return modifications.rename(columns={"_tmp_mods": "Assigned Modifications"})
+
+
+class Source(StrEnum):
+    """Credit of a target match in a search whose appended entries include shuffled controls."""
+
+    REFERENCE = "reference"
+    APPENDED = "appended"
+    CONTROL = "control"
+    SHARED = "shared"
+
+
+def target_source(targets: list[str]) -> Source:
+    """Credit a target match to the reference, an AlphaNovo candidate, a control or both appended sides.
+
+    Any reference protein credits the reference. Among matches explained only by appended
+    entries, controls are the ``CONTROL_PREFIX`` entries and candidates the others; a match
+    to both is shared and counts for neither side.
+
+    Parameters
+    ----------
+    targets : list of str
+        Non-decoy proteins from :func:`target_proteins`; must not be empty.
+
+    Returns
+    -------
+    Source
+        Credit of the match.
+
+    Example
+    -------
+    >>> from alphanovo.entrapment.accepted_psms import target_source
+    >>> [str(target_source(t)) for t in (["sp|P1|REF", "a|entrap_1"], ["a|entrap_1"], ["a|alphanovo_1", "a|entrap_1"])]
+    ['reference', 'control', 'shared']
+    """
+    if not appended_only(targets):
+        return Source.REFERENCE
+    controls = [protein.startswith(CONTROL_PREFIX) for protein in targets]
+    if all(controls):
+        return Source.CONTROL
+    return Source.SHARED if any(controls) else Source.APPENDED
