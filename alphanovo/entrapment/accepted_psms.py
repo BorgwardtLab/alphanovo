@@ -1,4 +1,4 @@
-"""Reported-PSM acceptance and source credit shared by DDA searches, entrapment and Figure 5.
+"""Reported-PSM acceptance, source credit and modification names shared by DDA searches, entrapment and Figure 5.
 
 FragPipe writes one row per peptide-spectrum match to ``psm.tsv``. A row is
 accepted when its reported ``Probability`` is at least ``ACCEPT_PROBABILITY``.
@@ -12,7 +12,9 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 import pandas as pd
+from alphabase.psm_reader.msfragger_reader import MSFraggerModificationTranslator
 
+from alphanovo.constants import MODIFICATION_NAMES
 from alphanovo.constants.search import ACCEPT_PROBABILITY, APPENDED_PREFIX, DECOY_PREFIX
 
 
@@ -149,3 +151,39 @@ def appended_only(targets: list[str]) -> bool:
     if not targets:
         raise ValueError("Source credit requires at least one target protein")
     return all(protein.startswith(APPENDED_PREFIX) for protein in targets)
+
+
+def translate_modifications(assigned: pd.Series) -> pd.DataFrame:
+    """Translate each distinct MSFragger modification string once into repository names and sites.
+
+    Parameters
+    ----------
+    assigned : pandas.Series
+        FragPipe ``Assigned Modifications`` strings.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per distinct string with ``Assigned Modifications``, ``mods`` and ``mod_sites``,
+        the modifications ordered by site.
+
+    Raises
+    ------
+    ValueError
+        If a string places several modifications on one residue.
+    """
+    translator = MSFraggerModificationTranslator(
+        mass_mapped_mods=list(MODIFICATION_NAMES), mod_mass_tol=0.0001, rev_mod_mapping={}
+    )
+    modifications = translator.translate(pd.DataFrame({"_tmp_mods": assigned.unique()}))
+    ordered = []
+    for assignment, mods, mod_sites in modifications[["_tmp_mods", "mods", "mod_sites"]].itertuples(index=False):
+        pairs = sorted(zip(map(int, mod_sites.split(";")), mods.split(";"), strict=True)) if mod_sites else []
+        if len({site for site, _ in pairs}) != len(pairs):
+            raise ValueError(f"Several modifications on one residue are not supported: {assignment}")
+        names = ";".join(mod for _, mod in pairs)
+        ordered.append((names, ";".join(str(site) for site, _ in pairs)))
+    modifications[["mods", "mod_sites"]] = pd.DataFrame(
+        ordered, index=modifications.index, columns=["mods", "mod_sites"]
+    )
+    return modifications.rename(columns={"_tmp_mods": "Assigned Modifications"})
