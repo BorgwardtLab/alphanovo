@@ -26,6 +26,7 @@ from alphanovo.constants import MODIFICATION_NAMES
 from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.entrapment.accepted_psms import iter_accepted_psms
 from alphanovo.tokenizers import Alphabet
+from alphanovo.tokenizers.tokenizers import encode_predictions
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
     PREDICTION_COLUMN_CALIBRATED_SCORE,
@@ -151,21 +152,6 @@ def _read_predictions(acquisitions: DictConfig) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
-def _encode_predictions(sequences: pd.Series, alphabet: Alphabet) -> list[list[int]]:
-    """Encode detokenized predictions with the current alphabet.
-
-    Token IDs stored at inference follow the alphabet of that time, so the token names are read instead.
-    """
-    token_pattern = re.compile("|".join(map(re.escape, sorted(alphabet.tok_to_idx, key=len, reverse=True))))
-    encoded = {}
-    for sequence in sequences.unique():
-        tokens = token_pattern.findall(sequence)
-        if sum(map(len, tokens)) != len(sequence):
-            raise ValueError(f"Prediction contains tokens outside the alphabet: {sequence}")
-        encoded[sequence] = [alphabet.tok_to_idx[token] for token in tokens]
-    return [encoded[sequence] for sequence in sequences]
-
-
 def _sort_bag_tokens(
     label: list[int], prediction: list[int], sequence_with_bags: str, alphabet: Alphabet
 ) -> tuple[list[int], list[int]]:
@@ -252,7 +238,7 @@ def _select_thresholds(
     matches = np.zeros(len(predictions), dtype=bool)
     if labelled.any():
         targets = predictions.target[labelled].tolist()
-        encoded = _encode_predictions(predictions[PREDICTION_COLUMN_PEPTIDE_MODIFIED][labelled], metric.alphabet)
+        encoded = encode_predictions(predictions[PREDICTION_COLUMN_PEPTIDE_MODIFIED][labelled], metric.alphabet)
         bags = predictions[PREDICTION_COLUMN_BAGS][labelled]
         for index in np.flatnonzero(bags.str.contains("[", regex=False, na=False)):
             targets[index], encoded[index] = _sort_bag_tokens(
