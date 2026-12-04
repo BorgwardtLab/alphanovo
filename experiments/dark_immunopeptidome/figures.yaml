@@ -149,9 +149,9 @@ figure6:
         name: figure6-select
       controls:
         slurm_partition: p.hpcl93
-        timeout_min: 120
+        timeout_min: 480
         cpus_per_task: 32
-        mem_gb: 64
+        mem_gb: 192
         name: figure6-controls
       fdp:
         slurm_partition: p.hpcl93
