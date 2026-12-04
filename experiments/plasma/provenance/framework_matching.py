@@ -10,7 +10,7 @@ splits a bag.
 Ordered variants are looked up in prefix tries, bag variants by anchor seed or composition. Pairs
 with the same boundary signature are matched once. Each group keeps a peptide's best bridge, else its
 best extension per side; matches are reduced to the best per locus, CDR and source, summing pairs,
-reads and donors over identical matches.
+reads and donors over the matches of equal primary rank.
 
 Writes ``03_inferred_airr_framework_matches.tsv`` and ``03_non_inferred_airr_peptides.tsv``.
 """
