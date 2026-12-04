@@ -128,6 +128,7 @@ projection:
     prediction_pattern: ${predictions.pattern}
     fasta_path: ${roots.dia}/target/uniprot_contaminants_an_shuffled.fasta
     score_min: null
+    carbamidomethyl_amines: ${filter.carbamidomethyl_amines}
     mass_equiv_max_substitutions: 2
 
 provenance:
@@ -179,6 +180,7 @@ ncbi_archive:
     q_value_max: 0.01
     global_q_value_max: 0.01
   mass_equiv_max_substitutions: ${projection.prediction_evidence.mass_equiv_max_substitutions}
+  carbamidomethyl_amines: ${projection.prediction_evidence.carbamidomethyl_amines}
   output_dir: ${workflow.output_root}/ncbi_domains
   workers: ${workflow.stages.ncbi_match.cpus_per_task}
   shards: 4

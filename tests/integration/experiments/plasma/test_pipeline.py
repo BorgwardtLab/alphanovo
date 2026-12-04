@@ -119,7 +119,7 @@ def test_configured_pipeline_preserves_accepted_population_and_empty_residual(co
 @pytest.fixture
 def framework_and_alignment_pipeline(configured_pipeline):
     config = OmegaConf.load(configured_pipeline)
-    peptides = ("ACDEFGHIKQ", "ACDEFGHIKR")
+    peptides = ("ACDEFGHIKM", "ACDEFGHIKR")
     originals = tuple(f"M{peptide}G" for peptide in (*peptides, "ASPVYLGTR"))
     fasta = Path(config.projection.prediction_evidence.fasta_path)
     with fasta.open("a") as handle:
@@ -133,7 +133,7 @@ def framework_and_alignment_pipeline(configured_pipeline):
             "peptide_prediction_detokenized_unmodified": originals,
             "uncalibrated_score": [0.99] * 3,
             "raw_name": ["plasma_Ind1_A1"] * 3,
-            "sequence_with_bags": ["MACDEF[GHIK]QG", "MACDEF[GHIK]RG", originals[-1]],
+            "sequence_with_bags": ["MACDEF[GHIK]MG", "MACDEF[GHIK]RG", originals[-1]],
         }
     ).to_csv(predictions / "sample_predictions.csv", index=False)
     report = Path(config.projection.report_path)

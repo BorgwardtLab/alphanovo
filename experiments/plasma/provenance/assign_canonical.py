@@ -1,9 +1,10 @@
 """Assign accepted AlphaNovo DIA peptides to UniProt, contaminants or the noncanonical residual.
 
 A peptide is canonical when the expanded search assigns it to a UniProt or contaminant protein. Every
-other peptide enters the provenance cascade with the evidence of its original predictions projected
-onto the reported span (``peptide_projection``). Observations assigned only to entrapment controls
-are excluded and written out.
+other peptide enters the provenance cascade with the sequences that the selection's mass-equivalence
+relation (``variant_map``) reaches from it and with the anchor-bag evidence of its original predictions
+projected onto the reported span (``peptide_projection``). Observations assigned only to entrapment
+controls are excluded and written out.
 
 Writes ``01_canonical_summary.tsv``, ``01_noncanonical_peptides.tsv``, ``01_peptide_mapping_evidence.tsv``,
 ``01_excluded_control_observations.tsv`` and ``01_provenance_manifest.json``.
@@ -28,18 +29,13 @@ from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
 from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
 from alphanovo.utils.fasta_mapping import peptide_search
 from alphanovo.utils.io import write_json_atomic, write_tsv_atomic
-from alphanovo.utils.mass_equivalent import (
-    build_swap_table,
-    generate_modified_mass_equivalent_variants,
-    generate_variants,
-)
+from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.parallel import forked_map, shared_inputs
 from experiments.plasma.protein_origins import classify_biological_protein_ids, split_entrapment_observations
-from experiments.plasma.provenance import peptide_projection
 from experiments.plasma.provenance.airr_inputs import donor_from_run, donor_sort_key
 from experiments.plasma.provenance.peptide_projection import project_peptide_evidence
-from experiments.plasma.provenance.provenance_common import load_config
+from experiments.plasma.provenance.provenance_common import load_config, mass_equivalent_sequences
 
 app = typer.Typer(add_completion=False)
 
@@ -64,6 +60,7 @@ class PredictionEvidenceConfig:
     prediction_pattern: str
     fasta_path: Path
     score_min: float | None
+    carbamidomethyl_amines: bool
     mass_equiv_max_substitutions: int = 2
 
 
@@ -120,15 +117,20 @@ class AnchorBagExpansionStats:
     patterns_searchable: int
 
 
-def _mass_variant_task(originals: tuple[str, ...]) -> dict[str, set[str]]:
+def _mass_variant_task(peptides: tuple[str, ...]) -> dict[str, set[str]]:
     shared = shared_inputs()
-    return _mass_by_peptide(set(originals), shared["context"], shared["substitutions"])
+    return mass_equivalent_sequences(peptides, shared["modified"], shared["options"])
 
 
-def _parallel_mass_variants(originals: set[str], context: PredictionContext, substitutions: int, workers: int) -> dict:
+def _parallel_mass_variants(
+    peptides: tuple[str, ...],
+    peptide_to_modified: dict[str, set[str]],
+    options: MassEquivalentSearchOptions,
+    workers: int,
+) -> dict[str, set[str]]:
     variants = {}
-    with forked_map({"context": context, "substitutions": substitutions}, workers) as ordered_map:
-        for batch in ordered_map(_mass_variant_task, batched(sorted(originals), 128, strict=False)):
+    with forked_map({"modified": peptide_to_modified, "options": options}, workers) as ordered_map:
+        for batch in ordered_map(_mass_variant_task, batched(peptides, 128, strict=False)):
             variants.update(batch)
     return variants
 
@@ -178,7 +180,7 @@ def _add_prediction_file(
             context.peptide_to_bags[peptide].add(bag)
     if modified:
         for peptide, modified_peptide in zip(peptides, modified, strict=True):
-            if "[Carbamidomethyl@C]" in modified_peptide:
+            if "[" in modified_peptide:
                 context.peptide_to_modified[peptide].add(modified_peptide)
 
 
@@ -271,50 +273,6 @@ def _representatives_by_peptide(
     return representatives
 
 
-def _bounded_modified_evidence(
-    peptides: set[str],
-    prediction_context: PredictionContext,
-) -> dict[str, set[str]]:
-    """Reject carbamidomethyl expansions that exceed the query bound."""
-    query_variant_limit = 1_000
-    peptide_to_modified = {}
-    for peptide in peptides:
-        modified_sequences = prediction_context.peptide_to_modified.get(peptide, set())
-        for modified in modified_sequences:
-            cam_sites = modified.count("[Carbamidomethyl@C]")
-            if 2**cam_sites > query_variant_limit:
-                raise ValueError(
-                    f"{peptide} has {cam_sites} carbamidomethyl sites and exceeds the {query_variant_limit}-query limit"
-                )
-        peptide_to_modified[peptide] = modified_sequences
-    return peptide_to_modified
-
-
-def _mass_by_peptide(
-    original_peptides: set[str],
-    prediction_context: PredictionContext,
-    max_substitutions: int,
-) -> dict[str, set[str]]:
-    """Build mass-equivalent sequences without a global reverse index."""
-    peptide_to_modified = _bounded_modified_evidence(original_peptides, prediction_context)
-    table = build_swap_table()
-    variants_by_peptide = {}
-    for peptide in sorted(original_peptides):
-        variants = generate_variants(
-            normalize_peptide_sequence(peptide),
-            table,
-            max_substitutions,
-        )
-        variants.add(peptide)
-        for modified in peptide_to_modified[peptide]:
-            variants.update(
-                normalize_peptide_sequence(sequence)
-                for sequence in generate_modified_mass_equivalent_variants(modified)
-            )
-        variants_by_peptide[peptide] = variants
-    return variants_by_peptide
-
-
 def _mapping_evidence(
     config: AssignmentConfig,
     candidates: tuple[str, ...],
@@ -335,31 +293,23 @@ def _mapping_evidence(
         pattern for parent in selected_parents for pattern in prediction_context.peptide_to_bags.get(parent, ())
     }
     anchor_bag_stats = AnchorBagExpansionStats(len(patterns), sum(map(is_searchable_pattern, patterns)))
-    substitutions = config.prediction_evidence.mass_equiv_max_substitutions
-    mass_by_peptide = _parallel_mass_variants(
-        selected_parents | set(candidates), prediction_context, substitutions, config.workers
+    options = MassEquivalentSearchOptions(
+        max_substitutions=config.prediction_evidence.mass_equiv_max_substitutions,
+        include_exact=True,
+        carbamidomethyl_amines=config.prediction_evidence.carbamidomethyl_amines,
     )
-    logger.info("prepared linked ordered mass variants in {:.2f}s", perf_counter() - started)
-    shared = {
-        "context": prediction_context,
-        "representatives": representatives_by_peptide,
-        "mass": mass_by_peptide,
-        "substitutions": substitutions,
-    }
+    mass_by_peptide = _parallel_mass_variants(
+        candidates, prediction_context.peptide_to_modified, options, config.workers
+    )
+    logger.info("prepared mass-equivalent sequences in {:.2f}s", perf_counter() - started)
+    shared = {"context": prediction_context, "representatives": representatives_by_peptide}
     counts = _parallel_project_candidates(candidates, shared, config.workers)
     return _mapping_rows(candidates, representatives_by_peptide, mass_by_peptide, counts), anchor_bag_stats
 
 
 def _projection_task(task: tuple[str, ProjectionShard]) -> tuple[str, ProjectionCounts]:
     peptide, shard = task
-    inputs = shared_inputs()
-    try:
-        return peptide, _project_candidate_evidence(
-            peptide, shard, inputs["context"], inputs["mass"], inputs["substitutions"]
-        )
-    finally:
-        # Shards preserve original-level locality without retaining every shard's graphs.
-        peptide_projection.clear_caches()
+    return peptide, _project_candidate_evidence(peptide, shard, shared_inputs()["context"])
 
 
 def _parallel_project_candidates(
@@ -396,11 +346,10 @@ def _mapping_rows(
     for peptide in candidates:
         result = counts.pop(peptide)
         bags = {query for method, query in result.witnesses if method == "anchor_bag"}
-        sequences = mass_by_peptide[peptide] | {query for method, query in result.witnesses if method != "anchor_bag"}
         rows.append(
             {
                 "peptide": peptide,
-                "mass_equivalents": json.dumps(sorted(sequences)),
+                "mass_equivalents": json.dumps(sorted(mass_by_peptide[peptide])),
                 "anchor_bags": json.dumps(sorted(bags)),
                 "alpha_representatives": json.dumps(sorted(representatives_by_peptide[peptide])),
                 "prediction_donors": json.dumps(sorted(result.donors, key=donor_sort_key)),
@@ -412,29 +361,14 @@ def _mapping_rows(
     return pd.DataFrame(rows, columns=MAPPING_COLUMNS)
 
 
-def _project_candidate_evidence(
-    peptide: str,
-    shard: ProjectionShard,
-    context: PredictionContext,
-    mass_by_peptide: dict[str, set[str]],
-    max_substitutions: int,
-) -> ProjectionCounts:
-    """Count query placements for each original prediction and its linked FASTA parents."""
+def _project_candidate_evidence(peptide: str, shard: ProjectionShard, context: PredictionContext) -> ProjectionCounts:
+    """Count anchor-bag placements and collect the donors of each linked FASTA parent."""
     counts = ProjectionCounts()
     for parent in shard:
-        result = project_peptide_evidence(
-            peptide,
-            parent,
-            context.peptide_to_bags.get(parent, ()),
-            mass_by_peptide[parent],
-            max_substitutions,
-            modified_predictions=context.peptide_to_modified.get(parent, ()),
-        )
+        result = project_peptide_evidence(peptide, parent, context.peptide_to_bags.get(parent, ()))
         counts.witnesses.update((item.method, item.sequence_or_pattern) for item in result.projections)
         counts.rejected += len(result.rejected)
-        # Every row for this parent supplies its literal sequence, independently of its bag or modification profile.
-        if any(hit.matched_evidence == parent and hit.source_evidence == parent for hit in result.projections):
-            counts.donors.update(context.donors[parent])
+        counts.donors.update(context.donors[parent])
     return counts
 
 
@@ -491,6 +425,7 @@ def _assignment_config(settings: dict) -> AssignmentConfig:
             prediction_pattern=prediction["prediction_pattern"],
             fasta_path=Path(prediction["fasta_path"]),
             score_min=prediction["score_min"],
+            carbamidomethyl_amines=prediction["carbamidomethyl_amines"],
             mass_equiv_max_substitutions=prediction["mass_equiv_max_substitutions"],
         ),
         workers=settings["workers"],
@@ -522,6 +457,7 @@ def _canonical_manifest(
         "bag_boundary_policy": "enumerate_all_compatible_projections",
         "score_min": config.prediction_evidence.score_min,
         "mass_equiv_max_substitutions": config.prediction_evidence.mass_equiv_max_substitutions,
+        "carbamidomethyl_amines": config.prediction_evidence.carbamidomethyl_amines,
         "anchor_bag_evidence": {
             "unseeded_patterns_searched": False,
             "concrete_expansion_limit": None,

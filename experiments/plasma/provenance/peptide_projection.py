@@ -1,15 +1,15 @@
 """Project prediction evidence onto the span of a reported peptide in its AlphaNovo FASTA entry.
 
-Each entry carries the mass-equivalent variants and anchor-bag patterns recorded when the database was
-extended. Ordered variants are aligned through a coordinate graph, so length-changing isobaric
-substitutions (N/GG) keep their residue correspondence; anchor-bag patterns are placed through every
-single-substitution variant. A projection is rejected, with its reason, when the span cuts an anchor
-that a variant expanded into a bag or when an alternative variant cannot describe the retained
-residues. Each placement is kept as a coordinate witness.
+Each anchor-bag pattern of the prediction is placed through every single-substitution variant. A
+projection is rejected, with its reason, when the span cuts an anchor that a variant expanded into a
+bag or splits a bag in a way the variant cannot describe. Each placement is kept as a coordinate
+witness. The coordinate graphs align a prediction with its ordered mass-equivalent variants, so
+length-changing isobaric substitutions (N/GG) keep their residue correspondence when
+``framework_support`` carries residue support onto them.
 """
 
 import re
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import cache, lru_cache
@@ -26,7 +26,6 @@ from alphanovo.utils.anchor_bag_matcher import (
 )
 from alphanovo.utils.mass_equivalent import (
     build_swap_table,
-    generate_modified_mass_equivalent_variants,
     generate_variants,
     modified_token_residue,
 )
@@ -181,197 +180,10 @@ def build_coordinate_graph(
 cached_coordinate_graph = lru_cache(maxsize=2048)(build_coordinate_graph)
 
 
-@lru_cache(maxsize=2048)
-def _boundary_pairs(  # noqa: PLR0913
-    original: str, variant: str, budget: int, lo: int, hi: int, axis: int, *, profile: frozenset[int] | None
-) -> frozenset[tuple[int, int]]:
-    """Propagate only paired cuts that coexist along a complete atomic path."""
-    graph = cached_coordinate_graph(
-        original, variant, budget, cam_sites=profile or frozenset(), modified_profile=profile is not None
-    )
-    labels = {(0, 0, budget): {(-1, -1)}}
-    result = set()
-    for state, successors in graph:
-        pairs = labels.pop(state, set())
-        coordinate, opposite = state[axis], state[1 - axis]
-        if coordinate == lo:
-            pairs = {(opposite, right) for _, right in pairs}
-        if coordinate == hi:
-            pairs = {(left, opposite) for left, _ in pairs}
-        if state[0] == len(original) and state[1] == len(variant):
-            result.update((left, right) for left, right in pairs if left >= 0 and right >= 0)
-        for successor in successors:
-            labels.setdefault(successor, set()).update(pairs)
-    return frozenset(result)
-
-
 @lru_cache(maxsize=512)
 def ordered_mass_variants(peptide: str, budget: int) -> frozenset[str]:
     """Return the peptide and its ordered mass-equivalent variants within the substitution budget."""
     return frozenset({peptide, *generate_variants(peptide, _swap_table(), budget)})
-
-
-def clear_caches() -> None:
-    """Drop the cached graphs, boundaries and variants that projection builds per prediction."""
-    for cached in (cached_coordinate_graph, _boundary_pairs, ordered_mass_variants, _atomic_variants):
-        cached.cache_clear()
-
-
-def _compatible_sequence(peptide: str, projected: str, budget: int, profiles: Iterable[frozenset[int]]) -> bool:
-    if projected in ordered_mass_variants(peptide, budget):
-        return True
-    for sites in profiles:
-        try:
-            cached_coordinate_graph(peptide, projected, budget, cam_sites=sites)
-        except ValueError:
-            continue
-        return True
-    return False
-
-
-def _source_intervals(  # noqa: PLR0913
-    original: str, witness: str, lo: int, hi: int, budget: int, *, profile: frozenset[int] | None
-) -> set[tuple[int, int]]:
-    if lo == 0 and hi == len(witness):
-        return {(0, len(original))}
-    return set(_boundary_pairs(original, witness, budget, lo, hi, 1, profile=profile))
-
-
-def _segments(
-    original: str, alternative: str, intervals: set[tuple[int, int]], budget: int, *, profile: frozenset[int] | None
-) -> set[str]:
-    if intervals == {(0, len(original))}:
-        return {alternative}
-    return {
-        alternative[left:right]
-        for lo, hi in intervals
-        for left, right in _boundary_pairs(original, alternative, budget, lo, hi, 0, profile=profile)
-    }
-
-
-def _local_cam_profiles(  # noqa: PLR0913
-    original: str,
-    witness: str,
-    budget: int,
-    lo: int,
-    hi: int,
-    witness_profile: frozenset[int] | None,
-    sites: frozenset[int],
-) -> dict[tuple[int, int], set[frozenset[int]]]:
-    """Keep site positions and both cuts correlated along each complete path."""
-    graph = cached_coordinate_graph(
-        original,
-        witness,
-        budget,
-        cam_sites=witness_profile or frozenset(),
-        modified_profile=witness_profile is not None,
-    )
-    labels = {(0, 0, budget): {(-1, -1, frozenset())}}
-    result = defaultdict(set)
-    for state, successors in graph:
-        current = labels.pop(state, set())
-        i, j, _remaining = state
-        if j == lo:
-            current = {(i, right, profile) for _left, right, profile in current}
-        if j == hi:
-            current = {(left, i, profile) for left, _right, profile in current}
-        if state[:2] == (len(original), len(witness)):
-            for left, right, profile in current:
-                if left >= 0 and right >= 0:
-                    result[left, right].add(profile)
-        for successor in successors:
-            retained = i in sites and lo <= j < hi and successor[:2] == (i + 1, j + 1) and witness[j] == "C"
-            mapped = frozenset({j - lo}) if retained else frozenset()
-            labels.setdefault(successor, set()).update(
-                (left, right, profile | mapped) for left, right, profile in current
-            )
-    return dict(result)
-
-
-def _mass_projections(  # noqa: PLR0913
-    peptide: str,
-    parent: str,
-    variants: tuple[str, ...],
-    start: int,
-    budget: int,
-    profiles: dict[str, tuple[frozenset[int] | None, ...]],
-) -> tuple[set[Projection], set[RejectedProjection]]:
-    stop = start + len(peptide)
-    projections: set[Projection] = set()
-    rejected: set[RejectedProjection] = set()
-    for witness in variants:
-        for left, witness_profile in (
-            (left, profile) for left in placements(witness, parent) for profile in profiles[witness]
-        ):
-            right = left + len(witness)
-            lo, hi = max(start, left), min(stop, right)
-            if lo >= hi:
-                continue
-            intervals = _source_intervals(parent, witness, lo - left, hi - left, budget, profile=witness_profile)
-            if not intervals:
-                rejected.add(
-                    RejectedProjection(
-                        start, stop, left, right, parent, witness, "reported_boundary_cuts_atomic_substitution"
-                    )
-                )
-                continue
-            for alternative, profile in ((value, profile) for value in variants for profile in profiles[value]):
-                segments = _profiled_segments(
-                    parent, witness, alternative, intervals, budget, lo - left, hi - left, witness_profile, profile
-                )
-                if not segments:
-                    rejected.add(
-                        RejectedProjection(
-                            start,
-                            stop,
-                            left,
-                            right,
-                            parent,
-                            alternative,
-                            "alternative_boundary_cuts_atomic_substitution",
-                        )
-                    )
-                for segment, local_profiles in segments:
-                    projected = parent[start:lo] + segment + parent[hi:stop]
-                    shifted = (frozenset(site + lo - start for site in sites) for sites in local_profiles)
-                    if not _compatible_sequence(peptide, projected, budget, shifted):
-                        rejected.add(
-                            RejectedProjection(
-                                start,
-                                stop,
-                                left,
-                                right,
-                                parent,
-                                alternative,
-                                "projected_sequence_has_no_directed_mass_relation",
-                            )
-                        )
-                        continue
-                    projections.add(
-                        Projection(projected, "mass_equivalent", start, stop, left, right, parent, alternative, witness)
-                    )
-    return projections, rejected
-
-
-def _profiled_segments(  # noqa: PLR0913
-    original: str,
-    witness: str,
-    alternative: str,
-    intervals: set[tuple[int, int]],
-    budget: int,
-    lo: int,
-    hi: int,
-    witness_profile: frozenset[int] | None,
-    profile: frozenset[int] | None,
-) -> list[tuple[str, set[frozenset[int]]]]:
-    local = (
-        _local_cam_profiles(original, witness, budget, lo, hi, witness_profile, profile) if profile is not None else {}
-    )
-    return [
-        (segment, local.get(interval, set()))
-        for interval in intervals
-        for segment in _segments(original, alternative, {interval}, budget, profile=profile)
-    ]
 
 
 def match_pattern_spans(elements: tuple, parent: str) -> Iterable[tuple[int, int]]:
@@ -517,38 +329,8 @@ def _bag_projections(
     return result, rejected
 
 
-def _variant_profiles(
-    original: str, variants: tuple[str, ...], modified_predictions: Iterable[str], budget: int
-) -> dict[str, tuple[frozenset[int] | None, ...]]:
-    permitted = ordered_mass_variants(original, budget)
-    profiles: dict[str, set[frozenset[int] | None]] = defaultdict(set)
-    for variant in variants:
-        if variant in permitted:
-            profiles[variant].add(None)
-    for modified in modified_predictions:
-        sites = carbamidomethyl_sites(original, modified)
-        for variant in generate_modified_mass_equivalent_variants(modified):
-            normalized = normalize_peptide_sequence(variant)
-            if normalized in variants:
-                profiles[normalized].add(sites)
-    for variant in variants:
-        if not profiles[variant]:
-            raise ValueError(f"Cannot trace recorded mass variant {original!r} -> {variant!r}")
-    return {
-        variant: tuple(sorted(values, key=lambda profile: (profile is not None, tuple(sorted(profile or ())))))
-        for variant, values in profiles.items()
-    }
-
-
-def project_peptide_evidence(  # noqa: PLR0913
-    peptide: str,
-    parent: str,
-    anchor_patterns: Iterable[str],
-    mass_variants: Iterable[str],
-    max_substitutions: int = 2,
-    modified_predictions: Iterable[str] = (),
-) -> ProjectionResult:
-    """Project all overlapping recorded evidence, preserving fixed parent flanks.
+def project_peptide_evidence(peptide: str, parent: str, anchor_patterns: Iterable[str]) -> ProjectionResult:
+    """Project the anchor-bag evidence of a prediction onto every placement of a reported peptide in it.
 
     Parameters
     ----------
@@ -558,14 +340,6 @@ def project_peptide_evidence(  # noqa: PLR0913
         AlphaNovo prediction whose FASTA entry the report names; it owns the supplied evidence.
     anchor_patterns : Iterable[str]
         Recorded anchor/bag patterns of that prediction.
-    mass_variants : Iterable[str]
-        Prevalidated ordered mass/modification variants of that prediction.
-    max_substitutions : int
-        Existing ordered mass-substitution budget used to generate the variants.
-
-    modified_predictions : Iterable[str]
-        Recorded modified prediction strings. Each observation authorizes CAM
-        expansion only at its own residue sites; profiles remain separate.
 
     Returns
     -------
@@ -577,27 +351,19 @@ def project_peptide_evidence(  # noqa: PLR0913
     Raises
     ------
     ValueError
-        Inputs are empty, the reported peptide is absent from its parent, or a
-        supplied variant cannot be traced with the configured transformations.
+        Inputs are empty or the reported peptide is absent from its parent.
     """
     peptide, parent = map(normalize_peptide_sequence, (peptide, parent))
-    if not (peptide and parent) or max_substitutions < 1:
-        raise ValueError("Nonempty sequences and positive substitution budget required")
+    if not (peptide and parent):
+        raise ValueError("Nonempty sequences required")
     starts = tuple(placements(peptide, parent))
     if not starts:
         raise ValueError("Reported peptide is absent from its named parent")
-    variants = tuple(sorted({parent, *(normalize_peptide_sequence(value) for value in mass_variants)}))
-    if any(not variant for variant in variants):
-        raise ValueError("Empty recorded mass variant")
-    profiles = _variant_profiles(parent, variants, modified_predictions, max_substitutions)
     patterns = tuple(sorted(set(anchor_patterns)))
     projections: set[Projection] = set()
     rejected: set[RejectedProjection] = set()
     for start in starts:
-        mass, failures = _mass_projections(peptide, parent, variants, start, max_substitutions, profiles)
-        projections.update(mass)
-        rejected.update(failures)
-        bags, bag_failures = _bag_projections(peptide, parent, patterns, start)
+        bags, failures = _bag_projections(peptide, parent, patterns, start)
         projections.update(bags)
-        rejected.update(bag_failures)
+        rejected.update(failures)
     return ProjectionResult(tuple(sorted(projections)), tuple(sorted(rejected)))

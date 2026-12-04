@@ -14,11 +14,11 @@ import typer
 from Bio.SeqIO.FastaIO import SimpleFastaParser
 
 from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
-from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
-from alphanovo.utils.peptides import normalize_peptide_sequence
+from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions
 from experiments.plasma.provenance.provenance_common import (
     PeptideMappingEvidence,
     load_config,
+    mass_equivalent_sequences,
     read_mapping_evidence,
     sequence_id,
 )
@@ -46,11 +46,13 @@ def run(config: dict) -> None:
     )
     canonical = peptides.intersection(summary.loc[summary.provenance.eq("canonical"), "peptide"])
     evidence = read_mapping_evidence(evidence_path, tuple(peptides - canonical))
-    swaps = build_swap_table()
-    for peptide in canonical:
-        original = normalize_peptide_sequence(peptide)
-        variants = generate_variants(original, swaps, settings["mass_equiv_max_substitutions"])
-        evidence[peptide] = PeptideMappingEvidence(tuple(sorted({original, *variants})), (), ())
+    options = MassEquivalentSearchOptions(
+        max_substitutions=settings["mass_equiv_max_substitutions"],
+        include_exact=True,
+        carbamidomethyl_amines=settings["carbamidomethyl_amines"],
+    )
+    for peptide, sequences in mass_equivalent_sequences(tuple(sorted(canonical)), {}, options).items():
+        evidence[peptide] = PeptideMappingEvidence(tuple(sorted(sequences)), (), ())
     output = Path(settings["output_dir"])
     output.mkdir(parents=True, exist_ok=True)
     unique = output / "unique_sequences.fasta"

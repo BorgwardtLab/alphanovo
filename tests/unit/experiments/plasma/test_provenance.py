@@ -7,13 +7,13 @@ import pandas as pd
 import pytest
 from Bio.SeqIO.FastaIO import SimpleFastaParser
 
-from alphanovo.utils.mass_equivalent import generate_modified_mass_equivalent_variants
+from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions
 from experiments.plasma.parallel import forked_map, shared_inputs
 from experiments.plasma.provenance import assign_canonical as canonical
 from experiments.plasma.provenance import framework_support as module
 from experiments.plasma.provenance import mmseqs
 from experiments.plasma.provenance.peptide_projection import project_peptide_evidence
-from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence
+from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, mass_equivalent_sequences
 from experiments.plasma.provenance.sequence_relation import scan_fastas
 
 
@@ -26,16 +26,28 @@ def _record_projection_worker(task, projection_task=canonical._projection_task):
     return projection_task(task)
 
 
-def test_peptide_boundaries_preserve_bag_contents_without_cutting_atomic_substitutions():
-    projected = project_peptide_evidence("CDG", "PEPACDGK", ("PEP[ACD]GK",), ())
-    assert {item.sequence_or_pattern for item in projected.projections if item.method == "anchor_bag"} == {"[CD]G"}
-    # Either G of the prediction GG cuts its atomic mass-equivalent substitution by N.
-    halves = project_peptide_evidence("G", "GG", (), ("N",))
-    assert {item.sequence_or_pattern for item in halves.projections} == {"G"}
-    assert {(item.peptide_start, item.reason) for item in halves.rejected} == {
-        (0, "alternative_boundary_cuts_atomic_substitution"),
-        (1, "alternative_boundary_cuts_atomic_substitution"),
-    }
+def test_peptide_boundaries_preserve_bag_contents():
+    projected = project_peptide_evidence("CDG", "PEPACDGK", ("PEP[ACD]GK",))
+    assert {item.sequence_or_pattern for item in projected.projections} == {"[CD]G"}
+
+
+@pytest.mark.parametrize(
+    ("carbamidomethyl_amines", "reached", "unreached"),
+    [(True, {"PEPCKAK", "PEPCKAGK"}, {"PEPCGKAGK", "PEPGCKAGK"}), (False, {"PEPCGKAGK", "PEPGCKAGK"}, {"PEPCKAK"})],
+)
+def test_mass_equivalents_follow_the_alkylation_of_the_selection(carbamidomethyl_amines, reached, unreached):
+    options = MassEquivalentSearchOptions(
+        max_substitutions=2, include_exact=True, carbamidomethyl_amines=carbamidomethyl_amines
+    )
+    sequences = mass_equivalent_sequences(("PEPCKAGK",), {"PEPCKAGK": {"PEP[Carbamidomethyl@C]KAGK"}}, options)
+    assert reached <= sequences["PEPCKAGK"]
+    assert not unreached & sequences["PEPCKAGK"]
+
+
+def test_mass_equivalents_read_pyroglutamate_of_the_normalized_prediction():
+    options = MassEquivalentSearchOptions(max_substitutions=1, include_exact=True)
+    sequences = mass_equivalent_sequences(("QLPEPK",), {"QIPEPK": {"[Gln->pyro-Glu@Q^Any_N-term]LPEPK"}}, options)
+    assert "EIPEPK" in sequences["QLPEPK"]
 
 
 def test_complete_bags_are_not_expanded_again_when_matching_sources(tmp_path):
@@ -99,19 +111,12 @@ def test_parent_lineage_excludes_borrowed_evidence_but_preserves_own_projection(
         donors={retained: {"Ind1"}},
     )
 
-    # A mass-compatible different prediction is not an ancestor, but the same
-    # sequence remains legitimate ambiguity when projected from the true origin.
-    counts = canonical._project_candidate_evidence(
-        retained,
-        (retained,),
-        context,
-        {retained: {retained, mass_original}},
-        1,
-    )
+    counts = canonical._project_candidate_evidence(retained, (retained,), context)
     bags = {query for method, query in counts.witnesses if method == "anchor_bag"}
-    sequences = {query for method, query in counts.witnesses if method == "mass_equivalent"}
     assert own_bags <= bags
     assert borrowed_bag not in bags
+    options = MassEquivalentSearchOptions(max_substitutions=1, include_exact=True)
+    sequences = mass_equivalent_sequences((retained,), {}, options)[retained]
     assert mass_original in sequences
 
     # The retained GRT bag may reorder its own residues, but cannot move the
@@ -123,34 +128,6 @@ def test_parent_lineage_excludes_borrowed_evidence_but_preserves_own_projection(
     scan_fastas({retained: evidence}, [fasta], output, workers=1)
     hits = pd.read_csv(output, sep="\t")
     assert set(hits.accession) == {"own_bag"}
-
-
-@pytest.mark.parametrize("budget", [1, 2])
-def test_cam_projection_does_not_move_preceding_modification_into_reported_suffix(budget):
-    original = "PEPACCDKLMNPQR"
-    modified = "PEPA[Carbamidomethyl@C]CDKLMNPQR"
-    variants = generate_modified_mass_equivalent_variants(modified)
-    suffix = project_peptide_evidence("CDKLMNPQR", original, (), variants, budget, modified_predictions=(modified,))
-    assert {item.sequence_or_pattern for item in suffix.projections} == {"CDKIMNPQR"}
-
-    overlapping = project_peptide_evidence(
-        "CCDKLMNPQR", original, (), variants, budget, modified_predictions=(modified,)
-    )
-    assert {item.sequence_or_pattern for item in overlapping.projections} == {
-        "CCDKIMNPQR",
-        "CGCDKIMNPQR",
-        "GCCDKIMNPQR",
-    }
-
-
-def test_cam_projection_preserves_alternative_site_profiles_without_union():
-    original = "ACCK"
-    modified = ("A[Carbamidomethyl@C]CK", "AC[Carbamidomethyl@C]K")
-    variants = set().union(*(generate_modified_mass_equivalent_variants(value) for value in modified))
-    result = project_peptide_evidence("CCK", original, (), variants, 1, modified_predictions=modified)
-    assert {item.sequence_or_pattern for item in result.projections} == {"CCK", "CGCK", "GCCK", "CCGK"}
-    with pytest.raises(ValueError, match="Cannot trace recorded mass variant"):
-        project_peptide_evidence("CCK", original, (), variants | {"ACGCGK"}, 1, modified_predictions=modified)
 
 
 def _recover_peptide(peptide: str, evidence: dict, raw: dict, modified: dict) -> dict:
@@ -199,17 +176,8 @@ def test_canonical_projection_counts_each_linked_placement_across_child_process_
         peptide_to_bags={original: {original[:-3] + "[NQ]K"} for original in originals} | {"TNQK": {"T[KNQ]"}},
         peptide_to_modified={},
     )
-    representatives = originals
     context.donors.update({parent: {"Ind1", "Ind2"} for parent in originals})
-    mass = {original: {original, original[:-3] + "GGQK", original[:-3] + "NAGK"} for original in originals} | {
-        "TNQK": {"TNQK"}
-    }
-    inputs = {
-        "context": context,
-        "representatives": {peptide: representatives},
-        "mass": mass,
-        "substitutions": 1,
-    }
+    inputs = {"context": context, "representatives": {peptide: originals}}
     serial = canonical._parallel_project_candidates((peptide,), inputs, workers=1)[peptide]
 
     pid_dir = tmp_path / "worker-pids"
@@ -227,12 +195,7 @@ def test_canonical_projection_counts_each_linked_placement_across_child_process_
     assert parallel.donors == {"Ind1", "Ind2"}
 
     assert parallel.rejected == 0
-    assert parallel.witnesses == {
-        ("anchor_bag", "[NQ]K"): 24,
-        ("mass_equivalent", "NQK"): 24,
-        ("mass_equivalent", "GGQK"): 24,
-        ("mass_equivalent", "NAGK"): 24,
-    }
+    assert parallel.witnesses == {("anchor_bag", "[NQ]K"): 24}
 
 
 def test_direct_report_accumulation_does_not_make_controls_reference():
