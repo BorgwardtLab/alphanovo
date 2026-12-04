@@ -5,7 +5,6 @@ from dataclasses import asdict, replace
 import numpy as np
 import pandas as pd
 import pytest
-from typer.testing import CliRunner
 
 from alphanovo.utils.anchor_bag_matcher import element_width, parse_pattern, whole_pattern_match
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -319,19 +318,12 @@ def test_analysis_cli_prepares_runs_and_summarizes(tmp_path, null_case):
         "seed": 20261104,
         "output_dir": str(config.output_dir),
     }
-    path = tmp_path / "config.json"
     stages = {"null_prepare": {"cpus_per_task": 1}, "null_replicates": {"cpus_per_task": 2}}
-    path.write_text(json.dumps({"framework_null": settings, "workflow": {"stages": stages}}))
-    runner = CliRunner()
-    for command in (
-        ["prepare"],
-        ["run", "--replicate", "0"],
-        ["run", "--replicate", "2"],
-        ["run"],
-        ["summarize"],
-    ):
-        result = runner.invoke(null.app, [*command, "--config-path", str(path)])
-        assert result.exit_code == 0, (result.output, result.exception)
+    plasma = {"framework_null": settings, "workflow": {"stages": stages}}
+    null.prepare(plasma)
+    for replicate in range(3):
+        null.replicates(plasma, replicate)
+    null.summarize(plasma)
     observed = pd.read_csv(config.output_dir / "observed_counts.tsv", sep="\t")
     assert observed[["threshold", *null.CATEGORIES]].to_numpy().tolist() == [
         [5, 1, 1, 0],

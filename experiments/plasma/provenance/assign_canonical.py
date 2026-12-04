@@ -16,10 +16,8 @@ from dataclasses import dataclass, field
 from itertools import batched
 from pathlib import Path
 from time import perf_counter
-from typing import Annotated
 
 import pandas as pd
-import typer
 from loguru import logger
 
 from alphanovo.cli.extend_fasta import FilterOptions, load_filtered_prediction_rows, prediction_sequences
@@ -32,9 +30,7 @@ from experiments.plasma.parallel import forked_map, shared_inputs
 from experiments.plasma.protein_origins import classify_biological_protein_ids, split_entrapment_observations
 from experiments.plasma.provenance.airr_inputs import donor_from_run, donor_sort_key
 from experiments.plasma.provenance.peptide_projection import project_peptide_evidence
-from experiments.plasma.provenance.provenance_common import load_config, mass_equivalent_sequences
-
-app = typer.Typer(add_completion=False)
+from experiments.plasma.provenance.provenance_common import mass_equivalent_sequences
 
 type ProjectionShard = tuple[str, ...]
 MAPPING_COLUMNS = (
@@ -440,13 +436,3 @@ def run(config: dict) -> None:
     logger.info(
         "assigned {} of {} accepted peptides to the canonical FASTA", len(summary) - len(residual), len(summary)
     )
-
-
-@app.command()
-def main(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
-    """Assign canonical provenance from a plasma configuration file."""
-    run(load_config(config_path))
-
-
-if __name__ == "__main__":
-    app()

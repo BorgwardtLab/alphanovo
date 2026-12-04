@@ -681,12 +681,6 @@ def count_peptidoforms(library: Path, library_forms: pd.DataFrame, chunksize: in
     }
 
 
-@app.command("prepare")
-def prepare_command(config_path: Path = typer.Option(..., exists=True, dir_okay=False)) -> None:
-    """Prepare the shuffled controls from a plasma configuration file."""
-    prepare(load_config(config_path))
-
-
 @app.command("analyze")
 def analyze_command(config_path: Path = typer.Option(..., exists=True, dir_okay=False)) -> None:
     """Summarize the entrapment search from a plasma configuration file."""

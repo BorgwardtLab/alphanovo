@@ -12,19 +12,15 @@ import tempfile
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Annotated
 
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-import typer
 from loguru import logger
 
 from experiments.plasma.imgt import AIRR_REGION_COLUMNS
 from experiments.plasma.provenance.airr_inputs import DONORS
-from experiments.plasma.provenance.provenance_common import load_config, sequence_id
-
-app = typer.Typer(add_completion=False)
+from experiments.plasma.provenance.provenance_common import sequence_id
 
 RECORD_COLUMNS = (
     "sequence_id",
@@ -388,13 +384,3 @@ def run(config: dict) -> None:
         staged = Path(temp) / out_dir.name
         shutil.copytree(scratch, staged)
         staged.rename(out_dir)
-
-
-@app.command()
-def main(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
-    """Build the donor AIRR FASTAs from a plasma configuration file."""
-    run(load_config(config_path))
-
-
-if __name__ == "__main__":
-    app()

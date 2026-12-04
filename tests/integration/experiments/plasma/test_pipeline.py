@@ -7,7 +7,6 @@ import pandas as pd
 import pytest
 from omegaconf import OmegaConf
 from pyprojroot import here
-from typer.testing import CliRunner
 
 pytest.importorskip("anarcii", reason="Install the plasma extra to number antibody regions")
 
@@ -100,14 +99,8 @@ def configured_pipeline(tmp_path, hydra_config):
 
 
 def _run_pipeline(path: Path) -> None:
-    runner = CliRunner()
-    for app, args in (
-        (assign_canonical.app, []),
-        (match_and_number_airr.app, ["match"]),
-        (run_cascade.app, []),
-    ):
-        result = runner.invoke(app, [*args, "--config-path", str(path)])
-        assert result.exit_code == 0, (result.output, result.exception)
+    for stage in (assign_canonical.run, match_and_number_airr.match, run_cascade.run):
+        stage(load_config(path))
 
 
 def test_configured_pipeline_preserves_accepted_population_and_empty_residual(configured_pipeline):
@@ -241,8 +234,7 @@ def test_mmseqs_precedes_possible_ig_framework_support(framework_and_alignment_p
     Path(config.provenance.mmseqs).unlink()
     OmegaConf.save(config, path)
     monkeypatch.setattr(mmseqs.subprocess, "run", lambda *a, **kw: pytest.fail("Replay launched MMseqs"))
-    result = CliRunner().invoke(run_cascade.app, ["--config-path", str(path)])
-    assert result.exit_code == 0, (result.output, result.exception)
+    run_cascade.run(load_config(path))
     replay = Path(config.provenance.output_dir)
     assert (replay / "mmseqs/accepted_hits.tsv.gz").samefile(config.provenance.mmseqs_accepted_hits)
     for name in ("mmseqs/memberships.tsv", "mmseqs/residual.tsv", "peptide_provenance.tsv"):
@@ -283,8 +275,7 @@ def test_projection_uses_configured_retained_fasta_without_control_or_dropped_pa
         }
     )
     pd.concat([frame, target], ignore_index=True).to_parquet(report)
-    result = CliRunner().invoke(assign_canonical.app, ["--config-path", str(configured_pipeline)])
-    assert result.exit_code == 0, result.output
+    assign_canonical.run(load_config(configured_pipeline))
     stage = Path(config.projection.output_dir)
     evidence = pd.read_csv(stage / "01_peptide_mapping_evidence.tsv", sep="\t")
     assert evidence.peptide.tolist() == ["ALVPFTYVK"]

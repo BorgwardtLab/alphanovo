@@ -8,11 +8,9 @@ from dataclasses import dataclass, replace
 from itertools import chain, islice, product
 from pathlib import Path
 from time import monotonic
-from typing import Annotated
 
 import numpy as np
 import pandas as pd
-import typer
 from loguru import logger
 
 from alphanovo.utils.anchor_bag_matcher import element_width, render_pattern
@@ -45,7 +43,7 @@ from experiments.plasma.provenance.framework_null_donors import (
     population_membership,
 )
 from experiments.plasma.provenance.framework_support import framework_support
-from experiments.plasma.provenance.provenance_common import load_config, read_mapping_evidence, read_peptides
+from experiments.plasma.provenance.provenance_common import read_mapping_evidence, read_peptides
 
 
 def _bag_reading(elements: tuple[str | Counter, ...], literal: str) -> str:
@@ -213,8 +211,6 @@ def seeded_candidates(left: str, right_reversed: str, index: PairedSeedIndex) ->
     return candidates
 
 
-app = typer.Typer(no_args_is_help=True)
-ConfigPath = Annotated[Path, typer.Option(exists=True, dir_okay=False)]
 CATEGORIES = ("overall", "bridge", "single_flank_only")
 RANDOMIZATION = "query_residue_order"
 
@@ -347,7 +343,9 @@ def prepare(config: dict) -> None:
         ``null_prepare`` worker count.
     """
     workers = config["workflow"]["stages"]["null_prepare"]["cpus_per_task"]
-    (Path(config["framework_null"]["output_dir"]) / "replicates").mkdir(parents=True)
+    output = Path(config["framework_null"]["output_dir"])
+    output.mkdir(parents=True)
+    (output / "replicates").mkdir()
     settings, output = _settings(config, "prepare")
     overlap = _overlap_config(settings, workers)
     started = monotonic()
@@ -533,28 +531,3 @@ def _maximum_support_bins(counts: pd.DataFrame) -> pd.DataFrame:
     bins = counts.loc[counts.threshold.between(5, 9)].sort_values("threshold")
     overall = bins.groupby("replicate").overall if "replicate" in bins else bins.overall
     return bins.assign(overall=bins.overall - overall.shift(-1, fill_value=0))
-
-
-@app.command("prepare")
-def prepare_command(config_path: ConfigPath) -> None:
-    """Prepare the framework null from a plasma configuration file."""
-    prepare(load_config(config_path))
-
-
-@app.command("run")
-def run_command(config_path: ConfigPath, replicate: int | None = None) -> None:
-    """Evaluate one replicate, or every configured replicate in turn when none is given."""
-    config = load_config(config_path)
-    indices = range(config["framework_null"]["replicates"]) if replicate is None else [replicate]
-    for index in indices:
-        replicates(config, index)
-
-
-@app.command("summarize")
-def summarize_command(config_path: ConfigPath) -> None:
-    """Summarize the framework null from a plasma configuration file."""
-    summarize(load_config(config_path))
-
-
-if __name__ == "__main__":
-    app()
