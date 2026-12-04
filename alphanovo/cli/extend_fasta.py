@@ -25,7 +25,7 @@ from loguru import logger
 
 from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.tokenizers import Alphabet
-from alphanovo.tokenizers.tokenizers import encode_predictions
+from alphanovo.tokenizers.tokenizers import decode_prediction_form, encode_predictions
 from alphanovo.utils.anchor_bag_matcher import (
     anchor_bag_locations,
     anchor_bag_matches,
@@ -632,13 +632,8 @@ def _reference_spelling(
 def _decoded_forms(modified: set[str]) -> dict[str, tuple[str, tuple[tuple[int, str], ...]]]:
     """Read each detokenized prediction as its sequence and AlphaBase modification sites."""
     ordered = sorted(modified)
-    decoded = {}
-    for string, tokens in zip(ordered, encode_predictions(ordered, ALPHABET), strict=True):
-        _, sequence, mods, sites = ALPHABET.decode_peptidoform(tokens)
-        names = [name for name in mods.split(";") if name]
-        positions = [int(site) for site in sites.split(";") if site]
-        decoded[string] = (sequence, tuple(sorted(zip(positions, names, strict=True))))
-    return decoded
+    encoded = encode_predictions(ordered, ALPHABET)
+    return {string: decode_prediction_form(tokens, ALPHABET) for string, tokens in zip(ordered, encoded, strict=True)}
 
 
 def _placed_forms(
