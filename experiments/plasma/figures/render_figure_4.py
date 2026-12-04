@@ -49,14 +49,14 @@ SEARCH_YIELD_SOURCES = (
 # wider tiles leave the search-yield columns too narrow for their labels.
 RING_TILE_WIDTH = 0.58
 
-HEADINGS = (
-    ("a", "Search yield"),
-    ("b", "Peptide provenance"),
-    ("c", "Own-donor BCR V-domain coverage"),
-    ("d", "PEP distributions"),
-    ("e", "Peptide evidence"),
-    ("f", "DIA fragments"),
-)
+TITLES = {
+    "search": "Search yield",
+    "ring": "Peptide provenance",
+    "coverage": "Own-donor BCR V-domain coverage",
+    "pep": "PEP distributions",
+    "track": "Peptide evidence",
+    "xic": "DIA fragments",
+}
 CATEGORY_LABELS = {
     "canonical": "Reference",
     "airr": "\n".join(GROUPS["airr"].rsplit(" ", 1)),
@@ -422,6 +422,8 @@ def run(config: dict, source: Path, output: Path) -> None:
     names = ("search", "ring", "coverage", "pep", "mirror", "xic", "track", "zoom")
     axes = {name: figure.add_axes([0.1, 0.1, 0.3, 0.4], label=name) for name in names}
     axes["ppm"] = figure.add_axes([0.1, 0.1, 0.3, 0.1], sharex=axes["mirror"], label="ppm")
+    for name, title in TITLES.items():
+        axes[name].set_title(title)
     width, _ = layout.page_size_pt(figure)
     cov_width, cov_height = _coverage_size()
     for name, w, h in (
@@ -479,6 +481,7 @@ def _measure(figure: plt.Figure, axes: dict[str, plt.Axes], labelled: list) -> d
     return {
         "margins": {name: layout.decorations_pt(axes[name]) for name in ("search", "coverage", "pep")},
         "ascent": layout.line_ascent(figure, plot_settings.font_sizes["medium"]),
+        "title_height": max(axes[name].title.get_window_extent().height for name in TITLES) * PT_PER_INCH / figure.dpi,
         "ring": _ring_size(axes["ring"]),
     }
 
@@ -537,8 +540,8 @@ def _evidence_row(figure: plt.Figure, axes: dict[str, plt.Axes], top: float, pep
     return boxes, edges, (inset + pep[1] + pep[2], legend_top), top + height
 
 
-def _layout(figure: plt.Figure, axes: dict[str, plt.Axes], caption: plt.Text, headings: list, measured: dict) -> dict:
-    """Return panel boxes, caption and legend anchors and heading rows, in page points."""
+def _layout(figure: plt.Figure, axes: dict[str, plt.Axes], caption: plt.Text, measured: dict) -> dict:
+    """Return panel boxes, caption and legend anchors, title baselines and letter positions, in page points."""
     width, _ = layout.page_size_pt(figure)
     scale = PT_PER_INCH / figure.dpi
     pad = plot_settings.font_sizes["small"] * 0.2
@@ -546,10 +549,7 @@ def _layout(figure: plt.Figure, axes: dict[str, plt.Axes], caption: plt.Text, he
     margins = measured["margins"]
     ring_width, ring_height, ring_center, ring_depth = measured["ring"]
     cov_width, cov_height = _coverage_size()
-    title_band = max(
-        float(plot_settings.panel_label["size"]),
-        *(title.get_window_extent().height * scale for _, title in headings),
-    )
+    title_band = max(float(plot_settings.panel_label["size"]), measured["title_height"])
     top = title_band + gap + pad
     search, provenance, coverage = layout.columns(
         width,
@@ -579,32 +579,21 @@ def _layout(figure: plt.Figure, axes: dict[str, plt.Axes], caption: plt.Text, he
         "height": height,
         "caption": (provenance[1] + ring_width * ring_center, caption_bottom),
         "legend": legend_anchor,
-        "rows": ((title_band, [c[0] + gap for c in (search, provenance, coverage)]), (second_baseline, lower_edges)),
+        "titles": {name: title_band if row < 3 else second_baseline for row, name in enumerate(TITLES)},
+        "letters": dict(
+            zip("abcdef", [*(c[0] + gap for c in (search, provenance, coverage)), *lower_edges], strict=True)
+        ),
     }
 
 
-def _place_headings(figure: plt.Figure, headings: list, rows: tuple) -> None:
-    """Put each panel letter on its row's baseline and its title one space after the letter."""
-    renderer = figure.canvas.get_renderer()
-    scale = PT_PER_INCH / figure.dpi
-    lefts = [(baseline, x) for baseline, edges in rows for x in edges]
-    for (mark, title), (baseline, x) in zip(headings, lefts, strict=True):
-        mark.set_position(layout.page_point(figure, x, baseline))
-        space = renderer.get_text_width_height_descent(" ", mark.get_fontproperties(), ismath=False)[0]
-        offset = (mark.get_window_extent(renderer).width + space) * scale
-        title.set_position(layout.page_point(figure, x + offset, baseline))
-
-
 def _place_panels(figure: plt.Figure, axes: dict[str, plt.Axes], caption: plt.Text, labelled: list) -> None:
-    font = plot_settings.font_sizes["medium"]
-    headings = [
-        (layout.panel_letter(figure, 0, 0, letter), figure.text(0, 0, title, ha="left", va="baseline", fontsize=font))
-        for letter, title in HEADINGS
-    ]
     measured = {**_measure(figure, axes, labelled), "search_growth": 0.0}
+    plan = {}
 
     def place() -> list[float]:
-        plan = _layout(figure, axes, caption, headings, measured)
+        for name in TITLES:
+            axes[name].title.set_visible(False)
+        plan.update(_layout(figure, axes, caption, measured))
         figure.set_figheight(plan["height"] / PT_PER_INCH)
         coordinates = layout.place_axes(figure, axes, plan["boxes"])
         search_yield.fit_search_yield(axes["search"], labelled, vertical=True)
@@ -613,10 +602,12 @@ def _place_panels(figure: plt.Figure, axes: dict[str, plt.Axes], caption: plt.Te
         axes["pep"].get_legend().set_bbox_to_anchor(
             layout.page_point(figure, *plan["legend"]), transform=figure.transFigure
         )
-        _place_headings(figure, headings, plan["rows"])
+        for name, baseline in plan["titles"].items():
+            axes[name].set_title(TITLES[name], pad=plan["boxes"][name][1] - baseline, visible=True)
         return [plan["height"], *coordinates]
 
     layout.settle_layout(figure, place)
+    layout.write_panel_letters(figure, axes, plan["letters"], [("abc", "ring"), ("def", "pep")])
 
 
 def _coverage_size() -> tuple[float, float]:
