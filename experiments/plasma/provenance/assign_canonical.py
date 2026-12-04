@@ -11,7 +11,7 @@ Writes ``01_canonical_summary.tsv``, ``01_noncanonical_peptides.tsv``, ``01_pept
 """
 
 import json
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from itertools import batched
@@ -25,7 +25,6 @@ from Bio.SeqIO.FastaIO import SimpleFastaParser
 from loguru import logger
 
 from alphanovo.cli.extend_fasta import FilterOptions, load_filtered_prediction_rows, prediction_sequences
-from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
 from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
 from alphanovo.utils.fasta_mapping import peptide_search
 from alphanovo.utils.io import write_json_atomic, write_tsv_atomic
@@ -46,9 +45,6 @@ MAPPING_COLUMNS = (
     "anchor_bags",
     "alpha_representatives",
     "prediction_donors",
-    "projection_witness_count",
-    "projection_query_count",
-    "rejected_projection_count",
 )
 
 
@@ -92,10 +88,9 @@ class PeptideEvidence:
 
 @dataclass
 class ProjectionCounts:
-    """Distinct method/query pairs and their supporting and rejected placements."""
+    """Projected anchor-bag patterns and donors of the linked parents."""
 
-    witnesses: Counter[tuple[str, str]] = field(default_factory=Counter)
-    rejected: int = 0
+    bags: set[str] = field(default_factory=set)
     donors: set[str] = field(default_factory=set)
 
 
@@ -107,14 +102,6 @@ class PredictionContext:
     peptide_to_bags: dict[str, set[str]]
     peptide_to_modified: dict[str, set[str]]
     donors: dict[str, set[str]] = field(default_factory=dict)
-
-
-@dataclass(frozen=True, slots=True)
-class AnchorBagExpansionStats:
-    """Coverage of symbolic anchor-bag evidence matching."""
-
-    patterns_total: int
-    patterns_searchable: int
 
 
 def _mass_variant_task(peptides: tuple[str, ...]) -> dict[str, set[str]]:
@@ -277,10 +264,10 @@ def _mapping_evidence(
     config: AssignmentConfig,
     candidates: tuple[str, ...],
     evidence_by_peptide: dict[str, PeptideEvidence],
-) -> tuple[pd.DataFrame, AnchorBagExpansionStats]:
+) -> pd.DataFrame:
     """Project linked prediction evidence onto actual reported peptide spans."""
     if not candidates:
-        return pd.DataFrame(columns=MAPPING_COLUMNS), AnchorBagExpansionStats(0, 0)
+        return pd.DataFrame(columns=MAPPING_COLUMNS)
     started = perf_counter()
     logger.info("loading prediction context and reported parents")
     prediction_context = _prediction_context(config.prediction_evidence)
@@ -289,10 +276,6 @@ def _mapping_evidence(
     selected_parents = set().union(*representatives_by_peptide.values())
     if missing := selected_parents - prediction_context.peptides:
         raise ValueError(f"Reported FASTA parents lack source predictions: {sorted(missing)[:5]}")
-    patterns = {
-        pattern for parent in selected_parents for pattern in prediction_context.peptide_to_bags.get(parent, ())
-    }
-    anchor_bag_stats = AnchorBagExpansionStats(len(patterns), sum(map(is_searchable_pattern, patterns)))
     options = MassEquivalentSearchOptions(
         max_substitutions=config.prediction_evidence.mass_equiv_max_substitutions,
         include_exact=True,
@@ -304,7 +287,7 @@ def _mapping_evidence(
     logger.info("prepared mass-equivalent sequences in {:.2f}s", perf_counter() - started)
     shared = {"context": prediction_context, "representatives": representatives_by_peptide}
     counts = _parallel_project_candidates(candidates, shared, config.workers)
-    return _mapping_rows(candidates, representatives_by_peptide, mass_by_peptide, counts), anchor_bag_stats
+    return _mapping_rows(candidates, representatives_by_peptide, mass_by_peptide, counts)
 
 
 def _projection_task(task: tuple[str, ProjectionShard]) -> tuple[str, ProjectionCounts]:
@@ -327,8 +310,7 @@ def _parallel_project_candidates(
     )
     with forked_map(inputs, workers) as ordered_map:
         for index, (peptide, result) in enumerate(ordered_map(_projection_task, tasks), 1):
-            counts[peptide].witnesses.update(result.witnesses)
-            counts[peptide].rejected += result.rejected
+            counts[peptide].bags.update(result.bags)
             counts[peptide].donors.update(result.donors)
             if index % max(1, len(tasks) // 50) == 0 or index == len(tasks):
                 logger.info("projection tasks: {}/{} completed in {:.2f}s", index, len(tasks), perf_counter() - started)
@@ -341,33 +323,27 @@ def _mapping_rows(
     mass_by_peptide: dict[str, set[str]],
     counts: dict[str, ProjectionCounts],
 ) -> pd.DataFrame:
-    """Record each candidate's projected queries, linked originals and projection counts."""
+    """Record each candidate's queries, linked originals and donors."""
     rows = []
     for peptide in candidates:
         result = counts.pop(peptide)
-        bags = {query for method, query in result.witnesses if method == "anchor_bag"}
         rows.append(
             {
                 "peptide": peptide,
                 "mass_equivalents": json.dumps(sorted(mass_by_peptide[peptide])),
-                "anchor_bags": json.dumps(sorted(bags)),
+                "anchor_bags": json.dumps(sorted(result.bags)),
                 "alpha_representatives": json.dumps(sorted(representatives_by_peptide[peptide])),
                 "prediction_donors": json.dumps(sorted(result.donors, key=donor_sort_key)),
-                "projection_witness_count": result.witnesses.total(),
-                "projection_query_count": len(result.witnesses),
-                "rejected_projection_count": result.rejected,
             }
         )
     return pd.DataFrame(rows, columns=MAPPING_COLUMNS)
 
 
 def _project_candidate_evidence(peptide: str, shard: ProjectionShard, context: PredictionContext) -> ProjectionCounts:
-    """Count anchor-bag placements and collect the donors of each linked FASTA parent."""
+    """Collect the projected anchor-bag patterns and the donors of each linked FASTA parent."""
     counts = ProjectionCounts()
     for parent in shard:
-        result = project_peptide_evidence(peptide, parent, context.peptide_to_bags.get(parent, ()))
-        counts.witnesses.update((item.method, item.sequence_or_pattern) for item in result.projections)
-        counts.rejected += len(result.rejected)
+        counts.bags.update(project_peptide_evidence(peptide, parent, context.peptide_to_bags.get(parent, ())))
         counts.donors.update(context.donors[parent])
     return counts
 
@@ -395,10 +371,9 @@ def _canonical_summary(evidence_by_peptide: dict[str, PeptideEvidence]) -> pd.Da
                 "peptide": peptide,
                 "provenance": "canonical" if canonical_sources else "unassigned",
                 "canonical_sources": ";".join(sorted(canonical_sources)),
-                "canonical_match_methods": "search_engine" if canonical_sources else "",
             }
         )
-    return pd.DataFrame(rows, columns=["peptide", "provenance", "canonical_sources", "canonical_match_methods"])
+    return pd.DataFrame(rows, columns=["peptide", "provenance", "canonical_sources"])
 
 
 def _input_paths(config: AssignmentConfig) -> list[str]:
@@ -435,11 +410,9 @@ def _assignment_config(settings: dict) -> AssignmentConfig:
 def _canonical_manifest(
     config: AssignmentConfig,
     outputs: dict[str, pd.DataFrame],
-    anchor_bag_stats: AnchorBagExpansionStats,
     excluded_controls: pd.DataFrame,
 ) -> dict[str, object]:
     return {
-        "schema": 1,
         "stage": "canonical",
         "project": config.project,
         "acceptance_policy": config.acceptance_policy,
@@ -453,17 +426,9 @@ def _canonical_manifest(
             "excluded_accepted_observations": len(excluded_controls),
             "excluded_unique_literal_peptides": excluded_controls["Stripped.Sequence"].nunique(),
         },
-        "mapping_semantics": "reported_peptide_coordinate_projections",
-        "bag_boundary_policy": "enumerate_all_compatible_projections",
         "score_min": config.prediction_evidence.score_min,
         "mass_equiv_max_substitutions": config.prediction_evidence.mass_equiv_max_substitutions,
         "carbamidomethyl_amines": config.prediction_evidence.carbamidomethyl_amines,
-        "anchor_bag_evidence": {
-            "unseeded_patterns_searched": False,
-            "concrete_expansion_limit": None,
-            "patterns_total": anchor_bag_stats.patterns_total,
-            "patterns_searchable": anchor_bag_stats.patterns_searchable,
-        },
         "outputs": list(outputs),
     }
 
@@ -495,15 +460,9 @@ def run(config: dict) -> None:
         sorted(peptide for peptide, evidence in evidence_by_peptide.items() if not evidence.has_canonical_assignment)
     )
     logger.info("recovering prediction evidence for {} accepted peptide candidates", len(evidence_candidates))
-    evidence_frame, anchor_bag_stats = _mapping_evidence(
-        assignment,
-        evidence_candidates,
-        evidence_by_peptide,
-    )
+    mapping_frame = _mapping_evidence(assignment, evidence_candidates, evidence_by_peptide)
     summary = _canonical_summary(evidence_by_peptide)
     residual = summary.loc[summary["provenance"] == "unassigned", ["peptide"]]
-    residual_peptides = set(residual["peptide"])
-    mapping_frame = evidence_frame.loc[evidence_frame["peptide"].isin(residual_peptides)].reset_index(drop=True)
 
     outputs = {
         "01_peptide_mapping_evidence.tsv": mapping_frame,
@@ -514,7 +473,7 @@ def run(config: dict) -> None:
     for filename, table in outputs.items():
         write_tsv_atomic(table, assignment.output_dir / filename)
     write_json_atomic(
-        _canonical_manifest(assignment, outputs, anchor_bag_stats, excluded_controls),
+        _canonical_manifest(assignment, outputs, excluded_controls),
         assignment.output_dir / "01_provenance_manifest.json",
     )
     logger.info(

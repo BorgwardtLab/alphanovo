@@ -27,8 +27,7 @@ def _record_projection_worker(task, projection_task=canonical._projection_task):
 
 
 def test_peptide_boundaries_preserve_bag_contents():
-    projected = project_peptide_evidence("CDG", "PEPACDGK", ("PEP[ACD]GK",))
-    assert {item.sequence_or_pattern for item in projected.projections} == {"[CD]G"}
+    assert project_peptide_evidence("CDG", "PEPACDGK", ("PEP[ACD]GK",)) == {"[CD]G"}
 
 
 @pytest.mark.parametrize(
@@ -111,8 +110,7 @@ def test_parent_lineage_excludes_borrowed_evidence_but_preserves_own_projection(
         donors={retained: {"Ind1"}},
     )
 
-    counts = canonical._project_candidate_evidence(retained, (retained,), context)
-    bags = {query for method, query in counts.witnesses if method == "anchor_bag"}
+    bags = canonical._project_candidate_evidence(retained, (retained,), context).bags
     assert own_bags <= bags
     assert borrowed_bag not in bags
     options = MassEquivalentSearchOptions(max_substitutions=1, include_exact=True)
@@ -151,7 +149,7 @@ def test_framework_masks_of_a_reported_suffix_follow_the_parent_anchors(pattern)
     assert result[peptide] == (expected,)
 
 
-def test_canonical_projection_counts_each_linked_placement_across_child_process_shards(tmp_path, monkeypatch):
+def test_canonical_projection_collects_every_linked_parent_across_child_process_shards(tmp_path, monkeypatch):
     peptide = "NQK"
     originals = {"A" * width + peptide for width in range(1, 25)}
     context = canonical.PredictionContext(
@@ -177,8 +175,7 @@ def test_canonical_projection_counts_each_linked_placement_across_child_process_
     assert sorted(parent for _, shard in executed for parent in shard) == sorted(originals)
     assert parallel.donors == {"Ind1", "Ind2"}
 
-    assert parallel.rejected == 0
-    assert parallel.witnesses == {("anchor_bag", "[NQ]K"): 24}
+    assert parallel.bags == {"[NQ]K"}
 
 
 def test_direct_report_accumulation_does_not_make_controls_reference():

@@ -1,11 +1,10 @@
 """Project prediction evidence onto the span of a reported peptide in its AlphaNovo FASTA entry.
 
 Each anchor-bag pattern of the prediction is placed through every single-substitution variant. A
-projection is rejected, with its reason, when the span cuts an anchor that a variant expanded into a
-bag or splits a bag in a way the variant cannot describe. Each placement is kept as a coordinate
-witness. The coordinate graphs align a prediction with its ordered mass-equivalent variants, so
-length-changing isobaric substitutions (N/GG) keep their residue correspondence when
-``framework_support`` carries residue support onto them.
+placement projects nothing when the span cuts an anchor that a variant expanded into a bag or splits a
+bag in a way the variant cannot describe. The coordinate graphs align a prediction with its ordered
+mass-equivalent variants, so length-changing isobaric substitutions (N/GG) keep their residue
+correspondence when ``framework_support`` carries residue support onto them.
 """
 
 from collections import Counter
@@ -25,42 +24,6 @@ from alphanovo.utils.anchor_bag_matcher import (
 )
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 from alphanovo.utils.peptides import normalize_peptide_sequence
-
-
-@dataclass(frozen=True, order=True)
-class Projection:
-    """A projected query and its zero-based, half-open parent witness."""
-
-    sequence_or_pattern: str
-    method: str
-    peptide_start: int
-    peptide_stop: int
-    parent_evidence_start: int
-    parent_evidence_stop: int
-    original: str
-    source_evidence: str
-    matched_evidence: str
-
-
-@dataclass(frozen=True, order=True)
-class RejectedProjection:
-    """An overlapping witness whose atomic boundaries cannot be projected."""
-
-    peptide_start: int
-    peptide_stop: int
-    parent_evidence_start: int
-    parent_evidence_stop: int
-    original: str
-    source_evidence: str
-    reason: str
-
-
-@dataclass(frozen=True)
-class ProjectionResult:
-    """All compatible witnesses and explicitly incompatible boundary witnesses."""
-
-    projections: tuple[Projection, ...]
-    rejected: tuple[RejectedProjection, ...]
 
 
 def placements(needle: str, sequence: str) -> Iterable[int]:
@@ -235,49 +198,24 @@ def project_bag_segments(slices: tuple[_BagSlice, ...], target: tuple) -> tuple[
     return ("".join(parts),)
 
 
-def _bag_projections(
-    peptide: str,
-    parent: str,
-    patterns: tuple[str, ...],
-    start: int,
-) -> tuple[set[Projection], set[RejectedProjection]]:
+def _bag_projections(peptide: str, parent: str, patterns: tuple[str, ...], start: int) -> set[str]:
     stop = start + len(peptide)
-    result: set[Projection] = set()
-    rejected: set[RejectedProjection] = set()
-    for pattern, base, variants, witness, left, right in pattern_walks(patterns, parent):
+    result: set[str] = set()
+    for _pattern, base, variants, witness, left, right in pattern_walks(patterns, parent):
         lo, hi = max(start, left), min(stop, right)
         if lo >= hi:
             continue
         slices, failure = slice_bag_units(base, witness, parent, left, lo, hi)
         if failure:
-            rejected.add(RejectedProjection(start, stop, left, right, parent, pattern, failure))
             continue
         for target in variants:
             segments = project_bag_segments(slices, target)
-            if segments is None:
-                rejected.add(
-                    RejectedProjection(
-                        start,
-                        stop,
-                        left,
-                        right,
-                        parent,
-                        render_pattern(target),
-                        "alternative_boundary_cuts_collapsed_bag",
-                    )
-                )
-                continue
-            for segment in segments:
-                projected = parent[start:lo] + segment + parent[hi:stop]
-                result.add(
-                    Projection(
-                        projected, "anchor_bag", start, stop, left, right, parent, pattern, render_pattern(witness)
-                    )
-                )
-    return result, rejected
+            if segments is not None:
+                result.update(parent[start:lo] + segment + parent[hi:stop] for segment in segments)
+    return result
 
 
-def project_peptide_evidence(peptide: str, parent: str, anchor_patterns: Iterable[str]) -> ProjectionResult:
+def project_peptide_evidence(peptide: str, parent: str, anchor_patterns: Iterable[str]) -> set[str]:
     """Project the anchor-bag evidence of a prediction onto every placement of a reported peptide in it.
 
     Parameters
@@ -291,10 +229,10 @@ def project_peptide_evidence(peptide: str, parent: str, anchor_patterns: Iterabl
 
     Returns
     -------
-    ProjectionResult
-        Distinct compatible coordinate witnesses and incompatible atomic cuts.
-        Returned anchor-bag patterns already contain every allowed source
-        expansion and must be searched directly without further expansion.
+    set of str
+        Projected anchor-bag patterns. A placement whose span cuts an anchor that a variant expanded
+        into a bag, or splits a bag in a way the variant cannot describe, projects nothing. The patterns
+        already contain every allowed source expansion and must be searched without further expansion.
 
     Raises
     ------
@@ -308,10 +246,4 @@ def project_peptide_evidence(peptide: str, parent: str, anchor_patterns: Iterabl
     if not starts:
         raise ValueError("Reported peptide is absent from its named parent")
     patterns = tuple(sorted(set(anchor_patterns)))
-    projections: set[Projection] = set()
-    rejected: set[RejectedProjection] = set()
-    for start in starts:
-        bags, failures = _bag_projections(peptide, parent, patterns, start)
-        projections.update(bags)
-        rejected.update(failures)
-    return ProjectionResult(tuple(sorted(projections)), tuple(sorted(rejected)))
+    return set().union(*(_bag_projections(peptide, parent, patterns, start) for start in starts))
