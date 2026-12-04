@@ -24,6 +24,7 @@ from pyteomics.mass import calculate_mass, std_aa_mass
 from pyteomics.mzml import MzML
 
 from alphanovo.cli.dda_search import find_psm_reports
+from alphanovo.entrapment.accepted_psms import iter_accepted_psms
 
 # I and L have the same mass. Each shift is attached to its historical residue.
 CONTROL_SHIFTS_DA = {
@@ -169,7 +170,7 @@ def count_ladder_spectra(
 
 
 def _identified_scans(reports: list[Path]) -> pd.MultiIndex:
-    spectra = pd.concat([pd.read_csv(report, sep="\t", usecols=["Spectrum"])["Spectrum"] for report in reports])
+    spectra = pd.Series([row["Spectrum"] for row, _ in iter_accepted_psms(reports, ["Spectrum"])], dtype=str)
     fields = spectra.str.extract(r"^(?P<run>.+)\.(?P<scan>\d+)\.\d+\.\d+$")
     return pd.MultiIndex.from_frame(fields.astype({"scan": int})).unique()
 

@@ -14,14 +14,16 @@ def test_ladder_counts_use_each_search_and_the_same_residue_ladder_scans(tmp_pat
         columns=["run", "scan", "ladder", "control_ladder"],
     ).to_parquet(ladder_table, index=False)
     reference, expanded = tmp_path / "reference", tmp_path / "expanded"
-    # The expanded search writes one report per part; both count.
-    for report, spectra in (
-        (reference / "pooled", ["run.b.1.1.2"]),
-        (expanded / "part1", ["run.a.1.1.2"]),
-        (expanded / "part2", ["run.a.1.1.3"]),
+    # The expanded search writes one report per part, and both count. A PSM below the acceptance
+    # probability and a PSM of decoy proteins only leave their scans unexplained.
+    for report, rows in (
+        (reference / "pooled", [("run.b.1.1.2", "1.0", "sp|P1|A"), ("run.a.1.1.2", "0.5", "sp|P2|B")]),
+        (expanded / "part1", [("run.a.1.1.2", "0.995", "a|alphanovo_1"), ("run.b.2.2.2", "1.0", "rev_sp|P3|C")]),
+        (expanded / "part2", [("run.a.1.1.3", "0.99", "sp|P4|D")]),
     ):
         report.mkdir(parents=True)
-        pd.DataFrame({"Spectrum": spectra}).to_csv(report / "psm.tsv", sep="\t", index=False)
+        frame = pd.DataFrame(rows, columns=["Spectrum", "Probability", "Protein"]).assign(**{"Mapped Proteins": ""})
+        frame.to_csv(report / "psm.tsv", sep="\t", index=False)
 
     output = tmp_path / "summary" / "counts.tsv"
     fragment_ladders.count_ladder_spectra(ladder_table, reference, expanded, output)
