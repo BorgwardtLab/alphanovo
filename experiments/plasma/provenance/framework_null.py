@@ -331,7 +331,6 @@ def _evaluate_replicate(prepared: dict, config: OverlapConfig, seed: int, replic
 def _settings(config: dict, log_name: str) -> tuple[dict, Path]:
     settings = config["framework_null"]
     output = Path(settings["output_dir"])
-    output.mkdir(parents=True, exist_ok=True)
     if settings["replicates"] < 2 or settings["seed"] < 0:
         raise ValueError("Use at least two replicates and a nonnegative seed")
     configure_logging(output / f"{log_name}.log")
@@ -348,6 +347,7 @@ def prepare(config: dict) -> None:
         ``null_prepare`` worker count.
     """
     workers = config["workflow"]["stages"]["null_prepare"]["cpus_per_task"]
+    (Path(config["framework_null"]["output_dir"]) / "replicates").mkdir(parents=True)
     settings, output = _settings(config, "prepare")
     overlap = _overlap_config(settings, workers)
     started = monotonic()
@@ -417,21 +417,16 @@ def replicates(config: dict, replicate: int) -> None:
     prepared = _load_prepared(output)
     overlap = _overlap_config(settings, workers)
     thresholds = range(settings["minimum_threshold"], prepared["maximum_threshold"] + 1)
-    if replicate == 0 and not (output / "observed_counts.tsv").exists():
+    if replicate == 0:
         write_tsv_atomic(
             count_populations(_evaluate(prepared, overlap), prepared["membership"], thresholds),
             output / "observed_counts.tsv",
         )
-    destination = output / "replicates"
-    destination.mkdir(exist_ok=True)
-    path = destination / f"{replicate:05d}.tsv"
-    if path.exists():
-        return
     started = monotonic()
     maxima = _evaluate_replicate(prepared, overlap, settings["seed"], replicate)
     counts = count_populations(maxima, prepared["membership"], thresholds)
     counts.insert(0, "replicate", replicate)
-    write_tsv_atomic(counts, path)
+    write_tsv_atomic(counts, output / "replicates" / f"{replicate:05d}.tsv")
     logger.success("replicate {} complete in {:.1f}s: {}", replicate, monotonic() - started, counts.iloc[0].to_dict())
 
 
