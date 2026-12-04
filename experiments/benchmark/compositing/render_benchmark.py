@@ -113,13 +113,13 @@ PANEL_WIDTH_PT = plot_settings.preset_sizes["double"] / 25.4 * 72.0
 Y_LABEL_PAD_PT = 1.0
 CURVE_X_LABEL_PAD_PT = 1.0
 ANNOTATION_SIZE_PT = MIN_FONT_PT
+COUNT_AXIS_CLEARANCE_BARS = 0.5
 PANEL_LETTER_GID_PREFIX = "benchmark-panel-letter-"
 # Reading order: count bars, precision-coverage curves, then per HLA row the recovery bars, the
 # recall/precision pair and the motif-logo pair.
 PANEL_LETTERS = "abcdefgh"
 X_AXIS_LABEL_SIZE_PT = FIGURE_TEXT_SIZE_PT
 GROUP_GAP_PT = 33.0
-RIGHT_TICK_CLEARANCE_PT = 2.0
 TOP_MARGIN_PT = 42.0
 BENCHMARK_XGAP_PT = ATLAS_XGAP_PT + 5.0
 BENCHMARK_BOTTOM_MARGIN_PT = 17.0
@@ -128,9 +128,8 @@ BENCHMARK_CELL_WIDTH_FULL_PT = (
 ) / PANEL_COLUMNS
 CELL_COMPRESSION = 0.97
 BENCHMARK_CELL_WIDTH_PT = BENCHMARK_CELL_WIDTH_FULL_PT * CELL_COMPRESSION
-CELL_SIDE_INSET_PT = 3 * (BENCHMARK_CELL_WIDTH_FULL_PT - BENCHMARK_CELL_WIDTH_PT)
-BENCHMARK_LEFT_PT = ATLAS_LEFT_PT + CELL_SIDE_INSET_PT
 HLA_ROW_LEFT_MARGIN_PT = 36.0
+CURVE_XGAP_PT = 14.0
 HLA_STANDARD_CELL_WIDTH_PT = BENCHMARK_CELL_WIDTH_PT
 HLA1_MOTIF_CELL_WIDTH_PT = HLA_STANDARD_CELL_WIDTH_PT
 HLA2_MOTIF_CELL_WIDTH_PT = (
@@ -429,11 +428,10 @@ def _load_figure_data(cache: Path, source: Path | None, *, refresh: bool) -> Fig
 
 
 def _benchmark_column_lefts() -> tuple[float, ...]:
-    cell_width = BENCHMARK_CELL_WIDTH_PT
-    left_x = [BENCHMARK_LEFT_PT + index * (cell_width + BENCHMARK_XGAP_PT) for index in range(3)]
-    right_start = left_x[-1] + cell_width + GROUP_GAP_PT - RIGHT_TICK_CLEARANCE_PT
-    right_x = [right_start + index * (cell_width + BENCHMARK_XGAP_PT) for index in range(3)]
-    return (*left_x, *right_x)
+    hla1_lefts, hla2_lefts = _hla_cell_lefts("hla1"), _hla_cell_lefts("hla2")
+    assert hla1_lefts[:3] == hla2_lefts[:3]
+    curve_lefts = [hla2_lefts[3] + index * (BENCHMARK_CELL_WIDTH_PT + CURVE_XGAP_PT) for index in range(3)]
+    return (*hla1_lefts[:3], *curve_lefts)
 
 
 def _position_benchmark_axes(axes: Sequence[Axes]) -> None:
@@ -509,7 +507,7 @@ def _draw_count_panel(ax: Axes, statistics: pd.DataFrame) -> None:
         width=0.7,
         zorder=2,
     )
-    ax.set_xlim(-0.5, len(models) - 0.5)
+    ax.set_xlim(-0.5 - COUNT_AXIS_CLEARANCE_BARS, len(models) - 0.5)
     ax.set_ylim(0, max(1, int(counts.max())) * 1.5)
     ax.yaxis.set_major_locator(MaxNLocator(nbins=3, integer=True))
     ax.yaxis.set_major_formatter(
@@ -548,10 +546,10 @@ def _draw_count_group(axes: Sequence[Axes], data: BenchmarkData, statistics: pd.
             fontsize=CELL_TICK_LABEL_SIZE_PT,
         )
         ax.tick_params(axis="x", bottom=False, top=False, labelbottom=True, pad=BAR_MODEL_LABEL_PAD_PT)
-        ax.tick_params(axis="y", labelleft=True, pad=0)
+        ax.tick_params(axis="y", labelleft=True, pad=1.0)
         draw_benchmark_header(ax, column, data.totals[index], index)
         if index == 0:
-            ax.set_ylabel(f"Accepted PSMS\n@ {100 * target:g}% pseudo FDR", labelpad=0.5)
+            ax.set_ylabel(f"Accepted PSMS\n@ {100 * target:g}% pseudo FDR", labelpad=Y_LABEL_PAD_PT)
             ax.yaxis.label.set_linespacing(1.0)
 
 
@@ -562,7 +560,7 @@ def _draw_curve_group(axes: Sequence[Axes], data: BenchmarkData) -> None:
         frames = data.regime_curves[column.regime]
         curves.draw_precision_cell(ax, frames, "coverage")
         ax.set_xlim(0, 1)
-        ax.set_ylim(0, 1)
+        ax.set_ylim(0, 1.02)
         ax.set_xticks([0.0, 0.5, 1.0])
         ax.xaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
         ax.yaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))

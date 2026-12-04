@@ -20,6 +20,6 @@ def draw_recovery_counts(ax: Axes, recovery: pd.DataFrame, *, annotation_size_pt
     """
     fractions = recovery["reference_backbone_recall"]
     colors = [BASELINE_COLORS[model] for model in fractions.index]
-    ax.barh(range(len(fractions)), fractions.to_numpy(), color=colors, height=0.68, zorder=3)
+    ax.barh(range(len(fractions)), fractions.to_numpy(), color=colors, height=0.68, zorder=2)
     for y, fraction in enumerate(fractions):
         ax.text(fraction + 0.015, y, f"{fraction:.1%}", va="center", fontsize=annotation_size_pt)
