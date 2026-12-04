@@ -9,6 +9,8 @@ from omegaconf import OmegaConf
 from pyprojroot import here
 from typer.testing import CliRunner
 
+pytest.importorskip("anarcii", reason="Install the plasma extra to number antibody regions")
+
 from alphanovo.cli import dia_search, search
 from alphanovo.utils.io import read_fasta_records
 from experiments.plasma.ig_annotation import match_and_number_airr
