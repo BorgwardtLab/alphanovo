@@ -152,6 +152,7 @@ def test_peptides_reaching_only_noncanonical_entries_are_appended_in_reference_s
         "predicted_sequences": ["WAIINGK"],
         "matched_protein": "orf_1",
         "noncanonical_proteins": ["orf_1", "orf_2"],
+        "forms": [{"mods": "", "mod_sites": ""}],
         "samples": [],
     }
     assert manifest["alphanovo_1"]["class"] == "novel"
@@ -160,21 +161,57 @@ def test_peptides_reaching_only_noncanonical_entries_are_appended_in_reference_s
 PYRO_Q = "[Gln->pyro-Glu@Q^Any_N-term]"
 
 
+GLN_PYRO = "Gln->pyro-Glu@Q^Any_N-term"
+GLU_PYRO = "Glu->pyro-Glu@E^Any_N-term"
+
+
 @pytest.mark.parametrize(
-    ("prediction", "bags", "noncanonical_window", "appended"),
+    ("prediction", "bags", "noncanonical_window", "appended", "forms"),
     [
-        (f"{PYRO_Q}GSGEGDFIAEGGGVR", "QGSGEGDFIAEGGGVR", "QGSGEGDFIAEGGGVR", ("alphanovo_nc_1", "QGSGEGDFIAEGGGVR")),
-        (f"{PYRO_Q}GSGEGDFIAEGGGVR", "QGSGEGDFIAEGGGVR", "EGSGEGDFIAEGGGVR", ("alphanovo_nc_1", "EGSGEGDFIAEGGGVR")),
-        (f"{PYRO_Q}GSGEGDFIAEGGGVR", "QGSGEGDFIAEGGGVR", "AGGSGEGDFIAEGGGVR", ("alphanovo_1", "QGSGEGDFIAEGGGVR")),
-        (f"{PYRO_Q}GSGEGDFIAEGGGVR", "QGSGEGDFIAEGGGVR", "ADSGEGDFIAEGGGVR", ("alphanovo_1", "QGSGEGDFIAEGGGVR")),
-        (f"{PYRO_Q}WHYPTIDEK", "Q[WHY]PTIDEK", "QYHWPTIDEK", ("alphanovo_nc_1", "QYHWPTIDEK")),
-        (f"{PYRO_Q}WHYPTIDEK", "[QW]HYPTIDEK", "WQHYPTIDEK", ("alphanovo_1", "QWHYPTIDEK")),
+        (
+            f"{PYRO_Q}GSGEGDFIAEGGGVR",
+            "QGSGEGDFIAEGGGVR",
+            "QGSGEGDFIAEGGGVR",
+            ("alphanovo_nc_1", "QGSGEGDFIAEGGGVR"),
+            [{"mods": GLN_PYRO, "mod_sites": "1"}],
+        ),
+        (
+            f"{PYRO_Q}GSGEGDFIAEGGGVR",
+            "QGSGEGDFIAEGGGVR",
+            "EGSGEGDFIAEGGGVR",
+            ("alphanovo_nc_1", "EGSGEGDFIAEGGGVR"),
+            [{"mods": GLU_PYRO, "mod_sites": "1"}],
+        ),
+        (
+            f"{PYRO_Q}GSGEGDFIAEGGGVR",
+            "QGSGEGDFIAEGGGVR",
+            "AGGSGEGDFIAEGGGVR",
+            ("alphanovo_1", "QGSGEGDFIAEGGGVR"),
+            None,
+        ),
+        (f"{PYRO_Q}GSGEGDFIAEGGGVR", "QGSGEGDFIAEGGGVR", "ADSGEGDFIAEGGGVR", ("alphanovo_1", "QGSGEGDFIAEGGGVR"), None),
+        (
+            f"{PYRO_Q}WHYPTIDEK",
+            "Q[WHY]PTIDEK",
+            "QYHWPTIDEK",
+            ("alphanovo_nc_1", "QYHWPTIDEK"),
+            [{"mods": GLN_PYRO, "mod_sites": "1"}],
+        ),
+        (f"{PYRO_Q}WHYPTIDEK", "[QW]HYPTIDEK", "WQHYPTIDEK", ("alphanovo_1", "QWHYPTIDEK"), None),
     ],
 )
 def test_noncanonical_match_needs_a_spelling_the_predicted_form_fits(
-    extend_fasta_paths, prediction: str, bags: str, noncanonical_window: str, appended: tuple[str, str]
+    extend_fasta_paths,
+    prediction: str,
+    bags: str,
+    noncanonical_window: str,
+    appended: tuple[str, str],
+    forms: list[dict[str, str]] | None,
 ) -> None:
-    """A pyroglutamate prediction matches a noncanonical window only when the window starts with Q or E."""
+    """A pyroglutamate prediction matches a noncanonical window only when the window starts with Q or E.
+
+    The manifest lists the predicted form placed on the window's spelling.
+    """
     fasta_path, predictions_path, output_path = extend_fasta_paths
     write_fasta(fasta_path, {"sp|P1|A_HUMAN": "MKPEPTLDEK", "orf_1": f"GGK{noncanonical_window}KK"})
     write_predictions(
@@ -193,6 +230,8 @@ def test_noncanonical_match_needs_a_spelling_the_predicted_form_fits(
     assert {
         header.split()[0]: entry for header, entry in read_fasta_entries(output_path).items() if header[:2] == "a|"
     } == {f"a|{name}|{name}": sequence}
+    manifest = json.loads(output_path.with_suffix(".extend_manifest.json").read_text())
+    assert manifest[name].get("forms") == forms
 
 
 def test_coverage_requirement_keeps_bag_spellings_as_reference_explanations(extend_fasta_paths) -> None:

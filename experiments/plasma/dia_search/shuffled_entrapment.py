@@ -24,12 +24,12 @@ from alphanovo.utils.dia_report import DIAReportPolicy, filter_accepted_report, 
 from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.mass_equivalent import requires_n_terminus
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.intact import (
     FORMS_NAME,
     form_rows,
     predicted_forms,
-    requires_n_terminus,
     searchable_forms,
     transfer_forms,
 )

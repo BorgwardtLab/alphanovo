@@ -1021,6 +1021,28 @@ class Alphabet:
         return len(self.idx_to_tok)
 
 
+def decode_prediction_form(tokens: list[int], alphabet: Alphabet) -> tuple[str, tuple[tuple[int, str], ...]]:
+    """Decode prediction tokens into the unmodified sequence and its AlphaBase modification sites.
+
+    Parameters
+    ----------
+    tokens : list[int]
+        Token indices of one prediction in ``alphabet``.
+    alphabet : Alphabet
+        Vocabulary the indices refer to.
+
+    Returns
+    -------
+    tuple[str, tuple[tuple[int, str], ...]]
+        Unmodified sequence and ``(site, name)`` pairs sorted by site, with 0 the N-terminus and
+        -1 the C-terminus.
+    """
+    sequence, mods, sites = alphabet.tokens_to_mod_annotations(tokens)
+    names = [name for name in mods.split(";") if name]
+    positions = [int(site) for site in sites.split(";") if site]
+    return sequence, tuple(sorted(zip(positions, names, strict=True)))
+
+
 def encode_predictions(sequences: Iterable[str], alphabet: Alphabet) -> list[list[int]]:
     """Encode detokenized predictions with the current alphabet.
 

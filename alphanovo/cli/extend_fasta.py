@@ -25,7 +25,7 @@ from loguru import logger
 
 from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.tokenizers import Alphabet
-from alphanovo.tokenizers.tokenizers import encode_predictions
+from alphanovo.tokenizers.tokenizers import decode_prediction_form, encode_predictions
 from alphanovo.utils.anchor_bag_matcher import (
     anchor_bag_locations,
     anchor_bag_matches,
@@ -153,11 +153,15 @@ class ReferenceMatch:
     proteins : tuple of str
         Every noncanonical entry with a window, reached in the peptide's matching layer,
         that a predicted form of the peptide fits.
+    forms : frozenset of tuple
+        The peptide's predicted forms placed on ``sequence``, each as sorted
+        ``(site, AlphaBase name)`` pairs.
     """
 
     sequence: str
     protein: str
     proteins: tuple[str, ...]
+    forms: frozenset[tuple[tuple[int, str], ...]]
 
 
 def _scored_prediction_rows(path: Path, options: FilterOptions) -> tuple[pd.DataFrame, int, pd.Series]:
@@ -248,6 +252,10 @@ def _appended_entries(
             "predicted_sequences": predicted,
             "matched_protein": noncanonical[predicted[0]].protein,
             "noncanonical_proteins": sorted({protein for p in predicted for protein in noncanonical[p].proteins}),
+            "forms": [
+                {"mods": ";".join(name for _, name in form), "mod_sites": ";".join(str(site) for site, _ in form)}
+                for form in sorted(set().union(*(noncanonical[p].forms for p in predicted)))
+            ],
             "samples": sorted(set().union(*(samples.get(p, set()) for p in predicted))),
         }
     return entries
@@ -602,25 +610,24 @@ def _query_windows(queries: set[str], reference: dict[str, str]) -> dict[str, di
 
 
 def _reference_spelling(
-    queries: set[str], windows: dict[str, dict[str, tuple[int, int]]], reference: dict[str, str]
+    queries: set[str],
+    windows: dict[str, dict[str, tuple[int, int]]],
+    reference: dict[str, str],
+    forms: dict[str, set[tuple[tuple[int, str], ...]]],
 ) -> ReferenceMatch:
     """Raw reference window behind a match, from the first sorted entry and its first sorted query."""
     proteins = sorted(set().union(*(windows[query] for query in queries)))
     protein = proteins[0]
     start, end = windows[min(query for query in queries if protein in windows[query])][protein]
-    return ReferenceMatch(reference[protein][start:end], protein, tuple(proteins))
+    spelling = reference[protein][start:end]
+    return ReferenceMatch(spelling, protein, tuple(proteins), frozenset(forms[spelling]))
 
 
 def _decoded_forms(modified: set[str]) -> dict[str, tuple[str, tuple[tuple[int, str], ...]]]:
     """Read each detokenized prediction as its sequence and AlphaBase modification sites."""
     ordered = sorted(modified)
-    decoded = {}
-    for string, tokens in zip(ordered, encode_predictions(ordered, ALPHABET), strict=True):
-        _, sequence, mods, sites = ALPHABET.decode_peptidoform(tokens)
-        names = [name for name in mods.split(";") if name]
-        positions = [int(site) for site in sites.split(";") if site]
-        decoded[string] = (sequence, tuple(sorted(zip(positions, names, strict=True))))
-    return decoded
+    encoded = encode_predictions(ordered, ALPHABET)
+    return {string: decode_prediction_form(tokens, ALPHABET) for string, tokens in zip(ordered, encoded, strict=True)}
 
 
 def _placed_forms(
@@ -711,9 +718,11 @@ def _noncanonical_matches(  # noqa: PLR0913
     if not queries:
         return {}
     windows = _query_windows(set().union(*queries.values()), reference)
-    fitting: defaultdict[str, set[str]] = defaultdict(set)
-    for peptide, spelling, _, _ in _placed_forms(queries, windows, peptide_to_modified, reference, options):
-        fitting[peptide].add(spelling)
+    fitting: defaultdict[str, defaultdict[str, set[tuple[tuple[int, str], ...]]]] = defaultdict(
+        lambda: defaultdict(set)
+    )
+    for peptide, spelling, _, placed in _placed_forms(queries, windows, peptide_to_modified, reference, options):
+        fitting[peptide][spelling].add(placed)
     matches = {}
     for peptide in peptides:
         if peptide not in fitting:
@@ -727,7 +736,7 @@ def _noncanonical_matches(  # noqa: PLR0913
             for query in queries[peptide]
         }
         located = {query: entries for query, entries in located.items() if entries}
-        matches[peptide] = _reference_spelling(set(located), located, reference)
+        matches[peptide] = _reference_spelling(set(located), located, reference, fitting[peptide])
     return matches
 
 

@@ -26,8 +26,8 @@ Two modes are supported:
 
 ``hla``
     Reference proteins are filtered by HLA/MHC binding prediction and spectra are predicted with
-    the HLA peptdeep models. Appended peptides skip the binding filter and are included intact
-    when they satisfy the peptide-length bounds.
+    the HLA peptdeep models. Appended peptides and reference forms skip the binding filter and
+    are included intact when they satisfy the peptide-length bounds.
 
 ``tryptic``
     Only reference proteins are tryptically digested. Appended peptides are included intact,
@@ -50,7 +50,7 @@ from peptdeep.pretrained_models import ModelManager
 from peptdeep.protein.fasta import PredictSpecLibFasta
 from peptdeep.settings import update_global_settings
 from peptdeep.spec_lib.translate import translate_to_tsv
-from peptide_inputs import load_fasta_split, prepare_tryptic_library
+from peptide_inputs import FORM_COLUMNS, load_fasta_split, prepare_hla_library, prepare_tryptic_library
 
 app = typer.Typer(add_completion=False)
 
@@ -77,7 +77,26 @@ PRECURSOR_MZ_MIN = 300.0
 PRECURSOR_MZ_MAX = 1800.0
 
 
-def _build_hla_speclib(  # noqa: PLR0913, PLR0915
+def _read_forms(path: Path | None) -> pd.DataFrame | None:
+    return None if path is None else pd.read_csv(path, sep="\t", dtype=str, keep_default_na=False)
+
+
+def _write_reference_forms(
+    placed: pd.DataFrame, references: pd.DataFrame, output_dir: Path, output_name: str, source: str
+) -> None:
+    placed_path = output_dir / f"{Path(output_name).stem}.reference_forms.tsv"
+    placed.to_csv(placed_path, sep="\t", index=False)
+    logger.info(
+        "  Reference forms: {:,} listed, {:,} in the library, {:,} of them outside the {}, written to {}",
+        len(references[FORM_COLUMNS].drop_duplicates()),
+        len(placed),
+        int((~placed["in_digest"]).sum()),
+        source,
+        placed_path,
+    )
+
+
+def _build_hla_speclib(  # noqa: PLR0913
     reference_proteins: dict[str, dict],
     appended_entries: list[dict],
     output_dir: Path,
@@ -88,9 +107,18 @@ def _build_hla_speclib(  # noqa: PLR0913, PLR0915
     max_len: int,
     charge_min: int,
     charge_max: int,
+    appended_forms: Path | None,
+    reference_forms: Path | None,
     device: str,
 ) -> None:
-    """Filter reference proteins by HLA binding and add intact appended peptides."""
+    """Filter reference proteins by HLA binding and add intact appended peptides and reference forms.
+
+    With ``appended_forms``, appended peptides enter only in the listed modified forms. With
+    ``reference_forms``, the forms ``extend_fasta`` explains predictions by enter as written,
+    without the binding filter, on the reference proteins that contain them, and the forms in the
+    library are written beside it as ``<output stem>.reference_forms.tsv``. Modifications are
+    written as UniMod accessions, as in tryptic mode.
+    """
     logger.info("Step 1: Processing reference proteins with binding filter...")
     ref_fasta_df = load_prot_df(reference_proteins)
     logger.info(f"  Loaded {len(ref_fasta_df)} reference proteins")
@@ -111,72 +139,48 @@ def _build_hla_speclib(  # noqa: PLR0913, PLR0915
 
     logger.info("Step 3: Processing intact appended peptides (no digestion or binding filter)...")
     appended_peptides = [
-        {
-            "sequence": entry["sequence"],
-            "nAA": len(entry["sequence"]),
-            "start_pos": 0,
-            "stop_pos": len(entry["sequence"]),
-            "HLA_prob_pred": 1.0,
-        }
+        {"sequence": entry["sequence"], "nAA": len(entry["sequence"])}
         for entry in appended_entries
         if min_len <= len(entry["sequence"]) <= max_len
     ]
 
-    appended_df = pd.DataFrame(appended_peptides)
+    appended_df = pd.DataFrame(appended_peptides, columns=["sequence", "nAA"])
     logger.info(f"  Appended peptides in length range ({min_len}-{max_len}aa): {len(appended_df):,}")
 
-    logger.info("Step 4: Combining reference binders + appended peptides...")
-    combined_df = pd.concat([ref_binders, appended_df], ignore_index=True)
-    before_dedup = len(combined_df)
-    combined_df = combined_df.drop_duplicates(subset=["sequence"])
-    logger.info(f"  Combined: {before_dedup:,} -> {len(combined_df):,} unique peptides (after dedup)")
-
-    logger.info("Step 5: Loading spectral prediction models...")
+    logger.info("Step 4: Loading spectral prediction models...")
     model_mgr = ModelManager(device=device)
     model_mgr.load_installed_models(model_type="HLA")
     model_mgr.use_predicted_charge_in_speclib = False
 
-    logger.info("Step 6: Preparing spectral library...")
-    combined_df["protein_id"] = [str(i) for i in range(len(combined_df))]
-    combined_df["protein_idxes"] = combined_df["protein_id"].astype("U")
-    combined_df["full_name"] = combined_df["protein_id"]
-    combined_df["gene_org"] = combined_df["protein_id"]
-    combined_df["gene_name"] = combined_df["protein_id"]
-    combined_df["is_prot_nterm"] = False
-    combined_df["is_prot_cterm"] = False
-
+    logger.info("Step 5: Adding modifications, listed forms and charges...")
     speclib = PredictSpecLibFasta(
         model_manager=model_mgr,
         precursor_charge_min=charge_min,
         precursor_charge_max=charge_max,
         fix_mods=[],
     )
+    references = _read_forms(reference_forms)
+    placed = prepare_hla_library(
+        speclib,
+        ref_binders,
+        appended_df,
+        ref_fasta_df,
+        min_len=min_len,
+        max_len=max_len,
+        appended_forms=_read_forms(appended_forms),
+        reference_forms=references,
+    )
+    logger.info("  Binder + appended + reference-form precursors: {:,}", len(speclib.precursor_df))
+    if references is not None:
+        _write_reference_forms(placed, references, output_dir, output_name, "binders")
 
-    speclib.protein_df = combined_df[["sequence", "protein_id", "nAA", "full_name", "gene_org", "gene_name"]].copy()
-    speclib.precursor_df = combined_df[
-        [
-            "sequence",
-            "protein_idxes",
-            "start_pos",
-            "stop_pos",
-            "nAA",
-            "HLA_prob_pred",
-            "is_prot_nterm",
-            "is_prot_cterm",
-        ]
-    ].copy()
-
-    logger.info("Step 7: Adding modifications and charges...")
-    speclib.add_modifications()
-    speclib.add_charge()
-
-    logger.info(f"Step 8: Predicting RT/CCS/MS2 for {len(speclib.precursor_df):,} precursors...")
+    logger.info(f"Step 6: Predicting RT/CCS/MS2 for {len(speclib.precursor_df):,} precursors...")
     speclib.predict_all()
 
-    logger.info("Step 9: Exporting to DIA-NN TSV format...")
+    logger.info("Step 7: Exporting to DIA-NN TSV format...")
     output_path = output_dir / output_name
     speclib.append_protein_name()
-    translate_to_tsv(speclib=speclib, tsv=str(output_path))
+    translate_to_tsv(speclib=speclib, tsv=str(output_path), translate_mod_dict=mod_to_unimod_dict)
 
     logger.info(f"Done! Library saved to: {output_path}")
     logger.info(f"Total precursors: {len(speclib.precursor_df):,}")
@@ -234,24 +238,18 @@ def _build_tryptic_speclib(  # noqa: PLR0913
         protease,
         missed_cleavages,
     )
-    forms = None if appended_forms is None else pd.read_csv(appended_forms, sep="\t", dtype=str, keep_default_na=False)
-    references = (
-        None if reference_forms is None else pd.read_csv(reference_forms, sep="\t", dtype=str, keep_default_na=False)
-    )
+    references = _read_forms(reference_forms)
     placed = prepare_tryptic_library(
-        speclib, fasta, min_len=min_len, max_len=max_len, appended_forms=forms, reference_forms=references
+        speclib,
+        fasta,
+        min_len=min_len,
+        max_len=max_len,
+        appended_forms=_read_forms(appended_forms),
+        reference_forms=references,
     )
     logger.info("  Reference + appended precursors: {:,}", len(speclib.precursor_df))
     if references is not None:
-        placed_path = output_dir / f"{Path(output_name).stem}.reference_forms.tsv"
-        placed.to_csv(placed_path, sep="\t", index=False)
-        logger.info(
-            "  Reference forms: {:,} listed, {:,} in the library, {:,} of them outside the digestion, written to {}",
-            len(references[["sequence", "mods", "mod_sites"]].drop_duplicates()),
-            len(placed),
-            int((~placed["in_digest"]).sum()),
-            placed_path,
-        )
+        _write_reference_forms(placed, references, output_dir, output_name, "digestion")
 
     logger.info("Step 3: Predicting RT/CCS/MS2 for {:,} precursors...", len(speclib.precursor_df))
     speclib.predict_all()
@@ -282,10 +280,10 @@ def main(  # noqa: PLR0913
     ),
     max_var_mods: int = typer.Option(1, help="[tryptic] Maximum variable modifications per peptide"),
     appended_forms: Path | None = typer.Option(
-        None, help="[tryptic] TSV of appended-peptide forms (sequence, mods, mod_sites); replaces their mod expansion"
+        None, help="TSV of appended-peptide forms (sequence, mods, mod_sites); replaces their mod expansion"
     ),
     reference_forms: Path | None = typer.Option(
-        None, help="[tryptic] TSV of reference forms from extend_fasta (sequence, mods, mod_sites), added as written"
+        None, help="TSV of reference forms from extend_fasta (sequence, mods, mod_sites), added as written"
     ),
     min_len: int = typer.Option(8, help="Minimum peptide length"),
     max_len: int = typer.Option(14, help="Maximum peptide length"),
@@ -301,8 +299,6 @@ def main(  # noqa: PLR0913
     )
     if mode not in ("hla", "tryptic"):
         raise typer.BadParameter(f"mode must be 'hla' or 'tryptic', got {mode!r}")
-    if mode == "hla" and (appended_forms is not None or reference_forms is not None):
-        raise typer.BadParameter("--appended-forms and --reference-forms apply to tryptic mode only")
 
     output_dir.mkdir(parents=True, exist_ok=True)
     configure_logging(output_dir / "generate_speclib.log")
@@ -322,6 +318,8 @@ def main(  # noqa: PLR0913
         logger.info(f"  Appended peptides: {len(appended_entries):,}")
         logger.info(f"  Binding threshold: {hla_threshold}")
         logger.info(f"  Binding model: {binding_model or 'human HLA pretrained'}")
+        logger.info(f"  Appended forms: {appended_forms or 'library modification rules'}")
+        logger.info(f"  Reference forms: {reference_forms or 'none'}")
         _build_hla_speclib(
             reference_proteins,
             appended_entries,
@@ -333,6 +331,8 @@ def main(  # noqa: PLR0913
             max_len,
             charge_min,
             charge_max,
+            appended_forms,
+            reference_forms,
             device,
         )
     else:
