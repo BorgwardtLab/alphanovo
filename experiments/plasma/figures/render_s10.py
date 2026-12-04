@@ -171,7 +171,7 @@ def _draw_series_and_counts(
         if column in COUNT_MARKERS:
             style = {
                 "marker": COUNT_MARKERS[column],
-                "color": tint(INK, 0.25) if column == "all_private_peptides" else SEARCH_COLORS["alphanovo"],
+                "color": tint(INK, 0.25) if column == "all_private_peptides" else SEARCH_COLORS["AlphaNovo"],
                 "s": plot_settings.marker_areas["medium"],
                 "linewidths": 0,
                 "clip_on": False,

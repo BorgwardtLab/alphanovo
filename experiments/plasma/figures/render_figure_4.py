@@ -25,14 +25,14 @@ from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH, PT_PER_MM
 from experiments.plasma.figures.plasma_palette import (
     CATEGORY_COLORS,
-    CDR_COLORS,
+    CDR_COLOR,
     FRAMEWORK_COLOR,
-    LOCUS_COLORS,
+    LOCUS_COLOR,
     SEARCH_COLORS,
 )
 from experiments.plasma.figures.plot_cdr_evidence import draw_region_context, draw_sequence_zoom, link_sequence_zoom
 from experiments.plasma.figures.prepare_pep_distribution import GROUPS
-from experiments.plasma.imgt import REGIONS
+from experiments.plasma.imgt import LOCUS_BY_CHAIN, REGIONS
 from experiments.plasma.provenance.provenance_common import load_config
 
 IMGT_TICKS = (REGIONS[0][1], *(start for label, start, _ in REGIONS if label.startswith("CDR")), REGIONS[-1][2])
@@ -219,7 +219,7 @@ def _draw_label_connectors(axis: plt.Axes, labels: list, pad: float) -> None:
 
 
 def _draw_own_coverage(axis: plt.Axes, coverage: pd.DataFrame) -> None:
-    assert coverage.locus.isin(LOCUS_COLORS).all()
+    assert coverage.locus.isin(LOCUS_BY_CHAIN.values()).all()
     # One lane per locus fills the lower 78% of the tile, separated by two small-font heights.
     lane_gap = 2 * plot_settings.font_sizes["small"] / _coverage_size()[1]
     lane_height = 0.78 / 3 - lane_gap
@@ -237,7 +237,7 @@ def _draw_own_coverage(axis: plt.Axes, coverage: pd.DataFrame) -> None:
     for lane, locus in zip(lanes, ("IGH", "IGL", "IGK"), strict=True):
         _draw_coverage_lane(lane, coverage, locus, peak)
     for label, start, end in REGIONS:
-        color = CDR_COLORS.get(label, FRAMEWORK_COLOR)
+        color = CDR_COLOR if label.startswith("CDR") else FRAMEWORK_COLOR
         axis.add_patch(
             Rectangle(
                 (start - 0.5, 0.83),
@@ -264,7 +264,7 @@ def _draw_coverage_lane(axis: plt.Axes, coverage: pd.DataFrame, locus: str, peak
     positions = list(range(IMGT_TICKS[0], IMGT_TICKS[-1] + 1))
     counts = coverage.loc[coverage.locus.eq(locus)].set_index("display_position")
     heights = counts.donor_peptide_pairs.reindex(positions, fill_value=0).to_numpy()
-    axis.bar(positions, heights, width=1, color=SEARCH_COLORS["alphanovo"], linewidth=0)
+    axis.bar(positions, heights, width=1, color=SEARCH_COLORS["AlphaNovo"], linewidth=0)
     axis.set_yscale("log")
     axis.set(xlim=IMGT_LIMITS, ylim=(0.8, 10 ** math.ceil(math.log10(max(peak, 2)))))
     axis.minorticks_off()
@@ -298,7 +298,7 @@ def _draw_gene_stretches(axis: plt.Axes, locus: str) -> None:
                 strip,
                 transform=axis.get_xaxis_transform(),
                 facecolor="white" if junction else FRAMEWORK_COLOR,
-                edgecolor=LOCUS_COLORS[locus],
+                edgecolor=LOCUS_COLOR,
                 linewidth=plot_settings.linewidths["small"],
                 linestyle="--" if junction else "-",
                 clip_on=False,
@@ -312,7 +312,7 @@ def _draw_gene_stretches(axis: plt.Axes, locus: str) -> None:
             ha="center",
             va="center",
             fontsize=plot_settings.font_sizes["medium"],
-            color=LOCUS_COLORS[locus],
+            color=LOCUS_COLOR,
             clip_on=False,
         )
 
