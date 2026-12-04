@@ -211,7 +211,7 @@ figure4:
   cdr_evidence_dir: ${figure4_inputs}/figure_inputs/selected_evidence
   pep_distribution_dir: ${figure4_inputs}/figure_inputs/pep_distribution
   fragment_label_offsets_pt: {y2: -6, b3: 0.5, b4: -6, y3: -1, b5: -7, y4: 0.5, y5: -5, b6: 1}
-  xic_legend: {loc: upper right, ncols: 2}
+  xic_legend: {loc: upper left, ncols: 1, bbox_to_anchor: [0.04, 1.0]}
 
 supplementary_data:
   framework_null_summary: ${figure4_inputs}/framework_null_shared_ncbi/threshold_summary.tsv
