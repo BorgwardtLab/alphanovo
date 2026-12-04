@@ -1,23 +1,23 @@
 # @package _global_
 defaults:
+  - roots
   - prediction_inputs
   - _self_
 
 search_config: dda_search
 
 plasma:
-  acquisition_dir: /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA/mzML
+  acquisition_dir: ${roots.cohort}/02_raw_data/DDA/mzML
 
 acquisitions: {}
 
 paths:
-  # The shared reference by default; export PLASMA_DDA_ROOT to another directory to keep it unchanged.
-  output_dir: ${oc.env:PLASMA_DDA_ROOT,${oc.env:PLASMA_ROOT,/fs/pool/pool-mann-borgwardt/alphanovo/plasma}/dda}
+  output_dir: ${roots.dda}
   scratch_root: /scratch
   reference_fastas:
-    - /fs/pool/pool-mann-borgwardt/alphanovo/plasma/references/UP000005640.fasta
-    - /fs/pool/pool-mann-borgwardt/alphanovo/plasma/references/contaminants/crap_ccp.fasta
-    - /fs/pool/pool-mann-borgwardt/alphanovo/plasma/references/contaminants/haogroup_universal.fasta
+    - ${roots.analysis}/references/UP000005640.fasta
+    - ${roots.analysis}/references/contaminants/crap_ccp.fasta
+    - ${roots.analysis}/references/contaminants/haogroup_universal.fasta
 
 selection:
   predicted_error: 0.05

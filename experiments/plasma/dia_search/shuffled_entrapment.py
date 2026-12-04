@@ -63,8 +63,8 @@ class ControlPreparationOptions:
 
     min_length: int
     max_length: int
-    mass_equiv_chunk_size: int | None = None
-    workers: int = 1
+    mass_equiv_chunk_size: int | None
+    workers: int
 
 
 def noncanonical_forms(manifest: dict) -> dict[str, set[tuple[tuple[int, str], ...]]]:
@@ -597,12 +597,6 @@ def count_peptidoforms(library: Path, library_forms: pd.DataFrame, chunksize: in
         "reference_outside_digest_percent_of_reference": 100 * outside / reference,
         "total_percent_of_reference": 100 * (added + outside) / reference,
     }
-
-
-@app.command("prepare")
-def prepare_command(config_path: Path = typer.Option(..., exists=True, dir_okay=False)) -> None:
-    """Prepare the shuffled controls from a plasma configuration file."""
-    prepare(load_config(config_path))
 
 
 @app.command("analyze")

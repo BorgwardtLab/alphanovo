@@ -16,14 +16,12 @@ from dataclasses import dataclass, field
 from itertools import batched
 from pathlib import Path
 from time import perf_counter
-from typing import Annotated
 
 import pandas as pd
-import typer
 from loguru import logger
 
 from alphanovo.cli.extend_fasta import FilterOptions, load_filtered_prediction_rows, prediction_sequences
-from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search
+from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.io import dict2json, write_tsv_atomic
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -32,9 +30,7 @@ from experiments.plasma.parallel import forked_map, shared_inputs
 from experiments.plasma.protein_origins import classify_biological_protein_ids, split_entrapment_observations
 from experiments.plasma.provenance.airr_inputs import donor_from_run, donor_sort_key
 from experiments.plasma.provenance.peptide_projection import project_peptide_evidence
-from experiments.plasma.provenance.provenance_common import load_config, mass_equivalent_sequences
-
-app = typer.Typer(add_completion=False)
+from experiments.plasma.provenance.provenance_common import mass_equivalent_sequences
 
 type ProjectionShard = tuple[str, ...]
 MAPPING_COLUMNS = (
@@ -209,39 +205,15 @@ def _reported_representatives(
     return representatives
 
 
-def _add_sequence_representatives(
-    unlinked: tuple[str, ...],
-    alpha_by_id: dict[str, str],
-    representatives: dict[str, set[str]],
-) -> None:
-    """Link missing report origins by peptide substring in AlphaNovo records."""
-    normalized_to_peptides: dict[str, set[str]] = defaultdict(set)
-    for peptide in unlinked:
-        normalized_to_peptides[normalize_peptide_sequence(peptide)].add(peptide)
-    _not_found, normalized_to_ids, _reverse = peptide_search(
-        normalized_to_peptides,
-        alpha_by_id,
-        normalizer=normalize_peptide_sequence,
-    )
-    for normalized, identifiers in normalized_to_ids.items():
-        for peptide in normalized_to_peptides[normalized]:
-            representatives[peptide].update(alpha_by_id[identifier] for identifier in identifiers)
-
-
 def _representatives_by_peptide(
     candidates: tuple[str, ...],
     evidence_by_peptide: dict[str, PeptideEvidence],
     alpha_by_id: dict[str, str],
 ) -> dict[str, set[str]]:
-    """Resolve AlphaNovo representatives from report IDs or peptide sequence."""
-    representatives = _reported_representatives(
-        candidates,
-        evidence_by_peptide,
-        alpha_by_id,
-    )
-    unlinked = tuple(peptide for peptide in candidates if not representatives[peptide])
-    if unlinked:
-        _add_sequence_representatives(unlinked, alpha_by_id, representatives)
+    """Resolve AlphaNovo representatives from the report's AlphaNovo identifiers."""
+    representatives = _reported_representatives(candidates, evidence_by_peptide, alpha_by_id)
+    if unlinked := [peptide for peptide in candidates if not representatives[peptide]]:
+        raise ValueError(f"{len(unlinked)} accepted peptides name no reference or AlphaNovo protein: {unlinked[:5]}")
     return representatives
 
 
@@ -464,13 +436,3 @@ def run(config: dict) -> None:
     logger.info(
         "assigned {} of {} accepted peptides to the canonical FASTA", len(summary) - len(residual), len(summary)
     )
-
-
-@app.command()
-def main(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
-    """Assign canonical provenance from a plasma configuration file."""
-    run(load_config(config_path))
-
-
-if __name__ == "__main__":
-    app()

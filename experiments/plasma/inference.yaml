@@ -10,8 +10,6 @@ data:
   dataset_type: in_memory
 
 inference:
-  model:
-    checkpoint: ${oc.env:PLASMA_CHECKPOINT,/fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/1009357/model-epoch07-step115000-peprecall0.6207-shared-mass-basis.ckpt}
   precursor_match_mode: window
   output_path: ${oc.env:PLASMA_PREDICTIONS,output/plasma/predictions}
 

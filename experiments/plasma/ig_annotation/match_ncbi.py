@@ -7,24 +7,19 @@ Keep all accession aliases and all compatible spans for each matched protein.
 import csv
 import gzip
 from pathlib import Path
-from typing import Annotated
 
 import pandas as pd
-import typer
 
 from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions
 from experiments.plasma.accepted_report import read_accepted_report
 from experiments.plasma.provenance.provenance_common import (
     PeptideMappingEvidence,
-    load_config,
     mass_equivalent_sequences,
     read_mapping_evidence,
     sequence_id,
 )
 from experiments.plasma.provenance.sequence_relation import scan_fastas
-
-app = typer.Typer()
 
 
 def run(config: dict) -> None:
@@ -77,13 +72,3 @@ def run(config: dict) -> None:
             if key in matched:
                 fasta.write(f">{key}\n{sequence}\n")
     unique.unlink()
-
-
-@app.command()
-def main(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
-    """Build the matched NCBI tables from a plasma configuration file."""
-    run(load_config(config_path))
-
-
-if __name__ == "__main__":
-    app()

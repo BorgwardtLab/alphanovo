@@ -112,7 +112,13 @@ Set the log directory with `workflow.executor.folder`.
 
 ## Search CPU allocation
 
-DIA-NN uses the smaller of the configured search CPU count and the number of hardware threads in the job’s CPU affinity mask.
+`build_diann_command` sets DIA-NN's `--threads` to `len(os.sched_getaffinity(0))`,
+the number of hardware threads available in the job's CPU affinity mask.
+
+SLURM allocates whole cores under `CR_CORE_MEMORY`. On a hyperthreaded node
+such as `p.hpcl94c` (`ThreadsPerCore=2`), `cpus_per_task=64` yields a 128-CPU mask and DIA-NN runs
+128 threads; on a non-hyperthreaded node such as `p.hpcl8` the same request yields 64. Deriving the
+count from the mask gives DIA-NN the available hardware-thread count on either node.
 
 The search stage sets `slurm_setup: ["export SLURM_CPU_BIND=none"]`. Submitit runs each stage under
 `srun`, which otherwise binds the step to one hardware thread per core and would strand half of a
@@ -204,4 +210,4 @@ The workflow writes its main artifacts below `paths.output_dir`:
 - `speclib.tsv`: predicted spectral library.
 - `speclib.reference_forms.tsv`: reference forms in the library, with `in_digest`.
 - `search_<name>_diann/`: DIA-NN report, generated library, matrices, and related search outputs. `<name>` is `paths.dia_name`, or the stem of the `paths.dia_files` list when that is unset.
-- `dia_search_report.txt` reports target observation and peptide counts under the configured `analysis` thresholds. The default run precursor q-value limit is 0.01.
+- `dia_search_report.txt`: concise analysis summary.

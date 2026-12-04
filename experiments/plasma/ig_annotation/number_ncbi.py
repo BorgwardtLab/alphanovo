@@ -4,18 +4,13 @@ import gzip
 import json
 from itertools import batched
 from pathlib import Path
-from typing import Annotated
 
-import typer
 from anarcii import Anarcii
 from anarcii.classifii import Classifii
 
 from alphanovo.utils.io import read_fasta_records
 from experiments.plasma.ig_annotation.number_ig_regions import validate_numbering
 from experiments.plasma.imgt import LOCUS_BY_CHAIN
-from experiments.plasma.provenance.provenance_common import load_config
-
-app = typer.Typer(add_completion=False)
 
 
 def _set_domain_status(row: dict) -> None:
@@ -120,13 +115,3 @@ def run(settings: dict, task: int) -> None:
         for batch in batched(records, size, strict=False):
             for domain in _number_batch(batch, model, classifier):
                 handle.write(json.dumps(domain) + "\n")
-
-
-@app.command()
-def main(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)], task: int) -> None:
-    """Number one hash partition from a plasma configuration file."""
-    run(load_config(config_path), task)
-
-
-if __name__ == "__main__":
-    app()

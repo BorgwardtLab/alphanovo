@@ -1,6 +1,6 @@
 # Plasma search
 
-Each acquisition's top predictions are accepted from the highest calibrated score down while their mean predicted error stays at or below 5%. The 18 reference-only DDA FragPipe searches supply labels that remove accepted predictions they contradict. The selected peptides extend a shared database for the paired neat-plasma DIA searches. Shuffled controls use all returned candidates for collision screening, including predictions below the selection cutoff. Each DIA search pools the 18 runs for match-between-runs.
+Each acquisition's top predictions are accepted from the highest calibrated score down while their mean predicted error stays at or below 5%. The selected peptides extend a shared database for the paired neat-plasma DIA searches. Shuffled controls use all returned candidates for collision screening, including predictions below the selection cutoff. Each DIA search pools the 18 runs for match-between-runs.
 
 ## Select candidates and build the database
 
@@ -13,7 +13,7 @@ uv run python -m experiments.plasma.dda_selection prepare
 uv run python -m experiments.plasma.dda_selection submit
 ```
 
-`submit` queues the reference searches, per-acquisition candidate selection, and pooled FASTA extension in dependency order. The FASTA job produces `selection/extended.fasta` and `selection/extended.reference_forms.tsv`, the reference spellings that explain predictions in the forms the predictions are read as. Each acquisition's threshold reports agreement with its available reference labels. The fixed-score historical DDA ladder comparison has its own search inputs.
+`submit` queues the reference searches, per-acquisition candidate selection, and pooled FASTA extension in dependency order. The FASTA job produces `selection/extended.fasta` and `selection/extended.reference_forms.tsv`, the reference spellings that explain predictions in the forms the predictions are read as. The reference and extended DDA searches of `dda_selection` also feed the DDA ladder counts.
 
 Compose the DIA configuration and run the control preparation after the FASTA job has completed. It recovers the selected prediction rows by acquisition, scan and beam, then writes the searched FASTA, paired modification forms, excluded targets and paired sequences under `$PLASMA_DIA_ROOT/target/`. The same shuffling pass pairs every reference spelling of `extended.reference_forms.tsv` with a control appended as `entrap_reference_form_<n>`, and `reference_form_pairs.tsv` lists each reference form beside the form its control carries.
 
@@ -62,7 +62,7 @@ uv run python scripts/dia_search.py +plasma=analysis \
   workflow.stages.speclib.mem_gb=384 workflow.stages.search.mem_gb=256
 ```
 
-Once the relaxed run’s predicted library exists, submit the second search against that library.
+Once the relaxed run's predicted library exists, submit the second search against that library.
 
 ```bash
 uv run python scripts/dia_search.py +plasma=analysis \
@@ -78,4 +78,4 @@ uv run python -m experiments.plasma.dia_search.pooled_bcr_comparison \
   --output "$BCR_ROOT/comparison.tsv"
 ```
 
-The comparison reads each search’s first-pass report, empirical library, final report and log. For the historical replay, the shared plasma data directory contains the complete relaxed BCR search. The complete disabled run, including its empirical library, is in the preserved worktree under `output/plasma_bcr_search_runs/20260925T122120Z/no_protein_inference_20260928T083939Z/search_LabCohort_Neat_diann/`.
+The comparison reads each search's first-pass report, empirical library, final report and log. For the historical replay, the shared plasma data directory contains the complete relaxed BCR search. The complete disabled run, including its empirical library, is in the preserved worktree under `output/plasma_bcr_search_runs/20260925T122120Z/no_protein_inference_20260928T083939Z/search_LabCohort_Neat_diann/`.

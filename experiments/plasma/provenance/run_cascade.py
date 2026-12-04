@@ -9,10 +9,8 @@ the reference, so peptides assigned to AIRR keep their NCBI evidence.
 import csv
 from collections import Counter
 from pathlib import Path
-from typing import Annotated
 
 import pandas as pd
-import typer
 from loguru import logger
 
 from alphanovo.utils.io import dict2json, write_tsv_atomic
@@ -20,10 +18,8 @@ from alphanovo.utils.logging import configure_logging
 from experiments.plasma.provenance import framework_matching, mmseqs
 from experiments.plasma.provenance.framework_ncbi import prepare_ncbi_framework_pairs
 from experiments.plasma.provenance.ncbi_antibody_annotations import is_antibody_annotation
-from experiments.plasma.provenance.provenance_common import load_config, read_mapping_evidence, read_peptides
+from experiments.plasma.provenance.provenance_common import read_mapping_evidence, read_peptides
 from experiments.plasma.provenance.sequence_relation import scan_fastas
-
-app = typer.Typer(add_completion=False)
 
 
 def _write_peptides(path: Path, peptides: set[str]) -> None:
@@ -134,13 +130,3 @@ def run(config: dict) -> None:
         },
         output / "manifest.json",
     )
-
-
-@app.command()
-def main(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
-    """Run the cascade from a plasma configuration file."""
-    run(load_config(config_path))
-
-
-if __name__ == "__main__":
-    app()

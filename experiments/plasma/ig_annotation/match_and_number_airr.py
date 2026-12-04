@@ -8,10 +8,8 @@ from collections import defaultdict
 from collections.abc import Iterator
 from itertools import batched
 from pathlib import Path
-from typing import Annotated
 
 import pandas as pd
-import typer
 from loguru import logger
 
 from alphanovo.utils.io import read_fasta_records, write_tsv_atomic
@@ -27,9 +25,8 @@ from experiments.plasma.parallel import forked_map
 from experiments.plasma.protein_origins import split_entrapment_observations
 from experiments.plasma.provenance import sequence_relation
 from experiments.plasma.provenance.airr_inputs import DONORS, donor_from_path, donor_from_run
-from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, load_config, read_mapping_evidence
+from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, read_mapping_evidence
 
-app = typer.Typer(add_completion=False)
 FIELDS = ("sequence_aa", "sequence_alignment_aa")
 # Records per bounded source chunk when scanning one donor repertoire.
 MATCH_CHUNK_RECORDS = 1000
@@ -318,19 +315,3 @@ def number(config: dict) -> None:
     with (output_dir / "imgt_numbered_sequences.jsonl").open("w") as handle:
         for key, result in numbered.items():
             handle.write(json.dumps({"sequence_id": key, "sequence": sequences[key], **result}) + "\n")
-
-
-@app.command("match")
-def match_command(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
-    """Match accepted peptides to the AIRR repertoires from a plasma configuration file."""
-    match(load_config(config_path))
-
-
-@app.command("number")
-def number_command(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
-    """Number own-donor AIRR representatives from a plasma configuration file."""
-    number(load_config(config_path))
-
-
-if __name__ == "__main__":
-    app()
