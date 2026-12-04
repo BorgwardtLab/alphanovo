@@ -32,7 +32,8 @@ uv run python -m experiments.dark_immunopeptidome.render --predicted-error 0.05
 After the tables, `episcan export` writes Supplementary Data 2, which pairs every screened EpiScan
 sequence with the noncanonical detections that reach it and its NetMHCpan rank, and `episcan figure`
 draws the supplementary EpiScan figure from it. `peptidoforms` counts the distinct peptidoforms of
-the level's spectral library by origin. It needs the number of predicted reference binders that
+the level's spectral library by origin and reports the added peptidoforms as shares of the binder
+peptidoforms. It needs the number of predicted reference binders that
 `search/generate_speclib.log` reports as `<binders>`.
 
 ```bash

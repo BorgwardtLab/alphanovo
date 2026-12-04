@@ -7,6 +7,9 @@ number in its ``ProteinID`` lies past the reference binders. An appended sequenc
 reference binder keeps the reference number. Reference peptides placed on the reference proteins
 that contain them carry those proteins' accessions instead of a number and count as reference.
 Shuffled controls (``entrap_`` entries) are counted by the same rule and left out of the reference.
+Numbering starts at zero, so a form whose ``ProteinID`` holds a number below the binder count is a
+binder form. The binder forms are the reference before AlphaNovo added anything, and the added forms
+and the reference forms outside the binders are reported as shares of them.
 """
 
 import json
@@ -43,7 +46,9 @@ def count_peptidoforms(speclib: Path, fasta: Path, reference_binders: int, chunk
     -------
     dict
         Distinct peptidoforms, forms of appended sequences, forms added by AlphaNovo, forms of
-        shuffled controls, reference forms and the added forms as a percentage of the reference.
+        shuffled controls, reference forms, binder forms, reference forms outside the binders,
+        and the added forms, the reference forms outside the binders and both together as
+        percentages of the binder forms.
 
     Example
     -------
@@ -57,11 +62,13 @@ def count_peptidoforms(speclib: Path, fasta: Path, reference_binders: int, chunk
     >>> _ = speclib.write_text(
     ...     "ModifiedPeptide\\tStrippedPeptide\\tProteinID\\n"
     ...     "_AAAAKLLLL_\\tAAAAKLLLL\\t0\\n_SIINFEKL_\\tSIINFEKL\\t2\\n_SIINFEKL_\\tSIINFEKL\\t2\\n"
-    ...     "_SIINFEK[Oxidation]L_\\tSIINFEKL\\t2\\n_LKEFNIIS_\\tLKEFNIIS\\t3\\n"
+    ...     "_SIINFEK[Oxidation]L_\\tSIINFEKL\\t2\\n_LKEFNIIS_\\tLKEFNIIS\\t3\\n_AAAAK_\\tAAAAK\\tP1\\n"
     ... )
     >>> counts = count_peptidoforms(speclib, fasta, reference_binders=2)
-    >>> counts["peptidoforms"], counts["added"], counts["controls"], counts["reference"]
-    (4, 2, 1, 1)
+    >>> counts["peptidoforms"], counts["added"], counts["controls"], counts["reference"], counts["binders"]
+    (5, 2, 1, 2, 1)
+    >>> counts["reference_outside_binders"], counts["total_percent_of_binders"]
+    (1, 300.0)
     """
     records = parse_fasta(fasta)
     appended = {sequence for name, sequence in records.items() if "|alphanovo_" in name}
@@ -80,13 +87,21 @@ def count_peptidoforms(speclib: Path, fasta: Path, reference_binders: int, chunk
     added = sum(stripped in appended and past for stripped, past in past_binders)
     control_forms = sum(stripped in controls and past for stripped, past in past_binders)
     reference = len(forms) - added - control_forms
+    binders = sum(
+        any(index.isdigit() and int(index) < reference_binders for index in proteins.split(";"))
+        for _, proteins in forms.values()
+    )
     return {
         "peptidoforms": len(forms),
         "appended_sequence_forms": sum(stripped in appended for stripped, _ in forms.values()),
         "added": added,
         "controls": control_forms,
         "reference": reference,
-        "added_percent_of_reference": 100 * added / reference,
+        "binders": binders,
+        "reference_outside_binders": reference - binders,
+        "added_percent_of_binders": 100 * added / binders,
+        "reference_outside_binders_percent_of_binders": 100 * (reference - binders) / binders,
+        "total_percent_of_binders": 100 * (added + reference - binders) / binders,
     }
 
 
