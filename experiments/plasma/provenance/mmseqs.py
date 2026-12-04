@@ -20,7 +20,7 @@ import pandas as pd
 from loguru import logger
 
 from alphanovo.utils.io import write_tsv_atomic
-from experiments.plasma.provenance.ncbi_antibody_annotations import classify_annotation
+from experiments.plasma.provenance.ncbi_antibody_annotations import is_antibody_annotation
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, read_mapping_evidence, sequence_id
 
 FIELDS = [
@@ -241,7 +241,7 @@ def _accumulate_mmseqs_memberships(accepted: Path, mapping: dict[str, set[str]],
                 raise ValueError(f"Unexpected combined reference source: {hit['theader']}")
             for peptide in mapping[hit["query"]]:
                 sources[peptide].add(prefix)
-                if prefix == "ncbi" and classify_annotation(hit["theader"].partition(" ")[2])[0]:
+                if prefix == "ncbi" and is_antibody_annotation(hit["theader"].partition(" ")[2]):
                     ig_peptides.add(peptide)
                 taxids[peptide].update(re.findall(r"\bTaxID=(\d+)(?:\s|$)", hit["theader"]))
 

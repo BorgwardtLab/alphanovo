@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from experiments.plasma.imgt import LOCUS_BY_CHAIN, PAIR_COLUMNS, REGIONS
-from experiments.plasma.provenance.ncbi_antibody_annotations import classify_annotation
+from experiments.plasma.provenance.ncbi_antibody_annotations import is_antibody_annotation
 
 
 def _paired_regions(domain: dict) -> Iterator[tuple[str, ...]]:
@@ -33,7 +33,7 @@ def prepare_ncbi_framework_pairs(config: dict, output_dir: Path) -> Path:
     directory = Path(config["directory"])
     with gzip.open(directory / "reference_accessions.tsv.gz", "rt") as handle:
         for row in csv.DictReader(handle, delimiter="\t"):
-            if classify_annotation(row["description"])[0]:
+            if is_antibody_annotation(row["description"]):
                 selected[row["sequence_id"]].add(row["accession"])
 
     pairs = {}

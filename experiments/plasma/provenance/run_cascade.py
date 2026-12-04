@@ -19,7 +19,7 @@ from alphanovo.utils.io import write_json_atomic, write_tsv_atomic
 from alphanovo.utils.logging import configure_logging
 from experiments.plasma.provenance import framework_matching, mmseqs
 from experiments.plasma.provenance.framework_ncbi import prepare_ncbi_framework_pairs
-from experiments.plasma.provenance.ncbi_antibody_annotations import classify_annotation
+from experiments.plasma.provenance.ncbi_antibody_annotations import is_antibody_annotation
 from experiments.plasma.provenance.provenance_common import load_config, read_mapping_evidence, read_peptides
 from experiments.plasma.provenance.sequence_relation import scan_fastas
 
@@ -40,7 +40,7 @@ def _ncbi_stage(directory: Path, peptides: set[str], evidence_path: Path, config
         for row in csv.DictReader(handle, delimiter="\t"):
             peptide = row["peptide"]
             # One immunoglobulin record makes the peptide NCBI IG, whatever its other matches.
-            if classify_annotation(row["description"])[0]:
+            if is_antibody_annotation(row["description"]):
                 categories[peptide] = "ncbi_ig"
             else:
                 categories.setdefault(peptide, "ncbi_other")
