@@ -82,12 +82,16 @@ def prediction_universe(
     return sequences, patterns
 
 
-def shuffled_controls(
+def shuffled_controls(  # noqa: PLR0913 - keyword-only screening options
     targets: list[str],
     universe: set[str],
     patterns: set[str],
     reference: dict[str, str],
     workers: int,
+    *,
+    fixed_n_terminal_targets: frozenset[str] = frozenset(),
+    mass_equiv_chunk_size: int | None = None,
+    mass_equiv_batch_workers: int = 1,
 ) -> tuple[list[tuple[str, str]], list[dict[str, object]], list[str]]:
     """Pair candidates with shuffles that no prediction proposed and the reference does not explain.
 
@@ -103,6 +107,10 @@ def shuffled_controls(
         Reference proteins the controls are screened against.
     workers : int
         Processes scanning the reference.
+    fixed_n_terminal_targets : frozenset of str
+        Candidates whose shuffles also keep the N-terminal residue in place.
+    mass_equiv_chunk_size, mass_equiv_batch_workers
+        Batching of the reference screen, as in :func:`unexplained_by_reference`.
 
     Returns
     -------
@@ -113,9 +121,15 @@ def shuffled_controls(
 
     def screen(candidates: list[tuple[str, str]]) -> set[str]:
         sequences = {sequence for _, sequence in candidates}
-        return unexplained_by_reference(sequences - matching_patterns(sequences, ambiguity).keys(), reference, workers)
+        return unexplained_by_reference(
+            sequences - matching_patterns(sequences, ambiguity).keys(),
+            reference,
+            workers,
+            mass_equiv_chunk_size=mass_equiv_chunk_size,
+            mass_equiv_batch_workers=mass_equiv_batch_workers,
+        )
 
-    return build_shuffled_pairs(targets, universe, screen)
+    return build_shuffled_pairs(targets, universe, screen, fixed_n_terminal_targets=fixed_n_terminal_targets)
 
 
 def write_interleaved_database(source_targets: Path, reference_decoys: Path, pairs: list, destination: Path) -> None:
