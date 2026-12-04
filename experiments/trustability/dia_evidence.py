@@ -40,8 +40,16 @@ def load_dia(report: Path, data: Thermo, run: str) -> tuple[pd.DataFrame, Spectr
     """Predict the fragment grid of one loaded DIA run without spawning prediction workers."""
     nce = float(data.spectrum_df.nce.max())
     register_readers()
+    # DIA-NN writes pyro-Glu reference forms on their residue, which the reader's UniMod mapping does not cover.
     reader = psm_reader_provider.get_reader(
-        "diann", modification_mapping={"Phospho@S": "S(Phospho)", "Phospho@T": "T(Phospho)", "Phospho@Y": "Y(Phospho)"}
+        "diann",
+        modification_mapping={
+            "Phospho@S": "S(Phospho)",
+            "Phospho@T": "T(Phospho)",
+            "Phospho@Y": "Y(Phospho)",
+            "Glu->pyro-Glu@E^Any_N-term": "E(UniMod:27)",
+            "Gln->pyro-Glu@Q^Any_N-term": "Q(UniMod:28)",
+        },
     )
     precursors = reader.import_file(str(report))
     precursors = precursors[precursors.raw_name == run].copy()
