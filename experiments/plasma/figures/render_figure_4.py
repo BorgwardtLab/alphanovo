@@ -42,7 +42,7 @@ IMGT_LIMITS = (IMGT_TICKS[0] - 0.5, IMGT_TICKS[-1] + 0.5)
 RING_SCALE = 0.8
 SEARCH_YIELD_SOURCES = (
     search_yield.SOURCES[0],
-    ("reference forms", HIGHLIGHT_COLORS["high"]),
+    ("non-tryptic reference,\nfrom AlphaNovo", HIGHLIGHT_COLORS["high"]),
     search_yield.SOURCES[1],
 )
 # Width of the provenance ring's tile as a share of the page. The ring's radius scales with it, and
