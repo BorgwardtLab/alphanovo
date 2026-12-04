@@ -40,6 +40,13 @@ uv run python -m experiments.plasma.dia_search.shuffled_entrapment analyze \
   --config-path "$PLASMA_DIA_ROOT/config.yaml"
 ```
 
+`peptidoforms` counts the distinct peptidoforms of the expanded library by origin and reports the appended peptides and the reference forms outside the reference digestion as shares of the reference before AlphaNovo, for the search-space paragraph.
+
+```bash
+uv run python -m experiments.plasma.dia_search.shuffled_entrapment peptidoforms \
+  --config-path "$PLASMA_DIA_ROOT/config.yaml" --output "$PLASMA_DIA_ROOT/fdp/peptidoforms.json"
+```
+
 ## Compare pooled BCR search databases
 
 Pool the annotated aligned V(D)J translations from all 18 donors. The pooled FASTA retains each distinct literal BCR sequence once in addition to the existing reference entries. DIA-NN searches it with relaxed protein inference and with protein inference disabled, using the same predicted library. Run database preparation in a CPU allocation. The example uses the archived donor FASTAs. For regenerated FASTAs, set `AIRR_DIR` to the configured `bcr.fasta.sequence_alignment_aa` directory.
