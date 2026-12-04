@@ -36,7 +36,7 @@ ZOOM_BOTTOM = 0.85
 ZOOM_TOP = 5.50
 # Residue slots across the zoom: the matched span plus as many flanking BCR residues as fit,
 # so that a two-digit fragment label stays narrower than one residue.
-ZOOM_RESIDUES = 16
+ZOOM_RESIDUES = 14
 # Regions with fewer visible residues than this leave too little room for their name.
 REGION_LABEL_MIN_RESIDUES = 2
 # Gap between the zoom's left edge and its right-aligned row labels, in residues.
