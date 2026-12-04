@@ -164,9 +164,7 @@ class ReferenceMatch:
     proteins: tuple[str, ...]
 
 
-def _scored_prediction_rows(
-    path: Path, options: FilterOptions, extra_columns: tuple[str, ...] = ()
-) -> tuple[pd.DataFrame, int, pd.Series]:
+def _scored_prediction_rows(path: Path, options: FilterOptions) -> tuple[pd.DataFrame, int, pd.Series]:
     """Read rows passing the score filter and mark the fully covered observations."""
     prediction_cols = [
         PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
@@ -176,10 +174,10 @@ def _scored_prediction_rows(
     prediction_cols_with_bags = [*prediction_cols, PREDICTION_COLUMN_BAGS]
 
     load_bags = options.use_anchor_bags or options.require_full_coverage
-    columns = [*(prediction_cols_with_bags if load_bags else prediction_cols), *extra_columns]
+    columns = prediction_cols_with_bags if load_bags else prediction_cols
     available_columns = set(pd.read_csv(path, nrows=0).columns)
     pooled = PREDICTION_COLUMN_ACQUISITION in available_columns
-    if pooled and PREDICTION_COLUMN_ACQUISITION not in columns:
+    if pooled:
         columns = [*columns, PREDICTION_COLUMN_ACQUISITION]
 
     df = pd.read_csv(path, usecols=columns)
@@ -204,24 +202,17 @@ def _scored_prediction_rows(
     return df, rows_total, covered
 
 
-def load_filtered_prediction_rows(
-    path: Path, options: FilterOptions, extra_columns: tuple[str, ...] = ()
-) -> tuple[pd.DataFrame, int, int]:
-    """Read score- and coverage-filtered prediction rows with any requested source columns."""
-    frame, total, covered = _scored_prediction_rows(path, options, extra_columns)
-    return frame[covered], total, len(frame)
+def load_filtered_prediction_rows(path: Path, options: FilterOptions) -> pd.DataFrame:
+    """Read score- and coverage-filtered prediction rows."""
+    frame, _, covered = _scored_prediction_rows(path, options)
+    return frame[covered]
 
 
 def prediction_sequences(df: pd.DataFrame) -> tuple[list[str], list[str], list[str]]:
     """Return aligned normalized sequences, recorded anchor bags and modified sequences."""
     peptides = [normalize_peptide_sequence(peptide) for peptide in df[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str)]
     bags = df[PREDICTION_COLUMN_BAGS].astype(str).str.strip().tolist() if PREDICTION_COLUMN_BAGS in df else []
-    modified = (
-        df[PREDICTION_COLUMN_PEPTIDE_MODIFIED].astype(str).str.strip().tolist()
-        if PREDICTION_COLUMN_PEPTIDE_MODIFIED in df
-        else []
-    )
-
+    modified = df[PREDICTION_COLUMN_PEPTIDE_MODIFIED].astype(str).str.strip().tolist()
     return peptides, bags, modified
 
 

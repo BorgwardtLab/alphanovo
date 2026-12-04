@@ -48,7 +48,7 @@ def _raw_sources(manifest: dict, wanted: set[str]) -> dict[str, set[str]]:
     if not paths:
         raise ValueError("Canonical configuration contains no raw prediction CSV inputs")
     for path in paths:
-        originals, bags, _ = prediction_sequences(load_filtered_prediction_rows(path, options)[0])
+        originals, bags, _ = prediction_sequences(load_filtered_prediction_rows(path, options))
         for original, pattern in zip(originals, bags, strict=True):
             if original not in wanted:
                 continue

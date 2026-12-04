@@ -152,23 +152,17 @@ def _add_prediction_file(
     context: PredictionContext,
 ) -> None:
     """Add one filtered acquisition to prediction and donor evidence."""
-    frame, _, _ = load_filtered_prediction_rows(path, options, ("raw_name",))
+    frame = load_filtered_prediction_rows(path, options)
     peptides, bags, modified = prediction_sequences(frame)
     donor_by_run = {run: donor_from_run(run) for run in frame.raw_name.unique()}
     for peptide, donor in zip(peptides, frame.raw_name.map(donor_by_run), strict=True):
         context.donors[peptide].add(donor)
-    if len(peptides) != len(bags):
-        raise ValueError(f"prediction peptide and anchor-bag columns differ in length: {path}")
-    for peptide, bag in zip(peptides, bags, strict=True):
-        if not peptide:
-            continue
-        context.peptides.add(peptide)
-        if bag and bag != "nan" and "[" in bag:
+    context.peptides.update(peptides)
+    for peptide, bag, modified_peptide in zip(peptides, bags, modified, strict=True):
+        if "[" in bag:
             context.peptide_to_bags[peptide].add(bag)
-    if modified:
-        for peptide, modified_peptide in zip(peptides, modified, strict=True):
-            if "[" in modified_peptide:
-                context.peptide_to_modified[peptide].add(modified_peptide)
+        if "[" in modified_peptide:
+            context.peptide_to_modified[peptide].add(modified_peptide)
 
 
 def _prediction_context(config: PredictionEvidenceConfig) -> PredictionContext:
