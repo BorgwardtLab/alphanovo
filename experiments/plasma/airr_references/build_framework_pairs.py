@@ -16,9 +16,9 @@ app = typer.Typer(add_completion=False)
 
 REQUIRED_COLUMNS = ("sequence", "locus", *AIRR_REGION_COLUMNS)
 CDR_FLANKS = (
-    ("CDR1", "FR1", "fwr1_aa", "FR2", "fwr2_aa"),
-    ("CDR2", "FR2", "fwr2_aa", "FR3", "fwr3_aa"),
-    ("CDR3", "FR3", "fwr3_aa", "FR4", "fwr4_aa"),
+    ("CDR1", "FR1", "fr1_aa", "FR2", "fr2_aa"),
+    ("CDR2", "FR2", "fr2_aa", "FR3", "fr3_aa"),
+    ("CDR3", "FR3", "fr3_aa", "FR4", "fr4_aa"),
 )
 BATCH_ROWS = 250_000
 _GAP_TRANSLATION = str.maketrans("", "", ".-")
