@@ -78,6 +78,33 @@ def _working_point(curves: pd.DataFrame, arm: str, evidence_filter: str) -> pd.S
     return rows.loc[(rows.q_cut - WORKING_LEVEL).abs().idxmin()]
 
 
+def _label_working_points(ax: plt.Axes, curves: pd.DataFrame) -> None:
+    size = plot_settings.font_sizes["small"]
+    low, high = ax.get_ylim()
+    for evidence_filter in ("none", "accept_list"):
+        points = sorted(
+            ((_working_point(curves, arm, evidence_filter), color) for arm, (color, _) in ARM_STYLE.items()),
+            key=lambda item: item[0].combined,
+        )
+        raise_pt = 4.0
+        previous = None
+        for point, color in points:
+            y_pt = (point.combined - low) / (high - low) * AXES_H_PT
+            if previous is not None:
+                raise_pt = max(4.0, previous + 1.2 * size - y_pt)
+            ax.annotate(
+                f"{point.combined:.2f}%",
+                (point.retention, point.combined),
+                xytext=(-4, raise_pt),
+                textcoords="offset points",
+                ha="right",
+                va="bottom",
+                fontsize=size,
+                color=color,
+            )
+            previous = y_pt + raise_pt
+
+
 def _draw(ax: plt.Axes, curves: pd.DataFrame, *, full_sweep: bool) -> None:
     widths = plot_settings.linewidths
     shown = curves if full_sweep else curves[curves.q_cut <= WORKING_LEVEL + 1e-12]
@@ -90,20 +117,11 @@ def _draw(ax: plt.Axes, curves: pd.DataFrame, *, full_sweep: bool) -> None:
         for evidence_filter, marker in (("none", "o"), ("accept_list", "s")):
             point = _working_point(curves, arm, evidence_filter)
             ax.plot(point.retention, point.combined, marker=marker, markersize=MARKER_SIZE, color=color, zorder=4)
-            if not full_sweep:
-                ax.annotate(
-                    f"{point.combined:.2f}%",
-                    (point.retention, point.combined),
-                    xytext=(-4, 4),
-                    textcoords="offset points",
-                    ha="right",
-                    va="bottom",
-                    fontsize=plot_settings.font_sizes["small"],
-                    color=color,
-                )
     ax.axhline(1.0, color=MUTED, linestyle=":", linewidth=widths["small"], zorder=1)
     ax.set_xlim(0, max(105.0, float(shown.retention.max()) + 2))
     ax.set_ylim(0, None)
+    if not full_sweep:
+        _label_working_points(ax, curves)
     percent_ticks(ax.xaxis, ax.yaxis)
     ax.set_xlabel("additional targets retained (% of q ≤ 1% set)")
     ax.set_ylabel("combined FDP")
