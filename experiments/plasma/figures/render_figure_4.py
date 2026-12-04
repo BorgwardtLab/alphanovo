@@ -456,7 +456,8 @@ def run(config: dict, source: Path, output: Path) -> None:
         fragments,
         xic,
         None,
-        f"PEP {example['dia_pep']:.4g}, r = {receipt['mirror_pearson']:.2f}",
+        f"PEP {example['dia_pep']:.4g}"
+        + ("" if receipt["mirror_pearson"] is None else f", r = {receipt['mirror_pearson']:.2f}"),
         settings,
     )
     _place_panels(figure, axes, caption, labelled)

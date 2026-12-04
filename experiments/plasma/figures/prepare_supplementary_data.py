@@ -24,7 +24,7 @@ def main(
     figure_data_dir: Path = typer.Option(..., exists=True, file_okay=False),
     output_dir: Path = typer.Option(..., file_okay=False),
 ) -> None:
-    """Export the seven plasma data tables and their source multiplicity summary.
+    """Export the plasma data tables and their source multiplicity summary.
 
     Parameters
     ----------
