@@ -124,9 +124,7 @@ def _select(config: DictConfig) -> None:
         "predicted_error": config.selection.predicted_error,
         "filtering": config.selection.filtering,
     }
-    path = root / "selection.yaml"
-    OmegaConf.save(OmegaConf.create(selection), path, resolve=True)
-    candidate_selection.main(path)
+    candidate_selection.run(selection)
 
 
 def _prepare_fasta_candidates(directory: Path) -> Path:
@@ -200,7 +198,12 @@ def submit(
         Stage.EXTENDED: (_search, [(Stage.EXTENDED.value, name) for name in configuration.acquisitions]),
         Stage.REPORT: (_report, ()),
     }
-    submit_stages(configuration, steps, calls, manifest)
+    dependencies = {
+        Stage.FASTA.value: (Stage.SELECTION.value,),
+        Stage.EXTENDED.value: (Stage.FASTA.value,),
+        Stage.REPORT.value: (Stage.REFERENCE.value, Stage.EXTENDED.value),
+    }
+    submit_stages(configuration, steps, calls, manifest, dependencies)
 
 
 if __name__ == "__main__":

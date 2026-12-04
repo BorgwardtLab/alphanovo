@@ -168,8 +168,15 @@ def test_searches_submit_one_task_per_acquisition(plasma_config, monkeypatch):
         assert len(configs) == 2
         assert set(databases) == {database}
         assert tuple(acquisitions) == ("run.a", "run.b")
-    for index, executor in enumerate(executors[1:], 100):
-        executor.update_parameters.assert_any_call(slurm_dependency=f"afterok:{index}")
+    dependencies = [
+        [
+            call.kwargs["slurm_dependency"]
+            for call in executor.update_parameters.call_args_list
+            if "slurm_dependency" in call.kwargs
+        ]
+        for executor in executors
+    ]
+    assert dependencies == [[], [], ["afterok:101"], ["afterok:102"], ["afterok:100:103"]]
 
 
 @pytest.mark.parametrize(("database", "fasta"), [("reference", "reference.fasta"), ("extended", "extended.fasta")])
