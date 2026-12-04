@@ -5,7 +5,7 @@ Each level is one SLURM chain whose jobs start when the previous one succeeds:
 1. ``select``: accept the top-beam predictions whose calibrated scores pass each acquisition's
    cutoff and append them to the reference FASTA (``alphanovo.cli.candidate_selection``).
 2. ``controls``: pair the appended peptides and the reference forms with shuffled controls appended
-   to the searched FASTA, as for plasma (``experiments.plasma.dia_search.shuffled_entrapment``).
+   to the searched FASTA, as for plasma (``experiments.entrapment.shuffled_entrapment``).
 3. ``speclib`` and ``search``: build the spectral library, with every appended peptide and control
    in its predicted forms and the reference forms, and search the MPNST DIA runs
    (``alphanovo.cli.dia_search``).
@@ -36,7 +36,7 @@ from pyprojroot import here
 from alphanovo.cli import candidate_selection, dia_search, search
 from experiments.dark_immunopeptidome import evidence, render, tables
 from experiments.dark_immunopeptidome.mpnst_dia import contaminant_accessions, identifier_kind
-from experiments.plasma.dia_search import shuffled_entrapment
+from experiments.entrapment import shuffled_entrapment
 
 CONFIG = Path(__file__).with_name("figures.yaml")
 app = typer.Typer(add_completion=False)

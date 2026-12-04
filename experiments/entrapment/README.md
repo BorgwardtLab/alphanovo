@@ -192,6 +192,9 @@ shuffled panels, `controls.py` builds shuffled controls for an existing candidat
 `estimators.py` holds the FDP estimators, hit classification and panel scoring used by the DIA
 and DDA analyses, and `accepted_psms.py` reads accepted FragPipe matches. This directory keeps the
 configured paths and the entry points. `calibration.py` draws the calibration tiles.
+`shuffled_entrapment.py` adds shuffled controls of the appended peptides and of the reference forms
+to an already searched FASTA and scores the DIA-NN report against them, with the acceptance limits
+of `accepted_report.py`. The plasma and Figure 6 MPNST searches run it.
 The manuscript DIA sweep of Figure 3b-e runs from the repository root with:
 
 ```bash

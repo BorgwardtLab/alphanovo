@@ -20,7 +20,7 @@ import pandas as pd
 import typer
 
 from alphanovo.utils.io import write_tsv_atomic
-from experiments.plasma.accepted_report import read_accepted_report
+from experiments.entrapment.accepted_report import read_accepted_report
 from experiments.plasma.provenance.provenance_common import load_config
 
 

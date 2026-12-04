@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import typer
 
-from experiments.plasma.accepted_report import read_accepted_report
+from experiments.entrapment.accepted_report import read_accepted_report
 from experiments.plasma.protein_origins import split_entrapment_observations
 from experiments.plasma.provenance.provenance_common import load_config
 

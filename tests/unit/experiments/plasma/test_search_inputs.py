@@ -3,9 +3,9 @@
 import pandas as pd
 
 from alphanovo.entrapment.panels import build_shuffled_pairs
+from experiments.entrapment import shuffled_entrapment as controls
 from experiments.entrapment.intact import transfer_forms
 from experiments.plasma.dia_search import pooled_bcr_comparison as bcr
-from experiments.plasma.dia_search import shuffled_entrapment as controls
 
 
 def test_selected_forms_read_exported_residue_names_and_keep_scan_rank(tmp_path):

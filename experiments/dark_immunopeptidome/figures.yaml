@@ -75,7 +75,7 @@ figure6:
     episcan: ${output_root}/episcan
     peptidoforms: ${output_root}/peptidoforms.json
   # Shuffled controls of the appended peptides and of the reference forms, searched with them
-  # (experiments.plasma.dia_search.shuffled_entrapment). The workflow adds the library length bounds.
+  # (experiments.entrapment.shuffled_entrapment). The workflow adds the library length bounds.
   shuffled_entrapment:
     target: MPNST
     source_fasta: ${figure6.inputs.reference_fasta}

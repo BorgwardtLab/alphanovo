@@ -1,7 +1,7 @@
 import pandas as pd
 import pytest
 
-from experiments.plasma.accepted_report import read_accepted_report
+from experiments.entrapment.accepted_report import read_accepted_report
 
 REPORT = pd.DataFrame(
     {

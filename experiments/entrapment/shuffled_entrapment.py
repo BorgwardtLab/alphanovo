@@ -1,0 +1,530 @@
+"""Add shuffled controls to a searched FASTA and score their DIA-NN hits.
+
+The plasma and the Figure 6 MPNST searches use these controls. Two panels share one shuffling
+pass. AlphaNovo targets are the appended peptides, and their controls replace nothing in the
+reference. Reference-form targets are the reference spellings
+``extend_fasta`` explains predictions by, in the forms the predictions are read as. Their controls
+are appended as ``entrap_reference_form`` records carrying the same forms, and only forms the
+reference digestion leaves out of the library count.
+"""
+
+import json
+from collections import defaultdict
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+import pandas as pd
+from loguru import logger
+
+from alphanovo.cli.extend_fasta import appended_accession
+from alphanovo.entrapment.controls import prediction_universe, shuffled_controls
+from alphanovo.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
+from alphanovo.entrapment.panels import shuffled_panel_sets
+from alphanovo.utils.dia_report import read_diann_report
+from alphanovo.utils.fasta_mapping import parse_fasta
+from alphanovo.utils.io import read_fasta_records
+from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.mass_equivalent import requires_n_terminus
+from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.entrapment.accepted_report import LIMIT_COLUMNS, accepted_rows
+from experiments.entrapment.fdp_report import read_library_reference_forms, reference_form_hits
+from experiments.entrapment.intact import (
+    FORMS_NAME,
+    REFERENCE_FORM_PAIRS_NAME,
+    form_rows,
+    parse_form,
+    predicted_forms,
+    reference_form_targets,
+    searchable_forms,
+    transfer_forms,
+    write_reference_form_pairs,
+)
+
+
+@dataclass(frozen=True)
+class ControlPreparationOptions:
+    """Library length and resource settings for paired controls.
+
+    Parameters
+    ----------
+    min_length, max_length : int
+        Library peptide-length bounds.
+    mass_equiv_chunk_size : int or None
+        Candidate batch size for reference mass-equivalence screening.
+    workers : int
+        Processes for reference matching, as in
+        :func:`alphanovo.utils.mass_equivalent.find_mass_equivalent_matches`.
+    """
+
+    min_length: int
+    max_length: int
+    mass_equiv_chunk_size: int | None
+    workers: int
+
+
+def noncanonical_forms(manifest: dict) -> dict[str, set[tuple[tuple[int, str], ...]]]:
+    """Read the predicted forms ``extend_fasta`` placed on each noncanonical entry's spelling.
+
+    Example
+    -------
+    >>> from experiments.entrapment.shuffled_entrapment import noncanonical_forms
+    >>> noncanonical_forms({
+    ...     "alphanovo_1": {"class": "novel", "sequence": "PEPTIDEK"},
+    ...     "alphanovo_nc_1": {
+    ...         "class": "noncanonical",
+    ...         "sequence": "EGSGEGDFLK",
+    ...         "forms": [{"mods": "Glu->pyro-Glu@E^Any_N-term", "mod_sites": "1"}],
+    ...     },
+    ... })
+    {'EGSGEGDFLK': {((1, 'Glu->pyro-Glu@E^Any_N-term'),)}}
+    """
+    forms = defaultdict(set)
+    for entry in manifest.values():
+        if entry["class"] == "noncanonical":
+            for form in entry["forms"]:
+                forms[entry["sequence"]].add(parse_form(entry["sequence"], form["mods"], form["mod_sites"]))
+    return dict(forms)
+
+
+def supported_target_forms(
+    peptides: list[str],
+    prediction_paths: list[Path],
+    placed_forms: dict[str, set[tuple[tuple[int, str], ...]]],
+) -> tuple[dict[str, set[tuple[tuple[int, str], ...]]], pd.DataFrame]:
+    """Collect the predicted forms DIA-NN can search, retaining literal FASTA sequence identities.
+
+    Parameters
+    ----------
+    peptides : list[str]
+        Literal target peptides from the searched FASTA.
+    prediction_paths : list[pathlib.Path]
+        Prediction tables supplying the modification forms of novel targets.
+    placed_forms : dict[str, set[tuple[tuple[int, str], ...]]]
+        Forms of the noncanonical targets, which are spelled as the reference window rather
+        than as the prediction (:func:`noncanonical_forms`).
+
+    Returns
+    -------
+    tuple[dict[str, set[tuple[tuple[int, str], ...]]], pandas.DataFrame]
+        Searchable target modification sets and targets left without a searchable form.
+    """
+    novel = set(peptides) - placed_forms.keys()
+    predicted = predicted_forms(prediction_paths, novel, use_exported_names=True) | {
+        peptide: placed_forms[peptide] for peptide in peptides if peptide not in novel
+    }
+    kept, unsearchable = searchable_forms(pd.DataFrame(form_rows(dict.fromkeys(peptides, "target"), predicted)))
+    supported = defaultdict(set)
+    for row in kept.itertuples(index=False):
+        supported[row.sequence].add(parse_form(row.sequence, row.mods, row.mod_sites))
+    return dict(supported), unsearchable
+
+
+def n_terminal_residue_targets(forms: dict[str, set[tuple[tuple[int, str], ...]]]) -> frozenset[str]:
+    """Return targets with a form whose modification AlphaBase defines only on the first residue.
+
+    Example
+    -------
+    >>> from experiments.entrapment.shuffled_entrapment import n_terminal_residue_targets
+    >>> sorted(n_terminal_residue_targets({
+    ...     "QAMSK": {((1, "Gln->pyro-Glu@Q^Any_N-term"),)},
+    ...     "MAQSK": {((1, "Oxidation@M"),), ((0, "Acetyl@Any_N-term"),)},
+    ... }))
+    ['QAMSK']
+    """
+    return frozenset(
+        target
+        for target, target_forms in forms.items()
+        if any(requires_n_terminus(name) for form in target_forms for _, name in form)
+    )
+
+
+def _panel_members(
+    pairs: list[tuple[str, str]], unpaired: list[str], panel: dict
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """Keep the pairs and unpaired targets of one panel from the shared shuffling pass."""
+    return [(target, control) for target, control in pairs if target in panel], [
+        target for target in unpaired if target in panel
+    ]
+
+
+def _write_augmented_fasta(
+    source_fasta: Path, destination: Path, excluded: set[str], controls: list[str], reference_form_controls: list[str]
+) -> None:
+    with destination.open("x") as output:
+        for header, sequence in read_fasta_records(source_fasta):
+            if header.split(maxsplit=1)[0] not in excluded:
+                output.write(f">{header}\n{sequence}\n")
+        for index, control in enumerate(controls, start=1):
+            output.write(f">{appended_accession(f'entrap_{index}')}\n{control}\n")
+        for index, control in enumerate(reference_form_controls, start=1):
+            output.write(f">{appended_accession(f'entrap_reference_form_{index}')}\n{control}\n")
+
+
+def prepare_panel(  # noqa: PLR0913
+    source_fasta: Path,
+    prediction_paths: list[Path],
+    output_dir: Path,
+    *,
+    form_prediction_paths: list[Path],
+    reference_forms: Path,
+    manifest: Path,
+    target: str,
+    fasta_name: str,
+    options: ControlPreparationOptions,
+) -> dict:
+    """Append controls for supported targets, preserving retained FASTA identifiers and sequence spelling.
+
+    Parameters
+    ----------
+    source_fasta : pathlib.Path
+        Existing reference, contaminant and AlphaNovo FASTA.
+    prediction_paths : list[pathlib.Path]
+        All prediction CSVs of the searched samples, used without score filtering for collision checks.
+    output_dir : pathlib.Path
+        Fresh directory for the augmented FASTA, appended forms and pairing receipt.
+    form_prediction_paths : list[pathlib.Path]
+        Per-acquisition predictions retained by the selected score thresholds.
+    reference_forms : pathlib.Path
+        ``extended.reference_forms.tsv`` of the source FASTA. Every reference spelling within the
+        library length bounds is paired with a shuffle in the same pass as the AlphaNovo targets.
+    manifest : pathlib.Path
+        ``extended.extend_manifest.json`` of the source FASTA, giving the forms of noncanonical targets.
+    target : str
+        Name of the searched samples in the receipt.
+    fasta_name : str
+        File name of the augmented FASTA in ``output_dir``.
+    options : ControlPreparationOptions
+        Form selection, library length bounds and screening batch size.
+
+    Returns
+    -------
+    dict
+        Pairing receipt containing literal sequences and the shared filter audit.
+
+    Raises
+    ------
+    ValueError
+        If no usable pairs remain, required prediction evidence is missing, or a reference
+        spelling is also an AlphaNovo target.
+    """
+    records = parse_fasta(source_fasta)
+    targets = {header: sequence for header, sequence in records.items() if header.startswith("a|alphanovo_")}
+    reference = {header: sequence for header, sequence in records.items() if not header.startswith("a|")}
+    if not targets or not reference or len(targets) + len(reference) != len(records):
+        raise ValueError("Expected reference proteins and only AlphaNovo appended records in the source FASTA")
+    if not prediction_paths:
+        raise ValueError("No prediction CSVs found")
+    outside_length = {
+        header: sequence
+        for header, sequence in targets.items()
+        if not options.min_length <= len(sequence) <= options.max_length
+    }
+    peptides = sorted({sequence for header, sequence in targets.items() if header not in outside_length})
+    universe, prediction_bags = prediction_universe(prediction_paths, set(map(len, peptides)))
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    configure_logging(output_dir / "prepare.log")
+    target_forms, unsearchable = supported_target_forms(
+        peptides, form_prediction_paths, noncanonical_forms(json.loads(manifest.read_text()))
+    )
+    excluded = set(unsearchable["sequence"])
+    excluded_records = {header: sequence for header, sequence in targets.items() if sequence in excluded}
+    peptides = sorted(target_forms)
+    unsearchable.to_csv(output_dir / "unsearchable_targets.tsv", sep="\t", index=False)
+    if not peptides:
+        raise ValueError("No targets have a searchable predicted form")
+    reference_targets = reference_form_targets(reference_forms, options.min_length, options.max_length)
+    shared = sorted(set(reference_targets) & set(map(normalize_peptide_sequence, peptides)))
+    if shared:
+        raise ValueError(f"{len(shared)} reference spellings are also AlphaNovo targets, e.g. {shared[:5]}")
+    all_forms = target_forms | reference_targets
+    fixed_n_terminal = n_terminal_residue_targets(all_forms)
+    logger.info("Keeping the N-terminal residue in the shuffles of {} targets", len(fixed_n_terminal))
+    logger.info(
+        "Pairing {} AlphaNovo targets and {} reference spellings against {} predictions and {} reference records",
+        len(peptides),
+        len(reference_targets),
+        len(universe),
+        len(reference),
+    )
+    shuffled, audit, unpaired = shuffled_controls(
+        sorted(all_forms),
+        universe,
+        prediction_bags,
+        reference,
+        options.workers,
+        fixed_n_terminal_targets=fixed_n_terminal,
+        mass_equiv_chunk_size=options.mass_equiv_chunk_size,
+    )
+    pairs, dropped = _panel_members(shuffled, unpaired, target_forms)
+    reference_pairs, reference_dropped = _panel_members(shuffled, unpaired, reference_targets)
+    unpaired_records = {header: sequence for header, sequence in targets.items() if sequence in set(dropped)}
+    pd.DataFrame(
+        [
+            {"record": header, "sequence": sequence, "reason": reason}
+            for reason, removed in (
+                ("outside_library_length", outside_length),
+                ("no_searchable_form", excluded_records),
+                ("no_accepted_shuffle", unpaired_records),
+            )
+            for header, sequence in removed.items()
+        ],
+        columns=["record", "sequence", "reason"],
+    ).to_csv(output_dir / "excluded_targets.tsv", sep="\t", index=False)
+    if not pairs:
+        raise ValueError(f"No usable target/control pairs remain; see {output_dir / 'excluded_targets.tsv'}")
+    receipt = {
+        "complete": False,
+        **shuffled_panel_sets(target, pairs, audit, dropped),
+        "n_target_requested": len(peptides),
+        "unpaired_records": unpaired_records,
+        "excluded_length_records": outside_length,
+        "excluded_unsearchable_records": excluded_records,
+        "fixed_n_terminal_targets": sorted(fixed_n_terminal),
+        "library_length_bounds": {"min": options.min_length, "max": options.max_length},
+        "reference_forms": {
+            "path": str(reference_forms),
+            "n_target_requested": len(reference_targets),
+            "pairs": reference_pairs,
+            "unpaired_targets": reference_dropped,
+            "pairs_table": str(output_dir / REFERENCE_FORM_PAIRS_NAME),
+        },
+        "inputs": {
+            "source_fasta": str(source_fasta),
+            "prediction_paths": [str(path) for path in prediction_paths],
+            "prediction_universe_peptides": len(universe),
+            "prediction_bag_patterns": len(prediction_bags),
+            "reference_records": len(reference),
+            "target_records": len(targets),
+        },
+        "prediction_bag_screen": "all rows; full sequence; symbolic unordered bags; I/L-normalized",
+    }
+    receipt_path = output_dir / "entrapment_sets.json"
+    receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
+
+    controls = {control: transfer_forms(target, control, target_forms[target]) for target, control in pairs}
+    reference_controls = write_reference_form_pairs(output_dir, reference_pairs, reference_targets)
+    forms = pd.concat(
+        [
+            pd.DataFrame(
+                form_rows({target: "target" for target, _ in pairs}, target_forms)
+                + form_rows(dict.fromkeys(controls, "entrapment"), controls)
+            ),
+            reference_controls.assign(side="reference_form_control"),
+        ],
+        ignore_index=True,
+    )
+    forms.to_csv(output_dir / FORMS_NAME, sep="\t", index=False)
+    receipt["appended_forms"] = {
+        "path": str(output_dir / FORMS_NAME),
+        "prediction_paths": [str(path) for path in form_prediction_paths],
+        "target_forms": int((forms["side"] == "target").sum()),
+        "control_forms": int((forms["side"] == "entrapment").sum()),
+        "reference_form_control_forms": int((forms["side"] == "reference_form_control").sum()),
+    }
+    _write_augmented_fasta(
+        source_fasta,
+        output_dir / fasta_name,
+        set(outside_length) | set(excluded_records) | set(unpaired_records),
+        receipt["E_A"],
+        list(dict.fromkeys(reference_controls["sequence"])),
+    )
+    receipt["complete"] = True
+    receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
+    logger.info("Excluded {} targets without an accepted shuffle", len(dropped))
+    logger.info("Paired {} of {} reference spellings", len(reference_pairs), len(reference_targets))
+    logger.info("Wrote {} complete target/control pairs to {}", len(pairs), output_dir)
+    return receipt
+
+
+def write_selected_predictions(source: Path, prediction_paths: list[Path], directory: Path) -> list[Path]:
+    """Recover original prediction rows selected by acquisition, spectrum and beam.
+
+    Parameters
+    ----------
+    source : pathlib.Path
+        Pooled candidate CSV of the DDA selection containing raw_name, spec_idx and beam_rank.
+    prediction_paths : list[pathlib.Path]
+        Original prediction tables, including the exported modified sequences.
+    directory : pathlib.Path
+        Fresh prediction directory used by forms and peptide projection.
+
+    Returns
+    -------
+    list[pathlib.Path]
+        Per-acquisition prediction tables.
+    """
+    frame = pd.read_csv(source, keep_default_na=False, na_values=[""])
+    originals = {path.stem.removesuffix("_predictions"): path for path in prediction_paths}
+    directory.mkdir(parents=True, exist_ok=False)
+    paths = []
+    keys = ["spec_idx", "beam_rank"]
+    for raw_name, group in frame.groupby("raw_name", sort=False):
+        original = pd.read_csv(originals[raw_name], keep_default_na=False, na_values=[""])
+        selected = original.set_index(keys, drop=False, verify_integrity=True).loc[
+            pd.MultiIndex.from_frame(group[keys])
+        ]
+        selected = selected.reset_index(drop=True).assign(raw_name=raw_name, group=group["group"].to_numpy())
+        path = directory / f"{raw_name}_predictions.csv"
+        selected.to_csv(path, index=False)
+        paths.append(path)
+    return paths
+
+
+def summarize_report(  # noqa: PLR0913
+    frame: pd.DataFrame,
+    receipt: dict,
+    policy: dict,
+    max_length: int,
+    reference_pairs: pd.DataFrame,
+    library_forms: pd.DataFrame,
+    kept_protein: Callable[[str], bool],
+) -> pd.DataFrame:
+    """Apply the acceptance policy and shared FDP estimators to pooled and per-run hits of both panels.
+
+    Parameters
+    ----------
+    frame : pandas.DataFrame
+        Complete DIA-NN report, including Run, Protein.Ids, Stripped.Sequence and Modified.Sequence.
+    receipt : dict
+        Completed preparation receipt.
+    policy : dict
+        Acceptance limits with a minimum peptide length, as in
+        :func:`experiments.entrapment.accepted_report.accepted_rows`.
+    max_length : int
+        Longest counted intact peptide.
+    reference_pairs : pandas.DataFrame
+        ``reference_form_pairs.tsv`` of the preparation.
+    library_forms : pandas.DataFrame
+        Reference forms in the library, from :func:`read_library_reference_forms`.
+    kept_protein : callable
+        Whether a ``Protein.Ids`` identifier stays in the assignment the AlphaNovo panel reads. A
+        detection on an appended entry whose assignment keeps a reference protein leaves the panel.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Counted database populations, distinct I/L-normalized discoveries and FDP percentages,
+        with ``panel`` ``alphanovo`` or ``reference_forms``. Each peptide is ranked by its lowest
+        accepted PEP.
+    """
+    if not receipt["complete"]:
+        raise ValueError("Cannot analyze an incompletely paired panel")
+    if policy["min_peptide_length"] is None:
+        raise ValueError("A minimum peptide length is required")
+    targets, controls = panel_sides(receipt, policy["min_peptide_length"], max_length)
+    pairs = panel_pairs(receipt, policy["min_peptide_length"], max_length)
+    if not targets or not controls:
+        raise ValueError("No target/control pairs in the counted length range")
+    accepted = accepted_rows(frame, policy)
+    accepted = accepted.loc[accepted["Stripped.Sequence"].str.len() <= max_length]
+    proteins = accepted["Protein.Ids"].map(lambda ids: ";".join(filter(kept_protein, ids.split(";"))))
+    panels = [
+        (
+            "alphanovo",
+            flag_entrapment_hits(accepted, proteins, accepted["Stripped.Sequence"], policy["min_peptide_length"]),
+            targets,
+            controls,
+            pairs,
+        ),
+        (
+            "reference_forms",
+            *reference_form_hits(accepted, reference_pairs, library_forms, policy["min_peptide_length"], max_length),
+        ),
+    ]
+    runs = sorted(frame["Run"].unique())
+    rows = []
+    for panel, hits, panel_targets, panel_controls, panel_pairs_ in panels:
+        subsets = [("pooled", "", hits), *(("run", run, hits.loc[hits["Run"] == run]) for run in runs)]
+        for scope, run, subset in subsets:
+            rows.append(
+                {
+                    "panel": panel,
+                    "scope": scope,
+                    "Run": run,
+                    "counting_unit": "distinct I/L-normalized peptide",
+                    "database_targets": len(panel_targets),
+                    "database_controls": len(panel_controls),
+                    "min_length": policy["min_peptide_length"],
+                    "max_length": max_length,
+                    "q_value_max": policy["q_value_max"],
+                    "pep_value_max": policy["pep_value_max"],
+                    **estimate_panel(
+                        subset, panel_targets, panel_controls, panel_pairs_, "PEP", higher_is_better=False
+                    ),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def prepare(config: dict) -> None:
+    """Prepare one accepted control per retained target and record all exclusions.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved configuration; the stage reads its ``shuffled_entrapment`` section, whose
+        ``fasta`` lies in ``target_dir``.
+    """
+    settings = config["shuffled_entrapment"]
+    prediction_paths = sorted(Path(settings["prediction_dir"]).glob(settings["prediction_pattern"]))
+    form_paths = write_selected_predictions(
+        Path(settings["selected_predictions_csv"]), prediction_paths, Path(settings["form_prediction_dir"])
+    )
+    prepare_panel(
+        Path(settings["source_fasta"]),
+        prediction_paths,
+        Path(settings["target_dir"]),
+        form_prediction_paths=form_paths,
+        reference_forms=Path(settings["reference_forms"]),
+        manifest=Path(settings["manifest"]),
+        target=settings["target"],
+        fasta_name=Path(settings["fasta"]).name,
+        options=ControlPreparationOptions(
+            min_length=settings["library_min_length"],
+            max_length=settings["library_max_length"],
+            mass_equiv_chunk_size=settings["mass_equiv_chunk_size"],
+            workers=settings["workers"],
+        ),
+    )
+
+
+def analyze(settings: dict, kept_protein: Callable[[str], bool]) -> None:
+    """Write pooled and per-run FDP percentages and their counted populations.
+
+    Parameters
+    ----------
+    settings : dict
+        Resolved configuration with the ``shuffled_entrapment`` and ``acceptance_policy`` sections.
+    kept_protein : callable
+        Whether a ``Protein.Ids`` identifier stays in the AlphaNovo panel assignment, as for
+        :func:`summarize_report`.
+    """
+    config = settings["shuffled_entrapment"]
+    policy = settings["acceptance_policy"]
+    report_path = Path(config["report"])
+    columns = [
+        "Run",
+        "Protein.Ids",
+        "Stripped.Sequence",
+        "Modified.Sequence",
+        "PEP",
+        *(column for key, column in LIMIT_COLUMNS.items() if policy[key] is not None),
+    ]
+    frame, _ = read_diann_report(report_path, columns)
+    receipt = json.loads(Path(config["receipt"]).read_text())
+    summary = summarize_report(
+        frame,
+        receipt,
+        policy,
+        config["library_max_length"],
+        pd.read_csv(receipt["reference_forms"]["pairs_table"], sep="\t", dtype=str, keep_default_na=False),
+        read_library_reference_forms(Path(config["library_reference_forms"])),
+        kept_protein,
+    )
+    output_dir = Path(config["analysis_dir"])
+    output_dir.mkdir(parents=True, exist_ok=False)
+    configure_logging(output_dir / "analysis.log")
+    summary.to_csv(output_dir / "fdp.tsv", sep="\t", index=False)
+    logger.info("Wrote FDP summaries to {}\n{}", output_dir, summary.to_string(index=False))
