@@ -16,7 +16,7 @@ import json
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
-from glob import glob
+from glob import glob, has_magic
 from pathlib import Path
 
 import pandas as pd
@@ -75,11 +75,7 @@ def resolve_prediction_paths(patterns: Iterable[str]) -> list[Path]:
     paths: list[Path] = []
     seen: set[Path] = set()
     for pattern in patterns:
-        if any(ch in pattern for ch in "*?[]"):
-            expanded_iter = glob(pattern)
-        else:
-            expanded_iter = [pattern]
-        expanded = [Path(p) for p in expanded_iter]
+        expanded = [Path(p) for p in (glob(pattern) if has_magic(pattern) else [pattern])]
         if not expanded:
             logger.warning(f"Pattern produced no files: {pattern}")
         for path in expanded:

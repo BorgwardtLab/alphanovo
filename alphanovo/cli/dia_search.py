@@ -107,7 +107,7 @@ def _diann_search_dir(config: DictConfig) -> Path:
     if name is None:
         manifest = _dia_manifest_path(config)
         if manifest is None:
-            raise ValueError("paths.dia_name is required when paths.dia_files is a direct list.")
+            raise ValueError("paths.dia_name is required when paths.dia_files is a list or a glob.")
         name = manifest.stem
     return Path(config.paths.output_dir) / f"search_{name}_diann"
 
