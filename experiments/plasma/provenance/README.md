@@ -3,11 +3,10 @@
 The cascade assigns each accepted DIA peptide to the first matching source in the following order.
 
 1. Canonical protein or contaminant assignments in the search report.
-2. Other sequences compatible with the searched reference.
-3. Donor B-cell receptor sequences from the AIRR repertoires.
-4. Human NCBI proteins.
-5. Partial NCBI or UniRef90 alignments to the complete predicted peptide.
-6. Paired immunoglobulin framework sequences.
+2. Donor B-cell receptor sequences from the AIRR repertoires.
+3. Human NCBI proteins.
+4. Partial NCBI or UniRef90 alignments to the complete predicted peptide.
+5. Paired immunoglobulin framework sequences.
 
 Each reported peptide is searched with the sequences that the selection's mass-equivalence relation reaches from it, under the same alkylation setting (`filter.carbamidomethyl_amines`). The projection adds the anchor-bag evidence of its original predictions for the literal reported span. AIRR matching also records donor, read count and coordinates for peptides assigned earlier in the cascade. The NCBI stage records its matches for every peptide outside the reference, so `ncbi/matches.tsv` shows which AIRR-assigned peptides also match a human NCBI protein. For partial matches, MMseqs uses the configured identity and query coverage thresholds on ungapped I/L-equivalent alignments.
 
