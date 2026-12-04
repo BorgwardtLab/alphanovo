@@ -269,7 +269,7 @@ def _cached_parent_masks(parent: str) -> tuple:
 
 def _freeze_support(peptide: str, item: PeptideMappingEvidence, support: dict) -> dict:
     queries = set(ordered_queries(peptide, item))
-    queries.update(render_pattern(parse_pattern(pattern)) for pattern in item.anchor_bags)
+    queries.update(item.anchor_bags)
     return {query: tuple(sorted(support.get(query, ()))) for query in sorted(queries)}
 
 
@@ -279,7 +279,7 @@ def _recover_peptide(peptide: str) -> dict:
     item = shared["evidence"][peptide]
     normalized = normalize_peptide_sequence(peptide)
     queries = ordered_queries(peptide, item)
-    bags = {render_pattern(parse_pattern(pattern)) for pattern in item.anchor_bags}
+    bags = set(item.anchor_bags)
     support, ordered_masks = defaultdict(set), set()
     for parent in item.alpha_representatives:
         patterns = shared["raw"][parent]

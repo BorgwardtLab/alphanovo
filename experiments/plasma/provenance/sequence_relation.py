@@ -17,7 +17,6 @@ from alphanovo.utils.anchor_bag_matcher import (
     is_searchable_pattern,
     parse_pattern,
     prepare_pattern_search,
-    render_pattern,
 )
 from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -27,11 +26,6 @@ from experiments.plasma.provenance.provenance_common import PeptideMappingEviden
 RESIDUES_PER_CHUNK = 5_000_000
 
 
-def _bag_patterns(evidence: PeptideMappingEvidence) -> tuple[str, ...]:
-    """Render the recorded bag patterns, which already hold every permitted variant."""
-    return tuple(sorted({render_pattern(parse_pattern(pattern)) for pattern in evidence.anchor_bags}))
-
-
 def prepare_relation_matchers(evidence: dict[str, PeptideMappingEvidence]) -> tuple:
     """Build the sequence automaton and anchor-bag patterns for the recorded peptide evidence."""
     strings, patterns = defaultdict(set), defaultdict(set)
@@ -39,7 +33,7 @@ def prepare_relation_matchers(evidence: dict[str, PeptideMappingEvidence]) -> tu
         strings[normalize_peptide_sequence(peptide)].add((peptide, "exact_il"))
         for variant in item.mass_equivalents:
             strings[normalize_peptide_sequence(variant)].add((peptide, "mass_equivalent"))
-        for pattern in _bag_patterns(item):
+        for pattern in item.anchor_bags:
             patterns[pattern].add(peptide)
     automaton = ahocorasick.Automaton()
     for sequence, associations in strings.items():

@@ -123,14 +123,12 @@ def shuffle_query_indexes(
             elements.append(segment if isinstance(element, str) else Counter(segment))
             offset += length
         elements = tuple(elements)
-        expansion = render_pattern(elements)
         randomized_bags.append(
             replace(
                 variant,
-                pattern=expansion,
+                pattern=render_pattern(elements),
                 elements=elements,
                 reversed_elements=reverse_elements(elements),
-                expansion=expansion,
             )
         )
     variants = tuple(randomized_bags)

@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
-from alphanovo.utils.anchor_bag_matcher import element_width, parse_pattern, render_pattern, whole_pattern_match
+from alphanovo.utils.anchor_bag_matcher import element_width, parse_pattern, whole_pattern_match
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.provenance import framework_matching as matching
 from experiments.plasma.provenance import framework_null as null
@@ -166,9 +166,7 @@ def test_shuffled_bags_describe_the_shuffled_reading_of_the_peptide(peptide, pat
     ordered = matching.build_ordered_index(
         (matching.OrderedVariant(peptide, peptide, 511), matching.OrderedVariant(peptide, reading, 1023)), 3
     )
-    bag = matching.BagVariant(
-        peptide, pattern, elements, matching.reverse_elements(elements), len(reading), render_pattern(elements), 499
-    )
+    bag = matching.BagVariant(peptide, pattern, elements, matching.reverse_elements(elements), len(reading), 499)
     indexes = ordered, matching.build_bag_index((bag,), 3, matching.bag_index_associations((bag,), 3))
     for replicate in range(50):
         shuffled_ordered, shuffled_bags = shuffle_query_indexes(indexes, 20261104, replicate)

@@ -137,13 +137,17 @@ class BagVariant:
     elements: tuple[str | Counter, ...]
     reversed_elements: tuple[str | Counter, ...]
     length: int
-    expansion: str
     non_bagged_mask: int
     mode: ClassVar[str] = "anchor_bag"
 
     @property
     def evidence_sequence(self) -> str:
         """Return the recorded anchor-bag pattern reported as matching evidence."""
+        return self.pattern
+
+    @property
+    def expansion(self) -> str:
+        """Return the canonical pattern, which already holds every permitted bag order."""
         return self.pattern
 
 
@@ -448,10 +452,6 @@ def render_bag(elements: tuple[str | Counter, ...], start: int, end: int) -> str
     return render_pattern(parts)
 
 
-def _canonical_elements(elements: tuple[str | Counter, ...]) -> tuple[object, ...]:
-    return tuple(element if isinstance(element, str) else tuple(sorted(element.items())) for element in elements)
-
-
 def _bag_variants(
     peptides: tuple[str, ...],
     evidence_by_peptide: dict[str, PeptideMappingEvidence],
@@ -464,11 +464,10 @@ def _bag_variants(
         for pattern in evidence_by_peptide[peptide].anchor_bags:
             elements = tuple(parse_pattern(pattern))
             length = pattern_width(elements)
-            expansion = render_pattern(elements)
             if length <= min_total_framework_overlap:
                 continue
-            for mask in support[peptide][expansion]:
-                identity = (peptide, pattern, _canonical_elements(elements), mask)
+            for mask in support[peptide][pattern]:
+                identity = (peptide, pattern, mask)
                 if identity in seen or mask.bit_count() < min_total_framework_overlap:
                     continue
                 seen.add(identity)
@@ -479,7 +478,6 @@ def _bag_variants(
                         elements=elements,
                         reversed_elements=reverse_elements(elements),
                         length=length,
-                        expansion=expansion,
                         non_bagged_mask=mask,
                     )
                 )
