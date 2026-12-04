@@ -54,9 +54,7 @@ def _raw_sources(manifest: dict, wanted: set[str]) -> dict[str, set[str]]:
                 continue
             if pattern in {"", "nan"}:
                 continue
-            normalized = _normalized_pattern(pattern)
-            _anchor_mask(normalized, original)
-            patterns[original].add(normalized)
+            patterns[original].add(_normalized_pattern(pattern))
         logger.info("Loaded raw resolved-source evidence from {}", path)
     return dict(patterns)
 
@@ -68,7 +66,7 @@ def _anchor_mask(pattern: str, original: str) -> int:
         raise ValueError(f"Raw model pattern does not describe its original sequence: {pattern}")
     mask, position = 0, 0
     for element in elements:
-        width = len(element) if isinstance(element, str) else element.total()
+        width = element_width(element)
         if isinstance(element, str):
             mask |= ((1 << width) - 1) << position
         position += width
@@ -103,16 +101,6 @@ def _source_placements(parent: str, patterns: set[str], budget: int) -> tuple:
         for left, right in _ordered_windows(parent, budget)
     )
     return graphs, _bag_walks(patterns, parent)
-
-
-def _unit_mask(base: tuple, target: tuple) -> int:
-    mask, position = 0, 0
-    for source, unit in zip(base, target, strict=True):
-        width = element_width(unit)
-        if isinstance(source, str):
-            mask |= ((1 << width) - 1) << position
-        position += width
-    return mask
 
 
 def _graph_masks(graph: tuple, source_mask: int, lo: int, hi: int) -> set[int]:
@@ -213,10 +201,10 @@ def _projected_bag_masks(
         if failure:
             continue
         for target in variants:
-            segments = project_bag_segments(slices, target)
-            if segments is None:
+            segment = project_bag_segments(slices, target)
+            if segment is None:
                 continue
-            projected = parent[start:lo] + segments[0] + parent[hi:stop]
+            projected = parent[start:lo] + segment + parent[hi:stop]
             if projected in wanted:
                 result[projected].add(_retained_mask(base, slices, target) << (lo - start))
     return result
@@ -228,7 +216,7 @@ def _parent_masks(parent: str, patterns: set[str], budget: int) -> tuple:
     return graphs, walks, masks
 
 
-def _peptide_masks(start: int, stop: int, placement: tuple) -> set[int]:
+def _peptide_masks(parent: str, start: int, stop: int, placement: tuple) -> set[int]:
     graphs, walks, masks = placement
     result = set()
     for left, right, graph in graphs:
@@ -237,27 +225,13 @@ def _peptide_masks(start: int, stop: int, placement: tuple) -> set[int]:
             continue
         for mask in masks:
             result.update(value << (lo - start) for value in _graph_masks(graph, mask, lo - left, hi - left))
-    result.update(_bag_peptide_masks(start, stop, walks))
-    return result
-
-
-def _bag_peptide_masks(start: int, stop: int, walks: tuple) -> set[int]:
-    result = set()
     for _pattern, base, _variants, witness, left, right in walks:
         lo, hi = max(start, left), min(stop, right)
         if lo >= hi:
             continue
-        # Atomic expanded anchors cannot be cut; unordered source bags remain zero.
-        position, valid = left, True
-        for source, target in zip(base, witness, strict=True):
-            end = position + element_width(target)
-            if isinstance(source, str) and (position < lo < end or position < hi < end):
-                valid = False
-                break
-            position = end
-        if valid:
-            mask = _unit_mask(base, witness)
-            result.add(((mask >> (lo - left)) & ((1 << (hi - lo)) - 1)) << (lo - start))
+        slices, failure = slice_bag_units(base, witness, parent, left, lo, hi)
+        if not failure:
+            result.add(_retained_mask(base, slices, witness) << (lo - start))
     return result
 
 
@@ -286,7 +260,7 @@ def _recover_peptide(peptide: str) -> dict:
         placement = _cached_parent_masks(parent)
         for start in placements(normalized, parent):
             stop = start + len(normalized)
-            ordered_masks.update(_peptide_masks(start, stop, placement))
+            ordered_masks.update(_peptide_masks(parent, start, stop, placement))
             for query, mapped in _projected_bag_masks(parent, start, stop, patterns, bags).items():
                 support[query].update(mapped)
     for query, mapped in _map_ordered_masks(normalized, queries, ordered_masks, shared["budget"]).items():

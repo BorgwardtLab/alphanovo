@@ -179,7 +179,7 @@ def slice_bag_units(  # noqa: PLR0913
     return tuple(slices), None
 
 
-def project_bag_segments(slices: tuple[_BagSlice, ...], target: tuple) -> tuple[str, ...] | None:
+def project_bag_segments(slices: tuple[_BagSlice, ...], target: tuple) -> str | None:
     """Render the retained slices in a target bag variant when their residue counts are compatible."""
     parts = []
     for retained in slices:
@@ -195,7 +195,7 @@ def project_bag_segments(slices: tuple[_BagSlice, ...], target: tuple) -> tuple[
             if part.total() != retained.retained:
                 return None
             parts.append(render_pattern((part,)))
-    return ("".join(parts),)
+    return "".join(parts)
 
 
 def _bag_projections(peptide: str, parent: str, patterns: tuple[str, ...], start: int) -> set[str]:
@@ -209,9 +209,9 @@ def _bag_projections(peptide: str, parent: str, patterns: tuple[str, ...], start
         if failure:
             continue
         for target in variants:
-            segments = project_bag_segments(slices, target)
-            if segments is not None:
-                result.update(parent[start:lo] + segment + parent[hi:stop] for segment in segments)
+            segment = project_bag_segments(slices, target)
+            if segment is not None:
+                result.add(parent[start:lo] + segment + parent[hi:stop])
     return result
 
 
