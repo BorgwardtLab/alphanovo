@@ -23,7 +23,7 @@ def test_load_renamed_profile_and_resolved_config(tmp_path, name):
     source = here() / "experiments/plasma"
     group = tmp_path / "cohort"
     group.mkdir()
-    for dependency in ("prediction_inputs.yaml", "lab_cohort.yaml"):
+    for dependency in ("roots.yaml", "prediction_inputs.yaml", "lab_cohort.yaml"):
         copyfile(source / dependency, group / dependency)
     original = source / f"{name}.yaml"
     profile = group / "replicate.yaml"

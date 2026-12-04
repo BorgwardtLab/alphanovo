@@ -1,0 +1,7 @@
+# @package _global_
+roots:
+  analysis: ${oc.env:PLASMA_ROOT,/fs/pool/pool-mann-borgwardt/alphanovo/plasma}
+  # Run roots of the cohort DDA and DIA searches: the shared reference unless exported elsewhere.
+  dda: ${oc.env:PLASMA_DDA_ROOT,${roots.analysis}/dda}
+  dia: ${oc.env:PLASMA_DIA_ROOT,${roots.analysis}/dia}
+  cohort: /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort

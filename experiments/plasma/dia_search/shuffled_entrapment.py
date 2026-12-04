@@ -60,8 +60,8 @@ class ControlPreparationOptions:
 
     min_length: int
     max_length: int
-    mass_equiv_chunk_size: int | None = None
-    workers: int = 1
+    mass_equiv_chunk_size: int | None
+    workers: int
 
 
 def supported_target_forms(
