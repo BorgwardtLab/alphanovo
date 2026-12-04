@@ -81,28 +81,38 @@ def _working_point(curves: pd.DataFrame, arm: str, evidence_filter: str) -> pd.S
 def _label_working_points(ax: plt.Axes, curves: pd.DataFrame) -> None:
     size = plot_settings.font_sizes["small"]
     low, high = ax.get_ylim()
-    for evidence_filter in ("none", "accept_list"):
-        points = sorted(
-            ((_working_point(curves, arm, evidence_filter), color) for arm, (color, _) in ARM_STYLE.items()),
-            key=lambda item: item[0].combined,
+    # The working points sit near full retention, where both curves rise, so the labels stand in a
+    # column right of the axes at their points' heights, stacked apart, with a leader to each point.
+    points = sorted(
+        (
+            (_working_point(curves, arm, evidence_filter), color)
+            for arm, (color, _) in ARM_STYLE.items()
+            for evidence_filter in ("none", "accept_list")
+        ),
+        key=lambda item: item[0].combined,
+    )
+    previous = None
+    for point, color in points:
+        y_pt = (point.combined - low) / (high - low) * AXES_H_PT
+        label_pt = y_pt if previous is None else max(y_pt, previous + 1.2 * size)
+        ax.annotate(
+            f"{point.combined:.2f}%",
+            (point.retention, point.combined),
+            xytext=(1.0, label_pt),
+            textcoords=("axes fraction", "axes points"),
+            ha="left",
+            va="center",
+            fontsize=size,
+            color=color,
+            arrowprops={
+                "arrowstyle": "-",
+                "color": MUTED,
+                "linewidth": plot_settings.linewidths["small"],
+                "shrinkA": 2,
+                "shrinkB": 3,
+            },
         )
-        raise_pt = 4.0
-        previous = None
-        for point, color in points:
-            y_pt = (point.combined - low) / (high - low) * AXES_H_PT
-            if previous is not None:
-                raise_pt = max(4.0, previous + 1.2 * size - y_pt)
-            ax.annotate(
-                f"{point.combined:.2f}%",
-                (point.retention, point.combined),
-                xytext=(-4, raise_pt),
-                textcoords="offset points",
-                ha="right",
-                va="bottom",
-                fontsize=size,
-                color=color,
-            )
-            previous = y_pt + raise_pt
+        previous = label_pt
 
 
 def _draw(ax: plt.Axes, curves: pd.DataFrame, *, full_sweep: bool) -> None:
