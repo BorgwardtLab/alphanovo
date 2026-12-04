@@ -250,7 +250,7 @@ def prepare_panel(  # noqa: PLR0913
         if not options.min_length <= len(sequence) <= options.max_length
     }
     peptides = sorted({sequence for header, sequence in targets.items() if header not in outside_length})
-    universe, prediction_bags = prediction_universe(prediction_paths, required_bag_lengths=set(map(len, peptides)))
+    universe, prediction_bags = prediction_universe(prediction_paths, set(map(len, peptides)))
 
     output_dir.mkdir(parents=True, exist_ok=False)
     configure_logging(output_dir / "prepare.log")

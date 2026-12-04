@@ -61,7 +61,7 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
     if len(source_targets) != len(records):
         raise ValueError("Frozen candidate FASTA contains repeated I/L-equivalent sequences")
     runs = json2dict(source / "inputs" / "COMPLETE.json")["runs"]
-    universe, patterns = prediction_universe([Path(run["prediction"]) for run in runs])
+    universe, patterns = prediction_universe([Path(run["prediction"]) for run in runs], set(map(len, source_targets)))
     logger.info("Screening against {} proposed sequences and {} bag patterns", len(universe), len(patterns))
     pairs, iterations, dropped = shuffled_controls(
         sorted(source_targets),
