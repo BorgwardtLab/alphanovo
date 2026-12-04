@@ -3,7 +3,7 @@ import pytest
 from matplotlib.patches import Patch
 from matplotlib.transforms import blended_transform_factory
 
-from alphanovo.utils.figures.search_yield import SOURCES, draw_search_yield, fit_search_yield
+from alphanovo.utils.figures.search_yield import SOURCES, column_label_room_pt, draw_search_yield, fit_search_yield
 
 
 @pytest.fixture
@@ -32,3 +32,19 @@ def test_columns_stay_below_a_key_that_reaches_the_expanded_column_beside_its_ch
     fit_search_yield(ax, labelled, vertical=True)
 
     assert column_top.get_window_extent(renderer).y1 <= ax.get_legend().get_window_extent(renderer).y0
+
+
+def test_growing_the_axes_by_the_label_room_puts_a_thin_segment_label_back_inside(ax):
+    labelled = draw_search_yield(ax, [[6000, 0], [6000, 400]], 1e3, "k", vertical=True)
+    ax.figure.canvas.draw()
+    fit_search_yield(ax, labelled, vertical=True)
+    thin = labelled[-1][1]
+    assert thin.get_horizontalalignment() == "left"
+
+    room = column_label_room_pt(ax, labelled)
+    left, bottom, width, height = ax.get_position().bounds
+    ax.set_position([left, bottom, width, height + room / 72 / ax.figure.get_figheight()])
+    fit_search_yield(ax, labelled, vertical=True)
+
+    assert thin.get_horizontalalignment() == "center"
+    assert column_label_room_pt(ax, labelled) == pytest.approx(0, abs=0.01)

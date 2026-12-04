@@ -561,7 +561,7 @@ def _layout(figure: plt.Figure, axes: dict[str, plt.Axes], caption: plt.Text, he
     coverage_top = top + measured["ascent"] + gap
     # The coverage and search-yield plot boxes stretch until the coverage axis label ends
     # level with the provenance caption.
-    plot_height = max(cov_height, caption_bottom - coverage_top - margins["coverage"][3])
+    plot_height = max(cov_height, caption_bottom - coverage_top - margins["coverage"][3]) + measured["search_growth"]
     first_bottom = max(caption_bottom, coverage_top + plot_height + margins["coverage"][3]) + pad
     second_baseline = first_bottom + gap + title_band
     boxes, lower_edges, legend_anchor, height = _evidence_row(figure, axes, second_baseline + gap, margins["pep"])
@@ -597,13 +597,14 @@ def _place_panels(figure: plt.Figure, axes: dict[str, plt.Axes], caption: plt.Te
         (layout.panel_letter(figure, 0, 0, letter), figure.text(0, 0, title, ha="left", va="baseline", fontsize=font))
         for letter, title in HEADINGS
     ]
-    measured = _measure(figure, axes, labelled)
+    measured = {**_measure(figure, axes, labelled), "search_growth": 0.0}
 
     def place() -> list[float]:
         plan = _layout(figure, axes, caption, headings, measured)
         figure.set_figheight(plan["height"] / PT_PER_INCH)
         coordinates = layout.place_axes(figure, axes, plan["boxes"])
         search_yield.fit_search_yield(axes["search"], labelled, vertical=True)
+        measured["search_growth"] += search_yield.column_label_room_pt(axes["search"], labelled)
         caption.set_position(layout.page_point(figure, *plan["caption"]))
         axes["pep"].get_legend().set_bbox_to_anchor(
             layout.page_point(figure, *plan["legend"]), transform=figure.transFigure
