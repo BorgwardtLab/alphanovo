@@ -1,11 +1,11 @@
-"""Measure fragment ladders in the historical plasma DDA acquisitions.
+"""Measure fragment ladders in the plasma DDA acquisitions.
 
 Each MS2 spectrum contributes its 100 most intense peaks, or all peaks if fewer
 are present. In increasing m/z order, link peaks separated by one residue mass
 within 0.02 Da. The longest chain's length counts matched mass differences.
 Repeat with the historical shifted masses as a control. Both lengths, the
 number of selected peaks, acquisition name and scan number are written to
-Parquet for the historical FragPipe coverage table.
+Parquet for the DDA ladder table.
 
 Run from the repository root with the archived DDA mzML inputs::
 
