@@ -47,8 +47,8 @@ def _prepared(config, peptide, patterns, masks, pairs):
 
 
 def _peptide_counts(maxima: np.ndarray, prepared: dict, thresholds: range) -> list[list[int]]:
-    counts = donor_null.count_populations(maxima, prepared["membership"], prepared["donors"], thresholds)
-    return counts[counts.scope.eq("unique_peptides")][["threshold", *null.CATEGORIES]].to_numpy().tolist()
+    counts = donor_null.count_populations(maxima, prepared["membership"], thresholds)
+    return counts[["threshold", *null.CATEGORIES]].to_numpy().tolist()
 
 
 def _pair_frame(rows, donors=None):
@@ -83,7 +83,7 @@ def scientific_case(request, null_case):
 
 def test_sweep_matches_production_at_every_threshold(scientific_case):
     config, prepared, expected = scientific_case
-    maxima, _ = null._evaluate(prepared, config)
+    maxima = null._evaluate(prepared, config)
     # Below-threshold extensions may be absent from the prepared boundary index.
     assert maxima[0, 0, 0] == expected[0]
     assert maxima[0, 0, 1] == expected[1] or max(maxima[0, 0, 1], expected[1]) < 5
@@ -95,7 +95,7 @@ def test_hidden_extension_reappears_above_bridge_threshold(null_case):
     ordered, _ = prepared["indexes"]
     winners = matching.row_candidates(matching.ordered_boundaries(config, ordered, "ACDEFAC", "DCA"), config)
     assert {candidate.total_non_bagged_support for candidate in winners} == {5}
-    maxima, _ = null._evaluate(prepared, config)
+    maxima = null._evaluate(prepared, config)
     assert _peptide_counts(maxima, prepared, range(5, 9)) == [
         [5, 1, 1, 0],
         [6, 1, 0, 1],
@@ -117,8 +117,8 @@ def test_query_null_serial_parallel_equality_and_fixed_frameworks(scientific_cas
     config, prepared, _ = scientific_case
     sequences, pairs = prepared["library"]
     original_pairs = pairs.copy()
-    serial, _ = null._evaluate_replicate(prepared, config, 20261104, replicate)
-    parallel, _ = null._evaluate_replicate(prepared, replace(config, workers=2), 20261104, replicate)
+    serial = null._evaluate_replicate(prepared, config, 20261104, replicate)
+    parallel = null._evaluate_replicate(prepared, replace(config, workers=2), 20261104, replicate)
     np.testing.assert_array_equal(serial, parallel)
     assert prepared["library"][0] == sequences
     np.testing.assert_array_equal(prepared["library"][1], original_pairs)
@@ -205,8 +205,8 @@ def test_query_shuffle_changes_matches_without_shuffling_frameworks(
 ):
     config, _ = null_case
     prepared = _prepared(config, peptide, patterns, (mask,), ((left_framework, "WWW"),))
-    observed, _ = null._evaluate(prepared, config)
-    randomized, _ = null._evaluate_replicate(prepared, config, 20261104, 0)
+    observed = null._evaluate(prepared, config)
+    randomized = null._evaluate_replicate(prepared, config, 20261104, 0)
     assert observed.tolist() == [[[0, 0]]]
     assert randomized.tolist() == [[[0, expected_support]]]
 
@@ -215,8 +215,8 @@ def test_query_shuffle_retains_identity_draws_and_accidental_matches(null_case):
     config, _ = null_case
     peptide = "AAAAAAAA"
     prepared = _prepared(config, peptide, (), (255,), (("AAAAAAA", "WWW"),))
-    observed, _ = null._evaluate(prepared, config)
-    randomized, _ = null._evaluate_replicate(prepared, config, 20261104, 0)
+    observed = null._evaluate(prepared, config)
+    randomized = null._evaluate_replicate(prepared, config, 20261104, 0)
     assert randomized.tolist() == observed.tolist() == [[[0, 7]]]
     variants = (matching.OrderedVariant("AC", "AC", 3),)
     indexes = (
@@ -265,16 +265,10 @@ def test_summary_uses_replicate_variation_and_reports_zero_resolution():
     summary = null._summarize_counts(observed, replicates, 10).set_index(["threshold", "category"])
     row = summary.loc[(7, "overall")]
     assert row["null_mean_count"] == 1.5
-    assert row["null_count_mcse"] == pytest.approx(np.std([0, 1, 2, 3], ddof=1) / 2)
     assert row["null_count_lower_95"] == pytest.approx(0.075)
     assert row["null_count_upper_95"] == pytest.approx(2.925)
     assert row["null_mean_rate"] == 0.15
-    assert row["null_observed_ratio"] == 0.375
-    zero = summary.loc[(9, "overall")]
-    assert np.isnan(zero["null_observed_ratio"])
-    assert zero["null_total_matches"] == 0
-    assert zero["replicate_event_resolution"] == 0.25
-    assert zero["mean_rate_resolution"] == 0.025
+    assert summary.loc[(9, "overall")]["null_total_matches"] == 0
     bins = null._summarize_counts(
         null._maximum_support_bins(observed), null._maximum_support_bins(replicates), 10, ("overall",)
     )
@@ -339,15 +333,13 @@ def test_analysis_cli_prepares_runs_and_summarizes(tmp_path, null_case):
         result = runner.invoke(null.app, [*command, "--config-path", str(path)])
         assert result.exit_code == 0, (result.output, result.exception)
     observed = pd.read_csv(config.output_dir / "observed_counts.tsv", sep="\t")
-    assert observed[observed.scope.eq("unique_peptides")][["threshold", *null.CATEGORIES]].to_numpy().tolist() == [
+    assert observed[["threshold", *null.CATEGORIES]].to_numpy().tolist() == [
         [5, 1, 1, 0],
         [6, 1, 0, 1],
         [7, 1, 0, 1],
     ]
     summary = pd.read_csv(config.output_dir / "threshold_summary.tsv", sep="\t")
     assert summary["replicates"].eq(3).all()
-    assert summary[summary.sample_donor.eq("Ind2")].population.eq(0).all()
-    assert summary[summary.sample_donor.eq("Ind2")].null_mean_rate.isna().all()
     rates = pd.read_csv(config.output_dir / "framework_match_rates.tsv", sep="\t")
     bins = rates[rates.support_measure.eq("maximum")]
     assert bins[["support_min", "support_max", "observed_percent"]].to_numpy().tolist() == [
@@ -373,7 +365,7 @@ def test_mass_expansion_counts_target_residues_and_keeps_literal_peptides(null_c
         "membership": np.ones((2, 1), dtype=bool),
     }
     prepared["seeds"] = build_seed_index(prepared["indexes"][0], 5, 2)
-    maxima, _ = null._evaluate(prepared, config)
+    maxima = null._evaluate(prepared, config)
     assert maxima[:, 0].tolist() == [[0, 7], [0, 7]]
     assert [row[1] for row in _peptide_counts(maxima, prepared, range(5, 9))] == [2, 2, 2, 0]
 
@@ -402,16 +394,12 @@ def test_null_excludes_other_donors_frameworks(null_case):
     prepared.update(
         donors=["Ind1", "Ind2", "Ind3"], pair_donors=((1,), (1, 2)), membership=np.array([[True, False, False]])
     )
-    maxima, _ = null._evaluate(prepared, config)
+    maxima = null._evaluate(prepared, config)
     assert maxima[0, 1].max() == 7
-    counts = donor_null.count_populations(maxima, prepared["membership"], prepared["donors"], range(5, 8))
+    counts = donor_null.count_populations(maxima, prepared["membership"], range(5, 8))
     assert counts.overall.eq(0).all()
-    randomized, _ = null._evaluate_replicate(prepared, config, 20261104, 2)
-    assert (
-        donor_null.count_populations(randomized, prepared["membership"], prepared["donors"], range(5, 8))
-        .overall.eq(0)
-        .all()
-    )
+    randomized = null._evaluate_replicate(prepared, config, 20261104, 2)
+    assert donor_null.count_populations(randomized, prepared["membership"], range(5, 8)).overall.eq(0).all()
 
 
 def test_multiple_sample_donors_pool_workflows_and_retain_unmapped(null_case):
@@ -423,22 +411,20 @@ def test_multiple_sample_donors_pool_workflows_and_retain_unmapped(null_case):
     membership = donor_null.population_membership((peptide, "WWWWWWWWW"), occurrences, ["Ind1", "Ind2", "Ind3"])
     assert membership.tolist() == [[True, True, False], [False, False, False]]
     prepared.update(donors=["Ind1", "Ind2", "Ind3"], pair_donors=((0, 1),), membership=membership[:1])
-    maxima, _ = null._evaluate(prepared, config)
-    counts = donor_null.count_populations(maxima, membership[:1], prepared["donors"], range(5, 6)).set_index("scope")
-    assert counts.loc["peptide_donor_occurrences", "overall"] == 2
-    assert counts.loc["peptide_donor_occurrences", "population"] == 2
-    assert counts.loc["unique_peptides", "overall"] == 1
+    maxima = null._evaluate(prepared, config)
+    counts = donor_null.count_populations(maxima, membership[:1], range(5, 6))
+    assert counts[["overall", "population"]].to_numpy().tolist() == [[2, 2]]
 
 
 @pytest.mark.parametrize("replicate", [None, 0])
 def test_no_matches_retain_population_and_zero_counts(null_case, replicate):
     config, peptide = null_case
     prepared = _prepared(config, peptide, (), (255,), (("WWWWWWW", "QQQ"),))
-    maxima, _ = (
+    maxima = (
         null._evaluate(prepared, config)
         if replicate is None
         else null._evaluate_replicate(prepared, config, 20261104, replicate)
     )
-    counts = donor_null.count_populations(maxima, prepared["membership"], prepared["donors"], range(5, 8))
+    counts = donor_null.count_populations(maxima, prepared["membership"], range(5, 8))
     assert counts.population.eq(1).all()
     assert counts[list(null.CATEGORIES)].eq(0).all().all()

@@ -297,9 +297,8 @@ def _match_signatures(signatures: tuple) -> list:
     return [(signature, _signature_maxima((signature,), *indexes)) for signature in signatures]
 
 
-def _evaluate(prepared: dict, config: OverlapConfig) -> tuple[np.ndarray, dict]:
+def _evaluate(prepared: dict, config: OverlapConfig) -> np.ndarray:
     """Rebuild query-dependent signatures of the fixed complete framework sequences."""
-    started = monotonic()
     ordered, bags = prepared["indexes"]
     sequences, pairs = prepared["library"]
     sources = ((index, sequences[left], sequences[right]) for index, (left, right) in enumerate(pairs))
@@ -320,21 +319,13 @@ def _evaluate(prepared: dict, config: OverlapConfig) -> tuple[np.ndarray, dict]:
                 for peptide, values in matches.items():
                     index = peptide_index[peptide]
                     maxima[index, donors] = np.maximum(maxima[index, donors], values)
-    metadata = {
-        "elapsed_seconds": monotonic() - started,
-        "boundary_groups": len(library),
-    }
-    return maxima, metadata
+    return maxima
 
 
-def _evaluate_replicate(prepared: dict, config: OverlapConfig, seed: int, replicate: int) -> tuple[np.ndarray, dict]:
-    started = monotonic()
+def _evaluate_replicate(prepared: dict, config: OverlapConfig, seed: int, replicate: int) -> np.ndarray:
     indexes = shuffle_query_indexes(prepared["indexes"], seed, replicate)
     seeds = build_seed_index(indexes[0], config.min_total_framework_overlap, config.min_overlap_per_bridge_side)
-    query_seconds = monotonic() - started
-    maxima, metadata = _evaluate({**prepared, "indexes": indexes, "seeds": seeds}, config)
-    metadata.update(query_shuffle_seconds=query_seconds, elapsed_seconds=monotonic() - started)
-    return maxima, metadata
+    return _evaluate({**prepared, "indexes": indexes, "seeds": seeds}, config)
 
 
 def _settings(config: dict, log_name: str) -> tuple[dict, Path]:
@@ -427,9 +418,8 @@ def replicates(config: dict, replicate: int) -> None:
     overlap = _overlap_config(settings, workers)
     thresholds = range(settings["minimum_threshold"], prepared["maximum_threshold"] + 1)
     if replicate == 0 and not (output / "observed_counts.tsv").exists():
-        maxima, _ = _evaluate(prepared, overlap)
         write_tsv_atomic(
-            count_populations(maxima, prepared["membership"], prepared["donors"], thresholds),
+            count_populations(_evaluate(prepared, overlap), prepared["membership"], thresholds),
             output / "observed_counts.tsv",
         )
     destination = output / "replicates"
@@ -437,13 +427,12 @@ def replicates(config: dict, replicate: int) -> None:
     path = destination / f"{replicate:05d}.tsv"
     if path.exists():
         return
-    maxima, timing = _evaluate_replicate(prepared, overlap, settings["seed"], replicate)
-    counts = count_populations(maxima, prepared["membership"], prepared["donors"], thresholds)
+    started = monotonic()
+    maxima = _evaluate_replicate(prepared, overlap, settings["seed"], replicate)
+    counts = count_populations(maxima, prepared["membership"], thresholds)
     counts.insert(0, "replicate", replicate)
     write_tsv_atomic(counts, path)
-    logger.success(
-        "replicate {} complete in {:.1f}s: {}", replicate, timing["elapsed_seconds"], counts.iloc[0].to_dict()
-    )
+    logger.success("replicate {} complete in {:.1f}s: {}", replicate, monotonic() - started, counts.iloc[0].to_dict())
 
 
 def _summarize_counts(
@@ -457,7 +446,6 @@ def _summarize_counts(
             actual = int(observed.loc[observed["threshold"] == threshold, category].item())
             mean = float(counts.mean())
             lower, upper = np.quantile(counts, [0.025, 0.975])
-            mcse = float(counts.std(ddof=1) / np.sqrt(n))
             rows.append(
                 {
                     "threshold": threshold,
@@ -469,24 +457,18 @@ def _summarize_counts(
                     "null_mean_count": mean,
                     "null_count_lower_95": lower,
                     "null_count_upper_95": upper,
-                    "null_count_mcse": mcse,
                     "null_mean_rate": mean / population if population else np.nan,
                     "null_rate_lower_95": lower / population if population else np.nan,
                     "null_rate_upper_95": upper / population if population else np.nan,
-                    "null_rate_mcse": mcse / population if population else np.nan,
-                    "null_observed_ratio": mean / actual if actual else np.nan,
-                    "null_observed_ratio_mcse": mcse / actual if actual else np.nan,
                     "null_total_matches": int(counts.sum()),
                     "replicates_with_matches": int(np.count_nonzero(counts)),
-                    "mean_rate_resolution": 1 / (n * population) if population else np.nan,
-                    "replicate_event_resolution": 1 / n,
                 }
             )
     return pd.DataFrame(rows)
 
 
 def summarize(config: dict) -> None:
-    """Reduce a complete replicate set with donor-specific denominators and MC errors.
+    """Reduce a complete replicate set to observed and shuffled counts over peptide-donor occurrences.
 
     Parameters
     ----------
@@ -502,13 +484,10 @@ def summarize(config: dict) -> None:
         ],
         ignore_index=True,
     )
-    summaries = []
-    for (scope, donor), group in observed.groupby(["scope", "sample_donor"], sort=False):
-        selected = replicates[replicates.scope.eq(scope) & replicates.sample_donor.eq(donor)]
-        summary = _summarize_counts(group, selected, int(group.population.iloc[0]))
-        summaries.append(summary.assign(scope=scope, sample_donor=donor))
     write_tsv_atomic(replicates, output / "replicate_counts.tsv")
-    write_tsv_atomic(pd.concat(summaries, ignore_index=True), output / "threshold_summary.tsv")
+    write_tsv_atomic(
+        _summarize_counts(observed, replicates, int(observed.population.iloc[0])), output / "threshold_summary.tsv"
+    )
     export_rates(output, output / "framework_match_rates.tsv")
     logger.success("summarized {} donor-restricted replicates", settings["replicates"])
 
@@ -523,10 +502,9 @@ def export_rates(results_dir: Path, output_path: Path) -> None:
     output_path : Path
         Destination TSV. Support bounds are inclusive. A blank upper bound means at least the lower bound.
     """
-    cohort = "scope == 'peptide_donor_occurrences'"
-    observed = pd.read_csv(results_dir / "observed_counts.tsv", sep="\t").query(cohort)
-    replicates = pd.read_csv(results_dir / "replicate_counts.tsv", sep="\t").query(cohort)
-    minimum = pd.read_csv(results_dir / "threshold_summary.tsv", sep="\t").query(cohort)
+    observed = pd.read_csv(results_dir / "observed_counts.tsv", sep="\t")
+    replicates = pd.read_csv(results_dir / "replicate_counts.tsv", sep="\t")
+    minimum = pd.read_csv(results_dir / "threshold_summary.tsv", sep="\t")
     maximum = _summarize_counts(
         _maximum_support_bins(observed),
         _maximum_support_bins(replicates),
