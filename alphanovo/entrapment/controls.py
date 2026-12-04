@@ -45,17 +45,18 @@ def matching_patterns(sequences: set[str], patterns: dict) -> dict[str, str]:
     return matches
 
 
-def prediction_universe(
-    predictions: list[Path], *, required_bag_lengths: set[int] | None = None
-) -> tuple[set[str], set[str]]:
+def prediction_universe(predictions: list[Path], target_lengths: set[int]) -> tuple[set[str], set[str]]:
     """Read predictions at every score and beam, without the candidate selection filters.
+
+    Controls are screened against every bag pattern and every literal alternative spelling, so a
+    prediction of a target length without its bag would leave the screen incomplete and raises.
 
     Parameters
     ----------
     predictions : list of pathlib.Path
         Original prediction CSVs.
-    required_bag_lengths : set[int] or None
-        For these peptide lengths, require bag evidence on every predicted sequence.
+    target_lengths : set[int]
+        Lengths of the targets whose shuffles are screened.
 
     Returns
     -------
@@ -69,25 +70,26 @@ def prediction_universe(
         predicted = frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED]
         sequences.update(predicted.dropna())
         bags = frame[PREDICTION_COLUMN_BAGS].astype("string").str.strip().str.upper()
-        if required_bag_lengths is not None:
-            if ((bags.isna() | bags.eq("")) & predicted.str.len().isin(required_bag_lengths)).any():
-                raise ValueError("Missing prediction bags for a target length")
-            # Literal alternatives also constrain plasma shuffles when their spelling differs.
-            literal = bags.loc[bags.notna() & bags.ne("") & ~bags.str.contains("[", regex=False)].map(
-                normalize_peptide_sequence
-            )
-            patterns.update(literal[literal.ne(predicted.loc[literal.index])])
+        if ((bags.isna() | bags.eq("")) & predicted.str.len().isin(target_lengths)).any():
+            raise ValueError("Missing prediction bags for a target length")
+        literal = bags.loc[bags.notna() & bags.ne("") & ~bags.str.contains("[", regex=False)].map(
+            normalize_peptide_sequence
+        )
+        patterns.update(literal[literal.ne(predicted.loc[literal.index])])
         bags = bags.dropna()
         patterns.update(bags[bags.str.contains("[", regex=False)].map(normalize_peptide_sequence))
     return sequences, patterns
 
 
-def shuffled_controls(
+def shuffled_controls(  # noqa: PLR0913 - keyword-only screening options
     targets: list[str],
     universe: set[str],
     patterns: set[str],
     reference: dict[str, str],
     workers: int,
+    *,
+    fixed_n_terminal_targets: frozenset[str] = frozenset(),
+    mass_equiv_chunk_size: int | None = None,
 ) -> tuple[list[tuple[str, str]], list[dict[str, object]], list[str]]:
     """Pair candidates with shuffles that no prediction proposed and the reference does not explain.
 
@@ -103,6 +105,10 @@ def shuffled_controls(
         Reference proteins the controls are screened against.
     workers : int
         Processes scanning the reference.
+    fixed_n_terminal_targets : frozenset of str
+        Candidates whose shuffles also keep the N-terminal residue in place.
+    mass_equiv_chunk_size : int or None
+        Batching of the reference screen, as in :func:`unexplained_by_reference`.
 
     Returns
     -------
@@ -113,9 +119,14 @@ def shuffled_controls(
 
     def screen(candidates: list[tuple[str, str]]) -> set[str]:
         sequences = {sequence for _, sequence in candidates}
-        return unexplained_by_reference(sequences - matching_patterns(sequences, ambiguity).keys(), reference, workers)
+        return unexplained_by_reference(
+            sequences - matching_patterns(sequences, ambiguity).keys(),
+            reference,
+            workers,
+            mass_equiv_chunk_size=mass_equiv_chunk_size,
+        )
 
-    return build_shuffled_pairs(targets, universe, screen)
+    return build_shuffled_pairs(targets, universe, screen, fixed_n_terminal_targets=fixed_n_terminal_targets)
 
 
 def write_interleaved_database(source_targets: Path, reference_decoys: Path, pairs: list, destination: Path) -> None:

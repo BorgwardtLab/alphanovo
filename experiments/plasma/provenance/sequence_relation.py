@@ -7,32 +7,23 @@ fixes no residue keeps its exact, I/L-equivalent and mass-equivalent searches.
 
 import csv
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from itertools import product
 from pathlib import Path
 
 import ahocorasick
-from Bio.SeqIO.FastaIO import SimpleFastaParser
 
 from alphanovo.utils.anchor_bag_matcher import (
-    build_flat_proteome,
-    find_anchor_positions,
     is_searchable_pattern,
-    match_pattern,
     parse_pattern,
-    pattern_element_lengths,
-    render_pattern,
-    select_seed,
+    prepare_pattern_search,
 )
+from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.parallel import forked_map, shared_inputs
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, sequence_id
 
 RESIDUES_PER_CHUNK = 5_000_000
-
-
-def _bag_patterns(evidence: PeptideMappingEvidence) -> tuple[str, ...]:
-    """Render the recorded bag patterns, which already hold every permitted variant."""
-    return tuple(sorted({render_pattern(parse_pattern(pattern)) for pattern in evidence.anchor_bags}))
 
 
 def prepare_relation_matchers(evidence: dict[str, PeptideMappingEvidence]) -> tuple:
@@ -42,7 +33,7 @@ def prepare_relation_matchers(evidence: dict[str, PeptideMappingEvidence]) -> tu
         strings[normalize_peptide_sequence(peptide)].add((peptide, "exact_il"))
         for variant in item.mass_equivalents:
             strings[normalize_peptide_sequence(variant)].add((peptide, "mass_equivalent"))
-        for pattern in _bag_patterns(item):
+        for pattern in item.anchor_bags:
             patterns[pattern].add(peptide)
     automaton = ahocorasick.Automaton()
     for sequence, associations in strings.items():
@@ -51,38 +42,16 @@ def prepare_relation_matchers(evidence: dict[str, PeptideMappingEvidence]) -> tu
         automaton.add_word(sequence, (len(sequence), tuple(sorted(associations))))
     if strings:
         automaton.make_automaton()
-    prepared = []
-    for pattern, peptides in sorted(patterns.items()):
-        elements = parse_pattern(pattern)
-        if not elements:
-            raise ValueError("Empty anchor-bag relation")
-        if is_searchable_pattern(pattern):
-            prepared.append((pattern, tuple(sorted(peptides)), elements))
-    return automaton if strings else None, tuple(prepared)
-
-
-def iter_anchor_bag_matches(sequences: list[str], patterns: tuple) -> Iterator[tuple[int, str, str, int, int, str]]:
-    """Yield target index, peptide, matching method, half-open target span and matched pattern."""
-    if not patterns:
-        return
-    lengths = [pattern_element_lengths(elements) for _, _, elements in patterns]
-    flat = build_flat_proteome({str(i): sequence for i, sequence in enumerate(sequences)}, pad=max(map(sum, lengths)))
-    seeds = set()
-    for (_, _, elements), element_lengths in zip(patterns, lengths, strict=True):
-        seed = select_seed(elements, element_lengths)
-        assert seed is not None
-        seeds.add(seed[1])
-    positions = find_anchor_positions(sorted(seeds), flat)
-    for pattern, peptides, elements in patterns:
-        for match in match_pattern(elements, positions, flat):
-            index = int(match.protein_id)
-            assert 0 <= match.start < match.end <= len(sequences[index])
-            for peptide in peptides:
-                yield index, peptide, "anchor_bag", match.start, match.end, pattern
+    searchable = [
+        ((pattern, tuple(sorted(peptides))), parse_pattern(pattern))
+        for pattern, peptides in sorted(patterns.items())
+        if is_searchable_pattern(pattern)
+    ]
+    return automaton if strings else None, prepare_pattern_search(searchable) if searchable else None
 
 
 def iter_relation_matches(
-    sequences: list[str], automaton: ahocorasick.Automaton | None, patterns: tuple
+    sequences: list[str], automaton: ahocorasick.Automaton | None, search: Callable | None
 ) -> Iterator[tuple[int, str, str, int, int, str]]:
     """Find every recorded peptide relation on the target sequences.
 
@@ -92,15 +61,19 @@ def iter_relation_matches(
         Uppercase target sequences in input order.
     automaton : ahocorasick.Automaton or None
         Prepared exact, I/L-equivalent and mass-equivalent strings.
-    patterns : tuple
-        Prepared symbolic anchor-bag patterns.
+    search : Callable or None
+        Prepared search of the symbolic anchor-bag patterns, keyed by pattern and peptides.
 
     Yields
     ------
     tuple[int, str, str, int, int, str]
         Target index, peptide, method, zero-based half-open span and bag pattern.
     """
-    yield from iter_anchor_bag_matches(sequences, patterns)
+    if search is not None:
+        proteins = {str(index): normalize_peptide_sequence(sequence) for index, sequence in enumerate(sequences)}
+        for (pattern, peptides), matches in search(proteins):
+            for match, peptide in product(matches, peptides):
+                yield int(match.protein_id), peptide, "anchor_bag", match.start, match.end, pattern
     if automaton is None:
         return
     for index, sequence in enumerate(sequences):
@@ -115,15 +88,15 @@ def iter_relation_matches(
 
 def relation_inputs(evidence: dict[str, PeptideMappingEvidence]) -> dict:
     """Prepare the matchers that ``scan_records`` reads from ``shared_inputs`` inside a ``forked_map``."""
-    automaton, patterns = prepare_relation_matchers(evidence)
-    return {"automaton": automaton, "patterns": patterns}
+    automaton, search = prepare_relation_matchers(evidence)
+    return {"automaton": automaton, "search": search}
 
 
 def scan_records(records: list) -> list[dict]:
     """Match the shared relations on ``(source, header, sequence)`` records and return one row per span."""
     shared = shared_inputs()
     sequences = [record[2] for record in records]
-    hits = set(iter_relation_matches(sequences, shared["automaton"], shared["patterns"]))
+    hits = set(iter_relation_matches(sequences, shared["automaton"], shared["search"]))
     rows = []
     for index, peptide, method, start, stop, pattern in sorted(hits):
         source, header, sequence = records[index]
@@ -149,16 +122,15 @@ def _chunks(fastas: list[Path]) -> Iterator[list]:
     records, residues = [], 0
     for path in fastas:
         source = str(path.resolve())
-        with path.open() as handle:
-            for header, raw_sequence in SimpleFastaParser(handle):
-                sequence = raw_sequence.upper()
-                if not header or not sequence:
-                    raise ValueError(f"Empty FASTA entry in {path}")
-                records.append((source, header, sequence))
-                residues += len(sequence)
-                if residues >= RESIDUES_PER_CHUNK:
-                    yield records
-                    records, residues = [], 0
+        for header, raw_sequence in read_fasta_records(path):
+            sequence = raw_sequence.upper()
+            if not header or not sequence:
+                raise ValueError(f"Empty FASTA entry in {path}")
+            records.append((source, header, sequence))
+            residues += len(sequence)
+            if residues >= RESIDUES_PER_CHUNK:
+                yield records
+                records, residues = [], 0
     if records:
         yield records
 

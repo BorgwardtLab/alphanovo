@@ -31,10 +31,13 @@ from alphanovo.cli.dia_search import diann_library_accession
 from alphanovo.cli.search import submit_stages
 from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.entrapment.panels import REFERENCE_FORMS_NAME, SEARCHABLE_MAX_LENGTH, SEARCHABLE_MIN_LENGTH
-from alphanovo.peptides import modification_metadata
-from alphanovo.tokenizers.tokenizers import Alphabet, encode_predictions
-from alphanovo.utils.data import PREDICTION_COLUMN_PEPTIDE_MODIFIED, PREDICTION_COLUMN_PEPTIDE_UNMODIFIED
+from alphanovo.tokenizers.tokenizers import Alphabet, decode_prediction_form, encode_predictions
+from alphanovo.utils.data import (
+    PREDICTION_COLUMN_PEPTIDE_MODIFIED,
+    PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
+)
 from alphanovo.utils.io import read_fasta_records
+from alphanovo.utils.mass_equivalent import move_form, requires_n_terminus
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS, SCREENED_PANEL_PREFIX
 from experiments.entrapment.dda import DDA_OUTPUT_ROOT, search_panel
@@ -65,14 +68,6 @@ DIA_SEARCH_OVERRIDES = (
 ALPHABET = Alphabet()
 
 app = typer.Typer(add_completion=False)
-
-
-def prediction_form(tokens: list[int]) -> tuple[str, tuple[tuple[int, str], ...]]:
-    """Decode token IDs in the current alphabet into a peptide and AlphaBase modification sites."""
-    sequence, mods, sites = ALPHABET.tokens_to_mod_annotations(tokens)
-    names = [name for name in mods.split(";") if name]
-    positions = [int(site) for site in sites.split(";") if site]
-    return sequence, tuple(sorted(zip(positions, names, strict=True)))
 
 
 def predicted_forms(
@@ -108,7 +103,7 @@ def predicted_forms(
         exported = frame.loc[selected, token_column]
         encoded = encode_predictions(exported, ALPHABET) if use_exported_names else exported.map(json.loads)
         for sequence, tokens in zip(normalized[selected], encoded, strict=True):
-            parsed, modifications = prediction_form(tokens)
+            parsed, modifications = decode_prediction_form(tokens, ALPHABET)
             if normalize_peptide_sequence(parsed) != sequence:
                 raise ValueError(f"Prediction spells {parsed} but declares {sequence} in {path}")
             forms[targets[sequence]].add(modifications)
@@ -118,28 +113,14 @@ def predicted_forms(
     return dict(forms)
 
 
-def requires_n_terminus(name: str) -> bool:
-    """Return whether AlphaBase defines a modification only on the peptide's first residue.
-
-    Example
-    -------
-    >>> from experiments.entrapment.intact import requires_n_terminus
-    >>> requires_n_terminus("Gln->pyro-Glu@Q^Any_N-term"), requires_n_terminus("Acetyl@Any_N-term")
-    (True, False)
-    """
-    return modification_metadata(name).position == 1
-
-
 def transfer_forms(
     parent: str, shuffle: str, forms: set[tuple[tuple[int, str], ...]]
 ) -> set[tuple[tuple[int, str], ...]]:
     """Move each modification of a parent's forms with its residue into the shuffle.
 
-    The shuffle permutes every residue but the C-terminal one. The permutation is not stored,
-    so the k-th occurrence of a residue in the parent is taken to the k-th occurrence of the
-    same residue in the shuffle, which is one permutation consistent with both sequences.
-    Terminal modifications stay on their terminus. A modification of the N-terminal residue that
-    requires the N-terminus moves only if the shuffle kept that residue first.
+    The shuffle permutes every residue but the C-terminal one, and the modifications move as
+    :func:`alphanovo.utils.mass_equivalent.move_form` places them.
+    A modification that requires the N-terminus moves only if the shuffle kept its residue first.
 
     Parameters
     ----------
@@ -163,22 +144,11 @@ def transfer_forms(
     """
     if sorted(parent[:-1]) != sorted(shuffle[:-1]) or parent[-1] != shuffle[-1]:
         raise ValueError(f"{shuffle} is not a C-terminus-preserving shuffle of {parent}")
-    positions: defaultdict[str, list[int]] = defaultdict(list)
-    for position, residue in enumerate(shuffle, start=1):
-        positions[residue].append(position)
-    seen: defaultdict[str, int] = defaultdict(int)
-    site_map = {0: 0, -1: -1}
-    for position, residue in enumerate(parent, start=1):
-        site_map[position] = positions[residue][seen[residue]]
-        seen[residue] += 1
-
-    transferred = set()
     for form in forms:
         for _, name in form:
-            if requires_n_terminus(name) and site_map[1] != 1:
+            if requires_n_terminus(name) and shuffle[0] != parent[0]:
                 raise ValueError(f"{name} on {parent} depends on its N-terminal position and cannot move")
-        transferred.add(tuple(sorted((site_map[site], name) for site, name in form)))
-    return transferred
+    return {move_form(parent, shuffle, form) for form in forms}
 
 
 def form_rows(fasta_sequence: dict[str, str], forms: dict[str, set[tuple[tuple[int, str], ...]]]) -> list[dict]:

@@ -9,10 +9,9 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-from Bio.SeqIO.FastaIO import SimpleFastaParser
 from loguru import logger
 
-from alphanovo.utils.io import atomic_output_path, write_json_atomic
+from alphanovo.utils.io import atomic_output_path, dict2json, read_fasta_records
 from alphanovo.utils.logging import configure_logging
 from experiments.plasma.provenance.airr_inputs import DONORS
 from experiments.plasma.provenance.provenance_common import sequence_id
@@ -38,9 +37,7 @@ def main(
     configure_logging(output_dir / "build_bcr_target.log")
     sequences = set()
     for donor in DONORS:
-        path = airr_dir / f"{donor}.ig.fasta"
-        with path.open() as source:
-            sequences.update(sequence for _, sequence in SimpleFastaParser(source))
+        sequences.update(sequence for _, sequence in read_fasta_records(airr_dir / f"{donor}.ig.fasta"))
     with atomic_output_path(output_dir / "uniprot_contaminants_bcr.fasta") as fasta:
         reference_count = 0
         with reference_fasta.open("rb") as source, fasta.open("wb") as target:
@@ -61,7 +58,7 @@ def main(
         "bcr_literal_sequences": len(sequences),
         "combined_target_records": reference_count + len(sequences),
     }
-    write_json_atomic(counts, output_dir / "database_counts.json")
+    dict2json(counts, output_dir / "database_counts.json")
     logger.info("Pooled repertoire search database counts: {}", counts)
 
 

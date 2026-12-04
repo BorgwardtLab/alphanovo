@@ -552,7 +552,6 @@ def unexplained_by_reference(
     workers: int = 1,
     *,
     mass_equiv_chunk_size: int | None = None,
-    mass_equiv_batch_workers: int = 1,
 ) -> set[str]:
     """Keep the sequences the reference explains neither exactly nor by mass-equivalent substitutions.
 
@@ -569,8 +568,6 @@ def unexplained_by_reference(
         Processes scanning the reference.
     mass_equiv_chunk_size : int or None
         Candidates per reference search batch.
-    mass_equiv_batch_workers : int
-        Concurrent batches scanning the complete reference.
 
     Returns
     -------
@@ -581,7 +578,6 @@ def unexplained_by_reference(
         max_substitutions=MASS_EQUIV_MAX_SUBSTITUTIONS,
         include_exact=True,
         chunk_size=mass_equiv_chunk_size,
-        batch_workers=mass_equiv_batch_workers,
     )
     return sequences - find_mass_equivalent_matches(sequences, reference, options=options, workers=workers)
 
@@ -591,7 +587,6 @@ def build_shuffled_pairs(
     all_target_predictions: set[str],
     screen: Callable[[list[tuple[str, str]]], set[str]],
     *,
-    exclude_previous_draw_variants: bool = True,
     fixed_n_terminal_targets: frozenset[str] = frozenset(),
 ) -> tuple[list[tuple[str, str]], list[dict[str, object]], list[str]]:
     """Pair targets with screened, C-terminus-preserving shuffled controls.
@@ -599,7 +594,8 @@ def build_shuffled_pairs(
     Every pass draws one shuffle for each target still without a control and
     screens the new draws. A target is dropped when no permitted shuffle can be
     drawn or after ``MAX_SHUFFLE_FILTER_ATTEMPTS`` screened shuffles are rejected.
-    A drawn shuffle is never proposed again.
+    A drawn shuffle is never proposed again, and later draws may not be
+    mass-equivalent to it.
 
     Parameters
     ----------
@@ -610,9 +606,6 @@ def build_shuffled_pairs(
     screen : callable
         Screen newly drawn (target, control) pairs and return the accepted
         control sequences.
-    exclude_previous_draw_variants : bool
-        Exclude mass-equivalent variants of earlier draws as well as predictions.
-        The plasma panel applies this exclusion to original predictions only.
     fixed_n_terminal_targets : frozenset of str
         Literal targets whose shuffles also keep the N-terminal residue in place.
 
@@ -628,13 +621,12 @@ def build_shuffled_pairs(
     universe_lookup_table = _invert_swap_table(build_swap_table())
     predicted = normalized_targets | {normalize_peptide_sequence(p) for p in all_target_predictions}
     forbidden = predicted.copy()
-    mass_equiv_exclusions = forbidden if exclude_previous_draw_variants else predicted
 
     def rejected(normalized: str) -> bool:
         # A draw the target predicted, exactly or up to an equal-mass substitution, would let the
         # target's own evidence support the "false" discovery, as for a foreign candidate.
         return normalized in forbidden or _candidate_is_explained_by_universe(
-            normalized, mass_equiv_exclusions, universe_lookup_table
+            normalized, forbidden, universe_lookup_table
         )
 
     pairs: dict[str, str] = {}

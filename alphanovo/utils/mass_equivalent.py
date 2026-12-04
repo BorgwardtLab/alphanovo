@@ -21,6 +21,7 @@ from os.path import commonprefix
 from alphabase.constants.aa import calc_AA_masses
 
 from alphanovo.constants import INSTRUMENT_MASS_TOL_DA
+from alphanovo.peptides import modification_metadata
 from alphanovo.utils.fasta_mapping import matched_peptides, scan_protein_slices
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
@@ -67,10 +68,6 @@ class MassEquivalentSearchOptions:
     chunk_size : int | None
         Original peptides expanded per search batch. By default, all peptides
         are searched together.
-    batch_workers : int | None
-        Concurrent candidate batches, each generating variants and searching the
-        full reference. One uses reference-slice parallelism. By default,
-        chunked searches distribute candidate batches across the requested workers.
     carbamidomethyl_amines : bool
         The sample is alkylated with iodoacetamide or chloroacetamide. Each peptide is also
         searched without one glycine at its start or beside a lysine or histidine
@@ -84,7 +81,6 @@ class MassEquivalentSearchOptions:
     max_substitutions: int = 1
     include_exact: bool = False
     chunk_size: int | None = None
-    batch_workers: int | None = None
     carbamidomethyl_amines: bool = True
 
     def __post_init__(self) -> None:
@@ -485,13 +481,45 @@ def _sited(mods: _Residues, nterm: str | None, cterm: _Form) -> _Form:
     return tuple(sorted([*([(0, nterm)] if nterm else []), *residues, *cterm]))
 
 
+def requires_n_terminus(name: str) -> bool:
+    """Return whether AlphaBase defines a modification only on the peptide's first residue.
+
+    Example
+    -------
+    >>> from alphanovo.utils.mass_equivalent import requires_n_terminus
+    >>> requires_n_terminus("Gln->pyro-Glu@Q^Any_N-term"), requires_n_terminus("Acetyl@Any_N-term")
+    (True, False)
+    """
+    return modification_metadata(name).position == 1
+
+
+def move_form(predicted: str, target: str, form: _Form) -> _Form:
+    """Move each modification of a form with its residue onto a reordering of the same residues.
+
+    The k-th occurrence of a residue in ``predicted`` is taken to the k-th occurrence of that residue in
+    ``target``, one permutation consistent with both sequences. Terminal modifications stay on their
+    terminus.
+
+    Example
+    -------
+    >>> from alphanovo.utils.mass_equivalent import move_form
+    >>> move_form("MAMSK", "SMAMK", ((1, "Oxidation@M"), (4, "Phospho@S")))
+    ((1, 'Phospho@S'), (2, 'Oxidation@M'))
+    """
+    occurrences: defaultdict[str, list[int]] = defaultdict(list)
+    for site, residue in enumerate(target, start=1):
+        occurrences[residue].append(site)
+    moved = {site: occurrences[residue].pop(0) for site, residue in enumerate(predicted, start=1)}
+    return tuple(sorted((moved.get(site, site), name) for site, name in form))
+
+
 def anchor_bag_reference_forms(peptide: str, form: _Form, reference: str) -> set[_Form]:
     """Place a predicted modification form on a reference spelling matched through an anchor-bag pattern.
 
     The reference holds the predicted residues of each bag in another order, without
     substitutions. Each modification moves with its residue: the k-th occurrence of a residue in
-    the prediction is the k-th occurrence in the reference. Terminal modifications stay on their
-    terminus, and N-terminal pyroglutamate needs the same first residue.
+    the prediction is the k-th occurrence in the reference (:func:`move_form`). A modification bound
+    to the N-terminal residue needs the same first residue.
 
     Parameters
     ----------
@@ -516,14 +544,10 @@ def anchor_bag_reference_forms(peptide: str, form: _Form, reference: str) -> set
     """
     predicted = normalize_peptide_sequence(peptide)
     target = normalize_peptide_sequence(reference)
-    pyroglutamate = any(site == 1 and name in PYROGLUTAMATE.values() for site, name in form)
-    if sorted(predicted) != sorted(target) or (pyroglutamate and predicted[0] != target[0]):
+    pinned = any(site == 1 and requires_n_terminus(name) for site, name in form)
+    if sorted(predicted) != sorted(target) or (pinned and predicted[0] != target[0]):
         return set()
-    occurrences: defaultdict[str, list[int]] = defaultdict(list)
-    for site, residue in enumerate(target, start=1):
-        occurrences[residue].append(site)
-    moved = {site: occurrences[residue].pop(0) for site, residue in enumerate(predicted, start=1)}
-    return {tuple(sorted((moved.get(site, site), name) for site, name in form))}
+    return {move_form(predicted, target, form)}
 
 
 def reference_forms(
@@ -632,9 +656,10 @@ def find_mass_equivalent_matches(
     options : MassEquivalentSearchOptions | None, optional
         Variant generation and batching settings.
     workers : int, optional
-        Processes used for reference or batch parallelism. With explicit
-        ``batch_workers``, one batch worker enables parallel reference scans.
-        Otherwise chunked searches split batches across these workers.
+        Forked processes. With one batch they scan disjoint slices of the
+        reference. With several batches each one expands and searches whole
+        batches against the full reference, so the count bounds both speed and
+        the memory of the concurrent variant indexes.
 
     Returns
     -------
@@ -664,7 +689,7 @@ def matching_mass_equivalent_variants(
     options : MassEquivalentSearchOptions, optional
         Variant generation and batching settings.
     workers : int, optional
-        Processes available for reference scans or batch parallelism.
+        Forked processes, as in :func:`find_mass_equivalent_matches`.
 
     Returns
     -------
@@ -676,16 +701,12 @@ def matching_mass_equivalent_variants(
     options = options or MassEquivalentSearchOptions()
     if options.chunk_size is not None and options.chunk_size < 1:
         raise ValueError(f"chunk_size must be positive, got {options.chunk_size}")
-    if options.batch_workers is not None and options.batch_workers < 1:
-        raise ValueError(f"batch_workers must be positive, got {options.batch_workers}")
 
     table = build_swap_table()
     ordered = sorted(peptides)
     batch_size = options.chunk_size or len(ordered)
-    batch_workers = options.batch_workers
-    if batch_workers is None:
-        batch_workers = workers if options.chunk_size is not None else 1
-    reference_workers = 1 if batch_workers > 1 else workers
+    starts = list(range(0, len(ordered), batch_size))
+    reference_workers = workers if len(starts) == 1 else 1
 
     def scan_chunks(starts: list[int]) -> dict[str, set[str]]:
         explained: dict[str, set[str]] = defaultdict(set)
@@ -696,6 +717,5 @@ def matching_mass_equivalent_variants(
                     explained[peptide].add(variant)
         return explained
 
-    starts = list(range(0, len(ordered), batch_size))
-    parts = scan_protein_slices(scan_chunks, starts, min(batch_workers, len(starts)))
+    parts = scan_protein_slices(scan_chunks, starts, min(workers, len(starts)))
     return {peptide: variants for explained in parts for peptide, variants in explained.items()}

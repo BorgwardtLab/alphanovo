@@ -44,10 +44,25 @@ def test_prediction_exclusion_includes_low_scores_and_every_beam(tmp_path):
             "beam_rank": [0, 5, 9],
         }
     ).to_csv(path, index=False)
-    sequences, patterns = prediction_universe([path])
+    sequences, patterns = prediction_universe([path], {9, 10})
     assert sequences == {"ACDEFGHIK", "PEPTAGIDEK", "PEPTGAIDEK"}
     assert patterns == {"ACDE[FG]HIK", "PEPT[AG]IDEK", "[PEPTGAIDEK]"}
     assert matching_patterns({"PEPTGAIDEK"}, group_patterns(patterns)).keys() == {"PEPTGAIDEK"}
+
+
+def test_control_screen_requires_bag_evidence_at_candidate_lengths(tmp_path):
+    path = tmp_path / "predictions.csv"
+    pd.DataFrame(
+        {
+            "peptide_prediction_detokenized_unmodified": ["IMK", "PEPTIDES", "ACD", "ALK"],
+            "sequence_with_bags": ["L[MK]", "", "AKD", "AIK"],
+        }
+    ).to_csv(path, index=False)
+    sequences, patterns = prediction_universe([path], {3})
+    assert sequences == {"IMK", "PEPTIDES", "ACD", "AIK"}
+    assert patterns == {"I[MK]", "AKD"}
+    with pytest.raises(ValueError, match="Missing prediction bags"):
+        prediction_universe([path], {8})
 
 
 def test_shuffle_redraw_is_deterministic_and_keeps_all_targets():

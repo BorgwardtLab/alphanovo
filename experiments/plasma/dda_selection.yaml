@@ -26,6 +26,7 @@ selection:
   options:
     mass_equiv_chunk_size: 10000
     mass_equiv_max_substitutions: ${selection.mass_equiv_max_substitutions}
+    carbamidomethyl_amines: ${filter.carbamidomethyl_amines}
 
 msfragger:
   experiment: LabCohort_Neat

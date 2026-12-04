@@ -44,13 +44,11 @@ PATTERNS = {
         r"\bimmunoglobuline?\s+(?:[agmde][1-4]?|[hl]|fc|fd)\b|\bv[- ]d[- ]j\b|\bv[- ]j\b"
     ),
     "immunoglobulin_isotype": re.compile(r"\b(?:igg[1-4]?|iga[12]?|igm|igd|ige|igh|igk|igl)\b"),
-    "non_antibody_chain": re.compile(r"\b(?:myosin|dynein|clathrin|kinesin|ferritin|neurofilament)\b"),
-    "ambiguous_chain": re.compile(r"\b(?:heavy|light|kappa|lambda)[- ]+chain\b"),
 }
 
 
-def classify_annotation(description: str) -> tuple[bool, str]:
-    """Classify an annotation without inspecting its protein sequence.
+def is_antibody_annotation(description: str) -> bool:
+    """Decide from its annotation alone whether an NCBI protein is an antibody chain.
 
     Parameters
     ----------
@@ -59,8 +57,8 @@ def classify_annotation(description: str) -> tuple[bool, str]:
 
     Returns
     -------
-    tuple[bool, str]
-        Selection decision and annotation reason.
+    bool
+        Whether the annotation names an antibody, antibody fragment or immunoglobulin chain.
     """
     primary = re.search(r"RecName:\s*Full=([^;]+)", description)
     text = (primary.group(1) if primary else description).lower()
@@ -73,23 +71,11 @@ def classify_annotation(description: str) -> tuple[bool, str]:
         ("non_antibody_ig_function", False),
         ("target_specific_immunoglobulin", True),
         ("receptor", False),
+        ("ig_chain_gene", True),
     )
-    for reason, selected in ordered:
-        if PATTERNS[reason].search(text):
-            return selected, reason
-    return _classify_ig_description(text)
-
-
-def _classify_ig_description(text: str) -> tuple[bool, str]:
-    if PATTERNS["ig_chain_gene"].search(text):
-        return True, "ig_chain_gene"
+    for name, selected in ordered:
+        if PATTERNS[name].search(text):
+            return selected
     if PATTERNS["immunoglobulin"].search(text):
-        if PATTERNS["immunoglobulin_chain_or_variable"].search(text):
-            return True, "immunoglobulin_chain_or_variable"
-        return False, "ambiguous_immunoglobulin"
-    if PATTERNS["immunoglobulin_isotype"].search(text):
-        return True, "immunoglobulin_isotype_or_locus"
-    for reason in ("non_antibody_chain", "ambiguous_chain"):
-        if PATTERNS[reason].search(text):
-            return False, reason
-    return False, "non_antibody_annotation"
+        return bool(PATTERNS["immunoglobulin_chain_or_variable"].search(text))
+    return bool(PATTERNS["immunoglobulin_isotype"].search(text))

@@ -50,8 +50,7 @@ def main(summary_path: Path, output_dir: Path) -> None:
     pdf_path = output_dir / "framework_null.pdf"
     if pdf_path.exists() or pdf_path.with_suffix(".png").exists():
         raise typer.BadParameter(f"Framework-null output already exists in {output_dir}")
-    summary = pd.read_csv(summary_path, sep="\t")
-    counts = summary.loc[summary.scope.eq("peptide_donor_occurrences")]
+    counts = pd.read_csv(summary_path, sep="\t")
     if counts.duplicated(["threshold", "category"]).any() or set(counts.category) != set(PANELS):
         raise ValueError("Expected cohort counts by minimum threshold for all three framework match categories")
 

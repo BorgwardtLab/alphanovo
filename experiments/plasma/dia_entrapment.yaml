@@ -30,14 +30,13 @@ shuffled_entrapment:
   source_fasta: ${roots.dda}/selection/extended.fasta
   prediction_dir: ${predictions.directory}
   prediction_pattern: ${predictions.pattern}
-  selected_predictions_csv: ${roots.dda}/selection/fasta_candidates.csv
+  selected_predictions_csv: ${roots.dda}/selection/accepted_predictions.csv
   reference_forms: ${roots.dda}/selection/extended.reference_forms.tsv
   manifest: ${roots.dda}/selection/extended.extend_manifest.json
   form_prediction_dir: ${roots.dia}/inputs/predictions
   library_min_length: ${speclib.min_len}
   library_max_length: ${speclib.max_len}
   mass_equiv_chunk_size: 5000
-  mass_equiv_batch_workers: 32
   workers: 32
   target_dir: ${shuffled_entrapment.root}/target
   fasta: ${shuffled_entrapment.target_dir}/uniprot_contaminants_an_shuffled.fasta

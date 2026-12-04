@@ -27,7 +27,6 @@ from importlib import import_module
 from pathlib import Path
 from typing import Annotated
 
-import pandas as pd
 import typer
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
@@ -36,10 +35,7 @@ from pyprojroot import here
 from alphanovo.cli import candidate_selection, dda_search
 from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta, load_reference_fasta
 from alphanovo.cli.search import require_files, select_steps, submit_stages
-from alphanovo.utils.data import PREDICTION_COLUMN_PEPTIDE_UNMODIFIED
 from alphanovo.utils.logging import configure_logging
-from alphanovo.utils.mass_equivalent import STANDARD_AMINO_ACIDS
-from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.provenance.provenance_common import load_config
 
 CONFIG = Path(__file__).with_suffix(".yaml")
@@ -124,26 +120,7 @@ def _select(config: DictConfig) -> None:
         "predicted_error": config.selection.predicted_error,
         "filtering": config.selection.filtering,
     }
-    path = root / "selection.yaml"
-    OmegaConf.save(OmegaConf.create(selection), path, resolve=True)
-    candidate_selection.main(path)
-
-
-def _prepare_fasta_candidates(directory: Path) -> Path:
-    """Separate residue sequences from accepted non-residue decoder outputs."""
-    predictions = pd.read_csv(directory / "accepted_predictions.csv", keep_default_na=False, na_values=[""])
-    sequences = predictions[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].map(normalize_peptide_sequence, na_action="ignore")
-    amino_acids = set(STANDARD_AMINO_ACIDS)
-    valid = sequences.fillna("").map(lambda sequence: bool(sequence) and set(sequence) <= amino_acids)
-    reasons = pd.Series("non_residue_sequence", index=predictions.index)
-    reasons.loc[sequences.isna()] = "missing_sequence"
-    reasons.loc[sequences.eq("")] = "empty_sequence"
-    candidates = directory / "fasta_candidates.csv"
-    predictions.loc[valid].to_csv(candidates, index=False)
-    predictions.loc[~valid].assign(exclusion_reason=reasons.loc[~valid]).to_csv(
-        directory / "invalid_prediction_exclusions.csv", index=False
-    )
-    return candidates
+    candidate_selection.run(selection)
 
 
 def _extend(config: DictConfig) -> None:
@@ -151,9 +128,8 @@ def _extend(config: DictConfig) -> None:
     target = directory / "extended.fasta"
     if target.exists():
         raise FileExistsError(target)
-    candidates = _prepare_fasta_candidates(directory)
     result = extend_fasta(
-        [str(candidates)],
+        [str(directory / "accepted_predictions.csv")],
         [Path(path) for path in config.paths.reference_fastas],
         target,
         FilterOptions(**config.selection.options),
@@ -200,7 +176,12 @@ def submit(
         Stage.EXTENDED: (_search, [(Stage.EXTENDED.value, name) for name in configuration.acquisitions]),
         Stage.REPORT: (_report, ()),
     }
-    submit_stages(configuration, steps, calls, manifest)
+    dependencies = {
+        Stage.FASTA.value: (Stage.SELECTION.value,),
+        Stage.EXTENDED.value: (Stage.FASTA.value,),
+        Stage.REPORT.value: (Stage.REFERENCE.value, Stage.EXTENDED.value),
+    }
+    submit_stages(configuration, steps, calls, manifest, dependencies)
 
 
 if __name__ == "__main__":

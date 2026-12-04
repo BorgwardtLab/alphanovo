@@ -16,15 +16,17 @@ from pathlib import Path
 
 import pandas as pd
 import typer
-from Bio.SeqIO.FastaIO import SimpleFastaParser
 from loguru import logger
 
-from alphanovo.entrapment.controls import group_patterns, matching_patterns, prediction_universe
+from alphanovo.cli.extend_fasta import appended_accession
+from alphanovo.entrapment.controls import prediction_universe, shuffled_controls
 from alphanovo.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
-from alphanovo.entrapment.panels import SHUFFLED_SEED, build_shuffled_pairs, unexplained_by_reference
-from alphanovo.utils.dia_report import DIAReportPolicy, filter_accepted_report, read_diann_report
+from alphanovo.entrapment.panels import SHUFFLED_SEED
+from alphanovo.utils.dia_report import read_diann_report
 from alphanovo.utils.fasta_mapping import parse_fasta
+from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.mass_equivalent import requires_n_terminus
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.fdp_report import read_library_reference_forms, reference_form_hits
 from experiments.entrapment.intact import (
@@ -33,11 +35,11 @@ from experiments.entrapment.intact import (
     form_rows,
     predicted_forms,
     reference_form_targets,
-    requires_n_terminus,
     searchable_forms,
     transfer_forms,
     write_reference_form_pairs,
 )
+from experiments.plasma.accepted_report import LIMIT_COLUMNS, accepted_rows
 from experiments.plasma.provenance.provenance_common import load_config
 
 app = typer.Typer(add_completion=False)
@@ -53,18 +55,14 @@ class ControlPreparationOptions:
         Library peptide-length bounds.
     mass_equiv_chunk_size : int or None
         Candidate batch size for reference mass-equivalence screening.
-    mass_equiv_batch_workers : int
-        Concurrent candidate batches, each expanding variants and scanning the
-        full reference with one process.
     workers : int
-        Processes scanning reference slices for exact and bag matching, also used
-        by mass-equivalence matching when mass_equiv_batch_workers is one.
+        Processes for reference matching, as in
+        :func:`alphanovo.utils.mass_equivalent.find_mass_equivalent_matches`.
     """
 
     min_length: int
     max_length: int
     mass_equiv_chunk_size: int | None = None
-    mass_equiv_batch_workers: int = 1
     workers: int = 1
 
 
@@ -160,65 +158,14 @@ def _panel_members(
 def _write_augmented_fasta(
     source_fasta: Path, destination: Path, excluded: set[str], controls: list[str], reference_form_controls: list[str]
 ) -> None:
-    with source_fasta.open() as source, destination.open("x") as output:
-        for header, sequence in SimpleFastaParser(source):
+    with destination.open("x") as output:
+        for header, sequence in read_fasta_records(source_fasta):
             if header.split(maxsplit=1)[0] not in excluded:
                 output.write(f">{header}\n{sequence}\n")
         for index, control in enumerate(controls, start=1):
-            output.write(f">a|entrap_{index}|entrap_{index}\n{control}\n")
+            output.write(f">{appended_accession(f'entrap_{index}')}\n{control}\n")
         for index, control in enumerate(reference_form_controls, start=1):
-            output.write(f">a|entrap_reference_form_{index}|entrap_reference_form_{index}\n{control}\n")
-
-
-def _shuffled_controls(
-    target_forms: dict[str, set[tuple[tuple[int, str], ...]]],
-    universe: set[str],
-    patterns: set[str],
-    reference: dict[str, str],
-    options: ControlPreparationOptions,
-) -> tuple[list[tuple[str, str]], list[dict[str, object]], list[str]]:
-    """Pair targets with shuffles, recording each pass's bag collisions in the plasma receipt.
-
-    Shuffles are screened against every prediction's bag patterns, then against
-    the reference. Only original predictions, not earlier draws, exclude
-    mass-equivalent shuffles. Shuffles of targets with an N-terminal residue modification keep
-    that residue, so the control carries the modification.
-    """
-    ambiguity = group_patterns(patterns)
-    screens = []
-
-    def screen(drawn: list[tuple[str, str]]) -> set[str]:
-        sequences = {sequence for _, sequence in drawn}
-        collisions = matching_patterns(sequences, ambiguity)
-        screens.append(
-            {
-                "ambiguity_rejected": len(collisions),
-                "prediction_bag_collisions": {
-                    target: {"shuffle": sequence, "pattern": collisions[sequence]}
-                    for target, sequence in drawn
-                    if sequence in collisions
-                },
-            }
-        )
-        return unexplained_by_reference(
-            sequences - collisions.keys(),
-            reference,
-            options.workers,
-            mass_equiv_chunk_size=options.mass_equiv_chunk_size,
-            mass_equiv_batch_workers=options.mass_equiv_batch_workers,
-        )
-
-    pairs, iterations, dropped = build_shuffled_pairs(
-        sorted(target_forms),
-        universe,
-        screen,
-        exclude_previous_draw_variants=False,
-        fixed_n_terminal_targets=n_terminal_residue_targets(target_forms),
-    )
-    passes = iter(screens)
-    for iteration in iterations:
-        iteration["filter"] = next(passes) if iteration["screened_candidate_count"] else {}
-    return pairs, iterations, dropped
+            output.write(f">{appended_accession(f'entrap_reference_form_{index}')}\n{control}\n")
 
 
 def prepare_panel(  # noqa: PLR0913
@@ -281,7 +228,7 @@ def prepare_panel(  # noqa: PLR0913
         if not options.min_length <= len(sequence) <= options.max_length
     }
     peptides = sorted({sequence for header, sequence in targets.items() if header not in outside_length})
-    universe, prediction_bags = prediction_universe(prediction_paths, required_bag_lengths=set(map(len, peptides)))
+    universe, prediction_bags = prediction_universe(prediction_paths, set(map(len, peptides)))
 
     output_dir.mkdir(parents=True, exist_ok=False)
     configure_logging(output_dir / "prepare.log")
@@ -308,7 +255,15 @@ def prepare_panel(  # noqa: PLR0913
         len(universe),
         len(reference),
     )
-    shuffled, audit, unpaired = _shuffled_controls(all_forms, universe, prediction_bags, reference, options)
+    shuffled, audit, unpaired = shuffled_controls(
+        sorted(all_forms),
+        universe,
+        prediction_bags,
+        reference,
+        options.workers,
+        fixed_n_terminal_targets=fixed_n_terminal,
+        mass_equiv_chunk_size=options.mass_equiv_chunk_size,
+    )
     pairs, dropped = _panel_members(shuffled, unpaired, target_forms)
     reference_pairs, reference_dropped = _panel_members(shuffled, unpaired, reference_targets)
     unpaired_records = {header: sequence for header, sequence in targets.items() if sequence in set(dropped)}
@@ -436,7 +391,7 @@ def write_selected_predictions(source: Path, prediction_paths: list[Path], direc
 def summarize_report(  # noqa: PLR0913
     frame: pd.DataFrame,
     receipt: dict,
-    policy: DIAReportPolicy,
+    policy: dict,
     max_length: int,
     reference_pairs: pd.DataFrame,
     library_forms: pd.DataFrame,
@@ -450,8 +405,9 @@ def summarize_report(  # noqa: PLR0913
         Complete DIA-NN report, including Run, Protein.Ids, Stripped.Sequence and Modified.Sequence.
     receipt : dict
         Completed preparation receipt.
-    policy : DIAReportPolicy
-        Observation-level acceptance policy with a minimum peptide length.
+    policy : dict
+        Acceptance limits with a minimum peptide length, as in
+        :func:`experiments.plasma.accepted_report.accepted_rows`.
     max_length : int
         Longest counted intact peptide.
     reference_pairs : pandas.DataFrame
@@ -471,26 +427,26 @@ def summarize_report(  # noqa: PLR0913
     """
     if not receipt["complete"]:
         raise ValueError("Cannot analyze an incompletely paired panel")
-    if policy.min_peptide_length is None:
+    if policy["min_peptide_length"] is None:
         raise ValueError("A minimum peptide length is required")
-    targets, controls = panel_sides(receipt, policy.min_peptide_length, max_length)
-    pairs = panel_pairs(receipt, policy.min_peptide_length, max_length)
+    targets, controls = panel_sides(receipt, policy["min_peptide_length"], max_length)
+    pairs = panel_pairs(receipt, policy["min_peptide_length"], max_length)
     if not targets or not controls:
         raise ValueError("No target/control pairs in the counted length range")
-    accepted = filter_accepted_report(frame, policy)
+    accepted = accepted_rows(frame, policy)
     accepted = accepted.loc[accepted["Stripped.Sequence"].str.len() <= max_length]
     proteins = accepted["Protein.Ids"].map(lambda ids: ";".join(filter(kept_protein, ids.split(";"))))
     panels = [
         (
             "alphanovo",
-            flag_entrapment_hits(accepted, proteins, accepted["Stripped.Sequence"], policy.min_peptide_length),
+            flag_entrapment_hits(accepted, proteins, accepted["Stripped.Sequence"], policy["min_peptide_length"]),
             targets,
             controls,
             pairs,
         ),
         (
             "reference_forms",
-            *reference_form_hits(accepted, reference_pairs, library_forms, policy.min_peptide_length, max_length),
+            *reference_form_hits(accepted, reference_pairs, library_forms, policy["min_peptide_length"], max_length),
         ),
     ]
     runs = sorted(frame["Run"].unique())
@@ -506,10 +462,10 @@ def summarize_report(  # noqa: PLR0913
                     "counting_unit": "distinct I/L-normalized peptide",
                     "database_targets": len(panel_targets),
                     "database_controls": len(panel_controls),
-                    "min_length": policy.min_peptide_length,
+                    "min_length": policy["min_peptide_length"],
                     "max_length": max_length,
-                    "q_value_max": policy.q_value_max,
-                    "pep_value_max": policy.pep_value_max,
+                    "q_value_max": policy["q_value_max"],
+                    "pep_value_max": policy["pep_value_max"],
                     **estimate_panel(
                         subset, panel_targets, panel_controls, panel_pairs_, "PEP", higher_is_better=False
                     ),
@@ -545,7 +501,6 @@ def prepare(config: dict) -> None:
             min_length=settings["library_min_length"],
             max_length=settings["library_max_length"],
             mass_equiv_chunk_size=settings["mass_equiv_chunk_size"],
-            mass_equiv_batch_workers=settings["mass_equiv_batch_workers"],
             workers=settings["workers"],
         ),
     )
@@ -563,7 +518,7 @@ def analyze(settings: dict, kept_protein: Callable[[str], bool]) -> None:
         :func:`summarize_report`.
     """
     config = settings["shuffled_entrapment"]
-    policy = DIAReportPolicy(**settings["acceptance_policy"])
+    policy = settings["acceptance_policy"]
     report_path = Path(config["report"])
     columns = [
         "Run",
@@ -571,8 +526,7 @@ def analyze(settings: dict, kept_protein: Callable[[str], bool]) -> None:
         "Stripped.Sequence",
         "Modified.Sequence",
         "PEP",
-        "Decoy",
-        *policy.enabled_thresholds,
+        *(column for key, column in LIMIT_COLUMNS.items() if policy[key] is not None),
     ]
     frame, _ = read_diann_report(report_path, columns)
     receipt = json.loads(Path(config["receipt"]).read_text())

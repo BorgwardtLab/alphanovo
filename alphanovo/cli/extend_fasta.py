@@ -16,7 +16,7 @@ import json
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
-from glob import glob
+from glob import glob, has_magic
 from pathlib import Path
 
 import pandas as pd
@@ -25,7 +25,7 @@ from loguru import logger
 
 from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.tokenizers import Alphabet
-from alphanovo.tokenizers.tokenizers import encode_predictions
+from alphanovo.tokenizers.tokenizers import decode_prediction_form, encode_predictions
 from alphanovo.utils.anchor_bag_matcher import (
     anchor_bag_locations,
     anchor_bag_matches,
@@ -75,11 +75,7 @@ def resolve_prediction_paths(patterns: Iterable[str]) -> list[Path]:
     paths: list[Path] = []
     seen: set[Path] = set()
     for pattern in patterns:
-        if any(ch in pattern for ch in "*?[]"):
-            expanded_iter = glob(pattern)
-        else:
-            expanded_iter = [pattern]
-        expanded = [Path(p) for p in expanded_iter]
+        expanded = [Path(p) for p in (glob(pattern) if has_magic(pattern) else [pattern])]
         if not expanded:
             logger.warning(f"Pattern produced no files: {pattern}")
         for path in expanded:
@@ -168,9 +164,7 @@ class ReferenceMatch:
     forms: frozenset[tuple[tuple[int, str], ...]]
 
 
-def _scored_prediction_rows(
-    path: Path, options: FilterOptions, extra_columns: tuple[str, ...] = ()
-) -> tuple[pd.DataFrame, int, pd.Series]:
+def _scored_prediction_rows(path: Path, options: FilterOptions) -> tuple[pd.DataFrame, int, pd.Series]:
     """Read rows passing the score filter and mark the fully covered observations."""
     prediction_cols = [
         PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
@@ -180,10 +174,10 @@ def _scored_prediction_rows(
     prediction_cols_with_bags = [*prediction_cols, PREDICTION_COLUMN_BAGS]
 
     load_bags = options.use_anchor_bags or options.require_full_coverage
-    columns = [*(prediction_cols_with_bags if load_bags else prediction_cols), *extra_columns]
+    columns = prediction_cols_with_bags if load_bags else prediction_cols
     available_columns = set(pd.read_csv(path, nrows=0).columns)
     pooled = PREDICTION_COLUMN_ACQUISITION in available_columns
-    if pooled and PREDICTION_COLUMN_ACQUISITION not in columns:
+    if pooled:
         columns = [*columns, PREDICTION_COLUMN_ACQUISITION]
 
     df = pd.read_csv(path, usecols=columns)
@@ -208,24 +202,17 @@ def _scored_prediction_rows(
     return df, rows_total, covered
 
 
-def load_filtered_prediction_rows(
-    path: Path, options: FilterOptions, extra_columns: tuple[str, ...] = ()
-) -> tuple[pd.DataFrame, int, int]:
-    """Read score- and coverage-filtered prediction rows with any requested source columns."""
-    frame, total, covered = _scored_prediction_rows(path, options, extra_columns)
-    return frame[covered], total, len(frame)
+def load_filtered_prediction_rows(path: Path, options: FilterOptions) -> pd.DataFrame:
+    """Read score- and coverage-filtered prediction rows."""
+    frame, _, covered = _scored_prediction_rows(path, options)
+    return frame[covered]
 
 
 def prediction_sequences(df: pd.DataFrame) -> tuple[list[str], list[str], list[str]]:
     """Return aligned normalized sequences, recorded anchor bags and modified sequences."""
     peptides = [normalize_peptide_sequence(peptide) for peptide in df[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str)]
     bags = df[PREDICTION_COLUMN_BAGS].astype(str).str.strip().tolist() if PREDICTION_COLUMN_BAGS in df else []
-    modified = (
-        df[PREDICTION_COLUMN_PEPTIDE_MODIFIED].astype(str).str.strip().tolist()
-        if PREDICTION_COLUMN_PEPTIDE_MODIFIED in df
-        else []
-    )
-
+    modified = df[PREDICTION_COLUMN_PEPTIDE_MODIFIED].astype(str).str.strip().tolist()
     return peptides, bags, modified
 
 
@@ -463,8 +450,6 @@ def _match_reference(  # noqa: PLR0913
             options=MassEquivalentSearchOptions(
                 max_substitutions=options.mass_equiv_max_substitutions,
                 chunk_size=options.mass_equiv_chunk_size,
-                # Each batch scans the reference across all workers.
-                batch_workers=1,
                 carbamidomethyl_amines=options.carbamidomethyl_amines,
             ),
             workers=workers,
@@ -639,13 +624,8 @@ def _reference_spelling(
 def _decoded_forms(modified: set[str]) -> dict[str, tuple[str, tuple[tuple[int, str], ...]]]:
     """Read each detokenized prediction as its sequence and AlphaBase modification sites."""
     ordered = sorted(modified)
-    decoded = {}
-    for string, tokens in zip(ordered, encode_predictions(ordered, ALPHABET), strict=True):
-        _, sequence, mods, sites = ALPHABET.decode_peptidoform(tokens)
-        names = [name for name in mods.split(";") if name]
-        positions = [int(site) for site in sites.split(";") if site]
-        decoded[string] = (sequence, tuple(sorted(zip(positions, names, strict=True))))
-    return decoded
+    encoded = encode_predictions(ordered, ALPHABET)
+    return {string: decode_prediction_form(tokens, ALPHABET) for string, tokens in zip(ordered, encoded, strict=True)}
 
 
 def _placed_forms(

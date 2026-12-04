@@ -7,17 +7,17 @@ from matplotlib.patches import ConnectionPatch, Rectangle
 from alphanovo.utils.figures.colors import BLUE, INK, ION_COLORS, MUTED
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.spectra import (
+    FRAGMENT_LABEL_SIZE,
     draw_fragment_mark,
     fragment_bonds,
     ion_label,
     parse_fragment_label,
 )
 from alphanovo.utils.figures.units import PT_PER_INCH
-from experiments.plasma.figures.plasma_palette import CDR_COLORS, FRAMEWORK_COLOR
+from experiments.plasma.figures.plasma_palette import CDR_COLOR, FRAMEWORK_COLOR
 from experiments.plasma.figures.select_cdr_example import residue_differences
 
 SMALL = plot_settings.font_sizes["medium"]
-FRAGMENT_LABEL_SIZE = plot_settings.font_sizes["small"]
 LINEWIDTHS = plot_settings.linewidths
 # Sequence-zoom rows in data units: residue centers of the donor BCR and DIA rows, the
 # region band above the BCR row, the sequence edges the DIA fragment marks rise from, the
@@ -36,7 +36,7 @@ ZOOM_BOTTOM = 0.85
 ZOOM_TOP = 5.50
 # Residue slots across the zoom: the matched span plus as many flanking BCR residues as fit,
 # so that a two-digit fragment label stays narrower than one residue.
-ZOOM_RESIDUES = 16
+ZOOM_RESIDUES = 14
 # Regions with fewer visible residues than this leave too little room for their name.
 REGION_LABEL_MIN_RESIDUES = 2
 # Gap between the zoom's left edge and its right-aligned row labels, in residues.
@@ -65,11 +65,11 @@ def draw_region_context(ax: plt.Axes, example: dict) -> None:
                 (left, 0.86),
                 right - left,
                 0.30,
-                facecolor="none" if name == "UNANNOTATED" else CDR_COLORS.get(name, FRAMEWORK_COLOR),
+                facecolor=CDR_COLOR if name.startswith("CDR") else FRAMEWORK_COLOR,
                 edgecolor="none",
             )
         )
-        if name in CDR_COLORS:
+        if name.startswith("CDR"):
             ax.text((left + right) / 2, 1.27, name.upper(), ha="center", va="bottom", fontsize=SMALL)
     ax.add_patch(
         Rectangle((start, 0.81), stop - start, 0.40, fill=False, edgecolor=BLUE, linewidth=LINEWIDTHS["large"])
@@ -129,7 +129,7 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
                 (lo, REGION_BAND[0]),
                 hi - lo,
                 REGION_BAND[1],
-                facecolor="none" if name == "UNANNOTATED" else CDR_COLORS.get(name, FRAMEWORK_COLOR),
+                facecolor=CDR_COLOR if name.startswith("CDR") else FRAMEWORK_COLOR,
                 edgecolor="none",
             )
         )
@@ -138,7 +138,7 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
         ax.text(
             (lo + hi) / 2,
             REGION_LABEL,
-            name.replace("UNANNOTATED", "Unannotated"),
+            name,
             ha="center",
             va="bottom",
             fontsize=SMALL,

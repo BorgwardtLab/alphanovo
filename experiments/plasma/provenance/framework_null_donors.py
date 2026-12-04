@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.plasma.provenance.framework_matching import framework_pairs, ncbi_framework_pairs
+from experiments.plasma.provenance.framework_matching import framework_pairs
 
 REGION_COLUMNS = ["pair_id", "donors", "left_framework_region", "right_framework_region"]
 
@@ -27,7 +27,7 @@ def full_pair_library(airr_path: Path, ncbi_path: Path, donors: list[str]) -> tu
             pair.right_framework_region,
             pair.source_kind,
         )
-        for pair in chain(framework_pairs(airr_path), ncbi_framework_pairs(ncbi_path))
+        for pair in chain(framework_pairs(airr_path, "airr"), framework_pairs(ncbi_path, "ncbi"))
     )
     frame = pd.DataFrame.from_records(
         rows, columns=["left", "right", "donors", "left_framework_region", "right_framework_region", "source"]
@@ -103,33 +103,13 @@ def donor_library_sizes(annotations: pd.DataFrame, pairs: pd.DataFrame, donors: 
     return pd.DataFrame(rows)
 
 
-def count_populations(maxima: np.ndarray, membership: np.ndarray, donors: list[str], thresholds: range) -> pd.DataFrame:
-    """Count diagonal matches per donor, peptide-donor occurrences and unique peptides."""
+def count_populations(maxima: np.ndarray, membership: np.ndarray, thresholds: range) -> pd.DataFrame:
+    """Count diagonal matches over peptide-donor occurrences."""
     rows = []
     for threshold in thresholds:
         bridge = (maxima[:, :, 0] >= threshold) & membership
         overall = (maxima.max(axis=2) >= threshold) & membership
-        selections = [
-            ("donor", donor, overall[:, i], bridge[:, i], int(membership[:, i].sum())) for i, donor in enumerate(donors)
-        ]
-        selections.extend(
-            [
-                ("peptide_donor_occurrences", "", overall.ravel(), bridge.ravel(), int(membership.sum())),
-                ("unique_peptides", "", overall.any(axis=1), bridge.any(axis=1), int(membership.any(axis=1).sum())),
-            ]
+        rows.append(
+            (threshold, int(membership.sum()), int(overall.sum()), int(bridge.sum()), int((overall & ~bridge).sum()))
         )
-        for scope, donor, matched, bridged, population in selections:
-            rows.append(
-                (
-                    scope,
-                    donor,
-                    threshold,
-                    population,
-                    int(matched.sum()),
-                    int(bridged.sum()),
-                    int((matched & ~bridged).sum()),
-                )
-            )
-    return pd.DataFrame(
-        rows, columns=["scope", "sample_donor", "threshold", "population", "overall", "bridge", "single_flank_only"]
-    )
+    return pd.DataFrame(rows, columns=["threshold", "population", "overall", "bridge", "single_flank_only"])

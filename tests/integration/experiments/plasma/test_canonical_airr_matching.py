@@ -1,6 +1,9 @@
 import os
 
 import pandas as pd
+import pytest
+
+pytest.importorskip("anarcii", reason="Install the plasma extra to number antibody regions")
 
 from experiments.plasma.ig_annotation import match_and_number_airr as matching
 from experiments.plasma.ig_annotation.number_ig_regions import place_representative, validate_numbering

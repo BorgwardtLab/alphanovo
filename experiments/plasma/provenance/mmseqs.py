@@ -19,8 +19,8 @@ from pathlib import Path
 import pandas as pd
 from loguru import logger
 
-from alphanovo.utils.io import write_tsv_atomic
-from experiments.plasma.provenance.ncbi_antibody_annotations import classify_annotation
+from alphanovo.utils.io import atomic_output_path, write_tsv_atomic
+from experiments.plasma.provenance.ncbi_antibody_annotations import is_antibody_annotation
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, read_mapping_evidence, sequence_id
 
 FIELDS = [
@@ -131,10 +131,8 @@ def search(query_fasta: Path, accepted_hits: Path, config: dict) -> None:
             ]
             logger.info("Searching {} against {}", query_fasta, database)
             subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True)  # noqa: S603
-        with tempfile.TemporaryDirectory(dir=accepted_hits.parent) as staging:
-            staged = Path(staging) / accepted_hits.name
+        with atomic_output_path(accepted_hits) as staged:
             _write_accepted_hits(raw, staged, config["mmseqs_acceptance"])
-            staged.replace(accepted_hits)
 
 
 def _write_accepted_hits(raw: Path, accepted_hits: Path, policy: dict) -> None:
@@ -241,7 +239,7 @@ def _accumulate_mmseqs_memberships(accepted: Path, mapping: dict[str, set[str]],
                 raise ValueError(f"Unexpected combined reference source: {hit['theader']}")
             for peptide in mapping[hit["query"]]:
                 sources[peptide].add(prefix)
-                if prefix == "ncbi" and classify_annotation(hit["theader"].partition(" ")[2])[0]:
+                if prefix == "ncbi" and is_antibody_annotation(hit["theader"].partition(" ")[2]):
                     ig_peptides.add(peptide)
                 taxids[peptide].update(re.findall(r"\bTaxID=(\d+)(?:\s|$)", hit["theader"]))
 

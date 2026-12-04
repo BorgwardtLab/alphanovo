@@ -20,10 +20,12 @@ import pandas as pd
 import typer
 from loguru import logger
 from numba import njit
-from pyteomics.mass import calculate_mass, std_aa_mass
 from pyteomics.mzml import MzML
 
 from alphanovo.cli.dda_search import find_psm_reports
+from alphanovo.constants.constants import MODIFICATIONS
+from alphanovo.entrapment.accepted_psms import iter_accepted_psms
+from alphanovo.utils.mass_equivalent import AA_MASS, CAM_MODIFICATION
 
 # I and L have the same mass. Each shift is attached to its historical residue.
 CONTROL_SHIFTS_DA = {
@@ -48,7 +50,7 @@ CONTROL_SHIFTS_DA = {
     "W": 2,
 }
 RESIDUE_MASSES = {
-    residue: std_aa_mass[residue] + (calculate_mass(formula="C2H3NO") if residue == "C" else 0.0)
+    residue: AA_MASS[residue] + (MODIFICATIONS[f"[{CAM_MODIFICATION}]"] if residue == "C" else 0.0)
     for residue in CONTROL_SHIFTS_DA
 }
 MASSES_DA = np.sort(list(RESIDUE_MASSES.values()))
@@ -169,7 +171,7 @@ def count_ladder_spectra(
 
 
 def _identified_scans(reports: list[Path]) -> pd.MultiIndex:
-    spectra = pd.concat([pd.read_csv(report, sep="\t", usecols=["Spectrum"])["Spectrum"] for report in reports])
+    spectra = pd.Series([row["Spectrum"] for row, _ in iter_accepted_psms(reports, ["Spectrum"])], dtype=str)
     fields = spectra.str.extract(r"^(?P<run>.+)\.(?P<scan>\d+)\.\d+\.\d+$")
     return pd.MultiIndex.from_frame(fields.astype({"scan": int})).unique()
 

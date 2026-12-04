@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import typer
 
-from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
+from experiments.plasma.accepted_report import read_accepted_report
 from experiments.plasma.protein_origins import split_entrapment_observations
 from experiments.plasma.provenance.provenance_common import load_config
 
@@ -76,11 +76,10 @@ def _histogram(hits: pd.DataFrame, pep_limit: float) -> tuple[pd.DataFrame, pd.D
 
 def run(config: dict) -> None:
     """Write the accepted hits, PEP histograms and per-category summary for Figure 4."""
-    policy = DIAReportPolicy(**config["acceptance_policy"])
     accepted, _ = split_entrapment_observations(
         read_accepted_report(
             Path(config["projection"]["report_path"]),
-            policy,
+            config["acceptance_policy"],
             ["Run", "Precursor.Id", "Protein.Ids", "Stripped.Sequence", "PEP"],
         )
     )

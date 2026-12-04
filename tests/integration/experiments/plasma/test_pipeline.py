@@ -5,11 +5,14 @@ from shutil import copyfile
 
 import pandas as pd
 import pytest
-from Bio.SeqIO.FastaIO import SimpleFastaParser
 from omegaconf import OmegaConf
 from pyprojroot import here
 from typer.testing import CliRunner
 
+pytest.importorskip("anarcii", reason="Install the plasma extra to number antibody regions")
+
+from alphanovo.cli import dia_search, search
+from alphanovo.utils.io import read_fasta_records
 from experiments.plasma.ig_annotation import match_and_number_airr
 from experiments.plasma.provenance import assign_canonical, mmseqs, run_cascade
 from experiments.plasma.provenance.airr_inputs import DONORS
@@ -32,6 +35,16 @@ def test_load_renamed_profile_and_resolved_config(tmp_path, name):
     saved = tmp_path / "resolved.yaml"
     OmegaConf.save(OmegaConf.create(settings), saved)
     assert load_config(saved, "paths") == settings["paths"]
+
+
+def test_reference_search_restarts_from_the_reference_fasta_alone(tmp_path, hydra_config):
+    fasta = tmp_path / "reference.fasta"
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=["+plasma=analysis", f"paths.extended_fasta={fasta}", f"paths.output_dir={tmp_path / 'search'}"],
+    )
+    first = search.select_steps(config, dia_search.DIA_SEARCH_STEPS)[0]
+    assert dia_search._restart_inputs(config, first) == (("extended FASTA", fasta),)
 
 
 @pytest.fixture
@@ -119,7 +132,7 @@ def test_configured_pipeline_preserves_accepted_population_and_empty_residual(co
 @pytest.fixture
 def framework_and_alignment_pipeline(configured_pipeline):
     config = OmegaConf.load(configured_pipeline)
-    peptides = ("ACDEFGHIKQ", "ACDEFGHIKR")
+    peptides = ("ACDEFGHIKM", "ACDEFGHIKR")
     originals = tuple(f"M{peptide}G" for peptide in (*peptides, "ASPVYLGTR"))
     fasta = Path(config.projection.prediction_evidence.fasta_path)
     with fasta.open("a") as handle:
@@ -133,7 +146,7 @@ def framework_and_alignment_pipeline(configured_pipeline):
             "peptide_prediction_detokenized_unmodified": originals,
             "uncalibrated_score": [0.99] * 3,
             "raw_name": ["plasma_Ind1_A1"] * 3,
-            "sequence_with_bags": ["MACDEF[GHIK]QG", "MACDEF[GHIK]RG", originals[-1]],
+            "sequence_with_bags": ["MACDEF[GHIK]MG", "MACDEF[GHIK]RG", originals[-1]],
         }
     ).to_csv(predictions / "sample_predictions.csv", index=False)
     report = Path(config.projection.report_path)
@@ -156,8 +169,8 @@ def framework_and_alignment_pipeline(configured_pipeline):
             {
                 "locus": "IGH",
                 "cdr": "CDR1",
-                "left_framework_region": "FWR1",
-                "right_framework_region": "FWR2",
+                "left_framework_region": "FR1",
+                "right_framework_region": "FR2",
                 "left_sequence_aa": "ACDEF",
                 "right_sequence_aa": "WW",
                 "read_count": 1,
@@ -175,8 +188,7 @@ def test_mmseqs_precedes_possible_ig_framework_support(framework_and_alignment_p
     path, peptides = framework_and_alignment_pipeline
 
     def run_search(command, **_kwargs):
-        with Path(command[2]).open() as handle:
-            queries = dict(SimpleFastaParser(handle))
+        queries = dict(read_fasta_records(command[2]))
         assert set(queries.values()) == {f"M{peptide}G" for peptide in peptides}
         with Path(command[4]).open("w") as handle:
             writer = csv.writer(handle, delimiter="\t", lineterminator="\n")

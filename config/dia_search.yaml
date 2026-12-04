@@ -5,7 +5,6 @@ defaults:
 
 paths:
   dia_name: null
-  extended_fasta: ${paths.output_dir}/extended.fasta
   spectral_library: ${paths.output_dir}/speclib.tsv
 
 workflow:

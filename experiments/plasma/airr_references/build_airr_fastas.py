@@ -20,6 +20,7 @@ import pyarrow.parquet as pq
 import typer
 from loguru import logger
 
+from experiments.plasma.imgt import AIRR_REGION_COLUMNS
 from experiments.plasma.provenance.airr_inputs import DONORS
 from experiments.plasma.provenance.provenance_common import load_config, sequence_id
 
@@ -30,16 +31,12 @@ RECORD_COLUMNS = (
     "locus",
     "v_call",
     "j_call",
-    "cdr3_aa",
     "sequence_alignment_aa",
     "germline_alignment_aa",
-    "fwr1_aa",
-    "cdr1_aa",
-    "fwr2_aa",
-    "cdr2_aa",
-    "fwr3_aa",
-    "fwr4_aa",
+    *AIRR_REGION_COLUMNS,
 )
+# The AIRR standard spells the framework region columns fwr. The records use the IMGT name FR.
+AIRR_FRAMEWORK_COLUMNS = {f"fr{index}_aa": f"fwr{index}_aa" for index in range(1, 5)}
 SELECTION_COLUMNS = ("locus", "productive")
 # ``sequence_alignment_aa`` ends at FR4 and cannot represent variable-to-constant junctions.
 # ``sequence_aa`` translates the whole read and may include upstream amplicon residues.
@@ -296,12 +293,13 @@ def _read_donor_repertoires(airr_tsv: Path, states: dict[str, _BuildState], chun
         reader = pd.read_csv(
             airr_tsv,
             sep="\t",
-            usecols=columns,
+            usecols=[AIRR_FRAMEWORK_COLUMNS.get(column, column) for column in columns],
             dtype=str,
             na_filter=False,
             chunksize=chunk_rows,
         )
-        for chunk in reader:
+        for airr_chunk in reader:
+            chunk = airr_chunk.rename(columns={airr: imgt for imgt, airr in AIRR_FRAMEWORK_COLUMNS.items()})
             for sequence_field, state in states.items():
                 repertoire = state.repertoire
                 repertoire.rows += len(chunk)

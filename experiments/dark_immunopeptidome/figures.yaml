@@ -86,7 +86,6 @@ figure6:
     manifest: ${figure6.inputs.manifest}
     form_prediction_dir: ${search_dir}/selected_predictions
     mass_equiv_chunk_size: 5000
-    mass_equiv_batch_workers: ${figure6.settings.stages.controls.cpus_per_task}
     workers: ${figure6.settings.stages.controls.cpus_per_task}
     target_dir: ${search_dir}/controls
     fasta: ${figure6.shuffled_entrapment.target_dir}/extended_shuffled.fasta

@@ -213,7 +213,7 @@ def run_extend_fasta_job(config: DictConfig) -> None:
         and the CPU count of the ``extend_fasta`` stage, which sets the number
         of processes scanning the reference.
     """
-    output_path = Path(config.paths.output_dir) / "extended.fasta"
+    output_path = Path(config.paths.extended_fasta)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     result = extend_fasta(
         config.paths.predictions,

@@ -128,6 +128,28 @@ def test_selection_applies_pooled_or_group_cutoffs(selection_config, filtering, 
 
 
 @pytest.mark.parametrize(
+    ("sequence", "reason"),
+    [
+        ("  peptidek  ", None),
+        ("PEPUOIDEK", "non_residue_sequence"),
+        ("<mask>PEPTIDEK", "non_residue_sequence"),
+        ("", "missing_sequence"),
+        ("  ", "empty_sequence"),
+    ],
+)
+def test_selection_sets_aside_predictions_without_residue_sequence(selection_config, sequence, reason):
+    """Record accepted predictions a FASTA cannot hold instead of passing them to the extension."""
+    config, path = selection_config
+    rewrite_predictions(config, "run.c", peptide_prediction_detokenized_unmodified=sequence)
+    run_candidate_selection(config, path)
+    accepted = pd.read_csv(f"{config.paths.output_dir}/accepted_predictions.csv")
+    excluded = pd.read_csv(f"{config.paths.output_dir}/invalid_prediction_exclusions.csv")
+    assert accepted.raw_name.eq("run.c").any() == (reason is None)
+    assert excluded.raw_name.tolist() == ([] if reason is None else ["run.c"])
+    assert excluded.exclusion_reason.tolist() == ([] if reason is None else [reason])
+
+
+@pytest.mark.parametrize(
     ("filtering", "predicted_error", "full_coverage", "expected"),
     [
         ("pooled", 0.05, False, {"ACDEFGHIK", "VVVVVVVVK", "KIMNPQRST", "FFFFFFFFK", "TTTTTTTTK"}),

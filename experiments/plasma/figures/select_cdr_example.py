@@ -19,7 +19,7 @@ import pandas as pd
 import typer
 
 from experiments.plasma.figures.cdr_candidates import CANDIDATES
-from experiments.plasma.imgt import AIRR_REGION_COLUMNS
+from experiments.plasma.imgt import AIRR_REGION_COLUMNS, REGIONS
 from experiments.plasma.provenance.airr_inputs import donor_from_run
 from experiments.plasma.provenance.provenance_common import load_config
 
@@ -65,7 +65,7 @@ def residue_differences(example: dict) -> list[dict]:
 def _regions(record: dict) -> list[dict]:
     offset, regions = 0, []
     sequence = record["sequence"]
-    for column in AIRR_REGION_COLUMNS:
+    for (name, _, _), column in zip(REGIONS, AIRR_REGION_COLUMNS, strict=True):
         value = record[column]
         residues = "" if pd.isna(value) else str(value).strip().replace(".", "").replace("-", "").upper()
         if sequence[offset : offset + len(residues)] != residues:
@@ -73,7 +73,7 @@ def _regions(record: dict) -> list[dict]:
         if residues:
             regions.append(
                 {
-                    "name": column.removesuffix("_aa").upper().replace("FWR", "FR"),
+                    "name": name,
                     "start": offset,
                     "end": offset + len(residues),
                 }
