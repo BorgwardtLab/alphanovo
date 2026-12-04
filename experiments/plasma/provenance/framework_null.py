@@ -1,7 +1,6 @@
 """Query-residue randomization against fixed own-donor and shared NCBI frameworks."""
 
 import json
-import pickle
 from array import array
 from collections import Counter, defaultdict
 from collections.abc import Iterable
@@ -9,7 +8,7 @@ from dataclasses import dataclass, replace
 from itertools import chain, islice, product
 from pathlib import Path
 from time import monotonic
-from typing import Annotated, cast
+from typing import Annotated
 
 import numpy as np
 import pandas as pd
@@ -17,7 +16,7 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.anchor_bag_matcher import element_width, render_pattern
-from alphanovo.utils.io import write_json_atomic, write_tsv_atomic
+from alphanovo.utils.io import load_obj, save_obj, write_json_atomic, write_tsv_atomic
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.parallel import forked_map, shared_inputs
@@ -369,9 +368,9 @@ def prepare(config: dict) -> None:
     indexes = build_query_indexes(overlap, evidence, peptides, support)
     maximum = max(settings["minimum_threshold"], _maximum_threshold(*indexes, overlap.min_overlap_per_bridge_side))
     del evidence, support
-    _write_prepared(output / "indexes-queries.pkl", indexes)
+    save_obj(output / "indexes-queries.pkl", indexes)
     seeds = build_seed_index(indexes[0], overlap.min_total_framework_overlap, overlap.min_overlap_per_bridge_side)
-    _write_prepared(output / "indexes-seeds.pkl", seeds)
+    save_obj(output / "indexes-seeds.pkl", seeds)
     donors = list(DONORS)
     occurrences = pd.read_csv(settings["observations_path"], sep="\t").rename(columns={"plasma_donor": "sample_donor"})
     membership = population_membership(peptides, occurrences, donors)
@@ -387,10 +386,8 @@ def prepare(config: dict) -> None:
         }
     )
     write_tsv_atomic(donor_library_sizes(annotations, pair_table, donors), output / "framework_library_by_donor.tsv")
-    _write_prepared(output / "library-complete.pkl", (sequences, pairs))
-    _write_prepared(
-        output / "library-donors.pkl", {"donors": donors, "pair_donors": pair_donors, "membership": membership}
-    )
+    save_obj(output / "library-complete.pkl", (sequences, pairs))
+    save_obj(output / "library-donors.pkl", {"donors": donors, "pair_donors": pair_donors, "membership": membership})
     write_json_atomic(
         {
             "randomization": RANDOMIZATION,
@@ -405,22 +402,12 @@ def prepare(config: dict) -> None:
     )
 
 
-def _write_prepared(path: Path, data: object) -> None:
-    with path.open("wb") as handle:
-        pickle.dump(data, handle, protocol=pickle.HIGHEST_PROTOCOL)
-
-
-def _read_prepared(path: Path) -> object:
-    with path.open("rb") as handle:
-        return pickle.load(handle)  # noqa: S301 - the same run writes these shuffle inputs.
-
-
 def _load_prepared(output: Path) -> dict:
     metadata = json.loads((output / "preparation.json").read_text())
-    indexes = _read_prepared(output / "indexes-queries.pkl")
-    library = _read_prepared(output / "library-complete.pkl")
-    seeds = _read_prepared(output / "indexes-seeds.pkl")
-    donors = cast("dict", _read_prepared(output / "library-donors.pkl"))
+    indexes = load_obj(output / "indexes-queries.pkl")
+    library = load_obj(output / "library-complete.pkl")
+    seeds = load_obj(output / "indexes-seeds.pkl")
+    donors = load_obj(output / "library-donors.pkl")
     return {"indexes": indexes, "library": library, "seeds": seeds, **donors, **metadata}
 
 

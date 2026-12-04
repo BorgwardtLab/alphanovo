@@ -16,6 +16,7 @@ import pandas as pd
 import typer
 from loguru import logger
 
+from alphanovo.cli.extend_fasta import appended_accession
 from alphanovo.entrapment.controls import prediction_universe, shuffled_controls
 from alphanovo.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
 from alphanovo.entrapment.panels import SHUFFLED_SEED
@@ -197,9 +198,9 @@ def _write_augmented_fasta(
             if header.split(maxsplit=1)[0] not in excluded:
                 output.write(f">{header}\n{sequence}\n")
         for index, control in enumerate(controls, start=1):
-            output.write(f">a|entrap_{index}|entrap_{index}\n{control}\n")
+            output.write(f">{appended_accession(f'entrap_{index}')}\n{control}\n")
         for index, control in enumerate(reference_form_controls, start=1):
-            output.write(f">a|entrap_reference_form_{index}|entrap_reference_form_{index}\n{control}\n")
+            output.write(f">{appended_accession(f'entrap_reference_form_{index}')}\n{control}\n")
 
 
 def prepare_panel(  # noqa: PLR0913

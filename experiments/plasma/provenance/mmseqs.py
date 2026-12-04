@@ -19,7 +19,7 @@ from pathlib import Path
 import pandas as pd
 from loguru import logger
 
-from alphanovo.utils.io import write_tsv_atomic
+from alphanovo.utils.io import atomic_output_path, write_tsv_atomic
 from experiments.plasma.provenance.ncbi_antibody_annotations import is_antibody_annotation
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, read_mapping_evidence, sequence_id
 
@@ -131,10 +131,8 @@ def search(query_fasta: Path, accepted_hits: Path, config: dict) -> None:
             ]
             logger.info("Searching {} against {}", query_fasta, database)
             subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True)  # noqa: S603
-        with tempfile.TemporaryDirectory(dir=accepted_hits.parent) as staging:
-            staged = Path(staging) / accepted_hits.name
+        with atomic_output_path(accepted_hits) as staged:
             _write_accepted_hits(raw, staged, config["mmseqs_acceptance"])
-            staged.replace(accepted_hits)
 
 
 def _write_accepted_hits(raw: Path, accepted_hits: Path, policy: dict) -> None:
