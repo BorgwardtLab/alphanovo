@@ -8,6 +8,7 @@ horizontal bars, the reference-only search above the expanded one; Figure 4 draw
 bars, the reference-only search to the left.
 """
 
+import math
 from collections.abc import Sequence
 
 from matplotlib.axes import Axes
@@ -183,6 +184,49 @@ def fit_search_yield(ax: Axes, labelled: list[tuple[Rectangle, Text]], *, vertic
             raise ValueError(f"Search-yield label {label.get_text()} no longer fits its column")
         if label in moved and sum(label.get_window_extent(renderer).overlaps(other) for other in others) > 1:
             raise ValueError(f"Search-yield label {label.get_text()} beside its column overlaps another")
+
+
+def column_label_room_pt(ax: Axes, labelled: list[tuple[Rectangle, Text]]) -> float:
+    """Return how much taller the axes must grow for every column label to fit inside its segment.
+
+    The columns hang from a top that :func:`fit_search_yield` holds a fixed distance below the
+    axes top, so growing the axes grows the tallest column by the same height and every segment
+    in proportion. Call it after :func:`fit_search_yield`.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes fitted by :func:`fit_search_yield` with ``vertical=True``.
+    labelled : list of tuple of (Rectangle, Text)
+        Segments with their labels, as :func:`draw_search_yield` returns them.
+
+    Returns
+    -------
+    float
+        Height in points to add to the axes, rounded up to a whole display pixel, zero when every
+        label already fits.
+
+    Example
+    -------
+    >>> import matplotlib.pyplot as plt
+    >>> from alphanovo.utils.figures.search_yield import column_label_room_pt, draw_search_yield, fit_search_yield
+    >>> fig = plt.figure(figsize=(3.0, 3.0))
+    >>> ax = fig.add_axes([0.2, 0.1, 0.6, 0.8])
+    >>> labelled = draw_search_yield(ax, [[6000, 0], [6000, 100]], 1e3, "k", vertical=True)
+    >>> fig.canvas.draw()
+    >>> fit_search_yield(ax, labelled, vertical=True)
+    >>> bool(column_label_room_pt(ax, labelled) > 0)
+    True
+    >>> plt.close(fig)
+    """
+    renderer = ax.figure.canvas.get_renderer()
+    padding = layout.BAR_LABEL_PAD_PT * ax.figure.dpi / PT_PER_INCH
+    ratio = max(
+        (label.get_window_extent(renderer).height + 2 * padding) / bar.get_window_extent(renderer).height
+        for bar, label in labelled
+    )
+    tallest = max(bar.get_window_extent(renderer).y1 for bar, _ in labelled) - ax.bbox.y0
+    return max(0, math.ceil(tallest * (ratio - 1))) * PT_PER_INCH / ax.figure.dpi
 
 
 def _fits(bar: Rectangle, label: Text, renderer: RendererBase, padding: float, *, vertical: bool) -> bool:
