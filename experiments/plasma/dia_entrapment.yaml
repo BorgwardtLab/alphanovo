@@ -29,7 +29,7 @@ shuffled_entrapment:
   source_fasta: ${roots.dda}/selection/extended.fasta
   prediction_dir: ${predictions.directory}
   prediction_pattern: ${predictions.pattern}
-  selected_predictions_csv: ${roots.dda}/selection/fasta_candidates.csv
+  selected_predictions_csv: ${roots.dda}/selection/accepted_predictions.csv
   reference_forms: ${roots.dda}/selection/extended.reference_forms.tsv
   form_prediction_dir: ${roots.dia}/inputs/predictions
   library_min_length: ${speclib.min_len}

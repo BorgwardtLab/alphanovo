@@ -9,7 +9,6 @@ import pytest
 from omegaconf import OmegaConf
 
 from alphanovo.cli import search
-from alphanovo.utils.data import PREDICTION_COLUMN_PEPTIDE_UNMODIFIED
 from alphanovo.utils.fasta_mapping import parse_fasta
 from experiments.plasma import dda_selection
 
@@ -121,36 +120,6 @@ def test_selection_uses_each_acquisition_cutoff_in_extended_fasta(plasma_config)
     assert json.loads((output / "selection/fasta_stats.json").read_text())["appended"] == 2
     pd.testing.assert_frame_equal(accepted, pd.read_csv(output / "selection/accepted_predictions.csv"))
     pd.testing.assert_frame_equal(thresholds, pd.read_csv(output / "selection/thresholds.csv", index_col="group"))
-
-
-@pytest.mark.parametrize(
-    ("sequence", "reason"),
-    [
-        ("PEPTIDEK", None),
-        ("PEPUOIDEK", "non_residue_sequence"),
-        ("NAN", None),
-        ("  peptidek  ", None),
-        ("<mask>PEPTIDEK", "non_residue_sequence"),
-        (None, "missing_sequence"),
-        ("", "missing_sequence"),
-        ("  ", "empty_sequence"),
-    ],
-)
-def test_fasta_candidates_preserve_rows_and_exclude_non_residues(tmp_path, sequence, reason):
-    accepted = tmp_path / "accepted_predictions.csv"
-    pd.DataFrame({"spec_idx": [1], PREDICTION_COLUMN_PEPTIDE_UNMODIFIED: [sequence], "calibrated_score": [0.8]}).to_csv(
-        accepted, index=False
-    )
-    expected = pd.read_csv(accepted, keep_default_na=False, na_values=[""])
-    candidates = pd.read_csv(dda_selection._prepare_fasta_candidates(tmp_path), keep_default_na=False, na_values=[""])
-    exclusions = pd.read_csv(tmp_path / "invalid_prediction_exclusions.csv", keep_default_na=False, na_values=[""])
-    if reason is None:
-        pd.testing.assert_frame_equal(candidates, expected)
-        assert exclusions.empty
-    else:
-        assert candidates.empty
-        assert exclusions.exclusion_reason.tolist() == [reason]
-        pd.testing.assert_frame_equal(exclusions.drop(columns="exclusion_reason"), expected)
 
 
 def test_searches_submit_one_task_per_acquisition(plasma_config, monkeypatch):
