@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 from alphanovo.utils.dia_report import DIAReportPolicy
+from experiments.entrapment.intact import reference_form_pairs, reference_form_targets
 from experiments.plasma.dia_search import shuffled_entrapment as controls
 from experiments.plasma.figures import prepare_search_yield
 
@@ -26,7 +27,7 @@ CONTROL_DEAMIDATED = ("entrap_reference_form_1", CONTROL, "EPN(UniMod:7)TPIDEK")
 
 @pytest.fixture
 def pairs() -> pd.DataFrame:
-    return controls.reference_form_pairs([(TARGET, CONTROL)], {TARGET: {(), DEAMIDATED}})
+    return reference_form_pairs([(TARGET, CONTROL)], {TARGET: {(), DEAMIDATED}})
 
 
 @pytest.fixture
@@ -63,7 +64,7 @@ def test_reference_spellings_differing_by_il_share_one_target_within_the_length_
     pd.DataFrame(
         {"sequence": ["QAMSLLK", "QAMSIIK", "SHORTK"], "mods": ["", "Oxidation@M", ""], "mod_sites": ["", "3", ""]}
     ).to_csv(path, sep="\t", index=False)
-    assert controls.reference_form_targets(path, 7, 30) == {"QAMSIIK": {(), ((3, "Oxidation@M"),)}}
+    assert reference_form_targets(path, 7, 30) == {"QAMSIIK": {(), ((3, "Oxidation@M"),)}}
 
 
 def test_reference_form_pairs_move_each_form_with_its_residue(pairs):

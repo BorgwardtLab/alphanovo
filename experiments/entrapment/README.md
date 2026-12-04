@@ -22,7 +22,7 @@ serum proteins from both panel sides so their spectra do not count as false disc
 | --- | --- |
 | Reference proteomes | `bash experiments/entrapment/fetch_proteomes.sh <dir>` downloads all eleven from UniProt by proteome accession. `contaminants/proteomes.tsv` records accessions and counts for the captured release. |
 | Contaminant databases | `contaminants/crap_ccp.fasta` and `contaminants/haogroup_universal.fasta`, screened at panel build. `haogroup_universal` explains most contaminant matches, including Achromobacter Lys-C autolysis products. |
-| Predictions | Per-species `*_predictions.csv` under `<prediction-root>/<species>/tryptic/predictions/`. Default root: `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR`. |
+| Predictions | Per-species `*_predictions.csv` under `<prediction-root>/<species>/tryptic/predictions/`, and the `alphanovo.cli.candidate_selection` output of each target species under `<prediction-root>/<species>/selection/`. Default root: `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR`. |
 | Spectra | Per-species DIA raw paths from `experiments/dia_search/dataset/cross_species.yaml`. The workflow uses prediction CSVs and requires no HDF inputs. |
 
 `paths.yaml` lists the default storage and tool locations of every command in this directory.
@@ -89,6 +89,21 @@ tryptic pieces in DDA.
 
 ## Intact reruns for the manuscript
 
+The panels of the intact reruns take each target's candidates from its `candidate_selection`
+output, the top-beam predictions whose calibrated scores pass the cutoff of the configured
+predicted error. A foreign panel draws its entrapment sequences from the donor's top-beam
+predictions at or above the target's cutoff, written to `entrap_predictions.csv` in the panel,
+and matches the target's calibrated-score histogram. Each panel also writes
+`extended.reference_forms.tsv`, the modified forms of the reference peptides the target's
+predictions explain, which the DIA library adds to the reference proteins. The shuffled panel
+pairs each reference spelling of 7 to 30 residues with a shuffle in the same pass as its
+candidates. A shuffle of a sequence that starts with Q or E keeps that residue first, so an
+N-terminal pyro-Glu form moves with it. Build the screened panels of a prediction root with:
+
+```bash
+uv run python -m experiments.entrapment.dia build --panel-root <prediction-root>
+```
+
 `intact.py` copies the receipt and FASTA files of each `screened_*` panel into an
 `intact_screened_*` directory beside it under `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR/`,
 so the candidates, entrapment sequences and ratio are unchanged, and searches the appended
@@ -101,7 +116,11 @@ uv run python -m experiments.entrapment.intact submit --species E_coli ...
 ```
 
 `prepare` reads the prediction files recorded in the panel receipt and writes the forms to
-`appended_forms.tsv`. The library names modifications by UniMod accession and the search declares
+`appended_forms.tsv`. In the shuffled panel it also writes `reference_form_pairs.tsv`, each
+reference form beside its control with every modification moved with its residue, adds the
+control forms to `appended_forms.tsv` and appends the controls as `entrap_reference_form`
+entries to `extended_dia.fasta`, the FASTA the DIA search reads. The DDA search reads
+`extended.fasta`, without these controls. The library names modifications by UniMod accession and the search declares
 each accession with its AlphaBase mass, so a form is searchable when AlphaBase assigns every one of
 its modifications an accession. Forms with a modification that has none are left out with a
 warning, and sequences left without a form are removed from the panel, together with their shuffle
@@ -109,6 +128,8 @@ partner, before the ratio is recalculated.
 
 `submit` runs library generation, the DIA-NN search and the FDP report of each panel. The search
 reports precursors up to q-value 0.1, so the calibration sweep extends past 1%.
+`fdp_report reference-forms --panel-root <prediction-root> --out-csv <csv>` estimates the FDP of
+the reference forms outside the tryptic digest from their controls in each shuffled panel.
 Figure 3b-e and the DDA supplement use these panels.
 
 ## Reading the result

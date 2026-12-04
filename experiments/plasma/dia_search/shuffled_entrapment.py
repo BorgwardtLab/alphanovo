@@ -25,19 +25,20 @@ from alphanovo.utils.dia_report import DIAReportPolicy, filter_accepted_report, 
 from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.entrapment.fdp_report import read_library_reference_forms, reference_form_hits
 from experiments.entrapment.intact import (
     FORMS_NAME,
+    REFERENCE_FORM_PAIRS_NAME,
     form_rows,
     predicted_forms,
+    reference_form_targets,
     requires_n_terminus,
     searchable_forms,
     transfer_forms,
+    write_reference_form_pairs,
 )
 from experiments.plasma.provenance.provenance_common import load_config
-from scripts.dia_search.peptide_inputs import FORM_COLUMNS, library_keys, report_library_keys
 
-REFERENCE_FORM_PAIRS_NAME = "reference_form_pairs.tsv"
-PAIR_SIDES = ("target", "control")
 app = typer.Typer(add_completion=False)
 
 
@@ -115,7 +116,7 @@ def supported_target_forms(
         Searchable target modification sets and targets left without a searchable form.
     """
     novel = set(peptides) - placed_forms.keys()
-    predicted = predicted_forms(prediction_paths, novel, min_score=None, use_exported_names=True) | {
+    predicted = predicted_forms(prediction_paths, novel, use_exported_names=True) | {
         peptide: placed_forms[peptide] for peptide in peptides if peptide not in novel
     }
     kept, unsearchable = searchable_forms(pd.DataFrame(form_rows(dict.fromkeys(peptides, "target"), predicted)))
@@ -146,64 +147,6 @@ def n_terminal_residue_targets(forms: dict[str, set[tuple[tuple[int, str], ...]]
     )
 
 
-def reference_form_targets(path: Path, min_length: int, max_length: int) -> dict[str, set[tuple[tuple[int, str], ...]]]:
-    """Collect the reference forms within the library length bounds by I/L-normalized spelling.
-
-    Parameters
-    ----------
-    path : pathlib.Path
-        ``extended.reference_forms.tsv`` written by ``extend_fasta``, in AlphaBase notation.
-    min_length, max_length : int
-        Library peptide-length bounds.
-
-    Returns
-    -------
-    dict[str, set[tuple[tuple[int, str], ...]]]
-        Modification sets keyed by normalized spelling. Spellings that differ only by I and L
-        share one target with the union of their forms.
-    """
-    table = pd.read_csv(path, sep="\t", usecols=FORM_COLUMNS, dtype=str, keep_default_na=False)
-    forms = defaultdict(set)
-    for row in table.itertuples(index=False):
-        if min_length <= len(row.sequence) <= max_length:
-            names = row.mods.split(";") if row.mods else []
-            sites = [int(site) for site in row.mod_sites.split(";")] if row.mod_sites else []
-            forms[normalize_peptide_sequence(row.sequence)].add(tuple(sorted(zip(sites, names, strict=True))))
-    return dict(forms)
-
-
-def reference_form_pairs(
-    pairs: list[tuple[str, str]], forms: dict[str, set[tuple[tuple[int, str], ...]]]
-) -> pd.DataFrame:
-    """List every reference form beside the form its control carries.
-
-    Parameters
-    ----------
-    pairs : list[tuple[str, str]]
-        Normalized reference spellings and their shuffles.
-    forms : dict[str, set[tuple[tuple[int, str], ...]]]
-        Reference forms by normalized spelling, as :func:`reference_form_targets` returns them.
-
-    Returns
-    -------
-    pandas.DataFrame
-        One row per form, with ``sequence``, ``mods`` and ``mod_sites`` of the target and of the
-        control, each prefixed by its side. A form whose modifications cannot move into the shuffle
-        leaves both sides.
-    """
-    rows = [
-        _form_values(target, form) + _form_values(control, moved)
-        for target, control in pairs
-        for form in sorted(forms[target])
-        for moved in transfer_forms(target, control, {form})
-    ]
-    return pd.DataFrame(rows, columns=[f"{side}_{column}" for side in PAIR_SIDES for column in FORM_COLUMNS])
-
-
-def _form_values(sequence: str, form: tuple[tuple[int, str], ...]) -> list[str]:
-    return [sequence, ";".join(name for _, name in form), ";".join(str(site) for site, _ in form)]
-
-
 def _panel_members(
     pairs: list[tuple[str, str]], unpaired: list[str], panel: dict
 ) -> tuple[list[tuple[str, str]], list[str]]:
@@ -211,16 +154,6 @@ def _panel_members(
     return [(target, control) for target, control in pairs if target in panel], [
         target for target in unpaired if target in panel
     ]
-
-
-def _write_reference_form_pairs(
-    output_dir: Path, pairs: list[tuple[str, str]], forms: dict[str, set[tuple[tuple[int, str], ...]]]
-) -> pd.DataFrame:
-    """Write the reference form pairs and return the distinct control forms."""
-    table = reference_form_pairs(pairs, forms)
-    table.to_csv(output_dir / REFERENCE_FORM_PAIRS_NAME, sep="\t", index=False)
-    logger.info("Wrote {} reference forms of {} pairs", len(table), len(pairs))
-    return _side_forms(table, "control").drop_duplicates()
 
 
 def _write_augmented_fasta(
@@ -431,7 +364,7 @@ def prepare_panel(  # noqa: PLR0913
         raise ValueError(f"No usable target/control pairs remain; see {receipt_path}")
 
     controls = {control: transfer_forms(target, control, target_forms[target]) for target, control in pairs}
-    reference_controls = _write_reference_form_pairs(output_dir, reference_pairs, reference_targets)
+    reference_controls = write_reference_form_pairs(output_dir, reference_pairs, reference_targets)
     forms = pd.concat(
         [
             pd.DataFrame(
@@ -497,66 +430,6 @@ def write_selected_predictions(source: Path, prediction_paths: list[Path], direc
         selected.to_csv(path, index=False)
         paths.append(path)
     return paths
-
-
-def read_library_reference_forms(path: Path) -> pd.DataFrame:
-    """Read ``speclib.reference_forms.tsv``, the reference forms in the library with ``in_digest``."""
-    return pd.read_csv(
-        path, sep="\t", dtype=dict.fromkeys(FORM_COLUMNS, str) | {"in_digest": bool}, keep_default_na=False
-    )
-
-
-def _side_forms(pairs: pd.DataFrame, side: str) -> pd.DataFrame:
-    return pairs[[f"{side}_{column}" for column in FORM_COLUMNS]].set_axis(FORM_COLUMNS, axis=1)
-
-
-def reference_form_hits(
-    accepted: pd.DataFrame, pairs: pd.DataFrame, library_forms: pd.DataFrame, min_length: int, max_length: int
-) -> tuple[pd.DataFrame, set[str], set[str], list[tuple[str, str]]]:
-    """Flag accepted precursors of the reference forms outside the digest and of their controls.
-
-    A sequence can be in the reference digest unmodified and outside it in a predicted form, so
-    both sides are matched by peptidoform, the sequence with its UniMod accessions by site. A form
-    counts when the library holds it and no I/L spelling of it comes from the reference digestion.
-
-    Parameters
-    ----------
-    accepted : pandas.DataFrame
-        Accepted report rows with ``Modified.Sequence`` and ``Stripped.Sequence``.
-    pairs : pandas.DataFrame
-        ``reference_form_pairs.tsv`` of the preparation.
-    library_forms : pandas.DataFrame
-        Output of :func:`read_library_reference_forms`.
-    min_length, max_length : int
-        Counted peptide-length range.
-
-    Returns
-    -------
-    tuple
-        Hits with ``peptide``, ``is_novel`` (target form) and ``is_entrap`` (control form), then the
-        counted target and control sequences and their pairs, I/L-normalized.
-    """
-    target_keys = library_keys(_side_forms(pairs, "target"))
-    control_keys = library_keys(_side_forms(pairs, "control"))
-    normalized = library_forms.assign(sequence=library_forms["sequence"].map(normalize_peptide_sequence))
-    in_digest = normalized["in_digest"].groupby(library_keys(normalized)).any()
-    counted = target_keys.map(in_digest).eq(other=False) & pairs["target_sequence"].str.len().between(
-        min_length, max_length
-    )
-    keys = report_library_keys(accepted["Modified.Sequence"]).str.split("|", n=1)
-    keys = keys.str[0].map(normalize_peptide_sequence) + "|" + keys.str[1]
-    hits = accepted.assign(
-        is_novel=keys.isin(set(target_keys[counted])),
-        is_entrap=keys.isin(set(control_keys[counted])),
-        peptide=accepted["Stripped.Sequence"].map(normalize_peptide_sequence),
-    )
-    selected = pairs.loc[counted]
-    return (
-        hits.loc[hits["is_novel"] | hits["is_entrap"]],
-        set(selected["target_sequence"]),
-        set(selected["control_sequence"]),
-        sorted(set(zip(selected["target_sequence"], selected["control_sequence"], strict=True))),
-    )
 
 
 def summarize_report(  # noqa: PLR0913

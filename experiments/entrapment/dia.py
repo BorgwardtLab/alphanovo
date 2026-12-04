@@ -26,6 +26,8 @@ from experiments.entrapment.build import (
     DEFAULT_OUTPUT_ROOT,
     DEFAULT_PREDICTION_ROOT,
     DEFAULT_PROTEOME_DIR,
+    PATHS,
+    SCREENED_PANEL_PREFIX,
     build_panel,
 )
 from experiments.entrapment.fdp_report import stack
@@ -46,7 +48,7 @@ DEFAULT_PANEL_PREFIX = "entrapment"
 DEFAULT_INCLUDE_SHUFFLED = True
 PANEL_BUILD_WORKERS = 4
 PANEL_BUILD_CPUS = 4
-PANEL_BUILD_MEM_GB = 64
+PANEL_BUILD_MEM_GB = 192
 
 app = typer.Typer(add_completion=False)
 
@@ -474,6 +476,31 @@ def run(  # noqa: PLR0913
         panel_prefix,
         include_shuffled=include_shuffled,
     )
+
+
+def _build_generation(panel_root: Path, proteome_dir: Path, contaminant_fastas: Sequence[Path]) -> None:
+    build_all_panels(panel_root, proteome_dir, contaminant_fastas, SCREENED_PANEL_PREFIX, prediction_root=panel_root)
+    validate_all(panel_root, SCREENED_PANEL_PREFIX)
+
+
+@app.command()
+def build(
+    panel_root: Path = typer.Option(PATHS["panel_root"], help="Root holding each species' predictions and selection."),
+    proteome_dir: Path = typer.Option(DEFAULT_PROTEOME_DIR),
+    contaminant_fastas: list[Path] = typer.Option(list(DEFAULT_CONTAMINANT_FASTAS)),
+    cpu_partition: str = typer.Option("p.hpcl93"),
+) -> None:
+    """Submit one job that builds and validates the screened panels that ``intact.py`` searches."""
+    executor = submitit.AutoExecutor(folder=panel_root / f"{SCREENED_PANEL_PREFIX}_build_logs" / "%j", cluster="slurm")
+    executor.update_parameters(
+        name="entrapment-build",
+        slurm_partition=cpu_partition,
+        cpus_per_task=PANEL_BUILD_CPUS,
+        mem_gb=PANEL_BUILD_MEM_GB,
+        timeout_min=1440,
+    )
+    job = executor.submit(_build_generation, panel_root, proteome_dir, tuple(contaminant_fastas))
+    logger.info("Submitted the panel build as SLURM job {}.", job.job_id)
 
 
 @app.command("resubmit-incomplete")

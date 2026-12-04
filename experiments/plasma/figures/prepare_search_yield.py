@@ -13,7 +13,7 @@ import pyarrow.parquet as pq
 import typer
 
 from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
-from experiments.plasma.dia_search.shuffled_entrapment import read_library_reference_forms
+from experiments.entrapment.fdp_report import read_library_reference_forms
 from experiments.plasma.protein_origins import classify_biological_protein_ids, split_entrapment_observations
 from experiments.plasma.provenance.provenance_common import load_config
 from scripts.dia_search.peptide_inputs import library_keys, report_library_keys

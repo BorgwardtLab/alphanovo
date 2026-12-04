@@ -30,17 +30,13 @@ from alphanovo.cli.dda_search import DDASearchStep, read_dda_files
 from alphanovo.cli.dia_search import diann_library_accession
 from alphanovo.cli.search import submit_stages
 from alphanovo.constants.search import APPENDED_PREFIX
-from alphanovo.entrapment.panels import MIN_SCORE, SEARCHABLE_MAX_LENGTH
+from alphanovo.entrapment.panels import REFERENCE_FORMS_NAME, SEARCHABLE_MAX_LENGTH, SEARCHABLE_MIN_LENGTH
 from alphanovo.peptides import modification_metadata
 from alphanovo.tokenizers.tokenizers import Alphabet, encode_predictions
-from alphanovo.utils.data import (
-    PREDICTION_COLUMN_PEPTIDE_MODIFIED,
-    PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
-    PREDICTION_COLUMN_UNCALIBRATED_SCORE,
-)
+from alphanovo.utils.data import PREDICTION_COLUMN_PEPTIDE_MODIFIED, PREDICTION_COLUMN_PEPTIDE_UNMODIFIED
 from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS
+from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS, SCREENED_PANEL_PREFIX
 from experiments.entrapment.dda import DDA_OUTPUT_ROOT, search_panel
 from experiments.entrapment.dia import (
     DEFAULT_DATASET,
@@ -48,13 +44,18 @@ from experiments.entrapment.dia import (
     compose_workflow_configs,
     output_specs,
 )
+from experiments.entrapment.fdp_report import REFERENCE_FORM_PAIRS_NAME, side_forms
+from scripts.dia_search.peptide_inputs import FORM_COLUMNS
 
 DEFAULT_PANEL_ROOT = PATHS["panel_root"]
-SOURCE_PREFIX = "screened"
 FORMS_NAME = "appended_forms.tsv"
-COPIED_FILES = ("entrapment_sets.json", "target_extended.fasta", "extended.fasta")
+DIA_FASTA_NAME = "extended_dia.fasta"
+PAIR_SIDES = ("target", "control")
+COPIED_FILES = ("entrapment_sets.json", "target_extended.fasta", "extended.fasta", REFERENCE_FORMS_NAME)
 DIA_SEARCH_OVERRIDES = (
     f"speclib.appended_forms='${{paths.output_dir}}/{FORMS_NAME}'",
+    f"speclib.reference_forms='${{paths.output_dir}}/{REFERENCE_FORMS_NAME}'",
+    f"paths.extended_fasta='${{paths.output_dir}}/{DIA_FASTA_NAME}'",
     "diann.reannotate=false",
     "diann.individual_mass_acc=true",
     "diann.individual_windows=true",
@@ -78,7 +79,6 @@ def predicted_forms(
     prediction_paths: list[Path],
     sequences: set[str],
     *,
-    min_score: float | None = MIN_SCORE,
     use_exported_names: bool = False,
 ) -> dict[str, set[tuple[tuple[int, str], ...]]]:
     """Collect the union of predicted modification forms using the requested FASTA spellings.
@@ -86,11 +86,9 @@ def predicted_forms(
     Parameters
     ----------
     prediction_paths : list[Path]
-        Prediction tables containing the candidate observations.
+        Selected prediction tables containing the candidate observations.
     sequences : set[str]
         Literal FASTA sequences, unique after I/L normalization.
-    min_score : float or None
-        Inclusive score threshold. Selected prediction tables can omit further filtering.
     use_exported_names : bool
         Parse exported token names for checkpoints with a different token order.
 
@@ -102,13 +100,9 @@ def predicted_forms(
     targets = {normalize_peptide_sequence(sequence): sequence for sequence in sequences}
     token_column = PREDICTION_COLUMN_PEPTIDE_MODIFIED if use_exported_names else "peptide_prediction"
     columns = [token_column, PREDICTION_COLUMN_PEPTIDE_UNMODIFIED]
-    if min_score is not None:
-        columns.append(PREDICTION_COLUMN_UNCALIBRATED_SCORE)
     forms = defaultdict(set)
     for path in prediction_paths:
         frame = pd.read_csv(path, usecols=columns, keep_default_na=False, na_values=[""]).dropna()
-        if min_score is not None:
-            frame = frame.loc[frame[PREDICTION_COLUMN_UNCALIBRATED_SCORE] >= min_score]
         normalized = frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].map(normalize_peptide_sequence)
         selected = normalized.isin(targets)
         exported = frame.loc[selected, token_column]
@@ -216,15 +210,87 @@ def panel_forms(receipt: dict) -> pd.DataFrame:
     """
     targets = list(map(normalize_peptide_sequence, receipt["T_A"]))
     entrapments = list(map(normalize_peptide_sequence, receipt["E_A"]))
-    target_forms = predicted_forms([Path(receipt["inputs"]["target_predictions"])], set(targets))
+    target_forms = predicted_forms(
+        [Path(receipt["inputs"]["target_predictions"])], set(targets), use_exported_names=True
+    )
     if receipt["entrap"] == "shuffled":
         pairs = [(normalize_peptide_sequence(t), normalize_peptide_sequence(e)) for t, e in receipt["pairs"]]
         entrapment_forms = {shuffle: transfer_forms(parent, shuffle, target_forms[parent]) for parent, shuffle in pairs}
     else:
-        entrapment_forms = predicted_forms([Path(receipt["inputs"]["entrap_predictions"])], set(entrapments))
+        entrapment_forms = predicted_forms(
+            [Path(receipt["inputs"]["entrap_predictions"])], set(entrapments), use_exported_names=True
+        )
     rows = form_rows(dict.fromkeys(targets, "target"), target_forms)
     rows += form_rows(dict.fromkeys(entrapments, "entrapment"), entrapment_forms)
     return pd.DataFrame(rows, columns=["sequence", "mods", "mod_sites", "side"])
+
+
+def reference_form_targets(path: Path, min_length: int, max_length: int) -> dict[str, set[tuple[tuple[int, str], ...]]]:
+    """Collect the reference forms within the library length bounds by I/L-normalized spelling.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        ``extended.reference_forms.tsv`` written by ``extend_fasta``, in AlphaBase notation.
+    min_length, max_length : int
+        Library peptide-length bounds.
+
+    Returns
+    -------
+    dict[str, set[tuple[tuple[int, str], ...]]]
+        Modification sets keyed by normalized spelling. Spellings that differ only by I and L
+        share one target with the union of their forms.
+    """
+    table = pd.read_csv(path, sep="\t", usecols=FORM_COLUMNS, dtype=str, keep_default_na=False)
+    forms = defaultdict(set)
+    for row in table.itertuples(index=False):
+        if min_length <= len(row.sequence) <= max_length:
+            names = row.mods.split(";") if row.mods else []
+            sites = [int(site) for site in row.mod_sites.split(";")] if row.mod_sites else []
+            forms[normalize_peptide_sequence(row.sequence)].add(tuple(sorted(zip(sites, names, strict=True))))
+    return dict(forms)
+
+
+def reference_form_pairs(
+    pairs: list[tuple[str, str]], forms: dict[str, set[tuple[tuple[int, str], ...]]]
+) -> pd.DataFrame:
+    """List every reference form beside the form its control carries.
+
+    Parameters
+    ----------
+    pairs : list[tuple[str, str]]
+        Normalized reference spellings and their shuffles.
+    forms : dict[str, set[tuple[tuple[int, str], ...]]]
+        Reference forms by normalized spelling, as :func:`reference_form_targets` returns them.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per form, with ``sequence``, ``mods`` and ``mod_sites`` of the target and of the
+        control, each prefixed by its side. A form whose modifications cannot move into the shuffle
+        leaves both sides.
+    """
+    rows = [
+        _form_values(target, form) + _form_values(control, moved)
+        for target, control in pairs
+        for form in sorted(forms[target])
+        for moved in transfer_forms(target, control, {form})
+    ]
+    return pd.DataFrame(rows, columns=[f"{side}_{column}" for side in PAIR_SIDES for column in FORM_COLUMNS])
+
+
+def _form_values(sequence: str, form: tuple[tuple[int, str], ...]) -> list[str]:
+    return [sequence, ";".join(name for _, name in form), ";".join(str(site) for site, _ in form)]
+
+
+def write_reference_form_pairs(
+    output_dir: Path, pairs: list[tuple[str, str]], forms: dict[str, set[tuple[tuple[int, str], ...]]]
+) -> pd.DataFrame:
+    """Write the reference form pairs and return the distinct control forms."""
+    table = reference_form_pairs(pairs, forms)
+    table.to_csv(output_dir / REFERENCE_FORM_PAIRS_NAME, sep="\t", index=False)
+    logger.info("Wrote {} reference forms of {} pairs", len(table), len(pairs))
+    return side_forms(table, "control").drop_duplicates()
 
 
 def searchable_forms(forms: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -316,22 +382,62 @@ def prune_panel(panel: Path, unsearchable: pd.DataFrame) -> dict:
     return receipt
 
 
+def write_dia_fasta(panel: Path, reference_form_controls: list[str]) -> None:
+    """Write the FASTA the DIA search reads: the panel FASTA and the reference-form controls.
+
+    The DDA search reads ``extended.fasta`` without the reference-form controls, because its
+    library holds no reference forms.
+
+    Parameters
+    ----------
+    panel : pathlib.Path
+        Prepared intact panel.
+    reference_form_controls : list[str]
+        Shuffles of the reference spellings, appended as ``entrap_reference_form`` records.
+    """
+    records = list(read_fasta_records(panel / "extended.fasta"))
+    records += [
+        (f"{APPENDED_PREFIX}entrap_reference_form_{index}|entrap_reference_form_{index}", control)
+        for index, control in enumerate(reference_form_controls, start=1)
+    ]
+    _write_fasta(panel / DIA_FASTA_NAME, records)
+
+
 @app.command()
 def prepare(
     species: list[str] = typer.Option(..., help="Target species to prepare, foreign and shuffled panels."),
     panel_root: Path = typer.Option(DEFAULT_PANEL_ROOT),
 ) -> None:
-    """Copy screened panels into fresh intact directories and write their predicted forms."""
+    """Copy screened panels into fresh intact directories and write their predicted forms.
+
+    The shuffled panel also gets the controls of its reference forms, each carrying the forms of
+    its reference spelling with every modification moved with its residue.
+    """
     for target, entrap, output_dir in output_specs(panel_root, INTACT_PANEL_PREFIX, species=species):
-        source = panel_root / target / f"{SOURCE_PREFIX}_{entrap}"
+        source = panel_root / target / f"{SCREENED_PANEL_PREFIX}_{entrap}"
         receipt = json.loads((source / "entrapment_sets.json").read_text(encoding="utf-8"))
         forms, unsearchable = searchable_forms(panel_forms(receipt))
         output_dir.mkdir(exist_ok=False)
         for name in COPIED_FILES:
             shutil.copy2(source / name, output_dir / name)
         prune_panel(output_dir, unsearchable)
+        reference_form_controls: list[str] = []
+        if entrap == "shuffled":
+            reference_forms = reference_form_targets(
+                output_dir / REFERENCE_FORMS_NAME, SEARCHABLE_MIN_LENGTH, SEARCHABLE_MAX_LENGTH
+            )
+            pairs = [(parent, shuffle) for parent, shuffle in receipt["reference_forms"]["pairs"]]
+            control_forms = write_reference_form_pairs(output_dir, pairs, reference_forms)
+            forms = pd.concat([forms, control_forms.assign(side="reference_form_control")], ignore_index=True)
+            reference_form_controls = list(dict.fromkeys(control_forms["sequence"]))
+        write_dia_fasta(output_dir, reference_form_controls)
         forms.to_csv(output_dir / FORMS_NAME, sep="\t", index=False)
-        logger.info("Prepared {} with {:,} appended forms.", output_dir, len(forms))
+        logger.info(
+            "Prepared {} with {:,} appended forms and {:,} reference-form controls.",
+            output_dir,
+            len(forms),
+            len(reference_form_controls),
+        )
 
 
 @app.command()
