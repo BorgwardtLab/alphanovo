@@ -25,10 +25,10 @@ CATEGORY_COLORS = {
     "no_direct": TONES["gray"],
     "inferred_airr": TONES["rose"],
     **{
-        f"inferred_airr_fwr{support}": tint(TONES["rose"], fraction)
+        f"inferred_airr_fr{support}": tint(TONES["rose"], fraction)
         for support, fraction in FRAMEWORK_SUPPORT_TINTS.items()
     },
-    "inferred_airr_fwr9_plus": TONES["rose"],
+    "inferred_airr_fr9_plus": TONES["rose"],
     "ncbi_ig": TONES["sage"],
     "ncbi_other": TONES["slate"],
     "partial_alignment": TONES["mauve"],

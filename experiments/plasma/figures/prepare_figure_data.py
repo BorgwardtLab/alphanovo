@@ -24,11 +24,11 @@ OUTER_ORDER = (
     "ncbi_ig",
     "ncbi_other",
     "partial_alignment",
-    "inferred_airr_fwr9_plus",
-    "inferred_airr_fwr8",
-    "inferred_airr_fwr7",
-    "inferred_airr_fwr6",
-    "inferred_airr_fwr5",
+    "inferred_airr_fr9_plus",
+    "inferred_airr_fr8",
+    "inferred_airr_fr7",
+    "inferred_airr_fr6",
+    "inferred_airr_fr5",
     "unassigned",
 )
 
@@ -109,8 +109,8 @@ def _write_framework_tables(supplement: Path, analysis: FrameworkCounts) -> None
 
 def _support_display_category(support: int) -> str:
     if support <= 8:
-        return f"inferred_airr_fwr{support}"
-    return "inferred_airr_fwr9_plus"
+        return f"inferred_airr_fr{support}"
+    return "inferred_airr_fr9_plus"
 
 
 def _inferred_support_analysis(cascade_dir: Path) -> FrameworkCounts:
@@ -148,8 +148,8 @@ def _inferred_support_analysis(cascade_dir: Path) -> FrameworkCounts:
         raise ValueError("Every inferred peptide must retain at least one framework copy record")
     support = associations.peptide.map(maximum)
     tiers = {
-        **{f"fwr{level}_peptides": support.eq(level) for level in range(5, 9)},
-        "fwr9_plus_peptides": support.ge(9),
+        **{f"fr{level}_peptides": support.eq(level) for level in range(5, 9)},
+        "fr9_plus_peptides": support.ge(9),
     }
     records = associations.assign(**tiers).groupby(record_keys, as_index=False)
     framework_sequences = records.agg(

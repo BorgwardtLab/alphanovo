@@ -114,7 +114,7 @@ def test_framework_associations_count_distinct_records_and_coherent_support(tmp_
         "PEPA", ["framework_support", "distinct_framework_copy_records", "distinct_literal_framework_sequences"]
     ].tolist() == [6, 3, 2]
     assert analysis.framework_sequences.iloc[0][
-        ["distinct_peptides", "fwr6_peptides", "fwr9_plus_peptides", "match_groups"]
+        ["distinct_peptides", "fr6_peptides", "fr9_plus_peptides", "match_groups"]
     ].tolist() == [2, 1, 1, 3]
 
 

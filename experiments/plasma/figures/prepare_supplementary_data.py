@@ -49,9 +49,6 @@ def run(config: dict, figure_dir: Path, output_dir: Path) -> None:
     copies = _read_tsv(supplement / "inferred_peptide_framework_copy_counts.tsv")
     frameworks = _read_tsv(supplement / "inferred_framework_sequence_distribution.tsv").drop(columns="match_groups")
     associations = _read_tsv(supplement / "peptide_framework_associations.tsv")
-    # Framework matching names regions FR1-FR4; the supplementary tables use the manuscript's FWR.
-    for table in (frameworks, associations):
-        table["framework_region"] = table.framework_region.str.replace("FR", "FWR", regex=False)
     peptides = (
         _read_tsv(figure_dir / "peptide_evidence.tsv")[["peptide", "provenance"]]
         .merge(
