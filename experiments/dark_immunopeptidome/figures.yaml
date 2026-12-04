@@ -23,6 +23,7 @@ figure6:
     reference_fasta: ${search_dir}/extended.fasta
     manifest: ${search_dir}/extended.extend_manifest.json
     report: ${search_dir}/search_mpnst_dia_files_diann/report.parquet
+    speclib: ${search_dir}/speclib.tsv
     contaminant_fastas:
       - ${contaminants}/crap_ccp.fasta
       - ${contaminants}/haogroup_universal.fasta
@@ -71,6 +72,8 @@ figure6:
     search: ${search_dir}
     tables: ${output_root}/tables
     figure: ${output_root}/figure6
+    episcan: ${output_root}/episcan
+    peptidoforms: ${output_root}/peptidoforms.json
   # Shuffled controls of the appended peptides and of the reference forms, searched with them
   # (experiments.plasma.dia_search.shuffled_entrapment). The workflow adds the library length bounds.
   shuffled_entrapment:

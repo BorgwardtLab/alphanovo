@@ -29,6 +29,18 @@ alone, for example:
 uv run python -m experiments.dark_immunopeptidome.render --predicted-error 0.05
 ```
 
+After the tables, `episcan export` writes Supplementary Data 2, which pairs every screened EpiScan
+sequence with the noncanonical detections that reach it and its NetMHCpan rank, and `episcan figure`
+draws the supplementary EpiScan figure from it. `peptidoforms` counts the distinct peptidoforms of
+the level's spectral library by origin. It needs the number of predicted reference binders that
+`search/generate_speclib.log` reports as `<binders>`.
+
+```bash
+uv run python -m experiments.dark_immunopeptidome.episcan export --predicted-error 0.05
+uv run python -m experiments.dark_immunopeptidome.episcan figure --predicted-error 0.05
+uv run python -m experiments.dark_immunopeptidome.peptidoforms --predicted-error 0.05 --reference-binders <binders>
+```
+
 `figures.yaml` holds the inputs, outputs, settings and stage resources. Relative paths resolve
 from the repository root. `figure_layouts.yaml` sets the page size, row heights, cell
 widths, letter rows and the schematic and legend positions. Install Arimo system-wide. The

@@ -26,7 +26,7 @@ def test_repository_config_chains_each_level_from_selection_to_figure():
     search, tables = Path(outputs.search), Path(outputs.tables)
     assert {Path(path).parent.name for path in outputs.values()} == {"predicted_error_0.05"}
     assert len(set(outputs.values())) == len(outputs)
-    for name in ("accepted_predictions", "reference_fasta", "manifest"):
+    for name in ("accepted_predictions", "reference_fasta", "manifest", "speclib"):
         assert Path(inputs[name]).parent == search
     assert Path(inputs.report).parent.parent == search
     assert config.mpnst.inputs.report == inputs.report

@@ -63,3 +63,7 @@ figure6:
     - 1.02
     - 0.5
     ncols: 2
+episcan:
+  size_pt:
+  - 376.087
+  - 214.369
