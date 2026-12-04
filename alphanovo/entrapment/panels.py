@@ -694,7 +694,7 @@ def shuffled_panel_sets(
     Returns
     -------
     dict
-        Panel sides, pairing, ratio, dropped targets, screen settings and shuffle seed.
+        Panel sides, pairing, ratio, dropped targets, screening passes and shuffle seed.
     """
     targets = [peptide for peptide, _ in pairs]
     controls = [control for _, control in pairs]
@@ -708,7 +708,6 @@ def shuffled_panel_sets(
         "E_A": controls,
         "pairs": pairs,
         "dropped_unshufflable_targets": dropped,
-        "target_universe_screen": _universe_screen_receipt(),
         "shuffle_filter_iterations": iterations,
         "shuffle_seed": SHUFFLED_SEED,
     }
@@ -772,6 +771,7 @@ def build_shuffled_panel(  # noqa: PLR0913
             shuffle_iterations,
             [peptide for peptide in all_dropped if peptide not in reference_spellings],
         ),
+        "target_universe_screen": _universe_screen_receipt(),
         "reference_forms": {
             "path": str(out_dir / REFERENCE_FORMS_NAME),
             "length_bounds": [SEARCHABLE_MIN_LENGTH, SEARCHABLE_MAX_LENGTH],

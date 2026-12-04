@@ -21,7 +21,7 @@ from loguru import logger
 from alphanovo.cli.extend_fasta import appended_accession
 from alphanovo.entrapment.controls import prediction_universe, shuffled_controls
 from alphanovo.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
-from alphanovo.entrapment.panels import SHUFFLED_SEED
+from alphanovo.entrapment.panels import shuffled_panel_sets
 from alphanovo.utils.dia_report import read_diann_report
 from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.io import read_fasta_records
@@ -276,18 +276,12 @@ def prepare_panel(  # noqa: PLR0913
         ],
         columns=["record", "sequence", "reason"],
     ).to_csv(output_dir / "excluded_targets.tsv", sep="\t", index=False)
+    if not pairs:
+        raise ValueError(f"No usable target/control pairs remain; see {output_dir / 'excluded_targets.tsv'}")
     receipt = {
         "complete": False,
-        "target": target,
-        "entrap": "shuffled",
-        "shuffle_seed": SHUFFLED_SEED,
+        **shuffled_panel_sets(target, pairs, audit, dropped),
         "n_target_requested": len(peptides),
-        "n_target": len(pairs),
-        "n_entrap": len(pairs),
-        "T_A": [target for target, _ in pairs],
-        "E_A": [control for _, control in pairs],
-        "pairs": pairs,
-        "unpaired_targets": dropped,
         "unpaired_records": unpaired_records,
         "excluded_length_records": outside_length,
         "excluded_unsearchable_records": excluded_records,
@@ -300,7 +294,6 @@ def prepare_panel(  # noqa: PLR0913
             "unpaired_targets": reference_dropped,
             "pairs_table": str(output_dir / REFERENCE_FORM_PAIRS_NAME),
         },
-        "shuffle_filter_iterations": audit,
         "inputs": {
             "source_fasta": str(source_fasta),
             "prediction_paths": [str(path) for path in prediction_paths],
@@ -313,8 +306,6 @@ def prepare_panel(  # noqa: PLR0913
     }
     receipt_path = output_dir / "entrapment_sets.json"
     receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
-    if not pairs:
-        raise ValueError(f"No usable target/control pairs remain; see {receipt_path}")
 
     controls = {control: transfer_forms(target, control, target_forms[target]) for target, control in pairs}
     reference_controls = write_reference_form_pairs(output_dir, reference_pairs, reference_targets)
