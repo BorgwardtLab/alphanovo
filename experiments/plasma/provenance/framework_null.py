@@ -49,6 +49,34 @@ from experiments.plasma.provenance.framework_support import framework_support
 from experiments.plasma.provenance.provenance_common import load_config, read_mapping_evidence, read_peptides
 
 
+def _bag_reading(elements: tuple[str | Counter, ...], literal: str) -> str:
+    """Spell a bag variant with the literal peptide's residues wherever its elements align with it.
+
+    Elements align from either end of the literal. The element between the aligned ends, an anchor
+    that the variant expands into a bag or a bag that it collapses into an anchor, keeps its own
+    residues, with a bag in sorted order. A bag that describes the literal is spelled as the literal.
+    """
+    spelled = [element if isinstance(element, str) else "".join(sorted(element.elements())) for element in elements]
+
+    def fits(element: str | Counter, segment: str) -> bool:
+        return element == segment if isinstance(element, str) else element == Counter(segment)
+
+    head, left = 0, 0
+    while left < len(elements) and fits(elements[left], literal[head : head + element_width(elements[left])]):
+        spelled[left] = literal[head : head + element_width(elements[left])]
+        head += element_width(elements[left])
+        left += 1
+    tail, right = len(literal), len(elements)
+    while right > left:
+        width = element_width(elements[right - 1])
+        if tail - width < head or not fits(elements[right - 1], literal[tail - width : tail]):
+            break
+        spelled[right - 1] = literal[tail - width : tail]
+        tail -= width
+        right -= 1
+    return "".join(spelled)
+
+
 def shuffle_query_indexes(
     indexes: tuple[OrderedBoundaryIndex, BagBoundaryIndex], seed: int, replicate: int
 ) -> tuple[OrderedBoundaryIndex, BagBoundaryIndex]:
@@ -66,7 +94,9 @@ def shuffle_query_indexes(
     tuple of OrderedBoundaryIndex and BagBoundaryIndex
         Randomized variants retaining original peptide identities, composition,
         lengths, bag positions and support masks. A position permutation is shared
-        by all variants of the same normalized peptide and evidence length.
+        by all variants of the same normalized peptide and evidence length, and a bag
+        variant is permuted in the order of the literal peptide (:func:`_bag_reading`),
+        so its shuffled pattern describes the shuffle of the reading it stands for.
         Draws are independent of traversal order and retain identity permutations.
     """
     ordered, bags = indexes
@@ -85,10 +115,8 @@ def shuffle_query_indexes(
     )
     randomized_bags = []
     for variant in bags.variants:
-        sequence = "".join(
-            element if isinstance(element, str) else "".join(sorted(element.elements())) for element in variant.elements
-        )
-        sequence = shuffle(variant.peptide, sequence)
+        reading = _bag_reading(variant.elements, normalize_peptide_sequence(variant.peptide))
+        sequence = shuffle(variant.peptide, reading)
         elements, offset = [], 0
         for element in variant.elements:
             length = element_width(element)
