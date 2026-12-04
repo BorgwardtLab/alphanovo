@@ -213,7 +213,8 @@ figure4:
   peptide_search_assignments: ${figure_inputs_dir}/search_yield/peptide_search_assignments.tsv
   cdr_evidence_dir: ${figure_inputs_dir}/selected_evidence
   pep_distribution_dir: ${figure_inputs_dir}/pep_distribution
-  fragment_label_offsets_pt: {y2: -6, b3: 0.5, b4: -6, y3: -1, b5: -7, y4: 0.5, y5: -5, b6: 1}
+  fragment_label_offsets_pt:
+    SGQSVISSSNNK: {y2: -6, b3: 0.5, b4: -6, y3: -1, b5: -7, y4: 0.5, y5: -5, b6: 1}
   xic_legend: {loc: upper left, ncols: 1, bbox_to_anchor: [0.04, 1.0]}
 
 supplementary_data:

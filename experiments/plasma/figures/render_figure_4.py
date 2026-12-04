@@ -458,7 +458,10 @@ def run(config: dict, source: Path, output: Path) -> None:
         None,
         f"PEP {example['dia_pep']:.4g}"
         + ("" if receipt["mirror_pearson"] is None else f", r = {receipt['mirror_pearson']:.2f}"),
-        settings,
+        {
+            "fragment_label_offsets_pt": settings["fragment_label_offsets_pt"][example["dia_sequence"]],
+            "xic_legend": settings["xic_legend"],
+        },
     )
     _place_panels(figure, axes, caption, labelled)
     output.mkdir(parents=True, exist_ok=True)
