@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from alphanovo.utils.io import read_fasta_records
-from experiments.plasma.provenance import mmseqs, summarize_partial_alignments
+from experiments.plasma.provenance import mmseqs
 
 
 @pytest.fixture
@@ -177,11 +177,6 @@ def test_configured_cutoffs_change_partial_alignment_acceptance(alignment):
 
 
 def test_longest_ncbi_alignment_counts_each_peptide_once(tmp_path, alignment):
-    (tmp_path / "queries").mkdir()
-    (tmp_path / "queries/query_map.tsv").write_text("query_id\tpeptide\nq1\tA\nq1\tB\nq2\tA\nq3\tC\n")
-    (tmp_path / "memberships.tsv").write_text(
-        "peptide\tprovenance\nA\tncbi_partial_other\nB\tncbi_partial_other\nC\tuniref90\n"
-    )
     rows = [
         alignment("BCDEF", "BCDEF", sequence="ABCDEF", start=2, identifier="q1", accession="ncbi|one"),
         alignment("ABCDEF", "ABCDEF", identifier="q2", accession="ncbi|two"),
@@ -190,7 +185,12 @@ def test_longest_ncbi_alignment_counts_each_peptide_once(tmp_path, alignment):
     hits = tmp_path / "accepted.tsv"
     output = tmp_path / "counts.tsv"
     pd.DataFrame(rows).to_csv(hits, sep="\t", index=False)
-    summarize_partial_alignments.summarize(tmp_path, hits, output)
+    mmseqs.write_partial_alignments(
+        output,
+        hits,
+        {"q1": {"A", "B"}, "q2": {"A"}, "q3": {"C"}},
+        {"A": "ncbi_partial_other", "B": "ncbi_partial_other", "C": "uniref90"},
+    )
     counts = pd.read_csv(output, sep="\t").set_index("provenance")
     assert counts.loc["ncbi_partial_other"].to_dict() == {"peptides": 2, "one_terminal_residue_missing": 1}
     assert counts.loc["uniref90"].to_dict() == {"peptides": 1, "one_terminal_residue_missing": 0}

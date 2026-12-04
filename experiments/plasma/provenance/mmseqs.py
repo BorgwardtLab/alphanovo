@@ -220,14 +220,52 @@ def assign(directory: Path, peptides: set[str], evidence_path: Path, config: dic
         len(query_peptides),
     )
     state = (defaultdict(set), defaultdict(set), set())
-    if query_peptides:
-        accepted = directory / "accepted_hits.tsv.gz"
-        if config["mmseqs_accepted_hits"] is None:
-            search(directory / "queries/queries.fasta", accepted, config)
-        else:
-            accepted.symlink_to(Path(config["mmseqs_accepted_hits"]).resolve())
-        _accumulate_mmseqs_memberships(accepted, query_peptides, state)
-    return _write_mmseqs_memberships(directory, state)
+    if not query_peptides:
+        return _write_mmseqs_memberships(directory, state)
+    accepted = directory / "accepted_hits.tsv.gz"
+    if config["mmseqs_accepted_hits"] is None:
+        search(directory / "queries/queries.fasta", accepted, config)
+    else:
+        accepted.symlink_to(Path(config["mmseqs_accepted_hits"]).resolve())
+    _accumulate_mmseqs_memberships(accepted, query_peptides, state)
+    categories = _write_mmseqs_memberships(directory, state)
+    write_partial_alignments(directory / "partial_alignments.tsv", accepted, query_peptides, categories)
+    return categories
+
+
+def write_partial_alignments(
+    output: Path, accepted: Path, query_peptides: Mapping[str, set[str]], categories: Mapping[str, str]
+) -> None:
+    """Count each partial-alignment category's peptides whose longest NCBI alignment misses one terminal residue.
+
+    MMseqs2 aligns complete original predictions, and several predictions may represent the same
+    peptide, so each peptide keeps its longest alignment. If equally long alignments exist, the
+    peptide qualifies when any of them covers all but one terminal residue.
+
+    Parameters
+    ----------
+    output : pathlib.Path
+        Destination TSV with ``peptides`` and ``one_terminal_residue_missing`` by ``provenance``.
+    accepted : pathlib.Path
+        Accepted ungapped hits of the stage.
+    query_peptides : Mapping[str, set[str]]
+        Peptides represented by each query, as :func:`write_queries` returns them.
+    categories : Mapping[str, str]
+        Partial-alignment category of each assigned peptide.
+    """
+    hits = pd.read_csv(accepted, sep="\t", usecols=["query", "target", "alnlen", "qlen", "qstart", "qend"])
+    spans = hits.loc[hits.target.str.startswith("ncbi|")].drop(columns="target").drop_duplicates()
+    spans = spans.assign(peptide=spans["query"].map(lambda query: sorted(query_peptides[query]))).explode("peptide")
+    longest = spans.loc[spans.alnlen.eq(spans.groupby("peptide").alnlen.transform("max"))]
+    terminal = (longest.qstart.eq(2) & longest.qend.eq(longest.qlen)) | (
+        longest.qstart.eq(1) & longest.qend.eq(longest.qlen - 1)
+    )
+    assignments = pd.DataFrame({"peptide": list(categories), "provenance": list(categories.values())})
+    assignments["one_terminal_residue_missing"] = assignments.peptide.isin(longest.loc[terminal, "peptide"])
+    counts = assignments.groupby("provenance").agg(
+        peptides=("peptide", "size"), one_terminal_residue_missing=("one_terminal_residue_missing", "sum")
+    )
+    write_tsv_atomic(counts.reset_index(), output)
 
 
 def _accumulate_mmseqs_memberships(accepted: Path, mapping: dict[str, set[str]], state: tuple) -> None:
