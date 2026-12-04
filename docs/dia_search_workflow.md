@@ -94,7 +94,7 @@ uv run python scripts/dia_search.py \
 
 Peptide-length and precursor-charge defaults resolve from `speclib.min_len`, `speclib.max_len`, `speclib.charge_min`, and `speclib.charge_max`. HLA dataset configs use DIA-NN charges 1–4.
 
-The search always passes `--fasta <paths.output_dir>/extended.fasta`, which DIA-NN needs for its modification-site reports. `diann.reannotate` (default `true`) adds `--reannotate`, so DIA-NN reassigns library peptides to proteins by its own digestion of that FASTA. `false` keeps the protein assignments written in the library. Reference forms (`speclib.reference_forms`) require `false`, because reannotation leaves forms outside DIA-NN's digestion without a protein. `diann.individual_mass_acc`, `diann.individual_windows`, and `diann.no_norm` (default `false`) add `--individual-mass-acc`, `--individual-windows`, and `--no-norm`.
+The search always passes `--fasta <paths.extended_fasta>`, which DIA-NN needs for its modification-site reports. `diann.reannotate` (default `true`) adds `--reannotate`, so DIA-NN reassigns library peptides to proteins by its own digestion of that FASTA. `false` keeps the protein assignments written in the library. Reference forms (`speclib.reference_forms`) require `false`, because reannotation leaves forms outside DIA-NN's digestion without a protein. `diann.individual_mass_acc`, `diann.individual_windows`, and `diann.no_norm` (default `false`) add `--individual-mass-acc`, `--individual-windows`, and `--no-norm`.
 
 Override stage resources:
 

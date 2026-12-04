@@ -298,7 +298,7 @@ def _search_stage_inputs(config: DictConfig, steps: tuple[DDASearchStep, ...]) -
         ("FragPipe workflow template", template),
     ]
     if DDASearchStep.EXTEND_FASTA not in steps:
-        required.append(("extended FASTA", output / "extended.fasta"))
+        required.append(("extended FASTA", Path(config.paths.extended_fasta)))
     search.require_files(required)
     _check_workflow_fields(fragpipe_workflow_settings(config, output / "search_inputs" / "target_decoy.faa"))
     return acquisitions
@@ -453,7 +453,7 @@ def prepare_search_inputs(config: DictConfig, acquisitions: list[Path], targets:
 
 
 def _run_search_job(config: DictConfig, acquisitions: list[Path]) -> None:
-    prepared = prepare_search_inputs(config, acquisitions, Path(config.paths.output_dir) / "extended.fasta")
+    prepared = prepare_search_inputs(config, acquisitions, Path(config.paths.extended_fasta))
     scratch_root = None if config.paths.scratch_root is None else Path(config.paths.scratch_root)
     run_dda_search(prepared, scratch_root=scratch_root)
 

@@ -128,10 +128,11 @@ def test_extend_fasta_filters_composed_reference_alternatives(
     dia_config.paths.reference_fastas = [str(reference)]
     dia_config.paths.predictions = [str(predictions)]
     dia_config.filter.mass_equiv_max_substitutions = substitutions
+    dia_config.paths.extended_fasta = str(tmp_path / "selection" / "target.fasta")
 
     search.run_extend_fasta_job(dia_config)
 
-    fasta = (Path(dia_config.paths.output_dir) / "extended.fasta").read_text(encoding="utf-8")
+    fasta = Path(dia_config.paths.extended_fasta).read_text(encoding="utf-8")
     assert ("VEIIANDQGDR" in fasta) is appended
     assert ">reference\nVEIIANNQGNR\n" in fasta
 

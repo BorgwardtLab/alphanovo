@@ -6,6 +6,9 @@ defaults:
 
 search_config: dia_search
 
+speclib:
+  reference_forms: null
+
 roots:
   analysis: ${oc.env:PLASMA_ROOT,/fs/pool/pool-mann-borgwardt/alphanovo/plasma}
   # Run roots of the cohort DDA and DIA searches: the shared reference unless exported elsewhere.

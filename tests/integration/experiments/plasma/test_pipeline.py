@@ -10,6 +10,7 @@ from omegaconf import OmegaConf
 from pyprojroot import here
 from typer.testing import CliRunner
 
+from alphanovo.cli import dia_search, search
 from experiments.plasma.ig_annotation import match_and_number_airr
 from experiments.plasma.provenance import assign_canonical, mmseqs, run_cascade
 from experiments.plasma.provenance.airr_inputs import DONORS
@@ -32,6 +33,16 @@ def test_load_renamed_profile_and_resolved_config(tmp_path, name):
     saved = tmp_path / "resolved.yaml"
     OmegaConf.save(OmegaConf.create(settings), saved)
     assert load_config(saved, "paths") == settings["paths"]
+
+
+def test_reference_search_restarts_from_the_reference_fasta_alone(tmp_path, hydra_config):
+    fasta = tmp_path / "reference.fasta"
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=["+plasma=analysis", f"paths.extended_fasta={fasta}", f"paths.output_dir={tmp_path / 'search'}"],
+    )
+    first = search.select_steps(config, dia_search.DIA_SEARCH_STEPS)[0]
+    assert dia_search._restart_inputs(config, first) == (("extended FASTA", fasta),)
 
 
 @pytest.fixture

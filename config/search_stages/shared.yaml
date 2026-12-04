@@ -6,6 +6,7 @@ paths:
   predictions: []
   reference_fastas: []
   output_dir: null
+  extended_fasta: ${paths.output_dir}/extended.fasta
 
 inference:
   hydra_overrides: []
