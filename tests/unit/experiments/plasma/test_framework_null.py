@@ -69,8 +69,8 @@ def _pair_frame(rows, donors=None):
         donor_count=frame.donors.str.split(",").str.len(),
         locus="IGH",
         cdr="CDR1",
-        left_framework_region="FWR1",
-        right_framework_region="FWR2",
+        left_framework_region="FR1",
+        right_framework_region="FR2",
     )
 
 

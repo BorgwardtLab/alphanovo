@@ -167,8 +167,8 @@ def framework_and_alignment_pipeline(configured_pipeline):
             {
                 "locus": "IGH",
                 "cdr": "CDR1",
-                "left_framework_region": "FWR1",
-                "right_framework_region": "FWR2",
+                "left_framework_region": "FR1",
+                "right_framework_region": "FR2",
                 "left_sequence_aa": "ACDEF",
                 "right_sequence_aa": "WW",
                 "read_count": 1,

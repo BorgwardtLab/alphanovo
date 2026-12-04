@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.plasma.provenance.framework_matching import framework_pairs, ncbi_framework_pairs
+from experiments.plasma.provenance.framework_matching import framework_pairs
 
 REGION_COLUMNS = ["pair_id", "donors", "left_framework_region", "right_framework_region"]
 
@@ -27,7 +27,7 @@ def full_pair_library(airr_path: Path, ncbi_path: Path, donors: list[str]) -> tu
             pair.right_framework_region,
             pair.source_kind,
         )
-        for pair in chain(framework_pairs(airr_path), ncbi_framework_pairs(ncbi_path))
+        for pair in chain(framework_pairs(airr_path, "airr"), framework_pairs(ncbi_path, "ncbi"))
     )
     frame = pd.DataFrame.from_records(
         rows, columns=["left", "right", "donors", "left_framework_region", "right_framework_region", "source"]

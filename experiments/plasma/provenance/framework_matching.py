@@ -16,17 +16,15 @@ Writes ``03_inferred_airr_framework_matches.tsv`` and ``03_non_inferred_airr_pep
 """
 
 import csv
-import gzip
 import json
 import math
-import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import batched, chain
 from pathlib import Path
 from time import monotonic
-from typing import ClassVar, NamedTuple, TextIO
+from typing import ClassVar, NamedTuple
 
 import ahocorasick
 import pandas as pd
@@ -41,13 +39,10 @@ from alphanovo.utils.anchor_bag_matcher import (
 )
 from alphanovo.utils.io import write_tsv_atomic
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.plasma.imgt import PAIR_COLUMNS
 from experiments.plasma.parallel import forked_map, shared_inputs
 from experiments.plasma.provenance.airr_inputs import donor_sort_key
 from experiments.plasma.provenance.framework_support import framework_support, ordered_queries
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, read_mapping_evidence, read_peptides
-
-PEPTIDE_ALPHABET = re.compile(r"^[A-Z]+$")
 
 
 @dataclass(frozen=True)
@@ -74,9 +69,9 @@ class FrameworkPair:
     left_sequence: str
     right_framework_region: str
     right_sequence: str
-    read_count: int
-    donors: tuple[str, ...]
-    source_kind: str = "airr"
+    source_kind: str
+    read_count: int = 0
+    donors: tuple[str, ...] = ()
     source_accessions: tuple[str, ...] = ()
     source_domain_ids: tuple[str, ...] = ()
     source_sequence_ids: tuple[str, ...] = ()
@@ -270,95 +265,39 @@ class _FrameworkEntry:
     supports: tuple[_FrameworkSupport, ...]
 
 
-def _amino_acid_sequence(sequence: str, *, field_name: str) -> str:
-    value = sequence.strip().upper()
-    if not value or PEPTIDE_ALPHABET.fullmatch(value) is None:
-        raise ValueError(f"invalid amino-acid sequence in {field_name}: {sequence!r}")
-    return value
-
-
-def _open_pair_table(path: Path) -> TextIO:
-    if path.suffix == ".gz":
-        return gzip.open(path, mode="rt", encoding="utf-8", newline="")
-    return path.open(encoding="utf-8", newline="")
-
-
-def framework_pairs(path: Path) -> Iterator[FrameworkPair]:
-    """Read donor AIRR framework pairs, rejecting nonpositive read counts and inconsistent donors.
+def framework_pairs(path: Path, source_kind: str) -> Iterator[FrameworkPair]:
+    """Read the framework pairs of donor AIRR records or of annotated NCBI antibody domains.
 
     Parameters
     ----------
     path : Path
-        Tab-separated pair table, optionally gzipped, with the IMGT pair columns.
+        Tab-separated pair table. AIRR tables give read counts and comma-separated donors,
+        NCBI tables JSON lists of accessions, domain IDs and sequence IDs.
+    source_kind : {"airr", "ncbi"}
+        Source of the pairs.
 
     Returns
     -------
     iterator of FrameworkPair
-        Pairs in table order with sorted donors and ``FR`` region names.
+        Pairs in table order with sorted donors and source identifiers.
     """
-    with _open_pair_table(path) as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
-        missing = set(PAIR_COLUMNS) - set(reader.fieldnames or ())
-        if missing:
-            raise ValueError(f"{path} lacks paired-framework columns: {sorted(missing)}")
-        for row_order, row in enumerate(reader):
-            read_count = int(row["read_count"])
-            donor_count = int(row["donor_count"])
-            if read_count < 1:
-                raise ValueError(f"{path} has non-positive read_count: {row}")
-            donors = tuple(sorted(row["donors"].split(",")))
-            if not donors or "" in donors:
-                raise ValueError(f"{path} has an empty donor: {row}")
-            if donor_count != len(donors) or len(set(donors)) != donor_count:
-                raise ValueError(f"{path} donor_count disagrees with donors: {row}")
+    with path.open(newline="") as handle:
+        for row_order, row in enumerate(csv.DictReader(handle, delimiter="\t")):
+            if source_kind == "airr":
+                sources = {"read_count": int(row["read_count"]), "donors": tuple(sorted(row["donors"].split(",")))}
+            else:
+                sources = {
+                    name: tuple(sorted(set(json.loads(row[name]))))
+                    for name in ("source_accessions", "source_domain_ids", "source_sequence_ids")
+                }
             yield FrameworkPair(
                 locus=row["locus"],
                 cdr=row["cdr"],
-                left_framework_region=row["left_framework_region"].replace("FWR", "FR"),
-                left_sequence=_amino_acid_sequence(row["left_sequence_aa"], field_name="left_sequence_aa"),
-                right_framework_region=row["right_framework_region"].replace("FWR", "FR"),
-                right_sequence=_amino_acid_sequence(row["right_sequence_aa"], field_name="right_sequence_aa"),
-                read_count=read_count,
-                donors=donors,
-                row_order=row_order,
-            )
-
-
-def ncbi_framework_pairs(path: Path) -> Iterator[FrameworkPair]:
-    """Read framework pairs of annotated NCBI antibody domains with their source identifiers.
-
-    Parameters
-    ----------
-    path : Path
-        Tab-separated pair table with JSON lists of accessions, domain IDs and sequence IDs.
-
-    Returns
-    -------
-    iterator of FrameworkPair
-        Pairs in table order, without reads or donors.
-    """
-    with _open_pair_table(path) as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
-        required = {*PAIR_COLUMNS[:6], "source_accessions", "source_domain_ids", "source_sequence_ids"}
-        if missing := required - set(reader.fieldnames or ()):
-            raise ValueError(f"{path} lacks NCBI framework columns: {sorted(missing)}")
-        for row_order, row in enumerate(reader):
-            sources = {}
-            for name in ("source_accessions", "source_domain_ids", "source_sequence_ids"):
-                values = json.loads(row[name])
-                if not isinstance(values, list) or not values or any(not isinstance(v, str) or not v for v in values):
-                    raise ValueError(f"{path} has invalid {name}")
-                sources[name] = tuple(sorted(set(values)))
-            yield FrameworkPair(
-                locus=row["locus"],
-                cdr=row["cdr"],
-                left_framework_region=row["left_framework_region"].replace("FWR", "FR"),
-                left_sequence=_amino_acid_sequence(row["left_sequence_aa"], field_name="left_sequence_aa"),
-                right_framework_region=row["right_framework_region"].replace("FWR", "FR"),
-                right_sequence=_amino_acid_sequence(row["right_sequence_aa"], field_name="right_sequence_aa"),
-                read_count=0,
-                donors=(),
-                source_kind="ncbi",
+                left_framework_region=row["left_framework_region"],
+                left_sequence=row["left_sequence_aa"],
+                right_framework_region=row["right_framework_region"],
+                right_sequence=row["right_sequence_aa"],
+                source_kind=source_kind,
                 row_order=row_order,
                 **sources,
             )
@@ -1042,9 +981,9 @@ def _build_framework_library(
     config: OverlapConfig, ordered: OrderedBoundaryIndex, bags: BagBoundaryIndex
 ) -> tuple[_FrameworkEntry, ...]:
     groups = {}
-    sources = [framework_pairs(config.airr_framework_pairs_path)]
+    sources = [framework_pairs(config.airr_framework_pairs_path, "airr")]
     if config.ncbi_framework_pairs_path is not None:
-        sources.append(ncbi_framework_pairs(config.ncbi_framework_pairs_path))
+        sources.append(framework_pairs(config.ncbi_framework_pairs_path, "ncbi"))
     pairs = (
         (pair, normalize_peptide_sequence(pair.left_sequence), normalize_peptide_sequence(pair.right_sequence))
         for pair in chain.from_iterable(sources)
