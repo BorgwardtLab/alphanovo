@@ -20,7 +20,7 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_UNCALIBRATED_SCORE,
 )
 from alphanovo.utils.fragpipe import write_fragpipe_manifest
-from alphanovo.utils.io import concatenate_files, json2dict
+from alphanovo.utils.io import concatenate_files, dict2json, json2dict
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 CANDIDATE_SCOPES = ("pooled", "A", "B", "C", "all12")
@@ -32,22 +32,6 @@ PREDICTION_COLUMNS = frozenset(
         PREDICTION_COLUMN_UNCALIBRATED_SCORE,
     }
 )
-
-
-def write_json(path: Path, value: dict) -> None:
-    """Save the paths and settings for a completed step.
-
-    Parameters
-    ----------
-    path : Path
-        New JSON file; its parent directories are created and an existing file is not overwritten.
-    value : dict
-        Record to write.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("x") as handle:
-        json.dump(value, handle, indent=2, sort_keys=True, allow_nan=False)
-        handle.write("\n")
 
 
 def read_cohort(path: Path) -> list[dict]:
@@ -262,7 +246,7 @@ def prepare_inputs(config: dict) -> Path:
         "searches": search_populations(rows, config["folds"]),
     }
 
-    write_json(destination / "COMPLETE.json", value)
+    dict2json(value, destination / "COMPLETE.json")
     return destination / "COMPLETE.json"
 
 
@@ -351,7 +335,7 @@ def prepare_reference_searches(config: dict) -> Path:
         (root / "searches").mkdir()
         for search in record["searches"]:
             (root / "searches" / search["name"]).symlink_to(here() / config["reference_searches"] / search["name"])
-    write_json(root / "REFERENCE.json", record)
+    dict2json(record, root / "REFERENCE.json")
     return root / "REFERENCE.json"
 
 
@@ -398,7 +382,7 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> None:
         "selection": config["selection"],
     }
 
-    write_json(root / "PREPARED.json", record)
+    dict2json(record, root / "PREPARED.json")
 
 
 def search_one(config: dict, name: str) -> None:

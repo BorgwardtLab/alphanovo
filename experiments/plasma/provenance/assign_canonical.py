@@ -24,7 +24,7 @@ from loguru import logger
 
 from alphanovo.cli.extend_fasta import FilterOptions, load_filtered_prediction_rows, prediction_sequences
 from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search
-from alphanovo.utils.io import write_json_atomic, write_tsv_atomic
+from alphanovo.utils.io import dict2json, write_tsv_atomic
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.accepted_report import read_accepted_report
@@ -457,7 +457,7 @@ def run(config: dict) -> None:
     }
     for filename, table in outputs.items():
         write_tsv_atomic(table, assignment.output_dir / filename)
-    write_json_atomic(
+    dict2json(
         _canonical_manifest(assignment, outputs, excluded_controls),
         assignment.output_dir / "01_provenance_manifest.json",
     )

@@ -27,8 +27,7 @@ from omegaconf import OmegaConf
 
 from alphanovo.entrapment.accepted_psms import appended_only, passes_percolator_probability, read_target_rows
 from alphanovo.utils import peptides
-from alphanovo.utils.io import json2dict
-from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
+from alphanovo.utils.io import dict2json, json2dict
 
 SOURCE_FLAGS = ("reference_assignment", "appended_assignment")
 POOLED_SEARCHES = {"AN\N{MINUS SIGN}": "pooled_standard", "AN+": "pooled_augmented"}
@@ -210,7 +209,7 @@ def aggregate_results(run_root: Path, output: Path) -> None:
         ignore_index=True,
     )
     reinjection.to_parquet(output / "reinjection_observations.parquet", index=False)
-    write_json(output / "reinjection_yields.json", {"per_fold": heldout_yields(reinjection)})
+    dict2json({"per_fold": heldout_yields(reinjection)}, output / "reinjection_yields.json")
     accepted = {
         search: pd.read_parquet(searches / name / "accepted.parquet") for search, name in POOLED_SEARCHES.items()
     }
@@ -218,5 +217,5 @@ def aggregate_results(run_root: Path, output: Path) -> None:
     reports = {
         search: pd.read_parquet(searches / name / "peptide_report.parquet") for search, name in POOLED_SEARCHES.items()
     }
-    write_json(output / "pooled_endpoints.json", pooled_endpoints(accepted, reports))
+    dict2json(pooled_endpoints(accepted, reports), output / "pooled_endpoints.json")
     logger.info("Completed Figure 5 report aggregation: {}", output)

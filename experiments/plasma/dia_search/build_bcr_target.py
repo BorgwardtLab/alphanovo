@@ -11,7 +11,7 @@ from typing import Annotated
 import typer
 from loguru import logger
 
-from alphanovo.utils.io import atomic_output_path, read_fasta_records, write_json_atomic
+from alphanovo.utils.io import atomic_output_path, dict2json, read_fasta_records
 from alphanovo.utils.logging import configure_logging
 from experiments.plasma.provenance.airr_inputs import DONORS
 from experiments.plasma.provenance.provenance_common import sequence_id
@@ -58,7 +58,7 @@ def main(
         "bcr_literal_sequences": len(sequences),
         "combined_target_records": reference_count + len(sequences),
     }
-    write_json_atomic(counts, output_dir / "database_counts.json")
+    dict2json(counts, output_dir / "database_counts.json")
     logger.info("Pooled repertoire search database counts: {}", counts)
 
 

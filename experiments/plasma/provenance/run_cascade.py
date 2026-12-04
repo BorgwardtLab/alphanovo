@@ -15,7 +15,7 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from alphanovo.utils.io import write_json_atomic, write_tsv_atomic
+from alphanovo.utils.io import dict2json, write_tsv_atomic
 from alphanovo.utils.logging import configure_logging
 from experiments.plasma.provenance import framework_matching, mmseqs
 from experiments.plasma.provenance.framework_ncbi import prepare_ncbi_framework_pairs
@@ -125,7 +125,7 @@ def run(config: dict) -> None:
         pd.DataFrame(sorted(assignments.items()), columns=["peptide", "provenance"]), output / "peptide_provenance.tsv"
     )
     _write_peptides(output / "residual.tsv", residual)
-    write_json_atomic(
+    dict2json(
         {
             "order": ["canonical", *(name for name, _ in STAGES), "unassigned"],
             "config": settings,

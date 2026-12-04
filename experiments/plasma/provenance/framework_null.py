@@ -16,7 +16,7 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.anchor_bag_matcher import element_width, render_pattern
-from alphanovo.utils.io import load_obj, save_obj, write_json_atomic, write_tsv_atomic
+from alphanovo.utils.io import dict2json, load_obj, save_obj, write_tsv_atomic
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.parallel import forked_map, shared_inputs
@@ -386,7 +386,7 @@ def prepare(config: dict) -> None:
     write_tsv_atomic(donor_library_sizes(annotations, pair_table, donors), output / "framework_library_by_donor.tsv")
     save_obj(output / "library-complete.pkl", (sequences, pairs))
     save_obj(output / "library-donors.pkl", {"donors": donors, "pair_donors": pair_donors, "membership": membership})
-    write_json_atomic(
+    dict2json(
         {
             "randomization": RANDOMIZATION,
             "peptides": peptides,

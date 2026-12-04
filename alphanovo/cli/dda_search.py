@@ -239,7 +239,7 @@ def _execute_search(config: DictConfig, *, scratch_root: Path | None = None) -> 
             },
             "command": command,
         }
-        dict2json(completed, str(stage / "COMPLETE.json"))
+        dict2json(completed, stage / "COMPLETE.json")
         return completed
 
 
