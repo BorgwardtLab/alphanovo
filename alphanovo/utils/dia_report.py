@@ -1,7 +1,7 @@
 """Shared DIA-NN report loading helpers."""
 
 from collections.abc import Collection, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
@@ -41,10 +41,6 @@ class DIAReportPolicy:
             raise ValueError("min_peptide_length must be positive")
         if any(not 0 <= limit <= 1 for limit in self.enabled_thresholds.values()):
             raise ValueError("Confidence thresholds must lie within [0, 1]")
-
-    def to_dict(self) -> dict[str, float | int | None]:
-        """Return the configured thresholds, including disabled filters."""
-        return asdict(self)
 
     @property
     def enabled_thresholds(self) -> dict[str, float]:

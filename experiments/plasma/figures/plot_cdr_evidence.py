@@ -65,7 +65,7 @@ def draw_region_context(ax: plt.Axes, example: dict) -> None:
                 (left, 0.86),
                 right - left,
                 0.30,
-                facecolor="none" if name == "UNANNOTATED" else CDR_COLORS.get(name, FRAMEWORK_COLOR),
+                facecolor=CDR_COLORS.get(name, FRAMEWORK_COLOR),
                 edgecolor="none",
             )
         )
@@ -129,7 +129,7 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
                 (lo, REGION_BAND[0]),
                 hi - lo,
                 REGION_BAND[1],
-                facecolor="none" if name == "UNANNOTATED" else CDR_COLORS.get(name, FRAMEWORK_COLOR),
+                facecolor=CDR_COLORS.get(name, FRAMEWORK_COLOR),
                 edgecolor="none",
             )
         )
@@ -138,7 +138,7 @@ def draw_sequence_zoom(ax: plt.Axes, example: dict, fragments: pd.DataFrame) -> 
         ax.text(
             (lo + hi) / 2,
             REGION_LABEL,
-            name.replace("UNANNOTATED", "Unannotated"),
+            name,
             ha="center",
             va="bottom",
             fontsize=SMALL,

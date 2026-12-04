@@ -1,7 +1,6 @@
 import pandas as pd
 import pytest
 
-from alphanovo.utils.dia_report import DIAReportPolicy
 from experiments.plasma.figures import prepare_figure_data, prepare_pep_distribution, prepare_supplementary_data
 
 
@@ -55,14 +54,7 @@ def test_donor_counts_keep_any_own_and_own_only_repertoire_matches_distinct(tmp_
         ],
         columns=["peptide", "plasma_donor", "locus", "display_positions"],
     )
-    eligible, coverage = prepare_figure_data._own_airr_coverage(
-        population.loc[population.own_repertoire, keys], placements
-    )
-    assert set(eligible.loc[eligible.placed, ["peptide", "plasma_donor"]].itertuples(index=False, name=None)) == {
-        ("CANONICAL_DIRECT", "Ind1"),
-        ("SHARED_REPERTOIRES", "Ind1"),
-    }
-    assert set(eligible.loc[~eligible.placed, "peptide"]) == {"INFERRED", "REPORT_SHARED"}
+    coverage = prepare_figure_data._own_airr_coverage(population.loc[population.own_repertoire, keys], placements)
     assert coverage.set_index(["locus", "display_position"]).donor_peptide_pairs.to_dict() == {
         ("IGK", 31): 1,
         ("IGK", 32): 2,
@@ -159,11 +151,10 @@ def test_prepared_pep_histogram_retains_repeated_hits_and_includes_endpoints(tmp
         hits[["Stripped.Sequence", "provenance"]].drop_duplicates().rename(columns={"Stripped.Sequence": "peptide"})
     )
     assignments.to_csv(tmp_path / "peptide_provenance.tsv", sep="\t", index=False)
-    policy = DIAReportPolicy(global_q_value_max=None, pep_value_max=0.01, min_peptide_length=9)
     output = tmp_path / "pep_distribution"
     prepare_pep_distribution.run(
         {
-            "acceptance_policy": policy.to_dict(),
+            "acceptance_policy": {"global_q_value_max": None, "pep_value_max": 0.01, "min_peptide_length": 9},
             "projection": {"report_path": str(report)},
             "provenance": {"output_dir": str(tmp_path)},
             "figure_inputs_dir": str(tmp_path),

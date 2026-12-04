@@ -92,7 +92,7 @@ def run(config: dict, output_dir: Path) -> None:
     population = _donor_peptide_population(observations, support, annotations, assignments)
     _write_donor_counts(population, output_dir)
     own_matches = population.loc[population.own_repertoire, ["peptide", "plasma_donor"]]
-    _, coverage = _own_airr_coverage(own_matches, pd.read_csv(imgt_placements, sep="\t", keep_default_na=False))
+    coverage = _own_airr_coverage(own_matches, pd.read_csv(imgt_placements, sep="\t", keep_default_na=False))
     coverage.to_csv(output_dir / "own_airr_imgt_coverage.tsv", sep="\t", index=False)
     logger.info("Prepared figure data for {} peptides in {}", len(annotations), output_dir)
 
@@ -157,21 +157,13 @@ def _inferred_support_analysis(cascade_dir: Path) -> FrameworkCounts:
         **{key: (key, "sum") for key in tiers},
         match_groups=("match_groups", "sum"),
     ).sort_values(["distinct_peptides", "match_groups", *record_keys], ascending=[False, False, True, True, True, True])
-    record_counts = {
-        **{f"{source}_copy_records": associations.framework_source.eq(source) for source in ("airr", "ncbi")},
-        **{f"fwr{level}_copy_records": associations.framework_region.eq(f"FR{level}") for level in range(1, 5)},
-    }
-    peptides = associations.assign(
-        framework_support=support, support_tier=associations.peptide.map(categories), **record_counts
-    )
     peptide_framework_copies = (
-        peptides.groupby("peptide", as_index=False)
+        associations.assign(framework_support=support)
+        .groupby("peptide", as_index=False)
         .agg(
             framework_support=("framework_support", "first"),
-            support_tier=("support_tier", "first"),
             distinct_framework_copy_records=("peptide", "size"),
             distinct_literal_framework_sequences=("framework_sequence", "nunique"),
-            **{key: (key, "sum") for key in record_counts},
         )
         .sort_values(["distinct_framework_copy_records", "peptide"], ascending=[False, True])
     )
@@ -264,7 +256,7 @@ def _ring_counts(annotations: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def _own_airr_coverage(eligible: pd.DataFrame, placements: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+def _own_airr_coverage(eligible: pd.DataFrame, placements: pd.DataFrame) -> pd.DataFrame:
     pair_keys = ["peptide", "plasma_donor"]
     selected = placements.merge(eligible, on=pair_keys, validate="many_to_one")
     selected = selected.loc[selected.display_positions.fillna("").ne("")].copy()
@@ -274,11 +266,8 @@ def _own_airr_coverage(eligible: pd.DataFrame, placements: pd.DataFrame) -> tupl
     if not bins.display_position.between(1, 128).all():
         raise ValueError("Schematic IMGT positions must be within 1-128")
     bins = bins.drop_duplicates([*pair_keys, "locus", "display_position"])
-    mapped = selected[pair_keys].drop_duplicates().assign(placed=True)
-    eligible = eligible.merge(mapped, on=pair_keys, how="left", validate="one_to_one")
-    eligible["placed"] = eligible.placed.notna()
     coverage = bins.groupby(["locus", "display_position"]).size()
-    return eligible, coverage.rename("donor_peptide_pairs").reset_index()
+    return coverage.rename("donor_peptide_pairs").reset_index()
 
 
 if __name__ == "__main__":
