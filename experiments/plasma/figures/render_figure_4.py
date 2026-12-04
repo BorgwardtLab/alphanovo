@@ -58,7 +58,7 @@ HEADINGS = (
     ("f", "DIA fragments"),
 )
 CATEGORY_LABELS = {
-    "reference": "Reference",
+    "canonical": "Reference",
     "airr": "\n".join(GROUPS["airr"].rsplit(" ", 1)),
     "no_direct": "No direct evidence",
     "inferred_airr_fr5": "FR: 5",

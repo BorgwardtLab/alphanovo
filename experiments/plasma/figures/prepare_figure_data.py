@@ -17,9 +17,9 @@ from experiments.plasma.figures import prepare_pep_distribution, prepare_search_
 from experiments.plasma.provenance.provenance_common import load_config
 
 PARTIAL_ALIGNMENT_CATEGORIES = ("uniref90", "ncbi_partial_ig", "ncbi_partial_other")
-INNER_ORDER = ("reference", "airr", "ncbi_ig", "ncbi_other", "no_direct")
+INNER_ORDER = ("canonical", "airr", "ncbi_ig", "ncbi_other", "no_direct")
 OUTER_ORDER = (
-    "reference",
+    "canonical",
     "airr",
     "ncbi_ig",
     "ncbi_other",
@@ -179,12 +179,11 @@ def _assign_display_categories(annotations: pd.DataFrame, support_categories: di
     inferred = set(annotations.loc[annotations.provenance.eq("inferred_airr"), "peptide"])
     if set(support_categories) != inferred:
         raise ValueError("Inferred IG support categories do not partition the inferred population")
-    display_provenance = annotations.provenance.replace({"canonical": "reference"})
-    annotations["inner_category"] = display_provenance.where(
-        display_provenance.isin(("reference", "ncbi_ig", "ncbi_other", "airr")),
+    annotations["inner_category"] = annotations.provenance.where(
+        annotations.provenance.isin(("canonical", "ncbi_ig", "ncbi_other", "airr")),
         "no_direct",
     )
-    annotations["outer_category"] = display_provenance.replace(
+    annotations["outer_category"] = annotations.provenance.replace(
         dict.fromkeys(PARTIAL_ALIGNMENT_CATEGORIES, "partial_alignment")
     )
     inferred_rows = annotations.provenance.eq("inferred_airr")

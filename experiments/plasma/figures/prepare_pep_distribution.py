@@ -10,7 +10,7 @@ from experiments.plasma.accepted_report import read_accepted_report
 from experiments.plasma.protein_origins import split_entrapment_observations
 from experiments.plasma.provenance.provenance_common import load_config
 
-GROUPS = {"reference": "Reference/shared hits", "airr": "Donor BCR sequencing", "inferred_airr": "Possible IG"}
+GROUPS = {"canonical": "Reference/shared hits", "airr": "Donor BCR sequencing", "inferred_airr": "Possible IG"}
 
 
 def _join_hits(report: pd.DataFrame, provenance: pd.DataFrame) -> pd.DataFrame:
@@ -89,7 +89,6 @@ def run(config: dict) -> None:
         usecols=["peptide", "provenance"],
         keep_default_na=False,
     )
-    assignments["provenance"] = assignments.provenance.replace({"canonical": "reference"})
     hits = _join_hits(accepted, assignments)
     histogram, summary = _histogram(hits, config["acceptance_policy"]["pep_value_max"])
     output_dir = Path(config["figure_inputs_dir"]) / "pep_distribution"

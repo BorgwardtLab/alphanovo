@@ -175,5 +175,5 @@ def test_prepared_pep_histogram_retains_repeated_hits_and_includes_endpoints(tmp
         assert category.hits.iloc[0] == 2
         assert category.hits.iloc[-1] == 1
     summary = pd.read_csv(output / "summary.tsv", sep="\t").set_index("category")
-    assert summary.hits.to_dict() == {"reference": 3, "airr": 3, "inferred_airr": 3}
+    assert summary.hits.to_dict() == {"canonical": 3, "airr": 3, "inferred_airr": 3}
     assert summary.peptides.tolist() == [2, 2, 2]
