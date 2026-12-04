@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 from alphanovo.utils.dia_report import DIAReportPolicy
+from experiments.dark_immunopeptidome.mpnst_dia import identifier_kind
 from experiments.entrapment.intact import reference_form_pairs, reference_form_targets
 from experiments.plasma.dia_search import shuffled_entrapment as controls
 from experiments.plasma.figures import prepare_search_yield
@@ -98,7 +99,9 @@ def test_reference_form_pairs_move_each_form_with_its_residue(pairs):
     ],
 )
 def test_reference_forms_count_only_the_forms_outside_the_digest(pairs, library_forms, observed, discoveries):
-    summary = controls.summarize_report(_report(ALPHANOVO_HIT, observed), RECEIPT, POLICY, 30, pairs, library_forms)
+    summary = controls.summarize_report(
+        _report(ALPHANOVO_HIT, observed), RECEIPT, POLICY, 30, pairs, library_forms, lambda _: True
+    )
     pooled = summary.loc[summary.panel.eq("reference_forms") & summary.scope.eq("pooled")].iloc[0]
     assert (pooled.database_targets, pooled.database_controls) == (1, 1)
     assert discoveries == (pooled.N_T, pooled.N_E)
@@ -106,11 +109,30 @@ def test_reference_forms_count_only_the_forms_outside_the_digest(pairs, library_
 
 def test_reference_form_hits_leave_the_alphanovo_rows_unchanged(pairs, library_forms):
     alone, beside = (
-        controls.summarize_report(_report(ALPHANOVO_HIT, *rows), RECEIPT, POLICY, 30, pairs, library_forms)
+        controls.summarize_report(
+            _report(ALPHANOVO_HIT, *rows), RECEIPT, POLICY, 30, pairs, library_forms, lambda _: True
+        )
         for rows in ((), (REFERENCE_DEAMIDATED, CONTROL_UNMODIFIED, CONTROL_DEAMIDATED))
     )
     pd.testing.assert_frame_equal(alone.loc[alone.panel.eq("alphanovo")], beside.loc[beside.panel.eq("alphanovo")])
     assert alone.loc[alone.panel.eq("alphanovo") & alone.scope.eq("pooled"), "N_T"].item() == 1
+
+
+@pytest.mark.parametrize(
+    ("proteins", "mpnst_rule_counts"),
+    [("a|alphanovo_nc_1|alphanovo_nc_1;ORF_7", 1), ("a|alphanovo_nc_1|alphanovo_nc_1;ORF_7;P12345", 0)],
+)
+def test_mpnst_rule_drops_an_appended_detection_only_beside_a_canonical_protein(
+    pairs, library_forms, proteins, mpnst_rule_counts
+):
+    report = _report((proteins, ALPHANOVO_TARGET, ALPHANOVO_TARGET))
+    every_protein, mpnst_rule = (
+        controls.summarize_report(report, RECEIPT, POLICY, 30, pairs, library_forms, kept_protein)
+        for kept_protein in (lambda _: True, lambda identifier: identifier_kind(identifier, set()) != "other")
+    )
+    pooled = every_protein.panel.eq("alphanovo") & every_protein.scope.eq("pooled")
+    assert every_protein.loc[pooled, "N_T"].item() == 0
+    assert mpnst_rule.loc[pooled, "N_T"].item() == mpnst_rule_counts
 
 
 def test_search_yield_separates_peptides_seen_only_as_reference_forms(tmp_path):

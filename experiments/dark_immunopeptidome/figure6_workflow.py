@@ -35,6 +35,7 @@ from pyprojroot import here
 
 from alphanovo.cli import candidate_selection, dia_search, search
 from experiments.dark_immunopeptidome import evidence, render, tables
+from experiments.dark_immunopeptidome.mpnst_dia import contaminant_accessions, identifier_kind
 from experiments.plasma.dia_search import shuffled_entrapment
 
 CONFIG = Path(__file__).with_name("figures.yaml")
@@ -79,12 +80,20 @@ def prepare_controls(config: DictConfig) -> None:
 def estimate_fdp(config: DictConfig) -> None:
     """Write the false discovery proportions of the AlphaNovo and reference-form panels.
 
+    Only a canonical or contaminant protein beside an appended peptide drops the detection from the
+    AlphaNovo panel. Peptides that only noncanonical reference entries hold are appended as
+    ``alphanovo_nc`` records, and HLA reannotation names those entries beside them.
+
     Parameters
     ----------
     config : omegaconf.DictConfig
         Workflow configuration with the ``shuffled_entrapment`` and ``acceptance_policy`` sections.
     """
-    shuffled_entrapment.analyze(cast("dict", OmegaConf.to_container(config, resolve=True)))
+    settings = cast("dict", OmegaConf.to_container(config, resolve=True))
+    contaminants = contaminant_accessions(
+        [Path(path) for path in settings["shuffled_entrapment"]["contaminant_fastas"]]
+    )
+    shuffled_entrapment.analyze(settings, lambda identifier: identifier_kind(identifier, contaminants) != "other")
 
 
 def run_stage(config: DictConfig, stage: Callable[[Path, float], None]) -> None:

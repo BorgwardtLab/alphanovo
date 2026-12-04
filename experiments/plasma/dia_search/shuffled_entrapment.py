@@ -10,6 +10,7 @@ reference digestion leaves out of the library count.
 
 import json
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -439,6 +440,7 @@ def summarize_report(  # noqa: PLR0913
     max_length: int,
     reference_pairs: pd.DataFrame,
     library_forms: pd.DataFrame,
+    kept_protein: Callable[[str], bool],
 ) -> pd.DataFrame:
     """Apply plasma acceptance and shared FDP estimators to pooled and per-run hits of both panels.
 
@@ -456,6 +458,9 @@ def summarize_report(  # noqa: PLR0913
         ``reference_form_pairs.tsv`` of the preparation.
     library_forms : pandas.DataFrame
         Reference forms in the library, from :func:`read_library_reference_forms`.
+    kept_protein : callable
+        Whether a ``Protein.Ids`` identifier stays in the assignment the AlphaNovo panel reads. A
+        detection on an appended entry whose assignment keeps a reference protein leaves the panel.
 
     Returns
     -------
@@ -474,12 +479,11 @@ def summarize_report(  # noqa: PLR0913
         raise ValueError("No target/control pairs in the counted length range")
     accepted = filter_accepted_report(frame, policy)
     accepted = accepted.loc[accepted["Stripped.Sequence"].str.len() <= max_length]
+    proteins = accepted["Protein.Ids"].map(lambda ids: ";".join(filter(kept_protein, ids.split(";"))))
     panels = [
         (
             "alphanovo",
-            flag_entrapment_hits(
-                accepted, accepted["Protein.Ids"], accepted["Stripped.Sequence"], policy.min_peptide_length
-            ),
+            flag_entrapment_hits(accepted, proteins, accepted["Stripped.Sequence"], policy.min_peptide_length),
             targets,
             controls,
             pairs,
@@ -547,13 +551,16 @@ def prepare(config: dict) -> None:
     )
 
 
-def analyze(settings: dict) -> None:
+def analyze(settings: dict, kept_protein: Callable[[str], bool]) -> None:
     """Write pooled and per-run FDP percentages and their counted populations.
 
     Parameters
     ----------
     settings : dict
         Resolved configuration with the ``shuffled_entrapment`` and ``acceptance_policy`` sections.
+    kept_protein : callable
+        Whether a ``Protein.Ids`` identifier stays in the AlphaNovo panel assignment, as for
+        :func:`summarize_report`.
     """
     config = settings["shuffled_entrapment"]
     policy = DIAReportPolicy(**settings["acceptance_policy"])
@@ -576,6 +583,7 @@ def analyze(settings: dict) -> None:
         config["library_max_length"],
         pd.read_csv(receipt["reference_forms"]["pairs_table"], sep="\t", dtype=str, keep_default_na=False),
         read_library_reference_forms(Path(config["library_reference_forms"])),
+        kept_protein,
     )
     output_dir = Path(config["analysis_dir"])
     output_dir.mkdir(parents=True, exist_ok=False)
@@ -592,8 +600,11 @@ def prepare_command(config_path: Path = typer.Option(..., exists=True, dir_okay=
 
 @app.command("analyze")
 def analyze_command(config_path: Path = typer.Option(..., exists=True, dir_okay=False)) -> None:
-    """Summarize the entrapment search from a plasma configuration file."""
-    analyze(load_config(config_path))
+    """Summarize the entrapment search from a plasma configuration file.
+
+    Every reference protein beside an appended peptide drops the detection from the AlphaNovo panel.
+    """
+    analyze(load_config(config_path), lambda _: True)
 
 
 if __name__ == "__main__":

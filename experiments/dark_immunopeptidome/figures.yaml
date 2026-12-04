@@ -91,6 +91,7 @@ figure6:
     appended_forms: ${figure6.shuffled_entrapment.target_dir}/appended_forms.tsv
     report: ${figure6.inputs.report}
     library_reference_forms: ${search_dir}/speclib.reference_forms.tsv
+    contaminant_fastas: ${figure6.inputs.contaminant_fastas}
     analysis_dir: ${output_root}/fdp
   settings:
     max_pep: 0.01
