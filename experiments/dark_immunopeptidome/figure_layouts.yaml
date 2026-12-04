@@ -54,6 +54,7 @@ figure6:
     - - 0.0
       - 1.0
   fragment_label_offsets_pt:
+    b2: -5.5
     y7: 7.2
     b8: 1.8
   xic_legend:
