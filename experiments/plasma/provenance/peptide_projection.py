@@ -8,7 +8,6 @@ length-changing isobaric substitutions (N/GG) keep their residue correspondence 
 ``framework_support`` carries residue support onto them.
 """
 
-import re
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -24,11 +23,7 @@ from alphanovo.utils.anchor_bag_matcher import (
     render_pattern,
     whole_pattern_match,
 )
-from alphanovo.utils.mass_equivalent import (
-    build_swap_table,
-    generate_variants,
-    modified_token_residue,
-)
+from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 
@@ -93,15 +88,11 @@ def _atomic_variants(fragment: str, substitutions: int) -> frozenset[str]:
     return frozenset(generate_variants(fragment, _swap_table(), substitutions))
 
 
-def mass_alignment_steps(  # noqa: PLR0913
-    original: str, variant: str, i: int, j: int, remaining: int, *, cam_sites: frozenset[int] = frozenset()
-) -> set[tuple[int, int, int]]:
+def mass_alignment_steps(original: str, variant: str, i: int, j: int, remaining: int) -> set[tuple[int, int, int]]:
     """Return reachable source and target coordinates with their remaining substitution budgets."""
     result = set()
     if i < len(original) and j < len(variant) and original[i] == variant[j]:
         result.add((i + 1, j + 1, remaining))
-    if i in cam_sites and variant[j : j + 2] in {"CG", "GC"}:
-        result.add((i + 1, j + 2, remaining))
     for cost in range(1, remaining + 1):
         for width in range(1, min(cost + 1, len(original) - i) + 1):
             fragment = original[i : i + width]
@@ -112,40 +103,7 @@ def mass_alignment_steps(  # noqa: PLR0913
     return result
 
 
-def carbamidomethyl_sites(original: str, modified: str) -> frozenset[int]:
-    """Return zero-based positions of carbamidomethylated cysteines in the recorded prediction."""
-    elements = re.findall(r"\[[^\]]+\]|[A-Z]", modified)
-    if "".join(elements) != modified:
-        raise ValueError(f"Invalid recorded modified peptide: {modified}")
-    residues, sites = [], set()
-    for element in elements:
-        aa = modified_token_residue(element[1:-1]) if element.startswith("[") else element
-        if element == "[Carbamidomethyl@C]":
-            sites.add(len(residues))
-        residues.extend(aa)
-    if normalize_peptide_sequence("".join(residues)) != original:
-        raise ValueError("Recorded modified peptide does not match its original sequence")
-    return frozenset(sites)
-
-
-def cam_profile_steps(original: str, target: str, state: tuple, sites: frozenset[int]) -> set:
-    """Advance by a literal residue or a required expansion at a carbamidomethylated site."""
-    i, j, remaining = state
-    if i in sites:
-        return {(i + 1, j + 2, remaining)} if target[j : j + 2] in {"CG", "GC"} else set()
-    if i < len(original) and j < len(target) and original[i] == target[j]:
-        return {(i + 1, j + 1, remaining)}
-    return set()
-
-
-def build_coordinate_graph(
-    original: str,
-    variant: str,
-    budget: int,
-    *,
-    cam_sites: frozenset[int] = frozenset(),
-    modified_profile: bool = False,
-) -> tuple:
+def build_coordinate_graph(original: str, variant: str, budget: int) -> tuple:
     """Retain reachable atomic transitions without materializing complete paths."""
     pending = [(0, 0, budget)]
     discovered = set(pending)
@@ -156,17 +114,7 @@ def build_coordinate_graph(
         i, j, remaining = state
         terminal = i == len(original) and j == len(variant)
         complete |= terminal
-        successors = (
-            ()
-            if terminal
-            else tuple(
-                sorted(
-                    cam_profile_steps(original, variant, state, cam_sites)
-                    if modified_profile
-                    else mass_alignment_steps(original, variant, i, j, remaining, cam_sites=cam_sites)
-                )
-            )
-        )
+        successors = () if terminal else tuple(sorted(mass_alignment_steps(original, variant, i, j, remaining)))
         graph.append((state, successors))
         for successor in successors:
             if successor not in discovered:

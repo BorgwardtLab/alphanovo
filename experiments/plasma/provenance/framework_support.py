@@ -24,8 +24,6 @@ from experiments.plasma.provenance.peptide_projection import (
     PatternWalk,
     build_coordinate_graph,
     cached_coordinate_graph,
-    cam_profile_steps,
-    carbamidomethyl_sites,
     mass_alignment_steps,
     ordered_mass_variants,
     pattern_walks,
@@ -43,26 +41,24 @@ def _normalized_pattern(pattern: str) -> str:
     return render_pattern(elements)
 
 
-def _raw_sources(manifest: dict, wanted: set[str]) -> tuple[dict, dict]:
+def _raw_sources(manifest: dict, wanted: set[str]) -> dict[str, set[str]]:
     options = FilterOptions(score_min=manifest["score_min"], use_anchor_bags=True, use_mass_equiv=True)
-    patterns, modified = defaultdict(set), defaultdict(set)
+    patterns = defaultdict(set)
     paths = sorted(Path(path) for path in manifest["inputs"] if path.endswith("_predictions.csv"))
     if not paths:
         raise ValueError("Canonical configuration contains no raw prediction CSV inputs")
     for path in paths:
-        originals, bags, modifications = prediction_sequences(load_filtered_prediction_rows(path, options)[0])
-        for index, (original, pattern) in enumerate(zip(originals, bags, strict=True)):
+        originals, bags, _ = prediction_sequences(load_filtered_prediction_rows(path, options)[0])
+        for original, pattern in zip(originals, bags, strict=True):
             if original not in wanted:
                 continue
-            if modifications and "[Carbamidomethyl@C]" in modifications[index]:
-                modified[original].add(carbamidomethyl_sites(original, modifications[index]))
             if pattern in {"", "nan"}:
                 continue
             normalized = _normalized_pattern(pattern)
             _anchor_mask(normalized, original)
             patterns[original].add(normalized)
         logger.info("Loaded raw resolved-source evidence from {}", path)
-    return dict(patterns), dict(modified)
+    return dict(patterns)
 
 
 def _anchor_mask(pattern: str, original: str) -> int:
@@ -79,13 +75,7 @@ def _anchor_mask(pattern: str, original: str) -> int:
     return mask
 
 
-def _source_steps(original: str, target: str, state: tuple, sites: frozenset) -> set:
-    if sites:
-        return cam_profile_steps(original, target, state, sites)
-    return mass_alignment_steps(original, target, *state)
-
-
-def _ordered_windows(parent: str, budget: int, sites: frozenset) -> tuple:
+def _ordered_windows(parent: str, budget: int) -> tuple:
     """Return the parent windows that the parent's own ordered mass variants can occupy."""
     matches = set()
     for left in range(len(parent)):
@@ -96,7 +86,7 @@ def _ordered_windows(parent: str, budget: int, sites: frozenset) -> tuple:
             if i == len(parent):
                 matches.add((left, j))
                 continue
-            for successor in _source_steps(parent, parent, (i, j, remaining), sites):
+            for successor in mass_alignment_steps(parent, parent, i, j, remaining):
                 if successor not in seen:
                     seen.add(successor)
                     pending.append(successor)
@@ -107,16 +97,12 @@ def _bag_walks(patterns: set[str], parent: str) -> tuple[PatternWalk, ...]:
     return tuple(pattern_walks(sorted(pattern for pattern in patterns if "[" in pattern), parent))
 
 
-def _source_placements(parent: str, patterns: set[str], budget: int, profiles: set) -> tuple:
-    graphs = []
-    for profile in [None, *sorted(profiles, key=lambda values: tuple(sorted(values)))]:
-        sites = profile or frozenset()
-        for left, right in _ordered_windows(parent, budget, sites):
-            graph = build_coordinate_graph(
-                parent, parent[left:right], budget, cam_sites=sites, modified_profile=bool(sites)
-            )
-            graphs.append((left, right, graph, profile))
-    return tuple(graphs), _bag_walks(patterns, parent)
+def _source_placements(parent: str, patterns: set[str], budget: int) -> tuple:
+    graphs = tuple(
+        (left, right, build_coordinate_graph(parent, parent[left:right], budget))
+        for left, right in _ordered_windows(parent, budget)
+    )
+    return graphs, _bag_walks(patterns, parent)
 
 
 def _unit_mask(base: tuple, target: tuple) -> int:
@@ -129,36 +115,22 @@ def _unit_mask(base: tuple, target: tuple) -> int:
     return mask
 
 
-def _graph_profile_masks(  # noqa: PLR0913
-    graph: tuple, source_mask: int, lo: int, hi: int, sites: frozenset[int], target: str
-) -> set[tuple[int, frozenset[int]]]:
+def _graph_masks(graph: tuple, source_mask: int, lo: int, hi: int) -> set[int]:
     """Keep coherent complete atomic paths, including both retained boundary cuts."""
-    initial = graph[0][0]
-    labels = {initial: {(0, 0, frozenset())}}
+    labels = {graph[0][0]: {(0, 0)}}
     result = set()
     terminal = max((state[0], state[1]) for state, _ in graph)
     for state, successors in graph:
         current = labels.pop(state, set())
         cuts = (1 if state[1] == lo else 0) | (2 if state[1] == hi else 0)
-        current = {(mask, seen | cuts, profile) for mask, seen, profile in current}
+        current = {(mask, seen | cuts) for mask, seen in current}
         if state[:2] == terminal:
-            result.update(
-                ((mask >> lo) & ((1 << (hi - lo)) - 1), profile) for mask, seen, profile in current if seen == 3
-            )
+            result.update((mask >> lo) & ((1 << (hi - lo)) - 1) for mask, seen in current if seen == 3)
         for successor in successors:
             source_width = successor[0] - state[0]
             resolved = (source_mask >> state[0]) & ((1 << source_width) - 1) == (1 << source_width) - 1
             added = (((1 << (successor[1] - state[1])) - 1) << state[1]) if resolved else 0
-            retained_site = (
-                state[0] in sites
-                and lo <= state[1] < hi
-                and successor[:2] == (state[0] + 1, state[1] + 1)
-                and target[state[1]] == "C"
-            )
-            mapped = frozenset({state[1] - lo}) if retained_site else frozenset()
-            labels.setdefault(successor, set()).update(
-                (mask | added, seen, profile | mapped) for mask, seen, profile in current
-            )
+            labels.setdefault(successor, set()).update((mask | added, seen) for mask, seen in current)
     return result
 
 
@@ -195,8 +167,6 @@ def _map_ordered_masks(
     queries: tuple[str, ...],
     masks: set[int],
     budget: int,
-    *,
-    cam_sites: frozenset[int] = frozenset(),
 ) -> dict[str, set[int]]:
     result = defaultdict(set)
     masks = masks - {0}
@@ -212,7 +182,7 @@ def _map_ordered_masks(
             result[query].add((1 << len(query)) - 1)
             continue
         try:
-            graph = cached_coordinate_graph(source, query, budget, cam_sites=cam_sites)
+            graph = cached_coordinate_graph(source, query, budget)
         except ValueError:
             continue
         result[query].update(_whole_graph_masks(graph, masks))
@@ -252,28 +222,22 @@ def _projected_bag_masks(
     return result
 
 
-def _parent_masks(parent: str, patterns: set[str], modified: set, budget: int) -> tuple:
-    graphs, walks = _source_placements(parent, patterns, budget, modified)
+def _parent_masks(parent: str, patterns: set[str], budget: int) -> tuple:
+    graphs, walks = _source_placements(parent, patterns, budget)
     masks = {_anchor_mask(pattern, parent) for pattern in patterns}
     return graphs, walks, masks
 
 
-def _peptide_masks(start: int, stop: int, placement: tuple, profiles: set, parent: str) -> dict:
+def _peptide_masks(start: int, stop: int, placement: tuple) -> set[int]:
     graphs, walks, masks = placement
-    result = defaultdict(set)
-    for left, right, graph, generating_profile in graphs:
+    result = set()
+    for left, right, graph in graphs:
         lo, hi = max(start, left), min(stop, right)
         if lo >= hi:
             continue
-        compatible_profiles = {frozenset(), *profiles} if generating_profile is None else {generating_profile}
         for mask in masks:
-            for sites in compatible_profiles:
-                for value, local_sites in _graph_profile_masks(
-                    graph, mask, lo - left, hi - left, sites, parent[left:right]
-                ):
-                    shifted = frozenset(site + lo - start for site in local_sites)
-                    result[shifted].add(value << (lo - start))
-    result[frozenset()].update(_bag_peptide_masks(start, stop, walks))
+            result.update(value << (lo - start) for value in _graph_masks(graph, mask, lo - left, hi - left))
+    result.update(_bag_peptide_masks(start, stop, walks))
     return result
 
 
@@ -300,7 +264,7 @@ def _bag_peptide_masks(start: int, stop: int, walks: tuple) -> set[int]:
 @lru_cache(maxsize=128)
 def _cached_parent_masks(parent: str) -> tuple:
     shared = shared_inputs()
-    return _parent_masks(parent, shared["raw"][parent], shared["modified"].get(parent, set()), shared["budget"])
+    return _parent_masks(parent, shared["raw"][parent], shared["budget"])
 
 
 def _freeze_support(peptide: str, item: PeptideMappingEvidence, support: dict) -> dict:
@@ -316,20 +280,17 @@ def _recover_peptide(peptide: str) -> dict:
     normalized = normalize_peptide_sequence(peptide)
     queries = ordered_queries(peptide, item)
     bags = {render_pattern(parse_pattern(pattern)) for pattern in item.anchor_bags}
-    support, ordered_masks = defaultdict(set), defaultdict(set)
+    support, ordered_masks = defaultdict(set), set()
     for parent in item.alpha_representatives:
         patterns = shared["raw"][parent]
-        modified = shared["modified"].get(parent, set())
         placement = _cached_parent_masks(parent)
         for start in placements(normalized, parent):
             stop = start + len(normalized)
-            for sites, masks in _peptide_masks(start, stop, placement, modified, parent).items():
-                ordered_masks[sites].update(masks)
+            ordered_masks.update(_peptide_masks(start, stop, placement))
             for query, mapped in _projected_bag_masks(parent, start, stop, patterns, bags).items():
                 support[query].update(mapped)
-    for sites, masks in ordered_masks.items():
-        for query, mapped in _map_ordered_masks(normalized, queries, masks, shared["budget"], cam_sites=sites).items():
-            support[query].update(mapped)
+    for query, mapped in _map_ordered_masks(normalized, queries, ordered_masks, shared["budget"]).items():
+        support[query].update(mapped)
     return _freeze_support(peptide, item, support)
 
 
@@ -345,13 +306,12 @@ def framework_support(path: Path, evidence: dict[str, PeptideMappingEvidence], *
     """
     manifest = json.loads((path.parent / "01_provenance_manifest.json").read_text())
     wanted = {parent for item in evidence.values() for parent in item.alpha_representatives}
-    raw, modified = _raw_sources(manifest, wanted)
+    raw = _raw_sources(manifest, wanted)
     if missing := wanted - raw.keys():
         raise ValueError(f"Missing raw patterns for framework support: {sorted(missing)[:5]}")
     shared = {
         "evidence": evidence,
         "raw": raw,
-        "modified": modified,
         "budget": manifest["mass_equiv_max_substitutions"],
     }
     # Cached parent masks depend on the shared inputs, so they live only as long as this map.

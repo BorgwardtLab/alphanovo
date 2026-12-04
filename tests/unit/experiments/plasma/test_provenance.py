@@ -130,42 +130,25 @@ def test_parent_lineage_excludes_borrowed_evidence_but_preserves_own_projection(
     assert set(hits.accession) == {"own_bag"}
 
 
-def _recover_peptide(peptide: str, evidence: dict, raw: dict, modified: dict) -> dict:
+def _recover_peptide(peptide: str, evidence: dict, raw: dict) -> dict:
     module._cached_parent_masks.cache_clear()
-    with forked_map({"evidence": evidence, "raw": raw, "modified": modified, "budget": 1}, workers=1):
+    with forked_map({"evidence": evidence, "raw": raw, "budget": 1}, workers=1):
         result = module._recover_peptide(peptide)
     module._cached_parent_masks.cache_clear()
     return result
 
 
 @pytest.mark.parametrize("pattern", ["PEPACCDKIMNPQR", "PEPACCDKIMN[PQ]R"])
-def test_framework_masks_do_not_move_cam_sites_into_a_reported_suffix(pattern):
+def test_framework_masks_of_a_reported_suffix_follow_the_parent_anchors(pattern):
     original, peptide, unsupported = "PEPACCDKIMNPQR", "CDKIMNPQR", "GCDKIMNPQR"
     result = _recover_peptide(
         peptide,
         {peptide: PeptideMappingEvidence((peptide, unsupported), (), (original,))},
         {original: {pattern}},
-        {original: {frozenset({4})}},
     )
     assert result[unsupported] == ()
     expected = (1 << len(peptide)) - 1 if "[" not in pattern else sum(1 << site for site in (*range(6), 8))
     assert result[peptide] == (expected,)
-
-
-def test_framework_masks_preserve_alternative_cam_profiles_without_union():
-    original, peptide = "PEPACCDKIMNPQR", "CCDKIMNPQR"
-    allowed = {"CGCDKIMNPQR", "GCCDKIMNPQR", "CCGDKIMNPQR"}
-    unsupported = "CGCGDKIMNPQR"
-    result = _recover_peptide(
-        peptide,
-        {peptide: PeptideMappingEvidence(tuple(sorted({peptide, unsupported, *allowed})), (), (original,))},
-        {original: {original}},
-        {original: {frozenset({4}), frozenset({5})}},
-    )
-    assert result[unsupported] == ()
-    assert {query: masks for query, masks in result.items() if masks} == {
-        query: ((1 << len(query)) - 1,) for query in {peptide, *allowed}
-    }
 
 
 def test_canonical_projection_counts_each_linked_placement_across_child_process_shards(tmp_path, monkeypatch):
