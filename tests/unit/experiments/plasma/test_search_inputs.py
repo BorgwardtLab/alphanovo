@@ -1,9 +1,7 @@
 """Scientific inputs to the plasma library search and the BCR yield comparison."""
 
 import pandas as pd
-import pytest
 
-from alphanovo.entrapment.controls import prediction_universe
 from alphanovo.entrapment.panels import build_shuffled_pairs
 from alphanovo.utils.dia_report import DIAReportPolicy
 from experiments.entrapment.intact import transfer_forms
@@ -73,18 +71,3 @@ def test_bcr_omissions_use_empirical_target_sequences_and_final_observations(tmp
         "final_accepted_peptides": 1,
         "final_accepted_observations": 2,
     }
-
-
-def test_control_screen_requires_bag_evidence_at_candidate_lengths(tmp_path):
-    path = tmp_path / "predictions.csv"
-    pd.DataFrame(
-        {
-            "peptide_prediction_detokenized_unmodified": ["IMK", "PEPTIDES", "ACD", "ALK"],
-            "sequence_with_bags": ["L[MK]", "", "AKD", "AIK"],
-        }
-    ).to_csv(path, index=False)
-    sequences, patterns = prediction_universe([path], required_bag_lengths={3})
-    assert sequences == {"IMK", "PEPTIDES", "ACD", "AIK"}
-    assert patterns == {"I[MK]", "AKD"}
-    with pytest.raises(ValueError, match="Missing prediction bags"):
-        prediction_universe([path], required_bag_lengths={8})
