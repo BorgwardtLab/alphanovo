@@ -67,8 +67,8 @@ def filter_accepted_report(frame: pd.DataFrame, policy: DIAReportPolicy) -> pd.D
     -------
     pandas.DataFrame
         Independent copy of accepted rows in their original order, retaining
-        duplicate observations and index labels. Decoy rows, and missing,
-        nonnumeric and nonfinite enabled confidence values, fail acceptance.
+        duplicate observations and index labels. Decoy rows and missing
+        enabled confidence values fail acceptance.
     """
     if not frame.columns.is_unique:
         raise ValueError("DIA-NN report column names must be unique")
@@ -79,11 +79,10 @@ def filter_accepted_report(frame: pd.DataFrame, policy: DIAReportPolicy) -> pd.D
         raise ValueError("DIA-NN report is missing required column: Stripped.Sequence")
     accepted = pd.Series(data=True, index=frame.index)
     for column, threshold in policy.enabled_thresholds.items():
-        values = pd.to_numeric(frame[column], errors="coerce")
-        accepted &= values.between(0, threshold).fillna(value=False)
+        accepted &= frame[column].between(0, threshold)
     if policy.min_peptide_length is not None:
-        accepted &= frame["Stripped.Sequence"].str.len().ge(policy.min_peptide_length).fillna(value=False)
-    accepted &= pd.to_numeric(frame["Decoy"], errors="coerce").eq(0).fillna(value=False)
+        accepted &= frame["Stripped.Sequence"].str.len().ge(policy.min_peptide_length)
+    accepted &= frame["Decoy"].eq(0)
     return frame.loc[accepted].copy()
 
 
