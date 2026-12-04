@@ -14,7 +14,6 @@ sequencing: ${storage}/sequencing
 figure6:
   inputs:
     predictions: ${inference}/predictions_calibrated_score/fig6_mpnst
-    psm_report: ${storage}/HumanP1/fair_rebuild/dda_adjudication/msfragger/humanp1_dda/psm.tsv
     reference_fastas:
       - /fs/pool/pool-mann-projects/Maria_Wahle/Projects/deNovo/New_FASTA/combined_human_reference.fasta
       - ${contaminants}/crap_ccp.fasta

@@ -3,8 +3,7 @@
 Each level is one SLURM chain whose jobs start when the previous one succeeds:
 
 1. ``select``: accept the top-beam predictions whose calibrated scores pass each acquisition's
-   cutoff, drop those that contradict their MSFragger PSM, and append the rest to the
-   reference FASTA (``alphanovo.cli.candidate_selection``).
+   cutoff and append them to the reference FASTA (``alphanovo.cli.candidate_selection``).
 2. ``speclib`` and ``search``: build the spectral library and search the MPNST DIA runs
    (``alphanovo.cli.dia_search``).
 3. ``tables``: classify the detections and attribute their sources (``tables.py``).
@@ -81,9 +80,7 @@ def _selection(figure: dict, predicted_error: float) -> dict:
         "predicted_error": predicted_error,
         "filtering": "group",
         "groups": {name: [name] for name in acquisitions},
-        "mass_equiv_max_substitutions": settings["max_substitutions"],
         "paths": {"output_dir": figure["outputs"]["search"]},
-        "psm_reports": [inputs["psm_report"]],
         "acquisitions": acquisitions,
         "extend_fasta": {
             "reference_fastas": inputs["reference_fastas"],

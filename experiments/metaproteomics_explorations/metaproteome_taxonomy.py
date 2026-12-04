@@ -28,8 +28,8 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 
-from alphanovo.cli.candidate_selection import translate_modifications
 from alphanovo.constants import CHARGED_FRAG_TYPES
+from alphanovo.entrapment.accepted_psms import translate_modifications
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
 from alphanovo.utils.io import json2dict

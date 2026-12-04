@@ -212,8 +212,7 @@ def prepare_inputs(config: dict) -> Path:
 
     Each acquisition gets its own calibrated score cutoff from its own predictions, so every discovery
     set is the union of its acquisitions and a held-out acquisition never informs the cutoff of a
-    discovery one. Labels are the accepted matches of the pooled reference-only search. An accepted
-    prediction that disagrees with its label under the reference matching rule of ``discovery`` is dropped.
+    discovery one.
 
     Parameters
     ----------
@@ -239,11 +238,9 @@ def prepare_inputs(config: dict) -> Path:
         {
             "paths": {"output_dir": str(filtered)},
             "acquisitions": {row["sample"]: row["prediction"] for row in rows},
-            "psm_reports": [str(path) for path in dda_search.find_psm_reports(root / "searches" / "pooled_standard")],
             "groups": {row["sample"]: [row["sample"]] for row in rows},
             "filtering": "group",
             "predicted_error": config["selection"]["predicted_error"],
-            "mass_equiv_max_substitutions": config["discovery"]["mass_equiv_max_substitutions"],
         }
     )
     accepted = pd.read_csv(filtered / "accepted_predictions.csv")
