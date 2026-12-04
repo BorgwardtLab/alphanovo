@@ -182,6 +182,8 @@ ncbi_archive:
   acceptance_policy:
     q_value_max: 0.01
     global_q_value_max: 0.01
+    pep_value_max: null
+    min_peptide_length: null
   mass_equiv_max_substitutions: ${projection.prediction_evidence.mass_equiv_max_substitutions}
   carbamidomethyl_amines: ${projection.prediction_evidence.carbamidomethyl_amines}
   output_dir: ${workflow.output_root}/ncbi_domains

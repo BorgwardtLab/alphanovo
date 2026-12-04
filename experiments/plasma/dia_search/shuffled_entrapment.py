@@ -20,7 +20,7 @@ from alphanovo.cli.extend_fasta import appended_accession
 from alphanovo.entrapment.controls import prediction_universe, shuffled_controls
 from alphanovo.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
 from alphanovo.entrapment.panels import SHUFFLED_SEED
-from alphanovo.utils.dia_report import DIAReportPolicy, filter_accepted_report, read_diann_report
+from alphanovo.utils.dia_report import read_diann_report
 from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.logging import configure_logging
@@ -33,6 +33,7 @@ from experiments.entrapment.intact import (
     searchable_forms,
     transfer_forms,
 )
+from experiments.plasma.accepted_report import LIMIT_COLUMNS, accepted_rows
 from experiments.plasma.provenance.provenance_common import load_config
 from scripts.dia_search.peptide_inputs import FORM_COLUMNS, library_keys, report_library_keys
 
@@ -471,7 +472,7 @@ def reference_form_hits(
 def summarize_report(  # noqa: PLR0913
     frame: pd.DataFrame,
     receipt: dict,
-    policy: DIAReportPolicy,
+    policy: dict,
     max_length: int,
     reference_pairs: pd.DataFrame,
     library_forms: pd.DataFrame,
@@ -484,8 +485,9 @@ def summarize_report(  # noqa: PLR0913
         Complete DIA-NN report, including Run, Protein.Ids, Stripped.Sequence and Modified.Sequence.
     receipt : dict
         Completed preparation receipt.
-    policy : DIAReportPolicy
-        Observation-level acceptance policy with a minimum peptide length.
+    policy : dict
+        Acceptance limits with a minimum peptide length, as in
+        :func:`experiments.plasma.accepted_report.accepted_rows`.
     max_length : int
         Longest counted intact peptide.
     reference_pairs : pandas.DataFrame
@@ -502,19 +504,19 @@ def summarize_report(  # noqa: PLR0913
     """
     if not receipt["complete"]:
         raise ValueError("Cannot analyze an incompletely paired panel")
-    if policy.min_peptide_length is None:
+    if policy["min_peptide_length"] is None:
         raise ValueError("A minimum peptide length is required")
-    targets, controls = panel_sides(receipt, policy.min_peptide_length, max_length)
-    pairs = panel_pairs(receipt, policy.min_peptide_length, max_length)
+    targets, controls = panel_sides(receipt, policy["min_peptide_length"], max_length)
+    pairs = panel_pairs(receipt, policy["min_peptide_length"], max_length)
     if not targets or not controls:
         raise ValueError("No target/control pairs in the counted length range")
-    accepted = filter_accepted_report(frame, policy)
+    accepted = accepted_rows(frame, policy)
     accepted = accepted.loc[accepted["Stripped.Sequence"].str.len() <= max_length]
     panels = [
         (
             "alphanovo",
             flag_entrapment_hits(
-                accepted, accepted["Protein.Ids"], accepted["Stripped.Sequence"], policy.min_peptide_length
+                accepted, accepted["Protein.Ids"], accepted["Stripped.Sequence"], policy["min_peptide_length"]
             ),
             targets,
             controls,
@@ -522,7 +524,7 @@ def summarize_report(  # noqa: PLR0913
         ),
         (
             "reference_forms",
-            *reference_form_hits(accepted, reference_pairs, library_forms, policy.min_peptide_length, max_length),
+            *reference_form_hits(accepted, reference_pairs, library_forms, policy["min_peptide_length"], max_length),
         ),
     ]
     runs = sorted(frame["Run"].unique())
@@ -538,10 +540,10 @@ def summarize_report(  # noqa: PLR0913
                     "counting_unit": "distinct I/L-normalized peptide",
                     "database_targets": len(panel_targets),
                     "database_controls": len(panel_controls),
-                    "min_length": policy.min_peptide_length,
+                    "min_length": policy["min_peptide_length"],
                     "max_length": max_length,
-                    "q_value_max": policy.q_value_max,
-                    "pep_value_max": policy.pep_value_max,
+                    "q_value_max": policy["q_value_max"],
+                    "pep_value_max": policy["pep_value_max"],
                     **estimate_panel(
                         subset, panel_targets, panel_controls, panel_pairs_, "PEP", higher_is_better=False
                     ),
@@ -587,7 +589,7 @@ def analyze(settings: dict) -> None:
         Resolved plasma configuration with the ``shuffled_entrapment`` and ``acceptance_policy`` sections.
     """
     config = settings["shuffled_entrapment"]
-    policy = DIAReportPolicy(**settings["acceptance_policy"])
+    policy = settings["acceptance_policy"]
     report_path = Path(config["report"])
     columns = [
         "Run",
@@ -595,8 +597,7 @@ def analyze(settings: dict) -> None:
         "Stripped.Sequence",
         "Modified.Sequence",
         "PEP",
-        "Decoy",
-        *policy.enabled_thresholds,
+        *(column for key, column in LIMIT_COLUMNS.items() if policy[key] is not None),
     ]
     frame, _ = read_diann_report(report_path, columns)
     receipt = json.loads(Path(config["receipt"]).read_text())

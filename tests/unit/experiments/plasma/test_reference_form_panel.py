@@ -3,11 +3,10 @@
 import pandas as pd
 import pytest
 
-from alphanovo.utils.dia_report import DIAReportPolicy
 from experiments.plasma.dia_search import shuffled_entrapment as controls
 from experiments.plasma.figures import prepare_search_yield
 
-POLICY = DIAReportPolicy(global_q_value_max=None, pep_value_max=0.01, min_peptide_length=7)
+POLICY = {"q_value_max": 0.01, "global_q_value_max": None, "pep_value_max": 0.01, "min_peptide_length": 7}
 TARGET, CONTROL = "NPEPTIDEK", "EPNTPIDEK"
 DEAMIDATED = ((1, "Deamidated@N"),)
 ALPHANOVO_TARGET, ALPHANOVO_CONTROL = "ACDEFGHIK", "GFCAEDHIK"

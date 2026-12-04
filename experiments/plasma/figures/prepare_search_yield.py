@@ -12,7 +12,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 import typer
 
-from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
+from experiments.plasma.accepted_report import read_accepted_report
 from experiments.plasma.dia_search.shuffled_entrapment import read_library_reference_forms
 from experiments.plasma.protein_origins import classify_biological_protein_ids, split_entrapment_observations
 from experiments.plasma.provenance.provenance_common import load_config
@@ -31,7 +31,7 @@ def _alpha_novo_only(protein_ids: pd.Series) -> pd.Series:
 
 def _count_report(
     report: Path,
-    policy: DIAReportPolicy,
+    policy: dict,
     outside_digest: set[str],
 ) -> tuple[dict[str, int], pd.DataFrame]:
     raw_hits = pq.read_metadata(report).num_rows
@@ -71,7 +71,7 @@ def _count_report(
 
 def run(config: dict) -> None:
     """Count accepted observations and distinct literal peptides in the two search reports."""
-    policy = DIAReportPolicy(**config["acceptance_policy"])
+    policy = config["acceptance_policy"]
     forms = read_library_reference_forms(Path(config["projection"]["library_reference_forms"]))
     outside_digest = set(library_keys(forms.loc[~forms["in_digest"]]))
     reference, _ = _count_report(Path(config["workflow"]["reference_report"]), policy, outside_digest)

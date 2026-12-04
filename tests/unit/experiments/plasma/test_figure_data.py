@@ -154,7 +154,12 @@ def test_prepared_pep_histogram_retains_repeated_hits_and_includes_endpoints(tmp
     output = tmp_path / "pep_distribution"
     prepare_pep_distribution.run(
         {
-            "acceptance_policy": {"global_q_value_max": None, "pep_value_max": 0.01, "min_peptide_length": 9},
+            "acceptance_policy": {
+                "q_value_max": 0.01,
+                "global_q_value_max": None,
+                "pep_value_max": 0.01,
+                "min_peptide_length": 9,
+            },
             "projection": {"report_path": str(report)},
             "provenance": {"output_dir": str(tmp_path)},
             "figure_inputs_dir": str(tmp_path),

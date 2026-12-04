@@ -3,7 +3,6 @@
 import pandas as pd
 
 from alphanovo.entrapment.panels import build_shuffled_pairs
-from alphanovo.utils.dia_report import DIAReportPolicy
 from experiments.entrapment.intact import transfer_forms
 from experiments.plasma.dia_search import pooled_bcr_comparison as bcr
 from experiments.plasma.dia_search import shuffled_entrapment as controls
@@ -63,7 +62,7 @@ def test_bcr_omissions_use_empirical_target_sequences_and_final_observations(tmp
         tmp_path / "report_lib.parquet"
     )
     (tmp_path / "report.log.txt").write_text("Spectral library loaded: 4 proteins and 70 precursors\n")
-    policy = DIAReportPolicy(global_q_value_max=None, pep_value_max=0.01, min_peptide_length=9)
+    policy = {"q_value_max": 0.01, "global_q_value_max": None, "pep_value_max": 0.01, "min_peptide_length": 9}
     assert bcr.search_counts(tmp_path, policy) == {
         "predicted_precursors_loaded": 70,
         "first_pass_accepted_peptides": 2,

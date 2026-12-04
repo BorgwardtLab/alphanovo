@@ -12,9 +12,9 @@ from typing import Annotated
 import pandas as pd
 import typer
 
-from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
 from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions
+from experiments.plasma.accepted_report import read_accepted_report
 from experiments.plasma.provenance.provenance_common import (
     PeptideMappingEvidence,
     load_config,
@@ -36,9 +36,7 @@ def run(config: dict) -> None:
         Resolved plasma configuration; the stage reads its ``ncbi_archive`` section.
     """
     settings = config["ncbi_archive"]
-    report = read_accepted_report(
-        Path(settings["report_path"]), DIAReportPolicy(**settings["acceptance_policy"]), ["Stripped.Sequence"]
-    )
+    report = read_accepted_report(Path(settings["report_path"]), settings["acceptance_policy"], ["Stripped.Sequence"])
     peptides = set(report["Stripped.Sequence"])
     evidence_path = Path(settings["evidence_path"])
     summary = pd.read_csv(
