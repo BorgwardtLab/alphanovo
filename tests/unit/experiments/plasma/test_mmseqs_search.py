@@ -112,8 +112,8 @@ def test_native_search_writes_only_passing_hits_from_configured_target(tmp_path,
         assert [row["target"] for row in csv.DictReader(handle, delimiter="\t")] == ["accepted"]
 
 
-@pytest.mark.parametrize("failure", ["copy", "search"])
-def test_failed_target_staging_or_search_preserves_task_files(tmp_path, native_search, monkeypatch, failure):
+@pytest.mark.parametrize(("failure", "error"), [("copy", OSError), ("search", subprocess.CalledProcessError)])
+def test_failed_target_staging_or_search_preserves_task_files(tmp_path, native_search, monkeypatch, failure, error):
     config, query, scratch, _calls = native_search
 
     def fail_copy(source, destination):
@@ -129,7 +129,7 @@ def test_failed_target_staging_or_search_preserves_task_files(tmp_path, native_s
     else:
         monkeypatch.setattr(mmseqs.subprocess, "run", fail_search)
     accepted = tmp_path / "accepted_hits.tsv.gz"
-    with pytest.raises((OSError, subprocess.CalledProcessError)):
+    with pytest.raises(error):
         mmseqs.search(query, accepted, config)
     directories = list(scratch.glob("plasma-mmseqs-target-*"))
     assert len(directories) == 1

@@ -90,5 +90,5 @@ def test_residue_differences_require_consistent_literal_source_coordinates(examp
 def test_residue_differences_require_recorded_method_for_substitution(example):
     del example["match_layer"]
 
-    with pytest.raises((KeyError, ValueError)):
+    with pytest.raises(ValueError, match="recorded DIA D to AIRR N"):
         residue_differences(example)
