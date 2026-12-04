@@ -481,7 +481,6 @@ def unexplained_by_reference(
     workers: int = 1,
     *,
     mass_equiv_chunk_size: int | None = None,
-    mass_equiv_batch_workers: int = 1,
 ) -> set[str]:
     """Keep the sequences the reference explains neither exactly nor by mass-equivalent substitutions.
 
@@ -498,8 +497,6 @@ def unexplained_by_reference(
         Processes scanning the reference.
     mass_equiv_chunk_size : int or None
         Candidates per reference search batch.
-    mass_equiv_batch_workers : int
-        Concurrent batches scanning the complete reference.
 
     Returns
     -------
@@ -510,7 +507,6 @@ def unexplained_by_reference(
         max_substitutions=MASS_EQUIV_MAX_SUBSTITUTIONS,
         include_exact=True,
         chunk_size=mass_equiv_chunk_size,
-        batch_workers=mass_equiv_batch_workers,
     )
     return sequences - find_mass_equivalent_matches(sequences, reference, options=options, workers=workers)
 

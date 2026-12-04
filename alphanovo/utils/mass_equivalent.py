@@ -68,10 +68,6 @@ class MassEquivalentSearchOptions:
     chunk_size : int | None
         Original peptides expanded per search batch. By default, all peptides
         are searched together.
-    batch_workers : int | None
-        Concurrent candidate batches, each generating variants and searching the
-        full reference. One uses reference-slice parallelism. By default,
-        chunked searches distribute candidate batches across the requested workers.
     carbamidomethyl_amines : bool
         The sample is alkylated with iodoacetamide or chloroacetamide. Each peptide is also
         searched without one glycine at its start or beside a lysine or histidine
@@ -85,7 +81,6 @@ class MassEquivalentSearchOptions:
     max_substitutions: int = 1
     include_exact: bool = False
     chunk_size: int | None = None
-    batch_workers: int | None = None
     carbamidomethyl_amines: bool = True
 
     def __post_init__(self) -> None:
@@ -661,9 +656,10 @@ def find_mass_equivalent_matches(
     options : MassEquivalentSearchOptions | None, optional
         Variant generation and batching settings.
     workers : int, optional
-        Processes used for reference or batch parallelism. With explicit
-        ``batch_workers``, one batch worker enables parallel reference scans.
-        Otherwise chunked searches split batches across these workers.
+        Forked processes. With one batch they scan disjoint slices of the
+        reference. With several batches each one expands and searches whole
+        batches against the full reference, so the count bounds both speed and
+        the memory of the concurrent variant indexes.
 
     Returns
     -------
@@ -693,7 +689,7 @@ def matching_mass_equivalent_variants(
     options : MassEquivalentSearchOptions, optional
         Variant generation and batching settings.
     workers : int, optional
-        Processes available for reference scans or batch parallelism.
+        Forked processes, as in :func:`find_mass_equivalent_matches`.
 
     Returns
     -------
@@ -705,16 +701,12 @@ def matching_mass_equivalent_variants(
     options = options or MassEquivalentSearchOptions()
     if options.chunk_size is not None and options.chunk_size < 1:
         raise ValueError(f"chunk_size must be positive, got {options.chunk_size}")
-    if options.batch_workers is not None and options.batch_workers < 1:
-        raise ValueError(f"batch_workers must be positive, got {options.batch_workers}")
 
     table = build_swap_table()
     ordered = sorted(peptides)
     batch_size = options.chunk_size or len(ordered)
-    batch_workers = options.batch_workers
-    if batch_workers is None:
-        batch_workers = workers if options.chunk_size is not None else 1
-    reference_workers = 1 if batch_workers > 1 else workers
+    starts = list(range(0, len(ordered), batch_size))
+    reference_workers = workers if len(starts) == 1 else 1
 
     def scan_chunks(starts: list[int]) -> dict[str, set[str]]:
         explained: dict[str, set[str]] = defaultdict(set)
@@ -725,6 +717,5 @@ def matching_mass_equivalent_variants(
                     explained[peptide].add(variant)
         return explained
 
-    starts = list(range(0, len(ordered), batch_size))
-    parts = scan_protein_slices(scan_chunks, starts, min(batch_workers, len(starts)))
+    parts = scan_protein_slices(scan_chunks, starts, min(workers, len(starts)))
     return {peptide: variants for explained in parts for peptide, variants in explained.items()}

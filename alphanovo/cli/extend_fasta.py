@@ -450,8 +450,6 @@ def _match_reference(  # noqa: PLR0913
             options=MassEquivalentSearchOptions(
                 max_substitutions=options.mass_equiv_max_substitutions,
                 chunk_size=options.mass_equiv_chunk_size,
-                # Each batch scans the reference across all workers.
-                batch_workers=1,
                 carbamidomethyl_amines=options.carbamidomethyl_amines,
             ),
             workers=workers,

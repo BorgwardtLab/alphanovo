@@ -35,7 +35,6 @@ shuffled_entrapment:
   library_min_length: ${speclib.min_len}
   library_max_length: ${speclib.max_len}
   mass_equiv_chunk_size: 5000
-  mass_equiv_batch_workers: 32
   workers: 32
   target_dir: ${shuffled_entrapment.root}/target
   fasta: ${shuffled_entrapment.target_dir}/uniprot_contaminants_an_shuffled.fasta

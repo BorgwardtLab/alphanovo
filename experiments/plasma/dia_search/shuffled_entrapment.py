@@ -52,18 +52,14 @@ class ControlPreparationOptions:
         Library peptide-length bounds.
     mass_equiv_chunk_size : int or None
         Candidate batch size for reference mass-equivalence screening.
-    mass_equiv_batch_workers : int
-        Concurrent candidate batches, each expanding variants and scanning the
-        full reference with one process.
     workers : int
-        Processes scanning reference slices for exact and bag matching, also used
-        by mass-equivalence matching when mass_equiv_batch_workers is one.
+        Processes for reference matching, as in
+        :func:`alphanovo.utils.mass_equivalent.find_mass_equivalent_matches`.
     """
 
     min_length: int
     max_length: int
     mass_equiv_chunk_size: int | None = None
-    mass_equiv_batch_workers: int = 1
     workers: int = 1
 
 
@@ -287,7 +283,6 @@ def prepare_panel(  # noqa: PLR0913
         options.workers,
         fixed_n_terminal_targets=fixed_n_terminal,
         mass_equiv_chunk_size=options.mass_equiv_chunk_size,
-        mass_equiv_batch_workers=options.mass_equiv_batch_workers,
     )
     pairs, dropped = _panel_members(shuffled, unpaired, target_forms)
     reference_pairs, reference_dropped = _panel_members(shuffled, unpaired, reference_targets)
@@ -578,7 +573,6 @@ def prepare(config: dict) -> None:
             min_length=settings["library_min_length"],
             max_length=settings["library_max_length"],
             mass_equiv_chunk_size=settings["mass_equiv_chunk_size"],
-            mass_equiv_batch_workers=settings["mass_equiv_batch_workers"],
             workers=settings["workers"],
         ),
     )
