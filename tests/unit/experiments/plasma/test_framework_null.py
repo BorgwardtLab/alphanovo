@@ -1,6 +1,5 @@
 import json
 from collections import Counter
-from collections.abc import Iterable
 from dataclasses import asdict, replace
 
 import numpy as np
@@ -47,18 +46,9 @@ def _prepared(config, peptide, patterns, masks, pairs):
     return prepared
 
 
-def _expected_counts(maxima: np.ndarray, thresholds: Iterable[int]) -> pd.DataFrame:
-    rows = []
-    for threshold in thresholds:
-        bridges = maxima[:, 0] >= threshold
-        overall = np.max(maxima, axis=1) >= threshold
-        rows.append((threshold, int(overall.sum()), int(bridges.sum()), int((overall & ~bridges).sum())))
-    return pd.DataFrame(rows, columns=["threshold", "overall", "bridge", "single_flank_only"])
-
-
-def _evaluate_single(prepared, config):
-    maxima, metadata = null._evaluate(prepared, config)
-    return maxima[:, 0], metadata
+def _peptide_counts(maxima: np.ndarray, prepared: dict, thresholds: range) -> list[list[int]]:
+    counts = donor_null.count_populations(maxima, prepared["membership"], prepared["donors"], thresholds)
+    return counts[counts.scope.eq("unique_peptides")][["threshold", *null.CATEGORIES]].to_numpy().tolist()
 
 
 def _pair_frame(rows, donors=None):
@@ -93,10 +83,10 @@ def scientific_case(request, null_case):
 
 def test_sweep_matches_production_at_every_threshold(scientific_case):
     config, prepared, expected = scientific_case
-    maxima, _ = _evaluate_single(prepared, config)
+    maxima, _ = null._evaluate(prepared, config)
     # Below-threshold extensions may be absent from the prepared boundary index.
-    assert maxima[0, 0] == expected[0]
-    assert maxima[0, 1] == expected[1] or max(maxima[0, 1], expected[1]) < 5
+    assert maxima[0, 0, 0] == expected[0]
+    assert maxima[0, 0, 1] == expected[1] or max(maxima[0, 0, 1], expected[1]) < 5
 
 
 def test_hidden_extension_reappears_above_bridge_threshold(null_case):
@@ -105,8 +95,8 @@ def test_hidden_extension_reappears_above_bridge_threshold(null_case):
     ordered, _ = prepared["indexes"]
     winners = matching.row_candidates(matching.ordered_boundaries(config, ordered, "ACDEFAC", "DCA"), config)
     assert {candidate.total_non_bagged_support for candidate in winners} == {5}
-    maxima, _ = _evaluate_single(prepared, config)
-    assert _expected_counts(maxima, (5, 6, 7, 8)).to_numpy().tolist() == [
+    maxima, _ = null._evaluate(prepared, config)
+    assert _peptide_counts(maxima, prepared, range(5, 9)) == [
         [5, 1, 1, 0],
         [6, 1, 0, 1],
         [7, 1, 0, 1],
@@ -383,9 +373,9 @@ def test_mass_expansion_counts_target_residues_and_keeps_literal_peptides(null_c
         "membership": np.ones((2, 1), dtype=bool),
     }
     prepared["seeds"] = build_seed_index(prepared["indexes"][0], 5, 2)
-    maxima, _ = _evaluate_single(prepared, config)
-    assert maxima.tolist() == [[0, 7], [0, 7]]
-    assert _expected_counts(maxima, (5, 7, 8))["overall"].tolist() == [2, 2, 0]
+    maxima, _ = null._evaluate(prepared, config)
+    assert maxima[:, 0].tolist() == [[0, 7], [0, 7]]
+    assert [row[1] for row in _peptide_counts(maxima, prepared, range(5, 9))] == [2, 2, 2, 0]
 
 
 def test_paired_seeds_retain_all_production_boundary_alternatives(null_case):
