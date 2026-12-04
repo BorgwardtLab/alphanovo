@@ -115,7 +115,7 @@ def fit_search_yield(ax: Axes, labelled: list[tuple[Rectangle, Text]], *, vertic
     A segment label sits inside its segment when it fits there with its padding. Bars lie end to
     end, so a bar label that does not fit raises. On columns, such a label moves beside its
     segment, right of the column, and the search axis widens to hold it inside the axes. The
-    change label of columns also stays below an axes key that spans it.
+    change label of columns also stays below an axes key that spans it or its column.
 
     Parameters
     ----------
@@ -160,7 +160,7 @@ def fit_search_yield(ax: Axes, labelled: list[tuple[Rectangle, Text]], *, vertic
     keys = [] if key is None else [key.get_window_extent(renderer)]
     low, high = SEARCH_LIMITS
     ax.set_xlim(low, high)
-    _hold_change_label(ax, change, keys, renderer)
+    _hold_change_label(ax, change, [bar for bar, _ in labelled], keys, renderer)
     beside = offset_copy(ax.transData, fig=ax.figure, x=layout.BAR_LABEL_PAD_PT, units="points")
     moved = []
     for bar, label in labelled:
@@ -175,7 +175,7 @@ def fit_search_yield(ax: Axes, labelled: list[tuple[Rectangle, Text]], *, vertic
         if label in moved
     ]
     ax.set_xlim(low, max([high, *ends]))
-    _hold_change_label(ax, change, keys, renderer)
+    _hold_change_label(ax, change, [bar for bar, _ in labelled], keys, renderer)
     others = [artist.get_window_extent(renderer) for pair in labelled for artist in pair]
     others += [change.get_window_extent(renderer), *keys]
     for bar, label in labelled:
@@ -191,8 +191,19 @@ def _fits(bar: Rectangle, label: Text, renderer: RendererBase, padding: float, *
     return text.width + 2 * padding <= segment.width and (not vertical or text.height + 2 * padding <= segment.height)
 
 
-def _hold_change_label(ax: Axes, change: Text, keys: list[Bbox], renderer: RendererBase) -> None:
-    """Set the column limit that holds the change label below the axes top and any key above it."""
-    across = change.get_window_extent(renderer)
-    depth = max((ax.bbox.y1 - box.y0 for box in keys if box.x1 > across.x0 and across.x1 > box.x0), default=0.0)
+def _hold_change_label(ax: Axes, change: Text, bars: list[Rectangle], keys: list[Bbox], renderer: RendererBase) -> None:
+    """Set the column limit that holds the change label below the axes top and any key above it.
+
+    A key is above the change label when it comes within the label padding of the label or of the
+    column under it, so the key also clears the top segment of that column.
+    """
+    padding = layout.BAR_LABEL_PAD_PT * ax.figure.dpi / PT_PER_INCH
+    column = [
+        bar.get_window_extent(renderer) for bar in bars if bar.get_x() <= change.xy[0] <= bar.get_x() + bar.get_width()
+    ]
+    across = Bbox.union([change.get_window_extent(renderer), *column])
+    depth = max(
+        (ax.bbox.y1 - box.y0 for box in keys if box.x1 + padding > across.x0 and across.x1 + padding > box.x0),
+        default=0.0,
+    )
     ax.set_ylim(0, layout.label_room_limit(ax, change.xy[1], change, vertical=True, occupied_px=depth))
