@@ -42,10 +42,9 @@ def run(config: dict, figure_dir: Path, output_dir: Path) -> None:
     """Export the supplementary tables and manuscript source multiplicities."""
     if output_dir.exists():
         raise typer.BadParameter("Supplementary data directory must not already exist", param_hint="--output-dir")
-    figure = config["figure4"]
     data = config["supplementary_data"]
     supplement = figure_dir / "supplementary"
-    matching = Path(figure["ig_input_dir"])
+    matching = Path(config["provenance"]["airr_matching_dir"])
     copies = _read_tsv(supplement / "inferred_peptide_framework_copy_counts.tsv")
     frameworks = _read_tsv(supplement / "inferred_framework_sequence_distribution.tsv").drop(columns="match_groups")
     associations = _read_tsv(supplement / "peptide_framework_associations.tsv")
@@ -76,7 +75,7 @@ def run(config: dict, figure_dir: Path, output_dir: Path) -> None:
     direct = support.loc[support.evidence.eq("direct")].rename(columns={"airr_donor": "donor"})
     donor_evidence = _donor_evidence(observations, direct)
     entrapment = _pooled_entrapment(Path(data["entrapment_counts"]), set(observations.plasma_donor))
-    summary = _data_summary(peptides, frameworks, direct, Path(figure["cascade_dir"]) / "ncbi/matches.tsv")
+    summary = _data_summary(peptides, frameworks, direct, Path(config["provenance"]["output_dir"]) / "ncbi/matches.tsv")
 
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output_dir.parent) as temporary:

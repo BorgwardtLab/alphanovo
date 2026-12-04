@@ -65,7 +65,7 @@ def run(config: dict, output_dir: Path) -> None:
         raise typer.BadParameter("Figure output directory must not already exist", param_hint="--output-dir")
     output_dir.mkdir(parents=True)
     configure_logging(output_dir / "figure.log")
-    cascade_dir = Path(settings["cascade_dir"])
+    cascade_dir = Path(config["provenance"]["output_dir"])
     assignments = pd.read_csv(
         cascade_dir / "peptide_provenance.tsv", sep="\t", usecols=["peptide", "provenance"], keep_default_na=False
     )
@@ -77,7 +77,7 @@ def run(config: dict, output_dir: Path) -> None:
     supplement = output_dir / "supplementary"
     supplement.mkdir(exist_ok=True)
     _write_framework_tables(supplement, support_analysis)
-    matching = Path(settings["ig_input_dir"])
+    matching = Path(config["provenance"]["airr_matching_dir"])
     observations = pd.read_csv(matching / "observations.tsv", sep="\t", usecols=["plasma_donor", "peptide"])
     support = pd.read_csv(matching / "airr_support.tsv", sep="\t", usecols=["airr_donor", "peptide", "evidence"])
     imgt_placements = Path(settings["imgt_placements"])
