@@ -14,7 +14,6 @@ from pathlib import Path
 
 import pandas as pd
 import typer
-from Bio.SeqIO.FastaIO import SimpleFastaParser
 from loguru import logger
 
 from alphanovo.entrapment.controls import prediction_universe, shuffled_controls
@@ -22,6 +21,7 @@ from alphanovo.entrapment.estimators import estimate_panel, flag_entrapment_hits
 from alphanovo.entrapment.panels import SHUFFLED_SEED
 from alphanovo.utils.dia_report import DIAReportPolicy, filter_accepted_report, read_diann_report
 from alphanovo.utils.fasta_mapping import parse_fasta
+from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.intact import (
@@ -192,8 +192,8 @@ def _write_reference_form_pairs(
 def _write_augmented_fasta(
     source_fasta: Path, destination: Path, excluded: set[str], controls: list[str], reference_form_controls: list[str]
 ) -> None:
-    with source_fasta.open() as source, destination.open("x") as output:
-        for header, sequence in SimpleFastaParser(source):
+    with destination.open("x") as output:
+        for header, sequence in read_fasta_records(source_fasta):
             if header.split(maxsplit=1)[0] not in excluded:
                 output.write(f">{header}\n{sequence}\n")
         for index, control in enumerate(controls, start=1):

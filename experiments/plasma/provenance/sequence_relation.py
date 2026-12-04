@@ -12,7 +12,6 @@ from itertools import product
 from pathlib import Path
 
 import ahocorasick
-from Bio.SeqIO.FastaIO import SimpleFastaParser
 
 from alphanovo.utils.anchor_bag_matcher import (
     is_searchable_pattern,
@@ -20,6 +19,7 @@ from alphanovo.utils.anchor_bag_matcher import (
     prepare_pattern_search,
     render_pattern,
 )
+from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.parallel import forked_map, shared_inputs
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, sequence_id
@@ -128,16 +128,15 @@ def _chunks(fastas: list[Path]) -> Iterator[list]:
     records, residues = [], 0
     for path in fastas:
         source = str(path.resolve())
-        with path.open() as handle:
-            for header, raw_sequence in SimpleFastaParser(handle):
-                sequence = raw_sequence.upper()
-                if not header or not sequence:
-                    raise ValueError(f"Empty FASTA entry in {path}")
-                records.append((source, header, sequence))
-                residues += len(sequence)
-                if residues >= RESIDUES_PER_CHUNK:
-                    yield records
-                    records, residues = [], 0
+        for header, raw_sequence in read_fasta_records(path):
+            sequence = raw_sequence.upper()
+            if not header or not sequence:
+                raise ValueError(f"Empty FASTA entry in {path}")
+            records.append((source, header, sequence))
+            residues += len(sequence)
+            if residues >= RESIDUES_PER_CHUNK:
+                yield records
+                records, residues = [], 0
     if records:
         yield records
 

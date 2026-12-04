@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pandas as pd
 import pytest
-from Bio.SeqIO.FastaIO import SimpleFastaParser
 
+from alphanovo.utils.io import read_fasta_records
 from experiments.plasma.provenance import mmseqs, summarize_partial_alignments
 
 
@@ -54,8 +54,7 @@ def native_search(tmp_path, monkeypatch, alignment):
         assert prefix.read_text() == "sequences"
         assert Path(str(prefix) + ".idx.0").read_text() == "index"
         assert Path(str(prefix) + "_h").read_text() == "headers"
-        with Path(command[2]).open() as handle:
-            sequence = dict(SimpleFastaParser(handle))["q1"]
+        sequence = dict(read_fasta_records(command[2]))["q1"]
         rows = [
             alignment(sequence, sequence.replace("I", "L"), accession="accepted"),
             alignment(sequence, "W" + sequence[1:], accession="low_identity", evalue=0.001),

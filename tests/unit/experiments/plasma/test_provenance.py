@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
-from Bio.SeqIO.FastaIO import SimpleFastaParser
 
+from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions
 from experiments.plasma.parallel import forked_map, shared_inputs
 from experiments.plasma.provenance import assign_canonical as canonical
@@ -78,8 +78,7 @@ def test_complete_prediction_queries_preserve_each_owner_and_wholly_unordered_or
     }
     directory = tmp_path / "queries"
     query_peptides = mmseqs.write_queries(directory, evidence)
-    with (directory / "queries.fasta").open() as handle:
-        sequences = dict(SimpleFastaParser(handle))
+    sequences = dict(read_fasta_records(directory / "queries.fasta"))
     assert set(sequences.values()) == {"MIACDEFGHIK", "TTACDEFGHIK", "MNPQRSTVW"}
     mapping = pd.read_csv(directory / "query_map.tsv", sep="\t")
     assert set(zip(mapping.peptide, mapping.original_prediction, strict=True)) == {

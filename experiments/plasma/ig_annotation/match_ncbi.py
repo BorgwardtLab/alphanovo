@@ -11,9 +11,9 @@ from typing import Annotated
 
 import pandas as pd
 import typer
-from Bio.SeqIO.FastaIO import SimpleFastaParser
 
 from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
+from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions
 from experiments.plasma.provenance.provenance_common import (
     PeptideMappingEvidence,
@@ -58,13 +58,12 @@ def run(config: dict) -> None:
     unique = output / "unique_sequences.fasta"
     seen = set()
     with (
-        Path(settings["reference_fasta"]).open() as source,
         unique.open("w") as fasta,
         gzip.open(output / "reference_accessions.tsv.gz", "wt") as handle,
     ):
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
         writer.writerow(["sequence_id", "accession", "description"])
-        for header, raw in SimpleFastaParser(source):
+        for header, raw in read_fasta_records(settings["reference_fasta"]):
             sequence = raw.upper()
             key = sequence_id(sequence)
             accession, _, description = header.partition(" ")
@@ -75,8 +74,8 @@ def run(config: dict) -> None:
     matches = output / "matches.tsv"
     scan_fastas(evidence, [unique], matches, settings["workers"])
     matched = set(pd.read_csv(matches, sep="\t", usecols=["sequence_id"]).sequence_id)
-    with unique.open() as source, (output / "matched_sequences.fasta").open("w") as fasta:
-        for key, sequence in SimpleFastaParser(source):
+    with (output / "matched_sequences.fasta").open("w") as fasta:
+        for key, sequence in read_fasta_records(unique):
             if key in matched:
                 fasta.write(f">{key}\n{sequence}\n")
     unique.unlink()

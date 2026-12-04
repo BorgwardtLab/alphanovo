@@ -5,12 +5,12 @@ from shutil import copyfile
 
 import pandas as pd
 import pytest
-from Bio.SeqIO.FastaIO import SimpleFastaParser
 from omegaconf import OmegaConf
 from pyprojroot import here
 from typer.testing import CliRunner
 
 from alphanovo.cli import dia_search, search
+from alphanovo.utils.io import read_fasta_records
 from experiments.plasma.ig_annotation import match_and_number_airr
 from experiments.plasma.provenance import assign_canonical, mmseqs, run_cascade
 from experiments.plasma.provenance.airr_inputs import DONORS
@@ -186,8 +186,7 @@ def test_mmseqs_precedes_possible_ig_framework_support(framework_and_alignment_p
     path, peptides = framework_and_alignment_pipeline
 
     def run_search(command, **_kwargs):
-        with Path(command[2]).open() as handle:
-            queries = dict(SimpleFastaParser(handle))
+        queries = dict(read_fasta_records(command[2]))
         assert set(queries.values()) == {f"M{peptide}G" for peptide in peptides}
         with Path(command[4]).open("w") as handle:
             writer = csv.writer(handle, delimiter="\t", lineterminator="\n")

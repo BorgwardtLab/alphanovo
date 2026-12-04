@@ -12,7 +12,6 @@ Writes ``01_canonical_summary.tsv``, ``01_noncanonical_peptides.tsv``, ``01_pept
 
 import json
 from collections import defaultdict
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 from itertools import batched
 from pathlib import Path
@@ -21,12 +20,11 @@ from typing import Annotated
 
 import pandas as pd
 import typer
-from Bio.SeqIO.FastaIO import SimpleFastaParser
 from loguru import logger
 
 from alphanovo.cli.extend_fasta import FilterOptions, load_filtered_prediction_rows, prediction_sequences
 from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
-from alphanovo.utils.fasta_mapping import peptide_search
+from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search
 from alphanovo.utils.io import write_json_atomic, write_tsv_atomic
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -184,18 +182,11 @@ def _prediction_context(config: PredictionEvidenceConfig) -> PredictionContext:
     return context
 
 
-def _fasta_records(path: Path) -> Iterator[tuple[str, str]]:
-    """Yield FASTA header tokens and uppercase sequences."""
-    with path.open() as handle:
-        for header, sequence in SimpleFastaParser(handle):
-            yield header.split(maxsplit=1)[0], sequence.upper()
-
-
 def _alpha_representatives(path: Path) -> dict[str, str]:
     """Read AlphaNovo identifier-to-representative mappings."""
     return {
         header.split("|", maxsplit=2)[1]: normalize_peptide_sequence(sequence)
-        for header, sequence in _fasta_records(path)
+        for header, sequence in parse_fasta(path).items()
         if header.startswith("a|alphanovo_")
     }
 

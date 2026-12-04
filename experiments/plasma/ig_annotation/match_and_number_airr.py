@@ -12,11 +12,10 @@ from typing import Annotated
 
 import pandas as pd
 import typer
-from Bio.SeqIO.FastaIO import SimpleFastaParser
 from loguru import logger
 
 from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
-from alphanovo.utils.io import write_tsv_atomic
+from alphanovo.utils.io import read_fasta_records, write_tsv_atomic
 from alphanovo.utils.logging import configure_logging
 from experiments.plasma.ig_annotation.number_ig_regions import (
     number_sequences,
@@ -111,16 +110,15 @@ def _observations(report: Path, policy: DIAReportPolicy) -> pd.DataFrame:
 
 
 def _records(path: Path, chunk_size: int) -> Iterator[list[tuple[str, str, int, str]]]:
-    with path.open() as handle:
-        for group in batched(SimpleFastaParser(handle), chunk_size, strict=False):
-            records = []
-            for header, sequence in group:
-                target = header.split(maxsplit=1)[0]
-                copies = re.search(r"(?:^|\s)copies=(\d+)(?:\s|$)", header)
-                if not copies:
-                    raise ValueError(f"Missing AIRR read count for {target}")
-                records.append((target, sequence.upper(), int(copies[1]), target.split("_", 1)[0]))
-            yield records
+    for group in batched(read_fasta_records(path), chunk_size, strict=False):
+        records = []
+        for header, sequence in group:
+            target = header.split(maxsplit=1)[0]
+            copies = re.search(r"(?:^|\s)copies=(\d+)(?:\s|$)", header)
+            if not copies:
+                raise ValueError(f"Missing AIRR read count for {target}")
+            records.append((target, sequence.upper(), int(copies[1]), target.split("_", 1)[0]))
+        yield records
 
 
 def _airr_jobs(config: dict, output_dir: Path, chunk_size: int) -> list[tuple]:
