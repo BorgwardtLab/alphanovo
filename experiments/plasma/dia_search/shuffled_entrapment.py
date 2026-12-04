@@ -33,6 +33,7 @@ from experiments.entrapment.intact import (
     FORMS_NAME,
     REFERENCE_FORM_PAIRS_NAME,
     form_rows,
+    parse_form,
     predicted_forms,
     reference_form_targets,
     searchable_forms,
@@ -86,9 +87,7 @@ def noncanonical_forms(manifest: dict) -> dict[str, set[tuple[tuple[int, str], .
     for entry in manifest.values():
         if entry["class"] == "noncanonical":
             for form in entry["forms"]:
-                names = form["mods"].split(";") if form["mods"] else []
-                sites = [int(site) for site in form["mod_sites"].split(";")] if form["mod_sites"] else []
-                forms[entry["sequence"]].add(tuple(sorted(zip(sites, names, strict=True))))
+                forms[entry["sequence"]].add(parse_form(entry["sequence"], form["mods"], form["mod_sites"]))
     return dict(forms)
 
 
@@ -121,9 +120,7 @@ def supported_target_forms(
     kept, unsearchable = searchable_forms(pd.DataFrame(form_rows(dict.fromkeys(peptides, "target"), predicted)))
     supported = defaultdict(set)
     for row in kept.itertuples(index=False):
-        names = row.mods.split(";") if row.mods else []
-        sites = [int(site) for site in row.mod_sites.split(";")] if row.mod_sites else []
-        supported[row.sequence].add(tuple(zip(sites, names, strict=True)))
+        supported[row.sequence].add(parse_form(row.sequence, row.mods, row.mod_sites))
     return dict(supported), unsearchable
 
 

@@ -31,6 +31,7 @@ from alphanovo.cli.dia_search import diann_library_accession
 from alphanovo.cli.search import submit_stages
 from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.entrapment.panels import REFERENCE_FORMS_NAME, SEARCHABLE_MAX_LENGTH, SEARCHABLE_MIN_LENGTH
+from alphanovo.peptides import peptide_annotations
 from alphanovo.tokenizers.tokenizers import Alphabet, decode_prediction_form, encode_predictions
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
@@ -165,6 +166,11 @@ def form_rows(fasta_sequence: dict[str, str], forms: dict[str, set[tuple[tuple[i
     ]
 
 
+def parse_form(sequence: str, mods: str, mod_sites: str) -> tuple[tuple[int, str], ...]:
+    """Read AlphaBase ``mods`` and ``mod_sites`` as the ``(site, name)`` form that :func:`form_rows` writes."""
+    return tuple(sorted((site, name) for name, site in peptide_annotations(sequence, mods, mod_sites)))
+
+
 def panel_forms(receipt: dict) -> pd.DataFrame:
     """Build the predicted-forms table of one panel's appended sequences.
 
@@ -215,9 +221,7 @@ def reference_form_targets(path: Path, min_length: int, max_length: int) -> dict
     forms = defaultdict(set)
     for row in table.itertuples(index=False):
         if min_length <= len(row.sequence) <= max_length:
-            names = row.mods.split(";") if row.mods else []
-            sites = [int(site) for site in row.mod_sites.split(";")] if row.mod_sites else []
-            forms[normalize_peptide_sequence(row.sequence)].add(tuple(sorted(zip(sites, names, strict=True))))
+            forms[normalize_peptide_sequence(row.sequence)].add(parse_form(row.sequence, row.mods, row.mod_sites))
     return dict(forms)
 
 
