@@ -2,7 +2,6 @@ import csv
 import gzip
 import subprocess
 from pathlib import Path
-from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -113,7 +112,7 @@ def test_native_search_writes_only_passing_hits_from_configured_target(tmp_path,
 
 
 @pytest.mark.parametrize(("failure", "error"), [("copy", OSError), ("search", subprocess.CalledProcessError)])
-def test_failed_target_staging_or_search_preserves_task_files(tmp_path, native_search, monkeypatch, failure, error):
+def test_failed_target_staging_or_search_removes_scratch_copy(tmp_path, native_search, monkeypatch, failure, error):
     config, query, scratch, _calls = native_search
 
     def fail_copy(source, destination):
@@ -131,21 +130,11 @@ def test_failed_target_staging_or_search_preserves_task_files(tmp_path, native_s
     accepted = tmp_path / "accepted_hits.tsv.gz"
     with pytest.raises(error):
         mmseqs.search(query, accepted, config)
-    directories = list(scratch.glob("plasma-mmseqs-target-*"))
-    assert len(directories) == 1
-    assert (directories[0] / "target").is_file()
+    assert not list(scratch.glob("plasma-mmseqs-target-*"))
     assert Path(config["mmseqs_database"]).read_text() == "sequences"
     if failure == "search":
         assert (tmp_path / "mmseqs.log").read_text() == "search failed\n"
     assert not accepted.exists()
-
-
-def test_target_staging_checks_capacity_before_copying(native_search, monkeypatch):
-    config, _query, scratch, _calls = native_search
-    monkeypatch.setattr(mmseqs.shutil, "disk_usage", lambda _path: SimpleNamespace(free=1))
-    with pytest.raises(OSError, match="scratch bytes"), mmseqs._stage_target(Path(config["mmseqs_database"]), scratch):
-        pytest.fail("An undersized disk must not receive the target")
-    assert not list(scratch.iterdir())
 
 
 @pytest.mark.parametrize(

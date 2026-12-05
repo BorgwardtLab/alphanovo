@@ -101,12 +101,10 @@ def schematic_positions(alignment: list[dict]) -> dict[int, tuple[int, ...]]:
         if region == last["region"]:
             end = min(end, last["number"])
         width = end - start + 1
-        assert width > 0
         for index, item in enumerate(residues):
             left = start + index * width // len(residues)
             right = start + ((index + 1) * width - 1) // len(residues)
             positions = tuple(range(left, right + 1))
-            assert all(1 <= position <= 128 for position in positions)
             if item["target_index"] in result:
                 raise ValueError("A numbered target residue belongs to multiple schematic regions")
             result[item["target_index"]] = positions

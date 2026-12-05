@@ -55,10 +55,8 @@ def _zoom_window(example: dict) -> tuple[int, int]:
 def draw_region_context(ax: plt.Axes, example: dict) -> None:
     length = len(example["alignment_sequence"])
     start, stop = example["peptide_start"], example["peptide_end"]
-    assert 0 <= start < stop <= length
     for region in example["regions"]:
         left, right = region["start"], region["end"]
-        assert 0 <= left < right <= length
         name = region["name"].upper()
         ax.add_patch(
             Rectangle(
@@ -87,7 +85,8 @@ def draw_region_context(ax: plt.Axes, example: dict) -> None:
     label_width = label.get_window_extent(renderer).width
     gap = SMALL * ax.figure.dpi / PT_PER_INCH * 0.5
     fraction = (label_width + gap) / ax.bbox.width
-    assert 0 < fraction < 1
+    if not 0 < fraction < 1:
+        raise ValueError("The BCR sequence label does not fit the panel width")
     ax.set(xlim=(-length * fraction / (1 - fraction), length), ylim=(0.65, 2.1))
     ax.set_axis_off()
 

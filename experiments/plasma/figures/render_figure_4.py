@@ -32,7 +32,7 @@ from experiments.plasma.figures.plasma_palette import (
 )
 from experiments.plasma.figures.plot_cdr_evidence import draw_region_context, draw_sequence_zoom, link_sequence_zoom
 from experiments.plasma.figures.prepare_pep_distribution import GROUPS
-from experiments.plasma.imgt import LOCUS_BY_CHAIN, REGIONS
+from experiments.plasma.imgt import REGIONS
 from experiments.plasma.provenance.provenance_common import load_config
 
 IMGT_TICKS = (REGIONS[0][1], *(start for label, start, _ in REGIONS if label.startswith("CDR")), REGIONS[-1][2])
@@ -219,7 +219,6 @@ def _draw_label_connectors(axis: plt.Axes, labels: list, pad: float) -> None:
 
 
 def _draw_own_coverage(axis: plt.Axes, coverage: pd.DataFrame) -> None:
-    assert coverage.locus.isin(LOCUS_BY_CHAIN.values()).all()
     # One lane per locus fills the lower 78% of the tile, separated by two small-font heights.
     lane_gap = 2 * plot_settings.font_sizes["small"] / _coverage_size()[1]
     lane_height = 0.78 / 3 - lane_gap

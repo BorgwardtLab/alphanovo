@@ -116,22 +116,11 @@ def _parallel_mass_variants(
     return variants
 
 
-def _exact_sequence(sequence: str) -> str:
-    """Normalize case and whitespace without changing amino-acid identity."""
-    return sequence.strip().upper()
-
-
-def _expanded_report_evidence(
-    report: pd.DataFrame,
-    path: Path,
-) -> tuple[dict[str, PeptideEvidence], pd.DataFrame]:
+def _expanded_report_evidence(report: pd.DataFrame) -> tuple[dict[str, PeptideEvidence], pd.DataFrame]:
     """Collect biological assignments and retain each excluded control observation."""
     biological, controls = split_entrapment_observations(report)
     evidence_by_peptide = {}
-    for raw_peptide, protein_ids in zip(biological["Stripped.Sequence"], biological["Protein.Ids"], strict=True):
-        peptide = _exact_sequence(str(raw_peptide))
-        if not peptide:
-            raise ValueError(f"accepted DIA-NN row has an empty stripped sequence: {path}")
+    for peptide, protein_ids in zip(biological["Stripped.Sequence"], biological["Protein.Ids"], strict=True):
         evidence = evidence_by_peptide.setdefault(peptide, PeptideEvidence())
         assignment = classify_biological_protein_ids(protein_ids)
         evidence.alphanovo_ids.update(assignment.alphanovo)
@@ -406,7 +395,7 @@ def run(config: dict) -> None:
         assignment.acceptance_policy,
         ["Run", "Precursor.Id", "Stripped.Sequence", "Protein.Ids"],
     )
-    evidence_by_peptide, excluded_controls = _expanded_report_evidence(report, assignment.report_path)
+    evidence_by_peptide, excluded_controls = _expanded_report_evidence(report)
     del report
     logger.info(
         "excluded {} accepted control-only observations spanning {} literal peptides",

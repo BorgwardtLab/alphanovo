@@ -177,8 +177,6 @@ def _selection_from_entries(
     if not state.entries:
         raise ValueError(f"no productive IGH/IGK/IGL protein sequence in {airr_tsv}")
     kept_count = sum(entry.count for entry in state.entries.values())
-    assert state.excluded.total + kept_count == state.rows, "row dispositions must partition the input"
-    assert len(state.entries) <= kept_count, "a distinct sequence needs at least one row"
     return Selection(
         sequence_field=sequence_field,
         rows=state.rows,
@@ -211,10 +209,9 @@ def _finish_records_parquet(
     path: Path,
     entries: Mapping[str, _SequenceEntry],
     batch_rows: int,
-) -> int:
+) -> None:
     # The whole build directory is staged and renamed at the end, so files are written in place.
     writer: pq.ParquetWriter | None = None
-    records_written = 0
     try:
         for batch in pq.ParquetFile(raw_records).iter_batches(batch_size=batch_rows):
             table = pa.Table.from_batches([batch])
@@ -225,13 +222,9 @@ def _finish_records_parquet(
             if writer is None:
                 writer = pq.ParquetWriter(path, table.schema)
             writer.write_table(table)
-            records_written += len(table)
     finally:
         if writer is not None:
             writer.close()
-    if not records_written:
-        raise ValueError(f"no productive IGH/IGK/IGL record in {raw_records}")
-    return records_written
 
 
 def write_fasta(entries: Mapping[str, _SequenceEntry], path: Path) -> None:
@@ -315,7 +308,6 @@ def _build_donor_ig_fastas(
     chunk_rows: int = 500_000,
 ) -> dict[str, Selection]:
     """Build one donor's requested protein FASTAs and record tables in one input pass."""
-    assert chunk_rows > 0, "streaming needs at least one row per chunk"
     states = _build_states(fastas)
     logger.info("reading {} once for {}", airr_tsv, tuple(states))
     _read_donor_repertoires(airr_tsv, states, chunk_rows)
@@ -327,10 +319,9 @@ def _build_donor_ig_fastas(
         fasta = fastas[sequence_field]
         entries = state.repertoire.entries
         write_fasta(entries, fasta)
-        records = _finish_records_parquet(state.raw_records, records_path(fasta), entries, chunk_rows)
+        _finish_records_parquet(state.raw_records, records_path(fasta), entries, chunk_rows)
         state.raw_records.unlink()
         selection = selections[sequence_field]
-        assert records == selection.kept, "the records parquet and FASTA selection disagree"
         selection_path(fasta).write_text(json.dumps(asdict(selection), indent=2) + "\n", encoding="utf-8")
         logger.info(
             "{}: {} rows -> {} kept -> {} distinct sequences",

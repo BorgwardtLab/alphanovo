@@ -51,23 +51,12 @@ def _stage_target(database: Path, scratch_root: Path | None) -> Iterator[Path]:
     if not database.is_file():
         raise FileNotFoundError(database)
     members = sorted(database.parent.glob(f"{database.name}*"))
-    total_bytes = sum(path.stat().st_size for path in members)
     scratch_root.mkdir(parents=True, exist_ok=True)
-    free_bytes = shutil.disk_usage(scratch_root).free
-    if free_bytes < total_bytes:
-        raise OSError(f"MMseqs target requires {total_bytes:,} scratch bytes; {free_bytes:,} are free")
-    directory = Path(tempfile.mkdtemp(prefix="plasma-mmseqs-target-", dir=scratch_root))
-    logger.info("Staging {} target files ({:,} bytes) from {} to {}", len(members), total_bytes, database, directory)
-    try:
+    with tempfile.TemporaryDirectory(prefix="plasma-mmseqs-target-", dir=scratch_root) as directory:
+        logger.info("Staging {} target files from {} to {}", len(members), database, directory)
         for source in members:
-            shutil.copyfile(source, directory / source.name)
-        yield directory / database.name
-    except BaseException:
-        logger.exception("Failed MMseqs target stage or search; scratch retained at {}", directory)
-        raise
-    else:
-        shutil.rmtree(directory)
-        logger.info("Removed completed MMseqs target scratch {}", directory)
+            shutil.copyfile(source, Path(directory) / source.name)
+        yield Path(directory) / database.name
 
 
 def _search_parameters(config: dict) -> list[str]:

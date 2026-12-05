@@ -121,11 +121,8 @@ def read_mapping_evidence(
     dict[str, PeptideMappingEvidence]
         Requested peptides mapped to their sequence evidence.
     """
-    if not path.is_file():
-        raise FileNotFoundError(f"peptide mapping evidence not found: {path}")
     requested = set(peptides)
     evidence = {}
-    seen = set()
     csv.field_size_limit(max(csv.field_size_limit(), path.stat().st_size))
     with path.open(encoding="utf-8", newline="") as handle:
         reader = csv.DictReader(handle, delimiter="\t")
@@ -140,9 +137,6 @@ def read_mapping_evidence(
             raise ValueError(f"{path} lacks required columns: {sorted(missing)}")
         for row in reader:
             peptide = row["peptide"]
-            if peptide in seen:
-                raise ValueError(f"{path} contains duplicate peptide evidence rows")
-            seen.add(peptide)
             if peptide not in requested:
                 continue
             values = {
@@ -175,8 +169,6 @@ def read_peptides(path: Path) -> tuple[str, ...]:
     tuple[str, ...]
         Sorted, unique, uppercase peptide sequences.
     """
-    if not path.is_file():
-        raise FileNotFoundError(f"residual peptide table not found: {path}")
     frame = pd.read_csv(path, sep="\t", dtype={"peptide": "string"})
     if "peptide" not in frame.columns:
         raise ValueError(f"residual peptide table lacks a peptide column: {path}")

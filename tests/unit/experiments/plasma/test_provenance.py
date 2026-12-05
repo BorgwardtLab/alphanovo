@@ -184,7 +184,7 @@ def test_direct_report_accumulation_does_not_make_controls_reference():
             "Protein.Ids": ["entrap_1", "entrap_1;alphanovo_1", "ENTRAP_2;P123", "entrap_3;CONT_1"],
         }
     )
-    evidence, controls = canonical._expanded_report_evidence(frame, Path("report.parquet"))
+    evidence, controls = canonical._expanded_report_evidence(frame)
     assert controls["Stripped.Sequence"].tolist() == ["AVLPYTFVK"]
     assert set(evidence) == {"ALVPFTYVK", "ACDEFGHIK", "LMNPQRSTV"}
     assert evidence["ALVPFTYVK"].alphanovo_ids == {"alphanovo_1"}
