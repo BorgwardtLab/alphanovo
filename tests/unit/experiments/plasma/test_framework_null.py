@@ -394,12 +394,10 @@ def test_null_excludes_other_donors_frameworks(null_case):
     assert donor_null.count_populations(randomized, prepared["membership"], range(5, 8)).overall.eq(0).all()
 
 
-def test_multiple_sample_donors_pool_workflows_and_retain_unmapped(null_case):
+def test_multiple_donors_pool_repeat_observations(null_case):
     config, peptide = null_case
     prepared = _prepared(config, peptide, (), (255,), (("ACDEFAC", "ACD"),))
-    occurrences = pd.DataFrame(
-        {"peptide": [peptide] * 4 + ["WWWWWWWWW"], "sample_donor": ["Ind1", "Ind1", "Ind2", "", ""]}
-    )
+    occurrences = pd.DataFrame({"peptide": [peptide] * 3, "plasma_donor": ["Ind1", "Ind1", "Ind2"]})
     membership = donor_null.population_membership((peptide, "WWWWWWWWW"), occurrences, ["Ind1", "Ind2", "Ind3"])
     assert membership.tolist() == [[True, True, False], [False, False, False]]
     prepared.update(donors=["Ind1", "Ind2", "Ind3"], pair_donors=((0, 1),), membership=membership[:1])

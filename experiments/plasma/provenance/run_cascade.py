@@ -107,8 +107,6 @@ def run(config: dict) -> None:
         directory.mkdir()
         _write_peptides(directory / "input.tsv", residual)
         current = assign(directory, residual, evidence, settings)
-        if not current.keys() <= residual:
-            raise ValueError(f"{name} assigned peptides outside its incoming residual")
         assignments.update(current)
         residual.difference_update(current)
         write_tsv_atomic(

@@ -47,11 +47,11 @@ def full_pair_library(airr_path: Path, ncbi_path: Path, donors: list[str]) -> tu
 
 
 def population_membership(peptides: tuple[str, ...], occurrences: pd.DataFrame, donors: list[str]) -> np.ndarray:
-    """Return a peptide by sample-donor presence matrix, pooling repeat observations."""
-    selected = occurrences[occurrences.peptide.isin(peptides) & occurrences.sample_donor.ne("")]
+    """Return a peptide by donor presence matrix, pooling repeat observations."""
+    selected = occurrences[occurrences.peptide.isin(peptides)]
     membership = np.zeros((len(peptides), len(donors)), dtype=bool)
     membership[
-        pd.Index(peptides).get_indexer(selected.peptide), pd.Index(donors).get_indexer(selected.sample_donor)
+        pd.Index(peptides).get_indexer(selected.peptide), pd.Index(donors).get_indexer(selected.plasma_donor)
     ] = True
     return membership
 

@@ -29,8 +29,6 @@ def _set_domain_status(row: dict) -> None:
 
 def _number_batch(records: tuple[dict, ...], numberer: Anarcii, classifier: Classifii) -> list[dict]:
     sequences = {row["sequence_id"]: row["sequence"] for row in records}
-    assert len(sequences) == len(records)
-    assert sequences
     invalid = {key: sorted(set(sequence) - set("ACDEFGHIKLMNPQRSTVWXY")) for key, sequence in sequences.items()}
     compatible = {key: sequence for key, sequence in sequences.items() if not invalid[key]}
     returned = numberer.number(compatible, scfv=True) if compatible else {}

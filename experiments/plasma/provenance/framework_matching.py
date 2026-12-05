@@ -23,7 +23,6 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import batched, chain
 from pathlib import Path
-from time import monotonic
 from typing import ClassVar, NamedTuple
 
 import ahocorasick
@@ -350,7 +349,6 @@ def build_ordered_index(prepared_variants: Iterable[OrderedVariant], seed_length
     right = ahocorasick.Automaton(ahocorasick.STORE_INTS)
     duplicates: dict[int, list[int]] = defaultdict(list)
     maximum = 0
-    started = last_log = monotonic()
     for variant in prepared_variants:
         index = len(variants)
         variants.append(variant)
@@ -361,16 +359,6 @@ def build_ordered_index(prepared_variants: Iterable[OrderedVariant], seed_length
             right.add_word(variant.reversed_sequence, index)
         else:
             duplicates[previous].append(index)
-        if index % 4096 == 0:
-            now = monotonic()
-            if now - last_log >= 60:
-                logger.info(
-                    "ordered index: {:,} variants, {:,} sequences, {:.1f}s elapsed",
-                    len(variants),
-                    len(left),
-                    now - started,
-                )
-                last_log = now
     return OrderedBoundaryIndex(
         variants=tuple(variants),
         left_trie=left,
@@ -549,10 +537,8 @@ def bag_index_associations(
                 if anchor is not None:
                     prefixes = side.anchors.setdefault((anchor, cut - anchor_offset), {})
                     prefixes.setdefault((cut, render_bag(elements, 0, cut)), []).append(variant_index)
-                elif counter_signature is not None:
-                    side.counters[(cut, counter_signature)].add(variant_index)
                 else:
-                    raise RuntimeError("bag boundary seed produced neither an anchor nor a signature")
+                    side.counters[(cut, counter_signature)].add(variant_index)
     return sides
 
 
@@ -579,11 +565,15 @@ def build_bag_index(
 
 
 def _anchor_boundary_lengths(
-    fragment: str, side: BagSideIndex, variants: tuple[BagVariant, ...], *, reverse_evidence: bool
-) -> dict[int, tuple[int, ...]]:
+    fragment: str,
+    side: BagSideIndex,
+    variants: tuple[BagVariant, ...],
+    lengths: dict[int, set[int]],
+    *,
+    reverse_evidence: bool,
+) -> None:
     if side.automaton is None:
-        return {}
-    lengths: dict[int, set[int]] = defaultdict(set)
+        return
     for anchor_end, anchor in side.automaton.iter(fragment):
         anchor_start = anchor_end - len(anchor) + 1
         distance_to_boundary = len(fragment) - anchor_start
@@ -594,13 +584,16 @@ def _anchor_boundary_lengths(
             if cut <= len(fragment) and _bag_prefix_matches(elements, fragment[-cut:], cut):
                 for variant_index in boundary.variant_indexes:
                     lengths[variant_index].add(cut)
-    return {variant_index: tuple(sorted(values)) for variant_index, values in lengths.items()}
 
 
 def _counter_boundary_lengths(
-    fragment: str, side: BagSideIndex, variants: tuple[BagVariant, ...], *, reverse_evidence: bool
-) -> dict[int, tuple[int, ...]]:
-    matched: dict[int, set[int]] = defaultdict(set)
+    fragment: str,
+    side: BagSideIndex,
+    variants: tuple[BagVariant, ...],
+    matched: dict[int, set[int]],
+    *,
+    reverse_evidence: bool,
+) -> None:
     for length in side.counter_lengths:
         if length > len(fragment):
             continue
@@ -611,17 +604,6 @@ def _counter_boundary_lengths(
             )
             if _bag_prefix_matches(elements, fragment[-length:], length):
                 matched[variant_index].add(length)
-    return {variant_index: tuple(sorted(values)) for variant_index, values in matched.items()}
-
-
-def _merge_boundary_lengths(
-    first: dict[int, tuple[int, ...]],
-    second: dict[int, tuple[int, ...]],
-) -> dict[int, tuple[int, ...]]:
-    merged = {variant_index: set(lengths) for variant_index, lengths in first.items()}
-    for variant_index, lengths in second.items():
-        merged.setdefault(variant_index, set()).update(lengths)
-    return {variant_index: tuple(sorted(values)) for variant_index, values in merged.items()}
 
 
 def _candidate_rank(candidate: CandidateMatch) -> tuple[int, int, int, str, str, str]:
@@ -872,11 +854,11 @@ def _ordered_boundary_signature(fragment: str, trie: ahocorasick.Automaton, mini
 
 def _bag_boundary_signature(fragment: str, index: BagBoundaryIndex, *, reverse: bool) -> BagSignature:
     side = index.right if reverse else index.left
-    matched = _merge_boundary_lengths(
-        _anchor_boundary_lengths(fragment, side, index.variants, reverse_evidence=reverse),
-        _counter_boundary_lengths(fragment, side, index.variants, reverse_evidence=reverse),
-    )
-    return fragment[-(index.seed_length - 1) :] if index.seed_length > 1 else "", tuple(sorted(matched.items()))
+    matched: dict[int, set[int]] = defaultdict(set)
+    _anchor_boundary_lengths(fragment, side, index.variants, matched, reverse_evidence=reverse)
+    _counter_boundary_lengths(fragment, side, index.variants, matched, reverse_evidence=reverse)
+    lengths = tuple(sorted((variant_index, tuple(sorted(cuts))) for variant_index, cuts in matched.items()))
+    return fragment[-(index.seed_length - 1) :] if index.seed_length > 1 else "", lengths
 
 
 def _pair_example_rank(pair: FrameworkPair) -> tuple:
@@ -1234,7 +1216,7 @@ def _match_frame(matches: tuple[DetailedMatch, ...]) -> pd.DataFrame:
 
 
 def validate_config(config: OverlapConfig) -> None:
-    """Require positive integer support thresholds.
+    """Require positive support thresholds.
 
     Parameters
     ----------
@@ -1244,20 +1226,10 @@ def validate_config(config: OverlapConfig) -> None:
     Raises
     ------
     ValueError
-        If a threshold is not a positive integer.
+        If a threshold is below one.
     """
-    if (
-        isinstance(config.min_total_framework_overlap, bool)
-        or not isinstance(config.min_total_framework_overlap, int)
-        or config.min_total_framework_overlap < 1
-    ):
-        raise ValueError("min_total_framework_overlap must be positive")
-    if (
-        isinstance(config.min_overlap_per_bridge_side, bool)
-        or not isinstance(config.min_overlap_per_bridge_side, int)
-        or config.min_overlap_per_bridge_side < 1
-    ):
-        raise ValueError("min_overlap_per_bridge_side must be positive")
+    if min(config.min_total_framework_overlap, config.min_overlap_per_bridge_side) < 1:
+        raise ValueError("Framework overlap thresholds must be positive")
 
 
 def _infer(
@@ -1301,6 +1273,5 @@ def main(config: OverlapConfig) -> None:
     )
     matches = _match_frame(_infer(config, peptides, evidence))
     residual = pd.DataFrame({"peptide": sorted(set(peptides) - set(matches.peptide))})
-    config.output_dir.mkdir(parents=True, exist_ok=True)
     write_tsv_atomic(matches, config.output_dir / "03_inferred_airr_framework_matches.tsv")
     write_tsv_atomic(residual, config.output_dir / "03_non_inferred_airr_peptides.tsv")

@@ -359,7 +359,7 @@ def prepare(config: dict) -> None:
     seeds = build_seed_index(indexes[0], overlap.min_total_framework_overlap, overlap.min_overlap_per_bridge_side)
     save_obj(output / "indexes-seeds.pkl", seeds)
     donors = list(DONORS)
-    occurrences = pd.read_csv(settings["observations_path"], sep="\t").rename(columns={"plasma_donor": "sample_donor"})
+    occurrences = pd.read_csv(settings["observations_path"], sep="\t")
     membership = population_membership(peptides, occurrences, donors)
     sequences, pairs, pair_donors, annotations = full_pair_library(
         overlap.airr_framework_pairs_path, Path(settings["ncbi_framework_pairs_path"]), donors
