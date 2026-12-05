@@ -4,8 +4,10 @@ A parent is an AlphaNovo prediction behind the peptide's database entry. For eac
 anchor-bag query, bit ``i`` is set when query residue ``i`` lies on an anchor of a parent's pattern;
 residues introduced by a recorded mass-equivalent substitution inherit the support of the residues
 they replace. Alternative masks of one query stay separate, so ``framework_matching`` never combines
-support from incompatible readings of a parent. Parent predictions are reread from the raw files
-named in the canonical manifest.
+support from incompatible readings of a parent. Coordinates are traced with the plain swap table, so
+a mass-equivalent reading that adds or removes a residue, such as a glycine reading of
+carbamidomethyl, gets no mask and adds no framework residues. Parent predictions are reread from
+the raw files named in the canonical manifest.
 """
 
 import json
