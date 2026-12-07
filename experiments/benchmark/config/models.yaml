@@ -8,6 +8,8 @@ models:
   AlphaNovo-head:
     applicable_cells:
     - five_deleaked
+    - nine_species
+    - nine_species_deleaked
   Casanovo:
     applicable_cells:
     - five_deleaked

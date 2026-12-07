@@ -17,7 +17,14 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import PercentFormatter
 
 from alphanovo.utils.figures.bands import validate_stroke_widths
-from alphanovo.utils.figures.baselines import MODEL_ABBREVIATIONS, bold_alphanovo, model_legend_label, ordered_models
+from alphanovo.utils.figures.baselines import (
+    MODEL_ABBREVIATIONS,
+    UNCALIBRATED_ALPHANOVO,
+    bold_alphanovo,
+    display_models,
+    model_legend_label,
+    ordered_models,
+)
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.layout import columns, page_rect, save_artwork
@@ -57,6 +64,13 @@ def _curve_models(models: dict[str, ModelSpec]) -> dict[str, list[str]]:
     assert all(selected.values()), "each benchmark requires at least one applicable figure model"
     if set(selected[SOURCE_BENCHMARK]) != set(selected[DELEAKED_BENCHMARK]):
         raise ValueError("paired composites require the same configured model roster")
+    return selected
+
+
+def _bar_models(models: list[str]) -> list[str]:
+    displayed = display_models(models)
+    selected = [model for model in models if displayed[model] != UNCALIBRATED_ALPHANOVO]
+    assert selected, "bars require at least one model"
     return selected
 
 
@@ -223,6 +237,7 @@ def _composite_figure(
     species_columns = columns(group_width, 12.5, [(0, 0, None, 1)] * 3)
     axis_height, row_gap, block_gap, top = 42.0, 22.0, 40.0, 29.0
     intervals = {metric: intervals_from(direct, benchmark, metric) for metric in BAR_METRICS}
+    bar_models = _bar_models(models)
     for index, (species, count) in enumerate(counts.items()):
         block, column = divmod(index, 3)
         _, column_left, axis_width = species_columns[column]
@@ -231,12 +246,14 @@ def _composite_figure(
             panel_left = left + column_left + group * (group_width + group_gap)
             panel_top = block_top + row * (axis_height + row_gap)
             ax = figure.add_axes(page_rect(figure, panel_left, panel_top, axis_width, axis_height))
-            resolved = {model: intervals[metric][(species, model)] for model in models} if metric in BAR_METRICS else {}
+            resolved = (
+                {model: intervals[metric][(species, model)] for model in bar_models} if metric in BAR_METRICS else {}
+            )
             _draw_species_axis(
                 ax,
                 frames[species],
                 resolved,
-                models,
+                bar_models if metric in BAR_METRICS else models,
                 metric,
                 left=column == 0,
                 rightmost=column == 2,
@@ -298,12 +315,19 @@ def render_composites(
     """
     direct = _validate_render_inputs(catalog, evidence, counts, models)
     model_order = ordered_models(_curve_models(models)[SOURCE_BENCHMARK])
+    displayed = display_models(model_order)
+    curve_models = [displayed[model] for model in model_order]
+    direct = direct.assign(model=direct["model"].map(displayed))
     species_order = list(counts[SOURCE_BENCHMARK])
     outputs = {}
     with mpl.rc_context({"savefig.transparent": False}):
         for benchmark in COMPARISON_BENCHMARKS:
             ordered_counts = {species: counts[benchmark][species] for species in species_order}
-            figure = _composite_figure(catalog.curves[benchmark], direct, benchmark, ordered_counts, model_order)
+            frames = {
+                species: {displayed[model]: frame for model, frame in species_frames.items()}
+                for species, species_frames in catalog.curves[benchmark].items()
+            }
+            figure = _composite_figure(frames, direct, benchmark, ordered_counts, curve_models)
             stem = _OUTPUT_STEMS[benchmark]
             pdf_path = output_dir / f"{stem}.pdf"
             try:
@@ -334,7 +358,7 @@ def main(config: Annotated[Path, typer.Option()], output_dir: Path = DEFAULT_OUT
     models = load_models(registry / "models.yaml")
     selected = _curve_models(models)
     catalog = load_pr_catalog(root, {name: list(values) for name, values in counts.items()}, selected, counts)
-    evidence = load_bootstrap_products(root, counts, selected)
+    evidence = load_bootstrap_products(root, counts, {name: _bar_models(values) for name, values in selected.items()})
     output_dir.mkdir(parents=True, exist_ok=True)
     logger.remove()
     logger.add(sys.stdout)

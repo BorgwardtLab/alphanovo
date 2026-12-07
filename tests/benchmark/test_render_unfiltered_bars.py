@@ -5,7 +5,7 @@ from dataclasses import replace
 import pandas as pd
 import pytest
 
-from alphanovo.utils.figures.baselines import MODEL_ORDER
+from alphanovo.utils.figures.baselines import CALIBRATED_ALPHANOVO, MODEL_ORDER, UNCALIBRATED_ALPHANOVO
 from experiments.benchmark.compositing import render_unfiltered_bars as bars
 from experiments.benchmark.compositing.figure_data import DATASET, BenchmarkData
 from experiments.benchmark.gallery_figures import RegimeColumn
@@ -15,7 +15,9 @@ from experiments.benchmark.plotting import RESCORED_MODELS
 @pytest.fixture
 def benchmark():
     models = [
-        model for model in MODEL_ORDER if model not in {"InstaNovo", "PiHelixNovo", "InstaNovo-P", "PrimeNovo-PTM"}
+        CALIBRATED_ALPHANOVO if model == UNCALIBRATED_ALPHANOVO else model
+        for model in MODEL_ORDER
+        if model not in {"InstaNovo", "PiHelixNovo", "InstaNovo-P", "PrimeNovo-PTM"}
     ]
     columns = (
         RegimeColumn("Non-tryptic", ("a_first", "b_second")),

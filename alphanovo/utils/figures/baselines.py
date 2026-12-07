@@ -33,28 +33,72 @@ assert len(set(BASELINE_MARKERS.values())) == len(MODEL_ORDER)
 assert len(set(MODEL_ABBREVIATIONS.values())) == len(MODEL_ORDER)
 
 
+CALIBRATED_ALPHANOVO = "AlphaNovo-head"
+UNCALIBRATED_ALPHANOVO = "AlphaNovo-uncalibrated"
+
+
+def display_models(models: Iterable[str]) -> dict[str, str]:
+    """Map scored model identities to the registry entries that display them.
+
+    The calibrated entry ranks AlphaNovo's candidates by the confidence head and is shown as AlphaNovo. Beside it,
+    the beam-score ranking is shown as AlphaNovo uncalibrated; without it, the beam-score ranking is AlphaNovo.
+
+    Parameters
+    ----------
+    models : iterable of str
+        Model names in the data of one figure.
+
+    Returns
+    -------
+    dict of str to str
+        Displayed registry entry for each unique model.
+
+    Examples
+    --------
+    >>> from alphanovo.utils.figures.baselines import display_models
+    >>> display_models(["AlphaNovo", "AlphaNovo-head", "Casanovo"])
+    {'AlphaNovo': 'AlphaNovo-uncalibrated', 'AlphaNovo-head': 'AlphaNovo', 'Casanovo': 'Casanovo'}
+    >>> display_models(["AlphaNovo", "Casanovo"])
+    {'AlphaNovo': 'AlphaNovo', 'Casanovo': 'Casanovo'}
+    """
+    unique = list(dict.fromkeys(models))
+    calibrated = CALIBRATED_ALPHANOVO in unique
+    displayed = {
+        CALIBRATED_ALPHANOVO: "AlphaNovo",
+        "AlphaNovo": UNCALIBRATED_ALPHANOVO if calibrated else "AlphaNovo",
+    }
+    mapping = {model: displayed.get(model, model) for model in unique}
+    assert len(set(mapping.values())) == len(mapping), f"models share a displayed entry: {mapping}"
+    return mapping
+
+
 def ordered_models(models: Iterable[str]) -> list[str]:
     """Order unique models for display.
 
     Parameters
     ----------
     models : iterable of str
-        Model names in the data.
+        Model names in the data, or the registry entries displaying them.
 
     Returns
     -------
     list of str
-        Registered models in manuscript order, followed by other names alphabetically.
+        Models in the manuscript order of their displayed entries, followed by unregistered names alphabetically.
 
     Examples
     --------
     >>> from alphanovo.utils.figures.baselines import ordered_models
     >>> ordered_models(["InstaNovo", "AdaNovo", "PiHelixNovo2", "AdaNovo"])
     ['InstaNovo', 'AdaNovo', 'PiHelixNovo2']
+    >>> ordered_models(["AlphaNovo", "Casanovo", "AlphaNovo-head"])
+    ['AlphaNovo-head', 'AlphaNovo', 'Casanovo']
     """
-    unique = set(models)
-    known = [model for model in MODEL_ORDER if model in unique]
-    return [*known, *sorted(unique.difference(MODEL_ORDER))]
+    displayed = display_models(sorted(set(models)))
+    known = sorted(
+        (model for model in displayed if displayed[model] in MODEL_ORDER),
+        key=lambda model: MODEL_ORDER.index(displayed[model]),
+    )
+    return [*known, *sorted(model for model in displayed if displayed[model] not in MODEL_ORDER)]
 
 
 def model_legend_label(model: str) -> str:

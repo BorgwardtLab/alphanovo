@@ -21,7 +21,7 @@ from matplotlib.ticker import FuncFormatter, MaxNLocator, PercentFormatter
 from matplotlib.transforms import Bbox
 
 from alphanovo.utils.figures.bands import normalize_tick_label_sizes
-from alphanovo.utils.figures.baselines import BASELINE_COLORS, BASELINE_HATCHES, bold_alphanovo
+from alphanovo.utils.figures.baselines import BASELINE_COLORS, BASELINE_HATCHES, bold_alphanovo, display_models
 from alphanovo.utils.figures.defaults import (
     MIN_FONT_PT,
     plot_settings,
@@ -526,14 +526,15 @@ def _draw_count_panel(ax: Axes, statistics: pd.DataFrame) -> None:
         )
 
 
-def _draw_count_group(axes: Sequence[Axes], data: BenchmarkData, statistics: pd.DataFrame) -> None:
-    models = data.models
+def _draw_count_group(
+    axes: Sequence[Axes], data: BenchmarkData, models: Sequence[str], statistics: pd.DataFrame
+) -> None:
     target = float(statistics["fdr_target"].iloc[0])
     assert statistics["fdr_target"].eq(target).all()
     for index, column in enumerate(data.columns):
         ax = axes[index]
         selected = statistics.loc[statistics["benchmark"].eq(index)]
-        assert selected["model"].tolist() == models
+        assert selected["model"].tolist() == list(models)
         _draw_count_panel(ax, selected)
         ax.xaxis.grid(visible=False)
         ax.set_xticks(
@@ -553,12 +554,13 @@ def _draw_count_group(axes: Sequence[Axes], data: BenchmarkData, statistics: pd.
             ax.yaxis.label.set_linespacing(1.0)
 
 
-def _draw_curve_group(axes: Sequence[Axes], data: BenchmarkData) -> None:
+def _draw_curve_group(
+    axes: Sequence[Axes], data: BenchmarkData, regime_curves: Mapping[str, Mapping[str, pd.DataFrame]]
+) -> None:
     for index, column in enumerate(data.columns):
         panel_index = index + 3
         ax = axes[panel_index]
-        frames = data.regime_curves[column.regime]
-        curves.draw_precision_cell(ax, frames, "coverage")
+        curves.draw_precision_cell(ax, regime_curves[column.regime], "coverage")
         ax.set_xlim(0, 1)
         ax.set_ylim(0, 1.02)
         ax.set_xticks([0.0, 0.5, 1.0])
@@ -575,10 +577,16 @@ def _draw_curve_group(axes: Sequence[Axes], data: BenchmarkData) -> None:
 
 
 def _draw_benchmark(fig: Figure, axes: Sequence[Axes], data: BenchmarkData, statistics: pd.DataFrame) -> None:
+    displayed = display_models(data.models)
+    models = [displayed[model] for model in data.models]
+    regime_curves = {
+        regime: {displayed[model]: frame for model, frame in frames.items()}
+        for regime, frames in data.regime_curves.items()
+    }
     _position_benchmark_axes(axes)
-    _draw_count_group(axes, data, statistics)
-    _draw_curve_group(axes, data)
-    draw_model_legend(fig, data.models)
+    _draw_count_group(axes, data, models, statistics.assign(model=statistics["model"].map(displayed)))
+    _draw_curve_group(axes, data, regime_curves)
+    draw_model_legend(fig, models)
 
 
 def _hla_cell_layout(kind: str) -> tuple[tuple[float, ...], tuple[float, ...]]:

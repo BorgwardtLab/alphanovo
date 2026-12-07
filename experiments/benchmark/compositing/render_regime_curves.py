@@ -14,7 +14,7 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import PercentFormatter
 
 from alphanovo.utils.figures.bands import normalize_tick_label_sizes
-from alphanovo.utils.figures.baselines import bold_alphanovo, ordered_models
+from alphanovo.utils.figures.baselines import bold_alphanovo, display_models, ordered_models
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style, create_figure
 from alphanovo.utils.figures.layout import (
@@ -80,7 +80,12 @@ def _load_curves(data: BenchmarkData, psm_root: Path) -> dict[str, dict[str, pd.
 def _make_figure(data: BenchmarkData, frames: RegimeCurves) -> Figure:
     assert len(data.columns) == len(data.totals) == 3
     assert set(frames) == {label for label, _ in data.columns}
-    models = data.models
+    displayed = display_models(data.models)
+    models = [displayed[model] for model in data.models]
+    frames = {
+        regime: {displayed[model]: frame for model, frame in model_frames.items()}
+        for regime, model_frames in frames.items()
+    }
     handles = dict(zip(models, model_legend_handles(models, markers=True), strict=True))
     with mpl.rc_context({"path.simplify": False}):
         apply_panel_style()
