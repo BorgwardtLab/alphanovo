@@ -1,0 +1,11 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+inference_ablation:
+  name: isotope_error_none
+  study: precursor_matching
+
+inference:
+  isotope_error_range: [0, 0]

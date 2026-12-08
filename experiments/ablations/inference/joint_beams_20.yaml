@@ -1,0 +1,13 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+inference_ablation:
+  name: joint_beams_20
+  study: beam_count
+
+# Returning both decoders' full beams lets analysis rank each direction alone.
+model:
+  n_beams: 20
+  num_return_sequences: 40

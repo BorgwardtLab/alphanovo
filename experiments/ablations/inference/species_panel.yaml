@@ -1,0 +1,32 @@
+# Recorded-window HDF populations; validation and test are analyzed separately.
+datasets:
+  - name: Monodelphis_domestica
+    regime: nontryptic
+    split: validation
+    path: /dais/fs/scratch/phih/alphanovo/ablations/isolation_window/recorded_inputs/hdf/Monodelphis_domestica.hdf
+    dataset_type: in_memory
+    is_preprocessed: false
+  - name: Phaeodactylum_tricornutum
+    regime: tryptic
+    split: test
+    path: /dais/fs/scratch/phih/alphanovo/ablations/isolation_window/recorded_inputs/hdf/Phaeodactylum_tricornutum.hdf
+    dataset_type: in_memory
+    is_preprocessed: false
+  - name: Chromera_Velia
+    regime: nontryptic
+    split: test
+    path: /dais/fs/scratch/phih/alphanovo/ablations/isolation_window/recorded_inputs/hdf/Chromera_Velia.hdf
+    dataset_type: in_memory
+    is_preprocessed: false
+  - name: Oryzias_latipes
+    regime: nontryptic
+    split: test
+    path: /dais/fs/scratch/phih/alphanovo/ablations/isolation_window/recorded_inputs/hdf/Oryzias_latipes.hdf
+    dataset_type: in_memory
+    is_preprocessed: false
+  - name: N_crassa
+    regime: phospho
+    split: test
+    path: /dais/fs/scratch/phih/alphanovo/ablations/isolation_window/recorded_inputs/hdf/N_crassa.hdf
+    dataset_type: in_memory
+    is_preprocessed: false

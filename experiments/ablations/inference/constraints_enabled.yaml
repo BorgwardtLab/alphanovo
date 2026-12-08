@@ -1,0 +1,11 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+inference_ablation:
+  name: constraints_enabled
+  study: controls
+
+model:
+  use_constraints: true

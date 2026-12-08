@@ -1,0 +1,57 @@
+# @package _global_
+defaults:
+  - _self_
+
+inference_ablation:
+  name: base
+  study: base
+  run_id: null
+
+inference:
+  precursor_match_mode: window
+  precursor_mass_tol: 50
+  isotope_error_range: [0, 1]
+  min_peptide_len: 6
+  compute_metrics: true
+  save_speclib: false
+
+model:
+  prediction_method: constrained
+  n_beams: 10
+  num_return_sequences: 20
+  use_constraints: false
+  do_sample: false
+  use_kv_cache: true
+
+preprocessing:
+  min_intensity: 0
+
+augmentation:
+  enabled: false
+
+training:
+  multi_objective:
+    enabled: false
+
+compute:
+  devices: 1
+  num_nodes: 1
+  accelerator: gpu
+  n_workers: 2
+
+loaders:
+  val_batch_size: 128
+  val_shuffle: false
+
+logs:
+  prefix: ./logs/ablations/inference
+  path: ${logs.prefix}/${inference_ablation.name}
+  wandb:
+    enable: false
+    name: ${inference_ablation.name}
+    id: ${inference_ablation.run_id}
+  comet:
+    enable: false
+    experiment_key: null
+  tb:
+    enable: false

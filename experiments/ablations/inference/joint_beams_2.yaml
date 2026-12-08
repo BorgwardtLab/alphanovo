@@ -1,0 +1,12 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+inference_ablation:
+  name: joint_beams_2
+  study: beam_count
+
+model:
+  n_beams: 2
+  num_return_sequences: 4

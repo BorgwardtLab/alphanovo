@@ -1,0 +1,12 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+inference_ablation:
+  name: precursor_input_observed
+  study: precursor_input
+
+data:
+  hf_streaming:
+    precursor_input: observed

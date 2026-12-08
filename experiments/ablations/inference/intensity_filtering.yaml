@@ -1,0 +1,11 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+inference_ablation:
+  name: intensity_filtering
+  study: controls
+
+preprocessing:
+  min_intensity: 0.01

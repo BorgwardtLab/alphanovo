@@ -1,0 +1,12 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+inference_ablation:
+  name: precursor_tol_20ppm
+  study: precursor_matching
+
+inference:
+  precursor_match_mode: ppm
+  precursor_mass_tol: 20

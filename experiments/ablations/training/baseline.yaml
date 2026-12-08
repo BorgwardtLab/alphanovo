@@ -1,0 +1,8 @@
+# @package _global_
+# Baseline 1009357 is the default training configuration.
+defaults:
+  - base
+  - _self_
+
+ablation:
+  name: baseline

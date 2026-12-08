@@ -1,0 +1,16 @@
+defaults:
+  - task: inference
+  - override hydra/launcher: slurm_dais_h200_gpu
+  - _self_
+
+hydra:
+  searchpath:
+    - file://config
+    - file://experiments
+  job:
+    chdir: false
+  run:
+    dir: logs/ablations/launch/${now:%Y%m%dT%H%M%S%f}
+  sweep:
+    dir: logs/ablations/launch/${now:%Y%m%dT%H%M%S%f}
+    subdir: ${hydra.job.num}

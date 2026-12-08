@@ -1,0 +1,13 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+inference_ablation:
+  name: no_beam_search
+  study: beam_search
+
+# One beam retains one candidate per decoder and the same scoring.
+model:
+  n_beams: 1
+  num_return_sequences: 2
