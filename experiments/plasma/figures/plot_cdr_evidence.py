@@ -115,7 +115,7 @@ def draw_region_context(ax: plt.Axes, example: dict) -> None:
     label = ax.text(
         0,
         1.01,
-        f"BCR sequence (1-{length} aa)\n{example['donor']} / {example['locus']} / {example['cdr'].replace(' / ', '-')}",
+        f"BCR sequence (1-{length} aa)",
         transform=ax.get_yaxis_transform(),
         ha="left",
         va="center",
