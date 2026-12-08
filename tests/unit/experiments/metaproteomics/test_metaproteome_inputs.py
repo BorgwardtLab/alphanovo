@@ -59,7 +59,7 @@ def test_reference_prepare_links_the_searches_of_an_earlier_run_when_configured(
         "reference_searches": str(earlier) if reused else None,
         "references": {name: str(path) for name, path in references.items()},
         "msfragger": {"workflow_template": str(template), "database_slices": 1, "experiment": "figure5", "ram_gb": 2},
-        "workflow": {"stages": {"reference-search": {"cpus_per_task": 2, "mem_gb": 4}}},
+        "workflow": {"stages": {"reference-search": {"cpus_per_task": 2, "mem_gb": 4}, "search_slices": None}},
     }
 
     record = json2dict(inputs.prepare_reference_searches(config))

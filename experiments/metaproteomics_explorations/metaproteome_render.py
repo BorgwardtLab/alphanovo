@@ -1,4 +1,4 @@
-"""Render Figure 5 and its consolidated supplement from completed scientific tables."""
+"""Render Figure 5, its consolidated supplement and the standalone taxonomy wheel from completed tables."""
 
 import shutil
 from pathlib import Path
@@ -10,15 +10,17 @@ from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.io import json2dict
 from experiments.metaproteomics_explorations import metaproteome_plotting as plotting
 from experiments.metaproteomics_explorations import metaproteome_taxonomy as taxonomy
+from experiments.metaproteomics_explorations import metaproteome_taxonomy_wheel as taxonomy_wheel
 from experiments.metaproteomics_explorations import metaproteome_validation_plotting as validation
 from experiments.metaproteomics_explorations.metaproteome_composition import genus_psm_braycurtis
-from experiments.metaproteomics_explorations.metaproteome_taxonomy_wheel import build_taxonomy_tree
 
 LAYOUT = json2dict(Path(__file__).with_name("metaproteome_layout.json"))
 
 
 def render_main(root: Path, output: Path) -> None:
-    """Render the lettered main figure and its composition table.
+    """Render the lettered main figure and save its composition table.
+
+    Panel a pairs reference reproducibility and AlphaNovo yield for each held-out fold.
 
     Parameters
     ----------
@@ -48,7 +50,6 @@ def render_main(root: Path, output: Path) -> None:
         plotting.rank_assignments(micro),
         len(micro),
         foods,
-        build_taxonomy_tree(micro),
         LAYOUT["main"],
     )
     pairs.to_csv(output / "genus_braycurtis_pairs.csv", index=False, float_format="%.17g")
@@ -93,8 +94,23 @@ def render_validation(root: Path, output: Path) -> None:
     )
 
 
+def render_taxonomy_wheel(root: Path, output: Path) -> None:
+    """Draw the supplementary wheel from peptides with completed UniRef100 hits.
+
+    Parameters
+    ----------
+    root : Path
+        Figure 5 run root holding the taxonomy stage.
+    output : Path
+        Destination for the standalone wheel.
+    """
+    lca = pd.read_parquet(root / "taxonomy" / "data" / "fig5_peptide_lca.parquet")
+    tree = taxonomy_wheel.build_taxonomy_tree(lca.loc[lca["status"].eq("complete_hit")])
+    taxonomy_wheel.render(output, tree, LAYOUT["taxonomy_wheel"])
+
+
 def render(root: Path, output: Path) -> None:
-    """Render the main figure and the supplement into ``output/main`` and ``output/supplement``.
+    """Render the main figure, consolidated supplement and taxonomy wheel in their artwork directories.
 
     Parameters
     ----------
@@ -107,6 +123,7 @@ def render(root: Path, output: Path) -> None:
     apply_panel_style()
     render_main(root, output / "main")
     render_validation(root, output / "supplement")
+    render_taxonomy_wheel(root, output / "taxonomy_wheel")
 
 
 def _food_display(rows: pd.DataFrame, named: dict[str, list[list]]) -> list[dict]:

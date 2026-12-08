@@ -1,14 +1,15 @@
-"""Draw the taxonomy wheel of the gut metaproteome figure.
+"""Draw the standalone supplementary taxonomy wheel for the gut metaproteome.
 
 Peptides with a resolved phylum are arranged as a tree of named and pooled phyla, genera and
 species. Sectors are coloured by phylum, and the outer bars show the reference-only and appended
-peptide counts of each leaf on one logarithmic scale. The wheel is redrawn at every placement
-because its label sizes follow the box it is given.
+peptide counts of each leaf on one logarithmic scale. The square wheel fits beneath its title,
+with the phylum and contribution keys in its upper corners.
 """
 
 import math
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -18,9 +19,10 @@ from matplotlib.axes import Axes
 from matplotlib.legend import Legend
 from matplotlib.patches import Patch
 
+from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.colors import BLUE, MUTED, BasePalettes, tint
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.units import PT_PER_INCH, PT_PER_MM
+from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH, PT_PER_MM
 
 LW = plot_settings.linewidths
 COMPACT = plot_settings.legend["compact"]
@@ -528,3 +530,35 @@ def _species_row_label(name: str) -> str:
         return _display_taxon(name)
     initial = f"[{genus[1]}.]" if genus.startswith("[") else f"{genus[0]}."
     return f"{initial} {_display_taxon(epithet)}"
+
+
+def render(output: Path, root: TaxonNode, settings: dict) -> None:
+    """Render the taxonomy wheel and its keys on a single supplementary page.
+
+    Parameters
+    ----------
+    output : Path
+        Destination directory for the PDF and PNG preview.
+    root : TaxonNode
+        Phylum-resolved peptide tree from :func:`build_taxonomy_tree`.
+    settings : dict
+        Page size in millimetres under ``size_mm``.
+    """
+    output.mkdir(parents=True)
+    fig = plt.figure(figsize=np.array(settings["size_mm"]) / MM_PER_INCH, dpi=plot_settings.export["dpi"])
+    page_w, page_h = layout.page_size_pt(fig)
+    ax = fig.add_axes([0, 0, 1, 1], projection="polar")
+    clear_polar(ax)
+
+    def place() -> list[float]:
+        left, top, right, bottom = layout.decorations_pt(ax)
+        width, height = page_w - left - right, page_h - top - bottom
+        side = min(width, height)
+        box = (left + (width - side) / 2, top + (height - side) / 2, side, side)
+        coordinates = layout.place_axes(fig, {"taxonomy": ax}, {"taxonomy": box})
+        draw_taxonomy(ax, root)
+        return coordinates
+
+    layout.settle_layout(fig, place)
+    layout.save_artwork(fig, output / "figure5_taxonomy_wheel.pdf")
+    plt.close(fig)

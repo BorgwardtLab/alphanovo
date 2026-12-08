@@ -5,7 +5,9 @@ the acquisitions from a private directory: copies on local scratch when a
 scratch directory is available, and links to the originals otherwise.
 """
 
+import json
 import os
+import shlex
 import shutil
 import sys
 from collections.abc import Iterable
@@ -13,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from alphanovo.errors import InputFileError
+from alphanovo.utils.msfragger_slices import SLICE_SCRIPT_NAME
 
 
 @dataclass(frozen=True)
@@ -21,8 +24,8 @@ class FragPipeRuntime:
 
     Parameters
     ----------
-    fragpipe, tools, java_home : pathlib.Path
-        FragPipe executable, tools directory and JDK root.
+    fragpipe, tools, java_home, python : pathlib.Path
+        FragPipe executable, tools directory, JDK root and the Python FragPipe runs its scripts with.
     ram_gb, threads : int
         FragPipe memory budget and available hardware threads.
     """
@@ -30,6 +33,7 @@ class FragPipeRuntime:
     fragpipe: Path
     tools: Path
     java_home: Path
+    python: Path
     ram_gb: int
     threads: int
 
@@ -53,7 +57,7 @@ def fragpipe_command(runtime: FragPipeRuntime, workflow: Path, manifest: Path, s
         str(runtime.fragpipe),
         "--headless",
         "--config-python",
-        sys.executable,
+        str(runtime.python),
         "--workflow",
         str(workflow),
         "--manifest",
@@ -67,6 +71,45 @@ def fragpipe_command(runtime: FragPipeRuntime, workflow: Path, manifest: Path, s
         "--threads",
         str(runtime.threads),
     ]
+
+
+def slice_array_python(destination: Path, heap_gb: int, executor: dict, resources: dict) -> Path:
+    """Write a Python for FragPipe that searches its database slices as a job array.
+
+    FragPipe runs its installed ``msfragger_pep_split.py`` with the configured Python. The
+    wrapper hands that call to :mod:`alphanovo.utils.msfragger_slices` and runs every other
+    call with the current interpreter, so the FragPipe installation stays unchanged.
+
+    Parameters
+    ----------
+    destination : pathlib.Path
+        Directory to create for the wrapper and its settings.
+    heap_gb : int
+        MSFragger heap of each slice task.
+    executor, resources : dict
+        submitit executor arguments and the resources of each slice task.
+
+    Returns
+    -------
+    pathlib.Path
+        The wrapper to pass to FragPipe as its Python.
+    """
+    destination.mkdir(mode=0o700, exist_ok=False)
+    settings = destination / "slice_array.json"
+    settings.write_text(json.dumps({"heap_gb": heap_gb, "executor": executor, "resources": resources}, indent=1) + "\n")
+    wrapper = destination / "python"
+    python = shlex.quote(sys.executable)
+    # The launcher is imported by name so that the array tasks can unpickle its functions.
+    launcher = shlex.quote("import sys; from alphanovo.utils.msfragger_slices import main; main(sys.argv[1:])")
+    wrapper.write_text(
+        "#!/bin/bash\n"
+        f'if [ "$(basename -- "${{1:-}}")" = {SLICE_SCRIPT_NAME} ]; then\n'
+        f'    exec {python} -c {launcher} {shlex.quote(str(settings))} "$@"\n'
+        "fi\n"
+        f'exec {python} "$@"\n'
+    )
+    wrapper.chmod(0o700)
+    return wrapper
 
 
 def fragpipe_environment(java_home: Path, stage: Path, temporary_root: Path) -> dict[str, str]:

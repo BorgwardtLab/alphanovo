@@ -10,8 +10,10 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
-from alphanovo.cli import candidate_selection, dda_search
+from alphanovo.cli import candidate_selection, dda_search, extend_fasta
 from alphanovo.constants.search import APPENDED_PREFIX, DECOY_PREFIX
+from alphanovo.entrapment.controls import prediction_universe, shuffled_controls, write_interleaved_database
+from alphanovo.entrapment.panels import shuffled_panel_sets
 from alphanovo.utils.anchor_bag_matcher import parse_pattern
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
@@ -20,10 +22,11 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_UNCALIBRATED_SCORE,
 )
 from alphanovo.utils.fragpipe import write_fragpipe_manifest
-from alphanovo.utils.io import concatenate_files, dict2json, json2dict
+from alphanovo.utils.io import concatenate_files, dict2json, json2dict, read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 CANDIDATE_SCOPES = ("pooled", "A", "B", "C", "all12")
+CONTROLLED_SCOPE = "pooled"
 PREDICTION_COLUMNS = frozenset(
     {
         PREDICTION_COLUMN_BAGS,
@@ -265,9 +268,11 @@ def _search_config(config: dict, database: Path, name: str, resources: dict) -> 
     }
     config_dir = here() / "config"
     with initialize_config_dir(version_base="1.3", config_dir=str(config_dir)):
-        return compose(
+        search_config = compose(
             config_name="dda_search", overrides=[f"{key}={json.dumps(value)}" for key, value in overrides.items()]
         )
+    search_config.workflow.stages.search_slices = config["workflow"]["stages"]["search_slices"]
+    return search_config
 
 
 def _prepare_search(config: dict, population: dict, runs: list[dict], database: Path, resources: dict) -> dict:
@@ -294,8 +299,7 @@ def _prepare_search(config: dict, population: dict, runs: list[dict], database: 
 def prepare_reference_searches(config: dict) -> Path:
     """Build the reference target/decoy FASTA and configurations of the reference-only searches.
 
-    These searches need no candidates, and their accepted matches label the spectra on which the
-    prediction score cutoffs are calibrated, so they are prepared and run first. When
+    These searches need no predictions or candidates, so they are prepared and run first. When
     ``reference_searches`` names the ``searches`` directory of an earlier run with the same
     references and acquisitions, its reference-only searches are linked under ``searches``
     instead of being searched again.
@@ -339,8 +343,58 @@ def prepare_reference_searches(config: dict) -> Path:
     return root / "REFERENCE.json"
 
 
+def prepare_pooled_controls(config: dict, inputs: dict, targets: Path, reference: Path) -> dict:
+    """Pair the pooled candidates with screened shuffled controls.
+
+    A control is a shuffle of its candidate that keeps the C-terminal residue. It must differ
+    from every sequence and bag pattern AlphaNovo proposed for any spectrum, at any score and
+    beam, and no reference protein may explain it exactly or by mass-equivalent substitutions.
+    Candidates without such a shuffle stay in the search unpaired and outside the entrapment
+    panel.
+
+    Parameters
+    ----------
+    config, inputs : dict
+        Resolved raw configuration and completed ``prepare_inputs`` record.
+    targets : pathlib.Path
+        Pooled candidate FASTA.
+    reference : pathlib.Path
+        Reference targets the controls are screened against.
+
+    Returns
+    -------
+    dict
+        Panel receipt with the pairs, the unpaired candidates and the screen sizes, also saved
+        as ``search_inputs/pooled_controls.json``.
+    """
+    records = list(read_fasta_records(targets))
+    candidates = {normalize_peptide_sequence(sequence) for _, sequence in records}
+    if len(candidates) != len(records):
+        raise ValueError(f"{targets} contains repeated I/L-equivalent candidates")
+    workers = config["workflow"]["stages"]["prepare"]["cpus_per_task"]
+    universe, patterns = prediction_universe(
+        [Path(run["prediction"]) for run in inputs["runs"]], set(map(len, candidates)), workers
+    )
+    logger.info("Screening controls against {} proposed sequences and {} bag patterns", len(universe), len(patterns))
+    pairs, iterations, unpaired = shuffled_controls(
+        sorted(candidates), universe, patterns, extend_fasta.load_reference_fasta([reference]), workers=workers
+    )
+    receipt = {
+        **shuffled_panel_sets(CONTROLLED_SCOPE, pairs, iterations, unpaired),
+        "n_candidates": len(candidates),
+        "prediction_universe_sequences": len(universe),
+        "prediction_universe_bag_patterns": len(patterns),
+    }
+    dict2json(receipt, _search_input(config, "pooled_controls", "json"))
+    logger.info("Paired {} of {} pooled candidates with a control", len(pairs), len(candidates))
+    return receipt
+
+
 def prepare_searches(config: dict, inputs: dict, candidates: dict) -> None:
     """Build target/decoy FASTAs and configurations for the expanded MSFragger searches.
+
+    The pooled candidates are searched beside their shuffled controls from
+    :func:`prepare_pooled_controls`; the other candidate sets are searched alone.
 
     Parameters
     ----------
@@ -357,14 +411,20 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> None:
 
     databases = {}
     for scope in CANDIDATE_SCOPES:
-        additions = _search_input(config, f"{scope}_additions", "faa")
-        dda_search.prepare_target_decoys(Path(candidates[scope]["targets"]), additions)
+        targets = Path(candidates[scope]["targets"])
         databases[scope] = _search_input(config, scope, "faa")
+        if scope == CONTROLLED_SCOPE:
+            controls = prepare_pooled_controls(config, inputs, targets, Path(reference["common_reference"]))
+            write_interleaved_database(targets, Path(reference["database"]), controls["pairs"], databases[scope])
+            continue
+        additions = _search_input(config, f"{scope}_additions", "faa")
+        dda_search.prepare_target_decoys(targets, additions)
         concatenate_files([Path(reference["database"]), additions], databases[scope])
         additions.unlink()
 
     record = {
         "common_reference": reference["common_reference"],
+        "controls": str(_search_input(config, "pooled_controls", "json")),
         "searches": [
             *reference["searches"],
             *(

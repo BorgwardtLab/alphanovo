@@ -32,6 +32,7 @@ from alphanovo.utils.fragpipe import (
     fragpipe_environment,
     prepare_acquisitions,
     read_fragpipe_manifest,
+    slice_array_python,
     write_fragpipe_manifest,
 )
 from alphanovo.utils.io import dict2json, read_fasta_records
@@ -117,6 +118,12 @@ def _search_resources(config: DictConfig) -> tuple[int, int]:
     ram_gb = config.msfragger.ram_gb
     if ram_gb >= memory_gb:
         raise ValueError("msfragger.ram_gb must be below workflow.stages.search.mem_gb")
+    slice_tasks = config.workflow.stages.search_slices
+    if slice_tasks is not None:
+        if config.msfragger.database_slices < 2:
+            raise ValueError("workflow.stages.search_slices needs msfragger.database_slices of at least 2")
+        if config.msfragger.slice_ram_gb is None or config.msfragger.slice_ram_gb >= slice_tasks.mem_gb:
+            raise ValueError("msfragger.slice_ram_gb must be set below workflow.stages.search_slices.mem_gb")
     return ram_gb, config.workflow.stages.search.cpus_per_task
 
 
@@ -219,8 +226,21 @@ def _execute_search(config: DictConfig, *, scratch_root: Path | None = None) -> 
             len(os.sched_getaffinity(0)) if "SLURM_JOB_ID" in os.environ else threads_configured,
             PERCOLATOR_MAX_THREADS,
         )
+        python = Path(sys.executable)
+        if config.workflow.stages.search_slices is not None:
+            python = slice_array_python(
+                execution_root / "slice_array",
+                config.msfragger.slice_ram_gb,
+                {**OmegaConf.to_container(config.workflow.executor), "folder": str(stage / "slices" / "%j")},
+                OmegaConf.to_container(config.workflow.stages.search_slices),
+            )
         runtime = FragPipeRuntime(
-            Path(config.tools.fragpipe), Path(config.tools.tools_folder), Path(config.tools.java_home), ram_gb, threads
+            Path(config.tools.fragpipe),
+            Path(config.tools.tools_folder),
+            Path(config.tools.java_home),
+            python,
+            ram_gb,
+            threads,
         )
         workflow = _search_workflow(config, stage)
         command = fragpipe_command(runtime, workflow, Path(manifest), stage)

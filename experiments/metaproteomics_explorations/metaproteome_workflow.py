@@ -1,10 +1,11 @@
 r"""Build Figure 5 from saved predictions, measured spectra and protein references.
 
 The configured steps run the reference-only searches, filter predictions at a
-calibrated score cutoff, select discovery peptides, run the
-expanded searches, count accepted matches, assign taxonomy, check held-out recovery and
-UHGP-90 clustering omissions, then draw the main figure and supplement. Each step runs
-in its own SLURM job with the resources of its ``workflow.stages`` entry.
+calibrated score cutoff, select discovery peptides, pair the pooled candidates with shuffled
+entrapment controls, run the expanded searches, count accepted matches and entrapment hits,
+assign taxonomy, check held-out recovery and UHGP-90 clustering omissions, then draw the main
+and supplementary figures. Each step runs in its own SLURM job with the resources of its
+``workflow.stages`` entry.
 
 Run from the repository root::
 
@@ -13,7 +14,8 @@ Run from the repository root::
         workflow.only_stage=search workflow.search_name=all12_B
 
 ``submit`` queues the selected stages in order and returns their job IDs. Each stage
-waits for the previous one to succeed. Set ``workflow.from_stage`` to resume a chain.
+waits for the previous one to succeed. Set ``workflow.from_stage`` to resume a chain, and
+``workflow.search_name`` to run only that search in the chain's search stage.
 """
 
 from enum import StrEnum
@@ -82,10 +84,13 @@ def _prepare(config: dict) -> None:
 
 
 def _search_names(config: dict, stage: Stage, name: str | None = None) -> list[str]:
-    if name is not None:
-        return [name]
     populations = inputs.search_populations(inputs.read_cohort(Path(config["cohort"])), config["folds"])
-    return [population["name"] for population in inputs.select_searches(populations, expanded=stage == Stage.SEARCH)]
+    names = [population["name"] for population in inputs.select_searches(populations, expanded=stage == Stage.SEARCH)]
+    if name is None:
+        return names
+    if name not in names:
+        raise ValueError(f"{name} is not a search of stage {stage}; expected one of {', '.join(names)}")
+    return [name]
 
 
 def _search(config: dict, stage: Stage, name: str | None = None) -> None:
@@ -163,8 +168,11 @@ def _job_arguments(config: dict, stage: Stage, search_name: str | None) -> tuple
 def submit(config: DictConfig) -> dict[str, str]:
     """Submit the selected Figure 5 stages as a SLURM dependency chain.
 
-    A chain skips the reference search when ``reference_searches`` is set.
-    The candidates and search stages run one array task per discovery set or search.
+    A chain skips the reference search when ``reference_searches`` is set. The output
+    directory may already exist, for example holding ``source_inputs`` or an ``archive``
+    of an earlier run; each stage refuses to overwrite its own outputs.
+    The candidates and search stages run one array task per discovery set or search;
+    ``workflow.search_name`` limits the selected search stage to that search.
 
     Parameters
     ----------
@@ -179,15 +187,15 @@ def submit(config: DictConfig) -> dict[str, str]:
     configuration = cast("dict", OmegaConf.to_container(config, resolve=True))
     only_stage = config.workflow.only_stage
     search_name = config.workflow.search_name
-    if search_name is not None and only_stage not in SEARCH_STAGES:
-        raise ValueError("workflow.search_name is valid only when workflow.only_stage is a search stage")
     root = Path(config.paths.output_dir)
     steps = select_steps(config, tuple(Stage))
     if only_stage is None and config.reference_searches is not None:
         steps = tuple(step for step in steps if step != Stage.REFERENCE_SEARCH)
+    if search_name is not None and not set(steps) & set(SEARCH_STAGES):
+        raise ValueError("workflow.search_name needs a selected search stage")
     stage_calls = {step.value: (_run_job, _job_arguments(configuration, step, search_name)) for step in steps}
     if Stage.REFERENCE_PREPARE in steps:
-        root.mkdir(parents=True, exist_ok=False)
+        root.mkdir(parents=True, exist_ok=True)
     return submit_stages(
         config,
         steps,

@@ -2,7 +2,8 @@
 
 Each search is one bar of hits, stacked by source: hits the reference supports first, hits that
 only the expanded search space explains last. Every segment carries its count in a chosen unit,
-inside the segment or, for a column segment too thin to hold it, beside the column. The
+inside the segment, past the bar end for the last segment of a bar too thin to hold it, or
+beside the column for a column segment too thin to hold it. The
 expanded search's bar ends with its change from the reference-only search. Figure 5 draws
 horizontal bars, the reference-only search above the expanded one; Figure 4 draws vertical
 bars, the reference-only search to the left.
@@ -81,14 +82,15 @@ def draw_search_yield(  # noqa: PLR0913
             if not value:
                 continue
             (bar,) = draw(position, value, layout.BAR_HEIGHT, start, color=color)
-            centre = (position, start + value / 2) if vertical else (start + value / 2, position)
-            label = ax.text(
-                *centre,
-                f"{value:.2f}{suffix}",
-                ha="center",
-                va="center",
-                color="white" if color == BLUE else INK,
-            )
+            text = f"{value:.2f}{suffix}"
+            style = {"ha": "center", "va": "center", "color": "white" if color == BLUE else INK}
+            if vertical:
+                label = ax.text(position, start + value / 2, text, **style)
+            else:
+                # An offset annotation, so fit_search_yield can queue a label moved past the bar end.
+                label = ax.annotate(
+                    text, (start + value / 2, position), xytext=(0, 0), textcoords="offset points", **style
+                )
             labelled.append((bar, label))
             start += value
     before, after = (sum(counts) for counts in searches)
@@ -114,8 +116,10 @@ def fit_search_yield(ax: Axes, labelled: list[tuple[Rectangle, Text]], *, vertic
     """Fit the value axis to the change label, then place every segment label.
 
     A segment label sits inside its segment when it fits there with its padding. Bars lie end to
-    end, so a bar label that does not fit raises. On columns, such a label moves beside its
-    segment, right of the column, and the search axis widens to hold it inside the axes. The
+    end, so only the last label of a bar can leave its segment: it moves past the bar end, takes
+    its segment's colour and precedes the change label of its row, and the value axis widens to
+    hold both. Any other bar label that does not fit raises. On columns, such a label moves beside
+    its segment, right of the column, and the search axis widens to hold it inside the axes. The
     change label of columns also stays below an axes key that spans it or its column.
 
     Parameters
@@ -130,8 +134,9 @@ def fit_search_yield(ax: Axes, labelled: list[tuple[Rectangle, Text]], *, vertic
     Raises
     ------
     ValueError
-        If a bar label and its padding are wider than its segment, a column label left inside no
-        longer fits, or a label moved beside a column overlaps another artist.
+        If a bar label that is not the last of its bar is wider than its segment with its padding,
+        a column label left inside no longer fits, or a label moved beside a column overlaps
+        another artist.
 
     Example
     -------
@@ -152,10 +157,7 @@ def fit_search_yield(ax: Axes, labelled: list[tuple[Rectangle, Text]], *, vertic
     padding = layout.BAR_LABEL_PAD_PT * ax.figure.dpi / PT_PER_INCH
     change = next(text for text in ax.texts if text not in {label for _, label in labelled})
     if not vertical:
-        ax.set_xlim(0, layout.label_room_limit(ax, change.xy[0], change))
-        for bar, label in labelled:
-            if not _fits(bar, label, renderer, padding, vertical=False):
-                raise ValueError(f"Search-yield label {label.get_text()} does not fit its bar")
+        _fit_bars(ax, labelled, change, renderer, padding)
         return
     key = ax.get_legend()
     keys = [] if key is None else [key.get_window_extent(renderer)]
@@ -184,6 +186,45 @@ def fit_search_yield(ax: Axes, labelled: list[tuple[Rectangle, Text]], *, vertic
             raise ValueError(f"Search-yield label {label.get_text()} no longer fits its column")
         if label in moved and sum(label.get_window_extent(renderer).overlaps(other) for other in others) > 1:
             raise ValueError(f"Search-yield label {label.get_text()} beside its column overlaps another")
+
+
+def _fit_bars(
+    ax: Axes, labelled: list[tuple[Rectangle, Text]], change: Text, renderer: RendererBase, padding: float
+) -> None:
+    """Place bar labels inside their segments and queue a bar's last label that does not fit past the bar end."""
+    px_per_pt = ax.figure.dpi / PT_PER_INCH
+    row_ends: dict[float, float] = {}
+    for bar, label in labelled:
+        row = label.xy[1]
+        row_ends[row] = max(row_ends.get(row, 0.0), bar.get_x() + bar.get_width())
+        label.xy = (bar.get_x() + bar.get_width() / 2, row)
+        label.xyann = (0, 0)
+        label.set(ha="center", color="white" if same_color(bar.get_facecolor(), BLUE) else INK)
+    outside: dict[float, Text] = {}
+    while True:
+        limit = 0.0
+        for row, end in row_ends.items():
+            after = [text for text in (outside.get(row), change if change.xy[1] == row else None) if text is not None]
+            offset = padding
+            for text in after:
+                text.xyann = (offset / px_per_pt, 0)
+                offset += text.get_window_extent(renderer).width + padding
+            limit = max(limit, end / (1 - offset / ax.bbox.width))
+        ax.set_xlim(0, limit)
+        crowded = [
+            (bar, label)
+            for bar, label in labelled
+            if label not in outside.values() and not _fits(bar, label, renderer, padding, vertical=False)
+        ]
+        if not crowded:
+            return
+        for bar, label in crowded:
+            row = label.xy[1]
+            if row in outside or bar.get_x() + bar.get_width() < row_ends[row]:
+                raise ValueError(f"Search-yield label {label.get_text()} does not fit its bar")
+            label.xy = (row_ends[row], row)
+            label.set(ha="left", color=bar.get_facecolor())
+            outside[row] = label
 
 
 def column_label_room_pt(ax: Axes, labelled: list[tuple[Rectangle, Text]]) -> float:

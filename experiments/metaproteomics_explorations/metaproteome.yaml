@@ -1,8 +1,8 @@
 cohort: experiments/metaproteomics_explorations/metaproteome_cohort.csv
 paths:
-  output_dir: /fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/figure5
-scratch_root: /fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/figure5_scratch
-reference_searches: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5_20261104/searches
+  output_dir: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/predicted_error_${selection.predicted_error}
+scratch_root: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5_scratch/predicted_error_${selection.predicted_error}
+reference_searches: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/searches
 
 selection:
   predicted_error: 0.05
@@ -36,7 +36,8 @@ food_catalogue: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/so
 msfragger:
   database_slices: 8
   experiment: figure5
-  ram_gb: 400
+  ram_gb: 240
+  slice_ram_gb: 100
 
 validation:
   example:
@@ -55,7 +56,8 @@ workflow:
   stages:
     reference-prepare: &stage
       name: metaproteome-reference-prepare
-      slurm_partition: p.hpcl93
+      # hpcl94c first; the GPU partitions serve as CPU nodes when it is full (user, 2026-12-03).
+      slurm_partition: p.hpcl94c,p.hpcl94g,p.hpcl91
       tasks_per_node: 1
       cpus_per_task: 8
       mem_gb: 16
@@ -68,10 +70,17 @@ workflow:
     reference-search: &search
       <<: *stage
       name: metaproteome-reference-search
-      cpus_per_task: 128
-      mem_gb: 460
+      cpus_per_task: 64
+      mem_gb: 300
       timeout_min: 1440
-      slurm_array_parallelism: 4
+    # Every MSFragger database slice of a search runs as one task of this array.
+    search_slices:
+      <<: *stage
+      name: metaproteome-search-slice
+      cpus_per_task: 32
+      mem_gb: 128
+      timeout_min: 360
+      slurm_array_parallelism: 8
     inputs:
       <<: *stage
       name: metaproteome-inputs
@@ -84,10 +93,12 @@ workflow:
       cpus_per_task: 64
       mem_gb: 320
       timeout_min: 240
-      slurm_array_parallelism: 2
     prepare:
       <<: *stage
       name: metaproteome-prepare
+      cpus_per_task: 32
+      mem_gb: 460
+      timeout_min: 240
     search:
       <<: *search
       name: metaproteome-search

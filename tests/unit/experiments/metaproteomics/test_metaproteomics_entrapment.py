@@ -1,20 +1,22 @@
 import json
 from collections import Counter
-from pathlib import Path
 
 import pandas as pd
 import pytest
 from pyteomics import fasta
 
+from alphanovo.entrapment.accepted_psms import Source
 from alphanovo.entrapment.controls import (
+    _composition,
     group_patterns,
     matching_patterns,
     prediction_universe,
     write_interleaved_database,
 )
 from alphanovo.entrapment.panels import MAX_SHUFFLE_FILTER_ATTEMPTS, build_shuffled_pairs
-from experiments.entrapment.dda import load_accepted, sweep_rows
-from experiments.metaproteomics_explorations.entrapment import prepare_controls
+from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.metaproteomics_explorations.metaproteome_inputs import prepare_pooled_controls
+from experiments.metaproteomics_explorations.metaproteome_search_results import entrapment_estimates, resolve_sources
 
 
 @pytest.mark.parametrize(
@@ -30,7 +32,7 @@ from experiments.metaproteomics_explorations.entrapment import prepare_controls
     ],
 )
 def test_controls_exclude_complete_patterns_even_without_anchors(pattern, control, matches):
-    patterns = group_patterns({pattern})
+    patterns = group_patterns({pattern}, {_composition(normalize_peptide_sequence(control))})
     assert (control in matching_patterns({control}, patterns)) is matches
 
 
@@ -44,10 +46,12 @@ def test_prediction_exclusion_includes_low_scores_and_every_beam(tmp_path):
             "beam_rank": [0, 5, 9],
         }
     ).to_csv(path, index=False)
-    sequences, patterns = prediction_universe([path], {9, 10})
+    sequences, patterns = prediction_universe([path], {9, 10}, 1)
     assert sequences == {"ACDEFGHIK", "PEPTAGIDEK", "PEPTGAIDEK"}
     assert patterns == {"ACDE[FG]HIK", "PEPT[AG]IDEK", "[PEPTGAIDEK]"}
-    assert matching_patterns({"PEPTGAIDEK"}, group_patterns(patterns)).keys() == {"PEPTGAIDEK"}
+    assert matching_patterns({"PEPTGAIDEK"}, group_patterns(patterns, {_composition("PEPTGAIDEK")})).keys() == {
+        "PEPTGAIDEK"
+    }
 
 
 def test_control_screen_requires_bag_evidence_at_candidate_lengths(tmp_path):
@@ -58,11 +62,11 @@ def test_control_screen_requires_bag_evidence_at_candidate_lengths(tmp_path):
             "sequence_with_bags": ["L[MK]", "", "AKD", "AIK"],
         }
     ).to_csv(path, index=False)
-    sequences, patterns = prediction_universe([path], {3})
+    sequences, patterns = prediction_universe([path], {3}, 1)
     assert sequences == {"IMK", "PEPTIDES", "ACD", "AIK"}
     assert patterns == {"I[MK]", "AKD"}
     with pytest.raises(ValueError, match="Missing prediction bags"):
-        prediction_universe([path], {8})
+        prediction_universe([path], {8}, 1)
 
 
 def test_shuffle_redraw_is_deterministic_and_keeps_all_targets():
@@ -74,7 +78,7 @@ def test_shuffle_redraw_is_deterministic_and_keeps_all_targets():
     first, _, _ = build_shuffled_pairs(targets, set(targets), accept)
     control = first[0][1]
     patterns = {control[:2] + "[" + control[2:4] + "]" + control[4:]}
-    patterns = group_patterns(patterns)
+    patterns = group_patterns(patterns, {_composition(normalize_peptide_sequence(target)) for target in targets})
 
     def reject_compatible(candidates):
         sequences = {sequence for _, sequence in candidates}
@@ -91,16 +95,11 @@ def test_shuffle_redraw_is_deterministic_and_keeps_all_targets():
 
 @pytest.fixture
 def control_inputs(tmp_path):
-    source, output = tmp_path / "source", tmp_path / "output"
-    (source / "inputs").mkdir(parents=True)
-    (output / "inputs").mkdir(parents=True)
-    scratch = output / "scratch"
-    scratch.mkdir()
-    targets = source / "targets.faa"
+    targets = tmp_path / "targets.faa"
     targets.write_text(">a|alphanovo_1\nACDEFGHIK\n>a|alphanovo_2\nESDNFPFFER\n>a|alphanovo_3\nINAEHSNIHK\n")
-    reference = source / "reference.faa"
+    reference = tmp_path / "reference.faa"
     reference.write_text(">ref\nMPEPTIDEK\n")
-    predictions = source / "predictions.csv"
+    predictions = tmp_path / "predictions.csv"
     pd.DataFrame(
         {
             "peptide_prediction_detokenized_unmodified": ["ACDEFGHIK", "ESDNFPFFER", "INAEHSNIHK"],
@@ -108,33 +107,32 @@ def control_inputs(tmp_path):
             "uncalibrated_score": [0.99, 0.99, 0.99],
         }
     ).to_csv(predictions, index=False)
-    (source / "inputs" / "COMPLETE.json").write_text(json.dumps({"runs": [{"prediction": str(predictions)}]}))
     config = {
-        "source_root": str(source),
-        "paths": {"output_dir": str(output)},
-        "scratch_root": str(scratch),
+        "paths": {"output_dir": str(tmp_path / "run")},
         "workflow": {"stages": {"prepare": {"cpus_per_task": 1}}},
     }
-    prepared = {
-        "candidate_populations": {"pooled": {"targets": str(targets), "retention": str(source / "retention.json")}},
-        "common_reference": str(reference),
-        "selection": {"fdr": 0.05},
-    }
-    return config, prepared
+    return config, {"runs": [{"prediction": str(predictions)}]}, targets, reference
 
 
-def test_candidates_without_a_control_are_dropped_and_all_predictions_still_exclude(control_inputs):
-    config, prepared = control_inputs
-    source = Path(prepared["candidate_populations"]["pooled"]["targets"])
-    original = source.read_bytes()
-    receipt = prepare_controls(config, prepared)
+def test_candidates_without_a_control_stay_unpaired_and_all_predictions_still_exclude(control_inputs, tmp_path):
+    config, inputs, targets, reference = control_inputs
+    receipt = prepare_pooled_controls(config, inputs, targets, reference)
     assert receipt["T_A"] == ["ACDEFGHIK"]
-    assert receipt["n_source_target"] == 3
-    assert receipt["n_target"] == receipt["n_entrap"] == 1
+    assert receipt["n_candidates"] == 3
     assert receipt["dropped_unshufflable_targets"] == ["ESDNFPFFER", "INAEHSNIHK"]
     assert receipt["prediction_universe_sequences"] == receipt["prediction_universe_bag_patterns"] == 3
-    assert list(fasta.read(receipt["inputs"]["targets"])) == [("a|alphanovo_1", "ACDEFGHIK")]
-    assert source.read_bytes() == original
+    saved = json.loads((tmp_path / "run" / "search_inputs" / "pooled_controls.json").read_text())
+    assert saved["pairs"] == [list(pair) for pair in receipt["pairs"]]
+
+    reference_decoys = tmp_path / "reference_decoys.faa"
+    reference_decoys.write_text(">ref\nMPEPTIDEK\n>rev_ref\nKEDITPEPM\n")
+    database = tmp_path / "search_inputs" / "pooled.faa"
+    database.parent.mkdir()
+    write_interleaved_database(targets, reference_decoys, receipt["pairs"], database)
+    headers = [header for header, _ in fasta.read(str(database)) if not header.startswith("rev_")]
+    control = "a|entrap_pooled_ACDEFGHIK|entrap_pooled_ACDEFGHIK"
+    assert headers == ["ref", "a|alphanovo_1", control, "a|alphanovo_2", "a|alphanovo_3"]
+    assert sorted(path.name for path in database.parent.iterdir()) == ["pooled.faa"]
 
 
 def test_retries_screen_only_new_controls():
@@ -210,30 +208,64 @@ def panel():
             ("PEPTAGIDEK", "GATPEPIDEK"),
             ("A" * 29 + "GK", "G" + "A" * 29 + "K"),
         ],
+        "dropped_unshufflable_targets": ["AAAAK"],
     }
 
 
+def _matches(rows):
+    frame = pd.DataFrame(rows, columns=["sequence", "probability", "source"])
+    return frame.assign(normalized_sequence=frame["sequence"].map(normalize_peptide_sequence))
+
+
 @pytest.fixture
-def hits(tmp_path):
-    path = tmp_path / "psm.tsv"
-    rows = [
-        ("run1.1.1.2", "ACDEFGHLK", 0.99, "a|alphanovo_1", ""),
-        ("run2.2.2.3", "ACDEFGHIK", 0.99, "a|alphanovo_1", "rev_a|alphanovo_1"),
-        ("run1.3.3.2", "GFEDCAHIK", 0.99, "a|entrap_1", ""),
-        ("run2.4.4.2", "GATPEPIDEK", 0.98, "a|entrap_2", ""),
-        ("run1.5.5.2", "PEPTAGIDEK", 0.999, "a|alphanovo_2", "sp|reference"),
-        ("run1.6.6.2", "PEPTAGIDEK", 0.999, "rev_a|entrap_2", ""),
-        ("run1.7.7.2", "ACDEFGHIKR", 0.999, "a|alphanovo_3", ""),
-        ("run1.8.8.2", "A" * 29 + "GK", 0.999, "a|alphanovo_3", ""),
-    ]
-    pd.DataFrame(rows, columns=["Spectrum", "Peptide", "Probability", "Protein", "Mapped Proteins"]).to_csv(
-        path, sep="\t", index=False
+def matches():
+    return _matches(
+        [
+            ("ACDEFGHLK", 0.99, Source.APPENDED),
+            ("ACDEFGHIK", 0.999, Source.APPENDED),
+            ("GFEDCAHIK", 0.99, Source.CONTROL),
+            ("GATPEPIDEK", 0.98, Source.CONTROL),
+            ("PEPTAGIDEK", 0.999, Source.REFERENCE),
+            ("PEPTAGLDEK", 0.999, Source.APPENDED),
+            ("A" * 29 + "GK", 0.999, Source.APPENDED),
+        ]
     )
-    return load_accepted(path, {"run1", "run2", "run3"})
 
 
-def test_counts_whole_peptides_once_and_keeps_probability_ties(panel, hits):
-    (before, after), _ = sweep_rows(panel, {0.01: hits}, max_length=30)
-    assert (before["N_T"], before["N_E"], before["N_E_without_T"], before["N_E_over_T"]) == (1, 2, 1, 0)
-    assert before["combined"] == pytest.approx(400 / 3)
-    assert (after["N_T"], after["N_E"], after["N_E_over_T"]) == (1, 1, 0)
+def test_controls_and_candidates_of_one_peptide_are_shared():
+    rows = _matches(
+        [
+            ("ACDEFGHIK", 0.99, Source.APPENDED),
+            ("ACDEFGHLK", 0.99, Source.CONTROL),
+            ("PEPTAGIDEK", 0.99, Source.APPENDED),
+            ("PEPTAGIDEK", 0.99, Source.REFERENCE),
+            ("GFEDCAHIK", 0.99, Source.CONTROL),
+            ("GATPEPIDEK", 0.99, Source.SHARED),
+        ]
+    )
+    resolved = resolve_sources(rows["normalized_sequence"], rows["source"])
+    assert resolved.tolist() == ["shared", "shared", "appended", "reference", "control", "shared"]
+
+
+def test_estimate_counts_paired_intact_peptides_under_both_filters(panel, matches):
+    result = entrapment_estimates(matches, panel, min_length=9, max_length=30)
+    search_fdr, probability = result["estimates"]
+    assert (result["panel_pairs"], result["unpaired_candidates"]) == (2, 1)
+    assert (search_fdr["N_T"], search_fdr["N_E"], search_fdr["N_E_over_T"]) == (1, 2, 0)
+    assert search_fdr["combined"] == pytest.approx(400 / 3)
+    assert search_fdr["excluded"] == {
+        "control_psms": 2,
+        "control_peptides": 2,
+        "shared_psms": 0,
+        "shared_peptides": 0,
+    }
+    assert (probability["N_T"], probability["N_E"]) == (1, 1)
+    assert result["discovered_candidates"]["with_accept_probability"] == ["ACDEFGHIK"]
+
+
+def test_shared_candidates_are_not_discovered(panel, matches):
+    shared = pd.concat([matches, _matches([("ACDEFGHLK", 0.995, Source.CONTROL)])], ignore_index=True)
+    result = entrapment_estimates(shared, panel, min_length=9, max_length=30)
+    assert [estimate["N_T"] for estimate in result["estimates"]] == [0, 0]
+    assert result["estimates"][1]["excluded"]["shared_psms"] == 3
+    assert result["estimates"][1]["excluded"]["shared_peptides"] == 1
