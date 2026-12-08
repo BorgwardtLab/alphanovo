@@ -214,6 +214,22 @@ class TestApplyRope:
 
         torch.testing.assert_close(packed, padded.flatten(0, 1))
 
+    @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+    def test_90_degree_rotation_with_half_precision_inputs(self, dtype):
+        x = torch.tensor([[[[5.0, 3.0, 7.0, 11.0]]]], dtype=dtype)
+        sin_cos = torch.tensor([[[[1.0, 0.0, 0.0, 1.0]]]], dtype=dtype)
+
+        out = apply_rope(x, sin_cos)
+
+        assert out.dtype == dtype
+        torch.testing.assert_close(out, torch.tensor([[[[-3.0, 5.0, 7.0, 11.0]]]], dtype=dtype), atol=0, rtol=0)
+
+    def test_float64_input_keeps_its_precision(self):
+        x = torch.tensor([[[[1.0 + 1e-12, 0.0]]]], dtype=torch.float64)
+        identity = torch.tensor([[[[0.0, 1.0]]]])
+
+        assert torch.equal(apply_rope(x, identity), x)
+
     def test_rotation_preserves_bf16_dtype(self, mass_basis):
         x = torch.randn(1, 2, 8, 4, dtype=torch.bfloat16)
         sin_cos = mass_basis(torch.tensor([[100.0, 200.0]]).unsqueeze(-1).expand(-1, -1, 4))

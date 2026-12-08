@@ -851,7 +851,7 @@ def without_gpus(monkeypatch):
 
 
 @pytest.mark.parametrize("accelerator", ["cpu", "auto"])
-@pytest.mark.parametrize("precision", ["bf16-mixed", "16-mixed"])
+@pytest.mark.parametrize("precision", ["bf16-mixed", "16-mixed", 16])
 def test_cpu_runs_use_float32_and_warn(without_gpus, caplog, accelerator, precision) -> None:
     assert trainer_precision(precision, accelerator) == "32-true"
     assert f"precision {precision} is much slower than float32" in caplog.text
@@ -859,7 +859,15 @@ def test_cpu_runs_use_float32_and_warn(without_gpus, caplog, accelerator, precis
 
 @pytest.mark.parametrize(
     ("precision", "accelerator"),
-    [("32-true", "cpu"), ("32", "auto"), ("bf16-mixed", "mps"), ("16-mixed", "gpu")],
+    [
+        ("32-true", "cpu"),
+        ("32", "auto"),
+        (32, "cpu"),
+        (None, "cpu"),
+        (None, "mps"),
+        ("bf16-mixed", "mps"),
+        ("16-mixed", "gpu"),
+    ],
 )
 def test_float32_and_gpu_runs_keep_their_precision(without_gpus, caplog, precision, accelerator) -> None:
     assert trainer_precision(precision, accelerator) == precision

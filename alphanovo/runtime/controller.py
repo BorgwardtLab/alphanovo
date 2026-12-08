@@ -208,7 +208,7 @@ FULL_PRECISIONS = frozenset({"32", "32-true", "64", "64-true"})
 """Lightning precisions that run without autocast."""
 
 
-def trainer_precision(precision: str, accelerator: str) -> str:
+def trainer_precision(precision: str | int | None, accelerator: str) -> str | int | None:
     """Return the Lightning precision to run with on ``accelerator``.
 
     Autocast to half precision runs much slower than float32 on the CPU, so a run that lands there uses
@@ -216,14 +216,14 @@ def trainer_precision(precision: str, accelerator: str) -> str:
 
     Parameters
     ----------
-    precision : str
-        Configured ``training.precision``.
+    precision : str, int or None
+        Configured ``training.precision``. ``None`` leaves the choice to Lightning, which runs in float32.
     accelerator : str
         Configured ``compute.accelerator``. ``auto`` lands on the CPU when neither CUDA nor MPS is available.
 
     Returns
     -------
-    str
+    str, int or None
         ``32-true`` for half or mixed precision on the CPU, otherwise ``precision``.
 
     Example
@@ -237,7 +237,7 @@ def trainer_precision(precision: str, accelerator: str) -> str:
     on_cpu = accelerator == "cpu" or (
         accelerator == "auto" and not (CUDAAccelerator.is_available() or MPSAccelerator.is_available())
     )
-    if not on_cpu or precision in FULL_PRECISIONS:
+    if not on_cpu or precision is None or str(precision) in FULL_PRECISIONS:
         return precision
     logger.warning(f"Running on the CPU, where precision {precision} is much slower than float32: using 32-true.")
     return "32-true"
@@ -682,7 +682,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             "val_check_interval": trainer_val_check_interval,
             "check_val_every_n_epoch": trainer_check_val_every_n_epoch,
             "deterministic": deterministic,
-            "precision": trainer_precision(str(self.config.training.precision), str(self.config.compute.accelerator)),
+            "precision": trainer_precision(self.config.training.precision, str(self.config.compute.accelerator)),
             "gradient_clip_val": self.config.training.gradient_clip_val,
             "gradient_clip_algorithm": self.config.training.gradient_clip_algorithm,
             "accumulate_grad_batches": self.config.training.accumulate_grad_batches,

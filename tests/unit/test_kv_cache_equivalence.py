@@ -3,6 +3,7 @@
 import pytest
 import torch
 
+import alphanovo.model.cache as cache_module
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.cache import HISTORY_BLOCK_POSITIONS, DecoderCache
 from alphanovo.model.outputs import InferenceOutput
@@ -46,10 +47,13 @@ def batch_on_device(batch, device):
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("prediction_method", ["greedy", "constrained"])
 @pytest.mark.parametrize("activation", ["swiglu", "gelu"])
+@pytest.mark.parametrize("block_positions", [HISTORY_BLOCK_POSITIONS, 2])
 @torch.inference_mode()
 def test_kv_cache_does_not_change_inference(
-    make_model, create_test_batch, monkeypatch, prediction_method, activation, device
+    make_model, create_test_batch, monkeypatch, prediction_method, activation, device, block_positions
 ):
+    """Blocks of two positions make the history grow, and beams reorder it, several times within ``max_length``."""
+    monkeypatch.setattr(cache_module, "HISTORY_BLOCK_POSITIONS", block_positions)
     model = make_model(activation=activation).to(device)
     batch = batch_on_device(create_test_batch(batch_size=2, n_peaks=60), device)
     model.use_kv_cache = False
@@ -73,13 +77,13 @@ def test_kv_cache_does_not_change_inference(
     for cache in caches:
         assert len(cache.self_kv) == len(model.decoder.layers)
         assert {layer.shape[1] for layer in cache.self_kv} == {spectra * beams}
-        assert {layer.shape[-2] for layer in cache.self_kv} == {
-            -(-cache.length // HISTORY_BLOCK_POSITIONS) * HISTORY_BLOCK_POSITIONS
-        }
+        assert {layer.shape[-2] for layer in cache.self_kv} == {-(-cache.length // block_positions) * block_positions}
         assert len(cache.cross_kv) == len(model.decoder.layers)
         assert {layer.shape[1] for layer in cache.cross_kv} == {spectra}
         assert cache.cross_mask.shape == (spectra, 1, 1, cache.cross_kv[0].size(-2))
     assert model.state_dict().keys() == checkpoint_keys
+    if block_positions < HISTORY_BLOCK_POSITIONS:
+        assert max(cache.length for cache in caches) > 2 * block_positions
 
 
 @torch.inference_mode()

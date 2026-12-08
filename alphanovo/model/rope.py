@@ -133,13 +133,15 @@ def apply_rope(x: Tensor, sin_cos: Tensor) -> Tensor:
     assert rotary_dim <= head_dim, f"rotary_dim ({rotary_dim}) exceeds head_dim ({head_dim})"
     sin, cos = sin_cos.unsqueeze(-3).chunk(2, dim=-1)
 
-    # Pair (x0, x1) as the complex number x0 + i x1 is rotated by multiplying with cos + i sin, in the precision of
-    # ``sin_cos``. One complex product reads each pair contiguously, where rotating the even and odd elements as
-    # separate strided tensors is several times slower on GPUs.
+    # Pair (x0, x1) as the complex number x0 + i x1 is rotated by multiplying with cos + i sin, in the wider precision
+    # of the two inputs and at least float32 (complex bfloat16 does not exist). One complex product reads each pair
+    # contiguously, where rotating the even and odd elements as separate strided tensors is several times slower on
+    # GPUs.
+    dtype = torch.promote_types(torch.promote_types(x.dtype, sin_cos.dtype), torch.float32)
     x_grouped = x.unflatten(-2, (n_head // n_group, n_group))
-    x_pairs = x_grouped[..., :rotary_dim].to(dtype=sin_cos.dtype).unflatten(-1, (-1, 2)).contiguous()
-    x_rotated = torch.view_as_real(torch.view_as_complex(x_pairs) * torch.complex(cos, sin)).flatten(-2)
-    x_rotated = x_rotated.to(dtype=x.dtype)
+    x_pairs = x_grouped[..., :rotary_dim].to(dtype=dtype).unflatten(-1, (-1, 2)).contiguous()
+    rotation = torch.complex(cos.to(dtype=dtype), sin.to(dtype=dtype))
+    x_rotated = torch.view_as_real(torch.view_as_complex(x_pairs) * rotation).flatten(-2).to(dtype=x.dtype)
 
     if rotary_dim < head_dim:
         x_rotated = torch.cat([x_rotated, x_grouped[..., rotary_dim:]], dim=-1)
