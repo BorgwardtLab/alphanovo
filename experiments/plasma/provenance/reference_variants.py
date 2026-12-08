@@ -67,9 +67,10 @@ def read_reference_entries(fasta_path: Path) -> pd.DataFrame:
     rows = []
     for header, sequence in read_fasta_records(fasta_path):
         identifier = header.split(maxsplit=1)[0]
-        database, accession = identifier.split("|")[:2]
+        database, _, rest = identifier.partition("|")
         if database not in ("sp", "tr"):
             continue
+        accession = rest.split("|")[0]
         if accession.lower().startswith(CONTAMINANT_PREFIXES):
             kind = "contaminant"
         elif database == "sp" and not ISOFORM_ACCESSION.search(accession):
@@ -195,7 +196,7 @@ def explained_peptides(
 
     canonical = entries.loc[entries.kind.eq("canonical")].set_index("accession")
     sites = substitution_sites(outside, canonical.sequence.to_dict())
-    sites["gene"] = sites.accession.map(canonical.gene)
+    sites["gene"] = sites.accession.map(canonical.gene).astype(str)
     sites["variant_residue"] = sites.peptide_residue.map(normalize_peptide_sequence)
     benign = humsavar.loc[humsavar.category.eq(BENIGN) & humsavar.dbsnp.str.startswith("rs")]
     single_placement = sites.loc[~sites.duplicated("peptide", keep=False)]
