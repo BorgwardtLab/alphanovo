@@ -4,11 +4,12 @@ import pytest
 import torch
 
 from alphanovo.model.alphanovo import AlphaNovo
-from alphanovo.model.cache import DecoderCache
+from alphanovo.model.cache import HISTORY_BLOCK_POSITIONS, DecoderCache
 from alphanovo.model.outputs import InferenceOutput
 
 CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-DEVICES = ["cpu", pytest.param("cuda", marks=CUDA)]
+MPS = pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires MPS")
+DEVICES = ["cpu", pytest.param("cuda", marks=CUDA), pytest.param("mps", marks=MPS)]
 
 
 @pytest.fixture
@@ -70,10 +71,14 @@ def test_kv_cache_does_not_change_inference(
     spectra, beams = batch["spectra"].size(0), 3 if prediction_method == "constrained" else 1
     assert len(caches) == len(model.decoders)
     for cache in caches:
-        assert cache.self_kv.shape[2] == spectra * beams
-        assert cache.self_kv.shape[-2] == model.decoder.pos_embedding.num_embeddings
-        assert cache.cross_kv.shape[2] == spectra
-        assert cache.cross_mask.shape == (spectra, 1, 1, cache.cross_kv.size(-2))
+        assert len(cache.self_kv) == len(model.decoder.layers)
+        assert {layer.shape[1] for layer in cache.self_kv} == {spectra * beams}
+        assert {layer.shape[-2] for layer in cache.self_kv} == {
+            -(-cache.length // HISTORY_BLOCK_POSITIONS) * HISTORY_BLOCK_POSITIONS
+        }
+        assert len(cache.cross_kv) == len(model.decoder.layers)
+        assert {layer.shape[1] for layer in cache.cross_kv} == {spectra}
+        assert cache.cross_mask.shape == (spectra, 1, 1, cache.cross_kv[0].size(-2))
     assert model.state_dict().keys() == checkpoint_keys
 
 
@@ -99,7 +104,11 @@ def test_kv_cache_packs_weights_in_the_autocast_dtype(make_model, create_test_ba
     torch.testing.assert_close(cached.token_scores, reference.token_scores, atol=1e-2, rtol=0.0)
     torch.testing.assert_close(cached.conf, reference.conf, atol=1e-2, rtol=0.0)
     packed = [tensor for cache in caches for layer in cache.projections for tensor in layer]
-    assert {tensor.dtype for tensor in packed} == {cache.cross_kv.dtype for cache in caches} == {torch.bfloat16}
+    assert (
+        {tensor.dtype for tensor in packed}
+        == {layer.dtype for cache in caches for layer in cache.cross_kv}
+        == {torch.bfloat16}
+    )
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -139,21 +148,39 @@ def test_candidates_read_together_match_each_candidate_read_alone(make_model, cr
         )
 
 
-@pytest.mark.parametrize("device", DEVICES)
-def test_reorder_preserves_live_history_and_storage(device):
+@pytest.fixture
+def history_cache(device):
+    """A cache of 2 layers, 2 spectra and 3 beams whose first 5 positions hold distinct values."""
     cache = DecoderCache(beams=3)
-    cache.allocate(layers=2, capacity=8, cross_keys=torch.empty((2, 4, 7, 4), device=device))
+    cross_kv = [torch.empty((2, 2, 4, 7, 4), device=device) for _ in range(2)]
+    cache.allocate(cross_kv=cross_kv, padding_mask=torch.zeros((2, 7), dtype=torch.bool, device=device))
+    cache.reserve(5)
     cache.length = 5
-    cache.self_kv.copy_(torch.arange(cache.self_kv.numel(), device=device).view_as(cache.self_kv))
-    before = cache.self_kv.clone()
-    pointers = set()
+    for i, layer in enumerate(cache.self_kv):
+        layer[..., :5, :] = torch.arange(2 * 6 * 4 * 5 * 4, device=device).view(2, 6, 4, 5, 4) + 1000 * i
+    return cache
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_reorder_preserves_live_history_and_storage(history_cache):
+    expected = torch.stack([layer[..., :5, :] for layer in history_cache.self_kv])
+    storage = [layer.data_ptr() for layer in history_cache.self_kv]
     for parents in ([2, 0, 2, 4, 5, 4], [1, 2, 1, 4, 3, 5], [0, 0, 1, 3, 3, 3]):
-        indices = torch.tensor(parents, device=device)
-        cache.reorder_cache(indices)
-        before = before.index_select(2, indices)
-        assert torch.equal(cache.self_kv[..., :5, :], before[..., :5, :])
-        pointers |= {cache.self_kv.data_ptr(), cache.reorder_scratch.data_ptr()}
-    assert len(pointers) == 2
+        indices = torch.tensor(parents, device=expected.device)
+        history_cache.reorder_cache(indices)
+        expected = expected.index_select(2, indices)
+        assert torch.equal(torch.stack([layer[..., :5, :] for layer in history_cache.self_kv]), expected)
+    assert [layer.data_ptr() for layer in history_cache.self_kv] == storage
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_reserve_grows_history_in_blocks_and_keeps_live_positions(history_cache):
+    expected = torch.stack([layer[..., :5, :] for layer in history_cache.self_kv])
+    history_cache.reserve(HISTORY_BLOCK_POSITIONS)
+    assert {layer.size(-2) for layer in history_cache.self_kv} == {HISTORY_BLOCK_POSITIONS}
+    history_cache.reserve(HISTORY_BLOCK_POSITIONS + 1)
+    assert {layer.size(-2) for layer in history_cache.self_kv} == {2 * HISTORY_BLOCK_POSITIONS}
+    assert torch.equal(torch.stack([layer[..., :5, :] for layer in history_cache.self_kv]), expected)
 
 
 @CUDA
