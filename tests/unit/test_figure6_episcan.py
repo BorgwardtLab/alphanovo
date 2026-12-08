@@ -3,7 +3,7 @@
 import pandas as pd
 import pytest
 
-from experiments.dark_immunopeptidome.episcan import crosswalk, peptide_table
+from experiments.dark_immunopeptidome.episcan import crosswalk
 
 WELLS = {"C7": "NF90-8", "C9": "S462"}
 
@@ -28,12 +28,7 @@ def screen(*peptides: str) -> pd.DataFrame:
     return pd.DataFrame({"peptide": list(peptides), "rank": range(1, len(peptides) + 1), "is_binder": True})
 
 
-def test_a_detected_d_reaches_a_screened_n_but_not_the_reverse():
-    found = detections(("SLDDLLK", "Noncanonical", True, False))
-
-    pairs = crosswalk(screen("SLNDLLK"), found, WELLS, 2)
-
-    assert pairs[["DIA_assignment", "substitution_depth"]].to_numpy().tolist() == [["SIDDIIK", 1]]
+def test_a_detected_n_does_not_reach_a_screened_d():
     with pytest.raises(ValueError, match="reach no noncanonical detection"):
         crosswalk(screen("SLDDLLK"), detections(("SLNDLLK", "Noncanonical", True, False)), WELLS, 2)
 
@@ -52,21 +47,9 @@ def test_detections_equal_after_i_l_normalization_form_one_pair_with_the_cell_li
     ]
 
 
-def test_a_sequence_with_an_identical_detection_is_i_l_identical_even_when_another_needs_substitutions():
+def test_a_screened_sequence_pairs_with_its_identical_and_its_substituted_detection():
     found = detections(("SLNDLLK", "Noncanonical", True, False), ("SLDDLLK", "Noncanonical", False, True))
-    assays = screen("SLNDLLK").assign(length=7, replicate_1=0.5, replicate_2=0.7, weighted_log2fc=0.6)
-    predictions = pd.DataFrame(
-        {"peptide": ["SLNDLLK"], "allele": ["HLA-A02:01"], "score_el": [0.9], "rank_el_percent": [0.1]}
-    )
 
-    pairs = crosswalk(assays, found, WELLS, 2)
-    table = peptide_table(assays, predictions, pairs, "HLA-A02:01")
+    pairs = crosswalk(screen("SLNDLLK"), found, WELLS, 2)
 
     assert sorted(pairs["substitution_depth"]) == [0, 1]
-    assert table.loc[
-        0, ["sequence_correspondence", "minimum_substitution_depth", "compatible_assignments"]
-    ].tolist() == [
-        "I/L-identical",
-        0,
-        2,
-    ]

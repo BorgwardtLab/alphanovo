@@ -68,15 +68,15 @@ def displayed_fragments(fragments: pd.DataFrame, mass_error_ppm_max: float) -> t
     >>> from experiments.plasma.figures.plot_cdr_evidence import displayed_fragments
     >>> fragments = pd.DataFrame(
     ...     {
-    ...         "fragment": ["y3(+1)", "y4(+1)", "b7(+1)", "y5(+1)"],
-    ...         "apex_ppm": [-1.2, 0.4, -20.0, 2.5],
-    ...         "observed_intensity": [0.2, 1.0, 0.9, 0.5],
-    ...         "predicted_intensity": [0.25, 1.0, 0.02, 0.4],
+    ...         "fragment": ["y3(+1)", "y4(+1)", "b7(+1)", "y5(+1)", "b2(+1)"],
+    ...         "apex_ppm": [-1.2, 0.4, -20.0, 2.5, 0.3],
+    ...         "observed_intensity": [0.2, 1.0, 0.9, 0.5, 0.7],
+    ...         "predicted_intensity": [0.25, 1.0, 0.02, 0.4, 0.0],
     ...     }
     ... )
     >>> kept, pearson = displayed_fragments(fragments, mass_error_ppm_max=5.0)
     >>> kept.fragment.tolist(), round(pearson, 2)
-    (['y3(+1)', 'y4(+1)', 'y5(+1)'], 0.98)
+    (['y3(+1)', 'y4(+1)', 'y5(+1)', 'b2(+1)'], 0.98)
     """
     kept = fragments.loc[fragments.apex_ppm.abs() <= mass_error_ppm_max]
     predicted = kept.loc[kept.predicted_intensity > 0]
