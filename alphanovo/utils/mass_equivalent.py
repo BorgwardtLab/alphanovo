@@ -30,9 +30,6 @@ AA_MASS: dict[str, float] = {
     aa: float(mass) for aa, mass in zip(STANDARD_AMINO_ACIDS, calc_AA_masses(STANDARD_AMINO_ACIDS), strict=True)
 }
 CAM_MODIFICATION = "Carbamidomethyl@C"
-# A deamidated N or Q weighs what D or E weighs, so the model writes it as D or E. Each entry
-# takes a predicted fragment to the reference fragment and names the modification the reference
-# residue carries.
 DEAMIDATION_READINGS: dict[tuple[str, str], str] = {
     ("D", "N"): "Deamidated@N",
     ("E", "Q"): "Deamidated@Q",
