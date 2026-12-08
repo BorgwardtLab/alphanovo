@@ -6,7 +6,8 @@ first compilation of kernels do not count; every per-batch cost scales linearly 
 
 - `bench.py quick` decodes one or more speclib HDFs in process, writes `top1.parquet`, `result.json` and,
   with `--labels`, `metrics.csv`. `--reference` reports top-1 agreement with another run, `--order` selects the
-  prediction order (`mass`, `peaks`, `mass_peaks`) and `--peak-bucket` pads the peak axis to a multiple.
+  prediction order (`mass_peaks`, the repository's, or `mass` or `peaks` alone) and `--peak-bucket` pads the
+  peak axis to a multiple.
 - `bench.py frontier` repeats the differential protocol of the shared speed frontier with
   `scripts/inference.py` subprocesses.
 - `profile_steps.py` splits `predict_step` into synchronised stage timers; `profile_ops.py` lists host time
@@ -222,3 +223,25 @@ on this machine. Top-1 agreement with main 0.986 at 2/4 and 0.991 at 1/2, identi
 **Speed, NVIDIA** (`ab_pair.sbatch`, 24,000 subset, two interleaved repeats, spectra/s, previous branch → this one):
 RTX PRO 6000 1/2 at batch 512 1038 → 1040, 2/4 at 512 809 → 823, 10/10 at 256 427 → 434; L40S 1/2 506 → 509,
 2/4 408 → 419, 10/10 232 → 240.
+
+### 2026-12-09: prediction order in the library, and where it saves time
+
+`inference.sort_by_precursor_mass` now batches mass groups of eight batches ordered by peak count
+(`InMemoryDataset.prediction_order`); export still writes predictions in input order. M5, 2/4, batch 128,
+Oryzias_latipes: 162.8 spectra/s, top-1 agreement with main 0.986.
+
+Stage seconds on an RTX PRO 6000 (`profile_steps.py`, 30 batches of Oryzias_latipes from the 24,000 subset,
+torch 2.10, varlen off, two repeats agreed within 1 %):
+
+| setting | order | padding | spectra/s | encoder | cross-attention cache | decoder steps | re-scoring |
+|---|---|---|---|---|---|---|---|
+| 2/4, batch 512 | mass | 54 % | 480 | 5.15 | 3.86 | 5.37 | 3.27 |
+| 2/4, batch 512 | mass groups by peaks | 17 % | 659 | 2.89 | 2.25 | 4.52 | 2.50 |
+| 10/10, batch 256 | mass | 53 % | 330 | 4.86 | 3.65 | 8.83 | 4.63 |
+| 10/10, batch 256 | mass groups by peaks | 11 % | 425 | 2.43 | 1.87 | 7.73 | 3.67 |
+
+About half of the time saved is in the encoder; the rest is in decoding, whose KV-cache path attends to the
+padded encoder output. `model.varlen` packs only the encoder (and the KV-cache path rejects the packed output),
+so it could recover at most that half on NVIDIA. It needs flash-attn or torch's own
+`torch.nn.attention.varlen.varlen_attn`, whose flash kernel is not implemented for MPS (torch 2.15); jagged nested
+tensors fail in SDPA on MPS too.

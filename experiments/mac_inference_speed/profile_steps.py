@@ -19,6 +19,7 @@ from pyprojroot import here
 
 import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.model.cache import DecoderCache
+from alphanovo.model.datamodule import PREDICTION_GROUP_BATCHES
 from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.runtime.controller import ModelController
 from experiments.mac_inference_speed.bench import REFERENCE_DECODING, synchronize, use_prediction_order
@@ -83,8 +84,12 @@ def main(  # noqa: PLR0913
     batches: Annotated[
         int | None, typer.Option(help="Timed batches after one warm-up batch; all when omitted.")
     ] = None,
-    order: Annotated[str, typer.Option(help="Prediction order: mass, peaks or mass_peaks.")] = "mass",
-    group_batches: Annotated[int, typer.Option(help="Batches per mass group for mass_peaks.")] = 8,
+    order: Annotated[
+        str, typer.Option(help="Prediction order: mass_peaks (the repository's), mass or peaks.")
+    ] = "mass_peaks",
+    group_batches: Annotated[
+        int, typer.Option(help="Batches per mass group for mass_peaks.")
+    ] = PREDICTION_GROUP_BATCHES,
     overrides: Annotated[list[str] | None, typer.Option("--override", help="Hydra overrides.")] = None,
 ) -> None:
     """Log the seconds of each stage of ``predict_step`` summed over ``batches`` batches."""
@@ -102,7 +107,7 @@ def main(  # noqa: PLR0913
         )
     accelerator = str(config.compute.accelerator)
     device = torch.device(accelerator)
-    use_prediction_order(order, group_batches * int(config.loaders.val_batch_size))
+    use_prediction_order(order, group_batches)
     controller = ModelController(config)
     controller.prepare_inference()
     controller.initialize_data_module(test_paths=[peak_path])

@@ -91,10 +91,12 @@ per spectrum. Set `model.use_kv_cache=false` for full-prefix recomputation.
 `inference.deterministic=true` requests deterministic PyTorch algorithms.
 Inference defaults to `false`. Training uses `training.deterministic`.
 
-In-memory prediction batches spectra by increasing neutral precursor mass
-(`inference.sort_by_precursor_mass=true`). Export restores each candidate's
-original `source_file`, `spec_idx` and beam rank. Changing the padded peak
-width can change floating-point scores. Set the option to `false` to process
+In-memory prediction batches spectra of similar neutral precursor mass and peak
+count (`inference.sort_by_precursor_mass=true`): spectra in increasing mass are
+split into groups of eight batches, each ordered by number of peaks, which keeps
+padding low. Export writes predictions in input order and restores each
+candidate's original `source_file`, `spec_idx` and beam rank. Changing the padded
+peak width can change floating-point scores. Set the option to `false` to process
 spectra in file order, including the order of random draws when sampling.
 
 AlphaNovo checkpoints contain one shared spectrum encoder and two direction-specific

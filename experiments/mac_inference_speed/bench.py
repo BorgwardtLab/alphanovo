@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import Annotated
 
 import h5py
-import numpy as np
 import pandas as pd
 import torch
 import typer
@@ -33,6 +32,7 @@ from pyprojroot import here
 import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import InMemoryDataset
+from alphanovo.model import datamodule
 from alphanovo.runtime.controller import ModelController
 from alphanovo.runtime.mixins import DATASET_METRIC_COLUMNS
 from alphanovo.utils.data import PREDICTION_COLUMN_PEPTIDE_MODIFIED, format_metrics
@@ -155,32 +155,20 @@ def frontier(  # noqa: PLR0913
     )
 
 
-def use_prediction_order(order: str, group_spectra: int) -> None:
-    """Make ``InMemoryDataset.indices_by_precursor_mass`` return the prediction order under test.
+def use_prediction_order(order: str, group_batches: int) -> None:
+    """Choose the prediction order under test through the groups that ``InMemoryDataset.prediction_order`` sorts.
 
-    ``mass`` keeps the repository order. ``peaks`` orders spectra by their number of peaks. ``mass_peaks`` splits
-    the mass order into groups of ``group_spectra`` consecutive spectra and orders each group by peaks, so that
-    a batch holds spectra of similar mass and similar padded length.
+    ``mass_peaks`` is the repository order with groups of ``group_batches`` batches ordered by peak count. ``mass``
+    orders by precursor mass alone (groups of one spectrum) and ``peaks`` by peak count alone (a single group).
     """
-    by_mass = InMemoryDataset.indices_by_precursor_mass
-
-    def peaks(dataset: InMemoryDataset) -> np.ndarray:
-        precursors = dataset.speclib_flat.precursor_df
-        return (precursors["flat_frag_stop_idx"] - precursors["flat_frag_start_idx"]).to_numpy()
-
-    def ordered(dataset: InMemoryDataset) -> np.ndarray:
-        if order == "peaks":
-            return np.argsort(peaks(dataset), kind="stable")
-        mass_order = by_mass(dataset)
-        counts = peaks(dataset)[mass_order]
-        groups = [
-            mass_order[start : start + group_spectra][np.argsort(counts[start : start + group_spectra], kind="stable")]
-            for start in range(0, len(mass_order), group_spectra)
-        ]
-        return np.concatenate(groups)
-
-    if order != "mass":
-        InMemoryDataset.indices_by_precursor_mass = ordered
+    datamodule.PREDICTION_GROUP_BATCHES = group_batches
+    grouped = InMemoryDataset.prediction_order
+    if order == "mass":
+        InMemoryDataset.prediction_order = lambda dataset, _: grouped(dataset, 1)
+    elif order == "peaks":
+        InMemoryDataset.prediction_order = lambda dataset, _: grouped(dataset, len(dataset))
+    elif order != "mass_peaks":
+        raise ValueError(f"Unknown prediction order {order!r}; expected mass_peaks, mass or peaks.")
 
 
 def use_peak_bucket(bucket: int) -> None:
@@ -220,8 +208,12 @@ def quick(  # noqa: PLR0913
     warmup_batches: Annotated[int, typer.Option(help="Batches in the untimed warm-up pass.")] = 2,
     labels: Annotated[bool, typer.Option(help="Read labels and compute dataset metrics.")] = False,  # noqa: FBT002
     reference: Annotated[Path | None, typer.Option(help="top1.parquet of a reference setting.")] = None,
-    order: Annotated[str, typer.Option(help="Prediction order: mass, peaks or mass_peaks.")] = "mass",
-    group_batches: Annotated[int, typer.Option(help="Batches per mass group for mass_peaks.")] = 8,
+    order: Annotated[
+        str, typer.Option(help="Prediction order: mass_peaks (the repository's), mass or peaks.")
+    ] = "mass_peaks",
+    group_batches: Annotated[
+        int, typer.Option(help="Batches per mass group for mass_peaks.")
+    ] = datamodule.PREDICTION_GROUP_BATCHES,
     peak_bucket: Annotated[int, typer.Option(help="Pad the peak axis to a multiple of this many peaks.")] = 1,
     overrides: Annotated[list[str] | None, typer.Option("--override", help="Hydra overrides.")] = None,
 ) -> None:
@@ -242,7 +234,7 @@ def quick(  # noqa: PLR0913
             ],
         )
     batches = None if spectra is None else math.ceil(spectra / int(config.loaders.val_batch_size))
-    use_prediction_order(order, group_batches * int(config.loaders.val_batch_size))
+    use_prediction_order(order, group_batches)
     use_peak_bucket(peak_bucket)
 
     controller = ModelController(config)
