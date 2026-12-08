@@ -30,7 +30,12 @@ from experiments.plasma.figures.plasma_palette import (
     LOCUS_COLOR,
     SEARCH_COLORS,
 )
-from experiments.plasma.figures.plot_cdr_evidence import draw_region_context, draw_sequence_zoom, link_sequence_zoom
+from experiments.plasma.figures.plot_cdr_evidence import (
+    displayed_fragments,
+    draw_region_context,
+    draw_sequence_zoom,
+    link_sequence_zoom,
+)
 from experiments.plasma.figures.prepare_pep_distribution import GROUPS
 from experiments.plasma.imgt import REGIONS
 from experiments.plasma.provenance.provenance_common import load_config
@@ -406,8 +411,9 @@ def run(config: dict, source: Path, output: Path) -> None:
     pep = Path(settings["pep_distribution_dir"])
     evidence = Path(settings["cdr_evidence_dir"])
     example = json.loads((evidence / "example.json").read_text())
-    receipt = json.loads((evidence / "panel_f_dia_evidence_receipt.json").read_text())
-    fragments = pd.read_csv(evidence / "panel_f_dia_fragments.csv")
+    fragments, pearson = displayed_fragments(
+        pd.read_csv(evidence / "panel_f_dia_fragments.csv"), settings["fragment_mass_error_ppm_max"]
+    )
     xic = pd.read_csv(evidence / "panel_f_dia_xic.csv")
 
     apply_panel_style()
@@ -457,10 +463,9 @@ def run(config: dict, source: Path, output: Path) -> None:
         fragments,
         xic,
         None,
-        f"PEP {example['dia_pep']:.4g}"
-        + ("" if receipt["mirror_pearson"] is None else f", r = {receipt['mirror_pearson']:.2f}"),
+        f"PEP {example['dia_pep']:.4g}, r = {pearson:.2f}",
         {
-            "fragment_label_offsets_pt": settings["fragment_label_offsets_pt"][example["dia_sequence"]],
+            "fragment_label_offsets_pt": settings["fragment_label_offsets_pt"],
             "xic_legend": settings["xic_legend"],
         },
     )
