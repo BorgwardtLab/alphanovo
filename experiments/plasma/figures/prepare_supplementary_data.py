@@ -2,7 +2,8 @@
 
 Figure 4 preparation supplies peptide assignments and distinct peptide-framework
 associations. The complete repertoire matches add evidence for each donor,
-including peptides detected only in another donor's plasma. The dedicated
+including peptides detected only in another donor's plasma. The cascade supplies
+the variant and isoform peptides with their recorded sites. The dedicated
 framework-null and entrapment stages supply the search controls. The adjacent
 data summary records source multiplicities quoted in the supplementary text.
 """
@@ -89,7 +90,7 @@ def run(config: dict, figure_dir: Path, output_dir: Path) -> None:
             ("plasma_entrapment_counts", entrapment),
         ):
             table.to_csv(destination / f"{name}.tsv", sep="\t", index=False)
-        for name in ("framework_match_rates", "framework_library_by_donor"):
+        for name in ("framework_match_rates", "framework_library_by_donor", "variant_and_isoform_peptides"):
             shutil.copyfile(data[name], destination / f"{name}.tsv")
         (destination / "data_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
         destination.rename(output_dir)

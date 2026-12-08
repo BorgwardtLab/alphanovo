@@ -1,9 +1,10 @@
 """Assign each accepted plasma peptide to the first matching source in the cascade.
 
-Start with canonical assignments and pass the remaining peptide set through
-donor AIRR repertoires, NCBI, partial MMseqs alignments and framework inference. Each stage writes
-its assignments and residual peptides. The NCBI stage records matches for every peptide outside
-the reference, so peptides assigned to AIRR keep their NCBI evidence.
+Start with canonical assignments. Recorded variants and isoforms of reference proteins then take
+their peptides, including peptides that the search assigned to the reference. The remaining peptide
+set passes through donor AIRR repertoires, NCBI, partial MMseqs alignments and framework inference.
+Each stage writes its assignments and residual peptides. The NCBI stage records matches for every
+peptide outside the reference, so peptides assigned to AIRR keep their NCBI evidence.
 """
 
 import csv
@@ -15,7 +16,7 @@ from loguru import logger
 
 from alphanovo.utils.io import dict2json, write_tsv_atomic
 from alphanovo.utils.logging import configure_logging
-from experiments.plasma.provenance import framework_matching, mmseqs
+from experiments.plasma.provenance import framework_matching, mmseqs, reference_variants
 from experiments.plasma.provenance.framework_ncbi import prepare_ncbi_framework_pairs
 from experiments.plasma.provenance.ncbi_antibody_annotations import is_antibody_annotation
 from experiments.plasma.provenance.provenance_common import read_mapping_evidence, read_peptides
@@ -102,6 +103,16 @@ def run(config: dict) -> None:
     # The framework null reads these pairs even when no peptide reaches framework inference.
     if (ncbi_pairs := _ncbi_pairs_path(settings)) is not None:
         prepare_ncbi_framework_pairs(settings["ncbi_framework"], ncbi_pairs.parent)
+    directory = output / "variant_isoform"
+    directory.mkdir()
+    explained = reference_variants.assign(directory, set(assignments), residual, settings)
+    assignments.update(explained)
+    residual.difference_update(explained)
+    write_tsv_atomic(
+        pd.DataFrame(sorted(explained.items()), columns=["peptide", "provenance"]), directory / "assignments.tsv"
+    )
+    _write_peptides(directory / "residual.tsv", residual)
+    logger.info("variant_isoform assigned {}; {} residual peptides", len(explained), len(residual))
     for name, assign in STAGES:
         directory = output / name
         directory.mkdir()
@@ -121,7 +132,7 @@ def run(config: dict) -> None:
     _write_peptides(output / "residual.tsv", residual)
     dict2json(
         {
-            "order": ["canonical", *(name for name, _ in STAGES), "unassigned"],
+            "order": ["canonical", "variant_isoform", *(name for name, _ in STAGES), "unassigned"],
             "config": settings,
             "categories": dict(Counter(assignments.values())),
             "peptide_count": len(assignments),

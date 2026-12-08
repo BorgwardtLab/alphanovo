@@ -53,6 +53,11 @@ SEARCH_YIELD_SOURCES = (
 # Width of the provenance ring's tile as a share of the page. The ring's radius scales with it, and
 # wider tiles leave the search-yield columns too narrow for their labels.
 RING_TILE_WIDTH = 0.58
+FRAMEWORK_TIERS = tuple(f"inferred_airr_fr{tier}" for tier in ("5", "6", "7", "8", "9_plus"))
+# The framework tiers share one label. Its bracket runs outside the outer ring, in ring radii.
+TIER_BRACKET_RADIUS = 1.05
+# The connector of the last outer sector leaves along the radius to pass above the bracket.
+UNASSIGNED_STUB_RADIUS = 1.13
 
 TITLES = {
     "search": "Search yield",
@@ -63,16 +68,18 @@ TITLES = {
     "xic": "DIA fragments",
 }
 CATEGORY_LABELS = {
-    "canonical": "Reference",
+    "canonical": "Canonical\nreference",
+    "variant_isoform": "Variants and\nisoforms",
     "airr": "\n".join(GROUPS["airr"].rsplit(" ", 1)),
     "no_direct": "No direct evidence",
+    "inferred_airr": GROUPS["inferred_airr"],
     "inferred_airr_fr5": "FR: 5",
     "inferred_airr_fr6": "FR: 6",
     "inferred_airr_fr7": "FR: 7",
     "inferred_airr_fr8": "FR: 8",
     "inferred_airr_fr9_plus": "FR: ≥9",
-    "ncbi_ig": "NCBI IG evidence",
-    "ncbi_other": "NCBI other evidence",
+    "ncbi_ig": "NCBI IG",
+    "ncbi_other": "Other NCBI proteins",
     "partial_alignment": "Partial alignments",
     "unassigned": "Unassigned",
 }
@@ -84,6 +91,7 @@ def _draw_rings(axis: plt.Axes, counts: pd.DataFrame) -> None:
     outer = counts.loc[counts.ring.eq("outer")].set_index("category").peptides
     start = 90
     labels = []
+    tiers = {}
     for ring, values, radius, width in (("inner", inner, 0.77, 0.28), ("outer", outer, 1.0, 0.18)):
         angle = start
         for category, count in values.items():
@@ -104,11 +112,31 @@ def _draw_rings(axis: plt.Axes, counts: pd.DataFrame) -> None:
                         linewidth=plot_settings.linewidths["small"],
                     )
                 )
-                if category != "no_direct":
+                if category in FRAMEWORK_TIERS:
+                    tiers[category] = (int(count), angle, end)
+                elif category != "no_direct":
                     middle = math.radians((angle + (max(end, -90) if angle > -90 else end)) / 2)
                     anchor = (radius * math.cos(middle), radius * math.sin(middle))
                     labels.append((category, int(count), anchor))
             angle = end
+    begin = max(first for _, first, _ in tiers.values())
+    stop = min(last for _, _, last in tiers.values())
+    middle = math.radians((begin + stop) / 2)
+    bracket = np.radians(np.linspace(stop + 1, begin - 1, 64))
+    axis.plot(
+        TIER_BRACKET_RADIUS * RING_SCALE * np.cos(bracket),
+        TIER_BRACKET_RADIUS * RING_SCALE * np.sin(bracket),
+        color=MUTED,
+        linewidth=plot_settings.linewidths["small"],
+        clip_on=False,
+    )
+    labels.append(
+        (
+            "inferred_airr",
+            sum(count for count, _, _ in tiers.values()),
+            (TIER_BRACKET_RADIUS * math.cos(middle), TIER_BRACKET_RADIUS * math.sin(middle)),
+        )
+    )
     axis.set_axis_off()
     axis.annotate(
         f"{total:,}\nunique\npeptides",
@@ -117,13 +145,14 @@ def _draw_rings(axis: plt.Axes, counts: pd.DataFrame) -> None:
         va="center",
         fontsize=plot_settings.font_sizes["medium"],
     )
-    _place_labels(axis, labels, total)
+    _place_labels(axis, labels, total, tiers)
     axis.set_aspect("equal")
 
 
-def _place_labels(axis: plt.Axes, labels: list, total: int) -> None:
+def _place_labels(axis: plt.Axes, labels: list, total: int, tiers: dict[str, tuple[int, float, float]]) -> None:
     font = plot_settings.font_sizes["medium"]
     text_artists = []
+    weights = {}
     for category, count, anchor in labels:
         side = -1 if anchor[0] < 0 else 1
         percent = 100 * count / total
@@ -139,6 +168,7 @@ def _place_labels(axis: plt.Axes, labels: list, total: int) -> None:
             linespacing=1.0,
         )
         text_artists.append((text, anchor, side))
+        weights[text] = count
     figure = axis.figure
     axis.set_xlim(-1, 1)
     axis.set_ylim(-1, 1)
@@ -159,6 +189,9 @@ def _place_labels(axis: plt.Axes, labels: list, total: int) -> None:
     width = axis.get_window_extent(renderer).width
     row_gap = font * figure.dpi / PT_PER_INCH * 0.2
     pad = font * figure.dpi / PT_PER_INCH * 0.2
+    key_pitch = font * figure.dpi / PT_PER_INCH * 1.15
+    tier_label = next(text for text, _, _ in text_artists if text.get_gid() == "ring_label_inferred_airr")
+    room_below = {tier_label: key_pitch * (len(tiers) + 0.2)}
     maximum_radius = width / 2 - max(minimum_widths) - pad - 2 * row_gap
     radius = min(width / 5, maximum_radius)
     gap = min(font * figure.dpi / PT_PER_INCH * 3.2, width / 2 - radius - max(minimum_widths) - pad)
@@ -171,14 +204,58 @@ def _place_labels(axis: plt.Axes, labels: list, total: int) -> None:
         column_width = width / 2 - abs(edges[side]) * radius - gap - pad
         for text, _, _ in group:
             _wrap_ring_label(text, column_width, renderer)
-        for text, center, height in _compact_label_centers(group, row_gap, renderer, radius):
-            text.set_position((edges[side] + side * font * figure.dpi / PT_PER_INCH / (2 * radius), center / radius))
+        for text, center, height in _compact_label_centers(group, row_gap, radius, room_below, weights):
+            # A label with a key keeps the upper part of its block.
+            text_center = center + room_below.get(text, 0) / 2
+            text.set_position(
+                (edges[side] + side * font * figure.dpi / PT_PER_INCH / (2 * radius), text_center / radius)
+            )
             extent_y = max(extent_y, abs(center) + height / 2)
     extent_x = width / (2 * radius)
     axis.set_xlim(-extent_x, extent_x)
     axis.set_ylim(-(extent_y + pad) / radius, (extent_y + pad) / radius)
     line_pad = plot_settings.font_sizes["small"] * figure.dpi / PT_PER_INCH * 0.2
     _draw_label_connectors(axis, text_artists, line_pad / radius)
+    _draw_tier_key(axis, tier_label, tiers, key_pitch, radius)
+
+
+def _draw_tier_key(
+    axis: plt.Axes,
+    label: plt.Text,
+    tiers: dict[str, tuple[int, float, float]],
+    pitch: float,
+    radius: float,
+) -> None:
+    """List the framework tiers under their shared label, each with its tint and peptide count.
+
+    ``pitch`` and ``radius`` are in pixels, and ``radius`` is the length of one data unit.
+    """
+    renderer = axis.figure.canvas.get_renderer()
+    font = plot_settings.font_sizes["medium"]
+    font_px = font * axis.figure.dpi / PT_PER_INCH
+    x, y = label.get_position()
+    row = y - (label.get_window_extent(renderer).height / 2 + 0.6 * pitch) / radius
+    counts, names = [], []
+    for category in FRAMEWORK_TIERS:
+        count = tiers[category][0]
+        counts.append(axis.text(x, row, f"{count:,}", ha="right", va="center", fontsize=font))
+        names.append(axis.text(x, row, CATEGORY_LABELS[category], ha="left", va="center", fontsize=font))
+        row -= pitch / radius
+    count_width = max(text.get_window_extent(renderer).width for text in counts)
+    name_width = max(text.get_window_extent(renderer).width for text in names)
+    name_left = x - (count_width + 0.8 * font_px + name_width) / radius
+    swatch = 0.8 * font_px / radius
+    for category, name in zip(FRAMEWORK_TIERS, names, strict=True):
+        name.set_x(name_left)
+        axis.add_patch(
+            Rectangle(
+                (name_left - 0.3 * font_px / radius - swatch, name.get_position()[1] - swatch / 2),
+                swatch,
+                swatch,
+                facecolor=CATEGORY_COLORS[category],
+                edgecolor="none",
+            )
+        )
 
 
 def _wrap_ring_label(text: plt.Text, width: float, renderer: RendererBase) -> None:
@@ -200,23 +277,32 @@ def _wrap_ring_label(text: plt.Text, width: float, renderer: RendererBase) -> No
         raise ValueError("Ring annotation cannot fit its measured column width")
 
 
-def _compact_label_centers(group: list, gap: float, renderer: RendererBase, radius: float) -> list[tuple]:
-    heights = np.array([text.get_window_extent(renderer).height for text, _, _ in group])
+def _compact_label_centers(
+    group: list, gap: float, radius: float, room_below: dict[plt.Text, float], weights: dict[plt.Text, int]
+) -> list[tuple]:
+    """Stack the labels of one side without overlap, as close to their sectors as the stack allows.
+
+    Where labels compete for the same height, the label of the larger sector moves less.
+    """
+    renderer = group[0][0].figure.canvas.get_renderer()
+    heights = np.array([text.get_window_extent(renderer).height + room_below.get(text, 0) for text, _, _ in group])
     offsets = np.r_[0, np.cumsum((heights[:-1] + heights[1:]) / 2 + gap)]
     targets = np.array([anchor[1] * radius * 1.02 for _, anchor, _ in group])
     extent = max(radius, (offsets[-1] + (heights[0] + heights[-1]) / 2) / 2)
     lower = -extent + heights[0] / 2
     upper = extent - heights[-1] / 2 - offsets[-1]
-    centers = np.clip(isotonic_regression(targets - offsets).x, lower, max(lower, upper)) + offsets
+    placed = isotonic_regression(targets - offsets, weights=[weights[text] for text, _, _ in group]).x
+    centers = np.clip(placed, lower, max(lower, upper)) + offsets
     return [(text, center, height) for (text, _, _), center, height in zip(group, centers, heights, strict=True)]
 
 
 def _draw_label_connectors(axis: plt.Axes, labels: list, pad: float) -> None:
     for text, anchor, side in labels:
         x, y = text.get_position()
+        reaches = (1.02, UNASSIGNED_STUB_RADIUS) if text.get_gid() == "ring_label_unassigned" else (1.02,)
         axis.plot(
-            [anchor[0] * RING_SCALE * 1.02, x - side * 2 * pad, x - side * pad],
-            [anchor[1] * RING_SCALE * 1.02, y, y],
+            [*(anchor[0] * RING_SCALE * reach for reach in reaches), x - side * 2 * pad, x - side * pad],
+            [*(anchor[1] * RING_SCALE * reach for reach in reaches), y, y],
             color=MUTED,
             linewidth=plot_settings.linewidths["small"],
             clip_on=False,
