@@ -20,7 +20,7 @@ For a CLI without a Hydra launcher, submit its command directly:
 mkdir -p logs/slurm_logs
 sbatch --partition=gpu1 --gres=gpu:h200:1 --cpus-per-task=12 --mem=120G \
   --job-name=benchmark-evaluate-files --time=08:00:00 --output=logs/slurm_logs/%j_evaluate.out \
-  --wrap='uv run --no-sync python scripts/evaluate_per_file.py --checkpoint /shared/model.ckpt --peak-dir /shared/curated_hdf --output-csv outputs/metrics.csv --predictions-dir outputs/predictions --override model.prediction_method=greedy --override model.n_beams=1'
+  --wrap='uv run --no-sync python scripts/evaluate_per_file.py --checkpoint /shared/model.ckpt --peak-dir /shared/curated_hdf --output-csv outputs/metrics.csv --override model.prediction_method=greedy --override model.n_beams=1'
 ```
 
 Independent submissions run concurrently. The [benchmark execution guide](benchmark/README.md)
