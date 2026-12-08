@@ -139,18 +139,7 @@ def legend_item(label: str, color: ColorType, marker: str | None, *, line: bool 
 
 
 def frontier_handle() -> Line2D:
-    return Line2D(
-        [],
-        [],
-        label="Pareto frontier",
-        color=INK,
-        lw=0.65,
-        ls=(0, (3, 2)),
-        marker="o",
-        markersize=5,
-        markerfacecolor="none",
-        markeredgewidth=0.5,
-    )
+    return Line2D([], [], label="Pareto frontier", color=INK, lw=0.65, ls=(0, (3, 2)))
 
 
 def panels() -> tuple[plt.Figure, dict[str, Axes], dict[str, Axes]]:
@@ -264,17 +253,6 @@ def draw_interval(ax: Axes, row: pd.Series, color: ColorType, marker: str) -> No
 def draw_frontier(ax: Axes, points: pd.DataFrame) -> None:
     coordinates = points[[X, "recall"]].drop_duplicates()
     ax.step(coordinates[X], coordinates.recall * 100, where="pre", color=INK, ls=(0, (3, 2)), lw=0.65, zorder=3.35)
-    ax.plot(
-        coordinates[X],
-        coordinates.recall * 100,
-        ls="none",
-        marker="o",
-        ms=6.2,
-        mfc="none",
-        mec=INK,
-        mew=0.5,
-        zorder=5,
-    )
 
 
 def label_beam_widths(ax: Axes, labels: list[tuple[float, float, str]]) -> None:
