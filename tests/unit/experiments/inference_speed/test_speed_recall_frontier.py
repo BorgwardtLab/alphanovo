@@ -1,7 +1,7 @@
 import pandas as pd
 import pytest
 
-from experiments.inference_speed.speed_recall_frontier import HEADLINE_BATCH, SPECIES, headline_points, pareto_frontier
+from experiments.inference_speed.speed_recall_frontier import SPECIES, fastest_points, pareto_frontier
 
 
 def test_frontier_keeps_ties_and_drops_points_matched_on_one_axis():
@@ -15,28 +15,41 @@ def test_frontier_keeps_ties_and_drops_points_matched_on_one_axis():
     assert pareto_frontier(points).configuration.tolist() == ["tie_a", "tie_b", "faster"]
 
 
-def _plot_rows(gpu_by_model: dict[str, str]) -> pd.DataFrame:
-    rows = [
-        {"species": species, "model": model, "batch": batch, "gpu": gpu, "throughput_median": 10.0, "recall": 0.5}
-        for species in SPECIES
-        for model, gpu in gpu_by_model.items()
-        for batch in (32, HEADLINE_BATCH)
-    ]
-    return pd.DataFrame(rows)
+def _plot_rows(configurations: list[tuple[str, float | None, str, str]]) -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {"species": species, "model": model, "K": k, "configuration": configuration, "gpu": gpu}
+            | {"throughput_median": 10.0, "recall": 0.5}
+            for species in SPECIES
+            for model, k, configuration, gpu in configurations
+        ]
+    )
 
 
-def test_headline_points_keep_only_the_preset_alphanovo_batch():
-    points = headline_points(_plot_rows({"AlphaNovo": "H100", "Casanovo": "H100"}))
-    assert set(points[points.model == "AlphaNovo"].batch) == {HEADLINE_BATCH}
-    assert set(points[points.model == "Casanovo"].batch) == {32, HEADLINE_BATCH}
+def test_fastest_points_keep_one_alphanovo_configuration_per_beam_width():
+    rows = _plot_rows(
+        [
+            ("AlphaNovo", 1, "AlphaNovo_K1_B2048_hdf", "H100 PCIe"),
+            ("AlphaNovo", 10, "AlphaNovo_K10_B512_hdf", "H100 PCIe"),
+            ("Casanovo", None, "Casanovo_B2048", "H100 PCIe"),
+        ]
+    )
+    assert len(fastest_points(rows)) == 3 * len(SPECIES)
 
 
-def test_headline_points_reject_mixed_gpu_types():
+def test_fastest_points_reject_mixed_gpu_types():
+    rows = _plot_rows(
+        [("AlphaNovo", 10, "AlphaNovo_K10_B256_hdf", "H100 SXM"), ("Casanovo", None, "Casanovo_B512", "H100 PCIe")]
+    )
     with pytest.raises(ValueError, match="one GPU type"):
-        headline_points(_plot_rows({"AlphaNovo": "H100 SXM", "Casanovo": "H100 PCIe"}))
+        fastest_points(rows)
 
 
-def test_headline_points_reject_data_without_the_preset_batch():
-    rows = _plot_rows({"AlphaNovo": "H100", "Casanovo": "H100"})
-    with pytest.raises(ValueError, match="preset batch"):
-        headline_points(rows[(rows.model != "AlphaNovo") | (rows.batch != HEADLINE_BATCH)])
+@pytest.mark.parametrize(
+    ("model", "k", "configuration"), [("AlphaNovo", 10, "AlphaNovo_K10_B256_hdf"), ("Casanovo", None, "Casanovo_B512")]
+)
+def test_fastest_points_reject_a_setting_timed_at_two_batches(model, k, configuration):
+    rows = _plot_rows([(model, k, configuration, "H100 PCIe")])
+    rows.loc[rows.species == "n_crassa", "configuration"] = f"{configuration}_other_batch"
+    with pytest.raises(ValueError, match="one timed configuration"):
+        fastest_points(rows)
