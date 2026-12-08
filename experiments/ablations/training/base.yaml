@@ -1,0 +1,29 @@
+# @package _global_
+# Shared settings for the training ablations against run 1009357. scripts/train.py
+# composes config/train.yaml, which already reproduces that run's data, precursor
+# input, isolation-centre swap and 115,000-step schedule; variants change one factor.
+ablation:
+  name: ???
+
+logs:
+  prefix: ${oc.env:ALPHANOVO_ABLATION_ROOT,./logs/ablations/baseline1009357}/training
+  path: ${hydra:runtime.output_dir}
+  wandb:
+    enable: true
+    name: ${ablation.name}-seed${training.seed.random_seed}
+    id: ablation1009357-${ablation.name}-${wandb_id:}
+    resume: never
+    notes: Ablation of run 1009357; changes only ${ablation.name}.
+    tags: [alphanovo, ablations, baseline-1009357]
+  comet:
+    enable: false
+
+training:
+  resume_from_checkpoint: none
+
+hydra:
+  run:
+    dir: ${logs.prefix}/${ablation.name}/seed_${training.seed.random_seed}/${now:%Y%m%dT%H%M%S%f}
+  sweep:
+    dir: ${logs.prefix}/sweep/${now:%Y%m%dT%H%M%S%f}
+    subdir: ${ablation.name}

@@ -1,0 +1,12 @@
+# @package _global_
+# Disables every online augmentation, including the isolation-centre swap.
+defaults:
+  - base
+  - override /augmentation: none
+  - _self_
+
+ablation:
+  name: augmentation_none
+
+augmentation:
+  isolation_centre_swap_prob: 0.0

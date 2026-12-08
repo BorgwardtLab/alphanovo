@@ -1,0 +1,18 @@
+# @package _global_
+# Trains on de-leaked MassIVE-KB instead of the merged corpus. MassIVE-KB has no
+# instrument or MS1-peak precursor columns, so the run reads the acquisition-reported
+# precursor m/z and cannot use the isolation-centre swap.
+defaults:
+  - base
+  - _self_
+
+ablation:
+  name: massive_deleaked
+
+data:
+  training_data_path: ${oc.env:ALPHANOVO_ABLATION_ROOT,./logs/ablations/baseline1009357}/massive_observed/train
+  context_path: null
+  hf_streaming:
+    precursor_input: observed
+augmentation:
+  isolation_centre_swap_prob: 0.0

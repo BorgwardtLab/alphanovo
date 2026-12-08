@@ -1,0 +1,11 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+ablation:
+  name: bootstrap_none
+
+# Observed spectra selected from the same final shards by observed_only.py.
+data:
+  training_data_path: ${oc.env:ALPHANOVO_ABLATION_ROOT,./logs/ablations/baseline1009357}/observed_only/train

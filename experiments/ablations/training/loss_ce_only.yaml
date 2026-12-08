@@ -1,0 +1,11 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+ablation:
+  name: loss_ce_only
+
+training:
+  multi_objective:
+    enabled: false

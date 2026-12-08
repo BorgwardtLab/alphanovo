@@ -1,0 +1,18 @@
+# @package _global_
+# 50% of the training shards (1024 of 2,048, linked by data_fraction.py) for the
+# baseline's 115,000 updates. Epochs of 2,875 batches keep that budget and the
+# validation interval exact while the subset is repeated more often than the full split.
+defaults:
+  - base
+  - _self_
+
+ablation:
+  name: data_fraction_50
+
+data:
+  training_data_path: ${oc.env:ALPHANOVO_ABLATION_ROOT,./logs/ablations/baseline1009357}/data_shards_1024/train
+debug:
+  limit_train_batches: 2875
+training:
+  max_epochs: 40
+  val_check_interval: 1.0

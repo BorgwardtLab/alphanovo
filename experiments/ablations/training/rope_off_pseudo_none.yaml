@@ -1,0 +1,13 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+ablation:
+  name: rope_off_pseudo_none
+
+model:
+  partial_rotary_factor: 0.0
+  precursor_encoding:
+    encoder_pseudo_peak: false
+    encoder_pseudo_peak_charge2: false

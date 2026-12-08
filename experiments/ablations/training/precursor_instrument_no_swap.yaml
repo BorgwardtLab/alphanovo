@@ -1,0 +1,10 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+ablation:
+  name: precursor_instrument_no_swap
+
+augmentation:
+  isolation_centre_swap_prob: 0.0

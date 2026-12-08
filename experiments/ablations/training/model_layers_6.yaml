@@ -1,0 +1,12 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+ablation:
+  name: model_layers_6
+
+model:
+  n_layers: 6
+  encoder_n_layers: 6
+  decoder_n_layers: 6

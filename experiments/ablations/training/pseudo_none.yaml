@@ -1,0 +1,12 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+ablation:
+  name: pseudo_none
+
+model:
+  precursor_encoding:
+    encoder_pseudo_peak: false
+    encoder_pseudo_peak_charge2: false

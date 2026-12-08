@@ -1,0 +1,10 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+ablation:
+  name: rope_off
+
+model:
+  partial_rotary_factor: 0.0

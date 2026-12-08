@@ -1,0 +1,11 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+ablation:
+  name: model_d256
+
+model:
+  dim_model: 256
+  dim_feedforward: 1024

@@ -1,0 +1,10 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+ablation:
+  name: token_dropout_none
+
+model:
+  token_dropout: 0.0
