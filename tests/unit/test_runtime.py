@@ -8,12 +8,13 @@ import pandas as pd
 import pytest
 import torch
 from hydra import compose, initialize_config_dir
+from lightning.pytorch.accelerators import CUDAAccelerator, MPSAccelerator
 from lightning.pytorch.strategies import DDPStrategy
 from pyprojroot import here
 
 from alphanovo.model.alphanovo import InferenceOutput
 from alphanovo.model.datamodule import DeNovoDataModule
-from alphanovo.runtime.controller import ModelController
+from alphanovo.runtime.controller import ModelController, trainer_precision
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import format_metrics
 
@@ -841,3 +842,25 @@ def test_committed_checkpoint_loads_into_current_model(controller) -> None:
     controller.initialize_model(load_weights=True)
 
     assert controller.model.decoder.token_masses.shape[0] == controller.alphabet.vocab_size
+
+
+@pytest.fixture
+def without_gpus(monkeypatch):
+    monkeypatch.setattr(CUDAAccelerator, "is_available", staticmethod(lambda: False))
+    monkeypatch.setattr(MPSAccelerator, "is_available", staticmethod(lambda: False))
+
+
+@pytest.mark.parametrize("accelerator", ["cpu", "auto"])
+@pytest.mark.parametrize("precision", ["bf16-mixed", "16-mixed"])
+def test_cpu_runs_use_float32_and_warn(without_gpus, caplog, accelerator, precision) -> None:
+    assert trainer_precision(precision, accelerator) == "32-true"
+    assert f"precision {precision} is much slower than float32" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("precision", "accelerator"),
+    [("32-true", "cpu"), ("32", "auto"), ("bf16-mixed", "mps"), ("16-mixed", "gpu")],
+)
+def test_float32_and_gpu_runs_keep_their_precision(without_gpus, caplog, precision, accelerator) -> None:
+    assert trainer_precision(precision, accelerator) == precision
+    assert "much slower than float32" not in caplog.text
