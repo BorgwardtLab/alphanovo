@@ -13,7 +13,7 @@ from alphabase.peptide.fragment import FRAGMENT_TYPES, create_fragment_mz_datafr
 from alphabase.spectral_library.annotate import annotate_spectrum
 
 from alphanovo.cli import dda_search
-from alphanovo.cli.pseudo_fdr import translate_modifications
+from alphanovo.entrapment.accepted_psms import translate_modifications
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 from experiments.metaproteomics_explorations import mapping_evidence as evidence
 from experiments.metaproteomics_explorations.metaproteome_inputs import write_json

@@ -1,10 +1,9 @@
-"""Submit Figure 6 for the run 861759 MPNST predictions at one or more pseudo-FDR levels.
+"""Submit Figure 6 for the run 1009357 MPNST predictions at one or more predicted error levels.
 
 Each level is one SLURM chain whose jobs start when the previous one succeeds:
 
-1. ``select``: accept the top-beam predictions whose scores pass each acquisition's
-   pseudo-FDR threshold, calibrated on agreement with the MSFragger PSMs, and append them
-   to the reference FASTA (``alphanovo.cli.pseudo_fdr``).
+1. ``select``: accept the top-beam predictions whose calibrated scores pass each acquisition's
+   cutoff and append them to the reference FASTA (``alphanovo.cli.candidate_selection``).
 2. ``speclib`` and ``search``: build the spectral library and search the MPNST DIA runs
    (``alphanovo.cli.dia_search``).
 3. ``tables``: classify the detections and attribute their sources (``tables.py``).
@@ -12,9 +11,9 @@ Each level is one SLURM chain whose jobs start when the previous one succeeds:
 5. ``render``: draw the figure (``render.py``).
 
 ``figures.yaml`` holds the paths, settings and stage resources. Each job passes its level to
-that file as ``fdr``, which names the level's output directory. Run from the repository root::
+that file as ``predicted_error``, which names the level's output directory. Run from the repository root::
 
-    uv run python -m experiments.dark_immunopeptidome.figure6_workflow --fdr 0.005 --fdr 0.01
+    uv run python -m experiments.dark_immunopeptidome.figure6_workflow --predicted-error 0.05
 
 ``--from-stage`` resubmits a chain from a later stage and reuses the outputs before it.
 """
@@ -30,7 +29,7 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf, open_dict
 from pyprojroot import here
 
-from alphanovo.cli import dia_search, pseudo_fdr, search
+from alphanovo.cli import candidate_selection, dia_search, search
 from experiments.dark_immunopeptidome import evidence, render, tables
 
 CONFIG = Path(__file__).with_name("figures.yaml")
@@ -49,14 +48,14 @@ class Stage(StrEnum):
 
 
 def select_predictions(config: DictConfig) -> None:
-    """Run the level's pseudo-FDR selection and FASTA extension.
+    """Run the level's candidate selection and FASTA extension.
 
     Parameters
     ----------
     config : omegaconf.DictConfig
         Workflow configuration with the ``selection`` section built by :func:`workflow_config`.
     """
-    pseudo_fdr.run(config.selection)
+    candidate_selection.run(config.selection)
 
 
 def run_stage(config: DictConfig, stage: Callable[[Path, float], None]) -> None:
@@ -65,25 +64,23 @@ def run_stage(config: DictConfig, stage: Callable[[Path, float], None]) -> None:
     Parameters
     ----------
     config : omegaconf.DictConfig
-        Workflow configuration whose ``selection.fdr`` is the pseudo-FDR level.
+        Workflow configuration whose ``selection.predicted_error`` is the level.
     stage : callable
         Stage entry point taking the path of ``figures.yaml`` and the level.
     """
-    stage(CONFIG, config.selection.fdr)
+    stage(CONFIG, config.selection.predicted_error)
 
 
-def _selection(figure: dict, fdr: float) -> dict:
+def _selection(figure: dict, predicted_error: float) -> dict:
     inputs, settings = figure["inputs"], figure["settings"]
     wells = [well for pair in settings["cell_line_wells"].values() for well in pair]
     names = sorted(settings["dda_acquisition"].format(well=well) for well in wells)
     acquisitions = {name: str(Path(inputs["predictions"]) / f"{name}_predictions.csv") for name in names}
     return {
-        "fdr": fdr,
+        "predicted_error": predicted_error,
         "filtering": "group",
         "groups": {name: [name] for name in acquisitions},
-        "mass_equiv_max_substitutions": settings["max_substitutions"],
         "paths": {"output_dir": figure["outputs"]["search"]},
-        "psm_reports": [inputs["psm_report"]],
         "acquisitions": acquisitions,
         "extend_fasta": {
             "reference_fastas": inputs["reference_fastas"],
@@ -93,13 +90,13 @@ def _selection(figure: dict, fdr: float) -> dict:
     }
 
 
-def workflow_config(fdr: float) -> DictConfig:
+def workflow_config(predicted_error: float) -> DictConfig:
     """Compose the DIA search configuration of one level and add the Figure 6 stages.
 
     Parameters
     ----------
-    fdr : float
-        Pseudo-FDR level, which names the output directory.
+    predicted_error : float
+        Bound on the mean predicted error of the accepted predictions, which names the output directory.
 
     Returns
     -------
@@ -107,7 +104,7 @@ def workflow_config(fdr: float) -> DictConfig:
         ``config/dia_search.yaml`` with the Figure 6 overrides, stage resources and selection.
     """
     with initialize_config_dir(version_base="1.3", config_dir=str(CONFIG.parent)):
-        figures = compose(CONFIG.stem, overrides=[f"+fdr={fdr}"])
+        figures = compose(CONFIG.stem, overrides=[f"+predicted_error={predicted_error}"])
     figure = cast("dict", OmegaConf.to_container(figures.figure6, resolve=True))
     overrides = [
         *figure["settings"]["search_overrides"],
@@ -120,13 +117,13 @@ def workflow_config(fdr: float) -> DictConfig:
         config.workflow.stages = OmegaConf.merge(
             OmegaConf.to_container(config.workflow.stages), figure["settings"]["stages"]
         )
-        config.selection = _selection(figure, fdr)
+        config.selection = _selection(figure, predicted_error)
     return config
 
 
-def submit(fdr: float, from_stage: Stage) -> dict[str, str]:
+def submit(predicted_error: float, from_stage: Stage) -> dict[str, str]:
     """Submit one level's chain from ``from_stage`` and return the SLURM job IDs by stage."""
-    config = workflow_config(fdr)
+    config = workflow_config(predicted_error)
     steps = tuple(Stage)[tuple(Stage).index(from_stage) :]
     raw_files: list[Path] = []
     if Stage.SEARCH in steps:
@@ -146,12 +143,12 @@ def submit(fdr: float, from_stage: Stage) -> dict[str, str]:
 
 @app.command()
 def main(
-    fdr: Annotated[list[float], typer.Option(help="Pseudo-FDR level; repeat for several")],
+    predicted_error: Annotated[list[float], typer.Option(help="Predicted error level; repeat for several")],
     from_stage: Annotated[Stage, typer.Option(help="First stage to submit")] = Stage.SELECT,
 ) -> None:
-    """Submit the Figure 6 chain for each pseudo-FDR level."""
-    for level in fdr:
-        logger.info("Pseudo-FDR {}: {}", level, submit(level, from_stage))
+    """Submit the Figure 6 chain for each predicted error level."""
+    for level in predicted_error:
+        logger.info("Predicted error {}: {}", level, submit(level, from_stage))
 
 
 if __name__ == "__main__":

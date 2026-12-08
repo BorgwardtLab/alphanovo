@@ -27,7 +27,7 @@ from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metr
 from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
-from alphanovo.utils.data import PREDICTION_COLUMN_SCORE, canonicalize_predictions
+from alphanovo.utils.data import PREDICTION_COLUMN_UNCALIBRATED_SCORE, canonicalize_predictions
 from alphanovo.utils.data_tensors import coerce_token_sequences
 from alphanovo.utils.progress import create_progress_bar
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
@@ -38,7 +38,7 @@ DATASET_METRIC_COLUMNS = (
     "truth",
     "prec_mz",
     "prec_charge",
-    PREDICTION_COLUMN_SCORE,
+    PREDICTION_COLUMN_UNCALIBRATED_SCORE,
     *ISOLATION_WINDOW_COLUMNS,
 )
 
@@ -573,8 +573,8 @@ class InferenceMixin:
             output.chosen_direction = output.chosen_direction.unsqueeze(1)
         if output.token_scores is not None and output.token_scores.dim() == 2:
             output.token_scores = output.token_scores.unsqueeze(1)
-        if output.head_confidence is not None and output.head_confidence.dim() == 1:
-            output.head_confidence = output.head_confidence.unsqueeze(1)
+        if output.calibrated_score is not None and output.calibrated_score.dim() == 1:
+            output.calibrated_score = output.calibrated_score.unsqueeze(1)
         if output.spec_idx is None:
             raise ValueError("Predictions without spec_idx cannot be split into blocks of spectra.")
         order = torch.argsort(output.spec_idx, stable=True)
@@ -604,8 +604,8 @@ class InferenceMixin:
         token_scores_flat = (
             output.token_scores.reshape(batch_size * num_beams, -1) if output.token_scores is not None else None
         )
-        head_confidence_flat = (
-            output.head_confidence.reshape(batch_size * num_beams) if output.head_confidence is not None else None
+        calibrated_score_flat = (
+            output.calibrated_score.reshape(batch_size * num_beams) if output.calibrated_score is not None else None
         )
         spec_idx_flat = output.spec_idx.repeat_interleave(num_beams)
         gt_flat = output.gt_tokens.repeat_interleave(num_beams, dim=0) if output.gt_tokens is not None else None
@@ -626,12 +626,12 @@ class InferenceMixin:
             isolation_windows=isolation_windows_flat,
             chosen_direction=chosen_direction_flat,
             token_scores=token_scores_flat,
-            head_confidence=head_confidence_flat,
+            calibrated_score=calibrated_score_flat,
         )
         predicted_mz = self.alphabet.calc_mass_batch_from_tokens(pred_flat, prec_flat[:, 1].long())
         predictions_df = InferenceOutput.to_df(flat_output)
         predictions_df["beam_rank"] = beam_ranks.tolist()
-        predictions_df.rename(columns={"conf": PREDICTION_COLUMN_SCORE}, inplace=True)
+        predictions_df.rename(columns={"conf": PREDICTION_COLUMN_UNCALIBRATED_SCORE}, inplace=True)
         predictions_df["predicted_mz"] = predicted_mz.tolist()
         return canonicalize_predictions(predictions_df, beam_zero_only=False)
 
@@ -674,7 +674,9 @@ class InferenceMixin:
         target_sequences = padded_tokens("truth")
         prec_mz = torch.tensor(predictions_df["prec_mz"].values)
         prec_charge = torch.tensor(predictions_df["prec_charge"].values)
-        scores = torch.as_tensor(pd.to_numeric(predictions_df[PREDICTION_COLUMN_SCORE], errors="coerce").to_numpy())
+        scores = torch.as_tensor(
+            pd.to_numeric(predictions_df[PREDICTION_COLUMN_UNCALIBRATED_SCORE], errors="coerce").to_numpy()
+        )
         iso_cols = list(ISOLATION_WINDOW_COLUMNS)
         isolation_windows = (
             torch.tensor(predictions_df[iso_cols].to_numpy(dtype=float))

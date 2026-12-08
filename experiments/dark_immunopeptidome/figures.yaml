@@ -1,20 +1,19 @@
 # Run each stage from the repository root. Relative paths are relative to the repository root.
-# Each stage receives the pseudo-FDR level of the run 861759 predictions as `fdr`, which names its
-# output directory.
+# Each stage receives the predicted error level of the run 1009357 predictions as `predicted_error`, which
+# names its output directory.
 defaults:
   - figure_layouts@layout
   - _self_
 storage: /fs/pool/pool-mann-projects/Lebedev/dark
-inference: /fs/pool/pool-mann-projects/Lebedev/inference_861759_fig6_beam10_ret20_20261112
-output_root: ${inference}/figure6_20261119/fdr_${fdr}
+inference: /fs/pool/pool-mann-projects/Lebedev/inference_1009357_head_mpnst_plasma_20261202
+output_root: ${inference}/figure6/predicted_error_${predicted_error}
 search_dir: ${output_root}/search
 contaminants: ${storage}/fig6_mpnst/inputs/contaminants
 added_reference: ${storage}/shared/beam10_window_bags_novel_blast/added_reference
 sequencing: ${storage}/sequencing
 figure6:
   inputs:
-    predictions: ${inference}/predictions/fig6_mpnst
-    psm_report: ${storage}/HumanP1/fair_rebuild/dda_adjudication/msfragger/humanp1_dda/psm.tsv
+    predictions: ${inference}/predictions_calibrated_score/fig6_mpnst
     reference_fastas:
       - /fs/pool/pool-mann-projects/Maria_Wahle/Projects/deNovo/New_FASTA/combined_human_reference.fasta
       - ${contaminants}/crap_ccp.fasta
@@ -145,7 +144,7 @@ mpnst:
     report: ${figure6.inputs.report}
     detections: ${figure6.outputs.tables}/mpnst_detections.csv
     raw_directory: ${storage}/HumanP1/DIA/raw
-    alphadia_validate: ${inference}/figure6/alphadia-validate/notebooks
+    alphadia_validate: /fs/pool/pool-mann-projects/Lebedev/inference_861759_fig6_beam10_ret20_20261112/figure6/alphadia-validate/notebooks
     dotnet_root: /fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8
   outputs:
     work: ${output_root}/evidence

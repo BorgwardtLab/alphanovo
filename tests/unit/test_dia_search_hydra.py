@@ -123,7 +123,7 @@ def test_extend_fasta_filters_composed_reference_alternatives(
         {
             "peptide_prediction_detokenized_unmodified": ["VEIIANDQGDR"],
             "sequence_with_bags": ["VEIIANDQGDR"],
-            "score": [0.95],
+            "uncalibrated_score": [0.95],
         }
     ).to_csv(predictions, index=False)
     dia_config.paths.reference_fastas = [str(reference)]

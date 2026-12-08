@@ -96,7 +96,7 @@ def row_samples(predictions: pd.DataFrame, path: Path) -> list[str]:
     >>> pooled = pd.DataFrame({"raw_name": ["20251126_OA3_DDA_HumanP1_C7", "blank_run"]})
     >>> row_samples(pooled, Path("pooled/predictions.csv"))
     ['C7', 'blank_run']
-    >>> row_samples(pd.DataFrame({"score": [0.9, 0.8]}), Path("HumanP1_D2/predictions.csv"))
+    >>> row_samples(pd.DataFrame({"uncalibrated_score": [0.9, 0.8]}), Path("HumanP1_D2/predictions.csv"))
     ['D2', 'D2']
     """
     if PREDICTION_COLUMN_ACQUISITION in predictions.columns:

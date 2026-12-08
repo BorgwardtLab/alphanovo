@@ -95,7 +95,7 @@ def test_export_predictions_as_speclib_preserves_beam_identity(tmp_path, alphabe
             "spec_idx": [spec_idx, spec_idx],
             "beam_rank": [0, 1],
             "peptide_prediction": [token_sequence, alternate_tokens],
-            "score": [0.95, 0.85],
+            "uncalibrated_score": [0.95, 0.85],
             "aa_scores": [scores, alternate_scores],
             "prec_charge": [int(precursor["charge"])] * 2,
             "prec_mz": [float(precursor["precursor_mz_observed"])] * 2,
@@ -126,7 +126,7 @@ def test_export_predictions_as_speclib_preserves_beam_identity(tmp_path, alphabe
     assert by_beam.loc[1, "mod_sites"] == ""
     assert prec_df["source_file"].eq(source_file).all()
     assert "source_spec_idx" not in prec_df.columns
-    assert prec_df["score"].notna().all()
+    assert prec_df["uncalibrated_score"].notna().all()
     expected = predictions_df.set_index("beam_rank")
     assert by_beam[PREDICTION_COLUMN_BAGS].to_dict() == expected[PREDICTION_COLUMN_BAGS].to_dict()
     for metric in PRECURSOR_METRICS:
@@ -235,7 +235,7 @@ def _top_candidate(dataset: InMemoryDataset, source_file: str, spec_idx: int, to
         "spec_idx": spec_idx,
         "beam_rank": 0,
         "peptide_prediction": tokens,
-        "score": 0.9,
+        "uncalibrated_score": 0.9,
         "prec_charge": int(row["charge"]),
         "prec_mz": float(row["precursor_mz_observed"]),
     }
@@ -306,7 +306,7 @@ def annotation_inputs(alphabet, encode_tokens, peptidek_fragment_mz):
                 [alphabet.cls_idx, *encode_tokens("GGGGGGGG"), alphabet.eos_idx],
                 [alphabet.cls_idx, *encode_tokens("PEPTIDEK"), alphabet.eos_idx],
             ],
-            "score": [0.9, 0.8, 0.7],
+            "uncalibrated_score": [0.9, 0.8, 0.7],
             "prec_charge": [2, 2, 2],
             "prec_mz": [466.7, 466.7, 466.7],
         }

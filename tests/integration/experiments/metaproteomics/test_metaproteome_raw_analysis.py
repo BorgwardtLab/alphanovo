@@ -35,7 +35,7 @@ def test_shared_discovery_screen_preserves_bags_chemistry_and_heldout_split(tmp_
         frame[extend_fasta.PREDICTION_COLUMN_PEPTIDE_UNMODIFIED] = frame["sequence"]
         frame[extend_fasta.PREDICTION_COLUMN_PEPTIDE_MODIFIED] = frame["modified"]
         frame[extend_fasta.PREDICTION_COLUMN_BAGS] = frame["bags"]
-        frame[extend_fasta.PREDICTION_COLUMN_SCORE] = 0.95
+        frame[extend_fasta.PREDICTION_COLUMN_UNCALIBRATED_SCORE] = 0.95
         observations = tmp_path / f"{run}.parquet"
         frame.to_parquet(observations, index=False)
         runs.append({"run": run, "observations": str(observations)})

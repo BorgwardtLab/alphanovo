@@ -794,7 +794,7 @@ class AlphaNovo(
     ) -> InferenceOutput:
         """Return each spectrum's highest-scoring candidates merged across both directions.
 
-        With a ``confidence_head`` the output also holds its confidence of the best candidates (``head_confidence``),
+        With a ``confidence_head`` the output also holds its confidence of the best candidates (``calibrated_score``),
         and ``token_scores`` holds its probability that each of their residues is right in place of the decoder's.
         """
         gt_tokens = batch.get("gt_tokens")
@@ -807,7 +807,7 @@ class AlphaNovo(
                 int(self.confidence_head.n_candidates),
                 log_probability_min=self.confidence_head.feature_config.log_probability_min,
             )
-            output.head_confidence, output.token_scores = self.confidence_head.confidence(
+            output.calibrated_score, output.token_scores = self.confidence_head.confidence(
                 evidence,
                 output.prediction,
                 output.conf,

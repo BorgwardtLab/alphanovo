@@ -147,7 +147,7 @@ uv run python -m alphanovo.cli.extend_fasta \
 
 Peptides are filtered against all supplied references using the selected matching options. Reference records are copied in input order, followed by novel AlphaNovo peptides under `>a|alphanovo_{n}|alphanovo_{n}` headers. Plain and gzip-compressed inputs can be mixed. Conflicting sequences for a protein ID and output paths that overwrite an input are rejected.
 
-With `canonical_prefixes` (set through the `extend_fasta.options` of `alphanovo.cli.pseudo_fdr`), only entries whose ID starts with one of the prefixes explain a peptide. A peptide that reaches only other entries is appended once per reference spelling of the matched window as `alphanovo_nc_{n}`, so the search scores that reference peptide. `<output>.extend_manifest.json` records each appended entry's class (`novel` or `noncanonical`), sequence, predicted sequences, matched entries and samples.
+With `canonical_prefixes` (set through the `extend_fasta.options` of `alphanovo.cli.candidate_selection`), only entries whose ID starts with one of the prefixes explain a peptide. A peptide that reaches only other entries is appended once per reference spelling of the matched window as `alphanovo_nc_{n}`, so the search scores that reference peptide. `<output>.extend_manifest.json` records each appended entry's class (`novel` or `noncanonical`), sequence, predicted sequences, matched entries and samples.
 
 Library generation adds entries whose header starts with `a|` as appended peptides and digests every other entry as a reference protein. In an extended FASTA written with the earlier `>alphanovo_peptide_N` headers, the AlphaNovo peptides are therefore digested; regenerate it before restarting at `speclib`.
 

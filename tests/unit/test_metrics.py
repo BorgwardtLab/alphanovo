@@ -23,6 +23,7 @@ from alphanovo.utils.metrics import (
     MassER,
     MassMatchesPrecursor,
     MassPrecisionRecallBatched,
+    MassRecallAtFDR,
     PeptideJaccard,
     PeptideJaccardCount,
     PeptideLevenshtein,
@@ -1495,3 +1496,28 @@ def test_mass_precision_recall_ignores_post_eos_residues(alphabet, terminated_ma
         "pep_precision": 1.0,
         "pep_recall": 0.5,
     }
+
+
+@pytest.mark.parametrize(
+    ("matches", "scores", "fdr", "threshold", "recall"),
+    [
+        ([True] * 19 + [False], list(range(20, 0, -1)), 0.05, 1, 0.95),
+        ([False] + [True] * 19, list(range(20, 0, -1)), 0.05, 1, 0.95),
+        ([True, False], [0.9, 0.9], 0.05, float("inf"), 0),
+        ([False, True], [0.9, 0.9], 0.05, float("inf"), 0),
+        ([False], [1.0], 0.05, float("inf"), 0),
+        ([True, True], [1.0, 1.0], 0.05, 1.0, 1.0),
+        ([True, False], [0.9, 0.8], 0, 0.9, 0.5),
+        ([True, False], [0.9, 0.8], 0.5, 0.8, 0.5),
+        ([False], [-0.2], 1, -0.2, 0),
+    ],
+)
+def test_inclusive_cutoff(matches, scores, fdr, threshold, recall, alphabet):
+    """Evaluate only inclusive score boundaries."""
+    metric = MassRecallAtFDR(alphabet, fdr=fdr)
+    assert metric.find_recall_at_fdr(matches, scores) == pytest.approx((recall, threshold))
+
+
+def test_empty_population_has_no_cutoff(alphabet):
+    """An empty labelled population accepts nothing."""
+    assert MassRecallAtFDR(alphabet).find_recall_at_fdr([], []) == (0, float("inf"))

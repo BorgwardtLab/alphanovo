@@ -159,7 +159,7 @@ normalized count because there are no cleavage sites.
 A checkpoint gets its confidence head between training and inference: train, fit the head,
 infer. `scripts/fit_confidence_head.py` decodes labelled spectra with the inference settings and writes the
 checkpoint with the head added. Inference then runs the head whenever the checkpoint holds one and writes its
-probability to `head_confidence`. See [the confidence head](docs/confidence_head.md).
+probability to `calibrated_score`. The decoder's own score is `uncalibrated_score`. See [the confidence head](docs/confidence_head.md).
 
 ```bash
 uv run python scripts/fit_confidence_head.py \
