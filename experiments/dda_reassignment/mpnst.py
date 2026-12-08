@@ -20,7 +20,7 @@ LEBEDEV = Path("/fs/pool/pool-mann-projects/Lebedev")
 HISTORICAL = LEBEDEV / "dark/HumanP1/fair_rebuild/dda_adjudication"
 MANIFEST = HISTORICAL / "manifests/humanp1_dda_8wells.fp-manifest"
 WORKFLOW = HISTORICAL / "workflows/humanp1_combined_fdr01_phos.workflow"
-EXTENDED = LEBEDEV / "inference_861759_fig6_beam10_ret20_20261112/figure6_20261119/fdr_0.01/search/extended.fasta"
+EXTENDED = LEBEDEV / "paper_rerun_20261203/mpnst/figure6/predicted_error_0.05/search/extended.fasta"
 OUTPUT = here() / "output/dda_reassignment/mpnst_dda"
 
 

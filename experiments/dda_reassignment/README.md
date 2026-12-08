@@ -2,7 +2,7 @@
 
 Compare accepted assignments of reference-only and AlphaNovo-extended DDA searches by acquisition and native scan number for Fig. 4 plasma, Fig. 5 gut metaproteome and Fig. 6 MPNST. A sequence switch requires an accepted match in both searches with a different I/L-normalized sequence. An AlphaNovo-only assignment maps exclusively to appended target proteins. Switches to AlphaNovo-only peptides are classified as deamidation-only, mass-equivalent or PTM-isobaric, or distinct sequences.
 
-[config.yaml](config.yaml) gives the search reports and native scan inventories. Fig. 4 reads the shared plasma reference, currently checkpoint 1009357; Figs. 5 and 6 use checkpoint 861759. `primary` acceptance requires reported Probability ≥0.99 in the Philosopher-filtered target reports. `philosopher_only` drops that threshold for plasma and MPNST; the Fig. 5 observations contain only the primary set.
+[config.yaml](config.yaml) gives the search reports and native scan inventories. All three applications use checkpoint 1009357 with candidates selected at 5% predicted error. `primary` acceptance requires reported Probability ≥0.99 in the Philosopher-filtered target reports. `philosopher_only` drops that threshold for plasma and MPNST; the Fig. 5 observations contain only the primary set.
 
 ## Matched MPNST searches
 

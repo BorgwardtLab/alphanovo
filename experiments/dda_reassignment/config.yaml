@@ -1,11 +1,11 @@
 # Input paths resolve relative to the repository root.
 plasma:
-  # The shared plasma reference that Figure 4 is drawn from.
-  search_root: /fs/pool/pool-mann-borgwardt/alphanovo/plasma/dda
+  # The DDA searches that Figure 4 is drawn from.
+  search_root: /fs/pool/pool-mann-projects/Lebedev/paper_rerun_20261203/plasma/dda
   scan_ladders: /fs/pool/pool-mann-projects/Lebedev/plasma_dda_search_20261109/peptide_like/scan_ladders.parquet
 gut:
-  cohort: /fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/figure5/figure5_cohort.csv
-  observations: /fs/pool/pool-mann-projects/Lebedev/inference_861759_figs4to5_beam10_ret20_20261113/figure5/reporting/summary/pooled_observations.parquet
+  cohort: experiments/metaproteomics_explorations/metaproteome_cohort.csv
+  observations: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/predicted_error_0.05/reporting/summary/pooled_observations.parquet
 mpnst:
   reference: output/dda_reassignment/mpnst_dda/reference/humanp1_dda/psm.tsv
   extended: output/dda_reassignment/mpnst_dda/extended/humanp1_dda/psm.tsv
