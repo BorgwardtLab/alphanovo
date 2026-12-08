@@ -17,9 +17,10 @@ from experiments.plasma.figures import prepare_pep_distribution, prepare_search_
 from experiments.plasma.provenance.provenance_common import load_config
 
 PARTIAL_ALIGNMENT_CATEGORIES = ("uniref90", "ncbi_partial_ig", "ncbi_partial_other")
-INNER_ORDER = ("canonical", "airr", "ncbi_ig", "ncbi_other", "no_direct")
+INNER_ORDER = ("canonical", "variant_isoform", "airr", "ncbi_ig", "ncbi_other", "no_direct")
 OUTER_ORDER = (
     "canonical",
+    "variant_isoform",
     "airr",
     "ncbi_ig",
     "ncbi_other",
@@ -180,7 +181,7 @@ def _assign_display_categories(annotations: pd.DataFrame, support_categories: di
     if set(support_categories) != inferred:
         raise ValueError("Inferred IG support categories do not partition the inferred population")
     annotations["inner_category"] = annotations.provenance.where(
-        annotations.provenance.isin(("canonical", "ncbi_ig", "ncbi_other", "airr")),
+        annotations.provenance.isin(("canonical", "variant_isoform", "ncbi_ig", "ncbi_other", "airr")),
         "no_direct",
     )
     annotations["outer_category"] = annotations.provenance.replace(

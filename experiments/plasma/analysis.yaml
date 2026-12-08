@@ -17,6 +17,9 @@ references:
   ncbi:
     # txid9606[Organism:noexp] protein records; chunks concatenate into fasta
     fasta: ${references.root}/human_ncbi_protein.fasta
+  uniprot:
+    # https://ftp.uniprot.org/pub/databases/uniprot/current_release/knowledgebase/variants/humsavar.txt
+    humsavar: ${references.root}/humsavar.txt
 
 mass_spectrometry:
   dia:
@@ -131,6 +134,9 @@ projection:
 provenance:
   stage1_dir: ${projection.output_dir}
   output_dir: ${workflow.output_root}/cascade
+  reference_fasta: ${projection.prediction_evidence.fasta_path}
+  library_reference_forms: ${projection.library_reference_forms}
+  humsavar: ${references.uniprot.humsavar}
   ncbi_fasta: ${references.ncbi.fasta}
   airr_directories:
     sequence_alignment_aa: ${bcr.fasta.sequence_alignment_aa}
@@ -218,4 +224,5 @@ supplementary_data:
   framework_null_summary: ${framework_null.output_dir}/threshold_summary.tsv
   framework_match_rates: ${framework_null.output_dir}/framework_match_rates.tsv
   framework_library_by_donor: ${framework_null.output_dir}/framework_library_by_donor.tsv
+  variant_and_isoform_peptides: ${provenance.output_dir}/variant_isoform/peptides.tsv
   entrapment_counts: ${workflow.output_root}/fdp/fdp.tsv

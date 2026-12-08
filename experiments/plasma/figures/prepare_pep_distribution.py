@@ -10,7 +10,7 @@ from experiments.entrapment.accepted_report import read_accepted_report
 from experiments.plasma.protein_origins import split_entrapment_observations
 from experiments.plasma.provenance.provenance_common import load_config
 
-GROUPS = {"canonical": "Reference/shared hits", "airr": "Donor BCR sequencing", "inferred_airr": "Possible IG"}
+GROUPS = {"canonical": "Reference/shared hits", "airr": "Donor BCR sequencing", "inferred_airr": "Putative IG"}
 
 
 def _join_hits(report: pd.DataFrame, provenance: pd.DataFrame) -> pd.DataFrame:
