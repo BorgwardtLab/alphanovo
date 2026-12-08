@@ -53,10 +53,7 @@ SEARCH_YIELD_SOURCES = (
 # Width of the provenance ring's tile as a share of the page. The ring's radius scales with it, and
 # wider tiles leave the search-yield columns too narrow for their labels.
 RING_TILE_WIDTH = 0.58
-FRAMEWORK_TIERS = tuple(f"inferred_airr_fr{tier}" for tier in ("5", "6", "7", "8", "9_plus"))
-# The framework tiers share one label. Its bracket runs outside the outer ring, in ring radii.
 TIER_BRACKET_RADIUS = 1.05
-# The connector of the last outer sector leaves along the radius to pass above the bracket.
 UNASSIGNED_STUB_RADIUS = 1.13
 
 TITLES = {
@@ -83,6 +80,7 @@ CATEGORY_LABELS = {
     "partial_alignment": "Partial alignments",
     "unassigned": "Unassigned",
 }
+FRAMEWORK_TIERS = tuple(category for category in CATEGORY_LABELS if category.startswith("inferred_airr_fr"))
 
 
 def _draw_rings(axis: plt.Axes, counts: pd.DataFrame) -> None:
@@ -205,7 +203,6 @@ def _place_labels(axis: plt.Axes, labels: list, total: int, tiers: dict[str, tup
         for text, _, _ in group:
             _wrap_ring_label(text, column_width, renderer)
         for text, center, height in _compact_label_centers(group, row_gap, radius, room_below, weights):
-            # A label with a key keeps the upper part of its block.
             text_center = center + room_below.get(text, 0) / 2
             text.set_position(
                 (edges[side] + side * font * figure.dpi / PT_PER_INCH / (2 * radius), text_center / radius)

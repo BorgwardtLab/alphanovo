@@ -40,6 +40,7 @@ from alphanovo.utils.data import (
 )
 from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search
 from alphanovo.utils.mass_equivalent import (
+    PYROGLUTAMATE,
     MassEquivalentSearchOptions,
     build_swap_table,
     find_mass_equivalent_matches,
@@ -50,8 +51,6 @@ from alphanovo.utils.peptides import normalize_peptide_sequence
 SELECTION_DIRECTORY = "selection"
 ENTRAP_PREDICTIONS_NAME = "entrap_predictions.csv"
 REFERENCE_FORMS_NAME = "extended.reference_forms.tsv"
-# A shuffle keeps a leading Q or E so that an N-terminal pyro-Glu form can move with it.
-PYRO_GLU_RESIDUES = frozenset("QE")
 MASS_EQUIV_MAX_SUBSTITUTIONS = 2
 FOREIGN_SEED = 1234
 SHUFFLED_SEED = 20260722
@@ -760,7 +759,7 @@ def build_shuffled_panel(  # noqa: PLR0913
         sequences,
         target_prediction_universe,
         lambda drawn: unexplained_by_reference({sequence for _, sequence in drawn}, filter_reference),
-        fixed_n_terminal_targets=frozenset(sequence for sequence in sequences if sequence[0] in PYRO_GLU_RESIDUES),
+        fixed_n_terminal_targets=frozenset(sequence for sequence in sequences if sequence[0] in PYROGLUTAMATE),
     )
     pairs = [(parent, shuffle) for parent, shuffle in all_pairs if parent not in reference_spellings]
     reference_pairs = [(parent, shuffle) for parent, shuffle in all_pairs if parent in reference_spellings]
