@@ -75,6 +75,18 @@ def _inference_stage(directory: Path, peptides: set[str], evidence_path: Path, c
     return dict.fromkeys(peptides - remaining, "inferred_airr")
 
 
+def _record_stage(
+    directory: Path, name: str, current: dict[str, str], assignments: dict[str, str], residual: set[str]
+) -> None:
+    assignments.update(current)
+    residual.difference_update(current)
+    write_tsv_atomic(
+        pd.DataFrame(sorted(current.items()), columns=["peptide", "provenance"]), directory / "assignments.tsv"
+    )
+    _write_peptides(directory / "residual.tsv", residual)
+    logger.info("{} assigned {}; {} residual peptides", name, len(current), len(residual))
+
+
 STAGES = (
     ("airr", _airr_stage),
     ("ncbi", _ncbi_stage),
@@ -106,25 +118,12 @@ def run(config: dict) -> None:
     directory = output / "variant_isoform"
     directory.mkdir()
     explained = reference_variants.assign(directory, set(assignments), residual, settings)
-    assignments.update(explained)
-    residual.difference_update(explained)
-    write_tsv_atomic(
-        pd.DataFrame(sorted(explained.items()), columns=["peptide", "provenance"]), directory / "assignments.tsv"
-    )
-    _write_peptides(directory / "residual.tsv", residual)
-    logger.info("variant_isoform assigned {}; {} residual peptides", len(explained), len(residual))
+    _record_stage(directory, "variant_isoform", explained, assignments, residual)
     for name, assign in STAGES:
         directory = output / name
         directory.mkdir()
         _write_peptides(directory / "input.tsv", residual)
-        current = assign(directory, residual, evidence, settings)
-        assignments.update(current)
-        residual.difference_update(current)
-        write_tsv_atomic(
-            pd.DataFrame(sorted(current.items()), columns=["peptide", "provenance"]), directory / "assignments.tsv"
-        )
-        _write_peptides(directory / "residual.tsv", residual)
-        logger.info("{} assigned {}; {} residual peptides", name, len(current), len(residual))
+        _record_stage(directory, name, assign(directory, residual, evidence, settings), assignments, residual)
     assignments.update(dict.fromkeys(residual, "unassigned"))
     write_tsv_atomic(
         pd.DataFrame(sorted(assignments.items()), columns=["peptide", "provenance"]), output / "peptide_provenance.tsv"

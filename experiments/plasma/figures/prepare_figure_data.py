@@ -180,10 +180,7 @@ def _assign_display_categories(annotations: pd.DataFrame, support_categories: di
     inferred = set(annotations.loc[annotations.provenance.eq("inferred_airr"), "peptide"])
     if set(support_categories) != inferred:
         raise ValueError("Inferred IG support categories do not partition the inferred population")
-    annotations["inner_category"] = annotations.provenance.where(
-        annotations.provenance.isin(("canonical", "variant_isoform", "ncbi_ig", "ncbi_other", "airr")),
-        "no_direct",
-    )
+    annotations["inner_category"] = annotations.provenance.where(annotations.provenance.isin(INNER_ORDER), "no_direct")
     annotations["outer_category"] = annotations.provenance.replace(
         dict.fromkeys(PARTIAL_ALIGNMENT_CATEGORIES, "partial_alignment")
     )

@@ -79,15 +79,9 @@ def _regions(record: dict) -> list[dict]:
 def _cdr_alignment(witness: dict, read: dict, peptide: str) -> dict | None:
     start, end = int(witness["start"]), int(witness["stop"])
     regions = _regions(read)
-    overlaps = {
-        r["name"].upper(): min(end, r["end"]) - max(start, r["start"])
-        for r in regions
-        if r["name"].startswith("CDR") and start < r["end"] and r["start"] < end
-    }
-    if not overlaps:
+    if not any(r["name"].startswith("CDR") and start < r["end"] and r["start"] < end for r in regions):
         return None
     example = {
-        "cdr": max(overlaps, key=overlaps.__getitem__),
         "locus": read["locus"],
         "sequence_id": read["sequence_id"],
         "alignment_sequence": read["sequence"],

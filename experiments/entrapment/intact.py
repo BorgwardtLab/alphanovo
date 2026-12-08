@@ -28,6 +28,7 @@ from pyprojroot import here
 
 from alphanovo.cli.dda_search import DDASearchStep, read_dda_files
 from alphanovo.cli.dia_search import diann_library_accession
+from alphanovo.cli.extend_fasta import appended_accession
 from alphanovo.cli.search import submit_stages
 from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.entrapment.panels import REFERENCE_FORMS_NAME, SEARCHABLE_MAX_LENGTH, SEARCHABLE_MIN_LENGTH
@@ -155,12 +156,7 @@ def transfer_forms(
 def form_rows(fasta_sequence: dict[str, str], forms: dict[str, set[tuple[tuple[int, str], ...]]]) -> list[dict]:
     """Write one record per peptide form with its panel side and AlphaBase modification sites."""
     return [
-        {
-            "sequence": sequence,
-            "mods": ";".join(name for _, name in form),
-            "mod_sites": ";".join(str(site) for site, _ in form),
-            "side": side,
-        }
+        dict(zip([*FORM_COLUMNS, "side"], [*_form_values(sequence, form), side], strict=True))
         for sequence, side in fasta_sequence.items()
         for form in sorted(forms[sequence])
     ]
@@ -371,7 +367,7 @@ def write_dia_fasta(panel: Path, reference_form_controls: list[str]) -> None:
     """
     records = list(read_fasta_records(panel / "extended.fasta"))
     records += [
-        (f"{APPENDED_PREFIX}entrap_reference_form_{index}|entrap_reference_form_{index}", control)
+        (appended_accession(f"entrap_reference_form_{index}"), control)
         for index, control in enumerate(reference_form_controls, start=1)
     ]
     _write_fasta(panel / DIA_FASTA_NAME, records)

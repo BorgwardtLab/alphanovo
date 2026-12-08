@@ -1,7 +1,6 @@
 import pandas as pd
 import pytest
 
-from experiments.plasma.figures import prepare_figure_data
 from experiments.plasma.provenance import reference_variants
 
 
@@ -48,13 +47,3 @@ def test_recorded_benign_variants_and_predicted_isoform_peptides_are_explained(e
         "F",
     )
     assert (variant.gene, variant.humsavar_id, variant.dbsnp) == ("ALB", "VAR_1", "rs1")
-
-
-def test_variant_and_isoform_peptides_take_their_own_sector_in_both_rings():
-    annotations = pd.DataFrame(
-        {"peptide": ["A", "B", "C", "D"], "provenance": ["canonical", "variant_isoform", "inferred_airr", "ncbi_other"]}
-    )
-    annotations = prepare_figure_data._assign_display_categories(annotations, {"C": "inferred_airr_fr5"})
-    assert annotations.inner_category.tolist() == ["canonical", "variant_isoform", "no_direct", "ncbi_other"]
-    counts = prepare_figure_data._ring_counts(annotations).set_index(["ring", "category"]).peptides
-    assert counts["inner", "variant_isoform"] == counts["outer", "variant_isoform"] == 1

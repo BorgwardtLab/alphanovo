@@ -81,8 +81,6 @@ def _working_point(curves: pd.DataFrame, arm: str, evidence_filter: str) -> pd.S
 def _label_working_points(ax: plt.Axes, curves: pd.DataFrame) -> None:
     size = plot_settings.font_sizes["small"]
     low, high = ax.get_ylim()
-    # The working points sit near full retention, where both curves rise, so the labels stand in a
-    # column right of the axes at their points' heights, stacked apart, with a leader to each point.
     points = sorted(
         (
             (_working_point(curves, arm, evidence_filter), color)
