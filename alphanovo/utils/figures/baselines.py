@@ -26,8 +26,6 @@ BASELINE_COLORS = {model: to_rgba(style["color"]) for model, style in _MODELS.it
 BASELINE_MARKERS = {model: style["marker"] for model, style in _MODELS.items()}
 BASELINE_HATCHES = {model: style.get("hatch", "") for model, style in _MODELS.items()}
 BASELINE_LINESTYLES = {model: style.get("linestyle", "-") for model, style in _MODELS.items()}
-# The palette also accepts this spelling in historical data.
-BASELINE_COLORS["CasaNovo"] = BASELINE_COLORS["Casanovo"]
 
 assert len(set(BASELINE_MARKERS.values())) == len(MODEL_ORDER)
 assert len(set(MODEL_ABBREVIATIONS.values())) == len(MODEL_ORDER)
