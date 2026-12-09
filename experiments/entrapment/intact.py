@@ -31,8 +31,9 @@ from alphanovo.cli.dda_search import DDASearchStep, read_dda_files
 from alphanovo.cli.search import submit_stages
 from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.entrapment.panels import MIN_SCORE, SEARCHABLE_MAX_LENGTH
-from alphanovo.tokenizers.tokenizers import Alphabet
+from alphanovo.tokenizers.tokenizers import Alphabet, decode_prediction_form
 from alphanovo.utils.io import read_fasta_records
+from alphanovo.utils.mass_equivalent import move_form, requires_n_terminus
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS
 from experiments.entrapment.dda import DDA_OUTPUT_ROOT, search_panel
@@ -63,13 +64,6 @@ ALPHABET = Alphabet()
 app = typer.Typer(add_completion=False)
 
 
-def _prediction_form(tokens: str) -> tuple[str, tuple[tuple[int, str], ...]]:
-    sequence, mods, sites = ALPHABET.tokens_to_mod_annotations(json.loads(tokens))
-    names = [name for name in mods.split(";") if name]
-    positions = [int(site) for site in sites.split(";") if site]
-    return sequence, tuple(sorted(zip(positions, names, strict=True)))
-
-
 def predicted_forms(prediction_csv: Path, sequences: set[str]) -> dict[str, set[tuple[tuple[int, str], ...]]]:
     """Collect every form predicted at ``MIN_SCORE`` or above for each requested sequence.
 
@@ -95,7 +89,7 @@ def predicted_forms(prediction_csv: Path, sequences: set[str]) -> dict[str, set[
     for sequence, tokens in zip(normalized, frame["peptide_prediction"], strict=True):
         if sequence not in sequences:
             continue
-        parsed_sequence, modifications = _prediction_form(tokens)
+        parsed_sequence, modifications = decode_prediction_form(json.loads(tokens), ALPHABET)
         if normalize_peptide_sequence(parsed_sequence) != sequence:
             raise ValueError(f"Prediction {tokens} does not spell {sequence}")
         forms[sequence].add(modifications)
@@ -110,10 +104,8 @@ def transfer_forms(
 ) -> set[tuple[tuple[int, str], ...]]:
     """Move each modification of a parent's forms with its residue into the shuffle.
 
-    The shuffle permutes every residue but the C-terminal one. The permutation is not stored,
-    so the k-th occurrence of a residue in the parent is taken to the k-th occurrence of the
-    same residue in the shuffle, which is one permutation consistent with both sequences.
-    Terminal modifications stay on their terminus.
+    The shuffle permutes every residue but the C-terminal one, and the modifications move as
+    :func:`alphanovo.utils.mass_equivalent.move_form` places them.
 
     Parameters
     ----------
@@ -135,22 +127,11 @@ def transfer_forms(
     """
     if sorted(parent[:-1]) != sorted(shuffle[:-1]) or parent[-1] != shuffle[-1]:
         raise ValueError(f"{shuffle} is not a C-terminus-preserving shuffle of {parent}")
-    positions: defaultdict[str, list[int]] = defaultdict(list)
-    for position, residue in enumerate(shuffle, start=1):
-        positions[residue].append(position)
-    seen: defaultdict[str, int] = defaultdict(int)
-    site_map = {0: 0, -1: -1}
-    for position, residue in enumerate(parent, start=1):
-        site_map[position] = positions[residue][seen[residue]]
-        seen[residue] += 1
-
-    transferred = set()
     for form in forms:
         for site, name in form:
-            if site == 1 and "^" in name:
+            if site == 1 and requires_n_terminus(name):
                 raise ValueError(f"{name} on {parent} depends on its N-terminal position and cannot move")
-        transferred.add(tuple(sorted((site_map[site], name) for site, name in form)))
-    return transferred
+    return {move_form(parent, shuffle, form) for form in forms}
 
 
 def _form_rows(fasta_sequence: dict[str, str], forms: dict[str, set[tuple[tuple[int, str], ...]]]) -> list[dict]:
