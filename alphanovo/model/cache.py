@@ -102,8 +102,9 @@ class DecoderCache:
     def reorder_cache(self, beam_idx: Tensor) -> None:
         """Gather each surviving beam's history from its parent after Hugging Face beam selection."""
         # index_select reads whole rows, where a gather with the beam index expanded to the history shape is an
-        # order of magnitude slower on MPS. It selects into a new tensor because parents may be overwritten before
-        # they are read.
-        for layer in self.self_kv:
-            history = layer[..., : self.length, :]
-            history.copy_(history.index_select(1, beam_idx))
+        # order of magnitude slower on MPS. It writes into a new history because parents may be overwritten before
+        # they are read. MPS in torch 2.10 writes a strided ``out`` as if it were contiguous.
+        for i, layer in enumerate(self.self_kv):
+            reordered = layer.new_empty(layer.shape)
+            torch.index_select(layer[..., : self.length, :], 1, beam_idx, out=reordered[..., : self.length, :])
+            self.self_kv[i] = reordered

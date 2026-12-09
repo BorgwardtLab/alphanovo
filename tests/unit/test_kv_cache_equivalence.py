@@ -166,15 +166,15 @@ def history_cache(device):
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_reorder_preserves_live_history_and_storage(history_cache):
+def test_reorder_preserves_live_history_and_capacity(history_cache):
     expected = torch.stack([layer[..., :5, :] for layer in history_cache.self_kv])
-    storage = [layer.data_ptr() for layer in history_cache.self_kv]
+    capacity = {layer.size(-2) for layer in history_cache.self_kv}
     for parents in ([2, 0, 2, 4, 5, 4], [1, 2, 1, 4, 3, 5], [0, 0, 1, 3, 3, 3]):
         indices = torch.tensor(parents, device=expected.device)
         history_cache.reorder_cache(indices)
         expected = expected.index_select(2, indices)
         assert torch.equal(torch.stack([layer[..., :5, :] for layer in history_cache.self_kv]), expected)
-    assert [layer.data_ptr() for layer in history_cache.self_kv] == storage
+    assert {layer.size(-2) for layer in history_cache.self_kv} == capacity
 
 
 @pytest.mark.parametrize("device", DEVICES)
