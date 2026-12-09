@@ -14,3 +14,20 @@ hydra:
   sweep:
     dir: logs/ablations/launch/${now:%Y%m%dT%H%M%S%f}
     subdir: ${hydra.job.num}
+  callbacks:
+    exit_on_job_failure:
+      _target_: alphanovo.utils.hydra_callbacks.ExitOnJobFailure
+  # One evaluation per B200 GPU; a species population fits in host memory.
+  launcher:
+    name: alphanovo-ablation-inference
+    nodes: 1
+    tasks_per_node: 1
+    gpus_per_node: null
+    gpus_per_task: null
+    cpus_per_task: 12
+    mem_gb: 200
+    timeout_min: 240
+    max_num_timeout: 0
+    additional_parameters:
+      requeue: false
+      gres: gpu:b200:1
