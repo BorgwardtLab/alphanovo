@@ -1,8 +1,8 @@
 """Peptide recall against end-to-end throughput for AlphaNovo and the benchmark competitors.
 
 Each species panel plots every model's recall on the held-out ``five_deleaked`` species against
-its spectra/s on one H100 SXM GPU type. AlphaNovo appears at the batch size of its H100 hardware
-preset for each beam width K, with the expanded lower axes resolving its recall differences. The dashed
+its spectra/s on one H100 SXM GPU type. AlphaNovo appears at the headline batch size for each beam
+width K, with the expanded lower axes resolving its recall differences. The dashed
 step marks the Pareto frontier of throughput and recall in each species.
 
 Throughput is pooled over the four species, so each model has one rate shared by all panels.
@@ -23,8 +23,6 @@ from matplotlib.markers import MarkerStyle
 from matplotlib.ticker import FuncFormatter, LogLocator, MaxNLocator, NullFormatter
 from matplotlib.transforms import Bbox
 from matplotlib.typing import ColorType
-from omegaconf import OmegaConf
-from pyprojroot import here
 
 from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.baselines import BASELINE_COLORS
@@ -43,7 +41,8 @@ SPECIES = {
     "oryzias_latipes": "Oryzias latipes",
     "phaeodactylum_tricornutum": "Phaeodactylum tricornutum",
 }
-HEADLINE_BATCH = OmegaConf.load(here("config/hardware/h100.yaml")).loaders.val_batch_size
+HEADLINE_BATCH = 256
+"""AlphaNovo batch size of the timing protocol."""
 PAGE_W_PT = plot_settings.preset_sizes["double"] * PT_PER_MM
 PAGE_H_PT = 170 * PT_PER_MM
 MAIN_TO_DETAIL_HEIGHT = 1.85
@@ -111,7 +110,7 @@ def headline_points(data: pd.DataFrame) -> pd.DataFrame:
     preset_species = set(points[points.model == "AlphaNovo"].species)
     if preset_species != set(SPECIES):
         raise ValueError(
-            f"AlphaNovo needs timed rows at the H100 preset batch {HEADLINE_BATCH} for {sorted(SPECIES)}; "
+            f"AlphaNovo needs timed rows at the headline batch {HEADLINE_BATCH} for {sorted(SPECIES)}; "
             f"found {sorted(preset_species)}"
         )
     return points

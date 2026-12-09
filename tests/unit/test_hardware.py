@@ -152,7 +152,7 @@ def test_explicit_settings_are_kept(machine, hydra_config, overrides, expected) 
 
 @pytest.mark.parametrize(
     ("devices", "mps", "n_beams", "expected_batch"),
-    [((L40S,), False, 2, 512), ((L40S,), False, 10, 224), ((L40S,), False, 1, 512), ((), True, 10, 48)],
+    [((L40S,), False, 2, 512), ((L40S,), False, 10, 224), ((L40S,), False, 1, 512), ((), True, 10, 32)],
     ids=["l40s_default_beams", "l40s_ten_beams", "l40s_one_beam", "mac_ten_beams"],
 )
 def test_automatic_batch_shrinks_for_more_beams(machine, hydra_config, devices, mps, n_beams, expected_batch) -> None:
