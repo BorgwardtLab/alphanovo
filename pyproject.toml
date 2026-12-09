@@ -14,7 +14,9 @@ dependencies = [
     "colorama",
     "alphabase[numba] @ git+https://github.com/MannLabs/alphabase.git@v1.10.2",
     "numba",
-    "torch>=2.10.0",
+    "torch>=2.10.0; sys_platform != 'darwin'",
+    # MPS in torch 2.10 grows driver memory with every batch and decodes about three times slower.
+    "torch>=2.15.0; sys_platform == 'darwin'",
     "lightning",
     "depthcharge-ms==0.2.3",
     "tensorboard",

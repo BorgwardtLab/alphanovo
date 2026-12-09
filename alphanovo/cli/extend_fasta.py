@@ -37,6 +37,7 @@ from alphanovo.utils.plate_wells import row_samples
 from alphanovo.utils.reference_matching import (
     REFERENCE_FORM_COLUMNS,
     FilterOptions,
+    PeptideEvidence,
     ReferenceMatch,
     build_peptide_bag_map,
     match_reference,
@@ -434,7 +435,9 @@ def filter_novel_peptides(
         for key, sequence in fasta.items():
             (explaining if key.startswith(prefixes) else other)[key] = sequence
 
-    canonical = match_reference(unique_peptides, peptide_to_bag, data.peptide_to_modified, explaining, options, workers)
+    canonical = match_reference(
+        PeptideEvidence(unique_peptides, peptide_to_bag, data.peptide_to_modified), explaining, options, workers
+    )
     forms, formed, left_out = reference_form_rows(canonical, data.peptide_to_modified, explaining, options)
     unexplained = [
         peptide for peptide in unique_peptides if peptide not in formed and peptide not in canonical.unsearchable
@@ -442,7 +445,9 @@ def filter_novel_peptides(
     noncanonical = (
         {}
         if prefixes is None
-        else noncanonical_matches(unexplained, peptide_to_bag, data.peptide_to_modified, other, options, workers)
+        else noncanonical_matches(
+            PeptideEvidence(unexplained, peptide_to_bag, data.peptide_to_modified), other, options, workers
+        )
     )
     novel_peptides = [
         peptide

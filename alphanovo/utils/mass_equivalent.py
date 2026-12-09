@@ -17,6 +17,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import product
 from os.path import commonprefix
+from typing import NamedTuple
 
 from alphabase.constants.aa import calc_AA_masses
 
@@ -48,6 +49,17 @@ CARBAMIDOMETHYL_READINGS: dict[tuple[str, str], str] = {
 }
 READINGS: dict[tuple[str, str], str] = DEAMIDATION_READINGS | CARBAMIDOMETHYL_READINGS
 PYROGLUTAMATE: dict[str, str] = {"Q": "Gln->pyro-Glu@Q^Any_N-term", "E": "Glu->pyro-Glu@E^Any_N-term"}
+
+type Form = tuple[tuple[int, str], ...]
+type _SiteMods = tuple[str | None, ...]
+
+
+class _RewriteState(NamedTuple):
+    """Spelling and active residue/N-terminal modifications during substitution replay."""
+
+    spelled: str
+    mods: _SiteMods
+    nterm: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -421,12 +433,7 @@ def variant_map(
     return variant_to_peptides
 
 
-type _Residues = tuple[str | None, ...]
-type _State = tuple[str, _Residues, str | None]
-type _Form = tuple[tuple[int, str], ...]
-
-
-def _written(fragment: str, replacement: str, carried: _Residues, name: str | None) -> _Residues | None:
+def _written(fragment: str, replacement: str, carried: _SiteMods, name: str | None) -> _SiteMods | None:
     """Modifications of the residues a substitution writes, or None when the form would change mass.
 
     A modified residue may only change places with its neighbour. A reading writes one residue
@@ -437,20 +444,19 @@ def _written(fragment: str, replacement: str, carried: _Residues, name: str | No
     return (name,) * len(replacement)
 
 
-def _rewrites(state: _State, frozen: int, table: dict[str, tuple[str, ...]]) -> Iterator[_State]:
+def _rewrites(state: _RewriteState, frozen: int, table: dict[str, tuple[str, ...]]) -> Iterator[_RewriteState]:
     """Apply each substitution of :func:`_substitutions` once, carrying modifications.
 
     The first ``frozen`` residues are left in place.
     """
-    residues, mods, nterm = state
-    for pos, end, key, replacement in _substitutions(residues, table, frozen):
-        spelled = residues[:pos] + replacement + residues[end:]
+    for pos, end, key, replacement in _substitutions(state.spelled, table, frozen):
+        spelled = state.spelled[:pos] + replacement + state.spelled[end:]
         name = READINGS.get((key, replacement))
-        written = _written(residues[pos:end], replacement, mods[pos:end], name)
+        written = _written(state.spelled[pos:end], replacement, state.mods[pos:end], name)
         terminal = name is not None and not replacement
-        if not spelled or spelled == residues or written is None or (terminal and nterm is not None):
+        if not spelled or spelled == state.spelled or written is None or (terminal and state.nterm is not None):
             continue
-        yield spelled, mods[:pos] + written + mods[end:], name if terminal else nterm
+        yield _RewriteState(spelled, state.mods[:pos] + written + state.mods[end:], name if terminal else state.nterm)
 
 
 def _within_one_substitution(spelled: str, target: str) -> bool:
@@ -460,7 +466,7 @@ def _within_one_substitution(spelled: str, target: str) -> bool:
     return len(spelled) - prefix - suffix <= 2 and len(target) - prefix - suffix <= 2
 
 
-def _free_cysteine_spellings(residues: str, mods: _Residues) -> Iterator[tuple[str, _Residues]]:
+def _free_cysteine_spellings(residues: str, mods: _SiteMods) -> Iterator[tuple[str, _SiteMods]]:
     """Spell every carbamidomethyl cysteine as a free cysteine beside a glycine, as the string search does."""
     if CAM_MODIFICATION not in mods:
         return
@@ -472,10 +478,10 @@ def _free_cysteine_spellings(residues: str, mods: _Residues) -> Iterator[tuple[s
         yield "".join(part for part, _ in parts), tuple(mod for _, written in parts for mod in written)
 
 
-def _sited(mods: _Residues, nterm: str | None, cterm: _Form) -> _Form:
+def _sited(state: _RewriteState, cterm: Form) -> Form:
     """Write residue and terminal modifications as AlphaBase sites, sorted."""
-    residues = [(site, name) for site, name in enumerate(mods, start=1) if name]
-    return tuple(sorted([*([(0, nterm)] if nterm else []), *residues, *cterm]))
+    residues = [(site, name) for site, name in enumerate(state.mods, start=1) if name]
+    return tuple(sorted([*([(0, state.nterm)] if state.nterm else []), *residues, *cterm]))
 
 
 def requires_n_terminus(name: str) -> bool:
@@ -490,7 +496,7 @@ def requires_n_terminus(name: str) -> bool:
     return modification_metadata(name).position == 1
 
 
-def move_form(predicted: str, target: str, form: _Form) -> _Form:
+def move_form(predicted: str, target: str, form: Form) -> Form:
     """Move each modification of a form with its residue onto a reordering of the same residues.
 
     The k-th occurrence of a residue in ``predicted`` is taken to the k-th occurrence of that residue in
@@ -510,7 +516,7 @@ def move_form(predicted: str, target: str, form: _Form) -> _Form:
     return tuple(sorted((moved.get(site, site), name) for site, name in form))
 
 
-def anchor_bag_reference_forms(peptide: str, form: _Form, reference: str) -> set[_Form]:
+def anchor_bag_reference_forms(peptide: str, form: Form, reference: str) -> set[Form]:
     """Place a predicted modification form on a reference spelling matched through an anchor-bag pattern.
 
     The reference holds the predicted residues of each bag in another order, without
@@ -547,13 +553,65 @@ def anchor_bag_reference_forms(peptide: str, form: _Form, reference: str) -> set
     return {move_form(predicted, target, form)}
 
 
+def _unpack_form(predicted: str, form: Form) -> tuple[_RewriteState, Form]:
+    """Split AlphaBase modification sites into an initial rewrite state and C-terminal mods."""
+    residue_mods = {site: name for site, name in form if site > 0}
+    mods = tuple(residue_mods.get(site) for site in range(1, len(predicted) + 1))
+    nterm = next((name for site, name in form if site == 0), None)
+    cterm = tuple((site, name) for site, name in form if site < 0)
+    return _RewriteState(predicted, mods, nterm), cterm
+
+
+def _initial_states(start: _RewriteState) -> tuple[set[_RewriteState], int]:
+    """Seed depth-0 states and return how many leading residues stay frozen during rewrites."""
+    states = {start}
+    if start.mods[0] not in PYROGLUTAMATE.values():
+        return states, 0
+    other = "E" if start.spelled[0] == "Q" else "Q"
+    states.add(_RewriteState(other + start.spelled[1:], (PYROGLUTAMATE[other], *start.mods[1:]), start.nterm))
+    return states, 1
+
+
+def _free_cysteine_matches(start: _RewriteState, target: str) -> set[_RewriteState]:
+    """Return unalkylated free-cysteine spellings matching ``target``."""
+    return {
+        _RewriteState(spelled, spelled_mods, start.nterm)
+        for spelled, spelled_mods in _free_cysteine_spellings(start.spelled, start.mods)
+        if spelled == target
+    }
+
+
+def _search_target_states(
+    initial: set[_RewriteState],
+    target: str,
+    frozen: int,
+    table: dict[str, tuple[str, ...]],
+    max_substitutions: int,
+) -> set[_RewriteState]:
+    """Replay swap-table substitutions breadth-first and return the shallowest states spelling ``target``."""
+    level = set(initial)
+    seen = set(initial)
+    for remaining in range(max_substitutions, 0, -1):
+        matches = {state for state in level if state.spelled == target}
+        if matches:
+            return matches
+        level = {
+            following
+            for state in level
+            if remaining > 1 or _within_one_substitution(state.spelled, target)
+            for following in _rewrites(state, frozen, table)
+        } - seen
+        seen |= level
+    return {state for state in level if state.spelled == target}
+
+
 def reference_forms(
     peptide: str,
-    form: _Form,
+    form: Form,
     reference: str,
     table: dict[str, tuple[str, ...]],
     options: MassEquivalentSearchOptions,
-) -> set[_Form]:
+) -> set[Form]:
     """Place a predicted modification form on the reference spelling that explains the prediction.
 
     The substitutions of :func:`variant_map` are replayed on the predicted form until it spells
@@ -597,39 +655,17 @@ def reference_forms(
     """
     predicted = normalize_peptide_sequence(peptide)
     target = normalize_peptide_sequence(reference)
-    residue_mods = {site: name for site, name in form if site > 0}
-    mods = tuple(residue_mods.get(site) for site in range(1, len(predicted) + 1))
-    nterm = next((name for site, name in form if site == 0), None)
-    cterm = tuple((site, name) for site, name in form if site < 0)
     if options.carbamidomethyl_amines:
         table = _with_readings(table, CARBAMIDOMETHYL_READINGS)
 
-    pyroglutamate = mods[0] in PYROGLUTAMATE.values()
-    level = {(predicted, mods, nterm)}
-    if pyroglutamate:
-        other = "E" if predicted[0] == "Q" else "Q"
-        level.add((other + predicted[1:], (PYROGLUTAMATE[other], *mods[1:]), nterm))
-    reached: set[_Form] = set()
-    if not options.carbamidomethyl_amines:
-        reached = {
-            _sited(spelled_mods, nterm, cterm)
-            for spelled, spelled_mods in _free_cysteine_spellings(predicted, mods)
-            if spelled == target
-        }
-    seen = set(level)
-    for remaining in range(options.max_substitutions, 0, -1):
-        if reached or any(spelled == target for spelled, _, _ in level):
-            break
-        level = {
-            following
-            for state in level
-            if remaining > 1 or _within_one_substitution(state[0], target)
-            for following in _rewrites(state, int(pyroglutamate), table)
-        } - seen
-        seen |= level
-    return reached | {
-        _sited(state_mods, state_nterm, cterm) for spelled, state_mods, state_nterm in level if spelled == target
-    }
+    start, cterm = _unpack_form(predicted, form)
+    initial, frozen = _initial_states(start)
+    matched = set() if options.carbamidomethyl_amines else _free_cysteine_matches(start, target)
+    if matched:
+        matched |= {state for state in initial if state.spelled == target}
+    else:
+        matched = _search_target_states(initial, target, frozen, table, options.max_substitutions)
+    return {_sited(state, cterm) for state in matched}
 
 
 def find_mass_equivalent_matches(
