@@ -58,6 +58,11 @@ def test_known_cards_name_existing_presets(card) -> None:
     [
         (H100, "h100", {"model.varlen": True, "training.precision": "bf16-mixed"}),
         (QUADRO_RTX_5000, "rtx5000", {}),
+        (
+            CudaDevice("NVIDIA RTX PRO 6000 Blackwell Server Edition", 95.6, (12, 0)),
+            "rtx_pro_6000",
+            {"model.varlen": True, "training.precision": "bf16-mixed"},
+        ),
     ],
 )
 def test_known_card_gets_its_tuned_preset(device, preset, expected) -> None:
@@ -70,10 +75,10 @@ def test_known_card_gets_its_tuned_preset(device, preset, expected) -> None:
 @pytest.mark.parametrize(
     ("device", "flash_attn", "expected"),
     [
-        (CudaDevice("NVIDIA H100 80GB HBM3", 9.8, (9, 0)), True, (48, True, "bf16-mixed")),
-        (T4, True, (80, False, "16-mixed")),
-        (CudaDevice("NVIDIA L4", 22.0, (8, 9)), False, (128, False, "bf16-mixed")),
-        (CudaDevice("NVIDIA GeForce RTX 3080", 9.8, (8, 6)), True, (48, True, "bf16-mixed")),
+        (CudaDevice("NVIDIA H100 80GB HBM3", 9.8, (9, 0)), True, (64, True, "bf16-mixed")),
+        (T4, True, (112, False, "16-mixed")),
+        (CudaDevice("NVIDIA L4", 22.0, (8, 9)), False, (176, False, "bf16-mixed")),
+        (CudaDevice("NVIDIA GeForce RTX 3080", 9.8, (8, 6)), True, (64, True, "bf16-mixed")),
     ],
     ids=["mig_slice", "t4", "l4_without_flash_attn", "rtx3080"],
 )
@@ -134,7 +139,7 @@ def test_inference_resolves_auto_settings_once(machine, hydra_config) -> None:
     resolved = OmegaConf.to_container(config)
     resolve_hardware(config)
 
-    assert [OmegaConf.select(config, key) for key in AUTO_KEYS] == [80, False, "16-mixed"]
+    assert [OmegaConf.select(config, key) for key in AUTO_KEYS] == [112, False, "16-mixed"]
     assert OmegaConf.to_container(config) == resolved
 
 
@@ -142,7 +147,7 @@ def test_inference_resolves_auto_settings_once(machine, hydra_config) -> None:
     ("overrides", "expected"),
     [
         (["loaders.val_batch_size=7", "model.varlen=true"], [7, True, "bf16-mixed"]),
-        (["hardware=rtx5000"], [64, False, "16-mixed"]),
+        (["hardware=rtx5000"], [128, False, "16-mixed"]),
     ],
 )
 def test_explicit_settings_are_kept(machine, hydra_config, overrides, expected) -> None:
@@ -154,10 +159,19 @@ def test_explicit_settings_are_kept(machine, hydra_config, overrides, expected) 
     assert [OmegaConf.select(config, key) for key in AUTO_KEYS] == expected
 
 
-def test_training_keeps_its_settings(hydra_config) -> None:
+def test_training_keeps_its_batch_and_precision(hydra_config) -> None:
     config = hydra_config(config_name="train")
 
-    assert AUTO not in [OmegaConf.select(config, key) for key in AUTO_KEYS]
+    assert [OmegaConf.select(config, key) == AUTO for key in AUTO_KEYS] == [False, True, False]
+
+
+def test_named_preset_turns_varlen_off_without_flash_attn(machine, hydra_config) -> None:
+    machine((H100,), flash_attn=False)
+    config = hydra_config(config_name="inference", overrides=["hardware=h100"])
+
+    resolve_hardware(config)
+
+    assert [OmegaConf.select(config, key) for key in AUTO_KEYS] == [256, False, "bf16-mixed"]
 
 
 def test_gpu_without_kernels_switches_inference_to_the_cpu(machine, hydra_config) -> None:

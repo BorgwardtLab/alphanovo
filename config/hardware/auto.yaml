@@ -4,8 +4,5 @@
 loaders:
   val_batch_size: auto
 
-model:
-  varlen: auto
-
 training:
   precision: auto

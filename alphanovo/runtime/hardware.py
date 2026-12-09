@@ -1,9 +1,9 @@
 """Inference settings for the GPU, Mac or CPU that a run lands on.
 
-The default inference preset, ``hardware=auto``, leaves the batch size, varlen attention and precision as ``auto``.
-:func:`resolve_hardware` fills them in on the machine that runs the job, so a SLURM task, a notebook and a laptop each
-get settings for their own device. Values set on the command line or by a named preset replace ``auto`` before it is
-resolved and are kept.
+The default inference preset, ``hardware=auto``, leaves the batch size and precision as ``auto``, and so does the model
+default for varlen attention under any preset. :func:`resolve_hardware` fills them in on the machine that runs the
+job, so a SLURM task, a notebook and a laptop each get settings for their own device. Values set on the command line
+or by a named preset replace ``auto`` before it is resolved and are kept.
 """
 
 import re
@@ -20,18 +20,21 @@ AUTO = "auto"
 """Value of a hardware setting that :func:`resolve_hardware` fills in."""
 
 AUTO_KEYS = ("loaders.val_batch_size", "model.varlen", "training.precision")
-"""Settings that ``config/hardware/auto.yaml`` leaves as ``auto``."""
+"""Settings that ``config/hardware/auto.yaml`` and the model default leave as ``auto``."""
 
-SPECTRA_PER_GIB = 6
+SPECTRA_PER_GIB = 8
 """Inference batch per GiB of GPU memory on cards without a tuned preset, in steps of ``BATCH_STEP`` spectra.
 
-The heaviest batches of the default decoding then hold about half of the memory, leaving room for heavier files.
+The heaviest batches of the default decoding then allocate about a third of the memory, leaving room for heavier
+files.
 """
 
 BATCH_STEP = 16
 
-MAX_DERIVED_BATCH = 512
-"""Largest derived batch: decoding throughput no longer grows with larger batches."""
+MAX_DERIVED_BATCH = 256
+"""Largest derived batch: beyond it, larger groups of similar precursor mass mix more peptide lengths into a batch,
+and throughput falls even on cards with memory to spare.
+"""
 
 CPU_SETTINGS = {"loaders.val_batch_size": 32, "model.varlen": False, "training.precision": "32-true"}
 """Half-precision autocast is much slower than float32 on the CPU, and flash-attn needs a CUDA GPU."""
@@ -59,6 +62,7 @@ KNOWN_CARDS = (
     KnownCard(r"\bA100\b", 38, "a100"),
     KnownCard(r"\bL40S\b", 42, "l40s"),
     KnownCard(r"\bQuadro RTX 5000\b", 14, "rtx5000"),
+    KnownCard(r"\bRTX PRO 6000\b", 90, "rtx_pro_6000"),
 )
 
 
@@ -123,21 +127,20 @@ def cuda_settings(devices: list[CudaDevice], *, flash_attn: bool) -> dict[str, o
     """Return settings for CUDA devices that all run the same batch.
 
     A known card gets its tuned preset. Other cards, and nodes with mixed cards, get a batch from the smallest
-    memory, bfloat16 from Ampere on (float16 before), and varlen attention where flash-attn runs.
+    memory. Both use bfloat16 from Ampere on (float16 before) and varlen attention from Ampere on when flash-attn is
+    installed, unless the preset sets them.
     """
     gib = min(device.gib for device in devices)
     ampere = min(device.capability for device in devices) >= AMPERE
     batch = int(gib * SPECTRA_PER_GIB) // BATCH_STEP * BATCH_STEP
     derived: dict[str, object] = {
         "loaders.val_batch_size": min(MAX_DERIVED_BATCH, max(BATCH_STEP, batch)),
-        "model.varlen": ampere and flash_attn,
+        "model.varlen": flash_attn and ampere,
         "training.precision": "bf16-mixed" if ampere else "16-mixed",
     }
     for card in KNOWN_CARDS:
         if gib >= card.min_gib and all(re.search(card.pattern, device.name) for device in devices):
-            tuned = derived | preset_settings(card.preset)
-            tuned["model.varlen"] = bool(tuned["model.varlen"]) and bool(derived["model.varlen"])
-            return tuned
+            return derived | preset_settings(card.preset)
     return derived
 
 
@@ -160,8 +163,8 @@ def detect_hardware(accelerator: str) -> HardwareChoice:
             )
             return HardwareChoice("CPU", CPU_SETTINGS, accelerator="cpu")
         settings = cuda_settings(devices, flash_attn=_FLASH_ATTN_AVAILABLE)
-        ampere = min(d.capability for d in devices) >= AMPERE
-        return HardwareChoice(description, settings, flash_attn_missing=ampere and not _FLASH_ATTN_AVAILABLE)
+        flash_attn_missing = not _FLASH_ATTN_AVAILABLE and bool(cuda_settings(devices, flash_attn=True)["model.varlen"])
+        return HardwareChoice(description, settings, flash_attn_missing=flash_attn_missing)
     if accelerator in {AUTO, "gpu", "mps"} and torch.backends.mps.is_available():
         return HardwareChoice("Apple GPU (MPS)", {"training.precision": "bf16-mixed"} | preset_settings("mac"))
     return HardwareChoice("CPU", CPU_SETTINGS)
