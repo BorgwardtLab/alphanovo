@@ -1,0 +1,11 @@
+# @package _global_
+# Filled in for the GPU, Mac or CPU that the run lands on (alphanovo/runtime/hardware.py).
+
+loaders:
+  val_batch_size: auto
+
+model:
+  varlen: auto
+
+training:
+  precision: auto

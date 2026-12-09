@@ -31,6 +31,7 @@ from alphanovo.model.confidence_head import (
     stacked,
 )
 from alphanovo.model.distributed import gather_all_predictions, log_rank_zero
+from alphanovo.runtime.hardware import resolve_hardware
 from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
 from alphanovo.runtime.schedule import TrainingSchedule
 from alphanovo.tokenizers import Alphabet
@@ -262,8 +263,9 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         Parameters
         ----------
         config : DictConfig object
-            The alphanovo Hydra configuration.
+            The alphanovo Hydra configuration. Hardware settings left as ``auto`` are filled in for this machine.
         """
+        resolve_hardware(config)
         self.config = config
         self.alphabet = Alphabet()
 

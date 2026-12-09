@@ -14,6 +14,7 @@ import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset
 from alphanovo.model.distributed import teardown_distributed
 from alphanovo.runtime import ModelController
+from alphanovo.runtime.hardware import resolve_hardware
 from alphanovo.runtime.mixins import DATASET_METRIC_COLUMNS
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import (
@@ -89,6 +90,7 @@ def main(config: DictConfig) -> None:
     holds one block of prediction lists and annotated spectra. The CSV does not depend on
     the block size, and the HDF holds the same candidates and fragments.
     """
+    resolve_hardware(config)
     logger.info(f"Config: {OmegaConf.to_yaml(config)}")
     _validate_config(config)
     output_path = Path(config.inference.output_path)
