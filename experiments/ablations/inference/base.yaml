@@ -16,6 +16,8 @@ inference:
   min_peptide_len: 6
   compute_metrics: true
   save_speclib: false
+  # The instrument-precursor Arrow inputs stream; batch order does not change predictions.
+  sort_by_precursor_mass: false
 
 model:
   prediction_method: constrained
