@@ -31,8 +31,7 @@ ran on the same kind of GPU node.
 Novor alignment requires cumulative mass differences below 0.5 Da and aligned
 residue differences below 0.1 Da. A peptide matches when reference and prediction
 have equal nonzero residue counts and all residues match. Terminal deltas fold
-into the adjacent residue. Mass agreement does not establish exact modification
-chemistry or experimental site localization.
+into the adjacent residue.
 
 Precursor calculations use the float32 token-mass tensor on the input device,
 including water and charge contributions; scalar calls use the batch arithmetic.
