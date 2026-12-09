@@ -7,7 +7,13 @@ import pytest
 from alphabase.protein.fasta import SpecLibFasta
 
 from alphanovo.entrapment.panels import _write_augmented_fastas
-from scripts.dia_search.peptide_inputs import load_fasta_split, prepare_hla_library, prepare_tryptic_library
+from scripts.dia_search.peptide_inputs import (
+    HLAInputs,
+    LibraryForms,
+    TrypticInputs,
+    load_fasta_split,
+    prepare_library,
+)
 
 PRECURSOR_KEYS = ["sequence", "mods", "mod_sites", "charge"]
 
@@ -60,7 +66,7 @@ def test_canonical_precursors_equal_native_with_and_without_an(tmp_path: Path) -
 
     for fasta in (reference_fasta, mixed_fasta):
         actual = _library(**settings)
-        prepare_tryptic_library(actual, fasta, min_len=5, max_len=30)
+        prepare_library(actual, TrypticInputs(fasta), LibraryForms(min_len=5, max_len=30))
         reference_rows = actual.precursor_df["protein_idxes"].map(
             lambda value: bool({"0", "1"}.intersection(value.split(";")))
         )
@@ -71,7 +77,7 @@ def test_an_internal_cleavage_sites_and_leading_methionines_stay_intact(tmp_path
     sequence = "MMACDKPEPTIRKAAAAK"
     fasta = _fasta(tmp_path, "an.fasta", [("a|alphanovo_1|alphanovo_1", sequence)])
     intact = _library()
-    prepare_tryptic_library(intact, fasta, min_len=5, max_len=30)
+    prepare_library(intact, TrypticInputs(fasta), LibraryForms(min_len=5, max_len=30))
     assert set(intact.precursor_df["sequence"]) == {sequence}
     assert set(intact.precursor_df["charge"]) == {2, 3}
 
@@ -88,7 +94,7 @@ def test_shared_sources_merge_after_modification_expansion(tmp_path: Path) -> No
     additions = [(f"a|alphanovo_{index}|alphanovo_{index}", "PEPTIDEK") for index in range(10)]
     fasta = _fasta(tmp_path, "shared.fasta", references + additions)
     library = _library(peptide_length_min=7)
-    prepare_tryptic_library(library, fasta, min_len=7, max_len=30)
+    prepare_library(library, TrypticInputs(fasta), LibraryForms(min_len=7, max_len=30))
     rows = library.precursor_df
     assert set(rows["sequence"]) == {"PEPTIDEK"}
     assert not rows.duplicated(PRECURSOR_KEYS).any()
@@ -112,7 +118,7 @@ def test_appended_namespace_classifies_entries_and_keeps_metadata(tmp_path: Path
         ],
     )
     library = _library()
-    prepare_tryptic_library(library, fasta, min_len=5, max_len=30)
+    prepare_library(library, TrypticInputs(fasta), LibraryForms(min_len=5, max_len=30))
     library.append_protein_name()
     rows = library.precursor_df
     assert set(rows.loc[rows["proteins"] == "entrap_1", "sequence"]) == {"PEPTIDEKAAAAAAAR"}
@@ -130,18 +136,18 @@ def test_entrapment_panel_fastas_round_trip_as_appended_entries(tmp_path: Path) 
     assert [protein["sequence"] for protein in reference.values()] == ["MAAAAKPEPTIDEKGGGGGR"]
     assert [protein["sequence"] for protein in appended] == ["LLLLLKAAAAR", "EDITPEPKR"]
     library = _library()
-    prepare_tryptic_library(library, extended, min_len=5, max_len=30)
+    prepare_library(library, TrypticInputs(extended), LibraryForms(min_len=5, max_len=30))
     assert {"LLLLLKAAAAR", "EDITPEPKR"} <= set(library.precursor_df["sequence"])
 
 
 def test_an_only_length_and_mz_exclusions_do_not_restore_candidates(tmp_path: Path) -> None:
     fasta = _fasta(tmp_path, "bounds.fasta", [("a|alphanovo_1|alphanovo_1", "MPEPTIDEK")])
     outside_length = _library()
-    prepare_tryptic_library(outside_length, fasta, min_len=8, max_len=8)
+    prepare_library(outside_length, TrypticInputs(fasta), LibraryForms(min_len=8, max_len=8))
     assert outside_length.precursor_df.empty
 
     outside_mz = _library(precursor_mz_min=10000.0, precursor_mz_max=11000.0)
-    prepare_tryptic_library(outside_mz, fasta, min_len=7, max_len=9)
+    prepare_library(outside_mz, TrypticInputs(fasta), LibraryForms(min_len=7, max_len=9))
     assert outside_mz.precursor_df.empty
 
 
@@ -150,7 +156,9 @@ def test_appended_forms_replace_modification_rules_for_appended_entries_only(tmp
     appended = [("a|alphanovo_1|alphanovo_1", "MSCPEPTSK"), ("a|entrap_1|entrap_1", "SAMPLECK")]
     fasta = _fasta(tmp_path, "forms.fasta", references + appended)
     baseline = _library()
-    prepare_tryptic_library(baseline, _fasta(tmp_path, "reference.fasta", references), min_len=5, max_len=30)
+    prepare_library(
+        baseline, TrypticInputs(_fasta(tmp_path, "reference.fasta", references)), LibraryForms(min_len=5, max_len=30)
+    )
     forms = pd.DataFrame(
         {
             "sequence": ["MSCPEPTSK", "MSCPEPTSK", "SAMPLECK"],
@@ -159,7 +167,7 @@ def test_appended_forms_replace_modification_rules_for_appended_entries_only(tmp
         }
     )
     library = _library()
-    prepare_tryptic_library(library, fasta, min_len=5, max_len=30, appended_forms=forms)
+    prepare_library(library, TrypticInputs(fasta), LibraryForms(min_len=5, max_len=30, appended=forms))
     rows = library.precursor_df
     reference_rows = rows["protein_idxes"] == "0"
     pd.testing.assert_frame_equal(_precursors(rows.loc[reference_rows]), _precursors(baseline.precursor_df))
@@ -178,7 +186,7 @@ def test_appended_sequences_without_a_form_are_rejected(tmp_path: Path) -> None:
     library = _library()
 
     with pytest.raises(ValueError, match="SAMPLECK"):
-        prepare_tryptic_library(library, fasta, min_len=5, max_len=30, appended_forms=forms)
+        prepare_library(library, TrypticInputs(fasta), LibraryForms(min_len=5, max_len=30, appended=forms))
 
 
 def test_reference_forms_enter_on_every_reference_protein_that_contains_them(tmp_path: Path) -> None:
@@ -195,7 +203,7 @@ def test_reference_forms_enter_on_every_reference_protein_that_contains_them(tmp
         }
     )
     library = _library()
-    placed = prepare_tryptic_library(library, fasta, min_len=7, max_len=12, reference_forms=forms)
+    placed = prepare_library(library, TrypticInputs(fasta), LibraryForms(min_len=7, max_len=12, reference=forms))
 
     rows = library.precursor_df
     assert not rows.duplicated(PRECURSOR_KEYS).any()
@@ -219,7 +227,7 @@ def test_reference_forms_outside_the_reference_proteins_are_rejected(tmp_path: P
     forms = pd.DataFrame({"sequence": ["NEWPEPTIDEK"], "mods": [""], "mod_sites": [""]})
 
     with pytest.raises(ValueError, match="NEWPEPTIDEK"):
-        prepare_tryptic_library(_library(), fasta, min_len=5, max_len=30, reference_forms=forms)
+        prepare_library(_library(), TrypticInputs(fasta), LibraryForms(min_len=5, max_len=30, reference=forms))
 
 
 @pytest.mark.parametrize("listed_appended_forms", [False, True])
@@ -243,15 +251,15 @@ def test_hla_library_adds_reference_forms_without_the_binding_filter(tmp_path: P
     )
     library = SpecLibFasta(fix_mods=[], precursor_charge_min=1, precursor_charge_max=2)
 
-    placed = prepare_hla_library(
+    placed = prepare_library(
         library,
-        binders,
-        appended,
-        reference_proteins,
-        min_len=8,
-        max_len=14,
-        appended_forms=appended_forms if listed_appended_forms else None,
-        reference_forms=forms,
+        HLAInputs(binders, appended, reference_proteins),
+        LibraryForms(
+            min_len=8,
+            max_len=14,
+            appended=appended_forms if listed_appended_forms else None,
+            reference=forms,
+        ),
     )
     library.append_protein_name()
 
