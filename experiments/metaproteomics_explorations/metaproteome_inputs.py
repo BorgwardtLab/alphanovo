@@ -10,7 +10,7 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
-from alphanovo.cli import candidate_selection, dda_search, extend_fasta
+from alphanovo.cli import candidate_selection, dda_search
 from alphanovo.constants.search import APPENDED_PREFIX, DECOY_PREFIX
 from alphanovo.entrapment.controls import prediction_universe, shuffled_controls, write_interleaved_database
 from alphanovo.entrapment.panels import shuffled_panel_sets
@@ -21,6 +21,7 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
     PREDICTION_COLUMN_UNCALIBRATED_SCORE,
 )
+from alphanovo.utils.fasta_mapping import load_reference_fasta
 from alphanovo.utils.fragpipe import write_fragpipe_manifest
 from alphanovo.utils.io import concatenate_files, dict2json, json2dict, read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -377,7 +378,7 @@ def prepare_pooled_controls(config: dict, inputs: dict, targets: Path, reference
     )
     logger.info("Screening controls against {} proposed sequences and {} bag patterns", len(universe), len(patterns))
     pairs, iterations, unpaired = shuffled_controls(
-        sorted(candidates), universe, patterns, extend_fasta.load_reference_fasta([reference]), workers=workers
+        sorted(candidates), universe, patterns, load_reference_fasta([reference]), workers=workers
     )
     receipt = {
         **shuffled_panel_sets(CONTROLLED_SCOPE, pairs, iterations, unpaired),

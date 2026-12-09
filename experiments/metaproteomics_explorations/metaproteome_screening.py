@@ -17,7 +17,9 @@ import pandas as pd
 from loguru import logger
 
 from alphanovo.cli import extend_fasta
+from alphanovo.utils.fasta_mapping import appended_accession, load_reference_fasta
 from alphanovo.utils.io import dict2json, json2dict
+from alphanovo.utils.reference_matching import FilterOptions
 from experiments.metaproteomics_explorations.metaproteome_inputs import PREDICTION_COLUMNS
 
 
@@ -26,7 +28,7 @@ def population_candidates(  # noqa: PLR0913
     predictions: dict[str, Path],
     selected: set[str],
     fasta: dict[str, str],
-    options: extend_fasta.FilterOptions,
+    options: FilterOptions,
     workers: int,
 ) -> tuple[pd.DataFrame, extend_fasta.FilterStats]:
     """Filter one discovery set and retain peptide spellings and prediction counts.
@@ -113,10 +115,8 @@ def prepare_scope(config: dict, inputs: dict, scope: str) -> None:
     selected = discovery_scopes(inputs)[scope]
     stage = Path(config["paths"]["output_dir"]) / "candidates" / scope
     stage.mkdir(parents=True, exist_ok=False)
-    options = extend_fasta.FilterOptions(**config["discovery"])
-    fasta = extend_fasta.load_reference_fasta(
-        [Path(config["references"][name]) for name in ("microbial", "human", "contaminant")]
-    )
+    options = FilterOptions(**config["discovery"])
+    fasta = load_reference_fasta([Path(config["references"][name]) for name in ("microbial", "human", "contaminant")])
     with TemporaryDirectory(prefix=f"discovery-{scope}-", dir=config["scratch_root"]) as temporary:
         predictions = {}
         for run in inputs["runs"]:
@@ -135,7 +135,7 @@ def prepare_scope(config: dict, inputs: dict, scope: str) -> None:
     del fasta
 
     retention["protein_id"] = retention["normalized_sequence"].map(
-        lambda value: extend_fasta.appended_accession(f"alphanovo_{scope}_{value}")
+        lambda value: appended_accession(f"alphanovo_{scope}_{value}")
     )
     retention.to_parquet(stage / "retention.parquet", index=False)
     with (stage / "targets.faa").open("x") as handle:
