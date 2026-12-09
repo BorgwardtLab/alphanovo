@@ -8,6 +8,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from alphanovo.cli import extend_fasta
+from alphanovo.utils.reference_matching import FilterOptions
 from experiments.metaproteomics_explorations import metaproteome_clustering as clustering
 from experiments.metaproteomics_explorations import metaproteome_screening as discovery
 
@@ -47,7 +48,7 @@ def test_shared_discovery_screen_preserves_bags_chemistry_and_heldout_split(tmp_
         "deamidated": "PEPTNNEK",
         "cam": "PEPCGIDE",
     }
-    options = extend_fasta.FilterOptions(score_min=0.9, carbamidomethyl_amines=False)
+    options = FilterOptions(score_min=0.9, carbamidomethyl_amines=False)
     normalized = {label: sequence.replace("L", "I") for label, sequence, _, _ in records}
     selected, stats = discovery.population_candidates(runs, predictions, {"discovery"}, fasta, options, 1)
     selected = selected.set_index("normalized_sequence").rename(index={value: key for key, value in normalized.items()})

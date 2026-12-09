@@ -15,10 +15,11 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyteomics import fasta
 
-from alphanovo.cli import dda_search, extend_fasta
+from alphanovo.cli import dda_search
 from alphanovo.cli.search import submit_stages
 from alphanovo.entrapment.controls import prediction_universe, shuffled_controls, write_interleaved_database
 from alphanovo.entrapment.panels import shuffled_panel_sets
+from alphanovo.utils.fasta_mapping import load_reference_fasta
 from alphanovo.utils.io import dict2json, json2dict, read_fasta_records
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -66,7 +67,7 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
         sorted(source_targets),
         universe,
         patterns,
-        extend_fasta.load_reference_fasta([Path(prepared["common_reference"])]),
+        load_reference_fasta([Path(prepared["common_reference"])]),
         workers=config["workflow"]["stages"]["prepare"]["cpus_per_task"],
     )
     targets = {parent for parent, _ in pairs}
