@@ -190,7 +190,6 @@ def run_inference_job(config: DictConfig, repository_root: Path, hdf_file: Path)
         "--no-sync",
         "python",
         "scripts/inference.py",
-        f"hardware={config.workflow.hardware.gpu_preset}",
         *config.inference.hydra_overrides,
         "inference.compute_metrics=false",
         "logs.wandb.enable=false",

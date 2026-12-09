@@ -11,10 +11,10 @@ from alphanovo.runtime.hardware import (
     AUTO,
     AUTO_KEYS,
     CPU_SETTINGS,
+    MAC_SETTINGS,
     CudaDevice,
     cuda_settings,
     detect_hardware,
-    preset_settings,
     resolve_hardware,
     runs_on,
 )
@@ -107,7 +107,7 @@ def test_only_the_selected_gpus_count(machine, devices, expected_batch) -> None:
 @pytest.mark.parametrize(
     ("devices", "mps", "accelerator", "expected"),
     [
-        ((), True, AUTO, {"training.precision": "bf16-mixed"} | preset_settings("mac")),
+        ((), True, AUTO, MAC_SETTINGS),
         ((), False, AUTO, CPU_SETTINGS),
         ((H100,), False, "cpu", CPU_SETTINGS),
     ],
@@ -136,10 +136,10 @@ def test_inference_resolves_auto_settings_once(machine, hydra_config) -> None:
     ("overrides", "expected"),
     [
         (["loaders.val_batch_size=7", "model.varlen=true"], [7, True, "bf16-mixed"]),
-        (["hardware=rtx5000"], [256, False, "16-mixed"]),
-        (["hardware=l40s", "model.n_beams=10", "model.num_return_sequences=20"], [512, True, "bf16-mixed"]),
+        (["hardware=debug"], [8, True, "bf16-mixed"]),
+        (["loaders.val_batch_size=64", "model.n_beams=10", "model.num_return_sequences=20"], [64, True, "bf16-mixed"]),
     ],
-    ids=["command_line", "named_preset", "named_preset_with_more_beams"],
+    ids=["command_line", "debug_preset", "batch_with_more_beams"],
 )
 def test_explicit_settings_are_kept(machine, hydra_config, overrides, expected) -> None:
     machine((L40S,))
@@ -172,18 +172,21 @@ def test_training_keeps_its_batch_and_precision(hydra_config) -> None:
     assert [OmegaConf.select(config, key) == AUTO for key in AUTO_KEYS] == [False, True, False]
 
 
-def test_named_preset_turns_varlen_off_without_flash_attn(machine, hydra_config) -> None:
+def test_debug_preset_turns_varlen_off_without_flash_attn(machine, hydra_config) -> None:
     machine((H100,), flash_attn=False)
-    config = hydra_config(config_name="inference", overrides=["hardware=h100"])
+    config = hydra_config(config_name="inference", overrides=["hardware=debug"])
 
     resolve_hardware(config)
 
-    assert [OmegaConf.select(config, key) for key in AUTO_KEYS] == [512, False, "bf16-mixed"]
+    assert [OmegaConf.select(config, key) for key in AUTO_KEYS] == [8, False, "bf16-mixed"]
 
 
 def test_gpu_without_kernels_raises_even_when_nothing_is_auto(machine, hydra_config) -> None:
     machine((GTX_1080,))
-    config = hydra_config(config_name="inference", overrides=["hardware=rtx5000"])
+    config = hydra_config(
+        config_name="inference",
+        overrides=["loaders.val_batch_size=64", "model.varlen=false", "training.precision=16-mixed"],
+    )
 
     with pytest.raises(RuntimeError, match=r"compute\.accelerator=cpu"):
         resolve_hardware(config)

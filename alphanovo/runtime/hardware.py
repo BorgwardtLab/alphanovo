@@ -3,7 +3,7 @@
 The default inference preset, ``hardware=auto``, leaves the batch size and precision as ``auto``, and so does the model
 default for varlen attention under any preset. :func:`resolve_hardware` fills them in on the machine that runs the
 job, so a SLURM task, a notebook and a laptop each get settings for their own device. Values set on the command line
-or by a named preset replace ``auto`` before it is resolved and are kept.
+replace ``auto`` before it is resolved and are kept.
 """
 
 import math
@@ -14,7 +14,6 @@ import torch
 from lightning.pytorch.accelerators import CUDAAccelerator
 from loguru import logger
 from omegaconf import DictConfig, ListConfig, OmegaConf
-from pyprojroot import here
 
 from alphanovo.model.encoder import _FLASH_ATTN_AVAILABLE
 
@@ -38,7 +37,7 @@ whose beams all wait for its longest peptide.
 """
 
 TUNED_BEAMS = 2
-"""Beams per decode direction that the batch rule and the ``mac`` preset were chosen for.
+"""Beams per decode direction that the batch rule and ``MAC_SETTINGS`` were chosen for.
 
 Memory per spectrum grows with the beams, but less than in proportion because the encoder does not, so
 :func:`batch_for_beams` shrinks larger beam counts by the square root.
@@ -46,6 +45,9 @@ Memory per spectrum grows with the beams, but less than in proportion because th
 
 CPU_SETTINGS = {"loaders.val_batch_size": 32, "model.varlen": False, "training.precision": "32-true"}
 """Half-precision autocast is much slower than float32 on the CPU, and flash-attn needs a CUDA GPU."""
+
+MAC_SETTINGS = {"loaders.val_batch_size": 96, "model.varlen": False, "training.precision": "bf16-mixed"}
+"""The batch fits the GPU memory limit of an 8 GB Mac at the heaviest batches, with room for more beams."""
 
 AMPERE = (8, 0)
 """First compute capability with bfloat16 and flash-attn support."""
@@ -67,23 +69,6 @@ class HardwareChoice:
     device: str
     settings: dict[str, int | bool | str]
     flash_attn_missing: bool = False
-
-
-def preset_settings(preset: str) -> dict[str, int | bool | str]:
-    """Return the settings of a hardware preset as dotted keys.
-
-    Parameters
-    ----------
-    preset : str
-        Name of a file in ``config/hardware/``, without the extension.
-
-    Returns
-    -------
-    dict[str, int | bool | str]
-        Values keyed like ``loaders.val_batch_size``.
-    """
-    groups = OmegaConf.load(here("config/hardware") / f"{preset}.yaml")
-    return {f"{group}.{key}": value for group, values in groups.items() for key, value in values.items()}
 
 
 def runs_on(capability: tuple[int, int], arch_list: list[str]) -> bool:
@@ -222,15 +207,15 @@ def detect_hardware(accelerator: str, devices: object) -> HardwareChoice:
         flash_attn_missing = not _FLASH_ATTN_AVAILABLE and bool(cuda_settings(used, flash_attn=True)["model.varlen"])
         return HardwareChoice(description, settings, flash_attn_missing=flash_attn_missing)
     if accelerator in {AUTO, "gpu", "mps"} and torch.backends.mps.is_available():
-        return HardwareChoice("Apple GPU (MPS)", {"training.precision": "bf16-mixed"} | preset_settings("mac"))
+        return HardwareChoice("Apple GPU (MPS)", MAC_SETTINGS)
     return HardwareChoice("CPU", CPU_SETTINGS)
 
 
 def resolve_hardware(config: DictConfig) -> None:
     """Fill in the hardware settings that are still ``auto`` for the devices this process runs on.
 
-    An automatic batch shrinks for more beams than ``TUNED_BEAMS``. Settings given on the command line or by a named
-    preset are kept, and a second call changes nothing.
+    An automatic batch shrinks for more beams than ``TUNED_BEAMS``. Settings given on the command line are kept, and a
+    second call changes nothing.
 
     Parameters
     ----------

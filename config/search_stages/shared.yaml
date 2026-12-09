@@ -25,7 +25,6 @@ workflow:
   only_stage: null
   hardware:
     gpu_partition: p.hpcl91
-    gpu_preset: auto
     cpu_partition: p.hpcl94c
   executor:
     cluster: slurm

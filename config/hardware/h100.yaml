@@ -1,4 +1,0 @@
-# @package _global_
-
-loaders:
-  val_batch_size: 512

@@ -2,7 +2,7 @@
 
 Keep one launcher per cluster and partition. From the repository root, select the
 launcher for the allocation. Training batch sizes come from `config/train.yaml`, and
-`hardware=<card>` selects inference batch sizes, precision and attention settings.
+inference picks its batch size, precision and attention for the card it lands on.
 
 ```bash
 uv run python scripts/train.py hydra/launcher=slurm_dais_h200_gpu1 -m

@@ -8,7 +8,7 @@ defaults:
   - optimizer: muon
   - inference: default
   - logs: default
-  - hardware: h100
+  - hardware: null
   - loaders: default
   - compute: default
   - debug: default

@@ -41,7 +41,7 @@ uv run python scripts/dia_search.py \
 
 GPU and CPU partitions are independent workflow settings. The defaults follow the Hyde cluster Code of Conduct: single-GPU inference and spectral-library stages use `p.hpcl91`, while CPU-only stages use `p.hpcl94c`. GPU choices include `p.hpcl8`, `p.hpcl91`, `p.hpcl93`, and `p.hpcl94g`; CPU choices include `p.hpcl92` and `p.hpcl94c`.
 
-`workflow.hardware.gpu_preset` names the `config/hardware/` preset for inference, which sets the batch size, precision and attention kernel. The default, `auto`, picks them inside each inference task for the card it lands on, so changing the partition needs no preset. Select `p.hpcl93`, whose cards are L40S, for the GPU stages explicitly with:
+Inference picks its batch size, precision and attention kernel inside each task for the card it lands on, so changing the partition needs no other setting. Select `p.hpcl93`, whose cards are L40S, for the GPU stages explicitly with:
 
 ```bash
 uv run python scripts/dia_search.py \
