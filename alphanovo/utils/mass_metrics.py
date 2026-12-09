@@ -26,6 +26,57 @@ import torch
 type _Count = float | torch.Tensor | np.ndarray
 
 
+def novor_matched_residues(
+    masses_targ: Sequence[float], masses_pred: Sequence[float], cum_mass_threshold: float, ind_mass_threshold: float
+) -> np.ndarray:
+    """Mark the predicted residues that match the reference with the Novor method.
+
+    Both peptides are walked from the N-terminus. Where their cumulative masses agree, the predicted residue
+    matches if its own mass also agrees with the reference residue.
+
+    Adapted from InstaNovo's ``Metrics._novor_match`` [1]_ to accept precomputed residue masses. The
+    mass-based comparison criterion was described by Ma [2]_; this implementation compares inclusive
+    cumulative masses with exclusive tolerances.
+
+    Parameters
+    ----------
+    masses_targ, masses_pred : Sequence[float]
+        Residue masses of the reference and of the predicted peptide, with terminal modifications folded in.
+        Unknown predicted residues retain nonfinite masses.
+    cum_mass_threshold : float
+        Exclusive tolerance in Da for two positions to align by cumulative mass.
+    ind_mass_threshold : float
+        Exclusive tolerance in Da for aligned residues to match.
+
+    Returns
+    -------
+    np.ndarray
+        Whether each predicted residue matches, shape ``(len(masses_pred),)``.
+
+    References
+    ----------
+    .. [1] InstaNovo, ``Metrics._novor_match``.
+       https://github.com/instadeepai/InstaNovo/blob/55a9a3ff7c18e2748c0ef7fc6ba3213002ad6a0f/instanovo/utils/metrics.py#L207-L230
+    .. [2] Ma, B. (2015). Novor: Real-Time Peptide de Novo Sequencing Software.
+       https://doi.org/10.1007/s13361-015-1204-0
+    """
+    matched = np.zeros(len(masses_pred), dtype=bool)
+    cum_mass_targ = np.cumsum(masses_targ)
+    cum_mass_pred = np.cumsum(masses_pred)
+
+    i, j = 0, 0
+    while i < len(masses_targ) and j < len(masses_pred):
+        if abs(cum_mass_targ[i] - cum_mass_pred[j]) < cum_mass_threshold:
+            matched[j] = abs(masses_targ[i] - masses_pred[j]) < ind_mass_threshold
+            i += 1
+            j += 1
+        elif cum_mass_pred[j] > cum_mass_targ[i]:
+            i += 1
+        else:
+            j += 1
+    return matched
+
+
 def mass_aa_match_count(
     target_masses: Sequence[float],
     prediction_masses: Sequence[float],
@@ -33,12 +84,7 @@ def mass_aa_match_count(
     cum_mass_threshold: float = 0.5,
     ind_mass_threshold: float = 0.1,
 ) -> int:
-    """Count aligned residues satisfying cumulative and individual mass tolerances.
-
-    Adapted from InstaNovo's ``Metrics._novor_match`` [1]_ to accept
-    precomputed residue masses. The mass-based comparison criterion was described
-    by Ma [2]_; this implementation compares inclusive cumulative masses with
-    exclusive tolerances.
+    """Count the predicted residues that :func:`novor_matched_residues` marks as matching.
 
     Parameters
     ----------
@@ -55,29 +101,8 @@ def mass_aa_match_count(
     -------
     int
         Number of aligned residues satisfying both mass tolerances.
-
-    References
-    ----------
-    .. [1] InstaNovo, ``Metrics._novor_match``.
-       https://github.com/instadeepai/InstaNovo/blob/55a9a3ff7c18e2748c0ef7fc6ba3213002ad6a0f/instanovo/utils/metrics.py#L207-L230
-    .. [2] Ma, B. (2015). Novor: Real-Time Peptide de Novo Sequencing Software.
-       https://doi.org/10.1007/s13361-015-1204-0
     """
-    matches = 0
-    target_cumulative = np.cumsum(target_masses)
-    prediction_cumulative = np.cumsum(prediction_masses)
-
-    target_idx, prediction_idx = 0, 0
-    while target_idx < len(target_masses) and prediction_idx < len(prediction_masses):
-        if abs(target_cumulative[target_idx] - prediction_cumulative[prediction_idx]) < cum_mass_threshold:
-            matches += int(abs(target_masses[target_idx] - prediction_masses[prediction_idx]) < ind_mass_threshold)
-            target_idx += 1
-            prediction_idx += 1
-        elif prediction_cumulative[prediction_idx] > target_cumulative[target_idx]:
-            target_idx += 1
-        else:
-            prediction_idx += 1
-    return matches
+    return int(novor_matched_residues(target_masses, prediction_masses, cum_mass_threshold, ind_mass_threshold).sum())
 
 
 def mass_peptide_match(

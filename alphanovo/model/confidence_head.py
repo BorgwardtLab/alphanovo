@@ -29,7 +29,7 @@ from torchmetrics.aggregation import MeanMetric
 from alphanovo.model.mixins import TrainingStepLoggingMixin
 from alphanovo.model.schedulers import SchedulerConfig, create_lr_scheduler
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.metrics import novor_matched_residues
+from alphanovo.utils.mass_metrics import novor_matched_residues
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 CHECKPOINT_PREFIX = "confidence_head."
