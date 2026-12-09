@@ -26,32 +26,43 @@ Reuse `holdouts` as the window, pooled-direction and ten-beam reference.
 the selected decoders must exist in the checkpoint. An explicit checkpoint path
 loads that exact file.
 
-[species_panel.yaml](species_panel.yaml) lists the recorded-window HDF files,
-which preserve the original populations and observed precursor metadata.
-Use `data.dataset_type=in_memory` and `loaders.is_preprocessed=false` for these
-inputs. The [metadata analysis](../isolation_window/README.md) defines paired
-precision, recall and coverage comparisons.
+Baseline 1009357 reads the instrument precursor m/z, which the
+`merged_training_20261128` Arrow splits carry; the profiles compose that run's data
+preset. The recorded acquisition windows needed by `window` matching exist only in
+the curated HDFs of [species_panel.yaml](species_panel.yaml), which hold the same
+spectra. Join them into a fresh Arrow input through project, raw name and
+`source_spec_idx`; the join fails unless every spectrum matches with identical
+observed precursor m/z:
+
+```bash
+study_root=/dais/fs/scratch/phih/alphanovo/ablations/baseline1009357
+uv run --no-sync python -m experiments.ablations.inference.window_inputs \
+  --arrow-split /dais/fs/scratch/mleb/alphanovo/metaptcm/merged_training_20261128/validation/Monodelphis_domestica \
+  --hdf /dais/fs/scratch/phih/alphanovo/ablations/isolation_window/recorded_inputs/hdf/Monodelphis_domestica.hdf \
+  --output "$study_root/inference_inputs"
+```
+
+The four test cohorts for this baseline still lack an Arrow source with instrument
+precursor columns. The [metadata analysis](../isolation_window/README.md) defines
+paired precision, recall and coverage comparisons.
 
 From the repository root, compose each configuration into a fresh directory:
 
 ```bash
-study_root="$PWD/logs/ablations/baseline861759/inference"
 variant=baseline
 profile=holdouts
 dataset=Monodelphis_domestica
-destination="$study_root/$variant/$profile/$dataset"
+destination="$study_root/inference/$variant/$profile/$dataset"
 mkdir -p "$destination"
 uv run --no-sync python -m scripts.inference --cfg job --resolve \
   "+ablations/training=$variant" "+ablations/inference=$profile" \
-  inference.model.checkpoint=/dais/u/phih/alphanovo_checkpoints/model-epoch07-step091472-peprecall0.5983.ckpt \
-  "inference.peak_path=/dais/fs/scratch/phih/alphanovo/ablations/isolation_window/recorded_inputs/hdf/$dataset.hdf" \
-  data.dataset_type=in_memory loaders.is_preprocessed=false \
+  inference.model.checkpoint=/dais/u/phih/Documents/Git/alphanovo/checkpoint/model-epoch07-step115000-peprecall0.6207-shared-mass-basis-confidence-head.ckpt \
+  "inference.peak_path=$study_root/inference_inputs/$dataset" \
   "inference.output_path=$destination/results" "logs.path=$destination" \
   > "$destination/config.yaml"
 ```
 
-Set the [MassIVE-KB dataset roots](../training/README.md#massive-kb-training-data)
-when composing `massive_deleaked` and select its step-91,472 checkpoint.
+Select each training variant's step-115,000 checkpoint in the same way.
 
 Save `manifest.json` as an analysis index. Dataset entries include `name`,
 `regime`, `split`, `path`, `dataset_type`, `is_preprocessed` and `files`; the latter
@@ -64,16 +75,15 @@ combination in a separate output directory. Submit the saved full configurations
 through the existing Hydra/Submitit executor:
 
 ```bash
-configs=("$study_root"/*/*/*/config.yaml)
+configs=("$study_root"/inference/*/*/*/config.yaml)
 printf -v config_sweep '%s,' "${configs[@]}"
 uv run --no-sync python -m experiments.ablations.launch --multirun \
   task=inference "+task.config_path=${config_sweep%,}" \
-  +task.expected_checkpoint_step=91472 \
-  hydra.launcher.array_parallelism=0 \
-  "hydra.sweep.dir=$study_root/launcher"
+  +task.expected_checkpoint_step=115000 \
+  "hydra.sweep.dir=$study_root/inference/launcher/$(date +%Y%m%dT%H%M%S)"
 ```
 
-The single-GPU DAIS launcher writes `runner.log` beside each config. Predictions
+The launcher requests one B200 per evaluation and writes `runner.log` beside each config. Predictions
 and metrics use `inference.output_path`. The executor checks the checkpoint step
 when `expected_checkpoint_step` is supplied. It checks candidate counts, ranks,
 finite descending scores and source coverage, and uses the checkpoint vocabulary
