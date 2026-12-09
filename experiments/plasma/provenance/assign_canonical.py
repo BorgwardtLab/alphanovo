@@ -1,0 +1,428 @@
+"""Assign accepted AlphaNovo DIA peptides to UniProt, contaminants or the noncanonical residual.
+
+A peptide is canonical when the expanded search assigns it to a UniProt or contaminant protein. Every
+other peptide enters the provenance cascade with the sequences that the selection's mass-equivalence
+relation (``variant_map``) reaches from it and with the anchor-bag evidence of its original predictions
+projected onto the reported span (``peptide_projection``). Observations assigned only to entrapment
+controls are excluded and written out.
+
+Writes ``01_canonical_summary.tsv``, ``01_noncanonical_peptides.tsv``, ``01_peptide_mapping_evidence.tsv``,
+``01_excluded_control_observations.tsv`` and ``01_provenance_manifest.json``.
+"""
+
+import json
+from collections import defaultdict
+from dataclasses import dataclass, field
+from itertools import batched
+from pathlib import Path
+from time import perf_counter
+
+import pandas as pd
+from loguru import logger
+
+from alphanovo.cli.extend_fasta import load_filtered_prediction_rows, prediction_sequences
+from alphanovo.utils.fasta_mapping import parse_fasta
+from alphanovo.utils.io import dict2json, write_tsv_atomic
+from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions
+from alphanovo.utils.peptides import normalize_peptide_sequence
+from alphanovo.utils.reference_matching import FilterOptions
+from experiments.plasma.accepted_report import read_accepted_report
+from experiments.plasma.parallel import forked_map, shared_inputs
+from experiments.plasma.protein_origins import classify_biological_protein_ids, split_entrapment_observations
+from experiments.plasma.provenance.airr_inputs import donor_from_run, donor_sort_key
+from experiments.plasma.provenance.peptide_projection import project_peptide_evidence
+from experiments.plasma.provenance.provenance_common import mass_equivalent_sequences
+
+type ProjectionShard = tuple[str, ...]
+MAPPING_COLUMNS = (
+    "peptide",
+    "mass_equivalents",
+    "anchor_bags",
+    "alpha_representatives",
+    "prediction_donors",
+)
+
+
+@dataclass(frozen=True)
+class PredictionEvidenceConfig:
+    """Prediction evidence inputs; a null score cutoff retains already selected rows."""
+
+    prediction_dir: Path
+    prediction_pattern: str
+    fasta_path: Path
+    score_min: float | None
+    carbamidomethyl_amines: bool
+    mass_equiv_max_substitutions: int = 2
+
+
+@dataclass(frozen=True)
+class AssignmentConfig:
+    """Inputs and thresholds for canonical provenance assignment."""
+
+    report_path: Path
+    output_dir: Path
+    project: str
+    acceptance_policy: dict
+    prediction_evidence: PredictionEvidenceConfig
+    workers: int = 1
+
+
+@dataclass
+class PeptideEvidence:
+    """Search-engine evidence accumulated for one peptide and source."""
+
+    alphanovo_ids: set[str] = field(default_factory=set)
+    expanded_source_ids: set[str] = field(default_factory=set)
+    expanded_contaminant_ids: set[str] = field(default_factory=set)
+
+    @property
+    def has_canonical_assignment(self) -> bool:
+        """Return whether a report occurrence named a reference or contaminant."""
+        return bool(self.expanded_source_ids or self.expanded_contaminant_ids)
+
+
+@dataclass
+class ProjectionCounts:
+    """Projected anchor-bag patterns and donors of the linked parents."""
+
+    bags: set[str] = field(default_factory=set)
+    donors: set[str] = field(default_factory=set)
+
+
+@dataclass
+class PredictionContext:
+    """Filtered prediction sequences and their ambiguity evidence."""
+
+    peptides: set[str]
+    peptide_to_bags: dict[str, set[str]]
+    peptide_to_modified: dict[str, set[str]]
+    donors: dict[str, set[str]] = field(default_factory=dict)
+
+
+def _mass_variant_task(peptides: tuple[str, ...]) -> dict[str, set[str]]:
+    shared = shared_inputs()
+    return mass_equivalent_sequences(peptides, shared["modified"], shared["options"])
+
+
+def _parallel_mass_variants(
+    peptides: tuple[str, ...],
+    peptide_to_modified: dict[str, set[str]],
+    options: MassEquivalentSearchOptions,
+    workers: int,
+) -> dict[str, set[str]]:
+    variants = {}
+    with forked_map({"modified": peptide_to_modified, "options": options}, workers) as ordered_map:
+        for batch in ordered_map(_mass_variant_task, batched(peptides, 128, strict=False)):
+            variants.update(batch)
+    return variants
+
+
+def _expanded_report_evidence(report: pd.DataFrame) -> tuple[dict[str, PeptideEvidence], pd.DataFrame]:
+    """Collect biological assignments and retain each excluded control observation."""
+    biological, controls = split_entrapment_observations(report)
+    evidence_by_peptide = {}
+    for peptide, protein_ids in zip(biological["Stripped.Sequence"], biological["Protein.Ids"], strict=True):
+        evidence = evidence_by_peptide.setdefault(peptide, PeptideEvidence())
+        assignment = classify_biological_protein_ids(protein_ids)
+        evidence.alphanovo_ids.update(assignment.alphanovo)
+        evidence.expanded_source_ids.update(assignment.reference)
+        evidence.expanded_contaminant_ids.update(assignment.contaminants)
+    return evidence_by_peptide, controls
+
+
+def _add_prediction_file(
+    path: Path,
+    options: FilterOptions,
+    context: PredictionContext,
+) -> None:
+    """Add one filtered acquisition to prediction and donor evidence."""
+    frame = load_filtered_prediction_rows(path, options)
+    peptides, bags, modified = prediction_sequences(frame)
+    donor_by_run = {run: donor_from_run(run) for run in frame.raw_name.unique()}
+    for peptide, donor in zip(peptides, frame.raw_name.map(donor_by_run), strict=True):
+        context.donors[peptide].add(donor)
+    context.peptides.update(peptides)
+    for peptide, bag, modified_peptide in zip(peptides, bags, modified, strict=True):
+        if "[" in bag:
+            context.peptide_to_bags[peptide].add(bag)
+        if "[" in modified_peptide:
+            context.peptide_to_modified[peptide].add(modified_peptide)
+
+
+def _prediction_context(config: PredictionEvidenceConfig) -> PredictionContext:
+    """Load filtered prediction sequences and ambiguity evidence."""
+    paths = sorted(config.prediction_dir.glob(config.prediction_pattern))
+    if not paths:
+        raise FileNotFoundError(f"no prediction files match {config.prediction_dir / config.prediction_pattern}")
+    options = FilterOptions(
+        score_min=config.score_min,
+        use_anchor_bags=True,
+        use_mass_equiv=True,
+        mass_equiv_max_substitutions=config.mass_equiv_max_substitutions,
+    )
+    context = PredictionContext(set(), defaultdict(set), defaultdict(set), defaultdict(set))
+    for path in paths:
+        _add_prediction_file(path, options, context)
+    if not context.peptides:
+        raise ValueError(f"No predictions meet score_min={config.score_min}")
+    return context
+
+
+def _alpha_representatives(path: Path) -> dict[str, str]:
+    """Read AlphaNovo identifier-to-representative mappings."""
+    return {
+        header.split("|", maxsplit=2)[1]: normalize_peptide_sequence(sequence)
+        for header, sequence in parse_fasta(path).items()
+        if header.startswith("a|alphanovo_")
+    }
+
+
+def _reported_representatives(
+    candidates: tuple[str, ...],
+    evidence_by_peptide: dict[str, PeptideEvidence],
+    alpha_by_id: dict[str, str],
+) -> dict[str, set[str]]:
+    """Resolve representatives named by AlphaNovo report identifiers."""
+    representatives: dict[str, set[str]] = defaultdict(set)
+    for peptide in candidates:
+        evidence = evidence_by_peptide[peptide]
+        for identifier in evidence.alphanovo_ids:
+            try:
+                representative = alpha_by_id[identifier]
+            except KeyError as error:
+                raise ValueError(f"report references missing AlphaNovo ID {identifier}") from error
+            representatives[peptide].add(representative)
+    return representatives
+
+
+def _representatives_by_peptide(
+    candidates: tuple[str, ...],
+    evidence_by_peptide: dict[str, PeptideEvidence],
+    alpha_by_id: dict[str, str],
+) -> dict[str, set[str]]:
+    """Resolve AlphaNovo representatives from the report's AlphaNovo identifiers."""
+    representatives = _reported_representatives(candidates, evidence_by_peptide, alpha_by_id)
+    if unlinked := [peptide for peptide in candidates if not representatives[peptide]]:
+        raise ValueError(f"{len(unlinked)} accepted peptides name no reference or AlphaNovo protein: {unlinked[:5]}")
+    return representatives
+
+
+def _mapping_evidence(
+    config: AssignmentConfig,
+    candidates: tuple[str, ...],
+    evidence_by_peptide: dict[str, PeptideEvidence],
+) -> pd.DataFrame:
+    """Project linked prediction evidence onto actual reported peptide spans."""
+    if not candidates:
+        return pd.DataFrame(columns=MAPPING_COLUMNS)
+    started = perf_counter()
+    logger.info("loading prediction context and reported parents")
+    prediction_context = _prediction_context(config.prediction_evidence)
+    alpha_by_id = _alpha_representatives(config.prediction_evidence.fasta_path)
+    representatives_by_peptide = _representatives_by_peptide(candidates, evidence_by_peptide, alpha_by_id)
+    selected_parents = set().union(*representatives_by_peptide.values())
+    if missing := selected_parents - prediction_context.peptides:
+        raise ValueError(f"Reported FASTA parents lack source predictions: {sorted(missing)[:5]}")
+    options = MassEquivalentSearchOptions(
+        max_substitutions=config.prediction_evidence.mass_equiv_max_substitutions,
+        include_exact=True,
+        carbamidomethyl_amines=config.prediction_evidence.carbamidomethyl_amines,
+    )
+    mass_by_peptide = _parallel_mass_variants(
+        candidates, prediction_context.peptide_to_modified, options, config.workers
+    )
+    logger.info("prepared mass-equivalent sequences in {:.2f}s", perf_counter() - started)
+    shared = {"context": prediction_context, "representatives": representatives_by_peptide}
+    counts = _parallel_project_candidates(candidates, shared, config.workers)
+    return _mapping_rows(candidates, representatives_by_peptide, mass_by_peptide, counts)
+
+
+def _projection_task(task: tuple[str, ProjectionShard]) -> tuple[str, ProjectionCounts]:
+    peptide, shard = task
+    return peptide, _project_candidate_evidence(peptide, shard, shared_inputs()["context"])
+
+
+def _parallel_project_candidates(
+    candidates: tuple[str, ...], inputs: dict, workers: int
+) -> dict[str, ProjectionCounts]:
+    tasks = [
+        (peptide, shard)
+        for peptide in candidates
+        for shard in batched(sorted(inputs["representatives"][peptide]), 4, strict=False)
+    ]
+    counts = {peptide: ProjectionCounts() for peptide in candidates}
+    started = perf_counter()
+    logger.info(
+        "projecting {} peptides across {} original-group tasks with {} workers", len(candidates), len(tasks), workers
+    )
+    with forked_map(inputs, workers) as ordered_map:
+        for index, (peptide, result) in enumerate(ordered_map(_projection_task, tasks), 1):
+            counts[peptide].bags.update(result.bags)
+            counts[peptide].donors.update(result.donors)
+            if index % max(1, len(tasks) // 50) == 0 or index == len(tasks):
+                logger.info("projection tasks: {}/{} completed in {:.2f}s", index, len(tasks), perf_counter() - started)
+    return counts
+
+
+def _mapping_rows(
+    candidates: tuple[str, ...],
+    representatives_by_peptide: dict[str, set[str]],
+    mass_by_peptide: dict[str, set[str]],
+    counts: dict[str, ProjectionCounts],
+) -> pd.DataFrame:
+    """Record each candidate's queries, linked originals and donors."""
+    rows = []
+    for peptide in candidates:
+        result = counts.pop(peptide)
+        rows.append(
+            {
+                "peptide": peptide,
+                "mass_equivalents": json.dumps(sorted(mass_by_peptide[peptide])),
+                "anchor_bags": json.dumps(sorted(result.bags)),
+                "alpha_representatives": json.dumps(sorted(representatives_by_peptide[peptide])),
+                "prediction_donors": json.dumps(sorted(result.donors, key=donor_sort_key)),
+            }
+        )
+    return pd.DataFrame(rows, columns=MAPPING_COLUMNS)
+
+
+def _project_candidate_evidence(peptide: str, shard: ProjectionShard, context: PredictionContext) -> ProjectionCounts:
+    """Collect the projected anchor-bag patterns and the donors of each linked FASTA parent."""
+    counts = ProjectionCounts()
+    for parent in shard:
+        counts.bags.update(project_peptide_evidence(peptide, parent, context.peptide_to_bags.get(parent, ())))
+        counts.donors.update(context.donors[parent])
+    return counts
+
+
+def _validate_config(config: AssignmentConfig) -> None:
+    """Validate one AN search before reading large inputs."""
+    if config.prediction_evidence.score_min is not None and not 0.0 <= config.prediction_evidence.score_min <= 1.0:
+        raise ValueError("score_min must be between zero and one")
+    if config.prediction_evidence.mass_equiv_max_substitutions < 1:
+        raise ValueError("mass_equiv_max_substitutions must be positive")
+
+
+def _canonical_summary(evidence_by_peptide: dict[str, PeptideEvidence]) -> pd.DataFrame:
+    """Record each accepted peptide's canonical sources from its report assignments."""
+    rows = []
+    for peptide in sorted(evidence_by_peptide):
+        evidence = evidence_by_peptide[peptide]
+        canonical_sources = set()
+        if evidence.expanded_source_ids:
+            canonical_sources.add("uniprot")
+        if evidence.expanded_contaminant_ids:
+            canonical_sources.add("contaminants")
+        rows.append(
+            {
+                "peptide": peptide,
+                "provenance": "canonical" if canonical_sources else "unassigned",
+                "canonical_sources": ";".join(sorted(canonical_sources)),
+            }
+        )
+    return pd.DataFrame(rows, columns=["peptide", "provenance", "canonical_sources"])
+
+
+def _input_paths(config: AssignmentConfig) -> list[str]:
+    """Record the configured report, searched FASTA and prediction inputs."""
+    return [
+        str(path.resolve())
+        for path in (
+            config.report_path,
+            config.prediction_evidence.fasta_path,
+            *sorted(config.prediction_evidence.prediction_dir.glob(config.prediction_evidence.prediction_pattern)),
+        )
+    ]
+
+
+def _assignment_config(settings: dict) -> AssignmentConfig:
+    prediction = settings["prediction_evidence"]
+    return AssignmentConfig(
+        report_path=Path(settings["report_path"]),
+        output_dir=Path(settings["output_dir"]),
+        project=settings["project"],
+        acceptance_policy=settings["acceptance_policy"],
+        prediction_evidence=PredictionEvidenceConfig(
+            prediction_dir=Path(prediction["prediction_dir"]),
+            prediction_pattern=prediction["prediction_pattern"],
+            fasta_path=Path(prediction["fasta_path"]),
+            score_min=prediction["score_min"],
+            carbamidomethyl_amines=prediction["carbamidomethyl_amines"],
+            mass_equiv_max_substitutions=prediction["mass_equiv_max_substitutions"],
+        ),
+        workers=settings["workers"],
+    )
+
+
+def _canonical_manifest(
+    config: AssignmentConfig,
+    outputs: dict[str, pd.DataFrame],
+    excluded_controls: pd.DataFrame,
+) -> dict[str, object]:
+    return {
+        "stage": "canonical",
+        "project": config.project,
+        "acceptance_policy": config.acceptance_policy,
+        "inputs": _input_paths(config),
+        "report_path": str(config.report_path.resolve()),
+        "prediction_dir": str(config.prediction_evidence.prediction_dir.resolve()),
+        "prediction_pattern": config.prediction_evidence.prediction_pattern,
+        "fasta_path": str(config.prediction_evidence.fasta_path.resolve()),
+        "entrapment_controls": {
+            "policy": "exclude control-only observations; retain mixed biological assignments",
+            "excluded_accepted_observations": len(excluded_controls),
+            "excluded_unique_literal_peptides": excluded_controls["Stripped.Sequence"].nunique(),
+        },
+        "score_min": config.prediction_evidence.score_min,
+        "mass_equiv_max_substitutions": config.prediction_evidence.mass_equiv_max_substitutions,
+        "carbamidomethyl_amines": config.prediction_evidence.carbamidomethyl_amines,
+        "outputs": list(outputs),
+    }
+
+
+def run(config: dict) -> None:
+    """Assign canonical provenance using the configured paths and thresholds.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved plasma configuration; the stage reads its ``projection`` section.
+    """
+    assignment = _assignment_config(config["projection"])
+    _validate_config(assignment)
+    assignment.output_dir.mkdir(parents=True)
+    report = read_accepted_report(
+        assignment.report_path,
+        assignment.acceptance_policy,
+        ["Run", "Precursor.Id", "Stripped.Sequence", "Protein.Ids"],
+    )
+    evidence_by_peptide, excluded_controls = _expanded_report_evidence(report)
+    del report
+    logger.info(
+        "excluded {} accepted control-only observations spanning {} literal peptides",
+        len(excluded_controls),
+        excluded_controls["Stripped.Sequence"].nunique(),
+    )
+    evidence_candidates = tuple(
+        sorted(peptide for peptide, evidence in evidence_by_peptide.items() if not evidence.has_canonical_assignment)
+    )
+    logger.info("recovering prediction evidence for {} accepted peptide candidates", len(evidence_candidates))
+    mapping_frame = _mapping_evidence(assignment, evidence_candidates, evidence_by_peptide)
+    summary = _canonical_summary(evidence_by_peptide)
+    residual = summary.loc[summary["provenance"] == "unassigned", ["peptide"]]
+
+    outputs = {
+        "01_peptide_mapping_evidence.tsv": mapping_frame,
+        "01_canonical_summary.tsv": summary,
+        "01_noncanonical_peptides.tsv": residual,
+        "01_excluded_control_observations.tsv": excluded_controls,
+    }
+    for filename, table in outputs.items():
+        write_tsv_atomic(table, assignment.output_dir / filename)
+    dict2json(
+        _canonical_manifest(assignment, outputs, excluded_controls),
+        assignment.output_dir / "01_provenance_manifest.json",
+    )
+    logger.info(
+        "assigned {} of {} accepted peptides to the canonical FASTA", len(summary) - len(residual), len(summary)
+    )

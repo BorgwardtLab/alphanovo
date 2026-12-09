@@ -1,0 +1,106 @@
+import csv
+import gzip
+import hashlib
+import json
+
+from experiments.plasma.imgt import REGIONS
+from experiments.plasma.provenance import framework_matching as framework
+from experiments.plasma.provenance import framework_ncbi as ncbi
+
+
+def _ordered_candidates(config, ordered, left, right_reversed):
+    return framework.row_candidates(framework.ordered_boundaries(config, ordered, left, right_reversed), config)
+
+
+def test_framework_matching_does_not_combine_incompatible_source_masks(overlap_config):
+    peptide = "ACDEMMMMFGHK"
+    pattern = "ACDEMM[MM]FGHK"
+    evidence = {peptide: framework.PeptideMappingEvidence((peptide,), (pattern,), (peptide,))}
+    masks = [
+        sum(1 << position for position in (0, 1, 2, 3, 4, 5, 8, 9)),
+        sum(1 << position for position in (0, 1, 4, 5, 8, 9, 10, 11)),
+    ]
+    config = overlap_config(min_total=7, min_per_side=2)
+    support = {peptide: {peptide: tuple(masks), pattern: tuple(masks)}}
+    ordered, _ = framework.build_query_indexes(config, evidence, (peptide,), support)
+    assert _ordered_candidates(config, ordered, "ACDE", "KHGF") == []
+
+    masks.append(sum(1 << position for position in (0, 1, 2, 4, 5, 8, 9, 10, 11)))
+    support = {peptide: {peptide: tuple(masks), pattern: tuple(masks)}}
+    ordered, _ = framework.build_query_indexes(config, evidence, (peptide,), support)
+    candidates = _ordered_candidates(config, ordered, "ACDE", "KHGF")
+    assert {(item.left_non_bagged_support, item.right_non_bagged_support) for item in candidates} == {(3, 4)}
+
+
+def test_inferred_ig_requires_five_supported_framework_residues(overlap_config):
+    peptide = "ACDEMMMMFGH"
+    evidence = {peptide: framework.PeptideMappingEvidence((peptide,), (), (peptide,))}
+    config = overlap_config(min_total=5, min_per_side=2)
+    support = {peptide: {peptide: ((1 << len(peptide)) - 1,)}}
+    ordered, _ = framework.build_query_indexes(config, evidence, (peptide,), support)
+    candidates = _ordered_candidates(config, ordered, "ACDEM", "")
+    assert {item.evidence_class for item in candidates} == {"single_flank_extension"}
+    assert _ordered_candidates(config, ordered, "ACDE", "") == []
+    candidates = _ordered_candidates(config, ordered, "AC", "HGF")
+    assert {(item.left_non_bagged_support, item.right_non_bagged_support) for item in candidates} == {(2, 3)}
+    assert _ordered_candidates(config, ordered, "AC", "HG") == []
+    assert _ordered_candidates(config, ordered, "A", "HGFM") == []
+
+
+def test_framework_support_links_flank_to_its_peptide(overlap_config):
+    peptides = ("ACDEMMMMFGH", "FGHKMMMMACD")
+    evidence = {peptide: framework.PeptideMappingEvidence((peptide,), (), (peptide,)) for peptide in peptides}
+    config = overlap_config(min_total=5, min_per_side=2)
+    support = {peptide: {peptide: ((1 << len(peptide)) - 1,)} for peptide in peptides}
+    ordered, _bags = framework.build_query_indexes(config, evidence, peptides, support)
+    candidates = _ordered_candidates(config, ordered, "ACDEM", "")
+    assert {item.peptide for item in candidates} == {peptides[0]}
+    assert {item.left_non_bagged_support for item in candidates} == {5}
+
+
+def test_ncbi_framework_pairs_use_configured_numbering_paths(tmp_path):
+    sequence = ("ACDEFGHIKLMNPQRSTVWY" * 7)[:128]
+    sequence_id = hashlib.sha256(sequence.encode("ascii")).hexdigest()
+    directory = tmp_path / "ncbi"
+    (directory / "shards" / "0").mkdir(parents=True)
+    accessions = directory / "reference_accessions.tsv.gz"
+    with gzip.open(accessions, "wt") as handle:
+        writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+        writer.writerow(("sequence_id", "accession", "description"))
+        writer.writerow((sequence_id, "antibody_1", "immunoglobulin heavy chain"))
+    numbering = directory / "shards" / "0" / "numbered_domains.jsonl.gz"
+    domain = {
+        "sequence_id": sequence_id,
+        "domain_id": sequence_id,
+        "status": "accepted",
+        "domain_class": "antibody",
+        "chain_type": "H",
+        "locus": "IGH",
+        "error": "",
+        "query_start": 0,
+        "numbered_end_exclusive": 128,
+        "numbered_sequence": sequence,
+        "alignment": [
+            {
+                "number": index + 1,
+                "coordinate": str(index + 1),
+                "insertion": "",
+                "residue": residue,
+                "target_index": index,
+                "region": next(name for name, start, stop in REGIONS if start <= index + 1 <= stop),
+            }
+            for index, residue in enumerate(sequence)
+        ],
+    }
+    with gzip.open(numbering, "wt") as handle:
+        handle.write(json.dumps(domain) + "\n")
+    config = {"directory": str(directory), "shards": 1}
+    pairs = ncbi.prepare_ncbi_framework_pairs(config, tmp_path)
+    with pairs.open() as handle:
+        rows = list(csv.DictReader(handle, delimiter="\t"))
+    assert [(row["cdr"], row["left_sequence_aa"], row["right_sequence_aa"]) for row in rows] == [
+        ("CDR1", sequence[:26], sequence[38:55]),
+        ("CDR2", sequence[38:55], sequence[65:104]),
+        ("CDR3", sequence[65:104], sequence[117:]),
+    ]
+    assert all(json.loads(row["source_accessions"]) == ["antibody_1"] for row in rows)

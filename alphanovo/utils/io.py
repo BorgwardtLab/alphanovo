@@ -8,12 +8,15 @@ import importlib.util
 import json
 import os
 import pickle
+import secrets
 import shutil
 import time
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, TextIO
 
+import pandas as pd
 from loguru import logger
 
 
@@ -93,18 +96,24 @@ def concatenate_files(paths: Iterable[Path], destination: Path) -> None:
             output.write(b"\n")
 
 
-def dict2json(data: dict, file_path: str) -> None:
-    """Write a Python dictionary to a JSON file.
+def dict2json(data: dict, file_path: str | Path) -> None:
+    """Write a dictionary to a new JSON file with sorted keys and two-space indentation.
+
+    The JSON is written to a hidden sibling and renamed into place once complete, so a job killed
+    mid-write leaves no partial file. An existing file is never overwritten.
 
     Parameters
     ----------
     data : dict
-        The Python dictionary to be written.
-    file_path : str
-        The file path where the JSON data will be saved.
+        Record to write, without NaN or infinite values.
+    file_path : str or pathlib.Path
+        New JSON file. Its parent directories are created.
     """
-    with open(file_path, "w") as f:
-        json.dump(data, f)
+    path = Path(file_path)
+    if path.exists():
+        raise FileExistsError(path)
+    with atomic_output_path(path) as temporary:
+        temporary.write_text(json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
 
 
 def json2dict(file_path: str | Path) -> dict:
@@ -122,6 +131,36 @@ def json2dict(file_path: str | Path) -> dict:
     """
     with open(file_path) as f:
         return json.load(f)
+
+
+def write_tsv_atomic(frame: pd.DataFrame, path: Path) -> None:
+    """Atomically replace a tab-separated table with column headers.
+
+    Parameters
+    ----------
+    frame : pandas.DataFrame
+        Table to write without its index.
+    path : pathlib.Path
+        Destination file.
+    """
+    with atomic_output_path(path) as temporary:
+        frame.to_csv(temporary, sep="\t", index=False)
+
+
+@contextmanager
+def atomic_output_path(path: Path) -> Iterator[Path]:
+    """Yield a hidden sibling path, then rename it over ``path`` once the block succeeds.
+
+    The caller creates the file at that path, so it gets the permissions and default ACLs of a
+    file written directly to ``path``.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = path.with_name(f".{path.name}.{secrets.token_hex(8)}")
+    try:
+        yield temporary_path
+        temporary_path.replace(path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
 
 
 def make_dir(

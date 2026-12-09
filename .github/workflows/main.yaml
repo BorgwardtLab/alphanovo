@@ -77,7 +77,7 @@ jobs:
 
     - name: Install dependencies
       run: |
-        uv sync --locked --extra dev --extra figures --no-extra flash
+        uv sync --locked --extra dev --extra figures --extra plasma --no-extra flash
 
     # Figure styling rejects matplotlib's font fallback, so tests that render need Arimo installed system-wide.
     - name: Install Arimo font

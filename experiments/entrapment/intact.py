@@ -22,17 +22,23 @@ from pathlib import Path
 
 import pandas as pd
 import typer
-from alphabase.spectral_library.translate import mod_to_unimod_dict
 from hydra import compose, initialize_config_dir
 from loguru import logger
 from pyprojroot import here
 
 from alphanovo.cli.dda_search import DDASearchStep, read_dda_files
+from alphanovo.cli.dia_search import diann_library_accession
 from alphanovo.cli.search import submit_stages
 from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.entrapment.panels import MIN_SCORE, SEARCHABLE_MAX_LENGTH
-from alphanovo.tokenizers.tokenizers import Alphabet
+from alphanovo.tokenizers.tokenizers import Alphabet, decode_prediction_form, encode_predictions
+from alphanovo.utils.data import (
+    PREDICTION_COLUMN_PEPTIDE_MODIFIED,
+    PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
+    PREDICTION_COLUMN_UNCALIBRATED_SCORE,
+)
 from alphanovo.utils.io import read_fasta_records
+from alphanovo.utils.mass_equivalent import move_form, requires_n_terminus
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS
 from experiments.entrapment.dda import DDA_OUTPUT_ROOT, search_panel
@@ -55,53 +61,58 @@ DIA_SEARCH_OVERRIDES = (
     "diann.no_norm=true",
     "diann.qvalue=0.1",
 )
-DIANN_KNOWN_UNIMOD = frozenset(
-    {"UniMod:1", "UniMod:4", "UniMod:21", "UniMod:35", "UniMod:121", "UniMod:312", "UniMod:888"}
-)
 ALPHABET = Alphabet()
 
 app = typer.Typer(add_completion=False)
 
 
-def _prediction_form(tokens: str) -> tuple[str, tuple[tuple[int, str], ...]]:
-    sequence, mods, sites = ALPHABET.tokens_to_mod_annotations(json.loads(tokens))
-    names = [name for name in mods.split(";") if name]
-    positions = [int(site) for site in sites.split(";") if site]
-    return sequence, tuple(sorted(zip(positions, names, strict=True)))
-
-
-def predicted_forms(prediction_csv: Path, sequences: set[str]) -> dict[str, set[tuple[tuple[int, str], ...]]]:
-    """Collect every form predicted at ``MIN_SCORE`` or above for each requested sequence.
+def predicted_forms(
+    prediction_paths: list[Path],
+    sequences: set[str],
+    *,
+    min_score: float | None = MIN_SCORE,
+    use_exported_names: bool = False,
+) -> dict[str, set[tuple[tuple[int, str], ...]]]:
+    """Collect the union of predicted modification forms using the requested FASTA spellings.
 
     Parameters
     ----------
-    prediction_csv : pathlib.Path
-        AlphaNovo prediction table.
+    prediction_paths : list[Path]
+        Prediction tables containing the candidate observations.
     sequences : set[str]
-        I/L-normalized sequences whose forms are required.
+        Literal FASTA sequences, unique after I/L normalization.
+    min_score : float or None
+        Inclusive score threshold. Selected prediction tables can omit further filtering.
+    use_exported_names : bool
+        Parse exported token names for checkpoints with a different token order.
 
     Returns
     -------
-    dict[str, set[tuple[tuple[int, str], ...]]]
-        Distinct modification sets per sequence, the union over all qualifying predictions.
+    dict
+        Distinct modification forms keyed by literal FASTA sequence.
     """
-    frame = pd.read_csv(
-        prediction_csv,
-        usecols=["peptide_prediction", "peptide_prediction_detokenized_unmodified", "uncalibrated_score"],
-    ).dropna()
-    frame = frame.loc[frame["uncalibrated_score"] >= MIN_SCORE]
-    normalized = frame["peptide_prediction_detokenized_unmodified"].map(normalize_peptide_sequence)
-    forms: defaultdict[str, set[tuple[tuple[int, str], ...]]] = defaultdict(set)
-    for sequence, tokens in zip(normalized, frame["peptide_prediction"], strict=True):
-        if sequence not in sequences:
-            continue
-        parsed_sequence, modifications = _prediction_form(tokens)
-        if normalize_peptide_sequence(parsed_sequence) != sequence:
-            raise ValueError(f"Prediction {tokens} does not spell {sequence}")
-        forms[sequence].add(modifications)
+    targets = {normalize_peptide_sequence(sequence): sequence for sequence in sequences}
+    token_column = PREDICTION_COLUMN_PEPTIDE_MODIFIED if use_exported_names else "peptide_prediction"
+    columns = [token_column, PREDICTION_COLUMN_PEPTIDE_UNMODIFIED]
+    if min_score is not None:
+        columns.append(PREDICTION_COLUMN_UNCALIBRATED_SCORE)
+    forms = defaultdict(set)
+    for path in prediction_paths:
+        frame = pd.read_csv(path, usecols=columns, keep_default_na=False, na_values=[""]).dropna()
+        if min_score is not None:
+            frame = frame.loc[frame[PREDICTION_COLUMN_UNCALIBRATED_SCORE] >= min_score]
+        normalized = frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].map(normalize_peptide_sequence)
+        selected = normalized.isin(targets)
+        exported = frame.loc[selected, token_column]
+        encoded = encode_predictions(exported, ALPHABET) if use_exported_names else exported.map(json.loads)
+        for sequence, tokens in zip(normalized[selected], encoded, strict=True):
+            parsed, modifications = decode_prediction_form(tokens, ALPHABET)
+            if normalize_peptide_sequence(parsed) != sequence:
+                raise ValueError(f"Prediction spells {parsed} but declares {sequence} in {path}")
+            forms[targets[sequence]].add(modifications)
     missing = sequences - forms.keys()
     if missing:
-        raise ValueError(f"{len(missing)} sequences lack a prediction in {prediction_csv}, e.g. {sorted(missing)[:5]}")
+        raise ValueError(f"{len(missing)} sequences lack a prediction, e.g. {sorted(missing)[:5]}")
     return dict(forms)
 
 
@@ -110,10 +121,9 @@ def transfer_forms(
 ) -> set[tuple[tuple[int, str], ...]]:
     """Move each modification of a parent's forms with its residue into the shuffle.
 
-    The shuffle permutes every residue but the C-terminal one. The permutation is not stored,
-    so the k-th occurrence of a residue in the parent is taken to the k-th occurrence of the
-    same residue in the shuffle, which is one permutation consistent with both sequences.
-    Terminal modifications stay on their terminus.
+    The shuffle permutes every residue but the C-terminal one, and the modifications move as
+    :func:`alphanovo.utils.mass_equivalent.move_form` places them.
+    A modification that requires the N-terminus moves only if the shuffle kept its residue first.
 
     Parameters
     ----------
@@ -132,43 +142,30 @@ def transfer_forms(
     >>> from experiments.entrapment.intact import transfer_forms
     >>> transfer_forms("MAMSK", "SMAMK", {((1, "Oxidation@M"), (4, "Phospho@S"))})
     {((1, 'Phospho@S'), (2, 'Oxidation@M'))}
+    >>> transfer_forms("QAMSK", "QMSAK", {((1, "Gln->pyro-Glu@Q^Any_N-term"), (3, "Oxidation@M"))})
+    {((1, 'Gln->pyro-Glu@Q^Any_N-term'), (2, 'Oxidation@M'))}
     """
     if sorted(parent[:-1]) != sorted(shuffle[:-1]) or parent[-1] != shuffle[-1]:
         raise ValueError(f"{shuffle} is not a C-terminus-preserving shuffle of {parent}")
-    positions: defaultdict[str, list[int]] = defaultdict(list)
-    for position, residue in enumerate(shuffle, start=1):
-        positions[residue].append(position)
-    seen: defaultdict[str, int] = defaultdict(int)
-    site_map = {0: 0, -1: -1}
-    for position, residue in enumerate(parent, start=1):
-        site_map[position] = positions[residue][seen[residue]]
-        seen[residue] += 1
-
-    transferred = set()
     for form in forms:
-        for site, name in form:
-            if site == 1 and "^" in name:
+        for _, name in form:
+            if requires_n_terminus(name) and shuffle[0] != parent[0]:
                 raise ValueError(f"{name} on {parent} depends on its N-terminal position and cannot move")
-        transferred.add(tuple(sorted((site_map[site], name) for site, name in form)))
-    return transferred
+    return {move_form(parent, shuffle, form) for form in forms}
 
 
-def _form_rows(fasta_sequence: dict[str, str], forms: dict[str, set[tuple[tuple[int, str], ...]]]) -> list[dict]:
-    rows = []
-    for sequence, side in fasta_sequence.items():
-        for form in sorted(forms[sequence]):
-            for _, name in form:
-                if name not in mod_to_unimod_dict:
-                    raise ValueError(f"{name} on {sequence} has no UniMod accession")
-            rows.append(
-                {
-                    "sequence": sequence,
-                    "mods": ";".join(name for _, name in form),
-                    "mod_sites": ";".join(str(site) for site, _ in form),
-                    "side": side,
-                }
-            )
-    return rows
+def form_rows(fasta_sequence: dict[str, str], forms: dict[str, set[tuple[tuple[int, str], ...]]]) -> list[dict]:
+    """Write one record per peptide form with its panel side and AlphaBase modification sites."""
+    return [
+        {
+            "sequence": sequence,
+            "mods": ";".join(name for _, name in form),
+            "mod_sites": ";".join(str(site) for site, _ in form),
+            "side": side,
+        }
+        for sequence, side in fasta_sequence.items()
+        for form in sorted(forms[sequence])
+    ]
 
 
 def panel_forms(receipt: dict) -> pd.DataFrame:
@@ -186,19 +183,23 @@ def panel_forms(receipt: dict) -> pd.DataFrame:
     """
     targets = list(map(normalize_peptide_sequence, receipt["T_A"]))
     entrapments = list(map(normalize_peptide_sequence, receipt["E_A"]))
-    target_forms = predicted_forms(Path(receipt["inputs"]["target_predictions"]), set(targets))
+    target_forms = predicted_forms([Path(receipt["inputs"]["target_predictions"])], set(targets))
     if receipt["entrap"] == "shuffled":
         pairs = [(normalize_peptide_sequence(t), normalize_peptide_sequence(e)) for t, e in receipt["pairs"]]
         entrapment_forms = {shuffle: transfer_forms(parent, shuffle, target_forms[parent]) for parent, shuffle in pairs}
     else:
-        entrapment_forms = predicted_forms(Path(receipt["inputs"]["entrap_predictions"]), set(entrapments))
-    rows = _form_rows(dict.fromkeys(targets, "target"), target_forms)
-    rows += _form_rows(dict.fromkeys(entrapments, "entrapment"), entrapment_forms)
+        entrapment_forms = predicted_forms([Path(receipt["inputs"]["entrap_predictions"])], set(entrapments))
+    rows = form_rows(dict.fromkeys(targets, "target"), target_forms)
+    rows += form_rows(dict.fromkeys(entrapments, "entrapment"), entrapment_forms)
     return pd.DataFrame(rows, columns=["sequence", "mods", "mod_sites", "side"])
 
 
 def searchable_forms(forms: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Split forms into those DIA-NN can search and those with an unknown modification.
+    """Split forms into those DIA-NN can search and those with a modification it cannot.
+
+    DIA-NN can search a modification to which AlphaBase assigns a UniMod accession
+    (:func:`alphanovo.cli.dia_search.diann_library_accession`). Excluded forms are logged as a
+    warning, by modification.
 
     Parameters
     ----------
@@ -210,12 +211,20 @@ def searchable_forms(forms: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     tuple[pandas.DataFrame, pandas.DataFrame]
         Searchable forms, and the appended sequences (``sequence``, ``side``) left with none.
     """
-    known = forms["mods"].map(
-        lambda mods: all(mod_to_unimod_dict[name] in DIANN_KNOWN_UNIMOD for name in mods.split(";") if name)
-    )
-    kept = forms.loc[known]
+    names = forms["mods"].str.split(";").explode()
+    names = names[names.ne("")]
+    unsupported = names[names.map(diann_library_accession).isna()]
+    kept = forms.drop(index=unsupported.index.unique())
     sides = forms[["sequence", "side"]].drop_duplicates()
     unsearchable = sides.loc[~sides["sequence"].isin(kept["sequence"])].reset_index(drop=True)
+    if not unsupported.empty:
+        counts = ", ".join(f"{name} ({count:,})" for name, count in unsupported.value_counts().items())
+        logger.warning(
+            "Excluded {:,} forms with modifications DIA-NN cannot search, leaving {:,} sequences without a form: {}",
+            len(forms) - len(kept),
+            len(unsearchable),
+            counts,
+        )
     return kept.reset_index(drop=True), unsearchable
 
 

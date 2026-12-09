@@ -1,0 +1,52 @@
+# @package _global_
+defaults:
+  - analysis
+  - _self_
+
+search_config: dia_search
+
+paths:
+  extended_fasta: ${shuffled_entrapment.fasta}
+  search_root: ${roots.dia}/search
+  output_dir: ${shuffled_entrapment.search_dir}
+
+workflow:
+  output_root: ${roots.dia}/analysis
+  reference_report: ${paths.search_root}/uniprot_contaminants/search_LabCohort_Neat_diann/report.parquet
+  stages:
+    speclib:
+      mem_gb: 64
+    search:
+      mem_gb: 64
+
+speclib:
+  appended_forms: ${shuffled_entrapment.appended_forms}
+  reference_forms: ${shuffled_entrapment.reference_forms}
+
+shuffled_entrapment:
+  root: ${roots.dia}
+  source_fasta: ${roots.dda}/selection/extended.fasta
+  prediction_dir: ${predictions.directory}
+  prediction_pattern: ${predictions.pattern}
+  selected_predictions_csv: ${roots.dda}/selection/accepted_predictions.csv
+  reference_forms: ${roots.dda}/selection/extended.reference_forms.tsv
+  form_prediction_dir: ${projection.prediction_evidence.prediction_dir}
+  library_min_length: ${speclib.min_len}
+  library_max_length: ${speclib.max_len}
+  mass_equiv_chunk_size: 5000
+  workers: 32
+  target_dir: ${roots.dia}/target
+  fasta: ${projection.prediction_evidence.fasta_path}
+  receipt: ${shuffled_entrapment.target_dir}/entrapment_sets.json
+  appended_forms: ${shuffled_entrapment.target_dir}/appended_forms.tsv
+  search_dir: ${paths.search_root}/uniprot_contaminants_an_shuffled
+  report: ${shuffled_entrapment.search_dir}/search_LabCohort_Neat_diann/report.parquet
+  library_reference_forms: ${shuffled_entrapment.search_dir}/speclib.reference_forms.tsv
+  analysis_dir: ${shuffled_entrapment.root}/fdp
+
+projection:
+  report_path: ${shuffled_entrapment.report}
+  library_reference_forms: ${shuffled_entrapment.library_reference_forms}
+
+supplementary_data:
+  entrapment_counts: ${shuffled_entrapment.analysis_dir}/fdp.tsv

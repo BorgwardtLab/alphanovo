@@ -26,6 +26,13 @@ DATASET_CLASSES = {
     "streaming": StreamingDataset,
 }
 
+PREDICTION_GROUP_BATCHES = 8
+"""Prediction batches per group of similar precursor mass that is ordered by peak count.
+
+Larger groups leave less padding but mix more precursor masses, and so peptide lengths, into a batch, whose
+beams all wait for its longest peptide.
+"""
+
 
 class DeNovoDataModule(pl.LightningDataModule):
     """Prepare MS/MS data loaders for AlphaNovo training, evaluation, and prediction.
@@ -65,7 +72,9 @@ class DeNovoDataModule(pl.LightningDataModule):
         loaded for the validation/test splits only when this is ``'window'``; the
         training split never loads them.
     sort_by_precursor_mass : bool
-        Batch spectra by increasing neutral precursor mass for prediction. Needs an
+        Batch spectra of similar neutral precursor mass and peak count for prediction:
+        the spectra in increasing mass are split into groups of
+        ``PREDICTION_GROUP_BATCHES`` batches, each ordered by peak count. Needs an
         in-memory dataset: the prediction loader raises for streaming input.
     precursor_input : {"observed", "ms1_peak", "instrument"}
         Streaming datasets only: which stored value becomes the observed precursor m/z in
@@ -417,7 +426,7 @@ class DeNovoDataModule(pl.LightningDataModule):
                     f"inference.sort_by_precursor_mass needs spectra in memory, but {type(dataset).__name__} "
                     "does not hold them. Set inference.sort_by_precursor_mass=false for streaming input."
                 )
-            dataset = Subset(dataset, dataset.indices_by_precursor_mass())
+            dataset = Subset(dataset, dataset.prediction_order(PREDICTION_GROUP_BATCHES * self.eval_batch_size))
         num_workers = self._resolve_num_workers(dataset, evaluation=True)
         return DataLoader(
             dataset,

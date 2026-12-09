@@ -96,7 +96,7 @@ figure6:
       ST88-3: [D1, D2]
       NF90-8: [C7, C8]
       S462: [C9, C10]
-    # FilterOptions of alphanovo.cli.extend_fasta that differ from its defaults.
+    # FilterOptions of alphanovo.utils.reference_matching that differ from its defaults.
     extension:
       require_full_coverage: true
       canonical_prefixes: ["sp|", "tr|", "NP_"]

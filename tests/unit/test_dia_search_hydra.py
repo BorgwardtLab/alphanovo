@@ -122,6 +122,7 @@ def test_extend_fasta_filters_composed_reference_alternatives(
     pd.DataFrame(
         {
             "peptide_prediction_detokenized_unmodified": ["VEIIANDQGDR"],
+            "peptide_prediction_detokenized": ["VEIIANDQGDR"],
             "sequence_with_bags": ["VEIIANDQGDR"],
             "uncalibrated_score": [0.95],
         }
@@ -129,10 +130,11 @@ def test_extend_fasta_filters_composed_reference_alternatives(
     dia_config.paths.reference_fastas = [str(reference)]
     dia_config.paths.predictions = [str(predictions)]
     dia_config.filter.mass_equiv_max_substitutions = substitutions
+    dia_config.paths.extended_fasta = str(tmp_path / "selection" / "target.fasta")
 
     search.run_extend_fasta_job(dia_config)
 
-    fasta = (Path(dia_config.paths.output_dir) / "extended.fasta").read_text(encoding="utf-8")
+    fasta = Path(dia_config.paths.extended_fasta).read_text(encoding="utf-8")
     assert ("VEIIANDQGDR" in fasta) is appended
     assert ">reference\nVEIIANNQGNR\n" in fasta
 
@@ -146,7 +148,7 @@ def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, execut
 
     assert tuple(job_ids) == tuple(stage.value for stage in dia_search.DIASearchStep)
     assert executors[0].map_array.call_args.args[0] is search.run_inference_job
-    assert executors[0].map_array.call_args.args[3] == hdf_files
+    assert list(executors[0].map_array.call_args.args[3]) == hdf_files
     assert [executor.submit.call_args.args[0] for executor in executors[1:]] == [
         search.run_extend_fasta_job,
         dia_search.run_speclib_job,
@@ -244,6 +246,7 @@ def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path, mo
             "paths.predictions=[predictions.csv]",
             "tools.diann_exe=/tools/diann",
             "tools.dotnet_root=/tools/dotnet",
+            "speclib.reference_forms=null",
         ],
     )
     raw_files = [Path("a.raw"), Path("b.raw")]
@@ -257,27 +260,29 @@ def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path, mo
     assert command[command.index("--out") + 1].endswith("report.tsv")
     assert command[-4:] == ["--f", "a.raw", "--f", "b.raw"]
     assert {"--gen-spec-lib", "--reanalyse", "--use-quant", "--unimod4", "--met-excision"} <= set(command)
-    assert "--reannotate" in command
+    assert command[command.index("--fasta") + 1] == str(Path(config.paths.output_dir) / "extended.fasta")
+    assert "--reannotate" not in command
     assert not {"--individual-mass-acc", "--individual-windows", "--no-norm"} & set(command)
 
 
-def test_build_diann_command_with_library_annotation_and_run_settings(cross_species_config, monkeypatch) -> None:
+def test_build_diann_command_with_reannotation_and_run_settings(cross_species_config, monkeypatch) -> None:
     monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(16)), raising=False)
     config = cross_species_config(
-        "diann.reannotate=false",
+        "diann.reannotate=true",
         "diann.individual_mass_acc=true",
         "diann.individual_windows=true",
         "diann.no_norm=true",
         "diann.full_unimod=true",
+        "speclib.reference_forms=null",
     )
 
     command = dia_search.build_diann_command(config, [Path("a.raw")])
 
-    assert not {"--reannotate", "--fasta"} & set(command)
+    assert {"--reannotate", "--fasta"} <= set(command)
     assert {"--individual-mass-acc", "--individual-windows", "--no-norm", "--full-unimod"} <= set(command)
 
 
-def test_speclib_job_passes_appended_forms(cross_species_config, tmp_path: Path, monkeypatch) -> None:
+def test_speclib_job_passes_appended_and_reference_forms(cross_species_config, tmp_path: Path, monkeypatch) -> None:
     forms = tmp_path / "appended_forms.tsv"
     config = cross_species_config(f"speclib.appended_forms={forms}")
     run = Mock()
@@ -288,6 +293,48 @@ def test_speclib_job_passes_appended_forms(cross_species_config, tmp_path: Path,
     command = run.call_args.args[0]
     assert command[:2] == ["/uv/environments/generate-speclib/bin/python3", str(tmp_path / dia_search.SPECLIB_SCRIPT)]
     assert command[command.index("--appended-forms") + 1] == str(forms)
+    assert command[command.index("--reference-forms") + 1] == str(tmp_path / "out" / "extended.reference_forms.tsv")
+
+
+def test_restart_at_the_speclib_requires_the_reference_forms(cross_species_config) -> None:
+    config = cross_species_config("workflow.only_stage=speclib")
+    Path(config.paths.output_dir).mkdir()
+    (Path(config.paths.output_dir) / "extended.fasta").write_text(">P1\nPEPTIDEK\n")
+
+    with pytest.raises(FileNotFoundError, match="reference forms"):
+        dia_search.validate_selected_steps(config, search.select_steps(config, dia_search.DIA_SEARCH_STEPS))
+
+
+def _write_forms(path: Path, mods: list[str], sites: list[str]) -> Path:
+    pd.DataFrame({"sequence": "QAMSK", "mods": mods, "mod_sites": sites}).to_csv(path, sep="\t", index=False)
+    return path
+
+
+def test_search_declares_form_accessions_the_digestion_leaves_undeclared(
+    cross_species_config, tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: {0}, raising=False)
+    appended = _write_forms(
+        tmp_path / "appended_forms.tsv", ["Gln->pyro-Glu@Q^Any_N-term;Oxidation@M", "Crotonyl@K", ""], ["1;3", "5", ""]
+    )
+    reference = _write_forms(tmp_path / "reference_forms.tsv", ["Deamidated@N;Carbamidomethyl@K"], ["4;5"])
+    config = cross_species_config(f"speclib.appended_forms={appended}", f"speclib.reference_forms={reference}")
+
+    command = dia_search.build_diann_command(config, [Path("a.raw")])
+
+    assert [command[index + 1] for index, value in enumerate(command) if value == "--mod"] == [
+        "UniMod:1363,68.026215",
+        "UniMod:28,-17.026549",
+        "UniMod:7,0.984016",
+    ]
+
+
+def test_preflight_rejects_appended_forms_without_a_unimod_accession(cross_species_config, tmp_path: Path) -> None:
+    forms = _write_forms(tmp_path / "appended_forms.tsv", ["Oxidation@M", "Lactyl@K"], ["3", "5"])
+    config = cross_species_config("workflow.only_stage=speclib", f"speclib.appended_forms={forms}")
+
+    with pytest.raises(ValueError, match=r"without a UniMod accession.*Lactyl@K"):
+        dia_search.validate_static_inputs(config, search.select_steps(config, dia_search.DIA_SEARCH_STEPS))
 
 
 def test_preflight_requires_the_appended_forms_file(cross_species_config, tmp_path: Path) -> None:
@@ -297,12 +344,33 @@ def test_preflight_requires_the_appended_forms_file(cross_species_config, tmp_pa
         dia_search.validate_static_inputs(config, search.select_steps(config, dia_search.DIA_SEARCH_STEPS))
 
 
-def test_preflight_rejects_appended_forms_in_hla_mode(dia_config, tmp_path: Path) -> None:
+def test_hla_search_with_reference_forms_keeps_reannotation_and_declares_their_accessions(
+    dia_config, tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: {0}, raising=False)
+    reference = _write_forms(
+        tmp_path / "reference_forms.tsv", ["Gln->pyro-Glu@Q^Any_N-term;Oxidation@M", ""], ["1;3", ""]
+    )
+    dia_config.speclib.reference_forms = str(reference)
     dia_config.workflow.only_stage = "speclib"
-    dia_config.speclib.appended_forms = str(tmp_path / "appended_forms.tsv")
+    dia_search.validate_static_inputs(dia_config, search.select_steps(dia_config, dia_search.DIA_SEARCH_STEPS))
 
-    with pytest.raises(ValueError, match="tryptic mode only"):
-        dia_search.validate_static_inputs(dia_config, search.select_steps(dia_config, dia_search.DIA_SEARCH_STEPS))
+    command = dia_search.build_diann_command(dia_config, [Path("a.raw")])
+
+    assert "--reannotate" in command
+    assert [command[index + 1] for index, value in enumerate(command) if value == "--mod"] == [
+        "Cysteinyl,119.004099",
+        "Cysteinyl@C,119.004099",
+        "UniMod:28,-17.026549",
+        "UniMod:35,15.994915",
+    ]
+
+
+def test_preflight_rejects_reference_forms_with_reannotation(cross_species_config) -> None:
+    config = cross_species_config("workflow.only_stage=speclib", "diann.reannotate=true")
+
+    with pytest.raises(ValueError, match=r"requires diann\.reannotate=false"):
+        dia_search.validate_static_inputs(config, search.select_steps(config, dia_search.DIA_SEARCH_STEPS))
 
 
 def test_run_search_job_refuses_existing_search_directory(

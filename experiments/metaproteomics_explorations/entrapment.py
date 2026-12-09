@@ -15,15 +15,15 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyteomics import fasta
 
-from alphanovo.cli import dda_search, extend_fasta
+from alphanovo.cli import dda_search
 from alphanovo.cli.search import submit_stages
 from alphanovo.entrapment.controls import prediction_universe, shuffled_controls, write_interleaved_database
 from alphanovo.entrapment.panels import shuffled_panel_sets
-from alphanovo.utils.io import json2dict, read_fasta_records
+from alphanovo.utils.fasta_mapping import load_reference_fasta
+from alphanovo.utils.io import dict2json, json2dict, read_fasta_records
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment import calibration, dda
-from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
 
 DEFAULT_CONFIG = Path(__file__).with_suffix(".yaml")
 app = typer.Typer(add_completion=False, no_args_is_help=True)
@@ -61,13 +61,13 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
     if len(source_targets) != len(records):
         raise ValueError("Frozen candidate FASTA contains repeated I/L-equivalent sequences")
     runs = json2dict(source / "inputs" / "COMPLETE.json")["runs"]
-    universe, patterns = prediction_universe([Path(run["prediction"]) for run in runs])
+    universe, patterns = prediction_universe([Path(run["prediction"]) for run in runs], set(map(len, source_targets)))
     logger.info("Screening against {} proposed sequences and {} bag patterns", len(universe), len(patterns))
     pairs, iterations, dropped = shuffled_controls(
         sorted(source_targets),
         universe,
         patterns,
-        extend_fasta.load_reference_fasta([Path(prepared["common_reference"])]),
+        load_reference_fasta([Path(prepared["common_reference"])]),
         workers=config["workflow"]["stages"]["prepare"]["cpus_per_task"],
     )
     targets = {parent for parent, _ in pairs}
@@ -91,7 +91,7 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
         "prediction_universe_bag_patterns": len(patterns),
         "selection": prepared["selection"],
     }
-    write_json(root / "entrapment_sets.json", receipt)
+    dict2json(receipt, root / "entrapment_sets.json")
     return receipt
 
 
@@ -113,9 +113,9 @@ def _prepare(config: DictConfig) -> None:
     search_config.paths.scratch_root = config.scratch_root
     search_config.workflow.stages.search = config.workflow.stages.search
     OmegaConf.save(search_config, inputs / "search.yaml", resolve=True)
-    write_json(
-        root / "PREPARED.json",
+    dict2json(
         {"source": original["config"], "config": str(inputs / "search.yaml"), "runs": original["run_stems"]},
+        root / "PREPARED.json",
     )
 
 

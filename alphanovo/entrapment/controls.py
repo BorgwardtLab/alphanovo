@@ -11,51 +11,52 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from alphanovo.cli import dda_search
-from alphanovo.cli.extend_fasta import appended_accession
 from alphanovo.constants.search import DECOY_PREFIX
 from alphanovo.entrapment.panels import build_shuffled_pairs, prediction_frames, unexplained_by_reference
-from alphanovo.utils.anchor_bag_matcher import parse_pattern
+from alphanovo.utils.anchor_bag_matcher import parse_pattern, whole_pattern_match
 from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, PREDICTION_COLUMN_PEPTIDE_UNMODIFIED
+from alphanovo.utils.fasta_mapping import appended_accession
 from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 
-def _whole_pattern_match(elements: list[str | Counter], sequence: str) -> bool:
-    offset = 0
-    for element in elements:
-        length = len(element) if isinstance(element, str) else element.total()
-        piece = sequence[offset : offset + length]
-        if (piece if isinstance(element, str) else Counter(piece)) != element:
-            return False
-        offset += length
-    return offset == len(sequence)
-
-
-def _group_patterns(patterns: set[str]) -> dict[str, list[list[str | Counter]]]:
+def group_patterns(patterns: set[str]) -> dict[str, list[tuple[str, list[str | Counter]]]]:
     """Group complete patterns by composition, which every matching sequence must share."""
     grouped = defaultdict(list)
     for original in sorted(patterns):
         pattern = normalize_peptide_sequence(original)
+        elements = parse_pattern(pattern)
+        if not elements:
+            raise ValueError("Empty prediction bag pattern cannot establish disjointness")
         sequence = pattern.replace("[", "").replace("]", "")
-        grouped["".join(sorted(sequence))].append(parse_pattern(pattern))
+        grouped["".join(sorted(sequence))].append((pattern, elements))
     return dict(grouped)
 
 
-def _matching_patterns(sequences: set[str], patterns: dict) -> set[str]:
-    return {
-        sequence
-        for sequence in sequences
-        if any(_whole_pattern_match(elements, sequence) for elements in patterns.get("".join(sorted(sequence)), ()))
-    }
+def matching_patterns(sequences: set[str], patterns: dict) -> dict[str, str]:
+    """Map each sequence that a grouped bag pattern spells, I/L-normalized, to its first such pattern."""
+    matches = {}
+    for sequence in sequences:
+        normalized = normalize_peptide_sequence(sequence)
+        for pattern, elements in patterns.get("".join(sorted(normalized)), ()):
+            if whole_pattern_match(elements, normalized):
+                matches[sequence] = pattern
+                break
+    return matches
 
 
-def prediction_universe(predictions: list[Path]) -> tuple[set[str], set[str]]:
+def prediction_universe(predictions: list[Path], target_lengths: set[int]) -> tuple[set[str], set[str]]:
     """Read predictions at every score and beam, without the candidate selection filters.
+
+    Controls are screened against every bag pattern and every literal alternative spelling, so a
+    prediction of a target length without its bag would leave the screen incomplete and raises.
 
     Parameters
     ----------
     predictions : list of pathlib.Path
         Original prediction CSVs.
+    target_lengths : set[int]
+        Lengths of the targets whose shuffles are screened.
 
     Returns
     -------
@@ -66,25 +67,36 @@ def prediction_universe(predictions: list[Path]) -> tuple[set[str], set[str]]:
     patterns: set[str] = set()
     columns = [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_BAGS]
     for frame in prediction_frames(predictions, columns):
-        sequences.update(frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].dropna())
-        bags = frame[PREDICTION_COLUMN_BAGS].dropna().astype(str).str.strip().str.upper()
+        predicted = frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED]
+        sequences.update(predicted.dropna())
+        bags = frame[PREDICTION_COLUMN_BAGS].astype("string").str.strip().str.upper()
+        if ((bags.isna() | bags.eq("")) & predicted.str.len().isin(target_lengths)).any():
+            raise ValueError("Missing prediction bags for a target length")
+        literal = bags.loc[bags.notna() & bags.ne("") & ~bags.str.contains("[", regex=False)].map(
+            normalize_peptide_sequence
+        )
+        patterns.update(literal[literal.ne(predicted.loc[literal.index])])
+        bags = bags.dropna()
         patterns.update(bags[bags.str.contains("[", regex=False)].map(normalize_peptide_sequence))
     return sequences, patterns
 
 
-def shuffled_controls(
+def shuffled_controls(  # noqa: PLR0913 - keyword-only screening options
     targets: list[str],
     universe: set[str],
     patterns: set[str],
     reference: dict[str, str],
     workers: int,
+    *,
+    fixed_n_terminal_targets: frozenset[str] = frozenset(),
+    mass_equiv_chunk_size: int | None = None,
 ) -> tuple[list[tuple[str, str]], list[dict[str, object]], list[str]]:
     """Pair candidates with shuffles that no prediction proposed and the reference does not explain.
 
     Parameters
     ----------
     targets : list of str
-        Distinct I/L-normalized candidates.
+        Literal candidates with distinct I/L-normalized identities.
     universe : set of str
         Every sequence proposed at any score and beam.
     patterns : set of str
@@ -93,19 +105,28 @@ def shuffled_controls(
         Reference proteins the controls are screened against.
     workers : int
         Processes scanning the reference.
+    fixed_n_terminal_targets : frozenset of str
+        Candidates whose shuffles also keep the N-terminal residue in place.
+    mass_equiv_chunk_size : int or None
+        Batching of the reference screen, as in :func:`unexplained_by_reference`.
 
     Returns
     -------
     tuple
         Sorted (candidate, control) pairs, one screening record per pass and the dropped candidates.
     """
-    ambiguity = _group_patterns(patterns)
+    ambiguity = group_patterns(patterns)
 
     def screen(candidates: list[tuple[str, str]]) -> set[str]:
         sequences = {sequence for _, sequence in candidates}
-        return unexplained_by_reference(sequences - _matching_patterns(sequences, ambiguity), reference, workers)
+        return unexplained_by_reference(
+            sequences - matching_patterns(sequences, ambiguity).keys(),
+            reference,
+            workers,
+            mass_equiv_chunk_size=mass_equiv_chunk_size,
+        )
 
-    return build_shuffled_pairs(targets, universe, screen)
+    return build_shuffled_pairs(targets, universe, screen, fixed_n_terminal_targets=fixed_n_terminal_targets)
 
 
 def write_interleaved_database(source_targets: Path, reference_decoys: Path, pairs: list, destination: Path) -> None:

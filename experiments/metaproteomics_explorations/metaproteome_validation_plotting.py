@@ -11,11 +11,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
-from matplotlib.ticker import MaxNLocator, StrMethodFormatter
+from matplotlib.ticker import MaxNLocator
 
 from alphanovo.utils.figures import layout, spectra
 from alphanovo.utils.figures.colors import BLUE, INK, ION_COLORS, MUTED
 from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.figure import thousands_ticks
 from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH
 from experiments.metaproteomics_explorations import metaproteome_plotting as plotting
 
@@ -303,13 +304,13 @@ def _draw_omissions(ax: Axes, values: dict) -> None:
     plotting.labelled_bars(ax, counts, labels, [label for _, label in CLUSTERING_ROWS])
     ax.set_xlabel(f"peptides (% of {eligible:,})")
     ax.xaxis.set_major_locator(MaxNLocator(3, integer=True))
-    ax.xaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
+    thousands_ticks(ax.xaxis)
     ax.set_title("AlphaNovo peptides found in UHGP-100")
 
 
 def _draw_census(ax: Axes, rows: list[dict], series: tuple[tuple[str, str], ...], denominator: int, title: str) -> None:
     """Bar each category's distinct peptides per series, labelled with counts and shares of the population."""
-    height = plotting.BAR_HEIGHT if len(series) == 1 else PAIRED_BAR_HEIGHT
+    height = layout.BAR_HEIGHT if len(series) == 1 else PAIRED_BAR_HEIGHT
     for index, (name, color) in enumerate(series):
         offset = ((len(series) - 1) / 2 - index) * height * 1.1
         values = [row[name] for row in rows]
@@ -318,7 +319,7 @@ def _draw_census(ax: Axes, rows: list[dict], series: tuple[tuple[str, str], ...]
         plotting.labelled_bars(ax, values, labels, ticks, offset, height=height, color=color)
     ax.set_xlabel(f"{POPULATION} (% of {denominator:,})")
     ax.xaxis.set_major_locator(MaxNLocator(3, integer=True))
-    ax.xaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
+    thousands_ticks(ax.xaxis)
     ax.set_title(title)
 
 
@@ -425,7 +426,7 @@ def render(  # noqa: PLR0913
     _draw_omissions(axes["clustering"], clustering)
     _draw_census(axes["mapping"], mapping, (("Peptides", BLUE),), denominator, f"match to {MAPPING_REFERENCES}")
     _draw_census(axes["attribution"], attribution, ATTRIBUTION_ASSIGNMENTS, denominator, "taxonomic source")
-    attribution_key = plotting.key(
+    attribution_key = layout.bar_key(
         axes["attribution"], [(ATTRIBUTION_KEYS[name], color) for name, color in ATTRIBUTION_ASSIGNMENTS], ncols=1
     )
     spellings = (alignment["accepted_sequence"], alignment["member_sequence"], alignment["representative_sequence"])

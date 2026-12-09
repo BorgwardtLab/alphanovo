@@ -6,10 +6,9 @@ import json
 import pandas as pd
 import pytest
 
-from alphanovo.utils.io import json2dict
+from alphanovo.utils.io import dict2json, json2dict
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations import metaproteome_search_results as results
-from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
 
 PARENT = "MPEPTIDEKPEPTIDEK"
 AN = "a|alphanovo_1"
@@ -83,7 +82,7 @@ def search_report(tmp_path):
             _tsv(reports / f"{label}.tsv", fields, rows)
         _tsv(reports / "ion.tsv", ION_FIELDS, ions)
         config = tmp_path / f"{name}.yaml"
-        write_json(config, {"paths": {"output_dir": str(reports.parent)}})
+        dict2json({"paths": {"output_dir": str(reports.parent)}}, config)
         prepared = tmp_path / "PREPARED.json"
         searches = json2dict(prepared)["searches"] if prepared.exists() else []
         fold, condition, search = SEARCH_LABELS[name]

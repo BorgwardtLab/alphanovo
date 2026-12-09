@@ -5,7 +5,8 @@ It transforms biochemical constants into a token-based representation suitable
 for neural network models.
 """
 
-from collections.abc import Sequence
+import re
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any, ClassVar, TypedDict, cast
 
@@ -1022,3 +1023,58 @@ class Alphabet:
         This is the size of the vocabulary accounting for smiles equivalences.
         """
         return len(self.idx_to_tok)
+
+
+def decode_prediction_form(tokens: list[int], alphabet: Alphabet) -> tuple[str, tuple[tuple[int, str], ...]]:
+    """Decode prediction tokens into the unmodified sequence and its AlphaBase modification sites.
+
+    Parameters
+    ----------
+    tokens : list[int]
+        Token indices of one prediction in ``alphabet``.
+    alphabet : Alphabet
+        Vocabulary the indices refer to.
+
+    Returns
+    -------
+    tuple[str, tuple[tuple[int, str], ...]]
+        Unmodified sequence and ``(site, name)`` pairs sorted by site, with 0 the N-terminus and
+        -1 the C-terminus.
+    """
+    sequence, mods, sites = alphabet.tokens_to_mod_annotations(tokens)
+    names = [name for name in mods.split(";") if name]
+    positions = [int(site) for site in sites.split(";") if site]
+    return sequence, tuple(sorted(zip(positions, names, strict=True)))
+
+
+def encode_predictions(sequences: Iterable[str], alphabet: Alphabet) -> list[list[int]]:
+    """Encode detokenized predictions with the current alphabet.
+
+    Token IDs stored at inference follow the alphabet of that time, so the token names are read instead.
+
+    Parameters
+    ----------
+    sequences : Iterable[str]
+        Detokenized predictions, such as ``[Gln->pyro-Glu@Q^Any_N-term]DPQGK``.
+    alphabet : Alphabet
+        Vocabulary whose token names the predictions are written in.
+
+    Returns
+    -------
+    list[list[int]]
+        Token indices of each prediction, in input order.
+
+    Raises
+    ------
+    ValueError
+        If a prediction contains a token the alphabet lacks.
+    """
+    token_pattern = re.compile("|".join(map(re.escape, sorted(alphabet.tok_to_idx, key=len, reverse=True))))
+    encoded: dict[str, list[int]] = {}
+    ordered = list(sequences)
+    for sequence in dict.fromkeys(ordered):
+        tokens = token_pattern.findall(sequence)
+        if sum(map(len, tokens)) != len(sequence):
+            raise ValueError(f"Prediction contains tokens outside the alphabet: {sequence}")
+        encoded[sequence] = [alphabet.tok_to_idx[token] for token in tokens]
+    return [encoded[sequence] for sequence in ordered]

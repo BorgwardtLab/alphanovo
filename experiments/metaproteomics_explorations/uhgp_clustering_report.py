@@ -15,8 +15,8 @@ from alphabase.spectral_library.annotate import annotate_spectrum
 from alphanovo.cli import dda_search
 from alphanovo.entrapment.accepted_psms import translate_modifications
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
+from alphanovo.utils.io import dict2json
 from experiments.metaproteomics_explorations import mapping_evidence as evidence
-from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
 
 SERIES = {FRAGMENT_TYPES[name].series_id: name for name in ("b", "y")}
 
@@ -253,7 +253,7 @@ def run(root: Path, example: dict, *, observations: Path, mzml: dict[str, Path],
         ],
     )
     population_flow(eligible, loci).to_csv(output / "population_flow.csv", index=False)
-    write_json(
-        output / "example_data.json",
+    dict2json(
         example_data(root, example, loci, observations=observations, mzml=mzml, workflow=workflow),
+        output / "example_data.json",
     )

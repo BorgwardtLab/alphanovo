@@ -43,7 +43,7 @@ def test_predicted_forms_take_the_union_above_the_score_floor(prediction_csv) ->
         ],
     )
 
-    forms = predicted_forms(path, {"IMK"})
+    forms = predicted_forms([path], {"IMK"})
 
     assert forms == {"IMK": {((2, "Oxidation@M"),), ()}}
 
@@ -51,7 +51,7 @@ def test_predicted_forms_take_the_union_above_the_score_floor(prediction_csv) ->
 def test_predicted_forms_require_every_sequence(prediction_csv) -> None:
     path = prediction_csv("predictions.csv", [("IMK", "", "", 0.95)])
     with pytest.raises(ValueError, match="lack a prediction"):
-        predicted_forms(path, {"IMK", "AAAK"})
+        predicted_forms([path], {"IMK", "AAAK"})
 
 
 def test_transfer_keeps_termini_and_follows_repeated_residues() -> None:
@@ -113,16 +113,19 @@ def test_panel_forms_move_target_forms_into_shuffles(prediction_csv) -> None:
 def test_searchable_forms_keep_readable_forms_and_report_sequences_left_without_one() -> None:
     forms = pd.DataFrame(
         {
-            "sequence": ["AMK", "AMK", "VKR"],
-            "mods": ["Oxidation@M", "Crotonyl@K", "Nitro@Y"],
-            "mod_sites": ["2", "3", "2"],
-            "side": ["target", "target", "entrapment"],
+            "sequence": ["AMK", "AMK", "QKR", "VKR"],
+            "mods": ["Oxidation@M", "Oxidation@M;Lactyl@K", "Gln->pyro-Glu@Q^Any_N-term", "PSMtag@K"],
+            "mod_sites": ["2", "2;3", "1", "2"],
+            "side": ["target", "target", "entrapment", "entrapment"],
         }
     )
 
     kept, unsearchable = searchable_forms(forms)
 
-    assert kept.to_dict("records") == [{"sequence": "AMK", "mods": "Oxidation@M", "mod_sites": "2", "side": "target"}]
+    assert kept.to_dict("records") == [
+        {"sequence": "AMK", "mods": "Oxidation@M", "mod_sites": "2", "side": "target"},
+        {"sequence": "QKR", "mods": "Gln->pyro-Glu@Q^Any_N-term", "mod_sites": "1", "side": "entrapment"},
+    ]
     assert unsearchable.to_dict("records") == [{"sequence": "VKR", "side": "entrapment"}]
 
 
