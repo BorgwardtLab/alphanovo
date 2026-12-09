@@ -11,7 +11,6 @@ from alphanovo.runtime.hardware import (
     AUTO,
     AUTO_KEYS,
     CPU_SETTINGS,
-    KNOWN_CARDS,
     CudaDevice,
     cuda_settings,
     detect_hardware,
@@ -48,46 +47,24 @@ def machine(monkeypatch):
     return _machine
 
 
-@pytest.mark.parametrize("card", KNOWN_CARDS, ids=lambda card: card.preset)
-def test_known_cards_name_existing_presets(card) -> None:
-    assert "loaders.val_batch_size" in preset_settings(card.preset)
-
-
-@pytest.mark.parametrize(
-    ("device", "preset"),
-    [
-        (H100, "h100"),
-        (CudaDevice("NVIDIA H200", 139.8, (9, 0)), "h200"),
-        (CudaDevice("NVIDIA B200", 178.4, (10, 0)), "b200"),
-        (CudaDevice("NVIDIA A100-SXM4-80GB", 79.1, (8, 0)), "a100"),
-        (L40S, "l40s"),
-        (QUADRO_RTX_5000, "rtx5000"),
-        (CudaDevice("NVIDIA RTX PRO 6000 Blackwell Server Edition", 95.6, (12, 0)), "rtx_pro_6000"),
-        (CudaDevice("NVIDIA H100 PCIe MIG 1g.10gb", 9.5, (9, 0)), "mig_1g"),
-        (CudaDevice("NVIDIA H100 PCIe MIG 2g.20gb", 19.5, (9, 0)), "mig_2g"),
-    ],
-    ids=lambda value: value if isinstance(value, str) else "",
-)
-def test_known_card_gets_its_tuned_preset(device, preset) -> None:
-    assert preset_settings(preset).items() <= cuda_settings([device], flash_attn=True).items()
-
-
 @pytest.mark.parametrize(
     ("device", "flash_attn", "expected"),
     [
-        (CudaDevice("NVIDIA H100 80GB HBM3", 9.8, (9, 0)), True, (64, True, "bf16-mixed")),
-        (T4, True, (112, False, "16-mixed")),
-        (CudaDevice("NVIDIA L4", 22.0, (8, 9)), False, (176, False, "bf16-mixed")),
-        (CudaDevice("NVIDIA GeForce RTX 3080", 9.8, (8, 6)), True, (64, True, "bf16-mixed")),
+        (L40S, True, (512, True, "bf16-mixed")),
+        (QUADRO_RTX_5000, True, (240, False, "16-mixed")),
+        (T4, True, (224, False, "16-mixed")),
+        (CudaDevice("NVIDIA L4", 22.0, (8, 9)), False, (352, False, "bf16-mixed")),
+        (CudaDevice("NVIDIA H100 PCIe MIG 1g.10gb", 9.5, (9, 0)), True, (144, True, "bf16-mixed")),
+        (CudaDevice("NVIDIA GeForce GTX 1650", 3.8, (7, 5)), True, (48, False, "16-mixed")),
     ],
-    ids=["h100_name_with_less_memory", "t4", "l4_without_flash_attn", "rtx3080"],
+    ids=["l40s_at_the_cap", "rtx5000", "t4", "l4_without_flash_attn", "mig_slice", "4gb_card"],
 )
-def test_other_cards_get_settings_from_memory_and_capability(device, flash_attn, expected) -> None:
+def test_cuda_settings_follow_memory_and_capability(device, flash_attn, expected) -> None:
     assert cuda_settings([device], flash_attn=flash_attn) == dict(zip(AUTO_KEYS, expected, strict=True))
 
 
 def test_mixed_node_runs_the_settings_of_its_smallest_and_oldest_card() -> None:
-    assert cuda_settings([H100, T4], flash_attn=True) == dict(zip(AUTO_KEYS, (112, False, "16-mixed"), strict=True))
+    assert cuda_settings([H100, T4], flash_attn=True) == dict(zip(AUTO_KEYS, (224, False, "16-mixed"), strict=True))
 
 
 @pytest.mark.parametrize(
@@ -116,7 +93,7 @@ def test_gpu_without_kernels_names_the_card(machine, accelerator) -> None:
 
 @pytest.mark.parametrize(
     ("devices", "expected_batch"),
-    [([0], 256), (1, 256), ("0,", 256)],
+    [([0], 512), (1, 512), ("0,", 512)],
     ids=["index_list", "count", "index_string"],
 )
 def test_only_the_selected_gpus_count(machine, devices, expected_batch) -> None:
@@ -151,7 +128,7 @@ def test_inference_resolves_auto_settings_once(machine, hydra_config) -> None:
     resolved = OmegaConf.to_container(config)
     resolve_hardware(config)
 
-    assert [OmegaConf.select(config, key) for key in AUTO_KEYS] == [112, False, "16-mixed"]
+    assert [OmegaConf.select(config, key) for key in AUTO_KEYS] == [224, False, "16-mixed"]
     assert OmegaConf.to_container(config) == resolved
 
 
@@ -159,8 +136,10 @@ def test_inference_resolves_auto_settings_once(machine, hydra_config) -> None:
     ("overrides", "expected"),
     [
         (["loaders.val_batch_size=7", "model.varlen=true"], [7, True, "bf16-mixed"]),
-        (["hardware=rtx5000"], [128, False, "16-mixed"]),
+        (["hardware=rtx5000"], [256, False, "16-mixed"]),
+        (["hardware=l40s", "model.n_beams=10", "model.num_return_sequences=20"], [512, True, "bf16-mixed"]),
     ],
+    ids=["command_line", "named_preset", "named_preset_with_more_beams"],
 )
 def test_explicit_settings_are_kept(machine, hydra_config, overrides, expected) -> None:
     machine((L40S,))
@@ -169,6 +148,22 @@ def test_explicit_settings_are_kept(machine, hydra_config, overrides, expected) 
     resolve_hardware(config)
 
     assert [OmegaConf.select(config, key) for key in AUTO_KEYS] == expected
+
+
+@pytest.mark.parametrize(
+    ("devices", "mps", "n_beams", "expected_batch"),
+    [((L40S,), False, 2, 512), ((L40S,), False, 10, 224), ((L40S,), False, 1, 512), ((), True, 10, 48)],
+    ids=["l40s_default_beams", "l40s_ten_beams", "l40s_one_beam", "mac_ten_beams"],
+)
+def test_automatic_batch_shrinks_for_more_beams(machine, hydra_config, devices, mps, n_beams, expected_batch) -> None:
+    machine(devices, mps=mps)
+    config = hydra_config(
+        config_name="inference", overrides=[f"model.n_beams={n_beams}", f"model.num_return_sequences={2 * n_beams}"]
+    )
+
+    resolve_hardware(config)
+
+    assert config.loaders.val_batch_size == expected_batch
 
 
 def test_training_keeps_its_batch_and_precision(hydra_config) -> None:
@@ -183,7 +178,7 @@ def test_named_preset_turns_varlen_off_without_flash_attn(machine, hydra_config)
 
     resolve_hardware(config)
 
-    assert [OmegaConf.select(config, key) for key in AUTO_KEYS] == [256, False, "bf16-mixed"]
+    assert [OmegaConf.select(config, key) for key in AUTO_KEYS] == [512, False, "bf16-mixed"]
 
 
 def test_gpu_without_kernels_raises_even_when_nothing_is_auto(machine, hydra_config) -> None:
