@@ -26,19 +26,13 @@ import pandas as pd
 from loguru import logger
 
 from alphanovo.cli.candidate_selection import PREDICTION_COLUMNS
-from alphanovo.cli.extend_fasta import (
-    FilterOptions,
-    FilterResult,
-    _append_to_fasta,
-    filter_novel_peptides,
-    load_reference_fasta,
-)
+from alphanovo.cli.extend_fasta import FilterResult, _append_to_fasta, filter_novel_peptides
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_CALIBRATED_SCORE,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
     canonicalize_predictions,
 )
-from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search
+from alphanovo.utils.fasta_mapping import load_reference_fasta, parse_fasta, peptide_search
 from alphanovo.utils.mass_equivalent import (
     PYROGLUTAMATE,
     MassEquivalentSearchOptions,
@@ -47,6 +41,7 @@ from alphanovo.utils.mass_equivalent import (
     generate_variants,
 )
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from alphanovo.utils.reference_matching import FilterOptions
 
 SELECTION_DIRECTORY = "selection"
 ENTRAP_PREDICTIONS_NAME = "entrap_predictions.csv"
@@ -230,7 +225,7 @@ def build_filter_reference(target_records: dict[str, str], contaminant_records: 
     target_records : dict[str, str]
         Target-proteome FASTA records.
     contaminant_records : dict[str, str]
-        Contaminant FASTA records from :func:`alphanovo.cli.extend_fasta.load_reference_fasta`.
+        Contaminant FASTA records from :func:`alphanovo.utils.fasta_mapping.load_reference_fasta`.
 
     Returns
     -------

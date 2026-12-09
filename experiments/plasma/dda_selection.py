@@ -33,9 +33,11 @@ from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
 from alphanovo.cli import candidate_selection, dda_search
-from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta, load_reference_fasta
+from alphanovo.cli.extend_fasta import extend_fasta
 from alphanovo.cli.search import require_files, select_steps, submit_stages
+from alphanovo.utils.fasta_mapping import load_reference_fasta
 from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.reference_matching import FilterOptions
 from experiments.plasma.provenance.provenance_common import load_config
 
 CONFIG = Path(__file__).with_suffix(".yaml")

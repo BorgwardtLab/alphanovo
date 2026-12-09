@@ -18,9 +18,10 @@ from pathlib import Path
 
 from loguru import logger
 
-from alphanovo.cli.extend_fasta import FilterOptions, load_filtered_prediction_rows, prediction_sequences
+from alphanovo.cli.extend_fasta import load_filtered_prediction_rows, prediction_sequences
 from alphanovo.utils.anchor_bag_matcher import element_width, parse_pattern, render_pattern, whole_pattern_match
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from alphanovo.utils.reference_matching import FilterOptions
 from experiments.plasma.parallel import forked_map, shared_inputs
 from experiments.plasma.provenance.peptide_projection import (
     PatternWalk,
