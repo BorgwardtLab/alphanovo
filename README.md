@@ -25,9 +25,9 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 git clone https://github.com/MannLabs/alphanovo.git && cd alphanovo
 ```
 
-3. Create and activate a virtual environment with Python 3.12:
+3. Create and activate a virtual environment with Python 3.13 (the project requires 3.13 or newer):
 ```bash
-uv venv --python 3.12
+uv venv --python 3.13
 source .venv/bin/activate
 ```
 
@@ -65,14 +65,18 @@ overrides its inference batch size. Use `hardware=debug` for small inference
 batches. A selected `loaders=<option>` takes precedence over the preset's batch
 size. Training batch sizes come from `config/train.yaml`, so pass
 `loaders.train_batch_size` and `loaders.val_batch_size` to train on a smaller card.
-See the [hardware presets](config/hardware/).
+On a Mac, pass `hardware=mac`. It turns off varlen attention, which needs flash-attn
+and so an NVIDIA GPU, and its batch of 32 fits an 8 GB Mac; with 16 GB or more, pass
+`loaders.val_batch_size=64`. See the [hardware presets](config/hardware/). Runs that
+land on the CPU use float32 (`32-true`) whatever the preset says, with a warning,
+because half-precision autocast is much slower there.
 
 ### Inference notes
 
 AlphaNovo inference defaults to unconstrained beam search
 (`model.use_constraints=false`) with `inference.precursor_match_mode=window`,
-10 beams per decode direction (`model.n_beams=10`) and the 20 highest-scoring
-candidates per spectrum (`model.num_return_sequences=20`). Beam
+2 beams per decode direction (`model.n_beams=2`) and the 4 highest-scoring
+candidates per spectrum (`model.num_return_sequences=4`). Beam
 search runs without AlphaNovo's logits processors, and a candidate whose mass falls
 outside the per-spectrum isolation window receives a confidence penalty of 1.0.
 Window mode requires complete `isolation_window_target_mz`,
@@ -93,10 +97,12 @@ per spectrum. Set `model.use_kv_cache=false` for full-prefix recomputation.
 `inference.deterministic=true` requests deterministic PyTorch algorithms.
 Inference defaults to `false`. Training uses `training.deterministic`.
 
-In-memory prediction batches spectra by increasing neutral precursor mass
-(`inference.sort_by_precursor_mass=true`). Export restores each candidate's
-original `source_file`, `spec_idx` and beam rank. Changing the padded peak
-width can change floating-point scores. Set the option to `false` to process
+In-memory prediction batches spectra of similar neutral precursor mass and peak
+count (`inference.sort_by_precursor_mass=true`): spectra in increasing mass are
+split into groups of eight batches, each ordered by number of peaks, which keeps
+padding low. Export writes predictions in input order and restores each
+candidate's original `source_file`, `spec_idx` and beam rank. Changing the padded
+peak width can change floating-point scores. Set the option to `false` to process
 spectra in file order, including the order of random draws when sampling.
 
 AlphaNovo checkpoints contain one shared spectrum encoder and two direction-specific

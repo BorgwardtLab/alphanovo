@@ -25,6 +25,7 @@ from alphanovo.utils.mass_equivalent import (
     CAM_MODIFICATION,
     PYROGLUTAMATE,
     READINGS,
+    Form,
     MassEquivalentSearchOptions,
     anchor_bag_reference_forms,
     build_swap_table,
@@ -110,7 +111,16 @@ class ReferenceMatch:
     sequence: str
     protein: str
     proteins: tuple[str, ...]
-    forms: frozenset[tuple[tuple[int, str], ...]]
+    forms: frozenset[Form]
+
+
+@dataclass(frozen=True, slots=True)
+class PeptideEvidence:
+    """Deduplicated peptides with their observed anchor-bag patterns and modified predictions."""
+
+    peptides: list[str]
+    bags: dict[str, set[str]]
+    modified: dict[str, set[str]]
 
 
 def perform_anchor_bag_search(
@@ -164,10 +174,8 @@ class _ReferenceMatches:
     bag_patterns_searched: int
 
 
-def match_reference(  # noqa: PLR0913
-    peptides: list[str],
-    peptide_to_bag: dict[str, set[str]],
-    peptide_to_modified: dict[str, set[str]],
+def match_reference(
+    evidence: PeptideEvidence,
     reference: dict[str, str],
     options: FilterOptions,
     workers: int,
@@ -179,13 +187,14 @@ def match_reference(  # noqa: PLR0913
     search skips the mass-equivalent layer and stays unexplained.
     """
     queries = {
-        peptide: {peptide} for peptide in matched_peptides(peptides, reference, normalize_peptide_sequence, workers)
+        peptide: {peptide}
+        for peptide in matched_peptides(evidence.peptides, reference, normalize_peptide_sequence, workers)
     }
     exact = set(queries)
-    pending = [peptide for peptide in peptides if peptide not in queries]
+    pending = [peptide for peptide in evidence.peptides if peptide not in queries]
     by_pattern, unsearchable, bag_patterns_searched = (
-        perform_anchor_bag_search(pending, peptide_to_bag, reference, workers)
-        if options.use_anchor_bags and peptide_to_bag
+        perform_anchor_bag_search(pending, evidence.bags, reference, workers)
+        if options.use_anchor_bags and evidence.bags
         else ({}, set(), 0)
     )
     queries |= by_pattern
@@ -194,7 +203,7 @@ def match_reference(  # noqa: PLR0913
         matching_mass_equivalent_variants(
             pending,
             reference,
-            peptide_to_modified=peptide_to_modified,
+            peptide_to_modified=evidence.modified,
             options=MassEquivalentSearchOptions(
                 max_substitutions=options.mass_equiv_max_substitutions,
                 chunk_size=options.mass_equiv_chunk_size,
@@ -248,7 +257,7 @@ def _reference_spelling(
     queries: set[str],
     windows: dict[str, dict[str, tuple[int, int]]],
     reference: dict[str, str],
-    forms: dict[str, set[tuple[tuple[int, str], ...]]],
+    forms: dict[str, set[Form]],
 ) -> ReferenceMatch:
     """Raw reference window behind a match, from the first sorted entry and its first sorted query."""
     proteins = sorted(set().union(*(windows[query] for query in queries)))
@@ -258,7 +267,7 @@ def _reference_spelling(
     return ReferenceMatch(spelling, protein, tuple(proteins), frozenset(forms[spelling]))
 
 
-def _decoded_forms(modified: set[str]) -> dict[str, tuple[str, tuple[tuple[int, str], ...]]]:
+def _decoded_forms(modified: set[str]) -> dict[str, tuple[str, Form]]:
     """Read each detokenized prediction as its sequence and AlphaBase modification sites."""
     ordered = sorted(modified)
     encoded = encode_predictions(ordered, ALPHABET)
@@ -271,7 +280,7 @@ def _placed_forms(
     peptide_to_modified: dict[str, set[str]],
     reference: dict[str, str],
     options: FilterOptions,
-) -> Iterator[tuple[str, str, str, tuple[tuple[int, str], ...]]]:
+) -> Iterator[tuple[str, str, str, Form]]:
     """Yield peptide, reference spelling, prediction and placed form wherever a predicted form fits.
 
     Each window a matching query reaches gives a literal spelling, so a library attaching forms by
@@ -334,10 +343,8 @@ def reference_form_rows(
     return pd.DataFrame(sorted(rows), columns=REFERENCE_FORM_COLUMNS), formed, len(left_out)
 
 
-def noncanonical_matches(  # noqa: PLR0913
-    peptides: list[str],
-    peptide_to_bag: dict[str, set[str]],
-    peptide_to_modified: dict[str, set[str]],
+def noncanonical_matches(
+    evidence: PeptideEvidence,
     reference: dict[str, str],
     options: FilterOptions,
     workers: int,
@@ -349,17 +356,15 @@ def noncanonical_matches(  # noqa: PLR0913
     one of the peptide's predicted forms fits its spelling (:func:`_placed_forms`), and those
     windows name the entries and give the reference spelling.
     """
-    queries = match_reference(peptides, peptide_to_bag, peptide_to_modified, reference, options, workers).queries
+    queries = match_reference(evidence, reference, options, workers).queries
     if not queries:
         return {}
     windows = _query_windows(set().union(*queries.values()), reference)
-    fitting: defaultdict[str, defaultdict[str, set[tuple[tuple[int, str], ...]]]] = defaultdict(
-        lambda: defaultdict(set)
-    )
-    for peptide, spelling, _, placed in _placed_forms(queries, windows, peptide_to_modified, reference, options):
+    fitting: defaultdict[str, defaultdict[str, set[Form]]] = defaultdict(lambda: defaultdict(set))
+    for peptide, spelling, _, placed in _placed_forms(queries, windows, evidence.modified, reference, options):
         fitting[peptide][spelling].add(placed)
     matches = {}
-    for peptide in peptides:
+    for peptide in evidence.peptides:
         if peptide not in fitting:
             continue
         located = {
