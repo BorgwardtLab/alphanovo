@@ -7,10 +7,9 @@ from torch import Tensor
 
 
 class PackedProjections(NamedTuple):
-    """Decoder-layer weights in the decoding dtype, cast once per generation call instead of at every step.
+    """Decoder-layer weights cast to the decoding dtype once per generation call, input projections concatenated.
 
-    The self-attention and SwiGLU input weights are concatenated so that each replaces several matrix
-    multiplies. ``gate_up`` and ``down`` are None for a feed-forward block other than SwiGLU.
+    ``gate_up`` and ``down`` are None unless the feed-forward block is SwiGLU.
     """
 
     self_weight: Tensor
@@ -69,9 +68,8 @@ class DecoderCache:
 
         Notes
         -----
-        Every layer has its own tensors, each a fraction of a GiB at large batches. The caching allocator can place
-        those in memory that the encoder's intermediate tensors freed, where a stack of all layers needs a separate
-        contiguous block of several GiB, and for the encoder keys and values one whose size changes with each batch.
+        Each layer keeps its own tensors, which the caching allocator can place in memory the encoder freed. A stack
+        of all layers needs one contiguous block of several GiB, whose size changes with each batch.
         """
         _, spectra, heads, peaks, head_dim = cross_kv[0].shape
         self.self_kv = [layer.new_empty((2, spectra * self.beams, heads, 0, head_dim)) for layer in cross_kv]
@@ -105,7 +103,7 @@ class DecoderCache:
         """Gather each surviving beam's history from its parent after Hugging Face beam selection."""
         # index_select reads whole rows, where a gather with the beam index expanded to the history shape is an
         # order of magnitude slower on MPS. It selects into a new tensor because parents may be overwritten before
-        # they are read, and because MPS in torch 2.10 writes a strided ``out`` as if it were contiguous.
+        # they are read.
         for layer in self.self_kv:
             history = layer[..., : self.length, :]
             history.copy_(history.index_select(1, beam_idx))

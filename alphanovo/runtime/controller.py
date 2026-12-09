@@ -211,8 +211,8 @@ FULL_PRECISIONS = frozenset({"32", "32-true", "64", "64-true"})
 def trainer_precision(precision: str | int | None, accelerator: str) -> str | int | None:
     """Return the Lightning precision to run with on ``accelerator``.
 
-    Autocast to half precision runs much slower than float32 on the CPU, so a run that lands there uses
-    ``32-true`` and warns.
+    Half-precision autocast runs much slower than float32 on the CPU, so a run that lands there uses ``32-true``
+    and warns.
 
     Parameters
     ----------
@@ -220,19 +220,6 @@ def trainer_precision(precision: str | int | None, accelerator: str) -> str | in
         Configured ``training.precision``. ``None`` leaves the choice to Lightning, which runs in float32.
     accelerator : str
         Configured ``compute.accelerator``. ``auto`` lands on the CPU when neither CUDA nor MPS is available.
-
-    Returns
-    -------
-    str, int or None
-        ``32-true`` for half or mixed precision on the CPU, otherwise ``precision``.
-
-    Example
-    -------
-    >>> from alphanovo.runtime.controller import trainer_precision
-    >>> trainer_precision("bf16-mixed", "mps")
-    'bf16-mixed'
-    >>> trainer_precision("32-true", "cpu")
-    '32-true'
     """
     on_cpu = accelerator == "cpu" or (
         accelerator == "auto" and not (CUDAAccelerator.is_available() or MPSAccelerator.is_available())
