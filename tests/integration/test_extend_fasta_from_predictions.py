@@ -158,11 +158,9 @@ def test_peptides_reaching_only_noncanonical_entries_are_appended_in_reference_s
     assert manifest["alphanovo_1"]["class"] == "novel"
 
 
-PYRO_Q = "[Gln->pyro-Glu@Q^Any_N-term]"
-
-
 GLN_PYRO = "Gln->pyro-Glu@Q^Any_N-term"
 GLU_PYRO = "Glu->pyro-Glu@E^Any_N-term"
+PYRO_Q = f"[{GLN_PYRO}]"
 
 
 @pytest.mark.parametrize(
@@ -277,7 +275,7 @@ def test_reference_forms_list_library_forms_and_keep_left_out_peptides_as_refere
         {
             "peptide_prediction_detokenized_unmodified": ["QFTPPVQAAYQK", "WWPEGKTHDER", "SPEPTIDEK", "NEWPEPK"],
             "peptide_prediction_detokenized": [
-                "[Gln->pyro-Glu@Q^Any_N-term]FTPPVQAAYQK",
+                f"{PYRO_Q}FTPPVQAAYQK",
                 "WWPEGKTHDER",
                 "[Phospho@S]PEPTIDEK",
                 "NEWPEPK",
@@ -292,9 +290,9 @@ def test_reference_forms_list_library_forms_and_keep_left_out_peptides_as_refere
     assert forms.to_dict("records") == [
         {
             "sequence": "EFTPPVQAAYQK",
-            "mods": "Glu->pyro-Glu@E^Any_N-term",
+            "mods": GLU_PYRO,
             "mod_sites": "1",
-            "peptide_prediction_detokenized": "[Gln->pyro-Glu@Q^Any_N-term]FTPPVQAAYQK",
+            "peptide_prediction_detokenized": f"{PYRO_Q}FTPPVQAAYQK",
         },
         {
             "sequence": "WWPEKTHDER",
