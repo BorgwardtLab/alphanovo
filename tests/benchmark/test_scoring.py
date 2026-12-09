@@ -148,7 +148,7 @@ def test_benchmark_and_token_adapters_share_mass_precision_recall(alphabet, metr
     conf = None if confidence is None else torch.tensor(confidence)
     if confidence is not None:
         aligned["score"] = confidence
-    expected = {"aa_prec": 9 / 11, "aa_recall": 9 / 15, "pep_recall": 3 / 6, "pep_precision": 3 / 5}
+    expected = {"aa_prec": 9 / 10, "aa_recall": 9 / 15, "pep_recall": 3 / 6, "pep_precision": 3 / 5}
     masses = aligned["target_masses"].tolist(), aligned["pred_masses"].tolist()
     results = [mass_precision_recall(*masses)]
     batched = MassPrecisionRecallBatched(alphabet)

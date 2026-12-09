@@ -38,7 +38,7 @@ Precursor calculations use the float32 token-mass tensor on the input device,
 including water and charge contributions; scalar calls use the batch arithmetic.
 The tensor derives from the precise `idx_to_mass` mapping. Residue-mass scoring
 uses that precise mapping directly, folds terminal shifts into adjacent residues,
-and retains mask tokens and misplaced terminal tokens as NaN. Empty or
+and retains misplaced terminal tokens as NaN. Mask tokens are filtered. Empty or
 framing-only emissions return empty residue lists. Terminal-only emissions
 return one NaN. Reference residue masses remain float64 AlphaBase calculations
 independent of the model vocabulary.

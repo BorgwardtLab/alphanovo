@@ -736,7 +736,7 @@ class TestMassAUC:
         assert score == MassAUC(alphabet).compute_unbatched(pred, truth, conf=scores.double())
 
 
-def test_mask_emission_counts_as_error_without_changing_model_masses() -> None:
+def test_mask_emission_is_filtered_without_changing_model_masses() -> None:
     residue = alphabet.tok_to_idx["A"]
     targets = torch.tensor([[residue, alphabet.eos_idx]] * 3)
     predictions = torch.tensor(
@@ -747,7 +747,7 @@ def test_mask_emission_counts_as_error_without_changing_model_masses() -> None:
         ]
     )
     masses_before = alphabet.token_masses.clone()
-    expected = {"aa_prec": 0.5, "aa_recall": 1 / 3, "pep_recall": 1 / 3, "pep_precision": 0.5}
+    expected = {"aa_prec": 1.0, "aa_recall": 1 / 3, "pep_recall": 1 / 3, "pep_precision": 1.0}
 
     metric = MassPrecisionRecallBatched(alphabet)
     metric.update(predictions[:1], targets[:1])

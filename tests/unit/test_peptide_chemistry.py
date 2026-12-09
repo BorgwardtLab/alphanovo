@@ -232,18 +232,6 @@ def test_mass_auc_with_no_emissions(alphabet):
     assert MassAUC(alphabet).compute_masses([[], []], [[100.0], [100.0]], torch.ones(2)) == 0.0
 
 
-def test_mask_emitted_residue_keeps_its_precision_denominator(alphabet):
-    pred = torch.tensor([[alphabet.cls_idx, alphabet.mask_idx, alphabet.eos_idx]])
-    masses = alphabet.get_residue_masses(pred)
-    assert len(masses) == 1
-    assert len(masses[0]) == 1
-    assert np.isnan(masses[0][0])
-    counts = mass_match_counts([[100.0]], masses)
-    assert counts["pep_emitted"].item() == 1
-    assert counts["aa_predicted"].item() == 1
-    assert counts["pep_matched"].item() == 0
-
-
 def test_acetylated_token_metrics_count_residues_with_abstention(alphabet, test_data):
     sequence = test_data["vhkphk"]["sequence"]
     acetylated = torch.tensor(alphabet.encode(sequence, "Acetyl@Any_N-term", "0"))

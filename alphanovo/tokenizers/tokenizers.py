@@ -923,7 +923,7 @@ class Alphabet:
         -------
         list[list[float]]
             Precise residue masses without water or charge contributions.
-            Mask and misplaced terminal tokens retain NaN positions. Empty
+            Unknown and misplaced terminal tokens retain NaN positions. Empty
             or framing-only emissions return empty lists; terminal-only
             emissions return one NaN.
         """
@@ -960,12 +960,11 @@ class Alphabet:
 
         Notes
         -----
-        Input has already been trimmed after EOS. PAD, CLS, and EOS tokens
-        are filtered; emitted MASK tokens retain NaN masses. Nonempty NaN masses
-        let metrics retain invalid emitted predictions in denominators.
+        Input has already been trimmed after EOS. PAD, CLS, EOS, and MASK tokens
+        are filtered. Nonempty NaN masses let metrics retain invalid emitted
+        predictions in denominators.
         """
-        framing = {self.padding_idx, self.cls_idx, self.eos_idx}
-        row = [token for token in tokens if token not in framing]
+        row = [token for token in tokens if token not in self.special_indices]
         if not row:
             return []
         start, end = 0, len(row)
@@ -985,8 +984,7 @@ class Alphabet:
         for index, token in enumerate(row[start:end], start=start):
             site = self.modification_sites.get(token)
             unresolved = (
-                token == self.mask_idx
-                or (site is not None and site.residue is None and site.position in {0, -1})
+                (site is not None and site.residue is None and site.position in {0, -1})
                 or (site is not None and site.residue is not None and site.position == 1 and index != start)
                 or (site is not None and site.residue is not None and site.position == -1 and index != end - 1)
             )

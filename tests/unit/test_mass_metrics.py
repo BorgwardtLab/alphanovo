@@ -105,7 +105,7 @@ def test_mass_batches_require_equal_lengths(targets, scorer):
 
 def test_batched_updates_invalidate_computed_values_and_reset_counts(alphabet):
     targets = [torch.tensor(alphabet.encode("ACD", "Acetyl@Any_N-term", "0"))] * 3
-    predictions = [targets[0], torch.tensor([alphabet.mask_idx]), torch.tensor([], dtype=torch.long)]
+    predictions = [targets[0], torch.tensor(alphabet.encode("K", "", "")), torch.tensor([], dtype=torch.long)]
     metric = MassPrecisionRecallBatched(alphabet)
     metric.update(predictions[:1], targets[:1])
     assert {name: float(value) for name, value in metric.compute().items()} == dict.fromkeys(

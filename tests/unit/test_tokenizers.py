@@ -734,7 +734,7 @@ class TestAlphabetMassCalculations:
         expected = [
             [alphabet.idx_to_mass[token_a]],
             [],
-            [float("nan")],
+            [],
             [],
             [alphabet.idx_to_mass[token_a], alphabet.idx_to_mass[token_g]],
             [alphabet.idx_to_mass[token_a], alphabet.idx_to_mass[token_g]],
