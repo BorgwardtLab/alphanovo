@@ -1,7 +1,7 @@
 r"""Build Figure 5 from saved predictions, measured spectra and protein references.
 
 The configured steps run the reference-only searches, filter predictions at a
-pseudo-FDR calibrated on their accepted matches, select discovery peptides, run the
+calibrated score cutoff, select discovery peptides, run the
 expanded searches, count accepted matches, assign taxonomy, check held-out recovery and
 UHGP-90 clustering omissions, then draw the main figure and supplement. Each step runs
 in its own SLURM job with the resources of its ``workflow.stages`` entry.

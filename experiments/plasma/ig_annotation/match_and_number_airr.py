@@ -8,16 +8,13 @@ from collections import defaultdict
 from collections.abc import Iterator
 from itertools import batched
 from pathlib import Path
-from typing import Annotated
 
 import pandas as pd
-import typer
-from Bio.SeqIO.FastaIO import SimpleFastaParser
 from loguru import logger
 
-from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
-from alphanovo.utils.io import write_tsv_atomic
+from alphanovo.utils.io import read_fasta_records, write_tsv_atomic
 from alphanovo.utils.logging import configure_logging
+from experiments.plasma.accepted_report import read_accepted_report
 from experiments.plasma.ig_annotation.number_ig_regions import (
     number_sequences,
     place_representative,
@@ -28,9 +25,8 @@ from experiments.plasma.parallel import forked_map
 from experiments.plasma.protein_origins import split_entrapment_observations
 from experiments.plasma.provenance import sequence_relation
 from experiments.plasma.provenance.airr_inputs import DONORS, donor_from_path, donor_from_run
-from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, load_config, read_mapping_evidence
+from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, read_mapping_evidence
 
-app = typer.Typer(add_completion=False)
 FIELDS = ("sequence_aa", "sequence_alignment_aa")
 # Records per bounded source chunk when scanning one donor repertoire.
 MATCH_CHUNK_RECORDS = 1000
@@ -100,7 +96,7 @@ WITNESS_COLUMNS = [
 METHOD_RANK = {"exact": 0, "il_equivalent": 1, "mass_equivalent": 1, "anchor_bag": 2}
 
 
-def _observations(report: Path, policy: DIAReportPolicy) -> pd.DataFrame:
+def _observations(report: Path, policy: dict) -> pd.DataFrame:
     accepted = read_accepted_report(report, policy, ["Run", "Stripped.Sequence", "Protein.Ids"])
     biological, _ = split_entrapment_observations(accepted)
     donors = {run: donor_from_run(run) for run in biological.Run.unique()}
@@ -111,16 +107,15 @@ def _observations(report: Path, policy: DIAReportPolicy) -> pd.DataFrame:
 
 
 def _records(path: Path, chunk_size: int) -> Iterator[list[tuple[str, str, int, str]]]:
-    with path.open() as handle:
-        for group in batched(SimpleFastaParser(handle), chunk_size, strict=False):
-            records = []
-            for header, sequence in group:
-                target = header.split(maxsplit=1)[0]
-                copies = re.search(r"(?:^|\s)copies=(\d+)(?:\s|$)", header)
-                if not copies:
-                    raise ValueError(f"Missing AIRR read count for {target}")
-                records.append((target, sequence.upper(), int(copies[1]), target.split("_", 1)[0]))
-            yield records
+    for group in batched(read_fasta_records(path), chunk_size, strict=False):
+        records = []
+        for header, sequence in group:
+            target = header.split(maxsplit=1)[0]
+            copies = re.search(r"(?:^|\s)copies=(\d+)(?:\s|$)", header)
+            if not copies:
+                raise ValueError(f"Missing AIRR read count for {target}")
+            records.append((target, sequence.upper(), int(copies[1]), target.split("_", 1)[0]))
+        yield records
 
 
 def _airr_jobs(config: dict, output_dir: Path, chunk_size: int) -> list[tuple]:
@@ -254,7 +249,7 @@ def match(config: dict) -> None:
     if output_dir.exists():
         raise FileExistsError(f"Use a new matching generation: {output_dir}")
     queries = pd.read_csv(stage / "01_canonical_summary.tsv", sep="\t", usecols=["peptide", "provenance"])
-    observations = _observations(Path(projection["report_path"]), DIAReportPolicy(**projection["acceptance_policy"]))
+    observations = _observations(Path(projection["report_path"]), projection["acceptance_policy"])
     evidence, _ = _mapping_evidence(stage, queries)
     output_dir.mkdir(parents=True)
     configure_logging(output_dir / "matching.log")
@@ -320,19 +315,3 @@ def number(config: dict) -> None:
     with (output_dir / "imgt_numbered_sequences.jsonl").open("w") as handle:
         for key, result in numbered.items():
             handle.write(json.dumps({"sequence_id": key, "sequence": sequences[key], **result}) + "\n")
-
-
-@app.command("match")
-def match_command(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
-    """Match accepted peptides to the AIRR repertoires from a plasma configuration file."""
-    match(load_config(config_path))
-
-
-@app.command("number")
-def number_command(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
-    """Number own-donor AIRR representatives from a plasma configuration file."""
-    number(load_config(config_path))
-
-
-if __name__ == "__main__":
-    app()

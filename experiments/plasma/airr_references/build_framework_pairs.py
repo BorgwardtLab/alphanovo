@@ -1,24 +1,19 @@
 """Build a cohort table of framework amino-acid sequence pairs that flank each CDR in AIRR records."""
 
 from pathlib import Path
-from typing import Annotated
 
 import pandas as pd
 import pyarrow.parquet as pq
-import typer
 
 from alphanovo.utils.io import write_tsv_atomic
 from experiments.plasma.imgt import AIRR_REGION_COLUMNS, PAIR_COLUMNS
 from experiments.plasma.provenance.airr_inputs import DONORS
-from experiments.plasma.provenance.provenance_common import load_config
-
-app = typer.Typer(add_completion=False)
 
 REQUIRED_COLUMNS = ("sequence", "locus", *AIRR_REGION_COLUMNS)
 CDR_FLANKS = (
-    ("CDR1", "FR1", "fwr1_aa", "FR2", "fwr2_aa"),
-    ("CDR2", "FR2", "fwr2_aa", "FR3", "fwr3_aa"),
-    ("CDR3", "FR3", "fwr3_aa", "FR4", "fwr4_aa"),
+    ("CDR1", "FR1", "fr1_aa", "FR2", "fr2_aa"),
+    ("CDR2", "FR2", "fr2_aa", "FR3", "fr3_aa"),
+    ("CDR3", "FR3", "fr3_aa", "FR4", "fr4_aa"),
 )
 BATCH_ROWS = 250_000
 _GAP_TRANSLATION = str.maketrans("", "", ".-")
@@ -67,13 +62,3 @@ def run(config: dict) -> None:
         .agg(read_count=("read_count", "sum"), donor_count=("donor", "size"), donors=("donor", ",".join))
     )
     write_tsv_atomic(output, output_path)
-
-
-@app.command()
-def main(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
-    """Build the framework pairs from a plasma configuration file."""
-    run(load_config(config_path))
-
-
-if __name__ == "__main__":
-    app()

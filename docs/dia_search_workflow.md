@@ -94,7 +94,7 @@ uv run python scripts/dia_search.py \
 
 Peptide-length and precursor-charge defaults resolve from `speclib.min_len`, `speclib.max_len`, `speclib.charge_min`, and `speclib.charge_max`. HLA dataset configs use DIA-NN charges 1–4.
 
-`diann.reannotate` (default `true`) passes `--reannotate --fasta <paths.output_dir>/extended.fasta`, so DIA-NN reassigns library peptides to the proteins of the extended FASTA; `false` drops both options and keeps the protein assignments written in the library. `diann.individual_mass_acc`, `diann.individual_windows`, and `diann.no_norm` (default `false`) add `--individual-mass-acc`, `--individual-windows`, and `--no-norm`.
+The search always passes `--fasta <paths.extended_fasta>`, which DIA-NN needs for its modification-site reports. `diann.reannotate` (default `true`) adds `--reannotate`, so DIA-NN reassigns library peptides to proteins by its own digestion of that FASTA. `false` keeps the protein assignments written in the library. Reference forms (`speclib.reference_forms`) in tryptic mode require `false`, because reannotation leaves forms outside DIA-NN's tryptic digestion without a protein. The non-specific HLA cut contains every form, so HLA mode keeps reannotation. `diann.individual_mass_acc`, `diann.individual_windows`, and `diann.no_norm` (default `false`) add `--individual-mass-acc`, `--individual-windows`, and `--no-norm`.
 
 Override stage resources:
 
@@ -112,7 +112,13 @@ Set the log directory with `workflow.executor.folder`.
 
 ## Search CPU allocation
 
-DIA-NN uses the smaller of the configured search CPU count and the number of hardware threads in the job’s CPU affinity mask.
+`build_diann_command` sets DIA-NN's `--threads` to `len(os.sched_getaffinity(0))`,
+the number of hardware threads available in the job's CPU affinity mask.
+
+SLURM allocates whole cores under `CR_CORE_MEMORY`. On a hyperthreaded node
+such as `p.hpcl94c` (`ThreadsPerCore=2`), `cpus_per_task=64` yields a 128-CPU mask and DIA-NN runs
+128 threads; on a non-hyperthreaded node such as `p.hpcl8` the same request yields 64. Deriving the
+count from the mask gives DIA-NN the available hardware-thread count on either node.
 
 The search stage sets `slurm_setup: ["export SLURM_CPU_BIND=none"]`. Submitit runs each stage under
 `srun`, which otherwise binds the step to one hardware thread per core and would strand half of a
@@ -134,7 +140,7 @@ uv run python -m alphanovo.cli.extend_fasta \
 
 Peptides are filtered against all supplied references using the selected matching options. Reference records are copied in input order, followed by novel AlphaNovo peptides under `>a|alphanovo_{n}|alphanovo_{n}` headers. Plain and gzip-compressed inputs can be mixed. Conflicting sequences for a protein ID and output paths that overwrite an input are rejected.
 
-With `canonical_prefixes` (set through the `extend_fasta.options` of `alphanovo.cli.pseudo_fdr`), only entries whose ID starts with one of the prefixes explain a peptide. A peptide that reaches only other entries is appended once per reference spelling of the matched window as `alphanovo_nc_{n}`, so the search scores that reference peptide. `<output>.extend_manifest.json` records each appended entry's class (`novel` or `noncanonical`), sequence, predicted sequences, matched entries and samples.
+With `canonical_prefixes` (set through the `extend_fasta.options` of `alphanovo.cli.candidate_selection`), only entries whose ID starts with one of the prefixes explain a peptide. A peptide that reaches only other entries is appended once per reference spelling of the matched window as `alphanovo_nc_{n}`, so the search scores that reference peptide. A window matches only when a predicted form of the peptide fits its spelling. A pyroglutamate prediction, for example, does not match a window with a different first residue and is treated as a novel peptide. `<output>.extend_manifest.json` records each appended entry's class (`novel` or `noncanonical`), sequence, predicted sequences, matched entries and samples, and for a noncanonical entry the predicted forms placed on its spelling (`forms`, with `mods` and `mod_sites`). `<output>.reference_forms.tsv` lists the reference forms of the predictions the reference explains (see [Spectral-library environment](#spectral-library-environment)).
 
 Library generation adds entries whose header starts with `a|` as appended peptides and digests every other entry as a reference protein. In an extended FASTA written with the earlier `>alphanovo_peptide_N` headers, the AlphaNovo peptides are therefore digested; regenerate it before restarting at `speclib`.
 
@@ -164,9 +170,9 @@ FASTA extension filters each prediction independently, retaining overlapping nov
 
 Appended peptides retain leading methionines and must meet peptide-length and precursor m/z limits.
 
-Reference and appended inputs use separate modification rules. Identical peptidoform/charge candidates merge while preserving their source associations.
+Reference and appended inputs use separate modification rules. Candidates that DIA-NN reads as one precursor (the same sequence, UniMod accessions by site and charge) merge while preserving their source associations.
 
-Tryptic libraries write modifications as UniMod accessions (for example `UniMod:4`, `UniMod:35` and `UniMod:1`); HLA libraries keep AlphaBase modification names.
+Libraries write modifications as UniMod accessions (for example `UniMod:4`, `UniMod:35` and `UniMod:1`).
 
 Regenerate the extended FASTA, spectral library, and DIA search outputs to use these peptide-handling rules.
 
@@ -190,7 +196,9 @@ Before submitting the `speclib` stage, the workflow builds this environment with
 
 In HLA mode, `speclib.binding_model=null` uses peptdeep's built-in human pretrained HLA model. To use another peptdeep-compatible HLA classifier checkpoint, pass `speclib.binding_model=/path/to/model`; the workflow loads that path with peptdeep's `HLA1_Binding_Classifier.load` method.
 
-In tryptic mode, `speclib.appended_forms=/path/to/forms.tsv` restricts appended peptides to listed modified forms. The tab-separated table has `sequence`, `mods`, and `mod_sites` columns in AlphaBase notation, with fixed modifications written explicitly. The library's fixed and variable modification rules then apply to reference peptides only, and library generation fails on an appended sequence within the length bounds that has no listed form. Every listed modification needs a UniMod accession in AlphaBase: the search declares each accession with `--mod` and its AlphaBase mass, because DIA-NN otherwise reports an unknown modification and turns off fragmentation-based scoring for the whole search. Submission fails on a modification without an accession; the entrapment form writers exclude such forms with a warning.
+`speclib.appended_forms=/path/to/forms.tsv` restricts appended peptides to listed modified forms. The tab-separated table has `sequence`, `mods`, and `mod_sites` columns in AlphaBase notation, with fixed modifications written explicitly. The library's fixed and variable modification rules then apply only to reference peptides in tryptic mode and to binders in HLA mode, and library generation fails on an appended sequence within the length bounds that has no listed form. Every listed modification needs a UniMod accession in AlphaBase: the search declares each accession with `--mod` and its AlphaBase mass, because DIA-NN otherwise reports an unknown modification and turns off fragmentation-based scoring for the whole search. Submission fails on a modification without an accession; the entrapment form writers exclude such forms with a warning.
+
+FASTA extension writes `extended.reference_forms.tsv` beside the extended FASTA. For every prediction the reference explains, it lists the reference spelling with the modifications that make it weigh what the predicted peptidoform weighs. The substitutions that matched the prediction are replayed on its modifications: a mass-equivalent swap writes unmodified residues, a predicted pyroglutamate becomes the pyroglutamate of the other residue that forms it, a predicted D or E read as N or Q becomes a deamidated N or Q, and a predicted glycine read as carbamidomethyl puts carbamidomethyl on the N-terminus, lysine or histidine. A modified predicted residue is only moved, never rewritten, and a match without such a form is appended as a candidate. A form carrying a predicted modification that the library neither writes nor reads from a prediction, such as phospho or cysteinyl, is left out of the table, and its peptide still counts as reference. `speclib.reference_forms` adds each listed form within the peptide-length bounds as written on every reference protein that contains its spelling, so DIA-NN can identify the reference peptide of a prediction even when tryptic digestion with the variable modifications, or the binding filter in HLA mode, does not produce it. The tryptic dataset profiles set it to the table of their FASTA extension stage. The library stage writes `speclib.reference_forms.tsv` with the forms the library holds and `in_digest`, whether tryptic digestion or the binders, with the library modification rules, produced the same precursor. The search declares every UniMod accession of appended and reference forms that the digestion arguments leave undeclared.
 
 ## Outputs
 
@@ -198,6 +206,8 @@ The workflow writes its main artifacts below `paths.output_dir`:
 
 - `predictions/`: AlphaNovo inference outputs.
 - `extended.fasta`: reference FASTA plus accepted AlphaNovo peptides.
+- `extended.reference_forms.tsv`: reference forms of the predictions the reference explains.
 - `speclib.tsv`: predicted spectral library.
+- `speclib.reference_forms.tsv`: reference forms in the library, with `in_digest`.
 - `search_<name>_diann/`: DIA-NN report, generated library, matrices, and related search outputs. `<name>` is `paths.dia_name`, or the stem of the `paths.dia_files` list when that is unset.
-- `dia_search_report.txt` reports target observation and peptide counts under the configured `analysis` thresholds. The default run precursor q-value limit is 0.01.
+- `dia_search_report.txt`: concise analysis summary.

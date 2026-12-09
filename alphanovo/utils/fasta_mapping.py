@@ -35,9 +35,12 @@ import ahocorasick
 import numpy as np
 from loguru import logger
 
+from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.utils.io import open_fasta, read_fasta_records
 
 __all__ = [
+    "appended_accession",
+    "load_reference_fasta",
     "matched_peptides",
     "parse_fasta",
     "peptide_search",
@@ -316,3 +319,56 @@ def matched_peptides(
     parts = scan_protein_slices(matched_indices, list(fasta.values()), workers)
     matched = np.unique(np.concatenate(parts)) if parts else np.empty(0, dtype=np.int64)
     return {peptide for index in matched for peptide in normalized_to_original[keys[index]]}
+
+
+def appended_accession(tag: str) -> str:
+    """Name an appended FASTA entry with its tag as both identifier and entry name.
+
+    Parameters
+    ----------
+    tag : str
+        Unique identifier of the appended entry.
+
+    Returns
+    -------
+    str
+        Accession ``a|{tag}|{tag}``.
+
+    Example
+    -------
+    >>> from alphanovo.utils.fasta_mapping import appended_accession
+    >>> appended_accession("alphanovo_1")
+    'a|alphanovo_1|alphanovo_1'
+    """
+    return f"{APPENDED_PREFIX}{tag}|{tag}"
+
+
+def load_reference_fasta(input_fasta_paths: list[Path]) -> dict[str, str]:
+    """Load validated reference proteins, rejecting conflicting accessions.
+
+    Parameters
+    ----------
+    input_fasta_paths : list of Path
+        Plain or gzip-compressed reference FASTAs.
+
+    Returns
+    -------
+    dict of str to str
+        Protein accessions and sequences from every supplied reference.
+    """
+    if not input_fasta_paths:
+        raise ValueError("At least one reference FASTA is required.")
+
+    reference: dict[str, str] = {}
+    for path in input_fasta_paths:
+        if not path.is_file():
+            raise FileNotFoundError(f"Reference FASTA not found: {path}")
+        is_valid, message = validate_fasta_format(path)
+        if not is_valid:
+            raise ValueError(f"Reference FASTA validation failed for {path}: {message}")
+        for protein_id, sequence in parse_fasta(path).items():
+            if protein_id in reference and reference[protein_id] != sequence:
+                raise ValueError(f"Conflicting sequences for protein ID {protein_id!r} in {path}")
+            reference[protein_id] = sequence
+
+    return reference

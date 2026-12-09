@@ -23,12 +23,4 @@ PAIR_COLUMNS = (
     "donor_count",
     "donors",
 )
-AIRR_REGION_COLUMNS = (
-    "fwr1_aa",
-    "cdr1_aa",
-    "fwr2_aa",
-    "cdr2_aa",
-    "fwr3_aa",
-    "cdr3_aa",
-    "fwr4_aa",
-)
+AIRR_REGION_COLUMNS = tuple(f"{name.lower()}_aa" for name, _, _ in REGIONS)

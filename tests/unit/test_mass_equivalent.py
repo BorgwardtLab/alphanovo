@@ -1,12 +1,21 @@
 import pytest
+from alphabase.constants.modification import MOD_MASS
 
 from alphanovo.utils.mass_equivalent import (
+    AA_MASS,
+    PYROGLUTAMATE,
     MassEquivalentSearchOptions,
+    anchor_bag_reference_forms,
     build_swap_table,
     find_mass_equivalent_matches,
     generate_modified_mass_equivalent_variants,
     generate_variants,
+    reference_forms,
 )
+
+PYRO_Q = PYROGLUTAMATE["Q"]
+PYRO_E = PYROGLUTAMATE["E"]
+CAM_N_TERM = "Carbamidomethyl@Any_N-term"
 
 
 def test_single_cam_site_expands_to_cg_and_gc() -> None:
@@ -134,14 +143,18 @@ REFERENCE_WITH_AND_WITHOUT_ALANINE = {
         ("TWWKGAVV", 1, set()),
         ("TWWKGAVV", 2, {"TWWKGAVV"}),
         ("G", 1, set()),
-        ("PEPMGFVR", 1, {"PEPMGFVR"}),
-        ("PEPGMFVR", 1, {"PEPGMFVR"}),
+        ("PEPMGFVR", 2, set()),
+        ("PEPGMFVR", 2, set()),
     ],
 )
 def test_carbamidomethyl_on_an_amine_is_read_as_a_glycine(
     peptide: str, max_substitutions: int, expected: set[str]
 ) -> None:
-    """The glycine takes one substitution and composes with a swap in either order."""
+    """The glycine takes one substitution and composes with a swap in either order.
+
+    A glycine beside a methionine matches the reference at the rate of chance in plasma, so it is
+    not read as carbamidomethyl.
+    """
     matches = find_mass_equivalent_matches(
         {peptide},
         REFERENCE_WITH_AND_WITHOUT_ALANINE,
@@ -177,3 +190,126 @@ def test_carbamidomethyl_cysteine_reads_as_cg_only_without_alkylation(carbamidom
     )
 
     assert matches == expected
+
+
+@pytest.mark.parametrize(
+    ("peptide", "modified", "reference", "max_substitutions", "matched"),
+    [
+        ("QFTPPVQAAYQK", "[Gln->pyro-Glu@Q^Any_N-term]FTPPVQAAYQK", "XYZKEFTPPVQAAYQKXYZ", 0, True),
+        ("EFTPPVQAAYQK", "[Glu->pyro-Glu@E^Any_N-term]FTPPVQAAYQK", "XYZKQFTPPVQAAYQKXYZ", 0, True),
+        ("QFTPPVQAAYQK", "QFTPPVQAAYQK", "XYZKEFTPPVQAAYQKXYZ", 2, False),
+        ("QFTPPVNAAYQK", "[Gln->pyro-Glu@Q^Any_N-term]FTPPVNAAYQK", "XYZKEFTPPVDAAYQKXYZ", 1, False),
+        ("QFTPPVDAAYQK", "[Gln->pyro-Glu@Q^Any_N-term]FTPPVDAAYQK", "XYZKEFTPPVNAAYQKXYZ", 1, True),
+        ("QGSGEGDFIAEGGGVR", "[Gln->pyro-Glu@Q^Any_N-term]GSGEGDFIAEGGGVR", "XYZKADSGEGDFIAEGGGVRXYZ", 2, True),
+    ],
+)
+def test_pyroglutamate_reads_as_either_residue_at_no_substitution(
+    peptide: str,
+    modified: str,
+    reference: str,
+    max_substitutions: int,
+    matched: bool,  # noqa: FBT001
+) -> None:
+    """Pyroglutamate from Q is the molecule E forms, and the other spelling expands like the peptide.
+
+    The search also substitutes the first residue. ``reference_forms`` keeps it in place and rejects that match.
+    """
+    matches = find_mass_equivalent_matches(
+        {peptide},
+        {"prot": reference},
+        peptide_to_modified={peptide: {modified}},
+        options=MassEquivalentSearchOptions(max_substitutions=max_substitutions),
+    )
+
+    assert matches == ({peptide} if matched else set())
+
+
+def _mass(sequence: str, form: tuple[tuple[int, str], ...]) -> float:
+    return sum(AA_MASS[residue] for residue in sequence) + sum(MOD_MASS[name] for _, name in form)
+
+
+@pytest.mark.parametrize(
+    ("peptide", "form", "reference", "options", "expected"),
+    [
+        ("QFTPPVQAAYQK", ((1, PYRO_Q),), "EFTPPVQAAYQK", {}, {((1, PYRO_E),)}),
+        ("EFTPPVQAAYQK", ((1, PYRO_E),), "QFTPPVQAAYQK", {}, {((1, PYRO_Q),)}),
+        ("QFTPPVQAAYQK", ((1, PYRO_Q),), "QFTPPVQAAYQK", {}, {((1, PYRO_Q),)}),
+        ("QFTPPVQAAYQK", (), "EFTPPVQAAYQK", {"max_substitutions": 2}, set()),
+        ("PEPTLDEK", (), "PEPTIDEK", {}, {()}),
+        ("VEIIANDQGDR", (), "VEIIANDQGNR", {}, {((10, "Deamidated@N"),)}),
+        ("ASVDANDNSGTDSER", (), "ASVDANDNSGTDSQR", {}, {((14, "Deamidated@Q"),)}),
+        ("VEIIANDQGDR", (), "VEIIANNQGNR", {}, set()),
+        ("WWPEGKTHDER", (), "WWPEKTHDER", {}, {((5, "Carbamidomethyl@K"),)}),
+        ("WWPEKTHGDER", (), "WWPEKTHDER", {}, {((7, "Carbamidomethyl@H"),)}),
+        ("GMPEPTK", ((2, "Oxidation@M"),), "MPEPTK", {}, {((0, CAM_N_TERM), (1, "Oxidation@M"))}),
+        ("GMPEPTK", (), "MPEPTK", {"carbamidomethyl_amines": False}, set()),
+        ("GPEPTIDEK", ((0, "Acetyl@Any_N-term"),), "PEPTIDEK", {}, set()),
+        ("PEPWIDEK", ((4, "Oxidation@W"),), "PEPADIDEK", {}, set()),
+        ("PEPWIDEK", (), "PEPADIDEK", {}, {()}),
+        ("WQHYFMPTIDEK", ((6, "Oxidation@M"),), "WQMFYHPTIDEK", {}, set()),
+        ("PEPCIDE", ((4, "Carbamidomethyl@C"),), "PEPCGIDE", {"carbamidomethyl_amines": False}, {()}),
+        ("PEPCIDE", ((4, "Carbamidomethyl@C"),), "PEPCGIDE", {}, set()),
+        ("IIIFDVSR", (), "IIFDIVSR", {"max_substitutions": 2}, {()}),
+        ("DGMHWVR", (), "DMHWVR", {}, set()),
+        (
+            "DGMHWVR",
+            (),
+            "DMHWVR",
+            {"max_substitutions": 2},
+            {((0, CAM_N_TERM),), ((3, "Carbamidomethyl@H"),)},
+        ),
+        ("DAQYAPGYDKR", (), "DAQYAPGYDKV", {"max_substitutions": 2}, {((10, "Carbamidomethyl@K"),)}),
+        ("YIFHNFEMR", ((8, "Oxidation@M"),), "YIFHNFMER", {}, {((7, "Oxidation@M"),)}),
+        ("QGSGEGDFIAEGGGVR", ((1, PYRO_Q),), "ADSGEGDFIAEGGGVR", {"max_substitutions": 2}, set()),
+        ("QVHGIIYDEEK", ((1, PYRO_Q),), "INHGIIYDEEK", {"max_substitutions": 2}, set()),
+    ],
+)
+def test_reference_form_weighs_what_the_predicted_form_weighs(
+    peptide: str,
+    form: tuple[tuple[int, str], ...],
+    reference: str,
+    options: dict,
+    expected: set[tuple[tuple[int, str], ...]],
+) -> None:
+    """Each reading moves mass between residues and modifications without changing the total."""
+    forms = reference_forms(
+        peptide,
+        form,
+        reference,
+        build_swap_table(),
+        MassEquivalentSearchOptions(**({"max_substitutions": 1} | options)),
+    )
+
+    assert forms == expected
+    for placed in forms:
+        assert _mass(reference, placed) == pytest.approx(_mass(peptide, form), abs=0.02)
+
+
+@pytest.mark.parametrize(
+    ("peptide", "form", "reference", "expected"),
+    [
+        ("PEPTMDEK", ((5, "Oxidation@M"),), "PEPTDEMK", {((7, "Oxidation@M"),)}),
+        ("AMSMK", ((4, "Oxidation@M"),), "AMMSK", {((3, "Oxidation@M"),)}),
+        (
+            "PEPTMDEK",
+            ((0, "Acetyl@Any_N-term"), (5, "Oxidation@M")),
+            "PEPTDEMK",
+            {((0, "Acetyl@Any_N-term"), (7, "Oxidation@M"))},
+        ),
+        ("QAEK", ((1, PYRO_Q),), "QEAK", {((1, PYRO_Q),)}),
+        ("QAEK", ((1, PYRO_Q),), "AQEK", set()),
+        ("PEPTMDEK", (), "PEPTMDEKK", set()),
+    ],
+)
+def test_anchor_bag_reference_form_moves_each_modification_with_its_residue(
+    peptide: str,
+    form: tuple[tuple[int, str], ...],
+    reference: str,
+    expected: set[tuple[tuple[int, str], ...]],
+) -> None:
+    """The k-th occurrence of a residue keeps its modification, and pyroglutamate stays on the first residue."""
+    forms = anchor_bag_reference_forms(peptide, form, reference)
+
+    assert forms == expected
+    for placed in forms:
+        assert _mass(reference, placed) == pytest.approx(_mass(peptide, form), abs=0.02)

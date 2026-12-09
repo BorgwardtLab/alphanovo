@@ -7,6 +7,7 @@ import torch
 from torch.utils.data import DataLoader, DistributedSampler
 
 from alphanovo.model.alphanovo import AlphaNovo
+from alphanovo.model.datamodule import PREDICTION_GROUP_BATCHES
 from alphanovo.runtime.controller import ModelController
 
 
@@ -55,8 +56,14 @@ def test_mass_sorted_predictions_restore_all_candidates(prediction_controller, w
     for sort_by_mass in (False, True):
         controller.datamodule.sort_by_precursor_mass = sort_by_mass
         loader = controller.datamodule.predict_dataloader()
-        mass = torch.cat([batch["precursors"][:, 0] for batch in loader])
-        assert torch.equal(mass, mass.sort().values) == sort_by_mass
+        rows = torch.cat([batch["spec_idx"] for batch in loader]).numpy()
+        dataset = controller.datamodule.test_dataset
+        expected = (
+            dataset.prediction_order(PREDICTION_GROUP_BATCHES * loader.batch_size)
+            if sort_by_mass
+            else np.arange(len(dataset))
+        )
+        np.testing.assert_array_equal(rows, expected)
         outputs = [
             controller.model.predict_step(batch)
             for partition in _prediction_loaders(loader, world_size)
@@ -67,11 +74,13 @@ def test_mass_sorted_predictions_restore_all_candidates(prediction_controller, w
     original, sorted_predictions = frames
     # Changing the padded peak width can round token and peptide scores differently.
     pd.testing.assert_frame_equal(
-        original.drop(columns=["score", "aa_scores"]),
-        sorted_predictions.drop(columns=["score", "aa_scores"]),
+        original.drop(columns=["uncalibrated_score", "aa_scores"]),
+        sorted_predictions.drop(columns=["uncalibrated_score", "aa_scores"]),
         check_exact=True,
     )
-    np.testing.assert_allclose(original["score"], sorted_predictions["score"], rtol=0, atol=score_atol)
+    np.testing.assert_allclose(
+        original["uncalibrated_score"], sorted_predictions["uncalibrated_score"], rtol=0, atol=score_atol
+    )
     np.testing.assert_allclose(
         np.stack(original["aa_scores"]), np.stack(sorted_predictions["aa_scores"]), rtol=0, atol=score_atol
     )

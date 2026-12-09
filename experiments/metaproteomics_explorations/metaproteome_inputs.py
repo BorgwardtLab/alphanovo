@@ -10,17 +10,17 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
-from alphanovo.cli import dda_search, pseudo_fdr
+from alphanovo.cli import candidate_selection, dda_search
 from alphanovo.constants.search import APPENDED_PREFIX, DECOY_PREFIX
 from alphanovo.utils.anchor_bag_matcher import parse_pattern
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
-    PREDICTION_COLUMN_SCORE,
+    PREDICTION_COLUMN_UNCALIBRATED_SCORE,
 )
 from alphanovo.utils.fragpipe import write_fragpipe_manifest
-from alphanovo.utils.io import concatenate_files, json2dict
+from alphanovo.utils.io import concatenate_files, dict2json, json2dict
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 CANDIDATE_SCOPES = ("pooled", "A", "B", "C", "all12")
@@ -29,25 +29,9 @@ PREDICTION_COLUMNS = frozenset(
         PREDICTION_COLUMN_BAGS,
         PREDICTION_COLUMN_PEPTIDE_MODIFIED,
         PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
-        PREDICTION_COLUMN_SCORE,
+        PREDICTION_COLUMN_UNCALIBRATED_SCORE,
     }
 )
-
-
-def write_json(path: Path, value: dict) -> None:
-    """Save the paths and settings for a completed step.
-
-    Parameters
-    ----------
-    path : Path
-        New JSON file; its parent directories are created and an existing file is not overwritten.
-    value : dict
-        Record to write.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("x") as handle:
-        json.dump(value, handle, indent=2, sort_keys=True, allow_nan=False)
-        handle.write("\n")
 
 
 def read_cohort(path: Path) -> list[dict]:
@@ -183,7 +167,7 @@ def extract_observations(predictions: pd.DataFrame, selection: dict) -> pd.DataF
     Parameters
     ----------
     predictions : pandas.DataFrame
-        Predictions of one acquisition that passed its pseudo-FDR score cutoff.
+        Predictions of one acquisition that passed its calibrated score cutoff.
     selection : dict
         ``min_length`` and ``min_resolved`` thresholds.
 
@@ -208,12 +192,11 @@ def extract_observations(predictions: pd.DataFrame, selection: dict) -> pd.DataF
 
 
 def prepare_inputs(config: dict) -> Path:
-    """Filter predictions at the configured pseudo-FDR and save the eligible ones per acquisition.
+    """Filter predictions at the configured predicted error and save the eligible ones per acquisition.
 
-    Labels are the accepted matches of the pooled reference-only search. Each acquisition gets its
-    own score cutoff from its own labelled spectra, so every discovery set is the union of its
-    acquisitions and a held-out acquisition never informs the cutoff of a discovery one. A
-    prediction agrees with its label under the reference matching rule of ``discovery``.
+    Each acquisition gets its own calibrated score cutoff from its own predictions, so every discovery
+    set is the union of its acquisitions and a held-out acquisition never informs the cutoff of a
+    discovery one.
 
     Parameters
     ----------
@@ -234,16 +217,14 @@ def prepare_inputs(config: dict) -> Path:
     for row in rows:
         row["prediction"] = row.pop("prediction_csv")
 
-    filtered = destination / "pseudo_fdr"
-    pseudo_fdr.run(
+    filtered = destination / "candidate_selection"
+    candidate_selection.run(
         {
             "paths": {"output_dir": str(filtered)},
             "acquisitions": {row["sample"]: row["prediction"] for row in rows},
-            "psm_reports": [str(path) for path in dda_search.find_psm_reports(root / "searches" / "pooled_standard")],
             "groups": {row["sample"]: [row["sample"]] for row in rows},
             "filtering": "group",
-            "fdr": config["selection"]["fdr"],
-            "mass_equiv_max_substitutions": config["discovery"]["mass_equiv_max_substitutions"],
+            "predicted_error": config["selection"]["predicted_error"],
         }
     )
     accepted = pd.read_csv(filtered / "accepted_predictions.csv")
@@ -265,7 +246,7 @@ def prepare_inputs(config: dict) -> Path:
         "searches": search_populations(rows, config["folds"]),
     }
 
-    write_json(destination / "COMPLETE.json", value)
+    dict2json(value, destination / "COMPLETE.json")
     return destination / "COMPLETE.json"
 
 
@@ -354,7 +335,7 @@ def prepare_reference_searches(config: dict) -> Path:
         (root / "searches").mkdir()
         for search in record["searches"]:
             (root / "searches" / search["name"]).symlink_to(here() / config["reference_searches"] / search["name"])
-    write_json(root / "REFERENCE.json", record)
+    dict2json(record, root / "REFERENCE.json")
     return root / "REFERENCE.json"
 
 
@@ -401,7 +382,7 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> None:
         "selection": config["selection"],
     }
 
-    write_json(root / "PREPARED.json", record)
+    dict2json(record, root / "PREPARED.json")
 
 
 def search_one(config: dict, name: str) -> None:

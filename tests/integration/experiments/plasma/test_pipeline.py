@@ -5,23 +5,25 @@ from shutil import copyfile
 
 import pandas as pd
 import pytest
-from Bio.SeqIO.FastaIO import SimpleFastaParser
 from omegaconf import OmegaConf
 from pyprojroot import here
-from typer.testing import CliRunner
 
+pytest.importorskip("anarcii", reason="Install the plasma extra to number antibody regions")
+
+from alphanovo.cli import dia_search, search
+from alphanovo.utils.io import read_fasta_records
 from experiments.plasma.ig_annotation import match_and_number_airr
 from experiments.plasma.provenance import assign_canonical, mmseqs, run_cascade
 from experiments.plasma.provenance.airr_inputs import DONORS
 from experiments.plasma.provenance.provenance_common import load_config
 
 
-@pytest.mark.parametrize("name", ["dda_pseudo_fdr", "analysis"])
+@pytest.mark.parametrize("name", ["dda_selection", "analysis"])
 def test_load_renamed_profile_and_resolved_config(tmp_path, name):
     source = here() / "experiments/plasma"
     group = tmp_path / "cohort"
     group.mkdir()
-    for dependency in ("prediction_inputs.yaml", "lab_cohort.yaml"):
+    for dependency in ("roots.yaml", "prediction_inputs.yaml", "lab_cohort.yaml"):
         copyfile(source / dependency, group / dependency)
     original = source / f"{name}.yaml"
     profile = group / "replicate.yaml"
@@ -32,6 +34,16 @@ def test_load_renamed_profile_and_resolved_config(tmp_path, name):
     saved = tmp_path / "resolved.yaml"
     OmegaConf.save(OmegaConf.create(settings), saved)
     assert load_config(saved, "paths") == settings["paths"]
+
+
+def test_reference_search_restarts_from_the_reference_fasta_alone(tmp_path, hydra_config):
+    fasta = tmp_path / "reference.fasta"
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=["+plasma=analysis", f"paths.extended_fasta={fasta}", f"paths.output_dir={tmp_path / 'search'}"],
+    )
+    first = search.select_steps(config, dia_search.DIA_SEARCH_STEPS)[0]
+    assert dia_search._restart_inputs(config, first) == (("extended FASTA", fasta),)
 
 
 @pytest.fixture
@@ -87,14 +99,8 @@ def configured_pipeline(tmp_path, hydra_config):
 
 
 def _run_pipeline(path: Path) -> None:
-    runner = CliRunner()
-    for app, args in (
-        (assign_canonical.app, []),
-        (match_and_number_airr.app, ["match"]),
-        (run_cascade.app, []),
-    ):
-        result = runner.invoke(app, [*args, "--config-path", str(path)])
-        assert result.exit_code == 0, (result.output, result.exception)
+    for stage in (assign_canonical.run, match_and_number_airr.match, run_cascade.run):
+        stage(load_config(path))
 
 
 def test_configured_pipeline_preserves_accepted_population_and_empty_residual(configured_pipeline):
@@ -119,7 +125,7 @@ def test_configured_pipeline_preserves_accepted_population_and_empty_residual(co
 @pytest.fixture
 def framework_and_alignment_pipeline(configured_pipeline):
     config = OmegaConf.load(configured_pipeline)
-    peptides = ("ACDEFGHIKQ", "ACDEFGHIKR")
+    peptides = ("ACDEFGHIKM", "ACDEFGHIKR")
     originals = tuple(f"M{peptide}G" for peptide in (*peptides, "ASPVYLGTR"))
     fasta = Path(config.projection.prediction_evidence.fasta_path)
     with fasta.open("a") as handle:
@@ -129,10 +135,11 @@ def framework_and_alignment_pipeline(configured_pipeline):
     predictions.mkdir()
     pd.DataFrame(
         {
+            "peptide_prediction_detokenized": originals,
             "peptide_prediction_detokenized_unmodified": originals,
-            "score": [0.99] * 3,
+            "uncalibrated_score": [0.99] * 3,
             "raw_name": ["plasma_Ind1_A1"] * 3,
-            "sequence_with_bags": ["MACDEF[GHIK]QG", "MACDEF[GHIK]RG", originals[-1]],
+            "sequence_with_bags": ["MACDEF[GHIK]MG", "MACDEF[GHIK]RG", originals[-1]],
         }
     ).to_csv(predictions / "sample_predictions.csv", index=False)
     report = Path(config.projection.report_path)
@@ -155,8 +162,8 @@ def framework_and_alignment_pipeline(configured_pipeline):
             {
                 "locus": "IGH",
                 "cdr": "CDR1",
-                "left_framework_region": "FWR1",
-                "right_framework_region": "FWR2",
+                "left_framework_region": "FR1",
+                "right_framework_region": "FR2",
                 "left_sequence_aa": "ACDEF",
                 "right_sequence_aa": "WW",
                 "read_count": 1,
@@ -174,8 +181,7 @@ def test_mmseqs_precedes_possible_ig_framework_support(framework_and_alignment_p
     path, peptides = framework_and_alignment_pipeline
 
     def run_search(command, **_kwargs):
-        with Path(command[2]).open() as handle:
-            queries = dict(SimpleFastaParser(handle))
+        queries = dict(read_fasta_records(command[2]))
         assert set(queries.values()) == {f"M{peptide}G" for peptide in peptides}
         with Path(command[4]).open("w") as handle:
             writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
@@ -228,8 +234,7 @@ def test_mmseqs_precedes_possible_ig_framework_support(framework_and_alignment_p
     Path(config.provenance.mmseqs).unlink()
     OmegaConf.save(config, path)
     monkeypatch.setattr(mmseqs.subprocess, "run", lambda *a, **kw: pytest.fail("Replay launched MMseqs"))
-    result = CliRunner().invoke(run_cascade.app, ["--config-path", str(path)])
-    assert result.exit_code == 0, (result.output, result.exception)
+    run_cascade.run(load_config(path))
     replay = Path(config.provenance.output_dir)
     assert (replay / "mmseqs/accepted_hits.tsv.gz").samefile(config.provenance.mmseqs_accepted_hits)
     for name in ("mmseqs/memberships.tsv", "mmseqs/residual.tsv", "peptide_provenance.tsv"):
@@ -250,8 +255,9 @@ def test_projection_uses_configured_retained_fasta_without_control_or_dropped_pa
     predictions.mkdir()
     pd.DataFrame(
         {
+            "peptide_prediction_detokenized": ["ALVPFTYVK", "ALVPFTYVKAAA"],
             "peptide_prediction_detokenized_unmodified": ["ALVPFTYVK", "ALVPFTYVKAAA"],
-            "score": [score, score],
+            "uncalibrated_score": [score, score],
             "raw_name": ["plasma_Ind1_A1"] * 2,
             "sequence_with_bags": ["ALVPF[TY]VK", "ALVP[FTY]VKAAA"],
         }
@@ -269,8 +275,7 @@ def test_projection_uses_configured_retained_fasta_without_control_or_dropped_pa
         }
     )
     pd.concat([frame, target], ignore_index=True).to_parquet(report)
-    result = CliRunner().invoke(assign_canonical.app, ["--config-path", str(configured_pipeline)])
-    assert result.exit_code == 0, result.output
+    assign_canonical.run(load_config(configured_pipeline))
     stage = Path(config.projection.output_dir)
     evidence = pd.read_csv(stage / "01_peptide_mapping_evidence.tsv", sep="\t")
     assert evidence.peptide.tolist() == ["ALVPFTYVK"]

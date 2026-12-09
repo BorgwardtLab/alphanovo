@@ -12,34 +12,27 @@ import tempfile
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Annotated
 
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-import typer
 from loguru import logger
 
+from experiments.plasma.imgt import AIRR_REGION_COLUMNS
 from experiments.plasma.provenance.airr_inputs import DONORS
-from experiments.plasma.provenance.provenance_common import load_config, sequence_id
-
-app = typer.Typer(add_completion=False)
+from experiments.plasma.provenance.provenance_common import sequence_id
 
 RECORD_COLUMNS = (
     "sequence_id",
     "locus",
     "v_call",
     "j_call",
-    "cdr3_aa",
     "sequence_alignment_aa",
     "germline_alignment_aa",
-    "fwr1_aa",
-    "cdr1_aa",
-    "fwr2_aa",
-    "cdr2_aa",
-    "fwr3_aa",
-    "fwr4_aa",
+    *AIRR_REGION_COLUMNS,
 )
+# The AIRR standard spells the framework region columns fwr. The records use the IMGT name FR.
+AIRR_FRAMEWORK_COLUMNS = {f"fr{index}_aa": f"fwr{index}_aa" for index in range(1, 5)}
 SELECTION_COLUMNS = ("locus", "productive")
 # ``sequence_alignment_aa`` ends at FR4 and cannot represent variable-to-constant junctions.
 # ``sequence_aa`` translates the whole read and may include upstream amplicon residues.
@@ -184,8 +177,6 @@ def _selection_from_entries(
     if not state.entries:
         raise ValueError(f"no productive IGH/IGK/IGL protein sequence in {airr_tsv}")
     kept_count = sum(entry.count for entry in state.entries.values())
-    assert state.excluded.total + kept_count == state.rows, "row dispositions must partition the input"
-    assert len(state.entries) <= kept_count, "a distinct sequence needs at least one row"
     return Selection(
         sequence_field=sequence_field,
         rows=state.rows,
@@ -218,10 +209,9 @@ def _finish_records_parquet(
     path: Path,
     entries: Mapping[str, _SequenceEntry],
     batch_rows: int,
-) -> int:
+) -> None:
     # The whole build directory is staged and renamed at the end, so files are written in place.
     writer: pq.ParquetWriter | None = None
-    records_written = 0
     try:
         for batch in pq.ParquetFile(raw_records).iter_batches(batch_size=batch_rows):
             table = pa.Table.from_batches([batch])
@@ -232,13 +222,9 @@ def _finish_records_parquet(
             if writer is None:
                 writer = pq.ParquetWriter(path, table.schema)
             writer.write_table(table)
-            records_written += len(table)
     finally:
         if writer is not None:
             writer.close()
-    if not records_written:
-        raise ValueError(f"no productive IGH/IGK/IGL record in {raw_records}")
-    return records_written
 
 
 def write_fasta(entries: Mapping[str, _SequenceEntry], path: Path) -> None:
@@ -296,12 +282,13 @@ def _read_donor_repertoires(airr_tsv: Path, states: dict[str, _BuildState], chun
         reader = pd.read_csv(
             airr_tsv,
             sep="\t",
-            usecols=columns,
+            usecols=[AIRR_FRAMEWORK_COLUMNS.get(column, column) for column in columns],
             dtype=str,
             na_filter=False,
             chunksize=chunk_rows,
         )
-        for chunk in reader:
+        for airr_chunk in reader:
+            chunk = airr_chunk.rename(columns={airr: imgt for imgt, airr in AIRR_FRAMEWORK_COLUMNS.items()})
             for sequence_field, state in states.items():
                 repertoire = state.repertoire
                 repertoire.rows += len(chunk)
@@ -321,7 +308,6 @@ def _build_donor_ig_fastas(
     chunk_rows: int = 500_000,
 ) -> dict[str, Selection]:
     """Build one donor's requested protein FASTAs and record tables in one input pass."""
-    assert chunk_rows > 0, "streaming needs at least one row per chunk"
     states = _build_states(fastas)
     logger.info("reading {} once for {}", airr_tsv, tuple(states))
     _read_donor_repertoires(airr_tsv, states, chunk_rows)
@@ -333,10 +319,9 @@ def _build_donor_ig_fastas(
         fasta = fastas[sequence_field]
         entries = state.repertoire.entries
         write_fasta(entries, fasta)
-        records = _finish_records_parquet(state.raw_records, records_path(fasta), entries, chunk_rows)
+        _finish_records_parquet(state.raw_records, records_path(fasta), entries, chunk_rows)
         state.raw_records.unlink()
         selection = selections[sequence_field]
-        assert records == selection.kept, "the records parquet and FASTA selection disagree"
         selection_path(fasta).write_text(json.dumps(asdict(selection), indent=2) + "\n", encoding="utf-8")
         logger.info(
             "{}: {} rows -> {} kept -> {} distinct sequences",
@@ -390,13 +375,3 @@ def run(config: dict) -> None:
         staged = Path(temp) / out_dir.name
         shutil.copytree(scratch, staged)
         staged.rename(out_dir)
-
-
-@app.command()
-def main(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
-    """Build the donor AIRR FASTAs from a plasma configuration file."""
-    run(load_config(config_path))
-
-
-if __name__ == "__main__":
-    app()

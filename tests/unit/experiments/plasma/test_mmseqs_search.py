@@ -2,13 +2,12 @@ import csv
 import gzip
 import subprocess
 from pathlib import Path
-from types import SimpleNamespace
 
 import pandas as pd
 import pytest
-from Bio.SeqIO.FastaIO import SimpleFastaParser
 
-from experiments.plasma.provenance import mmseqs, summarize_partial_alignments
+from alphanovo.utils.io import read_fasta_records
+from experiments.plasma.provenance import mmseqs
 
 
 @pytest.fixture
@@ -54,8 +53,7 @@ def native_search(tmp_path, monkeypatch, alignment):
         assert prefix.read_text() == "sequences"
         assert Path(str(prefix) + ".idx.0").read_text() == "index"
         assert Path(str(prefix) + "_h").read_text() == "headers"
-        with Path(command[2]).open() as handle:
-            sequence = dict(SimpleFastaParser(handle))["q1"]
+        sequence = dict(read_fasta_records(command[2]))["q1"]
         rows = [
             alignment(sequence, sequence.replace("I", "L"), accession="accepted"),
             alignment(sequence, "W" + sequence[1:], accession="low_identity", evalue=0.001),
@@ -113,8 +111,8 @@ def test_native_search_writes_only_passing_hits_from_configured_target(tmp_path,
         assert [row["target"] for row in csv.DictReader(handle, delimiter="\t")] == ["accepted"]
 
 
-@pytest.mark.parametrize("failure", ["copy", "search"])
-def test_failed_target_staging_or_search_preserves_task_files(tmp_path, native_search, monkeypatch, failure):
+@pytest.mark.parametrize(("failure", "error"), [("copy", OSError), ("search", subprocess.CalledProcessError)])
+def test_failed_target_staging_or_search_removes_scratch_copy(tmp_path, native_search, monkeypatch, failure, error):
     config, query, scratch, _calls = native_search
 
     def fail_copy(source, destination):
@@ -130,23 +128,13 @@ def test_failed_target_staging_or_search_preserves_task_files(tmp_path, native_s
     else:
         monkeypatch.setattr(mmseqs.subprocess, "run", fail_search)
     accepted = tmp_path / "accepted_hits.tsv.gz"
-    with pytest.raises((OSError, subprocess.CalledProcessError)):
+    with pytest.raises(error):
         mmseqs.search(query, accepted, config)
-    directories = list(scratch.glob("plasma-mmseqs-target-*"))
-    assert len(directories) == 1
-    assert (directories[0] / "target").is_file()
+    assert not list(scratch.glob("plasma-mmseqs-target-*"))
     assert Path(config["mmseqs_database"]).read_text() == "sequences"
     if failure == "search":
         assert (tmp_path / "mmseqs.log").read_text() == "search failed\n"
     assert not accepted.exists()
-
-
-def test_target_staging_checks_capacity_before_copying(native_search, monkeypatch):
-    config, _query, scratch, _calls = native_search
-    monkeypatch.setattr(mmseqs.shutil, "disk_usage", lambda _path: SimpleNamespace(free=1))
-    with pytest.raises(OSError, match="scratch bytes"), mmseqs._stage_target(Path(config["mmseqs_database"]), scratch):
-        pytest.fail("An undersized disk must not receive the target")
-    assert not list(scratch.iterdir())
 
 
 @pytest.mark.parametrize(
@@ -178,11 +166,6 @@ def test_configured_cutoffs_change_partial_alignment_acceptance(alignment):
 
 
 def test_longest_ncbi_alignment_counts_each_peptide_once(tmp_path, alignment):
-    (tmp_path / "queries").mkdir()
-    (tmp_path / "queries/query_map.tsv").write_text("query_id\tpeptide\nq1\tA\nq1\tB\nq2\tA\nq3\tC\n")
-    (tmp_path / "memberships.tsv").write_text(
-        "peptide\tprovenance\nA\tncbi_partial_other\nB\tncbi_partial_other\nC\tuniref90\n"
-    )
     rows = [
         alignment("BCDEF", "BCDEF", sequence="ABCDEF", start=2, identifier="q1", accession="ncbi|one"),
         alignment("ABCDEF", "ABCDEF", identifier="q2", accession="ncbi|two"),
@@ -191,7 +174,12 @@ def test_longest_ncbi_alignment_counts_each_peptide_once(tmp_path, alignment):
     hits = tmp_path / "accepted.tsv"
     output = tmp_path / "counts.tsv"
     pd.DataFrame(rows).to_csv(hits, sep="\t", index=False)
-    summarize_partial_alignments.summarize(tmp_path, hits, output)
+    mmseqs.write_partial_alignments(
+        output,
+        hits,
+        {"q1": {"A", "B"}, "q2": {"A"}, "q3": {"C"}},
+        {"A": "ncbi_partial_other", "B": "ncbi_partial_other", "C": "uniref90"},
+    )
     counts = pd.read_csv(output, sep="\t").set_index("provenance")
     assert counts.loc["ncbi_partial_other"].to_dict() == {"peptides": 2, "one_terminal_residue_missing": 1}
     assert counts.loc["uniref90"].to_dict() == {"peptides": 1, "one_terminal_residue_missing": 0}

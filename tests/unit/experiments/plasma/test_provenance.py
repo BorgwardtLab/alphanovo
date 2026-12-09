@@ -5,15 +5,15 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
-from Bio.SeqIO.FastaIO import SimpleFastaParser
 
-from alphanovo.utils.mass_equivalent import generate_modified_mass_equivalent_variants
+from alphanovo.utils.io import read_fasta_records
+from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions
 from experiments.plasma.parallel import forked_map, shared_inputs
 from experiments.plasma.provenance import assign_canonical as canonical
 from experiments.plasma.provenance import framework_support as module
 from experiments.plasma.provenance import mmseqs
 from experiments.plasma.provenance.peptide_projection import project_peptide_evidence
-from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence
+from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, mass_equivalent_sequences
 from experiments.plasma.provenance.sequence_relation import scan_fastas
 
 
@@ -26,16 +26,27 @@ def _record_projection_worker(task, projection_task=canonical._projection_task):
     return projection_task(task)
 
 
-def test_peptide_boundaries_preserve_bag_contents_without_cutting_atomic_substitutions():
-    projected = project_peptide_evidence("CDG", "PEPACDGK", ("PEP[ACD]GK",), ())
-    assert {item.sequence_or_pattern for item in projected.projections if item.method == "anchor_bag"} == {"[CD]G"}
-    # Either G of the prediction GG cuts its atomic mass-equivalent substitution by N.
-    halves = project_peptide_evidence("G", "GG", (), ("N",))
-    assert {item.sequence_or_pattern for item in halves.projections} == {"G"}
-    assert {(item.peptide_start, item.reason) for item in halves.rejected} == {
-        (0, "alternative_boundary_cuts_atomic_substitution"),
-        (1, "alternative_boundary_cuts_atomic_substitution"),
-    }
+def test_peptide_boundaries_preserve_bag_contents():
+    assert project_peptide_evidence("CDG", "PEPACDGK", ("PEP[ACD]GK",)) == {"[CD]G"}
+
+
+@pytest.mark.parametrize(
+    ("carbamidomethyl_amines", "reached", "unreached"),
+    [(True, {"PEPCKAK", "PEPCKAGK"}, {"PEPCGKAGK", "PEPGCKAGK"}), (False, {"PEPCGKAGK", "PEPGCKAGK"}, {"PEPCKAK"})],
+)
+def test_mass_equivalents_follow_the_alkylation_of_the_selection(carbamidomethyl_amines, reached, unreached):
+    options = MassEquivalentSearchOptions(
+        max_substitutions=2, include_exact=True, carbamidomethyl_amines=carbamidomethyl_amines
+    )
+    sequences = mass_equivalent_sequences(("PEPCKAGK",), {"PEPCKAGK": {"PEP[Carbamidomethyl@C]KAGK"}}, options)
+    assert reached <= sequences["PEPCKAGK"]
+    assert not unreached & sequences["PEPCKAGK"]
+
+
+def test_mass_equivalents_read_pyroglutamate_of_the_normalized_prediction():
+    options = MassEquivalentSearchOptions(max_substitutions=1, include_exact=True)
+    sequences = mass_equivalent_sequences(("QLPEPK",), {"QIPEPK": {"[Gln->pyro-Glu@Q^Any_N-term]LPEPK"}}, options)
+    assert "EIPEPK" in sequences["QLPEPK"]
 
 
 def test_complete_bags_are_not_expanded_again_when_matching_sources(tmp_path):
@@ -67,8 +78,7 @@ def test_complete_prediction_queries_preserve_each_owner_and_wholly_unordered_or
     }
     directory = tmp_path / "queries"
     query_peptides = mmseqs.write_queries(directory, evidence)
-    with (directory / "queries.fasta").open() as handle:
-        sequences = dict(SimpleFastaParser(handle))
+    sequences = dict(read_fasta_records(directory / "queries.fasta"))
     assert set(sequences.values()) == {"MIACDEFGHIK", "TTACDEFGHIK", "MNPQRSTVW"}
     mapping = pd.read_csv(directory / "query_map.tsv", sep="\t")
     assert set(zip(mapping.peptide, mapping.original_prediction, strict=True)) == {
@@ -99,19 +109,11 @@ def test_parent_lineage_excludes_borrowed_evidence_but_preserves_own_projection(
         donors={retained: {"Ind1"}},
     )
 
-    # A mass-compatible different prediction is not an ancestor, but the same
-    # sequence remains legitimate ambiguity when projected from the true origin.
-    counts = canonical._project_candidate_evidence(
-        retained,
-        (retained,),
-        context,
-        {retained: {retained, mass_original}},
-        1,
-    )
-    bags = {query for method, query in counts.witnesses if method == "anchor_bag"}
-    sequences = {query for method, query in counts.witnesses if method == "mass_equivalent"}
+    bags = canonical._project_candidate_evidence(retained, (retained,), context).bags
     assert own_bags <= bags
     assert borrowed_bag not in bags
+    options = MassEquivalentSearchOptions(max_substitutions=1, include_exact=True)
+    sequences = mass_equivalent_sequences((retained,), {}, options)[retained]
     assert mass_original in sequences
 
     # The retained GRT bag may reorder its own residues, but cannot move the
@@ -125,73 +127,28 @@ def test_parent_lineage_excludes_borrowed_evidence_but_preserves_own_projection(
     assert set(hits.accession) == {"own_bag"}
 
 
-@pytest.mark.parametrize("budget", [1, 2])
-def test_cam_projection_does_not_move_preceding_modification_into_reported_suffix(budget):
-    original = "PEPACCDKLMNPQR"
-    modified = "PEPA[Carbamidomethyl@C]CDKLMNPQR"
-    variants = generate_modified_mass_equivalent_variants(modified)
-    suffix = project_peptide_evidence("CDKLMNPQR", original, (), variants, budget, modified_predictions=(modified,))
-    assert {item.sequence_or_pattern for item in suffix.projections} == {"CDKIMNPQR"}
-
-    overlapping = project_peptide_evidence(
-        "CCDKLMNPQR", original, (), variants, budget, modified_predictions=(modified,)
-    )
-    assert {item.sequence_or_pattern for item in overlapping.projections} == {
-        "CCDKIMNPQR",
-        "CGCDKIMNPQR",
-        "GCCDKIMNPQR",
-    }
-
-
-def test_cam_projection_preserves_alternative_site_profiles_without_union():
-    original = "ACCK"
-    modified = ("A[Carbamidomethyl@C]CK", "AC[Carbamidomethyl@C]K")
-    variants = set().union(*(generate_modified_mass_equivalent_variants(value) for value in modified))
-    result = project_peptide_evidence("CCK", original, (), variants, 1, modified_predictions=modified)
-    assert {item.sequence_or_pattern for item in result.projections} == {"CCK", "CGCK", "GCCK", "CCGK"}
-    with pytest.raises(ValueError, match="Cannot trace recorded mass variant"):
-        project_peptide_evidence("CCK", original, (), variants | {"ACGCGK"}, 1, modified_predictions=modified)
-
-
-def _recover_peptide(peptide: str, evidence: dict, raw: dict, modified: dict) -> dict:
+def _recover_peptide(peptide: str, evidence: dict, raw: dict) -> dict:
     module._cached_parent_masks.cache_clear()
-    with forked_map({"evidence": evidence, "raw": raw, "modified": modified, "budget": 1}, workers=1):
+    with forked_map({"evidence": evidence, "raw": raw, "budget": 1}, workers=1):
         result = module._recover_peptide(peptide)
     module._cached_parent_masks.cache_clear()
     return result
 
 
 @pytest.mark.parametrize("pattern", ["PEPACCDKIMNPQR", "PEPACCDKIMN[PQ]R"])
-def test_framework_masks_do_not_move_cam_sites_into_a_reported_suffix(pattern):
+def test_framework_masks_of_a_reported_suffix_follow_the_parent_anchors(pattern):
     original, peptide, unsupported = "PEPACCDKIMNPQR", "CDKIMNPQR", "GCDKIMNPQR"
     result = _recover_peptide(
         peptide,
         {peptide: PeptideMappingEvidence((peptide, unsupported), (), (original,))},
         {original: {pattern}},
-        {original: {frozenset({4})}},
     )
     assert result[unsupported] == ()
     expected = (1 << len(peptide)) - 1 if "[" not in pattern else sum(1 << site for site in (*range(6), 8))
     assert result[peptide] == (expected,)
 
 
-def test_framework_masks_preserve_alternative_cam_profiles_without_union():
-    original, peptide = "PEPACCDKIMNPQR", "CCDKIMNPQR"
-    allowed = {"CGCDKIMNPQR", "GCCDKIMNPQR", "CCGDKIMNPQR"}
-    unsupported = "CGCGDKIMNPQR"
-    result = _recover_peptide(
-        peptide,
-        {peptide: PeptideMappingEvidence(tuple(sorted({peptide, unsupported, *allowed})), (), (original,))},
-        {original: {original}},
-        {original: {frozenset({4}), frozenset({5})}},
-    )
-    assert result[unsupported] == ()
-    assert {query: masks for query, masks in result.items() if masks} == {
-        query: ((1 << len(query)) - 1,) for query in {peptide, *allowed}
-    }
-
-
-def test_canonical_projection_counts_each_linked_placement_across_child_process_shards(tmp_path, monkeypatch):
+def test_canonical_projection_collects_every_linked_parent_across_child_process_shards(tmp_path, monkeypatch):
     peptide = "NQK"
     originals = {"A" * width + peptide for width in range(1, 25)}
     context = canonical.PredictionContext(
@@ -199,17 +156,8 @@ def test_canonical_projection_counts_each_linked_placement_across_child_process_
         peptide_to_bags={original: {original[:-3] + "[NQ]K"} for original in originals} | {"TNQK": {"T[KNQ]"}},
         peptide_to_modified={},
     )
-    representatives = originals
     context.donors.update({parent: {"Ind1", "Ind2"} for parent in originals})
-    mass = {original: {original, original[:-3] + "GGQK", original[:-3] + "NAGK"} for original in originals} | {
-        "TNQK": {"TNQK"}
-    }
-    inputs = {
-        "context": context,
-        "representatives": {peptide: representatives},
-        "mass": mass,
-        "substitutions": 1,
-    }
+    inputs = {"context": context, "representatives": {peptide: originals}}
     serial = canonical._parallel_project_candidates((peptide,), inputs, workers=1)[peptide]
 
     pid_dir = tmp_path / "worker-pids"
@@ -226,13 +174,7 @@ def test_canonical_projection_counts_each_linked_placement_across_child_process_
     assert sorted(parent for _, shard in executed for parent in shard) == sorted(originals)
     assert parallel.donors == {"Ind1", "Ind2"}
 
-    assert parallel.rejected == 0
-    assert parallel.witnesses == {
-        ("anchor_bag", "[NQ]K"): 24,
-        ("mass_equivalent", "NQK"): 24,
-        ("mass_equivalent", "GGQK"): 24,
-        ("mass_equivalent", "NAGK"): 24,
-    }
+    assert parallel.bags == {"[NQ]K"}
 
 
 def test_direct_report_accumulation_does_not_make_controls_reference():
@@ -242,7 +184,7 @@ def test_direct_report_accumulation_does_not_make_controls_reference():
             "Protein.Ids": ["entrap_1", "entrap_1;alphanovo_1", "ENTRAP_2;P123", "entrap_3;CONT_1"],
         }
     )
-    evidence, controls = canonical._expanded_report_evidence(frame, Path("report.parquet"))
+    evidence, controls = canonical._expanded_report_evidence(frame)
     assert controls["Stripped.Sequence"].tolist() == ["AVLPYTFVK"]
     assert set(evidence) == {"ALVPFTYVK", "ACDEFGHIK", "LMNPQRSTV"}
     assert evidence["ALVPFTYVK"].alphanovo_ids == {"alphanovo_1"}

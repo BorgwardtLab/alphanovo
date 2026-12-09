@@ -3,13 +3,12 @@
 The cascade assigns each accepted DIA peptide to the first matching source in the following order.
 
 1. Canonical protein or contaminant assignments in the search report.
-2. Other sequences compatible with the searched reference.
+2. Donor B-cell receptor sequences from the AIRR repertoires.
 3. Human NCBI proteins.
-4. Donor B-cell receptor sequences from the AIRR repertoires.
-5. Partial NCBI or UniRef90 alignments to the complete predicted peptide.
-6. Paired immunoglobulin framework sequences.
+4. Partial NCBI or UniRef90 alignments to the complete predicted peptide.
+5. Paired immunoglobulin framework sequences.
 
-The projection retains the mass-equivalent and anchor-bag evidence for the literal reported peptide. AIRR matching also records donor, read count and coordinates for peptides assigned earlier in the cascade. For partial matches, MMseqs uses the configured identity and query coverage thresholds on ungapped I/L-equivalent alignments.
+Each reported peptide is searched with the sequences that the selection's mass-equivalence relation reaches from it, under the same alkylation setting (`filter.carbamidomethyl_amines`). The projection adds the anchor-bag evidence of its original predictions for the literal reported span. Framework support traces the residues of each reading back to the predictions with the plain swap table, so a reading that adds or removes a residue contributes no framework residues. AIRR matching also records donor, read count and coordinates for peptides assigned earlier in the cascade. The NCBI stage records its matches for every peptide outside the reference, so `ncbi/matches.tsv` shows which AIRR-assigned peptides also match a human NCBI protein. For partial matches, MMseqs uses the configured identity and query coverage thresholds on ungapped I/L-equivalent alignments.
 
 ## Run the analysis
 
@@ -20,13 +19,7 @@ uv run python -m experiments.plasma.stages --config "$CONFIG" \
     --from-stage projection --through-stage figure_inputs
 ```
 
-The final assignments are in `cascade/peptide_provenance.tsv` under `workflow.output_root`. Set `provenance.mmseqs_accepted_hits` to a completed search of the same predictions to replay its alignments. For replay, set `workflow.stages.cascade.mem_gb` to the memory needed for sequence and framework matching. The full-search preset includes memory for the MMseqs target index. To count alignment endpoints, run
-
-```bash
-stage="$ANALYSIS/cascade/mmseqs"
-uv run python -m experiments.plasma.provenance.summarize_partial_alignments \
-    "$stage" "$stage/accepted_hits.tsv.gz" "$ANALYSIS/partial_alignments.tsv"
-```
+The final assignments are in `cascade/peptide_provenance.tsv` under `workflow.output_root`. Set `provenance.mmseqs_accepted_hits` to a completed search of the same predictions to replay its alignments. For replay, set `workflow.stages.cascade.mem_gb` to the memory needed for sequence and framework matching. The full-search preset includes memory for the MMseqs target index. `cascade/mmseqs/partial_alignments.tsv` counts, for each partial-alignment category, the peptides whose longest NCBI alignment misses one terminal residue.
 
 ## Reference libraries
 

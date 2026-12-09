@@ -19,8 +19,8 @@ from pathlib import Path
 import pandas as pd
 from loguru import logger
 
-from alphanovo.utils.io import write_tsv_atomic
-from experiments.plasma.provenance.ncbi_antibody_annotations import classify_annotation
+from alphanovo.utils.io import atomic_output_path, write_tsv_atomic
+from experiments.plasma.provenance.ncbi_antibody_annotations import is_antibody_annotation
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, read_mapping_evidence, sequence_id
 
 FIELDS = [
@@ -51,23 +51,12 @@ def _stage_target(database: Path, scratch_root: Path | None) -> Iterator[Path]:
     if not database.is_file():
         raise FileNotFoundError(database)
     members = sorted(database.parent.glob(f"{database.name}*"))
-    total_bytes = sum(path.stat().st_size for path in members)
     scratch_root.mkdir(parents=True, exist_ok=True)
-    free_bytes = shutil.disk_usage(scratch_root).free
-    if free_bytes < total_bytes:
-        raise OSError(f"MMseqs target requires {total_bytes:,} scratch bytes; {free_bytes:,} are free")
-    directory = Path(tempfile.mkdtemp(prefix="plasma-mmseqs-target-", dir=scratch_root))
-    logger.info("Staging {} target files ({:,} bytes) from {} to {}", len(members), total_bytes, database, directory)
-    try:
+    with tempfile.TemporaryDirectory(prefix="plasma-mmseqs-target-", dir=scratch_root) as directory:
+        logger.info("Staging {} target files from {} to {}", len(members), database, directory)
         for source in members:
-            shutil.copyfile(source, directory / source.name)
-        yield directory / database.name
-    except BaseException:
-        logger.exception("Failed MMseqs target stage or search; scratch retained at {}", directory)
-        raise
-    else:
-        shutil.rmtree(directory)
-        logger.info("Removed completed MMseqs target scratch {}", directory)
+            shutil.copyfile(source, Path(directory) / source.name)
+        yield Path(directory) / database.name
 
 
 def _search_parameters(config: dict) -> list[str]:
@@ -131,10 +120,8 @@ def search(query_fasta: Path, accepted_hits: Path, config: dict) -> None:
             ]
             logger.info("Searching {} against {}", query_fasta, database)
             subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True)  # noqa: S603
-        with tempfile.TemporaryDirectory(dir=accepted_hits.parent) as staging:
-            staged = Path(staging) / accepted_hits.name
+        with atomic_output_path(accepted_hits) as staged:
             _write_accepted_hits(raw, staged, config["mmseqs_acceptance"])
-            staged.replace(accepted_hits)
 
 
 def _write_accepted_hits(raw: Path, accepted_hits: Path, policy: dict) -> None:
@@ -222,14 +209,52 @@ def assign(directory: Path, peptides: set[str], evidence_path: Path, config: dic
         len(query_peptides),
     )
     state = (defaultdict(set), defaultdict(set), set())
-    if query_peptides:
-        accepted = directory / "accepted_hits.tsv.gz"
-        if config["mmseqs_accepted_hits"] is None:
-            search(directory / "queries/queries.fasta", accepted, config)
-        else:
-            accepted.symlink_to(Path(config["mmseqs_accepted_hits"]).resolve())
-        _accumulate_mmseqs_memberships(accepted, query_peptides, state)
-    return _write_mmseqs_memberships(directory, state)
+    if not query_peptides:
+        return _write_mmseqs_memberships(directory, state)
+    accepted = directory / "accepted_hits.tsv.gz"
+    if config["mmseqs_accepted_hits"] is None:
+        search(directory / "queries/queries.fasta", accepted, config)
+    else:
+        accepted.symlink_to(Path(config["mmseqs_accepted_hits"]).resolve())
+    _accumulate_mmseqs_memberships(accepted, query_peptides, state)
+    categories = _write_mmseqs_memberships(directory, state)
+    write_partial_alignments(directory / "partial_alignments.tsv", accepted, query_peptides, categories)
+    return categories
+
+
+def write_partial_alignments(
+    output: Path, accepted: Path, query_peptides: Mapping[str, set[str]], categories: Mapping[str, str]
+) -> None:
+    """Count each partial-alignment category's peptides whose longest NCBI alignment misses one terminal residue.
+
+    MMseqs2 aligns complete original predictions, and several predictions may represent the same
+    peptide, so each peptide keeps its longest alignment. If equally long alignments exist, the
+    peptide qualifies when any of them covers all but one terminal residue.
+
+    Parameters
+    ----------
+    output : pathlib.Path
+        Destination TSV with ``peptides`` and ``one_terminal_residue_missing`` by ``provenance``.
+    accepted : pathlib.Path
+        Accepted ungapped hits of the stage.
+    query_peptides : Mapping[str, set[str]]
+        Peptides represented by each query, as :func:`write_queries` returns them.
+    categories : Mapping[str, str]
+        Partial-alignment category of each assigned peptide.
+    """
+    hits = pd.read_csv(accepted, sep="\t", usecols=["query", "target", "alnlen", "qlen", "qstart", "qend"])
+    spans = hits.loc[hits.target.str.startswith("ncbi|")].drop(columns="target").drop_duplicates()
+    spans = spans.assign(peptide=spans["query"].map(lambda query: sorted(query_peptides[query]))).explode("peptide")
+    longest = spans.loc[spans.alnlen.eq(spans.groupby("peptide").alnlen.transform("max"))]
+    terminal = (longest.qstart.eq(2) & longest.qend.eq(longest.qlen)) | (
+        longest.qstart.eq(1) & longest.qend.eq(longest.qlen - 1)
+    )
+    assignments = pd.DataFrame({"peptide": list(categories), "provenance": list(categories.values())})
+    assignments["one_terminal_residue_missing"] = assignments.peptide.isin(longest.loc[terminal, "peptide"])
+    counts = assignments.groupby("provenance").agg(
+        peptides=("peptide", "size"), one_terminal_residue_missing=("one_terminal_residue_missing", "sum")
+    )
+    write_tsv_atomic(counts.reset_index(), output)
 
 
 def _accumulate_mmseqs_memberships(accepted: Path, mapping: dict[str, set[str]], state: tuple) -> None:
@@ -241,7 +266,7 @@ def _accumulate_mmseqs_memberships(accepted: Path, mapping: dict[str, set[str]],
                 raise ValueError(f"Unexpected combined reference source: {hit['theader']}")
             for peptide in mapping[hit["query"]]:
                 sources[peptide].add(prefix)
-                if prefix == "ncbi" and classify_annotation(hit["theader"].partition(" ")[2])[0]:
+                if prefix == "ncbi" and is_antibody_annotation(hit["theader"].partition(" ")[2]):
                     ig_peptides.add(peptide)
                 taxids[peptide].update(re.findall(r"\bTaxID=(\d+)(?:\s|$)", hit["theader"]))
 

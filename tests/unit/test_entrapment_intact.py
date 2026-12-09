@@ -25,7 +25,7 @@ def prediction_csv(tmp_path: Path, alphabet) -> Callable[[str, list[tuple[str, s
                 (json.dumps(alphabet.encode(sequence, mods, sites)), sequence, score)
                 for sequence, mods, sites, score in rows
             ],
-            columns=["peptide_prediction", "peptide_prediction_detokenized_unmodified", "score"],
+            columns=["peptide_prediction", "peptide_prediction_detokenized_unmodified", "uncalibrated_score"],
         ).to_csv(path, index=False)
         return path
 

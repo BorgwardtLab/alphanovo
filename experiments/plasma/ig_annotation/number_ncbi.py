@@ -4,18 +4,13 @@ import gzip
 import json
 from itertools import batched
 from pathlib import Path
-from typing import Annotated
 
-import typer
 from anarcii import Anarcii
 from anarcii.classifii import Classifii
-from Bio.SeqIO.FastaIO import SimpleFastaParser
 
+from alphanovo.utils.io import read_fasta_records
 from experiments.plasma.ig_annotation.number_ig_regions import validate_numbering
 from experiments.plasma.imgt import LOCUS_BY_CHAIN
-from experiments.plasma.provenance.provenance_common import load_config
-
-app = typer.Typer(add_completion=False)
 
 
 def _set_domain_status(row: dict) -> None:
@@ -34,8 +29,6 @@ def _set_domain_status(row: dict) -> None:
 
 def _number_batch(records: tuple[dict, ...], numberer: Anarcii, classifier: Classifii) -> list[dict]:
     sequences = {row["sequence_id"]: row["sequence"] for row in records}
-    assert len(sequences) == len(records)
-    assert sequences
     invalid = {key: sorted(set(sequence) - set("ACDEFGHIKLMNPQRSTVWXY")) for key, sequence in sequences.items()}
     compatible = {key: sequence for key, sequence in sequences.items() if not invalid[key]}
     returned = numberer.number(compatible, scfv=True) if compatible else {}
@@ -111,25 +104,12 @@ def run(settings: dict, task: int) -> None:
         return_logits=False,
     )
     classifier = Classifii(batch_size=size, device=model.device)
-    with (
-        (directory / "matched_sequences.fasta").open() as source,
-        gzip.open(_shard_path(directory, task), "wt", compresslevel=1) as handle,
-    ):
+    with gzip.open(_shard_path(directory, task), "wt", compresslevel=1) as handle:
         records = (
             {"sequence_id": key, "sequence": sequence}
-            for key, sequence in SimpleFastaParser(source)
+            for key, sequence in read_fasta_records(directory / "matched_sequences.fasta")
             if int(key, 16) % config["shards"] == task
         )
         for batch in batched(records, size, strict=False):
             for domain in _number_batch(batch, model, classifier):
                 handle.write(json.dumps(domain) + "\n")
-
-
-@app.command()
-def main(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)], task: int) -> None:
-    """Number one hash partition from a plasma configuration file."""
-    run(load_config(config_path), task)
-
-
-if __name__ == "__main__":
-    app()

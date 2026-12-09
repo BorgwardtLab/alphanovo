@@ -5,7 +5,6 @@ defaults:
 
 paths:
   dia_name: null
-  extended_fasta: ${paths.output_dir}/extended.fasta
   spectral_library: ${paths.output_dir}/speclib.tsv
 
 workflow:
@@ -45,6 +44,7 @@ speclib:
   batch_size_ms2: 512
   batch_size_rt_ccs: 1024
   appended_forms: null
+  reference_forms: null
 
 diann:
   qvalue: 0.01

@@ -1,7 +1,6 @@
 """Query-residue randomization against fixed own-donor and shared NCBI frameworks."""
 
 import json
-import pickle
 from array import array
 from collections import Counter, defaultdict
 from collections.abc import Iterable
@@ -9,15 +8,13 @@ from dataclasses import dataclass, replace
 from itertools import chain, islice, product
 from pathlib import Path
 from time import monotonic
-from typing import Annotated, cast
 
 import numpy as np
 import pandas as pd
-import typer
 from loguru import logger
 
 from alphanovo.utils.anchor_bag_matcher import element_width, render_pattern
-from alphanovo.utils.io import write_json_atomic, write_tsv_atomic
+from alphanovo.utils.io import dict2json, load_obj, save_obj, write_tsv_atomic
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.parallel import forked_map, shared_inputs
@@ -46,7 +43,35 @@ from experiments.plasma.provenance.framework_null_donors import (
     population_membership,
 )
 from experiments.plasma.provenance.framework_support import framework_support
-from experiments.plasma.provenance.provenance_common import load_config, read_mapping_evidence, read_peptides
+from experiments.plasma.provenance.provenance_common import read_mapping_evidence, read_peptides
+
+
+def _bag_reading(elements: tuple[str | Counter, ...], literal: str) -> str:
+    """Spell a bag variant with the literal peptide's residues wherever its elements align with it.
+
+    Elements align from either end of the literal. The element between the aligned ends, an anchor
+    that the variant expands into a bag or a bag that it collapses into an anchor, keeps its own
+    residues, with a bag in sorted order. A bag that describes the literal is spelled as the literal.
+    """
+    spelled = [element if isinstance(element, str) else "".join(sorted(element.elements())) for element in elements]
+
+    def fits(element: str | Counter, segment: str) -> bool:
+        return element == segment if isinstance(element, str) else element == Counter(segment)
+
+    head, left = 0, 0
+    while left < len(elements) and fits(elements[left], literal[head : head + element_width(elements[left])]):
+        spelled[left] = literal[head : head + element_width(elements[left])]
+        head += element_width(elements[left])
+        left += 1
+    tail, right = len(literal), len(elements)
+    while right > left:
+        width = element_width(elements[right - 1])
+        if tail - width < head or not fits(elements[right - 1], literal[tail - width : tail]):
+            break
+        spelled[right - 1] = literal[tail - width : tail]
+        tail -= width
+        right -= 1
+    return "".join(spelled)
 
 
 def shuffle_query_indexes(
@@ -66,7 +91,9 @@ def shuffle_query_indexes(
     tuple of OrderedBoundaryIndex and BagBoundaryIndex
         Randomized variants retaining original peptide identities, composition,
         lengths, bag positions and support masks. A position permutation is shared
-        by all variants of the same normalized peptide and evidence length.
+        by all variants of the same normalized peptide and evidence length, and a bag
+        variant is permuted in the order of the literal peptide (:func:`_bag_reading`),
+        so its shuffled pattern describes the shuffle of the reading it stands for.
         Draws are independent of traversal order and retain identity permutations.
     """
     ordered, bags = indexes
@@ -85,10 +112,8 @@ def shuffle_query_indexes(
     )
     randomized_bags = []
     for variant in bags.variants:
-        sequence = "".join(
-            element if isinstance(element, str) else "".join(sorted(element.elements())) for element in variant.elements
-        )
-        sequence = shuffle(variant.peptide, sequence)
+        reading = _bag_reading(variant.elements, normalize_peptide_sequence(variant.peptide))
+        sequence = shuffle(variant.peptide, reading)
         elements, offset = [], 0
         for element in variant.elements:
             length = element_width(element)
@@ -96,14 +121,12 @@ def shuffle_query_indexes(
             elements.append(segment if isinstance(element, str) else Counter(segment))
             offset += length
         elements = tuple(elements)
-        expansion = render_pattern(elements)
         randomized_bags.append(
             replace(
                 variant,
-                pattern=expansion,
+                pattern=render_pattern(elements),
                 elements=elements,
                 reversed_elements=reverse_elements(elements),
-                expansion=expansion,
             )
         )
     variants = tuple(randomized_bags)
@@ -188,8 +211,6 @@ def seeded_candidates(left: str, right_reversed: str, index: PairedSeedIndex) ->
     return candidates
 
 
-app = typer.Typer(no_args_is_help=True)
-ConfigPath = Annotated[Path, typer.Option(exists=True, dir_okay=False)]
 CATEGORIES = ("overall", "bridge", "single_flank_only")
 RANDOMIZATION = "query_residue_order"
 
@@ -272,9 +293,8 @@ def _match_signatures(signatures: tuple) -> list:
     return [(signature, _signature_maxima((signature,), *indexes)) for signature in signatures]
 
 
-def _evaluate(prepared: dict, config: OverlapConfig) -> tuple[np.ndarray, dict]:
+def _evaluate(prepared: dict, config: OverlapConfig) -> np.ndarray:
     """Rebuild query-dependent signatures of the fixed complete framework sequences."""
-    started = monotonic()
     ordered, bags = prepared["indexes"]
     sequences, pairs = prepared["library"]
     sources = ((index, sequences[left], sequences[right]) for index, (left, right) in enumerate(pairs))
@@ -295,27 +315,18 @@ def _evaluate(prepared: dict, config: OverlapConfig) -> tuple[np.ndarray, dict]:
                 for peptide, values in matches.items():
                     index = peptide_index[peptide]
                     maxima[index, donors] = np.maximum(maxima[index, donors], values)
-    metadata = {
-        "elapsed_seconds": monotonic() - started,
-        "boundary_groups": len(library),
-    }
-    return maxima, metadata
+    return maxima
 
 
-def _evaluate_replicate(prepared: dict, config: OverlapConfig, seed: int, replicate: int) -> tuple[np.ndarray, dict]:
-    started = monotonic()
+def _evaluate_replicate(prepared: dict, config: OverlapConfig, seed: int, replicate: int) -> np.ndarray:
     indexes = shuffle_query_indexes(prepared["indexes"], seed, replicate)
     seeds = build_seed_index(indexes[0], config.min_total_framework_overlap, config.min_overlap_per_bridge_side)
-    query_seconds = monotonic() - started
-    maxima, metadata = _evaluate({**prepared, "indexes": indexes, "seeds": seeds}, config)
-    metadata.update(query_shuffle_seconds=query_seconds, elapsed_seconds=monotonic() - started)
-    return maxima, metadata
+    return _evaluate({**prepared, "indexes": indexes, "seeds": seeds}, config)
 
 
 def _settings(config: dict, log_name: str) -> tuple[dict, Path]:
     settings = config["framework_null"]
     output = Path(settings["output_dir"])
-    output.mkdir(parents=True, exist_ok=True)
     if settings["replicates"] < 2 or settings["seed"] < 0:
         raise ValueError("Use at least two replicates and a nonnegative seed")
     configure_logging(output / f"{log_name}.log")
@@ -332,6 +343,9 @@ def prepare(config: dict) -> None:
         ``null_prepare`` worker count.
     """
     workers = config["workflow"]["stages"]["null_prepare"]["cpus_per_task"]
+    output = Path(config["framework_null"]["output_dir"])
+    output.mkdir(parents=True)
+    (output / "replicates").mkdir()
     settings, output = _settings(config, "prepare")
     overlap = _overlap_config(settings, workers)
     started = monotonic()
@@ -341,11 +355,11 @@ def prepare(config: dict) -> None:
     indexes = build_query_indexes(overlap, evidence, peptides, support)
     maximum = max(settings["minimum_threshold"], _maximum_threshold(*indexes, overlap.min_overlap_per_bridge_side))
     del evidence, support
-    _write_prepared(output / "indexes-queries.pkl", indexes)
+    save_obj(output / "indexes-queries.pkl", indexes)
     seeds = build_seed_index(indexes[0], overlap.min_total_framework_overlap, overlap.min_overlap_per_bridge_side)
-    _write_prepared(output / "indexes-seeds.pkl", seeds)
+    save_obj(output / "indexes-seeds.pkl", seeds)
     donors = list(DONORS)
-    occurrences = pd.read_csv(settings["observations_path"], sep="\t").rename(columns={"plasma_donor": "sample_donor"})
+    occurrences = pd.read_csv(settings["observations_path"], sep="\t")
     membership = population_membership(peptides, occurrences, donors)
     sequences, pairs, pair_donors, annotations = full_pair_library(
         overlap.airr_framework_pairs_path, Path(settings["ncbi_framework_pairs_path"]), donors
@@ -359,11 +373,9 @@ def prepare(config: dict) -> None:
         }
     )
     write_tsv_atomic(donor_library_sizes(annotations, pair_table, donors), output / "framework_library_by_donor.tsv")
-    _write_prepared(output / "library-complete.pkl", (sequences, pairs))
-    _write_prepared(
-        output / "library-donors.pkl", {"donors": donors, "pair_donors": pair_donors, "membership": membership}
-    )
-    write_json_atomic(
+    save_obj(output / "library-complete.pkl", (sequences, pairs))
+    save_obj(output / "library-donors.pkl", {"donors": donors, "pair_donors": pair_donors, "membership": membership})
+    dict2json(
         {
             "randomization": RANDOMIZATION,
             "peptides": peptides,
@@ -377,22 +389,12 @@ def prepare(config: dict) -> None:
     )
 
 
-def _write_prepared(path: Path, data: object) -> None:
-    with path.open("wb") as handle:
-        pickle.dump(data, handle, protocol=pickle.HIGHEST_PROTOCOL)
-
-
-def _read_prepared(path: Path) -> object:
-    with path.open("rb") as handle:
-        return pickle.load(handle)  # noqa: S301 - the same run writes these shuffle inputs.
-
-
 def _load_prepared(output: Path) -> dict:
     metadata = json.loads((output / "preparation.json").read_text())
-    indexes = _read_prepared(output / "indexes-queries.pkl")
-    library = _read_prepared(output / "library-complete.pkl")
-    seeds = _read_prepared(output / "indexes-seeds.pkl")
-    donors = cast("dict", _read_prepared(output / "library-donors.pkl"))
+    indexes = load_obj(output / "indexes-queries.pkl")
+    library = load_obj(output / "library-complete.pkl")
+    seeds = load_obj(output / "indexes-seeds.pkl")
+    donors = load_obj(output / "library-donors.pkl")
     return {"indexes": indexes, "library": library, "seeds": seeds, **donors, **metadata}
 
 
@@ -413,24 +415,17 @@ def replicates(config: dict, replicate: int) -> None:
     prepared = _load_prepared(output)
     overlap = _overlap_config(settings, workers)
     thresholds = range(settings["minimum_threshold"], prepared["maximum_threshold"] + 1)
-    if replicate == 0 and not (output / "observed_counts.tsv").exists():
-        maxima, _ = _evaluate(prepared, overlap)
+    if replicate == 0:
         write_tsv_atomic(
-            count_populations(maxima, prepared["membership"], prepared["donors"], thresholds),
+            count_populations(_evaluate(prepared, overlap), prepared["membership"], thresholds),
             output / "observed_counts.tsv",
         )
-    destination = output / "replicates"
-    destination.mkdir(exist_ok=True)
-    path = destination / f"{replicate:05d}.tsv"
-    if path.exists():
-        return
-    maxima, timing = _evaluate_replicate(prepared, overlap, settings["seed"], replicate)
-    counts = count_populations(maxima, prepared["membership"], prepared["donors"], thresholds)
+    started = monotonic()
+    maxima = _evaluate_replicate(prepared, overlap, settings["seed"], replicate)
+    counts = count_populations(maxima, prepared["membership"], thresholds)
     counts.insert(0, "replicate", replicate)
-    write_tsv_atomic(counts, path)
-    logger.success(
-        "replicate {} complete in {:.1f}s: {}", replicate, timing["elapsed_seconds"], counts.iloc[0].to_dict()
-    )
+    write_tsv_atomic(counts, output / "replicates" / f"{replicate:05d}.tsv")
+    logger.success("replicate {} complete in {:.1f}s: {}", replicate, monotonic() - started, counts.iloc[0].to_dict())
 
 
 def _summarize_counts(
@@ -444,7 +439,6 @@ def _summarize_counts(
             actual = int(observed.loc[observed["threshold"] == threshold, category].item())
             mean = float(counts.mean())
             lower, upper = np.quantile(counts, [0.025, 0.975])
-            mcse = float(counts.std(ddof=1) / np.sqrt(n))
             rows.append(
                 {
                     "threshold": threshold,
@@ -456,24 +450,18 @@ def _summarize_counts(
                     "null_mean_count": mean,
                     "null_count_lower_95": lower,
                     "null_count_upper_95": upper,
-                    "null_count_mcse": mcse,
                     "null_mean_rate": mean / population if population else np.nan,
                     "null_rate_lower_95": lower / population if population else np.nan,
                     "null_rate_upper_95": upper / population if population else np.nan,
-                    "null_rate_mcse": mcse / population if population else np.nan,
-                    "null_observed_ratio": mean / actual if actual else np.nan,
-                    "null_observed_ratio_mcse": mcse / actual if actual else np.nan,
                     "null_total_matches": int(counts.sum()),
                     "replicates_with_matches": int(np.count_nonzero(counts)),
-                    "mean_rate_resolution": 1 / (n * population) if population else np.nan,
-                    "replicate_event_resolution": 1 / n,
                 }
             )
     return pd.DataFrame(rows)
 
 
 def summarize(config: dict) -> None:
-    """Reduce a complete replicate set with donor-specific denominators and MC errors.
+    """Reduce a complete replicate set to observed and shuffled counts over peptide-donor occurrences.
 
     Parameters
     ----------
@@ -489,13 +477,10 @@ def summarize(config: dict) -> None:
         ],
         ignore_index=True,
     )
-    summaries = []
-    for (scope, donor), group in observed.groupby(["scope", "sample_donor"], sort=False):
-        selected = replicates[replicates.scope.eq(scope) & replicates.sample_donor.eq(donor)]
-        summary = _summarize_counts(group, selected, int(group.population.iloc[0]))
-        summaries.append(summary.assign(scope=scope, sample_donor=donor))
     write_tsv_atomic(replicates, output / "replicate_counts.tsv")
-    write_tsv_atomic(pd.concat(summaries, ignore_index=True), output / "threshold_summary.tsv")
+    write_tsv_atomic(
+        _summarize_counts(observed, replicates, int(observed.population.iloc[0])), output / "threshold_summary.tsv"
+    )
     export_rates(output, output / "framework_match_rates.tsv")
     logger.success("summarized {} donor-restricted replicates", settings["replicates"])
 
@@ -510,10 +495,9 @@ def export_rates(results_dir: Path, output_path: Path) -> None:
     output_path : Path
         Destination TSV. Support bounds are inclusive. A blank upper bound means at least the lower bound.
     """
-    cohort = "scope == 'peptide_donor_occurrences'"
-    observed = pd.read_csv(results_dir / "observed_counts.tsv", sep="\t").query(cohort)
-    replicates = pd.read_csv(results_dir / "replicate_counts.tsv", sep="\t").query(cohort)
-    minimum = pd.read_csv(results_dir / "threshold_summary.tsv", sep="\t").query(cohort)
+    observed = pd.read_csv(results_dir / "observed_counts.tsv", sep="\t")
+    replicates = pd.read_csv(results_dir / "replicate_counts.tsv", sep="\t")
+    minimum = pd.read_csv(results_dir / "threshold_summary.tsv", sep="\t")
     maximum = _summarize_counts(
         _maximum_support_bins(observed),
         _maximum_support_bins(replicates),
@@ -547,28 +531,3 @@ def _maximum_support_bins(counts: pd.DataFrame) -> pd.DataFrame:
     bins = counts.loc[counts.threshold.between(5, 9)].sort_values("threshold")
     overall = bins.groupby("replicate").overall if "replicate" in bins else bins.overall
     return bins.assign(overall=bins.overall - overall.shift(-1, fill_value=0))
-
-
-@app.command("prepare")
-def prepare_command(config_path: ConfigPath) -> None:
-    """Prepare the framework null from a plasma configuration file."""
-    prepare(load_config(config_path))
-
-
-@app.command("run")
-def run_command(config_path: ConfigPath, replicate: int | None = None) -> None:
-    """Evaluate one replicate, or every configured replicate in turn when none is given."""
-    config = load_config(config_path)
-    indices = range(config["framework_null"]["replicates"]) if replicate is None else [replicate]
-    for index in indices:
-        replicates(config, index)
-
-
-@app.command("summarize")
-def summarize_command(config_path: ConfigPath) -> None:
-    """Summarize the framework null from a plasma configuration file."""
-    summarize(load_config(config_path))
-
-
-if __name__ == "__main__":
-    app()

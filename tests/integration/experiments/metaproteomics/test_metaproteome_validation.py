@@ -3,8 +3,8 @@
 import pandas as pd
 import pytest
 
+from alphanovo.utils.io import dict2json
 from experiments.metaproteomics_explorations import metaproteome_validation as validation
-from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
 
 
 @pytest.fixture
@@ -36,7 +36,7 @@ def validation_workspace(tmp_path):
     source = run_root / "reporting/summary/reinjection_observations.parquet"
     source.parent.mkdir(parents=True)
     pd.DataFrame(observations).to_parquet(source, index=False)
-    write_json(run_root / "PREPARED.json", {"candidate_populations": populations})
+    dict2json({"candidate_populations": populations}, run_root / "PREPARED.json")
     return run_root, folds
 
 

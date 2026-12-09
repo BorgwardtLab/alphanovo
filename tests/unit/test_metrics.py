@@ -1117,7 +1117,7 @@ def test_dataset_mass_alignment_preserves_full_and_truncated_peptides(hydra_conf
         {
             "peptide_prediction": [prediction, target, target],
             "truth": [target] * 3,
-            "score": [0.9, 0.8, 0.7],
+            "uncalibrated_score": [0.9, 0.8, 0.7],
             "prec_mz": [600.0] * 3,
             "prec_charge": [2] * 3,
         }
@@ -1539,3 +1539,33 @@ class TestMultiGPUConsistency:
             )
 
         logger.info("MassPrecisionRecallBatched multi-GPU test passed")
+
+
+@pytest.mark.parametrize(
+    ("matches", "scores", "fdr", "threshold", "recall"),
+    [
+        ([True] * 19 + [False], list(range(20, 0, -1)), 0.05, 1, 0.95),
+        ([False] + [True] * 19, list(range(20, 0, -1)), 0.05, 1, 0.95),
+        ([True, False], [0.9, 0.9], 0.05, float("inf"), 0),
+        ([False, True], [0.9, 0.9], 0.05, float("inf"), 0),
+        ([False], [1.0], 0.05, float("inf"), 0),
+        ([True, True], [1.0, 1.0], 0.05, 1.0, 1.0),
+        ([True, False], [0.9, 0.8], 0, 0.9, 0.5),
+        ([True, False], [0.9, 0.8], 0.5, 0.8, 0.5),
+        ([False], [-0.2], 1, -0.2, 0),
+    ],
+)
+def test_inclusive_cutoff(matches, scores, fdr, threshold, recall, alphabet, batch_converter):
+    """Preserve mass matching and evaluate only inclusive score boundaries."""
+    labels = {"mods": [""] * len(matches), "mod_sites": [""] * len(matches)}
+    _, targets = batch_converter({"sequence": ["PEPTIDE"] * len(matches), **labels})
+    _, predictions = batch_converter({"sequence": ["PEPTIDE" if match else "AAAAAAA" for match in matches], **labels})
+    metric = MassRecallAtFDR(alphabet, fdr=fdr)
+    peptide_matches = metric.get_peptide_matches(targets, predictions)
+    assert peptide_matches == matches
+    assert metric.find_recall_at_fdr(peptide_matches, scores) == pytest.approx((recall, threshold))
+
+
+def test_empty_population_has_no_cutoff(alphabet):
+    """An empty labelled population accepts nothing."""
+    assert MassRecallAtFDR(alphabet).find_recall_at_fdr([], []) == (0, float("inf"))

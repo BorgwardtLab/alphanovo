@@ -1,17 +1,14 @@
 # @package _global_
 defaults:
+  - roots
   - lab_cohort
   - prediction_inputs
   - _self_
 
 search_config: dia_search
 
-roots:
-  analysis: ${oc.env:PLASMA_ROOT,/fs/pool/pool-mann-borgwardt/alphanovo/plasma}
-  # Run roots of the cohort DDA and DIA searches: the shared reference unless exported elsewhere.
-  dda: ${oc.env:PLASMA_DDA_ROOT,${roots.analysis}/dda}
-  dia: ${oc.env:PLASMA_DIA_ROOT,${roots.analysis}/dia}
-  cohort: /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort
+speclib:
+  reference_forms: null
 
 results: ${roots.analysis}/results
 
@@ -117,7 +114,8 @@ workflow:
   mmseqs_database: ${results}/plasma_analysis/mmseqs_cache/targets/fe4ff26fadd1a6498f03fb4357bcab353d8871ce87e638505f97ca41558cdaef/target
 
 projection:
-  report_path: ${figure4_inputs}/report/report.parquet
+  report_path: ${workflow.output_root}/report/report.parquet
+  library_reference_forms: ${workflow.output_root}/report/speclib.reference_forms.tsv
   output_dir: ${workflow.output_root}/canonical
   project: LabCohort_Neat
   acceptance_policy: ${acceptance_policy}
@@ -127,6 +125,7 @@ projection:
     prediction_pattern: ${predictions.pattern}
     fasta_path: ${roots.dia}/target/uniprot_contaminants_an_shuffled.fasta
     score_min: null
+    carbamidomethyl_amines: ${filter.carbamidomethyl_amines}
     mass_equiv_max_substitutions: 2
 
 provenance:
@@ -177,7 +176,10 @@ ncbi_archive:
   acceptance_policy:
     q_value_max: 0.01
     global_q_value_max: 0.01
+    pep_value_max: null
+    min_peptide_length: null
   mass_equiv_max_substitutions: ${projection.prediction_evidence.mass_equiv_max_substitutions}
+  carbamidomethyl_amines: ${projection.prediction_evidence.carbamidomethyl_amines}
   output_dir: ${workflow.output_root}/ncbi_domains
   workers: ${workflow.stages.ncbi_match.cpus_per_task}
   shards: 4
@@ -198,22 +200,19 @@ framework_null:
   output_dir: ${workflow.output_root}/framework_null_shared_ncbi
 
 figure_inputs_dir: ${workflow.output_root}/figure_inputs
-# Figures and Supplementary Data 1 read the run root that produced their inputs.
-figure4_inputs: ${workflow.output_root}
 
 figure4:
-  cascade_dir: ${figure4_inputs}/cascade
-  ig_input_dir: ${figure4_inputs}/airr/matching
-  imgt_placements: ${figure4_inputs}/airr/numbering/imgt_schematic_peptide_placements.tsv
-  search_yield_counts: ${figure4_inputs}/figure_inputs/search_yield/search_yield_counts.tsv
-  peptide_search_assignments: ${figure4_inputs}/figure_inputs/search_yield/peptide_search_assignments.tsv
-  cdr_evidence_dir: ${figure4_inputs}/figure_inputs/selected_evidence
-  pep_distribution_dir: ${figure4_inputs}/figure_inputs/pep_distribution
-  fragment_label_offsets_pt: {y3: -3, b4: 3}
-  xic_legend: {loc: upper right, ncols: 2}
+  imgt_placements: ${airr_numbering.output_dir}/imgt_schematic_peptide_placements.tsv
+  search_yield_counts: ${figure_inputs_dir}/search_yield/search_yield_counts.tsv
+  peptide_search_assignments: ${figure_inputs_dir}/search_yield/peptide_search_assignments.tsv
+  cdr_evidence_dir: ${figure_inputs_dir}/selected_evidence
+  pep_distribution_dir: ${figure_inputs_dir}/pep_distribution
+  fragment_label_offsets_pt:
+    SGQSVISSSNNK: {y2: -6, b3: 0.5, b4: -6, y3: -1, b5: -7, y4: 0.5, y5: -5, b6: 1}
+  xic_legend: {loc: upper left, ncols: 1, bbox_to_anchor: [0.04, 1.0]}
 
 supplementary_data:
-  framework_null_summary: ${figure4_inputs}/framework_null_shared_ncbi/threshold_summary.tsv
-  framework_match_rates: ${figure4_inputs}/framework_null_shared_ncbi/framework_match_rates.tsv
-  framework_library_by_donor: ${figure4_inputs}/framework_null_shared_ncbi/framework_library_by_donor.tsv
-  entrapment_counts: ${figure4_inputs}/fdp/fdp.tsv
+  framework_null_summary: ${framework_null.output_dir}/threshold_summary.tsv
+  framework_match_rates: ${framework_null.output_dir}/framework_match_rates.tsv
+  framework_library_by_donor: ${framework_null.output_dir}/framework_library_by_donor.tsv
+  entrapment_counts: ${workflow.output_root}/fdp/fdp.tsv

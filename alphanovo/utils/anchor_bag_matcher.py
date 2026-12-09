@@ -821,7 +821,7 @@ def prepare_pattern_search[K](
     [(7, [])]
     """
     seeds = sorted(_collect_seed_anchors(patterns))
-    pad = max((sum(pattern_element_lengths(elements)) for _key, elements in patterns), default=0)
+    pad = max((pattern_width(elements) for _key, elements in patterns), default=0)
 
     def search(proteins: dict[str, str]) -> Iterator[tuple[K, list[PatternMatch]]]:
         flat = build_flat_proteome(proteins, str, pad=pad)
@@ -965,7 +965,7 @@ def _pattern_matches(  # noqa: PLR0913 -- the matching options of anchor_bag_sea
     """Yield each pattern's matches per reference chunk; with ``find_any`` a matched pattern leaves the search."""
     parsed = {p: parse_pattern(p, normalizer) for p in patterns}
     patterns_to_match = _build_patterns_to_match(parsed, expand=expand)
-    pattern_length_max = max(sum(pattern_element_lengths(elements)) for _pattern, elements in patterns_to_match)
+    pattern_length_max = max(pattern_width(elements) for _pattern, elements in patterns_to_match)
     if max_reference_residues + pattern_length_max > np.iinfo(np.int32).max:
         raise ValueError("Reference chunk size and pattern padding exceed the int32 position index")
 

@@ -5,7 +5,7 @@ every sequence it did not place on a canonical or contaminant protein is also se
 those proteins, after I/L collapse and within the allowed mass-equivalent substitutions; a
 match makes it canonical, or excludes it when only a contaminant explains it. A
 reference-only peptide counts as noncanonical when a de novo prediction accepted at the
-pseudo-FDR level reaches it. Contaminant-only detections are excluded and source matches
+predicted error level reaches it. Contaminant-only detections are excluded and source matches
 are reported separately.
 """
 
@@ -138,7 +138,7 @@ def read_headers(path: Path) -> dict[str, str]:
 
 
 def accepted_peptides(path: Path) -> set[str]:
-    """I/L-normalised sequences of the predictions accepted at the pseudo-FDR level."""
+    """I/L-normalised sequences of the predictions accepted at the predicted error level."""
     frame = pd.read_csv(path, usecols=["peptide_prediction_detokenized_unmodified"])
     return set(frame["peptide_prediction_detokenized_unmodified"].map(normalize_peptide_sequence))
 

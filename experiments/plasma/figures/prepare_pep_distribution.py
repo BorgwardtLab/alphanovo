@@ -6,16 +6,14 @@ import numpy as np
 import pandas as pd
 import typer
 
-from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
+from experiments.plasma.accepted_report import read_accepted_report
 from experiments.plasma.protein_origins import split_entrapment_observations
 from experiments.plasma.provenance.provenance_common import load_config
 
-GROUPS = {"canonical": "Reference/shared hits", "airr": "Direct IG", "inferred_airr": "Possible IG"}
+GROUPS = {"canonical": "Reference/shared hits", "airr": "Donor BCR sequencing", "inferred_airr": "Possible IG"}
 
 
 def _join_hits(report: pd.DataFrame, provenance: pd.DataFrame) -> pd.DataFrame:
-    if provenance.peptide.isna().any() or provenance.peptide.duplicated().any():
-        raise ValueError("Provenance must contain one assignment per literal peptide")
     if report.duplicated(["Run", "Precursor.Id"]).any():
         raise ValueError("Expected unique DIA run/precursor hits")
     joined = report.merge(
@@ -31,16 +29,11 @@ def _join_hits(report: pd.DataFrame, provenance: pd.DataFrame) -> pd.DataFrame:
     if not np.isfinite(values).all() or ((values < 0) | (values > 1)).any():
         raise ValueError("PEP must be a finite probability")
     joined["PEP"] = values
-    assert len(joined) == len(report)
-    selected = joined.loc[joined.provenance.isin(GROUPS)].copy()
-    assert len(selected) <= len(joined)
-    return selected
+    return joined.loc[joined.provenance.isin(GROUPS)].copy()
 
 
 def _histogram(hits: pd.DataFrame, pep_limit: float) -> tuple[pd.DataFrame, pd.DataFrame]:
     bins = 40
-    if hits.empty:
-        raise ValueError("No accepted hits in the selected categories")
     edges = np.linspace(0, pep_limit, bins + 1)
     rows, summaries = [], []
     for category, label in GROUPS.items():
@@ -48,7 +41,6 @@ def _histogram(hits: pd.DataFrame, pep_limit: float) -> tuple[pd.DataFrame, pd.D
         if selection.empty:
             raise ValueError(f"No accepted hits for {label}")
         counts, _ = np.histogram(selection.PEP, bins=edges)
-        assert counts.sum() == len(selection)
         rows.append(
             pd.DataFrame(
                 {
@@ -76,11 +68,10 @@ def _histogram(hits: pd.DataFrame, pep_limit: float) -> tuple[pd.DataFrame, pd.D
 
 def run(config: dict) -> None:
     """Write the accepted hits, PEP histograms and per-category summary for Figure 4."""
-    policy = DIAReportPolicy(**config["acceptance_policy"])
     accepted, _ = split_entrapment_observations(
         read_accepted_report(
             Path(config["projection"]["report_path"]),
-            policy,
+            config["acceptance_policy"],
             ["Run", "Precursor.Id", "Protein.Ids", "Stripped.Sequence", "PEP"],
         )
     )

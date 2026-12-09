@@ -8,12 +8,13 @@ import pandas as pd
 import pytest
 import torch
 from hydra import compose, initialize_config_dir
+from lightning.pytorch.accelerators import CUDAAccelerator, MPSAccelerator
 from lightning.pytorch.strategies import DDPStrategy
 from pyprojroot import here
 
 from alphanovo.model.alphanovo import InferenceOutput
 from alphanovo.model.datamodule import DeNovoDataModule
-from alphanovo.runtime.controller import ModelController
+from alphanovo.runtime.controller import ModelController, trainer_precision
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import format_metrics
 
@@ -42,8 +43,8 @@ class TestInferenceConfig:
         with initialize_config_dir(version_base="1.3", config_dir=config_dir):
             cfg = compose(config_name="inference")
 
-        assert cfg.model.n_beams == 10
-        assert cfg.model.num_return_sequences == 20
+        assert cfg.model.n_beams == 2
+        assert cfg.model.num_return_sequences == 4
         assert cfg.model.prediction_method == "constrained"
         assert cfg.model.use_constraints is False
         assert cfg.inference.precursor_match_mode == "window"
@@ -457,7 +458,7 @@ class TestPredictionBlocks:
             conf=torch.tensor([[0.9, 0.8]]),
             spec_idx=torch.tensor([0]),
             chosen_direction=torch.tensor([[0, 1]]),
-            head_confidence=torch.tensor([[0.7, float("nan")]]),
+            calibrated_score=torch.tensor([[0.7, float("nan")]]),
         )
 
         predictions_df = next(controller._split_prediction_blocks([mock_output], 1))
@@ -466,7 +467,7 @@ class TestPredictionBlocks:
         assert predictions_df["isolation_window_lower_offset"].tolist() == pytest.approx([0.4, 0.4])
         assert predictions_df["isolation_window_upper_offset"].tolist() == pytest.approx([0.6, 0.6])
         assert predictions_df["chosen_direction"].tolist() == ["n_to_c", "c_to_n"]
-        assert predictions_df["head_confidence"].tolist() == pytest.approx([0.7, float("nan")], nan_ok=True)
+        assert predictions_df["calibrated_score"].tolist() == pytest.approx([0.7, float("nan")], nan_ok=True)
 
     def test_prediction_blocks_sort_and_deduplicate_by_spec_idx(self, controller):
         """Duplicate spectra should collapse to the highest-score row per beam."""
@@ -503,7 +504,7 @@ class TestPredictionBlocks:
         predictions_df = next(controller._split_prediction_blocks([mock_output], 2))
 
         assert predictions_df["spec_idx"].tolist() == [2, 5]
-        assert predictions_df["score"].tolist() == pytest.approx([0.2, 0.9])
+        assert predictions_df["uncalibrated_score"].tolist() == pytest.approx([0.2, 0.9])
         assert predictions_df["beam_rank"].tolist() == [0, 0]
 
     def test_prediction_blocks_equal_one_block(self, controller):
@@ -841,3 +842,33 @@ def test_committed_checkpoint_loads_into_current_model(controller) -> None:
     controller.initialize_model(load_weights=True)
 
     assert controller.model.decoder.token_masses.shape[0] == controller.alphabet.vocab_size
+
+
+@pytest.fixture
+def without_gpus(monkeypatch):
+    monkeypatch.setattr(CUDAAccelerator, "is_available", staticmethod(lambda: False))
+    monkeypatch.setattr(MPSAccelerator, "is_available", staticmethod(lambda: False))
+
+
+@pytest.mark.parametrize("accelerator", ["cpu", "auto"])
+@pytest.mark.parametrize("precision", ["bf16-mixed", "16-mixed", 16])
+def test_cpu_runs_use_float32_and_warn(without_gpus, caplog, accelerator, precision) -> None:
+    assert trainer_precision(precision, accelerator) == "32-true"
+    assert f"precision {precision} is much slower than float32" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("precision", "accelerator"),
+    [
+        ("32-true", "cpu"),
+        ("32", "auto"),
+        (32, "cpu"),
+        (None, "cpu"),
+        (None, "mps"),
+        ("bf16-mixed", "mps"),
+        ("16-mixed", "gpu"),
+    ],
+)
+def test_float32_and_gpu_runs_keep_their_precision(without_gpus, caplog, precision, accelerator) -> None:
+    assert trainer_precision(precision, accelerator) == precision
+    assert "much slower than float32" not in caplog.text

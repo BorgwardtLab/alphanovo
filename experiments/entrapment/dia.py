@@ -266,6 +266,7 @@ def _compose_workflow_config(
                 f"cross_species.species={target}",
                 f"paths.output_dir={output_dir}",
                 "workflow.from_stage=speclib",
+                "speclib.reference_forms=null",
                 f"workflow.hardware.cpu_partition={cpu_partition}",
                 *extra_overrides,
             ],

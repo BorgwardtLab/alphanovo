@@ -133,10 +133,14 @@ def apply_rope(x: Tensor, sin_cos: Tensor) -> Tensor:
     assert rotary_dim <= head_dim, f"rotary_dim ({rotary_dim}) exceeds head_dim ({head_dim})"
     sin, cos = sin_cos.unsqueeze(-3).chunk(2, dim=-1)
 
+    # Each pair (x0, x1) is rotated as the complex number x0 + i x1 times cos + i sin. One complex product reads the
+    # pairs contiguously, where strided even and odd elements are several times slower on GPUs. Complex tensors need
+    # at least float32.
+    dtype = torch.promote_types(torch.promote_types(x.dtype, sin_cos.dtype), torch.float32)
     x_grouped = x.unflatten(-2, (n_head // n_group, n_group))
-    x0 = x_grouped[..., 0:rotary_dim:2]
-    x1 = x_grouped[..., 1:rotary_dim:2]
-    x_rotated = torch.stack([x0 * cos - x1 * sin, x1 * cos + x0 * sin], dim=-1).flatten(-2).to(dtype=x.dtype)
+    x_pairs = x_grouped[..., :rotary_dim].to(dtype=dtype).unflatten(-1, (-1, 2)).contiguous()
+    rotation = torch.complex(cos.to(dtype=dtype), sin.to(dtype=dtype))
+    x_rotated = torch.view_as_real(torch.view_as_complex(x_pairs) * rotation).flatten(-2).to(dtype=x.dtype)
 
     if rotary_dim < head_dim:
         x_rotated = torch.cat([x_rotated, x_grouped[..., rotary_dim:]], dim=-1)
@@ -797,7 +801,7 @@ class RoPEDecoderLayer(nn.Module):
 
     @torch.no_grad()
     def pack_projections(self, dtype: torch.dtype) -> PackedProjections:
-        """Concatenate the current self-attention and SwiGLU input weights for cached decoding.
+        """Cast the weights of the cached decoding steps to ``dtype`` once, concatenating the input projections.
 
         Parameters
         ----------
@@ -808,23 +812,37 @@ class RoPEDecoderLayer(nn.Module):
         Returns
         -------
         PackedProjections
-            Concatenated weights and biases in ``dtype``.
+            Weights and biases in ``dtype``.
         """
-        gate_up = None
+        gate_up = down = None
         if isinstance(self.ffn, SwiGLUFFN):
             gate_up = torch.cat((self.ffn.w_gate.weight, self.ffn.w_up.weight)).to(dtype)
+            down = self.ffn.w_down.weight.to(dtype)
         return PackedProjections(
             self_weight=torch.cat((self.self_q.weight, self.self_k.weight, self.self_v.weight)).to(dtype),
             self_bias=torch.cat((self.self_q.bias, self.self_k.bias, self.self_v.bias)).to(dtype),
+            self_out_weight=self.self_o.weight.to(dtype),
+            self_out_bias=self.self_o.bias.to(dtype),
+            cross_query_weight=self.cross_q.weight.to(dtype),
+            cross_query_bias=self.cross_q.bias.to(dtype),
+            cross_out_weight=self.cross_o.weight.to(dtype),
+            cross_out_bias=self.cross_o.bias.to(dtype),
             gate_up=gate_up,
+            down=down,
         )
 
-    def project_cross_keys(self, memory: Tensor, cross_rope_k: Tensor) -> tuple[Tensor, Tensor]:
-        """Project and rotate encoder peaks once per spectrum."""
+    def project_cross_keys(self, memory: Tensor, cross_rope_k: Tensor) -> Tensor:
+        """Project and rotate encoder peaks once per spectrum.
+
+        Returns the keys and values stacked, shape ``(2, spectra, heads, peaks, head_dim)``.
+        """
         shape = (*memory.shape[:2], self.n_head, self.head_dim)
-        k = self.cross_k(memory).view(shape)
-        k = apply_rope(k, cross_rope_k)
-        return k.transpose(1, 2), self.cross_v(memory).view(shape).transpose(1, 2)
+        keys = apply_rope(self.cross_k(memory).view(shape), cross_rope_k).transpose(1, 2)
+        # Copying the transposed projections into one tensor is faster than stacking them, on MPS and CUDA alike.
+        stacked = keys.new_empty((2, *keys.shape))
+        stacked[0] = keys
+        stacked[1] = self.cross_v(memory).view(shape).transpose(1, 2)
+        return stacked
 
     def prefill_cached(
         self, tgt: Tensor, self_rope_q: Tensor, cross_rope_q: Tensor, cache: DecoderCache, layer: int
@@ -848,7 +866,7 @@ class RoPEDecoderLayer(nn.Module):
             Layer output of the same shape as ``tgt``.
         """
         q, k, v = self._cached_self_projections(tgt, self_rope_q, cache.projections[layer])
-        keys, values = cache.self_kv[:, layer]
+        keys, values = cache.self_kv[layer]
         steps = tgt.size(1)
         # Each beam starts from the same seed. Broadcasting avoids an expanded prefill.
         for history, seed in ((keys, k), (values, v)):
@@ -878,7 +896,7 @@ class RoPEDecoderLayer(nn.Module):
             Layer output of the same shape as ``tgt``.
         """
         q, k, v = self._cached_self_projections(tgt, self_rope_q, cache.projections[layer])
-        keys, values = cache.self_kv[:, layer]
+        keys, values = cache.self_kv[layer]
         position = cache.length
         keys[..., position : position + 1, :] = k
         values[..., position : position + 1, :] = v
@@ -931,18 +949,21 @@ class RoPEDecoderLayer(nn.Module):
     ) -> Tensor:
         """Apply the self-attention output, cross-attention to the spectrum and the feed-forward block."""
         rows, steps, dim = tgt.shape
-        tgt = tgt + self.dropout1(self.self_o(self_attention.transpose(1, 2).reshape_as(tgt)))
+        projections = cache.projections[layer]
+        self_attention = self_attention.transpose(1, 2).reshape_as(tgt)
+        tgt = tgt + self.dropout1(F.linear(self_attention, projections.self_out_weight, projections.self_out_bias))
 
         # Stack each spectrum's beams along the query axis so they share its encoder keys and values.
-        cross_keys, cross_values = cache.cross_kv[:, layer]
-        q = self.cross_q(self.norm2(tgt)).view(rows, steps, self.n_head, self.head_dim)
-        q = apply_rope(q, cross_rope_q).reshape(cross_keys.size(0), -1, self.n_head, self.head_dim).transpose(1, 2)
+        cross_keys, cross_values = cache.cross_kv[layer]
+        q = F.linear(self.norm2(tgt), projections.cross_query_weight, projections.cross_query_bias)
+        q = apply_rope(q.view(rows, steps, self.n_head, self.head_dim), cross_rope_q)
+        q = q.reshape(cross_keys.size(0), -1, self.n_head, self.head_dim).transpose(1, 2)
         out = F.scaled_dot_product_attention(q, cross_keys, cross_values, attn_mask=cache.cross_mask)
-        tgt = tgt + self.dropout2(self.cross_o(out.transpose(1, 2).reshape(rows, steps, dim)))
+        out = out.transpose(1, 2).reshape(rows, steps, dim)
+        tgt = tgt + self.dropout2(F.linear(out, projections.cross_out_weight, projections.cross_out_bias))
 
         hidden = self.norm3(tgt)
-        gate_up = cache.projections[layer].gate_up
-        if gate_up is not None:
-            gate, up = F.linear(hidden, gate_up).chunk(2, dim=-1)
-            return tgt + self.ffn.dropout(self.ffn.w_down(F.silu(gate) * up))
+        if projections.gate_up is not None:
+            gate, up = F.linear(hidden, projections.gate_up).chunk(2, dim=-1)
+            return tgt + self.ffn.dropout(F.linear(F.silu(gate) * up, projections.down))
         return tgt + self.ffn(hidden)

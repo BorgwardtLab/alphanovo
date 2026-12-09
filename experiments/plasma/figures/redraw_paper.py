@@ -1,4 +1,4 @@
-"""Redraw the 18-donor plasma figures and export Supplementary Data 1.
+"""Redraw the plasma cohort figures and export Supplementary Data 1.
 
 Run from the repository root with the completed cohort inputs::
 
@@ -23,9 +23,9 @@ from experiments.plasma.provenance.provenance_common import load_config
 
 def main(
     output_dir: Path = typer.Option(..., file_okay=False),
-    config_path: Path = typer.Option(Path("experiments/plasma/dia_pseudo_fdr.yaml"), exists=True, dir_okay=False),
+    config_path: Path = typer.Option(Path("experiments/plasma/dia_entrapment.yaml"), exists=True, dir_okay=False),
 ) -> None:
-    """Write Figure 4, both data-driven supplementary figures and the seven data tables.
+    """Write Figure 4, the data-driven supplementary figures and the data tables.
 
     Parameters
     ----------

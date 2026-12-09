@@ -19,12 +19,12 @@ from typing import Annotated
 import pandas as pd
 import typer
 
-from alphanovo.utils.dia_report import DIAReportPolicy, read_accepted_report
 from alphanovo.utils.io import write_tsv_atomic
+from experiments.plasma.accepted_report import read_accepted_report
 from experiments.plasma.provenance.provenance_common import load_config
 
 
-def search_counts(directory: Path, policy: DIAReportPolicy) -> dict[str, int]:
+def search_counts(directory: Path, policy: dict) -> dict[str, int]:
     """Count accepted peptide sequences, final observations and first-pass omissions.
 
     Parameters
@@ -32,8 +32,8 @@ def search_counts(directory: Path, policy: DIAReportPolicy) -> dict[str, int]:
     directory : pathlib.Path
         DIA-NN search directory containing the first-pass and final reports,
         empirical library and search log.
-    policy : DIAReportPolicy
-        Thresholds applied to both reports.
+    policy : dict
+        Acceptance limits applied to both reports, as in :func:`read_accepted_report`.
 
     Returns
     -------
@@ -81,7 +81,7 @@ def main(
         Analysis configuration supplying the acceptance policy.
     """
     searches = {"uniprot_relaxed": reference, "bcr_relaxed": bcr_relaxed, "bcr_no_prot_inf": bcr_disabled}
-    policy = DIAReportPolicy(**load_config(config_path, "acceptance_policy"))
+    policy = load_config(config_path, "acceptance_policy")
     counts = pd.DataFrame([{"search": label, **search_counts(path, policy)} for label, path in searches.items()])
     write_tsv_atomic(counts, output)
 

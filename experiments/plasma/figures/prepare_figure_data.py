@@ -17,18 +17,18 @@ from experiments.plasma.figures import prepare_pep_distribution, prepare_search_
 from experiments.plasma.provenance.provenance_common import load_config
 
 PARTIAL_ALIGNMENT_CATEGORIES = ("uniref90", "ncbi_partial_ig", "ncbi_partial_other")
-INNER_ORDER = ("reference", "airr", "ncbi_ig", "ncbi_other", "no_direct")
+INNER_ORDER = ("canonical", "airr", "ncbi_ig", "ncbi_other", "no_direct")
 OUTER_ORDER = (
-    "reference",
+    "canonical",
     "airr",
     "ncbi_ig",
     "ncbi_other",
     "partial_alignment",
-    "inferred_airr_fwr9_plus",
-    "inferred_airr_fwr8",
-    "inferred_airr_fwr7",
-    "inferred_airr_fwr6",
-    "inferred_airr_fwr5",
+    "inferred_airr_fr9_plus",
+    "inferred_airr_fr8",
+    "inferred_airr_fr7",
+    "inferred_airr_fr6",
+    "inferred_airr_fr5",
     "unassigned",
 )
 
@@ -65,7 +65,7 @@ def run(config: dict, output_dir: Path) -> None:
         raise typer.BadParameter("Figure output directory must not already exist", param_hint="--output-dir")
     output_dir.mkdir(parents=True)
     configure_logging(output_dir / "figure.log")
-    cascade_dir = Path(settings["cascade_dir"])
+    cascade_dir = Path(config["provenance"]["output_dir"])
     assignments = pd.read_csv(
         cascade_dir / "peptide_provenance.tsv", sep="\t", usecols=["peptide", "provenance"], keep_default_na=False
     )
@@ -77,7 +77,7 @@ def run(config: dict, output_dir: Path) -> None:
     supplement = output_dir / "supplementary"
     supplement.mkdir(exist_ok=True)
     _write_framework_tables(supplement, support_analysis)
-    matching = Path(settings["ig_input_dir"])
+    matching = Path(config["provenance"]["airr_matching_dir"])
     observations = pd.read_csv(matching / "observations.tsv", sep="\t", usecols=["plasma_donor", "peptide"])
     support = pd.read_csv(matching / "airr_support.tsv", sep="\t", usecols=["airr_donor", "peptide", "evidence"])
     imgt_placements = Path(settings["imgt_placements"])
@@ -92,7 +92,7 @@ def run(config: dict, output_dir: Path) -> None:
     population = _donor_peptide_population(observations, support, annotations, assignments)
     _write_donor_counts(population, output_dir)
     own_matches = population.loc[population.own_repertoire, ["peptide", "plasma_donor"]]
-    _, coverage = _own_airr_coverage(own_matches, pd.read_csv(imgt_placements, sep="\t", keep_default_na=False))
+    coverage = _own_airr_coverage(own_matches, pd.read_csv(imgt_placements, sep="\t", keep_default_na=False))
     coverage.to_csv(output_dir / "own_airr_imgt_coverage.tsv", sep="\t", index=False)
     logger.info("Prepared figure data for {} peptides in {}", len(annotations), output_dir)
 
@@ -109,8 +109,8 @@ def _write_framework_tables(supplement: Path, analysis: FrameworkCounts) -> None
 
 def _support_display_category(support: int) -> str:
     if support <= 8:
-        return f"inferred_airr_fwr{support}"
-    return "inferred_airr_fwr9_plus"
+        return f"inferred_airr_fr{support}"
+    return "inferred_airr_fr9_plus"
 
 
 def _inferred_support_analysis(cascade_dir: Path) -> FrameworkCounts:
@@ -148,8 +148,8 @@ def _inferred_support_analysis(cascade_dir: Path) -> FrameworkCounts:
         raise ValueError("Every inferred peptide must retain at least one framework copy record")
     support = associations.peptide.map(maximum)
     tiers = {
-        **{f"fwr{level}_peptides": support.eq(level) for level in range(5, 9)},
-        "fwr9_plus_peptides": support.ge(9),
+        **{f"fr{level}_peptides": support.eq(level) for level in range(5, 9)},
+        "fr9_plus_peptides": support.ge(9),
     }
     records = associations.assign(**tiers).groupby(record_keys, as_index=False)
     framework_sequences = records.agg(
@@ -157,21 +157,13 @@ def _inferred_support_analysis(cascade_dir: Path) -> FrameworkCounts:
         **{key: (key, "sum") for key in tiers},
         match_groups=("match_groups", "sum"),
     ).sort_values(["distinct_peptides", "match_groups", *record_keys], ascending=[False, False, True, True, True, True])
-    record_counts = {
-        **{f"{source}_copy_records": associations.framework_source.eq(source) for source in ("airr", "ncbi")},
-        **{f"fwr{level}_copy_records": associations.framework_region.eq(f"FR{level}") for level in range(1, 5)},
-    }
-    peptides = associations.assign(
-        framework_support=support, support_tier=associations.peptide.map(categories), **record_counts
-    )
     peptide_framework_copies = (
-        peptides.groupby("peptide", as_index=False)
+        associations.assign(framework_support=support)
+        .groupby("peptide", as_index=False)
         .agg(
             framework_support=("framework_support", "first"),
-            support_tier=("support_tier", "first"),
             distinct_framework_copy_records=("peptide", "size"),
             distinct_literal_framework_sequences=("framework_sequence", "nunique"),
-            **{key: (key, "sum") for key in record_counts},
         )
         .sort_values(["distinct_framework_copy_records", "peptide"], ascending=[False, True])
     )
@@ -187,12 +179,11 @@ def _assign_display_categories(annotations: pd.DataFrame, support_categories: di
     inferred = set(annotations.loc[annotations.provenance.eq("inferred_airr"), "peptide"])
     if set(support_categories) != inferred:
         raise ValueError("Inferred IG support categories do not partition the inferred population")
-    display_provenance = annotations.provenance.replace({"canonical": "reference"})
-    annotations["inner_category"] = display_provenance.where(
-        display_provenance.isin(("reference", "ncbi_ig", "ncbi_other", "airr")),
+    annotations["inner_category"] = annotations.provenance.where(
+        annotations.provenance.isin(("canonical", "ncbi_ig", "ncbi_other", "airr")),
         "no_direct",
     )
-    annotations["outer_category"] = display_provenance.replace(
+    annotations["outer_category"] = annotations.provenance.replace(
         dict.fromkeys(PARTIAL_ALIGNMENT_CATEGORIES, "partial_alignment")
     )
     inferred_rows = annotations.provenance.eq("inferred_airr")
@@ -264,7 +255,7 @@ def _ring_counts(annotations: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def _own_airr_coverage(eligible: pd.DataFrame, placements: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+def _own_airr_coverage(eligible: pd.DataFrame, placements: pd.DataFrame) -> pd.DataFrame:
     pair_keys = ["peptide", "plasma_donor"]
     selected = placements.merge(eligible, on=pair_keys, validate="many_to_one")
     selected = selected.loc[selected.display_positions.fillna("").ne("")].copy()
@@ -274,11 +265,8 @@ def _own_airr_coverage(eligible: pd.DataFrame, placements: pd.DataFrame) -> tupl
     if not bins.display_position.between(1, 128).all():
         raise ValueError("Schematic IMGT positions must be within 1-128")
     bins = bins.drop_duplicates([*pair_keys, "locus", "display_position"])
-    mapped = selected[pair_keys].drop_duplicates().assign(placed=True)
-    eligible = eligible.merge(mapped, on=pair_keys, how="left", validate="one_to_one")
-    eligible["placed"] = eligible.placed.notna()
     coverage = bins.groupby(["locus", "display_position"]).size()
-    return eligible, coverage.rename("donor_peptide_pairs").reset_index()
+    return coverage.rename("donor_peptide_pairs").reset_index()
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ from matplotlib.transforms import blended_transform_factory
 from alphanovo.utils.figures.colors import INK, LIGHT_GREY, MUTED, tint
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style, thousands_ticks
-from alphanovo.utils.figures.layout import page_point, page_rect, page_size_pt, panel_letter, save_artwork, text_width
+from alphanovo.utils.figures.layout import page_rect, page_size_pt, save_artwork, text_width, write_panel_letters
 from alphanovo.utils.figures.units import MM_PER_INCH
 from experiments.plasma.figures.plasma_palette import SEARCH_COLORS
 
@@ -104,19 +104,13 @@ def supplement_panel(counts: pd.DataFrame) -> plt.Figure:
         - (len(PANELS) - 1) * panel_gap
     )
     top = padding
+    panels = {}
     for letter, (title, labels), fraction, rows in zip("abc", PANELS, (0.25, 0.5, 0.25), strip_rows, strict=True):
-        baseline = top + letter_size
-        panel_letter(figure, padding, baseline, letter)
-        figure.text(
-            *page_point(figure, key_left, baseline),
-            title,
-            va="baseline",
-            fontweight="bold",
-            fontsize=plot_settings.axes["title_size"],
-        )
         top += title_band
         plot_height = fraction * plot_space
         axis = figure.add_axes(page_rect(figure, plot_left, top, plot_width, plot_height))
+        axis.set_title(title)
+        panels[letter] = axis
         panel_counts = values[[column for column in labels if column in COUNT_MARKERS]]
         _set_count_axis(axis, panel_counts)
         axis.vlines(
@@ -138,6 +132,8 @@ def supplement_panel(counts: pd.DataFrame) -> plt.Figure:
         if letter == "c":
             _draw_donor_axis(strip, values.index, key_left, rows - 1)
         top += strip_height + panel_gap
+    figure.canvas.draw()
+    write_panel_letters(figure, panels, dict.fromkeys(panels, padding), [(letter, letter) for letter in panels])
     return figure
 
 
@@ -171,7 +167,7 @@ def _draw_series_and_counts(
         if column in COUNT_MARKERS:
             style = {
                 "marker": COUNT_MARKERS[column],
-                "color": tint(INK, 0.25) if column == "all_private_peptides" else SEARCH_COLORS["alphanovo"],
+                "color": tint(INK, 0.25) if column == "all_private_peptides" else SEARCH_COLORS["AlphaNovo"],
                 "s": plot_settings.marker_areas["medium"],
                 "linewidths": 0,
                 "clip_on": False,

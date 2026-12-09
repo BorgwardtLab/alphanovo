@@ -24,7 +24,7 @@ def main(
     figure_data_dir: Path = typer.Option(..., exists=True, file_okay=False),
     output_dir: Path = typer.Option(..., file_okay=False),
 ) -> None:
-    """Export the seven plasma data tables and their source multiplicity summary.
+    """Export the plasma data tables and their source multiplicity summary.
 
     Parameters
     ----------
@@ -42,16 +42,12 @@ def run(config: dict, figure_dir: Path, output_dir: Path) -> None:
     """Export the supplementary tables and manuscript source multiplicities."""
     if output_dir.exists():
         raise typer.BadParameter("Supplementary data directory must not already exist", param_hint="--output-dir")
-    figure = config["figure4"]
     data = config["supplementary_data"]
     supplement = figure_dir / "supplementary"
-    matching = Path(figure["ig_input_dir"])
+    matching = Path(config["provenance"]["airr_matching_dir"])
     copies = _read_tsv(supplement / "inferred_peptide_framework_copy_counts.tsv")
     frameworks = _read_tsv(supplement / "inferred_framework_sequence_distribution.tsv").drop(columns="match_groups")
     associations = _read_tsv(supplement / "peptide_framework_associations.tsv")
-    # Framework matching names regions FR1-FR4; the supplementary tables use the manuscript's FWR.
-    for table in (frameworks, associations):
-        table["framework_region"] = table.framework_region.str.replace("FR", "FWR", regex=False)
     peptides = (
         _read_tsv(figure_dir / "peptide_evidence.tsv")[["peptide", "provenance"]]
         .merge(
@@ -79,7 +75,7 @@ def run(config: dict, figure_dir: Path, output_dir: Path) -> None:
     direct = support.loc[support.evidence.eq("direct")].rename(columns={"airr_donor": "donor"})
     donor_evidence = _donor_evidence(observations, direct)
     entrapment = _pooled_entrapment(Path(data["entrapment_counts"]), set(observations.plasma_donor))
-    summary = _data_summary(peptides, frameworks, direct, Path(figure["cascade_dir"]) / "ncbi/matches.tsv")
+    summary = _data_summary(peptides, frameworks, direct, Path(config["provenance"]["output_dir"]) / "ncbi/matches.tsv")
 
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output_dir.parent) as temporary:
@@ -117,6 +113,7 @@ def _donor_evidence(observations: pd.DataFrame, direct: pd.DataFrame) -> pd.Data
 
 def _pooled_entrapment(path: Path, plasma_donors: set[str]) -> pd.DataFrame:
     counts = _read_tsv(path)
+    counts = counts.loc[counts.panel.eq("alphanovo")]
     donors = set(counts.loc[counts.scope.eq("run"), "Run"].map(airr_inputs.donor_from_run))
     if donors != plasma_donors:
         raise ValueError(f"Entrapment runs and plasma observations differ by donor: {sorted(donors ^ plasma_donors)}")
@@ -142,6 +139,7 @@ def _data_summary(
     airr = direct.loc[direct.peptide.isin(assigned)].groupby("peptide").candidate_targets.sum()
     record_keys = ["peptide", "source_fasta", "accession", "sequence_id"]
     ncbi = pd.read_csv(ncbi_matches_path, sep="\t", usecols=record_keys, keep_default_na=False)
+    ncbi = ncbi.loc[ncbi.peptide.isin(peptides.loc[peptides.provenance.isin(("ncbi_ig", "ncbi_other")), "peptide"])]
     source_counts = {"airr": airr, "ncbi": ncbi.drop_duplicates().groupby("peptide").size()}
     copies = peptides.distinct_framework_records.dropna()
     return {

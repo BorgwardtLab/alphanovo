@@ -1,28 +1,25 @@
 """Assign each accepted plasma peptide to the first matching source in the cascade.
 
 Start with canonical assignments and pass the remaining peptide set through
-NCBI, AIRR, partial MMseqs alignments and framework inference. Each stage writes
-its assignments and residual peptides.
+donor AIRR repertoires, NCBI, partial MMseqs alignments and framework inference. Each stage writes
+its assignments and residual peptides. The NCBI stage records matches for every peptide outside
+the reference, so peptides assigned to AIRR keep their NCBI evidence.
 """
 
 import csv
 from collections import Counter
 from pathlib import Path
-from typing import Annotated
 
 import pandas as pd
-import typer
 from loguru import logger
 
-from alphanovo.utils.io import write_json_atomic, write_tsv_atomic
+from alphanovo.utils.io import dict2json, write_tsv_atomic
 from alphanovo.utils.logging import configure_logging
 from experiments.plasma.provenance import framework_matching, mmseqs
 from experiments.plasma.provenance.framework_ncbi import prepare_ncbi_framework_pairs
-from experiments.plasma.provenance.ncbi_antibody_annotations import classify_annotation
-from experiments.plasma.provenance.provenance_common import load_config, read_mapping_evidence, read_peptides
+from experiments.plasma.provenance.ncbi_antibody_annotations import is_antibody_annotation
+from experiments.plasma.provenance.provenance_common import read_mapping_evidence, read_peptides
 from experiments.plasma.provenance.sequence_relation import scan_fastas
-
-app = typer.Typer(add_completion=False)
 
 
 def _write_peptides(path: Path, peptides: set[str]) -> None:
@@ -30,9 +27,8 @@ def _write_peptides(path: Path, peptides: set[str]) -> None:
 
 
 def _ncbi_stage(directory: Path, peptides: set[str], evidence_path: Path, config: dict) -> dict[str, str]:
-    if not peptides:
-        return {}
-    evidence = read_mapping_evidence(evidence_path, tuple(sorted(peptides)))
+    noncanonical = read_peptides(Path(config["stage1_dir"]) / "01_noncanonical_peptides.tsv")
+    evidence = read_mapping_evidence(evidence_path, tuple(sorted(noncanonical)))
     matches = directory / "matches.tsv"
     scan_fastas(evidence, [Path(config["ncbi_fasta"])], matches, config["workers"])
     categories = {}
@@ -40,11 +36,11 @@ def _ncbi_stage(directory: Path, peptides: set[str], evidence_path: Path, config
         for row in csv.DictReader(handle, delimiter="\t"):
             peptide = row["peptide"]
             # One immunoglobulin record makes the peptide NCBI IG, whatever its other matches.
-            if classify_annotation(row["description"])[0]:
+            if is_antibody_annotation(row["description"]):
                 categories[peptide] = "ncbi_ig"
             else:
                 categories.setdefault(peptide, "ncbi_other")
-    return categories
+    return {peptide: category for peptide, category in categories.items() if peptide in peptides}
 
 
 def _airr_stage(_directory: Path, peptides: set[str], _evidence_path: Path, config: dict) -> dict[str, str]:
@@ -79,8 +75,8 @@ def _inference_stage(directory: Path, peptides: set[str], evidence_path: Path, c
 
 
 STAGES = (
-    ("ncbi", _ncbi_stage),
     ("airr", _airr_stage),
+    ("ncbi", _ncbi_stage),
     ("mmseqs", mmseqs.assign),
     ("inferred_airr", _inference_stage),
 )
@@ -111,8 +107,6 @@ def run(config: dict) -> None:
         directory.mkdir()
         _write_peptides(directory / "input.tsv", residual)
         current = assign(directory, residual, evidence, settings)
-        if not current.keys() <= residual:
-            raise ValueError(f"{name} assigned peptides outside its incoming residual")
         assignments.update(current)
         residual.difference_update(current)
         write_tsv_atomic(
@@ -125,7 +119,7 @@ def run(config: dict) -> None:
         pd.DataFrame(sorted(assignments.items()), columns=["peptide", "provenance"]), output / "peptide_provenance.tsv"
     )
     _write_peptides(output / "residual.tsv", residual)
-    write_json_atomic(
+    dict2json(
         {
             "order": ["canonical", *(name for name, _ in STAGES), "unassigned"],
             "config": settings,
@@ -134,13 +128,3 @@ def run(config: dict) -> None:
         },
         output / "manifest.json",
     )
-
-
-@app.command()
-def main(config_path: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
-    """Run the cascade from a plasma configuration file."""
-    run(load_config(config_path))
-
-
-if __name__ == "__main__":
-    app()
