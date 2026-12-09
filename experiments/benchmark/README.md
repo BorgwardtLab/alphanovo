@@ -216,6 +216,11 @@ uv run python -m experiments.benchmark.compositing.render_regime_curves \
   --figure-data "$figure_dir/cache/base_figure_data.zip" \
   --psm-root "$CAMPAIGN_ROOT/scored/species" \
   --output-dir "$CAMPAIGN_ROOT/figures/supplementary"
+
+uv run python -m experiments.benchmark.compositing.render_score_densities \
+  --before AlphaNovo --after AlphaNovo-head \
+  --psm-root "$CAMPAIGN_ROOT/scored/species" \
+  --output-dir "$CAMPAIGN_ROOT/figures/score_densities"
 ```
 
 Figure 2 shows accepted PSM counts at ≤5% pseudo-FDR, precision–coverage curves
@@ -231,6 +236,9 @@ counts to `statistics.csv`.
 `render_unfiltered_bars` shows peptide recall and precision before score filtering.
 `render_regime_curves` plots precision–recall, precision–coverage and
 recall–coverage at every native-score threshold for each of the three regimes.
+`render_score_densities` scores the same AlphaNovo predictions by the beam score and by
+the confidence head. For each regime it draws the score histograms of correct and
+incorrect PSMs and the calibration curve of both scores.
 
 The PTM supplement shows peptide recall for the head-to-head and capability
 comparisons. Run the renderer once per family with `--min-psms 0` to include sparsely
