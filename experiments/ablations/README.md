@@ -77,22 +77,24 @@ uv run --no-sync python -m experiments.ablations.training.massive_observed \
 
 From the repository root, preview one variant with `--cfg job --resolve`, check all
 variants with a short run, then submit the full study. The `full/reference` preset
-requests two eight-B200 DAIS nodes per variant.
+requests two eight-B200 DAIS nodes per variant and forwards `ALPHANOVO_ABLATION_ROOT`
+into the jobs, because DAIS does not export the submitting environment.
+Prepare the observed-only, data-scaling and MassIVE-KB data first.
 
 ```bash
-variants=rope_off,pseudo_none,rope_off_pseudo_none,loss_ce_only,precursor_instrument_no_swap,augmentation_none,token_dropout_none,data_fraction_25,data_fraction_50,model_d256,model_layers_6
+variants=rope_off,pseudo_none,rope_off_pseudo_none,loss_ce_only,precursor_instrument_no_swap,augmentation_none,token_dropout_none,data_fraction_25,data_fraction_50,model_d256,model_layers_6,bootstrap_none,massive_deleaked
 uv run --no-sync python -m scripts.train --multirun \
   "+ablations/training=$variants" +ablations/training/full=reference \
   training.max_steps=600 training.val_check_interval=0.02 debug.limit_val_batches=20 \
   training.checkpoint.every_n_train_steps=500 \
   logs.wandb.enable=false hydra.launcher.timeout_min=45 \
-  'logs.prefix=${oc.env:ALPHANOVO_ABLATION_ROOT}/training-check'
+  "logs.prefix=$ALPHANOVO_ABLATION_ROOT/training-check"
 
 uv run --no-sync python -m scripts.train --multirun \
-  "+ablations/training=$variants" +ablations/training/full=reference
+  "+ablations/training=$variants" +ablations/training/full=reference \
+  +hydra.launcher.additional_parameters.dependency=aftercorr:<check-job>
 ```
 
-Submit `bootstrap_none` and `massive_deleaked` once their data are prepared. Add
-`+hydra.launcher.additional_parameters.dependency=afterok:<job>` to start a run only
-after its preparation or check succeeds. Keep the checkout unchanged until its jobs
-finish.
+`aftercorr` starts each full run only after the check with the same array index
+succeeds, so both commands must list the variants in the same order. Keep the
+checkout unchanged until its jobs finish.

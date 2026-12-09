@@ -5,6 +5,11 @@ defaults:
   - override /hydra/launcher: slurm_dais_h200_gpu
   - _self_
 
+# Set here as well as in the variant base: Hydra places the sweep and Submitit logs
+# before applying the swept variant config.
+logs:
+  prefix: ${oc.env:ALPHANOVO_ABLATION_ROOT}/training
+
 hydra:
   launcher:
     name: alphanovo-ablation
@@ -27,3 +32,5 @@ hydra:
     setup:
       - export OMP_NUM_THREADS="$SLURM_CPUS_PER_TASK" MKL_NUM_THREADS="$SLURM_CPUS_PER_TASK"
       - export DDP_TIMEOUT_SECONDS=600
+      # DAIS sets SBATCH_EXPORT, so the submitting shell's study root must be forwarded.
+      - export ALPHANOVO_ABLATION_ROOT=${oc.env:ALPHANOVO_ABLATION_ROOT}
