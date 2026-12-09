@@ -30,7 +30,6 @@ from experiments.benchmark.prepare import (
     CohortSelection,
     count_values,
     finish_preparation,
-    set_model_precursor_mz,
     write_prepared_inputs,
 )
 
@@ -288,7 +287,6 @@ def _prepare_reference(
     result[columns_added] = metadata[columns_added]
     result.loc[:, columns_existing] = metadata[columns_existing]
     result["charge"] = result.charge_observed
-    set_model_precursor_mz(result, source=directory)
     result = result.drop(columns=["mod_seq_charge_hash"], errors="ignore")
     assert result.spec_idx.tolist() == frame.spec_idx.tolist(), "Reference order changed"
     lengths = acquired_spectra.mzs.map(len).to_numpy(dtype=np.int64)
@@ -337,7 +335,6 @@ def _write_outputs(
         "reference_spectra": len(references.drop_duplicates(["source_file", "source_spectrum_id"])),
         "unknown_charge_entries": int((~available).sum()),
         "charge_disagreements": int((available & (reference.charge_reference != reference.charge_observed)).sum()),
-        "precursor_mz_disagreements": int(reference.precursor_mz.ne(reference.precursor_mz_reference).sum()),
     }
 
     return report, references, mapping

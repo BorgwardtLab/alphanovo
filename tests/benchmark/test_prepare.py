@@ -18,7 +18,7 @@ from experiments.benchmark.prepare import (
     _fragment_indices,
     app,
     prepare,
-    set_model_precursor_mz,
+    validate_precursor_mz_observed,
     write_prepared_inputs,
 )
 from experiments.benchmark.scoring import score_predictions
@@ -112,10 +112,9 @@ def test_fragment_assembly_preserves_reordered_and_repeated_spectra(fragment_lib
     assert references.source_spectrum_id.tolist() == ["2", "0", "2"]
     assert references.sequence.tolist() == ["ACDE", "PEPTIDE", "MPEP"]
     expected_mz = original.precursor_mz_observed.tolist()
-    assert prepared.precursor_df.precursor_mz.tolist() == expected_mz
+    assert prepared.precursor_df.precursor_mz_observed.tolist() == expected_mz
     assert [float(params["pepmass"]) for params in iter_mgf_metadata(tmp_path / "selected.mgf")] == expected_mz
-    assert references.precursor_mz_reference.tolist() == original.precursor_mz.tolist()
-    assert prepared.precursor_df.precursor_mz_reference.tolist() == original.precursor_mz.tolist()
+    assert prepared.precursor_df.precursor_mz.tolist() == original.precursor_mz.tolist()
     assert mapping.groupby("input_format").size().to_dict() == {"hdf": 3, "mgf": 3}
     pd.testing.assert_frame_equal(fragment_library.precursor_df, original)
 
@@ -237,7 +236,7 @@ def test_prepared_formats_preserve_two_labels_and_overlapping_native_ids(prepare
 def test_preparation_requires_observed_precursor_mz():
     frame = pd.DataFrame({"precursor_mz": [500.0]})
     with pytest.raises(ValueError, match="release: precursor_mz_observed is required"):
-        set_model_precursor_mz(frame, source="release")
+        validate_precursor_mz_observed(frame, source="release")
 
 
 @pytest.mark.parametrize(

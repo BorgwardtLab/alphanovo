@@ -153,6 +153,7 @@ def test_ptm_strata_keep_full_labels_and_write_equivalent_prepared_formats(ptm_s
             group = handle["library/precursor_df"]
             for column in ("source_file", "source_spectrum_id", "sequence", "mods", "mod_sites"):
                 assert group[column].asstr()[:].tolist() == selected[column].tolist()
+            assert set(group["precursor_mz"][:]) == {999.0}
         metadata = iter_mgf_metadata(path.with_suffix(".mgf"))
         for entry, psm in zip(metadata, selected.itertuples(), strict=True):
             sequence, mods, sites, _ = parse_modified_sequence(entry["seq"])

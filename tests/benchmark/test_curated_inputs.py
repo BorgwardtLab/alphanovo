@@ -16,7 +16,6 @@ def curated_hdf(tmp_path: Path) -> Path:
         for name, values in {
             "source_file": ["a.raw", "a.raw", "b.raw"],
             "source_spectrum_id": ["0007", "opaque=8,a", "0007"],
-            "precursor_mz": [500.2, 600.3, 700.4],
             "precursor_mz_observed": [500.2, 600.3, 700.4],
             "charge": [2.0, 0.0, 3.0],
             "charge_observed": [2.0, 0.0, 3.0],
@@ -59,7 +58,6 @@ def test_validation_preserves_labeled_unknown_charge_spectra(curated_hdf, mode, 
     [
         ("sequence", "", "a.raw/0007: a nonempty reference label is required"),
         ("mods", "Phospho@S", "a.raw/0007: Modification names and sites must both be supplied"),
-        ("precursor_mz", 999.0, "differs from acquisition"),
         ("charge", 3.0, "differs from acquisition"),
         ("precursor_mz_observed", np.nan, "invalid observed precursor m/z"),
         ("charge_observed", -1.0, "invalid observed precursor charge"),

@@ -187,13 +187,13 @@ def count_values(values: np.ndarray, dtype: np.dtype) -> np.ndarray:
     return converted if np.array_equal(converted, values) else values
 
 
-def set_model_precursor_mz(frame: pd.DataFrame, *, source: str | Path) -> None:
-    """Set the native model input and retain the original library m/z.
+def validate_precursor_mz_observed(frame: pd.DataFrame, *, source: str | Path) -> None:
+    """Require a finite positive acquisition precursor m/z for every spectrum.
 
     Parameters
     ----------
     frame : pandas.DataFrame
-        Preparation copy with acquisition identities. Updated in place.
+        Preparation copy with acquisition identities.
     source : str or pathlib.Path
         Input name for reporting a missing precursor column.
     """
@@ -207,9 +207,6 @@ def set_model_precursor_mz(frame: pd.DataFrame, *, source: str | Path) -> None:
             f"{frame.source_file.iloc[index]}, spectrum {frame.source_spectrum_id.iloc[index]}: "
             f"invalid {column} {values[index]}."
         )
-    if "precursor_mz" in frame and "precursor_mz_reference" not in frame:
-        frame["precursor_mz_reference"] = frame["precursor_mz"]
-    frame["precursor_mz"] = frame[column]
 
 
 def _fragment_indices(frame: pd.DataFrame, fragments_count: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -341,7 +338,7 @@ def write_prepared_inputs(  # noqa: PLR0913 - explicit cohort, selection and sou
         frame["source_spectrum_id"] if "source_spectrum_id" in frame else frame["spec_idx"].astype(str)
     )
     validate_spectrum_identity(frame, where=name)
-    set_model_precursor_mz(frame, source=name)
+    validate_precursor_mz_observed(frame, source=name)
     labels_kept = np.ones(len(frame), dtype=bool) if label_filter is None else label_filter.kept(frame)
     frame = _select_psms(frame, excluded_backbones, selection, labels_kept)
     if frame.empty:
@@ -364,11 +361,7 @@ def write_prepared_inputs(  # noqa: PLR0913 - explicit cohort, selection and sou
     path_hdf = destination / f"{name}.hdf"
     path_mgf = destination / f"{name}.mgf"
     _write_native_files(frame, library.fragment_df, path_hdf, path_mgf, rt_unit)
-    annotations = [
-        column
-        for column in ("rawbase", "scan", "sample", "peptide_unmod", "hla", "dr", "precursor_mz_reference")
-        if column in frame
-    ]
+    annotations = [column for column in ("rawbase", "scan", "sample", "peptide_unmod", "hla", "dr") if column in frame]
     references = frame[[*PSM_KEYS, *annotations, "source_input_entry_id", "source_input_position"]].assign(
         dataset=dataset,
         species=species,

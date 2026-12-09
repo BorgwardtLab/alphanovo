@@ -29,7 +29,6 @@ def validate_hdf(path: Path, *, precursor_match_mode: str = "ppm") -> None:
     with h5py.File(path, "r") as handle:
         group = handle["library/precursor_df"]
         required = {
-            "precursor_mz",
             "precursor_mz_observed",
             "charge",
             "charge_observed",
@@ -54,8 +53,6 @@ def validate_hdf(path: Path, *, precursor_match_mode: str = "ppm") -> None:
             raise ValueError(f"{path}: invalid observed precursor m/z")
         if not np.all(np.isnan(charge) | (np.isfinite(charge) & (charge >= 0) & (charge == np.floor(charge)))):
             raise ValueError(f"{path}: invalid observed precursor charge")
-        if not np.array_equal(group["precursor_mz"][:], mz):
-            raise ValueError(f"{path}: model precursor m/z differs from acquisition m/z")
         model_charge = group["charge"][:]
         unavailable = (np.isnan(charge) | (charge == 0)) & (np.isnan(model_charge) | (model_charge == 0))
         if not np.all((model_charge == charge) | unavailable):

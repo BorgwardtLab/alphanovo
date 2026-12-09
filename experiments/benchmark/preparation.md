@@ -19,9 +19,8 @@ retention-time unit. MGF source times are seconds; HDF sources retain their own
 units, and preparation converts minutes to seconds for the MGF export.
 
 Preparation requires `precursor_mz_observed`, which MGF and mzML import and AlphaBase
-raw-spectrum annotation supply. It exports this acquisition m/z as MGF `PEPMASS`
-and retains any supplied reference m/z as `precursor_mz_reference` in the HDF and
-reference table. [AlphaBase annotation](https://github.com/MannLabs/alphabase/blob/d3deb8886d15e51021a8d3610369d30f6db1b70c/alphabase/spectral_library/annotate.py#L97-L110)
+raw-spectrum annotation supply. It exports this acquisition m/z as MGF `PEPMASS`.
+A supplied reference m/z stays in `precursor_mz` of the HDF. [AlphaBase annotation](https://github.com/MannLabs/alphabase/blob/d3deb8886d15e51021a8d3610369d30f6db1b70c/alphabase/spectral_library/annotate.py#L97-L110)
 
 Exclusion files contain one bare peptide backbone per line. Preparation normalizes
 I to L when loading them.

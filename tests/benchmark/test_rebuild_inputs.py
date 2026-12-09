@@ -217,7 +217,7 @@ def test_rebuild_aligns_repeated_acquisitions_and_preserves_storage(acquisition_
     assert result.flat_frag_start_idx.dtype == np.uint32
     assert result.flat_frag_stop_idx.dtype == np.uint32
     assert result.precursor_mz_observed.tolist() == [500.0] * 3
-    assert result.precursor_mz_reference.tolist() == [600.0] * 3
+    assert result.precursor_mz.tolist() == [600.0] * 3
     for column in peaks:
         assert peaks[column].dtype == fragments[column].dtype
         np.testing.assert_array_equal(peaks[column], fragments[column])
@@ -316,7 +316,8 @@ def test_rebuild_keeps_complete_labeled_entries_and_acquisition_values(rebuild_i
         assert group["sequence"].asstr()[:].tolist() == ["PEPTIDM", "PEPTIDE"]
         assert group["mods"].asstr()[:].tolist() == reference.mods.tolist()
         assert group["mod_sites"].asstr()[:].tolist() == reference.mod_sites.tolist()
-        assert group["precursor_mz"][:].tolist() == [500.0, 500.0]
+        assert group["precursor_mz_observed"][:].tolist() == [500.0, 500.0]
+        assert group["precursor_mz"][:].tolist() == [600.0, 600.0]
         assert group["rt"][:].tolist() == [2.0, 1.0]
         assert group["rt_norm"][:].tolist() == [1.0, 0.5]
         np.testing.assert_array_equal(handle["library/fragment_df/mz"][:], [150.0, 250.0, 100.0, 200.0])

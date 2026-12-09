@@ -192,14 +192,13 @@ def _stratum_rng(seed: int, slug: str) -> random.Random:
     return random.Random(int.from_bytes(digest, "big"))  # noqa: S311 - subsampling only, not cryptographic
 
 
-def _observed_precursors(table: pa.Table) -> np.ndarray:
+def _require_observed_precursors(table: pa.Table) -> None:
     """Require measured precursor masses for labelled inference spectra."""
     if "precursor_mz_observed" not in table.column_names:
         raise ValueError("labelled Arrow spectra require precursor_mz_observed for inference")
     precursors = np.asarray(table.column("precursor_mz_observed").to_pylist(), dtype=np.float64)
     if not np.all(np.isfinite(precursors) & (precursors > 0)):
         raise ValueError("precursor_mz_observed must be finite and positive for every Arrow spectrum")
-    return precursors
 
 
 def _observed_charges(table: pa.Table) -> np.ndarray:
@@ -370,11 +369,10 @@ def prepare_holdout(  # noqa: PLR0913 - preserve explicit population and selecti
     if output_root.exists():
         raise FileExistsError(output_root)
     table = load_source(source)
-    precursor_mz = _observed_precursors(table)
+    _require_observed_precursors(table)
     charges = _observed_charges(table)
-    # Sample by the source charge, then supply acquisition values for inference.
+    # Sample by the source charge, then supply the acquisition charge for inference.
     strata, display, table = plan_strata(table)
-    table = table.set_column(table.schema.get_field_index("precursor_mz"), "precursor_mz", pa.array(precursor_mz))
     table = table.set_column(table.schema.get_field_index("charge"), "charge", pa.array(charges))
     output_root.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f".{output_root.name}-", dir=output_root.parent) as scratch:
