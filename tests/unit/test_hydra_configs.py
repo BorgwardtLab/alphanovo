@@ -7,6 +7,8 @@ from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 from pyprojroot import here
 
+from alphanovo.runtime.hardware import preset_settings
+
 
 def test_v083_data_and_two_gpu_overrides_compose() -> None:
     """Production data composes with resource overrides on a queue preset."""
@@ -36,11 +38,6 @@ def test_v083_data_and_two_gpu_overrides_compose() -> None:
 
 
 CARDS = sorted(path.stem for path in here("config/hardware").glob("*.yaml"))
-
-
-def preset_settings(card: str) -> dict[str, object]:
-    preset = OmegaConf.load(here("config/hardware") / f"{card}.yaml")
-    return {f"{group}.{key}": value for group, settings in preset.items() for key, value in settings.items()}
 
 
 @pytest.mark.parametrize("card", CARDS)

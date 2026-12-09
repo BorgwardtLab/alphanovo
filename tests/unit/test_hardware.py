@@ -54,22 +54,22 @@ def test_known_cards_name_existing_presets(card) -> None:
 
 
 @pytest.mark.parametrize(
-    ("device", "preset", "expected"),
+    ("device", "preset"),
     [
-        (H100, "h100", {"model.varlen": True, "training.precision": "bf16-mixed"}),
-        (QUADRO_RTX_5000, "rtx5000", {}),
-        (
-            CudaDevice("NVIDIA RTX PRO 6000 Blackwell Server Edition", 95.6, (12, 0)),
-            "rtx_pro_6000",
-            {"model.varlen": True, "training.precision": "bf16-mixed"},
-        ),
+        (H100, "h100"),
+        (CudaDevice("NVIDIA H200", 139.8, (9, 0)), "h200"),
+        (CudaDevice("NVIDIA B200", 178.4, (10, 0)), "b200"),
+        (CudaDevice("NVIDIA A100-SXM4-80GB", 79.1, (8, 0)), "a100"),
+        (L40S, "l40s"),
+        (QUADRO_RTX_5000, "rtx5000"),
+        (CudaDevice("NVIDIA RTX PRO 6000 Blackwell Server Edition", 95.6, (12, 0)), "rtx_pro_6000"),
+        (CudaDevice("NVIDIA H100 PCIe MIG 1g.10gb", 9.5, (9, 0)), "mig_1g"),
+        (CudaDevice("NVIDIA H100 PCIe MIG 2g.20gb", 19.5, (9, 0)), "mig_2g"),
     ],
+    ids=lambda value: value if isinstance(value, str) else "",
 )
-def test_known_card_gets_its_tuned_preset(device, preset, expected) -> None:
-    assert cuda_settings([device], flash_attn=True) == {
-        "model.varlen": False,
-        "training.precision": "16-mixed",
-    } | expected | preset_settings(preset)
+def test_known_card_gets_its_tuned_preset(device, preset) -> None:
+    assert preset_settings(preset).items() <= cuda_settings([device], flash_attn=True).items()
 
 
 @pytest.mark.parametrize(
@@ -80,39 +80,51 @@ def test_known_card_gets_its_tuned_preset(device, preset, expected) -> None:
         (CudaDevice("NVIDIA L4", 22.0, (8, 9)), False, (176, False, "bf16-mixed")),
         (CudaDevice("NVIDIA GeForce RTX 3080", 9.8, (8, 6)), True, (64, True, "bf16-mixed")),
     ],
-    ids=["mig_slice", "t4", "l4_without_flash_attn", "rtx3080"],
+    ids=["h100_name_with_less_memory", "t4", "l4_without_flash_attn", "rtx3080"],
 )
 def test_other_cards_get_settings_from_memory_and_capability(device, flash_attn, expected) -> None:
     assert cuda_settings([device], flash_attn=flash_attn) == dict(zip(AUTO_KEYS, expected, strict=True))
 
 
-def test_mixed_node_runs_the_batch_of_its_smallest_card() -> None:
-    assert cuda_settings([H100, L40S], flash_attn=True)["loaders.val_batch_size"] == 256
+def test_mixed_node_runs_the_settings_of_its_smallest_and_oldest_card() -> None:
+    assert cuda_settings([H100, T4], flash_attn=True) == dict(zip(AUTO_KEYS, (112, False, "16-mixed"), strict=True))
 
 
 @pytest.mark.parametrize(
-    ("capability", "expected"),
-    [((6, 1), False), ((7, 0), False), ((8, 9), True), ((12, 1), True), ((13, 0), True)],
+    ("capability", "arch_list", "expected"),
+    [
+        ((6, 1), CU128_ARCHES, False),
+        ((7, 0), CU128_ARCHES, False),
+        ((8, 9), CU128_ARCHES, True),
+        ((12, 1), CU128_ARCHES, True),
+        ((13, 0), CU128_ARCHES, True),
+        ((9, 0), ["gfx90a", "gfx942"], True),
+    ],
+    ids=["pascal", "volta", "ada", "blackwell_minor", "newer_major_via_ptx", "rocm_build"],
 )
-def test_runs_on_needs_machine_code_of_the_same_major_or_older_ptx(capability, expected) -> None:
-    assert runs_on(capability, CU128_ARCHES) is expected
+def test_runs_on_needs_machine_code_of_the_same_major_or_older_ptx(capability, arch_list, expected) -> None:
+    assert runs_on(capability, arch_list) is expected
 
 
-def test_gpu_without_kernels_falls_back_to_the_cpu(machine) -> None:
+@pytest.mark.parametrize("accelerator", [AUTO, "gpu"])
+def test_gpu_without_kernels_names_the_card(machine, accelerator) -> None:
     machine((GTX_1080,))
 
-    choice = detect_hardware(AUTO)
+    with pytest.raises(RuntimeError, match="no kernels for NVIDIA GeForce GTX 1080"):
+        detect_hardware(accelerator, AUTO)
 
-    assert (choice.accelerator, choice.settings) == ("cpu", CPU_SETTINGS)
 
+@pytest.mark.parametrize(
+    ("devices", "expected_batch"),
+    [([0], 256), (1, 256), ("0,", 256)],
+    ids=["index_list", "count", "index_string"],
+)
+def test_only_the_selected_gpus_count(machine, devices, expected_batch) -> None:
+    machine((H100, GTX_1080))
 
-def test_requested_gpu_is_kept_even_without_kernels(machine) -> None:
-    machine((GTX_1080,))
+    choice = detect_hardware(AUTO, devices)
 
-    choice = detect_hardware("gpu")
-
-    assert choice.accelerator is None
-    assert choice.settings["training.precision"] == "16-mixed"
+    assert choice.settings["loaders.val_batch_size"] == expected_batch
 
 
 @pytest.mark.parametrize(
@@ -127,7 +139,7 @@ def test_requested_gpu_is_kept_even_without_kernels(machine) -> None:
 def test_macs_and_cpus_get_their_settings(machine, devices, mps, accelerator, expected) -> None:
     machine(devices, mps=mps)
 
-    assert detect_hardware(accelerator).settings == expected
+    assert detect_hardware(accelerator, AUTO).settings == expected
 
 
 def test_inference_resolves_auto_settings_once(machine, hydra_config) -> None:
@@ -174,14 +186,12 @@ def test_named_preset_turns_varlen_off_without_flash_attn(machine, hydra_config)
     assert [OmegaConf.select(config, key) for key in AUTO_KEYS] == [256, False, "bf16-mixed"]
 
 
-def test_gpu_without_kernels_switches_inference_to_the_cpu(machine, hydra_config) -> None:
+def test_gpu_without_kernels_raises_even_when_nothing_is_auto(machine, hydra_config) -> None:
     machine((GTX_1080,))
-    config = hydra_config(config_name="inference")
+    config = hydra_config(config_name="inference", overrides=["hardware=rtx5000"])
 
-    resolve_hardware(config)
-
-    assert config.compute.accelerator == "cpu"
-    assert [OmegaConf.select(config, key) for key in AUTO_KEYS] == list(CPU_SETTINGS.values())
+    with pytest.raises(RuntimeError, match=r"compute\.accelerator=cpu"):
+        resolve_hardware(config)
 
 
 def test_missing_flash_attn_on_an_ampere_gpu_warns(machine, hydra_config, caplog) -> None:
