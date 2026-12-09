@@ -11,11 +11,11 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from alphanovo.cli import dda_search
-from alphanovo.cli.extend_fasta import appended_accession
 from alphanovo.constants.search import DECOY_PREFIX
 from alphanovo.entrapment.panels import build_shuffled_pairs, prediction_frames, unexplained_by_reference
 from alphanovo.utils.anchor_bag_matcher import parse_pattern
 from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, PREDICTION_COLUMN_PEPTIDE_UNMODIFIED
+from alphanovo.utils.fasta_mapping import appended_accession
 from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
 

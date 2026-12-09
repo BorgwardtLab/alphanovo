@@ -16,7 +16,7 @@ import typer
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 
-from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta
+from alphanovo.cli.extend_fasta import extend_fasta
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
     PREDICTION_COLUMN_CALIBRATED_SCORE,
@@ -26,6 +26,7 @@ from alphanovo.utils.data import (
     canonicalize_predictions,
 )
 from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.reference_matching import FilterOptions
 
 PREDICTION_COLUMNS = [
     "spec_idx",

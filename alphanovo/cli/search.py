@@ -20,7 +20,8 @@ import submitit
 from loguru import logger
 from omegaconf import DictConfig, ListConfig, OmegaConf
 
-from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta, resolve_prediction_paths
+from alphanovo.cli.extend_fasta import extend_fasta, resolve_prediction_paths
+from alphanovo.utils.reference_matching import FilterOptions
 
 INFERENCE = "inference"
 EXTEND_FASTA = "extend_fasta"
