@@ -63,9 +63,11 @@ overrides its inference batch size. Use `hardware=debug` for small inference
 batches. A selected `loaders=<option>` takes precedence over the preset's batch
 size. Training batch sizes come from `config/train.yaml`, so pass
 `loaders.train_batch_size` and `loaders.val_batch_size` to train on a smaller card.
-See the [hardware presets](config/hardware/). Runs that land on the CPU use float32
-(`32-true`) whatever the preset says, with a warning, because half-precision autocast
-is much slower there.
+On a Mac, pass `hardware=mac`. It turns off varlen attention, which needs flash-attn
+and so an NVIDIA GPU, and its batch of 32 fits an 8 GB Mac; with 16 GB or more, pass
+`loaders.val_batch_size=64`. See the [hardware presets](config/hardware/). Runs that
+land on the CPU use float32 (`32-true`) whatever the preset says, with a warning,
+because half-precision autocast is much slower there.
 
 ### Inference notes
 
