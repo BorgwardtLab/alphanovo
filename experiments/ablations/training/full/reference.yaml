@@ -11,6 +11,9 @@ logs:
   prefix: ${oc.env:ALPHANOVO_ABLATION_ROOT}/training
 
 hydra:
+  callbacks:
+    exit_on_job_failure:
+      _target_: alphanovo.utils.hydra_callbacks.ExitOnJobFailure
   launcher:
     name: alphanovo-ablation
     nodes: ${compute.num_nodes}
