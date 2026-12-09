@@ -537,8 +537,9 @@ class PeptideDecoder(nn.Module):
         tgt, mass = self._embed_inputs(tokens, precursors, context)
         cache.div_term = mass_basis.log_div_term.exp()
         self_rope_q, cross_rope_q = self._cached_query_rotations(mass, precursors, cache.div_term)
-        self._cache_encoder(cache, memory, memory_key_padding_mask, encoder_mz, self.pos_embedding.num_embeddings)
-        cache.projections = [layer.pack_projections(cache.cross_kv.dtype) for layer in self.layers]
+        self._cache_encoder(cache, memory, memory_key_padding_mask, encoder_mz)
+        cache.reserve(tgt.size(1))
+        cache.projections = [layer.pack_projections(cache.cross_kv[0].dtype) for layer in self.layers]
         for i, layer in enumerate(self.layers):
             tgt = layer.prefill_cached(tgt, self_rope_q, cross_rope_q, cache, i)
         cache.length = tgt.size(1)
@@ -599,8 +600,8 @@ class PeptideDecoder(nn.Module):
         cache = DecoderCache(candidates)
         cache.div_term = mass_basis.log_div_term.exp()
         self_rope_q, cross_rope_q = self._cached_query_rotations(mass, precursors, cache.div_term)
-        self._cache_encoder(cache, memory, memory_key_padding_mask, encoder_mz, 0)
-        cache.projections = [layer.pack_projections(cache.cross_kv.dtype) for layer in self.layers]
+        self._cache_encoder(cache, memory, memory_key_padding_mask, encoder_mz)
+        cache.projections = [layer.pack_projections(cache.cross_kv[0].dtype) for layer in self.layers]
         for i, layer in enumerate(self.layers):
             tgt = layer.teacher_forced_cached(tgt, self_rope_q, cross_rope_q, cache, i)
         return self._project_logits(tgt)
@@ -611,21 +612,11 @@ class PeptideDecoder(nn.Module):
         memory: torch.Tensor,
         padding_mask: torch.Tensor,
         encoder_mz: torch.Tensor,
-        capacity: int,
     ) -> None:
-        """Project and rotate each layer's encoder keys and values once per spectrum.
-
-        ``capacity`` is the number of peptide positions the cache keeps for each beam.
-        """
+        """Project and rotate each layer's encoder keys and values once per spectrum."""
         cross_rope_k = MassBasis.from_divisors(peak_key_coordinates(encoder_mz), cache.div_term)
-        for i, layer in enumerate(self.layers):
-            keys, values = layer.project_cross_keys(memory, cross_rope_k)
-            if i == 0:
-                # The first projection sets the storage dtype under autocast.
-                cache.allocate(layers=len(self.layers), capacity=capacity, cross_keys=keys)
-                cache.cross_mask.masked_fill_(padding_mask[:, None, None, :], -torch.inf)
-            cache.cross_kv[0, i] = keys
-            cache.cross_kv[1, i] = values
+        cross_kv = [layer.project_cross_keys(memory, cross_rope_k) for layer in self.layers]
+        cache.allocate(cross_kv=cross_kv, padding_mask=padding_mask)
 
     def _step_cached(
         self, tokens: torch.Tensor, step_mass_last: torch.Tensor, precursors: torch.Tensor, cache: DecoderCache
@@ -634,6 +625,7 @@ class PeptideDecoder(nn.Module):
         self_rope_q, cross_rope_q = self._cached_query_rotations(step_mass_last, precursors, cache.div_term)
         tgt = self.aa_encoder(tokens) * self.embed_scale + self.pos_embedding.weight[cache.length]
         tgt = self.embed_dropout(tgt)
+        cache.reserve(cache.length + 1)
         for i, layer in enumerate(self.layers):
             tgt = layer.step_cached(tgt, self_rope_q, cross_rope_q, cache, i)
         cache.length += 1

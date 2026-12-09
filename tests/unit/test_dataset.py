@@ -1,4 +1,5 @@
 import traceback
+from itertools import pairwise
 
 import h5py
 import numpy as np
@@ -9,6 +10,7 @@ from alphabase.constants.atom import MASS_PROTON
 from alphabase.spectral_library.flat import SpecLibFlat
 
 from alphanovo.dataset.collate import Collator
+from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
@@ -641,3 +643,21 @@ def test_spectrum_identity_rejects_repeated_file_and_index(tmp_path) -> None:
 
     with pytest.raises(ValueError, match="repeat their"):
         dataset.spectrum_identity(np.array([0]))
+
+
+@pytest.mark.parametrize("group_size", [1, 5, 16])
+def test_prediction_order_groups_by_mass_and_orders_peaks_within_groups(test_data, group_size) -> None:
+    dataset = InMemoryDataset(test_data["dataset_path"])
+    precursors = dataset.speclib_flat.precursor_df
+    mz = precursors[ColumnConfig.precursor_mz_observed_col].to_numpy(np.float32).astype(np.float64)
+    mass = ((mz - MASS_PROTON) * precursors["charge"].to_numpy()).astype(np.float32)
+    peaks = (precursors["flat_frag_stop_idx"] - precursors["flat_frag_start_idx"]).to_numpy()
+
+    order = dataset.prediction_order(group_size)
+
+    assert sorted(order) == list(range(len(dataset)))
+    groups = [order[start : start + group_size] for start in range(0, len(order), group_size)]
+    for group in groups:
+        assert np.all(np.diff(peaks[group]) >= 0)
+    for lighter, heavier in pairwise(groups):
+        assert mass[lighter].max() <= mass[heavier].min()

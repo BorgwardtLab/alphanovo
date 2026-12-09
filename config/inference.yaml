@@ -12,8 +12,8 @@ hydra:
     - file://experiments
 
 model:
-  n_beams: 10
-  num_return_sequences: 20
+  n_beams: 2
+  num_return_sequences: 4
   prediction_method: constrained
 preprocessing:
   min_intensity: 0.0
