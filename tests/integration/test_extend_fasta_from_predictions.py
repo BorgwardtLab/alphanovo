@@ -6,9 +6,10 @@ import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
-from alphanovo.cli.extend_fasta import FilterOptions, _perform_anchor_bag_search, app, extend_fasta
+from alphanovo.cli.extend_fasta import app, extend_fasta
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
 from alphanovo.utils.fasta_mapping import parse_fasta
+from alphanovo.utils.reference_matching import FilterOptions, perform_anchor_bag_search
 
 runner = CliRunner()
 
@@ -158,11 +159,9 @@ def test_peptides_reaching_only_noncanonical_entries_are_appended_in_reference_s
     assert manifest["alphanovo_1"]["class"] == "novel"
 
 
-PYRO_Q = "[Gln->pyro-Glu@Q^Any_N-term]"
-
-
 GLN_PYRO = "Gln->pyro-Glu@Q^Any_N-term"
 GLU_PYRO = "Glu->pyro-Glu@E^Any_N-term"
+PYRO_Q = f"[{GLN_PYRO}]"
 
 
 @pytest.mark.parametrize(
@@ -277,7 +276,7 @@ def test_reference_forms_list_library_forms_and_keep_left_out_peptides_as_refere
         {
             "peptide_prediction_detokenized_unmodified": ["QFTPPVQAAYQK", "WWPEGKTHDER", "SPEPTIDEK", "NEWPEPK"],
             "peptide_prediction_detokenized": [
-                "[Gln->pyro-Glu@Q^Any_N-term]FTPPVQAAYQK",
+                f"{PYRO_Q}FTPPVQAAYQK",
                 "WWPEGKTHDER",
                 "[Phospho@S]PEPTIDEK",
                 "NEWPEPK",
@@ -292,9 +291,9 @@ def test_reference_forms_list_library_forms_and_keep_left_out_peptides_as_refere
     assert forms.to_dict("records") == [
         {
             "sequence": "EFTPPVQAAYQK",
-            "mods": "Glu->pyro-Glu@E^Any_N-term",
+            "mods": GLU_PYRO,
             "mod_sites": "1",
-            "peptide_prediction_detokenized": "[Gln->pyro-Glu@Q^Any_N-term]FTPPVQAAYQK",
+            "peptide_prediction_detokenized": f"{PYRO_Q}FTPPVQAAYQK",
         },
         {
             "sequence": "WWPEKTHDER",
@@ -871,7 +870,7 @@ def test_bad_additional_reference_does_not_overwrite_output(
 
 
 class TestPerformAnchorBagSearch:
-    """Tests for _perform_anchor_bag_search with unsearchable tracking."""
+    """Tests for perform_anchor_bag_search with unsearchable tracking."""
 
     def test_returns_unsearchable_peptides(self, tmp_path):
         """Peptides with no anchor >= 4 should be marked as unsearchable."""
@@ -885,7 +884,7 @@ class TestPerformAnchorBagSearch:
             "SHORT": {"[SHORT]"},  # All bag, no anchors
         }
 
-        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta, 1)
+        _, unsearchable, searched = perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta, 1)
 
         assert "PEPTIDE" in unsearchable  # No anchor >= 4
         assert "SHORT" in unsearchable  # No anchors at all
@@ -897,9 +896,7 @@ class TestPerformAnchorBagSearch:
         write_fasta(fasta_path, {"prot1": "XYZPEPTIDEXYZ"})
         peptide_to_bag = {"RMEPDFDVA": {"RMEPDFDVA", "R[EM][DP][DF]VA"}}
 
-        _, unsearchable, searched = _perform_anchor_bag_search(
-            {"RMEPDFDVA"}, peptide_to_bag, parse_fasta(fasta_path), 1
-        )
+        _, unsearchable, searched = perform_anchor_bag_search({"RMEPDFDVA"}, peptide_to_bag, parse_fasta(fasta_path), 1)
 
         assert unsearchable == set()
         assert searched == 0
@@ -915,7 +912,7 @@ class TestPerformAnchorBagSearch:
             "TESTPEPTIDE": {"[AB]LONGANCHOR[CD]"},  # "LONGANCHOR" is 10 chars
         }
 
-        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta, 1)
+        _, unsearchable, searched = perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta, 1)
 
         assert "TESTPEPTIDE" not in unsearchable
         assert searched == 1
@@ -932,7 +929,7 @@ class TestPerformAnchorBagSearch:
             "UNSEARCHABLE": {"[ABC]DE[FGH]"},  # No anchor >= 4
         }
 
-        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta, 1)
+        _, unsearchable, searched = perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta, 1)
 
         assert "UNSEARCHABLE" in unsearchable
         assert "SEARCHABLE" not in unsearchable
@@ -945,7 +942,7 @@ class TestPerformAnchorBagSearch:
         write_fasta(fasta_path, {"prot1": protein})
         peptide_to_bag = {"ACDEFGHIK": {"ACDEF[GH]IK", "[ACD]EF[GHI]K"}}
 
-        found_by_bags, unsearchable, searched = _perform_anchor_bag_search(
+        found_by_bags, unsearchable, searched = perform_anchor_bag_search(
             {"ACDEFGHIK"}, peptide_to_bag, parse_fasta(fasta_path), 1
         )
 

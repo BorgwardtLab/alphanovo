@@ -16,12 +16,11 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from alphanovo.cli.extend_fasta import appended_accession
 from alphanovo.entrapment.controls import prediction_universe, shuffled_controls
 from alphanovo.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
 from alphanovo.entrapment.panels import SHUFFLED_SEED
 from alphanovo.utils.dia_report import read_diann_report
-from alphanovo.utils.fasta_mapping import parse_fasta
+from alphanovo.utils.fasta_mapping import appended_accession, parse_fasta
 from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import requires_n_terminus
