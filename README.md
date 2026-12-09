@@ -23,9 +23,9 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 git clone https://github.com/MannLabs/alphanovo.git && cd alphanovo
 ```
 
-3. Create and activate a virtual environment with Python 3.12:
+3. Create and activate a virtual environment with Python 3.13 (the project requires 3.13 or newer):
 ```bash
-uv venv --python 3.12
+uv venv --python 3.13
 source .venv/bin/activate
 ```
 
