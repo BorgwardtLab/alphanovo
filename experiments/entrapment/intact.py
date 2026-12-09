@@ -28,7 +28,6 @@ from pyprojroot import here
 
 from alphanovo.cli.dda_search import DDASearchStep, read_dda_files
 from alphanovo.cli.dia_search import diann_library_accession
-from alphanovo.cli.extend_fasta import appended_accession
 from alphanovo.cli.search import submit_stages
 from alphanovo.constants.search import APPENDED_PREFIX
 from alphanovo.entrapment.panels import REFERENCE_FORMS_NAME, SEARCHABLE_MAX_LENGTH, SEARCHABLE_MIN_LENGTH
@@ -38,6 +37,7 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
 )
+from alphanovo.utils.fasta_mapping import appended_accession
 from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.mass_equivalent import move_form, requires_n_terminus
 from alphanovo.utils.peptides import normalize_peptide_sequence

@@ -20,10 +20,10 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from alphanovo.cli.extend_fasta import load_reference_fasta
 from alphanovo.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
 from alphanovo.entrapment.panels import MASS_EQUIV_MAX_SUBSTITUTIONS, SEARCHABLE_MAX_LENGTH
 from alphanovo.utils.dia_report import read_diann_report
+from alphanovo.utils.fasta_mapping import load_reference_fasta
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, find_mass_equivalent_matches
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.build import DEFAULT_CONTAMINANT_FASTAS, DEFAULT_OUTPUT_ROOT, INTACT_PANEL_PREFIX

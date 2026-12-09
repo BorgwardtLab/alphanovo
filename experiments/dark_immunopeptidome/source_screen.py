@@ -13,7 +13,7 @@ from pathlib import Path
 import pandas as pd
 from loguru import logger
 
-from alphanovo.cli.extend_fasta import load_reference_fasta
+from alphanovo.utils.fasta_mapping import load_reference_fasta
 from alphanovo.utils.io import read_fasta_records
 from experiments.dark_immunopeptidome import mpnst_dia
 
