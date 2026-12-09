@@ -328,8 +328,8 @@ class MassBasis(nn.Module):
     Parameters
     ----------
     dim : int
-        Rotary embedding dimension (must be even).  For full RoPE this
-        equals ``head_dim``; for partial RoPE it equals
+        Rotary embedding dimension (must be even); zero disables rotation.
+        For full RoPE this equals ``head_dim``; for partial RoPE it equals
         ``int(head_dim * partial_rotary_factor)``.
     lambda_max : float, optional
         Maximum wavelength parameter. Default: ``1e4``.
@@ -350,7 +350,11 @@ class MassBasis(nn.Module):
         half_dim = dim // 2
         base = lambda_max / (2 * math.pi)
         scale = lambda_min / lambda_max
-        exponents = torch.arange(half_dim, dtype=torch.float32) * (2.0 / dim)
+        exponents = torch.arange(half_dim, dtype=torch.float32)
+        # Zero rotary dimensions give an empty basis that leaves attention unrotated;
+        # skip normalization so that case never divides by zero.
+        if dim:
+            exponents = exponents * (2.0 / dim)
         div_term = torch.as_tensor(base) * (scale**exponents)
 
         self.log_div_term = nn.Parameter(torch.log(div_term))

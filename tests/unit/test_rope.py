@@ -840,3 +840,14 @@ class TestEndToEnd:
         # Confidence scores should exist and be finite
         assert output.conf is not None
         assert torch.isfinite(output.conf).all()
+
+
+def test_empty_mass_basis_preserves_content_and_gradients():
+    """``partial_rotary_factor=0`` (the ``rope_off`` ablation) leaves attention inputs unrotated."""
+    content = torch.randn(2, 3, 4, 8, requires_grad=True)
+    rotary = MassBasis(0)(signed_mass_coordinates(torch.rand(2, 3) * 1000))
+    actual = apply_rope(content, rotary)
+
+    torch.testing.assert_close(actual, content)
+    actual.square().sum().backward()
+    torch.testing.assert_close(content.grad, 2 * content)
