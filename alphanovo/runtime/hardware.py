@@ -126,6 +126,12 @@ def cuda_settings(devices: list[CudaDevice], *, flash_attn: bool) -> dict[str, i
     -------
     dict[str, int | bool | str]
         A value for every key of ``AUTO_KEYS``.
+
+    Examples
+    --------
+    >>> from alphanovo.runtime.hardware import CudaDevice, cuda_settings
+    >>> cuda_settings([CudaDevice("Tesla T4", 14.6, (7, 5))], flash_attn=True)
+    {'loaders.val_batch_size': 224, 'model.varlen': False, 'training.precision': '16-mixed'}
     """
     gib = min(device.gib for device in devices)
     ampere = min(device.capability for device in devices) >= AMPERE
@@ -164,7 +170,18 @@ def batch_for_beams(batch: int, n_beams: int) -> int:
 
 
 def cuda_device_indices(devices: object) -> list[int]:
-    """Return the CUDA devices that Lightning uses for a ``compute.devices`` value, none if it requests no GPU."""
+    """Return the CUDA devices that Lightning uses for a ``compute.devices`` value.
+
+    Parameters
+    ----------
+    devices : object
+        Configured ``compute.devices``: ``auto``, a count, a comma-separated string or GPU indices.
+
+    Returns
+    -------
+    list[int]
+        Indices of the CUDA devices in use, empty if the value requests no GPU.
+    """
     requested = list(devices) if isinstance(devices, ListConfig) else devices
     if requested == AUTO:
         requested = CUDAAccelerator.auto_device_count()
@@ -204,7 +221,7 @@ def detect_hardware(accelerator: str, devices: object) -> HardwareChoice:
                 )
         description = ", ".join(f"{d.name} ({d.gib:.0f} GiB, sm_{d.capability[0]}{d.capability[1]})" for d in used)
         settings = cuda_settings(used, flash_attn=_FLASH_ATTN_AVAILABLE)
-        flash_attn_missing = not _FLASH_ATTN_AVAILABLE and bool(cuda_settings(used, flash_attn=True)["model.varlen"])
+        flash_attn_missing = not _FLASH_ATTN_AVAILABLE and min(d.capability for d in used) >= AMPERE
         return HardwareChoice(description, settings, flash_attn_missing=flash_attn_missing)
     if accelerator in {AUTO, "gpu", "mps"} and torch.backends.mps.is_available():
         return HardwareChoice("Apple GPU (MPS)", MAC_SETTINGS)
@@ -214,8 +231,8 @@ def detect_hardware(accelerator: str, devices: object) -> HardwareChoice:
 def resolve_hardware(config: DictConfig) -> None:
     """Fill in the hardware settings that are still ``auto`` for the devices this process runs on.
 
-    An automatic batch shrinks for more beams than ``TUNED_BEAMS``. Settings given on the command line are kept, and a
-    second call changes nothing.
+    An automatic batch shrinks for more beams than ``TUNED_BEAMS``. Settings given on the command line are kept, and
+    nothing is detected when no setting is ``auto``, so a second call changes nothing.
 
     Parameters
     ----------
@@ -225,12 +242,12 @@ def resolve_hardware(config: DictConfig) -> None:
     Raises
     ------
     RuntimeError
-        If a CUDA device in use has no kernels in this PyTorch build.
+        If a setting is ``auto`` and a CUDA device in use has no kernels in this PyTorch build.
     """
-    choice = detect_hardware(str(config.compute.accelerator), config.compute.devices)
     pending = [key for key in AUTO_KEYS if OmegaConf.select(config, key) == AUTO]
     if not pending:
         return
+    choice = detect_hardware(str(config.compute.accelerator), config.compute.devices)
     settings = {key: choice.settings[key] for key in pending}
     if "loaders.val_batch_size" in settings:
         batch = int(settings["loaders.val_batch_size"])

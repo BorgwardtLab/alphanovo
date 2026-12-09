@@ -166,10 +166,14 @@ def test_automatic_batch_shrinks_for_more_beams(machine, hydra_config, devices, 
     assert config.loaders.val_batch_size == expected_batch
 
 
-def test_training_keeps_its_batch_and_precision(hydra_config) -> None:
+def test_training_keeps_its_settings_on_any_machine(machine, hydra_config) -> None:
+    machine((T4,), flash_attn=False)
     config = hydra_config(config_name="train")
+    expected = [OmegaConf.select(config, key) for key in AUTO_KEYS]
 
-    assert [OmegaConf.select(config, key) == AUTO for key in AUTO_KEYS] == [False, True, False]
+    resolve_hardware(config)
+
+    assert [OmegaConf.select(config, key) for key in AUTO_KEYS] == expected == [512, True, "bf16-mixed"]
 
 
 def test_debug_preset_turns_varlen_off_without_flash_attn(machine, hydra_config) -> None:
@@ -179,17 +183,6 @@ def test_debug_preset_turns_varlen_off_without_flash_attn(machine, hydra_config)
     resolve_hardware(config)
 
     assert [OmegaConf.select(config, key) for key in AUTO_KEYS] == [8, False, "bf16-mixed"]
-
-
-def test_gpu_without_kernels_raises_even_when_nothing_is_auto(machine, hydra_config) -> None:
-    machine((GTX_1080,))
-    config = hydra_config(
-        config_name="inference",
-        overrides=["loaders.val_batch_size=64", "model.varlen=false", "training.precision=16-mixed"],
-    )
-
-    with pytest.raises(RuntimeError, match=r"compute\.accelerator=cpu"):
-        resolve_hardware(config)
 
 
 def test_missing_flash_attn_on_an_ampere_gpu_warns(machine, hydra_config, caplog) -> None:

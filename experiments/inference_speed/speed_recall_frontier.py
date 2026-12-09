@@ -107,11 +107,11 @@ def headline_points(data: pd.DataFrame) -> pd.DataFrame:
     points = timed[~alpha | (timed.batch == HEADLINE_BATCH)]
     if set(points.species) != set(SPECIES):
         raise ValueError(f"Plot data must cover {sorted(SPECIES)}; found {sorted(set(points.species))}")
-    preset_species = set(points[points.model == "AlphaNovo"].species)
-    if preset_species != set(SPECIES):
+    headline_species = set(points[points.model == "AlphaNovo"].species)
+    if headline_species != set(SPECIES):
         raise ValueError(
             f"AlphaNovo needs timed rows at the headline batch {HEADLINE_BATCH} for {sorted(SPECIES)}; "
-            f"found {sorted(preset_species)}"
+            f"found {sorted(headline_species)}"
         )
     return points
 
