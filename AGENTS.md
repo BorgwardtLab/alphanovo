@@ -48,6 +48,7 @@ Use `pyprojroot.here()` for repository discovery.
 
 - Never modify jobs you did not submit; cancel only jobs you started in the current session.
 - Submit through `sbatch`; never SSH to partition names. Submit independent jobs in parallel unless told otherwise.
+- Give every SLURM job a descriptive name identifying its experiment and stage.
 - Prefer failure/completion events and scheduler dependencies over periodic polling and custom relaunch wrappers.
 - Estimate resources, start small when uncertain, and adapt to availability and site policy. Explain resource bottlenecks.
 - Reuse Hydra/Submitit entry points and shared launchers. Keep one launcher preset per cluster and partition; use overrides for workload resources and shared debug settings.

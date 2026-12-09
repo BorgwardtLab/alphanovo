@@ -26,6 +26,8 @@ from alphanovo.utils.data import (
     canonicalize_predictions,
 )
 from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.mass_equivalent import STANDARD_AMINO_ACIDS
+from alphanovo.utils.peptides import normalize_peptide_sequence
 from alphanovo.utils.reference_matching import FilterOptions
 
 PREDICTION_COLUMNS = [
@@ -89,6 +91,16 @@ def _select_thresholds(predictions: pd.DataFrame, groups: DictConfig, predicted_
     return pd.DataFrame(rows).set_index("group")
 
 
+def _residue_predictions(accepted: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Split accepted predictions into residue sequences and decoder outputs a FASTA cannot hold."""
+    sequences = accepted[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].map(normalize_peptide_sequence, na_action="ignore")
+    valid = sequences.fillna("").map(lambda sequence: bool(sequence) and set(sequence) <= set(STANDARD_AMINO_ACIDS))
+    reasons = pd.Series("non_residue_sequence", index=accepted.index)
+    reasons.loc[sequences.isna()] = "missing_sequence"
+    reasons.loc[sequences.eq("")] = "empty_sequence"
+    return accepted.loc[valid], accepted.loc[~valid].assign(exclusion_reason=reasons.loc[~valid])
+
+
 def _validate_config(config: DictConfig) -> None:
     """Reject groups that do not partition the acquisitions and group filtering without groups."""
     members = [name for acquisitions in config.groups.values() for name in acquisitions]
@@ -123,12 +135,19 @@ def run(config: DictConfig | dict) -> None:
         if Filtering(configuration.filtering) is Filtering.GROUP
         else summary.threshold["pooled"]
     )
-    accepted = predictions[predictions[PREDICTION_COLUMN_CALIBRATED_SCORE] >= thresholds]
+    accepted, excluded = _residue_predictions(
+        predictions[predictions[PREDICTION_COLUMN_CALIBRATED_SCORE] >= thresholds]
+    )
     accepted.to_csv(output / "accepted_predictions.csv", index=False)
+    excluded.to_csv(output / "invalid_prediction_exclusions.csv", index=False)
     summary.to_csv(output / "thresholds.csv")
     OmegaConf.save(configuration, output / "candidate_selection.yaml", resolve=True)
     logger.info(
-        "{}\nAccepted {} predictions using {} thresholds", summary.to_string(), len(accepted), configuration.filtering
+        "{}\nAccepted {} predictions using {} thresholds and set aside {} without a residue sequence",
+        summary.to_string(),
+        len(accepted),
+        configuration.filtering,
+        len(excluded),
     )
     if "extend_fasta" in configuration:
         extension = configuration.extend_fasta

@@ -29,8 +29,8 @@ from alphanovo.utils.mass_equivalent import (
     MassEquivalentSearchOptions,
     anchor_bag_reference_forms,
     build_swap_table,
+    matching_mass_equivalent_variants,
     reference_forms,
-    variant_map,
 )
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
@@ -56,6 +56,9 @@ class FilterOptions:
         variants. Two reaches reference peptides differing by two independent
         confusions, such as doubly deamidated peptidoforms; every further level
         multiplies the variant count by roughly an order of magnitude.
+    mass_equiv_chunk_size : int or None
+        Peptides per mass-equivalent search batch. None searches all candidates
+        together; smaller batches limit memory use without changing matches.
     carbamidomethyl_amines : bool
         The sample is alkylated with iodoacetamide or chloroacetamide. Exclude peptides that
         are a reference sequence plus one glycine at the start or beside a lysine or histidine,
@@ -79,6 +82,7 @@ class FilterOptions:
     use_anchor_bags: bool = True
     use_mass_equiv: bool = True
     mass_equiv_max_substitutions: int = 2
+    mass_equiv_chunk_size: int | None = None
     carbamidomethyl_amines: bool = True
     require_full_coverage: bool = False
     remove_precursor_penalty: bool = False
@@ -195,20 +199,21 @@ def match_reference(
     )
     queries |= by_pattern
     pending = [peptide for peptide in pending if peptide not in queries and peptide not in unsearchable]
-    by_variant: dict[str, set[str]] = defaultdict(set)
-    if options.use_mass_equiv and pending:
-        variants = variant_map(
+    by_variant = (
+        matching_mass_equivalent_variants(
             pending,
-            build_swap_table(),
-            evidence.modified,
-            MassEquivalentSearchOptions(
+            reference,
+            peptide_to_modified=evidence.modified,
+            options=MassEquivalentSearchOptions(
                 max_substitutions=options.mass_equiv_max_substitutions,
+                chunk_size=options.mass_equiv_chunk_size,
                 carbamidomethyl_amines=options.carbamidomethyl_amines,
             ),
+            workers=workers,
         )
-        for variant in matched_peptides(variants, reference, normalize_peptide_sequence, workers):
-            for peptide in variants[variant]:
-                by_variant[peptide].add(variant)
+        if options.use_mass_equiv and pending
+        else {}
+    )
     queries |= by_variant
     return _ReferenceMatches(queries, exact, set(by_pattern), set(by_variant), unsearchable, bag_patterns_searched)
 

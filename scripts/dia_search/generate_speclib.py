@@ -49,6 +49,7 @@ from peptdeep.hla.hla_class1 import HLA1_Binding_Classifier
 from peptdeep.hla.hla_utils import load_prot_df
 from peptdeep.pretrained_models import ModelManager
 from peptdeep.protein.fasta import PredictSpecLibFasta
+from peptdeep.settings import update_global_settings
 from peptdeep.spec_lib.translate import translate_to_tsv
 from peptide_inputs import FORM_COLUMNS, HLAInputs, LibraryForms, TrypticInputs, load_fasta_split, prepare_library
 
@@ -266,9 +267,14 @@ def main(  # noqa: PLR0913
     max_len: int = typer.Option(14, help="Maximum peptide length"),
     charge_min: int = typer.Option(1, help="Minimum charge state"),
     charge_max: int = typer.Option(3, help="Maximum charge state"),
+    batch_size_ms2: int = typer.Option(512, min=1, help="GPU batch size for MS2 prediction"),
+    batch_size_rt_ccs: int = typer.Option(1024, min=1, help="GPU batch size for RT/CCS prediction"),
     device: str = typer.Option("cuda", help="Device for model inference"),
 ) -> None:
     """Generate a DIA library with reference-only digestion and intact appended peptides."""
+    update_global_settings(
+        {"model_mgr": {"predict": {"batch_size_ms2": batch_size_ms2, "batch_size_rt_ccs": batch_size_rt_ccs}}}
+    )
     if mode not in ("hla", "tryptic"):
         raise typer.BadParameter(f"mode must be 'hla' or 'tryptic', got {mode!r}")
 

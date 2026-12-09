@@ -18,9 +18,9 @@ from loguru import logger
 
 from alphanovo.cli import extend_fasta
 from alphanovo.utils.fasta_mapping import appended_accession, load_reference_fasta
-from alphanovo.utils.io import json2dict
+from alphanovo.utils.io import dict2json, json2dict
 from alphanovo.utils.reference_matching import FilterOptions
-from experiments.metaproteomics_explorations.metaproteome_inputs import PREDICTION_COLUMNS, write_json
+from experiments.metaproteomics_explorations.metaproteome_inputs import PREDICTION_COLUMNS
 
 
 def population_candidates(  # noqa: PLR0913
@@ -142,7 +142,7 @@ def prepare_scope(config: dict, inputs: dict, scope: str) -> None:
         for row in retention.loc[retention["retained"]].itertuples():
             handle.write(f">{row.protein_id}\n{row.normalized_sequence}\n")
     outputs = {"targets": str(stage / "targets.faa"), "retention": str(stage / "retention.parquet")}
-    write_json(stage / "COMPLETE.json", {"outputs": outputs})
+    dict2json({"outputs": outputs}, stage / "COMPLETE.json")
 
 
 def combine_candidates(config: dict, inputs: dict) -> dict:

@@ -1,0 +1,50 @@
+# @package _global_
+defaults:
+  - override /dia_search/dataset: lab_cohort_tryptic
+  - _self_
+
+paths:
+  hdf_dir: ${oc.env:PLASMA_DDA_HDF,/fs/pool/pool-mann-projects/Lebedev/plasma_unconstrained_window_20261112/hdf_isowin}
+  checkpoint: ${oc.env:PLASMA_CHECKPOINT,/fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/1009357/model-epoch07-step115000-peprecall0.6207-shared-mass-basis.ckpt}
+  target_space: uniprot_contaminants
+  extended_fasta: ${roots.dda}/reference.fasta
+  search_root: ${oc.env:PLASMA_SEARCH_ROOT,output/plasma/dia_search}
+  output_dir: ${paths.search_root}/${paths.target_space}
+  dia_name: LabCohort_Neat
+  dia_files: ${mass_spectrometry.dia.directory}/${mass_spectrometry.dia.neat.raw}
+
+speclib:
+  batch_size_ms2: 8192
+  batch_size_rt_ccs: 16384
+
+inference:
+  hydra_overrides: [+plasma=inference]
+
+workflow:
+  from_stage: speclib
+  stages:
+    inference:
+      name: plasma-peptide-inference
+      slurm_array_parallelism: 2
+      mem_gb: 416
+      cpus_per_task: 8
+      timeout_min: 240
+    extend_fasta:
+      name: plasma-dia-extend-fasta
+    speclib:
+      name: plasma-dia-spectral-library
+      slurm_partition: ${workflow.hardware.gpu_partition}
+    analysis:
+      name: plasma-dia-search-summary
+    search:
+      name: plasma-dia-cohort-search
+      cpus_per_task: 128
+      timeout_min: 720
+      slurm_additional_parameters:
+        threads-per-core: 2
+
+diann:
+  individual_mass_acc: true
+  individual_windows: true
+  no_norm: true
+  reannotate: false

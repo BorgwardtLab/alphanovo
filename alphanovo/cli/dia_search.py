@@ -8,6 +8,7 @@ import tempfile
 from collections import Counter
 from collections.abc import Callable
 from enum import StrEnum
+from glob import has_magic
 from pathlib import Path
 
 import pandas as pd
@@ -98,7 +99,7 @@ def diann_environment(config: DictConfig, environ: dict[str, str] | None = None)
 
 def _dia_manifest_path(config: DictConfig) -> Path | None:
     source = config.paths.dia_files
-    return None if isinstance(source, (list, ListConfig)) else Path(source)
+    return None if isinstance(source, (list, ListConfig)) or has_magic(source) else Path(source)
 
 
 def _diann_search_dir(config: DictConfig) -> Path:
@@ -106,7 +107,7 @@ def _diann_search_dir(config: DictConfig) -> Path:
     if name is None:
         manifest = _dia_manifest_path(config)
         if manifest is None:
-            raise ValueError("paths.dia_name is required when paths.dia_files is a direct list.")
+            raise ValueError("paths.dia_name is required when paths.dia_files is a list or a glob.")
         name = manifest.stem
     return Path(config.paths.output_dir) / f"search_{name}_diann"
 
@@ -255,6 +256,14 @@ def build_diann_command(
     if not raw_files:
         raise ValueError("DIA-NN search requires at least one DIA file.")
 
+    match config.diann.protein_inference:
+        case "relaxed":
+            protein_inference = "--relaxed-prot-inf"
+        case "disabled":
+            protein_inference = "--no-prot-inf"
+        case value:
+            raise ValueError(f"Unknown DIA-NN protein inference setting {value!r}")
+
     search_dir = _diann_search_dir(config)
     command = [
         str(config.tools.diann_exe),
@@ -265,7 +274,7 @@ def build_diann_command(
         str(len(os.sched_getaffinity(0))),
         "--verbose",
         "1",
-        "--relaxed-prot-inf",
+        protein_inference,
         "--matrices",
         "--out",
         str(search_dir / "report.tsv"),
@@ -274,7 +283,7 @@ def build_diann_command(
         "--out-lib",
         str(search_dir / "report_lib.tsv"),
         "--lib",
-        str(Path(config.paths.output_dir) / "speclib.tsv"),
+        str(config.paths.spectral_library),
     ]
     for flag, value in (
         ("--mass-acc", config.diann.mass_acc),
@@ -310,7 +319,7 @@ def build_diann_command(
     command.extend(_diann_digest_args(config))
     command.extend(_diann_form_mod_args(config))
     command.extend(_diann_search_args(config))
-    command.extend(("--fasta", str(Path(config.paths.output_dir) / "extended.fasta")))
+    command.extend(("--fasta", str(config.paths.extended_fasta)))
     if config.diann.reannotate:
         command.append("--reannotate")
     for raw_file in raw_files:
@@ -459,21 +468,20 @@ def _static_inputs(
 
 
 def _restart_inputs(config: DictConfig, first: DIASearchStep) -> tuple[tuple[str, Path], ...]:
-    output_dir = Path(config.paths.output_dir)
     reference_forms = (
         () if config.speclib.reference_forms is None else (("reference forms", Path(config.speclib.reference_forms)),)
     )
     if first is DIASearchStep.SPECLIB:
-        return (("extended FASTA", output_dir / "extended.fasta"), *reference_forms)
+        return (("extended FASTA", Path(config.paths.extended_fasta)), *reference_forms)
     if first is DIASearchStep.SEARCH:
         return (
-            ("extended FASTA", output_dir / "extended.fasta"),
-            ("spectral library", output_dir / "speclib.tsv"),
+            ("extended FASTA", Path(config.paths.extended_fasta)),
+            ("spectral library", Path(config.paths.spectral_library)),
             *reference_forms,
         )
     if first is DIASearchStep.ANALYSIS:
         return (
-            ("extended FASTA", output_dir / "extended.fasta"),
+            ("extended FASTA", Path(config.paths.extended_fasta)),
             ("DIA-NN report", _diann_search_dir(config) / "report.parquet"),
         )
     return ()
@@ -505,6 +513,7 @@ def validate_static_inputs(config: DictConfig, steps: tuple[DIASearchStep, ...])
             "speclib.reference_forms in tryptic mode requires diann.reannotate=false: reannotation assigns proteins "
             "by DIA-NN's own digestion, which leaves reference forms outside it without their reference protein."
         )
+    # The library stage writes these modifications, so reject unsearchable ones before it runs.
     if DIASearchStep.SPECLIB in steps and config.speclib.appended_forms is not None:
         form_accessions([Path(config.speclib.appended_forms)])
     if raw_files:
@@ -563,21 +572,22 @@ def run_speclib_job(config: DictConfig, repository_root: Path, python: Path) -> 
     Parameters
     ----------
     config : omegaconf.DictConfig
-        Configuration whose ``paths.output_dir`` holds ``extended.fasta`` and receives ``speclib.tsv``.
+        Configuration with the extended FASTA input and spectral library destination.
     repository_root : pathlib.Path
         Repository root holding the spectral-library script.
     python : pathlib.Path
         Interpreter of the script environment built by :func:`prepare_speclib_environment`.
     """
+    library = Path(config.paths.spectral_library)
     command = [
         str(python),
         str(repository_root / SPECLIB_SCRIPT),
         "--fasta",
-        str(Path(config.paths.output_dir) / "extended.fasta"),
+        str(config.paths.extended_fasta),
         "--output-dir",
-        str(config.paths.output_dir),
+        str(library.parent),
         "--output-name",
-        "speclib.tsv",
+        library.name,
         "--mode",
         str(config.speclib.mode),
         "--hla-threshold",
@@ -597,6 +607,8 @@ def run_speclib_job(config: DictConfig, repository_root: Path, python: Path) -> 
         "--charge-max",
         str(config.speclib.charge_max),
     ]
+    command.extend(("--batch-size-ms2", str(config.speclib.batch_size_ms2)))
+    command.extend(("--batch-size-rt-ccs", str(config.speclib.batch_size_rt_ccs)))
     if config.speclib.binding_model is not None:
         command.extend(("--binding-model", str(config.speclib.binding_model)))
     if config.speclib.appended_forms is not None:
@@ -612,7 +624,7 @@ def run_search_job(config: DictConfig, raw_files: list[Path]) -> None:
     Parameters
     ----------
     config : omegaconf.DictConfig
-        Configuration of the DIA-NN search; the library and FASTA are read from ``paths.output_dir``.
+        DIA-NN settings and paths to the spectral library and extended FASTA.
     raw_files : list of pathlib.Path
         DIA files to search.
     """
@@ -668,7 +680,7 @@ def _run_analysis_job(config: DictConfig) -> None:
     output_dir = Path(config.paths.output_dir)
     analyze_diann_report(
         _diann_search_dir(config),
-        output_dir / "extended.fasta",
+        Path(config.paths.extended_fasta),
         output_dir / "dia_search_report.txt",
     )
 

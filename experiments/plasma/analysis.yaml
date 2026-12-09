@@ -1,0 +1,218 @@
+# @package _global_
+defaults:
+  - roots
+  - lab_cohort
+  - prediction_inputs
+  - _self_
+
+search_config: dia_search
+
+speclib:
+  reference_forms: null
+
+results: ${roots.analysis}/results
+
+references:
+  root: ${roots.analysis}/references
+  ncbi:
+    # txid9606[Organism:noexp] protein records; chunks concatenate into fasta
+    fasta: ${references.root}/human_ncbi_protein.fasta
+
+mass_spectrometry:
+  dia:
+    directory: ${roots.cohort}/02_raw_data/DIA
+    neat:
+      raw: "*_DIA_Neat_*.raw"
+
+bcr:
+  fasta:
+    root: ${workflow.output_root}/airr_references
+    sequence_alignment_aa: ${bcr.fasta.root}/sequence_alignment_aa
+    sequence_aa: ${bcr.fasta.root}/sequence_aa
+
+workflow:
+  output_root: output/plasma
+  executor:
+    # Scheduler logs stay in the private checkout, also for runs that write the shared reference.
+    folder: output/plasma/logs/submitit/%j
+  stages:
+    airr_references: &cpu
+      name: plasma-airr-reference-fastas
+      slurm_partition: ${workflow.hardware.cpu_partition}
+      cpus_per_task: 8
+      mem_gb: 96
+      timeout_min: 240
+      slurm_setup:
+        - export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+    framework_pairs:
+      <<: *cpu
+      name: plasma-airr-framework-pairs
+      cpus_per_task: 4
+      mem_gb: 32
+    projection:
+      <<: *cpu
+      name: plasma-peptide-projection
+      cpus_per_task: ${projection.workers}
+      mem_gb: 64
+      timeout_min: 720
+    airr_match:
+      <<: *cpu
+      name: plasma-airr-peptide-matching
+      cpus_per_task: 16
+      timeout_min: 360
+    cascade:
+      <<: *cpu
+      name: plasma-provenance-cascade
+      cpus_per_task: ${provenance.workers}
+      # The full MMseqs search loads the target index in addition to its working memory.
+      mem_gb: 540
+      timeout_min: 720
+    null_prepare: &null
+      <<: *cpu
+      name: plasma-framework-null-prepare
+      mem_gb: 16
+      timeout_min: 360
+    null_replicates:
+      <<: *null
+      name: plasma-framework-null-replicates
+      mem_gb: 20
+      # One task per replicate, all at once.
+      slurm_array_parallelism: ${framework_null.replicates}
+    null_summary:
+      <<: *cpu
+      name: plasma-framework-null-summary
+      cpus_per_task: 1
+      mem_gb: 4
+    figure_inputs:
+      <<: *cpu
+      name: plasma-figure-inputs
+      cpus_per_task: 4
+      mem_gb: 8
+    ncbi_match:
+      <<: *cpu
+      name: plasma-ncbi-peptide-matching
+    ncbi_number: &number
+      name: plasma-ncbi-domain-numbering
+      slurm_partition: ${workflow.hardware.gpu_partition}
+      slurm_gres: gpu:1
+      cpus_per_task: 4
+      mem_gb: 32
+      timeout_min: 240
+      slurm_array_parallelism: 2
+    airr_number:
+      <<: *number
+      name: plasma-airr-domain-numbering
+    prepare_controls:
+      <<: *cpu
+      name: plasma-shuffled-controls
+      cpus_per_task: 32
+  airr_tables: ${roots.analysis}/data/airr_tables
+  reference_report: ${results}/dia_search/corrected_digestion_peptidoforms_20260922/uniprot_contaminants/search_LabCohort_Neat_diann/report.parquet
+  ncbi_coverage: ${roots.analysis}/data/review_fixes_20261020/ncbi_coverage
+  framework_pairs: ${workflow.output_root}/airr_framework_pairs.tsv
+  mmseqs: ${results}/combined_provenance_20260910T051100Z/tools/mmseqs/bin/mmseqs
+  mmseqs_database: ${results}/plasma_analysis/mmseqs_cache/targets/fe4ff26fadd1a6498f03fb4357bcab353d8871ce87e638505f97ca41558cdaef/target
+
+projection:
+  report_path: ${workflow.output_root}/report/report.parquet
+  library_reference_forms: ${workflow.output_root}/report/speclib.reference_forms.tsv
+  output_dir: ${workflow.output_root}/canonical
+  project: LabCohort_Neat
+  acceptance_policy: ${acceptance_policy}
+  workers: 32
+  prediction_evidence:
+    prediction_dir: ${roots.dia}/inputs/predictions
+    prediction_pattern: ${predictions.pattern}
+    fasta_path: ${roots.dia}/target/uniprot_contaminants_an_shuffled.fasta
+    score_min: null
+    carbamidomethyl_amines: ${filter.carbamidomethyl_amines}
+    mass_equiv_max_substitutions: 2
+
+provenance:
+  stage1_dir: ${projection.output_dir}
+  output_dir: ${workflow.output_root}/cascade
+  ncbi_fasta: ${references.ncbi.fasta}
+  airr_directories:
+    sequence_alignment_aa: ${bcr.fasta.sequence_alignment_aa}
+    sequence_aa: ${bcr.fasta.sequence_aa}
+  airr_matching_dir: ${workflow.output_root}/airr/matching
+  framework_pairs: ${workflow.framework_pairs}
+  ncbi_framework:
+    # Numbered NCBI domains in the layout the ncbi stages write; set to ${ncbi_archive.output_dir} to use a rerun.
+    directory: ${workflow.ncbi_coverage}
+    shards: ${ncbi_archive.shards}
+  workers: 128
+  threads: 128
+  framework_workers: 32
+  min_total_framework_overlap: 5
+  min_overlap_per_bridge_side: 2
+  mmseqs: ${workflow.mmseqs}
+  mmseqs_database: ${workflow.mmseqs_database}
+  mmseqs_accepted_hits: null
+  mmseqs_target_scratch_dir: /scratch/${oc.env:USER}
+  mmseqs_acceptance:
+    identity_percent_min: 95
+    query_coverage_percent_min: 90
+    retrieval_evalue_max: 10000
+  memory_limit: 112G
+  scratch_dir: /scratch/${oc.env:USER}
+
+airr_numbering:
+  output_dir: ${workflow.output_root}/airr/numbering
+  batch_size: 32
+  cpu: false
+
+acceptance_policy:
+  q_value_max: 0.01
+  global_q_value_max: null
+  pep_value_max: 0.01
+  min_peptide_length: 9
+
+ncbi_archive:
+  snapshot: ${roots.analysis}/data/review_fixes_20261020/plasma_snapshot
+  report_path: ${ncbi_archive.snapshot}/results/dia_search/uniprot_contaminants_an/search_LabCohort_Neat_diann/report.parquet
+  reference_fasta: ${ncbi_archive.snapshot}/references/human_ncbi_protein.fasta
+  evidence_path: ${ncbi_archive.snapshot}/results/plasma_analysis/provenance/uniprot/LabCohort_Neat/01_peptide_mapping_evidence.tsv
+  acceptance_policy:
+    q_value_max: 0.01
+    global_q_value_max: 0.01
+    pep_value_max: null
+    min_peptide_length: null
+  mass_equiv_max_substitutions: ${projection.prediction_evidence.mass_equiv_max_substitutions}
+  carbamidomethyl_amines: ${projection.prediction_evidence.carbamidomethyl_amines}
+  output_dir: ${workflow.output_root}/ncbi_domains
+  workers: ${workflow.stages.ncbi_match.cpus_per_task}
+  shards: 4
+  cpu: false
+  batch_size: 256
+
+framework_null:
+  observations_path: ${provenance.airr_matching_dir}/observations.tsv
+  ncbi_framework_pairs_path: ${provenance.output_dir}/ncbi_framework_pairs.tsv
+  peptides_path: ${provenance.output_dir}/inferred_airr/input.tsv
+  evidence_path: ${projection.output_dir}/01_peptide_mapping_evidence.tsv
+  airr_framework_pairs_path: ${workflow.framework_pairs}
+  # Chance matches are counted under the same rules as observed matches.
+  minimum_threshold: ${provenance.min_total_framework_overlap}
+  minimum_bridge_side: ${provenance.min_overlap_per_bridge_side}
+  replicates: 200
+  seed: 20261104
+  output_dir: ${workflow.output_root}/framework_null_shared_ncbi
+
+figure_inputs_dir: ${workflow.output_root}/figure_inputs
+
+figure4:
+  imgt_placements: ${airr_numbering.output_dir}/imgt_schematic_peptide_placements.tsv
+  search_yield_counts: ${figure_inputs_dir}/search_yield/search_yield_counts.tsv
+  peptide_search_assignments: ${figure_inputs_dir}/search_yield/peptide_search_assignments.tsv
+  cdr_evidence_dir: ${figure_inputs_dir}/selected_evidence
+  pep_distribution_dir: ${figure_inputs_dir}/pep_distribution
+  fragment_label_offsets_pt:
+    SGQSVISSSNNK: {y2: -6, b3: 0.5, b4: -6, y3: -1, b5: -7, y4: 0.5, y5: -5, b6: 1}
+  xic_legend: {loc: upper left, ncols: 1, bbox_to_anchor: [0.04, 1.0]}
+
+supplementary_data:
+  framework_null_summary: ${framework_null.output_dir}/threshold_summary.tsv
+  framework_match_rates: ${framework_null.output_dir}/framework_match_rates.tsv
+  framework_library_by_donor: ${framework_null.output_dir}/framework_library_by_donor.tsv
+  entrapment_counts: ${workflow.output_root}/fdp/fdp.tsv

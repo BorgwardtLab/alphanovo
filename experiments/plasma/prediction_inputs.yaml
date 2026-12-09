@@ -1,0 +1,4 @@
+# @package _global_
+predictions:
+  directory: ${oc.env:PLASMA_PREDICTIONS,/fs/pool/pool-mann-borgwardt/alphanovo/plasma/data/predictions_checkpoint1009357/predictions}
+  pattern: "*_predictions.csv"

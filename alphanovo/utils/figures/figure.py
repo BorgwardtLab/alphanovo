@@ -27,6 +27,7 @@ __all__ = [
     "percent_ticks",
     "save_figure",
     "stylize",
+    "thousands_ticks",
 ]
 
 MANUSCRIPT_FONT_FAMILY = "Arimo"
@@ -421,6 +422,29 @@ def percent_ticks(*axes: Axis) -> None:
     """
     for axis in axes:
         axis.set_major_formatter(lambda value, _: f"{value:g}%")
+
+
+def thousands_ticks(*axes: Axis) -> None:
+    """Label the ticks of count axes as whole numbers with thousands separators.
+
+    Parameters
+    ----------
+    *axes : Axis
+        ``ax.xaxis`` and/or ``ax.yaxis``; each tick reads as its value rounded to a whole number.
+
+    Example
+    -------
+    >>> import matplotlib.pyplot as plt
+    >>> from alphanovo.utils.figures.figure import thousands_ticks
+    >>> fig, ax = plt.subplots()
+    >>> _ = ax.set_yticks([0, 1500, 20000])
+    >>> thousands_ticks(ax.yaxis)
+    >>> [label.get_text() for label in ax.get_yticklabels()]
+    ['0', '1,500', '20,000']
+    >>> plt.close(fig)
+    """
+    for axis in axes:
+        axis.set_major_formatter(lambda value, _: f"{value:,.0f}")
 
 
 def draw_violins(ax: Axes, groups: Mapping[str, np.ndarray], colors: Sequence[str], *, swarm: bool = False) -> None:

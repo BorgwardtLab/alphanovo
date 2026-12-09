@@ -7,8 +7,8 @@ import pytest
 from pyteomics import fasta
 
 from alphanovo.entrapment.controls import (
-    _group_patterns,
-    _matching_patterns,
+    group_patterns,
+    matching_patterns,
     prediction_universe,
     write_interleaved_database,
 )
@@ -30,8 +30,8 @@ from experiments.metaproteomics_explorations.entrapment import prepare_controls
     ],
 )
 def test_controls_exclude_complete_patterns_even_without_anchors(pattern, control, matches):
-    patterns = _group_patterns({pattern})
-    assert (control in _matching_patterns({control}, patterns)) is matches
+    patterns = group_patterns({pattern})
+    assert (control in matching_patterns({control}, patterns)) is matches
 
 
 def test_prediction_exclusion_includes_low_scores_and_every_beam(tmp_path):
@@ -44,10 +44,25 @@ def test_prediction_exclusion_includes_low_scores_and_every_beam(tmp_path):
             "beam_rank": [0, 5, 9],
         }
     ).to_csv(path, index=False)
-    sequences, patterns = prediction_universe([path])
+    sequences, patterns = prediction_universe([path], {9, 10})
     assert sequences == {"ACDEFGHIK", "PEPTAGIDEK", "PEPTGAIDEK"}
     assert patterns == {"ACDE[FG]HIK", "PEPT[AG]IDEK", "[PEPTGAIDEK]"}
-    assert _matching_patterns({"PEPTGAIDEK"}, _group_patterns(patterns)) == {"PEPTGAIDEK"}
+    assert matching_patterns({"PEPTGAIDEK"}, group_patterns(patterns)).keys() == {"PEPTGAIDEK"}
+
+
+def test_control_screen_requires_bag_evidence_at_candidate_lengths(tmp_path):
+    path = tmp_path / "predictions.csv"
+    pd.DataFrame(
+        {
+            "peptide_prediction_detokenized_unmodified": ["IMK", "PEPTIDES", "ACD", "ALK"],
+            "sequence_with_bags": ["L[MK]", "", "AKD", "AIK"],
+        }
+    ).to_csv(path, index=False)
+    sequences, patterns = prediction_universe([path], {3})
+    assert sequences == {"IMK", "PEPTIDES", "ACD", "AIK"}
+    assert patterns == {"I[MK]", "AKD"}
+    with pytest.raises(ValueError, match="Missing prediction bags"):
+        prediction_universe([path], {8})
 
 
 def test_shuffle_redraw_is_deterministic_and_keeps_all_targets():
@@ -59,11 +74,11 @@ def test_shuffle_redraw_is_deterministic_and_keeps_all_targets():
     first, _, _ = build_shuffled_pairs(targets, set(targets), accept)
     control = first[0][1]
     patterns = {control[:2] + "[" + control[2:4] + "]" + control[4:]}
-    patterns = _group_patterns(patterns)
+    patterns = group_patterns(patterns)
 
     def reject_compatible(candidates):
         sequences = {sequence for _, sequence in candidates}
-        return sequences - _matching_patterns(sequences, patterns)
+        return sequences - matching_patterns(sequences, patterns).keys()
 
     pairs, iterations, dropped = build_shuffled_pairs(targets, set(targets), reject_compatible)
     assert pairs == build_shuffled_pairs(list(reversed(targets)), set(targets), reject_compatible)[0]

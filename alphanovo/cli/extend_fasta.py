@@ -16,7 +16,7 @@ import json
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from glob import glob
+from glob import glob, has_magic
 from pathlib import Path
 
 import pandas as pd
@@ -63,11 +63,7 @@ def resolve_prediction_paths(patterns: Iterable[str]) -> list[Path]:
     paths: list[Path] = []
     seen: set[Path] = set()
     for pattern in patterns:
-        if any(ch in pattern for ch in "*?[]"):
-            expanded_iter = glob(pattern)
-        else:
-            expanded_iter = [pattern]
-        expanded = [Path(p) for p in expanded_iter]
+        expanded = [Path(p) for p in (glob(pattern) if has_magic(pattern) else [pattern])]
         if not expanded:
             logger.warning(f"Pattern produced no files: {pattern}")
         for path in expanded:
@@ -81,15 +77,8 @@ def resolve_prediction_paths(patterns: Iterable[str]) -> list[Path]:
     return paths
 
 
-def _load_filtered_peptides(
-    path: Path,
-    options: FilterOptions,
-) -> tuple[list[str], list[str], list[str], list[str], set[str], int, int, int]:
-    """Load a prediction CSV and return peptides passing the score filter and the fully covered ones.
-
-    The sample of each row is the well of its ``raw_name`` acquisition when the file pools
-    acquisitions, and the sample of the file otherwise.
-    """
+def _scored_prediction_rows(path: Path, options: FilterOptions) -> tuple[pd.DataFrame, int, pd.Series]:
+    """Read rows passing the score filter and mark the fully covered observations."""
     prediction_cols = [
         PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
         PREDICTION_COLUMN_PEPTIDE_MODIFIED,
@@ -113,11 +102,7 @@ def _load_filtered_peptides(
         scores = scores.where(scores >= 0, scores + 1)
     if options.score_min is not None:
         df = df[scores >= options.score_min]
-    rows_passed_score = len(df)
-
-    peptides = [normalize_peptide_sequence(peptide) for peptide in df[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str)]
-    samples = row_samples(df, path)
-    covered = [True] * len(df)
+    covered = pd.Series(data=True, index=df.index)
     if options.require_full_coverage:
         bags_column = df[PREDICTION_COLUMN_BAGS]
         missing_bags = bags_column.isna() | (bags_column.astype(str).str.strip() == "")
@@ -126,15 +111,22 @@ def _load_filtered_peptides(
                 f"{int(missing_bags.sum())} predictions without {PREDICTION_COLUMN_BAGS} count as not covered; "
                 "coverage cannot be established for them."
             )
-        covered = (~missing_bags & ~bags_column.astype(str).str.contains("[", regex=False)).tolist()
-    rows_passed_coverage = sum(covered)
-    covered_peptides = {peptide for peptide, full in zip(peptides, covered, strict=True) if full}
-    bags = df[PREDICTION_COLUMN_BAGS].astype(str).str.strip().tolist() if load_bags else []
-    modified = df[PREDICTION_COLUMN_PEPTIDE_MODIFIED].astype(str).str.strip().tolist()
+        covered = ~missing_bags & ~bags_column.astype(str).str.contains("[", regex=False)
+    return df, rows_total, covered
 
-    assert rows_passed_score <= rows_total
-    assert rows_passed_coverage <= rows_passed_score
-    return peptides, samples, bags, modified, covered_peptides, rows_total, rows_passed_score, rows_passed_coverage
+
+def load_filtered_prediction_rows(path: Path, options: FilterOptions) -> pd.DataFrame:
+    """Read score- and coverage-filtered prediction rows."""
+    frame, _, covered = _scored_prediction_rows(path, options)
+    return frame[covered]
+
+
+def prediction_sequences(df: pd.DataFrame) -> tuple[list[str], list[str], list[str]]:
+    """Return aligned normalized sequences, recorded anchor bags and modified sequences."""
+    peptides = [normalize_peptide_sequence(peptide) for peptide in df[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str)]
+    bags = df[PREDICTION_COLUMN_BAGS].astype(str).str.strip().tolist() if PREDICTION_COLUMN_BAGS in df else []
+    modified = df[PREDICTION_COLUMN_PEPTIDE_MODIFIED].astype(str).str.strip().tolist()
+    return peptides, bags, modified
 
 
 def _format_samples(samples: set[str] | None) -> str:
@@ -295,17 +287,12 @@ def _aggregate_predictions(
     rows_passed_coverage = 0
 
     for path in prediction_paths:
-        (
-            file_peptides,
-            file_samples,
-            file_bags,
-            file_modified,
-            file_covered,
-            file_rows,
-            file_passed_score,
-            file_passed_coverage,
-        ) = _load_filtered_peptides(path, options)
-        covered |= file_covered
+        frame, file_rows, coverage = _scored_prediction_rows(path, options)
+        file_peptides, file_bags, file_modified = prediction_sequences(frame)
+        file_samples = row_samples(frame, path)
+        file_passed_score = len(frame)
+        file_passed_coverage = int(coverage.sum())
+        covered.update(peptide for peptide, full in zip(file_peptides, coverage, strict=True) if full)
         for pep, sample in zip(file_peptides, file_samples, strict=True):
             if pep:
                 peptide_to_samples[pep].add(sample)

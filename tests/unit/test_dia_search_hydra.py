@@ -128,10 +128,11 @@ def test_extend_fasta_filters_composed_reference_alternatives(
     dia_config.paths.reference_fastas = [str(reference)]
     dia_config.paths.predictions = [str(predictions)]
     dia_config.filter.mass_equiv_max_substitutions = substitutions
+    dia_config.paths.extended_fasta = str(tmp_path / "selection" / "target.fasta")
 
     search.run_extend_fasta_job(dia_config)
 
-    fasta = (Path(dia_config.paths.output_dir) / "extended.fasta").read_text(encoding="utf-8")
+    fasta = Path(dia_config.paths.extended_fasta).read_text(encoding="utf-8")
     assert ("VEIIANDQGDR" in fasta) is appended
     assert ">reference\nVEIIANNQGNR\n" in fasta
 
@@ -145,7 +146,7 @@ def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, execut
 
     assert tuple(job_ids) == tuple(stage.value for stage in dia_search.DIASearchStep)
     assert executors[0].map_array.call_args.args[0] is search.run_inference_job
-    assert executors[0].map_array.call_args.args[3] == hdf_files
+    assert list(executors[0].map_array.call_args.args[3]) == hdf_files
     assert [executor.submit.call_args.args[0] for executor in executors[1:]] == [
         search.run_extend_fasta_job,
         dia_search.run_speclib_job,

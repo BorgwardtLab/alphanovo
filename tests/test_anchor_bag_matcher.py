@@ -12,7 +12,6 @@ from alphanovo.utils.anchor_bag_matcher import (
     MIN_ANCHOR_LENGTH,
     MIN_SPACED_ANCHOR_LENGTH,
     SINGLE_TO_BAG,
-    _compute_element_lengths,
     _select_seed_anchors_spaced,
     anchor_bag_matches,
     anchor_bag_search,
@@ -21,6 +20,8 @@ from alphanovo.utils.anchor_bag_matcher import (
     find_anchor_positions,
     match_pattern,
     parse_pattern,
+    pattern_element_lengths,
+    render_pattern,
 )
 from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -39,7 +40,7 @@ def _positions(sequences: dict[str, str], anchors: list[str]) -> dict[str, list[
 
 def _match(sequences: dict[str, str], elements: list, *, find_any: bool = False) -> list:
     """Match a parsed pattern against sequences, without I/L normalization."""
-    flat = _flat(sequences, pad=sum(_compute_element_lengths(elements)))
+    flat = _flat(sequences, pad=sum(pattern_element_lengths(elements)))
     anchors = sorted({e for e in elements if isinstance(e, str)})
     return match_pattern(elements, find_anchor_positions(anchors, flat), flat, find_any=find_any)
 
@@ -312,7 +313,7 @@ class TestSpacedAnchorMatching:
         """Basic spaced anchor selection with 3-char primary."""
         # Pattern: A[BC]DEF -> anchors: A@0, DEF@3
         elements = ["A", Counter("BC"), "DEF"]
-        lengths = _compute_element_lengths(elements)
+        lengths = pattern_element_lengths(elements)
 
         result = _select_seed_anchors_spaced(elements, lengths)
 
@@ -328,7 +329,7 @@ class TestSpacedAnchorMatching:
         """Reject pattern with total resolved < 4."""
         # Pattern: A[BC]DE -> total resolved = 3 (A + DE)
         elements = ["A", Counter("BC"), "DE"]
-        lengths = _compute_element_lengths(elements)
+        lengths = pattern_element_lengths(elements)
 
         result = _select_seed_anchors_spaced(elements, lengths)
 
@@ -338,7 +339,7 @@ class TestSpacedAnchorMatching:
         """Reject pattern with primary anchor < 3."""
         # Pattern: A[BC]D[EF]GH -> max anchor = 2
         elements = ["A", Counter("BC"), "D", Counter("EF"), "GH"]
-        lengths = _compute_element_lengths(elements)
+        lengths = pattern_element_lengths(elements)
 
         result = _select_seed_anchors_spaced(elements, lengths)
 
@@ -348,7 +349,7 @@ class TestSpacedAnchorMatching:
         """Multiple anchors sorted by length."""
         # Pattern: AB[C]DE[F]GHI -> anchors: AB@0, DE@3, GHI@6
         elements = ["AB", Counter("C"), "DE", Counter("F"), "GHI"]
-        lengths = _compute_element_lengths(elements)
+        lengths = pattern_element_lengths(elements)
 
         result = _select_seed_anchors_spaced(elements, lengths)
 
@@ -831,3 +832,9 @@ def test_anchor_bag_matches_agrees_with_anchor_bag_search(workers):
     patterns = ["P[EP]TIDE", "W[AW]K", "[KM]TAYIAK", "Q[QR]QI", "[ST]FVK", "C[CW]C"]
     not_found, _, _ = anchor_bag_search(patterns, fasta, find_any=True)
     assert anchor_bag_matches(patterns, fasta, workers=workers) == set(patterns) - not_found
+
+
+def test_render_pattern_canonicalizes_bag_order_and_keeps_multiplicity():
+    parts = parse_pattern("EL[MLAM]K")
+    assert render_pattern(parts) == "EI[AIMM]K"
+    assert parse_pattern(render_pattern(parts)) == parts
