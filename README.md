@@ -73,8 +73,8 @@ because half-precision autocast is much slower there.
 
 AlphaNovo inference defaults to unconstrained beam search
 (`model.use_constraints=false`) with `inference.precursor_match_mode=window`,
-10 beams per decode direction (`model.n_beams=10`) and the 20 highest-scoring
-candidates per spectrum (`model.num_return_sequences=20`). Beam
+2 beams per decode direction (`model.n_beams=2`) and the 4 highest-scoring
+candidates per spectrum (`model.num_return_sequences=4`). Beam
 search runs without AlphaNovo's logits processors, and a candidate whose mass falls
 outside the per-spectrum isolation window receives a confidence penalty of 1.0.
 Window mode requires complete `isolation_window_target_mz`,

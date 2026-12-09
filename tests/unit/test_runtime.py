@@ -43,8 +43,8 @@ class TestInferenceConfig:
         with initialize_config_dir(version_base="1.3", config_dir=config_dir):
             cfg = compose(config_name="inference")
 
-        assert cfg.model.n_beams == 10
-        assert cfg.model.num_return_sequences == 20
+        assert cfg.model.n_beams == 2
+        assert cfg.model.num_return_sequences == 4
         assert cfg.model.prediction_method == "constrained"
         assert cfg.model.use_constraints is False
         assert cfg.inference.precursor_match_mode == "window"
