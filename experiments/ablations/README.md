@@ -88,3 +88,18 @@ uv run --no-sync python -m scripts.train --multirun \
 ```
 
 Keep the checkout unchanged until its jobs finish.
+
+To smoke-test every variant before the full study, append short-run overrides
+to the same command. Warmup is a fraction of the shortened run, because its
+default 1,000 steps exceed it. On `gpudev`, which allows one node, a few GPUs
+and 15 minutes, use two GPUs with a smaller shuffle buffer:
+
+```bash
+uv run --no-sync python -m scripts.train --multirun \
+  "+ablations/training=$variants" +ablations/training/full=reference \
+  training.max_steps=50 training.warmup_iters=0.1 debug.limit_val_batches=20 \
+  logs.wandb.enable=false "logs.prefix=$ALPHANOVO_ABLATION_ROOT/training-smoke" \
+  compute.num_nodes=1 compute.devices=2 hydra.launcher.mem_gb=450 \
+  data.hf_streaming.shuffle_buffer_size=100000 \
+  hydra.launcher.partition=gpudev hydra.launcher.timeout_min=15 hydra.launcher.array_parallelism=1
+```
