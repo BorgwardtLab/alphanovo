@@ -27,7 +27,8 @@ hydra:
     array_parallelism: 16
     additional_parameters:
       requeue: false
-      gres: gpu:b200:${compute.devices}
+      # Either 8-GPU H200 or B200 nodes; the site limits gpu jobs to [hopper|blackwell].
+      gres: gpu:${compute.devices}
     srun_args:
       - --gpu-bind=none
       - --gres-flags=allow-task-sharing
