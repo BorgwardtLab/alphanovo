@@ -13,16 +13,17 @@ import pandas as pd
 import typer
 from loguru import logger
 from matplotlib.axes import Axes
+from matplotlib.colors import to_hex
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.ticker import MaxNLocator
 
+from alphanovo.utils.figures.baselines import BASELINE_COLORS
+from alphanovo.utils.figures.colors import DARK_GREY, MUTED
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import apply_panel_style
-from alphanovo.utils.figures.panels import save_tile
+from alphanovo.utils.figures.figure import apply_panel_style, create_figure
+from alphanovo.utils.figures.layout import save_artwork
 from alphanovo.utils.logging import configure_logging
-from experiments.ablations.figures.shared import panel_style
-from experiments.ablations.isolation_window.plot import _fit_panel, _render_legend
 
 QUANTITIES = (
     "reference_minus_input",
@@ -167,10 +168,10 @@ def histogram_counts(
 
 def _boundary_styles(precursor_mass_tol: float) -> dict[str, dict]:
     styles = {
-        "window_lower_edge": ("Window lower edge", panel_style.BASELINE_GUIDE_COLOR, "--"),
-        "window_upper_edge": ("Window upper edge", panel_style.BASELINE_GUIDE_COLOR, "-"),
-        "ppm_lower_edge": (f"{precursor_mass_tol:g} ppm lower edge", panel_style.GT_COLOR, ":"),
-        "ppm_upper_edge": (f"{precursor_mass_tol:g} ppm upper edge", panel_style.GT_COLOR, "-."),
+        "window_lower_edge": ("Window lower edge", MUTED, "--"),
+        "window_upper_edge": ("Window upper edge", MUTED, "-"),
+        "ppm_lower_edge": (f"{precursor_mass_tol:g} ppm lower edge", DARK_GREY, ":"),
+        "ppm_upper_edge": (f"{precursor_mass_tol:g} ppm upper edge", DARK_GREY, "-."),
     }
     return {
         quantity: {"label": label, "color": color, "linestyle": line}
@@ -212,9 +213,9 @@ def _panel(counts: pd.DataFrame, edges: np.ndarray, output_root: Path, *, settin
     dataset, workflow = counts[["dataset", "search_workflow"]].iloc[0]
     n_spectra = int(counts["n_spectra"].iloc[0])
     unit_label = "Th" if settings["unit"] == HistogramUnit.th else "ppm of model-input m/z"
-    fig = plt.figure(figsize=(plot_settings.preset_sizes["single"] / 25.4, 2))
-    ax = fig.add_axes([0.2, 0.25, 0.7, 0.6])
-    color = panel_style.model_color("alphanovo")
+    fig, axes = create_figure(figsize=(plot_settings.preset_sizes["single"] / 25.4, 2.4))
+    ax = axes[0, 0]
+    color = to_hex(BASELINE_COLORS["AlphaNovo"])
     reference = counts.loc[counts["quantity"] == "reference_minus_input", "proportion"].to_numpy()
     logarithmic = settings["y_scale"] == HistogramYScale.log
     _histogram(
@@ -244,20 +245,21 @@ def _panel(counts: pd.DataFrame, edges: np.ndarray, output_root: Path, *, settin
     ylabel = "Fraction of source spectra per bin" + ("\n(log scale)" if logarithmic else "")
     ax.set_ylabel(ylabel, fontsize=plot_settings.axes["label_size"])
     _ticks(ax, edges, settings)
-    _fit_panel(fig, ax, (str(dataset).replace("_", " "), f"{workflow}\nn = {n_spectra:,} source spectra"))
+    ax.set_title(f"{str(dataset).replace('_', ' ')}\n{workflow}\nn = {n_spectra:,} source spectra")
     stem = re.sub(r"[^a-z0-9]+", "_", str(dataset).lower()).strip("_")
-    artifacts = save_tile(fig, output_root, f"{order:02d}_{stem}_reference_histogram")
+    pdf_path = output_root / f"{order:02d}_{stem}_reference_histogram.pdf"
+    save_artwork(fig, pdf_path)
     plt.close(fig)
     return {
         "dataset": dataset,
         "search_workflow": workflow,
         "n_spectra": n_spectra,
-        **artifacts,
+        "pdf": str(pdf_path),
     }
 
 
 def _legend_handles(precursor_mass_tol: float, y_scale: HistogramYScale) -> list[Line2D | Patch]:
-    color = panel_style.model_color("alphanovo")
+    color = to_hex(BASELINE_COLORS["AlphaNovo"])
     label = "Reference \N{MINUS SIGN} model input"
     reference = (
         Line2D([], [], color=color, label=label, linewidth=plot_settings.linewidths["large"])
@@ -322,9 +324,10 @@ def run(  # noqa: PLR0913
         report["display_minimum_positive_bin"] = rendering["minimum_positive"]
         for order, (_, group) in enumerate(counts.groupby("dataset", sort=False), start=1):
             report["panels"].append(_panel(group, edges, output_root, settings=rendering, order=order))
-        report["legend"] = _render_legend(
-            _legend_handles(precursor_mass_tol, y_scale), output_root, "reference_histogram_legend"
-        )
+        legend = plt.figure(figsize=(plot_settings.preset_sizes["single"] / 25.4, 0.5))
+        legend.legend(handles=_legend_handles(precursor_mass_tol, y_scale), loc="center", ncols=3, frameon=False)
+        save_artwork(legend, output_root / "reference_histogram_legend.pdf")
+        plt.close(legend)
     counts.to_csv(output_root / "reference_histogram_bins.csv", index=False)
     (output_root / "reference_histogram_layout.json").write_text(json.dumps(report, indent=2) + "\n")
     logger.info("Rendered {} reference-offset datasets to {}", len(report["panels"]), output_root)

@@ -1,8 +1,7 @@
 # Inference ablations
 
 Each evaluation selects a checkpoint, training variant, inference profile and
-source dataset. The study contains 16 configurations on each of five recorded
-populations, for 80 evaluations. Monodelphis domestica validation and the four
+source dataset. Monodelphis domestica validation and the four
 test datasets are analyzed separately.
 
 `holdouts` is the default comparison: both decoders, ten beams per decoder,
@@ -13,18 +12,16 @@ unique spectrum identities and complete source coverage.
 
 The configurations per dataset are:
 
-- `holdouts` for the supplied baseline and the six variants trained in both
-  directions, including `massive_deleaked`.
-- `direction_c_to_n` for the C-to-N-only training variant.
-- `direction_n_to_c` and `direction_c_to_n` for the baseline, each with 20 beams.
-- Baseline `metadata_ppm`, `constraints_enabled` and `intensity_filtering` controls.
+- `holdouts` for the baseline and every training variant.
+- Baseline `metadata_ppm`, `constraints_enabled`, `intensity_filtering`,
+  `isotope_error_none`, the two precursor-tolerance and the two precursor-input
+  controls.
 - Baseline `no_beam_search`, `joint_beams_2` and `joint_beams_20`, with respectively
-  1, 2 and 20 beams per decoder and 2, 4 and 20 returned candidates.
+  1, 2 and 20 beams per decoder and 2, 4 and 40 returned candidates.
 
-Reuse `holdouts` as the window, pooled-direction and ten-beam reference.
-`inference.decoder_directions` explicitly selects `n_to_c`, `c_to_n` or `both`;
-the selected decoders must exist in the checkpoint. An explicit checkpoint path
-loads that exact file.
+`joint_beams_20` returns every candidate of both decoders, so each decoder's
+best candidate gives the single-decoder comparison without separate runs.
+An explicit checkpoint path loads that exact file.
 
 Baseline 1009357 reads the instrument precursor m/z, which the
 `merged_training_20261128` Arrow splits carry; the profiles compose that run's data

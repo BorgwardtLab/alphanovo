@@ -9,7 +9,6 @@ import numpy as np
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.bootstrap import multinomial_weights, percentile_interval
 from alphanovo.utils.data_tensors import coerce_token_sequences
-from alphanovo.utils.mass_metrics import mass_peptide_match
 from alphanovo.utils.metrics import MassRecallAtFDR
 from experiments.ablations.prediction_inputs import (
     align_prediction_rows,
@@ -82,15 +81,7 @@ def score_rows(rows: list[dict], alphabet: Alphabet, references: dict) -> tuple[
     width = max(len(row) for group in (predictions, truths) for row in group)
     metric = MassRecallAtFDR(alphabet=alphabet, max_len=width)
     padded_predictions, padded_truths = metric.pad_and_stack_sequences(predictions, truths)
-    correct = np.asarray(
-        [
-            mass_peptide_match(truth, prediction)
-            for prediction, truth in zip(
-                alphabet.get_residue_masses(padded_predictions), alphabet.get_residue_masses(padded_truths), strict=True
-            )
-        ],
-        dtype=bool,
-    )
+    correct = metric.align(padded_predictions, padded_truths).peptide_matches
     return scores, emitted, correct
 
 
