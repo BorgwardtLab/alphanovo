@@ -218,3 +218,28 @@ uv run python -m experiments.entrapment.retention_figure
 
 It writes `fdp_retention_combined` and `fdp_retention_full_sweep` to the ignored
 `results/entrapment_retention/`; use `--out-dir` to choose another destination.
+
+## What the accepted additional identifications are
+
+Entrapment sequences do not share the fragments of any peptide in the sample, so they cannot
+detect a de novo candidate that is a misread of a real peptide and is identified through that
+peptide's signal. Two modules characterize the accepted candidates of the intact panels directly:
+
+```bash
+python -m experiments.entrapment.nonreference_neighbours classify --output <dir>/neighbours --control-sample 2000
+python -m experiments.entrapment.nonreference_evidence same-mass --output <dir>/same_mass --species <species>
+python -m experiments.entrapment.nonreference_evidence swissprot --classified <dir>/neighbours \
+  --fasta uniprot_sprot.fasta.gz --output <dir>/swissprot/matches.tsv
+python -m experiments.entrapment.nonreference_evidence summary --classified <dir>/neighbours \
+  --same-mass-dir <dir>/same_mass --swissprot-table <dir>/swissprot/matches.tsv --output <dir>/summary
+```
+
+`classify` assigns every candidate, control and foreign entrapment to its nearest neighbour in
+the target proteome, the other panel proteomes and the contaminant databases. `same-mass`
+compares each accepted candidate and its paired shuffled control with the reference peptide
+forms of the same precursor mass and reports the largest share of b and y ion masses; the paired
+controls give the chance rate. `--extra-proteome` adds another panel proteome to a second
+reference set, used for the rabbit run, which contains chicken peptides. `summary` writes
+per-peptide and per-species tables and the candidates of each search that occur in another panel
+proteome, including the foreign panel's donor. The manuscript's tables are in
+`/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/entrapment_nonreference`.
