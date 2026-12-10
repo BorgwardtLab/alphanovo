@@ -67,8 +67,7 @@ lists every source HDF file or Arrow shard. Job entries contain `variant`,
 `profile`, `dataset` and `destination`, the directory containing `config.yaml`.
 Saved configs remain authoritative for checkpoint, input and prediction paths.
 
-Before full inference, run a one-batch check for each checkpoint/profile/dataset
-combination in a separate output directory. Submit the saved full configurations
+Submit the saved configurations
 through the existing Hydra/Submitit executor:
 
 ```bash
@@ -85,7 +84,7 @@ and metrics use `inference.output_path`. The executor checks the checkpoint step
 when `expected_checkpoint_step` is supplied. It checks candidate counts, ranks,
 finite descending scores and source coverage, and uses the checkpoint vocabulary
 to validate reference labels. It writes `validation.json`
-after successful validation; one-batch checks validate their selected subset.
+after successful validation.
 Inside an existing allocation, run one saved configuration directly:
 
 ```bash

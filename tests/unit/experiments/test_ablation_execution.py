@@ -135,7 +135,6 @@ def test_cli_executes_saved_config_without_an_analysis_index(saved_config, infer
     assert cwd == executors.REPOSITORY
     assert check is True
     summary = json.loads((config.parent / "validation.json").read_text())
-    assert summary["coverage"] == "complete"
     assert summary["source_spectra"] == summary["predicted_spectra"] == summary["correct_score_ge_zero"] == 2
     assert summary["global_step"] == 17
     assert summary["recall_score_ge_zero"] == 1.0
@@ -158,7 +157,6 @@ def test_checkpoint_step_checked_before_inference(saved_config, inference_proces
     if expected_step == 17:
         executors.execute_inference(saved_config, expected_checkpoint_step=expected_step)
         assert len(inference_process) == 1
-        assert json.loads(summary_path.read_text())["coverage"] == "complete"
     else:
         with pytest.raises(ValueError, match="Checkpoint step 17 differs from expected step 18"):
             executors.execute_inference(saved_config, expected_checkpoint_step=expected_step)
@@ -187,18 +185,3 @@ def test_completed_inference_requires_valid_source_coverage(
     with pytest.raises(ValueError, match=message):
         executors.execute_inference(saved_config)
     assert not (saved_config.parent / "validation.json").exists()
-
-
-def test_limited_debug_run_validates_its_source_subset(saved_config, inference_process, prediction_records):
-    config = OmegaConf.load(saved_config)
-    config.debug.enable = True
-    config.debug.limit_predict_batches = 1
-    OmegaConf.save(config, saved_config)
-    prediction_records[:] = [row for row in prediction_records if row["spec_idx"] == 1]
-
-    executors.execute_inference(saved_config)
-
-    summary = json.loads((saved_config.parent / "validation.json").read_text())
-    assert summary["coverage"] == "debug_subset"
-    assert summary["source_spectra"] == 2
-    assert summary["predicted_spectra"] == summary["correct_score_ge_zero"] == 1

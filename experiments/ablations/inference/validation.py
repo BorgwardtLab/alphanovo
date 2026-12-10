@@ -53,8 +53,7 @@ def validate_inference_outputs(config: DictConfig, alphabet: Alphabet, repositor
     Returns
     -------
     dict
-        Source and prediction counts and top-ranked correctness. Debug runs
-        with a prediction-batch limit validate their selected source subset.
+        Source and prediction counts and top-ranked correctness.
     """
     source_path = (repository / Path(config.inference.peak_path).expanduser()).resolve()
     output_path = (repository / Path(config.inference.output_path).expanduser()).resolve()
@@ -64,17 +63,12 @@ def validate_inference_outputs(config: DictConfig, alphabet: Alphabet, repositor
     expected_candidates = 1 if config.model.prediction_method == "greedy" else config.model.num_return_sequences
     rows, predictions_path = prediction_rows(output_path, expected_candidates=expected_candidates)
     _backbones, references = source_references(dataset, alphabet)
-    limited = config.debug.enable and config.debug.limit_predict_batches is not None
-    order = sorted(int(row["spec_idx"]) for row in rows) if limited else sorted(references)
-    if limited and not set(order).issubset(references):
-        raise ValueError(f"Prediction/reference spectrum coverage differs: {dataset['name']}")
-    rows = align_prediction_rows(rows, order, dataset["name"])
+    rows = align_prediction_rows(rows, sorted(references), dataset["name"])
     scores, emitted, correct = score_rows(rows, alphabet, references)
     correct_retained = correct & (scores >= 0)
     return {
         "source": str(source_path),
         "predictions": predictions_path,
-        "coverage": "debug_subset" if limited else "complete",
         "source_spectra": len(references),
         "predicted_spectra": len(rows),
         "candidates_per_spectrum": expected_candidates,
