@@ -39,9 +39,8 @@ uv run --no-sync python -m experiments.ablations.inference.window_inputs \
   --output "$study_root/inference_inputs"
 ```
 
-Join each test split the same way into the shared `inference_inputs` root; its
-`manifest.json` records every split's sources. Chimeric scans keep one row per
-annotated peptide and share the scan's window. The [metadata analysis](../isolation_window/README.md) defines
+The four test cohorts for this baseline still lack an Arrow source with instrument
+precursor columns. The [metadata analysis](../isolation_window/README.md) defines
 paired precision, recall and coverage comparisons.
 
 From the repository root, compose each configuration into a fresh directory:
