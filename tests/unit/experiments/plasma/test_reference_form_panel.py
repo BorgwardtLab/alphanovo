@@ -5,7 +5,7 @@ import pytest
 
 from experiments.dark_immunopeptidome.mpnst_dia import identifier_kind
 from experiments.entrapment import shuffled_entrapment as controls
-from experiments.entrapment.intact import reference_form_pairs, reference_form_targets
+from experiments.entrapment.forms import reference_form_pairs, reference_form_targets
 from experiments.plasma.figures import prepare_search_yield
 
 POLICY = {"q_value_max": 0.01, "global_q_value_max": None, "pep_value_max": 0.01, "min_peptide_length": 7}

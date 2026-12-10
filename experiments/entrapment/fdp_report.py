@@ -27,9 +27,9 @@ from alphanovo.utils.fasta_mapping import load_reference_fasta
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, find_mass_equivalent_matches
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.build import DEFAULT_CONTAMINANT_FASTAS, DEFAULT_OUTPUT_ROOT, INTACT_PANEL_PREFIX
+from experiments.entrapment.forms import REFERENCE_FORM_PAIRS_NAME, side_forms
 from scripts.dia_search.peptide_inputs import FORM_COLUMNS, library_keys, report_library_keys
 
-REFERENCE_FORM_PAIRS_NAME = "reference_form_pairs.tsv"
 LIBRARY_REFERENCE_FORMS_NAME = "speclib.reference_forms.tsv"
 REPORT_COLUMNS = [
     "PEP",
@@ -44,10 +44,6 @@ def read_library_reference_forms(path: Path) -> pd.DataFrame:
     return pd.read_csv(
         path, sep="\t", dtype=dict.fromkeys(FORM_COLUMNS, str) | {"in_digest": bool}, keep_default_na=False
     )
-
-
-def side_forms(pairs: pd.DataFrame, side: str) -> pd.DataFrame:
-    return pairs[[f"{side}_{column}" for column in FORM_COLUMNS]].set_axis(FORM_COLUMNS, axis=1)
 
 
 def reference_form_hits(

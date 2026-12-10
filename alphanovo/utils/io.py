@@ -406,6 +406,30 @@ def read_fasta_records(fasta_path: str | Path) -> Iterator[tuple[str, str]]:
         yield header, "".join(sequence)
 
 
+def write_fasta_records(fasta_path: Path, records: Iterable[tuple[str, str]]) -> None:
+    """Write FASTA records with each sequence on one line, replacing any existing file.
+
+    Parameters
+    ----------
+    fasta_path : pathlib.Path
+        Destination FASTA.
+    records : Iterable[tuple[str, str]]
+        Headers without their leading ``>`` and sequences, as :func:`read_fasta_records` yields them.
+
+    Example
+    -------
+    >>> import tempfile
+    >>> from pathlib import Path
+    >>> from alphanovo.utils.io import read_fasta_records, write_fasta_records
+    >>> path = Path(tempfile.mkdtemp()) / "proteins.fasta"
+    >>> write_fasta_records(path, [("sp|P1|REF", "PEPTIDEK"), ("a|entrap_1|entrap_1", "KEDITPEP")])
+    >>> path.read_text()
+    '>sp|P1|REF\\nPEPTIDEK\\n>a|entrap_1|entrap_1\\nKEDITPEP\\n'
+    """
+    with fasta_path.open("w", encoding="utf-8") as handle:
+        handle.writelines(f">{header}\n{sequence}\n" for header, sequence in records)
+
+
 def resolve_peak_paths(peak_path: str | Path) -> tuple[list[Path], str]:
     """Resolve spectrum inputs from HDF files, HDF directories, or Arrow split directories.
 

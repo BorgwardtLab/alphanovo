@@ -7,6 +7,7 @@ import pandas as pd
 import typer
 from loguru import logger
 
+from alphanovo.utils.dia_report import read_library_peptidoforms
 from alphanovo.utils.logging import configure_logging
 from experiments.entrapment.fdp_report import read_library_reference_forms
 from experiments.entrapment.shuffled_entrapment import analyze
@@ -48,8 +49,8 @@ def count_peptidoforms(library: Path, library_forms: pd.DataFrame, chunksize: in
     >>> from experiments.plasma.dia_search.shuffled_entrapment import count_peptidoforms
     >>> library = Path(tempfile.mkdtemp()) / "speclib.tsv"
     >>> _ = library.write_text(
-    ...     "ModifiedPeptide\\tProteinID\\n_AAAAK_\\tsp|P1|A\\n_AAAAK_\\tsp|P1|A\\n_SIINFEKL_\\talphanovo_1\\n"
-    ...     "_LKEFNIIS_\\tentrap_1\\n_AAAAKL_\\tsp|P1|A\\n"
+    ...     "ModifiedPeptide\\tStrippedPeptide\\tProteinID\\n_AAAAK_\\tAAAAK\\tsp|P1|A\\n_AAAAK_\\tAAAAK\\tsp|P1|A\\n"
+    ...     "_SIINFEKL_\\tSIINFEKL\\talphanovo_1\\n_LKEFNIIS_\\tLKEFNIIS\\tentrap_1\\n_AAAAKL_\\tAAAAKL\\tsp|P1|A\\n"
     ... )
     >>> counts = count_peptidoforms(library, pd.DataFrame({"in_digest": [True, False]}))
     >>> counts["added"], counts["controls"], counts["reference_outside_digest"], counts["reference_before_alphanovo"]
@@ -57,13 +58,8 @@ def count_peptidoforms(library: Path, library_forms: pd.DataFrame, chunksize: in
     >>> counts["total_percent_of_reference"]
     200.0
     """
-    forms: dict[str, str] = {}
-    columns = ["ModifiedPeptide", "ProteinID"]
-    for chunk in pd.read_csv(library, sep="\t", usecols=columns, dtype=str, chunksize=chunksize):
-        for modified, proteins in chunk.drop_duplicates("ModifiedPeptide").itertuples(index=False):
-            forms.setdefault(modified, proteins)
-        logger.info("{} distinct peptidoforms so far", len(forms))
-    accessions = [proteins.split(";") for proteins in forms.values()]
+    forms = read_library_peptidoforms(library, chunksize)
+    accessions = [proteins.split(";") for proteins in forms["ProteinID"]]
     added = sum(all("alphanovo_" in accession for accession in ids) for ids in accessions)
     controls = sum(all("entrap_" in accession for accession in ids) for ids in accessions)
     outside = int((~library_forms["in_digest"]).sum())

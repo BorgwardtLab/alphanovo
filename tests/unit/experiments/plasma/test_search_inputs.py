@@ -4,7 +4,7 @@ import pandas as pd
 
 from alphanovo.entrapment.panels import build_shuffled_pairs
 from experiments.entrapment import shuffled_entrapment as controls
-from experiments.entrapment.intact import transfer_forms
+from experiments.entrapment.forms import transfer_forms
 from experiments.plasma.dia_search import pooled_bcr_comparison as bcr
 
 

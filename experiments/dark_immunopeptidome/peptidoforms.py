@@ -17,11 +17,11 @@ from pathlib import Path
 from typing import cast
 
 import hydra
-import pandas as pd
 import typer
 from loguru import logger
 from omegaconf import OmegaConf
 
+from alphanovo.utils.dia_report import read_library_peptidoforms
 from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.logging import configure_logging
 
@@ -74,26 +74,22 @@ def count_peptidoforms(speclib: Path, fasta: Path, reference_binders: int, chunk
     appended = {sequence for name, sequence in records.items() if "|alphanovo_" in name}
     controls = {sequence for name, sequence in records.items() if "|entrap_" in name}
     logger.info("{} appended sequences, {} control sequences", len(appended), len(controls))
-    forms: dict[str, tuple[str, str]] = {}
-    columns = ["ModifiedPeptide", "StrippedPeptide", "ProteinID"]
-    for chunk in pd.read_csv(speclib, sep="\t", usecols=columns, dtype=str, chunksize=chunksize):
-        for modified, stripped, proteins in chunk.drop_duplicates("ModifiedPeptide").itertuples(index=False):
-            forms.setdefault(modified, (stripped, proteins))
-        logger.info("{} distinct peptidoforms so far", len(forms))
+    forms = read_library_peptidoforms(speclib, chunksize)
+    stripped_proteins = list(zip(forms["StrippedPeptide"], forms["ProteinID"], strict=True))
     past_binders = [
         (stripped, all(index.isdigit() and int(index) >= reference_binders for index in proteins.split(";")))
-        for stripped, proteins in forms.values()
+        for stripped, proteins in stripped_proteins
     ]
     added = sum(stripped in appended and past for stripped, past in past_binders)
     control_forms = sum(stripped in controls and past for stripped, past in past_binders)
     reference = len(forms) - added - control_forms
     binders = sum(
         any(index.isdigit() and int(index) < reference_binders for index in proteins.split(";"))
-        for _, proteins in forms.values()
+        for _, proteins in stripped_proteins
     )
     return {
         "peptidoforms": len(forms),
-        "appended_sequence_forms": sum(stripped in appended for stripped, _ in forms.values()),
+        "appended_sequence_forms": sum(stripped in appended for stripped, _ in stripped_proteins),
         "added": added,
         "controls": control_forms,
         "reference": reference,

@@ -1,4 +1,4 @@
-"""Shared DIA-NN report loading helpers."""
+"""Shared DIA-NN report and spectral library loading helpers."""
 
 from collections.abc import Collection, Sequence
 from pathlib import Path
@@ -7,6 +7,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 DEFAULT_FDR_COLUMNS = ("Q.Value", "Global.Q.Value")
+LIBRARY_PEPTIDOFORM_COLUMNS = ("ModifiedPeptide", "StrippedPeptide", "ProteinID")
 
 
 def read_diann_report(
@@ -49,3 +50,41 @@ def read_diann_report(
         raise ValueError(f"DIA-NN report is missing an FDR column; expected one of: {choices}")
     columns = list(dict.fromkeys([*required_columns, fdr_column]))
     return pq.read_table(report_path, columns=columns).to_pandas(), fdr_column
+
+
+def read_library_peptidoforms(library_path: Path, chunksize: int = 5_000_000) -> pd.DataFrame:
+    """Read the distinct peptidoforms of a DIA-NN TSV spectral library.
+
+    A peptidoform is one ``ModifiedPeptide`` collapsed over charge, described by its first library
+    row. The library is read in chunks, so only the distinct peptidoforms are held in memory.
+
+    Parameters
+    ----------
+    library_path : pathlib.Path
+        DIA-NN TSV library.
+    chunksize : int, optional
+        Library rows read at once.
+
+    Returns
+    -------
+    pandas.DataFrame
+        ``ModifiedPeptide``, ``StrippedPeptide`` and ``ProteinID`` of each peptidoform, in library order.
+
+    Example
+    -------
+    >>> import tempfile
+    >>> from pathlib import Path
+    >>> from alphanovo.utils.dia_report import read_library_peptidoforms
+    >>> library = Path(tempfile.mkdtemp()) / "speclib.tsv"
+    >>> _ = library.write_text(
+    ...     "ModifiedPeptide\\tStrippedPeptide\\tProteinID\\tPrecursorCharge\\n"
+    ...     "_PEPMK_\\tPEPMK\\tP1\\t2\\n_PEPMK_\\tPEPMK\\tP1\\t3\\n_PEPM[Oxidation]K_\\tPEPMK\\tP1\\t2\\n"
+    ... )
+    >>> read_library_peptidoforms(library, chunksize=2)["ModifiedPeptide"].tolist()
+    ['_PEPMK_', '_PEPM[Oxidation]K_']
+    """
+    chunks = pd.read_csv(
+        library_path, sep="\t", usecols=list(LIBRARY_PEPTIDOFORM_COLUMNS), dtype=str, chunksize=chunksize
+    )
+    forms = pd.concat(chunk.drop_duplicates("ModifiedPeptide") for chunk in chunks)
+    return forms.drop_duplicates("ModifiedPeptide", ignore_index=True)

@@ -21,15 +21,16 @@ from alphanovo.entrapment.controls import prediction_universe, shuffled_controls
 from alphanovo.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
 from alphanovo.entrapment.panels import shuffled_panel_sets
 from alphanovo.utils.dia_report import read_diann_report
-from alphanovo.utils.fasta_mapping import appended_accession, parse_fasta
-from alphanovo.utils.io import read_fasta_records
+from alphanovo.utils.fasta_mapping import appended_records, parse_fasta
+from alphanovo.utils.io import read_fasta_records, write_fasta_records
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import requires_n_terminus
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.accepted_report import LIMIT_COLUMNS, accepted_rows
 from experiments.entrapment.fdp_report import read_library_reference_forms, reference_form_hits
-from experiments.entrapment.intact import (
+from experiments.entrapment.forms import (
     FORMS_NAME,
+    REFERENCE_FORM_CONTROL_TAG,
     REFERENCE_FORM_PAIRS_NAME,
     form_rows,
     parse_form,
@@ -109,7 +110,7 @@ def supported_target_forms(
         Searchable target modification sets and targets left without a searchable form.
     """
     novel = set(peptides) - placed_forms.keys()
-    predicted = predicted_forms(prediction_paths, novel, use_exported_names=True) | {
+    predicted = predicted_forms(prediction_paths, novel) | {
         peptide: placed_forms[peptide] for peptide in peptides if peptide not in novel
     }
     kept, unsearchable = searchable_forms(pd.DataFrame(form_rows(dict.fromkeys(peptides, "target"), predicted)))
@@ -150,14 +151,19 @@ def _panel_members(
 def _write_augmented_fasta(
     source_fasta: Path, destination: Path, excluded: set[str], controls: list[str], reference_form_controls: list[str]
 ) -> None:
-    with destination.open("x") as output:
-        for header, sequence in read_fasta_records(source_fasta):
-            if header.split(maxsplit=1)[0] not in excluded:
-                output.write(f">{header}\n{sequence}\n")
-        for index, control in enumerate(controls, start=1):
-            output.write(f">{appended_accession(f'entrap_{index}')}\n{control}\n")
-        for index, control in enumerate(reference_form_controls, start=1):
-            output.write(f">{appended_accession(f'entrap_reference_form_{index}')}\n{control}\n")
+    kept = [
+        (header, sequence)
+        for header, sequence in read_fasta_records(source_fasta)
+        if header.split(maxsplit=1)[0] not in excluded
+    ]
+    write_fasta_records(
+        destination,
+        [
+            *kept,
+            *appended_records(controls, "entrap"),
+            *appended_records(reference_form_controls, REFERENCE_FORM_CONTROL_TAG),
+        ],
+    )
 
 
 def prepare_panel(  # noqa: PLR0913

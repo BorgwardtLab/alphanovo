@@ -194,7 +194,9 @@ and DDA analyses, and `accepted_psms.py` reads accepted FragPipe matches. This d
 configured paths and the entry points. `calibration.py` draws the calibration tiles.
 `shuffled_entrapment.py` adds shuffled controls of the appended peptides and of the reference forms
 to an already searched FASTA and scores the DIA-NN report against them, with the acceptance limits
-of `accepted_report.py`. The plasma and Figure 6 MPNST searches run it.
+of `accepted_report.py`. The plasma and Figure 6 MPNST searches run it. `forms.py` reads the
+predicted and reference modification forms and moves them into shuffled controls for both
+`shuffled_entrapment.py` and `intact.py`.
 The manuscript DIA sweep of Figure 3b-e runs from the repository root with:
 
 ```bash

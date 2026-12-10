@@ -7,14 +7,8 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from experiments.entrapment.intact import (
-    panel_forms,
-    predicted_forms,
-    prune_panel,
-    searchable_forms,
-    transfer_forms,
-    write_dia_fasta,
-)
+from experiments.entrapment.forms import predicted_forms, searchable_forms, transfer_forms
+from experiments.entrapment.intact import panel_forms, prune_panel, write_dia_fasta
 
 
 @pytest.fixture
@@ -24,7 +18,6 @@ def prediction_csv(tmp_path: Path, alphabet) -> Callable[[str, list[tuple[str, s
         tokens = [alphabet.encode(sequence, mods, sites) for sequence, mods, sites in rows]
         pd.DataFrame(
             {
-                "peptide_prediction": [json.dumps(encoded) for encoded in tokens],
                 "peptide_prediction_detokenized": [alphabet.decode(encoded) for encoded in tokens],
                 "peptide_prediction_detokenized_unmodified": [sequence for sequence, _, _ in rows],
             }
@@ -34,8 +27,7 @@ def prediction_csv(tmp_path: Path, alphabet) -> Callable[[str, list[tuple[str, s
     return write
 
 
-@pytest.mark.parametrize("use_exported_names", [False, True])
-def test_predicted_forms_take_the_union_of_the_selected_predictions(prediction_csv, use_exported_names) -> None:
+def test_predicted_forms_take_the_union_of_the_selected_predictions(prediction_csv) -> None:
     path = prediction_csv(
         "predictions.csv",
         [
@@ -46,7 +38,7 @@ def test_predicted_forms_take_the_union_of_the_selected_predictions(prediction_c
         ],
     )
 
-    forms = predicted_forms([path], {"IMK"}, use_exported_names=use_exported_names)
+    forms = predicted_forms([path], {"IMK"})
 
     assert forms == {"IMK": {((2, "Oxidation@M"),), (), ((0, "Acetyl@Any_N-term"),)}}
 
