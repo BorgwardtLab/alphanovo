@@ -13,6 +13,7 @@ from typing import Annotated
 import h5py
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 import typer
 from loguru import logger
 from pyarrow import ipc
@@ -24,6 +25,8 @@ app = typer.Typer(add_completion=False)
 
 # Curated spectra are identified by project, raw file and source scan, not reindexed spec_idx.
 SPECTRUM_KEY = ("metadata_project_name", "raw_name", "source_spec_idx")
+# Protein N-terminal acetylation has the same mass and position as the vocabulary's N-terminal acetyl.
+PROTEIN_N_TERM_ACETYL = ("Acetyl@Protein_N-term", "Acetyl@Any_N-term")
 WINDOW_SOURCE_COLUMNS = ("precursor_mz_observed", *ISOLATION_WINDOW_COLUMNS)
 
 
@@ -83,6 +86,8 @@ def main(
         group = handle["library/precursor_df"]
         precursors = {name: group[name][:] for name in (*SPECTRUM_KEY, *WINDOW_SOURCE_COLUMNS)}
     table = add_isolation_windows(table, precursors)
+    mods_column = table.schema.get_field_index("mods")
+    table = table.set_column(mods_column, "mods", pc.replace_substring(table["mods"], *PROTEIN_N_TERM_ACETYL))
 
     split = output / arrow_split.name
     split.mkdir(parents=True, exist_ok=False, mode=0o700)
