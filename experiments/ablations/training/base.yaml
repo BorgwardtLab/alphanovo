@@ -19,7 +19,8 @@ logs:
     enable: false
 
 training:
-  resume_from_checkpoint: none
+  # Each run owns its output directory, so a requeued run resumes its own last.ckpt.
+  resume_from_checkpoint: auto
 
 hydra:
   run:

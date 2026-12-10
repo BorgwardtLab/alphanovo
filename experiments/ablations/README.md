@@ -77,7 +77,7 @@ uv run --no-sync python -m experiments.ablations.training.massive_observed \
 
 From the repository root, preview one variant with `--cfg job --resolve`, check all
 variants with a short run, then submit the full study. The `full/reference` preset
-requests two eight-B200 DAIS nodes per variant and forwards `ALPHANOVO_ABLATION_ROOT`
+requests two eight-GPU H200 or B200 DAIS nodes per variant, requeues on timeout, and forwards `ALPHANOVO_ABLATION_ROOT`
 into the jobs, because DAIS does not export the submitting environment.
 Prepare the observed-only, data-scaling and MassIVE-KB data first.
 
