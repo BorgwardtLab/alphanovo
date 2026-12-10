@@ -13,6 +13,7 @@ FRAMEWORK_SUPPORT_TINTS = {5: 0.7, 6: 0.5, 7: 0.3, 8: 0.1}
 SEARCH_COLORS = dict(SOURCES)
 CATEGORY_COLORS = {
     "canonical": SEARCH_COLORS["reference"],
+    "variant_isoform": colors.HIGHLIGHT_COLORS["low"],
     "airr": colors.TEAL,
     "no_direct": colors.PALE_GREY,
     "inferred_airr": colors.ROSE,

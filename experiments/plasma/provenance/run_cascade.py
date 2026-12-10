@@ -1,9 +1,10 @@
 """Assign each accepted plasma peptide to the first matching source in the cascade.
 
-Start with canonical assignments and pass the remaining peptide set through
-donor AIRR repertoires, NCBI, partial MMseqs alignments and framework inference. Each stage writes
-its assignments and residual peptides. The NCBI stage records matches for every peptide outside
-the reference, so peptides assigned to AIRR keep their NCBI evidence.
+Start with canonical assignments. Recorded variants and isoforms of reference proteins then take
+their peptides, including peptides that the search assigned to the reference. The remaining peptide
+set passes through donor AIRR repertoires, NCBI, partial MMseqs alignments and framework inference.
+Each stage writes its assignments and residual peptides. The NCBI stage records matches for every
+peptide outside the reference, so peptides assigned to AIRR keep their NCBI evidence.
 """
 
 import csv
@@ -15,7 +16,7 @@ from loguru import logger
 
 from alphanovo.utils.io import dict2json, write_tsv_atomic
 from alphanovo.utils.logging import configure_logging
-from experiments.plasma.provenance import framework_matching, mmseqs
+from experiments.plasma.provenance import framework_matching, mmseqs, reference_variants
 from experiments.plasma.provenance.framework_ncbi import prepare_ncbi_framework_pairs
 from experiments.plasma.provenance.ncbi_antibody_annotations import is_antibody_annotation
 from experiments.plasma.provenance.provenance_common import read_mapping_evidence, read_peptides
@@ -74,6 +75,18 @@ def _inference_stage(directory: Path, peptides: set[str], evidence_path: Path, c
     return dict.fromkeys(peptides - remaining, "inferred_airr")
 
 
+def _record_stage(
+    directory: Path, name: str, current: dict[str, str], assignments: dict[str, str], residual: set[str]
+) -> None:
+    assignments.update(current)
+    residual.difference_update(current)
+    write_tsv_atomic(
+        pd.DataFrame(sorted(current.items()), columns=["peptide", "provenance"]), directory / "assignments.tsv"
+    )
+    _write_peptides(directory / "residual.tsv", residual)
+    logger.info("{} assigned {}; {} residual peptides", name, len(current), len(residual))
+
+
 STAGES = (
     ("airr", _airr_stage),
     ("ncbi", _ncbi_stage),
@@ -102,18 +115,15 @@ def run(config: dict) -> None:
     # The framework null reads these pairs even when no peptide reaches framework inference.
     if (ncbi_pairs := _ncbi_pairs_path(settings)) is not None:
         prepare_ncbi_framework_pairs(settings["ncbi_framework"], ncbi_pairs.parent)
+    directory = output / "variant_isoform"
+    directory.mkdir()
+    explained = reference_variants.assign(directory, set(assignments), residual, settings)
+    _record_stage(directory, "variant_isoform", explained, assignments, residual)
     for name, assign in STAGES:
         directory = output / name
         directory.mkdir()
         _write_peptides(directory / "input.tsv", residual)
-        current = assign(directory, residual, evidence, settings)
-        assignments.update(current)
-        residual.difference_update(current)
-        write_tsv_atomic(
-            pd.DataFrame(sorted(current.items()), columns=["peptide", "provenance"]), directory / "assignments.tsv"
-        )
-        _write_peptides(directory / "residual.tsv", residual)
-        logger.info("{} assigned {}; {} residual peptides", name, len(current), len(residual))
+        _record_stage(directory, name, assign(directory, residual, evidence, settings), assignments, residual)
     assignments.update(dict.fromkeys(residual, "unassigned"))
     write_tsv_atomic(
         pd.DataFrame(sorted(assignments.items()), columns=["peptide", "provenance"]), output / "peptide_provenance.tsv"
@@ -121,7 +131,7 @@ def run(config: dict) -> None:
     _write_peptides(output / "residual.tsv", residual)
     dict2json(
         {
-            "order": ["canonical", *(name for name, _ in STAGES), "unassigned"],
+            "order": ["canonical", "variant_isoform", *(name for name, _ in STAGES), "unassigned"],
             "config": settings,
             "categories": dict(Counter(assignments.values())),
             "peptide_count": len(assignments),

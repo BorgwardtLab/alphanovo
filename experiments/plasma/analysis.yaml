@@ -17,6 +17,9 @@ references:
   ncbi:
     # txid9606[Organism:noexp] protein records; chunks concatenate into fasta
     fasta: ${references.root}/human_ncbi_protein.fasta
+  uniprot:
+    # https://ftp.uniprot.org/pub/databases/uniprot/current_release/knowledgebase/variants/humsavar.txt
+    humsavar: ${references.root}/humsavar.txt
 
 mass_spectrometry:
   dia:
@@ -131,6 +134,9 @@ projection:
 provenance:
   stage1_dir: ${projection.output_dir}
   output_dir: ${workflow.output_root}/cascade
+  reference_fasta: ${projection.prediction_evidence.fasta_path}
+  library_reference_forms: ${projection.library_reference_forms}
+  humsavar: ${references.uniprot.humsavar}
   ncbi_fasta: ${references.ncbi.fasta}
   airr_directories:
     sequence_alignment_aa: ${bcr.fasta.sequence_alignment_aa}
@@ -207,12 +213,16 @@ figure4:
   peptide_search_assignments: ${figure_inputs_dir}/search_yield/peptide_search_assignments.tsv
   cdr_evidence_dir: ${figure_inputs_dir}/selected_evidence
   pep_distribution_dir: ${figure_inputs_dir}/pep_distribution
-  fragment_label_offsets_pt:
-    SGQSVISSSNNK: {y2: -6, b3: 0.5, b4: -6, y3: -1, b5: -7, y4: 0.5, y5: -5, b6: 1}
+  cdr_example:
+    run: 20260301_OA3_Eno03_12p95min_KaKo_SA_Plasma_DIA_Neat_Ind17_D5
+    precursor: SSQSIFYTSNNK2
+  fragment_mass_error_ppm_max: 5
+  fragment_label_offsets_pt: {b2: -0.5, y2: -4, b3: -1.5, y3: -3, b4: 3, y4: 1.5, b5: 4, y5: 4, b6: 0.5}
   xic_legend: {loc: upper left, ncols: 1, bbox_to_anchor: [0.04, 1.0]}
 
 supplementary_data:
   framework_null_summary: ${framework_null.output_dir}/threshold_summary.tsv
   framework_match_rates: ${framework_null.output_dir}/framework_match_rates.tsv
   framework_library_by_donor: ${framework_null.output_dir}/framework_library_by_donor.tsv
+  variant_and_isoform_peptides: ${provenance.output_dir}/variant_isoform/peptides.tsv
   entrapment_counts: ${workflow.output_root}/fdp/fdp.tsv

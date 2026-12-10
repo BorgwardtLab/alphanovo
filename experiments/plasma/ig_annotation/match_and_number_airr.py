@@ -14,7 +14,7 @@ from loguru import logger
 
 from alphanovo.utils.io import read_fasta_records, write_tsv_atomic
 from alphanovo.utils.logging import configure_logging
-from experiments.plasma.accepted_report import read_accepted_report
+from experiments.entrapment.accepted_report import read_accepted_report
 from experiments.plasma.ig_annotation.number_ig_regions import (
     number_sequences,
     place_representative,

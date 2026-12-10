@@ -1,6 +1,7 @@
 """Slice raw DIA evidence for manuscript panels f, g and i with alphadia-validate."""
 
 import json
+import re
 from pathlib import Path
 from typing import cast
 
@@ -27,11 +28,12 @@ app = typer.Typer(add_completion=False)
 
 
 def _parse_label(label: str) -> tuple[str, int, int]:
-    """Split the toolkit's ``b2(+1)`` / ``b_H2O2(+1)`` label into kind, number, charge."""
-    body, charge = label[:-1].split("(+")
-    kind = body.rstrip("0123456789")
-    number = body[len(kind) :]
-    return kind, int(number), int(charge)
+    """Split the slicer's ``b2(+1)`` / ``y5_modification_loss(+1)`` label into kind, number, charge.
+
+    A loss joins the ion letter in the kind, such as ``y_modification_loss``.
+    """
+    ion, number, loss, charge = re.fullmatch(r"([a-z])(\d+)(?:_(\w+))?\(\+(\d+)\)", label).groups()
+    return ion if loss is None else f"{ion}_{loss}", int(number), int(charge)
 
 
 def load_dia(report: Path, data: Thermo, run: str) -> tuple[pd.DataFrame, SpectrumSlicer]:
@@ -39,7 +41,14 @@ def load_dia(report: Path, data: Thermo, run: str) -> tuple[pd.DataFrame, Spectr
     nce = float(data.spectrum_df.nce.max())
     register_readers()
     reader = psm_reader_provider.get_reader(
-        "diann", modification_mapping={"Phospho@S": "S(Phospho)", "Phospho@T": "T(Phospho)", "Phospho@Y": "Y(Phospho)"}
+        "diann",
+        modification_mapping={
+            "Phospho@S": "S(Phospho)",
+            "Phospho@T": "T(Phospho)",
+            "Phospho@Y": "Y(Phospho)",
+            "Glu->pyro-Glu@E^Any_N-term": "E(UniMod:27)",
+            "Gln->pyro-Glu@Q^Any_N-term": "Q(UniMod:28)",
+        },
     )
     precursors = reader.import_file(str(report))
     precursors = precursors[precursors.raw_name == run].copy()

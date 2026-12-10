@@ -17,8 +17,8 @@ import typer
 from omegaconf import DictConfig, OmegaConf
 
 from alphanovo.cli.search import submit_stages
+from experiments.entrapment import shuffled_entrapment
 from experiments.plasma.airr_references import build_airr_fastas, build_framework_pairs
-from experiments.plasma.dia_search import shuffled_entrapment
 from experiments.plasma.figures.prepare_figure_data import figure_inputs
 from experiments.plasma.ig_annotation import match_and_number_airr, match_ncbi, number_ncbi
 from experiments.plasma.provenance import assign_canonical, framework_null, run_cascade

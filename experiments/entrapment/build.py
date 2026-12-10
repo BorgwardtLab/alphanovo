@@ -16,6 +16,7 @@ PATHS = {
 }
 DEFAULT_PREDICTION_ROOT = PATHS["prediction_root"]
 DEFAULT_OUTPUT_ROOT = PATHS["output_root"]
+SCREENED_PANEL_PREFIX = "screened"
 INTACT_PANEL_PREFIX = "intact_screened"
 DEFAULT_PROTEOME_DIR = PATHS["proteome_dir"]
 CONTAMINANT_DIR = Path(__file__).resolve().parent / "contaminants"

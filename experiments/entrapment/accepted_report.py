@@ -1,4 +1,4 @@
-"""DIA-NN report rows accepted by the plasma analysis."""
+"""DIA-NN report rows accepted by the plasma and Figure 6 analyses."""
 
 from collections.abc import Collection
 from pathlib import Path

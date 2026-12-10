@@ -138,7 +138,8 @@ def calibration_tile(  # noqa: PLR0913
                 mean.index * 100, band.lower, band.upper, color=color, alpha=INTERVAL_ALPHA, linewidth=0, zorder=2
             )
             lower, upper = band.lower.loc[working], band.upper.loc[working]
-            label += f" ({lower:{annotation_format}} to {upper:{annotation_format}}%)"
+            if pd.notna(lower) and pd.notna(upper):
+                label += f" ({lower:{annotation_format}} to {upper:{annotation_format}}%)"
         labels[estimator] = label
     for row, estimator in enumerate(estimator for estimator in ESTIMATOR_STYLE if estimator in labels):
         color = ESTIMATOR_STYLE[estimator][0]

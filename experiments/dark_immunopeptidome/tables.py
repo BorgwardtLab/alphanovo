@@ -158,8 +158,8 @@ def reidentified_screen(overlap: pd.DataFrame) -> pd.DataFrame:
     return screen.sort_values("rank", ignore_index=True)
 
 
-def response_screen(screen: pd.DataFrame, predictions: pd.DataFrame, allele: str, rank_max: float) -> pd.DataFrame:
-    """Select the ``allele`` EL ranks below ``rank_max`` percent using the exact assay sequences."""
+def join_binding_predictions(screen: pd.DataFrame, predictions: pd.DataFrame, allele: str) -> pd.DataFrame:
+    """Join the ``allele`` EL predictions to the screen by the exact assay sequences."""
     missing = set(screen["peptide"]) - set(predictions["peptide"])
     if missing:
         raise ValueError(f"Predictions missing exact assay spellings: {sorted(missing)}")
@@ -167,7 +167,12 @@ def response_screen(screen: pd.DataFrame, predictions: pd.DataFrame, allele: str
         raise ValueError(f"Screen predictions must use {allele}")
     if not predictions["rank_el_percent"].between(0, 100).all():
         raise ValueError("EL percentile ranks must be finite values between 0 and 100")
-    joined = screen.merge(predictions, on="peptide", validate="one_to_one")
+    return screen.merge(predictions, on="peptide", validate="one_to_one")
+
+
+def response_screen(screen: pd.DataFrame, predictions: pd.DataFrame, allele: str, rank_max: float) -> pd.DataFrame:
+    """Select the ``allele`` EL ranks below ``rank_max`` percent using the exact assay sequences."""
+    joined = join_binding_predictions(screen, predictions, allele)
     selected = joined.loc[joined["rank_el_percent"].lt(rank_max)].sort_values("rank").copy()
     selected["rank"] = np.arange(1, len(selected) + 1)
     return selected

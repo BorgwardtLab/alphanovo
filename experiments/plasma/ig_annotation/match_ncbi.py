@@ -12,7 +12,7 @@ import pandas as pd
 
 from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions
-from experiments.plasma.accepted_report import read_accepted_report
+from experiments.entrapment.accepted_report import read_accepted_report
 from experiments.plasma.provenance.provenance_common import (
     PeptideMappingEvidence,
     mass_equivalent_sequences,

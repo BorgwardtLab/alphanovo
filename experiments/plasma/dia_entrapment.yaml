@@ -25,11 +25,13 @@ speclib:
 
 shuffled_entrapment:
   root: ${roots.dia}
+  target: plasma
   source_fasta: ${roots.dda}/selection/extended.fasta
   prediction_dir: ${predictions.directory}
   prediction_pattern: ${predictions.pattern}
   selected_predictions_csv: ${roots.dda}/selection/accepted_predictions.csv
   reference_forms: ${roots.dda}/selection/extended.reference_forms.tsv
+  manifest: ${roots.dda}/selection/extended.extend_manifest.json
   form_prediction_dir: ${projection.prediction_evidence.prediction_dir}
   library_min_length: ${speclib.min_len}
   library_max_length: ${speclib.max_len}

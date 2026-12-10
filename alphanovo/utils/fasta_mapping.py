@@ -40,6 +40,7 @@ from alphanovo.utils.io import open_fasta, read_fasta_records
 
 __all__ = [
     "appended_accession",
+    "appended_records",
     "load_reference_fasta",
     "matched_peptides",
     "parse_fasta",
@@ -341,6 +342,30 @@ def appended_accession(tag: str) -> str:
     'a|alphanovo_1|alphanovo_1'
     """
     return f"{APPENDED_PREFIX}{tag}|{tag}"
+
+
+def appended_records(sequences: Iterable[str], tag: str) -> list[tuple[str, str]]:
+    """Name sequences as appended FASTA records numbered from one in order.
+
+    Parameters
+    ----------
+    sequences : Iterable[str]
+        Sequences to append.
+    tag : str
+        Shared tag of the records, numbered ``{tag}_1``, ``{tag}_2``, ...
+
+    Returns
+    -------
+    list of tuple of (str, str)
+        Header from :func:`appended_accession` and sequence of each record.
+
+    Example
+    -------
+    >>> from alphanovo.utils.fasta_mapping import appended_records
+    >>> appended_records(["PEPTIDEK", "KEDITPEP"], "entrap")
+    [('a|entrap_1|entrap_1', 'PEPTIDEK'), ('a|entrap_2|entrap_2', 'KEDITPEP')]
+    """
+    return [(appended_accession(f"{tag}_{index}"), sequence) for index, sequence in enumerate(sequences, start=1)]
 
 
 def load_reference_fasta(input_fasta_paths: list[Path]) -> dict[str, str]:

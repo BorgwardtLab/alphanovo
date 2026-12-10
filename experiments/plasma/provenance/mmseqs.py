@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import tempfile
 from collections import defaultdict
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -139,6 +139,30 @@ def _write_accepted_hits(raw: Path, accepted_hits: Path, policy: dict) -> None:
                 writer.writerow(row | {"identity": identity, "query_coverage": coverage})
 
 
+def _replay_accepted_hits(archive: Path, accepted_hits: Path, query_ids: Collection[str]) -> None:
+    """Copy the archived accepted hits of the current queries.
+
+    An archived search can hold queries whose peptides an earlier cascade stage now assigns.
+    MMseqs2 aligns each query on its own, so the kept hits equal a new search of the current
+    queries if the archive searched all of them.
+    """
+    queries_skipped = set()
+    with (
+        gzip.open(archive, "rt") as source,
+        atomic_output_path(accepted_hits) as staged,
+        gzip.open(staged, "wt", compresslevel=1) as target,
+    ):
+        reader = csv.DictReader(source, delimiter="\t")
+        writer = csv.DictWriter(target, fieldnames=reader.fieldnames, delimiter="\t", lineterminator="\n")
+        writer.writeheader()
+        for hit in reader:
+            if hit["query"] in query_ids:
+                writer.writerow(hit)
+            else:
+                queries_skipped.add(hit["query"])
+    logger.info("Replayed accepted hits from {}; skipped {} queries outside this stage", archive, len(queries_skipped))
+
+
 def _accept(
     row: dict[str, str], identity_percent_min: float, query_coverage_percent_min: float
 ) -> tuple[float, float, bool]:
@@ -215,7 +239,7 @@ def assign(directory: Path, peptides: set[str], evidence_path: Path, config: dic
     if config["mmseqs_accepted_hits"] is None:
         search(directory / "queries/queries.fasta", accepted, config)
     else:
-        accepted.symlink_to(Path(config["mmseqs_accepted_hits"]).resolve())
+        _replay_accepted_hits(Path(config["mmseqs_accepted_hits"]), accepted, query_peptides.keys())
     _accumulate_mmseqs_memberships(accepted, query_peptides, state)
     categories = _write_mmseqs_memberships(directory, state)
     write_partial_alignments(directory / "partial_alignments.tsv", accepted, query_peptides, categories)

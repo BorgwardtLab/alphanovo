@@ -19,7 +19,13 @@ uv run python -m experiments.plasma.stages --config "$CONFIG" \
     --from-stage projection --through-stage figure_inputs
 ```
 
-The final assignments are in `cascade/peptide_provenance.tsv` under `workflow.output_root`. Set `provenance.mmseqs_accepted_hits` to a completed search of the same predictions to replay its alignments. For replay, set `workflow.stages.cascade.mem_gb` to the memory needed for sequence and framework matching. The full-search preset includes memory for the MMseqs target index. `cascade/mmseqs/partial_alignments.tsv` counts, for each partial-alignment category, the peptides whose longest NCBI alignment misses one terminal residue.
+The final assignments are in `cascade/peptide_provenance.tsv` under `workflow.output_root`. Set `provenance.mmseqs_accepted_hits` to a completed search of the same predictions to replay its alignments. Replay keeps the hits of the queries that reach the MMseqs stage, so a search from before a cascade stage was added still applies. For replay, set `workflow.stages.cascade.mem_gb` to the memory needed for sequence and framework matching. The full-search preset includes memory for the MMseqs target index. `cascade/mmseqs/partial_alignments.tsv` counts, for each partial-alignment category, the peptides whose longest NCBI alignment misses one terminal residue.
+
+## Variants and isoforms of reference proteins
+
+Right after the reference assignment, the cascade assigns `variant_isoform` to accepted peptides that lie outside every canonical SwissProt and contaminant entry of the searched FASTA and that a reference protein still explains. These peptides reach neither the antibody sources nor the framework inference. A variant peptide has exactly one placement in the canonical entries with one substituted residue, and UniProt's list of human variants (humsavar) records that substitution with a dbSNP identifier as benign or likely benign. An isoform peptide is assigned to the reference by the search, lies in an entry labelled as an isoform and is not one residue away from a canonical entry. A peptide that the search assigns to the reference counts only as a reference form that predictions put in the library. Immunoglobulin, T-cell receptor and HLA genes are excluded.
+
+`cascade/variant_isoform/peptides.tsv` lists the peptides with the variant site and its humsavar and dbSNP identifiers. Set `references.uniprot.humsavar` to the `humsavar.txt` of a UniProt release.
 
 ## Reference libraries
 

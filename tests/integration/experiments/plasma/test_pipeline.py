@@ -1,4 +1,5 @@
 import csv
+import gzip
 import json
 from pathlib import Path
 from shutil import copyfile
@@ -16,6 +17,9 @@ from experiments.plasma.ig_annotation import match_and_number_airr
 from experiments.plasma.provenance import assign_canonical, mmseqs, run_cascade
 from experiments.plasma.provenance.airr_inputs import DONORS
 from experiments.plasma.provenance.provenance_common import load_config
+from scripts.dia_search.peptide_inputs import FORM_COLUMNS
+
+VARIANT_PEPTIDE = "WVTYISLLFLFSSAYSR"
 
 
 @pytest.mark.parametrize("name", ["dda_selection", "analysis"])
@@ -62,6 +66,8 @@ def configured_pipeline(tmp_path, hydra_config):
     pd.concat([observations, all_donors], ignore_index=True).to_parquet(report)
     for name in ("reference.fasta", "ncbi.fasta", "frameworks.tsv", "mmseqs"):
         (tmp_path / name).write_text("")
+    (tmp_path / "humsavar.txt").write_text("ALB P02768 VAR_000001 p.Phe6Tyr LB/B rs72552709 -\n")
+    pd.DataFrame(columns=[*FORM_COLUMNS, "in_digest"]).to_csv(tmp_path / "reference_forms.tsv", sep="\t", index=False)
     targets = tmp_path / "targets"
     targets.mkdir()
     (targets / "searched_panel.fasta").write_text(">P123\nACDEFGHIK\n>a|entrap_1|entrap_1\nAVLPYTFVK\n")
@@ -81,6 +87,8 @@ def configured_pipeline(tmp_path, hydra_config):
             f"projection.prediction_evidence.fasta_path={targets / 'searched_panel.fasta'}",
             f"bcr.fasta.root={tmp_path / 'airr'}",
             f"references.ncbi.fasta={tmp_path / 'ncbi.fasta'}",
+            f"references.uniprot.humsavar={tmp_path / 'humsavar.txt'}",
+            f"projection.library_reference_forms={tmp_path / 'reference_forms.tsv'}",
             f"workflow.framework_pairs={tmp_path / 'frameworks.tsv'}",
             f"workflow.mmseqs={tmp_path / 'mmseqs'}",
             f"workflow.mmseqs_database={tmp_path / 'target'}",
@@ -126,9 +134,10 @@ def test_configured_pipeline_preserves_accepted_population_and_empty_residual(co
 def framework_and_alignment_pipeline(configured_pipeline):
     config = OmegaConf.load(configured_pipeline)
     peptides = ("ACDEFGHIKM", "ACDEFGHIKR")
-    originals = tuple(f"M{peptide}G" for peptide in (*peptides, "ASPVYLGTR"))
+    originals = tuple(f"M{peptide}G" for peptide in (*peptides, "ASPVYLGTR", VARIANT_PEPTIDE))
     fasta = Path(config.projection.prediction_evidence.fasta_path)
     with fasta.open("a") as handle:
+        handle.write(">sp|P02768|ALBU_HUMAN Albumin OS=Homo sapiens OX=9606 GN=ALB PE=1 SV=2\nMKWVTFISLLFLFSSAYSR\n")
         for index, original in enumerate(originals, 1):
             handle.write(f">a|alphanovo_{index}|alphanovo_{index}\n{original}\n")
     predictions = Path(config.projection.prediction_evidence.prediction_dir)
@@ -137,17 +146,17 @@ def framework_and_alignment_pipeline(configured_pipeline):
         {
             "peptide_prediction_detokenized": originals,
             "peptide_prediction_detokenized_unmodified": originals,
-            "uncalibrated_score": [0.99] * 3,
-            "raw_name": ["plasma_Ind1_A1"] * 3,
-            "sequence_with_bags": ["MACDEF[GHIK]MG", "MACDEF[GHIK]RG", originals[-1]],
+            "uncalibrated_score": [0.99] * 4,
+            "raw_name": ["plasma_Ind1_A1"] * 4,
+            "sequence_with_bags": ["MACDEF[GHIK]MG", "MACDEF[GHIK]RG", *originals[2:]],
         }
     ).to_csv(predictions / "sample_predictions.csv", index=False)
     report = Path(config.projection.report_path)
     frame = pd.read_parquet(report)
     targets = pd.DataFrame(
         {
-            "Stripped.Sequence": [*peptides, "ASPVYLGTR"],
-            "Protein.Ids": ["alphanovo_1", "alphanovo_2", "alphanovo_3"],
+            "Stripped.Sequence": [*peptides, "ASPVYLGTR", VARIANT_PEPTIDE],
+            "Protein.Ids": ["alphanovo_1", "alphanovo_2", "alphanovo_3", "alphanovo_4"],
             "Q.Value": 0.001,
             "Global.Q.Value": 0.99,
             "PEP": 0.001,
@@ -218,7 +227,12 @@ def test_mmseqs_precedes_possible_ig_framework_support(framework_and_alignment_p
         peptides[0]: "uniref90" if alignment_hit else "inferred_airr",
         peptides[1]: "inferred_airr",
         "ASPVYLGTR": "airr",
+        VARIANT_PEPTIDE: "variant_isoform",
     }
+    variants = pd.read_csv(output / "variant_isoform/peptides.tsv", sep="\t")
+    assert variants[["peptide", "relation", "gene", "position", "dbsnp"]].to_dict("records") == [
+        {"peptide": VARIANT_PEPTIDE, "relation": "variant", "gene": "ALB", "position": 6, "dbsnp": "rs72552709"}
+    ]
     matching = pd.read_csv(path.parent / "airr/matching/airr_support.tsv", sep="\t")
     assert set(matching.peptide) == {"ACDEFGHIK", "ASPVYLGTR"}
     assert set(matching.sequence_field) == {"sequence_aa", "sequence_alignment_aa"}
@@ -228,15 +242,25 @@ def test_mmseqs_precedes_possible_ig_framework_support(framework_and_alignment_p
     assert framework_input == pd.read_csv(output / "mmseqs/residual.tsv", sep="\t").peptide.tolist()
     assert pd.read_csv(output / "residual.tsv", sep="\t").empty
 
+    accepted = output / "mmseqs/accepted_hits.tsv.gz"
+    archive = path.parent / "archived_accepted_hits.tsv.gz"
+    with gzip.open(accepted, "rt") as source, gzip.open(archive, "wt") as target:
+        reader = csv.DictReader(source, delimiter="\t")
+        writer = csv.DictWriter(target, fieldnames=reader.fieldnames, delimiter="\t", lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(reader)
+        # An archive from before an added stage holds queries of peptides that stage now assigns.
+        writer.writerow(dict.fromkeys(reader.fieldnames, "1") | {"query": "qstale", "theader": "ncbi|stale"})
     config = OmegaConf.load(path)
-    config.provenance.mmseqs_accepted_hits = str(output / "mmseqs/accepted_hits.tsv.gz")
+    config.provenance.mmseqs_accepted_hits = str(archive)
     config.provenance.output_dir = str(path.parent / "replayed")
     Path(config.provenance.mmseqs).unlink()
     OmegaConf.save(config, path)
     monkeypatch.setattr(mmseqs.subprocess, "run", lambda *a, **kw: pytest.fail("Replay launched MMseqs"))
     run_cascade.run(load_config(path))
     replay = Path(config.provenance.output_dir)
-    assert (replay / "mmseqs/accepted_hits.tsv.gz").samefile(config.provenance.mmseqs_accepted_hits)
+    with gzip.open(replay / "mmseqs/accepted_hits.tsv.gz", "rt") as replayed, gzip.open(accepted, "rt") as searched:
+        assert replayed.read() == searched.read()
     for name in ("mmseqs/memberships.tsv", "mmseqs/residual.tsv", "peptide_provenance.tsv"):
         assert (replay / name).read_bytes() == (output / name).read_bytes()
 

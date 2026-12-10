@@ -4,11 +4,15 @@ Each level is one SLURM chain whose jobs start when the previous one succeeds:
 
 1. ``select``: accept the top-beam predictions whose calibrated scores pass each acquisition's
    cutoff and append them to the reference FASTA (``alphanovo.cli.candidate_selection``).
-2. ``speclib`` and ``search``: build the spectral library and search the MPNST DIA runs
+2. ``controls``: pair the appended peptides and the reference forms with shuffled controls appended
+   to the searched FASTA, as for plasma (``experiments.entrapment.shuffled_entrapment``).
+3. ``speclib`` and ``search``: build the spectral library, with every appended peptide and control
+   in its predicted forms and the reference forms, and search the MPNST DIA runs
    (``alphanovo.cli.dia_search``).
-3. ``tables``: classify the detections and attribute their sources (``tables.py``).
-4. ``evidence``: slice the panel l DIA example from its raw file (``evidence.py``).
-5. ``render``: draw the figure (``render.py``).
+4. ``fdp``: estimate the false discovery proportion of both panels from their control hits.
+5. ``tables``: classify the detections and attribute their sources (``tables.py``).
+6. ``evidence``: slice the panel l DIA example from its raw file (``evidence.py``).
+7. ``render``: draw the figure (``render.py``).
 
 ``figures.yaml`` holds the paths, settings and stage resources. Each job passes its level to
 that file as ``predicted_error``, which names the level's output directory. Run from the repository root::
@@ -31,6 +35,8 @@ from pyprojroot import here
 
 from alphanovo.cli import candidate_selection, dia_search, search
 from experiments.dark_immunopeptidome import evidence, render, tables
+from experiments.dark_immunopeptidome.mpnst_dia import contaminant_accessions, identifier_kind
+from experiments.entrapment import shuffled_entrapment
 
 CONFIG = Path(__file__).with_name("figures.yaml")
 app = typer.Typer(add_completion=False)
@@ -40,8 +46,10 @@ class Stage(StrEnum):
     """Figure 6 stages in execution order."""
 
     SELECT = "select"
+    CONTROLS = "controls"
     SPECLIB = "speclib"
     SEARCH = "search"
+    FDP = "fdp"
     TABLES = "tables"
     EVIDENCE = "evidence"
     RENDER = "render"
@@ -56,6 +64,36 @@ def select_predictions(config: DictConfig) -> None:
         Workflow configuration with the ``selection`` section built by :func:`workflow_config`.
     """
     candidate_selection.run(config.selection)
+
+
+def prepare_controls(config: DictConfig) -> None:
+    """Write the searched FASTA and the predicted forms of its appended peptides and controls.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        Workflow configuration with the ``shuffled_entrapment`` section built by :func:`workflow_config`.
+    """
+    shuffled_entrapment.prepare(cast("dict", OmegaConf.to_container(config, resolve=True)))
+
+
+def estimate_fdp(config: DictConfig) -> None:
+    """Write the false discovery proportions of the AlphaNovo and reference-form panels.
+
+    Only a canonical or contaminant protein beside an appended peptide drops the detection from the
+    AlphaNovo panel. Peptides that only noncanonical reference entries hold are appended as
+    ``alphanovo_nc`` records, and HLA reannotation names those entries beside them.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        Workflow configuration with the ``shuffled_entrapment`` and ``acceptance_policy`` sections.
+    """
+    settings = cast("dict", OmegaConf.to_container(config, resolve=True))
+    contaminants = contaminant_accessions(
+        [Path(path) for path in settings["shuffled_entrapment"]["contaminant_fastas"]]
+    )
+    shuffled_entrapment.analyze(settings, lambda identifier: identifier_kind(identifier, contaminants) != "other")
 
 
 def run_stage(config: DictConfig, stage: Callable[[Path, float], None]) -> None:
@@ -106,10 +144,14 @@ def workflow_config(predicted_error: float) -> DictConfig:
     with initialize_config_dir(version_base="1.3", config_dir=str(CONFIG.parent)):
         figures = compose(CONFIG.stem, overrides=[f"+predicted_error={predicted_error}"])
     figure = cast("dict", OmegaConf.to_container(figures.figure6, resolve=True))
+    controls = figure["shuffled_entrapment"]
     overrides = [
         *figure["settings"]["search_overrides"],
         f"paths.output_dir={figure['outputs']['search']}",
         f"paths.dia_files={figure['inputs']['dia_files']}",
+        f"paths.extended_fasta={controls['fasta']}",
+        f"speclib.appended_forms={controls['appended_forms']}",
+        f"speclib.reference_forms={controls['reference_forms']}",
     ]
     with initialize_config_dir(version_base="1.3", config_dir=str(here() / "config")):
         config = compose(config_name="dia_search", overrides=overrides)
@@ -118,6 +160,12 @@ def workflow_config(predicted_error: float) -> DictConfig:
             OmegaConf.to_container(config.workflow.stages), figure["settings"]["stages"]
         )
         config.selection = _selection(figure, predicted_error)
+        config.shuffled_entrapment = {
+            **controls,
+            "library_min_length": config.speclib.min_len,
+            "library_max_length": config.speclib.max_len,
+        }
+        config.acceptance_policy = figure["settings"]["acceptance_policy"]
     return config
 
 
@@ -130,7 +178,9 @@ def submit(predicted_error: float, from_stage: Stage) -> dict[str, str]:
         _, raw_files = dia_search.validate_static_inputs(config, (dia_search.DIASearchStep.SEARCH,))
     stage_calls = {
         Stage.SELECT: (select_predictions, ()),
+        Stage.CONTROLS: (prepare_controls, ()),
         Stage.SEARCH: (dia_search.run_search_job, (raw_files,)),
+        Stage.FDP: (estimate_fdp, ()),
         Stage.TABLES: (run_stage, (tables.main,)),
         Stage.EVIDENCE: (run_stage, (evidence.extract_evidence,)),
         Stage.RENDER: (run_stage, (render.main,)),

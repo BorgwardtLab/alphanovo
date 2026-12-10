@@ -6,7 +6,7 @@ defaults:
   - _self_
 storage: /fs/pool/pool-mann-projects/Lebedev/dark
 inference: /fs/pool/pool-mann-projects/Lebedev/inference_1009357_head_mpnst_plasma_20261202
-output_root: ${inference}/figure6/predicted_error_${predicted_error}
+output_root: /fs/pool/pool-mann-projects/Lebedev/paper_rerun_20261203/mpnst/figure6/predicted_error_${predicted_error}
 search_dir: ${output_root}/search
 contaminants: ${storage}/fig6_mpnst/inputs/contaminants
 added_reference: ${storage}/shared/beam10_window_bags_novel_blast/added_reference
@@ -23,6 +23,7 @@ figure6:
     reference_fasta: ${search_dir}/extended.fasta
     manifest: ${search_dir}/extended.extend_manifest.json
     report: ${search_dir}/search_mpnst_dia_files_diann/report.parquet
+    speclib: ${search_dir}/speclib.tsv
     contaminant_fastas:
       - ${contaminants}/crap_ccp.fasta
       - ${contaminants}/haogroup_universal.fasta
@@ -71,9 +72,38 @@ figure6:
     search: ${search_dir}
     tables: ${output_root}/tables
     figure: ${output_root}/figure6
+    episcan: ${output_root}/episcan
+    peptidoforms: ${output_root}/peptidoforms.json
+  # Shuffled controls of the appended peptides and of the reference forms, searched with them
+  # (experiments.entrapment.shuffled_entrapment). The workflow adds the library length bounds.
+  shuffled_entrapment:
+    target: MPNST
+    source_fasta: ${figure6.inputs.reference_fasta}
+    prediction_dir: ${figure6.inputs.predictions}
+    prediction_pattern: "*_predictions.csv"
+    selected_predictions_csv: ${figure6.inputs.accepted_predictions}
+    reference_forms: ${search_dir}/extended.reference_forms.tsv
+    manifest: ${figure6.inputs.manifest}
+    form_prediction_dir: ${search_dir}/selected_predictions
+    mass_equiv_chunk_size: 5000
+    workers: ${figure6.settings.stages.controls.cpus_per_task}
+    target_dir: ${search_dir}/controls
+    fasta: ${figure6.shuffled_entrapment.target_dir}/extended_shuffled.fasta
+    receipt: ${figure6.shuffled_entrapment.target_dir}/entrapment_sets.json
+    appended_forms: ${figure6.shuffled_entrapment.target_dir}/appended_forms.tsv
+    report: ${figure6.inputs.report}
+    library_reference_forms: ${search_dir}/speclib.reference_forms.tsv
+    contaminant_fastas: ${figure6.inputs.contaminant_fastas}
+    analysis_dir: ${output_root}/fdp
   settings:
     max_pep: 0.01
     min_length: 9
+    # Acceptance of the fdp stage, as for plasma.
+    acceptance_policy:
+      q_value_max: 0.01
+      global_q_value_max: null
+      pep_value_max: ${figure6.settings.max_pep}
+      min_peptide_length: ${figure6.settings.min_length}
     max_substitutions: 2
     bacterial_source: bacteria (UHGP-100)
     bacterial_max_substitutions: 1
@@ -120,6 +150,18 @@ figure6:
         cpus_per_task: 16
         mem_gb: 64
         name: figure6-select
+      controls:
+        slurm_partition: p.hpcl93
+        timeout_min: 480
+        cpus_per_task: 32
+        mem_gb: 192
+        name: figure6-controls
+      fdp:
+        slurm_partition: p.hpcl93
+        timeout_min: 30
+        cpus_per_task: 2
+        mem_gb: 16
+        name: figure6-fdp
       tables:
         slurm_partition: p.hpcl93
         timeout_min: 480

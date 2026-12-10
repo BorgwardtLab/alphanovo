@@ -33,6 +33,8 @@ figure3:
     b2: 3
     y5: -5
     b5: 5
+    b6: 1.5
+    b7: 1
   xic_legend:
     loc: center left
     bbox_to_anchor:

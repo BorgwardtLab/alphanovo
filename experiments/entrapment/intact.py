@@ -17,7 +17,6 @@ searches of the same panels, which digest the appended entries like proteins for
 
 import json
 import shutil
-from collections import defaultdict
 from pathlib import Path
 
 import pandas as pd
@@ -27,20 +26,13 @@ from loguru import logger
 from pyprojroot import here
 
 from alphanovo.cli.dda_search import DDASearchStep, read_dda_files
-from alphanovo.cli.dia_search import diann_library_accession
 from alphanovo.cli.search import submit_stages
 from alphanovo.constants.search import APPENDED_PREFIX
-from alphanovo.entrapment.panels import MIN_SCORE, SEARCHABLE_MAX_LENGTH
-from alphanovo.tokenizers.tokenizers import Alphabet, decode_prediction_form, encode_predictions
-from alphanovo.utils.data import (
-    PREDICTION_COLUMN_PEPTIDE_MODIFIED,
-    PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
-    PREDICTION_COLUMN_UNCALIBRATED_SCORE,
-)
-from alphanovo.utils.io import read_fasta_records
-from alphanovo.utils.mass_equivalent import move_form, requires_n_terminus
+from alphanovo.entrapment.panels import REFERENCE_FORMS_NAME, SEARCHABLE_MAX_LENGTH, SEARCHABLE_MIN_LENGTH
+from alphanovo.utils.fasta_mapping import appended_records
+from alphanovo.utils.io import read_fasta_records, write_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS
+from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS, SCREENED_PANEL_PREFIX
 from experiments.entrapment.dda import DDA_OUTPUT_ROOT, search_panel
 from experiments.entrapment.dia import (
     DEFAULT_DATASET,
@@ -48,124 +40,32 @@ from experiments.entrapment.dia import (
     compose_workflow_configs,
     output_specs,
 )
+from experiments.entrapment.forms import (
+    FORMS_NAME,
+    REFERENCE_FORM_CONTROL_TAG,
+    form_rows,
+    predicted_forms,
+    reference_form_targets,
+    searchable_forms,
+    transfer_forms,
+    write_reference_form_pairs,
+)
 
 DEFAULT_PANEL_ROOT = PATHS["panel_root"]
-SOURCE_PREFIX = "screened"
-FORMS_NAME = "appended_forms.tsv"
-COPIED_FILES = ("entrapment_sets.json", "target_extended.fasta", "extended.fasta")
+DIA_FASTA_NAME = "extended_dia.fasta"
+COPIED_FILES = ("entrapment_sets.json", "target_extended.fasta", "extended.fasta", REFERENCE_FORMS_NAME)
 DIA_SEARCH_OVERRIDES = (
     f"speclib.appended_forms='${{paths.output_dir}}/{FORMS_NAME}'",
+    f"speclib.reference_forms='${{paths.output_dir}}/{REFERENCE_FORMS_NAME}'",
+    f"paths.extended_fasta='${{paths.output_dir}}/{DIA_FASTA_NAME}'",
     "diann.reannotate=false",
     "diann.individual_mass_acc=true",
     "diann.individual_windows=true",
     "diann.no_norm=true",
     "diann.qvalue=0.1",
 )
-ALPHABET = Alphabet()
 
 app = typer.Typer(add_completion=False)
-
-
-def predicted_forms(
-    prediction_paths: list[Path],
-    sequences: set[str],
-    *,
-    min_score: float | None = MIN_SCORE,
-    use_exported_names: bool = False,
-) -> dict[str, set[tuple[tuple[int, str], ...]]]:
-    """Collect the union of predicted modification forms using the requested FASTA spellings.
-
-    Parameters
-    ----------
-    prediction_paths : list[Path]
-        Prediction tables containing the candidate observations.
-    sequences : set[str]
-        Literal FASTA sequences, unique after I/L normalization.
-    min_score : float or None
-        Inclusive score threshold. Selected prediction tables can omit further filtering.
-    use_exported_names : bool
-        Parse exported token names for checkpoints with a different token order.
-
-    Returns
-    -------
-    dict
-        Distinct modification forms keyed by literal FASTA sequence.
-    """
-    targets = {normalize_peptide_sequence(sequence): sequence for sequence in sequences}
-    token_column = PREDICTION_COLUMN_PEPTIDE_MODIFIED if use_exported_names else "peptide_prediction"
-    columns = [token_column, PREDICTION_COLUMN_PEPTIDE_UNMODIFIED]
-    if min_score is not None:
-        columns.append(PREDICTION_COLUMN_UNCALIBRATED_SCORE)
-    forms = defaultdict(set)
-    for path in prediction_paths:
-        frame = pd.read_csv(path, usecols=columns, keep_default_na=False, na_values=[""]).dropna()
-        if min_score is not None:
-            frame = frame.loc[frame[PREDICTION_COLUMN_UNCALIBRATED_SCORE] >= min_score]
-        normalized = frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].map(normalize_peptide_sequence)
-        selected = normalized.isin(targets)
-        exported = frame.loc[selected, token_column]
-        encoded = encode_predictions(exported, ALPHABET) if use_exported_names else exported.map(json.loads)
-        for sequence, tokens in zip(normalized[selected], encoded, strict=True):
-            parsed, modifications = decode_prediction_form(tokens, ALPHABET)
-            if normalize_peptide_sequence(parsed) != sequence:
-                raise ValueError(f"Prediction spells {parsed} but declares {sequence} in {path}")
-            forms[targets[sequence]].add(modifications)
-    missing = sequences - forms.keys()
-    if missing:
-        raise ValueError(f"{len(missing)} sequences lack a prediction, e.g. {sorted(missing)[:5]}")
-    return dict(forms)
-
-
-def transfer_forms(
-    parent: str, shuffle: str, forms: set[tuple[tuple[int, str], ...]]
-) -> set[tuple[tuple[int, str], ...]]:
-    """Move each modification of a parent's forms with its residue into the shuffle.
-
-    The shuffle permutes every residue but the C-terminal one, and the modifications move as
-    :func:`alphanovo.utils.mass_equivalent.move_form` places them.
-    A modification that requires the N-terminus moves only if the shuffle kept its residue first.
-
-    Parameters
-    ----------
-    parent, shuffle : str
-        I/L-normalized parent and shuffled sequences.
-    forms : set[tuple[tuple[int, str], ...]]
-        Parent forms as returned by :func:`predicted_forms`.
-
-    Returns
-    -------
-    set[tuple[tuple[int, str], ...]]
-        Forms of the shuffled sequence.
-
-    Example
-    -------
-    >>> from experiments.entrapment.intact import transfer_forms
-    >>> transfer_forms("MAMSK", "SMAMK", {((1, "Oxidation@M"), (4, "Phospho@S"))})
-    {((1, 'Phospho@S'), (2, 'Oxidation@M'))}
-    >>> transfer_forms("QAMSK", "QMSAK", {((1, "Gln->pyro-Glu@Q^Any_N-term"), (3, "Oxidation@M"))})
-    {((1, 'Gln->pyro-Glu@Q^Any_N-term'), (2, 'Oxidation@M'))}
-    """
-    if sorted(parent[:-1]) != sorted(shuffle[:-1]) or parent[-1] != shuffle[-1]:
-        raise ValueError(f"{shuffle} is not a C-terminus-preserving shuffle of {parent}")
-    for form in forms:
-        for _, name in form:
-            if requires_n_terminus(name) and shuffle[0] != parent[0]:
-                raise ValueError(f"{name} on {parent} depends on its N-terminal position and cannot move")
-    return {move_form(parent, shuffle, form) for form in forms}
-
-
-def form_rows(fasta_sequence: dict[str, str], forms: dict[str, set[tuple[tuple[int, str], ...]]]) -> list[dict]:
-    """Write one record per peptide form with its panel side and AlphaBase modification sites."""
-    return [
-        {
-            "sequence": sequence,
-            "mods": ";".join(name for _, name in form),
-            "mod_sites": ";".join(str(site) for site, _ in form),
-            "side": side,
-        }
-        for sequence, side in fasta_sequence.items()
-        for form in sorted(forms[sequence])
-    ]
 
 
 def panel_forms(receipt: dict) -> pd.DataFrame:
@@ -194,43 +94,9 @@ def panel_forms(receipt: dict) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["sequence", "mods", "mod_sites", "side"])
 
 
-def searchable_forms(forms: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Split forms into those DIA-NN can search and those with a modification it cannot.
-
-    DIA-NN can search a modification to which AlphaBase assigns a UniMod accession
-    (:func:`alphanovo.cli.dia_search.diann_library_accession`). Excluded forms are logged as a
-    warning, by modification.
-
-    Parameters
-    ----------
-    forms : pandas.DataFrame
-        Table from :func:`panel_forms`.
-
-    Returns
-    -------
-    tuple[pandas.DataFrame, pandas.DataFrame]
-        Searchable forms, and the appended sequences (``sequence``, ``side``) left with none.
-    """
-    names = forms["mods"].str.split(";").explode()
-    names = names[names.ne("")]
-    unsupported = names[names.map(diann_library_accession).isna()]
-    kept = forms.drop(index=unsupported.index.unique())
-    sides = forms[["sequence", "side"]].drop_duplicates()
-    unsearchable = sides.loc[~sides["sequence"].isin(kept["sequence"])].reset_index(drop=True)
-    if not unsupported.empty:
-        counts = ", ".join(f"{name} ({count:,})" for name, count in unsupported.value_counts().items())
-        logger.warning(
-            "Excluded {:,} forms with modifications DIA-NN cannot search, leaving {:,} sequences without a form: {}",
-            len(forms) - len(kept),
-            len(unsearchable),
-            counts,
-        )
-    return kept.reset_index(drop=True), unsearchable
-
-
 def _prune_fasta(path: Path, removed: set[str]) -> None:
     records = list(read_fasta_records(path))
-    _write_fasta(
+    write_fasta_records(
         path,
         [
             (header, sequence)
@@ -283,22 +149,63 @@ def prune_panel(panel: Path, unsearchable: pd.DataFrame) -> dict:
     return receipt
 
 
+def write_dia_fasta(panel: Path, reference_form_controls: list[str]) -> None:
+    """Write the FASTA the DIA search reads: the panel FASTA and the reference-form controls.
+
+    The DDA search reads ``extended.fasta`` without the reference-form controls, because its
+    library holds no reference forms.
+
+    Parameters
+    ----------
+    panel : pathlib.Path
+        Prepared intact panel.
+    reference_form_controls : list[str]
+        Shuffles of the reference spellings, appended as ``entrap_reference_form`` records.
+    """
+    write_fasta_records(
+        panel / DIA_FASTA_NAME,
+        [
+            *read_fasta_records(panel / "extended.fasta"),
+            *appended_records(reference_form_controls, REFERENCE_FORM_CONTROL_TAG),
+        ],
+    )
+
+
 @app.command()
 def prepare(
     species: list[str] = typer.Option(..., help="Target species to prepare, foreign and shuffled panels."),
     panel_root: Path = typer.Option(DEFAULT_PANEL_ROOT),
 ) -> None:
-    """Copy screened panels into fresh intact directories and write their predicted forms."""
+    """Copy screened panels into fresh intact directories and write their predicted forms.
+
+    The shuffled panel also gets the controls of its reference forms, each carrying the forms of
+    its reference spelling with every modification moved with its residue.
+    """
     for target, entrap, output_dir in output_specs(panel_root, INTACT_PANEL_PREFIX, species=species):
-        source = panel_root / target / f"{SOURCE_PREFIX}_{entrap}"
+        source = panel_root / target / f"{SCREENED_PANEL_PREFIX}_{entrap}"
         receipt = json.loads((source / "entrapment_sets.json").read_text(encoding="utf-8"))
         forms, unsearchable = searchable_forms(panel_forms(receipt))
         output_dir.mkdir(exist_ok=False)
         for name in COPIED_FILES:
             shutil.copy2(source / name, output_dir / name)
         prune_panel(output_dir, unsearchable)
+        reference_form_controls: list[str] = []
+        if entrap == "shuffled":
+            reference_forms = reference_form_targets(
+                output_dir / REFERENCE_FORMS_NAME, SEARCHABLE_MIN_LENGTH, SEARCHABLE_MAX_LENGTH
+            )
+            pairs = [(parent, shuffle) for parent, shuffle in receipt["reference_forms"]["pairs"]]
+            control_forms = write_reference_form_pairs(output_dir, pairs, reference_forms)
+            forms = pd.concat([forms, control_forms.assign(side="reference_form_control")], ignore_index=True)
+            reference_form_controls = list(dict.fromkeys(control_forms["sequence"]))
+        write_dia_fasta(output_dir, reference_form_controls)
         forms.to_csv(output_dir / FORMS_NAME, sep="\t", index=False)
-        logger.info("Prepared {} with {:,} appended forms.", output_dir, len(forms))
+        logger.info(
+            "Prepared {} with {:,} appended forms and {:,} reference-form controls.",
+            output_dir,
+            len(forms),
+            len(reference_form_controls),
+        )
 
 
 @app.command()
@@ -317,10 +224,6 @@ def submit(
         extra_overrides=DIA_SEARCH_OVERRIDES,
     )
     _submit_workflows_and_reports(configs, panel_root, INTACT_PANEL_PREFIX, SEARCHABLE_MAX_LENGTH)
-
-
-def _write_fasta(path: Path, records: list[tuple[str, str]]) -> None:
-    path.write_text("".join(f">{header}\n{sequence}\n" for header, sequence in records), encoding="utf-8")
 
 
 @app.command("prepare-dda")

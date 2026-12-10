@@ -7,49 +7,44 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from experiments.entrapment.intact import (
-    panel_forms,
-    predicted_forms,
-    prune_panel,
-    searchable_forms,
-    transfer_forms,
-)
+from experiments.entrapment.forms import predicted_forms, searchable_forms, transfer_forms
+from experiments.entrapment.intact import panel_forms, prune_panel, write_dia_fasta
 
 
 @pytest.fixture
-def prediction_csv(tmp_path: Path, alphabet) -> Callable[[str, list[tuple[str, str, str, float]]], Path]:
-    def write(name: str, rows: list[tuple[str, str, str, float]]) -> Path:
+def prediction_csv(tmp_path: Path, alphabet) -> Callable[[str, list[tuple[str, str, str]]], Path]:
+    def write(name: str, rows: list[tuple[str, str, str]]) -> Path:
         path = tmp_path / name
+        tokens = [alphabet.encode(sequence, mods, sites) for sequence, mods, sites in rows]
         pd.DataFrame(
-            [
-                (json.dumps(alphabet.encode(sequence, mods, sites)), sequence, score)
-                for sequence, mods, sites, score in rows
-            ],
-            columns=["peptide_prediction", "peptide_prediction_detokenized_unmodified", "uncalibrated_score"],
+            {
+                "peptide_prediction_detokenized": [alphabet.decode(encoded) for encoded in tokens],
+                "peptide_prediction_detokenized_unmodified": [sequence for sequence, _, _ in rows],
+            }
         ).to_csv(path, index=False)
         return path
 
     return write
 
 
-def test_predicted_forms_take_the_union_above_the_score_floor(prediction_csv) -> None:
+def test_predicted_forms_take_the_union_of_the_selected_predictions(prediction_csv) -> None:
     path = prediction_csv(
         "predictions.csv",
         [
-            ("LMK", "Oxidation@M", "2", 0.95),
-            ("IMK", "", "", 0.91),
-            ("LMK", "Acetyl@Any_N-term", "0", 0.5),
-            ("PEPK", "", "", 0.99),
+            ("LMK", "Oxidation@M", "2"),
+            ("IMK", "", ""),
+            ("LMK", "Acetyl@Any_N-term", "0"),
+            ("PEPK", "", ""),
         ],
     )
 
     forms = predicted_forms([path], {"IMK"})
 
-    assert forms == {"IMK": {((2, "Oxidation@M"),), ()}}
+    assert forms == {"IMK": {((2, "Oxidation@M"),), (), ((0, "Acetyl@Any_N-term"),)}}
 
 
 def test_predicted_forms_require_every_sequence(prediction_csv) -> None:
-    path = prediction_csv("predictions.csv", [("IMK", "", "", 0.95)])
+    path = prediction_csv("predictions.csv", [("IMK", "", "")])
     with pytest.raises(ValueError, match="lack a prediction"):
         predicted_forms([path], {"IMK", "AAAK"})
 
@@ -72,8 +67,8 @@ def test_transfer_rejects_a_moved_c_terminus() -> None:
 
 
 def test_panel_forms_use_donor_predictions_for_foreign_entrapments(prediction_csv) -> None:
-    target = prediction_csv("target.csv", [("AMPK", "Oxidation@M", "2", 0.95)])
-    donor = prediction_csv("donor.csv", [("SGGR", "Phospho@S", "1", 0.97), ("SGGR", "", "", 0.92)])
+    target = prediction_csv("target.csv", [("AMPK", "Oxidation@M", "2")])
+    donor = prediction_csv("donor.csv", [("SGGR", "Phospho@S", "1"), ("SGGR", "", "")])
     receipt = {
         "entrap": "G_max",
         "T_A": ["AMPK"],
@@ -94,7 +89,7 @@ def test_panel_forms_use_donor_predictions_for_foreign_entrapments(prediction_cs
 
 
 def test_panel_forms_move_target_forms_into_shuffles(prediction_csv) -> None:
-    target = prediction_csv("target.csv", [("AMPK", "Oxidation@M", "2", 0.95)])
+    target = prediction_csv("target.csv", [("AMPK", "Oxidation@M", "2")])
     receipt = {
         "entrap": "shuffled",
         "T_A": ["AMPK"],
@@ -175,3 +170,16 @@ def test_prune_panel_removes_pairs_from_receipt_and_fastas(shuffled_panel: Path)
 def test_prune_panel_rejects_a_split_pair(shuffled_panel: Path) -> None:
     with pytest.raises(ValueError, match="split shuffle pairs"):
         prune_panel(shuffled_panel, pd.DataFrame({"sequence": ["LIMK"], "side": ["target"]}))
+
+
+def test_dia_fasta_appends_the_reference_form_controls_to_the_panel_fasta(shuffled_panel: Path) -> None:
+    panel_fasta = (shuffled_panel / "extended.fasta").read_text()
+
+    write_dia_fasta(shuffled_panel, ["EPNTPIDEK"])
+
+    assert (shuffled_panel / "extended.fasta").read_text() == panel_fasta
+    assert (shuffled_panel / "extended_dia.fasta").read_text() == (
+        ">sp|P1|REF\nMAAAKGGGR\n>a|alphanovo_1|alphanovo_1\nAMPK\n>a|alphanovo_2|alphanovo_2\nLIMK\n"
+        ">a|entrap_1|entrap_1\nPMAK\n>a|entrap_2|entrap_2\nMILK\n"
+        ">a|entrap_reference_form_1|entrap_reference_form_1\nEPNTPIDEK\n"
+    )

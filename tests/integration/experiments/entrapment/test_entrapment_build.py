@@ -3,18 +3,21 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pandas as pd
 import pytest
 from omegaconf import OmegaConf
 
 from alphanovo.entrapment.estimators import panel_sides
 from alphanovo.entrapment.panels import (
-    MIN_SCORE,
     _explained_by_universe,
     _score_match,
     build_filter_reference,
+    select_donor_predictions,
 )
 from experiments.entrapment import dia
 from experiments.entrapment.dia import output_specs
+
+SCORE_MIN = 0.75
 
 
 @pytest.fixture
@@ -83,11 +86,11 @@ def test_filter_reference_namespaces_both_sources() -> None:
 
 
 def test_score_matching_is_deterministic_and_respects_the_request() -> None:
-    target = {f"T{i}": MIN_SCORE + 0.001 * i for i in range(20)}
-    candidates = {f"C{i}": MIN_SCORE + 0.001 * i for i in range(40)}
+    target = {f"T{i}": SCORE_MIN + 0.001 * i for i in range(20)}
+    candidates = {f"C{i}": SCORE_MIN + 0.001 * i for i in range(40)}
 
-    first = _score_match(target, candidates, requested=len(target))
-    second = _score_match(target, candidates, requested=len(target))
+    first = _score_match(target, candidates, requested=len(target), score_min=SCORE_MIN)
+    second = _score_match(target, candidates, requested=len(target), score_min=SCORE_MIN)
 
     assert first == second
     assert len(first) == len(target)
@@ -96,13 +99,36 @@ def test_score_matching_is_deterministic_and_respects_the_request() -> None:
 
 
 def test_score_matching_ignores_candidate_iteration_order() -> None:
-    target = {f"T{i}": MIN_SCORE + 0.001 * i for i in range(20)}
-    items = [(f"C{i}", MIN_SCORE + 0.001 * i) for i in range(40)]
+    target = {f"T{i}": SCORE_MIN + 0.001 * i for i in range(20)}
+    items = [(f"C{i}", SCORE_MIN + 0.001 * i) for i in range(40)]
 
-    forward = _score_match(target, dict(items), requested=len(target))
-    backward = _score_match(target, dict(reversed(items)), requested=len(target))
+    forward = _score_match(target, dict(items), requested=len(target), score_min=SCORE_MIN)
+    backward = _score_match(target, dict(reversed(items)), requested=len(target), score_min=SCORE_MIN)
 
     assert forward == backward
+
+
+def test_donor_predictions_keep_top_beams_at_the_target_cutoff(tmp_path) -> None:
+    """A foreign panel draws from the donor's top beams that the target's cutoff would accept."""
+    predictions = tmp_path / "donor_predictions.csv"
+    pd.DataFrame(
+        {
+            "spec_idx": [1, 1, 2, 3],
+            "uncalibrated_score": [0.9, 0.95, 0.8, 0.7],
+            "calibrated_score": [0.8, 0.99, SCORE_MIN, 0.74],
+            "beam_rank": [0, 1, 0, 0],
+            "prec_mz": [500.0, 500.0, 600.0, 700.0],
+            "peptide_prediction_detokenized": ["PEPTIDEK", "PEPTLDEK", "SAMPLERK", "LOWSCRK"],
+            "peptide_prediction_detokenized_unmodified": ["PEPTIDEK", "PEPTLDEK", "SAMPLERK", "LOWSCRK"],
+            "sequence_with_bags": ["PEPTIDEK", "PEPTLDEK", "SAMPLERK", "LOWSCRK"],
+        }
+    ).to_csv(predictions, index=False)
+    destination = tmp_path / "entrap_predictions.csv"
+
+    select_donor_predictions(predictions, SCORE_MIN, destination)
+
+    selected = pd.read_csv(destination)
+    assert sorted(selected["peptide_prediction_detokenized_unmodified"]) == ["PEPTIDEK", "SAMPLERK"]
 
 
 def test_fdp_sides_apply_the_minimum_length() -> None:

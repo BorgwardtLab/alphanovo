@@ -149,7 +149,7 @@ def search_outputs(tmp_path):
     report = pd.DataFrame(
         {
             "Run": ["HumanP1_1_C11", "HumanP1_1_C11", "HumanP1_1_C12", "HumanP1_1_C12", "HumanP1_1_C11"]
-            + ["HumanP1_1_C11"] * 3,
+            + ["HumanP1_1_C11"] * 4,
             "Protein.Ids": [
                 "alphanovo_nc_1",
                 "alphanovo_2",
@@ -159,6 +159,7 @@ def search_outputs(tmp_path):
                 "ORF_4",
                 "alphanovo_nc_5",
                 "alphanovo_6",
+                "a|entrap_1|entrap_1",
             ],
             "Stripped.Sequence": [
                 "KLAELPQGA",
@@ -169,8 +170,9 @@ def search_outputs(tmp_path):
                 "IAYDGKDYI",
                 "AECPPARAP",
                 "GGGGHHHHH",
+                "FFFFFFFFF",
             ],
-            "PEP": [0.001] * 8,
+            "PEP": [0.001] * 9,
         }
     )
     report.to_parquet(tmp_path / "report.parquet")
@@ -195,7 +197,9 @@ def search_outputs(tmp_path):
         "".join(f">{header}\n{sequence}\n" for header, sequence in records.items())
     )
     (tmp_path / "contaminants.fasta").write_text(">sp|P00761|TRYP_PIG\nMGGGGHHHHHK\n")
-    predictions = pd.DataFrame({"peptide_prediction_detokenized_unmodified": ["WWWWWWWWW", "KLAELPQGA", "IAYDGKDYI"]})
+    predictions = pd.DataFrame(
+        {"peptide_prediction_detokenized_unmodified": ["WWWWWWWWW", "KLAELPQGA", "IAYDGKDYI", "FFFFFFFFF"]}
+    )
     predictions.to_csv(tmp_path / "accepted_predictions.csv", index=False)
     return tmp_path
 
@@ -224,6 +228,7 @@ def test_detections_split_canonical_appended_and_prediction_reached_reference_ro
         "5' uORF",
     ]
     assert "YYYYYYYYY" not in matrix.index
+    assert "FFFFFFFFF" not in matrix.index, "shuffled controls stay out even when a prediction reaches them"
     assert matrix.loc["VVVVVVVVV", ["C11", "C12"]].tolist() == [False, True]
 
 

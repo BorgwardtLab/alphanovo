@@ -1,14 +1,11 @@
-"""Collect accepted donor BCR precursors without an NCBI match near their median PEP.
+"""Write the donor BCR observation that Figure 4 illustrates, with its own-donor CDR alignment.
 
-The median uses all accepted DIA observations of peptides assigned to the donor AIRR repertoires
-that match no human NCBI protein, so the example needs the donors' BCR sequencing. Observations of unmodified
-precursors with a same-donor prediction and a CDR-overlapping AIRR alignment that can be displayed
-residue by residue are eligible. The ``CANDIDATES_MAX`` eligible observations closest to the
-median PEP become candidates, numbered by that distance, then by run and precursor; the alignment
-of each peptide is its first read ID. Each candidate's JSON records the literal AIRR span, the DIA
-spelling and the PEP percentile among these observations, and its mini report retains the
-complete DIA-NN record for the shared Thermo raw extractor, which chooses among the candidates by
-their extracted evidence.
+``figure4.cdr_example`` names the observation by DIA run and precursor. It must be an accepted
+observation of a peptide assigned to the donor AIRR repertoires with an alignment in the run's own
+donor that overlaps a CDR and can be displayed residue by residue; the alignment is the peptide's
+first read ID. ``example.json`` records the literal AIRR span, the DIA spelling and the PEP
+percentile among all accepted observations of peptides assigned to the donor AIRR repertoires, and
+the mini report retains the complete DIA-NN record for the shared Thermo raw extractor.
 """
 
 import json
@@ -18,12 +15,9 @@ from pathlib import Path
 import pandas as pd
 import typer
 
-from experiments.plasma.figures.cdr_candidates import CANDIDATES
 from experiments.plasma.imgt import AIRR_REGION_COLUMNS, REGIONS
 from experiments.plasma.provenance.airr_inputs import donor_from_run
 from experiments.plasma.provenance.provenance_common import load_config
-
-CANDIDATES_MAX = 24
 
 
 def residue_differences(example: dict) -> list[dict]:
@@ -85,15 +79,9 @@ def _regions(record: dict) -> list[dict]:
 def _cdr_alignment(witness: dict, read: dict, peptide: str) -> dict | None:
     start, end = int(witness["start"]), int(witness["stop"])
     regions = _regions(read)
-    overlaps = {
-        r["name"].upper(): min(end, r["end"]) - max(start, r["start"])
-        for r in regions
-        if r["name"].startswith("CDR") and start < r["end"] and r["start"] < end
-    }
-    if not overlaps:
+    if not any(r["name"].startswith("CDR") and start < r["end"] and r["start"] < end for r in regions):
         return None
     example = {
-        "cdr": max(overlaps, key=overlaps.__getitem__),
         "locus": read["locus"],
         "sequence_id": read["sequence_id"],
         "alignment_sequence": read["sequence"],
@@ -143,79 +131,45 @@ def _alignments(directory: Path, donor: str, peptides: set[str]) -> dict[str, di
 
 
 def run(config: dict) -> None:
-    """Write each candidate precursor, its alignment and its mini report for raw extraction."""
+    """Write the named precursor, its alignment and its mini report for raw extraction."""
     directory = Path(config["figure_inputs_dir"]) / "selected_evidence"
-    pep_dir = Path(config["figure_inputs_dir"]) / "pep_distribution"
+    named = config["figure4"]["cdr_example"]
     hits = pd.read_csv(
-        pep_dir / "accepted_hits.tsv.gz",
+        Path(config["figure_inputs_dir"]) / "pep_distribution" / "accepted_hits.tsv.gz",
         sep="\t",
         float_precision="round_trip",
         usecols=["Run", "Precursor.Id", "PEP", "provenance", "peptide"],
     )
-    ncbi = pd.read_csv(Path(config["provenance"]["output_dir"]) / "ncbi" / "matches.tsv", sep="\t", usecols=["peptide"])
-    direct = hits.loc[hits.provenance.eq("airr") & ~hits.peptide.isin(ncbi.peptide)]
-    direct = direct.assign(
-        pep_percentile=100 * direct.PEP.rank(pct=True), median_distance=(direct.PEP - direct.PEP.median()).abs()
-    )[["Run", "Precursor.Id", "pep_percentile", "median_distance"]]
-    report = Path(config["projection"]["report_path"])
+    direct = hits.loc[hits.provenance.eq("airr")]
+    direct = direct.assign(pep_percentile=100 * direct.PEP.rank(pct=True))
+    observations = direct.loc[direct.Run.eq(named["run"]) & direct["Precursor.Id"].eq(named["precursor"])]
+    if len(observations) != 1:
+        raise ValueError(f"{named['precursor']} in {named['run']} is not one accepted donor BCR observation")
+    observation = observations.iloc[0]
     selected = pd.read_parquet(
-        report,
-        filters=[
-            ("Run", "in", direct.Run.unique().tolist()),
-            ("Precursor.Id", "in", direct["Precursor.Id"].unique().tolist()),
-        ],
+        Path(config["projection"]["report_path"]),
+        filters=[("Run", "==", named["run"]), ("Precursor.Id", "==", named["precursor"])],
     )
-    eligible = selected.merge(direct, on=["Run", "Precursor.Id"], validate="one_to_one")
-    eligible = eligible.loc[
-        eligible["Precursor.Charge"].ge(2) & eligible["Modified.Sequence"].eq(eligible["Stripped.Sequence"])
-    ].copy()
-    eligible["donor"] = eligible.Run.map(donor_from_run)
-    evidence = pd.read_csv(
-        Path(config["projection"]["output_dir"]) / "01_peptide_mapping_evidence.tsv",
-        sep="\t",
-        usecols=["peptide", "prediction_donors"],
-    )
-    owners = evidence.assign(donor=evidence.prediction_donors.map(json.loads)).explode("donor")
-    eligible = eligible.merge(
-        owners[["peptide", "donor"]],
-        left_on=["Stripped.Sequence", "donor"],
-        right_on=["peptide", "donor"],
-        validate="many_to_one",
-    )
-    matching = Path(config["provenance"]["airr_matching_dir"])
-    alignments = {
-        (donor, peptide): alignment
-        for donor, group in eligible.groupby("donor")
-        for peptide, alignment in _alignments(matching, donor, set(group.peptide)).items()
+    donor = donor_from_run(named["run"])
+    alignments = _alignments(Path(config["provenance"]["airr_matching_dir"]), donor, {observation.peptide})
+    if observation.peptide not in alignments:
+        raise ValueError(f"{observation.peptide} has no displayable CDR alignment in the repertoire of {donor}")
+    example = {
+        **alignments[observation.peptide],
+        "donor": donor,
+        "dia_run": named["run"],
+        "raw": str(Path(config["mass_spectrometry"]["dia"]["directory"]) / (named["run"] + ".raw")),
+        "dia_pep": float(observation.PEP),
+        "dia_pep_percentile": float(observation.pep_percentile),
+        "dia_charge": int(selected["Precursor.Charge"].iloc[0]),
     }
-    rows = [
-        (row, alignments[row["donor"], row["peptide"]])
-        for row in eligible.sort_values(["median_distance", "Run", "Precursor.Id"]).to_dict("records")
-        if (row["donor"], row["peptide"]) in alignments
-    ][:CANDIDATES_MAX]
-    if not rows:
-        raise ValueError("No Direct IG observation has an eligible own-donor CDR alignment")
-    (directory / CANDIDATES).mkdir(parents=True)
-    for index, (row, alignment) in enumerate(rows):
-        candidate = directory / CANDIDATES / f"{index:02d}"
-        candidate.mkdir()
-        example = {
-            **alignment,
-            "donor": row["donor"],
-            "dia_run": row["Run"],
-            "raw": str(Path(config["mass_spectrometry"]["dia"]["directory"]) / (row["Run"] + ".raw")),
-            "dia_pep": row["PEP"],
-            "dia_pep_percentile": row["pep_percentile"],
-            "dia_charge": row["Precursor.Charge"],
-        }
-        (candidate / "example.json").write_text(json.dumps(example, indent=2) + "\n")
-        selected.loc[selected.Run.eq(row["Run"]) & selected["Precursor.Id"].eq(row["Precursor.Id"])].to_parquet(
-            candidate / "mini_report.parquet", index=False
-        )
+    directory.mkdir(parents=True)
+    (directory / "example.json").write_text(json.dumps(example, indent=2) + "\n")
+    selected.to_parquet(directory / "mini_report.parquet", index=False)
 
 
 def main(config_path: Path = typer.Option(Path("experiments/plasma/analysis.yaml"))) -> None:
-    """Collect the CDR example candidates from the completed PEP, projection and matching stages."""
+    """Write the CDR example from the completed PEP, projection and matching stages."""
     run(load_config(config_path))
 
 

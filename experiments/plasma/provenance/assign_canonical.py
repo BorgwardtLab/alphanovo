@@ -26,7 +26,7 @@ from alphanovo.utils.io import dict2json, write_tsv_atomic
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from alphanovo.utils.reference_matching import FilterOptions
-from experiments.plasma.accepted_report import read_accepted_report
+from experiments.entrapment.accepted_report import read_accepted_report
 from experiments.plasma.parallel import forked_map, shared_inputs
 from experiments.plasma.protein_origins import classify_biological_protein_ids, split_entrapment_observations
 from experiments.plasma.provenance.airr_inputs import donor_from_run, donor_sort_key
