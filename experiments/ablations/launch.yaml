@@ -30,5 +30,6 @@ hydra:
     max_num_timeout: 0
     additional_parameters:
       requeue: false
-      gres: gpu:1
-    constraint: hopper|blackwell
+      # Untyped requests land on RTX Pro 6000 nodes, which flash-attn does not support;
+      # override with gpu:h200:1 when B200s are busy.
+      gres: gpu:b200:1
