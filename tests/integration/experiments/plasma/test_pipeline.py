@@ -1,4 +1,5 @@
 import csv
+import gzip
 import json
 from pathlib import Path
 from shutil import copyfile
@@ -241,15 +242,25 @@ def test_mmseqs_precedes_possible_ig_framework_support(framework_and_alignment_p
     assert framework_input == pd.read_csv(output / "mmseqs/residual.tsv", sep="\t").peptide.tolist()
     assert pd.read_csv(output / "residual.tsv", sep="\t").empty
 
+    accepted = output / "mmseqs/accepted_hits.tsv.gz"
+    archive = path.parent / "archived_accepted_hits.tsv.gz"
+    with gzip.open(accepted, "rt") as source, gzip.open(archive, "wt") as target:
+        reader = csv.DictReader(source, delimiter="\t")
+        writer = csv.DictWriter(target, fieldnames=reader.fieldnames, delimiter="\t", lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(reader)
+        # An archive from before an added stage holds queries of peptides that stage now assigns.
+        writer.writerow(dict.fromkeys(reader.fieldnames, "1") | {"query": "qstale", "theader": "ncbi|stale"})
     config = OmegaConf.load(path)
-    config.provenance.mmseqs_accepted_hits = str(output / "mmseqs/accepted_hits.tsv.gz")
+    config.provenance.mmseqs_accepted_hits = str(archive)
     config.provenance.output_dir = str(path.parent / "replayed")
     Path(config.provenance.mmseqs).unlink()
     OmegaConf.save(config, path)
     monkeypatch.setattr(mmseqs.subprocess, "run", lambda *a, **kw: pytest.fail("Replay launched MMseqs"))
     run_cascade.run(load_config(path))
     replay = Path(config.provenance.output_dir)
-    assert (replay / "mmseqs/accepted_hits.tsv.gz").samefile(config.provenance.mmseqs_accepted_hits)
+    with gzip.open(replay / "mmseqs/accepted_hits.tsv.gz", "rt") as replayed, gzip.open(accepted, "rt") as searched:
+        assert replayed.read() == searched.read()
     for name in ("mmseqs/memberships.tsv", "mmseqs/residual.tsv", "peptide_provenance.tsv"):
         assert (replay / name).read_bytes() == (output / name).read_bytes()
 

@@ -19,7 +19,7 @@ uv run python -m experiments.plasma.stages --config "$CONFIG" \
     --from-stage projection --through-stage figure_inputs
 ```
 
-The final assignments are in `cascade/peptide_provenance.tsv` under `workflow.output_root`. Set `provenance.mmseqs_accepted_hits` to a completed search of the same predictions to replay its alignments. For replay, set `workflow.stages.cascade.mem_gb` to the memory needed for sequence and framework matching. The full-search preset includes memory for the MMseqs target index. `cascade/mmseqs/partial_alignments.tsv` counts, for each partial-alignment category, the peptides whose longest NCBI alignment misses one terminal residue.
+The final assignments are in `cascade/peptide_provenance.tsv` under `workflow.output_root`. Set `provenance.mmseqs_accepted_hits` to a completed search of the same predictions to replay its alignments. Replay keeps the hits of the queries that reach the MMseqs stage, so a search from before a cascade stage was added still applies. For replay, set `workflow.stages.cascade.mem_gb` to the memory needed for sequence and framework matching. The full-search preset includes memory for the MMseqs target index. `cascade/mmseqs/partial_alignments.tsv` counts, for each partial-alignment category, the peptides whose longest NCBI alignment misses one terminal residue.
 
 ## Variants and isoforms of reference proteins
 
