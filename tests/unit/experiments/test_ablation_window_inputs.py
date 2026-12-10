@@ -43,3 +43,14 @@ def test_windows_follow_arrow_order(precursors):
 def test_mismatched_spectra_fail(precursors, source_spec_idx, observed, message):
     with pytest.raises(ValueError, match=message):
         add_isolation_windows(_table(source_spec_idx, observed), precursors)
+
+
+def test_chimeric_scans_share_their_window(precursors):
+    chimeric = {name: np.append(values, values[:1]) for name, values in precursors.items()}
+
+    joined = add_isolation_windows(_table([7, 3, 7], [500.0, 600.0, 500.0]), chimeric)
+    assert joined["isolation_window_target_mz"].to_pylist() == [500.1, 600.1, 500.1]
+
+    chimeric["isolation_window_target_mz"][-1] = 500.2
+    with pytest.raises(ValueError, match="disagree on their precursor window"):
+        add_isolation_windows(_table([7, 3, 7], [500.0, 600.0, 500.0]), chimeric)
