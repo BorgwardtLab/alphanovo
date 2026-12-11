@@ -250,6 +250,20 @@ def test_second_pass_reproduces_the_decode_token_probabilities(
     torch.testing.assert_close(probability[scored], token_scores[scored])
 
 
+def test_scoring_the_decoded_candidates_again_reproduces_their_evidence(
+    beam_model: AlphaNovo, create_test_batch: callable, head_config: ConfidenceHeadConfig
+) -> None:
+    batch: BatchDict = {**create_test_batch(batch_size=3, n_peaks=20), "gt_tokens": None}
+    log_probability_min = head_config.features.log_probability_min
+    output, evidence = beam_model.decode_with_evidence(batch, 3, log_probability_min=log_probability_min)
+
+    rescored = beam_model.score_candidates(batch, output.prediction[:, :3], log_probability_min=log_probability_min)
+
+    torch.testing.assert_close(rescored.tokens, evidence.tokens)
+    torch.testing.assert_close(rescored.states, evidence.states)
+    torch.testing.assert_close(rescored.token_features, evidence.token_features)
+
+
 def test_predict_step_states_the_calibrated_score_of_the_best_candidates(
     beam_model: AlphaNovo, create_test_batch: callable, head_config: ConfidenceHeadConfig
 ) -> None:

@@ -857,6 +857,51 @@ class AlphaNovo(
         )
         prediction = cast("torch.Tensor", output.prediction)
         candidates = (prediction if prediction.dim() == 3 else prediction.unsqueeze(1))[:, :n_candidates]
+        return output, self._teacher_forced_evidence(
+            batch, candidates, encoder_output, context, log_probability_min=log_probability_min
+        )
+
+    @torch.no_grad()
+    def score_candidates(
+        self,
+        batch: BatchDict,
+        candidates: torch.Tensor,
+        *,
+        log_probability_min: float,
+    ) -> CandidateEvidence:
+        """Pass given candidates through both decoders with teacher forcing, as :meth:`decode_with_evidence` does.
+
+        Scores candidates decoded before on spectra that may since have changed, for example with peaks removed.
+
+        Parameters
+        ----------
+        batch : BatchDict
+            Spectra and precursors without labels.
+        candidates : torch.Tensor
+            Candidate token ids of every spectrum in N-to-C order, ranked as decoded, shape ``(B, N, L)``.
+        log_probability_min : float
+            Lower floor applied to each token's teacher-forced log-probability.
+
+        Returns
+        -------
+        CandidateEvidence
+            Evidence for the candidates.
+        """
+        encoder_output, context = self._encode_batch(batch)
+        return self._teacher_forced_evidence(
+            batch, candidates, encoder_output, context, log_probability_min=log_probability_min
+        )
+
+    def _teacher_forced_evidence(
+        self,
+        batch: BatchDict,
+        candidates: torch.Tensor,
+        encoder_output: EncoderOutput,
+        context: torch.Tensor | None,
+        *,
+        log_probability_min: float,
+    ) -> CandidateEvidence:
+        """Evidence for ``candidates`` of shape ``(B, N, L)`` from both decoders reading ``encoder_output``."""
         candidates = candidates[..., : int((candidates != self.padding_idx).sum(dim=-1).max())]
         n_spectra, n_best, length = candidates.shape
         positions = torch.arange(length, device=candidates.device).expand(n_spectra * n_best, -1)
@@ -882,7 +927,7 @@ class AlphaNovo(
             log_probabilities.append(token_log_probability.gather(1, canonical).clamp_min(log_probability_min))
             entropies.append(entropy.gather(1, canonical))
         scored = scored_tokens(candidates, self.padding_idx).unsqueeze(-1)
-        return output, CandidateEvidence(
+        return CandidateEvidence(
             tokens=candidates,
             states=torch.cat(states, dim=-1).unflatten(0, (n_spectra, n_best)),
             token_features=torch.stack([*log_probabilities, *entropies], dim=-1).unflatten(0, (n_spectra, n_best))
