@@ -85,12 +85,26 @@ def test_measure_accepts_each_acquisition_at_its_own_cutoff(psms):
     assert measured["area_under_curve"].tolist() == pytest.approx([10.5 / 11, 97 / 99])
 
 
-def test_calibration_bins_hold_equal_counts_in_ascending_score(psms):
-    bins = densities.calibration_bins(psms, COLUMNS, MODELS).set_index("ranking")
+def test_calibration_bins_are_equal_width_with_intervals_from_resampled_psms(psms):
+    bins = densities.calibration_bins(psms, COLUMNS, MODELS, densities.CALIBRATION_EDGES).set_index(["ranking", "bin"])
 
-    assert bins["psms"].tolist() == [2] * 20
-    # The score below 0 enters as 0, as in the histograms.
-    assert bins.loc["before", "mean_score"].tolist() == pytest.approx([0.4] + [0.8] * 4 + [0.9] * 5)
-    assert bins.loc["before", "correct_share"].tolist() == [0.0] * 5 + [1.0] * 4 + [0.5]
-    assert bins.loc["after", "mean_score"].tolist() == pytest.approx([0.1] * 3 + [0.5] + [0.9] * 2 + [1.0] * 4)
-    assert bins.loc["after", "correct_share"].tolist() == [0.0] * 4 + [0.5, 0.0] + [1.0] * 4
+    # The score below 0 enters the first bin as 0, as in the histograms; a score of 1 enters the last bin.
+    assert bins.loc["before", "psms"].to_dict() == {0: 1, 8: 9, 9: 10}
+    assert bins.loc["before", "mean_score"].tolist() == pytest.approx([0.0, 0.8, 0.9])
+    assert bins.loc["before", "correct_share"].tolist() == [0.0, 0.0, 0.9]
+    assert bins.loc["after", "psms"].to_dict() == {1: 7, 9: 13}
+    assert bins.loc["after", "correct_share"].tolist() == pytest.approx([0.0, 9 / 13])
+    # Bins of one outcome have no interval width; the mixed bins vary with the resampled PSMs.
+    assert bins.loc[("before", 8), ["correct_share_low", "correct_share_high"]].tolist() == [0.0, 0.0]
+    for ranking in MODELS:
+        low, share, high = bins.loc[(ranking, 9), ["correct_share_low", "correct_share", "correct_share_high"]]
+        assert low < share < high
+
+
+def test_calibration_bins_leave_out_psms_outside_the_edges(psms):
+    zoom = densities.calibration_bins(psms, COLUMNS, MODELS, densities.ZOOM_EDGES).set_index(["ranking", "left"])
+
+    # Of the "after" scores only the 0.9 and the 1.0 lie from 0.9; the seven 0.1 are left out.
+    assert zoom.loc["after", "psms"].to_dict() == {0.9: 5, 0.99: 8}
+    assert zoom.loc["after", "correct_share"].tolist() == [0.2, 1.0]
+    assert zoom.loc["before", "psms"].to_dict() == {0.9: 10}

@@ -57,7 +57,7 @@ selections in `score_intervals.csv`. The selection rule is defined in the
 [evaluation methods](methodology.md#matching-and-denominators).
 The score-density supplement saves its separation and acceptance counts in
 `score_densities/score_densities.csv` and the plotted calibration points in
-`score_densities/calibration_bins.csv`.
+`score_densities/calibration_bins.csv` and `score_densities/calibration_zoom_bins.csv`.
 
 Compare the regime curves in `supplementary/plotted_curves.csv` and the full
 and held-out estimates in `nine_species/peptide_bar_statistics.csv` with the
