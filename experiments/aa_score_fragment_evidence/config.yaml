@@ -1,0 +1,51 @@
+# Inputs of the residue table: checkpoint 1009357 with its published confidence head, and the four species
+# of the Figure 2 benchmark with their kept reference PSMs (no decoy, search probability at least 0.99).
+checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/1009357/model-epoch07-step115000-peprecall0.6207-shared-mass-basis-confidence-head.ckpt
+references: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/prepared/species/references.parquet
+output_dir: results/aa_score_fragment_evidence
+
+# Spectra by name: the Figure 2 chunks with the instrument's precursor value and isolation windows, and the
+# input_file of their reference PSMs. The chunks hold the spectra of the benchmark-suite species HDFs in the same
+# order, keyed by source_file and source_input_position.
+spectra:
+  Chromera_Velia:
+    path: /fs/pool/pool-mann-projects/Lebedev/fig2_new_checkpoint_20261130/chunks_guess/Chromera_Velia
+    references_input_file: Chromera_Velia.hdf
+  N_crassa:
+    path: /fs/pool/pool-mann-projects/Lebedev/fig2_new_checkpoint_20261130/chunks_guess/N_crassa
+    references_input_file: N_crassa.hdf
+  Oryzias_latipes:
+    path: /fs/pool/pool-mann-projects/Lebedev/fig2_new_checkpoint_20261130/chunks_guess/Oryzias_latipes
+    references_input_file: Oryzias_latipes.hdf
+  Phaeodactylum_tricornutum:
+    path: /fs/pool/pool-mann-projects/Lebedev/fig2_new_checkpoint_20261130/chunks_guess/Phaeodactylum_tricornutum
+    references_input_file: Phaeodactylum_tricornutum.hdf
+
+# Settings of the benchmark-suite head decodes (unconstrained beam search, 10 beams per decoder, 20 returned,
+# isolation-window precursor matching) that config/inference.yaml does not already set.
+decode_overrides:
+  - data.dataset_type=in_memory
+  - model.decode_direction=c_to_n
+  - model.varlen=false
+  - model.use_constraints=false
+  - loaders.val_batch_size=32
+  - compute.devices=1
+
+# Per-residue scores of other de novo models on the same spectra: their native predictions, which hold the scores,
+# and the benchmark suite's formatted predictions, which hold their residue masses.
+baselines:
+  models: [Casanovo, InstaNovo, ContraNovo, AdaNovo, ModaNovo]
+  native: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/baseline_predictions/species/{model}/five_deleaked/{stem}.{ext}
+  formatted: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/formatted/species/five_deleaked/predictions/{model}/{species}/{stem}.parquet
+
+# Columns of the score_densities figure: the digest regimes of the Figure 2 benchmark and the spectra names each pools.
+regimes:
+  - title: Non-tryptic
+    species: C. velia, O. latipes
+    names: [Chromera_Velia, Oryzias_latipes]
+  - title: Tryptic, phospho-enriched
+    species: N. crassa
+    names: [N_crassa]
+  - title: Tryptic
+    species: P. tricornutum
+    names: [Phaeodactylum_tricornutum]
