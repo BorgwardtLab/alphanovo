@@ -9,7 +9,7 @@ from lightning import LightningDataModule, LightningModule, Trainer
 from lightning.pytorch.callbacks import Callback, LambdaCallback, ModelCheckpoint
 from lightning.pytorch.demos.boring_classes import BoringModel
 
-from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, SetEpoch
+from alphanovo.utils.callbacks import FinalLastModelCheckpoint, GradCheck, LogDecodedPeptides, SetEpoch
 
 
 @pytest.fixture
@@ -226,3 +226,18 @@ def test_set_epoch_seeds_dataset_when_resuming_mid_epoch(tmp_path) -> None:
 
     assert fit(max_steps=6, ckpt_path=None) == [0, 0, 0, 0, 1, 1]
     assert fit(max_steps=10, ckpt_path=str(tmp_path / "step6.ckpt")) == [1, 1, 2, 2]
+
+
+def test_final_last_model_checkpoint_saves_weights_between_periodic_saves(tmp_path) -> None:
+    callback = FinalLastModelCheckpoint(dirpath=tmp_path, save_top_k=-1, save_last=True, every_n_train_steps=2)
+    trainer = Trainer(
+        max_steps=3,
+        callbacks=[callback],
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        limit_val_batches=0,
+    )
+    trainer.fit(BoringModel())
+
+    assert torch.load(tmp_path / "last.ckpt", weights_only=False)["global_step"] == 3

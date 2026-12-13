@@ -4,6 +4,7 @@ This is a collection of custom callbacks for lightning.
 """
 
 import tracemalloc
+from pathlib import Path
 from typing import Any, cast
 
 import lightning.pytorch as pl
@@ -11,6 +12,7 @@ import pandas as pd
 import psutil
 import torch
 from lightning import LightningModule, Trainer
+from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.loggers import Logger
 from lightning.pytorch.utilities.types import STEP_OUTPUT
 from loguru import logger
@@ -25,6 +27,18 @@ def get_wandb_logger(trainer: Trainer) -> Logger | None:
         if "wandb" in str(pl_logger):
             return pl_logger
     return None
+
+
+class FinalLastModelCheckpoint(ModelCheckpoint):
+    """Model checkpoint whose ``last.ckpt`` holds the weights from the end of training.
+
+    Lightning only writes ``last.ckpt`` at this callback's own save points, so a run that stops
+    between two of them would leave ``last.ckpt`` holding older weights.
+    """
+
+    def on_train_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
+        """Write the final weights to ``last.ckpt``."""
+        trainer.save_checkpoint(Path(cast("str", self.dirpath)) / f"{self.CHECKPOINT_NAME_LAST}{self.FILE_EXTENSION}")
 
 
 class SetEpoch(pl.Callback):

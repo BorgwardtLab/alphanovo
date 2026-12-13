@@ -26,7 +26,13 @@ from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
+from alphanovo.utils.callbacks import (
+    FinalLastModelCheckpoint,
+    GradCheck,
+    LogDecodedPeptides,
+    MemoryUsage,
+    SystemResourceLogger,
+)
 from alphanovo.utils.data import PREDICTION_COLUMN_UNCALIBRATED_SCORE, canonicalize_predictions
 from alphanovo.utils.data_tensors import coerce_token_sequences
 from alphanovo.utils.metrics import MassAlignment, MassMetrics
@@ -164,14 +170,14 @@ class SetupMixin:
         ``config.training.checkpoint.every_n_train_steps`` is set, a periodic
         callback that saves every N steps regardless of validation is prepended
         (so the returned order is ``[periodic, best]``), ensuring checkpoints
-        exist before the first validation runs.
+        exist before the first validation runs. Its ``last.ckpt`` holds the final weights.
         """
         callbacks = []
 
         # Periodic checkpoint callback - saves every N steps WITHOUT monitoring
         # This ensures we have checkpoints even before validation runs
         if self.config.training.checkpoint.every_n_train_steps:
-            periodic_callback = ModelCheckpoint(
+            periodic_callback = FinalLastModelCheckpoint(
                 dirpath=self.config.training.checkpoint.model_save_folder_path,
                 monitor=None,  # No monitoring - save unconditionally
                 save_top_k=-1,  # Keep all periodic checkpoints
