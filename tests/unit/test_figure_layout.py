@@ -45,6 +45,15 @@ def test_check_artwork_rejects_ink_beyond_the_page(fig):
         layout.check_artwork(fig)
 
 
+def test_check_artwork_measures_vertex_list_markers(fig):
+    ax = fig.add_axes([0.2, 0.2, 0.6, 0.6])
+    ax.plot([0.5], [0.5], marker=[(-1, -1), (1, 1)], markeredgewidth=0.5)
+    ax.set_axis_off()
+    fig.text(0.5, 0.9, "label", fontsize=6)
+    fig.canvas.draw()
+    layout.check_artwork(fig)
+
+
 def test_settle_layout_rejects_an_empty_placement(fig):
     with pytest.raises(ValueError, match="no coordinates"):
         layout.settle_layout(fig, list)

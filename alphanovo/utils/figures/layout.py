@@ -638,7 +638,8 @@ def _stroke_width(artist: Artist) -> float:
     """Widest stroke an artist draws, in points; 0 for fills, invisible edges and unstroked artists."""
     if isinstance(artist, Line2D):
         line = artist.get_linewidth() if artist.get_linestyle() not in {"None", "none", "", " "} else 0.0
-        marker = artist.get_markeredgewidth() if artist.get_marker() not in {"None", "none", "", " ", None} else 0.0
+        # str() also covers vertex-list markers, which are unhashable.
+        marker = artist.get_markeredgewidth() if str(artist.get_marker()) not in {"None", "none", "", " "} else 0.0
         return max(line, marker)
     if isinstance(artist, Patch | Collection):
         edges = to_rgba_array(artist.get_edgecolor())

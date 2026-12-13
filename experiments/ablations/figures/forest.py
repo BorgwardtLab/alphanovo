@@ -86,13 +86,24 @@ def render_forest(intervals: pd.DataFrame) -> Figure:
             _draw_rows(ax, subset, y, baseline)
             ax.set_xlim(*limits)
             ax.tick_params(axis="y", length=0)
-        segments[-1].set_title(f"{dataset.replace('_', ' ')}\nn = {subset['n_spectra'].iloc[0]:,}")
+        # Left-aligned so long names stay on the page when a broken axis narrows the last segment.
+        segments[0].set_title(f"{dataset.replace('_', ' ')}\nn = {subset['n_spectra'].iloc[0]:,}", loc="left")
         segments[-1].set_xlabel("Peptide recall")
         if len(segments) == 2:
             segments[0].spines["right"].set_visible(False)
             segments[1].spines["left"].set_visible(False)
+            # The narrow outlier segment has room for one tick label.
+            segments[0].set_xticks([round(sum(ranges[dataset][0]) / 2, 2)])
             for ax, x in ((segments[0], 1), (segments[1], 0)):
-                ax.plot([x, x], [0, 0], transform=ax.transAxes, marker=[(-1, -1), (1, 1)], color=INK, clip_on=False)
+                ax.plot(
+                    [x, x],
+                    [0, 0],
+                    transform=ax.transAxes,
+                    marker=[(-1, -1), (1, 1)],
+                    markersize=3,
+                    color=INK,
+                    clip_on=False,
+                )
     first = fig.axes[0]
     first.set_ylim(position - 0.5, -0.5)
     first.set_yticks([value for value, _, _ in labels], [text for _, text, _ in labels])

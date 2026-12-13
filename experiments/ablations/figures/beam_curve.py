@@ -42,7 +42,9 @@ def render_beam_curve(intervals: pd.DataFrame) -> Figure:
         ax.set_xscale("log")
         ax.xaxis.set_minor_locator(NullLocator())
         ax.set_xticks(list(BEAMS_PER_DECODER.values()), [str(value) for value in BEAMS_PER_DECODER.values()])
-        ax.set_title(dataset.replace("_", " "))
-        ax.set_xlabel("Beams per decoder")
-    axes.axs.ravel()[0].set_ylabel("Peptide recall")
+        # Genus and species on separate lines fit the narrow single-column panels.
+        ax.set_title(dataset.replace("_", "\n"))
+    panels = axes.axs.ravel()
+    panels[0].set_ylabel("Peptide recall")
+    panels[len(panels) // 2].set_xlabel("Beams per decoder")
     return fig

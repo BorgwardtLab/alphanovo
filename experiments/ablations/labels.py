@@ -34,12 +34,11 @@ TRAINING_ROWS = {
     "loss_ce_only": Row("Cross-entropy loss only", "loss_ce_only"),
     "bootstrap_none": Row("Observed spectra only", "bootstrap_none"),
     "precursor_instrument_no_swap": Row("No isolation-centre swap", "precursor_instrument_no_swap"),
-    "augmentation_none": Row("No augmentation", "augmentation_none"),
-    "token_dropout_none": Row("No token dropout", "token_dropout_none"),
     "data_fraction_50": Row("50% of training data", "data_fraction_50"),
     "data_fraction_25": Row("25% of training data", "data_fraction_25"),
     "model_d256": Row("Half model width", "model_d256"),
     "model_layers_6": Row("6 + 6 layers", "model_layers_6"),
+    "peaks_200": Row("200 MS2 peaks", "peaks_200"),
     "massive_deleaked": Row("MassIVE-KB training data", "massive_deleaked"),
 }
 
@@ -55,7 +54,6 @@ INFERENCE_ROWS = {
     "precursor_tol_20ppm": Row("20 ppm precursor tolerance", "baseline", "precursor_tol_20ppm"),
     "precursor_tol_10ppm": Row("10 ppm precursor tolerance", "baseline", "precursor_tol_10ppm"),
     "isotope_error_none": Row("No isotope-error matching", "baseline", "isotope_error_none"),
-    "precursor_input_ms1_peak": Row("MS1-peak precursor m/z", "baseline", "precursor_input_ms1_peak"),
     "precursor_input_observed": Row("Observed precursor m/z", "baseline", "precursor_input_observed"),
     "constraints_enabled": Row("Residue constraints", "baseline", "constraints_enabled"),
     "intensity_filtering": Row("Intensity filtering", "baseline", "intensity_filtering"),
