@@ -16,3 +16,9 @@ data:
     precursor_input: observed
 augmentation:
   isolation_centre_swap_prob: 0.0
+# MassIVE-KB gives 3,443 steps per epoch on 16 GPUs: extra epochs let max_steps end the run,
+# and validation every 2,875 steps, as in the baseline, lets it end at exactly 115,000 steps
+# because max_steps is cut to whole validation intervals.
+training:
+  max_epochs: 42
+  val_check_interval: 0.835

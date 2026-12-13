@@ -23,6 +23,7 @@ on top of it. The baseline itself is 1009357's checkpoint and is not retrained.
 | `massive_deleaked` | Train on MassIVE-KB after excluding peptides shared with the evaluation cohorts. |
 | `model_d256` | Halve the model width (`dim_model=256`, `dim_feedforward=1024`). |
 | `model_layers_6` | Use six encoder and six decoder layers. |
+| `peaks_200` | Keep the 200 most intense MS2 peaks instead of 800. |
 
 Data scaling holds the update budget fixed, so smaller fractions repeat their
 shards more often; it measures unique data at equal compute. Their epochs are cut
@@ -82,7 +83,7 @@ into the jobs, because DAIS does not export the submitting environment.
 Prepare the observed-only, data-scaling and MassIVE-KB data first.
 
 ```bash
-variants=rope_off,pseudo_none,rope_off_pseudo_none,loss_ce_only,precursor_instrument_no_swap,augmentation_none,token_dropout_none,data_fraction_25,data_fraction_50,model_d256,model_layers_6,bootstrap_none,massive_deleaked
+variants=rope_off,pseudo_none,rope_off_pseudo_none,loss_ce_only,precursor_instrument_no_swap,augmentation_none,token_dropout_none,data_fraction_25,data_fraction_50,model_d256,model_layers_6,bootstrap_none,massive_deleaked,peaks_200
 uv run --no-sync python -m scripts.train --multirun \
   "+ablations/training=$variants" +ablations/training/full=reference
 ```

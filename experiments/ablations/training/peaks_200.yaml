@@ -1,0 +1,11 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+ablation:
+  name: peaks_200
+
+# Keep the 200 most intense MS2 peaks instead of the baseline's 800.
+preprocessing:
+  n_peaks: 200

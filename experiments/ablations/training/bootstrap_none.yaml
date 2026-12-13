@@ -9,3 +9,9 @@ ablation:
 # Observed spectra selected from the same final shards by observed_only.py.
 data:
   training_data_path: ${oc.env:ALPHANOVO_ABLATION_ROOT,./logs/ablations/baseline1009357}/observed_only/train
+# The observed-only split gives 12,673 steps per epoch on 16 GPUs, so 8 epochs stop short of
+# 115,000 steps. max_steps is cut to whole validation intervals, so validation every 2,875
+# steps, as in the baseline, lets the run end at exactly 115,000 steps.
+training:
+  max_epochs: 10
+  val_check_interval: 0.22686
