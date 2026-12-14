@@ -70,7 +70,7 @@ def test_panel_forms_use_donor_predictions_for_foreign_entrapments(prediction_cs
     target = prediction_csv("target.csv", [("AMPK", "Oxidation@M", "2")])
     donor = prediction_csv("donor.csv", [("SGGR", "Phospho@S", "1"), ("SGGR", "", "")])
     receipt = {
-        "entrap": "G_max",
+        "entrap": "G_gallus",
         "T_A": ["AMPK"],
         "E_A": ["SGGR"],
         "inputs": {
