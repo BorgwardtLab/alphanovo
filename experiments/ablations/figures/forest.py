@@ -59,7 +59,15 @@ def render_forest(intervals: pd.DataFrame) -> Figure:
         Figure at double-column width.
     """
     datasets = list(dict.fromkeys(intervals["dataset"]))
+    # Within each group, order rows by mean absolute recall difference from the
+    # baseline across datasets, largest first; the baseline stays on top.
+    baseline = intervals.loc[intervals["row"] == "baseline"].set_index("dataset")["recall"]
+    difference = (intervals["recall"] - intervals["dataset"].map(baseline)).abs()
+    order = difference.groupby(intervals["row"]).mean().drop("baseline")
+    order = pd.concat([pd.Series({"baseline": np.inf}), order])
     rows = intervals.drop_duplicates("row")
+    rows = rows.assign(order=rows["row"].map(order)).sort_values("order", ascending=False, kind="stable")
+    rows = pd.concat([rows.loc[rows["group"] == group] for group in dict.fromkeys(intervals["group"])])
     labels, y, position = [], {}, 0.0
     for group, members in rows.groupby("group", sort=False):
         labels.append((position, group, "bold"))
