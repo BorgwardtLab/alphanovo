@@ -54,7 +54,7 @@ INFERENCE_ROWS = {
     "precursor_tol_20ppm": Row("20 ppm precursor tolerance", "baseline", "precursor_tol_20ppm"),
     "precursor_tol_10ppm": Row("10 ppm precursor tolerance", "baseline", "precursor_tol_10ppm"),
     "isotope_error_none": Row("No isotope-error matching", "baseline", "isotope_error_none"),
-    "precursor_input_observed": Row("Observed precursor m/z", "baseline", "precursor_input_observed"),
+    "precursor_input_observed": Row("Isolation window centre", "baseline", "precursor_input_observed"),
     "constraints_enabled": Row("Residue constraints", "baseline", "constraints_enabled"),
     "intensity_filtering": Row("Intensity filtering", "baseline", "intensity_filtering"),
 }
