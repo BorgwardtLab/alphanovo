@@ -1,7 +1,0 @@
-# @package _global_
-
-loaders:
-  val_batch_size: 32
-
-model:
-  varlen: false

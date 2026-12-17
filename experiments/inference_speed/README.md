@@ -6,7 +6,7 @@ GPU type. Throughput is differential: the spectrum difference between a small an
 subset divided by the difference in wall time, so fixed costs such as model loading cancel.
 
 `speed_recall_frontier.py` renders one panel per species with the Pareto frontier of throughput
-and recall. AlphaNovo is shown at its H100 batch preset for each beam width K. It reads
+and recall. AlphaNovo is shown at its headline batch size for each beam width K. It reads
 `plot_data.csv` from the shared reference, whose README documents the timing protocol and keeps
 the measurement code:
 

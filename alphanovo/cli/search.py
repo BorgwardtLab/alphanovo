@@ -178,7 +178,7 @@ def run_inference_job(config: DictConfig, repository_root: Path, hdf_file: Path)
     Parameters
     ----------
     config : omegaconf.DictConfig
-        Checkpoint, output directory, GPU preset and inference overrides.
+        Checkpoint, output directory and inference overrides.
     repository_root : pathlib.Path
         Working directory for the inference entry point.
     hdf_file : pathlib.Path
@@ -190,7 +190,6 @@ def run_inference_job(config: DictConfig, repository_root: Path, hdf_file: Path)
         "--no-sync",
         "python",
         "scripts/inference.py",
-        f"hardware={config.workflow.hardware.gpu_preset}",
         *config.inference.hydra_overrides,
         "inference.compute_metrics=false",
         "logs.wandb.enable=false",

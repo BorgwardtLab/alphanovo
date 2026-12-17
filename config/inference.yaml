@@ -5,6 +5,7 @@
 defaults:
   - base
   - confidence_head: default
+  - override hardware: auto
   - _self_
 
 hydra:

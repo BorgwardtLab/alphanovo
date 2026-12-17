@@ -11,7 +11,6 @@ from typing import cast
 import lightning.pytorch as pl
 import pandas as pd
 import torch
-from lightning.pytorch.accelerators import CUDAAccelerator, MPSAccelerator
 from lightning.pytorch.callbacks import LearningRateMonitor
 from lightning.pytorch.plugins.environments import SLURMEnvironment
 from loguru import logger
@@ -31,6 +30,7 @@ from alphanovo.model.confidence_head import (
     stacked,
 )
 from alphanovo.model.distributed import gather_all_predictions, log_rank_zero
+from alphanovo.runtime.hardware import resolve_hardware
 from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
 from alphanovo.runtime.schedule import TrainingSchedule
 from alphanovo.tokenizers import Alphabet
@@ -204,32 +204,6 @@ def resolve_hf_training_schedule(  # noqa: PLR0913
     return steps_per_epoch, val_check_steps * accumulate_grad_batches
 
 
-FULL_PRECISIONS = frozenset({"32", "32-true", "64", "64-true"})
-"""Lightning precisions that run without autocast."""
-
-
-def trainer_precision(precision: str | int | None, accelerator: str) -> str | int | None:
-    """Return the Lightning precision to run with on ``accelerator``.
-
-    Half-precision autocast runs much slower than float32 on the CPU, so a run that lands there uses ``32-true``
-    and warns.
-
-    Parameters
-    ----------
-    precision : str, int or None
-        Configured ``training.precision``. ``None`` leaves the choice to Lightning, which runs in float32.
-    accelerator : str
-        Configured ``compute.accelerator``. ``auto`` lands on the CPU when neither CUDA nor MPS is available.
-    """
-    on_cpu = accelerator == "cpu" or (
-        accelerator == "auto" and not (CUDAAccelerator.is_available() or MPSAccelerator.is_available())
-    )
-    if not on_cpu or precision is None or str(precision) in FULL_PRECISIONS:
-        return precision
-    logger.warning(f"Running on the CPU, where precision {precision} is much slower than float32: using 32-true.")
-    return "32-true"
-
-
 class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
     """A class to run models with logging integration."""
 
@@ -262,8 +236,9 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         Parameters
         ----------
         config : DictConfig object
-            The alphanovo Hydra configuration.
+            The alphanovo Hydra configuration. Hardware settings left as ``auto`` are filled in for this machine.
         """
+        resolve_hardware(config)
         self.config = config
         self.alphabet = Alphabet()
 
@@ -669,7 +644,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             "val_check_interval": trainer_val_check_interval,
             "check_val_every_n_epoch": trainer_check_val_every_n_epoch,
             "deterministic": deterministic,
-            "precision": trainer_precision(self.config.training.precision, str(self.config.compute.accelerator)),
+            "precision": self.config.training.precision,
             "gradient_clip_val": self.config.training.gradient_clip_val,
             "gradient_clip_algorithm": self.config.training.gradient_clip_algorithm,
             "accumulate_grad_batches": self.config.training.accumulate_grad_batches,

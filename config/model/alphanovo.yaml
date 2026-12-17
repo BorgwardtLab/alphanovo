@@ -23,7 +23,8 @@ dropout: 0.1
 token_dropout: 0.2
 token_dropout_row_fraction: 0.5
 activation: swiglu
-varlen: true
+# Packed flash-attn attention: auto turns it on where flash-attn is installed and the GPU is Ampere or newer.
+varlen: auto
 # Cache peptide history and encoder projections for greedy and beam decoding.
 use_kv_cache: true
 enable_peak_features: false

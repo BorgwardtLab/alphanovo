@@ -2,3 +2,6 @@
 
 loaders:
   val_batch_size: 8
+
+training:
+  precision: auto

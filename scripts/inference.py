@@ -89,7 +89,6 @@ def main(config: DictConfig) -> None:
     holds one block of prediction lists and annotated spectra. The CSV does not depend on
     the block size, and the HDF holds the same candidates and fragments.
     """
-    logger.info(f"Config: {OmegaConf.to_yaml(config)}")
     _validate_config(config)
     output_path = Path(config.inference.output_path)
     peak_paths, name, read_from_spectrum_files = resolve_spectrum_inputs(
@@ -99,6 +98,7 @@ def main(config: DictConfig) -> None:
         logger.info(f"Spectrum files load in memory: data.dataset_type={config.data.dataset_type} -> in_memory")
         config.data.dataset_type = "in_memory"
     model_controller = ModelController(config)
+    logger.info(f"Config: {OmegaConf.to_yaml(config)}")
     model_controller.prepare_inference()
     predictions, _ = model_controller.predict_prepared(peak_paths)
     teardown_distributed()

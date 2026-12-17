@@ -1,22 +1,25 @@
 # Inference
 
-The [README](../README.md#inference) shows the quick start. This page describes the hardware presets, the decoding
+The [README](../README.md#inference) shows the quick start. This page describes the hardware settings, the decoding
 settings, the output files and spectrum conversion.
 
-## Hardware presets
+## Hardware settings
 
-Inference defaults to `hardware=h100`. Pass `hardware=<card>` to select the
-inference batch size, precision and attention settings for your GPU. For example,
-`hardware=rtx5000 loaders.val_batch_size=16` selects the RTX 5000 preset and
-overrides its inference batch size. Use `hardware=debug` for small inference
-batches. A selected `loaders=<option>` takes precedence over the preset's batch
-size. Training batch sizes come from `config/train.yaml`, so pass
-`loaders.train_batch_size` and `loaders.val_batch_size` to train on a smaller card.
-On a Mac, pass `hardware=mac`. It turns off varlen attention, which needs flash-attn
-and so an NVIDIA GPU, and its batch of 32 fits an 8 GB Mac; with 16 GB or more, pass
-`loaders.val_batch_size=64`. See the [hardware presets](../config/hardware/). Runs that
-land on the CPU use float32 (`32-true`) whatever the preset says, with a warning,
-because half-precision autocast is much slower there.
+Inference picks its batch size, precision and attention for the machine it runs on
+(`hardware=auto`), and logs the choice. NVIDIA GPUs get 16 spectra per GiB of memory, up
+to 512, counting only the GPUs in `compute.devices`, and bfloat16 from Ampere on and
+float16 before. Macs get batch 96, which fits an 8 GB Mac, and the CPU gets batch 32 in
+float32. These batches are for 2 beams per direction; with more beams, the batch shrinks
+by the square root of the ratio. Varlen attention (`model.varlen=auto`) is on only where
+flash-attn is installed and the GPU is Ampere or newer. A GPU that the installed PyTorch
+has no kernels for, such as a Pascal card under the CUDA 12.8 build, stops the run with an
+error that names it; pass `compute.accelerator=cpu` to run on the CPU instead.
+
+Values you pass win: for example, `loaders.val_batch_size=64` sets the batch, and
+`hardware=debug` gives small inference batches. A selected `loaders=<option>` takes
+precedence over the automatic batch size. Training batch sizes come from
+`config/train.yaml`, so pass `loaders.train_batch_size` and `loaders.val_batch_size` to
+train on a smaller card.
 
 ## Decoding settings and output
 

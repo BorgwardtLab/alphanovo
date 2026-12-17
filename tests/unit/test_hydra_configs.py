@@ -64,7 +64,7 @@ def test_training_batch_sizes_come_from_train_root(hydra_config, card: str) -> N
 
 
 def test_loader_selection_overrides_hardware(hydra_config) -> None:
-    cfg = hydra_config(config_name="inference", overrides=["hardware=h100", "loaders=test"])
+    cfg = hydra_config(config_name="inference", overrides=["loaders=test"])
     fixture = OmegaConf.load(here("config/loaders/test.yaml"))
 
     assert cfg.loaders.train_batch_size == fixture.train_batch_size
@@ -73,9 +73,8 @@ def test_loader_selection_overrides_hardware(hydra_config) -> None:
 
 @pytest.mark.parametrize("root", ["train", "inference"])
 def test_cli_batch_size_overrides_hardware(hydra_config, root: str) -> None:
-    cfg = hydra_config(config_name=root, overrides=["hardware=rtx5000", "loaders.val_batch_size=7"])
+    cfg = hydra_config(config_name=root, overrides=["hardware=debug", "loaders.val_batch_size=7"])
     assert cfg.loaders.val_batch_size == 7
-    assert cfg.model.varlen is False
 
 
 def test_test_root_keeps_fixture_batch_sizes(hydra_config) -> None:
