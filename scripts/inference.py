@@ -22,13 +22,13 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
     format_metrics,
 )
-from alphanovo.utils.io import resolve_peak_paths
 from alphanovo.utils.prediction_speclib_writer import (
     SpecLibWriter,
     annotate_predictions,
     attach_annotations,
     decode_prediction_table,
 )
+from alphanovo.utils.spectrum_inputs import resolve_spectrum_inputs
 
 
 def _validate_config(config: DictConfig) -> None:
@@ -91,8 +91,14 @@ def main(config: DictConfig) -> None:
     """
     logger.info(f"Config: {OmegaConf.to_yaml(config)}")
     _validate_config(config)
+    output_path = Path(config.inference.output_path)
+    peak_paths, name, read_from_spectrum_files = resolve_spectrum_inputs(
+        config.inference.peak_path, output_path / "spectra"
+    )
+    if read_from_spectrum_files and config.data.dataset_type != "in_memory":
+        logger.info(f"Spectrum files load in memory: data.dataset_type={config.data.dataset_type} -> in_memory")
+        config.data.dataset_type = "in_memory"
     model_controller = ModelController(config)
-    peak_paths, name = resolve_peak_paths(config.inference.peak_path)
     model_controller.prepare_inference()
     predictions, _ = model_controller.predict_prepared(peak_paths)
     teardown_distributed()
@@ -104,7 +110,6 @@ def main(config: DictConfig) -> None:
     if model_controller.datamodule is None or model_controller.datamodule.test_dataset is None:
         raise RuntimeError("Test dataset is not initialized.")
     speclib_flat = _source_spectra(model_controller.datamodule.test_dataset, config)
-    output_path = Path(config.inference.output_path)
     output_path.mkdir(parents=True, exist_ok=True)
     speclib_writer = SpecLibWriter(output_path / f"{name}.hdf")
     top_beams = []

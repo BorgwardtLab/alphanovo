@@ -40,6 +40,7 @@ dependencies = [
     "pyahocorasick",
     "hydra-submitit-launcher",
     "alphapepttools @ git+https://github.com/pjhartout/alphapepttools.git@lazy-imports",
+    "alpharaw>=0.7.1",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
