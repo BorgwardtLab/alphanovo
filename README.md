@@ -31,7 +31,8 @@ flash-attn, pass `model.varlen=false`.
 
 ### Quick start
 
-Download the model weights (1.1 GB) and sequence the 1,000 spectra of [`demo/Apis-mellifera.hdf`](demo/README.md):
+Download the model weights (1.1 GB) from [Hugging Face](https://huggingface.co/MannLabs/alphanovo) and sequence the
+1,000 spectra of [`demo/Apis-mellifera.hdf`](demo/README.md):
 
 ```bash
 uv run hf download MannLabs/alphanovo alphanovo.ckpt --local-dir checkpoints
@@ -54,24 +55,41 @@ sequences 788 spectra per second on one NVIDIA H100 GPU and 140 spectra per seco
 
 ### Your own data
 
-AlphaNovo reads spectra from HDF files. Convert mzML or MGF files first:
+AlphaNovo reads spectra from HDF files, so an mzML or MGF file is converted first. These commands convert the mzML
+file of the test suite and sequence it. Replace the path and the name `small` with your file:
 
 ```bash
-uv run python -m alphanovo.utils.converters.mzml_to_speclib input.mzML --output spectra/ --mode spectra-only
-uv run python -m alphanovo.utils.converters.mgf_to_speclib input.mgf --output spectra/ --mode spectra-only
+uv run python -m alphanovo.utils.converters.mzml_to_speclib \
+  tests/test_data/conversion/small.mzML --output spectra/ --mode spectra-only
+uv run python scripts/inference.py \
+  inference.model.checkpoint=checkpoints/alphanovo.ckpt \
+  inference.peak_path=spectra/small.hdf \
+  inference.output_path=outputs/small \
+  data.dataset_type=in_memory \
+  model.varlen=false loaders.val_batch_size=32
 ```
 
-Then run `scripts/inference.py` as in the quick start with `inference.peak_path` set to the converted file. The
-main settings are:
+An MGF file has no isolation windows, so its commands use `mgf_to_speclib` and the ppm precursor match:
 
+```bash
+uv run python -m alphanovo.utils.converters.mgf_to_speclib \
+  tests/test_data/conversion/small.mgf --output spectra/ --mode spectra-only
+uv run python scripts/inference.py \
+  inference.model.checkpoint=checkpoints/alphanovo.ckpt \
+  inference.peak_path=spectra/small.hdf \
+  inference.output_path=outputs/small \
+  data.dataset_type=in_memory \
+  model.varlen=false loaders.val_batch_size=32 \
+  inference.precursor_match_mode=ppm
+```
+
+Going deeper:
+
+- [Inference](docs/inference.md) describes all settings, the output columns and the conversion options.
 - `model.n_beams` and `model.num_return_sequences` set the beams per decoder and the candidates kept per spectrum
   (2 and 4 by default).
-- `inference.precursor_match_mode=window` compares each candidate's mass with the isolation window of its spectrum
-  and is the default. Input without isolation windows needs `inference.precursor_match_mode=ppm`. See
-  [precursor matching](docs/precursor_matching.md).
+- [Precursor matching](docs/precursor_matching.md) explains `inference.precursor_match_mode`.
 - `hardware=<preset>` selects the batch size for a GPU type from [`config/hardware/`](config/hardware/).
-
-[Inference](docs/inference.md) describes all settings, the output columns and the conversion options.
 
 ### Database search extension
 
