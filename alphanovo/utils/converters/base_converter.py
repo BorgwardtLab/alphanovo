@@ -207,6 +207,23 @@ class BaseSpectrumConverter(ABC):
             }
         )
 
+        BaseSpectrumConverter.save_tables(precursor_df, fragment_df, output_folder / output_filename)
+
+    @staticmethod
+    def save_tables(precursor_df: pd.DataFrame, fragment_df: pd.DataFrame, output_path: Path) -> None:
+        """
+        Save precursor and fragment tables as a spectral library.
+
+        Parameters
+        ----------
+        precursor_df : pandas.DataFrame
+            One row per spectrum, with ``flat_frag_start_idx`` and ``flat_frag_stop_idx`` into ``fragment_df``.
+            ``rt_norm`` and empty ``mods`` and ``mod_sites`` columns are added in place when missing.
+        fragment_df : pandas.DataFrame
+            Flattened ``mz`` and ``intensity`` of all spectra.
+        output_path : Path
+            Path of the HDF file to write.
+        """
         if "mods" not in precursor_df.columns:
             precursor_df["mods"] = ""
         if "mod_sites" not in precursor_df.columns:
@@ -227,9 +244,9 @@ class BaseSpectrumConverter(ABC):
         speclib._fragment_df = fragment_df
         speclib._protein_df = pd.DataFrame()
 
-        speclib.save_hdf(str(output_folder / output_filename))
+        speclib.save_hdf(str(output_path))
 
-        logger.info(f"\nSaved {output_filename}:")
+        logger.info(f"\nSaved {output_path.name}:")
         logger.info(f"Number of precursors: {len(precursor_df)}")
         logger.info(f"Number of fragments: {len(fragment_df)}")
 
