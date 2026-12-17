@@ -24,8 +24,8 @@ uv sync
 `uv sync` installs the dependency versions pinned in `uv.lock`, among them PyTorch 2.10 on Linux and PyTorch 2.15 on
 macOS. A fresh installation takes about two minutes.
 
-On an NVIDIA GPU, `uv sync --extra flash` adds flash-attn for the default attention (`model.varlen=true`). Without
-flash-attn, pass `model.varlen=false`.
+On an NVIDIA GPU, `uv sync --extra flash` adds flash-attn, which inference uses for faster attention when it is
+installed. Training requires it.
 
 ## Inference
 
@@ -63,8 +63,7 @@ the weights downloaded from [Hugging Face](https://huggingface.co/MannLabs/alpha
 uv run python scripts/inference.py \
   inference.model.checkpoint=checkpoints/alphanovo.ckpt \
   inference.peak_path=data/run.raw \
-  inference.output_path=outputs/run \
-  model.varlen=false loaders.val_batch_size=32
+  inference.output_path=outputs/run
 ```
 
 Raw files need neither Mono nor a separate converter: if no .NET 8 runtime is installed, the first run downloads
@@ -78,7 +77,8 @@ Going deeper:
 - `model.n_beams` and `model.num_return_sequences` set the beams per decoder and the candidates kept per spectrum
   (2 and 4 by default).
 - [Precursor matching](docs/precursor_matching.md) explains `inference.precursor_match_mode`.
-- `hardware=<preset>` selects the batch size for a GPU type from [`config/hardware/`](config/hardware/).
+- Inference picks its batch size, precision and attention for the machine it runs on;
+  [hardware settings](docs/inference.md#hardware-settings) explains the rule and how to override it.
 
 ### Database search extension
 
