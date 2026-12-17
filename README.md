@@ -2,13 +2,14 @@
 
 ## Introduction
 
-AlphaNovo is a deep learning model for de novo peptide sequencing. It reads a tandem mass spectrum and writes the
-peptide sequence without a protein database. A shared spectrum encoder feeds two decoders, one that writes the
-peptide from the N terminus and one from the C terminus, and beam search merges the candidates of both. A confidence
-head gives each candidate a probability of being correct.
+AlphaNovo is a discovery engine that couples de novo sequencing to database search and expands the database with
+peptides that the reference cannot explain. It works in three phases. First, it sequences each spectrum with a
+transformer-based model. Second, it selectively adds novel peptides to the search database. Third, this expanded
+search space is used within established search engines to identify and quantify those peptides.
 
-The predicted peptides can be appended to a reference FASTA and confirmed by a DIA-NN or FragPipe search. The
-workflows in this repository use that route to find peptides that the reference database does not contain.
+The sequencing model has a shared spectrum encoder and two decoders, one that writes the peptide from the N terminus
+and one from the C terminus. Beam search merges the candidates of both, and a confidence head gives each candidate a
+probability of being correct.
 
 ## Installation
 
@@ -23,12 +24,8 @@ uv sync
 `uv sync` installs the dependency versions pinned in `uv.lock`, among them PyTorch 2.10 on Linux and PyTorch 2.15 on
 macOS. A fresh installation takes about two minutes.
 
-AlphaNovo runs on Linux with an NVIDIA GPU, on a Mac with Apple silicon and on the CPU. On an NVIDIA GPU,
-`uv sync --extra flash` adds flash-attn, which the default attention (`model.varlen=true`) needs. Without flash-attn,
-pass `model.varlen=false`, or `hardware=mac` on a Mac.
-
-We run AlphaNovo on SUSE Linux Enterprise Server 15 SP7 (x86-64) with NVIDIA GPUs and on Macs with Apple silicon.
-The test suite runs on Ubuntu with Python 3.13 in GitHub Actions.
+On an NVIDIA GPU, `uv sync --extra flash` adds flash-attn for the default attention (`model.varlen=true`). Without
+flash-attn, pass `model.varlen=false`.
 
 ## Inference
 
@@ -121,7 +118,9 @@ The [dataset pipeline](docs/dataset_pipeline.md) describes how the training data
 
 ## Contributing
 
-[Development](docs/development.md) covers the development install, tests, debugging and cluster notes.
+[Development](docs/development.md) covers the development install, tests, debugging and cluster notes. We run
+AlphaNovo on SUSE Linux Enterprise Server 15 SP7 (x86-64) with NVIDIA GPUs and on Macs with Apple silicon, and the
+test suite runs on Ubuntu with Python 3.13 in GitHub Actions.
 
 ## License
 
