@@ -10,7 +10,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from pyprojroot import here
 
 from alphanovo.errors import AcquisitionNotDataDependent
-from alphanovo.utils.converters.raw_to_speclib import fragment_spectrum_tables, require_data_dependent
+from alphanovo.utils.converters.raw_to_speclib import precursor_table, require_data_dependent
 from alphanovo.utils.dotnet import has_dotnet_runtime
 from alphanovo.utils.spectrum_inputs import find_spectrum_files, read_spectrum_files, resolve_spectrum_inputs
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
@@ -21,25 +21,20 @@ SMALL_HDF = CONVERSION_DATA_DIR / "small.hdf"
 
 
 @pytest.fixture
-def acquisition() -> tuple[pd.DataFrame, pd.DataFrame]:
-    """alpharaw tables of an MS1 scan followed by two MS2 scans, the second without a recorded charge."""
-    spectrum_df = pd.DataFrame(
+def scans() -> pd.DataFrame:
+    """Scan metadata of two MS2 scans, the second without a recorded monoisotopic m/z or charge."""
+    return pd.DataFrame(
         {
-            "spec_idx": [0, 1, 2],
-            "peak_start_idx": [0, 3, 5],
-            "peak_stop_idx": [3, 5, 6],
-            "rt": [0.1, 0.2, 0.4],
-            "precursor_mz": [-1.0, 500.25, 620.5],
-            "precursor_charge": [0, 2, 0],
-            "isolation_lower_mz": [-1.0, 499.5, 620.0],
-            "isolation_upper_mz": [-1.0, 501.5, 621.0],
-            "ms_level": [1, 2, 2],
+            "scan_number": [2, 3],
+            "rt": [0.2, 0.4],
+            "monoisotopic_mz": [500.25, 0.0],
+            "charge": [2, 0],
+            "isolation_target_mz": [500.5, 620.5],
+            "isolation_width": [2.0, 1.0],
+            "isolation_width_offset": [0.0, 0.0],
+            "peak_count": [2, 1],
         }
     )
-    peak_df = pd.DataFrame(
-        {"mz": np.arange(100.0, 700.0, 100.0, dtype=np.float32), "intensity": np.arange(1.0, 7.0, dtype=np.float32)}
-    )
-    return spectrum_df, peak_df
 
 
 @pytest.fixture
@@ -52,10 +47,8 @@ def spectrum_dir(tmp_path) -> Path:
     return directory
 
 
-def test_fragment_spectrum_tables_keeps_ms2_scans_with_their_peaks(acquisition):
-    spectrum_df, peak_df = acquisition
-
-    precursors, fragments = fragment_spectrum_tables(spectrum_df, peak_df, np.zeros(2), "run.raw")
+def test_precursor_table_maps_scan_metadata_to_library_columns(scans):
+    precursors = precursor_table(scans, "run.raw")
 
     assert precursors["spec_idx"].tolist() == [2, 3]
     assert precursors["precursor_mz_observed"].tolist() == [500.25, 620.5]
@@ -63,41 +56,33 @@ def test_fragment_spectrum_tables_keeps_ms2_scans_with_their_peaks(acquisition):
     assert np.isnan(precursors["charge"].tolist()[1])
     assert precursors[list(ISOLATION_WINDOW_COLUMNS)].to_numpy().tolist() == [[500.5, 1.0, 1.0], [620.5, 0.5, 0.5]]
     assert precursors[["flat_frag_start_idx", "flat_frag_stop_idx"]].to_numpy().tolist() == [[0, 2], [2, 3]]
-    assert fragments["mz"].tolist() == [400.0, 500.0, 600.0]
-    assert fragments["intensity"].tolist() == [4.0, 5.0, 6.0]
     assert set(precursors["source_file"]) == {"run.raw"}
 
 
 @pytest.mark.parametrize(
-    ("monoisotopic_mz", "isolation_half_width", "expected_mz"),
+    ("monoisotopic_mz", "isolation_width", "expected_mz"),
     [
-        (497.6, 1.0, 497.6),
-        (497.4, 1.0, 500.5),
-        (502.9, 1.0, 502.9),
-        (503.1, 1.0, 500.5),
-        (496.0, 5.0, 496.0),
-        (495.0, 5.0, 500.5),
+        (497.6, 2.0, 497.6),
+        (497.4, 2.0, 500.5),
+        (502.9, 2.0, 502.9),
+        (503.1, 2.0, 500.5),
+        (496.0, 10.0, 496.0),
+        (495.0, 10.0, 500.5),
+        (500.50005, 2.0, 500.5),
     ],
 )
-def test_fragment_spectrum_tables_keeps_monoisotopic_mz_only_near_the_isolation_target(
-    acquisition, monoisotopic_mz, isolation_half_width, expected_mz
+def test_precursor_table_keeps_monoisotopic_mz_only_near_the_isolation_target(
+    scans, monoisotopic_mz, isolation_width, expected_mz
 ):
-    spectrum_df, peak_df = acquisition
-    spectrum_df.loc[1, ["precursor_mz", "isolation_lower_mz", "isolation_upper_mz"]] = [
-        monoisotopic_mz,
-        500.5 - isolation_half_width,
-        500.5 + isolation_half_width,
-    ]
+    scans.loc[0, ["monoisotopic_mz", "isolation_width"]] = [monoisotopic_mz, isolation_width]
 
-    precursors, _ = fragment_spectrum_tables(spectrum_df, peak_df, np.zeros(2), "run.raw")
-
-    assert precursors["precursor_mz_observed"].tolist()[0] == expected_mz
+    assert precursor_table(scans, "run.raw")["precursor_mz_observed"].tolist()[0] == expected_mz
 
 
-def test_fragment_spectrum_tables_shifts_the_window_by_the_isolation_offset(acquisition):
-    spectrum_df, peak_df = acquisition
+def test_precursor_table_shifts_the_window_by_the_isolation_offset(scans):
+    scans.loc[0, "isolation_width_offset"] = 0.25
 
-    precursors, _ = fragment_spectrum_tables(spectrum_df, peak_df, np.array([0.25, 0.0]), "run.raw")
+    precursors = precursor_table(scans, "run.raw")
 
     assert precursors[list(ISOLATION_WINDOW_COLUMNS)].to_numpy().tolist()[0] == [500.5, 0.75, 1.25]
 
@@ -105,21 +90,6 @@ def test_fragment_spectrum_tables_shifts_the_window_by_the_isolation_offset(acqu
 def test_require_data_dependent_rejects_dia_scans():
     with pytest.raises(AcquisitionNotDataDependent, match=r"run.raw: 2 of 3 MS2 scans are not data-dependent"):
         require_data_dependent(pd.Series([False, True, False]), "run.raw")
-
-
-def test_fragment_spectrum_tables_rejects_ms2_scan_without_peaks(acquisition):
-    spectrum_df, peak_df = acquisition
-    spectrum_df.loc[2, "peak_stop_idx"] = spectrum_df.loc[2, "peak_start_idx"]
-
-    with pytest.raises(ValueError, match=r"without peaks in run.raw: \[3\]"):
-        fragment_spectrum_tables(spectrum_df, peak_df, np.zeros(2), "run.raw")
-
-
-def test_fragment_spectrum_tables_rejects_acquisition_without_ms2(acquisition):
-    spectrum_df, peak_df = acquisition
-
-    with pytest.raises(ValueError, match="no MS2 spectra"):
-        fragment_spectrum_tables(spectrum_df[spectrum_df["ms_level"] == 1], peak_df, np.zeros(0), "run.raw")
 
 
 def test_find_spectrum_files_leaves_hdf_inputs_to_the_hdf_resolver(spectrum_dir):

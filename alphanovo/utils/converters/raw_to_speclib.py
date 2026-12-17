@@ -1,6 +1,5 @@
-"""Read Thermo raw files into HDF spectral libraries through alpharaw."""
+"""Read Thermo raw files into HDF spectral libraries, with the spectra that mzML converters write."""
 
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -14,14 +13,17 @@ from alphanovo.utils.dotnet import ensure_dotnet_runtime
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 
 MS_LEVEL_FRAGMENT = 2
-# Bounds within which ProteoWizard and ThermoRawFileParser accept the monoisotopic m/z of the scan trailer
-# as the selected ion: these distances from the isolation target for isolation half-widths up to
-# NARROW_ISOLATION_HALF_WIDTH_MAX, the isolation window itself for wider ones.
+SCAN_EVENT_DEPENDENT = "On"
+# ProteoWizard and ThermoRawFileParser keep the centroids that the instrument flags as reference or exception.
+INCLUDE_REFERENCE_AND_EXCEPTION_PEAKS = True
+# ProteoWizard and ThermoRawFileParser take the monoisotopic m/z of the scan trailer as the selected ion
+# when it differs from the isolation target by more than MONOISOTOPIC_MZ_TARGET_DISTANCE_MIN and lies within
+# these distances of the target for isolation half-widths up to NARROW_ISOLATION_HALF_WIDTH_MAX, or within
+# the isolation half-width for wider windows. Otherwise the selected ion is the isolation target.
+MONOISOTOPIC_MZ_TARGET_DISTANCE_MIN = 1e-4
 NARROW_ISOLATION_HALF_WIDTH_MAX = 2.0
 MONOISOTOPIC_MZ_BELOW_TARGET_MAX = 3.0
 MONOISOTOPIC_MZ_ABOVE_TARGET_MAX = 2.5
-UNCENTROIDED_SCAN_WARNING = "Profile scan .* cannot be centroided"
-SCAN_EVENT_DEPENDENT = "On"
 
 
 def require_data_dependent(data_dependent: pd.Series, source_file: str) -> None:
@@ -57,121 +59,92 @@ def require_data_dependent(data_dependent: pd.Series, source_file: str) -> None:
         )
 
 
-def fragment_spectrum_tables(
-    spectrum_df: pd.DataFrame, peak_df: pd.DataFrame, isolation_width_offsets: np.ndarray, source_file: str
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Select the MS2 spectra of an alpharaw acquisition as spectral-library tables.
+def precursor_table(scans: pd.DataFrame, source_file: str) -> pd.DataFrame:
+    """Derive the precursor columns of a spectral library from the scan metadata of MS2 scans.
 
-    The precursor fields follow the mzML that ProteoWizard and ThermoRawFileParser write for the same file.
+    The values are those that ProteoWizard and ThermoRawFileParser write to mzML for the same scans.
 
     Parameters
     ----------
-    spectrum_df : pandas.DataFrame
-        alpharaw spectrum table of all scans, with ``precursor_mz`` and ``precursor_charge``
-        read from the scan trailer.
-    peak_df : pandas.DataFrame
-        alpharaw peak table with ``mz`` and ``intensity``.
-    isolation_width_offsets : numpy.ndarray
-        Offset of the isolation window centre from the isolation target, one per MS2 spectrum.
+    scans : pandas.DataFrame
+        One row per MS2 scan with ``scan_number``, ``rt`` in minutes, ``monoisotopic_mz`` and ``charge`` of
+        the scan trailer (0 when the instrument recorded none), ``isolation_target_mz``, ``isolation_width``,
+        ``isolation_width_offset`` and ``peak_count``.
     source_file : str
         File name stored with every spectrum.
 
     Returns
     -------
-    tuple[pandas.DataFrame, pandas.DataFrame]
-        Precursor table and fragment table of the MS2 spectra. ``spec_idx`` is the scan
-        number. ``precursor_mz_observed`` is the monoisotopic m/z of the scan trailer, or the isolation
-        target when the instrument recorded none or recorded one outside the accepted bounds around the
-        target. A charge of 0 becomes ``NaN``. The isolation window is the target m/z with half the
-        isolation width on either side, shifted by the isolation offset.
-
-    Raises
-    ------
-    ValueError
-        If the acquisition has no MS2 spectra or an MS2 spectrum has no peaks.
+    pandas.DataFrame
+        Precursor table. ``spec_idx`` is the scan number. ``precursor_mz_observed`` is the monoisotopic m/z
+        where the selected-ion rule accepts it and the isolation target elsewhere. A charge of 0 becomes
+        ``NaN``. The isolation window is half the isolation width on either side of the target, shifted by
+        the isolation offset. Fragment indices follow the scan order.
 
     Example
     -------
-    >>> import numpy as np
     >>> import pandas as pd
-    >>> from alphanovo.utils.converters.raw_to_speclib import fragment_spectrum_tables
-    >>> spectrum_df = pd.DataFrame(
+    >>> from alphanovo.utils.converters.raw_to_speclib import precursor_table
+    >>> scans = pd.DataFrame(
     ...     {
-    ...         "spec_idx": [0, 1],
-    ...         "peak_start_idx": [0, 2],
-    ...         "peak_stop_idx": [2, 3],
+    ...         "scan_number": [2, 3],
     ...         "rt": [0.1, 0.2],
-    ...         "precursor_mz": [-1.0, 500.25],
-    ...         "precursor_charge": [0, 2],
-    ...         "isolation_lower_mz": [-1.0, 499.5],
-    ...         "isolation_upper_mz": [-1.0, 501.5],
-    ...         "ms_level": [1, 2],
+    ...         "monoisotopic_mz": [500.25, 0.0],
+    ...         "charge": [2, 0],
+    ...         "isolation_target_mz": [500.5, 620.5],
+    ...         "isolation_width": [2.0, 1.0],
+    ...         "isolation_width_offset": [0.0, 0.0],
+    ...         "peak_count": [3, 1],
     ...     }
     ... )
-    >>> peak_df = pd.DataFrame({"mz": [100.0, 200.0, 300.0], "intensity": [1.0, 2.0, 3.0]})
-    >>> precursors, fragments = fragment_spectrum_tables(spectrum_df, peak_df, np.zeros(1), "run.raw")
-    >>> precursors[["spec_idx", "charge", "isolation_window_target_mz", "flat_frag_stop_idx"]].values.tolist()
-    [[2.0, 2.0, 500.5, 1.0]]
-    >>> fragments["mz"].tolist()
-    [300.0]
+    >>> precursors = precursor_table(scans, "run.raw")
+    >>> precursors[["spec_idx", "precursor_mz_observed", "charge", "flat_frag_stop_idx"]].values.tolist()
+    [[2.0, 500.25, 2.0, 3.0], [3.0, 620.5, nan, 4.0]]
     """
-    spectra = spectrum_df[spectrum_df["ms_level"] == MS_LEVEL_FRAGMENT]
-    if spectra.empty:
-        raise ValueError(f"{source_file} contains no MS2 spectra.")
-    peak_starts = spectra["peak_start_idx"].to_numpy()
-    peak_counts = spectra["peak_stop_idx"].to_numpy() - peak_starts
-    scan_numbers = spectra["spec_idx"].to_numpy() + 1
-    if not peak_counts.all():
-        raise ValueError(f"MS2 scans without peaks in {source_file}: {scan_numbers[peak_counts == 0].tolist()}")
-
-    fragment_stops = np.cumsum(peak_counts)
-    fragment_starts = fragment_stops - peak_counts
-    peak_indices = np.repeat(peak_starts - fragment_starts, peak_counts) + np.arange(fragment_stops[-1])
-    fragment_df = pd.DataFrame(
-        {
-            "mz": peak_df["mz"].to_numpy()[peak_indices].astype(np.float64),
-            "intensity": peak_df["intensity"].to_numpy()[peak_indices].astype(np.float64),
-        }
-    )
-
-    isolation_lower_mz = spectra["isolation_lower_mz"].to_numpy()
-    isolation_upper_mz = spectra["isolation_upper_mz"].to_numpy()
-    isolation_half_width = (isolation_upper_mz - isolation_lower_mz) / 2
-    isolation_target_mz = (isolation_lower_mz + isolation_upper_mz) / 2
+    monoisotopic_mz = scans["monoisotopic_mz"].to_numpy(dtype=np.float64)
+    isolation_target_mz = scans["isolation_target_mz"].to_numpy(dtype=np.float64)
+    isolation_half_width = scans["isolation_width"].to_numpy(dtype=np.float64) / 2
+    isolation_width_offset = scans["isolation_width_offset"].to_numpy(dtype=np.float64)
     narrow_isolation = isolation_half_width <= NARROW_ISOLATION_HALF_WIDTH_MAX
-    precursor_mz = spectra["precursor_mz"].to_numpy()
-    monoisotopic_mz_rejected = (
-        precursor_mz
-        < isolation_target_mz - np.where(narrow_isolation, MONOISOTOPIC_MZ_BELOW_TARGET_MAX, isolation_half_width)
-    ) | (
-        precursor_mz
-        > isolation_target_mz + np.where(narrow_isolation, MONOISOTOPIC_MZ_ABOVE_TARGET_MAX, isolation_half_width)
+    monoisotopic_mz_accepted = (
+        (monoisotopic_mz > MONOISOTOPIC_MZ_TARGET_DISTANCE_MIN)
+        & (np.abs(isolation_target_mz - monoisotopic_mz) > MONOISOTOPIC_MZ_TARGET_DISTANCE_MIN)
+        & (
+            monoisotopic_mz
+            >= isolation_target_mz - np.where(narrow_isolation, MONOISOTOPIC_MZ_BELOW_TARGET_MAX, isolation_half_width)
+        )
+        & (
+            monoisotopic_mz
+            <= isolation_target_mz + np.where(narrow_isolation, MONOISOTOPIC_MZ_ABOVE_TARGET_MAX, isolation_half_width)
+        )
     )
-    charge = spectra["precursor_charge"].to_numpy().astype(np.float64)
+    charge = scans["charge"].to_numpy(dtype=np.float64)
     charge[charge == 0] = np.nan
+    fragment_stops = np.cumsum(scans["peak_count"].to_numpy())
     target_column, lower_offset_column, upper_offset_column = ISOLATION_WINDOW_COLUMNS
-    precursor_df = pd.DataFrame(
+    return pd.DataFrame(
         {
-            "precursor_mz_observed": np.where(monoisotopic_mz_rejected, isolation_target_mz, precursor_mz),
+            "precursor_mz_observed": np.where(monoisotopic_mz_accepted, monoisotopic_mz, isolation_target_mz),
             "charge": charge,
-            "rt": spectra["rt"].to_numpy(),
-            "spec_idx": scan_numbers,
+            "rt": scans["rt"].to_numpy(),
+            "spec_idx": scans["scan_number"].to_numpy(),
             "ms_level": MS_LEVEL_FRAGMENT,
             target_column: isolation_target_mz,
-            lower_offset_column: isolation_half_width - isolation_width_offsets,
-            upper_offset_column: isolation_half_width + isolation_width_offsets,
+            lower_offset_column: isolation_half_width - isolation_width_offset,
+            upper_offset_column: isolation_half_width + isolation_width_offset,
             "source_file": source_file,
-            "flat_frag_start_idx": fragment_starts,
+            "flat_frag_start_idx": fragment_stops - scans["peak_count"].to_numpy(),
             "flat_frag_stop_idx": fragment_stops,
             **BaseSpectrumConverter.label_columns(None),
         }
     )
-    return precursor_df, fragment_df
 
 
 class ThermoRawParser(BaseSpectrumConverter):
     """Read Thermo raw files with Thermo's RawFileReader on the .NET runtime, without Mono.
 
+    alpharaw supplies RawFileReader and its Python wrapper. The MS2 scans are read here, because
+    alpharaw's own import leaves out the exception peaks that mzML converters keep.
     Raw files carry no peptide labels, so both conversion modes give unlabeled spectra.
     """
 
@@ -184,6 +157,9 @@ class ThermoRawParser(BaseSpectrumConverter):
         mode: ConversionMode = ConversionMode.LABELED,
     ) -> int:
         """Read the centroided MS2 spectra of one data-dependent raw file and save them as ``<stem>.hdf``.
+
+        Peaks are the instrument's centroids including reference and exception peaks, sorted by m/z,
+        or the stored peaks of a scan acquired in centroid mode.
 
         Parameters
         ----------
@@ -203,45 +179,72 @@ class ThermoRawParser(BaseSpectrumConverter):
         ------
         AcquisitionNotDataDependent
             If the file holds MS2 scans that are not data-dependent, as in DIA.
-        UserWarning
-            If a profile scan has no centroids, which alpharaw would return as profile points.
+        ValueError
+            If the file has no MS2 scans, or an MS2 scan has no peaks or is a profile scan
+            without instrument centroids.
         """
         ensure_dotnet_runtime()
-        # alpharaw fixes its .NET backend when imported, so the runtime has to be in place first.
+        # alpharaw fixes its .NET backend when imported, so the runtime has to be in place first,
+        # and Thermo's namespace exists only once alpharaw has loaded RawFileReader.
+        from alpharaw.raw_access.clr_utils import DotNetArrayToNPArray  # noqa: PLC0415
         from alpharaw.raw_access.pythermorawfilereader import RawFileReader  # noqa: PLC0415
-        from alpharaw.thermo import ThermoRawData  # noqa: PLC0415
+        from ThermoFisher.CommonCore.Data.Business import Scan  # noqa: PLC0415
 
         logger.info(f"Reading {file_path.name}...")
         raw_file = RawFileReader(str(file_path))
-        scan_events = []
+        scans = []
+        fragment_mz = []
+        fragment_intensity = []
         for scan_number in range(raw_file.FirstSpectrumNumber, raw_file.LastSpectrumNumber + 1):
             if raw_file.GetMSOrderForScanNum(scan_number) != MS_LEVEL_FRAGMENT:
                 continue
             scan_event = raw_file.GetScanEventForScanNum(scan_number)
-            scan_events.append(
+            data_dependent = str(scan_event.Dependent) == SCAN_EVENT_DEPENDENT
+            peak_count = 0
+            if data_dependent:
+                scan_statistics = raw_file.source.GetScanStatsForScanNumber(scan_number)
+                if Scan.FromFile(raw_file.source, scan_number).HasCentroidStream:
+                    centroids = raw_file.source.GetCentroidStream(scan_number, INCLUDE_REFERENCE_AND_EXCEPTION_PEAKS)
+                    mz = DotNetArrayToNPArray(centroids.Masses)
+                    intensity = DotNetArrayToNPArray(centroids.Intensities)
+                elif scan_statistics.IsCentroidScan:
+                    segmented_scan = raw_file.source.GetSegmentedScanFromScanNumber(scan_number, scan_statistics)
+                    mz = DotNetArrayToNPArray(segmented_scan.Positions)
+                    intensity = DotNetArrayToNPArray(segmented_scan.Intensities)
+                else:
+                    raise ValueError(f"Profile scan {scan_number} of {file_path} has no instrument centroids.")
+                order = np.argsort(mz, kind="stable")
+                fragment_mz.append(mz[order])
+                fragment_intensity.append(intensity[order])
+                peak_count = len(mz)
+            reaction = scan_event.GetReaction(0)
+            trailer = raw_file.GetTrailerExtraForScanNum(scan_number)
+            scans.append(
                 {
                     "scan_number": scan_number,
-                    "data_dependent": str(scan_event.Dependent) == SCAN_EVENT_DEPENDENT,
-                    "isolation_width_offset": scan_event.GetReaction(0).IsolationWidthOffset,
+                    "data_dependent": data_dependent,
+                    "rt": raw_file.RTFromScanNum(scan_number),
+                    "monoisotopic_mz": float(trailer["Monoisotopic M/Z:"]),
+                    "charge": int(trailer["Charge State:"]),
+                    "isolation_target_mz": reaction.PrecursorMass,
+                    "isolation_width": reaction.IsolationWidth,
+                    "isolation_width_offset": reaction.IsolationWidthOffset,
+                    "peak_count": peak_count,
                 }
             )
         raw_file.Close()
-        scan_events = pd.DataFrame(scan_events, columns=["scan_number", "data_dependent", "isolation_width_offset"])
-        require_data_dependent(scan_events["data_dependent"].astype(bool), file_path.name)
 
-        # One process: alpharaw's process pool stalled on a 3 GB DIA acquisition, and one process reads it in seconds.
-        raw_data = ThermoRawData(centroided=True, dda=True, process_count=1)
-        with warnings.catch_warnings():
-            # alpharaw returns the profile points of a scan it cannot centroid, which are not peaks.
-            warnings.filterwarnings("error", message=UNCENTROIDED_SCAN_WARNING)
-            raw_data.import_raw(str(file_path))
-        spectrum_df = raw_data.spectrum_df
-        scan_numbers = spectrum_df.loc[spectrum_df["ms_level"] == MS_LEVEL_FRAGMENT, "spec_idx"].to_numpy() + 1
-        isolation_width_offsets = (
-            scan_events.set_index("scan_number")["isolation_width_offset"].loc[scan_numbers].to_numpy()
-        )
-        precursor_df, fragment_df = fragment_spectrum_tables(
-            spectrum_df, raw_data.peak_df, isolation_width_offsets, file_path.name
+        if not scans:
+            raise ValueError(f"{file_path} contains no MS2 scans.")
+        scans = pd.DataFrame(scans)
+        require_data_dependent(scans["data_dependent"], file_path.name)
+        scans_without_peaks = scans.loc[scans["peak_count"] == 0, "scan_number"].tolist()
+        if scans_without_peaks:
+            raise ValueError(f"MS2 scans without peaks in {file_path}: {scans_without_peaks}")
+
+        precursor_df = precursor_table(scans, file_path.name)
+        fragment_df = pd.DataFrame(
+            {"mz": np.concatenate(fragment_mz), "intensity": np.concatenate(fragment_intensity)}, dtype=np.float64
         )
         logger.info(
             "{}: {} MS2 spectra, {} with unknown acquisition charge",
