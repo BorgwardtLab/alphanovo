@@ -56,14 +56,14 @@ sequences 788 spectra per second on one NVIDIA H100 GPU and 140 spectra per seco
 ### Your own data
 
 `inference.peak_path` takes a Thermo raw, mzML or MGF file, or a directory of them, with no conversion step. With
-the weights downloaded from [Hugging Face](https://huggingface.co/MannLabs/alphanovo) as in the quick start, replace
-`data/run.raw` with your file:
+the weights downloaded from [Hugging Face](https://huggingface.co/MannLabs/alphanovo) as in the quick start, this
+command sequences the mzML file of the test suite. Replace the path with your file:
 
 ```bash
 uv run python scripts/inference.py \
   inference.model.checkpoint=checkpoints/alphanovo.ckpt \
-  inference.peak_path=data/run.raw \
-  inference.output_path=outputs/run
+  inference.peak_path=tests/test_data/conversion/small.mzML \
+  inference.output_path=outputs/small
 ```
 
 Raw files need neither Mono nor a separate converter: if no .NET 8 runtime is installed, the first run downloads
