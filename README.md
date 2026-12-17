@@ -55,37 +55,28 @@ sequences 788 spectra per second on one NVIDIA H100 GPU and 140 spectra per seco
 
 ### Your own data
 
-AlphaNovo reads spectra from HDF files, so an mzML or MGF file is converted first. These commands convert the mzML
-file of the test suite and sequence it. Replace the path and the name `small` with your file:
+`inference.peak_path` takes a Thermo raw, mzML or MGF file, or a directory of them, with no conversion step. With
+the weights downloaded from [Hugging Face](https://huggingface.co/MannLabs/alphanovo) as in the quick start, replace
+`data/run.raw` with your file:
 
 ```bash
-uv run python -m alphanovo.utils.converters.mzml_to_speclib \
-  tests/test_data/conversion/small.mzML --output spectra/ --mode spectra-only
 uv run python scripts/inference.py \
   inference.model.checkpoint=checkpoints/alphanovo.ckpt \
-  inference.peak_path=spectra/small.hdf \
-  inference.output_path=outputs/small \
-  data.dataset_type=in_memory \
+  inference.peak_path=data/run.raw \
+  inference.output_path=outputs/run \
   model.varlen=false loaders.val_batch_size=32
 ```
 
-An MGF file has no isolation windows, so its commands use `mgf_to_speclib` and the ppm precursor match:
-
-```bash
-uv run python -m alphanovo.utils.converters.mgf_to_speclib \
-  tests/test_data/conversion/small.mgf --output spectra/ --mode spectra-only
-uv run python scripts/inference.py \
-  inference.model.checkpoint=checkpoints/alphanovo.ckpt \
-  inference.peak_path=spectra/small.hdf \
-  inference.output_path=outputs/small \
-  data.dataset_type=in_memory \
-  model.varlen=false loaders.val_batch_size=32 \
-  inference.precursor_match_mode=ppm
-```
+Raw files need neither Mono nor a separate converter: if no .NET 8 runtime is installed, the first run downloads
+Microsoft's runtime to `.dotnet/` in the repository. Each MS2 scan gets the precursor m/z, charge, isolation window
+and centroided peaks that ThermoRawFileParser writes to mzML. A raw file with MS2 scans that are not data-dependent,
+such as a DIA acquisition, is rejected. An MGF file has no isolation windows and needs
+`inference.precursor_match_mode=ppm`.
 
 Going deeper:
 
-- [Inference](docs/inference.md) describes all settings, the output columns and the conversion options.
+- [Inference](docs/inference.md) describes all settings, the output columns, how raw files are read and the
+  conversion options.
 - `model.n_beams` and `model.num_return_sequences` set the beams per decoder and the candidates kept per spectrum
   (2 and 4 by default).
 - [Precursor matching](docs/precursor_matching.md) explains `inference.precursor_match_mode`.
