@@ -68,9 +68,7 @@ uv run python scripts/inference.py \
 ```
 
 Raw files need neither Mono nor a separate converter: if no .NET 8 runtime is installed, the first run downloads
-Microsoft's runtime to `.dotnet/` in the repository. Each MS2 scan gets the precursor m/z, charge, isolation window
-and centroided peaks that ThermoRawFileParser writes to mzML. A raw file with MS2 scans that are not data-dependent,
-such as a DIA acquisition, is rejected. An MGF file has no isolation windows and needs
+Microsoft's runtime to `.dotnet/` in the repository. An MGF file has no isolation windows and needs
 `inference.precursor_match_mode=ppm`.
 
 Going deeper:
