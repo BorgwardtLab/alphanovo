@@ -4,6 +4,7 @@ logs/
 runs
 !config/logs/
 outputs/*
+/checkpoints/
 /output/
 data.bkp/
 data
