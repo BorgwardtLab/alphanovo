@@ -17,6 +17,7 @@ from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 
 CONVERSION_DATA_DIR = here() / "tests" / "test_data" / "conversion"
 SMALL_MZML = CONVERSION_DATA_DIR / "small.mzML"
+SMALL_MGF = CONVERSION_DATA_DIR / "small.mgf"
 SMALL_HDF = CONVERSION_DATA_DIR / "small.hdf"
 
 
@@ -103,8 +104,8 @@ def test_resolve_spectrum_inputs_reads_a_directory_once(spectrum_dir, tmp_path):
 
     hdf_files, name, read_from_spectrum_files = resolve_spectrum_inputs(spectrum_dir, cache_dir)
 
-    assert (hdf_files, name, read_from_spectrum_files) == ([cache_dir / "small.hdf"], "run", True)
-    assert [path.name for path in cache_dir.iterdir()] == ["small.hdf"]
+    assert (hdf_files, name, read_from_spectrum_files) == ([cache_dir / "small.mzML.hdf"], "run", True)
+    assert [path.name for path in cache_dir.iterdir()] == ["small.mzML.hdf"]
     reference = SpecLibFlat()
     reference.load_hdf(str(SMALL_HDF))
     spectra = SpecLibFlat()
@@ -127,9 +128,20 @@ def test_read_spectrum_files_reads_again_when_the_source_is_newer(spectrum_dir, 
     assert hdf_file.stat().st_mtime > 0
 
 
-def test_read_spectrum_files_rejects_repeated_stems(tmp_path):
-    with pytest.raises(ValueError, match=r"repeated: \['run'\]"):
-        read_spectrum_files([tmp_path / "run.raw", tmp_path / "run.mzML"], tmp_path / "spectra")
+def test_read_spectrum_files_keeps_files_of_one_stem_apart(tmp_path):
+    cache_dir = tmp_path / "spectra"
+    read_spectrum_files([SMALL_MZML], cache_dir)
+
+    (mgf_hdf_file,) = read_spectrum_files([SMALL_MGF], cache_dir)
+
+    spectra = SpecLibFlat()
+    spectra.load_hdf(str(mgf_hdf_file))
+    assert set(spectra.precursor_df["source_file"]) == {SMALL_MGF.name}
+
+
+def test_read_spectrum_files_rejects_repeated_names(tmp_path):
+    with pytest.raises(ValueError, match=r"repeated: \['run.raw'\]"):
+        read_spectrum_files([tmp_path / "a" / "run.raw", tmp_path / "b" / "run.raw"], tmp_path / "spectra")
 
 
 def test_resolve_spectrum_inputs_passes_hdf_inputs_through(tmp_path):

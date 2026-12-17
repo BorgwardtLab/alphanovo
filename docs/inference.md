@@ -136,7 +136,7 @@ uv run python scripts/inference.py \
 ```
 
 A directory that holds HDF files is an HDF input, whatever else it holds. The spectra of raw, mzML and MGF files are
-read once into `<output_path>/spectra/<name>.hdf` and reused by later runs until the source file changes. They are
+read once into `<output_path>/spectra/<file name>.hdf` and reused by later runs until the source file changes. They are
 loaded in memory, so `data.dataset_type` is set to `in_memory`, with a log line.
 
 Raw files are read with Thermo's RawFileReader, as packaged by [alpharaw](https://github.com/MannLabs/alpharaw), on

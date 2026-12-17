@@ -67,8 +67,18 @@ uv run python scripts/inference.py \
 ```
 
 Raw files need neither Mono nor a separate converter: if no .NET 8 runtime is installed, the first run downloads
-Microsoft's runtime to `.dotnet/` in the repository. An MGF file has no isolation windows and needs
-`inference.precursor_match_mode=ppm`.
+Microsoft's runtime to `.dotnet/` in the repository.
+
+An MGF file has no isolation windows, so its command adds the ppm precursor match:
+
+```bash
+uv run python scripts/inference.py \
+  inference.model.checkpoint=checkpoints/alphanovo.ckpt \
+  inference.peak_path=tests/test_data/conversion/small.mgf \
+  inference.output_path=outputs/small \
+  model.varlen=false loaders.val_batch_size=32 \
+  inference.precursor_match_mode=ppm
+```
 
 Going deeper:
 
