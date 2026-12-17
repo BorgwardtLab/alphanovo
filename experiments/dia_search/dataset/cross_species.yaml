@@ -7,7 +7,6 @@ cross_species:
     Drosophila: UP000000803
     E_coli: UP000000625
     G_gallus: UP000000539
-    G_max: UP000008827
     G_tundricola: UP000000343
     Halobacterium_sp: UP000000554
     O_cuniculus: UP000001811
@@ -18,7 +17,6 @@ cross_species:
     Drosophila: /fs/pool/pool-mann-ms14/astral2/2026_04/20260413-153702-670882-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_Drosophila_DIA.raw
     E_coli: /fs/pool/pool-mann-ms14/astral2/2026_04/20260413-201011-230650-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_E_coli_DIA.raw
     G_gallus: /fs/pool/pool-mann-ms14/astral2/2026_04/20260413-172553-164079-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_G_gallus_DIA.raw
-    G_max: /fs/pool/pool-mann-ms14/astral2/2026_04/20260413-144136-853577-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_G_max_DIA.raw
     G_tundricola: /fs/pool/pool-mann-ms14/astral2/2026_04/20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_G_tundricola_DIA.raw
     Halobacterium_sp: /fs/pool/pool-mann-ms14/astral2/2026_04/20260413-191543-885879-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_Halobacterium_sp_DIA.raw
     O_cuniculus: /fs/pool/pool-mann-ms14/astral2/2026_04/20260413-163128-970867-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_O_cuniculus_DIA.raw

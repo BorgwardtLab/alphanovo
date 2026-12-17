@@ -1,5 +1,5 @@
 #!/bin/bash
-# Download the eleven cross-species reference proteomes from UniProt by proteome accession.
+# Download the nine cross-species reference proteomes from UniProt by proteome accession.
 # Usage: fetch_proteomes.sh <output-dir>
 set -euo pipefail
 
@@ -14,12 +14,10 @@ declare -A UP=(
   [Drosophila]=UP000000803
   [E_coli]=UP000000625
   [G_gallus]=UP000000539
-  [G_max]=UP000008827
   [G_tundricola]=UP000000343
   [Halobacterium_sp]=UP000000554
   [O_cuniculus]=UP000001811
   [P_tricornutum]=UP000000759
-  [T_litoralis]=UP000015502
 )
 
 for species in "${!UP[@]}"; do

@@ -67,7 +67,6 @@ def test_default_workflow_builds_both_entrapment_arms(tmp_path) -> None:
     assert len(foreign) == 9
     assert len(shuffled) == len(foreign)
     assert all(path.name.startswith("entrapment_") for _, _, path in specs)
-    assert all("T_litoralis" not in (target, entrapment) for target, entrapment, _ in specs)
 
 
 def test_foreign_only_generation_stays_available(tmp_path) -> None:

@@ -33,7 +33,7 @@ from experiments.entrapment.build import (
 from experiments.entrapment.fdp_report import stack
 
 PAIRS = (
-    ("E_coli", "G_max"),
+    ("E_coli", "G_gallus"),
     ("O_cuniculus", "Halobacterium_sp"),
     ("Halobacterium_sp", "D_rerio"),
     ("D_rerio", "E_coli"),
