@@ -5,8 +5,9 @@ social-media post. It simplifies Fig. 1 of the manuscript into three parts shown
 paper title:
 
 1. **Sequence**: the sequencing model reads a peptide from a mass spectrum. Fragment
-   annotation marks the bonds that have b and y ions in the spectrum, and the residues
-   between unmarked bonds are kept as an unordered bag, written in brackets.
+   annotation names the b and y ion peaks in the spectrum and marks the bonds that break to
+   produce them, and the residues between unmarked bonds are kept as an unordered bag,
+   written in brackets.
 2. **Expand**: predicted peptides that the reference explains are set aside, and the others
    are appended to the search database.
 3. **Search**: an established search engine confirms peptides against the expanded database.

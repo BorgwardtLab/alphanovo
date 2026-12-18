@@ -131,13 +131,15 @@ FRAGMENT_PAIRS = {
     5: ((514.30, 0.40), (246.16, 0.70)),
     6: ((585.34, 0.35), (175.12, 1.00)),
 }
+# Peaks without a b or y assignment. Apart from the lysine and arginine ion at 129.10, they match no
+# fragment of the example peptide, so none of them hints at the order of the unresolved residues.
 UNASSIGNED_PEAKS = (
-    (110.07, 0.12),
+    (113.06, 0.12),
     (129.10, 0.26),
-    (215.14, 0.10),
+    (218.12, 0.10),
     (322.19, 0.14),
     (431.25, 0.09),
-    (540.30, 0.12),
+    (543.30, 0.12),
     (640.38, 0.10),
     (668.40, 0.16),
 )
@@ -249,13 +251,16 @@ def pulse(mobject: VMobject) -> Animation:
     return mobject.animate(rate_func=there_and_back).scale(1.06)
 
 
+def ion_name(series: str, index: int, color: ManimColor) -> MarkupText:
+    return MarkupText(f"{series}<sub>{index}</sub>", font=SANS_FONT, font_size=22, color=color)
+
+
 def fragment_mark(series: str, index: int, color: ManimColor, corner: Point3DLike, flag: Point3DLike) -> VGroup:
     """Build a fragment flag with its ion name, attached to a peptide bond at the corner of a residue tile."""
     edge = UP if series == "b" else DOWN
     tick = VMobject(stroke_color=color, stroke_width=STROKE_WIDTH)
     tick.set_points_as_corners([corner + edge * 0.16 + flag * 0.2, corner + edge * 0.16, corner + edge * 0.03])
-    name = MarkupText(f"{series}<sub>{index}</sub>", font=SANS_FONT, font_size=22, color=color)
-    return VGroup(tick, name.next_to(tick, edge, buff=0.05))
+    return VGroup(tick, ion_name(series, index, color).next_to(tick, edge, buff=0.05))
 
 
 def fragment_marks(tiles: VGroup, bond: int) -> VGroup:
@@ -317,11 +322,31 @@ class Spectrum(VGroup):
                 *(Line(base, top, color=INK, stroke_width=stroke_width) for base, top in zip(bases, tops, strict=True))
             )
 
+        unassigned = sticks(UNASSIGNED_PEAKS)
         self.fragment_peaks = {bond: sticks(pair) for bond, pair in FRAGMENT_PAIRS.items()}
+        self.sticks = [*unassigned, *(stick for pair in self.fragment_peaks.values() for stick in pair)]
         axis = Line(ORIGIN, RIGHT * width, color=INK, stroke_width=stroke_width)
-        self.add(sticks(UNASSIGNED_PEAKS), *self.fragment_peaks.values(), axis)
+        self.add(unassigned, *self.fragment_peaks.values(), axis)
         if labelled:
             self.add(sans("m/z", 20, MUTED, slant=ITALIC).next_to(axis, DOWN, buff=0.12).align_to(axis, RIGHT))
+
+    def ion_names(self, bond: int) -> VGroup:
+        """Name the b and y peaks of a bond in their ion colours."""
+        b_peak, y_peak = self.fragment_peaks[bond]
+        return VGroup(
+            self._name_peak(ion_name("b", bond, B_ION_COLOR), b_peak),
+            self._name_peak(ion_name("y", len(EXAMPLE.sequence) - bond, Y_ION_COLOR), y_peak),
+        )
+
+    def _name_peak(self, name: MarkupText, peak: Line) -> MarkupText:
+        """Place a name above a peak's tip, or beside it, away from a taller neighbour that the name would cover."""
+        tip = peak.get_end()
+        reach = name.width / 2 + 0.04
+        taller = [stick for stick in self.sticks if stick.get_end()[1] > tip[1] and abs(stick.get_x() - tip[0]) < reach]
+        if not taller:
+            return name.next_to(tip, UP, buff=0.06)
+        nearest = min(taller, key=lambda stick: abs(stick.get_x() - tip[0]))
+        return name.next_to(tip, RIGHT if nearest.get_x() < tip[0] else LEFT, buff=0.06)
 
 
 class Chip(VGroup):
@@ -422,7 +447,8 @@ class Overview(Scene):
 
     @staticmethod
     def input_spectrum() -> Spectrum:
-        return Spectrum(width=6.4, height=1.4, stroke_width=3, labelled=True).move_to(UP * 1.48)
+        """Spectrum with its axis centred at a fixed height, leaving room below the progress bar for ion names."""
+        return Spectrum(width=6.4, height=1.1, stroke_width=3, labelled=True).shift(LEFT * 3.2 + UP * 0.94)
 
     def enter_step(self, index: int) -> list[Animation]:
         """Swap the caption and move the progress marker to a step."""
@@ -446,26 +472,29 @@ class Overview(Scene):
         for tile in tiles:
             self.play(FadeIn(tile, shift=UP * 0.12), run_time=0.4)
         self.wait(0.4)
-        marks = self.annotate_fragments(spectrum, tiles)
+        marks, peak_names = self.annotate_fragments(spectrum, tiles)
         self.wait(0.4)
         written = self.collect_bag(tiles, marks)
         self.wait(1.6)
-        return written, VGroup(spectrum, to_model, model, to_peptide, marks)
+        return written, VGroup(spectrum, peak_names, to_model, model, to_peptide, marks)
 
-    def annotate_fragments(self, spectrum: Spectrum, tiles: VGroup) -> VGroup:
-        """Mark each bond that has fragment evidence on the peptide and colour its peaks in the spectrum."""
-        marks = VGroup()
+    def annotate_fragments(self, spectrum: Spectrum, tiles: VGroup) -> tuple[VGroup, VGroup]:
+        """Mark each bond that has fragment evidence on the peptide, and colour and name its peaks in the spectrum."""
+        marks, peak_names = VGroup(), VGroup()
         for bond, (b_peak, y_peak) in spectrum.fragment_peaks.items():
             b_mark, y_mark = fragment_marks(tiles, bond)
+            names = spectrum.ion_names(bond)
             self.play(
                 *(Create(tick) for tick, _ in (b_mark, y_mark)),
                 *(FadeIn(name) for _, name in (b_mark, y_mark)),
                 b_peak.animate.set_color(B_ION_COLOR),
                 y_peak.animate.set_color(Y_ION_COLOR),
+                FadeIn(names),
                 run_time=0.45,
             )
             marks.add(b_mark, y_mark)
-        return marks
+            peak_names.add(names)
+        return marks, peak_names
 
     def collect_bag(self, tiles: VGroup, marks: VGroup) -> WrittenPeptide:
         """Merge the tiles of the unresolved residues into one dashed box and sort their letters."""
