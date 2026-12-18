@@ -5,6 +5,7 @@
 defaults:
   - base
   - confidence_head: default
+  - override data: inference
   - override hardware: auto
   - _self_
 
@@ -12,9 +13,6 @@ hydra:
   searchpath:
     - file://experiments
 
-# Inference reads an HDF or spectrum file into memory; an Arrow shard directory needs data.dataset_type=streaming.
-data:
-  dataset_type: in_memory
 model:
   n_beams: 2
   num_return_sequences: 4

@@ -18,7 +18,23 @@ def test_inference_configs_resolve_inside_the_package() -> None:
     assert cfg.model.n_beams == 2
     assert cfg.model.num_return_sequences == 4
     assert cfg.inference.peak_path is None
-    assert cfg.data.dataset_type == "in_memory"
+
+
+@pytest.mark.parametrize(
+    ("overrides", "dataset_type"),
+    [
+        ([], "in_memory"),
+        (["data=dais_metaptcm_v083_hf"], "streaming"),
+        (["data=dais_metaptcm_merged_training_20261128_hf"], "streaming"),
+        (["data.dataset_type=streaming"], "streaming"),
+    ],
+)
+def test_inference_reads_into_memory_unless_a_preset_streams(overrides: list[str], dataset_type: str) -> None:
+    """Inference defaults to in-memory input, and a selected streaming preset keeps streaming."""
+    with initialize_config_dir(version_base="1.3", config_dir=str(inference.CONFIG_DIR)):
+        cfg = compose(config_name="inference", overrides=overrides)
+
+    assert cfg.data.dataset_type == dataset_type
 
 
 def test_dotnet_runtime_goes_into_the_checkout() -> None:
