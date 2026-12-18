@@ -82,7 +82,7 @@ def test_dotnet_runtime_is_kept_per_processor(
 ) -> None:
     """Nodes of different processors that share a home directory download and use a runtime each."""
     monkeypatch.setattr(dotnet.platform, "machine", lambda: machine)
-    monkeypatch.setattr(dotnet, "DOTNET_INSTALL_DIR", tmp_path)
+    monkeypatch.setattr(dotnet, "default_install_dir", lambda: tmp_path)
     monkeypatch.setattr(dotnet, "find_dotnet_root", lambda: tmp_path / "no-system-dotnet")
     installed: list[Path] = []
     monkeypatch.setattr(dotnet, "install_dotnet_runtime", installed.append)
@@ -96,3 +96,18 @@ def test_dotnet_runtime_is_kept_per_processor(
     expected = tmp_path / f"{dotnet._SYSTEMS[sys.platform]}-{architecture}"
     assert installed == [expected]
     assert dotnet_root == str(expected)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows keeps the built-in .NET Framework.")
+def test_dotnet_needs_no_home_directory_for_a_given_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A container without a home directory runs when DOTNET_ROOT names a runtime; only a download needs a cache."""
+    (tmp_path / "shared" / "Microsoft.NETCore.App" / "8.0.0").mkdir(parents=True)
+
+    def no_home() -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", no_home)
+    with patch.dict(os.environ, {"DOTNET_ROOT": str(tmp_path)}):
+        os.environ.pop("XDG_CACHE_HOME", None)
+        os.environ.pop(dotnet.DOTNET_RUNTIME_ENV, None)
+        dotnet.ensure_dotnet_runtime()

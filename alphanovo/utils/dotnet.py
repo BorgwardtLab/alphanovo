@@ -43,9 +43,6 @@ def default_install_dir() -> Path:
     return cache / "alphanovo" / "dotnet"
 
 
-DOTNET_INSTALL_DIR = default_install_dir()
-
-
 def has_dotnet_runtime(dotnet_root: Path) -> bool:
     """Check a .NET installation for a runtime that loads Thermo's .NET 8 reader.
 
@@ -91,8 +88,9 @@ def dotnet_platform() -> str:
 
     Example
     -------
+    >>> import sys
     >>> from alphanovo.utils.dotnet import dotnet_platform
-    >>> dotnet_platform() in {"linux-x64", "linux-arm64", "osx-x64", "osx-arm64"}
+    >>> sys.platform == "win32" or dotnet_platform() in {"linux-x64", "linux-arm64", "osx-x64", "osx-arm64"}
     True
     """
     machine = platform.machine().lower()
@@ -161,8 +159,8 @@ def ensure_dotnet_runtime() -> None:
     alpharaw picks its .NET backend once, at import. This function selects the
     Mono-free ``coreclr`` backend unless ``ALPHARAW_DOTNET_RUNTIME`` names another,
     and points ``DOTNET_ROOT`` at a runtime: an installed one if there is one,
-    otherwise a copy downloaded on first use to ``DOTNET_INSTALL_DIR/<platform>``, with
-    the platform from :func:`dotnet_platform`. Windows keeps alpharaw's default, the
+    otherwise a copy downloaded on first use to ``<default_install_dir()>/<platform>``,
+    with the platform from :func:`dotnet_platform`. Windows keeps alpharaw's default, the
     built-in .NET Framework.
 
     Raises
@@ -185,7 +183,7 @@ def ensure_dotnet_runtime() -> None:
             return
     except RuntimeError:
         logger.debug("No system .NET installation found.")
-    install_dir = DOTNET_INSTALL_DIR / dotnet_platform()
+    install_dir = default_install_dir() / dotnet_platform()
     if not has_dotnet_runtime(install_dir):
         install_dotnet_runtime(install_dir)
     os.environ["DOTNET_ROOT"] = str(install_dir)
