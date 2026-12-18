@@ -73,8 +73,9 @@ scheme of `.bumpversion.toml`. Each step is a GitHub action:
 2. Once the first pull request is merged, "Create Draft Release" tags `v<version>` and drafts its release page.
 3. "Publish on PyPi" uploads that tag to Test-PyPI, and to PyPI as well when its Test-PyPI option is cleared.
 
-PyPI never accepts the same version twice. A development version can be released as it is, as a pre-release that
-pip installs only with `--pre` or an exact version, which suits trial uploads.
+PyPI never accepts the same version twice. A development version can be released as it is, as a pre-release.
+pip prefers final releases, but installs a pre-release when no final release exists, so keep trial uploads on
+Test-PyPI, the default of "Publish on PyPi".
 
 ## Data on the MPI of Biochemistry cluster
 
