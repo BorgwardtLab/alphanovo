@@ -18,6 +18,7 @@ def test_inference_configs_resolve_inside_the_package() -> None:
     assert cfg.model.n_beams == 2
     assert cfg.model.num_return_sequences == 4
     assert cfg.inference.peak_path is None
+    assert cfg.data.dataset_type == "in_memory"
 
 
 def test_dotnet_runtime_goes_into_the_checkout() -> None:

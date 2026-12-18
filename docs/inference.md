@@ -83,8 +83,7 @@ weights are skipped while all encoder and decoder weights remain strict:
 uv run python scripts/inference.py \
   inference.model.checkpoint=outputs/checkpoints/model.ckpt \
   inference.peak_path=data/evaluation.hdf \
-  inference.output_path=outputs/inference \
-  data.dataset_type=in_memory
+  inference.output_path=outputs/inference
 ```
 
 `inference.peak_path` also takes a Thermo raw, mzML or MGF file, or a directory of them, with no conversion step:
@@ -141,8 +140,7 @@ probability to `calibrated_score`. The decoder's own score is `uncalibrated_scor
 uv run python scripts/fit_confidence_head.py \
   inference.model.checkpoint=outputs/checkpoints/model.ckpt \
   confidence_head.spectra=data/labelled.hdf \
-  confidence_head.output=outputs/checkpoints/model_with_head.ckpt \
-  data.dataset_type=in_memory
+  confidence_head.output=outputs/checkpoints/model_with_head.ckpt
 ```
 
 For one metrics row per input file, use `scripts/evaluate_per_file.py`.

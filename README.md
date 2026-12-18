@@ -40,7 +40,6 @@ uv run python scripts/inference.py \
   inference.model.checkpoint=checkpoints/alphanovo.ckpt \
   inference.peak_path=demo/Apis-mellifera.hdf \
   inference.output_path=outputs/demo \
-  data.dataset_type=in_memory \
   model.varlen=false loaders.val_batch_size=32
 ```
 
@@ -95,7 +94,6 @@ uv run python scripts/evaluate_per_file.py \
   --checkpoint checkpoints/alphanovo.ckpt \
   --peak-dir demo \
   --output-csv outputs/demo/per_file_metrics.csv \
-  --override data.dataset_type=in_memory \
   --override model.varlen=false --override loaders.val_batch_size=32
 ```
 
