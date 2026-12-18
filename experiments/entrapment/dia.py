@@ -12,6 +12,7 @@ from hydra import compose, initialize_config_dir
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 
+import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.cli.dia_search import (
     DIA_SEARCH_STEPS,
     submit_dia_search_pipeline,

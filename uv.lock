@@ -200,6 +200,7 @@ figures = [
     { name = "openpyxl" },
     { name = "pymupdf" },
     { name = "scipy" },
+    { name = "seaborn" },
 ]
 flash = [
     { name = "flash-attn" },
@@ -252,6 +253,7 @@ requires-dist = [
     { name = "scalene", marker = "extra == 'dev'" },
     { name = "scipy", marker = "extra == 'figures'" },
     { name = "seaborn", marker = "extra == 'dev'" },
+    { name = "seaborn", marker = "extra == 'figures'" },
     { name = "submitit" },
     { name = "tensorboard" },
     { name = "textual", marker = "extra == 'dev'", specifier = ">=6.2.1" },

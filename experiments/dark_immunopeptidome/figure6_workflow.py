@@ -33,6 +33,7 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf, open_dict
 from pyprojroot import here
 
+import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.cli import candidate_selection, dia_search, search
 from experiments.dark_immunopeptidome import evidence, render, tables
 from experiments.dark_immunopeptidome.mpnst_dia import contaminant_accessions, identifier_kind

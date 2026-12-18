@@ -68,6 +68,7 @@ workflow:
       slurm_signal_delay_s: 120
 
 hydra:
+  searchpath: ${experiments_searchpath:}
   run:
     dir: .
   output_subdir: null

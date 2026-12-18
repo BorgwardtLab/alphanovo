@@ -9,6 +9,9 @@ defaults:
   - override hardware: auto
   - _self_
 
+hydra:
+  searchpath: ${experiments_searchpath:}
+
 model:
   n_beams: 2
   num_return_sequences: 4

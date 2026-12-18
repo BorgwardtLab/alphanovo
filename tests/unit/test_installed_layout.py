@@ -4,14 +4,13 @@ import os
 import sys
 import warnings
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from hydra import compose, initialize_config_dir
-from hydra._internal.config_search_path_impl import ConfigSearchPathImpl
 
 from alphanovo.cli import inference
-from alphanovo.utils import dotnet
-from hydra_plugins.alphanovo_experiments import experiments_searchpath
+from alphanovo.utils import dotnet, resolvers
 
 
 @pytest.mark.parametrize(
@@ -37,20 +36,17 @@ def test_experiment_configs_compose_from_any_directory(tmp_path: Path, monkeypat
 
 
 @pytest.mark.parametrize("layout", ["checkout", "installed"])
-def test_experiments_join_the_search_path_only_in_a_checkout(tmp_path: Path, layout: str) -> None:
+def test_experiments_join_the_search_path_only_in_a_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
+) -> None:
     """An installed package has no experiments/, so its search path keeps only the packaged configs."""
     (tmp_path / "experiments").mkdir()
     if layout == "checkout":
         (tmp_path / "pyproject.toml").touch()
-    search_path = ConfigSearchPathImpl()
-    plugin = experiments_searchpath.ExperimentsSearchPathPlugin()
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(experiments_searchpath, "CHECKOUT_ROOT", tmp_path)
-        plugin.manipulate_search_path(search_path)
+    monkeypatch.setattr(resolvers, "__file__", str(tmp_path / "alphanovo" / "utils" / "resolvers.py"))
 
     expected = [f"file://{tmp_path / 'experiments'}"] if layout == "checkout" else []
-    assert [element.path for element in search_path.get_path()] == expected
+    assert resolvers.experiments_searchpath() == expected
 
 
 def test_dotnet_runtime_goes_into_the_checkout() -> None:
@@ -87,13 +83,15 @@ def test_dotnet_runtime_is_kept_per_processor(
     monkeypatch.setattr(dotnet.platform, "machine", lambda: machine)
     monkeypatch.setattr(dotnet, "DOTNET_INSTALL_DIR", tmp_path)
     monkeypatch.setattr(dotnet, "find_dotnet_root", lambda: tmp_path / "no-system-dotnet")
-    monkeypatch.delenv("DOTNET_ROOT", raising=False)
-    monkeypatch.delenv(dotnet.DOTNET_RUNTIME_ENV, raising=False)
     installed: list[Path] = []
     monkeypatch.setattr(dotnet, "install_dotnet_runtime", installed.append)
 
-    dotnet.ensure_dotnet_runtime()
+    with patch.dict(os.environ):
+        os.environ.pop("DOTNET_ROOT", None)
+        os.environ.pop(dotnet.DOTNET_RUNTIME_ENV, None)
+        dotnet.ensure_dotnet_runtime()
+        dotnet_root = os.environ["DOTNET_ROOT"]
 
     expected = tmp_path / f"{dotnet._SYSTEMS[sys.platform]}-{architecture}"
     assert installed == [expected]
-    assert os.environ["DOTNET_ROOT"] == str(expected)
+    assert dotnet_root == str(expected)

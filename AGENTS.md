@@ -41,8 +41,8 @@ uv run ruff format .
 uv run ty check
 ```
 
-The search-path plugin in `hydra_plugins/alphanovo_experiments` adds the `experiments/` configs of a checkout
-to every Hydra entry point, from any working directory.
+The `experiments_searchpath` resolver in `alphanovo/utils/resolvers.py` adds the `experiments/` configs of a checkout
+to the Hydra search path by absolute path; import that module before composing a config.
 Use `pyprojroot.here()` for repository discovery.
 
 ## SLURM jobs

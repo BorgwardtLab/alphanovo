@@ -77,6 +77,7 @@ dev = [
 ]
 figures = [
     "alphapepttools",
+    "seaborn",
     "openpyxl",
     "scipy",
     "flowkit>=1.3,<2",
@@ -100,7 +101,7 @@ requires-dist = [
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["alphanovo*", "hydra_plugins*"]
+include = ["alphanovo*"]
 
 # alphanovo/config links to config/, so the Hydra configs ship inside the package.
 [tool.setuptools.package-data]
