@@ -35,7 +35,7 @@ To run one acquisition on a GPU allocation, supply its DDA HDF to the shared inf
 export PLASMA_DDA_HDF=/fs/pool/pool-mann-projects/Lebedev/plasma_unconstrained_window_20261112/hdf_isowin
 export PLASMA_PREDICTIONS="$PWD/output/plasma/predictions"
 acquisition=20260301_OA3_Eno03_22p4min_KaKo_SA_Plasma_DDA_Neat_Ind1_A1
-uv run python scripts/inference.py +plasma=inference "inference.peak_path=$PLASMA_DDA_HDF/$acquisition.hdf"
+uv run alphanovo-inference +plasma=inference "inference.peak_path=$PLASMA_DDA_HDF/$acquisition.hdf"
 ```
 
 For the whole cohort, the launcher defaults to the recorded input directory and submits one inference task per file through the shared search launcher. `PLASMA_CHECKPOINT` selects another checkpoint; point `PLASMA_PREDICTIONS` at its predictions for the search commands. Resource overrides can be passed to the launcher.

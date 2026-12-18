@@ -1,6 +1,6 @@
 """Evaluate a checkpoint on every speclib in a directory, one file at a time.
 
-``scripts/inference.py`` pools a whole directory into one evaluation and reports one metrics
+``alphanovo-inference`` pools a whole directory into one evaluation and reports one metrics
 row for the pool. This script evaluates each file separately so that every input gets its own
 metrics row.
 

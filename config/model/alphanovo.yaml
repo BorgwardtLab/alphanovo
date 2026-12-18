@@ -81,6 +81,6 @@ temperature: 1.0
 num_return_sequences: 1
 
 # Weight initialization / optimizer-side flags kept here so the inference script's
-# checkpoint-hparams sync (scripts/inference.py) can write them without struct errors.
+# checkpoint-hparams sync (alphanovo-inference) can write them without struct errors.
 init_std:
 lr_scaling: false

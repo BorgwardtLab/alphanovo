@@ -1,6 +1,6 @@
 """Run offline inference/evaluation from a checkpoint.
 
-Installed as the ``alphanovo-inference`` command; ``scripts/inference.py`` calls the same entry point.
+Installed as the ``alphanovo-inference`` command.
 """
 
 from pathlib import Path
