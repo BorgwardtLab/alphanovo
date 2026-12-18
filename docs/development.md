@@ -64,10 +64,17 @@ Paths are also filesystem/cluster dependent, you can override them in the config
 ## Releases
 
 Releases follow the shared MannLabs [release workflows](https://github.com/MannLabs/alphashared/tree/main/.github/workflows).
-Set `__version__` in `alphanovo/__init__.py` and merge it, run the GitHub action "Create Draft Release", which tags
-`v<version>` and drafts its release page, then run "Publish on PyPi" with that tag. "Publish on PyPi" uploads to
-Test-PyPI only unless its Test-PyPI option is cleared. PyPI never accepts the same version twice, so every upload
-needs a new version.
+Between releases, `__version__` in `alphanovo/__init__.py` is a development version such as `0.0.2-dev0`, in the
+scheme of `.bumpversion.toml`. Each step is a GitHub action:
+
+1. "Bump version" opens a pull request that sets the release version (`patch`, `minor` or `major`), and a second one,
+   to merge right after the release, that sets the next development version. `prerelease` only raises the
+   development number, for example to `0.0.2-dev1`.
+2. Once the first pull request is merged, "Create Draft Release" tags `v<version>` and drafts its release page.
+3. "Publish on PyPi" uploads that tag to Test-PyPI, and to PyPI as well when its Test-PyPI option is cleared.
+
+PyPI never accepts the same version twice. A development version can be released as it is, as a pre-release that
+pip installs only with `--pre` or an exact version, which suits trial uploads.
 
 ## Data on the MPI of Biochemistry cluster
 
