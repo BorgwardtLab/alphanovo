@@ -26,8 +26,8 @@ def experiments_searchpath() -> list[str]:
     Example
     -------
     >>> from alphanovo.utils.resolvers import experiments_searchpath
-    >>> [path.endswith("/experiments") for path in experiments_searchpath()]
-    [True]
+    >>> all(path.endswith("/experiments") for path in experiments_searchpath())
+    True
     """
     checkout = Path(__file__).resolve().parents[2]
     experiments = checkout / "experiments"

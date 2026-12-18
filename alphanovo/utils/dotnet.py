@@ -27,7 +27,8 @@ def default_install_dir() -> Path:
     -------
     pathlib.Path
         ``.dotnet/`` at the root of a source checkout, or ``alphanovo/dotnet`` in the user's cache directory
-        (``$XDG_CACHE_HOME``, else ``~/.cache``) for an installed package.
+        (``$XDG_CACHE_HOME`` if it is absolute, as the XDG specification requires, else ``~/.cache``) for an
+        installed package.
 
     Example
     -------
@@ -37,7 +38,8 @@ def default_install_dir() -> Path:
     checkout = Path(__file__).resolve().parents[2]
     if (checkout / "pyproject.toml").is_file():
         return checkout / ".dotnet"
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    xdg_cache_home = Path(os.environ.get("XDG_CACHE_HOME", ""))
+    cache = xdg_cache_home if xdg_cache_home.is_absolute() else Path.home() / ".cache"
     return cache / "alphanovo" / "dotnet"
 
 

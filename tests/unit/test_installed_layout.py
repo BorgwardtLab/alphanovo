@@ -56,22 +56,23 @@ def test_dotnet_runtime_goes_into_the_checkout() -> None:
     assert dotnet.default_install_dir() == checkout / ".dotnet"
 
 
-@pytest.mark.parametrize("xdg_cache_home", [None, "xdg-cache"])
+@pytest.mark.parametrize(
+    ("xdg_cache_home", "cache_parent"),
+    [(None, "home/.cache"), ("{tmp}/xdg-cache", "xdg-cache"), (".cache", "home/.cache")],
+)
 def test_dotnet_runtime_goes_into_the_user_cache_when_installed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, xdg_cache_home: str | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, xdg_cache_home: str | None, cache_parent: str
 ) -> None:
-    """An installed package keeps the runtime in the user's cache directory, not in the current directory."""
+    """An installed package keeps the runtime in the user's cache directory; a relative XDG_CACHE_HOME is ignored."""
     site_packages = tmp_path / "site-packages"
     monkeypatch.setattr(dotnet, "__file__", str(site_packages / "alphanovo" / "utils" / "dotnet.py"))
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
     if xdg_cache_home is None:
         monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
-        expected = tmp_path / "home" / ".cache" / "alphanovo" / "dotnet"
     else:
-        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / xdg_cache_home))
-        expected = tmp_path / xdg_cache_home / "alphanovo" / "dotnet"
+        monkeypatch.setenv("XDG_CACHE_HOME", xdg_cache_home.format(tmp=tmp_path))
 
-    assert dotnet.default_install_dir() == expected
+    assert dotnet.default_install_dir() == tmp_path / cache_parent / "alphanovo" / "dotnet"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows keeps the built-in .NET Framework.")
