@@ -61,6 +61,14 @@ Paths are also filesystem/cluster dependent, you can override them in the config
   - override /data: raven_massivekb_subset (can be changed to mpib_massivekb_subset)
 ```
 
+## Releases
+
+Releases follow the shared MannLabs [release workflows](https://github.com/MannLabs/alphashared/tree/main/.github/workflows).
+Set `__version__` in `alphanovo/__init__.py` and merge it, run the GitHub action "Create Draft Release", which tags
+`v<version>` and drafts its release page, then run "Publish on PyPi" with that tag. "Publish on PyPi" uploads to
+Test-PyPI only unless its Test-PyPI option is cleared. PyPI never accepts the same version twice, so every upload
+needs a new version.
+
 ## Data on the MPI of Biochemistry cluster
 
 The lab's training and validation data are linked into `data/`:

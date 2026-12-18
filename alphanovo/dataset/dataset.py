@@ -242,7 +242,8 @@ class InMemoryDataset(BaseSpectraDataset):
         files = resolve_hdf_paths(root_dir, limit=limit_loaded_files)
         if not files:
             raise FileNotFoundError(
-                f"No HDF speclibs at {root_dir}; an Arrow shard directory needs data.dataset_type=streaming."
+                f"No HDF speclibs at {root_dir}; read an Arrow shard directory with data.dataset_type=streaming, "
+                "and at inference also inference.sort_by_precursor_mass=false."
             )
         schemas = {path: available_precursor_columns(path) for path in files}
         for path, schema in schemas.items():
