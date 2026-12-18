@@ -1,7 +1,6 @@
 import os
 import random
 import sys
-import uuid
 from unittest.mock import MagicMock
 
 from _pytest.logging import LogCaptureFixture
@@ -26,25 +25,9 @@ import pytest
 import torch
 from hydra import compose, initialize, initialize_config_dir
 from loguru import logger
-from omegaconf import OmegaConf
 from pyprojroot import here
 
-# Register custom resolvers for experiment IDs (same as scripts/train.py)
-# These ensure tests can load configs that use ${wandb_id:} and ${comet_key:}
-if not OmegaConf.has_resolver("wandb_id"):
-    OmegaConf.register_new_resolver(
-        "wandb_id",
-        lambda: os.environ.get("SLURM_JOB_ID") or str(uuid.uuid4()),
-    )
-
-if not OmegaConf.has_resolver("comet_key"):
-    OmegaConf.register_new_resolver(
-        "comet_key",
-        lambda: (
-            os.environ.get("SLURM_JOB_ID", "").zfill(32)[:50] if os.environ.get("SLURM_JOB_ID") else uuid.uuid4().hex
-        ),
-    )
-
+import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig

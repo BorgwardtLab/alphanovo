@@ -11,6 +11,7 @@ from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 from pyprojroot import here
 
+import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, build_swap_table, variant_map
 from alphanovo.utils.peptides import normalize_peptide_sequence
 

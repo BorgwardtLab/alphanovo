@@ -41,7 +41,8 @@ uv run ruff format .
 uv run ty check
 ```
 
-Run Hydra commands from the project root so `file://experiments` resolves correctly.
+The `experiments_searchpath` resolver in `alphanovo/utils/resolvers.py` adds the `experiments/` configs of a checkout
+to the Hydra search path by absolute path; import that module before composing a config.
 Use `pyprojroot.here()` for repository discovery.
 
 ## SLURM jobs

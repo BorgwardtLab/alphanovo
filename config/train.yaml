@@ -9,8 +9,7 @@ defaults:
   - _self_
 
 hydra:
-  searchpath:
-    - file://experiments
+  searchpath: ${experiments_searchpath:}
 
 # Validation during training decodes greedily with ppm matching: window matching would
 # require isolation windows in the validation data. use_constraints has no effect on greedy

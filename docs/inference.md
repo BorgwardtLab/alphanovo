@@ -3,6 +3,9 @@
 The [README](../README.md#inference) shows the quick start. This page describes the hardware settings, the decoding
 settings, the output files and spectrum conversion.
 
+`alphanovo-inference` is the command of a pip installation; in a clone of the repository, run it as
+`uv run alphanovo-inference`.
+
 ## Hardware settings
 
 Inference picks its batch size, precision and attention for the machine it runs on
@@ -76,17 +79,18 @@ loads directly through the regular inference entry point; training-only auxiliar
 weights are skipped while all encoder and decoder weights remain strict:
 
 ```bash
-uv run python scripts/inference.py \
+alphanovo-inference \
   inference.model.checkpoint=outputs/checkpoints/model.ckpt \
   inference.peak_path=data/evaluation.hdf \
-  inference.output_path=outputs/inference \
-  data.dataset_type=in_memory
+  inference.output_path=outputs/inference
 ```
+
+The input is read into memory. An Arrow data set streams instead, with `data.dataset_type=streaming inference.sort_by_precursor_mass=false`.
 
 `inference.peak_path` also takes a Thermo raw, mzML or MGF file, or a directory of them, with no conversion step:
 
 ```bash
-uv run python scripts/inference.py \
+alphanovo-inference \
   inference.model.checkpoint=outputs/checkpoints/model.ckpt \
   inference.peak_path=data/run.raw \
   inference.output_path=outputs/inference
@@ -95,8 +99,8 @@ uv run python scripts/inference.py \
 The spectra are read once into `<output_path>/spectra/<name>.hdf` and reused by later runs until the
 source file changes. Raw files are read with Thermo's RawFileReader, as packaged by
 [alpharaw](https://github.com/MannLabs/alpharaw), on the .NET 8 runtime, without Mono. If no .NET runtime is
-installed, the first run downloads Microsoft's runtime to `.dotnet/` in the repository; set `DOTNET_ROOT` to use
-another installation. Use of RawFileReader is subject to
+installed, the first run downloads Microsoft's runtime to `~/.cache/alphanovo/dotnet`, or to `.dotnet/` in a
+clone; set `DOTNET_ROOT` to use another installation. Use of RawFileReader is subject to
 [Thermo's license](https://github.com/thermofisherlsms/RawFileReader/blob/main/License.doc). The precursor m/z,
 charge, isolation window and centroided peaks of each MS2 scan are those that ThermoRawFileParser writes to mzML.
 A raw file with MS2 scans that are not data-dependent, such as a DIA acquisition, is rejected. MGF input has no
@@ -136,8 +140,7 @@ probability to `calibrated_score`. The decoder's own score is `uncalibrated_scor
 uv run python scripts/fit_confidence_head.py \
   inference.model.checkpoint=outputs/checkpoints/model.ckpt \
   confidence_head.spectra=data/labelled.hdf \
-  confidence_head.output=outputs/checkpoints/model_with_head.ckpt \
-  data.dataset_type=in_memory
+  confidence_head.output=outputs/checkpoints/model_with_head.ckpt
 ```
 
 For one metrics row per input file, use `scripts/evaluate_per_file.py`.

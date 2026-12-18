@@ -1,16 +1,16 @@
-# Root of the scripts that decode with a trained checkpoint: scripts/inference.py and
+# Root of the entry points that decode with a trained checkpoint: alphanovo-inference and
 # scripts/fit_confidence_head.py. Overrides below apply via _self_, so they beat the base group defaults
 # but still yield to CLI args (e.g. model.n_beams=5 model.num_return_sequences=10; num_return_sequences
 # may be at most 2 * n_beams). Only scripts/fit_confidence_head.py reads the confidence_head group.
 defaults:
   - base
   - confidence_head: default
+  - override data: inference
   - override hardware: auto
   - _self_
 
 hydra:
-  searchpath:
-    - file://experiments
+  searchpath: ${experiments_searchpath:}
 
 model:
   n_beams: 2

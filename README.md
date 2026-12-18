@@ -13,7 +13,14 @@ probability of being correct.
 
 ## Installation
 
-AlphaNovo is installed with [uv](https://docs.astral.sh/uv/), which also provides Python 3.13:
+AlphaNovo runs on Python 3.13 or later. For inference, install it from PyPI:
+
+```bash
+pip install alphanovo
+```
+
+Training, evaluation, the search workflows and the analyses run from a clone of the repository, installed with
+[uv](https://docs.astral.sh/uv/), which also provides Python 3.13:
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -22,7 +29,9 @@ uv sync
 ```
 
 `uv sync` installs the dependency versions pinned in `uv.lock`, among them PyTorch 2.10 on Linux and PyTorch 2.15 on
-macOS. A fresh installation takes about two minutes.
+macOS. A fresh installation takes about two minutes. The figure and analysis code also needs
+`uv sync --extra figures`. In a clone, put `uv run` in front of `hf` and
+`alphanovo-inference` below; the demo file is already in `demo/`.
 
 On an NVIDIA GPU, `uv sync --extra flash` adds flash-attn, which inference uses for faster attention when it is
 installed. Training requires it.
@@ -31,16 +40,16 @@ installed. Training requires it.
 
 ### Quick start
 
-Download the model weights (1.1 GB) from [Hugging Face](https://huggingface.co/MannLabs/alphanovo) and sequence the
-1,000 spectra of [`demo/Apis-mellifera.hdf`](demo/README.md):
+Download the model weights (1.1 GB) from [Hugging Face](https://huggingface.co/MannLabs/alphanovo) and the
+1,000 [demo spectra](https://github.com/MannLabs/alphanovo/blob/main/demo/README.md), then sequence them:
 
 ```bash
-uv run hf download MannLabs/alphanovo alphanovo.ckpt --local-dir checkpoints
-uv run python scripts/inference.py \
+hf download MannLabs/alphanovo alphanovo.ckpt --local-dir checkpoints
+curl -LO https://github.com/MannLabs/alphanovo/raw/main/demo/Apis-mellifera.hdf
+alphanovo-inference \
   inference.model.checkpoint=checkpoints/alphanovo.ckpt \
-  inference.peak_path=demo/Apis-mellifera.hdf \
+  inference.peak_path=Apis-mellifera.hdf \
   inference.output_path=outputs/demo \
-  data.dataset_type=in_memory \
   model.varlen=false loaders.val_batch_size=32
 ```
 
@@ -60,31 +69,31 @@ the weights downloaded from [Hugging Face](https://huggingface.co/MannLabs/alpha
 `data/run.raw` with your file:
 
 ```bash
-uv run python scripts/inference.py \
+alphanovo-inference \
   inference.model.checkpoint=checkpoints/alphanovo.ckpt \
   inference.peak_path=data/run.raw \
   inference.output_path=outputs/run
 ```
 
 Raw files need neither Mono nor a separate converter: if no .NET 8 runtime is installed, the first run downloads
-Microsoft's runtime to `.dotnet/` in the repository. An MGF file has no isolation windows and needs
-`inference.precursor_match_mode=ppm`.
+Microsoft's runtime to `~/.cache/alphanovo/dotnet`, or to `.dotnet/` in a clone. An MGF file has no isolation
+windows and needs `inference.precursor_match_mode=ppm`.
 
 Going deeper:
 
-- [Inference](docs/inference.md) describes all settings, the output columns, how raw files are read and the
+- [Inference](https://github.com/MannLabs/alphanovo/blob/main/docs/inference.md) describes all settings, the output columns, how raw files are read and the
   conversion options.
 - `model.n_beams` and `model.num_return_sequences` set the beams per decoder and the candidates kept per spectrum
   (2 and 4 by default).
-- [Precursor matching](docs/precursor_matching.md) explains `inference.precursor_match_mode`.
+- [Precursor matching](https://github.com/MannLabs/alphanovo/blob/main/docs/precursor_matching.md) explains `inference.precursor_match_mode`.
 - Inference picks its batch size, precision and attention for the machine it runs on;
-  [hardware settings](docs/inference.md#hardware-settings) explains the rule and how to override it.
+  [hardware settings](https://github.com/MannLabs/alphanovo/blob/main/docs/inference.md#hardware-settings) explains the rule and how to override it.
 
 ### Database search extension
 
 The search workflows decode the spectra, append the predicted peptides to a reference FASTA and search the extended
 database, with DIA-NN for DIA runs and FragPipe for DDA runs. They submit their stages to SLURM. See the
-[DIA workflow](docs/dia_search_workflow.md) and the [DDA workflow](docs/dda_search_workflow.md).
+[DIA workflow](https://github.com/MannLabs/alphanovo/blob/main/docs/dia_search_workflow.md) and the [DDA workflow](https://github.com/MannLabs/alphanovo/blob/main/docs/dda_search_workflow.md).
 
 ## Evaluation
 
@@ -95,7 +104,6 @@ uv run python scripts/evaluate_per_file.py \
   --checkpoint checkpoints/alphanovo.ckpt \
   --peak-dir demo \
   --output-csv outputs/demo/per_file_metrics.csv \
-  --override data.dataset_type=in_memory \
   --override model.varlen=false --override loaders.val_batch_size=32
 ```
 
@@ -105,34 +113,34 @@ residues of equal mass such as I and L count as the same.
 
 The analyses of the manuscript have their own instructions:
 
-- [Plasma antibody peptides](experiments/plasma/README.md)
-- [Gut metaproteomics](experiments/metaproteomics_explorations/README.md)
-- [Noncanonical HLA class I peptides](experiments/dark_immunopeptidome/README.md)
-- [Cross-species entrapment](experiments/entrapment/README.md)
-- [Inference speed](experiments/inference_speed/README.md)
+- [Plasma antibody peptides](https://github.com/MannLabs/alphanovo/blob/main/experiments/plasma/README.md)
+- [Gut metaproteomics](https://github.com/MannLabs/alphanovo/blob/main/experiments/metaproteomics_explorations/README.md)
+- [Noncanonical HLA class I peptides](https://github.com/MannLabs/alphanovo/blob/main/experiments/dark_immunopeptidome/README.md)
+- [Cross-species entrapment](https://github.com/MannLabs/alphanovo/blob/main/experiments/entrapment/README.md)
+- [Inference speed](https://github.com/MannLabs/alphanovo/blob/main/experiments/inference_speed/README.md)
 
 ## Training
 
-`scripts/train.py` trains the model from the settings in [`config/train.yaml`](config/train.yaml):
+`scripts/train.py` trains the model from the settings in [`config/train.yaml`](https://github.com/MannLabs/alphanovo/blob/main/config/train.yaml):
 
 ```bash
 uv run python scripts/train.py
 ```
 
-The [dataset pipeline](docs/dataset_pipeline.md) describes how the training data are built, and
-[`config/hydra/launcher/`](config/hydra/launcher/README.md) contains the SLURM launchers. A trained checkpoint gets its
-[confidence head](docs/confidence_head.md) before inference.
+The [dataset pipeline](https://github.com/MannLabs/alphanovo/blob/main/docs/dataset_pipeline.md) describes how the training data are built, and
+[`config/hydra/launcher/`](https://github.com/MannLabs/alphanovo/blob/main/config/hydra/launcher/README.md) contains the SLURM launchers. A trained checkpoint gets its
+[confidence head](https://github.com/MannLabs/alphanovo/blob/main/docs/confidence_head.md) before inference.
 
 ## Contributing
 
-[Development](docs/development.md) covers the development install, tests, debugging and cluster notes. We run
+[Development](https://github.com/MannLabs/alphanovo/blob/main/docs/development.md) covers the development install, tests, debugging and cluster notes. We run
 AlphaNovo on SUSE Linux Enterprise Server 15 SP7 (x86-64) with NVIDIA GPUs and on Macs with Apple silicon, and the
 test suite runs on Ubuntu with Python 3.13 in GitHub Actions.
 
 ## License
 
-The code and the model weights are released under the [Apache License, version 2.0](LICENSE). The demo spectra are
-licensed under CC BY 4.0, see [`demo/README.md`](demo/README.md).
+The code and the model weights are released under the [Apache License, version 2.0](https://github.com/MannLabs/alphanovo/blob/main/LICENSE). The demo spectra are
+licensed under CC BY 4.0, see [`demo/README.md`](https://github.com/MannLabs/alphanovo/blob/main/demo/README.md).
 
 ## Cite
 

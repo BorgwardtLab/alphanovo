@@ -10,6 +10,7 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
+import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.cli.dda_search import submit_dda_search_pipeline
 
 REPOSITORY_ROOT = here()

@@ -26,8 +26,7 @@ memory grows with the number of labelled spectra.
 uv run python scripts/fit_confidence_head.py \
     inference.model.checkpoint=model.ckpt \
     confidence_head.spectra=labelled_spectra.hdf \
-    confidence_head.output=model_with_head.ckpt \
-    data.dataset_type=in_memory
+    confidence_head.output=model_with_head.ckpt
 ```
 
 For an Arrow data set, use `data.dataset_type=streaming inference.sort_by_precursor_mass=false`. The fit settings are in

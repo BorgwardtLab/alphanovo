@@ -1,5 +1,7 @@
-#!/usr/bin/env python3
-"""Run offline inference/evaluation from a checkpoint."""
+"""Run offline inference/evaluation from a checkpoint.
+
+Installed as the ``alphanovo-inference`` command.
+"""
 
 from pathlib import Path
 
@@ -8,7 +10,6 @@ import pandas as pd
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
-from pyprojroot import here
 
 import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset
@@ -30,19 +31,19 @@ from alphanovo.utils.prediction_speclib_writer import (
 )
 from alphanovo.utils.spectrum_inputs import resolve_spectrum_inputs
 
+# The Hydra configs: config/ of a source checkout, reached through the alphanovo/config symlink,
+# or the copy that ships inside the installed package.
+CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
+
 
 def _validate_config(config: DictConfig) -> None:
     """Validate that required inference config fields are set."""
     if config.inference.model.checkpoint is None:
-        raise ValueError(
-            "Checkpoint is required for inference, add it with python inference.py inference.model.checkpoint=..."
-        )
+        raise ValueError("Checkpoint is required for inference, add it with inference.model.checkpoint=...")
     if config.inference.peak_path is None:
-        raise ValueError("Peak path is required for inference, add it with python inference.py inference.peak_path=...")
+        raise ValueError("Peak path is required for inference, add it with inference.peak_path=...")
     if config.inference.output_path is None:
-        raise ValueError(
-            "Output path is required for inference, add it with python inference.py inference.output_path=..."
-        )
+        raise ValueError("Output path is required for inference, add it with inference.output_path=...")
 
 
 def _annotate_block(
@@ -79,7 +80,7 @@ def _source_spectra(test_dataset: BaseSpectraDataset, config: DictConfig) -> Spe
     return None
 
 
-@hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="inference")
+@hydra.main(version_base="1.3", config_path=str(CONFIG_DIR), config_name="inference")
 def main(config: DictConfig) -> None:
     """
     Main function to run inference.

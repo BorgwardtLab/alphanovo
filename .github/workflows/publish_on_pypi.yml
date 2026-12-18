@@ -1,0 +1,27 @@
+# Publish a tagged release on Test-PyPI and, unless only_testpypi_release is set, on PyPI.
+name: Publish on PyPi
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_to_release:
+        description: 'Tag to release (example: v0.0.1). A tag with the same name must exist in the repository.'
+        type: string
+        required: true
+      only_testpypi_release:
+        description: 'Upload to Test-PyPI only and skip PyPI.'
+        type: boolean
+        default: true
+
+jobs:
+  publish_on_pypi:
+    uses: MannLabs/alphashared/.github/workflows/publish_on_pypi.yml@v1
+    with:
+      # see the documentation of the workflow for more information on the parameters
+      package_name: alphanovo
+      tag_to_release: ${{ inputs.tag_to_release }}
+      python_version: "3.13"
+      only_testpypi_release: ${{ inputs.only_testpypi_release }}
+    secrets:
+      test_pypi_api_token: ${{ secrets.TEST_PYPI_API_TOKEN }}
+      pypi_api_token: ${{ secrets.PYPI_API_TOKEN }}

@@ -70,8 +70,7 @@ diann:
   no_norm: false
 
 hydra:
-  searchpath:
-    - file://experiments
+  searchpath: ${experiments_searchpath:}
   run:
     dir: .
   output_subdir: null

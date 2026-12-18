@@ -1,0 +1,7 @@
+# Default data group for decoding with a checkpoint: the base data settings, with the input read into memory.
+# Selecting another preset (data=...) keeps that preset's dataset_type, such as streaming for Arrow shards.
+defaults:
+  - dais_metaptcm_v083_hf
+  - _self_
+
+dataset_type: in_memory

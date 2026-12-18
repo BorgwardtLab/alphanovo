@@ -10,6 +10,7 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
+import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.cli import candidate_selection, dda_search
 from alphanovo.constants.search import APPENDED_PREFIX, DECOY_PREFIX
 from alphanovo.utils.anchor_bag_matcher import parse_pattern

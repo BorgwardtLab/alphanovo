@@ -1,0 +1,27 @@
+# Open the pull requests that set the release version and then the next development version.
+# Requires .bumpversion.toml at the root of the repository.
+name: Bump version
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump_type:
+        description: 'Bump type'
+        required: true
+        default: 'patch'
+        type: choice
+        options:
+        - prerelease
+        - patch
+        - minor
+        - major
+
+jobs:
+  bump-version:
+    uses: MannLabs/alphashared/.github/workflows/bump_version.yml@v1
+    secrets: inherit
+    permissions:
+      contents: write
+      pull-requests: write
+    with:
+      bump_type: ${{ inputs.bump_type }}

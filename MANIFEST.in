@@ -1,4 +1,3 @@
-recursive-include alphapeptseq *
 include LICENSE
 include README.md
-recursive-exclude alphapeptseq/logs *
+recursive-include alphanovo *.yaml

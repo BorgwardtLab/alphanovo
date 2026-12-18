@@ -25,6 +25,7 @@ from hydra import compose, initialize_config_dir
 from loguru import logger
 from pyprojroot import here
 
+import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.cli.dda_search import DDASearchStep, read_dda_files
 from alphanovo.cli.search import submit_stages
 from alphanovo.constants.search import APPENDED_PREFIX

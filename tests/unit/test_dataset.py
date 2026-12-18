@@ -441,6 +441,14 @@ def test_in_memory_dataset_filters_encoded_length_boundary(test_data) -> None:
     assert max(all_positions) > budget
 
 
+def test_in_memory_dataset_names_the_streaming_backend_for_arrow_shards(tmp_path) -> None:
+    """An Arrow shard directory, which holds no HDF, fails with the override that reads it."""
+    (tmp_path / "data-00000-of-00001.arrow").touch()
+
+    with pytest.raises(FileNotFoundError, match=r"data\.dataset_type=streaming"):
+        InMemoryDataset(str(tmp_path), is_preprocessed=True)
+
+
 def test_in_memory_dataset_loads_isolation_windows_when_requested(tmp_path) -> None:
     """Requested iso loading reads windows when present and fails loudly when absent (no NaN fill)."""
     no_iso = tmp_path / "no_iso.hdf"
