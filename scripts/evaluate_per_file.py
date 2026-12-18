@@ -70,30 +70,6 @@ def discover_units(peak_dir: Path) -> list[Path]:
     raise FileNotFoundError(f"No .hdf speclibs and no Arrow split subdirectories under {peak_dir}")
 
 
-def dataset_type_of(units: list[Path]) -> str:
-    """Return the dataset type that reads the units from :func:`discover_units`.
-
-    Parameters
-    ----------
-    units : list of pathlib.Path
-        Speclib HDFs, or Arrow split directories.
-
-    Returns
-    -------
-    str
-        ``in_memory`` for HDFs and ``streaming`` for Arrow splits.
-
-    Example
-    -------
-    >>> from pathlib import Path
-    >>> dataset_type_of([Path("run.hdf")])
-    'in_memory'
-    >>> dataset_type_of([Path("validation")])
-    'streaming'
-    """
-    return "in_memory" if units[0].suffix == ".hdf" else "streaming"
-
-
 @app.command()
 def main(
     checkpoint: Annotated[Path, typer.Option(help="Checkpoint to evaluate.")],
@@ -106,7 +82,7 @@ def main(
     configure_logging(output_csv.with_suffix(".log"))
     paths = discover_units(peak_dir)
 
-    config = build_config(checkpoint, [f"data.dataset_type={dataset_type_of(paths)}", *(overrides or [])])
+    config = build_config(checkpoint, list(overrides or []))
     if not config.inference.compute_metrics:
         raise ValueError(
             "Per-file evaluation scores labelled spectra; drop the inference.compute_metrics=false override."

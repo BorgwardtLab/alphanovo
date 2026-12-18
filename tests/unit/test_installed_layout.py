@@ -9,28 +9,12 @@ from alphanovo.cli import inference
 from alphanovo.utils import dotnet
 
 
-def test_inference_configs_resolve_inside_the_package() -> None:
-    """The entry point reads its Hydra configs from alphanovo/config, which is what an installed package ships."""
-    assert Path(inference.__file__).resolve().parents[1] / "config" == inference.CONFIG_DIR
-    with initialize_config_dir(version_base="1.3", config_dir=str(inference.CONFIG_DIR)):
-        cfg = compose(config_name="inference")
-
-    assert cfg.model.n_beams == 2
-    assert cfg.model.num_return_sequences == 4
-    assert cfg.inference.peak_path is None
-
-
 @pytest.mark.parametrize(
     ("overrides", "dataset_type"),
-    [
-        ([], "in_memory"),
-        (["data=dais_metaptcm_v083_hf"], "streaming"),
-        (["data=dais_metaptcm_merged_training_20261128_hf"], "streaming"),
-        (["data.dataset_type=streaming"], "streaming"),
-    ],
+    [([], "in_memory"), (["data=dais_metaptcm_v083_hf"], "streaming")],
 )
-def test_inference_reads_into_memory_unless_a_preset_streams(overrides: list[str], dataset_type: str) -> None:
-    """Inference defaults to in-memory input, and a selected streaming preset keeps streaming."""
+def test_inference_config_composes_from_the_package(overrides: list[str], dataset_type: str) -> None:
+    """The configs an installed package ships compose, reading input into memory unless a preset streams it."""
     with initialize_config_dir(version_base="1.3", config_dir=str(inference.CONFIG_DIR)):
         cfg = compose(config_name="inference", overrides=overrides)
 

@@ -295,19 +295,6 @@ def test_inference_output_does_not_depend_on_block_size(inference_input, test_co
     assert exported[PREDICTION_COLUMN_BAGS].notna().all()
 
 
-@pytest.mark.parametrize(("unit", "dataset_type"), [("run.hdf", "in_memory"), ("split", "streaming")])
-def test_per_file_evaluation_reads_each_input_shape_with_its_dataset(tmp_path, unit, dataset_type):
-    if unit.endswith(".hdf"):
-        (tmp_path / unit).touch()
-    else:
-        (tmp_path / unit).mkdir()
-        (tmp_path / unit / "data-00000-of-00001.arrow").touch()
-
-    units = evaluate_per_file.discover_units(tmp_path)
-
-    assert evaluate_per_file.dataset_type_of(units) == dataset_type
-
-
 def test_per_file_evaluation_rejects_disabled_labels_before_loading(tmp_path):
     (tmp_path / "spectra.hdf").touch()
     with (

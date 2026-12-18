@@ -86,6 +86,8 @@ uv run python scripts/inference.py \
   inference.output_path=outputs/inference
 ```
 
+The input is read into memory. An Arrow data set streams instead, with `data.dataset_type=streaming inference.sort_by_precursor_mass=false`.
+
 `inference.peak_path` also takes a Thermo raw, mzML or MGF file, or a directory of them, with no conversion step:
 
 ```bash
