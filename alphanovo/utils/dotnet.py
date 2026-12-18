@@ -12,6 +12,8 @@ from pathlib import Path
 from clr_loader import find_dotnet_root
 from loguru import logger
 
+from alphanovo.utils.checkout import checkout_root
+
 DOTNET_MAJOR_MIN = 8
 DOTNET_CHANNEL = "8.0"
 DOTNET_DOWNLOAD_URL = "https://aka.ms/dotnet/{channel}/dotnet-runtime-{platform}.tar.gz"
@@ -32,11 +34,12 @@ def default_install_dir() -> Path:
 
     Example
     -------
+    >>> from alphanovo.utils.dotnet import default_install_dir
     >>> default_install_dir().name in {".dotnet", "dotnet"}
     True
     """
-    checkout = Path(__file__).resolve().parents[2]
-    if (checkout / "pyproject.toml").is_file():
+    checkout = checkout_root()
+    if checkout is not None:
         return checkout / ".dotnet"
     xdg_cache_home = Path(os.environ.get("XDG_CACHE_HOME", ""))
     cache = xdg_cache_home if xdg_cache_home.is_absolute() else Path.home() / ".cache"

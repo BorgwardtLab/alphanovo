@@ -7,9 +7,10 @@ Hydra composes or resolves the config to guarantee the resolvers are registered.
 
 import os
 import uuid
-from pathlib import Path
 
 from omegaconf import OmegaConf
+
+from alphanovo.utils.checkout import checkout_root
 
 
 def experiments_searchpath() -> list[str]:
@@ -29,11 +30,10 @@ def experiments_searchpath() -> list[str]:
     >>> all(path.endswith("experiments") for path in experiments_searchpath())
     True
     """
-    checkout = Path(__file__).resolve().parents[2]
-    experiments = checkout / "experiments"
-    if (checkout / "pyproject.toml").is_file() and experiments.is_dir():
-        return [f"file://{experiments}"]
-    return []
+    checkout = checkout_root()
+    if checkout is None:
+        return []
+    return [f"file://{checkout / 'experiments'}"]
 
 
 def _generate_wandb_id() -> str:

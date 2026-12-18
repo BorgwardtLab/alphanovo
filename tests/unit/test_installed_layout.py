@@ -10,7 +10,7 @@ import pytest
 from hydra import compose, initialize_config_dir
 
 from alphanovo.cli import inference
-from alphanovo.utils import dotnet, resolvers
+from alphanovo.utils import checkout, dotnet, resolvers
 
 
 @pytest.mark.parametrize(
@@ -35,15 +35,32 @@ def test_experiment_configs_compose_from_any_directory(tmp_path: Path, monkeypat
     assert cfg.model.n_beams == 10
 
 
+@pytest.mark.parametrize(
+    ("pyproject", "layout"),
+    [
+        ('[project]\nname = "alphanovo"\n', "checkout"),
+        ('[project]\nname = "host"\n', "installed"),
+        ("[tool.ruff]\n", "installed"),
+        (None, "installed"),
+    ],
+)
+def test_checkout_is_recognized_by_its_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pyproject: str | None, layout: str
+) -> None:
+    """Only AlphaNovo's own pyproject.toml marks a checkout, not one of a project that pip installed it into."""
+    if pyproject is not None:
+        (tmp_path / "pyproject.toml").write_text(pyproject)
+    monkeypatch.setattr(checkout, "__file__", str(tmp_path / "alphanovo" / "utils" / "checkout.py"))
+
+    assert checkout.checkout_root() == (tmp_path if layout == "checkout" else None)
+
+
 @pytest.mark.parametrize("layout", ["checkout", "installed"])
 def test_experiments_join_the_search_path_only_in_a_checkout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
 ) -> None:
     """An installed package has no experiments/, so its search path keeps only the packaged configs."""
-    (tmp_path / "experiments").mkdir()
-    if layout == "checkout":
-        (tmp_path / "pyproject.toml").touch()
-    monkeypatch.setattr(resolvers, "__file__", str(tmp_path / "alphanovo" / "utils" / "resolvers.py"))
+    monkeypatch.setattr(resolvers, "checkout_root", lambda: tmp_path if layout == "checkout" else None)
 
     expected = [f"file://{tmp_path / 'experiments'}"] if layout == "checkout" else []
     assert resolvers.experiments_searchpath() == expected
@@ -51,9 +68,7 @@ def test_experiments_join_the_search_path_only_in_a_checkout(
 
 def test_dotnet_runtime_goes_into_the_checkout() -> None:
     """A source checkout keeps the downloaded runtime in .dotnet/ at its root."""
-    checkout = Path(dotnet.__file__).resolve().parents[2]
-
-    assert dotnet.default_install_dir() == checkout / ".dotnet"
+    assert dotnet.default_install_dir() == Path(dotnet.__file__).resolve().parents[2] / ".dotnet"
 
 
 @pytest.mark.parametrize(
@@ -64,8 +79,7 @@ def test_dotnet_runtime_goes_into_the_user_cache_when_installed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, xdg_cache_home: str | None, cache_parent: str
 ) -> None:
     """An installed package keeps the runtime in the user's cache directory; a relative XDG_CACHE_HOME is ignored."""
-    site_packages = tmp_path / "site-packages"
-    monkeypatch.setattr(dotnet, "__file__", str(site_packages / "alphanovo" / "utils" / "dotnet.py"))
+    monkeypatch.setattr(dotnet, "checkout_root", lambda: None)
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
     if xdg_cache_home is None:
         monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
