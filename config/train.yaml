@@ -8,10 +8,6 @@ defaults:
   - override debug: train_epoch_14375
   - _self_
 
-hydra:
-  searchpath:
-    - file://experiments
-
 # Validation during training decodes greedily with ppm matching: window matching would
 # require isolation windows in the validation data. use_constraints has no effect on greedy
 # decoding and is set so that checkpoint hyperparameters stay as they were.

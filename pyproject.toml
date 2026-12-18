@@ -100,7 +100,7 @@ requires-dist = [
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["alphanovo*"]
+include = ["alphanovo*", "hydra_plugins*"]
 
 # alphanovo/config links to config/, so the Hydra configs ship inside the package.
 [tool.setuptools.package-data]

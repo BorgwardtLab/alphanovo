@@ -33,8 +33,8 @@ def load_config(path: Path, section: str | None = None) -> dict:
     config = OmegaConf.load(path)
     if "defaults" in config:
         group = path.parent.resolve()
-        # The override replaces the search configs' own path, which holds the dataset profiles the cohort selects.
-        search_paths = json.dumps(list(dict.fromkeys([f"file://{group.parent}", f"file://{here() / 'experiments'}"])))
+        # The cohort's parent directory holds the dataset profiles it selects; the experiments plugin adds experiments/.
+        search_paths = json.dumps([f"file://{group.parent}"])
         with initialize_config_dir(version_base="1.3", config_dir=str(here() / "config")):
             config = compose(
                 config_name=config.search_config,

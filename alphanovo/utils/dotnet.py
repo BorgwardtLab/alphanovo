@@ -14,7 +14,7 @@ from loguru import logger
 
 DOTNET_MAJOR_MIN = 8
 DOTNET_CHANNEL = "8.0"
-DOTNET_DOWNLOAD_URL = "https://aka.ms/dotnet/{channel}/dotnet-runtime-{system}-{architecture}.tar.gz"
+DOTNET_DOWNLOAD_URL = "https://aka.ms/dotnet/{channel}/dotnet-runtime-{platform}.tar.gz"
 DOTNET_RUNTIME_ENV = "ALPHARAW_DOTNET_RUNTIME"
 _SYSTEMS = {"darwin": "osx", "linux": "linux"}
 _ARCHITECTURES = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x64", "amd64": "x64"}
@@ -71,18 +71,27 @@ def has_dotnet_runtime(dotnet_root: Path) -> bool:
     return any(major.isdigit() and int(major) >= DOTNET_MAJOR_MIN for major in majors)
 
 
-def dotnet_download_url() -> str:
-    """Return the download address of the .NET runtime for this machine.
+def dotnet_platform() -> str:
+    """Return Microsoft's name for this machine's operating system and processor.
+
+    Downloaded runtimes are kept apart by this name, since a home directory shared by x64 and ARM64 nodes
+    needs one native runtime for each.
 
     Returns
     -------
     str
-        Address of the runtime archive for the operating system and processor.
+        The platform part of the runtime archive name, such as ``linux-x64`` or ``osx-arm64``.
 
     Raises
     ------
     RuntimeError
         If Microsoft publishes no runtime archive that this function knows for the machine.
+
+    Example
+    -------
+    >>> from alphanovo.utils.dotnet import dotnet_platform
+    >>> dotnet_platform() in {"linux-x64", "linux-arm64", "osx-x64", "osx-arm64"}
+    True
     """
     machine = platform.machine().lower()
     if sys.platform not in _SYSTEMS or machine not in _ARCHITECTURES:
@@ -90,9 +99,18 @@ def dotnet_download_url() -> str:
             f"No automatic .NET download for {sys.platform}/{machine}. Install a .NET {DOTNET_MAJOR_MIN} runtime "
             "from https://dotnet.microsoft.com/download and set DOTNET_ROOT to its directory."
         )
-    return DOTNET_DOWNLOAD_URL.format(
-        channel=DOTNET_CHANNEL, system=_SYSTEMS[sys.platform], architecture=_ARCHITECTURES[machine]
-    )
+    return f"{_SYSTEMS[sys.platform]}-{_ARCHITECTURES[machine]}"
+
+
+def dotnet_download_url() -> str:
+    """Return the download address of the .NET runtime for this machine.
+
+    Returns
+    -------
+    str
+        Address of the runtime archive for the operating system and processor.
+    """
+    return DOTNET_DOWNLOAD_URL.format(channel=DOTNET_CHANNEL, platform=dotnet_platform())
 
 
 def install_dotnet_runtime(install_dir: Path) -> None:
@@ -141,8 +159,9 @@ def ensure_dotnet_runtime() -> None:
     alpharaw picks its .NET backend once, at import. This function selects the
     Mono-free ``coreclr`` backend unless ``ALPHARAW_DOTNET_RUNTIME`` names another,
     and points ``DOTNET_ROOT`` at a runtime: an installed one if there is one,
-    otherwise a copy downloaded to ``.dotnet`` in the repository on first use. Windows
-    keeps alpharaw's default, the built-in .NET Framework.
+    otherwise a copy downloaded on first use to ``DOTNET_INSTALL_DIR/<platform>``, with
+    the platform from :func:`dotnet_platform`. Windows keeps alpharaw's default, the
+    built-in .NET Framework.
 
     Raises
     ------
@@ -164,6 +183,7 @@ def ensure_dotnet_runtime() -> None:
             return
     except RuntimeError:
         logger.debug("No system .NET installation found.")
-    if not has_dotnet_runtime(DOTNET_INSTALL_DIR):
-        install_dotnet_runtime(DOTNET_INSTALL_DIR)
-    os.environ["DOTNET_ROOT"] = str(DOTNET_INSTALL_DIR)
+    install_dir = DOTNET_INSTALL_DIR / dotnet_platform()
+    if not has_dotnet_runtime(install_dir):
+        install_dotnet_runtime(install_dir)
+    os.environ["DOTNET_ROOT"] = str(install_dir)
