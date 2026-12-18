@@ -3,6 +3,10 @@
 The [README](../README.md#inference) shows the quick start. This page describes the hardware settings, the decoding
 settings, the output files and spectrum conversion.
 
+A pip installation provides the same entry point as the `alphanovo-inference` command, with the configs inside the
+package, so `alphanovo-inference inference.model.checkpoint=... inference.peak_path=... inference.output_path=...`
+runs without a checkout of the repository.
+
 ## Hardware settings
 
 Inference picks its batch size, precision and attention for the machine it runs on
@@ -95,7 +99,8 @@ uv run python scripts/inference.py \
 The spectra are read once into `<output_path>/spectra/<name>.hdf` and reused by later runs until the
 source file changes. Raw files are read with Thermo's RawFileReader, as packaged by
 [alpharaw](https://github.com/MannLabs/alpharaw), on the .NET 8 runtime, without Mono. If no .NET runtime is
-installed, the first run downloads Microsoft's runtime to `.dotnet/` in the repository; set `DOTNET_ROOT` to use
+installed, the first run downloads Microsoft's runtime to `.dotnet/` in the repository, or to
+`~/.cache/alphanovo/dotnet` for a pip installation; set `DOTNET_ROOT` to use
 another installation. Use of RawFileReader is subject to
 [Thermo's license](https://github.com/thermofisherlsms/RawFileReader/blob/main/License.doc). The precursor m/z,
 charge, isolation window and centroided peaks of each MS2 scan are those that ThermoRawFileParser writes to mzML.

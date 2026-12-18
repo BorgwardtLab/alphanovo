@@ -67,7 +67,7 @@ uv run python scripts/inference.py \
 ```
 
 Raw files need neither Mono nor a separate converter: if no .NET 8 runtime is installed, the first run downloads
-Microsoft's runtime to `.dotnet/` in the repository. An MGF file has no isolation windows and needs
+Microsoft's runtime to `.dotnet/` in the repository, or to `~/.cache/alphanovo/dotnet` for a pip installation. An MGF file has no isolation windows and needs
 `inference.precursor_match_mode=ppm`.
 
 Going deeper:

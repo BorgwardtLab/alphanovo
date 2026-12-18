@@ -11,15 +11,37 @@ from pathlib import Path
 
 from clr_loader import find_dotnet_root
 from loguru import logger
-from pyprojroot import here
 
 DOTNET_MAJOR_MIN = 8
 DOTNET_CHANNEL = "8.0"
-DOTNET_INSTALL_DIR = here() / ".dotnet"
 DOTNET_DOWNLOAD_URL = "https://aka.ms/dotnet/{channel}/dotnet-runtime-{system}-{architecture}.tar.gz"
 DOTNET_RUNTIME_ENV = "ALPHARAW_DOTNET_RUNTIME"
 _SYSTEMS = {"darwin": "osx", "linux": "linux"}
 _ARCHITECTURES = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x64", "amd64": "x64"}
+
+
+def default_install_dir() -> Path:
+    """Return where a downloaded .NET runtime goes.
+
+    Returns
+    -------
+    pathlib.Path
+        ``.dotnet/`` at the root of a source checkout, or ``alphanovo/dotnet`` in the user's cache directory
+        (``$XDG_CACHE_HOME``, else ``~/.cache``) for an installed package.
+
+    Example
+    -------
+    >>> default_install_dir().name in {".dotnet", "dotnet"}
+    True
+    """
+    checkout = Path(__file__).resolve().parents[2]
+    if (checkout / "pyproject.toml").is_file():
+        return checkout / ".dotnet"
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return cache / "alphanovo" / "dotnet"
+
+
+DOTNET_INSTALL_DIR = default_install_dir()
 
 
 def has_dotnet_runtime(dotnet_root: Path) -> bool:

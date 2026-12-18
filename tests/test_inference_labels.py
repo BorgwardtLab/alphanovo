@@ -13,6 +13,7 @@ import torch
 from datasets import DatasetInfo
 from pyarrow import ipc
 
+from alphanovo.cli import inference
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.outputs import InferenceOutput
@@ -22,7 +23,7 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
 )
-from scripts import evaluate_per_file, inference
+from scripts import evaluate_per_file
 
 
 @pytest.fixture(params=["in_memory", "streaming"])
