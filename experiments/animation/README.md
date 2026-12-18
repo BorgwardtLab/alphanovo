@@ -42,5 +42,12 @@ directory; give `MEDIA_DIR` as an absolute path:
 make -C experiments/animation SIZE_PX=1080 MEDIA_DIR=/path/to/output
 ```
 
+The repository README shows a copy of the default render at `assets/alphanovo_overview.gif`;
+replace it after re-rendering:
+
+```bash
+cp outputs/animation/alphanovo_overview.gif assets/
+```
+
 The paper title, step captions, example sequences and colours are constants at the top of
 `overview.py`.

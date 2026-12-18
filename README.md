@@ -7,6 +7,10 @@ peptides that the reference cannot explain. It works in three phases. First, it 
 transformer-based model. Second, it selectively adds novel peptides to the search database. Third, this expanded
 search space is used within established search engines to identify and quantify those peptides.
 
+<p align="center">
+  <img src="assets/alphanovo_overview.gif" width="480" alt="Animation of the three AlphaNovo phases: sequencing a peptide from a mass spectrum, adding peptides the reference cannot explain to the search database, and confirming them with an established search engine">
+</p>
+
 The sequencing model has a shared spectrum encoder and two decoders, one that writes the peptide from the N terminus
 and one from the C terminus. Beam search merges the candidates of both, and a confidence head gives each candidate a
 probability of being correct.
