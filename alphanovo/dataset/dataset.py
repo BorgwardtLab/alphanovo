@@ -240,6 +240,10 @@ class InMemoryDataset(BaseSpectraDataset):
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
 
         files = resolve_hdf_paths(root_dir, limit=limit_loaded_files)
+        if not files:
+            raise FileNotFoundError(
+                f"No HDF speclibs at {root_dir}; an Arrow shard directory needs data.dataset_type=streaming."
+            )
         schemas = {path: available_precursor_columns(path) for path in files}
         for path, schema in schemas.items():
             ColumnConfig.require_precursor_mz_observed(schema, source=path)
