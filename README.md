@@ -144,4 +144,6 @@ licensed under CC BY 4.0, see [`demo/README.md`](https://github.com/MannLabs/alp
 
 ## Cite
 
-A manuscript describing AlphaNovo is in preparation. Citation details will be added here when it is available.
+If you use AlphaNovo, please cite the preprint:
+
+Lebedev, M., Hartout, P. et al. Revealing the hidden proteome with AlphaNovo. bioRxiv (2026). https://doi.org/10.64898/2026.12.17.774742
