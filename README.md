@@ -1,5 +1,10 @@
 # AlphaNovo
 
+<p align="center">
+  <img src="https://huggingface.co/MannLabs/alphanovo/resolve/main/assets/alphanovo_overview.gif" width="480"
+       alt="AlphaNovo reads peptides from mass spectra, adds those the reference cannot explain to the database, and confirms them with established search engines">
+</p>
+
 ## Introduction
 
 AlphaNovo is a discovery engine that couples de novo sequencing to database search and expands the database with
