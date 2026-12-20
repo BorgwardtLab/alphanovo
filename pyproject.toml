@@ -45,6 +45,12 @@ dependencies = [
 readme = "README.md"
 license = {file = "LICENSE"}
 
+[project.urls]
+Repository = "https://github.com/MannLabs/alphanovo"
+Issues = "https://github.com/MannLabs/alphanovo/issues"
+"Model weights" = "https://huggingface.co/MannLabs/alphanovo"
+Preprint = "https://doi.org/10.64898/2026.12.17.774742"
+
 [project.scripts]
 alphanovo-inference = "alphanovo.cli.inference:main"
 
