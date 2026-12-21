@@ -11,7 +11,7 @@ import pandas as pd
 from loguru import logger
 from omegaconf import DictConfig
 
-from alphanovo.dataset.spectra_utils import resolve_hdf_paths
+from alphanovo.dataset.spectra_utils import VALID_HDF_SUFFIXES
 from alphanovo.errors import InputFileError, IsolationWindowMissing
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 from alphanovo.utils.converters.labels import ConversionMode
@@ -133,7 +133,7 @@ def check_inference_inputs(config: DictConfig, peak_paths: list[Path]) -> list[P
 
     ``auto`` becomes ``window`` when every spectrum with a precursor charge has an isolation window
     and ``ppm`` when none has. One mode applies to the whole run, so a mix is an error. Streamed
-    Arrow data is not checked, and ``auto`` becomes ``window`` for it.
+    Arrow data is not checked and leaves ``auto`` unresolved.
 
     Parameters
     ----------
@@ -162,26 +162,25 @@ def check_inference_inputs(config: DictConfig, peak_paths: list[Path]) -> list[P
     if not auto:
         validate_precursor_match_mode(config.inference.precursor_match_mode)
     if config.data.dataset_type == "streaming":
-        if auto:
-            config.inference.precursor_match_mode = "window"
         return peak_paths
 
-    hdf_files = resolve_hdf_paths(peak_paths, limit=config.data.limit_loaded_files)
+    hdf_files = [path for path in sorted(peak_paths) if path.is_file() and path.suffix.lower() in VALID_HDF_SUFFIXES]
+    hdf_files = hdf_files[: config.data.limit_loaded_files]
     if not hdf_files:
         raise FileNotFoundError(
             f"No raw, mzML, MGF or HDF spectra at {', '.join(map(str, peak_paths))}. Arrow shards need "
             "data.dataset_type=streaming and inference.sort_by_precursor_mass=false."
         )
-    counts = pd.DataFrame([_count_spectra(Path(hdf_file), windows=auto) for hdf_file in hdf_files])
+    counts = pd.DataFrame([_count_spectra(hdf_file, windows=auto) for hdf_file in hdf_files])
     uncharged = counts["charged"] == 0
-    uncharged_runs = ", ".join(path.stem for path in counts.loc[uncharged, "path"])
+    uncharged_runs = ", ".join(f"{row.path.stem} ({row.spectra} spectra)" for row in counts[uncharged].itertuples())
     if uncharged.all():
         raise InputFileError(
-            f"None of the {counts['spectra'].sum()} spectra in {uncharged_runs} has a precursor charge, "
-            "so none can be sequenced. Export the spectra again with their charges."
+            f"No spectrum has a precursor charge, so none can be sequenced: {uncharged_runs}. "
+            "Export the spectra again with their charges."
         )
     if uncharged.any():
-        logger.warning(f"No spectrum has a precursor charge, so nothing is sequenced in: {uncharged_runs}")
+        logger.warning(f"Skipped files in which no spectrum has a precursor charge: {uncharged_runs}")
         counts = counts[~uncharged]
 
     if auto:
@@ -208,6 +207,6 @@ def _count_spectra(hdf_file: Path, *, windows: bool) -> dict[str, Path | int]:
         charged = ~np.isnan(charge) & (charge != 0)
         counts = {"path": hdf_file, "spectra": len(charge), "charged": int(charged.sum()), "windowed": 0}
         if windows and validate_isolation_window_completeness(set(precursors), where=str(hdf_file)):
-            values = np.column_stack([precursors[column][:] for column in ISOLATION_WINDOW_COLUMNS])
-            counts["windowed"] = int((charged & ~np.isnan(values.astype(np.float64)).any(axis=1)).sum())
+            values = np.column_stack([precursors[column][:][charged] for column in ISOLATION_WINDOW_COLUMNS])
+            counts["windowed"] = int((~np.isnan(values.astype(np.float64)).any(axis=1)).sum())
     return counts

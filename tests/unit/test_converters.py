@@ -312,6 +312,8 @@ def test_labeled_conversion_rejects_spectra_without_peaks(label_source, tmp_path
     [
         ({}, True),
         ({"m/z array": [], "intensity array": []}, True),
+        ({"defaultArrayLength": 0}, True),
+        ({"defaultArrayLength": 2}, False),
         ({"m/z array": [100.0]}, False),
         ({"m/z array": [], "intensity array": [1.0]}, False),
     ],

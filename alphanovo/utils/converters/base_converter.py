@@ -173,7 +173,7 @@ class BaseSpectrumConverter(ABC):
     @staticmethod
     def has_no_peaks(spectrum: dict) -> bool:
         """
-        Whether a spectrum holds neither m/z nor intensity values.
+        Whether a spectrum neither declares nor holds m/z and intensity values.
 
         Parameters
         ----------
@@ -183,9 +183,13 @@ class BaseSpectrumConverter(ABC):
         Returns
         -------
         bool
-            False if only one of the arrays is empty, which is invalid data rather than an empty scan.
+            False also for invalid data: only one empty array, or no values where mzML declares some.
         """
-        return len(spectrum.get("m/z array", [])) == 0 and len(spectrum.get("intensity array", [])) == 0
+        return (
+            spectrum.get("defaultArrayLength", 0) == 0
+            and len(spectrum.get("m/z array", [])) == 0
+            and len(spectrum.get("intensity array", [])) == 0
+        )
 
     @staticmethod
     def log_spectra_without_peaks(file_name: str, spectrum_count: int) -> None:

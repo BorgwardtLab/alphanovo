@@ -179,6 +179,7 @@ def test_resolve_spectrum_inputs_passes_hdf_inputs_through(tmp_path):
         ("auto", [2, np.nan, 0], [0.7, np.nan, np.nan], "window"),
         ("auto", [2, 3], [np.nan, np.nan], "ppm"),
         ("auto", [2, 3], None, "ppm"),
+        ("auto", [2, 0], ["0.7", "N/A"], "window"),
         ("window", [2, 3], [0.7, np.nan], "window"),
         ("ppm", [2, 3], [0.7, 0.7], "ppm"),
         ("ppm", [2, 3], ["0.7", "N/A"], "ppm"),
@@ -209,9 +210,9 @@ def test_files_without_charges_are_left_out(write_library, caplog):
     uncharged = write_library("uncharged.hdf", [np.nan, 0], None)
     run = write_library("run.hdf", [2], [0.7])
 
-    assert check_inference_inputs(inference_config("auto"), [uncharged, run]) == [run.resolve()]
-    assert "nothing is sequenced in: uncharged" in caplog.text
-    with pytest.raises(InputFileError, match=r"None of the 2 spectra in uncharged has a precursor charge"):
+    assert check_inference_inputs(inference_config("auto"), [uncharged, run]) == [run]
+    assert "no spectrum has a precursor charge: uncharged (2 spectra)" in caplog.text
+    with pytest.raises(InputFileError, match=r"none can be sequenced: uncharged \(2 spectra\)"):
         check_inference_inputs(inference_config("ppm"), [uncharged])
 
 
@@ -220,11 +221,19 @@ def test_missing_input_is_rejected(tmp_path):
         check_inference_inputs(inference_config("auto"), [tmp_path / "absent.hdf"])
 
 
-def test_auto_uses_windows_for_streamed_input(tmp_path):
+def test_linked_libraries_keep_their_name(write_library, tmp_path):
+    """The dataset recognizes HDF files by their suffix, which the target of a link can lack."""
+    link = tmp_path / "run.hdf"
+    link.symlink_to(write_library("blob", [2], [0.7]))
+
+    assert check_inference_inputs(inference_config("auto"), [link]) == [link]
+
+
+def test_streamed_input_is_not_checked(tmp_path):
     config = inference_config("auto", dataset_type="streaming")
 
     assert check_inference_inputs(config, [tmp_path]) == [tmp_path]
-    assert config.inference.precursor_match_mode == "window"
+    assert config.inference.precursor_match_mode == "auto"
 
 
 @pytest.mark.parametrize(("version", "expected"), [("8.0.34", True), ("10.0.1", True), ("6.0.36", False)])

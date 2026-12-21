@@ -44,7 +44,7 @@ def build_config(checkpoint: Path, overrides: list[str]) -> DictConfig:
     settings are left to overrides and recorded per row, since both beam and greedy are valid.
     """
     with initialize_config_dir(config_dir=str(here() / "config"), version_base="1.3"):
-        config = compose(
+        return compose(
             config_name="inference",
             overrides=[
                 f"inference.model.checkpoint={checkpoint}",
@@ -52,9 +52,6 @@ def build_config(checkpoint: Path, overrides: list[str]) -> DictConfig:
                 *overrides,
             ],
         )
-    if config.inference.precursor_match_mode == "auto":
-        config.inference.precursor_match_mode = "window"
-    return config
 
 
 def discover_units(peak_dir: Path) -> list[Path]:
