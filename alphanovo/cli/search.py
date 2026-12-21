@@ -184,13 +184,15 @@ def run_inference_job(config: DictConfig, repository_root: Path, hdf_file: Path)
     hdf_file : pathlib.Path
         Spectrum input for this array task.
     """
+    overrides = list(config.inference.hydra_overrides)
+    if not any(override.startswith("inference=") for override in overrides):
+        overrides.insert(0, "inference.precursor_match_mode=window")
     command = [
         "uv",
         "run",
         "--no-sync",
         "alphanovo-inference",
-        "inference.precursor_match_mode=window",
-        *config.inference.hydra_overrides,
+        *overrides,
         "inference.compute_metrics=false",
         "logs.wandb.enable=false",
         "logs.tb.enable=false",

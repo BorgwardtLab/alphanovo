@@ -10,8 +10,9 @@ for that comparison.
 
 `alphanovo-inference` uses `inference.precursor_match_mode=auto`, which selects `window` when every
 spectrum with a precursor charge has an isolation window and `ppm` when none has. When only some have
-one, it stops before the model loads, because one mode applies to the whole run. The search workflows
-and `scripts/evaluate_per_file.py` use `window`. Inference sets
+one, it stops before the model loads, because one mode applies to the whole run. Streamed Arrow data uses
+`window`, and so do the search workflows and `scripts/evaluate_per_file.py` unless their settings select
+a mode. Inference sets
 `model.use_constraints=false`: beam search runs without AlphaNovo's logits
 processors, and a candidate outside the selected bounds stays in the output with a
 confidence penalty of 1.0. `config/inference.yaml` sets 10 beams per decode direction
@@ -53,8 +54,8 @@ the isotope errors considered with either type of matching bound.
 
 ## Missing or invalid isolation windows
 
-The isolation window is only required at inference in `window` mode, and it is
-enforced at a single point: the scoring chokepoint (collate, decoding, metrics, and
+The isolation window is only required at inference in `window` mode. `auto` checks the
+windows of HDF input before the model loads; after that they are enforced at a single point: the scoring chokepoint (collate, decoding, metrics, and
 external evaluation, all via `validate_isolation_window_tensor`).
 
 Everything upstream is deliberately lenient and never aborts on a window problem:
@@ -96,9 +97,9 @@ to width.
 
 Missing, partial, nonnumeric, nonfinite, or negative-offset MGF metadata becomes
 `NaN` in all three HDF columns. Conversion continues and emits at most one summary
-warning per file. If AlphaNovo inference uses an affected spectrum, select
-`inference.precursor_match_mode=ppm`; the default window mode rejects that row. This
-restriction does not define how other HDF consumers may process the file.
+warning per file. With `auto`, AlphaNovo inference matches a file without any window in `ppm` mode
+and stops when only some spectra lack one; select `inference.precursor_match_mode=ppm` to use
+such a file. This restriction does not define how other HDF consumers may process the file.
 
 ## Why `ppm` loses recall
 

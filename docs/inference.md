@@ -34,7 +34,8 @@ search runs without AlphaNovo's logits processors, and a candidate whose mass fa
 outside the precursor bounds receives a confidence penalty of 1.0. `auto` takes the bounds
 from the isolation windows (`window`) when every spectrum has one, and from
 `inference.precursor_mass_tol` around the reported precursor m/z (`ppm`) when none has; it
-stops before the model loads when only some have one.
+stops before the model loads when only some have one. Streamed Arrow data always uses `window`
+with `auto`.
 Window mode requires complete `isolation_window_target_mz`,
 `isolation_window_lower_offset`, and `isolation_window_upper_offset` values for
 every spectrum; missing or invalid rows are preserved as `NaN` during conversion and
@@ -105,9 +106,9 @@ clone; set `DOTNET_ROOT` to use another installation. Use of RawFileReader is su
 charge, isolation window and centroided peaks of each MS2 scan are those that ThermoRawFileParser writes to mzML.
 A raw file with MS2 scans that are not data-dependent, such as a DIA acquisition, is rejected.
 
-Spectra without peaks are skipped when a raw, mzML or MGF file is read, and spectra without a precursor charge when
-they are loaded; the log gives both numbers. Input in which no spectrum has a charge stops the run. The last line
-of the log gives the number of sequenced spectra, how many have a best candidate with a `calibrated_score` of at
+Spectra without peaks are skipped when a raw, mzML or MGF file is first read, and spectra without a precursor charge
+in every run; the log gives both numbers. If no spectrum of the raw, mzML, MGF or HDF input has a charge, the run stops.
+The last line of the log gives the number of sequenced spectra, how many have a best candidate with a `calibrated_score` of at
 least 0.9, and the path of the predictions.
 
 The run writes `<name>_predictions.csv` with one row per predicted peptide;
@@ -166,9 +167,10 @@ uv run python scripts/preprocessing/convert_hdf_arrow.py arrow-to-hdf --input ou
 Every converter accepts `--mode labeled` (the default) and `--mode spectra-only`.
 Labeled conversion preserves valid labels, including chemistry outside the training
 alphabet. Missing labels remain absent; invalid supplied labels fail the affected file
-before replacing its output, and so do spectra without peaks. Spectra-only conversion skips
-spectra without peaks with a warning and discards all labels without parsing them; MGF output omits `SEQ`, while HDF/Arrow output has empty label
-columns and `nAA=0`.
+before replacing its output. Spectra-only conversion discards all labels without
+parsing them; MGF output omits `SEQ`, while HDF/Arrow output has empty label
+columns and `nAA=0`. When reading raw, mzML or MGF files, labeled conversion stops at spectra
+without peaks, and spectra-only conversion skips them with a warning.
 
 HDF and Arrow files store the precursor m/z reported by the acquisition as
 `precursor_mz_observed`. Model inputs, MGF export and prediction export read only that

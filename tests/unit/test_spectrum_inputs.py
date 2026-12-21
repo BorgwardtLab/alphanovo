@@ -6,11 +6,9 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pandas as pd
-import pyarrow as pa
 import pytest
 from alphabase.spectral_library.flat import SpecLibFlat
 from omegaconf import DictConfig, OmegaConf
-from pyarrow import ipc
 from pyprojroot import here
 
 from alphanovo.errors import AcquisitionNotDataDependent, InputFileError, IsolationWindowMissing
@@ -60,7 +58,7 @@ def spectrum_dir(tmp_path) -> Path:
 def write_library(tmp_path):
     """Write the precursor charges of a library and the lower offsets of its isolation windows."""
 
-    def write(name: str, charges: list[float], offsets: list[float] | None) -> Path:
+    def write(name: str, charges: list[float], offsets: list[float] | list[str] | None) -> Path:
         path = tmp_path / name
         with h5py.File(path, "w") as handle:
             precursors = handle.create_group("library/precursor_df")
@@ -181,11 +179,12 @@ def test_resolve_spectrum_inputs_passes_hdf_inputs_through(tmp_path):
         ("auto", [2, np.nan, 0], [0.7, np.nan, np.nan], "window"),
         ("auto", [2, 3], [np.nan, np.nan], "ppm"),
         ("auto", [2, 3], None, "ppm"),
-        ("window", [2, 3], [0.7, 0.7], "window"),
-        ("ppm", [2, 3], [0.7, np.nan], "ppm"),
+        ("window", [2, 3], [0.7, np.nan], "window"),
+        ("ppm", [2, 3], [0.7, 0.7], "ppm"),
+        ("ppm", [2, 3], ["0.7", "N/A"], "ppm"),
     ],
 )
-def test_precursor_match_mode_follows_the_isolation_windows(write_library, mode, charges, offsets, expected):
+def test_auto_follows_the_isolation_windows_and_other_modes_are_kept(write_library, mode, charges, offsets, expected):
     """Only spectra with a charge decide, because the others are not sequenced."""
     config = inference_config(mode)
 
@@ -194,22 +193,26 @@ def test_precursor_match_mode_follows_the_isolation_windows(write_library, mode,
     assert config.inference.precursor_match_mode == expected
 
 
-@pytest.mark.parametrize(("mode", "offsets"), [("auto", [0.7, np.nan]), ("window", None)])
-def test_missing_isolation_windows_stop_the_run(write_library, mode, offsets):
-    paths = [write_library("windows.hdf", [2, 3], [0.7, 0.7]), write_library("run.hdf", [2, 3], offsets)]
+def test_auto_rejects_a_mix_of_spectra_with_and_without_windows(write_library):
+    paths = [write_library("windows.hdf", [2, 3], [0.7, 0.7]), write_library("run.hdf", [2, 3], [0.7, np.nan])]
 
-    with pytest.raises(IsolationWindowMissing, match=r"window: run \([12] of 2\).*precursor_match_mode=ppm"):
-        check_inference_inputs(inference_config(mode), paths)
+    with pytest.raises(IsolationWindowMissing, match=r"window: run \(1 of 2\).*precursor_match_mode=ppm"):
+        check_inference_inputs(inference_config("auto"), paths)
 
 
-def test_input_without_charges_is_rejected(write_library, caplog):
+def test_unknown_precursor_match_mode_is_rejected(write_library):
+    with pytest.raises(ValueError, match=r"precursor_match_mode must be one of .*'PPM'"):
+        check_inference_inputs(inference_config("PPM"), [write_library("run.hdf", [2], [0.7])])
+
+
+def test_files_without_charges_are_left_out(write_library, caplog):
     uncharged = write_library("uncharged.hdf", [np.nan, 0], None)
+    run = write_library("run.hdf", [2], [0.7])
 
+    assert check_inference_inputs(inference_config("auto"), [uncharged, run]) == [run.resolve()]
+    assert "nothing is sequenced in: uncharged" in caplog.text
     with pytest.raises(InputFileError, match=r"None of the 2 spectra in uncharged has a precursor charge"):
         check_inference_inputs(inference_config("ppm"), [uncharged])
-
-    check_inference_inputs(inference_config("ppm"), [uncharged, write_library("run.hdf", [2], None)])
-    assert "nothing is sequenced in: uncharged" in caplog.text
 
 
 def test_missing_input_is_rejected(tmp_path):
@@ -217,16 +220,11 @@ def test_missing_input_is_rejected(tmp_path):
         check_inference_inputs(inference_config("auto"), [tmp_path / "absent.hdf"])
 
 
-@pytest.mark.parametrize(("columns", "expected"), [(ISOLATION_WINDOW_COLUMNS, "window"), ((), "ppm")])
-def test_streamed_input_is_judged_by_its_columns(tmp_path, columns, expected):
-    table = pa.table({"charge": [2], **{column: [0.7] for column in columns}})
-    with ipc.new_stream(tmp_path / "data-00000-of-00001.arrow", table.schema) as writer:
-        writer.write_table(table)
+def test_auto_uses_windows_for_streamed_input(tmp_path):
     config = inference_config("auto", dataset_type="streaming")
 
-    check_inference_inputs(config, [tmp_path])
-
-    assert config.inference.precursor_match_mode == expected
+    assert check_inference_inputs(config, [tmp_path]) == [tmp_path]
+    assert config.inference.precursor_match_mode == "window"
 
 
 @pytest.mark.parametrize(("version", "expected"), [("8.0.34", True), ("10.0.1", True), ("6.0.36", False)])

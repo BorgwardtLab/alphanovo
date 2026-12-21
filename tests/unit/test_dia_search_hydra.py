@@ -164,6 +164,23 @@ def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, execut
     assert manifest["job_ids"] == job_ids
 
 
+@pytest.mark.parametrize(
+    ("hydra_overrides", "pinned"), [(["model.n_beams=5"], True), (["inference=nine_sp_filtered"], False)]
+)
+def test_inference_job_requires_windows_unless_a_preset_sets_the_mode(
+    dia_config, monkeypatch, tmp_path, hydra_overrides, pinned
+) -> None:
+    run = Mock()
+    monkeypatch.setattr(search.subprocess, "run", run)
+    dia_config.inference.hydra_overrides = hydra_overrides
+
+    search.run_inference_job(dia_config, tmp_path, tmp_path / "run.hdf")
+
+    command = run.call_args.args[0]
+    assert ("inference.precursor_match_mode=window" in command) is pinned
+    assert hydra_overrides[0] in command
+
+
 def test_submit_pipeline_stops_at_failed_submission(dia_config, monkeypatch, executors, speclib_python) -> None:
     executors[2].submit.side_effect = RuntimeError("submission failed")
     monkeypatch.setattr(

@@ -171,6 +171,23 @@ class BaseSpectrumConverter(ABC):
             )
 
     @staticmethod
+    def has_no_peaks(spectrum: dict) -> bool:
+        """
+        Whether a spectrum holds neither m/z nor intensity values.
+
+        Parameters
+        ----------
+        spectrum : dict
+            Spectrum as read by Pyteomics.
+
+        Returns
+        -------
+        bool
+            False if only one of the arrays is empty, which is invalid data rather than an empty scan.
+        """
+        return len(spectrum.get("m/z array", [])) == 0 and len(spectrum.get("intensity array", [])) == 0
+
+    @staticmethod
     def log_spectra_without_peaks(file_name: str, spectrum_count: int) -> None:
         """
         Warn once per file about spectra that conversion left out because they have no peaks.
@@ -210,7 +227,7 @@ class BaseSpectrumConverter(ABC):
             Name for output file
         """
         if len(precursor_list) == 0 or len(fragment_mz) == 0:
-            raise ValueError("No precursor or fragment data to save.")
+            raise ValueError(f"No spectra with peaks to save as {output_filename}.")
         if len(fragment_mz) != len(fragment_intensity):
             raise ValueError("Fragment m/z and intensity buffers have mismatched lengths.")
 

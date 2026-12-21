@@ -307,6 +307,19 @@ def test_labeled_conversion_rejects_spectra_without_peaks(label_source, tmp_path
     assert not path.with_suffix(".hdf").exists()
 
 
+@pytest.mark.parametrize(
+    ("spectrum", "expected"),
+    [
+        ({}, True),
+        ({"m/z array": [], "intensity array": []}, True),
+        ({"m/z array": [100.0]}, False),
+        ({"m/z array": [], "intensity array": [1.0]}, False),
+    ],
+)
+def test_only_spectra_without_any_values_count_as_empty(spectrum, expected):
+    assert BaseSpectrumConverter.has_no_peaks(spectrum) is expected
+
+
 def test_spectra_only_conversion_skips_spectra_without_peaks(label_source, tmp_path, caplog):
     converter, path = label_source(["PEPTIDE", "PEPTIDE"], missing_peaks=True)
     assert converter.process_single_file(path, tmp_path, mode=ConversionMode.SPECTRA_ONLY) == 1

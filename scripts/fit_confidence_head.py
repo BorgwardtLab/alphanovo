@@ -32,7 +32,7 @@ def main(config: DictConfig) -> None:
     output_path = Path(config.confidence_head.output)
     configure_logging(output_path.with_suffix(".log"), level=config.logs.level)
     peak_paths, _ = resolve_peak_paths(config.confidence_head.spectra)
-    check_inference_inputs(config, peak_paths)
+    peak_paths = check_inference_inputs(config, peak_paths)
     controller = ModelController(config)
     controller.fit_confidence_head(peak_paths, output_path)
 
