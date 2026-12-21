@@ -4,7 +4,11 @@ import pytest
 from omegaconf import OmegaConf
 
 from alphanovo.cli import candidate_selection
-from alphanovo.utils.data import PREDICTION_COLUMN_CALIBRATED_SCORE, PREDICTION_COLUMN_UNCALIBRATED_SCORE
+from alphanovo.utils.data import (
+    PREDICTION_COLUMN_CALIBRATED_SCORE,
+    PREDICTION_COLUMN_UNCALIBRATED_SCORE,
+    calibrated_score_cutoff,
+)
 from alphanovo.utils.fasta_mapping import parse_fasta
 
 
@@ -24,7 +28,7 @@ def test_calibrated_score_cutoff(scores, predicted_error, threshold):
 
     The cutoff is inclusive, so predictions tied with the last accepted one are accepted with it.
     """
-    assert candidate_selection._calibrated_score_cutoff(np.array(scores), predicted_error) == threshold
+    assert calibrated_score_cutoff(np.array(scores), predicted_error) == threshold
 
 
 def run_candidate_selection(config, path) -> pd.DataFrame:
