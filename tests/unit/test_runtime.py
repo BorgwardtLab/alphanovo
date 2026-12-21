@@ -89,6 +89,12 @@ class TestInferenceConfig:
 class TestModelControllerInit:
     """Test ModelController initialization."""
 
+    @pytest.mark.parametrize(("mode", "expected"), [("auto", "window"), ("ppm", "ppm")])
+    def test_unresolved_precursor_matching_uses_windows(self, minimal_config, mode, expected):
+        minimal_config.inference.precursor_match_mode = mode
+
+        assert ModelController(minimal_config).config.inference.precursor_match_mode == expected
+
     def test_init_basic(self, minimal_config):
         """Test basic initialization."""
         controller = ModelController(minimal_config)
