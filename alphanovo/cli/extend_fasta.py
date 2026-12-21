@@ -29,6 +29,7 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_CALIBRATED_SCORE,
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
+    PREDICTION_COLUMN_UNCALIBRATED_SCORE,
 )
 from alphanovo.utils.fasta_mapping import appended_accession, load_reference_fasta
 from alphanovo.utils.logging import configure_logging
@@ -80,7 +81,7 @@ def resolve_prediction_paths(patterns: Iterable[str]) -> list[Path]:
 def _scored_prediction_rows(path: Path, options: FilterOptions) -> tuple[pd.DataFrame, int, pd.Series]:
     """Read rows passing the score filter and mark the fully covered observations."""
     sequence_columns = [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_PEPTIDE_MODIFIED]
-    columns = list(sequence_columns)
+    columns = [*sequence_columns, PREDICTION_COLUMN_UNCALIBRATED_SCORE]
     if options.use_anchor_bags or options.require_full_coverage:
         columns.append(PREDICTION_COLUMN_BAGS)
     available_columns = set(pd.read_csv(path, nrows=0).columns)
@@ -139,14 +140,15 @@ def _appended_entries(
     peptide_to_samples: dict[str, set[str]] | None,
     prefix: str,
     noncanonical: dict[str, ReferenceMatch],
+    spellings: dict[str, list[str]],
 ) -> dict[str, dict]:
     """Number novel peptides, then the distinct reference spellings of the noncanonical matches."""
     samples = peptide_to_samples or {}
     entries = {
         f"{prefix}_{index}": {
             "class": "novel",
-            "sequence": peptide,
-            "predicted_sequences": [peptide],
+            "sequence": spellings.get(peptide, [peptide])[0],
+            "predicted_sequences": spellings.get(peptide, [peptide]),
             "matched_protein": None,
             "noncanonical_proteins": [],
             "samples": sorted(samples.get(peptide, ())),
@@ -160,7 +162,7 @@ def _appended_entries(
         entries[f"{prefix}_nc_{index}"] = {
             "class": "noncanonical",
             "sequence": sequence,
-            "predicted_sequences": predicted,
+            "predicted_sequences": [spelling for p in predicted for spelling in spellings.get(p, [p])],
             "matched_protein": noncanonical[predicted[0]].protein,
             "noncanonical_proteins": sorted({protein for p in predicted for protein in noncanonical[p].proteins}),
             "forms": [
@@ -179,6 +181,7 @@ def _append_to_fasta(  # noqa: PLR0913
     peptide_to_samples: dict[str, set[str]] | None = None,
     prefix: str = "alphanovo",
     noncanonical: dict[str, ReferenceMatch] | None = None,
+    spellings: dict[str, list[str]] | None = None,
 ) -> dict[str, dict]:
     """Write an augmented FASTA containing the original records and new peptides.
 
@@ -198,6 +201,8 @@ def _append_to_fasta(  # noqa: PLR0913
     noncanonical : dict[str, ReferenceMatch] | None
         Predicted peptides explained only by noncanonical entries, appended once per
         reference spelling as ``{prefix}_nc_{n}``.
+    spellings : dict[str, list[str]] | None
+        Predicted I/L spellings of each peptide; a novel peptide is written in the first.
 
     Returns
     -------
@@ -205,7 +210,7 @@ def _append_to_fasta(  # noqa: PLR0913
         Appended accession mapped to its class, sequence, predicted sequences,
         matched entries and samples.
     """
-    entries = _appended_entries(peptides, peptide_to_samples, prefix, noncanonical or {})
+    entries = _appended_entries(peptides, peptide_to_samples, prefix, noncanonical or {}, spellings or {})
     with output_fasta_path.open("w", encoding="utf-8") as handle:
         for input_fasta_path in input_fasta_paths:
             if str(input_fasta_path).lower().endswith(".gz"):
@@ -266,6 +271,7 @@ class _AggregatedData:
     rows_passed_coverage: int
     peptide_to_samples: dict[str, set[str]] = field(default_factory=dict)
     peptide_to_modified: dict[str, set[str]] = field(default_factory=dict)
+    spelling_scores: dict[str, dict[str, float]] = field(default_factory=dict)
     covered: set[str] = field(default_factory=set)
 
 
@@ -279,6 +285,7 @@ def _aggregate_predictions(
     summary_entries: list[str] = []
     peptide_to_samples: dict[str, set[str]] = defaultdict(set)
     peptide_to_modified: dict[str, set[str]] = defaultdict(set)
+    spelling_scores: dict[str, dict[str, float]] = defaultdict(dict)
     covered: set[str] = set()
     rows_total = 0
     rows_passed_score = 0
@@ -297,6 +304,10 @@ def _aggregate_predictions(
         for unmodified, modified in zip(file_peptides, file_modified, strict=True):
             if unmodified:
                 peptide_to_modified[unmodified].add(modified)
+        file_spellings = frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str).str.strip().str.upper()
+        for spelling, score in frame[PREDICTION_COLUMN_UNCALIBRATED_SCORE].groupby(file_spellings).max().items():
+            scores = spelling_scores[normalize_peptide_sequence(spelling)]
+            scores[spelling] = max(score, scores.get(spelling, score))
         peptides.extend(file_peptides)
         bags.extend(file_bags)
         summary_entries.append(
@@ -328,6 +339,7 @@ def _aggregate_predictions(
         rows_passed_coverage=rows_passed_coverage,
         peptide_to_samples=dict(peptide_to_samples),
         peptide_to_modified=dict(peptide_to_modified),
+        spelling_scores=dict(spelling_scores),
         covered=covered,
     )
 
@@ -358,6 +370,7 @@ class FilterResult:
 
     novel_peptides: list[str]
     peptide_to_samples: dict[str, set[str]]
+    spellings: dict[str, list[str]]
     stats: FilterStats
     noncanonical: dict[str, ReferenceMatch]
     reference_forms: pd.DataFrame
@@ -418,6 +431,7 @@ def filter_novel_peptides(
         return FilterResult(
             novel_peptides=[],
             peptide_to_samples={},
+            spellings={},
             stats=empty_stats,
             noncanonical={},
             reference_forms=pd.DataFrame(columns=REFERENCE_FORM_COLUMNS),
@@ -473,6 +487,11 @@ def filter_novel_peptides(
     return FilterResult(
         novel_peptides=novel_peptides,
         peptide_to_samples={peptide: data.peptide_to_samples[peptide] for peptide in [*novel_peptides, *noncanonical]},
+        spellings={
+            peptide: sorted(scores, key=lambda spelling: (-scores[spelling], spelling))
+            for peptide in [*novel_peptides, *noncanonical]
+            for scores in [data.spelling_scores[peptide]]
+        },
         stats=stats,
         noncanonical=noncanonical,
         reference_forms=forms,
@@ -576,6 +595,7 @@ def extend_fasta(  # noqa: PLR0913
         result.peptide_to_samples,
         prefix=prefix,
         noncanonical=result.noncanonical,
+        spellings=result.spellings,
     )
     output_fasta_path.with_suffix(".extend_manifest.json").write_text(json.dumps(entries, indent=1) + "\n")
     result.reference_forms.to_csv(output_fasta_path.with_suffix(".reference_forms.tsv"), sep="\t", index=False)

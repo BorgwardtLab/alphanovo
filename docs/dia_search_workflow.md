@@ -167,7 +167,7 @@ The `speclib.mode` setting selects library generation and DIA-NN digestion behav
 
 Both modes add appended peptides intact, whether or not they contain internal K or R.
 
-FASTA extension filters each prediction independently, retaining overlapping novel peptides such as `PEPTIDEK` and `MPEPTIDEK`. Duplicate sequences, including I/L-equivalent predictions, merge with their sample IDs.
+FASTA extension filters each prediction independently, retaining overlapping novel peptides such as `PEPTIDEK` and `MPEPTIDEK`. Duplicate sequences, including I/L-equivalent predictions, merge with their sample IDs, and the peptide is written in the spelling with the highest `uncalibrated_score`; `calibrated_score` treats I and L as the same residue.
 
 Appended peptides retain leading methionines and must meet peptide-length and precursor m/z limits.
 

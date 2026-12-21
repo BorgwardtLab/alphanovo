@@ -116,7 +116,7 @@ def test_selection_uses_each_acquisition_cutoff_in_extended_fasta(plasma_config)
     assert not (output / "selection/extended.fasta").exists()
     dda_selection._extend(prepared)
     entries = parse_fasta(output / "selection/extended.fasta")
-    assert set(entries.values()) == {"PEPTIDEK", "AAAAAAAAR", "IIIIIIIIK"}
+    assert set(entries.values()) == {"PEPTIDEK", "AAAAAAAAR", "LLLLLLLLK"}
     assert json.loads((output / "selection/fasta_stats.json").read_text())["appended"] == 2
     pd.testing.assert_frame_equal(accepted, pd.read_csv(output / "selection/accepted_predictions.csv"))
     pd.testing.assert_frame_equal(thresholds, pd.read_csv(output / "selection/thresholds.csv", index_col="group"))

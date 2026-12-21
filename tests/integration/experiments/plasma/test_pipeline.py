@@ -281,6 +281,7 @@ def test_projection_uses_configured_retained_fasta_without_control_or_dropped_pa
         {
             "peptide_prediction_detokenized": ["ALVPFTYVK", "ALVPFTYVKAAA"],
             "peptide_prediction_detokenized_unmodified": ["ALVPFTYVK", "ALVPFTYVKAAA"],
+            "uncalibrated_score": [score, score],
             "calibrated_score": [score, score],
             "raw_name": ["plasma_Ind1_A1"] * 2,
             "sequence_with_bags": ["ALVPF[TY]VK", "ALVP[FTY]VKAAA"],

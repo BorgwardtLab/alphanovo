@@ -25,6 +25,8 @@ def write_predictions(path: Path, columns: dict[str, list]) -> None:
     frame = pd.DataFrame(columns)
     if "peptide_prediction_detokenized" not in frame:
         frame["peptide_prediction_detokenized"] = frame["peptide_prediction_detokenized_unmodified"].str.upper()
+    if "uncalibrated_score" not in frame:
+        frame["uncalibrated_score"] = frame["calibrated_score"]
     frame.to_csv(path, index=False)
 
 
@@ -150,7 +152,7 @@ def test_peptides_reaching_only_noncanonical_entries_are_appended_in_reference_s
     assert manifest["alphanovo_nc_1"] | {"samples": []} == {
         "class": "noncanonical",
         "sequence": "WAILNGK",
-        "predicted_sequences": ["WAIINGK"],
+        "predicted_sequences": ["WALLNGK"],
         "matched_protein": "orf_1",
         "noncanonical_proteins": ["orf_1", "orf_2"],
         "forms": [{"mods": "", "mod_sites": ""}],
@@ -328,6 +330,31 @@ def test_score_cutoff_reads_the_calibrated_score(
     assert [sequence for name, sequence in entries.items() if name.startswith("a|alphanovo_")] == appended
 
 
+def test_appended_peptide_keeps_the_spelling_with_the_highest_decoder_score(
+    extend_fasta_paths: tuple[Path, Path, Path],
+) -> None:
+    fasta_path, predictions_path, output_path = extend_fasta_paths
+    write_fasta(fasta_path, {"prot1": "AAAAAKGGGGGR"})
+    write_predictions(
+        predictions_path,
+        {
+            "peptide_prediction_detokenized_unmodified": ["TQHHEIYK", "TQHHELYK", "TQHHELYK"],
+            "uncalibrated_score": [0.94, 0.88, 0.95],
+            "calibrated_score": [0.99, 0.98, 0.98],
+        },
+    )
+
+    result = extend_fasta(
+        [str(predictions_path)], [fasta_path], output_path, FilterOptions(score_min=0.9, use_anchor_bags=False)
+    )
+
+    assert result.novel_peptides == ["TQHHEIYK"]
+    entries = read_fasta_entries(output_path)
+    assert [sequence for name, sequence in entries.items() if name.startswith("a|alphanovo_")] == ["TQHHELYK"]
+    manifest = json.loads(output_path.with_suffix(".extend_manifest.json").read_text())
+    assert manifest["alphanovo_1"]["predicted_sequences"] == ["TQHHELYK", "TQHHEIYK"]
+
+
 def test_score_cutoff_rejects_predictions_without_a_calibrated_score(
     extend_fasta_paths: tuple[Path, Path, Path],
 ) -> None:
@@ -467,6 +494,7 @@ class TestIndependentPeptideFiltering:
                 {
                     "peptide_prediction_detokenized_unmodified": peptides,
                     "peptide_prediction_detokenized": peptides,
+                    "uncalibrated_score": [0.95] * len(peptides),
                     "calibrated_score": [0.95] * len(peptides),
                     "raw_name": f"20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_{sample}",
                 }
@@ -666,7 +694,7 @@ class TestIndependentPeptideFiltering:
 
         # Only the unrelated peptide should be added (I/L normalized)
         assert len(novel_entries) == 1
-        assert next(iter(novel_entries.values())) == "TOTAIIYNOVEI"
+        assert next(iter(novel_entries.values())) == "TOTALLYNOVEL"
 
     def test_mass_equivalent_substring_match_does_not_remove_superstring(self, extend_fasta_paths):
         """Mass-equivalent matching excludes only the matching prediction."""

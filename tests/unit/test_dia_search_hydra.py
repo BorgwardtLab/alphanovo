@@ -122,6 +122,7 @@ def test_extend_fasta_filters_composed_reference_alternatives(
             "peptide_prediction_detokenized_unmodified": ["VEIIANDQGDR"],
             "peptide_prediction_detokenized": ["VEIIANDQGDR"],
             "sequence_with_bags": ["VEIIANDQGDR"],
+            "uncalibrated_score": [0.95],
             "calibrated_score": [0.95],
         }
     ).to_csv(predictions, index=False)

@@ -152,8 +152,8 @@ def test_selection_sets_aside_predictions_without_residue_sequence(selection_con
 @pytest.mark.parametrize(
     ("filtering", "predicted_error", "full_coverage", "expected"),
     [
-        ("pooled", 0.05, False, {"ACDEFGHIK", "VVVVVVVVK", "KIMNPQRST", "FFFFFFFFK", "TTTTTTTTK"}),
-        ("group", 0.05, False, {"ACDEFGHIK", "VVVVVVVVK", "KIMNPQRST", "TTTTTTTTK"}),
+        ("pooled", 0.05, False, {"ACDEFGHIK", "VVVVVVVVK", "KLMNPQRST", "FFFFFFFFK", "TTTTTTTTK"}),
+        ("group", 0.05, False, {"ACDEFGHIK", "VVVVVVVVK", "KLMNPQRST", "TTTTTTTTK"}),
         ("group", 0.05, True, {"ACDEFGHIK", "VVVVVVVVK", "TTTTTTTTK"}),
         ("pooled", 0, False, {"TTTTTTTTK"}),
     ],
