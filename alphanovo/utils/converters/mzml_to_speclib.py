@@ -199,7 +199,8 @@ class MzMLParser(BaseSpectrumConverter):
 
         Notes
         -----
-        Invalid spectrum data stops conversion before writing the output file in either
+        Invalid spectrum data stops conversion before writing the output file. Spectra
+        without peaks stop labeled conversion and are skipped with a warning in ``spectra-only``
         mode. Missing peptide labels leave the spectrum unlabeled; invalid supplied
         labels stop labeled conversion before writing the output file.
 
@@ -208,6 +209,7 @@ class MzMLParser(BaseSpectrumConverter):
         """
         mode = ConversionMode(mode)
         precursor_list = []
+        spectrum_count_without_peaks = 0
         fragment_mz = array("d")
         fragment_intensity = array("d")
 
@@ -216,6 +218,9 @@ class MzMLParser(BaseSpectrumConverter):
         with mzml.MzML(str(file_path), use_index=False, iterative=True) as mzml_reader:
             for spectrum_index, spectrum in enumerate(tqdm(mzml_reader, desc=f"Processing {file_path.name}")):
                 if spectrum.get("ms level", None) != 2:
+                    continue
+                if not mode.preserves_labels and len(spectrum.get("m/z array", [])) == 0:
+                    spectrum_count_without_peaks += 1
                     continue
                 sequence = spectrum.get("seq")
                 spectrum_id = spectrum.get("id", spectrum_index)
@@ -253,6 +258,7 @@ class MzMLParser(BaseSpectrumConverter):
                         f"Invalid spectrum {spectrum_id!r} (index {spectrum_index}) in {file_path}: {error}"
                     ) from error
 
+        cls.log_spectra_without_peaks(file_path.name, spectrum_count_without_peaks)
         cls.log_conversion_summary(file_path.name, precursor_list)
         logger.info(
             "{}: {} spectra use the instrument isolation target; {} have unknown acquisition charge",

@@ -167,7 +167,7 @@ def label_source(request, tmp_path, monkeypatch):
                 {
                     **_mzml_spectrum(include_peaks=not missing_peaks or index == 10, scan_id=f"scan={index}"),
                     "seq": label,
-                    "m/z array": [100.0 + index, 200.0 + index],
+                    "m/z array": [] if missing_peaks and index > 10 else [100.0 + index, 200.0 + index],
                 }
                 for index, label in enumerate(labels, start=10)
             ]
@@ -300,12 +300,20 @@ def test_conversion_propagates_unexpected_label_errors(label_source, tmp_path, m
     assert not path.with_suffix(".hdf").exists()
 
 
-@pytest.mark.parametrize("mode", list(ConversionMode))
-def test_conversion_rejects_invalid_spectrum_data(label_source, tmp_path, mode):
+def test_labeled_conversion_rejects_spectra_without_peaks(label_source, tmp_path):
     converter, path = label_source(["PEPTIDE", "PEPTIDE"], missing_peaks=True)
     with pytest.raises(ValueError, match=r"Invalid spectrum.*11.*missing"):
-        converter.process_single_file(path, tmp_path, mode=mode)
+        converter.process_single_file(path, tmp_path, mode=ConversionMode.LABELED)
     assert not path.with_suffix(".hdf").exists()
+
+
+def test_spectra_only_conversion_skips_spectra_without_peaks(label_source, tmp_path, caplog):
+    converter, path = label_source(["PEPTIDE", "PEPTIDE"], missing_peaks=True)
+    assert converter.process_single_file(path, tmp_path, mode=ConversionMode.SPECTRA_ONLY) == 1
+    library = SpecLibFlat()
+    library.load_hdf(str(path.with_suffix(".hdf")))
+    assert library.precursor_df["spec_idx"].tolist() == [10]
+    assert f"{path.name}: skipped 1 MS2 spectra without peaks" in caplog.text
 
 
 @pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])

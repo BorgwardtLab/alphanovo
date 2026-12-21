@@ -46,7 +46,7 @@ class TestInferenceConfig:
         assert cfg.model.num_return_sequences == 4
         assert cfg.model.prediction_method == "constrained"
         assert cfg.model.use_constraints is False
-        assert cfg.inference.precursor_match_mode == "window"
+        assert cfg.inference.precursor_match_mode == "auto"
         assert cfg.inference.deterministic is False
         assert cfg.preprocessing.min_intensity == 0.0
         assert cfg.training.multi_objective.enabled is False

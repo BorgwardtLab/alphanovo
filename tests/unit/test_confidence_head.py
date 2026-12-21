@@ -361,7 +361,11 @@ def test_fit_adds_or_replaces_the_head_inference_loads(tmp_path) -> None:
         )
         inference_config = compose(
             config_name="inference",
-            overrides=[f"inference.model.checkpoint={tmp_path / 'with_head.ckpt'}", *overrides],
+            overrides=[
+                f"inference.model.checkpoint={tmp_path / 'with_head.ckpt'}",
+                "inference.precursor_match_mode=window",
+                *overrides,
+            ],
         )
         refit_config = compose(
             config_name="inference",
