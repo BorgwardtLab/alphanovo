@@ -35,8 +35,8 @@ uv sync
 
 `uv sync` installs the dependency versions pinned in `uv.lock`, among them PyTorch 2.10 on Linux and PyTorch 2.15 on
 macOS. A fresh installation takes about two minutes. The figure and analysis code also needs
-`uv sync --extra figures`. In a clone, put `uv run` in front of `hf` and
-`alphanovo-inference` below; the demo file is already in `demo/`.
+`uv sync --extra figures`. In a clone, put `uv run` in front of the `hf`,
+`alphanovo-inference` and `alphanovo` commands below; the demo file is already in `demo/`.
 
 On an NVIDIA GPU, `uv sync --extra flash` adds flash-attn, which inference uses for faster attention when it is
 installed. Training requires it.
