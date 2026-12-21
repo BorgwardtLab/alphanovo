@@ -304,6 +304,9 @@ def _aggregate_predictions(
         for unmodified, modified in zip(file_peptides, file_modified, strict=True):
             if unmodified:
                 peptide_to_modified[unmodified].add(modified)
+        unscored = int(frame[PREDICTION_COLUMN_UNCALIBRATED_SCORE].isna().sum())
+        if unscored:
+            raise ValueError(f"{unscored} predictions in {path} have no {PREDICTION_COLUMN_UNCALIBRATED_SCORE}.")
         file_spellings = frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str).str.strip().str.upper()
         for spelling, score in frame[PREDICTION_COLUMN_UNCALIBRATED_SCORE].groupby(file_spellings).max().items():
             scores = spelling_scores[normalize_peptide_sequence(spelling)]

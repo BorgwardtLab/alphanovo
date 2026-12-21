@@ -371,6 +371,25 @@ def test_score_cutoff_rejects_predictions_without_a_calibrated_score(
     assert not output_path.exists()
 
 
+def test_retained_predictions_need_a_decoder_score(extend_fasta_paths: tuple[Path, Path, Path]) -> None:
+    fasta_path, predictions_path, output_path = extend_fasta_paths
+    write_fasta(fasta_path, {"prot1": "AAAAAKGGGGGR"})
+    columns = {
+        "peptide_prediction_detokenized_unmodified": ["TQHHELYK", "TQHHEIYK"],
+        "calibrated_score": [0.95, 0.95],
+        "uncalibrated_score": [0.8, None],
+    }
+    write_predictions(predictions_path, columns)
+    options = FilterOptions(score_min=0.9, use_anchor_bags=False)
+    with pytest.raises(ValueError, match=r"1 predictions in .*predictions\.csv have no uncalibrated_score"):
+        extend_fasta([str(predictions_path)], [fasta_path], output_path, options)
+    assert not output_path.exists()
+
+    write_predictions(predictions_path, columns | {"calibrated_score": [0.95, 0.1]})
+    extend_fasta([str(predictions_path)], [fasta_path], output_path, options)
+    assert "TQHHELYK" in read_fasta_entries(output_path).values()
+
+
 def test_extend_fasta_no_peptides_pass_filter(extend_fasta_paths: tuple[Path, Path, Path], test_peptide_with_k) -> None:
     fasta_path, predictions_path, output_path = extend_fasta_paths
     write_fasta(fasta_path, {"prot1": test_peptide_with_k})
