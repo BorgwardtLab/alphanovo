@@ -96,8 +96,19 @@ Going deeper:
 
 ### Database search extension
 
-The search workflows decode the spectra, append the predicted peptides to a reference FASTA and search the extended
-database, with DIA-NN for DIA runs and FragPipe for DDA runs. They submit their stages to SLURM. See the
+AlphaNovo sequences DDA runs. `alphanovo extend-fasta` adds the peptides that a reference FASTA cannot explain to it, so
+that DIA-NN or FragPipe can search DIA or DDA runs for them:
+
+```bash
+alphanovo extend-fasta \
+  --predictions outputs/run/run_predictions.csv \
+  --fasta reference.fasta \
+  --output-fasta outputs/run/extended.fasta \
+  --score-min 0.9
+```
+
+[From raw files to a database search](https://github.com/MannLabs/alphanovo/blob/main/docs/database_search.md) goes through the steps on one computer.
+On a SLURM cluster, the search workflows submit sequencing, FASTA extension and search as one chain. See the
 [DIA workflow](https://github.com/MannLabs/alphanovo/blob/main/docs/dia_search_workflow.md) and the [DDA workflow](https://github.com/MannLabs/alphanovo/blob/main/docs/dda_search_workflow.md).
 
 ## Evaluation

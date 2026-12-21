@@ -128,7 +128,7 @@ hyperthreaded allocation. `--hint=multithread` does not change this binding.
 Supply the reference proteome and contaminant databases with repeated `--fasta` options:
 
 ```bash
-uv run python -m alphanovo.cli.extend_fasta \
+uv run alphanovo extend-fasta \
   --predictions predictions.csv \
   --fasta reference.fasta \
   --fasta crap.fasta \

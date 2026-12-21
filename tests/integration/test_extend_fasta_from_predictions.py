@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
+from alphanovo.cli import main
 from alphanovo.cli.extend_fasta import app, extend_fasta
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
 from alphanovo.utils.fasta_mapping import parse_fasta
@@ -1034,3 +1035,20 @@ class TestPerformAnchorBagSearch:
         assert set(found_by_bags) == found
         assert unsearchable == set()
         assert searched == 1
+
+
+def test_alphanovo_command_extends_a_fasta(extend_fasta_paths: tuple[Path, Path, Path]) -> None:
+    fasta_path, predictions_path, output_path = extend_fasta_paths
+    write_fasta(fasta_path, {"sp|REF|REFERENCE": "MPEPTIDEK"})
+    write_predictions(
+        predictions_path,
+        {"peptide_prediction_detokenized_unmodified": ["WALLNGK"], "calibrated_score": [0.95]},
+    )
+
+    arguments = ["--predictions", predictions_path, "--fasta", fasta_path, "--output-fasta", output_path]
+    result = runner.invoke(
+        main.app, ["extend-fasta", *map(str, arguments), "--score-min", "0.9", "--no-use-anchor-bags"]
+    )
+
+    assert result.exit_code == 0
+    assert list(read_fasta_entries(output_path).values()) == ["MPEPTIDEK", "WALLNGK"]

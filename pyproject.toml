@@ -52,6 +52,7 @@ Issues = "https://github.com/MannLabs/alphanovo/issues"
 Preprint = "https://doi.org/10.64898/2026.12.17.774742"
 
 [project.scripts]
+alphanovo = "alphanovo.cli.main:app"
 alphanovo-inference = "alphanovo.cli.inference:main"
 
 [tool.setuptools.dynamic]
