@@ -33,11 +33,16 @@ alphanovo extend-fasta \
 ```
 
 `--score-min` is the lowest `calibrated_score`, the probability that a prediction is right, a peptide needs to be
-added. A peptide is left out when a reference protein explains it: the protein contains the same sequence, with I and L
-counted as equal, or one that differs by up to two swaps of equal mass, such as GG for N, or by deamidation (D for N, E
-for Q). This rule compares sequences only, so it also removes a real variant whose fragments would tell the two apart;
-`--no-mass-equiv` keeps such peptides. By default, carbamidomethyl on the N-terminus, lysine or histidine counts as an
-explanation for an extra glycine; add `--no-carbamidomethyl-amines` for samples that were not alkylated.
+added. A peptide is left out when a reference protein explains it, which means that the predicted modifications fit on
+the protein's sequence and that this sequence is one of:
+
+- the predicted sequence, with I and L counted as equal and neighbouring residues in any order where the fragments do not
+  resolve it;
+- a sequence that differs by up to two swaps of equal mass, such as GG for N, or by deamidation (D for N, E for Q). The
+  spectrum is not consulted here, so real variants are left out too; `--no-mass-equiv` turns off this rule and the
+  next;
+- the predicted sequence without a glycine that can be carbamidomethyl on the N-terminus, lysine or histidine. Add
+  `--no-carbamidomethyl-amines` for samples that were not alkylated.
 
 Peptides whose residue order the fragments leave too open to compare with the reference are left out as well. The log
 counts them as `unsearchable_skipped`.
@@ -46,7 +51,7 @@ counts them as `unsearchable_skipped`.
 | --- | --- |
 | `extended.fasta` | The references, then one entry `>a\|alphanovo_1\|alphanovo_1` per novel peptide |
 | `extended.extend_manifest.json` | For each added entry, the predicted sequences behind it |
-| `extended.reference_forms.tsv` | Predictions that a reference protein explains, in the reference spelling |
+| `extended.reference_forms.tsv` | Predictions that a reference protein explains, in the reference spelling. The log counts those left out because of a modification that the DIA workflow's library does not write, such as phospho |
 | `extended.extend_fasta.log` | How many predictions passed each filter |
 
 ## 3. Search with the extended FASTA
