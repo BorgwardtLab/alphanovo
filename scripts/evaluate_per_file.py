@@ -49,6 +49,7 @@ def build_config(checkpoint: Path, overrides: list[str]) -> DictConfig:
             overrides=[
                 f"inference.model.checkpoint={checkpoint}",
                 "inference.compute_metrics=true",
+                "inference.precursor_match_mode=window",
                 *overrides,
             ],
         )

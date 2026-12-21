@@ -189,6 +189,7 @@ def run_inference_job(config: DictConfig, repository_root: Path, hdf_file: Path)
         "run",
         "--no-sync",
         "alphanovo-inference",
+        "inference.precursor_match_mode=window",
         *config.inference.hydra_overrides,
         "inference.compute_metrics=false",
         "logs.wandb.enable=false",

@@ -8,13 +8,16 @@ for that comparison.
 
 ## Defaults
 
-Inference uses `inference.precursor_match_mode=window` and
+`alphanovo-inference` uses `inference.precursor_match_mode=auto`, which selects `window` when every
+spectrum with a precursor charge has an isolation window and `ppm` when none has. When only some have
+one, it stops before the model loads, because one mode applies to the whole run. The search workflows
+and `scripts/evaluate_per_file.py` use `window`. Inference sets
 `model.use_constraints=false`: beam search runs without AlphaNovo's logits
-processors, and a candidate outside the isolation window stays in the output with a
+processors, and a candidate outside the selected bounds stays in the output with a
 confidence penalty of 1.0. `config/inference.yaml` sets 10 beams per decode direction
 and returns the 20 highest-scoring candidates per spectrum. `model.use_constraints=true` adds the padding-token,
 minimum-length, terminal-modification and precursor-mass logits processors to beam
-search. Input without isolation windows needs `inference.precursor_match_mode=ppm`.
+search.
 
 Training keeps `inference.precursor_match_mode=ppm` and `model.use_constraints=true`
 through `config/train.yaml`. Validation during training decodes greedily, and `window`

@@ -81,8 +81,9 @@ alphanovo-inference \
 ```
 
 Raw files need neither Mono nor a separate converter: if no .NET 8 runtime is installed, the first run downloads
-Microsoft's runtime to `~/.cache/alphanovo/dotnet`, or to `.dotnet/` in a clone. An MGF file has no isolation
-windows and needs `inference.precursor_match_mode=ppm`.
+Microsoft's runtime to `~/.cache/alphanovo/dotnet`, or to `.dotnet/` in a clone. Every spectrum needs a precursor
+charge; spectra without one are skipped. The run ends with the number of spectra it sequenced, how many have a best
+candidate with a `calibrated_score` of at least 0.9, and the path of the predictions.
 
 Going deeper:
 

@@ -203,7 +203,8 @@ class MGFParser(BaseSpectrumConverter):
 
         Notes
         -----
-        Invalid spectrum data stops conversion before writing the output file in either
+        Invalid spectrum data stops conversion before writing the output file. Spectra
+        without peaks stop labeled conversion and are skipped with a warning in ``spectra-only``
         mode. Missing peptide labels leave the spectrum unlabeled; invalid supplied
         labels stop labeled conversion before writing the output file.
 
@@ -214,6 +215,7 @@ class MGFParser(BaseSpectrumConverter):
         """
         mode = ConversionMode(mode)
         precursor_list = []
+        spectrum_count_without_peaks = 0
         fragment_mz = array("d")
         fragment_intensity = array("d")
 
@@ -223,6 +225,9 @@ class MGFParser(BaseSpectrumConverter):
         for spectrum_index, spectrum in enumerate(
             tqdm(spectra_iterator, total=total_spectra, desc=f"Processing {file_path.name}")
         ):
+            if not mode.preserves_labels and len(spectrum.get("m/z array", [])) == 0:
+                spectrum_count_without_peaks += 1
+                continue
             params = spectrum.get("params", {})
             scan_value = str(params.get("scans", params.get("title", spectrum_index)))
             scan_id = cls._parse_scan_number(scan_value, spectrum_index)
@@ -267,6 +272,7 @@ class MGFParser(BaseSpectrumConverter):
                     f"Invalid spectrum {scan_id} (index {spectrum_index}) in {file_path}: {error}"
                 ) from error
 
+        cls.log_spectra_without_peaks(file_path.name, spectrum_count_without_peaks)
         cls.log_conversion_summary(file_path.name, precursor_list)
 
         output_filename = file_path.stem + ".hdf"

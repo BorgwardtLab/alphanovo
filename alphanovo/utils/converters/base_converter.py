@@ -166,9 +166,24 @@ class BaseSpectrumConverter(ABC):
         if spectrum_count_missing_window:
             logger.warning(
                 f"{file_name}: {spectrum_count_missing_window}/{len(precursor_list)} converted spectra "
-                "lack a complete valid isolation window. AlphaNovo inference using the affected spectra "
-                "must set inference.precursor_match_mode='ppm'; precursor_match_mode='window' will reject them."
+                "lack a complete valid isolation window. AlphaNovo inference matches the affected spectra "
+                "with inference.precursor_match_mode='ppm'; precursor_match_mode='window' rejects them."
             )
+
+    @staticmethod
+    def log_spectra_without_peaks(file_name: str, spectrum_count: int) -> None:
+        """
+        Warn once per file about spectra that conversion left out because they have no peaks.
+
+        Parameters
+        ----------
+        file_name : str
+            Name of the converted file.
+        spectrum_count : int
+            Number of spectra left out.
+        """
+        if spectrum_count:
+            logger.warning(f"{file_name}: skipped {spectrum_count} MS2 spectra without peaks.")
 
     @staticmethod
     def save_results(

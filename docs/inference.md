@@ -27,18 +27,18 @@ train on a smaller card.
 ## Decoding settings and output
 
 AlphaNovo inference defaults to unconstrained beam search
-(`model.use_constraints=false`) with `inference.precursor_match_mode=window`,
+(`model.use_constraints=false`) with `inference.precursor_match_mode=auto`,
 2 beams per decode direction (`model.n_beams=2`) and the 4 highest-scoring
 candidates per spectrum (`model.num_return_sequences=4`). Beam
 search runs without AlphaNovo's logits processors, and a candidate whose mass falls
-outside the per-spectrum isolation window receives a confidence penalty of 1.0.
+outside the precursor bounds receives a confidence penalty of 1.0. `auto` takes the bounds
+from the isolation windows (`window`) when every spectrum has one, and from
+`inference.precursor_mass_tol` around the reported precursor m/z (`ppm`) when none has; it
+stops before the model loads when only some have one.
 Window mode requires complete `isolation_window_target_mz`,
 `isolation_window_lower_offset`, and `isolation_window_upper_offset` values for
 every spectrum; missing or invalid rows are preserved as `NaN` during conversion and
-rejected only when AlphaNovo window-mode inference uses them. For input without
-isolation windows, set `inference.precursor_match_mode=ppm`, which matches predicted
-precursor mass within `inference.precursor_mass_tol` and does not require
-isolation-window metadata. Set `model.use_constraints=true` to constrain beam search
+rejected only when AlphaNovo window-mode inference uses them. Set `model.use_constraints=true` to constrain beam search
 to the selected precursor bounds. Training keeps `ppm` and `use_constraints=true`
 through `config/train.yaml`.
 
@@ -103,8 +103,12 @@ installed, the first run downloads Microsoft's runtime to `~/.cache/alphanovo/do
 clone; set `DOTNET_ROOT` to use another installation. Use of RawFileReader is subject to
 [Thermo's license](https://github.com/thermofisherlsms/RawFileReader/blob/main/License.doc). The precursor m/z,
 charge, isolation window and centroided peaks of each MS2 scan are those that ThermoRawFileParser writes to mzML.
-A raw file with MS2 scans that are not data-dependent, such as a DIA acquisition, is rejected. MGF input has no
-isolation windows and needs `inference.precursor_match_mode=ppm`.
+A raw file with MS2 scans that are not data-dependent, such as a DIA acquisition, is rejected.
+
+Spectra without peaks are skipped when a raw, mzML or MGF file is read, and spectra without a precursor charge when
+they are loaded; the log gives both numbers. Input in which no spectrum has a charge stops the run. The last line
+of the log gives the number of sequenced spectra, how many have a best candidate with a `calibrated_score` of at
+least 0.9, and the path of the predictions.
 
 The run writes `<name>_predictions.csv` with one row per predicted peptide;
 beam search yields several candidates per spectrum, ranked by `beam_rank`. `source_file` and
@@ -162,8 +166,8 @@ uv run python scripts/preprocessing/convert_hdf_arrow.py arrow-to-hdf --input ou
 Every converter accepts `--mode labeled` (the default) and `--mode spectra-only`.
 Labeled conversion preserves valid labels, including chemistry outside the training
 alphabet. Missing labels remain absent; invalid supplied labels fail the affected file
-before replacing its output. Spectra-only conversion discards all labels without
-parsing them; MGF output omits `SEQ`, while HDF/Arrow output has empty label
+before replacing its output, and so do spectra without peaks. Spectra-only conversion skips
+spectra without peaks with a warning and discards all labels without parsing them; MGF output omits `SEQ`, while HDF/Arrow output has empty label
 columns and `nAA=0`.
 
 HDF and Arrow files store the precursor m/z reported by the acquisition as
