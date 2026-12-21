@@ -46,8 +46,7 @@ class FilterOptions:
     Parameters
     ----------
     score_min : float or None
-        Minimum ``calibrated_score``, the confidence head's probability that a prediction is right. None
-        applies no cutoff and reads no score, for predictions already filtered by score.
+        Minimum prediction score. None applies no cutoff, for predictions already filtered by score.
     use_anchor_bags : bool
         Search partial sequence anchor bags against the reference FASTA.
     use_mass_equiv : bool

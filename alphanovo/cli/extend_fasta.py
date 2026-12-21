@@ -2,12 +2,11 @@
 
 A prediction is explained when its I/L-normalised sequence, one of its anchor-bag patterns or a
 mass-equivalent variant occurs in the reference, and one of its predicted modification forms can
-be placed on that reference spelling. Unexplained predictions whose ``calibrated_score`` reaches the
-cutoff are appended as ``{prefix}_{n}`` entries. ``<output>.extend_manifest.json`` maps every
-appended entry to the predicted sequences and samples behind it. ``<output>.reference_forms.tsv``
-lists, for every explained prediction, the reference spelling with the modifications that make it
-weigh what the predicted form weighs, so a spectral library can search the reference peptide as it
-was predicted.
+be placed on that reference spelling. Unexplained predictions above the score cutoff are appended
+as ``{prefix}_{n}`` entries. ``<output>.extend_manifest.json`` maps every appended entry to the
+predicted sequences and samples behind it. ``<output>.reference_forms.tsv`` lists, for every
+explained prediction, the reference spelling with the modifications that make it weigh what the
+predicted form weighs, so a spectral library can search the reference peptide as it was predicted.
 
 Pass several prediction files by repeating ``--predictions`` or by one quoted glob pattern.
 """
@@ -555,10 +554,9 @@ def extend_fasta(  # noqa: PLR0913
     FileNotFoundError
         If any reference FASTA does not exist.
     ValueError
-        If no prediction files resolve, a prediction file lacks the ``calibrated_score``
-        that a score cutoff reads, no references are given, a FASTA is invalid,
-        references disagree on a protein ID's sequence, or the output would overwrite
-        an input.
+        If no prediction files resolve, no references are given, a FASTA is
+        invalid, references disagree on a protein ID's sequence, or the output
+        would overwrite an input.
     """
     prediction_paths = resolve_prediction_paths(prediction_patterns)
     if not prediction_paths:
