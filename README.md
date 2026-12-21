@@ -124,6 +124,11 @@ The analyses of the manuscript have their own instructions:
 - [Cross-species entrapment](https://github.com/MannLabs/alphanovo/blob/main/experiments/entrapment/README.md)
 - [Inference speed](https://github.com/MannLabs/alphanovo/blob/main/experiments/inference_speed/README.md)
 
+## Mirror plots
+
+`scripts/mirror_plot.py` compares measured peptides in a Thermo raw file, from a targeted (PRM) or DIA run, with their
+AlphaPeptDeep predictions. See [Mirror plots](https://github.com/MannLabs/alphanovo/blob/main/docs/mirror_plot.md).
+
 ## Training
 
 `scripts/train.py` trains the model from the settings in [`config/train.yaml`](https://github.com/MannLabs/alphanovo/blob/main/config/train.yaml):
