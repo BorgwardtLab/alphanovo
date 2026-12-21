@@ -225,7 +225,6 @@ def run_extend_fasta_job(config: DictConfig) -> None:
             mass_equiv_max_substitutions=int(config.filter.mass_equiv_max_substitutions),
             carbamidomethyl_amines=bool(config.filter.carbamidomethyl_amines),
             require_full_coverage=bool(config.filter.require_full_coverage),
-            remove_precursor_penalty=bool(config.filter.remove_precursor_penalty),
         ),
         workers=int(config.workflow.stages.extend_fasta.cpus_per_task),
     )

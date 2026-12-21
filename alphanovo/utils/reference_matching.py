@@ -46,7 +46,8 @@ class FilterOptions:
     Parameters
     ----------
     score_min : float or None
-        Minimum prediction score. None applies no cutoff, for predictions already filtered by score.
+        Minimum ``calibrated_score``, the confidence head's probability that a prediction is right. None
+        applies no cutoff and reads no score, for predictions already filtered by score.
     use_anchor_bags : bool
         Search partial sequence anchor bags against the reference FASTA.
     use_mass_equiv : bool
@@ -70,8 +71,6 @@ class FilterOptions:
         Append a novel peptide only when one of its predictions has no unresolved
         anchor bag. A noncanonical match is written in the reference's spelling,
         which resolves the bag, so it is appended either way.
-    remove_precursor_penalty : bool
-        Remove the negative precursor-mass penalty before score filtering.
     canonical_prefixes : tuple of str or None
         Protein ID prefixes of the entries that explain a peptide. None lets every
         reference entry explain it and appends novel peptides only. Another entry is a
@@ -85,7 +84,6 @@ class FilterOptions:
     mass_equiv_chunk_size: int | None = None
     carbamidomethyl_amines: bool = True
     require_full_coverage: bool = False
-    remove_precursor_penalty: bool = False
     canonical_prefixes: tuple[str, ...] | None = None
 
 

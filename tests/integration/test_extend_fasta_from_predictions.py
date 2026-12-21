@@ -99,7 +99,7 @@ def test_extend_fasta_appends_only_novel_peptides(
         predictions_path,
         {
             "peptide_prediction_detokenized_unmodified": ["peptidek", "EPTID", "TIDEK", "NEWPEP"],
-            "uncalibrated_score": [0.92, 0.85, 0.82, 0.95],
+            "calibrated_score": [0.92, 0.85, 0.82, 0.95],
         },
     )
 
@@ -128,7 +128,7 @@ def test_peptides_reaching_only_noncanonical_entries_are_appended_in_reference_s
         predictions_path,
         {
             "peptide_prediction_detokenized_unmodified": ["PEPTIDE", "WALLNGK", "NEWPEPK", "KKNEWK"],
-            "uncalibrated_score": [0.9] * 4,
+            "calibrated_score": [0.9] * 4,
             "sequence_with_bags": ["PEPTIDE", "WA[LL]NGK", "NEW[EP]PK", "KKNEWK"],
         },
     )
@@ -219,7 +219,7 @@ def test_noncanonical_match_needs_a_spelling_the_predicted_form_fits(
             "peptide_prediction_detokenized_unmodified": [prediction.replace(PYRO_Q, "Q")],
             "peptide_prediction_detokenized": [prediction],
             "sequence_with_bags": [bags],
-            "uncalibrated_score": [0.9],
+            "calibrated_score": [0.9],
         },
     )
     extend_fasta(
@@ -240,7 +240,7 @@ def test_coverage_requirement_keeps_bag_spellings_as_reference_explanations(exte
         predictions_path,
         {
             "peptide_prediction_detokenized_unmodified": ["WQHYFMPTIDEK"] * 2,
-            "uncalibrated_score": [0.9] * 2,
+            "calibrated_score": [0.9] * 2,
             "sequence_with_bags": ["WQHYFMPTIDEK", "WQ[HYFM]PTIDEK"],
         },
     )
@@ -259,7 +259,7 @@ def test_carbamidomethyl_amine_rule_keeps_reference_peptides_with_an_added_glyci
     predictions = ["GAAPTIDER", "WWPEGKTHDER", "WWPEKTHGDER", "AAGPTIDER"]
     write_predictions(
         predictions_path,
-        {"peptide_prediction_detokenized_unmodified": predictions, "uncalibrated_score": [0.9] * len(predictions)},
+        {"peptide_prediction_detokenized_unmodified": predictions, "calibrated_score": [0.9] * len(predictions)},
     )
     options = FilterOptions(score_min=0.5, use_anchor_bags=False, carbamidomethyl_amines=carbamidomethyl_amines)
     extend_fasta([str(predictions_path)], [fasta_path], output_path, options)
@@ -281,7 +281,7 @@ def test_reference_forms_list_library_forms_and_keep_left_out_peptides_as_refere
                 "[Phospho@S]PEPTIDEK",
                 "NEWPEPK",
             ],
-            "uncalibrated_score": [0.9] * 4,
+            "calibrated_score": [0.9] * 4,
         },
     )
     result = extend_fasta(
@@ -306,6 +306,44 @@ def test_reference_forms_list_library_forms_and_keep_left_out_peptides_as_refere
     assert [sequence for name, sequence in read_fasta_entries(output_path).items() if name != "prot1"] == ["NEWPEPK"]
 
 
+@pytest.mark.parametrize(("score_min", "appended"), [(0.9, ["PEPTIDEK"]), (None, ["PEPTIDEK", "NEWPEPK"])])
+def test_score_cutoff_reads_the_calibrated_score(
+    extend_fasta_paths: tuple[Path, Path, Path], score_min: float | None, appended: list[str]
+) -> None:
+    fasta_path, predictions_path, output_path = extend_fasta_paths
+    write_fasta(fasta_path, {"prot1": "AAAAAKGGGGGR"})
+    write_predictions(
+        predictions_path,
+        {
+            "peptide_prediction_detokenized_unmodified": ["PEPTIDEK", "NEWPEPK"],
+            "uncalibrated_score": [0.5, 0.99],
+            "calibrated_score": [0.95, 0.4],
+        },
+    )
+
+    options = FilterOptions(score_min=score_min, use_anchor_bags=False)
+    extend_fasta([str(predictions_path)], [fasta_path], output_path, options)
+
+    entries = read_fasta_entries(output_path)
+    assert [sequence for name, sequence in entries.items() if name.startswith("a|alphanovo_")] == appended
+
+
+def test_score_cutoff_rejects_predictions_without_a_calibrated_score(
+    extend_fasta_paths: tuple[Path, Path, Path],
+) -> None:
+    fasta_path, predictions_path, output_path = extend_fasta_paths
+    write_fasta(fasta_path, {"prot1": "AAAAAKGGGGGR"})
+    write_predictions(
+        predictions_path,
+        {"peptide_prediction_detokenized_unmodified": ["PEPTIDEK"], "uncalibrated_score": [0.99]},
+    )
+
+    options = FilterOptions(score_min=0.9, use_anchor_bags=False)
+    with pytest.raises(ValueError, match=r"predictions\.csv has no calibrated_score column"):
+        extend_fasta([str(predictions_path)], [fasta_path], output_path, options)
+    assert not output_path.exists()
+
+
 def test_extend_fasta_no_peptides_pass_filter(extend_fasta_paths: tuple[Path, Path, Path], test_peptide_with_k) -> None:
     fasta_path, predictions_path, output_path = extend_fasta_paths
     write_fasta(fasta_path, {"prot1": test_peptide_with_k})
@@ -314,7 +352,7 @@ def test_extend_fasta_no_peptides_pass_filter(extend_fasta_paths: tuple[Path, Pa
         predictions_path,
         {
             "peptide_prediction_detokenized_unmodified": [test_peptide_with_k, "EPTID"],
-            "uncalibrated_score": [0.5, 0.4],
+            "calibrated_score": [0.5, 0.4],
         },
     )
 
@@ -341,7 +379,7 @@ def test_extend_fasta_writes_requested_log_file(extend_fasta_paths: tuple[Path, 
         predictions_path,
         {
             "peptide_prediction_detokenized_unmodified": ["NOVELPEP"],
-            "uncalibrated_score": [0.95],
+            "calibrated_score": [0.95],
         },
     )
     log_path = tmp_path / "logs" / "custom.log"
@@ -404,7 +442,7 @@ class TestIndependentPeptideFiltering:
             {
                 "peptide_prediction_detokenized_unmodified": ["ACDEFGHI"] * 2,
                 "sequence_with_bags": bags,
-                "uncalibrated_score": [0.95] * 2,
+                "calibrated_score": [0.95] * 2,
             },
         )
 
@@ -429,7 +467,7 @@ class TestIndependentPeptideFiltering:
                 {
                     "peptide_prediction_detokenized_unmodified": peptides,
                     "peptide_prediction_detokenized": peptides,
-                    "uncalibrated_score": [0.95] * len(peptides),
+                    "calibrated_score": [0.95] * len(peptides),
                     "raw_name": f"20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_{sample}",
                 }
             )
@@ -473,7 +511,7 @@ class TestIndependentPeptideFiltering:
             predictions_path,
             {
                 "peptide_prediction_detokenized_unmodified": ["PEPTIDEK", "MPEPTIDEK"],
-                "uncalibrated_score": [0.95, 0.95],
+                "calibrated_score": [0.95, 0.95],
                 "sequence_with_bags": ["[PEPTIDEK]", "MPEPTIDEK"],
             },
         )
@@ -499,7 +537,7 @@ class TestIndependentPeptideFiltering:
             predictions_path,
             {
                 "peptide_prediction_detokenized_unmodified": ["AWCDEFGHIK", "PPAWCDEFGHIKPP"],
-                "uncalibrated_score": [0.95, 0.95],
+                "calibrated_score": [0.95, 0.95],
                 "sequence_with_bags": ["AWCD[EFGH]IK", "PPAWCDEFGHIKPP"],
             },
         )
@@ -524,7 +562,7 @@ class TestIndependentPeptideFiltering:
             predictions_path,
             {
                 "peptide_prediction_detokenized_unmodified": ["   ", "AWCDEFGHIK"],
-                "uncalibrated_score": [0.95, 0.95],
+                "calibrated_score": [0.95, 0.95],
                 "sequence_with_bags": ["UNUSED", "AWCD[EFGH]IK"],
             },
         )
@@ -552,7 +590,7 @@ class TestIndependentPeptideFiltering:
             predictions_path,
             {
                 "peptide_prediction_detokenized_unmodified": ["AWCDEFGHIK", "PPAWCDEFGHIKPP"],
-                "uncalibrated_score": [0.95, 0.95],
+                "calibrated_score": [0.95, 0.95],
                 "sequence_with_bags": ["AWCD[EFGH]IK", "PPAWCDEFGHIKPP"],
             },
         )
@@ -579,7 +617,7 @@ class TestIndependentPeptideFiltering:
             predictions_path,
             {
                 "peptide_prediction_detokenized_unmodified": ["AWCDEFGHIK", "PPAWCDEFGHIKPP"],
-                "uncalibrated_score": [0.95, 0.95],
+                "calibrated_score": [0.95, 0.95],
             },
         )
 
@@ -610,7 +648,7 @@ class TestIndependentPeptideFiltering:
                     "PPAWCDEFGHIKPP",
                     "TOTALLYNOVEL",
                 ],
-                "uncalibrated_score": [0.95, 0.95, 0.95],
+                "calibrated_score": [0.95, 0.95, 0.95],
             },
         )
 
@@ -639,7 +677,7 @@ class TestIndependentPeptideFiltering:
             predictions_path,
             {
                 "peptide_prediction_detokenized_unmodified": ["PENTIDE", "XXPENTIDEXX"],
-                "uncalibrated_score": [0.95, 0.95],
+                "calibrated_score": [0.95, 0.95],
             },
         )
 
@@ -678,7 +716,7 @@ class TestIndependentPeptideFiltering:
             {
                 "peptide_prediction_detokenized_unmodified": [unmodified],
                 "peptide_prediction_detokenized": [modified],
-                "uncalibrated_score": [0.95],
+                "calibrated_score": [0.95],
             },
         )
 
@@ -707,7 +745,7 @@ class TestIndependentPeptideFiltering:
             {
                 "peptide_prediction_detokenized_unmodified": ["ACDCE"],
                 "peptide_prediction_detokenized": ["A[Carbamidomethyl@C]D[Carbamidomethyl@C]E"],
-                "uncalibrated_score": [0.95],
+                "calibrated_score": [0.95],
             },
         )
 
@@ -737,7 +775,7 @@ class TestIndependentPeptideFiltering:
             {
                 "peptide_prediction_detokenized_unmodified": ["PEPCIDE"],
                 "peptide_prediction_detokenized": ["PEP[Carbamidomethyl@C]IDE"],
-                "uncalibrated_score": [0.95],
+                "calibrated_score": [0.95],
             },
         )
 
@@ -770,7 +808,7 @@ def test_extend_fasta_copies_gzipped_input_fasta(tmp_path):
         predictions_path,
         {
             "peptide_prediction_detokenized_unmodified": ["NEWPEP"],
-            "uncalibrated_score": [0.95],
+            "calibrated_score": [0.95],
         },
     )
 
@@ -805,7 +843,7 @@ def multiple_reference_inputs(tmp_path: Path):
     peptides = ["AAAAAK", "CCCCCK", "EEEEEK", "PEPTIDEK", "MPEPTIDEK"]
     write_predictions(
         predictions,
-        {"peptide_prediction_detokenized_unmodified": peptides, "uncalibrated_score": [0.95] * len(peptides)},
+        {"peptide_prediction_detokenized_unmodified": peptides, "calibrated_score": [0.95] * len(peptides)},
     )
     return predictions, [reference, crap, ccp], tmp_path / "extended.fasta"
 

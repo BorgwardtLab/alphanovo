@@ -2,11 +2,12 @@
 
 A prediction is explained when its I/L-normalised sequence, one of its anchor-bag patterns or a
 mass-equivalent variant occurs in the reference, and one of its predicted modification forms can
-be placed on that reference spelling. Unexplained predictions above the score cutoff are appended
-as ``{prefix}_{n}`` entries. ``<output>.extend_manifest.json`` maps every appended entry to the
-predicted sequences and samples behind it. ``<output>.reference_forms.tsv`` lists, for every
-explained prediction, the reference spelling with the modifications that make it weigh what the
-predicted form weighs, so a spectral library can search the reference peptide as it was predicted.
+be placed on that reference spelling. Unexplained predictions whose ``calibrated_score`` reaches the
+cutoff are appended as ``{prefix}_{n}`` entries. ``<output>.extend_manifest.json`` maps every
+appended entry to the predicted sequences and samples behind it. ``<output>.reference_forms.tsv``
+lists, for every explained prediction, the reference spelling with the modifications that make it
+weigh what the predicted form weighs, so a spectral library can search the reference peptide as it
+was predicted.
 
 Pass several prediction files by repeating ``--predictions`` or by one quoted glob pattern.
 """
@@ -26,9 +27,9 @@ from loguru import logger
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_ACQUISITION,
     PREDICTION_COLUMN_BAGS,
+    PREDICTION_COLUMN_CALIBRATED_SCORE,
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
-    PREDICTION_COLUMN_UNCALIBRATED_SCORE,
 )
 from alphanovo.utils.fasta_mapping import appended_accession, load_reference_fasta
 from alphanovo.utils.logging import configure_logging
@@ -79,29 +80,27 @@ def resolve_prediction_paths(patterns: Iterable[str]) -> list[Path]:
 
 def _scored_prediction_rows(path: Path, options: FilterOptions) -> tuple[pd.DataFrame, int, pd.Series]:
     """Read rows passing the score filter and mark the fully covered observations."""
-    prediction_cols = [
-        PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
-        PREDICTION_COLUMN_PEPTIDE_MODIFIED,
-        PREDICTION_COLUMN_UNCALIBRATED_SCORE,
-    ]
-    prediction_cols_with_bags = [*prediction_cols, PREDICTION_COLUMN_BAGS]
-
-    load_bags = options.use_anchor_bags or options.require_full_coverage
-    columns = prediction_cols_with_bags if load_bags else prediction_cols
+    sequence_columns = [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_PEPTIDE_MODIFIED]
+    columns = list(sequence_columns)
+    if options.use_anchor_bags or options.require_full_coverage:
+        columns.append(PREDICTION_COLUMN_BAGS)
     available_columns = set(pd.read_csv(path, nrows=0).columns)
-    pooled = PREDICTION_COLUMN_ACQUISITION in available_columns
-    if pooled:
-        columns = [*columns, PREDICTION_COLUMN_ACQUISITION]
+    if PREDICTION_COLUMN_ACQUISITION in available_columns:
+        columns.append(PREDICTION_COLUMN_ACQUISITION)
+    if options.score_min is not None:
+        if PREDICTION_COLUMN_CALIBRATED_SCORE not in available_columns:
+            raise ValueError(
+                f"{path} has no {PREDICTION_COLUMN_CALIBRATED_SCORE} column, which the score cutoff reads. "
+                "Predict with a checkpoint that holds a confidence head (scripts/fit_confidence_head.py)."
+            )
+        columns.append(PREDICTION_COLUMN_CALIBRATED_SCORE)
 
     df = pd.read_csv(path, usecols=columns)
-    df = df.dropna(subset=prediction_cols)
+    df = df.dropna(subset=sequence_columns)
 
-    scores = df[PREDICTION_COLUMN_UNCALIBRATED_SCORE]
     rows_total = len(df)
-    if options.remove_precursor_penalty:
-        scores = scores.where(scores >= 0, scores + 1)
     if options.score_min is not None:
-        df = df[scores >= options.score_min]
+        df = df[df[PREDICTION_COLUMN_CALIBRATED_SCORE] >= options.score_min]
     covered = pd.Series(data=True, index=df.index)
     if options.require_full_coverage:
         bags_column = df[PREDICTION_COLUMN_BAGS]
@@ -387,7 +386,7 @@ def filter_novel_peptides(
         Parsed FASTA as ``{header: sequence}`` mapping.
     options : FilterOptions
         Filtering options controlling the score threshold and anchor-bag,
-        mass-equivalent, coverage, and precursor penalty behavior.
+        mass-equivalent, and coverage behavior.
     workers : int, optional
         Processes scanning disjoint slices of the reference in each search.
 
@@ -556,9 +555,10 @@ def extend_fasta(  # noqa: PLR0913
     FileNotFoundError
         If any reference FASTA does not exist.
     ValueError
-        If no prediction files resolve, no references are given, a FASTA is
-        invalid, references disagree on a protein ID's sequence, or the output
-        would overwrite an input.
+        If no prediction files resolve, a prediction file lacks the ``calibrated_score``
+        that a score cutoff reads, no references are given, a FASTA is invalid,
+        references disagree on a protein ID's sequence, or the output would overwrite
+        an input.
     """
     prediction_paths = resolve_prediction_paths(prediction_patterns)
     if not prediction_paths:
@@ -599,7 +599,7 @@ def main(  # noqa: PLR0913
         help="Reference FASTA files to combine and extend. Repeat for multiple references or contaminant databases.",
     ),
     output_fasta: Path = typer.Option(..., help="Destination FASTA file with appended peptides."),
-    score_min: float = typer.Option(..., help="Minimum prediction score to consider."),
+    score_min: float = typer.Option(..., help="Minimum calibrated_score of a prediction, from 0 to 1."),
     use_anchor_bags: bool = typer.Option(  # noqa: FBT001
         default=True,
         help="Use anchor-bag matching to find partial matches in FASTA. "
@@ -632,11 +632,6 @@ def main(  # noqa: PLR0913
         "substitutions. A predicted carbamidomethyl cysteine is not read as CG or GC. Turn it off for samples "
         "without alkylation.",
     ),
-    remove_precursor_penalty: bool = typer.Option(  # noqa: FBT001
-        default=False,
-        help="Add +1 to negative scores before filtering (removes the precursor-mass mismatch penalty). "
-        "Spectra penalised for precursor disagreement are treated by their underlying confidence instead.",
-    ),
     log_file: Path | None = typer.Option(
         None,
         help="Log file destination. Defaults to <output-fasta> with an .extend_fasta.log suffix.",
@@ -654,7 +649,6 @@ def main(  # noqa: PLR0913
         mass_equiv_max_substitutions=mass_equiv_max_substitutions,
         carbamidomethyl_amines=carbamidomethyl_amines,
         require_full_coverage=require_full_coverage,
-        remove_precursor_penalty=remove_precursor_penalty,
     )
 
     try:

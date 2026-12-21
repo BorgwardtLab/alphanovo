@@ -12,13 +12,13 @@ inference:
   hydra_overrides: []
 
 filter:
+  # Minimum calibrated_score, so the checkpoint needs a confidence head.
   min_score: 0.9
   use_anchor_bags: true
   mass_equiv: true
   mass_equiv_max_substitutions: 2
   carbamidomethyl_amines: true
   require_full_coverage: false
-  remove_precursor_penalty: false
 
 workflow:
   from_stage: inference
