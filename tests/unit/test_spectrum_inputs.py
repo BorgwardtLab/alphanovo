@@ -179,7 +179,6 @@ def test_resolve_spectrum_inputs_passes_hdf_inputs_through(tmp_path):
         ("auto", [2, np.nan, 0], [0.7, np.nan, np.nan], "window"),
         ("auto", [2, 3], [np.nan, np.nan], "ppm"),
         ("auto", [2, 3], None, "ppm"),
-        ("auto", [2, 0], ["0.7", "N/A"], "window"),
         ("window", [2, 3], [0.7, np.nan], "window"),
         ("ppm", [2, 3], [0.7, 0.7], "ppm"),
         ("ppm", [2, 3], ["0.7", "N/A"], "ppm"),
@@ -207,7 +206,7 @@ def test_unknown_precursor_match_mode_is_rejected(write_library):
 
 
 def test_files_without_charges_are_left_out(write_library, caplog):
-    uncharged = write_library("uncharged.hdf", [np.nan, 0], None)
+    uncharged = write_library("uncharged.hdf", [np.nan, 0], ["0.7", "N/A"])
     run = write_library("run.hdf", [2], [0.7])
 
     assert check_inference_inputs(inference_config("auto"), [uncharged, run]) == [run]
@@ -216,9 +215,13 @@ def test_files_without_charges_are_left_out(write_library, caplog):
         check_inference_inputs(inference_config("ppm"), [uncharged])
 
 
-def test_missing_input_is_rejected(tmp_path):
-    with pytest.raises(FileNotFoundError, match=r"No raw, mzML, MGF or HDF spectra at .*absent.hdf"):
-        check_inference_inputs(inference_config("auto"), [tmp_path / "absent.hdf"])
+def test_missing_input_is_rejected(write_library, tmp_path):
+    """A broken link next to a valid library stops the run instead of leaving its spectra out."""
+    link = tmp_path / "absent.hdf"
+    link.symlink_to(tmp_path / "moved.hdf")
+
+    with pytest.raises(FileNotFoundError, match=r"No raw, mzML, MGF or HDF spectra at \S*absent.hdf\. Arrow"):
+        check_inference_inputs(inference_config("auto"), [link, write_library("run.hdf", [2], [0.7])])
 
 
 def test_linked_libraries_keep_their_name(write_library, tmp_path):

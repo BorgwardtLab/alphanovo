@@ -150,7 +150,7 @@ def check_inference_inputs(config: DictConfig, peak_paths: list[Path]) -> list[P
     Raises
     ------
     FileNotFoundError
-        If there are no HDF libraries at ``peak_paths``.
+        If one of ``peak_paths`` is not an HDF library.
     InputFileError
         If no spectrum has a precursor charge.
     IsolationWindowMissing
@@ -164,13 +164,13 @@ def check_inference_inputs(config: DictConfig, peak_paths: list[Path]) -> list[P
     if config.data.dataset_type == "streaming":
         return peak_paths
 
-    hdf_files = [path for path in sorted(peak_paths) if path.is_file() and path.suffix.lower() in VALID_HDF_SUFFIXES]
-    hdf_files = hdf_files[: config.data.limit_loaded_files]
-    if not hdf_files:
+    unreadable = [path for path in peak_paths if not path.is_file() or path.suffix.lower() not in VALID_HDF_SUFFIXES]
+    if unreadable:
         raise FileNotFoundError(
-            f"No raw, mzML, MGF or HDF spectra at {', '.join(map(str, peak_paths))}. Arrow shards need "
+            f"No raw, mzML, MGF or HDF spectra at {', '.join(map(str, unreadable))}. Arrow shards need "
             "data.dataset_type=streaming and inference.sort_by_precursor_mass=false."
         )
+    hdf_files = sorted(peak_paths)[: config.data.limit_loaded_files]
     counts = pd.DataFrame([_count_spectra(hdf_file, windows=auto) for hdf_file in hdf_files])
     uncharged = counts["charged"] == 0
     uncharged_runs = ", ".join(f"{row.path.stem} ({row.spectra} spectra)" for row in counts[uncharged].itertuples())
