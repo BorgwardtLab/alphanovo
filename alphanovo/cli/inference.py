@@ -109,7 +109,7 @@ def main(config: DictConfig) -> None:
     if read_from_spectrum_files and config.data.dataset_type != "in_memory":
         logger.info(f"Spectrum files load in memory: data.dataset_type={config.data.dataset_type} -> in_memory")
         config.data.dataset_type = "in_memory"
-    check_inference_inputs(config, peak_paths)
+    peak_paths = check_inference_inputs(config, peak_paths)
     model_controller = ModelController(config)
     logger.info(f"Config: {OmegaConf.to_yaml(config)}")
     model_controller.prepare_inference()

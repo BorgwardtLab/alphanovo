@@ -225,7 +225,7 @@ class MGFParser(BaseSpectrumConverter):
         for spectrum_index, spectrum in enumerate(
             tqdm(spectra_iterator, total=total_spectra, desc=f"Processing {file_path.name}")
         ):
-            if not mode.preserves_labels and len(spectrum.get("m/z array", [])) == 0:
+            if not mode.preserves_labels and cls.has_no_peaks(spectrum):
                 spectrum_count_without_peaks += 1
                 continue
             params = spectrum.get("params", {})

@@ -219,7 +219,7 @@ class MzMLParser(BaseSpectrumConverter):
             for spectrum_index, spectrum in enumerate(tqdm(mzml_reader, desc=f"Processing {file_path.name}")):
                 if spectrum.get("ms level", None) != 2:
                     continue
-                if not mode.preserves_labels and len(spectrum.get("m/z array", [])) == 0:
+                if not mode.preserves_labels and cls.has_no_peaks(spectrum):
                     spectrum_count_without_peaks += 1
                     continue
                 sequence = spectrum.get("seq")

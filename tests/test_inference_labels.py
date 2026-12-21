@@ -299,6 +299,20 @@ def test_inference_output_does_not_depend_on_block_size(inference_input, test_co
     assert exported[PREDICTION_COLUMN_BAGS].notna().all()
 
 
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ([], "window"),
+        (["inference=nine_sp_filtered"], "ppm"),
+        (["inference.precursor_match_mode=ppm"], "ppm"),
+    ],
+)
+def test_per_file_evaluation_matches_by_window_unless_told_otherwise(tmp_path, overrides, expected):
+    config = evaluate_per_file.build_config(tmp_path / "model.ckpt", overrides)
+
+    assert config.inference.precursor_match_mode == expected
+
+
 def test_per_file_evaluation_rejects_disabled_labels_before_loading(tmp_path):
     (tmp_path / "spectra.hdf").touch()
     with (
