@@ -11,6 +11,7 @@ import numpy as np
 
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
+INDEX_VERSION = 1  # Bump when the format or bundled reference recipe changes.
 SEED = 6
 STRIDE = 5
 MIN_LENGTH = SEED + STRIDE - 1
@@ -48,7 +49,9 @@ def build_index(output: Path, records: Iterable[Protein], sources: dict[str, str
         raise FileExistsError(f"Choose a new directory for the index. Already exists: {output}")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
-        directory = Path(temp)
+        # Only the staging area should inherit TemporaryDirectory's owner-only permissions.
+        directory = Path(temp) / "index"
+        directory.mkdir()
         proteins = {}
         residues = shards = 0
         for source, header, raw_sequence, site in records:
@@ -67,7 +70,7 @@ def build_index(output: Path, records: Iterable[Protein], sources: dict[str, str
         if not proteins:
             raise ValueError("No proteins to index")
         _write_shard(directory / str(shards), proteins)
-        manifest = {"format": 1, "shards": shards + 1, "sources": sources}
+        manifest = {"format": INDEX_VERSION, "shards": shards + 1, "sources": sources}
         (directory / "manifest.json").write_text(json.dumps(manifest, indent=2))
         directory.rename(output)
 
@@ -102,11 +105,16 @@ def _search_shard(directory: Path, peptides: list[str]) -> Iterator[tuple[str, P
                         yield peptides[index], Protein(source, header, sequence, site), start - first + 1
 
 
+def read_manifest(directory: Path) -> dict:
+    manifest = json.loads((directory / "manifest.json").read_text())
+    if manifest["format"] != INDEX_VERSION:
+        raise ValueError(f"Rebuild incompatible index {directory}")
+    return manifest
+
+
 def search_index(directory: Path, peptides: Iterable[str]) -> Iterator[tuple[str, Protein, int]]:
     """Yield every matching annotation and one-based position, including overlapping hits."""
-    manifest = json.loads((directory / "manifest.json").read_text())
-    if manifest["format"] != 1:
-        raise ValueError(f"Rebuild incompatible index {directory}")
+    manifest = read_manifest(directory)
     queries = sorted({normalize_peptide_sequence(p) for p in peptides if len(p.strip()) >= MIN_LENGTH})
     if queries:
         for number in range(manifest["shards"]):

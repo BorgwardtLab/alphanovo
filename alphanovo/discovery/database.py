@@ -14,9 +14,11 @@ from pathlib import Path
 import requests
 from Bio.SeqUtils import seq1
 from loguru import logger
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 from alphanovo.discovery.antibodies import is_antibody_annotation
-from alphanovo.discovery.index import Protein, build_index
+from alphanovo.discovery.index import INDEX_VERSION, Protein, build_index
 from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
@@ -125,9 +127,9 @@ def _uniprot(directory: Path, collection: Collection, release: str) -> tuple[Ite
     return (_with_variants(records, variants) if variants else records), manifest
 
 
-def _antibodies(path: Path) -> Iterator[Protein]:
+def _antibodies(path: Path, session: requests.Session) -> Iterator[Protein]:
     """Retrieve a human Protein snapshot, then exclude antibody targets and receptors."""
-    response = requests.get(
+    response = session.get(
         f"{NCBI}/esearch.fcgi",
         timeout=60,
         params={
@@ -145,7 +147,7 @@ def _antibodies(path: Path) -> Iterator[Protein]:
     for start in range(0, count, batch):
         logger.info(f"Downloading NCBI antibody records {start + 1}-{min(start + batch, count)} of {count}")
         time.sleep(0.4)
-        response = requests.get(
+        response = session.get(
             f"{NCBI}/efetch.fcgi",
             timeout=120,
             params={
@@ -176,17 +178,19 @@ def install(collection: Collection, *, update: bool = False) -> Path:
     root.mkdir(exist_ok=True, parents=True)
     antibodies = collection == Collection.ANTIBODIES
     release = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") if antibodies else _release()
-    output = root / release
-    with tempfile.TemporaryDirectory(dir=root) as temp:
+    output = root / f"{release}-v{INDEX_VERSION}"
+    with tempfile.TemporaryDirectory(dir=root) as temp, requests.Session() as session:
         staging = Path(temp)
         if not output.exists():
             if antibodies:
-                records = _antibodies(staging / "ncbi.fasta")
+                retry = Retry(total=3, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504))
+                session.mount(NCBI, HTTPAdapter(max_retries=retry))
+                records = _antibodies(staging / "ncbi.fasta", session)
                 sources = {"NCBI query": ANTIBODIES, "retrieved": release}
             else:
                 records, sources = _uniprot(staging, collection, release)
             build_index(output, records, sources)
         pointer = staging / "current"
-        pointer.write_text(release)
+        pointer.write_text(output.name)
         pointer.replace(current)
     return output
