@@ -13,9 +13,15 @@ from typer.testing import CliRunner
 from alphanovo.cli.discover import app
 from alphanovo.discovery import database, index
 from alphanovo.discovery.index import Protein, build_index, search_index
-from alphanovo.discovery.report import select_predictions
 
 PEPTIDE = "ACDEFGHIKM"
+COLUMNS = "spec_idx,beam_rank,uncalibrated_score,calibrated_score,peptide_prediction_detokenized_unmodified"
+
+
+def run_cli(*args: str | Path, exit_code: int = 0) -> str:
+    result = CliRunner().invoke(app, list(map(str, args)), catch_exceptions=False)
+    assert result.exit_code == exit_code, result.output
+    return result.output
 
 
 def test_index_matches_exhaustive_search(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -58,56 +64,29 @@ def test_variant_must_span_changed_residue(tmp_path: Path) -> None:
 
 
 def test_discover_reports_shared_explanations_and_keeps_reference_fixed(tmp_path: Path) -> None:
-    runner = CliRunner()
     reference = tmp_path / "reference.fasta"
     reference.write_text(">one\nVVVVVVVVVV\n")
     extra = tmp_path / "extra.fasta.gz"
     with gzip.open(extra, "wt") as stream:
         stream.write(f">a OS=Mouse OX=1\n{PEPTIDE}\n>b OS=Human OX=2\n{PEPTIDE}\n>c OS=Human OX=2\n{PEPTIDE}\n")
     directory = tmp_path / "lab"
-    result = runner.invoke(
-        app, ["index", "build", "--fasta", str(extra), "--output", str(directory)], catch_exceptions=False
-    )
-    assert result.exit_code == 0, result.output
+    run_cli("index", "build", "--fasta", extra, "--output", directory)
     predictions = tmp_path / "example.csv"
-    pd.DataFrame(
-        {
-            "spec_idx": [0, 1, 2, 3, 4, 5, 5],
-            "beam_rank": [0, 0, 0, 0, 0, 0, 1],
-            "uncalibrated_score": [1.0] * 7,
-            "calibrated_score": [0.99] * 5 + [0.1, 1.0],
-            "peptide_prediction_detokenized_unmodified": [
-                PEPTIDE,
-                PEPTIDE.replace("I", "L"),
-                "VVVVVVVVVV",
-                "AAAA",
-                "Q" * 10,
-                "P" * 10,
-                "H" * 10,
-            ],
-        }
-    ).to_csv(predictions, index=False)
+    predictions.write_text(
+        f"{COLUMNS}\n"
+        "0,0,1,0.99,ACDEFGHIKM\n"
+        "1,0,1,0.99,ACDEFGHLKM\n"
+        "2,0,1,0.99,VVVVVVVVVV\n"
+        "3,0,1,0.99,AAAA\n"
+        "4,0,1,0.99,QQQQQQQQQQ\n"
+        "5,0,1,0.10,PPPPPPPPPP\n"
+        "5,1,1,1.00,HHHHHHHHHH\n"
+    )
     search = tmp_path / "reported.tsv.gz"
     with gzip.open(search, "wt") as stream:
         stream.write("sequence\tscore\nACDEFGHLKM\t45\n")
     output = tmp_path / "report"
-    result = runner.invoke(
-        app,
-        [
-            "discover",
-            str(predictions),
-            "--fasta",
-            str(reference),
-            "--index",
-            str(directory),
-            "--search",
-            str(search),
-            "--output",
-            str(output),
-        ],
-        catch_exceptions=False,
-    )
-    assert result.exit_code == 0, result.output
+    run_cli("discover", predictions, "--fasta", reference, "--index", directory, "--search", search, "--output", output)
     report = pd.read_table(output / "peptides.tsv", index_col="peptide")
     assert report.status.to_dict() == {
         PEPTIDE: "candidate",
@@ -144,8 +123,7 @@ def test_install_reuses_snapshot_and_failed_update_leaves_it_active(
     assert database.install(database.Collection.DEFAULT) == original
     assert not list(original.parent.glob("v2*"))
     assert json.loads((original / "manifest.json").read_text())["sources"] == {"version": "v1"}
-    result = CliRunner().invoke(app, ["db", "list"])
-    assert str(original) in result.output
+    assert str(original) in run_cli("db", "list")
 
 
 def test_only_reference_and_short_hits_skip_download(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -153,29 +131,20 @@ def test_only_reference_and_short_hits_skip_download(tmp_path: Path, monkeypatch
     reference = tmp_path / "proteome.fasta"
     reference.write_text(f">one\n{PEPTIDE}\n")
     output = tmp_path / "report"
-    inputs = []
-    for name in ("run1", "run2"):
-        path = tmp_path / name / "predictions.csv"
+    inputs = [tmp_path / name / "predictions.csv" for name in ("run1", "run2")]
+    for path in inputs:
         path.parent.mkdir()
-        inputs.append(str(path))
-        path.write_text(
-            "spec_idx,beam_rank,uncalibrated_score,calibrated_score,peptide_prediction_detokenized_unmodified\n"
-            f"0,0,1.0,0.99,{PEPTIDE}\n1,0,1.0,0.99,ACDEF\n"
-        )
-    result = CliRunner().invoke(
-        app, ["discover", *inputs, "--fasta", str(reference), "--output", str(output)], catch_exceptions=False
-    )
-    assert result.exit_code == 0, result.output
+        path.write_text(f"{COLUMNS}\n0,0,1.0,0.99,{PEPTIDE}\n1,0,1.0,0.99,ACDEF\n")
+    run_cli("discover", *inputs, "--fasta", reference, "--output", output)
     assert not database.cache_root().exists()
     assert pd.read_table(output / "peptides.tsv").spectra.tolist() == [2, 2]
-    assert set(pd.read_table(output / "spectra.tsv").source_file) == set(inputs)
+    assert set(pd.read_table(output / "spectra.tsv").source_file) == set(map(str, inputs))
     assert pd.read_table(output / "sources.tsv").empty
 
 
 def test_dda_checks_index_before_inference_and_protects_results(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    runner = CliRunner()
     acquisition = tmp_path / "sample.mgf"
     checkpoint = tmp_path / "model.ckpt"
     acquisition.touch()
@@ -184,45 +153,32 @@ def test_dda_checks_index_before_inference_and_protects_results(
     reference.write_text(">one\nVVVVVVVVVV\n")
     output = tmp_path / "report"
     directory = tmp_path / "lab"
-    args = [
-        "discover",
-        str(acquisition),
-        "--fasta",
-        str(reference),
-        "--checkpoint",
-        str(checkpoint),
-        "--output",
-        str(output),
-        "--index",
-        str(directory),
-    ]
+    args = ["discover", acquisition, "--fasta", reference, "--checkpoint", checkpoint]
+    args.extend(["--output", output, "--index", directory])
 
     def predict(command: list[str], *, check: bool) -> None:
         assert check
         assert "inference.precursor_match_mode=ppm" in command
         (output / "sample").mkdir()
-        (output / "sample/sample_predictions.csv").write_text(
-            "spec_idx,beam_rank,uncalibrated_score,calibrated_score,peptide_prediction_detokenized_unmodified\n"
-            f"0,0,1.0,0.99,{PEPTIDE}\n"
-        )
+        (output / "sample/sample_predictions.csv").write_text(f"{COLUMNS}\n0,0,1.0,0.99,{PEPTIDE}\n")
 
     monkeypatch.setattr(subprocess, "run", predict)
-    assert runner.invoke(app, args, catch_exceptions=False).exit_code == 2
+    run_cli(*args, exit_code=2)
     assert not output.exists()
     build_index(directory, [Protein("lab", "hit", PEPTIDE)], {})
-    assert runner.invoke(app, args, catch_exceptions=False).exit_code == 0
-    assert runner.invoke(app, args, catch_exceptions=False).exit_code == 2
+    run_cli(*args)
+    run_cli(*args, exit_code=2)
     assert pd.read_table(output / "peptides.tsv").status.tolist() == ["candidate"]
 
 
 def test_reused_scan_numbers_in_a_merged_export(tmp_path: Path) -> None:
     table = tmp_path / "merged.csv"
-    table.write_text(
-        "source_file,spec_idx,beam_rank,uncalibrated_score,calibrated_score,peptide_prediction_detokenized_unmodified\n"
-        "one,1,0,1.0,0.99,ACDEFGHIKM\ntwo,1,0,1.0,0.99,QRTYGFDAPL\n"
-    )
-    selected, _ = select_predictions([table], 0.05)
-    assert selected.source_file.tolist() == ["one", "two"]
+    table.write_text(f"source_file,{COLUMNS}\none,1,0,1.0,0.99,{PEPTIDE}\ntwo,1,0,1.0,0.99,QRTYGFDAPL\n")
+    reference = tmp_path / "reference.fasta"
+    reference.write_text(f">one\n{PEPTIDE}QRTYGFDAPL\n")
+    output = tmp_path / "report"
+    run_cli("discover", table, "--fasta", reference, "--output", output)
+    assert pd.read_table(output / "spectra.tsv").source_file.tolist() == ["one", "two"]
 
 
 def test_antibody_install_filters_targets_and_works_offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -235,7 +191,6 @@ def test_antibody_install_filters_targets_and_works_offline(tmp_path: Path, monk
     batch._content = b">first immunoglobulin heavy chain\nACDEFGHIKM\n>second immunoglobulin receptor\nACDEFGHIKM\n"
     responses = iter([search, batch])
     monkeypatch.setattr(database.requests.Session, "get", lambda *args, **kwargs: next(responses))
-    result = CliRunner().invoke(app, ["db", "install", "antibodies"], catch_exceptions=False)
-    assert result.exit_code == 0, result.output
+    run_cli("db", "install", "antibodies")
     path = database.install(database.Collection.ANTIBODIES)
     assert [p.header for _, p, _ in search_index(path, [PEPTIDE])] == ["first immunoglobulin heavy chain"]

@@ -47,13 +47,12 @@ def checksum(path: Path) -> str:
 
 def fasta_records(files: dict[str, Path]) -> Iterator[Protein]:
     for source, path in files.items():
-        records = read_fasta_records(path)
-        first = next(records, None)
-        if first is None:
-            raise ValueError(f"No FASTA records in {path}")
-        yield Protein(source, *first)
-        for header, sequence in records:
+        found = False
+        for header, sequence in read_fasta_records(path):
+            found = True
             yield Protein(source, header, sequence)
+        if not found:
+            raise ValueError(f"No FASTA records in {path}")
 
 
 def _with_variants(proteins: Iterator[Protein], path: Path) -> Iterator[Protein]:
@@ -74,14 +73,13 @@ def _with_variants(proteins: Iterator[Protein], path: Path) -> Iterator[Protein]
             match = re.fullmatch(r"p\.([A-Z][a-z]{2})(\d+)([A-Z][a-z]{2})", change)
             if not match:
                 raise ValueError(f"Unknown variant {variant} {change}")
-            original, position, alternate = match.groups()
-            site = int(position)
+            original, site, alternate = seq1(match[1]), int(match[2]), seq1(match[3])
             sequence = protein.sequence
-            if sequence[site - 1] != seq1(original):
+            if sequence[site - 1] != original:
                 raise ValueError(f"Swiss-Prot residue mismatch for {variant}")
-            if normalize_peptide_sequence(seq1(original)) == normalize_peptide_sequence(seq1(alternate)):
+            if normalize_peptide_sequence(original) == normalize_peptide_sequence(alternate):
                 continue
-            mutated = sequence[: site - 1] + seq1(alternate) + sequence[site:]
+            mutated = sequence[: site - 1] + alternate + sequence[site:]
             yield Protein("Humsavar", f"{variant} {change} {dbsnp} {protein.header}", mutated, site)
 
 
@@ -99,14 +97,10 @@ def _uniprot(directory: Path, collection: Collection, release: str) -> tuple[Ite
     if collection == Collection.UNIPROTKB:
         sources["TrEMBL"] = "complete/uniprot_trembl.fasta.gz"
     else:
-        sources.update(
-            {
-                "Isoforms": "complete/uniprot_sprot_varsplic.fasta.gz",
-                "Human": f"{HUMAN}.fasta.gz",
-                "Human additional": f"{HUMAN}_additional.fasta.gz",
-                "Humsavar": "variants/humsavar.txt",
-            }
-        )
+        sources["Isoforms"] = "complete/uniprot_sprot_varsplic.fasta.gz"
+        sources["Human"] = f"{HUMAN}.fasta.gz"
+        sources["Human additional"] = f"{HUMAN}_additional.fasta.gz"
+        sources["Humsavar"] = "variants/humsavar.txt"
     files = {}
     for label, remote in sources.items():
         logger.info(f"Downloading {remote} for UniProt {release}")
@@ -129,37 +123,20 @@ def _uniprot(directory: Path, collection: Collection, release: str) -> tuple[Ite
 
 def _antibodies(path: Path, session: requests.Session) -> Iterator[Protein]:
     """Retrieve a human Protein snapshot, then exclude antibody targets and receptors."""
-    response = session.get(
-        f"{NCBI}/esearch.fcgi",
-        timeout=60,
-        params={
-            "db": "protein",
-            "retmode": "json",
-            "term": ANTIBODIES,
-            "usehistory": "y",
-            "retmax": 0,
-        },
-    )
+    retry = Retry(total=3, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504))
+    session.mount(NCBI, HTTPAdapter(max_retries=retry))
+    query = {"db": "protein", "retmode": "json", "term": ANTIBODIES, "usehistory": "y", "retmax": 0}
+    response = session.get(f"{NCBI}/esearch.fcgi", params=query, timeout=60)
     response.raise_for_status()
     result = response.json()["esearchresult"]
     batch = 5000
     count = int(result["count"])
+    history = {"query_key": result["querykey"], "WebEnv": result["webenv"]}
+    fetch = {"db": "protein", "retmode": "text", "rettype": "fasta", "retmax": batch, **history}
     for start in range(0, count, batch):
         logger.info(f"Downloading NCBI antibody records {start + 1}-{min(start + batch, count)} of {count}")
         time.sleep(0.4)
-        response = session.get(
-            f"{NCBI}/efetch.fcgi",
-            timeout=120,
-            params={
-                "db": "protein",
-                "retmode": "text",
-                "rettype": "fasta",
-                "retstart": start,
-                "retmax": batch,
-                "query_key": result["querykey"],
-                "WebEnv": result["webenv"],
-            },
-        )
+        response = session.get(f"{NCBI}/efetch.fcgi", params={**fetch, "retstart": start}, timeout=120)
         response.raise_for_status()
         path.write_bytes(response.content)
         records = list(read_fasta_records(path))
@@ -183,8 +160,6 @@ def install(collection: Collection, *, update: bool = False) -> Path:
         staging = Path(temp)
         if not output.exists():
             if antibodies:
-                retry = Retry(total=3, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504))
-                session.mount(NCBI, HTTPAdapter(max_retries=retry))
                 records = _antibodies(staging / "ncbi.fasta", session)
                 sources = {"NCBI query": ANTIBODIES, "retrieved": release}
             else:
