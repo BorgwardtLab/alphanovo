@@ -65,10 +65,10 @@ def _pa_type_for_column(col_name: str, hdf_dtype: np.dtype) -> pa.DataType:
         return pa.string()
     if col_name in _INTEGER_COLUMNS:
         return pa.int64()
+    if hdf_dtype == np.bool_:
+        return pa.bool_()
     if np.issubdtype(hdf_dtype, np.floating):
-        if hdf_dtype.itemsize <= 4:
-            return pa.float32()
-        return pa.float64()
+        return pa.float32() if hdf_dtype.itemsize <= 4 else pa.float64()
     if np.issubdtype(hdf_dtype, np.integer):
         return pa.int64()
     return pa.string()

@@ -1,4 +1,4 @@
-"""Resolve inference inputs, reading raw, mzML and MGF files into cached HDF spectral libraries."""
+"""Resolve inference inputs, reading raw, Bruker .d, mzML and MGF files into cached HDF spectral libraries."""
 
 import os
 import tempfile
@@ -8,6 +8,7 @@ from pathlib import Path
 from loguru import logger
 
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
+from alphanovo.utils.converters.bruker_to_speclib import BrukerParser
 from alphanovo.utils.converters.labels import ConversionMode
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
@@ -16,18 +17,19 @@ from alphanovo.utils.io import resolve_peak_paths
 
 SPECTRUM_FILE_READERS: dict[str, type[BaseSpectrumConverter]] = {
     ".raw": ThermoRawParser,
+    ".d": BrukerParser,
     ".mzml": MzMLParser,
     ".mgf": MGFParser,
 }
 
 
 def find_spectrum_files(peak_path: str | Path) -> list[Path]:
-    """List the raw, mzML and MGF files that ``peak_path`` names.
+    """List the raw, Bruker ``.d``, mzML and MGF files that ``peak_path`` names.
 
     Parameters
     ----------
     peak_path : str | pathlib.Path
-        A spectrum file, or a directory. A directory that holds HDF files is an HDF input,
+        A spectrum file, a ``.d`` folder, or a directory of them. A directory that holds HDF files is an HDF input,
         whatever else it holds.
 
     Returns
@@ -43,11 +45,22 @@ def find_spectrum_files(peak_path: str | Path) -> list[Path]:
     []
     """
     path = Path(peak_path)
-    if path.is_file():
+    if path.is_file() or path.suffix.lower() == ".d":
         return [path] if path.suffix.lower() in SPECTRUM_FILE_READERS else []
     if path.is_dir() and not any(path.glob("*.hdf")):
-        return sorted(file for file in path.iterdir() if file.suffix.lower() in SPECTRUM_FILE_READERS)
+        return sorted(
+            file
+            for file in path.iterdir()
+            if file.suffix.lower() in SPECTRUM_FILE_READERS
+            and SPECTRUM_FILE_READERS[file.suffix.lower()].is_input(file)
+        )
     return []
+
+
+def _modification_time(spectrum_file: Path) -> float:
+    if spectrum_file.is_dir():
+        return max((spectrum_file / name).stat().st_mtime for name in ("analysis.tdf", "analysis.tdf_bin"))
+    return spectrum_file.stat().st_mtime
 
 
 def read_spectrum_files(spectrum_files: list[Path], cache_dir: Path) -> list[Path]:
@@ -60,7 +73,7 @@ def read_spectrum_files(spectrum_files: list[Path], cache_dir: Path) -> list[Pat
     Parameters
     ----------
     spectrum_files : list[pathlib.Path]
-        Raw, mzML or MGF files with distinct stems.
+        Raw, Bruker ``.d``, mzML or MGF files with distinct stems.
     cache_dir : pathlib.Path
         Directory for the HDF libraries, created if missing.
 
@@ -84,7 +97,7 @@ def read_spectrum_files(spectrum_files: list[Path], cache_dir: Path) -> list[Pat
     for spectrum_file in spectrum_files:
         hdf_file = cache_dir / f"{spectrum_file.stem}.hdf"
         hdf_files.append(hdf_file)
-        if hdf_file.exists() and hdf_file.stat().st_mtime >= spectrum_file.stat().st_mtime:
+        if hdf_file.exists() and hdf_file.stat().st_mtime >= _modification_time(spectrum_file):
             logger.info(f"Using spectra of {spectrum_file.name} read earlier: {hdf_file}")
             continue
         reader = SPECTRUM_FILE_READERS[spectrum_file.suffix.lower()]
@@ -100,10 +113,10 @@ def resolve_spectrum_inputs(peak_path: str | Path, cache_dir: Path) -> tuple[lis
     Parameters
     ----------
     peak_path : str | pathlib.Path
-        Thermo raw, mzML or MGF file, a directory of such files, or any input that
+        Thermo raw file, Bruker ``.d`` folder, mzML or MGF file, a directory of them, or any input that
         :func:`alphanovo.utils.io.resolve_peak_paths` accepts.
     cache_dir : pathlib.Path
-        Directory for the HDF libraries read from raw, mzML and MGF files.
+        Directory for the HDF libraries read from these files.
 
     Returns
     -------

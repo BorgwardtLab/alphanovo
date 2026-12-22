@@ -38,6 +38,11 @@ class BaseSpectrumConverter(ABC):
     REQUIRED_PRECURSOR_FIELDS: tuple[str, ...] = ()
 
     @staticmethod
+    def is_input(path: Path) -> bool:
+        """Whether the converter can read ``path``, judged by its kind; folder formats override this."""
+        return path.is_file()
+
+    @staticmethod
     def validate_spectrum_arrays(mz_array: list[float], intensity_array: list[float]) -> None:
         """
         Validate spectrum arrays are not empty.
@@ -250,8 +255,8 @@ class BaseSpectrumConverter(ABC):
         logger.info(f"Number of precursors: {len(precursor_df)}")
         logger.info(f"Number of fragments: {len(fragment_df)}")
 
-    @staticmethod
-    def resolve_file_patterns(file_patterns: list[str]) -> list[Path]:
+    @classmethod
+    def resolve_file_patterns(cls, file_patterns: list[str]) -> list[Path]:
         """
         Resolve file patterns (like *.hdf, *.mgf) to actual file paths.
 
@@ -275,7 +280,7 @@ class BaseSpectrumConverter(ABC):
         for pattern in file_patterns:
             pattern_path = Path(pattern)
 
-            if pattern_path.is_file():
+            if cls.is_input(pattern_path):
                 all_files.append(pattern_path)
             else:
                 matched_files = list(pattern_path.parent.glob(pattern_path.name))
@@ -287,7 +292,7 @@ class BaseSpectrumConverter(ABC):
         if not all_files:
             raise ValueError(f"No files found matching patterns: {file_patterns}")
 
-        return list({f for f in dict.fromkeys(all_files) if f.is_file()})
+        return list({f for f in dict.fromkeys(all_files) if cls.is_input(f)})
 
     @classmethod
     def process_files_parallel(
@@ -456,7 +461,7 @@ class BaseSpectrumConverter(ABC):
             Preserve valid labels and reject invalid labels in the default
             ``labeled`` mode; discard all labels in ``spectra-only`` mode.
         """
-        files = BaseSpectrumConverter.resolve_file_patterns(file_patterns)
+        files = converter_class.resolve_file_patterns(file_patterns)
 
         if len(files) == 1:
             logger.info(f"Processing single file: {files[0]}")

@@ -87,7 +87,8 @@ alphanovo-inference \
 
 The input is read into memory. An Arrow data set streams instead, with `data.dataset_type=streaming inference.sort_by_precursor_mass=false`.
 
-`inference.peak_path` also takes a Thermo raw, mzML or MGF file, or a directory of them, with no conversion step:
+`inference.peak_path` also takes a Thermo raw file, a Bruker timsTOF `.d` folder, an mzML or MGF file, or a directory of
+them, with no conversion step:
 
 ```bash
 alphanovo-inference \
@@ -105,6 +106,12 @@ clone; set `DOTNET_ROOT` to use another installation. Use of RawFileReader is su
 charge, isolation window and centroided peaks of each MS2 scan are those that ThermoRawFileParser writes to mzML.
 A raw file with MS2 scans that are not data-dependent, such as a DIA acquisition, is rejected. MGF input has no
 isolation windows and needs `inference.precursor_match_mode=ppm`.
+
+A Bruker `.d` folder must hold a ddaPASEF acquisition and gives one spectrum per precursor with fragment peaks. A
+charge that the instrument did not record is read from the MS1 isotope pattern; if that is unclear, the spectrum is
+skipped. Bruker's library is subject to
+[its license](https://github.com/MannLabs/alpharaw/blob/main/alpharaw/ext/bruker/LICENCE-BRUKER.txt).
+If a directory holds the same run in two formats, remove one.
 
 The run writes `<name>_predictions.csv` with one row per predicted peptide;
 beam search yields several candidates per spectrum, ranked by `beam_rank`. `source_file` and
@@ -147,13 +154,14 @@ For one metrics row per input file, use `scripts/evaluate_per_file.py`.
 
 ## Spectrum conversion
 
-Inference reads raw, mzML and MGF files itself, so conversion is only needed to build training or evaluation
-datasets. Convert between raw/MGF/mzML, HDF spectral libraries, and Arrow datasets:
+Inference reads raw, `.d`, mzML and MGF files itself, so conversion is only needed to build training or evaluation
+datasets. Convert between raw/`.d`/MGF/mzML, HDF spectral libraries, and Arrow datasets:
 
 ```bash
 uv run python -m alphanovo.utils.converters.mgf_to_speclib input.mgf --output output/
 uv run python -m alphanovo.utils.converters.mzml_to_speclib input.mzML --output output/ --mode spectra-only
 uv run python -m alphanovo.utils.converters.raw_to_speclib input.raw --output output/
+uv run python -m alphanovo.utils.converters.bruker_to_speclib input.d --output output/
 uv run python -m alphanovo.utils.converters.speclib_to_mgf input.hdf output.mgf
 uv run python scripts/preprocessing/convert_hdf_arrow.py hdf-to-arrow --input input.hdf --output output/
 uv run python scripts/preprocessing/convert_hdf_arrow.py arrow-to-hdf --input output/validation --output output.hdf
