@@ -4,9 +4,10 @@ import ctypes
 import math
 import platform
 import sqlite3
-from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 import numpy as np
@@ -15,8 +16,8 @@ import torch
 from alphabase.constants.atom import MASS_ISOTOPE, MASS_PROTON
 from alpharaw.bruker.dll import BRUKER_DLL_FILE_NAME, open_bruker_d_folder
 from alpharaw.bruker.read import read_bruker_binary
+from alphatims.bruker import centroid_spectra, set_precursor, trim_spectra
 from loguru import logger
-from numba import njit
 from numpy.polynomial import Polynomial
 
 from alphanovo.constants.constants import FRAGMENT_MASS_TOL_PPM
@@ -29,7 +30,7 @@ MS_LEVEL_FRAGMENT = 2
 MSMS_TYPE_MS1 = 0
 MSMS_TYPE_DDA_PASEF = 8
 COMPRESSION_TYPE_ZSTD = 2
-CENTROID_HALF_WIDTH_TOF = 3
+CENTROID_WINDOW_TOF = 5
 PARENT_FRAMES_PER_READ = 200
 
 BRUKER_LIBRARY_AVAILABLE = bool(BRUKER_DLL_FILE_NAME) and platform.machine().lower() in {"x86_64", "amd64"}
@@ -38,15 +39,23 @@ CALIBRATION_PRECURSORS_MIN = 20
 CALIBRATION_WINDOW_MZ = 0.3
 CALIBRATION_ERROR_PPM_MAX = 5.0
 CALIBRATION_ITERATIONS_MAX = 50
+CALIBRATION_RANGE_POINTS = 200
 CALIBRATION_ADVICE = "Read this folder on a Linux or Windows computer instead."
 OTOF_CONTROL_RANGE_MARGIN_MZ = 5.0
 
-ISOTOPE_CHARGES = (1, 2, 3, 4, 5)
+CHARGE_MAX = 5
 ISOTOPE_MZ_TOLERANCE = 0.0125
 ISOTOPE_SCORE_MARGIN_MIN = 0.1
 AVERAGINE_HEAVY_ISOTOPES_PER_DA = 0.000594
 ISOTOPE_GRID = np.unique(
-    np.round([step / charge for charge in ISOTOPE_CHARGES for step in range(-charge, 2 * charge + 1)], 6)
+    [round(step / charge, 6) for charge in range(1, CHARGE_MAX + 1) for step in range(-charge, 2 * charge + 1)]
+)
+CHARGES, ISOTOPES_BELOW = np.array(
+    [(charge, below) for charge in range(1, CHARGE_MAX + 1) for below in range(charge + 1)]
+).T
+ISOTOPES = np.round(ISOTOPE_GRID * CHARGES[:, None], 3) + ISOTOPES_BELOW[:, None]
+ISOTOPE_WEIGHTS = np.array(
+    [[1 / math.factorial(int(n)) if n >= 0 and n.is_integer() else 0.0 for n in row] for row in ISOTOPES.tolist()]
 )
 
 FRAME_QUERY = "SELECT Id, Time, MsMsType, NumPeaks, NumScans, TimsId FROM Frames"
@@ -146,150 +155,114 @@ def read_scan_ranges(
     )
 
 
-@njit(cache=True, nogil=True)
-def sum_by_tof(tof: np.ndarray, intensity: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Sum the intensities of peaks with the same time-of-flight index, in increasing order of the index."""
-    summed_tof = np.unique(tof)
-    summed_intensity = np.zeros(len(summed_tof), dtype=np.float64)
-    positions = np.searchsorted(summed_tof, tof)
-    for peak in range(len(tof)):
-        summed_intensity[positions[peak]] += intensity[peak]
-    return summed_tof, summed_intensity
-
-
-@njit(cache=True, nogil=True)
-def centroid_peaks(tof: np.ndarray, intensity: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Centroid the summed peaks of one spectrum.
-
-    Starting from the index that is most intense together with its direct neighbours, each centroid
-    takes the unassigned indices within ``CENTROID_HALF_WIDTH_TOF``.
-
-    Parameters
-    ----------
-    tof, intensity : numpy.ndarray
-        Distinct time-of-flight indices in increasing order and their intensities.
-
-    Returns
-    -------
-    tuple[numpy.ndarray, numpy.ndarray]
-        Intensity-weighted time-of-flight index and summed intensity of the centroids, in increasing order.
-
-    Example
-    -------
-    >>> import numpy as np
-    >>> from alphanovo.utils.converters.bruker_to_speclib import centroid_peaks
-    >>> centroid_peaks(np.array([10, 11, 50]), np.array([2.0, 2.0, 5.0]))
-    (array([10.5, 50. ]), array([4., 5.]))
-    """
-    smoothed = intensity.copy()
-    adjacent = np.flatnonzero(np.diff(tof) == 1)
-    smoothed[adjacent] += intensity[adjacent + 1]
-    smoothed[adjacent + 1] += intensity[adjacent]
-
-    unassigned = np.ones(len(tof), dtype=np.bool_)
-    centroid_tof = np.empty(len(tof), dtype=np.float64)
-    centroid_intensity = np.empty(len(tof), dtype=np.float64)
-    count = 0
-    for apex in np.argsort(-smoothed, kind="mergesort"):
-        if not unassigned[apex]:
-            continue
-        first = last = apex
-        while first > 0 and unassigned[first - 1] and tof[apex] - tof[first - 1] <= CENTROID_HALF_WIDTH_TOF:
-            first -= 1
-        while last < len(tof) - 1 and unassigned[last + 1] and tof[last + 1] - tof[apex] <= CENTROID_HALF_WIDTH_TOF:
-            last += 1
-        unassigned[first : last + 1] = False
-        centroid_intensity[count] = intensity[first : last + 1].sum()
-        centroid_tof[count] = (tof[first : last + 1] * intensity[first : last + 1]).sum() / centroid_intensity[count]
-        count += 1
-    order = np.argsort(centroid_tof[:count])
-    return centroid_tof[:count][order], centroid_intensity[:count][order]
-
-
-@njit(cache=True, nogil=True)
-def centroid_spectra(
-    tof: np.ndarray,
-    intensity: np.ndarray,
-    range_starts: np.ndarray,
-    range_stops: np.ndarray,
-    spectrum_ranges: np.ndarray,
+def read_spectra(
+    folder: Path, frames: pd.DataFrame, windows: pd.DataFrame
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Sum the scan ranges of each spectrum and centroid the summed peaks.
+    """Sum the PASEF frames of each precursor and centroid the summed spectra with alphatims.
 
-    Parameters
-    ----------
-    tof, intensity : numpy.ndarray
-        Peaks of the decoded frames.
-    range_starts, range_stops : numpy.ndarray
-        Positions of each scan range in the peaks.
-    spectrum_ranges : numpy.ndarray
-        First scan range of each spectrum, followed by the number of scan ranges.
-
-    Returns
-    -------
-    tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]
-        Time-of-flight index and intensity of the centroids of :func:`centroid_peaks`, and the
-        number of centroids per spectrum.
-    """
-    range_lengths = range_stops - range_starts
-    centroid_tof = np.empty(range_lengths.sum(), dtype=np.float64)
-    centroid_intensity = np.empty(range_lengths.sum(), dtype=np.float64)
-    centroid_counts = np.zeros(len(spectrum_ranges) - 1, dtype=np.int64)
-    stop = 0
-    for spectrum in range(len(centroid_counts)):
-        first_range, last_range = spectrum_ranges[spectrum], spectrum_ranges[spectrum + 1]
-        peaks = np.empty(range_lengths[first_range:last_range].sum(), dtype=np.int64)
-        filled = 0
-        for scan_range in range(first_range, last_range):
-            peaks[filled : filled + range_lengths[scan_range]] = np.arange(
-                range_starts[scan_range], range_stops[scan_range]
-            )
-            filled += range_lengths[scan_range]
-        summed_tof, summed_intensity = sum_by_tof(tof[peaks].astype(np.int64), intensity[peaks])
-        spectrum_tof, spectrum_intensity = centroid_peaks(summed_tof, summed_intensity)
-        start, stop = stop, stop + len(spectrum_tof)
-        centroid_tof[start:stop] = spectrum_tof
-        centroid_intensity[start:stop] = spectrum_intensity
-        centroid_counts[spectrum] = len(spectrum_tof)
-    return centroid_tof[:stop].copy(), centroid_intensity[:stop].copy(), centroid_counts
-
-
-def find_selected_peaks(
-    folder: Path, frames: pd.DataFrame, precursors: pd.DataFrame, rough_root: Polynomial
-) -> tuple[np.ndarray, np.ndarray]:
-    """Locate the MS1 peak of each precursor by its recorded m/z.
+    ``alphatims.bruker.TimsTOF.index_precursors`` gives the same spectra but loads the MS1 frames too.
 
     Parameters
     ----------
     folder : pathlib.Path
         Bruker ``.d`` folder.
-    frames : pandas.DataFrame
-        Frames as returned by :func:`read_tdf_tables`.
-    precursors : pandas.DataFrame
-        Precursors with ``Frame``, ``ScanNumBegin``, ``ScanNumEnd`` and ``LargestPeakMz``, ordered by frame.
-    rough_root : numpy.polynomial.Polynomial
-        Approximate square root of the m/z as a function of the time-of-flight index.
+    frames, windows : pandas.DataFrame
+        Frames and isolation windows as returned by :func:`read_tdf_tables`.
 
     Returns
     -------
-    tuple[numpy.ndarray, numpy.ndarray]
-        Centroid index and recorded m/z of the precursors with a peak within ``CALIBRATION_WINDOW_MZ``.
+    tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]
+        Time-of-flight indices and intensities of all centroids, and the position of the first centroid of
+        each precursor followed by the number of centroids.
     """
-    tof, intensity, starts, stops = read_scan_ranges(folder, frames, precursors)
-    peaks = []
-    for start, stop, selected_mz in zip(starts, stops, precursors["LargestPeakMz"], strict=True):
-        near_selected = np.abs(rough_root(tof[start:stop]) ** 2 - selected_mz) < CALIBRATION_WINDOW_MZ
-        if near_selected.any():
-            summed = sum_by_tof(tof[start:stop][near_selected].astype(np.int64), intensity[start:stop][near_selected])
-            centroid_tof, centroid_intensity = centroid_peaks(*summed)
-            peaks.append((centroid_tof[centroid_intensity.argmax()], selected_mz))
-    peak_tof, recorded_mz = np.array(peaks).reshape(-1, 2).T
-    return peak_tof, recorded_mz
+    tof, intensity, starts, stops = read_scan_ranges(folder, frames, windows)
+    first_windows = np.append(np.flatnonzero(~windows["Precursor"].duplicated()), len(windows))
+    summed_starts = np.append(0, np.cumsum(stops - starts))[first_windows]
+    summed_tof = np.empty(summed_starts[-1], dtype=np.uint32)
+    summed_intensity = np.empty(summed_starts[-1], dtype=np.float64)
+    spectra = range(len(first_windows) - 1)
+    peak_counts = np.zeros(len(spectra), dtype=np.int64)
+    set_precursor(
+        spectra,
+        2 * np.arange(len(windows)),
+        first_windows,
+        np.column_stack([starts, stops]).ravel(),
+        tof,
+        intensity,
+        summed_tof,
+        summed_intensity,
+        summed_starts,
+        peak_counts,
+    )
+    del tof, intensity
+    centroid_spectra(spectra, summed_starts, peak_counts, summed_tof, summed_intensity, CENTROID_WINDOW_TOF)
+    centroid_starts = np.append(0, np.cumsum(peak_counts))
+    centroid_tof = np.empty(centroid_starts[-1], dtype=np.uint32)
+    centroid_intensity = np.empty(centroid_starts[-1], dtype=np.float64)
+    trim_spectra(
+        spectra, summed_tof, summed_intensity, summed_starts, centroid_tof, centroid_intensity, centroid_starts
+    )
+    return centroid_tof, centroid_intensity, centroid_starts
+
+
+def read_parent_peaks(
+    folder: Path, frames: pd.DataFrame, precursors: pd.DataFrame
+) -> Iterator[tuple[Any, np.ndarray, np.ndarray]]:
+    """Read the MS1 peaks around each precursor from the frame it was selected in.
+
+    Parameters
+    ----------
+    folder : pathlib.Path
+        Bruker ``.d`` folder.
+    frames, precursors : pandas.DataFrame
+        Frames, and one window per precursor, from :func:`read_tdf_tables`.
+
+    Yields
+    ------
+    tuple[Any, numpy.ndarray, numpy.ndarray]
+        Row of the precursor with its MS1 frame as ``Frame``, and the time-of-flight indices and intensities within
+        its ion mobility range. Precursors without a parent frame are left out.
+    """
+    selected = precursors.dropna(subset="Parent").sort_values("Parent")
+    selected = selected.assign(Frame=selected["Parent"].astype(int))
+    parent_frames = selected["Frame"].unique()
+    for first in range(0, len(parent_frames), PARENT_FRAMES_PER_READ):
+        ranges = selected[selected["Frame"].isin(parent_frames[first : first + PARENT_FRAMES_PER_READ])]
+        tof, intensity, starts, stops = read_scan_ranges(folder, frames, ranges)
+        for precursor, start, stop in zip(ranges.itertuples(), starts, stops, strict=True):
+            yield precursor, tof[start:stop], intensity[start:stop]
+
+
+def calibration_uncertainty_ppm(curve: Polynomial, tof: np.ndarray, root_mz: np.ndarray, tof_last: int) -> float:
+    """Estimate how well a fitted curve is determined across the acquisition range.
+
+    Parameters
+    ----------
+    curve : numpy.polynomial.Polynomial
+        Square root of the m/z as a function of the time-of-flight index.
+    tof, root_mz : numpy.ndarray
+        Points the curve was fitted to.
+    tof_last : int
+        Last index of the acquisition range, which starts at 0.
+
+    Returns
+    -------
+    float
+        Largest two standard errors of the m/z in ppm, infinite or ``NaN`` if the points do not determine the curve.
+    """
+    degree = curve.degree()
+    tof_range = np.linspace(0, tof_last, CALIBRATION_RANGE_POINTS)
+    _, singular_values, components = np.linalg.svd(np.vander(2 * tof / tof_last - 1, degree + 1), full_matrices=False)
+    projected = np.vander(2 * tof_range / tof_last - 1, degree + 1) @ components.T
+    residual_variance = ((root_mz - curve(tof)) ** 2).sum() / (len(tof) - degree - 1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        root_errors = np.sqrt(residual_variance * ((projected / singular_values) ** 2).sum(axis=1))
+    return float((4e6 * root_errors / np.abs(curve(tof_range))).max())
 
 
 def fit_calibration(
     folder: Path, metadata: dict[str, str], frames: pd.DataFrame, precursors: pd.DataFrame
-) -> Polynomial:
+) -> np.ndarray:
     """Learn the m/z scale of an acquisition from the precursor m/z that the instrument recorded.
 
     The acquisition range gives a rough m/z for each time-of-flight index. It locates the peak of each
@@ -306,154 +279,110 @@ def fit_calibration(
     metadata, frames : dict[str, str], pandas.DataFrame
         Results of :func:`read_tdf_tables`.
     precursors : pandas.DataFrame
-        Precursors with ``Parent``, ``ScanNumBegin``, ``ScanNumEnd`` and ``LargestPeakMz``.
+        One window per precursor from :func:`read_tdf_tables`.
 
     Returns
     -------
-    numpy.polynomial.Polynomial
-        Square root of the m/z as a function of the time-of-flight index.
+    numpy.ndarray
+        m/z of each time-of-flight index.
 
     Raises
     ------
     InputFileError
-        If the acquisition has too few precursors, the curve does not describe them, or two standard errors
-        of an extrapolated curve exceed the fragment mass tolerance.
+        If the acquisition has too few precursors, the curve does not describe them, or its uncertainty
+        exceeds the fragment mass tolerance anywhere in the acquisition range.
     """
-    selected = precursors.dropna(subset="Parent").sort_values("Parent")
-    selected = selected.assign(Frame=selected["Parent"].astype(int))
-    parent_frames = selected["Frame"].unique()
-    if len(parent_frames) > CALIBRATION_FRAMES_MAX:
-        positions = np.linspace(0, len(parent_frames) - 1, CALIBRATION_FRAMES_MAX).astype(int)
-        selected = selected[selected["Frame"].isin(parent_frames[positions])]
-    if len(selected) < CALIBRATION_PRECURSORS_MIN:
-        raise InputFileError(
-            f"{folder.name} has {len(selected)} precursors to calibrate m/z with; "
-            f"at least {CALIBRATION_PRECURSORS_MIN} are needed. {CALIBRATION_ADVICE}"
-        )
-
     margin_mz = OTOF_CONTROL_RANGE_MARGIN_MZ if metadata["AcquisitionSoftware"] == "Bruker otofControl" else 0.0
     root_first = math.sqrt(float(metadata["MzAcqRangeLower"]) - margin_mz)
     root_last = math.sqrt(float(metadata["MzAcqRangeUpper"]) + margin_mz)
     tof_last = int(metadata["DigitizerNumSamples"]) + 1
 
     rough_root = Polynomial([root_first, (root_last - root_first) / tof_last])
-    peak_tof, recorded_mz = find_selected_peaks(folder, frames, selected, rough_root)
-    if len(peak_tof) < CALIBRATION_PRECURSORS_MIN:
+    parent_frames = np.unique(precursors["Parent"].dropna())
+    sampled = precursors["Parent"].isin(parent_frames[:: len(parent_frames) // CALIBRATION_FRAMES_MAX + 1])
+    peaks = []
+    for precursor, tof, intensity in read_parent_peaks(folder, frames, precursors[sampled]):
+        near_selected = np.abs(rough_root(tof) ** 2 - precursor.LargestPeakMz) < CALIBRATION_WINDOW_MZ
+        if near_selected.any():
+            first_tof = tof[near_selected].min()
+            summed = np.bincount(tof[near_selected] - first_tof, weights=intensity[near_selected])
+            apex = np.convolve(summed, np.ones(3), mode="same").argmax()
+            peak = np.arange(
+                max(apex - CENTROID_WINDOW_TOF // 2, 0), min(apex + CENTROID_WINDOW_TOF // 2 + 1, len(summed))
+            )
+            peaks.append((first_tof + np.average(peak, weights=summed[peak]), precursor.LargestPeakMz))
+    if len(peaks) < CALIBRATION_PRECURSORS_MIN:
         raise InputFileError(
-            f"{folder.name}: {len(peak_tof)} of {len(selected)} precursors have an MS1 peak at their recorded m/z, "
-            f"too few to calibrate m/z. {CALIBRATION_ADVICE}"
+            f"{folder.name}: {len(peaks)} precursors have an MS1 peak at their recorded m/z, but at least "
+            f"{CALIBRATION_PRECURSORS_MIN} are needed to calibrate m/z. {CALIBRATION_ADVICE}"
         )
+    peak_tof, recorded_mz = np.array(peaks).T
 
     range_ends, degree = (([], []), 2) if margin_mz else (([0, tof_last], [root_first, root_last]), 3)
-    fitted = np.ones(len(peak_tof), dtype=bool)
+    close = np.ones(len(peak_tof), dtype=bool)
     for _ in range(CALIBRATION_ITERATIONS_MAX):
-        curve = Polynomial.fit(
-            np.append(peak_tof[fitted], range_ends[0]), np.append(np.sqrt(recorded_mz[fitted]), range_ends[1]), degree
-        )
+        fitted = close
+        points = np.append(peak_tof[fitted], range_ends[0]), np.append(np.sqrt(recorded_mz[fitted]), range_ends[1])
+        curve = Polynomial.fit(*points, degree)
         error_ppm = np.abs(curve(peak_tof) ** 2 / recorded_mz - 1) * 1e6
         error_ppm_median = float(np.median(error_ppm))
         close = error_ppm < 3 * max(1.4826 * error_ppm_median, 1.5)
         if (close == fitted).all():
             break
-        fitted = close
-    if error_ppm_median > CALIBRATION_ERROR_PPM_MAX:
+    uncertainty_ppm = calibration_uncertainty_ppm(curve, *points, tof_last)
+    if (
+        error_ppm_median > CALIBRATION_ERROR_PPM_MAX
+        or len(np.unique(peak_tof[fitted])) < CALIBRATION_PRECURSORS_MIN
+        or not uncertainty_ppm <= FRAGMENT_MASS_TOL_PPM
+    ):
         raise InputFileError(
-            f"{folder.name}: m/z cannot be calibrated from the recorded precursors; "
-            f"they deviate by {error_ppm_median:.0f} ppm from the best curve. {CALIBRATION_ADVICE}"
+            f"{folder.name}: m/z cannot be calibrated from the recorded precursors. {fitted.sum()} of {len(peaks)} lie "
+            f"close to one curve, with a median error of {error_ppm_median:.0f} ppm, and m/z would be uncertain by up "
+            f"to {uncertainty_ppm:.0f} ppm. {CALIBRATION_ADVICE}"
         )
-    if margin_mz:
-        _, covariance = np.polyfit(peak_tof[fitted] / tof_last, np.sqrt(recorded_mz[fitted]), degree, cov=True)
-        ends = np.vander([0.0, 1.0], degree + 1)
-        root_errors = np.sqrt(((ends @ covariance) * ends).sum(axis=1))
-        extrapolation_error_ppm = float((4e6 * root_errors / curve(np.array([0, tof_last]))).max())
-        if extrapolation_error_ppm > FRAGMENT_MASS_TOL_PPM:
-            raise InputFileError(
-                f"{folder.name}: the precursors cover too little of the m/z range to calibrate it; "
-                f"m/z would be uncertain by up to {extrapolation_error_ppm:.0f} ppm. {CALIBRATION_ADVICE}"
-            )
     logger.info(
         "{}: calibrated m/z on {} recorded precursors with a median error of {:.1f} ppm.",
         folder.name,
-        len(peak_tof),
+        fitted.sum(),
         error_ppm_median,
     )
-    return curve
+    return curve(np.arange(tof_last)) ** 2
 
 
-@contextmanager
-def open_library_calibration(folder: Path) -> Iterator[Callable[[np.ndarray, int], np.ndarray]]:
-    """Convert time-of-flight indices to m/z with Bruker's library, as packaged by alpharaw.
+def read_library_mz(folder: Path, metadata: dict[str, str], frames: pd.DataFrame) -> np.ndarray:
+    """Read the m/z scale of an acquisition with Bruker's library, as packaged by alpharaw.
 
-    The library shares its OpenMP thread count with torch. Spectra are too small to gain from threads, so it
-    is one while the folder is open and torch's own count afterwards.
+    The calibration of the first frame serves all frames, as in alphatims. The library shares its OpenMP
+    thread count with torch and alpharaw raises it, so torch's own count is set again.
 
     Parameters
     ----------
     folder : pathlib.Path
         Bruker ``.d`` folder.
+    metadata, frames : dict[str, str], pandas.DataFrame
+        Results of :func:`read_tdf_tables`.
 
-    Yields
-    ------
-    collections.abc.Callable
-        Function of time-of-flight indices, fractional for centroids, and their frame number.
+    Returns
+    -------
+    numpy.ndarray
+        m/z of each time-of-flight index.
 
     Raises
     ------
     InputFileError
-        If the library cannot open the folder or convert the indices.
+        If the library cannot read the calibration.
     """
     thread_count = torch.get_num_threads()
+    tof = np.arange(int(metadata["DigitizerNumSamples"]) + 1, dtype=np.float64)
+    mz = np.empty_like(tof)
+    tof_pointer, mz_pointer = (values.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) for values in (tof, mz))
     with open_bruker_d_folder(str(folder)) as (library, handle):
-
-        def check(success: int) -> None:
-            if not success:
-                message = ctypes.create_string_buffer(1024)
-                library.tims_get_last_error_string(message, len(message))
-                raise InputFileError(f"Bruker's library cannot read {folder}: {message.value.decode()}")
-
-        def tof_to_mz(tof: np.ndarray, frame: int) -> np.ndarray:
-            indices = np.ascontiguousarray(tof, dtype=np.float64)
-            mz = np.empty_like(indices)
-            double_pointer = ctypes.POINTER(ctypes.c_double)
-            check(
-                library.tims_index_to_mz(
-                    handle, frame, indices.ctypes.data_as(double_pointer), mz.ctypes.data_as(double_pointer), len(mz)
-                )
-            )
-            return mz
-
-        check(handle)
-        library.tims_set_num_threads(1)
-        try:
-            yield tof_to_mz
-        finally:
-            library.tims_set_num_threads(thread_count)
-
-
-@contextmanager
-def open_calibration(
-    folder: Path, metadata: dict[str, str], frames: pd.DataFrame, precursors: pd.DataFrame
-) -> Iterator[Callable[[np.ndarray, int], np.ndarray]]:
-    """Convert time-of-flight indices to m/z with Bruker's library, or a learned curve where it does not run.
-
-    The library exists for Windows and Linux on x86-64 processors.
-
-    Parameters
-    ----------
-    folder, metadata, frames, precursors
-        Arguments of :func:`fit_calibration`.
-
-    Yields
-    ------
-    collections.abc.Callable
-        Function of time-of-flight indices and their frame number.
-    """
-    if BRUKER_LIBRARY_AVAILABLE:
-        with open_library_calibration(folder) as tof_to_mz:
-            yield tof_to_mz
-    else:
-        curve = fit_calibration(folder, metadata, frames, precursors)
-        yield lambda tof, frame: curve(tof) ** 2
+        library.tims_set_num_threads(thread_count)
+        if not handle or not library.tims_index_to_mz(handle, int(frames.index[0]), tof_pointer, mz_pointer, len(tof)):
+            message = ctypes.create_string_buffer(1024)
+            library.tims_get_last_error_string(message, len(message))
+            raise InputFileError(f"Bruker's library cannot read {folder}: {message.value.decode()}")
+    return mz
 
 
 def isotope_charge(mz: np.ndarray, intensity: np.ndarray, selected_mz: float) -> tuple[float, float]:
@@ -481,85 +410,31 @@ def isotope_charge(mz: np.ndarray, intensity: np.ndarray, selected_mz: float) ->
     >>> from alphanovo.utils.converters.bruker_to_speclib import isotope_charge
     >>> charge, mz = isotope_charge(np.array([500.0, 500.5017, 501.0033]), np.array([10.0, 6.0, 2.0]), 500.0)
     >>> charge, round(mz, 3)
-    (2, 500.0)
+    (2.0, 500.0)
     """
     near_selected = np.abs(mz - selected_mz) < 2 * ISOTOPE_MZ_TOLERANCE
     if not near_selected.any():
         return np.nan, np.nan
     center = np.average(mz[near_selected], weights=intensity[near_selected])
     on_grid = np.abs(mz[:, None] - center - ISOTOPE_GRID * MASS_ISOTOPE) < ISOTOPE_MZ_TOLERANCE
-    observed = intensity @ on_grid
-    if np.count_nonzero(observed) < 2:
+    observed = intensity.astype(np.float64) @ on_grid
+
+    monoisotopic_mz = selected_mz - ISOTOPES_BELOW * MASS_ISOTOPE / CHARGES
+    heavy_isotopes_mean = AVERAGINE_HEAVY_ISOTOPES_PER_DA * CHARGES * (monoisotopic_mz - MASS_PROTON)
+    expected = ISOTOPE_WEIGHTS * heavy_isotopes_mean[:, None] ** ISOTOPES
+    similarity = expected @ observed / np.linalg.norm(expected, axis=1)
+    best = similarity.argmax()
+    lead = similarity[best] - similarity[CHARGES[best] != CHARGES].max()
+    if lead < ISOTOPE_SCORE_MARGIN_MIN * np.linalg.norm(observed) or np.count_nonzero(observed * expected[best]) < 2:
         return np.nan, np.nan
-
-    best_by_charge = []
-    for charge in ISOTOPE_CHARGES:
-        steps = ISOTOPE_GRID * charge
-        candidates = []
-        for isotopes_below in range(charge + 1):
-            monoisotopic_mz = selected_mz - isotopes_below * MASS_ISOTOPE / charge
-            isotopes = np.round(steps).astype(int) + isotopes_below
-            in_pattern = (np.abs(steps - np.round(steps)) < 1e-3) & (isotopes >= 0)
-            heavy_isotopes_mean = AVERAGINE_HEAVY_ISOTOPES_PER_DA * charge * (monoisotopic_mz - MASS_PROTON)
-            expected = np.zeros(len(ISOTOPE_GRID))
-            expected[in_pattern] = [
-                heavy_isotopes_mean**isotope / math.factorial(isotope) for isotope in isotopes[in_pattern]
-            ]
-            similarity = observed @ expected / (np.linalg.norm(observed) * np.linalg.norm(expected))
-            candidates.append((similarity, charge, monoisotopic_mz, np.count_nonzero(observed[in_pattern])))
-        best_by_charge.append(max(candidates))
-    second, best = sorted(best_by_charge)[-2:]
-    if best[0] - second[0] < ISOTOPE_SCORE_MARGIN_MIN or best[3] < 2:
-        return np.nan, np.nan
-    return best[1], best[2]
-
-
-def impute_charges(
-    folder: Path,
-    frames: pd.DataFrame,
-    tof_to_mz: Callable[[np.ndarray, int], np.ndarray],
-    precursors: pd.DataFrame,
-) -> pd.DataFrame:
-    """Impute charge and monoisotopic m/z from the MS1 frame each precursor was selected in.
-
-    Parameters
-    ----------
-    folder : pathlib.Path
-        Bruker ``.d`` folder.
-    frames : pandas.DataFrame
-        Frames as returned by :func:`read_tdf_tables`.
-    tof_to_mz : collections.abc.Callable
-        Function that :func:`open_calibration` yields.
-    precursors : pandas.DataFrame
-        Precursors without charge, with ``Parent``, ``ScanNumBegin``, ``ScanNumEnd`` and ``LargestPeakMz``.
-
-    Returns
-    -------
-    pandas.DataFrame
-        ``Charge`` and ``MonoisotopicMz`` with the index of ``precursors``, ``NaN`` where the isotope
-        pattern is unclear or the precursor has no parent frame.
-    """
-    selected = precursors.dropna(subset="Parent").sort_values("Parent")
-    selected = selected.assign(Frame=selected["Parent"].astype(int))
-    parent_frames = selected["Frame"].unique()
-    imputed = []
-    for first in range(0, len(parent_frames), PARENT_FRAMES_PER_READ):
-        ranges = selected[selected["Frame"].isin(parent_frames[first : first + PARENT_FRAMES_PER_READ])]
-        tof, intensity, starts, stops = read_scan_ranges(folder, frames, ranges)
-        imputed += [
-            isotope_charge(tof_to_mz(tof[start:stop], frame), intensity[start:stop].astype(np.float64), selected_mz)
-            for start, stop, frame, selected_mz in zip(
-                starts, stops, ranges["Frame"], ranges["LargestPeakMz"], strict=True
-            )
-        ]
-    columns = ["Charge", "MonoisotopicMz"]
-    return pd.DataFrame(imputed, index=selected.index, columns=columns, dtype=float).reindex(precursors.index)
+    return float(CHARGES[best]), float(monoisotopic_mz[best])
 
 
 class BrukerParser(BaseSpectrumConverter):
     """Read ddaPASEF acquisitions of Bruker timsTOF instruments.
 
-    alpharaw decodes the frames and :func:`open_calibration` gives their m/z.
+    alpharaw decodes the frames and alphatims centroids them. Bruker's library gives the m/z, or
+    :func:`fit_calibration` where it does not run, as it exists only for Windows and Linux on x86-64 processors.
     Raw data carry no peptide labels, so both conversion modes give unlabeled spectra.
     """
 
@@ -581,8 +456,8 @@ class BrukerParser(BaseSpectrumConverter):
         The PASEF frames of a precursor are summed. ``spec_idx`` is the precursor number of the
         acquisition and ``rt`` the time of its first PASEF frame in minutes. ``precursor_mz_observed`` is the
         monoisotopic m/z. A precursor that the instrument recorded without charge and monoisotopic
-        m/z gets both from its MS1 isotope pattern, marked in ``charge_imputed``. Where the pattern is unclear,
-        charge stays ``NaN`` and ``precursor_mz_observed`` is the selected peak.
+        m/z gets both from its MS1 isotope pattern. Where the pattern is unclear, charge stays ``NaN`` and
+        ``precursor_mz_observed`` is the selected peak.
 
         Parameters
         ----------
@@ -608,33 +483,31 @@ class BrukerParser(BaseSpectrumConverter):
         logger.info(f"Reading {file_path.name}...")
         metadata, frames, windows = read_tdf_tables(file_path)
 
-        tof, intensity, range_starts, range_stops = read_scan_ranges(file_path, frames, windows)
-        first_windows = np.flatnonzero(~windows["Precursor"].duplicated())
-        fragment_tof, fragment_intensity, peak_counts = centroid_spectra(
-            tof, intensity, range_starts, range_stops, np.append(first_windows, len(windows))
+        selected = windows.drop_duplicates("Precursor")
+        mz_values = (
+            read_library_mz(file_path, metadata, frames)
+            if BRUKER_LIBRARY_AVAILABLE
+            else fit_calibration(file_path, metadata, frames, selected)
         )
-        selected = windows.iloc[first_windows].assign(peak_count=peak_counts)
-        with_peaks = selected["peak_count"] > 0
-        if not with_peaks.all():
-            logger.warning(f"{file_path.name}: skipped {int((~with_peaks).sum())} MS2 spectra without peaks.")
-        precursors = selected[with_peaks]
+        fragment_tof, fragment_intensity, fragment_starts = read_spectra(file_path, frames, windows)
+        has_peaks = np.diff(fragment_starts) > 0
+        precursors = selected[has_peaks]
+        if len(precursors) < len(selected):
+            logger.warning(f"{file_path.name}: skipped {len(selected) - len(precursors)} MS2 spectra without peaks.")
         without_charge = precursors["Charge"].isna()
-        fragment_stops = precursors["peak_count"].cumsum().to_numpy()
-        fragment_starts = fragment_stops - precursors["peak_count"].to_numpy()
-        fragment_mz = np.empty_like(fragment_tof)
-        with open_calibration(file_path, metadata, frames, selected) as tof_to_mz:
-            imputed = impute_charges(file_path, frames, tof_to_mz, precursors[without_charge])
-            for start, stop, frame in zip(fragment_starts, fragment_stops, precursors["Frame"], strict=True):
-                fragment_mz[start:stop] = tof_to_mz(fragment_tof[start:stop], frame)
-        precursors = precursors.fillna(imputed)
-        charge_imputed = without_charge & precursors["Charge"].notna()
+        imputed = {
+            precursor.Index: isotope_charge(mz_values[tof], intensity, precursor.LargestPeakMz)
+            for precursor, tof, intensity in read_parent_peaks(file_path, frames, precursors[without_charge])
+        }
+        precursors = precursors.fillna(
+            pd.DataFrame.from_dict(imputed, orient="index", columns=["Charge", "MonoisotopicMz"], dtype=float)
+        )
 
         target_column, lower_offset_column, upper_offset_column = ISOLATION_WINDOW_COLUMNS
         precursor_df = pd.DataFrame(
             {
                 "precursor_mz_observed": precursors["MonoisotopicMz"].fillna(precursors["LargestPeakMz"]),
                 "charge": precursors["Charge"].astype(np.float64),
-                "charge_imputed": charge_imputed,
                 "rt": frames.loc[precursors["Frame"], "Time"].to_numpy() / 60,
                 "spec_idx": precursors["Precursor"],
                 "ms_level": MS_LEVEL_FRAGMENT,
@@ -642,18 +515,18 @@ class BrukerParser(BaseSpectrumConverter):
                 lower_offset_column: precursors["IsolationWidth"] / 2,
                 upper_offset_column: precursors["IsolationWidth"] / 2,
                 "source_file": file_path.name,
-                "flat_frag_start_idx": fragment_starts,
-                "flat_frag_stop_idx": fragment_stops,
+                "flat_frag_start_idx": fragment_starts[:-1][has_peaks],
+                "flat_frag_stop_idx": fragment_starts[1:][has_peaks],
                 **cls.label_columns(None),
             }
         ).reset_index(drop=True)
-        fragment_df = pd.DataFrame({"mz": fragment_mz, "intensity": fragment_intensity})
+        fragment_df = pd.DataFrame({"mz": mz_values[fragment_tof], "intensity": fragment_intensity})
         logger.info(
             "{}: {} MS2 spectra; the instrument recorded no charge for {}, of which {} got it from the MS1 isotope pattern",
             file_path.name,
             len(precursor_df),
             int(without_charge.sum()),
-            int(charge_imputed.sum()),
+            int(precursors.loc[without_charge, "Charge"].notna().sum()),
         )
         cls.save_tables(precursor_df, fragment_df, output_folder / f"{file_path.stem}.hdf")
         return len(precursor_df)

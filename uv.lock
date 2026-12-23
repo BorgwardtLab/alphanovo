@@ -142,6 +142,7 @@ source = { editable = "." }
 dependencies = [
     { name = "alphabase", extra = ["numba"] },
     { name = "alpharaw" },
+    { name = "alphatims" },
     { name = "colorama" },
     { name = "comet-ml" },
     { name = "datasets" },
@@ -215,6 +216,7 @@ requires-dist = [
     { name = "alphapepttools", marker = "extra == 'dev'", git = "https://github.com/pjhartout/alphapepttools.git?rev=lazy-imports" },
     { name = "alphapepttools", marker = "extra == 'figures'", git = "https://github.com/pjhartout/alphapepttools.git?rev=lazy-imports" },
     { name = "alpharaw", specifier = ">=0.7.1" },
+    { name = "alphatims", specifier = ">=1.1.1" },
     { name = "anarcii", marker = "extra == 'plasma'", specifier = "==2.0.8" },
     { name = "colorama" },
     { name = "comet-ml", specifier = ">=3.54.2" },
@@ -300,6 +302,25 @@ dependencies = [
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/62/a9/850afc202413fdda44cef12786cf7beeb443a8ba073f5537e775a127fb6e/alpharaw-0.7.1-py3-none-any.whl", hash = "sha256:661f6e5782bda2e724561213e9b753270369cad65d644875865a2d26bbf5e464", size = 12298125, upload-time = "2026-08-31T16:31:59.331Z" },
+]
+
+[[package]]
+name = "alphatims"
+version = "1.1.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "alphabase" },
+    { name = "alpharaw" },
+    { name = "click" },
+    { name = "h5py" },
+    { name = "numba" },
+    { name = "pandas" },
+    { name = "psutil" },
+    { name = "pyzstd" },
+    { name = "tqdm" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/01/dc/8e3c4adadcf681f3228302aefb91621efbe4bb9d6e58448b5803490f077e/alphatims-1.1.1-py3-none-any.whl", hash = "sha256:47aa6b73377a520ef689f1e94e7709cbe340118dfd36acf37d4a92c274f46958", size = 2020819, upload-time = "2026-06-03T08:31:51.089Z" },
 ]
 
 [[package]]

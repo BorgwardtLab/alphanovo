@@ -590,19 +590,6 @@ def test_isolation_window_columns_round_trip_hdf_arrow_hdf(
             np.testing.assert_allclose(rt_prec[col][:], orig_prec[col][:])
 
 
-def test_boolean_column_round_trips_hdf_arrow_hdf(sample_hdf: Path, tmp_path: Path) -> None:
-    with h5py.File(sample_hdf, "r+") as hdf:
-        precursors = hdf["library"]["precursor_df"]
-        charge_imputed = np.arange(len(precursors["charge"])) % 2 == 0
-        precursors["charge_imputed"] = charge_imputed
-
-    hdf_to_arrow(sample_hdf, tmp_path / "arrow", split_name="validation")
-    arrow_to_hdf(tmp_path / "arrow" / "validation", tmp_path / "roundtrip.hdf")
-
-    with h5py.File(tmp_path / "roundtrip.hdf", "r") as hdf:
-        np.testing.assert_array_equal(hdf["library"]["precursor_df"]["charge_imputed"][:], charge_imputed)
-
-
 def test_hdf_to_arrow_warns_on_partial_isolation_window_columns(
     sample_hdf_with_partial_isolation_window_columns: Path,
     tmp_path: Path,

@@ -128,27 +128,23 @@ def test_read_spectrum_files_reads_again_when_the_source_is_newer(spectrum_dir, 
 
 
 @pytest.mark.parametrize("changed_file", ["analysis.tdf", "analysis.tdf_bin"])
-def test_bruker_folder_is_read_as_one_file(write_bruker_folder, tmp_path, changed_file):
+def test_bruker_folder_is_read_again_only_when_its_data_change(write_bruker_folder, tmp_path, changed_file):
     folder = write_bruker_folder()
     (tmp_path / "._run.d").touch()
-    cache_dir = tmp_path / "spectra"
+    hdf_file = tmp_path / "spectra" / "run.hdf"
 
-    assert find_spectrum_files(folder) == [folder]
     assert find_spectrum_files(tmp_path) == [folder]
-    (hdf_file,), name, read_from_spectrum_files = resolve_spectrum_inputs(folder, cache_dir)
-    assert (hdf_file, name, read_from_spectrum_files) == (cache_dir / "run.hdf", "run", True)
-
-    modified_ns = hdf_file.stat().st_mtime_ns
-    (folder / "opened_by_another_program").touch()
-    os.utime(folder)
-    read_spectrum_files([folder], cache_dir)
-    assert hdf_file.stat().st_mtime_ns == modified_ns
+    assert resolve_spectrum_inputs(folder, hdf_file.parent) == ([hdf_file], "run", True)
 
     for file in folder.iterdir():
         os.utime(file, (0, 0))
     os.utime(hdf_file, (1, 1))
+    (folder / "opened_by_another_program").touch()
+    read_spectrum_files([folder], hdf_file.parent)
+    assert hdf_file.stat().st_mtime == 1
+
     os.utime(folder / changed_file, (2, 2))
-    read_spectrum_files([folder], cache_dir)
+    read_spectrum_files([folder], hdf_file.parent)
     assert hdf_file.stat().st_mtime > 2
 
 

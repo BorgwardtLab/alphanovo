@@ -41,6 +41,7 @@ dependencies = [
     "pyahocorasick",
     "hydra-submitit-launcher",
     "alpharaw>=0.7.1",
+    "alphatims>=1.1.1",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
