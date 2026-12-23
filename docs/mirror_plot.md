@@ -1,15 +1,39 @@
 # Mirror plots
 
-`scripts/mirror_plot.py` compares measured peptides in a Thermo raw file with their AlphaPeptDeep predictions. It selects
-MS2 scans by isolation window, so it reads targeted (PRM) and DIA runs. For each peptide it draws three panels:
+`scripts/mirror_plot.py` draws measured fragment intensities above the corresponding AlphaPeptDeep prediction.
+It uses the same mirror and sequence coverage panels as the paper figures. Run the script from a clone of
+the repository with [uv](https://docs.astral.sh/uv/).
+
+## Individual DDA spectra
+
+Use the `spectra.tsv` report from `alphanovo discover`. Supply the exact unmodified sequence as AlphaNovo spelled
+it in `peptide_prediction_detokenized`. Each retained spectrum gets its own plot.
+
+```bash
+uv run --python 3.12 --locked scripts/mirror_plot.py results/unknown/spectra.tsv \
+  --sequence RLATVLPGLEV --instrument QE --nce 27 --output-dir figures/ebv
+```
+
+Run this from the same directory as discovery so the prediction paths resolve. The script reads the HDF file
+in the `spectra/` folder beside each prediction CSV. It uses `source_file` and `spec_idx` to retrieve a single
+Thermo scan or Bruker precursor. Compressed prediction tables work with the same HDF layout.
+
+The report stores the prediction, charge and spectrum ID. Supply the instrument and the normalized collision
+energy used for intensity prediction. A Bruker collision energy in eV has different units from model NCE.
+
+The mirror aligns both halves at theoretical m/z and scales each to its tallest displayed peak. The upper
+half shows only matched peaks. The DDA output includes an editable PDF, an SVG and two tables. The
+`_fragments.csv` table gives the measured `apex_mz` and error for each match. The `_peaks.csv` table
+contains every recorded peak. The receipt lists predictions outside the first and last measured peaks and
+the fraction of total intensity accounted for by the matches, counting each matched m/z once.
+
+## PRM and DIA
+
+For Thermo raw files the script selects MS2 scans by isolation window and draws three panels:
 
 - the measured fragment intensities above the predicted ones, each scaled to its own maximum;
 - the mass error of each fragment in its most intense scan;
 - the fragment chromatograms.
-
-## Run
-
-The script needs a clone of the repository and [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uv run --python 3.12 --locked scripts/mirror_plot.py run.raw targets.csv \
@@ -36,7 +60,7 @@ YICDNQDTISSK,Carbamidomethyl@C;Label:13C(6)15N(2)@K,3;12,2,22.5,23.1
 `--instrument` selects the prediction for the instrument type and can change it considerably. The collision energy comes
 from the raw file unless `--nce` sets it. `--help` lists the other options.
 
-## Output
+### PRM and DIA output
 
 Files are numbered by target row, such as `001_DRVYIHPF_2`:
 
@@ -45,6 +69,8 @@ Files are numbered by target row, such as `001_DRVYIHPF_2`:
 - `_xic.csv`: the chromatograms;
 - `receipt.json`: the AlphaNovo commit, package versions, checksums of the raw file and prediction model, and the
   settings and result of every target.
+
+## Reading the plots
 
 Targets without a matching scan or fragment are logged, recorded in the receipt with the reason, and make the script exit
 with an error after the others are drawn.

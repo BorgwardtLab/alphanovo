@@ -126,8 +126,8 @@ The analyses of the manuscript have their own instructions:
 
 ## Mirror plots
 
-`scripts/mirror_plot.py` compares measured peptides in a Thermo raw file, from a targeted (PRM) or DIA run, with their
-AlphaPeptDeep predictions. See [Mirror plots](https://github.com/MannLabs/alphanovo/blob/main/docs/mirror_plot.md).
+`scripts/mirror_plot.py` compares measured fragment intensities with AlphaPeptDeep predictions. Use an AlphaNovo
+discovery report for individual DDA spectra, or a Thermo raw file for PRM and DIA targets. See [Mirror plots](docs/mirror_plot.md).
 
 ## Training
 

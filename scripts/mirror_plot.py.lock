@@ -11,6 +11,7 @@ requirements = [
     { name = "alphabase", specifier = "==1.11.0" },
     { name = "alphapepttools", git = "https://github.com/pjhartout/alphapepttools.git?rev=545ad33fe5f16f854bad7486a83d9146a71f94bd" },
     { name = "alpharaw", specifier = "==0.7.1" },
+    { name = "h5py", specifier = "==3.16.0" },
     { name = "loguru", specifier = "==0.7.3" },
     { name = "matplotlib", specifier = "==3.11.2" },
     { name = "numpy", specifier = "==1.26.4" },

@@ -1,9 +1,85 @@
-"""Measure the predicted fragments of one precursor in the MS2 scans that isolate it."""
+"""Measure predicted fragments in a recorded MS2 spectrum or a series of scans."""
 
+from pathlib import Path
+
+import h5py
 import numpy as np
 import pandas as pd
 
+from alphanovo.constants.constants import AMINO_ACIDS
+from alphanovo.utils.data import PREDICTION_COLUMN_PEPTIDE_MODIFIED
+
 MS_LEVEL_FRAGMENT = 2
+
+
+def discovery_targets(report: Path, sequence: str) -> pd.DataFrame:
+    """Find the retained spectra for an exact, unmodified de novo prediction.
+
+    Parameters
+    ----------
+    report : pathlib.Path
+        The discovery report's ``spectra.tsv``. Relative prediction paths are
+        relative to the directory where discovery was run.
+    sequence : str
+        Amino acids as predicted, preserving the model's I/L spelling.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One precursor per retained spectrum with its spectrum file and ID.
+    """
+    if not sequence or not set(sequence).issubset(AMINO_ACIDS):
+        raise ValueError("Use an unmodified peptide sequence in uppercase")
+    columns = ["predictions", "source_file", "spec_idx", "prec_charge", PREDICTION_COLUMN_PEPTIDE_MODIFIED]
+    rows = pd.read_table(report, usecols=columns, keep_default_na=False)
+    hits = rows.loc[rows[PREDICTION_COLUMN_PEPTIDE_MODIFIED] == sequence]
+    if hits.empty:
+        raise ValueError(f"No spectra for the exact prediction {sequence} in {report}")
+    charges = pd.to_numeric(hits.prec_charge)
+    if not ((charges > 0) & (charges % 1 == 0)).all():
+        raise ValueError(f"Expected a positive integer precursor charge for every {sequence} spectrum")
+    return pd.DataFrame(
+        {
+            "sequence": sequence,
+            "mods": "",
+            "mod_sites": "",
+            "charge": charges.astype(int),
+            "source_file": hits.source_file,
+            "spec_idx": hits.spec_idx,
+            "spectrum_file": [
+                str(Path(row.predictions).parent / "spectra" / f"{Path(row.source_file).stem}.hdf")
+                for row in hits.itertuples()
+            ],
+        }
+    )
+
+
+def read_dda_spectrum(path: Path, spec_idx: int) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Read one Thermo scan or Bruker precursor from AlphaNovo's spectrum cache.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        HDF spectral library from inference.
+    spec_idx : int
+        Spectrum identifier within this acquisition, independent of row order.
+
+    Returns
+    -------
+    peaks, scans : pandas.DataFrame
+        Centroid peaks and a single scan for :func:`measure_fragments`.
+    """
+    with h5py.File(path) as hdf:
+        precursors = hdf["library/precursor_df"]
+        rows = np.flatnonzero(precursors["spec_idx"][:] == spec_idx)
+        if len(rows) != 1:
+            raise ValueError(f"Expected one spectrum with spec_idx {spec_idx} in {path}, found {len(rows)}")
+        i = rows.item()
+        interval = slice(precursors["flat_frag_start_idx"][i], precursors["flat_frag_stop_idx"][i])
+        fragments = hdf["library/fragment_df"]
+        peaks = pd.DataFrame({key: fragments[key][interval] for key in ("mz", "intensity")})
+        scans = pd.DataFrame({"rt": [precursors["rt"][i]], "peak_start_idx": [0], "peak_stop_idx": [len(peaks)]})
+    return peaks.sort_values("mz", ignore_index=True), scans
 
 
 def select_scans(spectrum_df: pd.DataFrame, precursor_mz: float, rt_start: float, rt_stop: float) -> pd.DataFrame:
@@ -84,7 +160,8 @@ def measure_fragments(
     -------
     fragments : pandas.DataFrame
         The fragments within the recorded m/z range with ``observed_intensity`` summed over the scans,
-        and the retention time ``apex_rt_min`` and mass error ``apex_ppm`` of their most intense scan.
+        and the measured ``apex_mz``, retention time ``apex_rt_min`` and mass error ``apex_ppm``
+        of their most intense scan.
     xic : pandas.DataFrame
         ``rt_min`` and one intensity column per fragment label, one row per scan.
 
@@ -125,14 +202,14 @@ def measure_fragments(
     library_mz = fragments.library_mz.to_numpy(dtype=np.float64)
 
     intensity = np.zeros((len(spectra), len(library_mz)))
-    error_ppm = np.full(intensity.shape, np.nan)
+    observed_mz = np.full(intensity.shape, np.nan)
     for scan, (mz, height) in enumerate(spectra):
         first = np.searchsorted(mz, library_mz * (1 - tolerance_ppm * 1e-6))
         last = np.searchsorted(mz, library_mz * (1 + tolerance_ppm * 1e-6), side="right")
         for index in np.flatnonzero(last > first):
             peak = first[index] + height[first[index] : last[index]].argmax()
             intensity[scan, index] = height[peak]
-            error_ppm[scan, index] = (mz[peak] / library_mz[index] - 1) * 1e6
+            observed_mz[scan, index] = mz[peak]
     if not intensity.any():
         raise ValueError(f"None of the {len(library_mz)} predicted fragments has signal within {tolerance_ppm} ppm")
 
@@ -140,7 +217,8 @@ def measure_fragments(
     observed = intensity.sum(axis=0)
     fragments["observed_intensity"] = observed
     fragments["apex_rt_min"] = np.where(observed > 0, scans.rt.to_numpy()[apex], np.nan)
-    fragments["apex_ppm"] = error_ppm[apex, np.arange(len(library_mz))]
+    fragments["apex_mz"] = observed_mz[apex, np.arange(len(library_mz))]
+    fragments["apex_ppm"] = (fragments.apex_mz / library_mz - 1) * 1e6
     xic = pd.DataFrame(intensity, columns=fragments.fragment.to_list())
     xic.insert(0, "rt_min", scans.rt.to_numpy())
     return fragments, xic
