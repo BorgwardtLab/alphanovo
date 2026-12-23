@@ -39,7 +39,7 @@ class BaseSpectrumConverter(ABC):
 
     @staticmethod
     def is_input(path: Path) -> bool:
-        """Whether the converter can read ``path``, judged by its kind; folder formats override this."""
+        """Return whether ``path`` is a file. Converters for folder formats override this."""
         return path.is_file()
 
     @staticmethod

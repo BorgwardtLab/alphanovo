@@ -69,9 +69,9 @@ sequences 788 spectra per second on one NVIDIA H100 GPU and 140 spectra per seco
 
 ### Your own data
 
-`inference.peak_path` takes a Thermo raw file, a Bruker timsTOF `.d` folder, an mzML or MGF file, or a directory of
-them, with no conversion step. With the weights downloaded from
-[Hugging Face](https://huggingface.co/MannLabs/alphanovo) as in the quick start, replace `data/run.raw` with your file:
+AlphaNovo reads Thermo raw files, Bruker timsTOF `.d` folders, mzML and MGF directly, so you don't need to convert
+anything. Download the weights from [Hugging Face](https://huggingface.co/MannLabs/alphanovo) as in the quick start and
+replace `data/run.raw` with your file, or with a directory of files:
 
 ```bash
 alphanovo-inference \
@@ -80,9 +80,8 @@ alphanovo-inference \
   inference.output_path=outputs/run
 ```
 
-Raw files need neither Mono nor a separate converter: if no .NET 8 runtime is installed, the first run downloads
-Microsoft's runtime to `~/.cache/alphanovo/dotnet`, or to `.dotnet/` in a clone. A Bruker folder must hold a
-ddaPASEF acquisition. An MGF file has no isolation windows and needs `inference.precursor_match_mode=ppm`.
+Thermo and Bruker runs have to be DDA. If you use MGF files, add `inference.precursor_match_mode=ppm`. The first run on
+a Thermo file downloads Microsoft's .NET runtime if you don't have it yet.
 
 Going deeper:
 

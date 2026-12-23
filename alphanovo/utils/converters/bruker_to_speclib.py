@@ -84,13 +84,15 @@ def read_tdf_tables(folder: Path) -> tuple[dict[str, str], pd.DataFrame, pd.Data
     Raises
     ------
     InputFileError
-        If the folder holds no timsTOF data or stores it in the format of early acquisition software.
+        If the folder contains no timsTOF data, or data in the format of early acquisition software.
     AcquisitionNotDataDependent
         If any MS2 frame is not ddaPASEF, as in diaPASEF or prmPASEF.
     """
     database = folder / "analysis.tdf"
     if not database.is_file():
-        raise InputFileError(f"{folder} holds no analysis.tdf. Of the .d folders, only Bruker timsTOF data are read.")
+        raise InputFileError(
+            f"{folder} has no analysis.tdf. AlphaNovo reads only .d folders from Bruker timsTOF instruments."
+        )
     with closing(sqlite3.connect(f"file:{quote(str(database), safe='')}?immutable=1", uri=True)) as connection:
         metadata = dict(connection.execute("SELECT Key, Value FROM GlobalMetadata"))
         if int(metadata["TimsCompressionType"]) != COMPRESSION_TYPE_ZSTD:
@@ -117,7 +119,7 @@ def read_tdf_tables(folder: Path) -> tuple[dict[str, str], pd.DataFrame, pd.Data
 def read_scan_ranges(
     folder: Path, frames: pd.DataFrame, scan_ranges: pd.DataFrame
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Decode the frames that ``scan_ranges`` names and locate the peaks of each range.
+    """Decode the frames in ``scan_ranges`` and find the peaks of each range.
 
     Intensities are decoded to 32 bits, because alpharaw's default of 16 bits wraps above 65535.
 
@@ -160,7 +162,7 @@ def read_spectra(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Sum the PASEF frames of each precursor and centroid the summed spectra with alphatims.
 
-    ``alphatims.bruker.TimsTOF.index_precursors`` gives the same spectra but loads the MS1 frames too.
+    ``alphatims.bruker.TimsTOF.index_precursors`` returns the same spectra, but also loads all MS1 frames.
 
     Parameters
     ----------
@@ -263,14 +265,14 @@ def calibration_uncertainty_ppm(curve: Polynomial, tof: np.ndarray, root_mz: np.
 def fit_calibration(
     folder: Path, metadata: dict[str, str], frames: pd.DataFrame, precursors: pd.DataFrame
 ) -> np.ndarray:
-    """Learn the m/z scale of an acquisition from the precursor m/z that the instrument recorded.
+    """Fit the m/z scale of an acquisition to the precursor m/z that the instrument recorded.
 
-    The acquisition range gives a rough m/z for each time-of-flight index. It locates the peak of each
-    precursor in the MS1 frame it was selected in. The square root of the recorded m/z is then fitted as a
-    polynomial of the index, leaving out precursors far from the curve. One curve serves all frames.
-    The ends of the acquisition range hold the curve where there are no precursors. Bruker otofControl
-    records them imprecisely, so a curve of lower degree is extrapolated for its acquisitions. The curve
-    inherits any difference between the recorded m/z and the calibration stored in the file.
+    A rough m/z scale, calculated from the acquisition range, is used to find the MS1 peak of each precursor.
+    The square root of the recorded m/z is then fitted as a polynomial of the time-of-flight index of these
+    peaks, without outliers. All frames use the same curve. The fit includes the two ends of the acquisition
+    range, because few precursors are close to them. Bruker otofControl records the range imprecisely, so its
+    acquisitions are fitted without the ends and with a polynomial of lower degree. If the recorded m/z differ
+    from the calibration stored in the file, the fitted m/z differ from it too.
 
     Parameters
     ----------
@@ -352,8 +354,8 @@ def fit_calibration(
 def read_library_mz(folder: Path, metadata: dict[str, str], frames: pd.DataFrame) -> np.ndarray:
     """Read the m/z scale of an acquisition with Bruker's library, as packaged by alpharaw.
 
-    The calibration of the first frame serves all frames, as in alphatims. The library shares its OpenMP
-    thread count with torch and alpharaw raises it, so torch's own count is set again.
+    All frames use the calibration of the first frame, as in alphatims. The library and torch share one OpenMP
+    thread count. alpharaw raises it when it opens the folder, so it is set back to torch's value.
 
     Parameters
     ----------
@@ -433,9 +435,9 @@ def isotope_charge(mz: np.ndarray, intensity: np.ndarray, selected_mz: float) ->
 class BrukerParser(BaseSpectrumConverter):
     """Read ddaPASEF acquisitions of Bruker timsTOF instruments.
 
-    alpharaw decodes the frames and alphatims centroids them. Bruker's library gives the m/z, or
-    :func:`fit_calibration` where it does not run, as it exists only for Windows and Linux on x86-64 processors.
-    Raw data carry no peptide labels, so both conversion modes give unlabeled spectra.
+    alpharaw decodes the frames and alphatims centroids them. Bruker's library calculates the m/z. It exists only
+    for Windows and Linux on x86-64 processors, so other computers use :func:`fit_calibration`. The folders contain
+    no peptide labels, so the spectra are unlabeled in both conversion modes.
     """
 
     @staticmethod
@@ -478,7 +480,7 @@ class BrukerParser(BaseSpectrumConverter):
         AcquisitionNotDataDependent
             If the acquisition is not ddaPASEF.
         InputFileError
-            If the folder holds no timsTOF data that can be read, or its m/z cannot be calibrated.
+            If the folder contains no timsTOF data that can be read, or its m/z cannot be calibrated.
         """
         logger.info(f"Reading {file_path.name}...")
         metadata, frames, windows = read_tdf_tables(file_path)
@@ -522,7 +524,7 @@ class BrukerParser(BaseSpectrumConverter):
         ).reset_index(drop=True)
         fragment_df = pd.DataFrame({"mz": mz_values[fragment_tof], "intensity": fragment_intensity})
         logger.info(
-            "{}: {} MS2 spectra; the instrument recorded no charge for {}, of which {} got it from the MS1 isotope pattern",
+            "{}: {} MS2 spectra, {} without a recorded charge. The MS1 isotope pattern gave the charge for {} of them.",
             file_path.name,
             len(precursor_df),
             int(without_charge.sum()),

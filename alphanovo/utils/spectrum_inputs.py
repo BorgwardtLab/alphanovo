@@ -24,13 +24,13 @@ SPECTRUM_FILE_READERS: dict[str, type[BaseSpectrumConverter]] = {
 
 
 def find_spectrum_files(peak_path: str | Path) -> list[Path]:
-    """List the raw, Bruker ``.d``, mzML and MGF files that ``peak_path`` names.
+    """List the raw, Bruker ``.d``, mzML and MGF files in ``peak_path``.
 
     Parameters
     ----------
     peak_path : str | pathlib.Path
-        A spectrum file, a ``.d`` folder, or a directory of them. A directory that holds HDF files is an HDF input,
-        whatever else it holds.
+        A spectrum file, a ``.d`` folder, or a directory of them. A directory that contains HDF files is an HDF
+        input, whatever else it contains.
 
     Returns
     -------

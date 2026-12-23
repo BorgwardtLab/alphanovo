@@ -46,12 +46,12 @@ def _bruker_frame_block(peaks: list[tuple[int, float, int]]) -> bytes:
 def write_bruker_folder(tmp_path, monkeypatch) -> Callable[..., Path]:
     """Write a timsTOF ``.d`` folder of two MS1 and two MS2 frames, to be read without Bruker's library.
 
-    Precursor 7 has a recorded charge and is fragmented in both MS2 frames. The instrument recorded no
-    charge for precursors 5, 8 and 9. 5 has no fragment peaks. The last frame shows a doubly charged isotope
-    pattern for 8, and the first a single peak for 9 and a peak near 8 at another ion mobility. The precursors
-    from 100 on have no fragment peaks and serve the m/z calibration, each with a weaker MS1 peak below it.
-    Their recorded m/z are off by ``calibrant_error_ppm``, repeated as often as needed. The recorded m/z range
-    is slightly off, as in real acquisitions. MS1 frames are read one at a time.
+    The instrument recorded a charge for precursor 7, which is fragmented in both MS2 frames, but not for 5, 8
+    and 9. Precursor 5 has no fragment peaks. The last frame contains a doubly charged isotope pattern for 8. The
+    first contains a single peak for 9, and a peak near 8 at another ion mobility. Precursors from 100 on have no
+    fragment peaks and are used to calibrate m/z. Each has a second, weaker MS1 peak just below it, and a recorded
+    m/z that is off by ``calibrant_error_ppm``, repeated as often as needed. The recorded m/z range is slightly
+    off, as in real acquisitions. MS1 frames are read one at a time.
     """
     monkeypatch.setattr(bruker_to_speclib, "BRUKER_LIBRARY_AVAILABLE", False)
     monkeypatch.setattr(bruker_to_speclib, "PARENT_FRAMES_PER_READ", 1)

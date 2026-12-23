@@ -138,7 +138,7 @@ def test_folders_of_other_instruments_are_rejected(tmp_path):
     folder = tmp_path / "agilent.d"
     folder.mkdir()
 
-    with pytest.raises(InputFileError, match=r"holds no analysis\.tdf"):
+    with pytest.raises(InputFileError, match=r"has no analysis\.tdf"):
         BrukerParser.process_single_file(folder, tmp_path)
 
 
