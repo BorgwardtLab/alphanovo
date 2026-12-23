@@ -5,6 +5,7 @@ seed:
   random_seed: 3407
   workers: true
 deterministic: true
+fast_cuda: false
 max_epochs: 15
 max_steps: 58020
 num_sanity_val_steps: 0

@@ -13,6 +13,8 @@ import torch
 from loguru import logger
 from torch import nn
 
+from alphanovo.model import acceleration
+
 type Closure = Callable[[], float]
 type StateValue = dict[str, object]
 type ParamGroup = dict[str, object]
@@ -276,8 +278,6 @@ def build_optimizer(
     ------
     TypeError
         If ``config`` is not a recognised config type.
-    RuntimeError
-        If ``MuonConfig`` is used but ``torch.optim.Muon`` is not available.
     """
     if isinstance(config, AdamWConfig):
         opt = torch.optim.AdamW(
@@ -292,11 +292,6 @@ def build_optimizer(
         return opt
 
     if isinstance(config, MuonConfig):
-        if not hasattr(torch.optim, "Muon"):
-            raise RuntimeError(
-                f"torch.optim.Muon is not available in PyTorch {torch.__version__}. Muon requires PyTorch >= 2.10."
-            )
-
         muon_params, adamw_params = classify_parameters_for_muon(model)
         muon_kwargs: dict[str, object] = {
             "lr": config.lr * lr_scale,
@@ -307,7 +302,8 @@ def build_optimizer(
         }
         if config.adjust_lr_fn is not None:
             muon_kwargs["adjust_lr_fn"] = config.adjust_lr_fn
-        muon_opt = torch.optim.Muon(muon_params, **muon_kwargs)
+        muon = _GraphMuon if acceleration.enabled() else torch.optim.Muon
+        muon_opt = muon(muon_params, **muon_kwargs)
         adamw_opt = torch.optim.AdamW(
             adamw_params,
             lr=config.adamw_lr * lr_scale,
@@ -318,6 +314,54 @@ def build_optimizer(
         return CombinedMuonAdamW(muon_opt, adamw_opt)
 
     raise TypeError(f"Unknown optimizer config type: {type(config)}")
+
+
+class _GraphMuon(torch.optim.Muon):
+    """Replay only the fixed work in PyTorch 2.10 Muon, keeping the scheduled learning rate live."""
+
+    _capture: tuple | None = None
+
+    @overload
+    def step(self, closure: None = ...) -> None: ...
+
+    @overload
+    def step(self, closure: Closure) -> float: ...
+
+    @torch.no_grad()
+    def step(self, closure: Closure | None = None) -> float | None:
+        with torch.enable_grad():
+            loss = None if closure is None else closure()
+
+        (group,) = self.param_groups
+        params = group["params"]
+        # Let Muon initialize its own state and handle steps with unused parameters.
+        if any(p.grad is None or "momentum_buffer" not in self.state[p] for p in params):
+            super().step()
+            return loss
+
+        buffers = [self.state[p]["momentum_buffer"] for p in params]
+        momentum = group["momentum"]
+        nesterov = group["nesterov"]
+        ns = group["ns_coefficients"], group["ns_steps"], group["eps"]
+        capture = tuple(buf.data_ptr() for buf in buffers), momentum, nesterov, ns
+        if capture != self._capture:
+            self._gradients = [torch.empty_like(p) for p in params]
+            self._graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(self._graph):
+                self._updates = []
+                for grad, buf in zip(self._gradients, buffers, strict=True):
+                    buf.lerp_(grad, 1 - momentum)
+                    update = grad.lerp(buf, momentum) if nesterov else buf
+                    self._updates.append(torch.optim._muon._zeropower_via_newtonschulz(update, *ns))
+            self._capture = capture
+
+        torch._foreach_copy_(self._gradients, [p.grad for p in params])
+        self._graph.replay()
+        lr = group["lr"]
+        for p, update in zip(params, self._updates, strict=True):
+            p.mul_(1 - lr * group["weight_decay"])
+            p.add_(update, alpha=-torch.optim._muon._adjust_lr(lr, group["adjust_lr_fn"], p.shape))
+        return loss
 
 
 class CombinedMuonAdamW(torch.optim.Optimizer):

@@ -4,6 +4,7 @@ import os
 import signal
 import time
 from collections.abc import Iterable, Iterator
+from contextlib import nullcontext
 from datetime import timedelta
 from pathlib import Path
 from typing import cast
@@ -18,6 +19,7 @@ from omegaconf import DictConfig
 
 from alphanovo.dataset.arrow_dataset import read_hf_split_num_examples
 from alphanovo.dataset.dataset import InMemoryDataset
+from alphanovo.model.acceleration import fast_cuda
 from alphanovo.model.alphanovo import ConfidenceHeadEvidence
 from alphanovo.model.confidence_head import (
     ConfidenceHead,
@@ -344,9 +346,24 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
           checkpoint in the checkpoint directory
         - If resume_from_checkpoint is "none" or False, explicitly don't resume
         """
-        ckpt_path = self._resolve_checkpoint_path(resume_from_checkpoint)
+        accelerated = self.config.training.fast_cuda
+        if accelerated:
+            model = self.config.model
+            if not model.varlen or self.config.training.precision != "bf16-mixed":
+                raise ValueError("training.fast_cuda requires model.varlen=true and training.precision=bf16-mixed.")
+            if (
+                model.dim_model != 512
+                or model.n_head != 8
+                or model.partial_rotary_factor != 0.5
+                or model.activation != "swiglu"
+                or model.dim_feedforward != 2048
+            ):
+                raise ValueError("training.fast_cuda requires the default 512-wide, 8-head, half-rotary SwiGLU model.")
 
+        ckpt_path = self._resolve_checkpoint_path(resume_from_checkpoint)
         self._initialize_training_trainer()
+        if accelerated and self.trainer.strategy.root_device.type != "cuda":
+            raise ValueError("training.fast_cuda requires a CUDA trainer.")
         self.initialize_data_module(train_peak_path, valid_peak_path)
         self.datamodule.setup()
 
@@ -358,12 +375,13 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
 
         log_rank_zero("info", "Starting training loop.")
 
-        self.trainer.fit(
-            self.model,
-            datamodule=self.datamodule,
-            ckpt_path=ckpt_path,
-            weights_only=False,
-        )
+        with fast_cuda() if accelerated else nullcontext():
+            self.trainer.fit(
+                self.model,
+                datamodule=self.datamodule,
+                ckpt_path=ckpt_path,
+                weights_only=False,
+            )
         log_rank_zero("info", "Wrapped up training loop.")
 
     def fit_confidence_head(

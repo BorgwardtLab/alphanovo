@@ -13,6 +13,7 @@ import einops  # noqa: E402
 from flash_attn.bert_padding import pad_input, unpad_input  # noqa: E402
 
 from alphanovo.model.alphanovo import AlphaNovo  # noqa: E402
+from alphanovo.model.packing import PackedEncoderOutput, PackedQueries  # noqa: E402
 from alphanovo.model.rope import (  # noqa: E402
     MassBasis,
     RoPEDecoderLayer,
@@ -187,19 +188,15 @@ class TestDecoderCrossAttnEquivalence:
         mem_packed, indices_k, cu_seqlens_k, max_seqlen_k, _ = unpad_input(memory, valid_enc)
         _, indices_q, cu_seqlens_q, max_seqlen_q, _ = unpad_input(tgt, dec_mask)
 
-        out = layer.forward_varlen_cross(
+        packed = PackedEncoderOutput(mem_packed, cu_seqlens_k, max_seqlen_k, indices_k, enc_mz[valid_enc])
+        out, _ = layer.forward_varlen_cross(
             tgt.clone(),
-            mem_packed,
+            packed,
             self_rope_q,
             self_rope_k,
             cross_rope_q.flatten(0, 1)[indices_q],
             cross_rope_k.flatten(0, 1)[indices_k],
-            cu_seqlens_q,
-            cu_seqlens_k,
-            max_seqlen_q,
-            max_seqlen_k,
-            indices_q,
-            T,
+            PackedQueries(indices_q, cu_seqlens_q, max_seqlen_q),
         )
 
         for i, n in enumerate(dec_n):

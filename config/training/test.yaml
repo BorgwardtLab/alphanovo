@@ -7,6 +7,7 @@ seed:
   workers: true
 
 deterministic: true
+fast_cuda: false
 max_epochs: 2
 max_steps: -1
 num_sanity_val_steps: 0

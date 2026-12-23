@@ -1,10 +1,13 @@
 """Tests for multi-objective training integration."""
 
+from functools import partial
 from unittest.mock import MagicMock, patch
 
 import pytest
 import torch
 
+from alphanovo.model import rope
+from alphanovo.model.acceleration import fast_cuda
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.losses.composition import build_remaining_composition_targets
 from alphanovo.model.peptide_corruptions import PeptideCorruptionResult
@@ -639,3 +642,55 @@ class TestMultiObjectiveEnabled:
             ]
         )
         assert torch.equal(mask, expected)
+
+
+@pytest.fixture
+def packed_training_model(tiny_model_kwargs, mock_trainer, monkeypatch):
+    pytest.importorskip("flash_attn")
+    # The normal FlashAttention backward can vary even on repeated reference runs.
+    monkeypatch.setattr(rope, "flash_attn_varlen_func", partial(rope.flash_attn_varlen_func, deterministic=True))
+    config = _mo_config(contrastive=False, composition=True)
+    config["fragment_annotation"]["retrieval_enabled"] = True
+    model = AlphaNovo(
+        **{
+            **tiny_model_kwargs,
+            "dim_model": 512,
+            "n_head": 8,
+            "dim_feedforward": 2048,
+            "n_layers": 2,
+            "max_length": 100,
+        },
+        activation="swiglu",
+        partial_rotary_factor=0.5,
+        dropout=0.1,
+        varlen=True,
+        multi_objective_config=config,
+    )
+    model._trainer = mock_trainer
+    return model.cuda().train()
+
+
+@pytest.mark.skipif(torch.version.cuda is None or not torch.cuda.is_available(), reason="requires NVIDIA CUDA")
+@pytest.mark.parametrize("repeats", [1, 32], ids=["short", "packed"])
+def test_fast_cuda_training(packed_training_model, create_annotated_test_batch, repeats):
+    model = packed_training_model
+    batch = create_annotated_test_batch(batch_size=8, n_peaks=37)
+    assert (batch["gt_tokens"] == model.padding_idx).any()
+    batch = {
+        key: value.cuda().repeat_interleave(repeats, dim=0)
+        for key, value in batch.items()
+        if isinstance(value, torch.Tensor)
+    }
+
+    def step():
+        model.zero_grad(set_to_none=True)
+        torch.manual_seed(43)
+        with torch.autocast("cuda", torch.bfloat16):
+            loss = model.training_step(batch)
+        loss.backward()
+        return loss.detach(), torch.cuda.get_rng_state(), {k: p.grad for k, p in model.named_parameters()}
+
+    reference = step()
+    with fast_cuda():
+        result = step()
+    torch.testing.assert_close(result, reference, rtol=0, atol=0)

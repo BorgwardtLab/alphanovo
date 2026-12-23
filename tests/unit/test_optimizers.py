@@ -1,11 +1,13 @@
 """Tests for alphanovo.model.optimizers."""
 
 from collections import defaultdict
+from copy import deepcopy
 
 import pytest
 import torch
 from torch import nn
 
+from alphanovo.model.acceleration import fast_cuda
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.optimizers import (
     AdamWConfig,
@@ -291,3 +293,30 @@ class TestCombinedStateNoSpuriousEntries:
         opt._adamw.state = defaultdict(dict, {adamw_param: {"step": torch.tensor(1)}})
 
         _ = opt.state_dict()
+
+
+@pytest.mark.skipif(torch.version.cuda is None or not torch.cuda.is_available(), reason="requires NVIDIA CUDA")
+@pytest.mark.parametrize("nesterov", [True, False])
+def test_muon_graph_matches_scheduled_steps_and_reload(tiny_model, nesterov):
+    baseline = tiny_model.cuda()
+    candidate = deepcopy(baseline)
+    config = MuonConfig(nesterov=nesterov, adjust_lr_fn="match_rms_adamw")
+    eager = build_optimizer(baseline, config)
+    with fast_cuda():
+        replay = build_optimizer(candidate, config)
+        for step in range(6):
+            if step == 3:
+                replay.load_state_dict(deepcopy(eager.state_dict()))
+            for p, q in zip(baseline.parameters(), candidate.parameters(), strict=True):
+                p.grad = q.grad = torch.randn_like(p)
+            if step == 4:
+                for opt in (eager, replay):
+                    opt.param_groups[0]["params"][0].grad = None
+            for opt in (eager, replay):
+                opt.param_groups[0]["lr"] = (step + 1) * 0.001
+                assert opt.step(lambda: 0.5) == 0.5
+            torch.testing.assert_close(candidate.state_dict(), baseline.state_dict(), rtol=0, atol=0)
+            expected, actual = eager.state_dict(), replay.state_dict()
+            for group in ("muon", "adamw"):
+                assert actual[group]["param_groups"] == expected[group]["param_groups"]
+                torch.testing.assert_close(actual[group]["state"], expected[group]["state"], rtol=0, atol=0)

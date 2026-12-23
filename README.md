@@ -132,6 +132,12 @@ The analyses of the manuscript have their own instructions:
 uv run python scripts/train.py
 ```
 
+On NVIDIA GPUs, add `training.fast_cuda=true` to use fused BF16 operations and replay the fixed part of
+Muon in a CUDA graph. This option targets the default 512-wide model with packed FlashAttention, SwiGLU
+and right-padded labels. Use the locked PyTorch and Triton versions. It keeps both decoders and all losses.
+The decoder can skip feed-forward work on padding, so only logits at valid positions are meaningful during
+training. Validation uses the standard model operations.
+
 The [dataset pipeline](https://github.com/MannLabs/alphanovo/blob/main/docs/dataset_pipeline.md) describes how the training data are built, and
 [`config/hydra/launcher/`](https://github.com/MannLabs/alphanovo/blob/main/config/hydra/launcher/README.md) contains the SLURM launchers. A trained checkpoint gets its
 [confidence head](https://github.com/MannLabs/alphanovo/blob/main/docs/confidence_head.md) before inference.

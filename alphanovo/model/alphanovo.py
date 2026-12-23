@@ -12,6 +12,7 @@ from transformers.modeling_outputs import BaseModelOutput
 from transformers.utils.generic import ModelOutput
 
 from alphanovo.dataset.types import BatchDict
+from alphanovo.model import acceleration
 from alphanovo.model.cache import DecoderCache
 from alphanovo.model.confidence_head import (
     CandidateEvidence,
@@ -666,6 +667,9 @@ class AlphaNovo(
         dict[DecodeDirection, DecoderOutput]
             Decoder output for each direction.
         """
+        packed = encoder_output.packed_encoder
+        if packed is not None and acceleration.enabled():
+            packed = packed._replace(projection_bf16=packed.memory_packed.detach().bfloat16())
         return {
             direction: self.decoders[direction](
                 tokens,
@@ -674,7 +678,7 @@ class AlphaNovo(
                 encoder_output.attention_mask,
                 encoder_output.encoder_mz,
                 context=context,
-                packed_encoder=encoder_output.packed_encoder,
+                packed_encoder=packed,
                 mass_basis=self.mass_basis,
                 return_aux_cache=return_aux_cache,
             )

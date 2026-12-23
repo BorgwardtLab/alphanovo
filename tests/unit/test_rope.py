@@ -11,6 +11,7 @@ from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.cache import DecoderCache
 from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.encoder import SpectrumEncoder
+from alphanovo.model.packing import PackedEncoderOutput
 from alphanovo.model.rope import (
     MassBasis,
     RoPEDecoderLayer,
@@ -840,3 +841,20 @@ class TestEndToEnd:
         # Confidence scores should exist and be finite
         assert output.conf is not None
         assert torch.isfinite(output.conf).all()
+
+
+def test_packed_memory_views_share_storage_and_keep_separate_gradients():
+    indices = torch.tensor([0, 1, 3])
+    source = torch.rand(3, 5, requires_grad=True)
+    padded = torch.zeros(4, 5).index_copy(0, indices, source).view(2, 2, 5)
+    cast = source.detach().bfloat16()
+    packed = PackedEncoderOutput(source, torch.tensor([0, 2, 3], dtype=torch.int32), 2, indices, torch.rand(3), cast)
+    memory = packed.auxiliary_memory(padded)
+    k, v = packed.projection_input(), packed.projection_input()
+    assert memory.data_ptr() == padded.data_ptr()
+    assert k.data_ptr() == v.data_ptr() == cast.data_ptr()
+    # Summing the two branches in BF16 would lose the smaller derivative.
+    loss = memory.sum() + k.float().sum() * 512 + v.float().sum()
+    grad, padded_grad = torch.autograd.grad(loss, (source, padded), allow_unused=True)
+    assert padded_grad is None
+    torch.testing.assert_close(grad, torch.full_like(source, 514), rtol=0, atol=0)
