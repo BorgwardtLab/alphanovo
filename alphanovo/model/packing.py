@@ -1,10 +1,10 @@
 """Varlen packing data structures for flash attention."""
 
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Self
 
 import torch
+import torch.nn.functional as F  # noqa: N812
 from torch import Tensor
-from torch.autograd.function import once_differentiable
 
 
 class _MemoryView(torch.autograd.Function):
@@ -21,8 +21,8 @@ class _MemoryView(torch.autograd.Function):
         return values
 
     @staticmethod
-    @once_differentiable
-    def backward(ctx: Any, grad: Tensor) -> tuple[Tensor, None, None]:
+    def backward(ctx: Any, *grad_outputs: Tensor) -> tuple[Tensor, None, None]:
+        (grad,) = grad_outputs
         (indices,) = ctx.saved_tensors
         if indices is not None:
             grad = grad.flatten(0, 1).index_select(0, indices)
@@ -74,6 +74,24 @@ class PackedQueries(NamedTuple):
     cu_seqlens: Tensor
     max_seqlen: int
     inverse: Tensor | None = None
+
+    @classmethod
+    def from_tokens(cls, tokens: Tensor, padding_idx: int, *, compact: bool) -> Self:
+        """Pack the precursor and valid token positions shared by both decoding directions."""
+        padding = F.pad(tokens.eq(padding_idx), (1, 0), value=False)
+        valid = ~padding
+        offsets = valid.flatten().cumsum(0, dtype=torch.int32)
+        cu_seqlens = F.pad(offsets.view_as(valid)[:, -1], (1, 0))
+        longest = cu_seqlens.diff().max()
+        interior_padding = (padding[:, :-1] & valid[:, 1:]).any()
+        indices = valid.flatten().nonzero(as_tuple=True)[0]
+        if interior_padding:
+            raise ValueError("Packed teacher forcing requires right-padded labels.")
+        inverse = None
+        # On short matrices cuBLAS can switch reduction algorithms when rows are removed.
+        if compact and 4096 <= indices.numel() < valid.numel():
+            inverse = offsets.sub_(1).masked_fill_(padding.flatten(), -1)
+        return cls(indices, cu_seqlens, int(longest), inverse)
 
 
 class EncoderOutput(NamedTuple):

@@ -37,6 +37,7 @@ from alphanovo.model.mixins import (
 )
 from alphanovo.model.optimizers import AdamWConfig, OptimizerConfig, build_optimizer
 from alphanovo.model.outputs import InferenceOutput
+from alphanovo.model.packing import PackedQueries
 from alphanovo.model.rope import MassBasis
 from alphanovo.model.schedulers import SchedulerConfig, create_lr_scheduler
 from alphanovo.tokenizers import (
@@ -668,8 +669,12 @@ class AlphaNovo(
             Decoder output for each direction.
         """
         packed = encoder_output.packed_encoder
-        if packed is not None and acceleration.enabled():
-            packed = packed._replace(projection_bf16=packed.memory_packed.detach().bfloat16())
+        queries = None
+        if packed is not None:
+            fast = acceleration.enabled()
+            queries = PackedQueries.from_tokens(tokens_by_direction["n_to_c"], self.padding_idx, compact=fast)
+            if fast:
+                packed = packed._replace(projection_bf16=packed.memory_packed.detach().bfloat16())
         return {
             direction: self.decoders[direction](
                 tokens,
@@ -679,6 +684,7 @@ class AlphaNovo(
                 encoder_output.encoder_mz,
                 context=context,
                 packed_encoder=packed,
+                packed_queries=queries,
                 mass_basis=self.mass_basis,
                 return_aux_cache=return_aux_cache,
             )

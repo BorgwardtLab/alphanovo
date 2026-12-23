@@ -358,8 +358,9 @@ class _GraphMuon(torch.optim.Muon):
         torch._foreach_copy_(self._gradients, [p.grad for p in params])
         self._graph.replay()
         lr = group["lr"]
+        if group["weight_decay"]:
+            torch._foreach_mul_(params, 1 - lr * group["weight_decay"])
         for p, update in zip(params, self._updates, strict=True):
-            p.mul_(1 - lr * group["weight_decay"])
             p.add_(update, alpha=-torch.optim._muon._adjust_lr(lr, group["adjust_lr_fn"], p.shape))
         return loss
 

@@ -12,11 +12,6 @@ from torch import nn
 from alphanovo.model import acceleration
 from alphanovo.model.cache import DecoderCache
 from alphanovo.model.packing import PackedEncoderOutput, PackedQueries
-
-try:  # noqa: SIM105
-    from flash_attn.bert_padding import unpad_input
-except ImportError:
-    pass
 from alphanovo.model.rope import (
     MassBasis,
     RoPEDecoderLayer,
@@ -333,6 +328,7 @@ class PeptideDecoder(nn.Module):
         packed_encoder: PackedEncoderOutput | None = None,
         *,
         mass_basis: MassBasis,
+        packed_queries: PackedQueries | None = None,
         return_aux_cache: bool = False,
         past_key_values: DecoderCache | None = None,
         step_mass_last: torch.Tensor | None = None,
@@ -377,6 +373,8 @@ class PeptideDecoder(nn.Module):
             compatibility).
         mass_basis : MassBasis
             Shared RoPE basis with a rotary dimension at most the decoder head dimension.
+        packed_queries : PackedQueries, optional
+            Shared token positions for teacher forcing with packed cross-attention.
         return_aux_cache : bool, optional
             Whether to return last-layer activations for auxiliary supervision.
             This is not supported on the KV-cache path.
@@ -439,45 +437,38 @@ class PeptideDecoder(nn.Module):
         self_rope_k = self_rope_q[:, :, :1]
         cross_query_coordinates = fragment_query_coordinates(step_mass, precursors[:, [0]], self.decode_direction)
 
-        aux_cross_tgt: torch.Tensor | None = None
+        if packed_encoder is None:
+            layer_memory = memory
+            query_coordinates = cross_query_coordinates
+            key_mz = encoder_mz
+        else:
+            if packed_queries is None:
+                packed_queries = PackedQueries.from_tokens(
+                    tokens, self.alphabet.padding_idx, compact=acceleration.enabled()
+                )
+            layer_memory = (packed_encoder, packed_queries)
+            query_coordinates = cross_query_coordinates.flatten(0, 1).index_select(0, packed_queries.indices)
+            key_mz = packed_encoder.mz_k_packed
 
-        if packed_encoder is not None:
-            tgt, aux_cross_tgt = self._forward_varlen_cross(
+        cross_rope_q = mass_basis(query_coordinates)
+        cross_rope_k = mass_basis(peak_key_coordinates(key_mz))
+        aux_cross_tgt = None
+        for i, layer in enumerate(self.layers):
+            capture = return_aux_cache and i == len(self.layers) - 1
+            output = layer(
                 tgt,
-                packed_encoder,
+                layer_memory,
                 self_rope_q,
                 self_rope_k,
-                cross_query_coordinates,
-                tokens,
-                mass_basis=mass_basis,
+                cross_rope_q,
+                cross_rope_k,
+                memory_padding_mask=memory_key_padding_mask,
+                return_cross_inputs=capture,
             )
-        else:
-            cross_rope_q = mass_basis(cross_query_coordinates)
-            cross_rope_k = mass_basis(peak_key_coordinates(encoder_mz))
-
-            for layer_idx, layer in enumerate(self.layers):
-                if return_aux_cache and layer_idx == len(self.layers) - 1:
-                    tgt, cross_tgt = layer(
-                        tgt,
-                        memory,
-                        self_rope_q,
-                        self_rope_k,
-                        cross_rope_q,
-                        cross_rope_k,
-                        memory_padding_mask=memory_key_padding_mask,
-                        return_cross_inputs=True,
-                    )
-                    aux_cross_tgt = cross_tgt
-                else:
-                    tgt = layer(
-                        tgt,
-                        memory,
-                        self_rope_q,
-                        self_rope_k,
-                        cross_rope_q,
-                        cross_rope_k,
-                        memory_padding_mask=memory_key_padding_mask,
-                    )
+            if capture:
+                tgt, aux_cross_tgt = output
+            else:
+                tgt = output
 
         logits, hidden_states = self._project_logits(tgt)
 
@@ -635,70 +626,6 @@ class PeptideDecoder(nn.Module):
         if self.final_norm is not None:
             tgt = self.final_norm(tgt)
         return self.final(tgt), tgt
-
-    def _forward_varlen_cross(  # noqa: PLR0913
-        self,
-        tgt: torch.Tensor,
-        packed_encoder: PackedEncoderOutput,
-        self_rope_q: torch.Tensor,
-        self_rope_k: torch.Tensor,
-        cross_query_coordinates: torch.Tensor,
-        tokens: torch.Tensor,
-        *,
-        mass_basis: MassBasis,
-    ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        """Run decoder layers with varlen cross-attention.
-
-        Parameters
-        ----------
-        tgt : torch.Tensor
-            Padded decoder hidden states, shape ``(B, T, D)``.
-        packed_encoder : PackedEncoderOutput
-            Packed encoder data (memory, cu_seqlens, m/z).
-        self_rope_q : torch.Tensor
-            Self-attention query RoPE, shape ``(B, T, 2, rotary_dim)``.
-        self_rope_k : torch.Tensor
-            Self-attention key RoPE, shape ``(B, T, 1, rotary_dim)``.
-        cross_query_coordinates : torch.Tensor
-            Theoretical fragment m/z coordinates at each decoder position,
-            shape ``(B, T, 4)``.
-        tokens : torch.Tensor
-            Token indices, shape ``(B, L)`` where ``T = L + 1``.
-        mass_basis : MassBasis
-            Shared RoPE basis for the packed cross-attention coordinates.
-
-        Returns
-        -------
-        tgt : torch.Tensor
-            Decoder output, shape ``(B, T, D)``.
-        aux_cross_tgt : torch.Tensor or None
-            Normalized cross-attention input of the last layer, or None for an empty decoder.
-        """
-        b, t = tgt.shape[0], tgt.shape[1]
-
-        dec_valid = torch.ones(b, t, dtype=torch.bool, device=tgt.device)
-        dec_valid[:, 1:] = tokens != self.alphabet.padding_idx
-        coordinates, indices_q, cu_seqlens_q, max_seqlen_q, _ = unpad_input(cross_query_coordinates, dec_valid)
-        inverse = None
-        # On short matrices cuBLAS can switch reduction algorithms when rows are removed.
-        if acceleration.enabled() and 4096 <= indices_q.numel() < dec_valid.numel():
-            valid = dec_valid.flatten()
-            inverse = (valid.cumsum(0, dtype=torch.int32) - 1).masked_fill_(~valid, -1)
-        queries = PackedQueries(indices_q, cu_seqlens_q, max_seqlen_q, inverse)
-        cross_rope_q_packed = mass_basis(coordinates)
-        cross_rope_k_packed = mass_basis(peak_key_coordinates(packed_encoder.mz_k_packed))
-        aux_cross_tgt = None
-        for layer in self.layers:
-            tgt, aux_cross_tgt = layer.forward_varlen_cross(
-                tgt,
-                packed_encoder,
-                self_rope_q,
-                self_rope_k,
-                cross_rope_q_packed,
-                cross_rope_k_packed,
-                queries,
-            )
-        return tgt, aux_cross_tgt
 
     @property
     def device(self) -> torch.device:

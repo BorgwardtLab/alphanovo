@@ -25,8 +25,8 @@ if _AVAILABLE:
     def _sum_heads(data: tl.tensor, rows: tl.constexpr, groups: tl.constexpr) -> tl.tensor:
         # Preserve the vectorized FP32 reduction order of torch's broadcast backward.
         if groups == 1:
-            data = tl.sum(tl.reshape(data, (rows, 2, 4, 32)), axis=1)
-        pairs = tl.reshape(data, (rows, 2, 2, groups * 32))
+            data = tl.sum(tl.reshape(data, (rows, 2, 4, 16)), axis=1)
+        pairs = tl.reshape(data, (rows, 2, 2, groups * 16))
         left, right = tl.split(tl.permute(pairs, (0, 2, 3, 1)))
         a, b = tl.split(tl.permute(left, (0, 2, 1)))
         c, d = tl.split(tl.permute(right, (0, 2, 1)))
@@ -45,35 +45,37 @@ if _AVAILABLE:
         rows: tl.constexpr,
     ) -> None:
         start = tl.program_id(0) * rows
-        pair = start * 256 + tl.arange(0, rows * 256)
-        row = pair // 256
-        channel = pair % 32
-        group = (pair // 32) % groups
-        rotated = (row < n) & (channel < 16)
-        offset = row * stride + group * 32 + channel
-        sin = tl.load(basis + offset, mask=rotated, other=0.0)
-        cos = tl.load(basis + offset + 16, mask=rotated, other=1.0)
+        pair = tl.arange(0, rows * 128)
+        row = start + pair // 128
+        offset = row * stride + (pair // 16 % groups) * 32 + pair % 16
+        sin = tl.load(basis + offset, mask=row < n, other=0.0)
+        cos = tl.load(basis + offset + 16, mask=row < n, other=1.0)
 
-        i = start * 512 + tl.arange(0, rows * 512)
-        data = tl.load(x + i, mask=i < n * 512, other=0.0).to(tl.float32)
-        a, b = tl.split(tl.reshape(data, (rows * 256, 2)))
+        # Only the first 32 channels rotate. The other half passes through unchanged.
+        lane = tl.arange(0, rows * 256)
+        i = start * 512 + lane // 32 * 64 + lane % 32
+        valid = i < n * 512
+        data = tl.load(x + i, valid, 0.0).to(tl.float32)
+        a, b = tl.split(tl.reshape(data, (rows * 128, 2)))
         if grad is None:
-            even = tl.where(rotated, tl.fma(a, cos, -b * sin), a)
-            odd = tl.where(rotated, tl.fma(b, cos, a * sin), b)
+            even = tl.fma(a, cos, -b * sin)
+            odd = tl.fma(b, cos, a * sin)
+            tail = tl.load(x + i + 32, valid, 0.0)
         else:
-            dy = tl.load(grad + i, mask=i < n * 512, other=0.0).to(tl.float32)
-            u, v = tl.split(tl.reshape(dy, (rows * 256, 2)))
-            even = tl.where(rotated, tl.fma(u, cos, v * sin), u)
-            odd = tl.where(rotated, tl.fma(v, cos, -u * sin), v)
+            dy = tl.load(grad + i, valid, 0.0).to(tl.float32)
+            u, v = tl.split(tl.reshape(dy, (rows * 128, 2)))
+            even = tl.fma(u, cos, v * sin)
+            odd = tl.fma(v, cos, -u * sin)
+            tail = tl.load(grad + i + 32, valid, 0.0)
             ds = _sum_heads(a * v - b * u, rows, groups)
             dc = _sum_heads(a * u + b * v, rows, groups)
             r = start + tl.arange(0, rows)[:, None]
-            c = tl.arange(0, groups * 32)[None, :]
-            dest = r * groups * 32 + c
-            valid = (r < n) & (c % 32 < 16)
-            tl.store(dbasis + dest, ds, mask=valid)
-            tl.store(dbasis + dest + 16, dc, mask=valid)
-        tl.store(out + i, tl.reshape(tl.join(even, odd), (rows * 512,)), mask=i < n * 512)
+            c = tl.arange(0, groups * 16)[None, :]
+            dest = r * groups * 32 + c // 16 * 32 + c % 16
+            tl.store(dbasis + dest, ds, mask=r < n)
+            tl.store(dbasis + dest + 16, dc, mask=r < n)
+        tl.store(out + i, tl.reshape(tl.join(even, odd), (rows * 256,)), mask=valid)
+        tl.store(out + i + 32, tail, mask=valid)
 
     @triton.jit
     def _gated(  # noqa: PLR0913
@@ -110,9 +112,9 @@ if _AVAILABLE:
         col = tl.arange(0, block)
         valid = (src >= 0) & (col < width)
         pos = src * width + col
-        value = tl.load(x + pos, valid, 0.0).to(tl.float32)
+        value = tl.load(x + pos, valid, 0.0)
         if y is not None:
-            value += tl.load(y + pos, valid, 0.0).to(tl.float32)
+            value = value.to(tl.float32) + tl.load(y + pos, valid, 0.0).to(tl.float32)
         if z is not None:
             value += tl.load(z + pos, valid, 0.0).to(tl.float32)
         tl.store(out + dst * width + col, value, col < width)

@@ -11,7 +11,7 @@ from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.cache import DecoderCache
 from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.encoder import SpectrumEncoder
-from alphanovo.model.packing import PackedEncoderOutput
+from alphanovo.model.packing import PackedEncoderOutput, PackedQueries
 from alphanovo.model.rope import (
     MassBasis,
     RoPEDecoderLayer,
@@ -841,6 +841,26 @@ class TestEndToEnd:
         # Confidence scores should exist and be finite
         assert output.conf is not None
         assert torch.isfinite(output.conf).all()
+
+
+@pytest.mark.parametrize("repeats", [1, 1024])
+def test_query_layout_includes_precursors_and_omits_padding(repeats):
+    tokens = torch.tensor([[2, 3, 0], [4, 0, 0]]).repeat(repeats, 1)
+    queries = PackedQueries.from_tokens(tokens, padding_idx=0, compact=True)
+    assert queries.max_seqlen == 3
+    assert queries.cu_seqlens.dtype == torch.int32
+    assert queries.cu_seqlens.diff().tolist() == [3, 2] * repeats
+    assert queries.indices[:5].tolist() == [0, 1, 2, 4, 5]
+    if repeats == 1:
+        assert queries.inverse is None
+    else:
+        assert queries.inverse[:8].tolist() == [0, 1, 2, -1, 3, 4, -1, -1]
+        assert torch.equal(queries.inverse[queries.indices], torch.arange(5 * repeats))
+
+
+def test_query_layout_rejects_interior_padding():
+    with pytest.raises(ValueError, match="right-padded"):
+        PackedQueries.from_tokens(torch.tensor([[1, 0, 3]]), padding_idx=0, compact=True)
 
 
 def test_packed_memory_views_share_storage_and_keep_separate_gradients():

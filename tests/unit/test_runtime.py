@@ -641,10 +641,21 @@ class TestGetFullConfig:
         assert "data" in full_config
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
 class TestTrainWorkflow:
     """Test training workflow (high-level integration)."""
 
+    @pytest.mark.parametrize(
+        ("varlen", "precision", "reason"),
+        [(False, "bf16-mixed", "varlen"), (True, "32-true", "bf16-mixed"), (True, "bf16-mixed", "512-wide")],
+    )
+    def test_fast_cuda_rejects_unsupported_config(self, controller, varlen, precision, reason):
+        controller.config.training.fast_cuda = True
+        controller.config.training.precision = precision
+        controller.config.model.varlen = varlen
+        with pytest.raises(ValueError, match=reason):
+            controller.train([], [])
+
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
     def test_train_basic(self, controller):
         """Test basic training workflow."""
         test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]

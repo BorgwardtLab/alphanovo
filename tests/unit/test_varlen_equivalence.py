@@ -189,14 +189,14 @@ class TestDecoderCrossAttnEquivalence:
         _, indices_q, cu_seqlens_q, max_seqlen_q, _ = unpad_input(tgt, dec_mask)
 
         packed = PackedEncoderOutput(mem_packed, cu_seqlens_k, max_seqlen_k, indices_k, enc_mz[valid_enc])
-        out, _ = layer.forward_varlen_cross(
+        queries = PackedQueries(indices_q, cu_seqlens_q, max_seqlen_q)
+        out = layer(
             tgt.clone(),
-            packed,
+            (packed, queries),
             self_rope_q,
             self_rope_k,
             cross_rope_q.flatten(0, 1)[indices_q],
             cross_rope_k.flatten(0, 1)[indices_k],
-            PackedQueries(indices_q, cu_seqlens_q, max_seqlen_q),
         )
 
         for i, n in enumerate(dec_n):

@@ -6,8 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import torch
 
-from alphanovo.model import rope
-from alphanovo.model.acceleration import fast_cuda
+from alphanovo.model import acceleration, rope
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.losses.composition import build_remaining_composition_targets
 from alphanovo.model.peptide_corruptions import PeptideCorruptionResult
@@ -691,6 +690,23 @@ def test_fast_cuda_training(packed_training_model, create_annotated_test_batch, 
         return loss.detach(), torch.cuda.get_rng_state(), {k: p.grad for k, p in model.named_parameters()}
 
     reference = step()
-    with fast_cuda():
+    with acceleration.fast_cuda():
         result = step()
     torch.testing.assert_close(result, reference, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(torch.version.cuda is None or not torch.cuda.is_available(), reason="requires NVIDIA CUDA")
+def test_fast_cuda_restores_state_on_error():
+    def interrupted_fit():
+        with acceleration.fast_cuda():
+            assert acceleration.enabled()
+            assert not torch.utils.deterministic.fill_uninitialized_memory
+            with torch.inference_mode():
+                assert not acceleration.enabled()
+            raise RuntimeError("interrupted")
+
+    before = torch.utils.deterministic.fill_uninitialized_memory
+    with pytest.raises(RuntimeError, match="interrupted"):
+        interrupted_fit()
+    assert not acceleration.enabled()
+    assert torch.utils.deterministic.fill_uninitialized_memory == before

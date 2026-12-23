@@ -611,7 +611,7 @@ class RoPEDecoderLayer(nn.Module):
     def forward(  # noqa: PLR0913
         self,
         tgt: Tensor,
-        memory: Tensor,
+        memory: Tensor | tuple[PackedEncoderOutput, PackedQueries],
         self_rope_q: Tensor,
         self_rope_k: Tensor,
         cross_rope_q: Tensor,
@@ -626,18 +626,18 @@ class RoPEDecoderLayer(nn.Module):
         ----------
         tgt : Tensor
             Target sequence of shape ``(B, T, D)``.
-        memory : Tensor
-            Encoder output of shape ``(B, S, D)``.
+        memory : Tensor or tuple[PackedEncoderOutput, PackedQueries]
+            Padded encoder output of shape ``(B, S, D)`` or the packed keys and query positions.
         self_rope_q : Tensor
             Self-attention query RoPE, shape ``(B, T, 2, rotary_dim)``.
         self_rope_k : Tensor
             Self-attention key RoPE, shape ``(B, T, 1, rotary_dim)``.
         cross_rope_q : Tensor
-            Cross-attention query RoPE, shape ``(B, T, 4, rotary_dim)``.
+            Cross-attention query RoPE, shape ``(B, T, 4, rotary_dim)`` or ``(total_q, 4, rotary_dim)``.
         cross_rope_k : Tensor
-            Cross-attention key RoPE, shape ``(B, S, 2, rotary_dim)``.
+            Cross-attention key RoPE, shape ``(B, S, 2, rotary_dim)`` or ``(total_k, 2, rotary_dim)``.
         memory_padding_mask : Tensor, optional
-            Boolean mask for encoder output, shape ``(B, S)``, True = masked.
+            Key mask for padded encoder output, shape ``(B, S)``. True entries are masked.
         return_cross_inputs : bool, keyword-only, optional
             When True, also return the normalized cross-attention input
             ``cross_tgt``. Default: ``False``.
@@ -651,61 +651,18 @@ class RoPEDecoderLayer(nn.Module):
         """
         tgt = tgt + self._self_attn_block(self.norm1(tgt), self_rope_q, self_rope_k)
         cross_tgt = self.norm2(tgt)
-        tgt = tgt + self._cross_attn_block(cross_tgt, memory, cross_rope_q, cross_rope_k, memory_padding_mask)
-        tgt = tgt + self.ffn(self.norm3(tgt))
+        if isinstance(memory, Tensor):
+            queries = None
+            tgt = tgt + self._cross_attn_block(cross_tgt, memory, cross_rope_q, cross_rope_k, memory_padding_mask)
+        else:
+            encoder, queries = memory
+            tgt = tgt + self._cross_attn_block_varlen(cross_tgt, encoder, cross_rope_q, cross_rope_k, queries)
+        normed = self.norm3(tgt)
+        update = self.ffn(normed, queries) if isinstance(self.ffn, SwiGLUFFN) else self.ffn(normed)
+        tgt = tgt + update
         if return_cross_inputs:
             return tgt, cross_tgt
         return tgt
-
-    def forward_varlen_cross(  # noqa: PLR0913
-        self,
-        tgt: Tensor,
-        packed_encoder: PackedEncoderOutput,
-        self_rope_q: Tensor,
-        self_rope_k: Tensor,
-        cross_rope_q_packed: Tensor,
-        cross_rope_k_packed: Tensor,
-        queries: PackedQueries,
-    ) -> tuple[Tensor, Tensor]:
-        """Forward pass with padded self-attention and varlen cross-attention.
-
-        Self-attention uses the existing padded ``is_causal=True`` SDPA path.
-        Cross-attention uses ``flash_attn_varlen_func`` on packed Q/K/V.
-
-        Parameters
-        ----------
-        tgt : Tensor
-            Padded target, shape ``(B, T, D)``.
-        packed_encoder : PackedEncoderOutput
-            Packed encoder states and key sequence lengths.
-        self_rope_q : Tensor
-            Self-attention query RoPE, shape ``(B, T, 2, rotary_dim)``.
-        self_rope_k : Tensor
-            Self-attention key RoPE, shape ``(B, T, 1, rotary_dim)``.
-        cross_rope_q_packed : Tensor
-            Packed cross-attention query RoPE, shape ``(total_q, 4, rotary_dim)``.
-        cross_rope_k_packed : Tensor
-            Packed cross-attention key RoPE, shape ``(total_enc, 2, rotary_dim)``.
-        queries : PackedQueries
-            Shared query lengths and token positions.
-
-        Returns
-        -------
-        tuple[Tensor, Tensor]
-            Updated hidden states and the input to cross-attention, both shaped ``(B, T, D)``.
-        """
-        tgt = tgt + self._self_attn_block(self.norm1(tgt), self_rope_q, self_rope_k)
-        cross_tgt = self.norm2(tgt)
-        tgt = tgt + self._cross_attn_block_varlen(
-            cross_tgt,
-            packed_encoder,
-            cross_rope_q_packed,
-            cross_rope_k_packed,
-            queries,
-        )
-        normed = self.norm3(tgt)
-        update = self.ffn(normed, queries) if isinstance(self.ffn, SwiGLUFFN) else self.ffn(normed)
-        return tgt + update, cross_tgt
 
     def _self_attn_block(self, tgt: Tensor, self_rope_q: Tensor, self_rope_k: Tensor) -> Tensor:
         b, t, _ = tgt.shape
