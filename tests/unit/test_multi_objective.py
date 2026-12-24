@@ -698,10 +698,12 @@ def test_fast_cuda_training(packed_training_model, create_annotated_test_batch, 
     reference = step()
     with (
         acceleration.fast_cuda(),
+        patch.object(acceleration.QKVInputs, "apply", wraps=acceleration.QKVInputs.apply) as qkv,
         patch.object(acceleration.Rotate, "apply", wraps=acceleration.Rotate.apply) as rotate,
         patch.object(acceleration.SwiGLU, "apply", wraps=acceleration.SwiGLU.apply) as swiglu,
     ):
         result = step()
+    assert qkv.called
     assert rotate.called
     layouts = [call.args[-1] for call in swiglu.call_args_list if call.args[-1] is not None]
     assert len(layouts) == sum(len(decoder.layers) for decoder in model.decoders.values())

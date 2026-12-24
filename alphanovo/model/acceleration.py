@@ -17,10 +17,11 @@ try:
     import triton.language as tl
     from triton.language.extra.cuda import libdevice
 except ImportError:
-    triton = None
+    _AVAILABLE = False
+else:
+    _AVAILABLE = torch.version.cuda is not None
 
 _enabled = ContextVar("fast_cuda", default=False)
-_AVAILABLE = torch.version.cuda is not None and triton is not None
 
 if _AVAILABLE:
 
@@ -235,8 +236,9 @@ class SwiGLU(torch.autograd.Function):
             raise ValueError("SwiGLU requires FP32 CUDA activations.")
         if x.numel() // x.size(-1) * gate.size(0) >= 2**31:
             raise ValueError("SwiGLU activations must fit in 32-bit indices.")
-        rows = None if queries is None else queries.inverse
-        indices = None if rows is None else queries.indices
+        indices = rows = None
+        if queries is not None and queries.inverse is not None:
+            indices, rows = queries.indices, queries.inverse
         base = x.view(-1, x.size(-1)).bfloat16()
         inputs = base if indices is None else base.index_select(0, indices)
         a = inputs @ gate.T

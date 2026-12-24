@@ -141,8 +141,9 @@ sentinel fills for uninitialized memory and restores the setting on exit.
 Both decoders and all losses stay active. The decoder skips padded feed-forward rows in batches with at
 least 4,096 live positions and 40% padding. Only logits at valid positions are meaningful during training.
 Validation uses the standard model operations. Muon uses private PyTorch helpers. Rerun the
-[training](tests/unit/test_multi_objective.py) and [optimizer](tests/unit/test_optimizers.py) comparisons
-when changing GPU architecture or library versions.
+[training](https://github.com/MannLabs/alphanovo/blob/main/tests/unit/test_multi_objective.py) and
+[optimizer](https://github.com/MannLabs/alphanovo/blob/main/tests/unit/test_optimizers.py) comparisons when changing
+GPU architecture or library versions.
 
 The [dataset pipeline](https://github.com/MannLabs/alphanovo/blob/main/docs/dataset_pipeline.md) describes how the training data are built, and
 [`config/hydra/launcher/`](https://github.com/MannLabs/alphanovo/blob/main/config/hydra/launcher/README.md) contains the SLURM launchers. A trained checkpoint gets its
