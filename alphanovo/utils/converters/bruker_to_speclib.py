@@ -2,15 +2,12 @@
 
 import math
 import sqlite3
-from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
-from typing import Any
 from urllib.parse import quote
 
 import numpy as np
 import pandas as pd
-from alphabase.constants.atom import MASS_ISOTOPE, MASS_PROTON
 from alpharaw.bruker.read import read_bruker_binary
 from alphatims.bruker import centroid_spectra, set_precursor, trim_spectra
 from loguru import logger
@@ -25,29 +22,13 @@ MSMS_TYPE_MS1 = 0
 MSMS_TYPE_DDA_PASEF = 8
 COMPRESSION_TYPE_ZSTD = 2
 CENTROID_WINDOW_TOF = 5
-PARENT_FRAMES_PER_READ = 200
 MZ_CALIBRATION_MODEL = 1
-
-CHARGE_MAX = 5
-ISOTOPE_MZ_TOLERANCE = 0.0125
-ISOTOPE_SCORE_MARGIN_MIN = 0.1
-AVERAGINE_HEAVY_ISOTOPES_PER_DA = 0.000594
-ISOTOPE_GRID = np.unique(
-    [round(step / charge, 6) for charge in range(1, CHARGE_MAX + 1) for step in range(-charge, 2 * charge + 1)]
-)
-CHARGES, ISOTOPES_BELOW = np.array(
-    [(charge, below) for charge in range(1, CHARGE_MAX + 1) for below in range(charge + 1)]
-).T
-ISOTOPES = np.round(ISOTOPE_GRID * CHARGES[:, None], 3) + ISOTOPES_BELOW[:, None]
-ISOTOPE_WEIGHTS = np.array(
-    [[1 / math.factorial(int(n)) if n >= 0 and n.is_integer() else 0.0 for n in row] for row in ISOTOPES.tolist()]
-)
 
 FRAME_QUERY = "SELECT Id, Time, MsMsType, NumPeaks, NumScans, TimsId, MzCalibration, T1 FROM Frames"
 MZ_CALIBRATION_QUERY = "SELECT * FROM MzCalibration WHERE Id = ?"
 WINDOW_QUERY = """
     SELECT i.Precursor, i.Frame, i.ScanNumBegin, i.ScanNumEnd, i.IsolationMz, i.IsolationWidth,
-           p.MonoisotopicMz, p.LargestPeakMz, p.Charge, p.Parent
+           p.MonoisotopicMz, p.LargestPeakMz, p.Charge
     FROM PasefFrameMsMsInfo i JOIN Precursors p ON p.Id = i.Precursor
     ORDER BY i.Precursor, i.Frame
 """
@@ -202,34 +183,6 @@ def read_spectra(
     return centroid_tof, centroid_intensity, centroid_starts
 
 
-def read_parent_peaks(
-    folder: Path, frames: pd.DataFrame, precursors: pd.DataFrame
-) -> Iterator[tuple[Any, np.ndarray, np.ndarray]]:
-    """Read the MS1 peaks around each precursor from the frame it was selected in.
-
-    Parameters
-    ----------
-    folder : pathlib.Path
-        Bruker ``.d`` folder.
-    frames, precursors : pandas.DataFrame
-        Frames, and one window per precursor, from :func:`read_tdf_tables`.
-
-    Yields
-    ------
-    tuple[Any, numpy.ndarray, numpy.ndarray]
-        Row of the precursor with its MS1 frame as ``Frame``, and the time-of-flight indices and intensities within
-        its ion mobility range. Precursors without a parent frame are left out.
-    """
-    selected = precursors.dropna(subset="Parent").sort_values("Parent")
-    selected = selected.assign(Frame=selected["Parent"].astype(int))
-    parent_frames = selected["Frame"].unique()
-    for first in range(0, len(parent_frames), PARENT_FRAMES_PER_READ):
-        ranges = selected[selected["Frame"].isin(parent_frames[first : first + PARENT_FRAMES_PER_READ])]
-        tof, intensity, starts, stops = read_scan_ranges(folder, frames, ranges)
-        for precursor, start, stop in zip(ranges.itertuples(), starts, stops, strict=True):
-            yield precursor, tof[start:stop], intensity[start:stop]
-
-
 def mz_scale(calibration: pd.Series, frame_t1: float, tof_count: int) -> np.ndarray:
     """Calculate the m/z of each time-of-flight index from the m/z calibration stored in ``analysis.tdf``.
 
@@ -264,51 +217,6 @@ def mz_scale(calibration: pd.Series, frame_t1: float, tof_count: int) -> np.ndar
     return root**2 - calibration["C4"]
 
 
-def isotope_charge(mz: np.ndarray, intensity: np.ndarray, selected_mz: float) -> tuple[float, float]:
-    """Read charge and monoisotopic m/z from the isotope peaks around a selected MS1 peak.
-
-    Averagine isotope patterns of charge 1 to 5 are compared with the MS1 peaks by cosine
-    similarity. The selected peak may lie up to 1 Th above the monoisotopic peak.
-
-    Parameters
-    ----------
-    mz, intensity : numpy.ndarray
-        MS1 peaks within the ion mobility range of the precursor.
-    selected_mz : float
-        m/z of the peak the instrument selected.
-
-    Returns
-    -------
-    tuple[float, float]
-        Charge and monoisotopic m/z. Both are ``NaN`` if fewer than two peaks fit the best charge or it
-        leads the second best by less than ``ISOTOPE_SCORE_MARGIN_MIN``.
-
-    Example
-    -------
-    >>> import numpy as np
-    >>> from alphanovo.utils.converters.bruker_to_speclib import isotope_charge
-    >>> charge, mz = isotope_charge(np.array([500.0, 500.5017, 501.0033]), np.array([10.0, 6.0, 2.0]), 500.0)
-    >>> charge, round(mz, 3)
-    (2.0, 500.0)
-    """
-    near_selected = np.abs(mz - selected_mz) < 2 * ISOTOPE_MZ_TOLERANCE
-    if not near_selected.any():
-        return np.nan, np.nan
-    center = np.average(mz[near_selected], weights=intensity[near_selected])
-    on_grid = np.abs(mz[:, None] - center - ISOTOPE_GRID * MASS_ISOTOPE) < ISOTOPE_MZ_TOLERANCE
-    observed = intensity.astype(np.float64) @ on_grid
-
-    monoisotopic_mz = selected_mz - ISOTOPES_BELOW * MASS_ISOTOPE / CHARGES
-    heavy_isotopes_mean = AVERAGINE_HEAVY_ISOTOPES_PER_DA * CHARGES * (monoisotopic_mz - MASS_PROTON)
-    expected = ISOTOPE_WEIGHTS * heavy_isotopes_mean[:, None] ** ISOTOPES
-    similarity = expected @ observed / np.linalg.norm(expected, axis=1)
-    best = similarity.argmax()
-    lead = similarity[best] - similarity[CHARGES[best] != CHARGES].max()
-    if lead < ISOTOPE_SCORE_MARGIN_MIN * np.linalg.norm(observed) or np.count_nonzero(observed * expected[best]) < 2:
-        return np.nan, np.nan
-    return float(CHARGES[best]), float(monoisotopic_mz[best])
-
-
 class BrukerParser(BaseSpectrumConverter):
     """Read ddaPASEF acquisitions of Bruker timsTOF instruments.
 
@@ -331,9 +239,8 @@ class BrukerParser(BaseSpectrumConverter):
 
         The PASEF frames of a precursor are summed. ``spec_idx`` is the precursor number of the
         acquisition and ``rt`` the time of its first PASEF frame in minutes. ``precursor_mz_observed`` is the
-        monoisotopic m/z. A precursor that the instrument recorded without charge and monoisotopic
-        m/z gets both from its MS1 isotope pattern. Where the pattern is unclear, charge stays ``NaN`` and
-        ``precursor_mz_observed`` is the selected peak.
+        monoisotopic m/z. A precursor that the instrument recorded without charge and monoisotopic m/z keeps
+        charge ``NaN``, and ``precursor_mz_observed`` is the selected peak.
 
         Parameters
         ----------
@@ -366,14 +273,6 @@ class BrukerParser(BaseSpectrumConverter):
         precursors = selected[has_peaks]
         if len(precursors) < len(selected):
             logger.warning(f"{file_path.name}: skipped {len(selected) - len(precursors)} MS2 spectra without peaks.")
-        without_charge = precursors["Charge"].isna()
-        imputed = {
-            precursor.Index: isotope_charge(mz_values[tof], intensity, precursor.LargestPeakMz)
-            for precursor, tof, intensity in read_parent_peaks(file_path, frames, precursors[without_charge])
-        }
-        precursors = precursors.fillna(
-            pd.DataFrame.from_dict(imputed, orient="index", columns=["Charge", "MonoisotopicMz"], dtype=float)
-        )
 
         target_column, lower_offset_column, upper_offset_column = ISOLATION_WINDOW_COLUMNS
         precursor_df = pd.DataFrame(
@@ -394,11 +293,10 @@ class BrukerParser(BaseSpectrumConverter):
         ).reset_index(drop=True)
         fragment_df = pd.DataFrame({"mz": mz_values[fragment_tof], "intensity": fragment_intensity})
         logger.info(
-            "{}: {} MS2 spectra, {} without a recorded charge. The MS1 isotope pattern gave the charge for {} of them.",
+            "{}: {} MS2 spectra, {} without a recorded charge.",
             file_path.name,
             len(precursor_df),
-            int(without_charge.sum()),
-            int(precursors.loc[without_charge, "Charge"].notna().sum()),
+            int(precursor_df["charge"].isna().sum()),
         )
         cls.save_tables(precursor_df, fragment_df, output_folder / f"{file_path.stem}.hdf")
         return len(precursor_df)

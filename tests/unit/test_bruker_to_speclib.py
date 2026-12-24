@@ -6,10 +6,9 @@ import numpy as np
 import pandas as pd
 import pytest
 from alphabase.spectral_library.flat import SpecLibFlat
-from scipy.stats import poisson
 
 from alphanovo.errors import AcquisitionNotDataDependent, InputFileError
-from alphanovo.utils.converters.bruker_to_speclib import BrukerParser, isotope_charge, mz_scale
+from alphanovo.utils.converters.bruker_to_speclib import BrukerParser, mz_scale
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 
@@ -71,7 +70,7 @@ def test_pasef_frames_of_each_precursor_become_one_spectrum(read_library):
     expected = pd.DataFrame(
         [
             (7, 2.0, 450.0, 2.0, 450.5, 1.0, 1.0, "run.d"),
-            (8, 2.0, 600.0, 2.0, 600.5, 1.0, 1.0, "run.d"),
+            (8, 2.0, 600.50168, np.nan, 600.5, 1.0, 1.0, "run.d"),
             (9, 3.0, 700.0, np.nan, 700.0, 1.0, 1.0, "run.d"),
         ],
         columns=["spec_idx", "rt", "precursor_mz_observed", "charge", *ISOLATION_WINDOW_COLUMNS, "source_file"],
@@ -125,28 +124,6 @@ def test_mz_scale_reproduces_bruker_library(digitizer, coefficients, frame_t1, t
     mz = mz_scale(calibration, frame_t1, tof[-1] + 1)
 
     np.testing.assert_allclose(mz[tof], mz_bruker, rtol=1e-8)
-
-
-@pytest.mark.parametrize(
-    ("charge", "isotopes_below"), [(charge, below) for charge in range(1, 6) for below in range(charge + 1)]
-)
-def test_isotope_charge_finds_the_monoisotopic_peak(charge, isotopes_below):
-    mz = 700.0 + np.arange(8) * 1.00335 / charge
-    intensity = poisson.pmf(np.arange(8), 0.000594 * charge * 700.0)
-
-    assert isotope_charge(mz, intensity, mz[isotopes_below]) == pytest.approx((charge, 700.0), abs=1e-3)
-
-
-@pytest.mark.parametrize(
-    ("mz", "intensity"),
-    [
-        pytest.param([700.0, 700.5, 701.0033], [10.0, 3.0, 6.0], id="two charges fit"),
-        pytest.param([], [], id="no peaks"),
-        pytest.param([700.0, 700.5017], [100.0, 10.0], id="one peak fits"),
-    ],
-)
-def test_isotope_charge_abstains_when_the_pattern_is_unclear(mz, intensity):
-    assert np.isnan(isotope_charge(np.array(mz), np.array(intensity), 700.0)).all()
 
 
 def test_patterns_select_what_the_converter_reads(write_bruker_folder, tmp_path):

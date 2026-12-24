@@ -12,8 +12,6 @@ import pyzstd
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 
-from alphanovo.utils.converters import bruker_to_speclib
-
 
 @pytest.fixture
 def figure_settings():
@@ -43,17 +41,14 @@ def _bruker_frame_block(peaks: list[tuple[int, float, int]]) -> bytes:
 
 
 @pytest.fixture
-def write_bruker_folder(tmp_path, monkeypatch) -> Callable[..., Path]:
+def write_bruker_folder(tmp_path) -> Callable[..., Path]:
     """Write a timsTOF ``.d`` folder of two MS1 and two MS2 frames.
 
-    The instrument recorded a charge for precursor 7, which is fragmented in both MS2 frames, but not for 5, 8
-    and 9. Precursor 5 has no fragment peaks. The last frame contains a doubly charged isotope pattern for 8. The
-    first contains a single peak for 9, and a peak near 8 at another ion mobility. MS1 frames are read one at a
-    time. The m/z calibration reproduces the time-of-flight encoding at the digitizer temperature of the first
-    frame, and would give m/z 20 ppm lower per degree that a later frame is warmer. ``mz_calibration`` overrides its
-    columns.
+    The instrument recorded a charge and monoisotopic m/z for precursor 7, which is fragmented in both MS2 frames,
+    but not for 5, 8 and 9. Precursor 5 has no fragment peaks. The m/z calibration reproduces the time-of-flight
+    encoding at the digitizer temperature of the first frame, and would give m/z 20 ppm lower per degree that a
+    later frame is warmer. ``mz_calibration`` overrides its columns.
     """
-    monkeypatch.setattr(bruker_to_speclib, "PARENT_FRAMES_PER_READ", 1)
 
     def write(
         name: str = "run.d", *, msms_type: int = 8, compression_type: int = 2, mz_calibration: dict | None = None
@@ -61,10 +56,10 @@ def write_bruker_folder(tmp_path, monkeypatch) -> Callable[..., Path]:
         folder = tmp_path / name
         folder.mkdir()
         frames = [
-            [(9, 700.0, 50), (1, 600.16723, 900)],
+            [(4, 450.5, 300)],
             [(0, 150.0, 10), (2, 300.0, 20), (3, 250.0, 99), (5, 400.0, 70000)],
             [(1, 150.0, 5), (2, 800.0, 7), (2, 800.014, 3), (2, 800.031, 1), (9, 1500.0, 40)],
-            [(5, 600.0, 100), (6, 600.50168, 65), (6, 601.00335, 25)],
+            [(4, 450.5, 280)],
         ]
         blocks = [_bruker_frame_block(peaks) for peaks in frames]
         (folder / "analysis.tdf_bin").write_bytes(b"".join(blocks))
@@ -105,9 +100,7 @@ def write_bruker_folder(tmp_path, monkeypatch) -> Callable[..., Path]:
                     | (mz_calibration or {})
                 ]
             ),
-            "Precursors": pd.DataFrame(precursors, columns=["Id", "LargestPeakMz", "MonoisotopicMz", "Charge"]).assign(
-                Parent=lambda table: np.where(table["Id"] == 8, 4, 1)
-            ),
+            "Precursors": pd.DataFrame(precursors, columns=["Id", "LargestPeakMz", "MonoisotopicMz", "Charge"]),
             "PasefFrameMsMsInfo": pd.DataFrame(
                 windows, columns=["Frame", "ScanNumBegin", "ScanNumEnd", "IsolationMz", "Precursor"]
             ).assign(IsolationWidth=2.0),

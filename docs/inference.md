@@ -112,8 +112,7 @@ computer. If a folder stores a kind of calibration that AlphaNovo doesn't suppor
 folders to mzML with ProteoWizard.
 
 A timsTOF instrument can fragment a precursor several times. AlphaNovo adds these scans up, so you get one spectrum
-per precursor. When the instrument didn't record a charge, AlphaNovo determines it from the isotope peaks in MS1. If they
-are unclear, it skips the spectrum.
+per precursor. As with the other formats, AlphaNovo skips spectra whose precursor charge the instrument didn't record.
 
 AlphaNovo reads Thermo and Bruker files through [alpharaw](https://github.com/MannLabs/alpharaw). For Thermo files it
 uses Thermo's library, which has its own
