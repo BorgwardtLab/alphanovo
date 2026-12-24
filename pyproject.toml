@@ -11,7 +11,6 @@ dependencies = [
     "pandas<3.0.0",
     "tqdm",
     "pyyaml",
-    "colorama",
     "alphabase[numba]==1.10.2",
     "numba",
     "torch>=2.10.0; sys_platform != 'darwin'",
@@ -19,27 +18,19 @@ dependencies = [
     "torch>=2.15.0; sys_platform == 'darwin'",
     "lightning",
     "depthcharge-ms==0.2.3",
-    "tensorboard",
-    "wandb",
     "rich",
     "hydra-core",
     "pyprojroot",
-    "GPUtil",
     "loguru",
     "typer",
     # Decoding hooks into generate() internals that later transformers releases changed.
     "transformers~=5.3.0",
-    "submitit",
     "joblib",
     "jiwer",
     "pyteomics>=4.7.5",
     "psutil",
     "pyarrow",
     "datasets",
-    "comet-ml>=3.54.2",
-    "watchdog>=6.0.0",
-    "pyahocorasick",
-    "hydra-submitit-launcher",
     "alpharaw>=0.7.1",
     "alphatims>=1.1.1",
 ]
@@ -63,7 +54,7 @@ flash = [
     "flash-attn>=2.7.0",
 ]
 dev = [
-    "alphapepttools",
+    "alphanovo[train,cluster,analysis]",
     "pytest",
     "pytest-xdist",
     "ruff",
@@ -75,20 +66,32 @@ dev = [
     "ty==0.0.46",
     "pytest-cov>=6.2.1",
     "ipykernel>=6.29.5",
-    "matplotlib",
-    "upsetplot",
-    "seaborn",
-    "matplotlib_venn",
     "textual>=6.2.1",
     "xdoctest>=1.1.0",
 ]
-figures = [
+# Experiment tracking for training runs.
+train = [
+    "comet-ml>=3.54.2",
+    "tensorboard",
+    "wandb",
+]
+# SLURM launches through Hydra and submitit, for training, cluster inference and searches.
+cluster = [
+    "hydra-submitit-launcher",
+    "submitit",
+]
+# Figures, FASTA mapping, searches and experiment analyses.
+analysis = [
     "alphapepttools",
-    "seaborn",
-    "openpyxl",
-    "scipy",
     "flowkit>=1.3,<2",
+    "matplotlib",
+    "matplotlib_venn",
+    "openpyxl",
+    "pyahocorasick",
     "pymupdf>=1.26,<2",
+    "scipy",
+    "seaborn",
+    "upsetplot",
 ]
 plasma = [
     "anarcii==2.0.8",

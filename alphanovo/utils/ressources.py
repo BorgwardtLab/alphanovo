@@ -10,7 +10,6 @@ import tracemalloc
 from collections.abc import Callable
 from typing import Any
 
-import GPUtil
 import torch
 from loguru import logger
 
@@ -38,26 +37,38 @@ def compute_tensor_footprint(tensor: torch.Tensor) -> float:
     return tensor_size_bytes * 1e-9
 
 
-def compute_gpu_usage(
-    timestamp_label: str | None = None, *, return_max: bool = False
-) -> float | tuple[float, float] | None:
-    gpus = GPUtil.getGPUs()
-    total, _free = torch.cuda.mem_get_info()
-    if gpus and torch.cuda.device_count() == 1:
-        vram_usage = gpus[0].memoryUtil * 100  # assuming single GPU
-        vram_max = (torch.cuda.max_memory_allocated() / total) * 100
-    elif gpus and torch.cuda.device_count() > 1:  # still needs testing
-        vram_usage = sum([gpu.memoryUtil for gpu in gpus]) / torch.cuda.device_count()
-        vram_max = (torch.cuda.max_memory_allocated() / total) * 100
+def compute_gpu_usage(timestamp_label: str | None = None, *, return_max: bool = False) -> float | tuple[float, float]:
+    """Measure the memory in use on this process's GPU, in percent of the device's memory.
+
+    The usage covers every process on the device, as ``nvidia-smi`` reports it. The maximum is the peak that
+    torch allocated in this process. Only the current device is queried, so ranks of a distributed run do not
+    create contexts on each other's GPUs. Without CUDA, both are 0.
+
+    Parameters
+    ----------
+    timestamp_label : str, optional
+        If given, log the measurement under this label.
+    return_max : bool
+        Also return the peak allocated by this process.
+
+    Returns
+    -------
+    float or tuple[float, float]
+        Memory in use, and with ``return_max`` the peak allocated by this process, in percent.
+    """
+    if torch.cuda.is_available():
+        memory_free, memory_total = torch.cuda.mem_get_info()
+        vram_usage = 100 * (1 - memory_free / memory_total)
+        vram_max = 100 * torch.cuda.max_memory_allocated() / memory_total
     else:
-        vram_usage = 0
+        vram_usage = vram_max = 0.0
 
     if timestamp_label:
         logger.info(f"Timestamp: {timestamp_label} -- VRAM usage: {vram_usage} -- Max {vram_max}")
 
     if return_max:
         return vram_usage, vram_max
-    return vram_usage  # TODO: stick to one method signature, e.g. by adding ,-1
+    return vram_usage
 
 
 def timeit(func: Callable) -> Callable:

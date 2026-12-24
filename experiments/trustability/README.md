@@ -5,7 +5,7 @@
 Tables and figures are stored on the shared filesystem. Run from the repository root:
 
 ```bash
-uv run --frozen --extra dev --extra figures python -m experiments.trustability.trustability_figure
+uv run --frozen --extra dev --extra analysis python -m experiments.trustability.trustability_figure
 ```
 
 Install missing Arimo fonts from
@@ -103,7 +103,7 @@ After the jobs finish:
 ```bash
 uv run --frozen python -m experiments.trustability.panel_i_fragment_agreement merge
 uv run --frozen python -m experiments.trustability.tables
-uv run --frozen --extra dev --extra figures python -m experiments.trustability.trustability_figure
+uv run --frozen --extra dev --extra analysis python -m experiments.trustability.trustability_figure
 ```
 
 The slicer uses 30 ppm, predicted fragment intensity >0.01 and b/y ions; the precursor

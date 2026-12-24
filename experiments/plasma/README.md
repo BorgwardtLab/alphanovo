@@ -2,7 +2,7 @@
 
 The plasma workflow uses paired DDA and DIA acquisitions from 18 donors. AlphaNovo predicts peptides from the DDA spectra. A cohort DIA search measures the peptides, then source attribution compares them with protein databases and sequenced B-cell receptor repertoires. The outputs are Figure 4, the private-peptide sharing and framework-null figures, the plasma manuscript tables and the seven Supplementary Data 1 TSVs.
 
-Run commands from the repository root. Install the analysis and figure dependencies with `uv sync --locked --extra dev --extra figures --extra plasma`.
+Run commands from the repository root. Install the analysis and figure dependencies with `uv sync --locked --extra dev --extra analysis --extra plasma`.
 
 Each plasma workflow profile declares its Hydra primary config in `search_config`. Analysis commands accept either the profile or a resolved YAML saved with overrides. To use the paper analysis profile directly, run
 

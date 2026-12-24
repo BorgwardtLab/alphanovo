@@ -11,7 +11,7 @@ exact genome or transcriptome frame, and the remainder are unassigned.
 Submit one SLURM chain per predicted error level from the repository root:
 
 ```bash
-uv sync --extra dev --extra figures
+uv sync --extra dev --extra analysis
 uv run python -m experiments.dark_immunopeptidome.figure6_workflow --predicted-error 0.05
 ```
 

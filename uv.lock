@@ -143,13 +143,9 @@ dependencies = [
     { name = "alphabase", extra = ["numba"] },
     { name = "alpharaw" },
     { name = "alphatims" },
-    { name = "colorama" },
-    { name = "comet-ml" },
     { name = "datasets" },
     { name = "depthcharge-ms" },
-    { name = "gputil" },
     { name = "hydra-core" },
-    { name = "hydra-submitit-launcher" },
     { name = "jiwer" },
     { name = "joblib" },
     { name = "lightning" },
@@ -157,51 +153,64 @@ dependencies = [
     { name = "numba" },
     { name = "pandas" },
     { name = "psutil" },
-    { name = "pyahocorasick" },
     { name = "pyarrow" },
     { name = "pyprojroot" },
     { name = "pyteomics" },
     { name = "pyyaml" },
     { name = "rich" },
-    { name = "submitit" },
-    { name = "tensorboard" },
     { name = "torch", version = "2.10.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'darwin'" },
     { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'darwin'" },
     { name = "tqdm" },
     { name = "transformers" },
     { name = "typer" },
-    { name = "wandb" },
-    { name = "watchdog" },
 ]
 
 [package.optional-dependencies]
+analysis = [
+    { name = "alphapepttools" },
+    { name = "flowkit" },
+    { name = "matplotlib" },
+    { name = "matplotlib-venn" },
+    { name = "openpyxl" },
+    { name = "pyahocorasick" },
+    { name = "pymupdf" },
+    { name = "scipy" },
+    { name = "seaborn" },
+    { name = "upsetplot" },
+]
+cluster = [
+    { name = "hydra-submitit-launcher" },
+    { name = "submitit" },
+]
 dev = [
     { name = "alphapepttools" },
+    { name = "comet-ml" },
     { name = "commitizen" },
+    { name = "flowkit" },
+    { name = "hydra-submitit-launcher" },
     { name = "ipykernel" },
     { name = "ipython" },
     { name = "matplotlib" },
     { name = "matplotlib-venn" },
+    { name = "openpyxl" },
     { name = "pre-commit" },
+    { name = "pyahocorasick" },
+    { name = "pymupdf" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-xdist" },
     { name = "ruff" },
     { name = "scalene" },
+    { name = "scipy" },
     { name = "seaborn" },
+    { name = "submitit" },
+    { name = "tensorboard" },
     { name = "textual" },
     { name = "ty" },
     { name = "upsetplot" },
     { name = "uv" },
+    { name = "wandb" },
     { name = "xdoctest" },
-]
-figures = [
-    { name = "alphapepttools" },
-    { name = "flowkit" },
-    { name = "openpyxl" },
-    { name = "pymupdf" },
-    { name = "scipy" },
-    { name = "seaborn" },
 ]
 flash = [
     { name = "flash-attn" },
@@ -209,41 +218,44 @@ flash = [
 plasma = [
     { name = "anarcii" },
 ]
+train = [
+    { name = "comet-ml" },
+    { name = "tensorboard" },
+    { name = "wandb" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "alphabase", extras = ["numba"], git = "https://github.com/MannLabs/alphabase.git?rev=v1.10.2" },
-    { name = "alphapepttools", marker = "extra == 'dev'", git = "https://github.com/pjhartout/alphapepttools.git?rev=lazy-imports" },
-    { name = "alphapepttools", marker = "extra == 'figures'", git = "https://github.com/pjhartout/alphapepttools.git?rev=lazy-imports" },
+    { name = "alphanovo", extras = ["analysis", "cluster", "train"], marker = "extra == 'dev'" },
+    { name = "alphapepttools", marker = "extra == 'analysis'", git = "https://github.com/pjhartout/alphapepttools.git?rev=lazy-imports" },
     { name = "alpharaw", specifier = ">=0.7.1" },
     { name = "alphatims", specifier = ">=1.1.1" },
     { name = "anarcii", marker = "extra == 'plasma'", specifier = "==2.0.8" },
-    { name = "colorama" },
-    { name = "comet-ml", specifier = ">=3.54.2" },
+    { name = "comet-ml", marker = "extra == 'train'", specifier = ">=3.54.2" },
     { name = "commitizen", marker = "extra == 'dev'" },
     { name = "datasets" },
     { name = "depthcharge-ms", specifier = "==0.2.3" },
     { name = "flash-attn", marker = "extra == 'flash'", specifier = ">=2.7.0" },
-    { name = "flowkit", marker = "extra == 'figures'", specifier = ">=1.3,<2" },
-    { name = "gputil" },
+    { name = "flowkit", marker = "extra == 'analysis'", specifier = ">=1.3,<2" },
     { name = "hydra-core" },
-    { name = "hydra-submitit-launcher" },
+    { name = "hydra-submitit-launcher", marker = "extra == 'cluster'" },
     { name = "ipykernel", marker = "extra == 'dev'", specifier = ">=6.29.5" },
     { name = "ipython", marker = "extra == 'dev'" },
     { name = "jiwer" },
     { name = "joblib" },
     { name = "lightning" },
     { name = "loguru" },
-    { name = "matplotlib", marker = "extra == 'dev'" },
-    { name = "matplotlib-venn", marker = "extra == 'dev'" },
+    { name = "matplotlib", marker = "extra == 'analysis'" },
+    { name = "matplotlib-venn", marker = "extra == 'analysis'" },
     { name = "numba" },
-    { name = "openpyxl", marker = "extra == 'figures'" },
+    { name = "openpyxl", marker = "extra == 'analysis'" },
     { name = "pandas", specifier = "<3.0.0" },
     { name = "pre-commit", marker = "extra == 'dev'" },
     { name = "psutil" },
-    { name = "pyahocorasick" },
+    { name = "pyahocorasick", marker = "extra == 'analysis'" },
     { name = "pyarrow" },
-    { name = "pymupdf", marker = "extra == 'figures'", specifier = ">=1.26,<2" },
+    { name = "pymupdf", marker = "extra == 'analysis'", specifier = ">=1.26,<2" },
     { name = "pyprojroot" },
     { name = "pyteomics", specifier = ">=4.7.5" },
     { name = "pytest", marker = "extra == 'dev'" },
@@ -253,11 +265,10 @@ requires-dist = [
     { name = "rich" },
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "scalene", marker = "extra == 'dev'" },
-    { name = "scipy", marker = "extra == 'figures'" },
-    { name = "seaborn", marker = "extra == 'dev'" },
-    { name = "seaborn", marker = "extra == 'figures'" },
-    { name = "submitit" },
-    { name = "tensorboard" },
+    { name = "scipy", marker = "extra == 'analysis'" },
+    { name = "seaborn", marker = "extra == 'analysis'" },
+    { name = "submitit", marker = "extra == 'cluster'" },
+    { name = "tensorboard", marker = "extra == 'train'" },
     { name = "textual", marker = "extra == 'dev'", specifier = ">=6.2.1" },
     { name = "torch", marker = "sys_platform != 'darwin'", specifier = ">=2.10.0" },
     { name = "torch", marker = "sys_platform == 'darwin'", specifier = ">=2.15.0" },
@@ -265,13 +276,12 @@ requires-dist = [
     { name = "transformers", specifier = "~=5.3.0" },
     { name = "ty", marker = "extra == 'dev'", specifier = "==0.0.46" },
     { name = "typer" },
-    { name = "upsetplot", marker = "extra == 'dev'" },
+    { name = "upsetplot", marker = "extra == 'analysis'" },
     { name = "uv", marker = "extra == 'dev'" },
-    { name = "wandb" },
-    { name = "watchdog", specifier = ">=6.0.0" },
+    { name = "wandb", marker = "extra == 'train'" },
     { name = "xdoctest", marker = "extra == 'dev'", specifier = ">=1.1.0" },
 ]
-provides-extras = ["flash", "dev", "figures", "plasma"]
+provides-extras = ["flash", "dev", "train", "cluster", "analysis", "plasma"]
 
 [[package]]
 name = "alphapepttools"
@@ -1328,12 +1338,6 @@ sdist = { url = "https://files.pythonhosted.org/packages/df/b5/59d16470a1f0dfe8c
 wheels = [
     { url = "https://files.pythonhosted.org/packages/6a/09/e21df6aef1e1ffc0c816f0522ddc3f6dcded766c3261813131c78a704470/gitpython-3.1.46-py3-none-any.whl", hash = "sha256:79812ed143d9d25b6d176a10bb511de0f9c67b1fa641d82097b0ab90398a2058", size = 208620, upload-time = "2026-01-01T15:37:30.574Z" },
 ]
-
-[[package]]
-name = "gputil"
-version = "1.4.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/ed/0e/5c61eedde9f6c87713e89d794f01e378cfd9565847d4576fa627d758c554/GPUtil-1.4.0.tar.gz", hash = "sha256:099e52c65e512cdfa8c8763fca67f5a5c2afb63469602d5dcb4d296b3661efb9", size = 5545, upload-time = "2018-12-18T09:12:13.63Z" }
 
 [[package]]
 name = "grpcio"
@@ -4180,27 +4184,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/11/19/466c1d03323a4a0ed7d4036a59b18d6b6f67cb5032e444205927e226b18d/wandb-0.25.1-py3-none-win32.whl", hash = "sha256:8f2d04f16b88d65bfba9d79fb945f6c64e2686215469a841936e0972be8ec6a5", size = 24967338, upload-time = "2026-03-10T23:51:31.833Z" },
     { url = "https://files.pythonhosted.org/packages/89/22/680d34c1587f3a979c701b66d71aa7c42b4ef2fdf0774f67034e618e834e/wandb-0.25.1-py3-none-win_amd64.whl", hash = "sha256:62db5166de14456156d7a85953a58733a631228e6d4248a753605f75f75fb845", size = 24967343, upload-time = "2026-03-10T23:51:36.026Z" },
     { url = "https://files.pythonhosted.org/packages/c4/e8/76836b75d401ff5912aaf513176e64557ceaec4c4946bfd38a698ff84d48/wandb-0.25.1-py3-none-win_arm64.whl", hash = "sha256:cc7c34b70cf4b7be4d395541e82e325fd9d2be978d62c9ec01f1a7141523b6bb", size = 22080774, upload-time = "2026-03-10T23:51:40.196Z" },
-]
-
-[[package]]
-name = "watchdog"
-version = "6.0.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/db/7d/7f3d619e951c88ed75c6037b246ddcf2d322812ee8ea189be89511721d54/watchdog-6.0.0.tar.gz", hash = "sha256:9ddf7c82fda3ae8e24decda1338ede66e1c99883db93711d8fb941eaa2d8c282", size = 131220, upload-time = "2024-11-01T14:07:13.037Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/68/98/b0345cabdce2041a01293ba483333582891a3bd5769b08eceb0d406056ef/watchdog-6.0.0-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:490ab2ef84f11129844c23fb14ecf30ef3d8a6abafd3754a6f75ca1e6654136c", size = 96480, upload-time = "2024-11-01T14:06:42.952Z" },
-    { url = "https://files.pythonhosted.org/packages/85/83/cdf13902c626b28eedef7ec4f10745c52aad8a8fe7eb04ed7b1f111ca20e/watchdog-6.0.0-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:76aae96b00ae814b181bb25b1b98076d5fc84e8a53cd8885a318b42b6d3a5134", size = 88451, upload-time = "2024-11-01T14:06:45.084Z" },
-    { url = "https://files.pythonhosted.org/packages/fe/c4/225c87bae08c8b9ec99030cd48ae9c4eca050a59bf5c2255853e18c87b50/watchdog-6.0.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:a175f755fc2279e0b7312c0035d52e27211a5bc39719dd529625b1930917345b", size = 89057, upload-time = "2024-11-01T14:06:47.324Z" },
-    { url = "https://files.pythonhosted.org/packages/a9/c7/ca4bf3e518cb57a686b2feb4f55a1892fd9a3dd13f470fca14e00f80ea36/watchdog-6.0.0-py3-none-manylinux2014_aarch64.whl", hash = "sha256:7607498efa04a3542ae3e05e64da8202e58159aa1fa4acddf7678d34a35d4f13", size = 79079, upload-time = "2024-11-01T14:06:59.472Z" },
-    { url = "https://files.pythonhosted.org/packages/5c/51/d46dc9332f9a647593c947b4b88e2381c8dfc0942d15b8edc0310fa4abb1/watchdog-6.0.0-py3-none-manylinux2014_armv7l.whl", hash = "sha256:9041567ee8953024c83343288ccc458fd0a2d811d6a0fd68c4c22609e3490379", size = 79078, upload-time = "2024-11-01T14:07:01.431Z" },
-    { url = "https://files.pythonhosted.org/packages/d4/57/04edbf5e169cd318d5f07b4766fee38e825d64b6913ca157ca32d1a42267/watchdog-6.0.0-py3-none-manylinux2014_i686.whl", hash = "sha256:82dc3e3143c7e38ec49d61af98d6558288c415eac98486a5c581726e0737c00e", size = 79076, upload-time = "2024-11-01T14:07:02.568Z" },
-    { url = "https://files.pythonhosted.org/packages/ab/cc/da8422b300e13cb187d2203f20b9253e91058aaf7db65b74142013478e66/watchdog-6.0.0-py3-none-manylinux2014_ppc64.whl", hash = "sha256:212ac9b8bf1161dc91bd09c048048a95ca3a4c4f5e5d4a7d1b1a7d5752a7f96f", size = 79077, upload-time = "2024-11-01T14:07:03.893Z" },
-    { url = "https://files.pythonhosted.org/packages/2c/3b/b8964e04ae1a025c44ba8e4291f86e97fac443bca31de8bd98d3263d2fcf/watchdog-6.0.0-py3-none-manylinux2014_ppc64le.whl", hash = "sha256:e3df4cbb9a450c6d49318f6d14f4bbc80d763fa587ba46ec86f99f9e6876bb26", size = 79078, upload-time = "2024-11-01T14:07:05.189Z" },
-    { url = "https://files.pythonhosted.org/packages/62/ae/a696eb424bedff7407801c257d4b1afda455fe40821a2be430e173660e81/watchdog-6.0.0-py3-none-manylinux2014_s390x.whl", hash = "sha256:2cce7cfc2008eb51feb6aab51251fd79b85d9894e98ba847408f662b3395ca3c", size = 79077, upload-time = "2024-11-01T14:07:06.376Z" },
-    { url = "https://files.pythonhosted.org/packages/b5/e8/dbf020b4d98251a9860752a094d09a65e1b436ad181faf929983f697048f/watchdog-6.0.0-py3-none-manylinux2014_x86_64.whl", hash = "sha256:20ffe5b202af80ab4266dcd3e91aae72bf2da48c0d33bdb15c66658e685e94e2", size = 79078, upload-time = "2024-11-01T14:07:07.547Z" },
-    { url = "https://files.pythonhosted.org/packages/07/f6/d0e5b343768e8bcb4cda79f0f2f55051bf26177ecd5651f84c07567461cf/watchdog-6.0.0-py3-none-win32.whl", hash = "sha256:07df1fdd701c5d4c8e55ef6cf55b8f0120fe1aef7ef39a1c6fc6bc2e606d517a", size = 79065, upload-time = "2024-11-01T14:07:09.525Z" },
-    { url = "https://files.pythonhosted.org/packages/db/d9/c495884c6e548fce18a8f40568ff120bc3a4b7b99813081c8ac0c936fa64/watchdog-6.0.0-py3-none-win_amd64.whl", hash = "sha256:cbafb470cf848d93b5d013e2ecb245d4aa1c8fd0504e863ccefa32445359d680", size = 79070, upload-time = "2024-11-01T14:07:10.686Z" },
-    { url = "https://files.pythonhosted.org/packages/33/e8/e40370e6d74ddba47f002a32919d91310d6074130fe4e17dabcafc15cbf1/watchdog-6.0.0-py3-none-win_ia64.whl", hash = "sha256:a1914259fa9e1454315171103c6a30961236f508b9b623eae470268bbcc6a22f", size = 79067, upload-time = "2024-11-01T14:07:11.845Z" },
 ]
 
 [[package]]
