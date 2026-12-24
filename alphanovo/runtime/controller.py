@@ -19,7 +19,7 @@ from omegaconf import DictConfig
 
 from alphanovo.dataset.arrow_dataset import read_hf_split_num_examples
 from alphanovo.dataset.dataset import InMemoryDataset
-from alphanovo.model.acceleration import fast_cuda
+from alphanovo.model.acceleration import fast_cuda, require_cuda
 from alphanovo.model.alphanovo import ConfidenceHeadEvidence
 from alphanovo.model.confidence_head import (
     ConfidenceHead,
@@ -359,6 +359,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
                 or model.dim_feedforward != 2048
             ):
                 raise ValueError("training.fast_cuda requires the default 512-wide, 8-head, half-rotary SwiGLU model.")
+            require_cuda()
 
         ckpt_path = self._resolve_checkpoint_path(resume_from_checkpoint)
         self._initialize_training_trainer()

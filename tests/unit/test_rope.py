@@ -845,22 +845,32 @@ class TestEndToEnd:
 
 @pytest.mark.parametrize("repeats", [1, 1024])
 def test_query_layout_includes_precursors_and_omits_padding(repeats):
-    tokens = torch.tensor([[2, 3, 0], [4, 0, 0]]).repeat(repeats, 1)
+    tokens = torch.tensor([[2, 3, 0, 0], [4, 0, 0, 0]]).repeat(repeats, 1)
     queries = PackedQueries.from_tokens(tokens, padding_idx=0, compact=True)
     assert queries.max_seqlen == 3
     assert queries.cu_seqlens.dtype == torch.int32
     assert queries.cu_seqlens.diff().tolist() == [3, 2] * repeats
-    assert queries.indices[:5].tolist() == [0, 1, 2, 4, 5]
+    assert queries.indices[:5].tolist() == [0, 1, 2, 5, 6]
     if repeats == 1:
         assert queries.inverse is None
     else:
-        assert queries.inverse[:8].tolist() == [0, 1, 2, -1, 3, 4, -1, -1]
+        assert queries.inverse[:10].tolist() == [0, 1, 2, -1, -1, 3, 4, -1, -1, -1]
         assert torch.equal(queries.inverse[queries.indices], torch.arange(5 * repeats))
 
 
-def test_query_layout_rejects_interior_padding():
+def test_only_compact_queries_require_right_padding():
+    tokens = torch.tensor([[1, 0, 3]])
+    queries = PackedQueries.from_tokens(tokens, padding_idx=0, compact=False)
+    assert queries.indices.tolist() == [0, 1, 3]
     with pytest.raises(ValueError, match="right-padded"):
-        PackedQueries.from_tokens(torch.tensor([[1, 0, 3]]), padding_idx=0, compact=True)
+        PackedQueries.from_tokens(tokens, padding_idx=0, compact=True)
+
+
+def test_shared_query_layout_rejects_different_masks():
+    with pytest.raises(ValueError, match="identical"):
+        PackedQueries.from_tokens(
+            torch.tensor([[1, 2, 0]]), 0, compact=True, other_directions=[torch.tensor([[2, 0, 0]])]
+        )
 
 
 def test_packed_memory_views_share_storage_and_keep_separate_gradients():
@@ -868,7 +878,17 @@ def test_packed_memory_views_share_storage_and_keep_separate_gradients():
     source = torch.rand(3, 5, requires_grad=True)
     padded = torch.zeros(4, 5).index_copy(0, indices, source).view(2, 2, 5)
     cast = source.detach().bfloat16()
-    packed = PackedEncoderOutput(source, torch.tensor([0, 2, 3], dtype=torch.int32), 2, indices, torch.rand(3), cast)
+    packed = PackedEncoderOutput(
+        memory_packed=source,
+        cu_seqlens_k=torch.tensor([0, 2, 3], dtype=torch.int32),
+        max_seqlen_k=2,
+        seq_len_k=2,
+        indices_k=indices,
+        mz_k_packed=torch.rand(3),
+        projection_bf16=cast,
+    )
+    with pytest.raises(ValueError, match="Padded memory"):
+        packed.auxiliary_memory(padded[:, :1])
     memory = packed.auxiliary_memory(padded)
     k, v = packed.projection_input(), packed.projection_input()
     assert memory.data_ptr() == padded.data_ptr()

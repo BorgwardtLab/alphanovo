@@ -78,7 +78,7 @@ class SwiGLUFFN(nn.Module):
         self.dropout = nn.Dropout(dropout)
 
     def forward(self, x: Tensor, queries: PackedQueries | None = None) -> Tensor:
-        if not acceleration.enabled():
+        if not acceleration.bf16_enabled():
             return self.dropout(self.w_down(F.silu(self.w_gate(x)) * self.w_up(x)))
 
         out = acceleration.SwiGLU.apply(
@@ -143,7 +143,7 @@ def apply_rope(x: Tensor, sin_cos: Tensor) -> Tensor:
     n_group, rotary_dim = sin_cos.shape[-2:]
     assert n_head % n_group == 0, f"n_head ({n_head}) must be divisible by n_group ({n_group})"
     assert rotary_dim <= head_dim, f"rotary_dim ({rotary_dim}) exceeds head_dim ({head_dim})"
-    if acceleration.enabled() and x.ndim == 3 and n_group <= 2:
+    if acceleration.bf16_enabled() and x.ndim == 3 and n_group <= 2:
         return acceleration.Rotate.apply(x, sin_cos)
     sin, cos = sin_cos.unsqueeze(-3).chunk(2, dim=-1)
 
@@ -532,7 +532,7 @@ class RoPEEncoderLayer(nn.Module):
     ) -> Tensor:
         if flash_attn_varlen_func is None:
             raise ImportError(_FLASH_ATTN_ERR)
-        q_in, k_in, v_in = acceleration.QKVInputs.apply(x) if acceleration.enabled() else (x, x, x)
+        q_in, k_in, v_in = acceleration.QKVInputs.apply(x) if acceleration.bf16_enabled() else (x, x, x)
         q = self.w_q(q_in).view(-1, self.n_head, self.head_dim)
         k = self.w_k(k_in).view(-1, self.n_head, self.head_dim)
         v = self.w_v(v_in).view(-1, self.n_head, self.head_dim)

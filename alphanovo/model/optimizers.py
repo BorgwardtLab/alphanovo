@@ -333,19 +333,22 @@ class _GraphMuon(torch.optim.Muon):
             loss = None if closure is None else closure()
 
         (group,) = self.param_groups
-        params = group["params"]
-        # Let Muon initialize its own state and handle steps with unused parameters.
-        if any(p.grad is None or "momentum_buffer" not in self.state[p] for p in params):
-            super().step()
+        params, grads, buffers = [], [], []
+        self._init_group(group, params, grads, buffers)
+        if not params:
             return loss
 
-        buffers = [self.state[p]["momentum_buffer"] for p in params]
         momentum = group["momentum"]
         nesterov = group["nesterov"]
         ns = group["ns_coefficients"], group["ns_steps"], group["eps"]
         capture = tuple(buf.data_ptr() for buf in buffers), momentum, nesterov, ns
         if capture != self._capture:
-            self._gradients = [torch.empty_like(p) for p in params]
+            device = torch.device("cuda", torch.cuda.current_device())
+            if any(p.device != device for p in params):
+                raise ValueError("Muon graph capture requires all parameters on the current GPU.")
+            # Creating the first cuBLAS handle during capture invalidates the CUDA stream.
+            torch.cuda.current_blas_handle()
+            self._gradients = [torch.empty_like(grad) for grad in grads]
             self._graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(self._graph):
                 self._updates = []
@@ -355,7 +358,7 @@ class _GraphMuon(torch.optim.Muon):
                     self._updates.append(torch.optim._muon._zeropower_via_newtonschulz(update, *ns))
             self._capture = capture
 
-        torch._foreach_copy_(self._gradients, [p.grad for p in params])
+        torch._foreach_copy_(self._gradients, grads)
         self._graph.replay()
         lr = group["lr"]
         if group["weight_decay"]:

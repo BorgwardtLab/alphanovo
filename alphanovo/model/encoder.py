@@ -317,6 +317,7 @@ class SpectrumEncoder(torch.nn.Module):
             memory_packed=peaks_packed,
             cu_seqlens_k=cu_seqlens,
             max_seqlen_k=max_seqlen,
+            seq_len_k=seq_len,
             indices_k=indices,
             mz_k_packed=query_coordinates_packed[:, 0],
         )

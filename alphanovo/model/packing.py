@@ -1,5 +1,6 @@
 """Varlen packing data structures for flash attention."""
 
+from collections.abc import Sequence
 from typing import Any, NamedTuple, Self
 
 import torch
@@ -40,6 +41,8 @@ class PackedEncoderOutput(NamedTuple):
         Cumulative sequence lengths for keys, shape ``(B+1,)``, dtype int32.
     max_seqlen_k : int
         Maximum encoder sequence length in the batch (excluding padding).
+    seq_len_k : int
+        Padded encoder length, including the spectrum token.
     indices_k : Tensor
         Positions of valid peaks in the flattened padded memory.
     mz_k_packed : Tensor
@@ -52,6 +55,7 @@ class PackedEncoderOutput(NamedTuple):
     memory_packed: Tensor
     cu_seqlens_k: Tensor
     max_seqlen_k: int
+    seq_len_k: int
     indices_k: Tensor
     mz_k_packed: Tensor
     projection_bf16: Tensor | None = None
@@ -63,7 +67,9 @@ class PackedEncoderOutput(NamedTuple):
         return _MemoryView.apply(self.memory_packed, self.projection_bf16, None)
 
     def auxiliary_memory(self, padded: Tensor) -> Tensor:
-        """Share the padded encoder output across the two retrieval losses."""
+        """Reuse the direct output of pad_input from SpectrumEncoder for each retrieval loss."""
+        if padded.shape != (self.cu_seqlens_k.numel() - 1, self.seq_len_k, self.memory_packed.size(1)):
+            raise ValueError("Padded memory does not match the packed encoder layout.")
         return _MemoryView.apply(self.memory_packed, padded.detach(), self.indices_k)
 
 
@@ -76,20 +82,27 @@ class PackedQueries(NamedTuple):
     inverse: Tensor | None = None
 
     @classmethod
-    def from_tokens(cls, tokens: Tensor, padding_idx: int, *, compact: bool) -> Self:
-        """Pack the precursor and valid token positions shared by both decoding directions."""
+    def from_tokens(
+        cls, tokens: Tensor, padding_idx: int, *, compact: bool, other_directions: Sequence[Tensor] = ()
+    ) -> Self:
+        """Pack valid positions and verify the shared mask before skipping causal feed-forward rows."""
         padding = F.pad(tokens.eq(padding_idx), (1, 0), value=False)
         valid = ~padding
         offsets = valid.flatten().cumsum(0, dtype=torch.int32)
         cu_seqlens = F.pad(offsets.view_as(valid)[:, -1], (1, 0))
         longest = cu_seqlens.diff().max()
-        interior_padding = (padding[:, :-1] & valid[:, 1:]).any()
+        if compact:
+            invalid = padding[:, :-1] & valid[:, 1:]
+            for other in other_directions:
+                if other.shape != tokens.shape:
+                    raise ValueError("Shared decoder queries require matching token shapes.")
+                invalid |= other.eq(padding_idx) != padding[:, 1:]
+            if invalid.any():
+                raise ValueError("Fast CUDA requires identical right-padded masks in both directions.")
         indices = valid.flatten().nonzero(as_tuple=True)[0]
-        if interior_padding:
-            raise ValueError("Packed teacher forcing requires right-padded labels.")
         inverse = None
-        # On short matrices cuBLAS can switch reduction algorithms when rows are removed.
-        if compact and 4096 <= indices.numel() < valid.numel():
+        # Short matrices can change cuBLAS reductions. Below 40% padding, the gathers can cost more than they save.
+        if compact and 4096 <= indices.numel() <= 0.6 * valid.numel():
             inverse = offsets.sub_(1).masked_fill_(padding.flatten(), -1)
         return cls(indices, cu_seqlens, int(longest), inverse)
 

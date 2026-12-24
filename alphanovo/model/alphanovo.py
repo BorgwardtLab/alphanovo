@@ -670,11 +670,12 @@ class AlphaNovo(
         """
         packed = encoder_output.packed_encoder
         queries = None
-        if packed is not None:
-            fast = acceleration.enabled()
-            queries = PackedQueries.from_tokens(tokens_by_direction["n_to_c"], self.padding_idx, compact=fast)
-            if fast:
-                packed = packed._replace(projection_bf16=packed.memory_packed.detach().bfloat16())
+        if packed is not None and acceleration.bf16_enabled():
+            tokens, *other_directions = tokens_by_direction.values()
+            queries = PackedQueries.from_tokens(
+                tokens, self.padding_idx, compact=True, other_directions=other_directions
+            )
+            packed = packed._replace(projection_bf16=packed.memory_packed.detach().bfloat16())
         return {
             direction: self.decoders[direction](
                 tokens,

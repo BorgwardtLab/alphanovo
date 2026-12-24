@@ -3,7 +3,6 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from importlib.util import find_spec
 from typing import Any
 
 import torch
@@ -13,13 +12,17 @@ from torch.utils import deterministic
 
 from alphanovo.model.packing import PackedQueries
 
-_AVAILABLE = torch.version.cuda is not None and find_spec("triton") is not None
-_enabled = ContextVar("fast_cuda", default=False)
-
-if _AVAILABLE:
+try:
     import triton
     import triton.language as tl
     from triton.language.extra.cuda import libdevice
+except ImportError:
+    triton = None
+
+_enabled = ContextVar("fast_cuda", default=False)
+_AVAILABLE = torch.version.cuda is not None and triton is not None
+
+if _AVAILABLE:
 
     @triton.jit
     def _sum_heads(data: tl.tensor, rows: tl.constexpr, groups: tl.constexpr) -> tl.tensor:
@@ -125,6 +128,17 @@ def enabled() -> bool:
     return _enabled.get() and not torch.is_inference_mode_enabled()
 
 
+def bf16_enabled() -> bool:
+    """Limit model kernels to BF16 autocast, including the no-grad teacher forward."""
+    return enabled() and torch.is_autocast_enabled("cuda") and torch.get_autocast_dtype("cuda") == torch.bfloat16
+
+
+def require_cuda() -> None:
+    """Check optional dependencies before starting the data loaders."""
+    if not _AVAILABLE or not torch.cuda.is_available():
+        raise RuntimeError("Fast CUDA training requires NVIDIA GPUs and Triton with CUDA libdevice.")
+
+
 @contextmanager
 def fast_cuda() -> Iterator[None]:
     """Run packed BF16 training with fused kernels and skip sentinel writes to empty tensors.
@@ -132,8 +146,7 @@ def fast_cuda() -> Iterator[None]:
     PyTorch's sentinel setting is process-wide. Each Lightning process owns one
     GPU and restores the caller's setting even if training raises.
     """
-    if not _AVAILABLE or not torch.cuda.is_available():
-        raise RuntimeError("Fast CUDA training requires NVIDIA GPUs and Triton.")
+    require_cuda()
     previous = deterministic.fill_uninitialized_memory
     token = _enabled.set(True)
     try:
@@ -154,13 +167,16 @@ class Rotate(torch.autograd.Function):
             and x.is_contiguous()
             and x.dtype == torch.bfloat16
             and x.shape == (len(x), 8, 64)
+            and 0 < x.numel() < 2**31
             and basis.device == x.device
             and basis.dtype == torch.float32
             and basis.stride()[1:] == (32, 1)
             and basis.shape in {(len(x), 1, 32), (len(x), 2, 32)}
         ):
             raise ValueError(
-                f"Expected BF16 packed heads (N, 8, 64) and FP32 basis (N, 1 or 2, 32), got {x.shape}, {basis.shape}."
+                "Expected contiguous BF16 packed heads (N, 8, 64) and FP32 basis (N, 1 or 2, 32) on one GPU. "
+                f"Got heads {x.shape}, {x.dtype}, strides {x.stride()} and basis {basis.shape}, "
+                f"{basis.dtype}, strides {basis.stride()}."
             )
         ctx.save_for_backward(x, basis)
         return Rotate._run(x, basis, None, None)
@@ -197,6 +213,8 @@ class QKVInputs(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx: Any, x: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        if x.ndim != 2 or x.numel() >= 2**31:
+            raise ValueError("Packed QKV inputs must be 2-D and fit in 32-bit indices.")
         shared = x.bfloat16()
         return shared, shared.view_as(x), shared.view_as(x)
 
@@ -215,6 +233,8 @@ class SwiGLU(torch.autograd.Function):
     ) -> Tensor:
         if not x.is_cuda or x.dtype != torch.float32:
             raise ValueError("SwiGLU requires FP32 CUDA activations.")
+        if x.numel() // x.size(-1) * gate.size(0) >= 2**31:
+            raise ValueError("SwiGLU activations must fit in 32-bit indices.")
         rows = None if queries is None else queries.inverse
         indices = None if rows is None else queries.indices
         base = x.view(-1, x.size(-1)).bfloat16()

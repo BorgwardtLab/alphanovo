@@ -444,7 +444,7 @@ class PeptideDecoder(nn.Module):
         else:
             if packed_queries is None:
                 packed_queries = PackedQueries.from_tokens(
-                    tokens, self.alphabet.padding_idx, compact=acceleration.enabled()
+                    tokens, self.alphabet.padding_idx, compact=acceleration.bf16_enabled()
                 )
             layer_memory = (packed_encoder, packed_queries)
             query_coordinates = cross_query_coordinates.flatten(0, 1).index_select(0, packed_queries.indices)

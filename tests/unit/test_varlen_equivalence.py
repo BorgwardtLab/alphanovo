@@ -188,7 +188,14 @@ class TestDecoderCrossAttnEquivalence:
         mem_packed, indices_k, cu_seqlens_k, max_seqlen_k, _ = unpad_input(memory, valid_enc)
         _, indices_q, cu_seqlens_q, max_seqlen_q, _ = unpad_input(tgt, dec_mask)
 
-        packed = PackedEncoderOutput(mem_packed, cu_seqlens_k, max_seqlen_k, indices_k, enc_mz[valid_enc])
+        packed = PackedEncoderOutput(
+            memory_packed=mem_packed,
+            cu_seqlens_k=cu_seqlens_k,
+            max_seqlen_k=max_seqlen_k,
+            seq_len_k=S,
+            indices_k=indices_k,
+            mz_k_packed=enc_mz[valid_enc],
+        )
         queries = PackedQueries(indices_q, cu_seqlens_q, max_seqlen_q)
         out = layer(
             tgt.clone(),
@@ -216,6 +223,7 @@ class TestFullModelEquivalence:
             "n_layers": 2,
             "encoder_n_layers": 2,
             "decoder_n_layers": 2,
+            "varlen": True,
             "dim_feedforward": DIM_FF,
             "dropout": 0.0,
             "max_length": 20,
@@ -234,10 +242,16 @@ class TestFullModelEquivalence:
         gt_tokens = batch["gt_tokens"]
 
         memories_v, masks_v, enc_mz_v, packed_enc = model.encoder(spectra, precursors, mass_basis=model.mass_basis)
+        assert packed_enc is not None
+        aux_memory = packed_enc.auxiliary_memory(memories_v)
+        assert aux_memory.data_ptr() == memories_v.data_ptr()
+        expected = pad_input(packed_enc.memory_packed, packed_enc.indices_k, len(memories_v), packed_enc.seq_len_k)
+        torch.testing.assert_close(aux_memory, expected, rtol=0, atol=0)
         logits_varlen = model.decoder(
             gt_tokens, precursors, memories_v, masks_v, enc_mz_v, packed_encoder=packed_enc, mass_basis=model.mass_basis
         ).logits
-        loss_varlen = logits_varlen.sum()
+        valid = gt_tokens != model.padding_idx
+        loss_varlen = logits_varlen[:, :-1][valid].sum()
         loss_varlen.backward()
         grads_varlen = {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
 
@@ -246,7 +260,7 @@ class TestFullModelEquivalence:
         logits_padded = model.decoder(
             gt_tokens, precursors, memories_v.detach(), masks_v, enc_mz_v, mass_basis=model.mass_basis
         ).logits
-        loss_padded = logits_padded.sum()
+        loss_padded = logits_padded[:, :-1][valid].sum()
         loss_padded.backward()
         grads_padded = {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
 
@@ -273,6 +287,7 @@ class TestFullModelEquivalence:
         with torch.no_grad():
             memories, masks, enc_mz, packed = model.encoder(spectra, precursors, mass_basis=model.mass_basis)
 
+            assert packed is not None
             logits_v = model.decoder(
                 gt_tokens, precursors, memories, masks, enc_mz, packed_encoder=packed, mass_basis=model.mass_basis
             ).logits

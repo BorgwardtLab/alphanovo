@@ -13,6 +13,7 @@ from alphanovo.model.optimizers import (
     AdamWConfig,
     CombinedMuonAdamW,
     MuonConfig,
+    _GraphMuon,
     build_optimizer,
     classify_parameters_for_muon,
 )
@@ -298,12 +299,16 @@ class TestCombinedStateNoSpuriousEntries:
 @pytest.mark.skipif(torch.version.cuda is None or not torch.cuda.is_available(), reason="requires NVIDIA CUDA")
 @pytest.mark.parametrize("nesterov", [True, False])
 def test_muon_graph_matches_scheduled_steps_and_reload(tiny_model, nesterov):
+    pytest.importorskip("triton")
     baseline = tiny_model.cuda()
     candidate = deepcopy(baseline)
     config = MuonConfig(nesterov=nesterov, adjust_lr_fn="match_rms_adamw")
     eager = build_optimizer(baseline, config)
     with fast_cuda():
         replay = build_optimizer(candidate, config)
+        assert isinstance(replay._muon, _GraphMuon)
+        hooks = []
+        replay._muon.register_step_post_hook(lambda *_: hooks.append(True))
         for step in range(6):
             if step == 3:
                 replay.load_state_dict(deepcopy(eager.state_dict()))
@@ -312,9 +317,14 @@ def test_muon_graph_matches_scheduled_steps_and_reload(tiny_model, nesterov):
             if step == 4:
                 for opt in (eager, replay):
                     opt.param_groups[0]["params"][0].grad = None
-            for opt in (eager, replay):
+            for opt in (replay, eager):
                 opt.param_groups[0]["lr"] = (step + 1) * 0.001
                 assert opt.step(lambda: 0.5) == 0.5
+            assert len(hooks) == step + 1
+            if step == 0:
+                graph = replay._muon._graph
+            elif step < 3:
+                assert replay._muon._graph is graph
             torch.testing.assert_close(candidate.state_dict(), baseline.state_dict(), rtol=0, atol=0)
             expected, actual = eager.state_dict(), replay.state_dict()
             for group in ("muon", "adamw"):
