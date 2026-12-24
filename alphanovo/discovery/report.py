@@ -3,6 +3,7 @@
 import csv
 import re
 from collections import defaultdict
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 import pandas as pd
@@ -66,9 +67,18 @@ def _organism(protein: Protein) -> str:
     return protein.source
 
 
-def _match_sources(peptides: set[str], indexes: list[Path], output: Path) -> dict[str, set[str]]:
+def rank_catalogues(catalogues: Iterable[str], ranking: Sequence[str]) -> list[str]:
+    """Order catalogues by the ranking, then unranked catalogues, such as local FASTAs, alphabetically."""
+    position = {name: rank for rank, name in enumerate(ranking)}
+    return sorted(catalogues, key=lambda name: (position.get(name, len(position)), name))
+
+
+def _match_sources(
+    peptides: set[str], indexes: list[Path], output: Path
+) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
     """Retain every hit while counting each backbone only once per organism or unlabelled FASTA."""
     sources = defaultdict(set)
+    catalogues = defaultdict(set)
     written = {}
     with (output / "matches.tsv").open("w", newline="") as table, (output / "candidates.fasta").open("w") as fasta:
         writer = csv.writer(table, delimiter="\t", lineterminator="\n")
@@ -77,13 +87,14 @@ def _match_sources(peptides: set[str], indexes: list[Path], output: Path) -> dic
             for peptide, protein, start in search_index(directory, peptides):
                 organism = _organism(protein)
                 sources[peptide].add(organism)
+                catalogues[peptide].add(protein.source)
                 if protein.sequence not in written:
                     written[protein.sequence] = f"candidate_{len(written) + 1}"
                     fasta.write(f">{written[protein.sequence]} {protein.header}\n{protein.sequence}\n")
                 writer.writerow(
                     [peptide, directory, protein.source, organism, protein.header, start, written[protein.sequence]]
                 )
-    return sources
+    return sources, catalogues
 
 
 def reference_misses(accepted: pd.DataFrame, reference: dict[str, str]) -> set[str]:
@@ -97,19 +108,25 @@ def reference_misses(accepted: pd.DataFrame, reference: dict[str, str]) -> set[s
     return missing
 
 
-def write_report(
-    accepted: pd.DataFrame, missing: set[str], indexes: list[Path], output: Path, search: set[str] | None
+def write_report(  # noqa: PLR0913 - independent inputs chosen on the command line
+    accepted: pd.DataFrame,
+    missing: set[str],
+    indexes: list[Path],
+    output: Path,
+    search: set[str] | None,
+    ranking: Sequence[str],
 ) -> None:
     """Compare selected backbones to the fixed lab reference before searching any extra sequences."""
     summary = accepted.groupby("peptide").agg(spectra=("spec_idx", "size"), best_score=("calibrated_score", "max"))
     eligible = {peptide for peptide in missing if len(peptide) >= MIN_LENGTH}
-    sources = _match_sources(eligible, indexes, output)
+    sources, catalogues = _match_sources(eligible, indexes, output)
     summary["status"] = "in_reference"
     summary.loc[list(missing), "status"] = "too_short"
     summary.loc[list(eligible), "status"] = "unexplained"
     summary.loc[list(sources), "status"] = "candidate"
     summary["sources"] = [len(sources.get(p, ())) for p in summary.index]
     summary["organisms_or_files"] = [" | ".join(sorted(sources.get(p, ()))) for p in summary.index]
+    summary["catalogues"] = [" | ".join(rank_catalogues(catalogues.get(p, ()), ranking)) for p in summary.index]
     if search is not None:
         summary["in_search"] = summary.index.isin(search)
     summary.to_csv(output / "peptides.tsv", sep="\t")

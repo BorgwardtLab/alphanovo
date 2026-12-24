@@ -9,7 +9,7 @@ from typing import Annotated
 import pandas as pd
 import typer
 
-from alphanovo.discovery.database import Collection, cache_root, checksum, fasta_records, install
+from alphanovo.discovery.database import CATALOGUE_RANKING, Collection, cache_root, checksum, fasta_records, install
 from alphanovo.discovery.index import MIN_LENGTH, build_index, read_manifest
 from alphanovo.discovery.report import reference_misses, select_predictions, write_report
 from alphanovo.utils.fasta_mapping import load_reference_fasta
@@ -87,6 +87,23 @@ def _indexes(names: list[str]) -> list[Path]:
     return directories
 
 
+def _ranking(preferred: list[str], directories: list[Path]) -> list[str]:
+    """Put the preferred catalogues first and keep the suggested order for the rest."""
+    # Indexes built from local FASTAs label each hit by filename; collections use the built-in names.
+    collections = cache_root().resolve()
+    local = {
+        name
+        for directory in directories
+        if not directory.is_relative_to(collections)
+        for name in read_manifest(directory)["sources"]
+    }
+    if unknown := set(preferred) - set(CATALOGUE_RANKING) - local:
+        raise typer.BadParameter(f"Unknown catalogues {sorted(unknown)}. Known: {[*CATALOGUE_RANKING, *sorted(local)]}")
+    if len(set(preferred)) != len(preferred):
+        raise typer.BadParameter("Name each catalogue once in --rank")
+    return [*preferred, *(name for name in CATALOGUE_RANKING if name not in preferred)]
+
+
 def _search_peptides(search: Path) -> set[str]:
     delimiter = "\t" if search.name.lower().endswith((".tsv", ".tsv.gz")) else ","
     try:
@@ -109,6 +126,10 @@ def discover(  # noqa: PLR0913 - CLI options
         Path | None, typer.Option(exists=True, dir_okay=False, help="Filtered search results with a sequence column.")
     ] = None,
     predicted_error: Annotated[float, typer.Option(min=0, max=1)] = 0.05,
+    rank: Annotated[
+        list[str] | None,
+        typer.Option(help="Catalogue to list first for peptides found in several. Repeat in order of preference."),
+    ] = None,
 ) -> None:
     """Explain reference misses of at least ten residues. Downloads the default collection on first use."""
     acquisitions = [path for path in inputs if path.suffix.lower() != ".csv"]
@@ -126,17 +147,19 @@ def discover(  # noqa: PLR0913 - CLI options
     reference_hashes = {str(path): checksum(path) for path in fasta}
     reported = _search_peptides(search) if search else None
     directories = _indexes(indexes or (["default"] if acquisitions else []))
+    ranking = _ranking(rank or [], directories)
     output.mkdir(parents=True, exist_ok=True)
     predictions = [_predict(path, checkpoint, output / path.stem) for path in inputs]
     accepted, cutoff = select_predictions(predictions, predicted_error)
     missing = reference_misses(accepted, reference)
     if not directories and any(len(p) >= MIN_LENGTH for p in missing):
         directories = _indexes(["default"])
-    write_report(accepted, missing, directories, output, reported)
+    write_report(accepted, missing, directories, output, reported, ranking)
     metadata = {
         "reference_sha256": reference_hashes,
         "predicted_error": predicted_error,
         "score_cutoff": cutoff,
+        "catalogue_ranking": ranking,
         "indexes": {str(path): read_manifest(path) for path in directories},
     }
     (output / "indexes.json").write_text(json.dumps(metadata, indent=2))

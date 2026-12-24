@@ -115,6 +115,10 @@ Start with `peptides.tsv` and trace predictions to spectra in `spectra.tsv`. Mat
 and treats I and L as equivalent. Only missing backbones of at least ten residues enter the external search.
 `sources.tsv` ranks organisms or unlabelled FASTAs by distinct peptide count, breaking ties by the count of peptides
 exclusive to each source among the searched collections. `matches.tsv` reports all matching annotations and one-based positions.
+The `catalogues` column of `peptides.tsv` lists every catalogue a peptide matched. Curated canonical proteins come
+first, then unreviewed proteins, contaminants, substitutions, antibodies and Ribo-seq ORFs. Local FASTAs follow alphabetically.
+Repeat `--rank` to move catalogues to the front, for example `--rank nuORFdb --rank "GENCODE Ribo-seq ORFs"`.
+`indexes.json` records the order used.
 `candidates.fasta` contains distinct matching protein sequences for follow-up. Coverage varies across species.
 A hit can suggest a source, isoform or substitution, but cannot establish it. Validate candidates independently
 before claiming discoveries from a search on the same spectra.
@@ -129,6 +133,7 @@ single substitutions spanning the queried site, and the cRAP and Hao contaminant
 alphanovo db list
 alphanovo db update
 alphanovo db install antibodies
+alphanovo db install noncanonical
 alphanovo discover run_predictions.csv --fasta lab.fasta --index default --index antibodies --output plasma
 alphanovo index build --fasta reagents.fasta --fasta cotton.fasta.gz --output lab-index
 alphanovo discover run_predictions.csv --fasta lab.fasta --index lab-index --output offline
@@ -138,10 +143,12 @@ Collections are cached in `$XDG_CACHE_HOME/alphanovo/references` (by default `~/
 Before launching parallel runs, install the collection once with `alphanovo db install`.
 Updates retain earlier versions. Each `--index` selects a collection name or an existing directory,
 replacing the implicit default. A local directory works offline. The optional antibody collection filters
-human [NCBI Protein](https://www.ncbi.nlm.nih.gov/protein/) records by title and annotation. It is incomplete
-and a match cannot distinguish endogenous antibodies from laboratory reagents.
-For large shared systems, `alphanovo db install uniprotkb` downloads Swiss-Prot and TrEMBL and builds a
-sharded index. Allow several hundred GB of free space. Share the printed directory via `--index`.
+human [NCBI Protein](https://www.ncbi.nlm.nih.gov/protein/) records by title and annotation.
+The optional noncanonical collection holds ORFs with ribosome profiling evidence outside the canonical annotation:
+the [GENCODE Phase II Ribo-seq ORFs](https://ftp.ebi.ac.uk/pub/databases/gencode/riboseq_orfs/phase2/)
+(comprehensive set, verified against the published MD5SUM) and [nuORFdb v1.2](https://proteomics.broadinstitute.org/nuORFdb/).
+For large shared filesystems, `alphanovo db install uniprotkb` downloads Swiss-Prot and TrEMBL and builds a
+sharded index. Budget storage requirements accordingly.
 
 ### Database search extension
 

@@ -1,6 +1,7 @@
 """Small, offline checks for the installed discovery workflow."""
 
 import gzip
+import hashlib
 import json
 import stat
 import subprocess
@@ -194,3 +195,59 @@ def test_antibody_install_filters_targets_and_works_offline(tmp_path: Path, monk
     run_cli("db", "install", "antibodies")
     path = database.install(database.Collection.ANTIBODIES)
     assert [p.header for _, p, _ in search_index(path, [PEPTIDE])] == ["first immunoglobulin heavy chain"]
+
+
+def test_noncanonical_install_verifies_gencode_and_labels_catalogues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    orfs = f">c1riboseqorf1:GENE:lncRNA gencode=v45\n{PEPTIDE}\n".encode()
+    files = {
+        f"{database.GENCODE_ORFS}/Ribo-seq_ORFs.comprehensive.faa": orfs,
+        f"{database.GENCODE_ORFS}/MD5SUM": b"0" * 32 + b"  ./Ribo-seq_ORFs.comprehensive.faa\n",
+        database.NUORFDB: f">ENST1_1_1:1-30:+|GN=GENE lincRNA|nuORFdb_human_v1.1\r\nQQ{PEPTIDE}\r\n".encode(),
+    }
+
+    def get(session: object, url: str, **kwargs: object) -> database.requests.Response:
+        response = database.requests.Response()
+        response.status_code = 200
+        response._content = files[url]
+        response._content_consumed = True
+        return response
+
+    monkeypatch.setattr(database.requests.Session, "get", get)
+    with pytest.raises(ValueError, match="MD5SUM"):
+        database.install(database.Collection.NONCANONICAL)
+    assert not (database.cache_root() / "noncanonical" / "current").exists()
+    files[f"{database.GENCODE_ORFS}/MD5SUM"] = (
+        hashlib.md5(orfs, usedforsecurity=False).hexdigest().encode() + b"  ./Ribo-seq_ORFs.comprehensive.faa\n"
+    )
+    path = database.install(database.Collection.NONCANONICAL)
+    assert sorted((p.source, start) for _, p, start in search_index(path, [PEPTIDE])) == [
+        ("GENCODE Ribo-seq ORFs", 1),
+        ("nuORFdb", 3),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("rank", "catalogues"),
+    [
+        ([], "Swiss-Prot | nuORFdb | notes.fasta"),
+        (["notes.fasta", "nuORFdb"], "notes.fasta | nuORFdb | Swiss-Prot"),
+    ],
+)
+def test_catalogues_follow_ranking(tmp_path: Path, rank: list[str], catalogues: str) -> None:
+    reference = tmp_path / "reference.fasta"
+    reference.write_text(">one\nVVVVVVVVVV\n")
+    directory = tmp_path / "lab"
+    proteins = [Protein(name, name, PEPTIDE) for name in ("notes.fasta", "nuORFdb", "Swiss-Prot")]
+    build_index(directory, proteins, {"notes.fasta": "checksum"})
+    predictions = tmp_path / "example.csv"
+    predictions.write_text(f"{COLUMNS}\n0,0,1,0.99,{PEPTIDE}\n")
+    args = ["discover", predictions, "--fasta", reference, "--index", directory]
+    for name in rank:
+        args.extend(["--rank", name])
+    run_cli(*args, "--output", tmp_path / "report")
+    assert pd.read_table(tmp_path / "report/peptides.tsv").catalogues.tolist() == [catalogues]
+    assert len(pd.read_table(tmp_path / "report/matches.tsv")) == 3
+    run_cli(*args, "--rank", "UniProt", "--output", tmp_path / "unknown", exit_code=2)
