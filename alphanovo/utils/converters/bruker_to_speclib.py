@@ -235,9 +235,8 @@ def mz_scale(calibration: pd.Series, frame_t1: float, tof_count: int) -> np.ndar
 
     Calibration model 1 relates the flight time ``t = index * DigitizerTimebase + DigitizerDelay`` to m/z by
     ``t - C0 = sqrt(1e12 * (mz + C4) / C1') + C2 * mz``. ``C1' = C1 * (1 + dC1 * (T1 - frame_t1) / 1e6)``
-    corrects for the digitizer temperature of the frame. Bruker does not document the model, which reproduces the
-    m/z of Bruker's library. The equation is quadratic in ``sqrt(mz + C4)`` and solved in a form that stays
-    accurate when ``C2`` is zero.
+    corrects for the digitizer temperature of the frame. The equation is quadratic in ``sqrt(mz + C4)`` and solved
+    in a form that stays accurate when ``C2`` is zero.
 
     Parameters
     ----------
