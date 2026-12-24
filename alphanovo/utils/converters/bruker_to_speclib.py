@@ -3,6 +3,7 @@
 import math
 import sqlite3
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
@@ -27,15 +28,30 @@ MZ_CALIBRATION_MODEL = 1
 FRAME_QUERY = "SELECT Id, Time, MsMsType, NumPeaks, NumScans, TimsId, MzCalibration, T1 FROM Frames"
 MZ_CALIBRATION_QUERY = "SELECT * FROM MzCalibration WHERE Id = ?"
 WINDOW_QUERY = """
-    SELECT i.Precursor, i.Frame, i.ScanNumBegin, i.ScanNumEnd, i.IsolationMz, i.IsolationWidth,
-           p.MonoisotopicMz, p.LargestPeakMz, p.Charge
-    FROM PasefFrameMsMsInfo i JOIN Precursors p ON p.Id = i.Precursor
-    ORDER BY i.Precursor, i.Frame
+    SELECT Precursor, Frame, ScanNumBegin, ScanNumEnd, IsolationMz, IsolationWidth
+    FROM PasefFrameMsMsInfo ORDER BY Precursor, Frame
 """
+PRECURSOR_QUERY = "SELECT Id, MonoisotopicMz, LargestPeakMz, Charge FROM Precursors"
 
 
-def read_tdf_tables(folder: Path) -> tuple[dict[str, str], pd.DataFrame, pd.DataFrame, pd.Series]:
-    """Read the metadata, frames, isolation windows and m/z calibration of a ddaPASEF acquisition.
+@dataclass(frozen=True, slots=True)
+class TdfTables:
+    """Tables of a ddaPASEF acquisition read from ``analysis.tdf``.
+
+    ``frames`` and ``precursors`` are indexed by their ids. ``windows`` has one row per precursor and PASEF frame,
+    with the isolated scan range, ordered by precursor and frame. ``mz_calibration`` is the m/z calibration of
+    the first frame.
+    """
+
+    metadata: dict[str, str]
+    frames: pd.DataFrame
+    windows: pd.DataFrame
+    precursors: pd.DataFrame
+    mz_calibration: pd.Series
+
+
+def read_tdf_tables(folder: Path) -> TdfTables:
+    """Read the metadata, frames, isolation windows, precursors and m/z calibration of a ddaPASEF acquisition.
 
     Parameters
     ----------
@@ -44,9 +60,8 @@ def read_tdf_tables(folder: Path) -> tuple[dict[str, str], pd.DataFrame, pd.Data
 
     Returns
     -------
-    tuple[dict[str, str], pandas.DataFrame, pandas.DataFrame, pandas.Series]
-        Metadata of the acquisition, frames indexed by frame number, one row per precursor and PASEF frame with
-        the isolated scan range, ordered by precursor, and the m/z calibration of the first frame.
+    TdfTables
+        The tables of the acquisition.
 
     Raises
     ------
@@ -80,16 +95,13 @@ def read_tdf_tables(folder: Path) -> tuple[dict[str, str], pd.DataFrame, pd.Data
             )
         if not frames_ms2.any():
             raise InputFileError(f"{folder.name} contains no MS2 frames.")
-        windows = pd.read_sql_query(WINDOW_QUERY, connection)
-        mz_calibration = pd.read_sql_query(
-            MZ_CALIBRATION_QUERY, connection, params=(int(frames["MzCalibration"].iloc[0]),)
-        ).iloc[0]
-    if mz_calibration["ModelType"] != MZ_CALIBRATION_MODEL or mz_calibration["C3"] or mz_calibration["dC2"]:
-        raise InputFileError(
-            f"{folder.name} stores an m/z calibration that is not supported (model {mz_calibration['ModelType']:g}, "
-            f"C3 {mz_calibration['C3']}, dC2 {mz_calibration['dC2']}). Convert it to mzML with ProteoWizard."
+        return TdfTables(
+            metadata=metadata,
+            frames=frames,
+            windows=pd.read_sql_query(WINDOW_QUERY, connection),
+            precursors=pd.read_sql_query(PRECURSOR_QUERY, connection, index_col="Id"),
+            mz_calibration=read_mz_calibration(connection, int(frames["MzCalibration"].iloc[0]), folder.name),
         )
-    return metadata, frames, windows, mz_calibration
 
 
 def read_scan_ranges(
@@ -104,7 +116,7 @@ def read_scan_ranges(
     folder : pathlib.Path
         Bruker ``.d`` folder.
     frames : pandas.DataFrame
-        Frames as returned by :func:`read_tdf_tables`.
+        Frames of :class:`TdfTables`.
     scan_ranges : pandas.DataFrame
         Rows with ``Frame``, ``ScanNumBegin`` and the exclusive ``ScanNumEnd``.
 
@@ -145,7 +157,7 @@ def read_spectra(
     folder : pathlib.Path
         Bruker ``.d`` folder.
     frames, windows : pandas.DataFrame
-        Frames and isolation windows as returned by :func:`read_tdf_tables`.
+        Frames and isolation windows of :class:`TdfTables`.
 
     Returns
     -------
@@ -183,6 +195,37 @@ def read_spectra(
     return centroid_tof, centroid_intensity, centroid_starts
 
 
+def read_mz_calibration(connection: sqlite3.Connection, calibration_id: int, name: str) -> pd.Series:
+    """Read an m/z calibration and check that :func:`mz_scale` models it.
+
+    Parameters
+    ----------
+    connection : sqlite3.Connection
+        Open ``analysis.tdf`` database.
+    calibration_id : int
+        ``Id`` of the row of the ``MzCalibration`` table.
+    name : str
+        Name of the ``.d`` folder, for error messages.
+
+    Returns
+    -------
+    pandas.Series
+        The row of the ``MzCalibration`` table.
+
+    Raises
+    ------
+    InputFileError
+        If the calibration is not model 1 with ``C3`` and ``dC2`` zero.
+    """
+    calibration = pd.read_sql_query(MZ_CALIBRATION_QUERY, connection, params=(calibration_id,)).iloc[0]
+    if calibration["ModelType"] != MZ_CALIBRATION_MODEL or calibration["C3"] or calibration["dC2"]:
+        raise InputFileError(
+            f"{name} stores an m/z calibration that is not supported (model {calibration['ModelType']:g}, "
+            f"C3 {calibration['C3']}, dC2 {calibration['dC2']}). Convert it to mzML with ProteoWizard."
+        )
+    return calibration
+
+
 def mz_scale(calibration: pd.Series, frame_t1: float, tof_count: int) -> np.ndarray:
     """Calculate the m/z of each time-of-flight index from the m/z calibration stored in ``analysis.tdf``.
 
@@ -194,7 +237,7 @@ def mz_scale(calibration: pd.Series, frame_t1: float, tof_count: int) -> np.ndar
     Parameters
     ----------
     calibration : pandas.Series
-        Row of the ``MzCalibration`` table of model 1, with ``C3`` and ``dC2`` zero.
+        Row of the ``MzCalibration`` table, as checked by :func:`read_mz_calibration`.
     frame_t1 : float
         Digitizer temperature ``T1`` of the frame whose calibration is used.
     tof_count : int
@@ -237,10 +280,10 @@ class BrukerParser(BaseSpectrumConverter):
     ) -> int:
         """Read one centroided MS2 spectrum per precursor of a ``.d`` folder and save them as ``<stem>.hdf``.
 
-        The PASEF frames of a precursor are summed. ``spec_idx`` is the precursor number of the
-        acquisition and ``rt`` the time of its first PASEF frame in minutes. ``precursor_mz_observed`` is the
-        monoisotopic m/z. A precursor that the instrument recorded without charge and monoisotopic m/z keeps
-        charge ``NaN``, and ``precursor_mz_observed`` is the selected peak.
+        The PASEF frames of a precursor are summed. ``spec_idx`` is the precursor number of the acquisition, and
+        ``rt`` and the isolation window are those of its first PASEF frame, with ``rt`` in minutes.
+        ``precursor_mz_observed`` is the monoisotopic m/z. A precursor that the instrument recorded without charge
+        and monoisotopic m/z keeps charge ``NaN``, and ``precursor_mz_observed`` is the selected peak.
 
         Parameters
         ----------
@@ -264,33 +307,37 @@ class BrukerParser(BaseSpectrumConverter):
             If the folder contains no timsTOF data that can be read.
         """
         logger.info(f"Reading {file_path.name}...")
-        metadata, frames, windows, mz_calibration = read_tdf_tables(file_path)
+        tables = read_tdf_tables(file_path)
+        frames = tables.frames
+        mz_values = mz_scale(
+            tables.mz_calibration, frames["T1"].iloc[0], int(tables.metadata["DigitizerNumSamples"]) + 1
+        )
+        fragment_tof, fragment_intensity, fragment_starts = read_spectra(file_path, frames, tables.windows)
 
-        selected = windows.drop_duplicates("Precursor")
-        mz_values = mz_scale(mz_calibration, frames["T1"].iloc[0], int(metadata["DigitizerNumSamples"]) + 1)
-        fragment_tof, fragment_intensity, fragment_starts = read_spectra(file_path, frames, windows)
+        first_windows = tables.windows.drop_duplicates("Precursor")
         has_peaks = np.diff(fragment_starts) > 0
-        precursors = selected[has_peaks]
-        if len(precursors) < len(selected):
-            logger.warning(f"{file_path.name}: skipped {len(selected) - len(precursors)} MS2 spectra without peaks.")
+        if not has_peaks.all():
+            logger.warning(f"{file_path.name}: skipped {int((~has_peaks).sum())} MS2 spectra without peaks.")
+        first_windows = first_windows[has_peaks]
+        precursors = tables.precursors.loc[first_windows["Precursor"]]
 
         target_column, lower_offset_column, upper_offset_column = ISOLATION_WINDOW_COLUMNS
         precursor_df = pd.DataFrame(
             {
-                "precursor_mz_observed": precursors["MonoisotopicMz"].fillna(precursors["LargestPeakMz"]),
-                "charge": precursors["Charge"].astype(np.float64),
-                "rt": frames.loc[precursors["Frame"], "Time"].to_numpy() / 60,
-                "spec_idx": precursors["Precursor"],
+                "precursor_mz_observed": precursors["MonoisotopicMz"].fillna(precursors["LargestPeakMz"]).to_numpy(),
+                "charge": precursors["Charge"].to_numpy(dtype=np.float64),
+                "rt": frames.loc[first_windows["Frame"], "Time"].to_numpy() / 60,
+                "spec_idx": first_windows["Precursor"].to_numpy(),
                 "ms_level": MS_LEVEL_FRAGMENT,
-                target_column: precursors["IsolationMz"],
-                lower_offset_column: precursors["IsolationWidth"] / 2,
-                upper_offset_column: precursors["IsolationWidth"] / 2,
+                target_column: first_windows["IsolationMz"].to_numpy(),
+                lower_offset_column: first_windows["IsolationWidth"].to_numpy() / 2,
+                upper_offset_column: first_windows["IsolationWidth"].to_numpy() / 2,
                 "source_file": file_path.name,
                 "flat_frag_start_idx": fragment_starts[:-1][has_peaks],
                 "flat_frag_stop_idx": fragment_starts[1:][has_peaks],
                 **cls.label_columns(None),
             }
-        ).reset_index(drop=True)
+        )
         fragment_df = pd.DataFrame({"mz": mz_values[fragment_tof], "intensity": fragment_intensity})
         logger.info(
             "{}: {} MS2 spectra, {} without a recorded charge.",
