@@ -107,14 +107,17 @@ Reading Thermo files requires the .NET 8 runtime. If you don't have it, the firs
 `~/.cache/alphanovo/dotnet`, or to `.dotnet/` in a clone. To use another installation, set `DOTNET_ROOT`. The spectra are
 the same as in an mzML file written by ThermoRawFileParser.
 
+AlphaNovo calculates the m/z of timsTOF data from the calibration stored in the `.d` folder, so it reads them on any
+computer. If a folder stores a kind of calibration that AlphaNovo doesn't support, it stops with an error. Convert such
+folders to mzML with ProteoWizard.
+
 A timsTOF instrument can fragment a precursor several times. AlphaNovo adds these scans up, so you get one spectrum
 per precursor. When the instrument didn't record a charge, AlphaNovo determines it from the isotope peaks in MS1. If they
 are unclear, it skips the spectrum.
 
-AlphaNovo reads Thermo and Bruker files through [alpharaw](https://github.com/MannLabs/alpharaw), which includes
-libraries from both vendors. They have their own licenses:
-[Thermo](https://github.com/thermofisherlsms/RawFileReader/blob/main/License.doc) and
-[Bruker](https://github.com/MannLabs/alpharaw/blob/main/alpharaw/ext/bruker/LICENCE-BRUKER.txt).
+AlphaNovo reads Thermo and Bruker files through [alpharaw](https://github.com/MannLabs/alpharaw). For Thermo files it
+uses Thermo's library, which has its own
+[license](https://github.com/thermofisherlsms/RawFileReader/blob/main/License.doc).
 
 The run writes `<name>_predictions.csv` with one row per predicted peptide;
 beam search yields several candidates per spectrum, ranked by `beam_rank`. `source_file` and

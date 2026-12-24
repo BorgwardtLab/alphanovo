@@ -98,6 +98,14 @@ def test_find_spectrum_files_leaves_hdf_inputs_to_the_hdf_resolver(spectrum_dir)
     assert find_spectrum_files(spectrum_dir) == [spectrum_dir / "small.mzML"]
 
 
+@pytest.mark.parametrize("name", ["run.raw", "run.d"])
+def test_find_spectrum_files_rejects_an_input_without_its_data(tmp_path, name):
+    (tmp_path / "run.d").mkdir()
+
+    with pytest.raises(FileNotFoundError, match=rf"{name} lacks its data files"):
+        find_spectrum_files(tmp_path / name)
+
+
 def test_resolve_spectrum_inputs_reads_a_directory_once(spectrum_dir, tmp_path):
     cache_dir = tmp_path / "spectra"
 

@@ -1,8 +1,6 @@
 """Read Bruker timsTOF ``.d`` folders into HDF spectral libraries, one spectrum per ddaPASEF precursor."""
 
-import ctypes
 import math
-import platform
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
@@ -12,15 +10,11 @@ from urllib.parse import quote
 
 import numpy as np
 import pandas as pd
-import torch
 from alphabase.constants.atom import MASS_ISOTOPE, MASS_PROTON
-from alpharaw.bruker.dll import BRUKER_DLL_FILE_NAME, open_bruker_d_folder
 from alpharaw.bruker.read import read_bruker_binary
 from alphatims.bruker import centroid_spectra, set_precursor, trim_spectra
 from loguru import logger
-from numpy.polynomial import Polynomial
 
-from alphanovo.constants.constants import FRAGMENT_MASS_TOL_PPM
 from alphanovo.errors import AcquisitionNotDataDependent, InputFileError
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 from alphanovo.utils.converters.labels import ConversionMode
@@ -32,16 +26,7 @@ MSMS_TYPE_DDA_PASEF = 8
 COMPRESSION_TYPE_ZSTD = 2
 CENTROID_WINDOW_TOF = 5
 PARENT_FRAMES_PER_READ = 200
-
-BRUKER_LIBRARY_AVAILABLE = bool(BRUKER_DLL_FILE_NAME) and platform.machine().lower() in {"x86_64", "amd64"}
-CALIBRATION_FRAMES_MAX = 200
-CALIBRATION_PRECURSORS_MIN = 20
-CALIBRATION_WINDOW_MZ = 0.3
-CALIBRATION_ERROR_PPM_MAX = 5.0
-CALIBRATION_ITERATIONS_MAX = 50
-CALIBRATION_RANGE_POINTS = 200
-CALIBRATION_ADVICE = "Read this folder on a Linux or Windows computer instead."
-OTOF_CONTROL_RANGE_MARGIN_MZ = 5.0
+MZ_CALIBRATION_MODEL = 1
 
 CHARGE_MAX = 5
 ISOTOPE_MZ_TOLERANCE = 0.0125
@@ -58,7 +43,8 @@ ISOTOPE_WEIGHTS = np.array(
     [[1 / math.factorial(int(n)) if n >= 0 and n.is_integer() else 0.0 for n in row] for row in ISOTOPES.tolist()]
 )
 
-FRAME_QUERY = "SELECT Id, Time, MsMsType, NumPeaks, NumScans, TimsId FROM Frames"
+FRAME_QUERY = "SELECT Id, Time, MsMsType, NumPeaks, NumScans, TimsId, MzCalibration, T1 FROM Frames"
+MZ_CALIBRATION_QUERY = "SELECT * FROM MzCalibration WHERE Id = ?"
 WINDOW_QUERY = """
     SELECT i.Precursor, i.Frame, i.ScanNumBegin, i.ScanNumEnd, i.IsolationMz, i.IsolationWidth,
            p.MonoisotopicMz, p.LargestPeakMz, p.Charge, p.Parent
@@ -67,8 +53,8 @@ WINDOW_QUERY = """
 """
 
 
-def read_tdf_tables(folder: Path) -> tuple[dict[str, str], pd.DataFrame, pd.DataFrame]:
-    """Read the metadata, frames and isolation windows of a ddaPASEF acquisition.
+def read_tdf_tables(folder: Path) -> tuple[dict[str, str], pd.DataFrame, pd.DataFrame, pd.Series]:
+    """Read the metadata, frames, isolation windows and m/z calibration of a ddaPASEF acquisition.
 
     Parameters
     ----------
@@ -77,14 +63,15 @@ def read_tdf_tables(folder: Path) -> tuple[dict[str, str], pd.DataFrame, pd.Data
 
     Returns
     -------
-    tuple[dict[str, str], pandas.DataFrame, pandas.DataFrame]
-        Metadata of the acquisition, frames indexed by frame number, and one row per precursor and
-        PASEF frame with the isolated scan range, ordered by precursor.
+    tuple[dict[str, str], pandas.DataFrame, pandas.DataFrame, pandas.Series]
+        Metadata of the acquisition, frames indexed by frame number, one row per precursor and PASEF frame with
+        the isolated scan range, ordered by precursor, and the m/z calibration of the first frame.
 
     Raises
     ------
     InputFileError
-        If the folder contains no timsTOF data, or data in the format of early acquisition software.
+        If the folder contains no timsTOF data, data in the format of early acquisition software, or an m/z
+        calibration that :func:`mz_scale` does not model.
     AcquisitionNotDataDependent
         If any MS2 frame is not ddaPASEF, as in diaPASEF or prmPASEF.
     """
@@ -113,7 +100,15 @@ def read_tdf_tables(folder: Path) -> tuple[dict[str, str], pd.DataFrame, pd.Data
         if not frames_ms2.any():
             raise InputFileError(f"{folder.name} contains no MS2 frames.")
         windows = pd.read_sql_query(WINDOW_QUERY, connection)
-    return metadata, frames, windows
+        mz_calibration = pd.read_sql_query(
+            MZ_CALIBRATION_QUERY, connection, params=(int(frames["MzCalibration"].iloc[0]),)
+        ).iloc[0]
+    if mz_calibration["ModelType"] != MZ_CALIBRATION_MODEL or mz_calibration["C3"] or mz_calibration["dC2"]:
+        raise InputFileError(
+            f"{folder.name} stores an m/z calibration that is not supported (model {mz_calibration['ModelType']:g}, "
+            f"C3 {mz_calibration['C3']}, dC2 {mz_calibration['dC2']}). Convert it to mzML with ProteoWizard."
+        )
+    return metadata, frames, windows, mz_calibration
 
 
 def read_scan_ranges(
@@ -235,156 +230,39 @@ def read_parent_peaks(
             yield precursor, tof[start:stop], intensity[start:stop]
 
 
-def calibration_uncertainty_ppm(curve: Polynomial, tof: np.ndarray, root_mz: np.ndarray, tof_last: int) -> float:
-    """Estimate how well a fitted curve is determined across the acquisition range.
+def mz_scale(calibration: pd.Series, frame_t1: float, tof_count: int) -> np.ndarray:
+    """Calculate the m/z of each time-of-flight index from the m/z calibration stored in ``analysis.tdf``.
+
+    Calibration model 1 relates the flight time ``t = index * DigitizerTimebase + DigitizerDelay`` to m/z by
+    ``t - C0 = sqrt(1e12 * (mz + C4) / C1') + C2 * mz``. ``C1' = C1 * (1 + dC1 * (T1 - frame_t1) / 1e6)``
+    corrects for the digitizer temperature of the frame. Bruker does not document the model, which reproduces the
+    m/z of Bruker's library. The equation is quadratic in ``sqrt(mz + C4)`` and solved in a form that stays
+    accurate when ``C2`` is zero.
 
     Parameters
     ----------
-    curve : numpy.polynomial.Polynomial
-        Square root of the m/z as a function of the time-of-flight index.
-    tof, root_mz : numpy.ndarray
-        Points the curve was fitted to.
-    tof_last : int
-        Last index of the acquisition range, which starts at 0.
-
-    Returns
-    -------
-    float
-        Largest two standard errors of the m/z in ppm, infinite or ``NaN`` if the points do not determine the curve.
-    """
-    degree = curve.degree()
-    tof_range = np.linspace(0, tof_last, CALIBRATION_RANGE_POINTS)
-    _, singular_values, components = np.linalg.svd(np.vander(2 * tof / tof_last - 1, degree + 1), full_matrices=False)
-    projected = np.vander(2 * tof_range / tof_last - 1, degree + 1) @ components.T
-    residual_variance = ((root_mz - curve(tof)) ** 2).sum() / (len(tof) - degree - 1)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        root_errors = np.sqrt(residual_variance * ((projected / singular_values) ** 2).sum(axis=1))
-    return float((4e6 * root_errors / np.abs(curve(tof_range))).max())
-
-
-def fit_calibration(
-    folder: Path, metadata: dict[str, str], frames: pd.DataFrame, precursors: pd.DataFrame
-) -> np.ndarray:
-    """Fit the m/z scale of an acquisition to the precursor m/z that the instrument recorded.
-
-    A rough m/z scale, calculated from the acquisition range, is used to find the MS1 peak of each precursor.
-    The square root of the recorded m/z is then fitted as a polynomial of the time-of-flight index of these
-    peaks, without outliers. All frames use the same curve. The fit includes the two ends of the acquisition
-    range, because few precursors are close to them. Bruker otofControl records the range imprecisely, so its
-    acquisitions are fitted without the ends and with a polynomial of lower degree. If the recorded m/z differ
-    from the calibration stored in the file, the fitted m/z differ from it too.
-
-    Parameters
-    ----------
-    folder : pathlib.Path
-        Bruker ``.d`` folder.
-    metadata, frames : dict[str, str], pandas.DataFrame
-        Results of :func:`read_tdf_tables`.
-    precursors : pandas.DataFrame
-        One window per precursor from :func:`read_tdf_tables`.
+    calibration : pandas.Series
+        Row of the ``MzCalibration`` table of model 1, with ``C3`` and ``dC2`` zero.
+    frame_t1 : float
+        Digitizer temperature ``T1`` of the frame whose calibration is used.
+    tof_count : int
+        Number of time-of-flight indices, ``DigitizerNumSamples + 1``.
 
     Returns
     -------
     numpy.ndarray
         m/z of each time-of-flight index.
-
-    Raises
-    ------
-    InputFileError
-        If the acquisition has too few precursors, the curve does not describe them, or its uncertainty
-        exceeds the fragment mass tolerance anywhere in the acquisition range.
     """
-    margin_mz = OTOF_CONTROL_RANGE_MARGIN_MZ if metadata["AcquisitionSoftware"] == "Bruker otofControl" else 0.0
-    root_first = math.sqrt(float(metadata["MzAcqRangeLower"]) - margin_mz)
-    root_last = math.sqrt(float(metadata["MzAcqRangeUpper"]) + margin_mz)
-    tof_last = int(metadata["DigitizerNumSamples"]) + 1
-
-    rough_root = Polynomial([root_first, (root_last - root_first) / tof_last])
-    parent_frames = np.unique(precursors["Parent"].dropna())
-    sampled = precursors["Parent"].isin(parent_frames[:: len(parent_frames) // CALIBRATION_FRAMES_MAX + 1])
-    peaks = []
-    for precursor, tof, intensity in read_parent_peaks(folder, frames, precursors[sampled]):
-        near_selected = np.abs(rough_root(tof) ** 2 - precursor.LargestPeakMz) < CALIBRATION_WINDOW_MZ
-        if near_selected.any():
-            first_tof = tof[near_selected].min()
-            summed = np.bincount(tof[near_selected] - first_tof, weights=intensity[near_selected])
-            apex = np.convolve(summed, np.ones(3), mode="same").argmax()
-            peak = np.arange(
-                max(apex - CENTROID_WINDOW_TOF // 2, 0), min(apex + CENTROID_WINDOW_TOF // 2 + 1, len(summed))
-            )
-            peaks.append((first_tof + np.average(peak, weights=summed[peak]), precursor.LargestPeakMz))
-    if len(peaks) < CALIBRATION_PRECURSORS_MIN:
-        raise InputFileError(
-            f"{folder.name}: {len(peaks)} precursors have an MS1 peak at their recorded m/z, but at least "
-            f"{CALIBRATION_PRECURSORS_MIN} are needed to calibrate m/z. {CALIBRATION_ADVICE}"
-        )
-    peak_tof, recorded_mz = np.array(peaks).T
-
-    range_ends, degree = (([], []), 2) if margin_mz else (([0, tof_last], [root_first, root_last]), 3)
-    close = np.ones(len(peak_tof), dtype=bool)
-    for _ in range(CALIBRATION_ITERATIONS_MAX):
-        fitted = close
-        points = np.append(peak_tof[fitted], range_ends[0]), np.append(np.sqrt(recorded_mz[fitted]), range_ends[1])
-        curve = Polynomial.fit(*points, degree)
-        error_ppm = np.abs(curve(peak_tof) ** 2 / recorded_mz - 1) * 1e6
-        error_ppm_median = float(np.median(error_ppm))
-        close = error_ppm < 3 * max(1.4826 * error_ppm_median, 1.5)
-        if (close == fitted).all():
-            break
-    uncertainty_ppm = calibration_uncertainty_ppm(curve, *points, tof_last)
-    if (
-        error_ppm_median > CALIBRATION_ERROR_PPM_MAX
-        or len(np.unique(peak_tof[fitted])) < CALIBRATION_PRECURSORS_MIN
-        or not uncertainty_ppm <= FRAGMENT_MASS_TOL_PPM
-    ):
-        raise InputFileError(
-            f"{folder.name}: m/z cannot be calibrated from the recorded precursors. {fitted.sum()} of {len(peaks)} lie "
-            f"close to one curve, with a median error of {error_ppm_median:.0f} ppm, and m/z would be uncertain by up "
-            f"to {uncertainty_ppm:.0f} ppm. {CALIBRATION_ADVICE}"
-        )
-    logger.info(
-        "{}: calibrated m/z on {} recorded precursors with a median error of {:.1f} ppm.",
-        folder.name,
-        fitted.sum(),
-        error_ppm_median,
+    temperature_factor = 1 + calibration["dC1"] * (calibration["T1"] - frame_t1) / 1e6
+    root_scale = math.sqrt(1e12 / (calibration["C1"] * temperature_factor))
+    flight_time = (
+        np.arange(tof_count) * calibration["DigitizerTimebase"]
+        + calibration["DigitizerDelay"]
+        - calibration["C0"]
+        + calibration["C2"] * calibration["C4"]
     )
-    return curve(np.arange(tof_last)) ** 2
-
-
-def read_library_mz(folder: Path, metadata: dict[str, str], frames: pd.DataFrame) -> np.ndarray:
-    """Read the m/z scale of an acquisition with Bruker's library, as packaged by alpharaw.
-
-    All frames use the calibration of the first frame, as in alphatims. The library and torch share one OpenMP
-    thread count. alpharaw raises it when it opens the folder, so it is set back to torch's value.
-
-    Parameters
-    ----------
-    folder : pathlib.Path
-        Bruker ``.d`` folder.
-    metadata, frames : dict[str, str], pandas.DataFrame
-        Results of :func:`read_tdf_tables`.
-
-    Returns
-    -------
-    numpy.ndarray
-        m/z of each time-of-flight index.
-
-    Raises
-    ------
-    InputFileError
-        If the library cannot read the calibration.
-    """
-    thread_count = torch.get_num_threads()
-    tof = np.arange(int(metadata["DigitizerNumSamples"]) + 1, dtype=np.float64)
-    mz = np.empty_like(tof)
-    tof_pointer, mz_pointer = (values.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) for values in (tof, mz))
-    with open_bruker_d_folder(str(folder)) as (library, handle):
-        library.tims_set_num_threads(thread_count)
-        if not handle or not library.tims_index_to_mz(handle, int(frames.index[0]), tof_pointer, mz_pointer, len(tof)):
-            message = ctypes.create_string_buffer(1024)
-            library.tims_get_last_error_string(message, len(message))
-            raise InputFileError(f"Bruker's library cannot read {folder}: {message.value.decode()}")
-    return mz
+    root = 2 * flight_time / (root_scale + np.sqrt(root_scale**2 + 4 * calibration["C2"] * flight_time))
+    return root**2 - calibration["C4"]
 
 
 def isotope_charge(mz: np.ndarray, intensity: np.ndarray, selected_mz: float) -> tuple[float, float]:
@@ -435,15 +313,12 @@ def isotope_charge(mz: np.ndarray, intensity: np.ndarray, selected_mz: float) ->
 class BrukerParser(BaseSpectrumConverter):
     """Read ddaPASEF acquisitions of Bruker timsTOF instruments.
 
-    alpharaw decodes the frames and alphatims centroids them. Bruker's library calculates the m/z. It exists only
-    for Windows and Linux on x86-64 processors, so other computers use :func:`fit_calibration`. The folders contain
-    no peptide labels, so the spectra are unlabeled in both conversion modes.
+    alpharaw decodes the frames and alphatims centroids them. :func:`mz_scale` calculates the m/z from the
+    calibration of the first frame for all frames, as alphatims does. The folders contain no peptide labels, so the
+    spectra are unlabeled in both conversion modes.
     """
 
-    @staticmethod
-    def is_input(path: Path) -> bool:
-        """Whether ``path`` is a ``.d`` folder."""
-        return path.is_dir() and path.suffix.lower() == ".d"
+    DATA_FILES = ("analysis.tdf", "analysis.tdf_bin")
 
     @classmethod
     def process_single_file(
@@ -480,17 +355,13 @@ class BrukerParser(BaseSpectrumConverter):
         AcquisitionNotDataDependent
             If the acquisition is not ddaPASEF.
         InputFileError
-            If the folder contains no timsTOF data that can be read, or its m/z cannot be calibrated.
+            If the folder contains no timsTOF data that can be read.
         """
         logger.info(f"Reading {file_path.name}...")
-        metadata, frames, windows = read_tdf_tables(file_path)
+        metadata, frames, windows, mz_calibration = read_tdf_tables(file_path)
 
         selected = windows.drop_duplicates("Precursor")
-        mz_values = (
-            read_library_mz(file_path, metadata, frames)
-            if BRUKER_LIBRARY_AVAILABLE
-            else fit_calibration(file_path, metadata, frames, selected)
-        )
+        mz_values = mz_scale(mz_calibration, frames["T1"].iloc[0], int(metadata["DigitizerNumSamples"]) + 1)
         fragment_tof, fragment_intensity, fragment_starts = read_spectra(file_path, frames, windows)
         has_peaks = np.diff(fragment_starts) > 0
         precursors = selected[has_peaks]

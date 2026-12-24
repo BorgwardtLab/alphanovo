@@ -33,14 +33,25 @@ class BaseSpectrumConverter(ABC):
     ----------
     REQUIRED_PRECURSOR_FIELDS : tuple of str
         Required fields that must be present in precursor data
+    DATA_FILES : tuple of str
+        Names of the files that hold the data of a folder input, such as a Bruker ``.d`` folder. Empty for
+        formats whose input is a single file.
     """
 
     REQUIRED_PRECURSOR_FIELDS: tuple[str, ...] = ()
+    DATA_FILES: tuple[str, ...] = ()
 
-    @staticmethod
-    def is_input(path: Path) -> bool:
-        """Return whether ``path`` is a file. Converters for folder formats override this."""
-        return path.is_file()
+    @classmethod
+    def data_files(cls, path: Path) -> list[Path]:
+        """Return the files that hold the data of input ``path``: the files of a folder input, or ``path`` itself."""
+        if cls.DATA_FILES:
+            return [path / name for name in cls.DATA_FILES]
+        return [path]
+
+    @classmethod
+    def is_input(cls, path: Path) -> bool:
+        """Return whether all data files of ``path`` exist."""
+        return all(file.is_file() for file in cls.data_files(path))
 
     @staticmethod
     def validate_spectrum_arrays(mz_array: list[float], intensity_array: list[float]) -> None:

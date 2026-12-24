@@ -1,7 +1,7 @@
 """Shared scientific settings for figure calculations and synthetic timsTOF acquisitions."""
 
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 
@@ -44,52 +44,34 @@ def _bruker_frame_block(peaks: list[tuple[int, float, int]]) -> bytes:
 
 @pytest.fixture
 def write_bruker_folder(tmp_path, monkeypatch) -> Callable[..., Path]:
-    """Write a timsTOF ``.d`` folder of two MS1 and two MS2 frames, to be read without Bruker's library.
+    """Write a timsTOF ``.d`` folder of two MS1 and two MS2 frames.
 
     The instrument recorded a charge for precursor 7, which is fragmented in both MS2 frames, but not for 5, 8
     and 9. Precursor 5 has no fragment peaks. The last frame contains a doubly charged isotope pattern for 8. The
-    first contains a single peak for 9, and a peak near 8 at another ion mobility. Precursors from 100 on have no
-    fragment peaks and are used to calibrate m/z. Each has a second, weaker MS1 peak just below it, and a recorded
-    m/z that is off by ``calibrant_error_ppm``, repeated as often as needed. The recorded m/z range is slightly
-    off, as in real acquisitions. MS1 frames are read one at a time.
+    first contains a single peak for 9, and a peak near 8 at another ion mobility. MS1 frames are read one at a
+    time. The m/z calibration reproduces the time-of-flight encoding at the digitizer temperature of the first
+    frame, and would give m/z 20 ppm lower per degree that a later frame is warmer. ``mz_calibration`` overrides its
+    columns.
     """
-    monkeypatch.setattr(bruker_to_speclib, "BRUKER_LIBRARY_AVAILABLE", False)
     monkeypatch.setattr(bruker_to_speclib, "PARENT_FRAMES_PER_READ", 1)
 
     def write(
-        name: str = "run.d",
-        *,
-        msms_type: int = 8,
-        compression_type: int = 2,
-        software: str = "timsTOF",
-        mz_range: tuple[float, float] = (100.0005, 1599.99),
-        calibrant_mzs: Sequence[float] = range(300, 1500, 10),
-        calibrant_error_ppm: Sequence[float] = (0,),
+        name: str = "run.d", *, msms_type: int = 8, compression_type: int = 2, mz_calibration: dict | None = None
     ) -> Path:
         folder = tmp_path / name
         folder.mkdir()
-        recorded_mzs = np.array(calibrant_mzs) * (1 + 1e-6 * np.resize(calibrant_error_ppm, len(calibrant_mzs)))
-        calibrants = list(enumerate(recorded_mzs, start=100))
         frames = [
-            [(9, 700.0, 50), (1, 600.16723, 900)]
-            + [(11, mz + offset, intensity) for mz in calibrant_mzs for offset, intensity in ((0, 100), (-0.2, 40))],
+            [(9, 700.0, 50), (1, 600.16723, 900)],
             [(0, 150.0, 10), (2, 300.0, 20), (3, 250.0, 99), (5, 400.0, 70000)],
             [(1, 150.0, 5), (2, 800.0, 7), (2, 800.014, 3), (2, 800.031, 1), (9, 1500.0, 40)],
             [(5, 600.0, 100), (6, 600.50168, 65), (6, 601.00335, 25)],
         ]
         blocks = [_bruker_frame_block(peaks) for peaks in frames]
         (folder / "analysis.tdf_bin").write_bytes(b"".join(blocks))
-        metadata = {
-            "TimsCompressionType": compression_type,
-            "AcquisitionSoftware": software,
-            "MzAcqRangeLower": mz_range[0],
-            "MzAcqRangeUpper": mz_range[1],
-            "DigitizerNumSamples": 599_999,
-        }
+        metadata = {"TimsCompressionType": compression_type, "DigitizerNumSamples": 599_999}
         precursors = [(7, 450.5, 450.0, 2), (8, 600.50168, None, None), (9, 700.0, None, None), (5, 800.0, None, None)]
-        precursors += [(number, mz, mz, 2) for number, mz in calibrants]
         windows = [(2, 0, 3, 450.5, 7), (2, 5, 8, 600.5, 8), (3, 0, 3, 450.5, 7), (3, 9, 11, 700.0, 9)]
-        windows += [(3, 3, 5, 800.0, 5), *((3, 11, 12, mz, number) for number, mz in calibrants)]
+        windows += [(3, 3, 5, 800.0, 5)]
         tables = {
             "GlobalMetadata": pd.DataFrame(metadata.items(), columns=["Key", "Value"]).astype(str),
             "Frames": pd.DataFrame(
@@ -100,7 +82,28 @@ def write_bruker_folder(tmp_path, monkeypatch) -> Callable[..., Path]:
                     "NumPeaks": [len(peaks) for peaks in frames],
                     "NumScans": BRUKER_SCAN_COUNT,
                     "TimsId": np.cumsum([0, *map(len, blocks[:-1])]),
+                    "MzCalibration": 1,
+                    "T1": [25.0, 26.0, 27.0, 28.0],
                 }
+            ),
+            "MzCalibration": pd.DataFrame(
+                [
+                    {
+                        "Id": 1,
+                        "ModelType": 1,
+                        "DigitizerTimebase": 5e-5,
+                        "DigitizerDelay": 10.0,
+                        "T1": 25.0,
+                        "dC1": 20.0,
+                        "dC2": 0.0,
+                        "C0": 0.0,
+                        "C1": 1e12,
+                        "C2": 0.0,
+                        "C3": 0.0,
+                        "C4": 0.0,
+                    }
+                    | (mz_calibration or {})
+                ]
             ),
             "Precursors": pd.DataFrame(precursors, columns=["Id", "LargestPeakMz", "MonoisotopicMz", "Charge"]).assign(
                 Parent=lambda table: np.where(table["Id"] == 8, 4, 1)
