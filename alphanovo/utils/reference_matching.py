@@ -70,8 +70,6 @@ class FilterOptions:
         Append a novel peptide only when one of its predictions has no unresolved
         anchor bag. A noncanonical match is written in the reference's spelling,
         which resolves the bag, so it is appended either way.
-    remove_precursor_penalty : bool
-        Remove the negative precursor-mass penalty before score filtering.
     canonical_prefixes : tuple of str or None
         Protein ID prefixes of the entries that explain a peptide. None lets every
         reference entry explain it and appends novel peptides only. Another entry is a
@@ -85,7 +83,6 @@ class FilterOptions:
     mass_equiv_chunk_size: int | None = None
     carbamidomethyl_amines: bool = True
     require_full_coverage: bool = False
-    remove_precursor_penalty: bool = False
     canonical_prefixes: tuple[str, ...] | None = None
 
 
