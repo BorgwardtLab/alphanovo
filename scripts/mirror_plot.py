@@ -250,7 +250,7 @@ def plot_targets(  # noqa: PLR0913
         pearson = float(fragments.observed_intensity.corr(fragments.predicted_intensity))
         predicted_label = f"AlphaPeptDeep, NCE {target_nce:g}"
         if raw_data is None:
-            label = f"{observed_label} · {target['charge']}+ · ID {target['spec_idx']}"
+            label = f"{observed_label} (ID {target['spec_idx']}, {target['charge']}+)"
             figure = draw_dda(fragments, target["sequence"], label, predicted_label)
             figure.savefig(output_dir / f"{name}.svg")
             peaks.to_csv(output_dir / f"{name}_peaks.csv", index=False)
