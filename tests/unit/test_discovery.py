@@ -106,6 +106,7 @@ def test_human_raw_loads_weights_once_for_all_inputs(
     human_collection: Path, tmp_path: Path, predictions: Path, monkeypatch: pytest.MonkeyPatch, *, local: bool
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / ".." / tmp_path.name))
     weights = tmp_path / ("checkpoints/alphanovo.ckpt" if local else "hub/weights.ckpt")
     weights.parent.mkdir()
     weights.touch()
@@ -127,7 +128,8 @@ def test_human_raw_loads_weights_once_for_all_inputs(
     assert pd.read_table("discovery/peptides.tsv").spectra.item() == 2
     metadata = json.loads(Path("discovery/indexes.json").read_text())
     assert metadata["checkpoint_sha256"] == database.checksum(weights)
-    assert list(metadata["indexes"]) == [str(human_collection.relative_to(database.cache_root()))]
+    assert list(metadata["indexes"]) == [f"default/{human_collection.name}"]
+    assert str(tmp_path) not in Path("discovery/indexes.json").read_text()
     if local:
         download.assert_not_called()
     else:

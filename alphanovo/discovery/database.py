@@ -58,7 +58,8 @@ class Collection(StrEnum):
 
 def cache_root() -> Path:
     cache = Path(os.environ.get("XDG_CACHE_HOME", ""))
-    return (cache if cache.is_absolute() else Path.home() / ".cache") / "alphanovo" / "references"
+    root = cache if cache.is_absolute() else Path.home() / ".cache"
+    return (root / "alphanovo" / "references").resolve()
 
 
 def report_path(path: Path) -> Path:

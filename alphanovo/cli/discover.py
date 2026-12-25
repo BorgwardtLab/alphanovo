@@ -106,7 +106,7 @@ def _indexes(names: list[str]) -> list[Path]:
 def _ranking(preferred: list[str], directories: list[Path]) -> list[str]:
     """Put the preferred catalogues first and keep the suggested order for the rest."""
     # Indexes built from local FASTAs label each hit by filename; collections use the built-in names.
-    collections = cache_root().resolve()
+    collections = cache_root()
     local = {
         name
         for directory in directories
