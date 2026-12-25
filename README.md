@@ -96,7 +96,7 @@ Going deeper:
 
 ### What did my FASTA miss?
 
-[Try AlphaNovo in Colab](https://colab.research.google.com/github/MannLabs/alphanovo/blob/5fc71ed8abf722de6596ba5a2b5b096a98a277ec/demo/AlphaNovo.ipynb) and choose **Runtime → Run all**.
+[Try AlphaNovo in Colab](https://colab.research.google.com/github/MannLabs/alphanovo/blob/c3dd5268b034e1c022fbbd78669f3e7e890164d6/demo/AlphaNovo.ipynb) and choose **Runtime → Run all**.
 The [notebook](demo/AlphaNovo.ipynb) installs AlphaNovo and sequences three spectra from a muscle biopsy.
 You can also supply your own file. The notebook then uses saved reports to identify a cell line from a single
 Thermo run and find a tau splice form in astronaut muscle.
