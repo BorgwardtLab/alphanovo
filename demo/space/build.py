@@ -47,7 +47,7 @@ tags:
 {mode} Download the spectra, predictions and fragment tables from **Example spectra**.
 
 - Identify a cell line from one Thermo run in [PXD006939](https://www.ebi.ac.uk/pride/archive/projects/PXD006939).
-- Find a peptide that distinguishes two forms of tau in astronaut muscle and compare two enzymes across six biopsies in [PXD028435](https://www.ebi.ac.uk/pride/archive/projects/PXD028435).
+- Compare de novo sequences with the published MaxQuant results and trace a tau peptide across six astronaut muscle biopsies in [PXD028435](https://www.ebi.ac.uk/pride/archive/projects/PXD028435).
 
 [Try AlphaNovo in Colab]({COLAB_URL}) or download [the notebook](AlphaNovo.ipynb) for Jupyter.
 Choose **Run all** to install AlphaNovo and sequence three measured spectra. You can also supply your own file.

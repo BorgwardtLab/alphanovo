@@ -353,21 +353,22 @@ def navigation(active: str) -> str:
         ("sample#identity", "Check the filename", "identity deposited label"),
         (
             "digest#discovery",
-            "Reproduce the analysis",
-            "run discovery command compare MaxQuant published search results",
+            "Published search",
+            "what did the published search miss MaxQuant astronaut muscle",
         ),
-        ("digest#chemistry", "Modified reference peptides", "oxidation PTMs deamidation actin crystallin CRYAB ACTA1"),
-        ("digest#additional", "Human peptide matches", "Humsavar isoforms Human additional proteins libraries"),
-        ("digest#direct", "De novo tau peptide", "MAPT Human additional MaxQuant PATTAYLHTEPESGK"),
+        ("digest#command", "Run discovery", "Bruker command compare MaxQuant results"),
+        ("digest#additional", "Shared human peptides", "Humsavar isoforms Human additional proteins libraries"),
         ("digest#sequence", "Tau exon 4a", "MAPT big tau isoform splice junction PATTAYLHTEPESGK"),
+        ("digest#direct", "De novo tau peptide", "MAPT Human additional MaxQuant PATTAYLHTEPESGK"),
         ("digest#fragments", "Tau fragment ions", "y6 y7 y8 mirror plot"),
+        ("digest#time", "All 30 muscle runs", "six biopsies injections tau AK A02 β-enolase"),
         ("digest#enolase", "Muscle β-enolase", "ENO3 beta serine asparagine Asn71 Ser71 b6 b7"),
         ("digest#ca3", "Carbonic anhydrase III", "CA3 valine isoleucine Val31 Ile31 methylation rs20571 y5 y6"),
         ("digest#eno85", "β-enolase at position 85", "ENO3 Val85 Ala85 rs238239"),
-        ("digest#time", "All 30 muscle runs", "six biopsies injections tau AK A02 β-enolase"),
         ("digest#sncg", "\u03b3-synuclein", "gamma synuclein SNCG Glu110Val E110V Humsavar rs9864 EDLRPSAPQQEGVASK"),
         ("digest#enzymes", "Digestion enzymes", "Lys-C trypsin reagent"),
         ("digest#origins", "Possible contaminants", "rubber casein milk whey sheep rice keratin Hao cRAP"),
+        ("digest#chemistry", "Modified reference peptides", "oxidation PTMs deamidation actin crystallin CRYAB ACTA1"),
     ]
     nav = [
         LOGO,
@@ -528,7 +529,7 @@ def gallery(*, live: bool) -> str:
       <p>Which of six cell lines produced the peptides in a single Thermo run? Map the nine-mers to human proteins, then follow the sequences missing from the reference.</p>
       <a href="sample.html">Analyze the unlabeled run</a></section>
       <section><h2><a href="digest.html">Astronaut muscle</a></h2>
-      <p>Both astronauts had a long form of tau before flight. Two enzyme peptides distinguish them at all three visits. Follow the evidence across six biopsies.</p>
+      <p>{heading("tryptic")} Compare de novo sequences from two astronauts with the MaxQuant results, then follow one tau peptide across six biopsies.</p>
       <a href="digest.html">Analyze the muscle biopsies</a></section>
       <section><h2><a href="digest.html#more">More from the same samples</a></h2>
       <p>Inspect a \u03b3-synuclein substitution, identify the digestion enzymes and trace rubber and milk proteins to a preflight digest.</p>
@@ -546,8 +547,6 @@ def gallery(*, live: bool) -> str:
 def raw_files(*, digest: bool) -> str:
     if digest:
         content = prose("raw-intro") + codebox("get-bruker")
-        content += prose("inputs-tryptic") + md("sample-sheet") + codebox("samples") + outputs("samples")
-        content += md("published") + codebox("search")
     else:
         content = prose("acquisition") + codebox("get-unknown")
     return details("Start from raw files on PRIDE", content, "Bruker .d" if digest else "Thermo RAW")
@@ -725,28 +724,19 @@ def injection_map(filename: str, selected_protein: str) -> str:
     <output aria-live="polite"></output></figure>"""
 
 
-def digest_workflow() -> str:
-    """Keep the commands in notebook order, from the two landing runs to all six biopsies."""
-    body = controls(digest=True)
-    body += details(
-        "Count the peptides missing from MaxQuant",
-        md("new-peptides") + codebox("new") + outputs("new") + md("digest-found"),
-        "Python",
-    )
-    body += details(
-        "Find the human sequences shared by both astronauts",
-        prose("human-matches")
-        + codebox("libraries")
-        + outputs("libraries")
-        + md("two")
-        + codebox("shared")
-        + outputs("shared"),
-        "Python",
-        anchor="additional",
-    )
-    body += details(
-        "Trace the tau peptide to both biopsies",
-        prose("biology")
+def published_search() -> str:
+    comparison = prose("run-digest") + controls(digest=True)
+    comparison += md("new-peptides") + codebox("new") + outputs("new") + md("digest-found")
+    comparison += prose("human-matches") + codebox("libraries") + codebox("shared") + outputs("shared")
+    return details(heading("run-digest"), comparison, "Bash & Python", anchor="additional") + prose("biology")
+
+
+def tau_evidence() -> str:
+    return details(
+        "Compare the eleven tau peptides",
+        md("inputs-tryptic", "sample-sheet")
+        + codebox("samples")
+        + outputs("samples")
         + codebox("assignments")
         + outputs("assignments")
         + md("reads")
@@ -754,7 +744,8 @@ def digest_workflow() -> str:
         + outputs("tau-hits")
         + md("tau-found")
         + '<div id="reference"></div>'
-        + md("direct-question")
+        + md("direct-question", "published")
+        + codebox("search")
         + codebox("reported")
         + outputs("reported")
         + codebox("align")
@@ -763,6 +754,10 @@ def digest_workflow() -> str:
         "MAPT",
         anchor="direct",
     )
+
+
+def biopsy_comparison() -> str:
+    body = injection_map("forms.tsv", "Tau 4a-L")
     body += details(
         "Find both forms of each enzyme in the same digest",
         md("eno-question")
@@ -843,7 +838,7 @@ def digest_sections() -> list[tuple[str, str, str, str]]:
     proof += details("Draw the three mirror plots", codebox("plot-tau") + codebox("tau-plot"), "Bash & Python")
     proof += spectra_for_tau() + md("read-ions") + analysis("ions", "Read the y6, y7 and y8 peaks") + md("conclusion")
     proof += '<p class="try-link"><a href="try.html?example=muscle-4383&amp;scan=35448">Inspect both tau spectra from A02</a></p>'
-    tau = protein_map() + md("aligned")
+    tau = protein_map() + md("aligned") + tau_evidence()
     tau += details("Inspect the three tau spectra", proof, "A02 and AK", anchor="fragments")
     eno = (
         md("eno-proof")
@@ -890,11 +885,11 @@ def digest_sections() -> list[tuple[str, str, str, str]]:
         "CRYAB",
     )
     return [
+        ("discovery", "Published search", "two", published_search()),
         ("sequence", "Tau in muscle", "align-title", tau),
-        ("time", "Across biopsies", "biopsy-result", injection_map("forms.tsv", "Tau 4a-L")),
+        ("time", "Across biopsies", "biopsy-result", biopsy_comparison()),
         ("enolase", "β-enolase", "enolase", eno),
         ("ca3", "Carbonic anhydrase", "ca3", ca3),
-        ("discovery", "Run discovery", "run-digest", digest_workflow()),
         ("more", "Other findings", "optional", other_findings()),
         ("chemistry", "Modified peptides", "chemistry", chemistry),
     ]

@@ -52,7 +52,13 @@ def test_back_preserves_selected_spectrum(viewer):
 def test_study_links_leave_the_guide_available(viewer):
     page, app = viewer
     app.get_by_role("link", name="Analyze the muscle biopsies").click()
-    playwright.expect(app.locator("article > section").first).to_have_id("sequence")
+    playwright.expect(app.get_by_role("heading", level=1)).to_have_text("What did the published search miss?")
+    playwright.expect(app.locator("article > section").first).to_have_id("discovery")
+    app.locator("#additional > summary").click()
+    playwright.expect(app.locator("#command")).to_contain_text("--search data/peptides.txt")
+    playwright.expect(app.locator('[data-result="shared"]')).to_contain_text("41 in both astronauts")
+    app.locator("#additional > summary").click()
+    playwright.expect(app.locator("#discovery + #sequence .tau-map")).to_be_visible()
     app.locator(".tau-links").get_by_text("Inspect the spectra").click()
     playwright.expect(app.locator("#fragments .recordings")).to_be_visible()
     with page.expect_popup() as popup:

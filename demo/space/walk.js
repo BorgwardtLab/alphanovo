@@ -160,11 +160,10 @@ if(form){
 }
 function openSection(){
   const target=document.getElementById(location.hash.slice(1))
-  const details=target?.closest('details')
-  if(details){
-    details.open=true
-    target.scrollIntoView()
-  }
+  const container=target?.closest('details')
+  if(!container)return
+  for(let panel=container;panel;panel=panel.parentElement.closest('details'))panel.open=true
+  target.scrollIntoView()
 }
 window.addEventListener('hashchange',openSection)
 openSection()
