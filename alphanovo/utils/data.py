@@ -8,6 +8,7 @@ from collections.abc import Callable, Generator, Iterable
 from typing import Any
 
 import joblib
+import numpy as np
 import pandas as pd
 from joblib import Parallel, delayed
 from tqdm import tqdm
@@ -18,6 +19,15 @@ PREDICTION_COLUMN_PEPTIDE_UNMODIFIED = "peptide_prediction_detokenized_unmodifie
 PREDICTION_COLUMN_PEPTIDE_MODIFIED = "peptide_prediction_detokenized"
 PREDICTION_COLUMN_BAGS = "sequence_with_bags"
 PREDICTION_COLUMN_ACQUISITION = "raw_name"
+
+
+def calibrated_score_cutoff(scores: np.ndarray, predicted_error: float) -> float:
+    """Lowest calibrated score of the predictions accepted from the highest score down while their mean
+    predicted error, 1 - score, stays at or below ``predicted_error``; infinite when none qualifies."""
+    ordered = np.sort(scores)[::-1]
+    mean_error = np.cumsum(1.0 - ordered) / np.arange(1, len(ordered) + 1)
+    within = np.flatnonzero(mean_error <= predicted_error)
+    return float(ordered[within[-1]]) if len(within) else float("inf")
 
 
 def canonicalize_predictions(

@@ -31,6 +31,9 @@ dependencies = [
     "psutil",
     "pyarrow",
     "datasets",
+    "pyahocorasick",
+    "requests",
+    "biopython",
     "alpharaw>=0.7.1",
     "alphatims>=1.1.1",
 ]
@@ -44,6 +47,7 @@ Issues = "https://github.com/MannLabs/alphanovo/issues"
 Preprint = "https://doi.org/10.64898/2026.12.17.774742"
 
 [project.scripts]
+alphanovo = "alphanovo.cli.discover:app"
 alphanovo-inference = "alphanovo.cli.inference:main"
 
 [tool.setuptools.dynamic]
@@ -80,14 +84,13 @@ cluster = [
     "hydra-submitit-launcher",
     "submitit",
 ]
-# Figures, FASTA mapping, searches and experiment analyses.
+# Figures and experiment analyses.
 analysis = [
     "alphapepttools",
     "flowkit>=1.3,<2",
     "matplotlib",
     "matplotlib_venn",
     "openpyxl",
-    "pyahocorasick",
     "pymupdf>=1.26,<2",
     "scipy",
     "seaborn",
@@ -115,7 +118,7 @@ include = ["alphanovo*"]
 
 # alphanovo/config links to config/, so the Hydra configs ship inside the package.
 [tool.setuptools.package-data]
-alphanovo = ["config/**/*.yaml", "constants/*.yaml", "utils/figures/*.yaml"]
+alphanovo = ["config/**/*.yaml", "constants/*.yaml", "contaminants/*.fasta", "utils/figures/*.yaml"]
 
 # Package indexes reject git dependencies, so the published metadata names index releases;
 # the uv environment keeps the git revisions it was locked with.

@@ -43,7 +43,7 @@ jobs:
       run: |
         uv sync --extra dev --no-extra flash
         uv run ty check --project alphanovo/
-  # Inference and file conversion must not import training, cluster or analysis extras.
+  # Inference, discovery and file conversion must not import training, cluster or analysis extras.
   core-install:
     name: Run inference with core dependencies
     runs-on: ubuntu-latest
@@ -60,9 +60,10 @@ jobs:
     - name: Install core dependencies
       run: uv sync --frozen
 
-    - name: Load inference and the spectrum readers
+    - name: Load inference, discovery and the spectrum readers
       run: |
         uv run --no-sync alphanovo-inference --help
+        uv run --no-sync alphanovo discover --help
         uv run --no-sync python -c "import alphanovo.utils.spectrum_inputs"
   test:
     name: Run tests

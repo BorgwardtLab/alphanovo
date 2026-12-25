@@ -10,7 +10,6 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 
-import numpy as np
 import pandas as pd
 import typer
 from loguru import logger
@@ -23,6 +22,7 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
     PREDICTION_COLUMN_UNCALIBRATED_SCORE,
+    calibrated_score_cutoff,
     canonicalize_predictions,
 )
 from alphanovo.utils.logging import configure_logging
@@ -63,15 +63,6 @@ def _read_predictions(acquisitions: DictConfig) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
-def _calibrated_score_cutoff(scores: np.ndarray, predicted_error: float) -> float:
-    """Lowest calibrated score of the predictions accepted from the highest score down while their mean
-    predicted error, 1 - score, stays at or below ``predicted_error``; infinite when none qualifies."""
-    ordered = np.sort(scores)[::-1]
-    mean_error = np.cumsum(1.0 - ordered) / np.arange(1, len(ordered) + 1)
-    within = np.flatnonzero(mean_error <= predicted_error)
-    return float(ordered[within[-1]]) if len(within) else float("inf")
-
-
 def _select_thresholds(predictions: pd.DataFrame, groups: DictConfig, predicted_error: float) -> pd.DataFrame:
     """Calculate the pooled cutoff and that of each group, with the predictions each accepts."""
     scores = predictions[PREDICTION_COLUMN_CALIBRATED_SCORE].to_numpy()
@@ -79,7 +70,7 @@ def _select_thresholds(predictions: pd.DataFrame, groups: DictConfig, predicted_
     rows = []
     for group in ["pooled", *groups]:
         group_scores = scores if group == "pooled" else scores[group_indices[group]]
-        threshold = _calibrated_score_cutoff(group_scores, predicted_error)
+        threshold = calibrated_score_cutoff(group_scores, predicted_error)
         rows.append(
             {
                 "group": group,

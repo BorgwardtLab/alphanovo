@@ -11,8 +11,8 @@ from collections import defaultdict
 from collections.abc import Iterator
 from pathlib import Path
 
+from alphanovo.discovery.antibodies import is_antibody_annotation
 from experiments.plasma.imgt import LOCUS_BY_CHAIN, PAIR_COLUMNS, REGIONS
-from experiments.plasma.provenance.ncbi_antibody_annotations import is_antibody_annotation
 
 
 def _paired_regions(domain: dict) -> Iterator[tuple[str, ...]]:

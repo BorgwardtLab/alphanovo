@@ -137,6 +137,8 @@ uv run python -m alphanovo.cli.extend_fasta \
   --score-min 0.9
 ```
 
+`--score-min`, `filter.min_score` in the workflows, is the minimum `calibrated_score` of a prediction, so the predictions must come from a checkpoint with a [confidence head](confidence_head.md).
+
 Peptides are filtered against all supplied references using the selected matching options. Reference records are copied in input order, followed by novel AlphaNovo peptides under `>a|alphanovo_{n}|alphanovo_{n}` headers. Plain and gzip-compressed inputs can be mixed. Conflicting sequences for a protein ID and output paths that overwrite an input are rejected.
 
 With `canonical_prefixes` (set through the `extend_fasta.options` of `alphanovo.cli.candidate_selection`), only entries whose ID starts with one of the prefixes explain a peptide. A peptide that reaches only other entries is appended once per reference spelling of the matched window as `alphanovo_nc_{n}`, so the search scores that reference peptide. A window matches only when a predicted form of the peptide fits its spelling. A pyroglutamate prediction, for example, does not match a window with a different first residue and is treated as a novel peptide. `<output>.extend_manifest.json` records each appended entry's class (`novel` or `noncanonical`), sequence, predicted sequences, matched entries and samples, and for a noncanonical entry the predicted forms placed on its spelling (`forms`, with `mods` and `mod_sites`). `<output>.reference_forms.tsv` lists the reference forms of the predictions the reference explains (see [Spectral-library environment](#spectral-library-environment)).
