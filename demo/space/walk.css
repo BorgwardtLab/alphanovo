@@ -44,8 +44,8 @@ kbd{font:450 11px/1.7 var(--sans);border:1px solid #d9dce1;background:#fff;borde
 .rail a:not(.brand),.rail .group,.rail .empty,.layout aside a{display:block;text-decoration:none;padding:4px 8px;border-left:3px solid transparent;color:inherit}
 .rail .group{color:var(--ink);font-weight:580;margin-top:12px}
 .rail a:is([data-index^="thermo"],[data-index^="bruker"]){margin-left:14px}
-.rail a:not(.brand):is([aria-current],:hover),.layout aside a:is(.active,:hover){color:var(--link);border-color:#2271da}
-.rail [aria-current],.layout aside a.active{font-weight:550}
+.rail a:not(.brand)[aria-current],.layout aside a.active{color:var(--link);border-color:#2271da;font-weight:550}
+.rail a:not(.brand):hover,.layout aside a:hover{color:var(--link);text-decoration:underline}
 .toolbar,.toolbar a,.inline,.codebar,.copy,.reset,.navline{display:flex;align-items:center}
 .toolbar{min-height:55px;gap:16px;position:sticky;top:0;background:#fff;z-index:5;padding:0 var(--gutter);font-size:14px;color:var(--muted)}
 .toolbar .brand{display:none}

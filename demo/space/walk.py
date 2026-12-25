@@ -292,7 +292,7 @@ def clean_table(raw: str, key: str) -> str:
 
 def outputs(key: str) -> str:
     if CELLS[key].execution_count is None:
-        raise ValueError(f"Run notebook cell {key} before publishing its results.")
+        raise ValueError(f"The build skipped cell {key}. Put study cells after the examples cell.")
     parts = []
     for o in CELLS[key].outputs:
         if o.output_type == "stream":
@@ -365,7 +365,7 @@ def navigation(active: str) -> str:
         ("digest#ca3", "Carbonic anhydrase III", "CA3 valine isoleucine Val31 Ile31 methylation rs20571 y5 y6"),
         ("digest#eno85", "β-enolase at position 85", "ENO3 Val85 Ala85 rs238239"),
         ("digest#time", "All 30 muscle runs", "six biopsies injections tau AK A02 β-enolase"),
-        ("digest#sncg", "&gamma;-synuclein", "gamma synuclein SNCG Glu110Val E110V Humsavar rs9864 EDLRPSAPQQEGVASK"),
+        ("digest#sncg", "\u03b3-synuclein", "gamma synuclein SNCG Glu110Val E110V Humsavar rs9864 EDLRPSAPQQEGVASK"),
         ("digest#enzymes", "Digestion enzymes", "Lys-C trypsin reagent"),
         ("digest#origins", "Possible contaminants", "rubber casein milk whey sheep rice keratin Hao cRAP"),
     ]
@@ -531,12 +531,12 @@ def gallery(*, live: bool) -> str:
       <p>Both astronauts had a long form of tau before flight. Two enzyme peptides distinguish them at all three visits. Follow the evidence across six biopsies.</p>
       <a href="digest.html">Analyze the muscle biopsies</a></section>
       <section><h2><a href="digest.html#more">More from the same samples</a></h2>
-      <p>Inspect a &gamma;-synuclein substitution, identify the digestion enzymes and trace rubber and milk proteins to a preflight digest.</p>
+      <p>Inspect a \u03b3-synuclein substitution, identify the digestion enzymes and trace rubber and milk proteins to a preflight digest.</p>
       <a href="digest.html#more">Explore the other findings</a></section>
     </div>
     <section class="study-files">
       <h2>Run AlphaNovo</h2>
-      <p>In Colab, choose <strong>Runtime → Run all</strong>. The notebook installs AlphaNovo and sequences three spectra from a muscle biopsy. Choose another example or supply your own file to run a different sample.</p>
+      <p>{BOOK_LINK} and choose <strong>Runtime → Run all</strong>. The notebook installs AlphaNovo and sequences three spectra from a muscle biopsy. You can also choose another example or supply your own file.</p>
       <p>For the full studies, the notebook analyzes saved reports. You can also download the <a href="AlphaNovo.ipynb" download>same notebook</a> for Jupyter and the <a href="AlphaNovo-examples.zip" download>study data</a>.</p>
     </section>
     </main>"""
@@ -634,7 +634,7 @@ def sample_sections() -> list[tuple[str, str, str, str]]:
     typing = details("Read the HLA types from the sample sheet", codebox("types") + outputs("types"), "Python")
     typing += md("allele-source") + details("Map peptides to the 23 HLA alleles", codebox("alleles"), "Python")
     typing += md("match-intro") + analysis("compare", "Count the peptides each cell line can encode") + md("answer")
-    typing += analysis("specific", "Count the peptides unique to one cell line by allele") + md("linked")
+    typing += analysis("specific", "Group the peptides unique to the leading cell line by allele") + md("linked")
     typing += details(
         "See all 16 sequences and their substitutions", codebox("hla-sequences") + outputs("hla-sequences")
     )
@@ -808,7 +808,7 @@ def other_findings() -> str:
         + '<div class="mirror-pair">'
         + "".join(mirror(t) for t in targets("sncg"))
         + "</div>"
-        + '<p class="try-link"><a href="try.html?example=muscle-4386&amp;scan=35455">Inspect both &gamma;-synuclein spectra</a></p>'
+        + '<p class="try-link"><a href="try.html?example=muscle-4386&amp;scan=35455">Inspect both \u03b3-synuclein spectra</a></p>'
     )
     enzymes = (
         analysis("leader", "Find the most frequent unreported peptide shared by both runs")

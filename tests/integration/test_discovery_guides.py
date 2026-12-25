@@ -29,7 +29,7 @@ def viewer(browser):
 def test_saved_spectra_and_inference_are_distinct(viewer):
     page, app = viewer
     with page.expect_popup() as popup:
-        app.locator("main").get_by_role("link", name="Try AlphaNovo in Colab").click()
+        app.locator(".hero").get_by_role("link", name="Try AlphaNovo in Colab").click()
     playwright.expect(popup.value).to_have_url(
         re.compile(r"https://colab\.research\.google\.com/.*/demo/AlphaNovo\.ipynb")
     )
