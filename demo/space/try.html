@@ -1,0 +1,56 @@
+<main class="wide live">
+  <div class="mast">
+    <h1>Try AlphaNovo</h1>
+    <p>Choose an acquisition, then select a peptide to see which fragment ions support the sequence.</p>
+  </div>
+  <div id="offline" class="notice" hidden>These are saved AlphaNovo predictions. Download the spectra or the full prediction table to try the commands below.</div>
+  <form id="sequence-form">
+    <fieldset id="sources"><legend>Choose spectra</legend>
+      <div class="file-options">
+        <button type="button" data-example="muscle-4386" aria-pressed="true"><strong>Muscle enzymes</strong><span>10 Bruker spectra</span></button>
+        <button type="button" data-example="muscle-4383" aria-pressed="false"><strong>Tau</strong><span>3 Bruker spectra</span></button>
+        <button type="button" data-example="unknown" aria-pressed="false"><strong>Unlabeled run</strong><span>16 Thermo spectra</span></button>
+        <button type="button" data-example="muscle-4385" aria-pressed="false"><strong>Preflight muscle</strong><span>9 Bruker spectra</span></button>
+        <button type="button" id="browse" hidden aria-pressed="false"><strong>Upload spectra</strong><span>MGF (up to 16 spectra)</span></button>
+      </div>
+      <input type="file" id="upload" accept=".mgf" hidden>
+      <div class="file-line"><a id="example-download" download></a><span id="filename" hidden></span><span id="acquisition"></span></div>
+      <div class="settings" id="mirror-settings" hidden>
+        <label>Instrument for the mirror plot <select id="instrument"><option>timsTOF</option><option>QE</option><option>Lumos</option></select></label>
+        <label>NCE <input id="nce" type="number" placeholder="Auto" min="1" max="100" step="any"></label>
+      </div>
+      <div class="submit-row" hidden>
+        <button class="action" id="infer" type="submit">Run AlphaNovo</button>
+        <span class="wait" id="status" role="status"></span>
+      </div>
+      <p class="privacy" id="privacy" hidden>Include PEPMASS, CHARGE and centroid peaks in each block. SCANS is optional. When you run AlphaNovo, the Space processes your file temporarily (2 MiB maximum). For private data and your own HDF files, use the local command below.</p>
+    </fieldset>
+  </form>
+  <p id="error" role="alert" hidden></p>
+  <div id="results" aria-live="polite">
+    <div class="result-head">
+      <div><h2 id="result-title">Example predictions</h2><p id="result-note"></p></div>
+      <a id="csv" download="input_predictions.csv">Download CSV</a>
+    </div>
+    <div class="results-grid">
+      <div>
+        <div class="tablewrap"><table class="live-table">
+          <thead><tr><th id="id-type">ID</th><th>Sequence</th><th>Charge</th><th>Score</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table></div>
+        <p id="interpretation"></p>
+        <a id="story" class="try-link" hidden></a>
+      </div>
+      <figure class="mirror" id="plot">
+        <div class="inline"><strong id="sequence"></strong><small id="precursor"></small></div>
+        <div class="figure-scroller"><button type="button" class="magnify" aria-label="Enlarge the mirror plot" aria-pressed="false"><img id="mirror-img" alt=""></button></div>
+        <figcaption><span id="matches"></span><span><a id="fragments">Fragment table</a><a id="peaks">All peaks</a></span></figcaption>
+      </figure>
+      <p id="no-plot" hidden>No mirror is available for this prediction. Its sequence and score are in the CSV.</p>
+    </div>
+    <p class="reading">The table shows the first prediction for each spectrum. The score estimates the probability of a correct sequence. The CSV includes all ranks. Mirror plots show matched ions above the axis and AlphaPeptDeep predictions below it. Instrument and NCE affect only the mirrors.</p>
+  </div>
+  @@COMMANDS@@
+  <div class="navline"><a href="sample.html">Identify the unlabeled sample</a><a href="digest.html">Explore the muscle digest</a></div>
+  <script type="application/json" id="recorded">@@RECORDED@@</script>
+</main>

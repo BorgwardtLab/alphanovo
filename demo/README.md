@@ -1,4 +1,15 @@
-# Demo data
+# AlphaNovo examples
+
+## Discover peptides in two studies
+
+[Open in Colab](https://colab.research.google.com/github/MannLabs/alphanovo/blob/a89981d12ee6c1eaf836acd40fa0c6ecaac88fe4/demo/AlphaNovo.ipynb) or open the [same notebook](AlphaNovo.ipynb) in Jupyter. Choose **Run all** to analyze the saved predictions. The notebook fetches the [study data](space/study) automatically.
+
+- Identify a cell line from one Thermo run using its HLA peptides and amino acid substitutions.
+- Find a peptide that distinguishes two forms of tau in astronaut muscle and follow two enzymes across six biopsies.
+
+The [interactive guides](space) use this notebook for their text, commands and results.
+
+## Quick start data
 
 `Apis-mellifera.hdf` contains 1,000 labelled tandem mass spectra of *Apis mellifera* (921 distinct peptide sequences,
 precursor charges 2 to 5, 7 to 45 residues) for the quick start in the [README](../README.md#quick-start).

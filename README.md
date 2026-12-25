@@ -96,6 +96,9 @@ Going deeper:
 
 ### What did my FASTA miss?
 
+Follow the [discovery notebook](demo/AlphaNovo.ipynb) to identify a cell line from a single Thermo run
+and find a tau splice form in astronaut muscle. [Open in Colab](https://colab.research.google.com/github/MannLabs/alphanovo/blob/a89981d12ee6c1eaf836acd40fa0c6ecaac88fe4/demo/AlphaNovo.ipynb) and choose **Run all** to reproduce both analyses from saved predictions.
+
 Compare a DDA run with the primary UniProt human proteome.
 
 ```bash
