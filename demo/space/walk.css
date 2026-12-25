@@ -21,7 +21,7 @@ ul,ol{padding-left:1.95em}
 li{margin-block:4px}
 li:first-child{margin-top:0}
 strong,b{font-weight:610}
-code,pre,kbd{font-family:var(--mono)}
+code,pre,kbd{font-family:var(--mono);font-variant-ligatures:none}
 p code,td code,li code,.note code,a code{font-size:.865em;padding:.03em .27em;border:1px solid #d5d7d9;border-radius:4px;color:#912583;background:var(--cloud);white-space:normal;overflow-wrap:anywhere}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4;line-height:1.5;font-size:13.6px}
 button,input,select{font:inherit;color:inherit}
