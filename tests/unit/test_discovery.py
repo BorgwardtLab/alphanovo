@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import pandas as pd
 import pytest
+from typer import unstyle
 from typer.testing import CliRunner
 
 from alphanovo.cli.discover import MODEL_REVISION, app
@@ -27,7 +28,7 @@ COLUMNS = "spec_idx,beam_rank,uncalibrated_score,calibrated_score,peptide_predic
 def run_cli(*args: str | Path, exit_code: int = 0) -> str:
     result = CliRunner().invoke(app, list(map(str, args)), catch_exceptions=False)
     assert result.exit_code == exit_code, result.output
-    return result.output
+    return unstyle(result.output)
 
 
 def rerun_args(*args: str | Path) -> list[str]:
