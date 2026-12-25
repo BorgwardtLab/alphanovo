@@ -144,7 +144,6 @@ def format_value(tree: BeautifulSoup, col: Tag, label: str) -> None:
             "Reported",
             "All spectra",
             "All informative peptides",
-            "Nine-mers",
             "Unique to this line",
         )
         and col.text.isdigit()
@@ -342,7 +341,7 @@ def navigation(active: str) -> str:
     sections = [
         ("sample#command", "Run discovery", "install setup fasta command discover own data"),
         ("sample#length", "Peptide lengths", "hla class I"),
-        ("sample#host", "Cell type", "human proteins CD22 CD79A CD79B B cells nine-mers receptor"),
+        ("sample#host", "Cell type", "human proteins CD22 CD79A CD79B B cells receptor"),
         ("sample#misses", "Outside the human reference", "viral EBV EBI3 Epstein-Barr Swiss-Prot HLA"),
         (
             "sample#variants",
@@ -526,7 +525,7 @@ def gallery(*, live: bool) -> str:
     </div>
     <div class="studies" id="studies">
       <section><h2><a href="sample.html">Identifying a cell line</a></h2>
-      <p>Which of six cell lines produced the peptides in a single Thermo run? Map the nine-mers to human proteins, then follow the sequences missing from the reference.</p>
+      <p>Which of six cell lines produced the peptides in a single Thermo run? Map the peptides to human proteins, then follow the sequences missing from the reference.</p>
       <a href="sample.html">Analyze the unlabeled run</a></section>
       <section><h2><a href="digest.html">Astronaut muscle</a></h2>
       <p>{heading("tryptic")} Compare de novo sequences from two astronauts with the MaxQuant results, then follow one tau peptide across six biopsies.</p>
@@ -587,8 +586,8 @@ def sample_sections() -> list[tuple[str, str, str, str]]:
     first = analysis("counts", "Read the peptide report", opened=True) + md("mapped")
     first += details("Count peptides by length", codebox("sizes"), "Python")
     first += outputs("sizes") + md("origin")
-    host = details("Count the nine-mers by source", codebox("genes") + outputs("genes"), "Python")
-    host += analysis("profile", "List CD markers identified by nine-mers") + md("b-markers")
+    host = details("Join the peptides to their source proteins", codebox("genes") + outputs("genes"), "Python")
+    host += analysis("profile", "List the CD markers") + md("b-markers")
     host += analysis("b-cells", "Find the peptides from CD22, CD79A and CD79B") + md("profile-found")
     host += '<p class="try-link">Inspect the spectra for <a href="try.html?example=unknown&amp;scan=51728">CD79A</a> and <a href="try.html?example=unknown&amp;scan=37918">CD79B</a>.</p>'
     missed = analysis("collections", "Group peptide matches by library") + md("virus-question")

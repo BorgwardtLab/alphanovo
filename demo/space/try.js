@@ -11,7 +11,7 @@ const acquisitions={
 }
 const options=new URLSearchParams(location.search)
 const stories={
-  LPATATMSL:['misses','This nine-mer comes from human EBI3. Scan 49520 contains the peptide that maps to Epstein–Barr virus.','Compare the human and viral peptides'],
+  LPATATMSL:['misses','This peptide comes from human EBI3. Scan 49520 contains the peptide that maps to Epstein–Barr virus.','Compare the human and viral peptides'],
   GENQSPVELHTK:['ca3','The reference peptide from carbonic anhydrase III has valine at position 31. Compare y5 and y6 with precursor 37572.','Compare the carbonic anhydrase spectra',[6,7]],
   GENQSPIELHTK:['ca3','The y6 ion shifts by 14 Da while y5 stays fixed. The change maps to residue 31, the site of the annotated Val31Ile substitution.','Locate the 14 Da shift',[6,7]],
   KLSVADQEK:['eno85','This β-enolase peptide has alanine at position 85. AlphaNovo found the same sequence in all 30 muscle runs.','Compare β-enolase at position 85',[4,5]],
@@ -20,8 +20,8 @@ const stories={
   TTARKPVTR:['host','This nine-residue peptide maps to DLGAP5. Inspect the antigen receptor peptides in the full run.','Check the receptor peptides'],
   YVISKHRAR:['variants','The human reference contains this peptide from CD21. In scan 6723, glutamate replaces alanine at the eighth position.','Compare the two CD21 peptides',[7,8]],
   YVISKHRER:['variants','This peptide from CD21 spans rs17617. Scan 6609 has alanine at position 1003 of CD21 and this scan has glutamate.','Compare both CD21 spectra',[7,8]],
-  VPASLMVSL:['host','CD79A encodes one signalling chain of the B-cell receptor. This nine-mer appears in two spectra.','Find both receptor chains'],
-  RIWQSPRFL:['host','This nine-mer maps to CD79B, the second signalling chain of the B-cell receptor.','Find both receptor chains'],
+  VPASLMVSL:['host','CD79A encodes one signalling chain of the B-cell receptor. Two spectra support this peptide.','Find both receptor chains'],
+  RIWQSPRFL:['host','This peptide maps to CD79B, the second signalling chain of the B-cell receptor.','Find both receptor chains'],
   RIWQSPRFI:['host','Isoleucine and leucine have the same mass. This sequence and the one in scan 37918 both map to CD79B.','Find both receptor chains'],
   RLATVLPGLEV:['misses','Three Epstein–Barr virus strains encode this peptide. The reference human proteome has no match.','Inspect the viral match'],
   VSWPGRGEPR:['hla','AlphaNovo reads the same HLA-C sequence in scans 20867 (3+) and 20899 (2+). The third residue is tryptophan in both spectra.','Compare the HLA variants',[2,3]],
