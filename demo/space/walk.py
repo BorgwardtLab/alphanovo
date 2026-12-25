@@ -339,7 +339,7 @@ def navigation(active: str) -> str:
         ("digest", "Astronaut muscle", "bruker ddaPASEF PXD028435"),
     ]
     sections = [
-        ("sample#command", "Run discovery", "install setup fasta command discover own data"),
+        ("sample#command", "Run <code>discover</code>", "install setup fasta command discover own data"),
         ("sample#length", "Peptide lengths", "hla class I"),
         ("sample#host", "Cell type", "human proteins CD22 CD79A CD79B B cells receptor"),
         ("sample#misses", "Outside the human reference", "viral EBV EBI3 Epstein-Barr Swiss-Prot HLA"),
@@ -355,7 +355,7 @@ def navigation(active: str) -> str:
             "Published search",
             "what did the published search miss MaxQuant astronaut muscle",
         ),
-        ("digest#command", "Run discovery", "Bruker command compare MaxQuant results"),
+        ("digest#command", "Run <code>discover</code>", "Bruker command compare MaxQuant results"),
         ("digest#additional", "Shared human peptides", "Humsavar isoforms Human additional proteins libraries"),
         ("digest#sequence", "Tau exon 4a", "MAPT big tau isoform splice junction PATTAYLHTEPESGK"),
         ("digest#direct", "De novo tau peptide", "MAPT Human additional MaxQuant PATTAYLHTEPESGK"),
@@ -707,7 +707,7 @@ def injection_map(filename: str, selected_protein: str) -> str:
                 n = sum(int(r[protein]) for r in group)
                 unit = "spectrum" if n == 1 else "spectra"
                 label = f"{protein} in {who} {when}, {n} {unit}"
-                cells = "".join(f'<i data-run="{r["ID"]}" data-count="{r[protein]}"></i>' for r in group)
+                cells = "".join(f'<i data-count="{r[protein]}"></i>' for r in group)
                 selected = "true" if who == "AK" and visit == "Pre" and protein == selected_protein else "false"
                 table += (
                     f'<td><button type="button" aria-pressed="{selected}" aria-label="{label}">{cells}</button></td>'
@@ -724,22 +724,23 @@ def injection_map(filename: str, selected_protein: str) -> str:
 
 
 def published_search() -> str:
-    comparison = prose("run-digest") + controls(digest=True)
-    comparison += md("new-peptides") + codebox("new") + outputs("new") + md("digest-found")
-    shared = prose("human-matches") + codebox("libraries") + codebox("shared") + outputs("shared")
-    comparison += f'<div id="additional">{shared}</div>'
-    return details(heading("run-digest"), comparison, "Bash & Python") + prose("biology")
+    found = controls(digest=True) + md("new-peptides")
+    found += analysis("new", "Count the reported and unreported peptides") + md("digest-found")
+    shared = prose("human-matches").replace("<p>", '<p id="additional">', 1)
+    shared += details(
+        "Count the unreported human peptides in both astronauts", codebox("libraries") + codebox("shared"), "Python"
+    )
+    shared += outputs("shared")
+    found += shared + md("two") + prose("biology")
+    origin = prose("inputs-tryptic") + md("sample-sheet") + codebox("samples")
+    origin += codebox("assignments") + outputs("assignments")
+    return found + details("Trace the three spectra to their biopsies", origin, "A02 and AK")
 
 
 def tau_evidence() -> str:
     return details(
-        "Compare the eleven tau peptides",
-        md("inputs-tryptic", "sample-sheet")
-        + codebox("samples")
-        + outputs("samples")
-        + codebox("assignments")
-        + outputs("assignments")
-        + md("reads")
+        "Map the peptides to both forms",
+        md("reads")
         + codebox("tau-hits")
         + outputs("tau-hits")
         + md("tau-found")
@@ -824,7 +825,9 @@ def other_findings() -> str:
     other += '<p class="try-link"><a href="try.html?example=muscle-4385">Inspect nine spectra from the preflight digest</a></p>'
     return (
         details("A valine substitution in AK after landing", prose("sncg") + gamma, "SNCG", anchor="sncg")
-        + details("Twelve peptides from the digestion enzyme Lys-C", prose("enzymes") + enzymes, anchor="enzymes")
+        + details(
+            "Peptides from the digestion enzymes", prose("enzymes") + enzymes, "Lys-C and trypsin", anchor="enzymes"
+        )
         + details(
             "Rubber and milk peptides in the preflight digest from AK",
             prose("other-proteins") + other,
@@ -838,7 +841,7 @@ def digest_sections() -> list[tuple[str, str, str, str]]:
     proof += details("Draw the three mirror plots", codebox("plot-tau") + codebox("tau-plot"), "Bash & Python")
     proof += spectra_for_tau() + md("read-ions") + analysis("ions", "Read the y6, y7 and y8 peaks") + md("conclusion")
     proof += '<p class="try-link"><a href="try.html?example=muscle-4383&amp;scan=35448">Inspect both tau spectra from A02</a></p>'
-    tau = protein_map() + md("aligned") + tau_evidence()
+    tau = md("aligned") + protein_map() + tau_evidence()
     tau += details("Inspect the three tau spectra", proof, "A02 and AK", anchor="fragments")
     eno = (
         md("eno-proof")
@@ -885,7 +888,7 @@ def digest_sections() -> list[tuple[str, str, str, str]]:
         "CRYAB",
     )
     return [
-        ("discovery", "Published search", "two", published_search()),
+        ("discovery", "Published search", "run-digest", published_search()),
         ("sequence", "Tau in muscle", "align-title", tau),
         ("time", "Across biopsies", "biopsy-result", biopsy_comparison()),
         ("enolase", "β-enolase", "enolase", eno),
@@ -906,7 +909,7 @@ def space(*, digest: bool) -> str:
     sections = digest_sections() if digest else sample_sections()
     toc = '<aside aria-label="Contents"><div>Contents</div>'
     if not digest:
-        toc += '<a href="#command">Run discovery</a>'
+        toc += '<a href="#command">Run <code>discover</code></a>'
     toc += "".join(f'<a href="#{key}">{label}</a>' for key, label, _, _ in sections)
     toc += '<a href="#reports">Reports and data</a></aside>'
     article = ""
@@ -919,7 +922,7 @@ def space(*, digest: bool) -> str:
         prose("reuse") + optional_commands("reuse-digest" if digest else "reuse-unknown"),
     )
     reports += details(
-        "Run the Python examples",
+        "Set up Python for the examples",
         markdown(
             "Use the [notebook](AlphaNovo.ipynb) to run the analysis from saved reports. For a fresh analysis, work in your analysis directory and start with these imports."
         )

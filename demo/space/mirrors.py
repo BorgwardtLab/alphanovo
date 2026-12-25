@@ -11,6 +11,7 @@ from pathlib import Path
 from bundles import FILES
 
 FIGURES = FILES / "study/figures"
+VISITS = {"Pre": "before flight", "R+0": "after landing", "R+14": "two weeks after landing"}
 
 
 def targets(study: str) -> Iterator[dict]:
@@ -50,12 +51,18 @@ def targets(study: str) -> Iterator[dict]:
         yield dict(target, directory=directory, run=run, ions=ions, points=[(x, 100 * v / scale) for x, v in peaks])
 
 
+def run_names() -> dict[str, str]:
+    """Name each PXD028435 run by astronaut and biopsy."""
+    with (FILES / "assets/forms.tsv").open() as stream:
+        return {r["ID"]: f"{r['Astronaut']} {VISITS[r['Visit']]}" for r in DictReader(stream, delimiter="\t")}
+
+
 def mirror(data: dict) -> str:
     """Use the unaltered manuscript SVG for the mirror and both command outputs for the downloads."""
     name = data["name"]
     path = data["directory"]
     sequence = escape(data["sequence"])
-    label = "Scan" if data["source_file"].endswith(".raw") else f"Run {data['run']}, precursor"
+    label = "Scan" if data["source_file"].endswith(".raw") else f"{run_names()[data['run']]}, precursor"
     title = f"{label} {data['spec_idx']} ({data['charge']}+)"
     encoded = b64encode((path / f"{name}.svg").read_bytes()).decode()
     files = []
@@ -116,7 +123,7 @@ def measured(data: dict, *, zoom: bool = False) -> str:
         else:
             labels += f'<text x="{x}" y="{y - 9}" text-anchor="middle" fill="#9c460c" font-size="12">{ion}</text>'
     return f"""<figure class="spectrum">
-<div class="inline"><div><strong class="scan-legend">{escape(data["sequence"])}</strong> {("Run " + data["run"] + ", precursor") if zoom else "Scan"} {data["spec_idx"]}</div><output aria-label="Selected peak"></output></div>
+<div class="inline"><div><strong class="scan-legend">{escape(data["sequence"])}</strong> {(run_names()[data["run"]] + ", precursor") if zoom else "Scan"} {data["spec_idx"]}</div><output aria-label="Selected peak"></output></div>
 <svg tabindex="0" role="slider" aria-label="Measured peaks in increasing m/z. Use left and right arrows to inspect each peak." aria-valuemin="1" aria-valuemax="{len(points)}" aria-valuenow="1" viewBox="0 0 740 222">{"".join(marks)}<path d="{paths}" stroke="#007464" fill="none" stroke-width="1.6"/>{labels}<line class="pointer" stroke="#b65c15" stroke-width="2.7"/></svg>
 <figcaption>{caption}</figcaption>
 <script type="application/json">{json.dumps(peaks, separators=(",", ":"))}</script></figure>"""

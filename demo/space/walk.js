@@ -75,10 +75,10 @@ for(const map of all('.injections')){
     const title=document.createElement('strong')
     title.textContent=cell.getAttribute('aria-label')
     note.replaceChildren(title)
-    for(const mark of all('i',cell)){
+    for(const [i,mark] of all('i',cell).entries()){
       const run=document.createElement('span')
       const label=document.createElement('small')
-      label.textContent='Run '+mark.dataset.run
+      label.textContent='Injection '+(i+1)
       run.append(label,mark.dataset.count)
       note.append(run)
     }

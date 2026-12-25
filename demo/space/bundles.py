@@ -5,7 +5,7 @@ from zipfile import ZipFile
 
 from huggingface_hub import hf_hub_download
 
-REVISION = "353da706abb2edd76095a28aa82329c7cb35e970"
+REVISION = "7434f781380309031869530a3c5a0dc08825ca3d"
 SPACE_URL = f"https://huggingface.co/spaces/MannLabs/alphanovo/resolve/{REVISION}"
 FILES = Path(__file__).resolve().parents[2] / "dist/inputs" / REVISION / "space"
 

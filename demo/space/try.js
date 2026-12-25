@@ -4,9 +4,9 @@ const offline=!select('[data-inference]')||!['http:','https:'].includes(location
 const fileInput=byId('upload'),energy=byId('nce'),instrument=byId('instrument')
 const muscle='muscle-4386'
 const acquisitions={
-  [muscle]:'Bruker .d from PXD028435, AK at landing (4386)',
-  'muscle-4383':'Bruker .d from PXD028435, A02 at landing (4383)',
-  'muscle-4385':'Bruker .d from PXD028435, AK before flight (4385)',
+  [muscle]:'Bruker .d from PXD028435, AK after landing',
+  'muscle-4383':'Bruker .d from PXD028435, A02 after landing',
+  'muscle-4385':'Bruker .d from PXD028435, AK before flight',
   unknown:'Thermo RAW from PXD006939'
 }
 const options=new URLSearchParams(location.search)

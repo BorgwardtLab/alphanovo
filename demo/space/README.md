@@ -16,9 +16,9 @@ Open `dist/space/index.html` or serve that folder with `uv run --no-project pyth
 
 **Example spectra** shows saved AlphaNovo predictions for 38 measured spectra. Readers can compare the observed fragment ions with AlphaPeptDeep predictions and download the spectra, prediction CSVs and fragment tables. The static Space runs no inference. The command under each example runs AlphaNovo locally on that file.
 
-The notebook fetches just the selected HDF file for inference. **Follow the two studies** downloads the [study data](https://huggingface.co/spaces/MannLabs/alphanovo/resolve/353da706abb2edd76095a28aa82329c7cb35e970/AlphaNovo-examples.zip?download=true) (5 MB). You can download the ZIP once and keep it beside the notebook. It contains all four HDF files, the discovery reports and the spectra behind the figures.
+The notebook fetches just the selected HDF file for inference. **Follow the two studies** downloads the [study data](https://huggingface.co/spaces/MannLabs/alphanovo/resolve/7434f781380309031869530a3c5a0dc08825ca3d/AlphaNovo-examples.zip?download=true) (5 MB). You can download the ZIP once and keep it beside the notebook. It contains all four HDF files, the discovery reports and the spectra behind the figures.
 
-The site build fetches the same ZIP and the [site assets](https://huggingface.co/spaces/MannLabs/alphanovo/resolve/353da706abb2edd76095a28aa82329c7cb35e970/AlphaNovo-assets.zip?download=true) (0.9 MB) from the Space. It runs the study cells in a temporary Jupyter kernel and renders their results into the pages. It skips model installation and inference. To check the downloaded data, run `uv run --extra dev pytest tests/unit/test_discovery_examples.py` after building.
+The site build fetches the same ZIP and the [site assets](https://huggingface.co/spaces/MannLabs/alphanovo/resolve/7434f781380309031869530a3c5a0dc08825ca3d/AlphaNovo-assets.zip?download=true) (0.9 MB) from the Space. It runs the study cells in a temporary Jupyter kernel and renders their results into the pages. It skips model installation and inference. To check the downloaded data, run `uv run --extra dev pytest tests/unit/test_discovery_examples.py` after building.
 
 To test the published Space in Chrome, set `ALPHANOVO_SPACE_URL` to its Hugging Face viewer URL and run
 

@@ -11,7 +11,7 @@ ENV HOME=/home/demo HOST=0.0.0.0 PORT=7860 MPLBACKEND=Agg \
     OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     ALPHANOVO_CHECKPOINT=/home/demo/models/alphanovo.ckpt \
     MIRROR_PYTHON=/home/demo/figures/bin/python
-ARG ALPHANOVO_REVISION=4183eb9f0a76a8dffcc951f4c6ed96b5accd7dc7
+ARG ALPHANOVO_REVISION=dd2030b899e7dfc92537a566226a1a3b4b445f81
 RUN git init plotting && git -C plotting fetch --depth 1 https://github.com/MannLabs/alphanovo.git "$ALPHANOVO_REVISION" \
     && git -C plotting checkout --detach FETCH_HEAD
 RUN uv venv --python 3.13 /home/demo/inference && uv pip install --no-cache \

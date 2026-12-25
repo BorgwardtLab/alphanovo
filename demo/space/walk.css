@@ -95,7 +95,7 @@ section>h2{margin-bottom:17px}
 section>h3{margin:26px 0 12px}
 section h3:first-child{margin-top:0}
 section details{margin:16px 0}
-.runner>#edit{margin:15px 0 0}
+.runner>#edit{margin:15px 0 0}section>.runner>p:first-child{margin-top:17px}
 .runner>.explain{margin-top:17px}
 .code,.notebook .md pre{border:1px solid #cdd1d7;border-left:3px solid #0e7e22;border-radius:5px;overflow:hidden;background:var(--cloud);margin:16px 0}
 .codebar{gap:8px;padding:7px 12px 0 16px;font-size:12px;color:var(--muted)}
