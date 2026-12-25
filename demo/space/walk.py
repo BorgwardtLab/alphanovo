@@ -18,7 +18,7 @@ from pygments.lexers import PythonLexer
 MD = MarkdownIt("commonmark", {"html": True}).enable("table")
 FORMAT = HtmlFormatter(nowrap=True)
 LOGO = '<a class="brand" href="index.html">AlphaNovo</a>'
-COLAB_REF = os.environ.get("COLAB_REVISION", "c3dd5268b034e1c022fbbd78669f3e7e890164d6")
+COLAB_REF = os.environ.get("COLAB_REVISION", "98d738ee3d028b18a046834fa12ba9ea451b8094")
 if not re.fullmatch(r"[a-zA-Z0-9._-]+", COLAB_REF):
     raise ValueError(f"Use the GitHub commit, branch or tag containing demo/{NOTEBOOK}")
 COLAB_URL = f"https://colab.research.google.com/github/MannLabs/alphanovo/blob/{COLAB_REF}/demo/{NOTEBOOK}"

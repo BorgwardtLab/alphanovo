@@ -2,7 +2,7 @@
 
 ## Discover peptides in two studies
 
-[Try AlphaNovo in Colab](https://colab.research.google.com/github/MannLabs/alphanovo/blob/c3dd5268b034e1c022fbbd78669f3e7e890164d6/demo/AlphaNovo.ipynb) or open the [same notebook](AlphaNovo.ipynb) in Jupyter.
+[Try AlphaNovo in Colab](https://colab.research.google.com/github/MannLabs/alphanovo/blob/98d738ee3d028b18a046834fa12ba9ea451b8094/demo/AlphaNovo.ipynb) or open the [same notebook](AlphaNovo.ipynb) in Jupyter.
 Choose **Run all** to install AlphaNovo and sequence three spectra from a muscle biopsy.
 To sequence your own file, enter its path in `own_file`.
 
