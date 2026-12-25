@@ -590,7 +590,7 @@ def sample_sections() -> list[tuple[str, str, str, str]]:
     host = details("Count the nine-mers by source", codebox("genes") + outputs("genes"), "Python")
     host += analysis("profile", "List CD markers identified by nine-mers") + md("b-markers")
     host += analysis("b-cells", "Find the peptides from CD22, CD79A and CD79B") + md("profile-found")
-    host += '<p class="try-link">Sequence the peptides from <a href="try.html?example=unknown&amp;scan=51728">CD79A</a> and <a href="try.html?example=unknown&amp;scan=37918">CD79B</a>.</p>'
+    host += '<p class="try-link">Inspect the spectra for <a href="try.html?example=unknown&amp;scan=51728">CD79A</a> and <a href="try.html?example=unknown&amp;scan=37918">CD79B</a>.</p>'
     missed = analysis("collections", "Group peptide matches by library") + md("virus-question")
     (hit,) = targets("ebv")
     missed += analysis("virus", "Read the viral annotations") + md("spectrum-intro")
@@ -603,7 +603,7 @@ def sample_sections() -> list[tuple[str, str, str, str]]:
         + codebox("ebi3")
         + outputs("ebi3")
         + md("host-response-result")
-        + '<p class="try-link"><a href="try.html?example=unknown&amp;scan=42992">Sequence the EBI3 peptide</a></p>',
+        + '<p class="try-link"><a href="try.html?example=unknown&amp;scan=42992">Inspect the EBI3 spectrum</a></p>',
     )
     variants = md("receptor")
     variants += details(
@@ -624,7 +624,7 @@ def sample_sections() -> list[tuple[str, str, str, str]]:
         + codebox("receptor-pair")
         + outputs("receptor-pair")
         + md("individual")
-        + '<p class="try-link">Sequence the peptides in <a href="try.html?example=unknown&amp;scan=6609">scan 6609</a> and <a href="try.html?example=unknown&amp;scan=6723">scan 6723</a>.</p>',
+        + '<p class="try-link">Compare the peptides in <a href="try.html?example=unknown&amp;scan=6609">scan 6609</a> and <a href="try.html?example=unknown&amp;scan=6723">scan 6723</a>.</p>',
     )
     variants += '<div id="hla">' + md("hla-question")
     variants += analysis("hla-peptides", "Find HLA peptides spanning SNVs")
@@ -638,7 +638,7 @@ def sample_sections() -> list[tuple[str, str, str, str]]:
         "See all 16 sequences and their substitutions", codebox("hla-sequences") + outputs("hla-sequences")
     )
     typing += md("overlapping")
-    typing += '<p class="try-link"><a href="try.html?example=unknown&amp;scan=35145">Sequence two overlapping HLA-B peptides</a></p>'
+    typing += '<p class="try-link"><a href="try.html?example=unknown&amp;scan=35145">Compare two overlapping HLA-B peptides</a></p>'
     identity = analysis("label", "Check the deposited label") + md("label-found")
     return [
         ("length", "Peptide lengths", "lengths", first),

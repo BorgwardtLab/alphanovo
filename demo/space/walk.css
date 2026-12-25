@@ -379,7 +379,7 @@ mark[data-residue=N],td.seq mark[data-residue=N]{box-shadow:0 0 0 2px #ccede2;ba
 .settings select,.settings input{display:block;font-size:14px;min-width:0;background:#fff;border:1px solid #c6d6d1;color:var(--ink);padding:6px 9px;min-height:36px;border-radius:6px}
 .settings input{max-width:78px}
 .wait:not(:empty){color:var(--link)}
-#error,.notice{padding:11px 14px;border:1px solid #eedcc8;border-radius:7px;color:#853709;background:#fff8ee;margin:15px 0;font-size:14px}
+#error{padding:11px 14px;border:1px solid #eedcc8;border-radius:7px;color:#853709;background:#fff8ee;margin:15px 0;font-size:14px}
 .result-head{margin:25px 0 12px}
 .result-head h2{font-size:24px}
 .result-head p{margin:4px 0 0}

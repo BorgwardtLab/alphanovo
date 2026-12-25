@@ -65,7 +65,7 @@ function sequenceText(element,peptide){
 function show(data,recorded){
   const n=data.predictions.length
   byId('results').hidden=false
-  byId('result-title').textContent=recorded?'Saved example':'Live predictions'
+  byId('result-title').textContent=recorded?'Saved predictions':'Live predictions'
   const identifier=source==='unknown'?'Scan':source?'Precursor':'ID'
   byId('id-type').textContent=identifier
   byId('result-note').textContent=`${n} ${n===1?'spectrum':'spectra'} (${data.instrument}, NCE ${data.nce})`
@@ -201,6 +201,7 @@ byId('sequence-form').onsubmit=async event=>{
   }
 }
 byId('offline').hidden=!offline
+byId('live-intro').hidden=offline
 byId('browse').hidden=offline
 byId('browse').disabled=offline
 select('.submit-row').hidden=offline

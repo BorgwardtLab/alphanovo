@@ -1,9 +1,9 @@
 <main class="wide live">
   <div class="mast">
     <h1>Try AlphaNovo</h1>
-    <p>Choose an acquisition, then select a peptide to see which fragment ions support the sequence.</p>
+    <p id="offline">Explore AlphaNovo’s saved predictions for 38 measured spectra. Choose an acquisition, then select a peptide to see which fragment ions support its sequence.</p>
+    <p id="live-intro" hidden>Choose an example or upload spectra, then select <strong>Run AlphaNovo</strong> to sequence them. Select a peptide to inspect its fragment ions.</p>
   </div>
-  <div id="offline" class="notice" hidden>These are saved AlphaNovo predictions. Download the spectra or the full prediction table to try the commands below.</div>
   <form id="sequence-form">
     <fieldset id="sources"><legend>Choose spectra</legend>
       <div class="file-options">
