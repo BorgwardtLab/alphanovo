@@ -18,7 +18,6 @@ filter:
   mass_equiv_max_substitutions: 2
   carbamidomethyl_amines: true
   require_full_coverage: false
-  remove_precursor_penalty: false
 
 workflow:
   from_stage: inference
