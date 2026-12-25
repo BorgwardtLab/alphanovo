@@ -26,7 +26,7 @@ The function returns three collections:
 
 import multiprocessing
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Hashable, Iterable, Iterator
 from concurrent.futures import ProcessPoolExecutor
 from itertools import pairwise
 from pathlib import Path
@@ -45,6 +45,7 @@ __all__ = [
     "matched_peptides",
     "parse_fasta",
     "peptide_search",
+    "read_reference_records",
     "scan_protein_slices",
     "validate_fasta_format",
 ]
@@ -144,11 +145,11 @@ def parse_fasta(fasta_path: str | Path) -> dict[str, str]:
     return sequences
 
 
-def peptide_search(
+def peptide_search[ProteinId: Hashable](
     peptide_list: Iterable[str],
-    fasta: dict[str, str],
+    fasta: dict[ProteinId, str],
     normalizer: Callable[[str], str] | None = None,
-) -> tuple[set[str], dict[str, set[str]], dict[str, set[str]]]:
+) -> tuple[set[str], dict[str, set[ProteinId]], dict[ProteinId, set[str]]]:
     """Search *k*-mer peptides in a FASTA and build mapping tables.
 
     The search is performed with an Aho-Corasick automaton, which allows for
@@ -159,8 +160,8 @@ def peptide_search(
     ----------
     peptide_list : Iterable[str]
         Collection (any iterable) of peptide strings to be searched for.
-    fasta : dict[str, str]
-        Dict mapping protein IDs to sequences (from parse_fasta).
+    fasta : dict[ProteinId, str]
+        Protein IDs mapped to sequences. A key can include both the source path and full FASTA header.
     normalizer : Callable[[str], str] | None, optional
         Function applied to both peptide strings and protein sequences prior to
         matching (e.g., to perform case folding or I/L collapsing). When ``None``,
@@ -168,7 +169,7 @@ def peptide_search(
 
     Returns
     -------
-    tuple[set[str], dict[str, set[str]], dict[str, set[str]]]
+    tuple[set[str], dict[str, set[ProteinId]], dict[ProteinId, set[str]]]
         * ``not_found`` - peptides from *peptide_list* that are absent from every protein sequence.
         * ``peptide_to_proteins`` - mapping from peptide to the set of protein IDs where it occurs.
         * ``protein_to_peptides`` - reverse mapping from protein ID to the set of peptides found within that protein.
@@ -195,8 +196,8 @@ def peptide_search(
         automaton.add_word(pep, pep)
     automaton.make_automaton()
 
-    peptide_to_proteins: dict[str, set[str]] = defaultdict(set)
-    protein_to_peptides: dict[str, set[str]] = defaultdict(set)
+    peptide_to_proteins: dict[str, set[ProteinId]] = defaultdict(set)
+    protein_to_peptides: dict[ProteinId, set[str]] = defaultdict(set)
 
     for prot_id, seq in fasta.items():
         normalized_seq = normalizer(seq)
@@ -368,6 +369,37 @@ def appended_records(sequences: Iterable[str], tag: str) -> list[tuple[str, str]
     return [(appended_accession(f"{tag}_{index}"), sequence) for index, sequence in enumerate(sequences, start=1)]
 
 
+def read_reference_records(input_fasta_paths: list[Path]) -> Iterator[tuple[Path, str, str, str]]:
+    """Read validated reference proteins without discarding source files or annotations.
+
+    Parameters
+    ----------
+    input_fasta_paths : list of Path
+        Plain or gzip-compressed reference FASTAs.
+
+    Yields
+    ------
+    tuple of Path, str, str, str
+        FASTA path, protein identifier, full header and sequence.
+    """
+    if not input_fasta_paths:
+        raise ValueError("At least one reference FASTA is required.")
+
+    reference: dict[str, str] = {}
+    for path in input_fasta_paths:
+        if not path.is_file():
+            raise FileNotFoundError(f"Reference FASTA not found: {path}")
+        is_valid, message = validate_fasta_format(path)
+        if not is_valid:
+            raise ValueError(f"Reference FASTA validation failed for {path}: {message}")
+        for header, sequence in read_fasta_records(path):
+            protein_id = header.split(maxsplit=1)[0]
+            if protein_id in reference and reference[protein_id] != sequence:
+                raise ValueError(f"Conflicting sequences for protein ID {protein_id!r} in {path}")
+            reference[protein_id] = sequence
+            yield path, protein_id, header, sequence
+
+
 def load_reference_fasta(input_fasta_paths: list[Path]) -> dict[str, str]:
     """Load validated reference proteins, rejecting conflicting accessions.
 
@@ -381,19 +413,4 @@ def load_reference_fasta(input_fasta_paths: list[Path]) -> dict[str, str]:
     dict of str to str
         Protein accessions and sequences from every supplied reference.
     """
-    if not input_fasta_paths:
-        raise ValueError("At least one reference FASTA is required.")
-
-    reference: dict[str, str] = {}
-    for path in input_fasta_paths:
-        if not path.is_file():
-            raise FileNotFoundError(f"Reference FASTA not found: {path}")
-        is_valid, message = validate_fasta_format(path)
-        if not is_valid:
-            raise ValueError(f"Reference FASTA validation failed for {path}: {message}")
-        for protein_id, sequence in parse_fasta(path).items():
-            if protein_id in reference and reference[protein_id] != sequence:
-                raise ValueError(f"Conflicting sequences for protein ID {protein_id!r} in {path}")
-            reference[protein_id] = sequence
-
-    return reference
+    return {identifier: sequence for _, identifier, _, sequence in read_reference_records(input_fasta_paths)}

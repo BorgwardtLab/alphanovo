@@ -25,6 +25,7 @@ dependencies = [
     "hydra-core",
     "pyprojroot",
     "GPUtil",
+    "huggingface-hub",
     "loguru",
     "typer",
     # Decoding hooks into generate() internals that later transformers releases changed.

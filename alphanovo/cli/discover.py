@@ -1,6 +1,7 @@
 """Find peptide sequences missing from an experimental FASTA."""
 
 import json
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -8,11 +9,21 @@ from typing import Annotated
 
 import pandas as pd
 import typer
+from huggingface_hub import hf_hub_download
 
-from alphanovo.discovery.database import CATALOGUE_RANKING, Collection, cache_root, checksum, fasta_records, install
-from alphanovo.discovery.index import MIN_LENGTH, build_index, read_manifest
-from alphanovo.discovery.report import reference_misses, select_predictions, write_report
-from alphanovo.utils.fasta_mapping import load_reference_fasta
+from alphanovo.discovery.database import (
+    CATALOGUE_RANKING,
+    Collection,
+    cache_root,
+    checksum,
+    fasta_records,
+    human_fasta,
+    install,
+    report_path,
+)
+from alphanovo.discovery.index import build_index, read_manifest
+from alphanovo.discovery.report import match_fasta, select_predictions, write_report
+from alphanovo.utils.fasta_mapping import read_reference_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 app = typer.Typer(no_args_is_help=True)
@@ -21,7 +32,8 @@ index = typer.Typer(no_args_is_help=True)
 app.add_typer(db, name="db", help="Manage local reference collections.")
 app.add_typer(index, name="index", help="Build a reusable FASTA index.")
 
-Fastas = Annotated[list[Path], typer.Option("--fasta", exists=True, dir_okay=False, help="Repeat for multiple FASTAs.")]
+FASTA = typer.Option("--fasta", exists=True, dir_okay=False, help="Repeat for multiple FASTAs.")
+MODEL_REVISION = "cf86cb605d4497d0f0ad978373215d25d3b3b799"
 
 
 @db.command("install")
@@ -47,7 +59,7 @@ def list_databases() -> None:
 
 
 @index.command("build")
-def build(fasta: Fastas, output: Annotated[Path, typer.Option("--output")]) -> None:
+def build(fasta: Annotated[list[Path], FASTA], output: Annotated[Path, typer.Option("--output")]) -> None:
     """Index local FASTAs in a new directory. No network access is required."""
     files = {path.name: path for path in fasta}
     if len(files) != len(fasta):
@@ -56,9 +68,14 @@ def build(fasta: Fastas, output: Annotated[Path, typer.Option("--output")]) -> N
     typer.echo(output)
 
 
-def _predict(path: Path, checkpoint: Path, output: Path) -> Path:
-    if path.suffix.lower() == ".csv":
-        return path
+def _checkpoint() -> Path:
+    local = Path("checkpoints/alphanovo.ckpt")
+    if local.is_file():
+        return local
+    return Path(hf_hub_download("MannLabs/alphanovo", "alphanovo.ckpt", revision=MODEL_REVISION))
+
+
+def _predict(path: Path, checkpoint: Path, output: Path) -> None:
     # Keep model imports and accelerator state out of the database and CSV commands.
     command = [
         sys.executable,
@@ -72,7 +89,6 @@ def _predict(path: Path, checkpoint: Path, output: Path) -> Path:
     if path.suffix.lower() == ".mgf":
         command.append("inference.precursor_match_mode=ppm")
     subprocess.run(command, check=True)  # noqa: S603 - fixed module and argument names, no shell
-    return output / f"{path.stem}_predictions.csv"
 
 
 def _indexes(names: list[str]) -> list[Path]:
@@ -105,25 +121,104 @@ def _ranking(preferred: list[str], directories: list[Path]) -> list[str]:
 
 
 def _search_peptides(search: Path) -> set[str]:
-    delimiter = "\t" if search.name.lower().endswith((".tsv", ".tsv.gz")) else ","
+    name = search.name.lower().removesuffix(".gz")
+    delimiter = "\t" if name.endswith((".tsv", ".txt")) else ","
     try:
-        table = pd.read_csv(search, sep=delimiter, usecols=["sequence"], keep_default_na=False)
-    except ValueError as exc:
-        raise typer.BadParameter("Search results need an unmodified 'sequence' column") from exc
-    return set(table.sequence.map(normalize_peptide_sequence))
+        table = pd.read_csv(
+            search,
+            sep=delimiter,
+            usecols=lambda column: column in ("sequence", "Sequence", "Reverse"),
+            keep_default_na=False,
+        )
+    except pd.errors.EmptyDataError as exc:
+        raise typer.BadParameter(f"Empty search file: {search}", param_hint="--search") from exc
+    columns = table.columns.intersection(["sequence", "Sequence"])
+    if len(columns) != 1:
+        raise typer.BadParameter(
+            "Supply exactly one unmodified 'sequence' or 'Sequence' column.", param_hint="--search"
+        )
+    if "Reverse" in table:
+        table = table[table["Reverse"] != "+"]
+    return set(table[columns[0]].map(normalize_peptide_sequence))
+
+
+def _report_options(
+    fasta: list[Path], indexes: list[str], rank: list[str], search: Path | None, predicted_error: float
+) -> list[str]:
+    options = [] if fasta else ["--human"]
+    for path in fasta:
+        options.extend(["--fasta", str(path)])
+    for name in indexes:
+        options.extend(["--index", name])
+    for catalogue in rank:
+        options.extend(["--rank", catalogue])
+    if search is not None:
+        options.extend(["--search", str(search)])
+    return [*options, "--predicted-error", str(predicted_error)]
+
+
+def _rerun_directory(output: Path) -> Path:
+    base = output.parent / f"{output.name or 'discovery'}-rerun"
+    destination = base
+    number = 2
+    while destination.exists(follow_symlinks=False):
+        destination = base.with_name(f"{base.name}-{number}")
+        number += 1
+    return destination
+
+
+def _check_output(
+    output: Path, inputs: list[Path], acquisitions: dict[Path, Path], checkpoint: Path | None, options: list[str]
+) -> None:
+    if not output.exists(follow_symlinks=False) or (output.is_dir() and not any(output.iterdir())):
+        return
+
+    reusable: dict[Path, Path] = {}
+    for path, prediction in acquisitions.items():
+        for candidate in (prediction, prediction.with_suffix(".csv.gz")):
+            if candidate.is_file() and candidate.stat().st_size:
+                reusable[path] = candidate
+                break
+    if len(acquisitions) == len(inputs) and not reusable:
+        raise typer.BadParameter(
+            f"Choose an empty output directory. No matching predictions found in {output}.", param_hint="--output"
+        )
+
+    command = ["alphanovo", "discover", *(str(reusable.get(path, path)) for path in inputs), *options]
+    typer.echo(f"Choose an empty output directory. {output} already exists.", err=True)
+    if len(reusable) < len(acquisitions):
+        if checkpoint is not None:
+            command.extend(["--checkpoint", str(checkpoint)])
+        typer.echo("This command reuses saved predictions and runs inference for the remaining acquisitions.", err=True)
+    else:
+        typer.echo("This command reuses the saved predictions and skips inference.", err=True)
+    typer.echo(shlex.join([*command, "--output", str(_rerun_directory(output))]), err=True)
+    raise typer.Exit(code=2)
 
 
 @app.command()
 def discover(  # noqa: PLR0913 - CLI options
-    inputs: Annotated[list[Path], typer.Argument(exists=True, help="DDA acquisitions or AlphaNovo prediction CSVs.")],
-    fasta: Fastas,
+    inputs: Annotated[
+        list[Path], typer.Argument(exists=True, help="DDA acquisitions or AlphaNovo predictions (.csv or .csv.gz).")
+    ],
+    *,
+    fasta: Annotated[list[Path] | None, FASTA] = None,
+    human: Annotated[bool, typer.Option("--human", help="Use the primary UniProt human proteome.")] = False,
     output: Annotated[Path, typer.Option()] = Path("discovery"),
-    checkpoint: Annotated[Path, typer.Option()] = Path("checkpoints/alphanovo.ckpt"),
+    checkpoint: Annotated[
+        Path | None,
+        typer.Option(help="Model weights. Defaults to checkpoints/alphanovo.ckpt or the cached Hugging Face model."),
+    ] = None,
     indexes: Annotated[
         list[str] | None, typer.Option("--index", help="Collection name or index directory. Repeat to combine.")
     ] = None,
     search: Annotated[
-        Path | None, typer.Option(exists=True, dir_okay=False, help="Filtered search results with a sequence column.")
+        Path | None,
+        typer.Option(
+            exists=True,
+            dir_okay=False,
+            help="CSV or TSV/TXT with sequence or Sequence. MaxQuant Reverse '+' rows are excluded. Gzip supported.",
+        ),
     ] = None,
     predicted_error: Annotated[float, typer.Option(min=0, max=1)] = 0.05,
     rank: Annotated[
@@ -131,35 +226,48 @@ def discover(  # noqa: PLR0913 - CLI options
         typer.Option(help="Catalogue to list first for peptides found in several. Repeat in order of preference."),
     ] = None,
 ) -> None:
-    """Explain reference misses of at least ten residues. Downloads the default collection on first use."""
-    acquisitions = [path for path in inputs if path.suffix.lower() != ".csv"]
+    """Compare DDA data or predictions with --human or --fasta. Download missing references and weights on first use."""
+    if human == bool(fasta):
+        raise typer.BadParameter("Choose either --human or --fasta PATH.")
+    acquisitions = {
+        path: output / path.stem / f"{path.stem}_predictions.csv"
+        for path in inputs
+        if not path.name.lower().endswith((".csv", ".csv.gz"))
+    }
     if len({path.resolve() for path in inputs}) != len(inputs):
         raise typer.BadParameter("Each input may be supplied only once")
     if len({path.stem for path in acquisitions}) != len(acquisitions):
         raise typer.BadParameter("Use distinct DDA acquisition names")
-    if output.exists() and (not output.is_dir() or any(output.iterdir())):
-        raise typer.BadParameter(
-            "Choose an empty output directory. Reuse any finished *_predictions.csv files as inputs."
-        )
-    if acquisitions and not checkpoint.is_file():
+    names = indexes or (["default"] if acquisitions else [])
+    options = _report_options(fasta or [], names, rank or [], search, predicted_error)
+    _check_output(output, inputs, acquisitions, checkpoint, options)
+    if acquisitions and checkpoint is not None and not checkpoint.is_file():
         raise typer.BadParameter("DDA input needs --checkpoint pointing to the AlphaNovo weights")
-    reference = load_reference_fasta(fasta)
-    reference_hashes = {str(path): checksum(path) for path in fasta}
     reported = _search_peptides(search) if search else None
-    directories = _indexes(indexes or (["default"] if acquisitions else []))
+    fasta = fasta or [human_fasta()]
+    labels = {path: report_path(path) for path in fasta}
+    reference = {(labels[path], header): sequence for path, _, header, sequence in read_reference_records(fasta)}
+    reference_hashes = {str(label): checksum(path) for path, label in labels.items()}
+    directories = _indexes(names)
     ranking = _ranking(rank or [], directories)
     output.mkdir(parents=True, exist_ok=True)
-    predictions = [_predict(path, checkpoint, output / path.stem) for path in inputs]
+    if acquisitions:
+        weights = checkpoint or _checkpoint()
+        for path, prediction in acquisitions.items():
+            _predict(path, weights, prediction.parent)
+    predictions = [acquisitions.get(path, path) for path in inputs]
     accepted, cutoff = select_predictions(predictions, predicted_error)
-    missing = reference_misses(accepted, reference)
-    if not directories and any(len(p) >= MIN_LENGTH for p in missing):
+    matches = match_fasta(accepted, reference)
+    if not directories and matches.eligible:
         directories = _indexes(["default"])
-    write_report(accepted, missing, directories, output, reported, ranking)
-    metadata = {
+    write_report(accepted, matches, directories, output, reported, ranking)
+    metadata: dict[str, object] = {
         "reference_sha256": reference_hashes,
         "predicted_error": predicted_error,
         "score_cutoff": cutoff,
         "catalogue_ranking": ranking,
-        "indexes": {str(path): read_manifest(path) for path in directories},
+        "indexes": {str(report_path(path)): read_manifest(path) for path in directories},
     }
+    if acquisitions:
+        metadata["checkpoint_sha256"] = checksum(weights)
     (output / "indexes.json").write_text(json.dumps(metadata, indent=2))

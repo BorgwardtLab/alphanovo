@@ -197,6 +197,13 @@ PYRO_Q = f"[{GLN_PYRO}]"
             [{"mods": GLN_PYRO, "mod_sites": "1"}],
         ),
         (f"{PYRO_Q}WHYPTIDEK", "[QW]HYPTIDEK", "WQHYPTIDEK", ("alphanovo_1", "QWHYPTIDEK"), None),
+        (
+            f"{PYRO_Q}WHYPTIDEK",
+            "[HQW]YPTIDEK",
+            "WQHYPTIDEKGGQHWYPTIDEK",
+            ("alphanovo_nc_1", "QHWYPTIDEK"),
+            [{"mods": GLN_PYRO, "mod_sites": "1"}],
+        ),
     ],
 )
 def test_noncanonical_match_needs_a_spelling_the_predicted_form_fits(
@@ -270,18 +277,25 @@ def test_carbamidomethyl_amine_rule_keeps_reference_peptides_with_an_added_glyci
 def test_reference_forms_list_library_forms_and_keep_left_out_peptides_as_reference(extend_fasta_paths) -> None:
     """A form whose modification neither the library writes nor a reading explains is not listed."""
     fasta_path, predictions_path, output_path = extend_fasta_paths
-    write_fasta(fasta_path, {"prot1": "MKEFTPPVQAAYQKWWPEKTHDERSPEPTIDEKAA"})
+    write_fasta(fasta_path, {"prot1": "MKEFTPPVQAAYQKWWPEKTHDERSPEPTIDEKAAIWHHTFYNELR"})
     write_predictions(
         predictions_path,
         {
-            "peptide_prediction_detokenized_unmodified": ["QFTPPVQAAYQK", "WWPEGKTHDER", "SPEPTIDEK", "NEWPEPK"],
+            "peptide_prediction_detokenized_unmodified": [
+                "QFTPPVQAAYQK",
+                "WWPEGKTHDER",
+                "SPEPTIDEK",
+                "NEWPEPK",
+                "IWHHTYYNELR",
+            ],
             "peptide_prediction_detokenized": [
                 f"{PYRO_Q}FTPPVQAAYQK",
                 "WWPEGKTHDER",
                 "[Phospho@S]PEPTIDEK",
                 "NEWPEPK",
+                "IWHHTYYNELR",
             ],
-            "calibrated_score": [0.9] * 4,
+            "calibrated_score": [0.9] * 5,
         },
     )
     result = extend_fasta(
@@ -294,6 +308,12 @@ def test_reference_forms_list_library_forms_and_keep_left_out_peptides_as_refere
             "mods": GLU_PYRO,
             "mod_sites": "1",
             "peptide_prediction_detokenized": f"{PYRO_Q}FTPPVQAAYQK",
+        },
+        {
+            "sequence": "IWHHTFYNELR",
+            "mods": "Oxidation@F",
+            "mod_sites": "6",
+            "peptide_prediction_detokenized": "IWHHTYYNELR",
         },
         {
             "sequence": "WWPEKTHDER",

@@ -96,25 +96,69 @@ Going deeper:
 
 ### What did my FASTA miss?
 
-Use `alphanovo discover` with DDA files or existing AlphaNovo prediction CSVs. The lab FASTA stays fixed.
-The first run downloads about 177 MB of public reference data and builds a local index (about 1.4 GB).
-Peptide sequences and spectra stay on your machine.
+Compare a DDA run with the primary UniProt human proteome.
 
 ```bash
-alphanovo discover sample.raw --fasta lab.fasta --checkpoint checkpoints/alphanovo.ckpt
-alphanovo discover results/run_predictions.csv --fasta lab.fasta --output review
+alphanovo discover sample.raw --human
 ```
+
+AlphaNovo uses `checkpoints/alphanovo.ckpt` if present. Otherwise it downloads and caches the model
+from [Hugging Face](https://huggingface.co/MannLabs/alphanovo). Use `--checkpoint` to select other weights.
+The first run also downloads about 177 MB of reference data and builds a local index (about 1.4 GB).
+Results go to `discovery/`. Spectra and peptides stay on your machine.
+
+For your own reference, replace `--human` with `--fasta lab.fasta`. You can also start from existing
+predictions (`.csv` or `.csv.gz`) and compare them with a previous search.
+
+```bash
+alphanovo discover run_predictions.csv.gz --fasta lab.fasta --search filtered_msms.txt --output review
+```
+
+Prediction files skip inference and the model download. If the output directory already contains results, `discover` leaves them intact.
+When it finds matching predictions, it prints a command to reuse them in a fresh directory.
 
 Pass multiple acquisitions together to pool rank-zero predictions at a mean predicted error target of 5%
 (`--predicted-error 0.05`). This model estimate is distinct from a measured false discovery rate.
 Errors can concentrate among reference misses. The pooled target does not apply to that subset.
-Repeat `--fasta` for several reference files. Supply a filtered CSV or TSV with an unmodified `sequence` column
-via `--search` to flag peptide overlap with a prior search across the cohort.
+Repeat `--fasta` for several reference files. Use `--search` to flag peptide overlap with a prior search across the cohort.
+Supply filtered results as CSV or tab-separated `.tsv` or `.txt`, optionally gzipped. The unmodified peptide column
+can be named `sequence` or `Sequence`. Pass MaxQuant's `peptides.txt` directly. AlphaNovo excludes
+rows marked `+` in the `Reverse` column and keeps target peptides, including contaminants.
+`in_search` refers to the predicted backbone. A match to a different reference sequence does not change it.
 
-Start with `peptides.tsv` and trace predictions to spectra in `spectra.tsv`. Matching ignores modifications
-and treats I and L as equivalent. Only missing backbones of at least ten residues enter the external search.
+Before searching additional libraries, `discover` checks whether the primary FASTA can explain each
+prediction using the same rules as `extend_fasta`. For example, `EDEHGFISR` can come from `QDEHGFISR`
+after deamidation of its first residue. Oxidation of phenylalanine gives the same mass as tyrosine.
+The check also considers N-terminal pyroglutamate, carbamidomethylation and mass-equivalent residue
+combinations. It allows up to two substitutions and keeps the predicted modifications at compatible
+sites. Keep `sequence_with_bags` when exporting predictions. It identifies stretches where the fragment
+ions leave the residue order ambiguous. A reordered sequence must accommodate an observed modification
+pattern to count as a match. Without this column the check skips residue-order ambiguities.
+
+An alternative that fits any observed form gives the backbone the status `reference_alternative`.
+Its spectra stay in the report. It contributes no candidates, proteins or species to the additional
+library results. The modification columns describe how the reference could explain the prediction.
+An unresolved sequence with only unsearchable ambiguity patterns has status `unresolved_bags`.
+The six-residue minimum applies to the additional libraries. Shorter peptides can still match the
+reference directly or through an alternative reading.
+
+Join the reports on `peptide`, the unmodified backbone with I and L treated as equivalent.
+
+| Report | What it shows |
+|---|---|
+| `peptides.tsv` | One row per backbone. `spectra` counts accepted spectra and `n_acquisitions` counts distinct source files. `best_sequence` preserves the model’s unmodified spelling from the highest-scoring spectrum. |
+| `spectra.tsv` | Each accepted spectrum, including `prec_mz` and `prec_charge` when supplied. Match `best_source_file` and `best_spec_idx` to `source_file` and `spec_idx` here. Ties use the first spectrum in this table. |
+| `reference_matches.tsv` | Every direct match in the supplied FASTAs. Each row retains the FASTA path, accession, gene when annotated by `GN=`, and full header. |
+| `reference_alternatives.tsv` | The original prediction and each compatible `reference_peptide`, protein, `mods` and `mod_sites`. Sites are one-based with 0 for the N-terminus and −1 for the C-terminus. A residue rearrangement can have empty modification fields. |
+| `matches.tsv` | Every placement in the additional collections for peptides of six or more residues left after the reference checks. `matched_sequence` preserves the protein spelling. `start` is one-based. |
+
+For Humsavar hits, `matches.tsv` gives the `variant_id`, `protein_change`, one-based `variant_site` and
+`rsid` when available. `reference_peptide` is the corresponding sequence in the parent Swiss-Prot protein.
+Join `reference_key` to `peptides.tsv` on `peptide` to check whether the reference form was also observed.
+For observed forms, `reference_matches.tsv` shows which supplied FASTAs contain the backbone.
+
 `sources.tsv` ranks organisms or unlabelled FASTAs by distinct peptide count, breaking ties by the count of peptides
-exclusive to each source among the searched collections. `matches.tsv` reports all matching annotations and one-based positions.
+exclusive to each source among the searched collections.
 The `catalogues` column of `peptides.tsv` lists every catalogue a peptide matched. Curated canonical proteins come
 first, then unreviewed proteins, contaminants, substitutions, antibodies and Ribo-seq ORFs. Local FASTAs follow alphabetically.
 Repeat `--rank` to move catalogues to the front, for example `--rank nuORFdb --rank "GENCODE Ribo-seq ORFs"`.
@@ -127,7 +171,9 @@ The default index combines [Swiss-Prot and its annotated splice isoforms](https:
 the [human reference and additional proteins](https://www.uniprot.org/proteomes/UP000005640),
 [Humsavar](https://ftp.uniprot.org/pub/databases/uniprot/current_release/knowledgebase/variants/humsavar.txt)
 single substitutions spanning the queried site, and the cRAP and Hao contaminant lists.
-`indexes.json` records the reference checksums, pooled score cutoff and snapshots used. UniProt data are provided by the UniProt Consortium under CC BY 4.0.
+`indexes.json` records the reference checksums, pooled score cutoff, snapshots and, when inference runs,
+the model checksum. Built-in reference paths are relative to the collection cache.
+UniProt data are provided by the UniProt Consortium under CC BY 4.0.
 
 ```bash
 alphanovo db list

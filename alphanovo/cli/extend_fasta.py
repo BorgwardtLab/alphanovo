@@ -436,7 +436,7 @@ def filter_novel_peptides(
     canonical = match_reference(
         PeptideEvidence(unique_peptides, peptide_to_bag, data.peptide_to_modified), explaining, options, workers
     )
-    forms, formed, left_out = reference_form_rows(canonical, data.peptide_to_modified, explaining, options)
+    forms, formed, left_out = reference_form_rows(canonical, data.peptide_to_modified, options)
     unexplained = [
         peptide for peptide in unique_peptides if peptide not in formed and peptide not in canonical.unsearchable
     ]
@@ -614,7 +614,7 @@ def main(  # noqa: PLR0913
     ),
     mass_equiv: bool = typer.Option(  # noqa: FBT001
         default=True,
-        help="Remove peptides whose mass-equivalent variant is a subsequence of the reference FASTA.",
+        help="Check mass-equivalent reference sequences, including deamidation of N/Q and oxidation of F.",
     ),
     mass_equiv_max_substitutions: int = typer.Option(
         2,

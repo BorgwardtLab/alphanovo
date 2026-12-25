@@ -18,12 +18,13 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from alphanovo.discovery.antibodies import is_antibody_annotation
-from alphanovo.discovery.index import INDEX_VERSION, Protein, build_index
+from alphanovo.discovery.index import INDEX_VERSION, Protein, build_index, read_manifest
 from alphanovo.utils.io import read_fasta_records
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 UNIPROT = "https://ftp.uniprot.org/pub/databases/uniprot/current_release/knowledgebase"
 HUMAN = "reference_proteomes/Eukaryota/UP000005640/UP000005640_9606"
+HUMAN_FASTA = f"{HUMAN}.fasta.gz"
 CONTAMINANTS = Path(__file__).resolve().parents[1] / "contaminants"
 NCBI = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 ANTIBODIES = "txid9606[Organism:noexp] AND (immunoglobulin[Title] OR antibody[Title])"
@@ -60,9 +61,22 @@ def cache_root() -> Path:
     return (cache if cache.is_absolute() else Path.home() / ".cache") / "alphanovo" / "references"
 
 
+def report_path(path: Path) -> Path:
+    """Keep the collection and release in reports without including the user's cache directory."""
+    root = cache_root()
+    return path.relative_to(root) if path.is_relative_to(root) else path
+
+
 def checksum(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _download_session() -> requests.Session:
+    session = requests.Session()
+    retry = Retry(total=3, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504))
+    session.mount("https://", HTTPAdapter(max_retries=retry))
+    return session
 
 
 def _download(session: requests.Session, url: str, path: Path) -> Path:
@@ -84,6 +98,52 @@ def fasta_records(files: dict[str, Path]) -> Iterator[Protein]:
             raise ValueError(f"No FASTA records in {path}")
 
 
+def protein_accession(header: str) -> str:
+    """Extract a protein identifier without dropping UniProt isoform suffixes.
+
+    Parameters
+    ----------
+    header : str
+        FASTA header without the leading greater-than sign.
+
+    Returns
+    -------
+    str
+        The accession for Swiss-Prot and TrEMBL entries, otherwise the first token.
+    """
+    identifier = header.split(maxsplit=1)[0]
+    if identifier.startswith(("sp|", "tr|")):
+        return identifier.split("|")[1]
+    return identifier
+
+
+def parse_substitution(variant: str, change: str) -> tuple[str, int, str]:
+    """Decode a Humsavar protein substitution.
+
+    Parameters
+    ----------
+    variant : str
+        UniProt variant identifier.
+    change : str
+        Protein substitution in three-letter notation.
+
+    Returns
+    -------
+    tuple of str, int, str
+        Reference residue, one-based position and alternate residue.
+
+    Example
+    -------
+    >>> from alphanovo.discovery.database import parse_substitution
+    >>> parse_substitution("VAR_032830", "p.Ile290Val")
+    ('I', 290, 'V')
+    """
+    match = re.fullmatch(r"p\.([A-Z][a-z]{2})(\d+)([A-Z][a-z]{2})", change)
+    if not match:
+        raise ValueError(f"Unknown variant {variant} {change}")
+    return seq1(match[1]), int(match[2]), seq1(match[3])
+
+
 def _with_variants(proteins: Iterator[Protein], path: Path) -> Iterator[Protein]:
     """Index each human substitution separately. Record the site that a hit must span."""
     changes = defaultdict(list)
@@ -97,12 +157,9 @@ def _with_variants(proteins: Iterator[Protein], path: Path) -> Iterator[Protein]
         yield protein
         if protein.source != "Swiss-Prot":
             continue
-        accession = protein.header.split("|")[1]
+        accession = protein_accession(protein.header)
         for variant, change, dbsnp in changes.get(accession, []):
-            match = re.fullmatch(r"p\.([A-Z][a-z]{2})(\d+)([A-Z][a-z]{2})", change)
-            if not match:
-                raise ValueError(f"Unknown variant {variant} {change}")
-            original, site, alternate = seq1(match[1]), int(match[2]), seq1(match[3])
+            original, site, alternate = parse_substitution(variant, change)
             sequence = protein.sequence
             if sequence[site - 1] != original:
                 raise ValueError(f"Swiss-Prot residue mismatch for {variant}")
@@ -121,6 +178,23 @@ def _release() -> str:
     return match[1]
 
 
+def human_fasta() -> Path:
+    """Return the primary human proteome from the active default collection."""
+    directory = install(Collection.DEFAULT)
+    sources = read_manifest(directory)["sources"]
+    path = directory / Path(HUMAN_FASTA).name
+    if not path.is_file():
+        # Older indexes recorded the checksum but discarded the original FASTA.
+        with tempfile.TemporaryDirectory(dir=directory) as temp, _download_session() as session:
+            download = _download(session, f"{UNIPROT}/{HUMAN_FASTA}", Path(temp) / path.name)
+            if checksum(download) != sources["Human"]:
+                raise ValueError(
+                    "The human FASTA has changed. Run 'alphanovo db update' or use --fasta with your original file."
+                )
+            download.replace(path)
+    return path
+
+
 def _uniprot(
     directory: Path, session: requests.Session, collection: Collection, release: str
 ) -> tuple[Iterator[Protein], dict[str, str]]:
@@ -129,7 +203,7 @@ def _uniprot(
         sources["TrEMBL"] = "complete/uniprot_trembl.fasta.gz"
     else:
         sources["Isoforms"] = "complete/uniprot_sprot_varsplic.fasta.gz"
-        sources["Human"] = f"{HUMAN}.fasta.gz"
+        sources["Human"] = HUMAN_FASTA
         sources["Human additional"] = f"{HUMAN}_additional.fasta.gz"
         sources["Humsavar"] = "variants/humsavar.txt"
     files = {}
@@ -197,10 +271,7 @@ def install(collection: Collection, *, update: bool = False) -> Path:
         case _:
             release = _release()
     output = root / f"{release}-v{INDEX_VERSION}"
-    with tempfile.TemporaryDirectory(dir=root) as temp, requests.Session() as session:
-        # The EBI and NCBI servers intermittently refuse connections.
-        retry = Retry(total=3, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504))
-        session.mount("https://", HTTPAdapter(max_retries=retry))
+    with tempfile.TemporaryDirectory(dir=root) as temp, _download_session() as session:
         staging = Path(temp)
         if not output.exists():
             match collection:
@@ -211,7 +282,12 @@ def install(collection: Collection, *, update: bool = False) -> Path:
                     records, sources = _noncanonical(staging, session)
                 case _:
                     records, sources = _uniprot(staging, session, collection, release)
-            build_index(output, records, sources)
+            snapshot = staging / "index"
+            build_index(snapshot, records, sources)
+            if "Human" in sources:
+                primary = staging / Path(HUMAN_FASTA).name
+                primary.rename(snapshot / primary.name)
+            snapshot.rename(output)
         pointer = staging / "current"
         pointer.write_text(output.name)
         pointer.replace(current)

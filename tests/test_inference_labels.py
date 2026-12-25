@@ -227,8 +227,8 @@ def test_controller_only_loads_targets_for_requested_metrics(inference_input, te
     assert all((batch["gt_tokens"] is not None) == compute_metrics for batch in observed)
 
 
-@pytest.mark.parametrize("inference_input", ["streaming"], indirect=True)
-def test_streaming_inference_writes_decoded_candidates_without_bags(inference_input, test_config, alphabet, tmp_path):
+@pytest.fixture
+def streaming_export(inference_input, test_config, alphabet, tmp_path):
     datamodule, paths = inference_input(None)
     datamodule.setup("predict")
     tokens = alphabet.encode("AMK", "Oxidation@M", "2")
@@ -240,17 +240,39 @@ def test_streaming_inference_writes_decoded_candidates_without_bags(inference_in
     config.inference.peak_path = str(paths[0])
     config.inference.output_path = str(tmp_path)
     config.inference.save_speclib = False
-    with patch.object(inference, "ModelController") as controller:
-        controller.return_value.predict_prepared.return_value = ([predictions], timedelta(0))
-        controller.return_value.prediction_blocks.return_value = iter([predictions])
-        controller.return_value.model.alphabet = alphabet
-        controller.return_value.datamodule = datamodule
-        inference.main.__wrapped__(config)
 
-    exported = pd.read_csv(tmp_path / f"{paths[0].stem}_predictions.csv")
-    assert exported[PREDICTION_COLUMN_PEPTIDE_MODIFIED].item() == alphabet.decode(tokens)
+    def run(blocks):
+        with patch.object(inference, "ModelController") as controller:
+            controller.return_value.predict_prepared.return_value = ([predictions], timedelta(0))
+            controller.return_value.prediction_blocks.return_value = blocks
+            controller.return_value.model.alphabet = alphabet
+            controller.return_value.datamodule = datamodule
+            inference.main.__wrapped__(config)
+
+    return run, predictions, tmp_path / f"{paths[0].stem}_predictions.csv"
+
+
+@pytest.mark.parametrize("inference_input", ["streaming"], indirect=True)
+def test_streaming_inference_writes_decoded_candidates_without_bags(streaming_export, alphabet):
+    run, predictions, path = streaming_export
+    run(iter([predictions]))
+    exported = pd.read_csv(path)
+    assert exported[PREDICTION_COLUMN_PEPTIDE_MODIFIED].item() == alphabet.decode(predictions.peptide_prediction.item())
     assert exported[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].item() == "AMK"
     assert PREDICTION_COLUMN_BAGS not in exported
+
+
+@pytest.mark.parametrize("inference_input", ["streaming"], indirect=True)
+def test_interrupted_export_does_not_publish_partial_predictions(streaming_export):
+    run, predictions, path = streaming_export
+
+    def interrupted_blocks():
+        yield predictions
+        raise RuntimeError("interrupted after first block")
+
+    with pytest.raises(RuntimeError, match="interrupted after first block"):
+        run(interrupted_blocks())
+    assert not path.exists()
 
 
 @pytest.mark.parametrize("inference_input", ["in_memory"], indirect=True)

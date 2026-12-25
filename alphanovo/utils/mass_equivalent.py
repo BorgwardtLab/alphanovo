@@ -2,8 +2,8 @@
 
 De novo sequencing can confuse mass-equivalent amino acid combinations:
 single AA <-> di-AA pairs (e.g. N <-> GG, Q <-> AG) and di-AA <-> di-AA
-pairs (e.g. AD <-> EG), plus one-directional deamidation reversions
-(predicted D -> reference N, predicted E -> reference Q). Carbamidomethyl on
+pairs (e.g. AD <-> EG), plus one-directional readings of deamidated N/Q
+as D/E and hydroxylated F as Y. Carbamidomethyl on
 a peptide N-terminus or an amine side chain has the composition of a glycine residue, so a
 prediction can also carry one glycine that the reference lacks. N-terminal pyroglutamate from
 Q is the molecule pyroglutamate from E forms, so a predicted pyroglutamate reads as either.
@@ -31,9 +31,10 @@ AA_MASS: dict[str, float] = {
     aa: float(mass) for aa, mass in zip(STANDARD_AMINO_ACIDS, calc_AA_masses(STANDARD_AMINO_ACIDS), strict=True)
 }
 CAM_MODIFICATION = "Carbamidomethyl@C"
-DEAMIDATION_READINGS: dict[tuple[str, str], str] = {
+RESIDUE_READINGS: dict[tuple[str, str], str] = {
     ("D", "N"): "Deamidated@N",
     ("E", "Q"): "Deamidated@Q",
+    ("Y", "F"): "Oxidation@F",
 }
 # Alkylation of cysteines with iodoacetamide or chloroacetamide also adds carbamidomethyl to
 # peptide N-termini and to lysine and histidine side chains. The group has the composition of a
@@ -47,7 +48,7 @@ CARBAMIDOMETHYL_READINGS: dict[tuple[str, str], str] = {
     ("GH", "H"): "Carbamidomethyl@H",
     ("HG", "H"): "Carbamidomethyl@H",
 }
-READINGS: dict[tuple[str, str], str] = DEAMIDATION_READINGS | CARBAMIDOMETHYL_READINGS
+READINGS: dict[tuple[str, str], str] = RESIDUE_READINGS | CARBAMIDOMETHYL_READINGS
 PYROGLUTAMATE: dict[str, str] = {"Q": "Gln->pyro-Glu@Q^Any_N-term", "E": "Glu->pyro-Glu@E^Any_N-term"}
 
 type Form = tuple[tuple[int, str], ...]
@@ -134,11 +135,9 @@ def build_swap_table() -> dict[str, tuple[str, ...]]:
     replace it. Both sides are I/L-normalized, since I and L are indistinguishable
     by mass, so lookups work directly on normalized peptides.
 
-    Deamidation reversions are included one-directionally: a predicted D or E
-    may be a deamidated N or Q (a deamidated residue is mass-identical to its
-    acidic counterpart, so the model transcribes it as D/E), hence D -> N and
-    E -> Q. The reverse direction is excluded - an unmodified N or Q weighs
-    0.984 Da less than D or E, so a predicted N/Q is never a reference D/E.
+    A predicted D or E can be a deamidated N or Q. A predicted Y can be a
+    hydroxylated F. These readings go from the prediction to the reference
+    residue that carries the modification.
 
     Returns
     -------
@@ -151,7 +150,7 @@ def build_swap_table() -> dict[str, tuple[str, ...]]:
         equivalent = normalize_peptide_sequence(replacement)
         if fragment != equivalent:
             table[fragment].add(equivalent)
-    for fragment, equivalent in DEAMIDATION_READINGS:
+    for fragment, equivalent in RESIDUE_READINGS:
         table[fragment].add(equivalent)
     return {fragment: tuple(sorted(values)) for fragment, values in table.items()}
 
@@ -615,8 +614,8 @@ def reference_forms(
     """Place a predicted modification form on the reference spelling that explains the prediction.
 
     The substitutions of :func:`variant_map` are replayed on the predicted form until it spells
-    the reference. A mass-equivalent swap writes unmodified residues, a deamidation or
-    carbamidomethyl reading puts its modification on the residue it writes or on the N-terminus,
+    the reference. A mass-equivalent swap writes unmodified residues, a modification
+    reading puts its modification on the residue it writes or on the N-terminus,
     and a predicted pyroglutamate is also read as the pyroglutamate of the other residue that
     forms it. A modified residue is never rewritten, only moved by a swap that reorders it with
     its neighbour, and the first residue of a pyroglutamate prediction stays in place, so the

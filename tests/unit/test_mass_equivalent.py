@@ -231,6 +231,8 @@ def _mass(sequence: str, form: tuple[tuple[int, str], ...]) -> float:
 @pytest.mark.parametrize(
     ("peptide", "form", "reference", "options", "expected"),
     [
+        ("IWHHTYYNELR", (), "IWHHTFYNELR", {}, {((6, "Oxidation@F"),)}),
+        ("IWHHTFYNELR", (), "IWHHTYYNELR", {}, set()),
         ("QFTPPVQAAYQK", ((1, PYRO_Q),), "EFTPPVQAAYQK", {}, {((1, PYRO_E),)}),
         ("EFTPPVQAAYQK", ((1, PYRO_E),), "QFTPPVQAAYQK", {}, {((1, PYRO_Q),)}),
         ("QFTPPVQAAYQK", ((1, PYRO_Q),), "QFTPPVQAAYQK", {}, {((1, PYRO_Q),)}),

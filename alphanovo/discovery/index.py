@@ -12,9 +12,9 @@ import numpy as np
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 INDEX_VERSION = 1  # Bump when the format or bundled reference recipe changes.
+MIN_PEPTIDE_LENGTH = 6
 SEED = 6
 STRIDE = 5
-MIN_LENGTH = SEED + STRIDE - 1
 SHARD_RESIDUES = 128_000_000
 
 
@@ -76,23 +76,30 @@ def build_index(output: Path, records: Iterable[Protein], sources: dict[str, str
 
 
 def _search_shard(directory: Path, peptides: list[str]) -> Iterator[tuple[str, Protein, int]]:
-    """Every ten-residue window contains one aligned seed among its first five offsets."""
+    """Search the sampled seeds, then verify every residue of the full peptide."""
     seeds = np.load(directory / "seeds.npy", mmap_mode="r")
     positions = np.load(directory / "positions.npy", mmap_mode="r")
     starts, headers = np.load(directory / "starts.npy", mmap_mode="r").T
     queries = [peptide.encode("ascii") for peptide in peptides]
     probes = [query[i : i + SEED] for query in queries for i in range(STRIDE)]
     left = np.searchsorted(seeds, probes)
-    right = np.searchsorted(seeds, probes, side="right")
+    # A probe can end before the seed does. Include the whole prefix range.
+    right = np.searchsorted(seeds, [p.ljust(SEED, b"\xff") for p in probes], side="right")
     with (
         (directory / "sequences").open("rb") as file,
         mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as text,
         (directory / "headers").open("rb") as annotations,
     ):
-        for probe, (begin, end) in enumerate(zip(left, right, strict=True)):
-            index, offset = divmod(probe, STRIDE)
+        # The final partial seed was too short to store in the index.
+        last = len(seeds) * STRIDE
+        tail = text[last:].replace(b"L", b"I")
+        for i, (probe, begin, end) in enumerate(zip(probes, left, right, strict=True)):
+            index, offset = divmod(i, STRIDE)
             query = queries[index]
-            for position in positions[begin:end]:
+            candidates = positions[begin:end]
+            if tail.startswith(probe):
+                candidates = np.append(candidates, last)
+            for position in candidates:
                 start = int(position) - offset
                 if start < 0 or text[start : start + len(query)].replace(b"L", b"I") != query:
                     continue
@@ -113,9 +120,11 @@ def read_manifest(directory: Path) -> dict:
 
 
 def search_index(directory: Path, peptides: Iterable[str]) -> Iterator[tuple[str, Protein, int]]:
-    """Yield every matching annotation and one-based position, including overlapping hits."""
+    """Yield annotations and one-based positions for peptides of at least six residues."""
     manifest = read_manifest(directory)
-    queries = sorted({normalize_peptide_sequence(p) for p in peptides if len(p.strip()) >= MIN_LENGTH})
+    queries = sorted({normalize_peptide_sequence(p) for p in peptides if p.strip()})
+    if any(len(query) < MIN_PEPTIDE_LENGTH for query in queries):
+        raise ValueError(f"Discovery libraries require peptides of at least {MIN_PEPTIDE_LENGTH} residues.")
     if queries:
         for number in range(manifest["shards"]):
             yield from _search_shard(directory / str(number), queries)

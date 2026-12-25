@@ -23,6 +23,7 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
     format_metrics,
 )
+from alphanovo.utils.io import atomic_output_path
 from alphanovo.utils.prediction_speclib_writer import (
     SpecLibWriter,
     annotate_predictions,
@@ -114,7 +115,10 @@ def main(config: DictConfig) -> None:
     output_path.mkdir(parents=True, exist_ok=True)
     speclib_writer = SpecLibWriter(output_path / f"{name}.hdf")
     top_beams = []
-    with (output_path / f"{name}_predictions.csv").open("w", newline="") as csv_file:
+    with (
+        atomic_output_path(output_path / f"{name}_predictions.csv") as temporary,
+        temporary.open("w", newline="") as csv_file,
+    ):
         for index, block in enumerate(model_controller.prediction_blocks(predictions)):
             annotated, block_library = _annotate_block(block, config, model_controller.model.alphabet, speclib_flat)
             if block_library is not None:
