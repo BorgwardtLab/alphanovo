@@ -19,22 +19,22 @@
   "predicted_intensity_min": 0.01,
   "targets": [
     {
-      "name": "006_GENQSPVELHTK_2",
+      "name": "009_GENQSPVELHTK_2",
       "sequence": "GENQSPVELHTK",
       "mods": "",
       "mod_sites": "",
       "charge": 2,
       "source_file": "20210426_TIMS05_MaMu_SA_M725_AK_Rp0_D5_1_4386.d",
-      "spec_idx": 28451,
+      "spec_idx": 29753,
       "spectrum_file": "iss/spectra/20210426_TIMS05_MaMu_SA_M725_AK_Rp0_D5_1_4386.hdf",
       "outside_peak_range": [],
-      "matched_intensity_fraction": 0.1369096998187237,
+      "matched_intensity_fraction": 0.2012268544814268,
       "precursor_mz": 669.836047976605,
       "nce": 30.0,
       "scan_count": 1,
       "fragments_predicted": 14,
-      "fragments_found": 12,
-      "pearson": 0.9110736613352038
+      "fragments_found": 14,
+      "pearson": 0.9926397799536459
     }
   ]
 }
