@@ -19,8 +19,8 @@ from pathlib import Path
 import pandas as pd
 from loguru import logger
 
+from alphanovo.discovery.antibodies import is_antibody_annotation
 from alphanovo.utils.io import atomic_output_path, write_tsv_atomic
-from experiments.plasma.provenance.ncbi_antibody_annotations import is_antibody_annotation
 from experiments.plasma.provenance.provenance_common import PeptideMappingEvidence, read_mapping_evidence, sequence_id
 
 FIELDS = [

@@ -39,6 +39,8 @@ dependencies = [
     "comet-ml>=3.54.2",
     "watchdog>=6.0.0",
     "pyahocorasick",
+    "requests",
+    "biopython",
     "hydra-submitit-launcher",
     "alpharaw>=0.7.1",
 ]
@@ -52,6 +54,7 @@ Issues = "https://github.com/MannLabs/alphanovo/issues"
 Preprint = "https://doi.org/10.64898/2026.12.17.774742"
 
 [project.scripts]
+alphanovo = "alphanovo.cli.discover:app"
 alphanovo-inference = "alphanovo.cli.inference:main"
 
 [tool.setuptools.dynamic]
@@ -111,7 +114,7 @@ include = ["alphanovo*"]
 
 # alphanovo/config links to config/, so the Hydra configs ship inside the package.
 [tool.setuptools.package-data]
-alphanovo = ["config/**/*.yaml", "constants/*.yaml", "utils/figures/*.yaml"]
+alphanovo = ["config/**/*.yaml", "constants/*.yaml", "contaminants/*.fasta", "utils/figures/*.yaml"]
 
 # Package indexes reject git dependencies, so the published metadata names index releases;
 # the uv environment keeps the git revisions it was locked with.

@@ -14,11 +14,11 @@ from pathlib import Path
 import pandas as pd
 from loguru import logger
 
+from alphanovo.discovery.antibodies import is_antibody_annotation
 from alphanovo.utils.io import dict2json, write_tsv_atomic
 from alphanovo.utils.logging import configure_logging
 from experiments.plasma.provenance import framework_matching, mmseqs, reference_variants
 from experiments.plasma.provenance.framework_ncbi import prepare_ncbi_framework_pairs
-from experiments.plasma.provenance.ncbi_antibody_annotations import is_antibody_annotation
 from experiments.plasma.provenance.provenance_common import read_mapping_evidence, read_peptides
 from experiments.plasma.provenance.sequence_relation import scan_fastas
 
