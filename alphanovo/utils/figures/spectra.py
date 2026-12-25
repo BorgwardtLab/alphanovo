@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.artist import Artist
 from matplotlib.lines import Line2D
-from matplotlib.text import Annotation
+from matplotlib.text import Annotation, Text
 from matplotlib.transforms import Affine2D, Bbox, ScaledTranslation
 
 from alphanovo.utils.figures.colors import ION_COLORS, MUTED, xic_colors
@@ -212,8 +212,41 @@ def draw_fragment_labels(ax: plt.Axes, measured: pd.DataFrame, offsets: dict[str
         )
 
 
-def draw_mirror(ax: plt.Axes, table: pd.DataFrame, sequence: str | None, label_offsets: dict[str, float]) -> None:
-    """Mirror observed DIA fragment areas against their recorded prediction.
+def drop_overlapping_labels(ax: plt.Axes) -> None:
+    """Remove peak labels that overlap the label of a taller peak.
+
+    Figures without hand-set label offsets use this once the axes have their final size.
+
+    Parameters
+    ----------
+    ax : plt.Axes
+        Spectrum axes with peak labels drawn by :func:`draw_fragment_labels`.
+    """
+    ax.figure.canvas.draw()
+    renderer = ax.figure.canvas.get_renderer()
+    labels = [text for text in ax.texts if isinstance(text, Annotation) and text.arrow_patch is not None]
+    kept = []
+    for label in sorted(labels, key=lambda label: -label.xy[1]):
+        # The text box alone, since the full extent of an annotation includes its leader line.
+        box = Text.get_window_extent(label, renderer)
+        if any(box.overlaps(other) for other in kept):
+            label.remove()
+        else:
+            kept.append(box)
+
+
+def draw_mirror(  # noqa: PLR0913
+    ax: plt.Axes,
+    table: pd.DataFrame,
+    sequence: str | None,
+    label_offsets: dict[str, float],
+    *,
+    observed_label: str = "DIA",
+    predicted_label: str = "AlphaPeptDeep predicted",
+) -> None:
+    """Mirror observed fragment areas against their recorded prediction.
+
+    Predicted fragments without observed signal appear in the predicted half only.
 
     Parameters
     ----------
@@ -226,7 +259,10 @@ def draw_mirror(ax: plt.Axes, table: pd.DataFrame, sequence: str | None, label_o
         when the figure shows the coverage elsewhere.
     label_offsets : dict of str to float
         Horizontal label offsets in points.
+    observed_label, predicted_label : str
+        Names of the upper and lower half.
     """
+    observed = table[table.intensity > 0]
     # The coverage annotation occupies the space above the observed peak labels.
     ax.set_ylim(*((-1.5, 1.5) if sequence is None else (-1.4, 2.2)))
     ax.set_xlim(0, 1.08 * table.mz.max())
@@ -235,19 +271,19 @@ def draw_mirror(ax: plt.Axes, table: pd.DataFrame, sequence: str | None, label_o
         for series, group in table.groupby("series"):
             ax.vlines(group.mz, 0, sign * group[column], colors=ION_COLORS[series], linewidth=LW["large"])
     if sequence is not None:
-        draw_sequence_coverage(ax, sequence, table)
+        draw_sequence_coverage(ax, sequence, observed)
     ax.set_yticks([1.0, 0.5, 0, -0.5, -1.0])
     ax.set_yticklabels(["1.0", "0.5", "0", "\u22120.5", "\u22121.0"])
     ax.set_ylabel("intensity (a.u.)")
-    ax.annotate("DIA", (0.02, 0.98), xycoords="axes fraction", ha="left", va="top")
+    ax.annotate(observed_label, (0.02, 0.98), xycoords="axes fraction", ha="left", va="top")
     ax.annotate(
-        "AlphaPeptDeep predicted",
+        predicted_label,
         (0.98, 0.03),
         xycoords="axes fraction",
         ha="right",
         va="bottom",
     )
-    draw_fragment_labels(ax, table, label_offsets)
+    draw_fragment_labels(ax, observed, label_offsets)
 
 
 def draw_spectrum(
@@ -415,16 +451,19 @@ def draw_evidence(  # noqa: PLR0913
     sequence: str | None,
     title: str,
     layout: dict,
+    *,
+    observed_label: str = "DIA",
+    predicted_label: str = "AlphaPeptDeep predicted",
 ) -> None:
-    """Draw one DIA extraction as a mirror, its fragment mass errors and its elution profiles.
+    """Draw one extraction as a mirror, its fragment mass errors and its elution profiles.
 
     Parameters
     ----------
     axes : dict[str, plt.Axes]
         ``"mirror"``, ``"ppm"`` and ``"xic"`` axes; ``"ppm"`` shares the mirror's x axis.
     fragments : pd.DataFrame
-        Fragments with signal, as :func:`draw_mirror`, :func:`draw_mass_errors` and
-        :func:`draw_chromatograms` read them.
+        Fragments as :func:`draw_mirror`, :func:`draw_mass_errors` and :func:`draw_chromatograms`
+        read them. Fragments without observed signal appear in the predicted half only.
     xic : pd.DataFrame
         Retention time in minutes and one column per extracted fragment; only fragments in
         ``fragments`` are drawn.
@@ -435,10 +474,20 @@ def draw_evidence(  # noqa: PLR0913
         Mirror title.
     layout : dict
         ``fragment_label_offsets_pt`` and ``xic_legend`` placement.
+    observed_label, predicted_label : str
+        Names of the upper and lower half of the mirror.
     """
     mirror = axes["mirror"]
-    draw_mirror(mirror, prepare_mirror(fragments), sequence, layout["fragment_label_offsets_pt"])
+    draw_mirror(
+        mirror,
+        prepare_mirror(fragments),
+        sequence,
+        layout["fragment_label_offsets_pt"],
+        observed_label=observed_label,
+        predicted_label=predicted_label,
+    )
+    observed = fragments[fragments.observed_intensity > 0]
     mirror.tick_params(labelbottom=False)
     mirror.set_title(title)
-    draw_mass_errors(axes["ppm"], fragments, mirror.get_xlim())
-    draw_chromatograms(axes["xic"], xic.loc[:, ["rt_min", *fragments.fragment]], fragments, layout["xic_legend"])
+    draw_mass_errors(axes["ppm"], observed, mirror.get_xlim())
+    draw_chromatograms(axes["xic"], xic.loc[:, ["rt_min", *observed.fragment]], observed, layout["xic_legend"])

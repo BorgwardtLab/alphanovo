@@ -226,6 +226,11 @@ The analyses of the manuscript have their own instructions:
 - [Cross-species entrapment](https://github.com/MannLabs/alphanovo/blob/main/experiments/entrapment/README.md)
 - [Inference speed](https://github.com/MannLabs/alphanovo/blob/main/experiments/inference_speed/README.md)
 
+## Mirror plots
+
+`scripts/mirror_plot.py` compares measured fragment intensities with AlphaPeptDeep predictions. Use an AlphaNovo
+discovery report for individual DDA spectra, or a Thermo raw file for PRM and DIA targets. See [Mirror plots](docs/mirror_plot.md).
+
 ## Training
 
 `scripts/train.py` trains the model from the settings in [`config/train.yaml`](https://github.com/MannLabs/alphanovo/blob/main/config/train.yaml):
