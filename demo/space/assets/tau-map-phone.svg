@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="511" viewBox="0 0 360 511" role="img" aria-label="Ten MaxQuant peptides fit both human tau sequences. Only the longer entry shown, A0ACI8VNL5, contains the full AlphaNovo sequence PATTAYLHTEPESGK at residues 220–234. The first nine residues are in the 104-residue extension. EPESGK matches both.">
+<title>Big tau in astronaut muscle</title><desc>Ten MaxQuant peptides fit both human tau sequences. Only the longer entry shown, A0ACI8VNL5, contains the full AlphaNovo sequence PATTAYLHTEPESGK at residues 220–234. The first nine residues are in the 104-residue extension. EPESGK matches both.</desc>
+<rect width="360" height="511" fill="#fff"/>
+<text x="16.00" y="24" text-anchor="start" font-family="Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="700" fill="#14323b">Primary human FASTA</text>
+<text x="344.00" y="24" text-anchor="end" font-family="Helvetica Neue,Arial,sans-serif" font-size="15" font-weight="500" fill="#49626b">758 aa</text>
+<text x="16.00" y="45" text-anchor="start" font-family="Helvetica Neue,Arial,sans-serif" font-size="14" font-weight="400" fill="#49626b">P10636  Exon 4a-S</text>
+<rect x="16.00" y="66" width="288.43" height="10" rx="2" fill="#ccd9dc"/>
+<path d="M63.183294663573086 61v20" stroke="#14323b" stroke-width="1.8" fill="none"/>
+<rect x="25.37" y="64" width="7.13" height="14" rx="0" fill="#007869"/>
+<g data-hit="1" visibility="hidden"><path d="M28.937354988399072 57l-5 -7h10z" fill="#14323b"/></g>
+<rect x="32.98" y="64" width="8.27" height="14" rx="0" fill="#007869"/>
+<g data-hit="2" visibility="hidden"><path d="M37.11832946635731 57l-5 -7h10z" fill="#14323b"/></g>
+<rect x="80.17" y="64" width="4.85" height="14" rx="0" fill="#007869"/>
+<g data-hit="3" visibility="hidden"><path d="M82.58932714617168 57l-5 -7h10z" fill="#14323b"/></g>
+<rect x="88.16" y="64" width="5.23" height="14" rx="0" fill="#007869"/>
+<g data-hit="4" visibility="hidden"><path d="M90.77030162412993 57l-5 -7h10z" fill="#14323b"/></g>
+<rect x="98.05" y="64" width="7.51" height="14" rx="0" fill="#007869"/>
+<g data-hit="5" visibility="hidden"><path d="M101.80510440835266 57l-5 -7h10z" fill="#14323b"/></g>
+<rect x="120.50" y="64" width="5.99" height="14" rx="0" fill="#007869"/>
+<g data-hit="6" visibility="hidden"><path d="M123.49419953596288 57l-5 -7h10z" fill="#14323b"/></g>
+<rect x="139.53" y="64" width="4.85" height="14" rx="0" fill="#007869"/>
+<g data-hit="7" visibility="hidden"><path d="M141.94895591647332 57l-5 -7h10z" fill="#14323b"/></g>
+<rect x="243.40" y="64" width="3.33" height="14" rx="0" fill="#007869"/>
+<g data-hit="8" visibility="hidden"><path d="M245.06728538283062 57l-5 -7h10z" fill="#14323b"/></g>
+<rect x="271.18" y="64" width="5.61" height="14" rx="0" fill="#007869"/>
+<g data-hit="9" visibility="hidden"><path d="M273.9860788863109 57l-5 -7h10z" fill="#14323b"/></g>
+<rect x="283.36" y="64" width="3.33" height="14" rx="0" fill="#007869"/>
+<g data-hit="10" visibility="hidden"><path d="M285.02088167053364 57l-5 -7h10z" fill="#14323b"/></g>
+<path d="M63.183294663573086 84v19h15" stroke="#49626b" stroke-width="1.3" fill="none"/>
+<text x="84.18" y="108" text-anchor="start" font-family="Helvetica Neue,Arial,sans-serif" font-size="14" font-weight="400" fill="#49626b">Q directly precedes EPESGK</text>
+<text x="16.00" y="153" text-anchor="start" font-family="Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="700" fill="#14323b">Human additional</text>
+<text x="344.00" y="153" text-anchor="end" font-family="Helvetica Neue,Arial,sans-serif" font-size="15" font-weight="500" fill="#49626b">862 aa</text>
+<text x="16.00" y="174" text-anchor="start" font-family="Helvetica Neue,Arial,sans-serif" font-size="14" font-weight="400" fill="#49626b">A0ACI8VNL5  Exon 4a-L</text>
+<rect x="16.00" y="195" width="328.00" height="10" rx="2" fill="#ccd9dc"/>
+<rect x="63.18" y="192" width="39.57" height="16" rx="0" fill="#f4c27c"/>
+<rect x="99.33" y="189" width="5.71" height="22" rx="0" fill="#ae410e"/>
+<g data-hit="0" visibility="hidden"><path d="M102.18561484918793 186l-5 -7h10z" fill="#14323b"/></g>
+<rect x="25.37" y="193" width="7.13" height="14" rx="0" fill="#007869"/>
+<g data-hit="1" visibility="hidden"><path d="M28.937354988399072 186l-5 -7h10z" fill="#14323b"/></g>
+<rect x="32.98" y="193" width="8.27" height="14" rx="0" fill="#007869"/>
+<g data-hit="2" visibility="hidden"><path d="M37.11832946635731 186l-5 -7h10z" fill="#14323b"/></g>
+<rect x="119.74" y="193" width="4.85" height="14" rx="0" fill="#007869"/>
+<g data-hit="3" visibility="hidden"><path d="M122.16241299303944 186l-5 -7h10z" fill="#14323b"/></g>
+<rect x="127.73" y="193" width="5.23" height="14" rx="0" fill="#007869"/>
+<g data-hit="4" visibility="hidden"><path d="M130.34338747099767 186l-5 -7h10z" fill="#14323b"/></g>
+<rect x="137.62" y="193" width="7.51" height="14" rx="0" fill="#007869"/>
+<g data-hit="5" visibility="hidden"><path d="M141.37819025522043 186l-5 -7h10z" fill="#14323b"/></g>
+<rect x="160.07" y="193" width="5.99" height="14" rx="0" fill="#007869"/>
+<g data-hit="6" visibility="hidden"><path d="M163.06728538283062 186l-5 -7h10z" fill="#14323b"/></g>
+<rect x="179.10" y="193" width="4.85" height="14" rx="0" fill="#007869"/>
+<g data-hit="7" visibility="hidden"><path d="M181.52204176334106 186l-5 -7h10z" fill="#14323b"/></g>
+<rect x="282.98" y="193" width="3.33" height="14" rx="0" fill="#007869"/>
+<g data-hit="8" visibility="hidden"><path d="M284.64037122969836 186l-5 -7h10z" fill="#14323b"/></g>
+<rect x="310.76" y="193" width="5.61" height="14" rx="0" fill="#007869"/>
+<g data-hit="9" visibility="hidden"><path d="M313.55916473317865 186l-5 -7h10z" fill="#14323b"/></g>
+<rect x="322.93" y="193" width="3.33" height="14" rx="0" fill="#007869"/>
+<g data-hit="10" visibility="hidden"><path d="M324.5939675174014 186l-5 -7h10z" fill="#14323b"/></g>
+<path d="M63.183294663573086 214v5H102.75638051044083v-5" stroke="#ae410e" stroke-width="1.3" fill="none"/>
+<text x="82.97" y="237" text-anchor="middle" font-family="Helvetica Neue,Arial,sans-serif" font-size="14" font-weight="700" fill="#ae410e">+104 aa</text>
+<path d="M107.19 211l17 21h16" stroke="#ae410e" stroke-width="1.3" fill="none"/>
+<text x="146.19" y="237" text-anchor="start" font-family="Helvetica Neue,Arial,sans-serif" font-size="14" font-weight="700" fill="#ae410e">220–234</text>
+<rect x="16.00" y="263" width="15.00" height="9" rx="1" fill="#007869"/>
+<text x="39.00" y="273" text-anchor="start" font-family="Helvetica Neue,Arial,sans-serif" font-size="14" font-weight="400" fill="#14323b">10 MaxQuant peptides</text>
+<rect x="211.00" y="260" width="6.00" height="16" rx="0" fill="#ae410e"/>
+<text x="225.00" y="273" text-anchor="start" font-family="Helvetica Neue,Arial,sans-serif" font-size="14" font-weight="500" fill="#14323b">AlphaNovo</text>
+<path d="M16 293H344" stroke="#dce5e5" stroke-width="1" fill="none"/>
+<text x="16.00" y="325" text-anchor="start" font-family="Helvetica Neue,Arial,sans-serif" font-size="17" font-weight="700" fill="#14323b">Big tau (MAPT exon 4a)</text>
+<text x="16.00" y="380" text-anchor="start" font-family="Helvetica Neue,Arial,sans-serif" font-size="14" font-weight="700" fill="#14323b">4a-S</text>
+<text x="57.45" y="381" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="500" fill="#14323b">Q</text>
+<rect x="249.90" y="358" width="78.60" height="34" rx="2" fill="#dbeaf6"/>
+<text x="256.45" y="381" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#295d85">E</text>
+<text x="269.55" y="381" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#295d85">P</text>
+<text x="282.65" y="381" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#295d85">E</text>
+<text x="295.75" y="381" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#295d85">S</text>
+<text x="308.85" y="381" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#295d85">G</text>
+<text x="321.95" y="381" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#295d85">K</text>
+<path d="M67 375H246.89999999999998" stroke="#7d929a" stroke-width="1.3" fill="none" stroke-dasharray="4 4"/>
+<rect x="99.95" y="362" width="114.00" height="26" rx="0" fill="#fff"/>
+<text x="156.95" y="380" text-anchor="middle" font-family="Helvetica Neue,Arial,sans-serif" font-size="14" font-weight="500" fill="#49626b">104 aa absent</text>
+<text x="16.00" y="431" text-anchor="start" font-family="Helvetica Neue,Arial,sans-serif" font-size="14" font-weight="700" fill="#14323b">4a-L</text>
+<text x="57.45" y="432" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="500" fill="#14323b">Q</text>
+<rect x="249.90" y="409" width="78.60" height="34" rx="2" fill="#dbeaf6"/>
+<text x="256.45" y="432" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#295d85">E</text>
+<text x="269.55" y="432" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#295d85">P</text>
+<text x="282.65" y="432" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#295d85">E</text>
+<text x="295.75" y="432" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#295d85">S</text>
+<text x="308.85" y="432" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#295d85">G</text>
+<text x="321.95" y="432" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#295d85">K</text>
+<rect x="64.00" y="409" width="68.00" height="34" rx="2" fill="#fce5bf"/>
+<text x="91.45" y="424" text-anchor="middle" font-family="Helvetica Neue,Arial,sans-serif" font-size="12" font-weight="400" fill="#77410e">First 94</text>
+<text x="91.45" y="438" text-anchor="middle" font-family="Helvetica Neue,Arial,sans-serif" font-size="12" font-weight="400" fill="#77410e">of 104</text>
+<text x="125.45" y="432" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="600" fill="#77410e">K</text>
+<rect x="132.00" y="409" width="117.90" height="34" rx="1" fill="#fde1d0"/>
+<path d="M132 403v42" stroke="#ae410e" stroke-width="1.3" fill="none" stroke-dasharray="3 2"/>
+<text x="138.55" y="432" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#ae410e">P</text>
+<text x="151.65" y="432" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#ae410e">A</text>
+<text x="164.75" y="432" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#ae410e">T</text>
+<text x="177.85" y="432" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#ae410e">T</text>
+<text x="190.95" y="432" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#ae410e">A</text>
+<text x="204.05" y="432" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#ae410e">Y</text>
+<text x="217.15" y="432" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#ae410e">L</text>
+<text x="230.25" y="432" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#ae410e">H</text>
+<text x="243.35" y="432" text-anchor="middle" font-family="Menlo,Consolas,Liberation Mono,monospace" font-size="16" font-weight="700" fill="#ae410e">T</text>
+<path d="M132 449v6H328.5v-6" stroke="#ae410e" stroke-width="1.8" fill="none"/>
+<text x="230.25" y="476" text-anchor="middle" font-family="Helvetica Neue,Arial,sans-serif" font-size="14" font-weight="700" fill="#ae410e">AlphaNovo 220–234</text>
+<text x="16.00" y="503" text-anchor="start" font-family="Helvetica Neue,Arial,sans-serif" font-size="13" font-weight="400" fill="#ae410e">PATTAYLHT only in 4a-L</text>
+<text x="344.00" y="503" text-anchor="end" font-family="Helvetica Neue,Arial,sans-serif" font-size="13" font-weight="400" fill="#295d85">EPESGK in both</text>
+</svg>

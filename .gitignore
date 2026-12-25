@@ -9,6 +9,7 @@ outputs/*
 data.bkp/
 data
 !config/data/
+!demo/space/study/data/
 test
 cache
 multirun/
