@@ -23,7 +23,7 @@ energy used for intensity prediction. A Bruker collision energy in eV has differ
 
 The mirror aligns both halves at theoretical m/z and scales each to its tallest displayed peak. The upper
 half shows only matched peaks. The DDA output includes an editable PDF, an SVG and two tables. The
-`_fragments.csv` table gives the measured `apex_mz` and error for each match. The `_peaks.csv` table
+`_fragments.csv` table lists the measured `apex_mz` and error for each match, and the `_peaks.csv` table
 contains every recorded peak. The receipt lists predictions outside the first and last measured peaks and
 the fraction of total intensity accounted for by the matches, counting each matched m/z once.
 
@@ -78,7 +78,7 @@ with an error after the others are drawn.
 The figure shows singly and doubly charged b and y ions with a predicted intensity above 1% of the highest. A predicted
 fragment that was not measured stays in the lower half and counts as zero in the Pearson correlation. Fragments outside
 the recorded m/z range are left out. Peak labels cover singly charged fragments and are omitted where they would overlap
-the label of a taller peak; the chromatogram legend names every measured fragment.
+the label of a taller peak; the chromatogram legend lists every measured fragment.
 
 ## Cite
 

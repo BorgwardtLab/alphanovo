@@ -564,7 +564,7 @@ def controls(*, digest: bool) -> str:
             field = f'<input type="text" {attr} value="{escape(value)}">'
         fields.append(f"<label><span>{label}</span>{field}</label>")
     if digest:
-        helptext = "Enter Bruker `.d` folders or prediction files, one path per line. You can also use a pattern such as `data/*.d`. Supply a MaxQuant table or a CSV or TSV with a `sequence` or `Sequence` column."
+        helptext = "Enter Bruker `.d` folders or prediction files, one path per line, or use a pattern such as `data/*.d`. For the search table you can supply a MaxQuant `peptides.txt` or a CSV or TSV with a `sequence` or `Sequence` column."
     else:
         helptext = "Enter a RAW, mzML, HDF or MGF file to sequence it, or use a prediction table (`.csv` or `.csv.gz`). You can use patterns or enter one file per line."
     helptext += (
@@ -727,8 +727,9 @@ def injection_map(filename: str, selected_protein: str) -> str:
 def published_search() -> str:
     comparison = prose("run-digest") + controls(digest=True)
     comparison += md("new-peptides") + codebox("new") + outputs("new") + md("digest-found")
-    comparison += prose("human-matches") + codebox("libraries") + codebox("shared") + outputs("shared")
-    return details(heading("run-digest"), comparison, "Bash & Python", anchor="additional") + prose("biology")
+    shared = prose("human-matches") + codebox("libraries") + codebox("shared") + outputs("shared")
+    comparison += f'<div id="additional">{shared}</div>'
+    return details(heading("run-digest"), comparison, "Bash & Python") + prose("biology")
 
 
 def tau_evidence() -> str:

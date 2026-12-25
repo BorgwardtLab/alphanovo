@@ -90,7 +90,7 @@ body.toggle .toolbar .brand{display:block}
 .study-files p{margin-top:10px}
 .study article section{margin-top:43px;scroll-margin-top:12px}
 #discovery{margin-top:17px}
-#hla{scroll-margin-top:12px}
+#hla,#additional{scroll-margin-top:12px}
 section>h2{margin-bottom:17px}
 section>h3{margin:26px 0 12px}
 section h3:first-child{margin-top:0}

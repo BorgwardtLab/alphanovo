@@ -107,10 +107,10 @@ Compare a DDA run with the primary UniProt human proteome.
 alphanovo discover sample.raw --human
 ```
 
-AlphaNovo uses `checkpoints/alphanovo.ckpt` if present. Otherwise it downloads and caches the model
-from [Hugging Face](https://huggingface.co/MannLabs/alphanovo). Use `--checkpoint` to select other weights.
+AlphaNovo uses `checkpoints/alphanovo.ckpt` if present and otherwise downloads and caches the model
+from [Hugging Face](https://huggingface.co/MannLabs/alphanovo). You can select other weights with `--checkpoint`.
 The first run also downloads about 177 MB of reference data and builds a local index (about 1.4 GB).
-Results go to `discovery/`. Spectra and peptides stay on your machine.
+`discover` writes its results to `discovery/`, and your spectra and peptides stay on your machine.
 
 For your own reference, replace `--human` with `--fasta lab.fasta`. You can also start from existing
 predictions (`.csv` or `.csv.gz`) and compare them with a previous search.
@@ -126,25 +126,25 @@ Pass multiple acquisitions together to pool rank-zero predictions at a mean pred
 (`--predicted-error 0.05`). This model estimate is distinct from a measured false discovery rate.
 Errors can concentrate among reference misses. The pooled target does not apply to that subset.
 Repeat `--fasta` for several reference files. Use `--search` to flag peptide overlap with a prior search across the cohort.
-Supply filtered results as CSV or tab-separated `.tsv` or `.txt`, optionally gzipped. The unmodified peptide column
-can be named `sequence` or `Sequence`. Pass MaxQuant's `peptides.txt` directly. AlphaNovo excludes
-rows marked `+` in the `Reverse` column and keeps target peptides, including contaminants.
-`in_search` refers to the predicted backbone. A match to a different reference sequence does not change it.
+You can supply filtered results as CSV or tab-separated `.tsv` or `.txt`, optionally gzipped, with the unmodified
+peptide in a `sequence` or `Sequence` column. You can also pass MaxQuant's `peptides.txt` directly. AlphaNovo then
+excludes rows marked `+` in the `Reverse` column and keeps target peptides, including contaminants.
+`in_search` refers to the predicted backbone, so a match to a different reference sequence does not change it.
 
 Before searching additional libraries, `discover` checks whether the primary FASTA can explain each
 prediction using the same rules as `extend_fasta`. For example, `EDEHGFISR` can come from `QDEHGFISR`
-after deamidation of its first residue. Oxidation of phenylalanine gives the same mass as tyrosine.
+after deamidation of its first residue, and oxidized phenylalanine has the same mass as tyrosine.
 The check also considers N-terminal pyroglutamate, carbamidomethylation and mass-equivalent residue
 combinations. It allows up to two substitutions and keeps the predicted modifications at compatible
-sites. Keep `sequence_with_bags` when exporting predictions. It identifies stretches where the fragment
+sites. Keep `sequence_with_bags` when you export predictions, because it identifies stretches where the fragment
 ions leave the residue order ambiguous. A reordered sequence must accommodate an observed modification
-pattern to count as a match. Without this column the check skips residue-order ambiguities.
+pattern to count as a match, and without this column the check skips residue-order ambiguities.
 
-An alternative that fits any observed form gives the backbone the status `reference_alternative`.
-Its spectra stay in the report. It contributes no candidates, proteins or species to the additional
+When an alternative fits any observed form, the backbone has the status `reference_alternative`.
+Its spectra stay in the report, but it contributes no candidates, proteins or species to the additional
 library results. The modification columns describe how the reference could explain the prediction.
-An unresolved sequence with only unsearchable ambiguity patterns has status `unresolved_bags`.
-The six-residue minimum applies to the additional libraries. Shorter peptides can still match the
+An unresolved sequence with only unsearchable ambiguity patterns has the status `unresolved_bags`.
+The six-residue minimum applies to the additional libraries, so shorter peptides can still match the
 reference directly or through an alternative reading.
 
 Join the reports on `peptide`, the unmodified backbone with I and L treated as equivalent.
@@ -157,7 +157,7 @@ Join the reports on `peptide`, the unmodified backbone with I and L treated as e
 | `reference_alternatives.tsv` | The original prediction and each compatible `reference_peptide`, protein, `mods` and `mod_sites`. Sites are one-based with 0 for the N-terminus and −1 for the C-terminus. A residue rearrangement can have empty modification fields. |
 | `matches.tsv` | Every placement in the additional collections for peptides of six or more residues left after the reference checks. `matched_sequence` preserves the protein spelling. `start` is one-based. |
 
-For Humsavar hits, `matches.tsv` gives the `variant_id`, `protein_change`, one-based `variant_site` and
+For Humsavar hits, `matches.tsv` lists the `variant_id`, `protein_change`, one-based `variant_site` and
 `rsid` when available. `reference_peptide` is the corresponding sequence in the parent Swiss-Prot protein.
 Join `reference_key` to `peptides.tsv` on `peptide` to check whether the reference form was also observed.
 For observed forms, `reference_matches.tsv` shows which supplied FASTAs contain the backbone.
@@ -195,7 +195,7 @@ Before launching parallel runs, install the collection once with `alphanovo db i
 Updates retain earlier versions. Each `--index` selects a collection name or an existing directory,
 replacing the implicit default. A local directory works offline. The optional antibody collection filters
 human [NCBI Protein](https://www.ncbi.nlm.nih.gov/protein/) records by title and annotation.
-The optional noncanonical collection holds ORFs with ribosome profiling evidence outside the canonical annotation:
+The optional noncanonical collection contains ORFs with ribosome profiling evidence outside the canonical annotation:
 the [GENCODE Phase II Ribo-seq ORFs](https://ftp.ebi.ac.uk/pub/databases/gencode/riboseq_orfs/phase2/)
 (comprehensive set, verified against the published MD5SUM) and [nuORFdb v1.2](https://proteomics.broadinstitute.org/nuORFdb/).
 For large shared filesystems, `alphanovo db install uniprotkb` downloads Swiss-Prot and TrEMBL and builds a
